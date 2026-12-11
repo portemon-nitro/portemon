@@ -2336,8 +2336,9 @@ local function openPartyChild(intent, services)
       snapshot[field] = value
     end
     snapshot["menuSurface"] = plan
-    menuInteraction:publish(plan)
+    local adoptMenu = menuInteraction:preparePublish(plan)
     publishedLayout = snapshot
+    adoptMenu()
     publishedKey = key
     return publishedLayout
   end
@@ -2487,6 +2488,11 @@ local function openPartyChild(intent, services)
     return nil, tostring(controller)
   end
   controllerHolder.controller = controller
+  -- The controller bound its one prepared executable binding into
+  -- the interaction at construction; share it with the prepared
+  -- builder before the first menu plan resolves, so production
+  -- battle plans admit under the same binding field Party uses.
+  prepared.commands = controller:menuCommands()
   publishLayout()
   local identity = childIdentity("party", intent)
   -- Battle manifest party section behind the transcribed wrapper

@@ -15,6 +15,7 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 ---@field preparedMartMenuSurface true
 ---@field manifest table<string, unknown>
 ---@field slots table<integer, table<string, unknown>> normalized static browse-slot geometry
+---@field commands table<string, MenuSurface.CommandSpec>? the one prepared executable binding shared with the interaction; nil composes paint-only plans without command admission
 
 ---@class MartMenuSurface
 local MartMenuSurface = {}
@@ -37,16 +38,75 @@ end
 local function validateAdjust(action, id)
   local delta = action.delta
   assert(delta == 1 or delta == -1 or delta == 10 or delta == -10, "mart control " .. id .. " adjust needs its delta")
+  local control = action.control
+  assert(
+    control == "increment1" or control == "decrement1" or control == "increment10" or control == "decrement10",
+    "mart control " .. id .. " adjust needs its stepper identity"
+  )
 end
 
-local MART_COMMANDS = {
-  browseEntry = validateBrowseEntry,
-  pagePrevious = true,
-  pageNext = true,
-  cancel = true,
-  confirm = true,
-  adjust = validateAdjust,
-}
+-- Executable command definitions for the mart lower pane, built from
+-- the controller's handlers: this module owns the validators and
+-- gesture support, the controller owns execution, and one builder
+-- produces both the per-stage admission specs `build` validates
+-- against and the union set the interaction binds for dispatch.
+-- Every mart control is a release-policy press; browse and quantity
+-- stages bind disjoint subsets, so a quantity-only kind on a browse
+-- plan fails admission instead of dispatching into the wrong stage.
+local BROWSE_KINDS = { "browseEntry", "pagePrevious", "pageNext", "cancel" }
+local QUANTITY_KINDS = { "confirm", "cancel", "adjust" }
+
+-- The stage allowlist for a lower-mode publication: browse and
+-- quantity admit their own subsets of the bound union, while the
+-- paint-only confirm stage admits no activatable command. Geometry
+-- overrides may omit or relocate controls, but they cannot add a
+-- command the stage does not admit; direct keyboard routes are
+-- checked against the same scope.
+---@param lowerMode string
+---@return string[]
+function MartMenuSurface.stageKinds(lowerMode)
+  if lowerMode == "browse" then
+    return { "browseEntry", "pagePrevious", "pageNext", "cancel" }
+  end
+  if lowerMode == "quantity" then
+    return { "confirm", "cancel", "adjust" }
+  end
+  assert(lowerMode == "confirm", "mart stage scope names a known lower mode")
+  return {}
+end
+
+---@param handlers table<string, fun(action: table<string, unknown>, origin: string, event: table<string, unknown>?): unknown?>
+---@return table<string, MenuSurface.CommandSpec>
+function MartMenuSurface.commandSpecs(handlers)
+  assert(type(handlers) == "table", "mart command specs need the controller handlers")
+  local function spec(kind, validate)
+    local execute = handlers[kind]
+    assert(type(execute) == "function", "mart command " .. kind .. " needs an executable handler")
+    return { gestures = { sameTargetRelease = true }, validate = validate, execute = execute }
+  end
+  return {
+    browseEntry = spec("browseEntry", validateBrowseEntry),
+    pagePrevious = spec("pagePrevious"),
+    pageNext = spec("pageNext"),
+    cancel = spec("cancel"),
+    confirm = spec("confirm"),
+    adjust = spec("adjust", validateAdjust),
+  }
+end
+
+---@param commands table<string, MenuSurface.CommandSpec>?
+---@param kinds string[]
+---@return table<string, MenuSurface.CommandSpec>|nil
+local function stageSpecs(commands, kinds)
+  if commands == nil then
+    return nil
+  end
+  local subset = {}
+  for _, kind in ipairs(kinds) do
+    subset[kind] = assert(commands[kind], "mart command binding needs its " .. kind .. " definition")
+  end
+  return subset
+end
 local MART_TEXT_ROLES = { stock = true, system = true }
 
 ---@param rect table<string, unknown>
@@ -336,8 +396,9 @@ local function SelectedItemAndOwned(quantity, owned, labels, entryRecord, ownedT
 end
 
 ---@param manifest table<string, unknown>
+---@param commands table<string, MenuSurface.CommandSpec>? the controller's one prepared executable binding (production composition always passes it)
 ---@return MartMenuSurface.Prepared
-function MartMenuSurface.prepare(manifest)
+function MartMenuSurface.prepare(manifest, commands)
   assert(type(manifest) == "table", "mart menu surface requires the validated manifest")
   local lower = assert(manifest.lower, "mart manifest carries its lower pane") --[[@as table<string, unknown>]]
   local slots = assert(lower.slots, "mart lower pane carries browse slots") --[[@as table<integer, unknown>]]
@@ -359,10 +420,14 @@ function MartMenuSurface.prepare(manifest)
     }
   end
 
+  if commands ~= nil then
+    assert(type(commands) == "table", "mart menu surface commands must be a record")
+  end
   return {
     preparedMartMenuSurface = true,
     manifest = manifest,
     slots = slotGeometry,
+    commands = commands,
   }
 end
 
@@ -558,7 +623,7 @@ function MartMenuSurface.resolve(prepared, status)
     return MenuSurface.build(
       { "background", "controls", "focus", "entries", "footer" },
       MenuSurface.group({ children = children }),
-      { commands = MART_COMMANDS, textRoles = MART_TEXT_ROLES }
+      { commands = stageSpecs(prepared.commands, BROWSE_KINDS), textRoles = MART_TEXT_ROLES }
     )
   end
 
@@ -660,7 +725,7 @@ function MartMenuSurface.resolve(prepared, status)
         id = stepper.id,
         layer = "controls",
         identity = identityScope .. stepper.id,
-        action = { kind = "adjust", delta = stepper.delta },
+        action = { kind = "adjust", delta = stepper.delta, control = stepper.id },
         hitRect = rectOf(assert(source.hitbox) --[[@as table<string, unknown>]]),
         anchor = anchorOf(assert(source.anchor) --[[@as table<string, unknown>]]),
         visual = amountVisual(manifest, source, status, stepper.id),
@@ -698,7 +763,7 @@ function MartMenuSurface.resolve(prepared, status)
   return MenuSurface.build(
     { "background", "content", "controls", "footer" },
     MenuSurface.group({ children = children }),
-    { commands = MART_COMMANDS, textRoles = MART_TEXT_ROLES }
+    { commands = stageSpecs(prepared.commands, QUANTITY_KINDS), textRoles = MART_TEXT_ROLES }
   )
 end
 

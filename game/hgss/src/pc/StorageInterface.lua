@@ -61,15 +61,15 @@ end
 
 local function mapInput(event, _, plan)
   if event.type == "pointer_move" or event.type == "pointer_up" then
-    if plan.content.editor ~= nil then
-      -- Editors are tap-only; a captured drag never becomes one of their
-      -- inputs.
-      return nil
-    end
-    -- The session delivers these only to the pane whose content press it
-    -- captured, in pane-local coordinates; the screen owns the drag
-    -- state, routes the edge through the shared interaction once, and
-    -- resolves the drop from the last held point.
+    -- Terminal edges always forward, under an editor too: the
+    -- session delivers them only to the pane whose content press it
+    -- captured, in pane-local coordinates. Editors stay tap-only
+    -- semantically -- marking controls complete on the down edge
+    -- holding no capture, so a forwarded release commits nothing
+    -- there -- while the workspace screen routes the edge through
+    -- the shared interaction once and resolves drops from the
+    -- last held point. Host pointer cancellation reaches the screen
+    -- separately and retires any held capture.
     return {
       type = event.type == "pointer_move" and "storage_pointer_move" or "storage_pointer_up",
       pointerId = event.pointerId,

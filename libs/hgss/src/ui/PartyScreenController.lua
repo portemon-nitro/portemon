@@ -19,6 +19,7 @@
 local FocusGraph = require("libs.ui.src.FocusGraph")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local MenuTimeline = require("libs.ui.src.MenuTimeline")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 
@@ -49,7 +50,8 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _pressId string?
 ---@field _pressCapture PartyScreenController.Capture?
 ---@field _pressEpoch integer?
----@field _menuInteraction MenuInteraction the per-open menu input owner: capture, focus, press feedback (epoch and dragged checks stay Party-owned domain policy)
+---@field _menuInteraction MenuInteraction the per-open menu input owner: capture, focus, bound chooseEntry dispatch, and the press feedback slot (epoch checks stay Party-owned domain policy; dragged release is the binding's declared policy)
+---@field _menuCommands table<string, MenuSurface.CommandSpec> the one prepared executable binding bound into the interaction and shared with plan admission
 ---@field _swapOp { source: integer, destination: integer, revision: integer, phase: string, xOffset: integer, exchanged: boolean }?
 ---@field _intent table<string, unknown>?
 ---@field _origin PartyScreenController.Origin?
@@ -67,7 +69,6 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _cosmeticTick number real-time tick behind decorative icon animation (fractional at accelerated battle speeds)
 ---@field _donorSlot integer?
 ---@field _donorMoveSlot integer?
----@field _menuPress { index: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch (its clock is the interaction feedback sequence's)
 ---@field _cancelPress { timer: integer, restart: boolean }? the armed root footer press: an arm frame, two base ticks, two selected ticks, then the close publishes
 ---@field _swapSource integer?
 ---@field _seq integer[]
@@ -316,7 +317,9 @@ function PartyScreenController.new(opts)
   end
   assert(opts.menuInteraction ~= nil, "the Party controller requires its explicitly composed menu interaction")
   assert(
-    type(opts.menuInteraction) == "table" and type(opts.menuInteraction.publish) == "function",
+    type(opts.menuInteraction) == "table"
+      and type(opts.menuInteraction.publish) == "function"
+      and type(opts.menuInteraction.bindCommands) == "function",
     "the Party menu interaction is a per-open owner"
   )
   local self = setmetatable({
@@ -358,7 +361,7 @@ function PartyScreenController.new(opts)
     _cosmeticTick = 0,
     _donorSlot = nil,
     _donorMoveSlot = nil,
-    _menuPress = nil,
+    _menuCommands = nil,
     _cancelPress = nil,
     _swapSource = nil,
     _effect = opts.effect,
@@ -415,7 +418,23 @@ function PartyScreenController.new(opts)
     self._cursorNode = opts.resume.slot
     self._flowSlot = opts.resume.slot
   end
+  -- The one executable chooseEntry command every menu route
+  -- (pointer, keyboard, quit, semantic) dispatches through.
+  local function chooseEntry(action)
+    self:_chooseMenuEntry(action)
+  end
+  local commands = PartyMenuSurface.commandSpecs({ chooseEntry = chooseEntry })
+  self._menuCommands = commands
+  opts.menuInteraction:bindCommands(commands)
   return self
+end
+
+-- The one prepared executable binding the party screen passes into
+-- surface preparation, so production plans admit under the same
+-- definitions the interaction dispatches.
+---@return table<string, MenuSurface.CommandSpec>
+function PartyScreenController:menuCommands()
+  return assert(self._menuCommands, "party commands bind at construction")
 end
 
 ---@param view PartyScreenController.View
@@ -556,7 +575,6 @@ function PartyScreenController:_transition(state)
   self._pressEpoch = nil
   self._menuInteraction:invalidate()
   self._menuInteraction:cancelFeedback()
-  self._menuPress = nil
   self._cancelPress = nil
 end
 
@@ -616,11 +634,13 @@ local PARTY_MENU_STAGES = MenuTimeline.prepare({
 -- The injected per-open interaction for one active menu operation:
 -- the owning screen already published the accepted layout's menu token
 -- into it before the tick, so the layout token and the interaction plan
--- must be the identical admitted plan. Focus is seeded from the domain
--- index when the interaction does not yet hold it or the domain moved
--- it directly; publishing is the screen's job, never the controller's.
--- A focus-only repaint keeps identity stamps, so a held press survives
--- keyboard motion and only identity/scope loss cancels it at release.
+-- must be the identical admitted plan; publishing is the screen's job,
+-- never the controller's. The domain's retained menu index is the sole
+-- focus authority -- navigation walks the published graph from it and
+-- activation names its row by target id -- so the interaction's focus
+-- state is never seeded or mirrored here. A focus-only repaint keeps
+-- identity stamps, so a held press survives keyboard motion and only
+-- identity/scope loss cancels it at release.
 ---@param layout table<string, unknown>
 ---@return MenuInteraction
 function PartyScreenController:_activeMenuInteraction(layout)
@@ -630,49 +650,46 @@ function PartyScreenController:_activeMenuInteraction(layout)
   if surface ~= nil then
     assert(MenuSurface.isPlan(surface), "the party layout carries an admitted menu surface")
     assert(interaction:plan() == surface, "the injected interaction already holds the layout's admitted menu surface")
-    local index = self._menuIndex
-    if index ~= nil then
-      local expected = "entry:" .. index
-      if interaction:focusId() ~= expected and not interaction:captureActive() then
-        interaction:setFocus(expected)
-      end
-    end
   end
   return interaction
 end
 
--- Moves within the open menu through the retained interaction focus: the
--- per-open owner walks the published graph from its retained entry id;
--- the domain index is the mirror it publishes back, updated once from
--- the moved-to target rather than translated there and back.
+-- Moves within the open menu from the domain's retained index: the
+-- published graph walk starts at the focused row's target id, and only
+-- an actual move rewrites the index and requests the select sound
+-- (dead edges stay silent). The index is the one focus authority every
+-- other path (paint spec, keyboard confirm, restoration) reads.
 ---@param direction string
 function PartyScreenController:_moveMenu(direction)
   assert(
     direction == "up" or direction == "down" or direction == "left" or direction == "right",
     "unknown menu direction"
   )
-  local index = assert(self._menuIndex, "menu motion needs an open menu")
+  assert(self._menuIndex ~= nil, "menu motion needs an open menu")
   local menu = assert(self._menu, "menu motion needs an open menu")
   local layout = assert(self._layout(), "the party layout is required for menu motion")
-  local interaction = self:_activeMenuInteraction(layout)
-  local currentId = "entry:" .. index
-  local nextId = interaction:moveFocus(direction)
-  assert(type(nextId) == "string", "menu graph addresses string entry ids")
-  if nextId ~= currentId then
-    local surface = assert(layout.menuSurface, "the party layout carries the published menu surface")
-    local nextTarget =
-      assert(MenuSurface.targetById(surface --[[@as MenuSurface.Plan]], nextId), "menu graph addresses real entries")
-    local nextIndex = nextTarget.action.index
-    assert(type(nextIndex) == "number" and nextIndex >= 1 and nextIndex <= #menu, "menu graph addresses real entries")
-    self._menuIndex = nextIndex --[[@as integer]]
-    self:_requestSelectSound()
+  self:_activeMenuInteraction(layout)
+  local surface = assert(layout.menuSurface, "the party layout carries the published menu surface") --[[@as MenuSurface.Plan]]
+  local currentId = "entry:" .. self._menuIndex
+  local nextId = FocusGraph.move(MenuSurface.focusGraph(surface), currentId, direction) --[[@as string]]
+  if nextId == currentId then
+    return
   end
+  local nextTarget = assert(MenuSurface.targetById(surface, nextId), "menu graph addresses real entries")
+  local action = assert(nextTarget.action, "menu graph addresses real entries")
+  local nextIndex = action.index
+  assert(type(nextIndex) == "number" and nextIndex >= 1 and nextIndex <= #menu, "menu graph addresses real entries")
+  assert(menu[nextIndex].kind == action.entryKind, "menu graph addresses real entries")
+  self._menuIndex = nextIndex --[[@as integer]]
+  self:_requestSelectSound()
 end
 
 -- Canonical semantic activation of one menu entry (battle taps, scripted
 -- menu intent): routes through the same interaction dispatch as pointer
--- activation, with no synthesized touch coordinates. Domain commits
--- validate through the normal confirm path.
+-- activation, with no synthesized touch coordinates. When a plan is
+-- published the bound chooseEntry command executes from the admitted
+-- action itself; without one the same choose operation runs directly
+-- on the entry's action.
 ---@param index integer
 function PartyScreenController:activateMenuEntry(index)
   assert(type(index) == "number" and index % 1 == 0, "menu semantic activation names an entry index")
@@ -681,12 +698,13 @@ function PartyScreenController:activateMenuEntry(index)
   end
   local menu = assert(self._menu, "menu activation needs an open menu")
   assert(index >= 1 and index <= #menu, "menu semantic activation names a real entry")
+  local entry = assert(menu[index], "menu semantic activation names a real entry")
   local layout = assert(self._layout(), "the party layout is required for menu activation")
   local interaction = self:_activeMenuInteraction(layout)
-  local events = interaction:activateId("entry:" .. index)
-  for _, event in ipairs(events) do
-    assert(event.type == "activate", "party menu targets use release activation only")
-    self:_activate({ kind = "menu", index = index })
+  if interaction:plan() ~= nil then
+    interaction:activateId("entry:" .. index)
+  else
+    interaction:executeCommand({ kind = "chooseEntry", index = index, entryKind = entry.kind }, "semantic")
   end
 end
 
@@ -717,38 +735,38 @@ end
 -- every other row requests the single select effect. Dispatch waits for
 -- the visual cadence (an arm frame, two pressed ticks, two selected
 -- ticks) owned by the fixed update.
-function PartyScreenController:_beginMenuPress()
-  assert(self._menuPress == nil, "menu presses arm exactly once")
+function PartyScreenController:_chooseMenuEntry(action)
+  assert(not self._menuInteraction:feedbackActive(), "menu presses arm exactly once")
   local menu = assert(self._menu, "menu activation needs an open menu")
-  local index = assert(self._menuIndex, "menu activation needs a focused entry")
+  local index = action.index
+  assert(type(index) == "number" and index % 1 == 0, "menu activation names its entry")
+  local entryKind = action.entryKind
+  assert(type(entryKind) == "string" and entryKind ~= "", "menu activation names its entry kind")
   local entry = assert(menu[index], "menu activation focuses a real entry")
-  assert(type(entry.kind) == "string", "menu entries carry a kind")
+  assert(entry.kind == entryKind, "menu activation kind must match the admitted entry")
   self:_menuLayoutFor()
-  if entry.kind == "quit" then
+  if entryKind == "quit" then
     self:_requestCancelSound()
   else
     self:_requestSelectSound()
   end
-  local armedPress = { index = index }
-  self._menuPress = armedPress
+  self._menuIndex = index --[[@as integer]]
   self._pressId = nil
   self._pressCapture = nil
   self._pressEpoch = nil
   self._menuInteraction:invalidate()
   self._epoch = self._epoch + 1
-  -- The press cadence is the interaction's one exclusive feedback
-  -- sequence: completion fires exactly once, invalidation of the armed
-  -- press cancels it with the gate, and input gates while armed. Its
-  -- duration is the stage schedule's total, derived once here.
-  local function onPressComplete()
-    if self._menuPress == armedPress then
-      self._menuPress = nil
-      self._menuIndex = index
-      self:_confirmMenuEntry()
-    end
+  -- The interaction's feedback slot owns the latched payload, its
+  -- stage schedule, and exactly-once completion: completion confirms
+  -- the frozen admitted entry, never a re-read of mutable focus.
+  local function onPressComplete(payload)
+    local armed = payload --[[@as { index: integer, entryKind: string }]]
+    self:_confirmMenuEntry(armed.index, armed.entryKind)
   end
   self._menuInteraction:beginFeedback(self._tick, MenuTimeline.total(PARTY_MENU_STAGES), {
     gateInput = true,
+    schedule = PARTY_MENU_STAGES,
+    payload = { index = index, entryKind = entryKind },
     onComplete = onPressComplete,
   })
 end
@@ -758,7 +776,7 @@ end
 -- once on completion. Cancellation of the press always cancels the
 -- sequence with it (see _reconcileRevision), never a fallback timer.
 function PartyScreenController:_advanceMenuPress()
-  assert(self._menuPress, "press ticks require an armed press")
+  assert(self._menuInteraction:feedbackActive(), "press ticks require an armed press")
   self._menuInteraction:advanceFeedback(self._tick)
 end
 
@@ -1023,7 +1041,7 @@ end
 -- footer keeps the selected arm frame.
 ---@param restart boolean
 function PartyScreenController:_armCancelPress(restart)
-  assert(self._menuPress == nil, "root and menu presses never overlap")
+  assert(not self._menuInteraction:feedbackActive(), "root and menu presses never overlap")
   assert(self._cancelPress == nil, "root presses arm exactly once")
   assert(self._state == "browse", "root presses arm from browse")
   self:_requestCancelSound()
@@ -1328,12 +1346,13 @@ function PartyScreenController:_dismissMenu()
   self:_transition("browse")
 end
 
--- Activates the focused context-menu entry through its kind.
-function PartyScreenController:_confirmMenuEntry()
+-- Activates the admitted context-menu entry frozen at press time.
+---@param index integer
+---@param entryKind string
+function PartyScreenController:_confirmMenuEntry(index, entryKind)
   local menu = assert(self._menu, "menu activation needs an open menu")
-  local index = assert(self._menuIndex, "menu activation needs a focused entry")
   local entry = assert(menu[index], "menu activation focuses a real entry")
-  assert(type(entry.kind) == "string", "menu entries carry a kind")
+  assert(entry.kind == entryKind, "menu activation kind must match the admitted entry")
   local slot = assert(self._menuSlot, "menu activation remembers its slot")
   local revision = self._observedRevision
   if entry.kind == "quit" then
@@ -1521,6 +1540,16 @@ function PartyScreenController:_confirmBrowse()
   end
 end
 
+-- Keyboard confirm: activates the focused entry by target id through
+-- the same admitted-plan route as pointer and semantic activation
+-- (or the same operation directly when no plan is published in this
+-- composition). The domain index is the sole focus authority; the
+-- admitted action is never reconstructed here.
+function PartyScreenController:_confirmFocusedMenuEntry()
+  local index = assert(self._menuIndex, "menu activation needs a focused entry")
+  self:activateMenuEntry(index)
+end
+
 function PartyScreenController:_confirm()
   -- The Day Care store context is a picker whose confirm opens the source care
   -- menu over the focused parent instead of accepting the slot directly.
@@ -1528,7 +1557,7 @@ function PartyScreenController:_confirm()
     if self._state == "browse" then
       self:_confirmBrowse()
     elseif isMenuState(self._state) then
-      self:_beginMenuPress()
+      self:_confirmFocusedMenuEntry()
     end
     return
   end
@@ -1540,7 +1569,7 @@ function PartyScreenController:_confirm()
     if self._state == "browse" then
       self:_confirmBrowse()
     elseif isMenuState(self._state) then
-      self:_beginMenuPress()
+      self:_confirmFocusedMenuEntry()
     else
       self:_confirmSlotTarget()
     end
@@ -1551,7 +1580,7 @@ function PartyScreenController:_confirm()
     return
   end
   if isMenuState(self._state) then
-    self:_beginMenuPress()
+    self:_confirmFocusedMenuEntry()
     return
   end
   if self._state == "choose_swap" then
@@ -1598,8 +1627,10 @@ function PartyScreenController:_cancel()
       end
     end
     assert(quitIndex ~= nil, "context menus cancel through their quit row")
-    self._menuIndex = assert(quitIndex, "menu cancellation focuses its quit row")
-    self:_beginMenuPress()
+    -- Cancellation reaches the quit row through the same
+    -- target-id activation as every other row, with its admitted
+    -- action frozen at dispatch.
+    self:activateMenuEntry(quitIndex)
     return
   end
   if self._state == "choose_swap" then
@@ -1882,8 +1913,7 @@ function PartyScreenController:_activate(target)
     if target.kind == "menu" and type(target.index) == "number" then
       local menu = assert(self._menu, "menu activation needs its open menu")
       if target.index >= 1 and target.index <= #menu then
-        self._menuIndex = target.index
-        self:_confirm()
+        self:activateMenuEntry(target.index)
       end
     end
     return
@@ -1916,7 +1946,7 @@ end
 
 ---@param event table<string, unknown>
 function PartyScreenController:_pointerDown(event)
-  if self._pressId ~= nil or self._menuPress ~= nil then
+  if self._pressId ~= nil or self._menuInteraction:feedbackActive() then
     return
   end
   if self._state == "level_up_stats" then
@@ -1925,20 +1955,25 @@ function PartyScreenController:_pointerDown(event)
     return
   end
   assert(type(event.pointerId) == "string", "pointer down needs a pointer id")
-  self._pressId = event.pointerId
-  self._pressEpoch = self._epoch
   local layout = assert(self._layout(), "the party layout is required for pointer input")
   if isMenuState(self._state) then
-    -- The per-open interaction owns capture identity over the published
-    -- surface; Party keeps _pressId only as its slot-press bookkeeping.
+    -- Migrated rows: the interaction's capture is the sole authority
+    -- (the legacy _pressId/_pressEpoch mirror below belongs only to
+    -- root-slot presses). Menu targets are release-only: another
+    -- policy fails here instead of having its begin/activate edge
+    -- silently discarded.
     local interaction = self:_activeMenuInteraction(layout)
-    local downEvents = interaction:pointerDown(event)
-    -- Party menu targets are release-only: a target declaring another
-    -- policy (activate-on-down, drag) fails here instead of having its
-    -- begin/activate edge silently discarded at the press.
-    assert(#downEvents == 0, "party menu targets use release activation only")
+    local outcome = interaction:pointer({
+      type = "down",
+      pointerId = event.pointerId,
+      x = event.x,
+      y = event.y,
+    })
+    assert(outcome == nil, "party menu targets use release activation only")
     return
   end
+  self._pressId = event.pointerId
+  self._pressEpoch = self._epoch
   local hit = hitSlots(layout, event.x, event.y)
   if hit == nil then
     self._pressCapture = nil
@@ -1949,7 +1984,13 @@ end
 
 ---@param event table<string, unknown>
 function PartyScreenController:_pointerMove(event)
-  if self._pressId ~= nil then
+  if isMenuState(self._state) then
+    -- Hover suppression follows the interaction capture on migrated
+    -- rows; the legacy mirror below owns root-slot presses only.
+    if self._menuInteraction:captureActive() then
+      return
+    end
+  elseif self._pressId ~= nil then
     return
   end
   local layout = assert(self._layout(), "the party layout is required for pointer input")
@@ -1963,38 +2004,34 @@ end
 
 ---@param event table<string, unknown>
 function PartyScreenController:_pointerUp(event)
-  if event.pointerId ~= self._pressId or self._menuPress ~= nil then
+  if self._menuInteraction:feedbackActive() then
+    return
+  end
+  if isMenuState(self._state) then
+    -- Migrated rows validate pointer, identity, and epoch-equivalent
+    -- staleness inside the interaction capture itself; transitions
+    -- and revision retirement invalidate it there. The bound
+    -- chooseEntry executes inside the dispatch (its binding declares
+    -- dragged-release cancellation); a cancel/none outcome activates
+    -- nothing.
+    local layout = assert(self._layout(), "the party layout is required for pointer input")
+    local interaction = self:_activeMenuInteraction(layout)
+    local outcome = interaction:pointer({
+      type = "up",
+      pointerId = event.pointerId,
+      x = event.x,
+      y = event.y,
+      dragged = event.dragged == true,
+    })
+    if outcome ~= nil and outcome.type == "activate" then
+      assert(interaction:hasCommands(), "party menu activation executes through the bound command")
+    end
+    return
+  end
+  if event.pointerId ~= self._pressId then
     return
   end
   local epoch = self._pressEpoch
-  if isMenuState(self._state) then
-    local layout = assert(self._layout(), "the party layout is required for pointer input")
-    local interaction = self:_activeMenuInteraction(layout)
-    self._pressId = nil
-    self._pressCapture = nil
-    self._pressEpoch = nil
-    if event.dragged == true then
-      interaction:pointerCancel(event.pointerId)
-      return
-    end
-    if epoch ~= self._epoch then
-      interaction:invalidate()
-      return
-    end
-    local events = interaction:pointerUp(event)
-    for _, gestureEvent in ipairs(events) do
-      if gestureEvent.type == "cancel" then
-        -- The source identity moved under the held press: the release
-        -- activates nothing (press bookkeeping is already cleared).
-        return
-      end
-      assert(gestureEvent.type == "activate", "party menu targets use release activation only")
-      local index = assert(gestureEvent.action, "party menu activations carry their action").index
-      assert(type(index) == "number", "party menu activations carry their entry")
-      self:_activate({ kind = "menu", index = index })
-    end
-    return
-  end
   local down = self._pressCapture
   self._pressId = nil
   self._pressCapture = nil
@@ -2065,7 +2102,6 @@ function PartyScreenController:_reconcileRevision(view)
     -- A staged press never survives a party change: the captured entry
     -- is stale, so the gate disarms and the menu rebuilds (or closes
     -- when its slot no longer qualifies).
-    self._menuPress = nil
     self._pressId = nil
     self._pressCapture = nil
     self._pressEpoch = nil
@@ -2163,7 +2199,7 @@ function PartyScreenController:updateFixed(uiInput, cosmeticStep)
     self:_advanceCancelPress()
     return
   end
-  if self._menuPress ~= nil then
+  if self._menuInteraction:feedbackActive() then
     local transitionsBefore = self._transitionCount
     self:_advanceMenuPress()
     if self._transitionCount ~= transitionsBefore then
@@ -2217,7 +2253,7 @@ function PartyScreenController:updateFixed(uiInput, cosmeticStep)
     end
     assert(type(event) == "table" and type(event.type) == "string", "party events need a type")
     local transitionsBefore = self._transitionCount
-    if self._menuPress ~= nil or self._cancelPress ~= nil then
+    if self._menuInteraction:feedbackActive() or self._cancelPress ~= nil then
       -- The armed press owns the tick: further navigation, activation,
       -- cancellation, and pointer presses wait for its single dispatch.
       -- Pointer cancellation still clears a held capture without
@@ -2368,13 +2404,12 @@ function PartyScreenController:status()
     sequenceTicks[slot0 + 1] = math.floor(self._cosmeticTick - base)
   end
   local menuPress
-  if self._menuPress ~= nil then
+  if self._menuInteraction:feedbackActive() then
     local sample = assert(self._menuInteraction:sampleFeedback(self._tick), "an armed press owns its feedback sequence")
-    local phase =
-      assert(MenuTimeline.phase(PARTY_MENU_STAGES, sample.elapsed), "an armed press stays inside its schedule")
+    local payload = assert(sample.payload, "an armed press owns its payload") --[[@as { index: integer }]]
     menuPress = {
-      index = self._menuPress.index,
-      phase = phase --[[@as "armed"|"pressed"|"selected"]],
+      index = payload.index,
+      phase = assert(sample.phase, "an armed press stays inside its schedule") --[[@as "armed"|"pressed"|"selected"]],
     }
   end
   local cancelPress

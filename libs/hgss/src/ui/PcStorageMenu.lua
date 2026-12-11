@@ -69,13 +69,67 @@ local function validateSlotCommand(action, id)
   )
 end
 
+-- The closed semantic-event vocabulary storage command controls may
+-- carry: a misspelled type fails admission here, never at dispatch.
+-- Payloads are checked per type where the event carries data; the
+-- wide tray plate's frozen subjects (summary address, staged box)
+-- are validated as address/box shapes.
+local COMMAND_EVENT_TYPES = {
+  action = true,
+  box_menu_title = true,
+  box_next = true,
+  box_prev = true,
+  box_tab = true,
+  box_title = true,
+  box_tray_cancel = true,
+  box_tray_change = true,
+  box_tray_open = true,
+  box_tray_page = true,
+  box_tray_select = true,
+  cancel = true,
+  confirm = true,
+  party = true,
+  ["return"] = true,
+  tray_close = true,
+}
+
 local function validateCommandEvent(action, id)
   local event = action.event
-  assert(type(event) == "table", "storage control " .. id .. " command needs its semantic event")
-  assert(
-    type(event.type) == "string" and event.type ~= "",
-    "storage control " .. id .. " command event names its type"
-  )
+  local prefix = "storage control " .. id .. " command "
+  assert(type(event) == "table", prefix .. "needs its semantic event")
+  assert(COMMAND_EVENT_TYPES[event.type] == true, prefix .. "names a known semantic event " .. tostring(event.type))
+  if event.type == "action" then
+    assert(type(event.action) == "string" and event.action ~= "", prefix .. "action names its action")
+    if event.subject ~= nil then
+      local subject = event.subject --[[@as table<string, unknown>]]
+      assert(type(subject) == "table", prefix .. "action subject is an address")
+      assert(subject.kind == "box" or subject.kind == "party", prefix .. "action subject names its domain")
+      assert(
+        type(subject.slot) == "number" and subject.slot % 1 == 0 and subject.slot >= 0,
+        prefix .. "action subject needs its slot"
+      )
+      assert(
+        subject.box == nil or (type(subject.box) == "number" and subject.box % 1 == 0 and subject.box >= 0),
+        prefix .. "action subject box is a box index"
+      )
+    end
+  elseif event.type == "box_tray_select" then
+    assert(
+      type(event.column) == "number" and event.column % 1 == 0 and event.column >= 0 and event.column <= 5,
+      prefix .. "box_tray_select needs its column"
+    )
+  elseif event.type == "box_tray_page" then
+    assert(event.delta == 1 or event.delta == -1, prefix .. "box_tray_page needs its delta")
+  elseif event.type == "box_tray_change" then
+    assert(
+      event.box == nil or (type(event.box) == "number" and event.box % 1 == 0 and event.box >= 0),
+      prefix .. "box_tray_change box is a box index"
+    )
+  elseif event.type == "confirm" then
+    -- The deposit OK plate is deliberately relative: it confirms the
+    -- live staged box at dispatch (see the tray_confirm declaration).
+    assert(event.relative == true, prefix .. "confirm declares its relative subject")
+  end
 end
 
 local function validateMarkingChoice(action, id)
@@ -85,13 +139,33 @@ local function validateMarkingChoice(action, id)
   )
 end
 
-local STORAGE_COMMANDS = {
-  slot = { gestures = { drag = true, activateOnDown = true }, validate = validateSlotCommand },
-  command = validateCommandEvent,
-  markingChoice = validateMarkingChoice,
-  markingSubmit = true,
-  markingCancel = true,
-}
+-- Executable storage command definitions built from the screen's
+-- handlers: this module owns validators and gesture support, the
+-- storage screen owns execution (custody begin/activate, semantic
+-- command dispatch, marking operations). One builder produces both
+-- the admission specs plans build under and the set the interaction
+-- binds, so no kind is admissible without an executable handler.
+---@param handlers table<string, unknown>
+---@return table<string, MenuSurface.CommandSpec>
+function PcStorageMenu.commandSpecs(handlers)
+  assert(type(handlers) == "table", "storage command specs need the screen handlers")
+  local function spec(kind, gestures, validate)
+    local execute = handlers[kind]
+    assert(type(execute) == "function", "storage command " .. kind .. " needs an executable handler")
+    return {
+      gestures = gestures,
+      validate = validate,
+      execute = execute --[[@as fun(action: table<string, unknown>, origin: string, event: table<string, unknown>?): unknown?]],
+    }
+  end
+  return {
+    slot = spec("slot", { drag = true, activateOnDown = true }, validateSlotCommand),
+    command = spec("command", { activateOnDown = true }, validateCommandEvent),
+    markingChoice = spec("markingChoice", { activateOnDown = true }, validateMarkingChoice),
+    markingSubmit = spec("markingSubmit", { activateOnDown = true }),
+    markingCancel = spec("markingCancel", { activateOnDown = true }),
+  }
+end
 
 -- The closed custom-paint vocabulary the PC leaf painter executes:
 -- composition and execution share this one list, so an unknown leaf
@@ -113,6 +187,7 @@ local DIMMED_ALPHA = 0.375
 local BOX_ICON_SIZE = 32
 
 ---@class PcStorageMenu.Prepared
+---@field commands table<string, MenuSurface.CommandSpec>? the one prepared executable binding shared with the interaction; nil composes plans without command admission (tests/paint only)
 ---@field background table<string, unknown>?
 ---@field wallpapers table<integer, table<string, unknown>>
 ---@field wallpaperGap table<string, unknown>?
@@ -144,9 +219,11 @@ local PRESS_LAYOUTS = {
 -- plan never scans a layout per slot. Manifest art is borrowed
 -- immutable; the record owns no session, resource or live state.
 ---@param manifest table<string, unknown>
+---@param commands table<string, MenuSurface.CommandSpec>? the screen's one prepared executable binding (production composition always passes it)
 ---@return PcStorageMenu.Prepared
-function PcStorageMenu.prepare(manifest)
+function PcStorageMenu.prepare(manifest, commands)
   assert(type(manifest) == "table" and type(manifest.storage) == "table", "Storage menu preparation needs its manifest")
+  assert(commands == nil or type(commands) == "table", "Storage menu commands must be a record")
   local storage = manifest.storage --[[@as table<string, unknown>]]
   local ui = assert(storage.ui, "Storage manifest carries its ui records") --[[@as table<string, unknown>]]
   local press = {}
@@ -161,6 +238,7 @@ function PcStorageMenu.prepare(manifest)
     press[name] = byKind
   end
   return {
+    commands = commands,
     background = type(storage.backgrounds) == "table" and storage.backgrounds.default or nil,
     wallpapers = assert(storage.wallpapers, "Storage manifest carries its wallpapers"),
     wallpaperGap = ui.wallpaperGap,
@@ -670,17 +748,13 @@ end
 ---@param layer string
 ---@return MenuSurface.Node
 local function commandControl(id, rect, event, paint, layer)
-  local discriminator = event.type
-  if event.action ~= nil then
-    discriminator = discriminator .. ":" .. tostring(event.action)
-  elseif event.column ~= nil then
-    discriminator = discriminator .. ":" .. tostring(event.column)
-  elseif event.delta ~= nil then
-    discriminator = discriminator .. ":" .. tostring(event.delta)
-  end
+  -- Identity is the target id: these controls activate on down and
+  -- hold no capture, and a changed frozen subject under the same id
+  -- is detected by the structural action comparison capture/dispatch
+  -- validity already performs -- never by a second hand-encoded
+  -- discriminator that can drift from the descriptor it summarizes.
   return MenuSurface.control({
     id = id,
-    identity = "command:" .. discriminator,
     layer = layer,
     hitRect = rect,
     touchable = true,
@@ -1355,8 +1429,17 @@ local function composeRest(prepared, view, revisions)
       )
     end
     if deposit then
-      ordinary[#ordinary + 1] =
-        commandControl("tray_confirm", PcStorageGeometry.DEPOSIT_CONFIRM_RECT, { type = "confirm" }, nil, "tray")
+      -- Deposit OK is a deliberately relative command: it confirms
+      -- the box staged live at dispatch (a thumbnail tap earlier in
+      -- the same batch restages it), unlike the tray wide plate
+      -- whose subjects are frozen into its descriptors above.
+      ordinary[#ordinary + 1] = commandControl(
+        "tray_confirm",
+        PcStorageGeometry.DEPOSIT_CONFIRM_RECT,
+        { type = "confirm", relative = true },
+        nil,
+        "tray"
+      )
     end
     for _, node in ipairs(traySuffixNodes(prepared, view, panels)) do
       ordinary[#ordinary + 1] = node
@@ -1506,7 +1589,7 @@ function PcStorageMenu.planFor(prepared, view, revisions)
   assert(type(view) == "table", "workspace plans compose from a storage view")
   assert(type(revisions) == "table", "workspace plans stamp their source revisions")
   return MenuSurface.build(LAYER_ORDER, composeRest(prepared, view, revisions), {
-    commands = STORAGE_COMMANDS,
+    commands = prepared.commands,
     customOps = STORAGE_CUSTOM_OPS,
     strictHitRects = true,
   })

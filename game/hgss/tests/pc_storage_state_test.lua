@@ -5283,6 +5283,46 @@ function T.marking_taps_in_one_batch_toggle_both_bits()
   state:dispose()
 end
 
+-- The desktop mouse reuses one pointer id for every click: repeated
+-- marking taps, OK, and a reopened Cancel all land from "mouse:1",
+-- in separate ticks and within one batch. A release the editor
+-- consumes must never suppress the next click from that id.
+function T.marking_editor_accepts_repeated_clicks_from_one_pointer_id()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "markings" },
+  })
+  Assert.equal(state:status().phase, "editor")
+  rawPointerAt(state, PcStorageGeometry.markingRect(0), "mouse:1")
+  Assert.equal(state:status().editor.mask, 1, "the first mouse click toggles bit 0")
+  rawPointerAt(state, PcStorageGeometry.markingRect(2), "mouse:1")
+  Assert.equal(state:status().editor.mask, 5, "the second mouse click (separate tick) toggles bit 2")
+  local firstX, firstY = hostPointForRect(state, PcStorageGeometry.markingRect(1))
+  local secondX, secondY = hostPointForRect(state, PcStorageGeometry.markingRect(3))
+  state:updateFixed({
+    { type = "pointer_down", pointerId = "mouse:1", x = firstX, y = firstY },
+    { type = "pointer_up", pointerId = "mouse:1", x = firstX, y = firstY },
+    { type = "pointer_down", pointerId = "mouse:1", x = secondX, y = secondY },
+    { type = "pointer_up", pointerId = "mouse:1", x = secondX, y = secondY },
+  })
+  Assert.equal(state:status().editor.mask, 15, "two same-batch clicks from mouse:1 both toggle")
+  rawPointerAt(state, assert(planTarget(state, "editor:marking:ok")).hitRect, "mouse:1")
+  Assert.equal(assert(mons:boxMon(0, 4)).markings, 15, "OK from mouse:1 persists the draft")
+  Assert.equal(state:status().phase, "menu", "OK returns to the action list")
+  state:updateFixed({ { type = "action", action = "markings" } })
+  Assert.equal(state:status().phase, "editor", "the editor reopens")
+  rawPointerAt(state, PcStorageGeometry.markingRect(4), "mouse:1")
+  Assert.equal(state:status().editor.mask, 31, "the reopened editor accepts mouse:1 clicks")
+  rawPointerAt(state, assert(planTarget(state, "editor:marking:cancel")).hitRect, "mouse:1")
+  Assert.equal(assert(mons:boxMon(0, 4)).markings, 15, "Cancel from mouse:1 discards the draft")
+  Assert.equal(state:status().phase, "menu", "Cancel returns to the action list")
+  state:dispose()
+end
+
 -- Markings OK/Cancel return to the action list they came from (MARKING row
 -- highlighted), with OK playing DECIDE and Cancel playing SELECT.
 function T.markings_ok_and_cancel_return_to_the_action_list()
@@ -6009,6 +6049,48 @@ function T.same_batch_wide_tray_plate_press_is_not_rebound_to_the_new_focus()
   changeState:dispose()
 end
 
+-- Eligibility lost without the frozen subject changing: selecting a
+-- thumbnail leaves the retained custody focus on the old occupied
+-- cell (so the subject still matches it), but the wide plate is no
+-- longer SUMMARY; and touching a custody cell retires CHANGE BOX
+-- while the staged box is unchanged. Neither stale press may fire.
+function T.wide_plate_press_dropped_when_plate_eligibility_is_lost_in_batch()
+  local mons = monService()
+  addPartyMon(mons, 0xB17)
+  local mon = mons:partyMon(0)
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mon } } })).publish()
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  Assert.equal(state._grid:index(), 0, "setup: the tray cursor starts on the occupied cell")
+  local plateX, plateY = hostPointAt(state, PcStorageGeometry.TRAY_CHANGE_BOX_RECT)
+  state:updateFixed({
+    { type = "box_tray_select", column = 1 },
+    { type = "pointer_down", pointerId = "mouse:1", x = plateX, y = plateY },
+    { type = "pointer_up", pointerId = "mouse:1", x = plateX, y = plateY },
+  })
+  Assert.isNil(state:status().childKind, "the SUMMARY press whose plate became CHANGE BOX opens nothing")
+  Assert.equal(state:status().activeBox, 0, "the stale plate press switches no box")
+  Assert.equal(assert(state:_view().boxTray).trayBox, 1, "the thumbnail selection itself still applies")
+  state:dispose()
+
+  local changeState = PcStorageState.new(openOptions(monService(), 2, "wide"))
+  changeState:updateFixed({ { type = "box_tab" } })
+  changeState:updateFixed({ { type = "box_tray_select", column = 3 } })
+  Assert.equal(assert(changeState:_view().boxTray).trayBox, 3, "setup: box 3 is staged")
+  local changeX, changeY = hostPointAt(changeState, PcStorageGeometry.TRAY_CHANGE_BOX_RECT)
+  changeState:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } },
+    { type = "pointer_down", pointerId = "mouse:1", x = changeX, y = changeY },
+    { type = "pointer_up", pointerId = "mouse:1", x = changeX, y = changeY },
+  })
+  Assert.equal(changeState:status().activeBox, 0, "the CHANGE BOX press whose plate retired switches nothing")
+  Assert.equal(assert(changeState:_view().boxTray).trayBox, 3, "the staged box itself is unchanged")
+  changeState:dispose()
+end
+
 -- The scoped barrier still fails closed across a real ownership change:
 -- a wallpaper press mapped against the previous page never lands on the
 -- new page in the same batch.
@@ -6273,12 +6355,12 @@ function T.tray_plate_at_its_cursor_paints_change_box_and_retires_on_an_empty_ce
     state:updateFixed({ { type = "box_tray_select", column = 1 } })
     local plate = assert(plateButton(state:_view()), "selecting another thumbnail paints the wide plate")
     Assert.equal(plate.messageId, 63, "the painted plate reads CHANGE BOX at its own cursor")
-    Assert.deepEqual(plate.target, { type = "box_tray_change" }, "the painted plate targets Change Box")
+    Assert.deepEqual(plate.target, { type = "box_tray_change", box = 1 }, "the painted plate targets Change Box")
     local plan = assert(state._session:plan().content.menuPlan, "the resting plan is published")
     local hit = MenuSurface.hitTest(plan, rect.x + rect.width / 2, rect.y + rect.height / 2)
     Assert.deepEqual(
       assert(hit).action.event,
-      { type = "box_tray_change" },
+      { type = "box_tray_change", box = 1 },
       "the published plate dispatches its painted action"
     )
     Assert.isTrue(state._grid:_isEnabled(45), "the plate node is enabled while CHANGE BOX is shown")

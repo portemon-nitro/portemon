@@ -125,8 +125,9 @@ local function clipUpperPane(placement, visible)
 end
 
 ---@param manifest table<string, unknown> the validated mart presentation manifest
+---@param commands table<string, MenuSurface.CommandSpec>? the controller's one prepared executable binding; production passes it so plans admit under executable bindings
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
-function MartInterface.defaults(manifest)
+function MartInterface.defaults(manifest, commands)
   assert(type(manifest) == "table", "the mart interface requires its validated manifest")
   assert(type(manifest.upper) == "table", "the mart manifest carries upper-pane content")
   assert(type(manifest.lower) == "table", "the mart manifest carries lower-pane content")
@@ -145,7 +146,7 @@ function MartInterface.defaults(manifest)
   local clippedUpper = { id = UPPER_NATIVE.id, width = visible.width, height = slotHeight }
   -- The static lower definition is admitted once for this manifest;
   -- each plan resolves only the live bindings against it.
-  local prepared = MartMenuSurface.prepare(manifest)
+  local prepared = MartMenuSurface.prepare(manifest, commands)
 
   local set = {}
 

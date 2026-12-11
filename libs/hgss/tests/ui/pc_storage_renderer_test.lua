@@ -1343,13 +1343,17 @@ function T.box_tray_plate_switches_between_summary_and_change_box()
   end
   local summary = assert(plateFor(4, true), "an occupied box slot offers the wide plate")
   Assert.equal(summary.messageId, 65, "the wide plate is SUMMARY on a mon")
-  Assert.deepEqual(summary.target, { type = "action", action = "summary" })
+  Assert.deepEqual(summary.target, {
+    type = "action",
+    action = "summary",
+    subject = { kind = "box", box = 0, slot = 4 },
+  }, "the wide plate freezes its summary subject into the descriptor")
   local change = assert(plateFor(38, false), "another box's thumbnail offers the wide plate")
   Assert.equal(change.messageId, 63, "the wide plate is CHANGE BOX on a thumbnail")
-  Assert.deepEqual(change.target, { type = "box_tray_change" })
+  Assert.deepEqual(change.target, { type = "box_tray_change", box = 1 }, "the plate freezes its staged box")
   local atPlate = assert(plateFor(45, false), "the plate cursor itself offers the wide plate")
   Assert.equal(atPlate.messageId, 63, "the wide plate is CHANGE BOX under the plate cursor")
-  Assert.deepEqual(atPlate.target, { type = "box_tray_change" })
+  Assert.deepEqual(atPlate.target, { type = "box_tray_change", box = 1 })
 end
 
 local function colorOf(color)

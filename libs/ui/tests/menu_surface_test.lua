@@ -746,11 +746,23 @@ function T.build_rejects_unbound_and_malformed_bound_commands()
     assert(type(action.index) == "number", id .. " choose needs an index")
   end
   local commands = {
-    choose = { validate = validateChoose },
-    dragRow = { gestures = { drag = true } },
+    choose = {
+      gestures = { sameTargetRelease = true },
+      validate = validateChoose,
+      execute = function() end,
+    },
+    dragRow = { gestures = { drag = true }, execute = function() end },
   }
   local plan = MenuSurface.build({ "rows" }, row({ kind = "choose", index = 1 }), { commands = commands })
   Assert.notNil(MenuSurface.targetById(plan, "row"), "a bound, well-formed command admits")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, row({ kind = "choose", index = 1 }), {
+      commands = { choose = { validate = validateChoose } },
+    })
+  end), "a command definition without an executable handler fails admission")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, row({ kind = "choose", index = 1 }), { commands = { choose = true } })
+  end), "a validator-only command definition fails admission")
   Assert.isFalse(pcall(function()
     MenuSurface.build({ "rows" }, row({ kind = "choooose", index = 1 }), { commands = commands })
   end), "a misspelled command kind fails admission")

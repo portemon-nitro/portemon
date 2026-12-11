@@ -4,6 +4,7 @@ local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local MartController = require("libs.hgss.src.ui.MartController")
+local MartMenuSurface = require("libs.hgss.src.ui.MartMenuSurface")
 local MartInterface = require("game.hgss.src.mart.MartInterface")
 
 ---@class MartScreenState
@@ -62,11 +63,12 @@ function MartScreenState.new(opts)
     type(opts.frameIndex) == "number" and opts.frameIndex >= 0 and opts.frameIndex % 1 == 0,
     "mart screen requires the selected frame index"
   )
-  local presentation = ApplicationPresentation.new(MartInterface.defaults(manifest), opts.overrides)
   -- One per-open interaction shared by screen publication and the
   -- controller's input: the screen publishes the admitted lower-pane
   -- plan into it at each _publish; the controller never needs a plan
-  -- getter back into presentation internals.
+  -- getter back into presentation internals. The controller is built
+  -- first because its executable command handlers are the bindings
+  -- production plans admit under.
   local menuInteraction = MenuInteraction.new()
   local controller
   local built, buildErr = pcall(function()
@@ -83,12 +85,13 @@ function MartScreenState.new(opts)
     })
   end)
   if not built then
-    presentation:dispose()
     if controller ~= nil then
       controller:dispose()
     end
     error(buildErr, 0)
   end
+  local presentation =
+    ApplicationPresentation.new(MartInterface.defaults(manifest, assert(controller):menuCommands()), opts.overrides)
   local self = setmetatable({
     _controller = assert(controller),
     _session = assert(opts.session, "mart screen requires the active session"),
@@ -145,8 +148,17 @@ function MartScreenState:_publish(measured, view)
   local candidate, adopt = self._presentation:prepare(measured, view)
   local token = candidate.content.menuSurface
   assert(MenuSurface.isPlan(token), "a live mart candidate requires its admitted menu surface")
+  -- The menu candidate is fully validated before either side adopts,
+  -- so a contract rejection retains the host/menu pair untouched.
+  -- The stage scope is the view's lower mode: an override may omit
+  -- or relocate controls, but it cannot add a command the stage
+  -- does not admit.
+  local lowerMode = assert(view.lowerMode, "mart views carry their lower mode")
+  local adoptMenu = self._menuInteraction:preparePublish(token --[[@as MenuSurface.Plan]], {
+    allowedKinds = MartMenuSurface.stageKinds(lowerMode),
+  })
   adopt()
-  self._menuInteraction:publish(token --[[@as MenuSurface.Plan]])
+  adoptMenu()
   self._planView = view
   self._planMeasurementSignature = measured.signature
   self._lastMeasured = measured

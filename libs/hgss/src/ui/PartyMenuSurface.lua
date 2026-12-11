@@ -38,6 +38,7 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 ---@class PartyMenuSurface.Prepared
 ---@field preparedPartyMenuSurface true
 ---@field manifest table<string, unknown>
+---@field commands table<string, MenuSurface.CommandSpec>? the one prepared executable binding shared with the interaction; nil composes paint-only plans without command admission
 ---@field cache table<string, table<integer, table<string, unknown>>> per-kind/count normalized static records
 ---@field lastKey string? fingerprint of the last built candidate
 ---@field lastPlan MenuSurface.Plan? the last built candidate (build memo only, never publication)
@@ -178,15 +179,56 @@ local function MenuRow(props)
 end
 
 ---@param manifest table<string, unknown> the validated party presentation manifest
+---@param commands table<string, MenuSurface.CommandSpec>? the controller's one prepared executable binding (production composition always passes it)
 ---@return PartyMenuSurface.Prepared
-function PartyMenuSurface.prepare(manifest)
+function PartyMenuSurface.prepare(manifest, commands)
   assert(type(manifest) == "table", "the party menu surface requires its manifest")
+  assert(commands == nil or type(commands) == "table", "party menu surface commands must be a record")
   return {
     preparedPartyMenuSurface = true,
     manifest = manifest,
+    commands = commands,
     cache = {},
     lastKey = nil,
     lastPlan = nil,
+  }
+end
+
+-- The executable chooseEntry definition: release-policy rows whose
+-- host-dragged releases cancel (the source Party menu policy). The
+-- controller binds this set for dispatch; `resolve` admits plans
+-- under the same definition with its spec-matched validator.
+-- The shared binding carries the stage-independent shape every
+-- payload must satisfy (an entry index and kind); the per-plan
+-- validator stays an additional liveness constraint (index range and
+-- kind correspondence), never a replacement.
+---@param handlers table<string, unknown>
+---@param validate (fun(action: table<string, unknown>, id: string))?
+---@return table<string, MenuSurface.CommandSpec>
+function PartyMenuSurface.commandSpecs(handlers, validate)
+  assert(type(handlers) == "table", "party command specs need the controller handlers")
+  local execute = handlers.chooseEntry
+  assert(type(execute) == "function", "party command chooseEntry needs an executable handler")
+  local function validateShape(action, id)
+    assert(
+      type(action.index) == "number" and action.index % 1 == 0 and action.index >= 1,
+      "party menu control " .. id .. " chooseEntry needs an entry index"
+    )
+    assert(
+      type(action.entryKind) == "string" and action.entryKind ~= "",
+      "party menu control " .. id .. " chooseEntry needs an entry kind"
+    )
+    if validate ~= nil then
+      validate(action, id)
+    end
+  end
+  return {
+    chooseEntry = {
+      gestures = { sameTargetRelease = true },
+      validate = validateShape,
+      draggedCancels = true,
+      execute = execute --[[@as fun(action: table<string, unknown>, origin: string, event: table<string, unknown>?): unknown?]],
+    },
   }
 end
 
@@ -378,18 +420,38 @@ function PartyMenuSurface.resolve(prepared, spec)
   end
 
   local function validateChooseEntry(action, id)
+    local base = assert(prepared.commands, "party command binding needs its chooseEntry definition").chooseEntry
+    if base ~= nil and base.validate ~= nil then
+      base.validate(action, id)
+    end
     assert(
       type(action.index) == "number" and action.index % 1 == 0 and action.index >= 1 and action.index <= count,
       "party menu control " .. id .. " chooseEntry needs a real entry index"
     )
+    local index = action.index --[[@as integer]]
     assert(
-      type(action.entryKind) == "string" and action.entryKind ~= "",
-      "party menu control " .. id .. " chooseEntry needs its entry kind"
+      action.entryKind == entries[index].kind,
+      "party menu control " .. id .. " chooseEntry kind must match the entry at its index"
     )
+  end
+  -- The spec-relative row validator stays local to this plan; the
+  -- executable definition itself is the prepared binding's, shared
+  -- with the interaction that dispatches it.
+  local commands = nil
+  if prepared.commands ~= nil then
+    local base = assert(prepared.commands.chooseEntry, "party command binding needs its chooseEntry definition")
+    commands = {
+      chooseEntry = {
+        gestures = base.gestures,
+        validate = validateChooseEntry,
+        draggedCancels = base.draggedCancels,
+        execute = base.execute,
+      },
+    }
   end
   local plan = MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), {
     focus = graph,
-    commands = { chooseEntry = validateChooseEntry },
+    commands = commands,
   })
   prepared.lastKey = key
   prepared.lastPlan = plan

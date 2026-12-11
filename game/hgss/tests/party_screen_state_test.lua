@@ -1848,6 +1848,17 @@ local function openGatedParty(gate, calls, service)
         plan.content.menuSurface = nil
       elseif gate.mode == "fake" then
         plan.content.menuSurface = {}
+      elseif gate.mode == "incompatible" then
+        plan.content.menuSurface = MenuSurface.build({ "rows" }, MenuSurface.group({
+          children = {
+            MenuSurface.control({
+              id = "bogus",
+              layer = "rows",
+              rect = { x = 0, y = 0, width = 40, height = 20 },
+              action = { kind = "bogusKind" },
+            }),
+          },
+        }), { commands = { bogusKind = { execute = function() end } } })
       elseif gate.mode == "corrupt" then
         for _, pane in ipairs(plan.panes) do
           if pane.id == "content" then
@@ -1916,11 +1927,11 @@ function T.a_rejected_menu_candidate_keeps_the_accepted_plan_token_and_held_row(
   Assert.isNil(accepted.content.menuInteraction, "published content carries no live interaction owner")
   local hostX, hostY = menuRowHostPoint(state, 1)
   state:updateFixed({ { type = "pointer_down", pointerId = "held-token", x = hostX, y = hostY } })
-  for _, mode in ipairs({ "missing", "fake" }) do
+  for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
     gate.mode = mode
     Assert.throws(function()
       state:refreshPresentation()
-    end, "a live menu candidate without a genuine surface is rejected before adoption")
+    end, "a live menu candidate without a compatible genuine surface is rejected before adoption")
     Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
     Assert.isTrue(
       state:status().presentation.content.menuSurface == acceptedToken,

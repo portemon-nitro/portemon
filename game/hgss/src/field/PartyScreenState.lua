@@ -225,7 +225,9 @@ function PartyScreenState.new(opts)
   local controller
   local session
   local built, buildErr = pcall(function()
-    session = ApplicationPresentation.new(PartyScreenInterface.defaults(manifest), opts.overrides)
+    -- The controller is built first (its layout resolver is lazy) so
+    -- its executable chooseEntry handlers are the bindings the
+    -- production menu plans admit under.
     controller = PartyScreenController.new({
       context = context,
       initialFocus = opts.initialFocus,
@@ -243,6 +245,10 @@ function PartyScreenState.new(opts)
       effect = opts.effect,
       menuInteraction = menuInteraction,
     })
+    session = ApplicationPresentation.new(
+      PartyScreenInterface.defaults(manifest, assert(controller):menuCommands()),
+      opts.overrides
+    )
   end)
   if not built then
     if session ~= nil then
@@ -418,14 +424,20 @@ function PartyScreenState:_resolveSession(measurement, view)
     assert(MenuSurface.isPlan(token), "a published party menu surface must be admitted")
   end
   local signatureChanged = self._signature ~= nil and measurement.signature ~= self._signature
+  -- Validate the menu candidate before either side adopts: a
+  -- contract rejection then retains the host/menu pair untouched.
+  -- Scope exit is the one tokenless publication: outside the menu
+  -- scope the interaction already holds no plan, and republishing
+  -- nil would pointlessly retire feedback/focus it does not hold.
+  local retiring = token == nil and self._menuInteraction:plan() ~= nil
+  ---@type (fun(): MenuSurface.Plan?)?
+  local adoptMenu = nil
+  if token ~= nil or retiring then
+    adoptMenu = self._menuInteraction:preparePublish(token --[[@as MenuSurface.Plan?]])
+  end
   adopt()
-  if token ~= nil then
-    self._menuInteraction:publish(token --[[@as MenuSurface.Plan]])
-  elseif self._menuInteraction:plan() ~= nil then
-    -- Scope exit is the one tokenless publication: outside the menu
-    -- scope the interaction already holds no plan, and republishing
-    -- nil would pointlessly retire feedback/focus it does not hold.
-    self._menuInteraction:publish(nil)
+  if adoptMenu ~= nil then
+    adoptMenu()
   end
   self._menuKey = PartyMenuSurface.key(spec)
   self._signature = measurement.signature

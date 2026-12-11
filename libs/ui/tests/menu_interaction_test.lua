@@ -755,4 +755,471 @@ function T.feedback_gate_refuses_every_activation_route()
   Assert.equal(cancelled[1].type, "cancel")
 end
 
+-- Bound command dispatch: pointer, focused, and semantic routes
+-- execute the one bound handler per kind; publication refuses a
+-- plan whose admitted contract the binding does not cover.
+function T.bound_commands_execute_once_per_route_and_publication_checks_the_contract()
+  local MenuSurface, MenuInteraction = modules()
+  local executed = {}
+  local tapExecuted = 0
+  local commands = {
+    choose = {
+      gestures = { sameTargetRelease = true, activateOnDown = true },
+      validate = function(action)
+        assert(type(action.index) == "number", "choose needs an index")
+      end,
+      execute = function(action, origin)
+        executed[#executed + 1] = { index = action.index, origin = origin }
+        return action.index
+      end,
+    },
+    -- Bound in the union set but absent from this stage's plan:
+    -- direct execution of it must be refused by the current scope.
+    tap = {
+      gestures = { activateOnDown = true },
+      execute = function()
+        tapExecuted = tapExecuted + 1
+      end,
+    },
+  }
+  local function boundPlan(gesture)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          gesture = gesture,
+          focusable = true,
+          action = { kind = "choose", index = 1 },
+        }),
+      },
+    }), { commands = { choose = commands.choose } })
+  end
+  local interaction = MenuInteraction.new({ commands = commands })
+  local plan = boundPlan(nil)
+  interaction:publish(plan)
+  local down = interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  Assert.isNil(down, "a release-policy press executes nothing on the down edge")
+  local up = interaction:pointer({ type = "up", pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(up.type, "activate")
+  Assert.equal(up.result, 1, "the up edge reports the handler outcome")
+  Assert.equal(#executed, 1, "the pointer route executes exactly once")
+  Assert.equal(executed[1].origin, "pointer")
+  interaction:setFocus("a")
+  interaction:activateFocused()
+  Assert.equal(#executed, 2)
+  Assert.equal(executed[2].origin, "focused")
+  interaction:activateId("a")
+  Assert.equal(executed[3].origin, "semantic")
+  Assert.isFalse(pcall(function()
+    interaction:executeCommand({ kind = "chooose", index = 1 }, "keyboard")
+  end), "executing an unbound kind fails loudly")
+  -- A plan admitted under a different gesture contract is refused
+  -- before adoption and leaves the retained plan intact.
+  local other = MenuInteraction.new({
+    commands = {
+      choose = { gestures = { activateOnDown = true }, execute = function() end },
+    },
+  })
+  Assert.isFalse(pcall(function()
+    other:publish(plan)
+  end), "publication under a mismatched command contract fails")
+  Assert.isNil(other:plan(), "a refused publication retains no plan")
+  Assert.isFalse(pcall(function()
+    MenuInteraction.new():publish(plan)
+  end), "publishing a bound plan into an unbound interaction fails")
+  -- Direct execution is gated like every other route and must name
+  -- an action the published plan currently admits.
+  interaction:beginFeedback(0, 3, { gateInput = true })
+  local gatedCount = #executed
+  Assert.isNil(
+    interaction:executeCommand({ kind = "choose", index = 1 }, "keyboard"),
+    "direct execution while gated is refused"
+  )
+  Assert.equal(#executed, gatedCount, "a gated direct execution runs no handler")
+  Assert.isNil(
+    interaction:executeCommand({ kind = "choose", index = 1 }, "keyboard", { type = "activate", targetId = "a" }),
+    "passing an event record cannot opt a direct call out of the feedback gate"
+  )
+  Assert.equal(#executed, gatedCount, "an event-carrying direct execution runs no handler while gated")
+  Assert.isTrue(interaction:advanceFeedback(3))
+  Assert.isFalse(pcall(function()
+    interaction:executeCommand({ kind = "tap" }, "keyboard")
+  end), "direct execution outside the published scope fails before mutation")
+  Assert.equal(tapExecuted, 0, "an out-of-scope direct execution runs no handler")
+  Assert.equal(#executed, gatedCount)
+end
+
+-- Preparation performs every fallible publication check before the
+-- caller adopts anything: a rejected candidate cannot be adopted,
+-- and a prepared adoption is single-use.
+function T.prepare_publish_validates_before_adoption()
+  local MenuSurface, MenuInteraction = modules()
+  local tap = { gestures = { activateOnDown = true }, execute = function() end }
+  local function tapPlan(commands)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "t",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          gesture = "activateOnDown",
+          action = { kind = "tap" },
+        }),
+      },
+    }), { commands = commands })
+  end
+  local interaction = MenuInteraction.new({ commands = { tap = tap } })
+  local good = tapPlan({ tap = tap })
+  interaction:publish(good)
+  local incompatible = tapPlan({
+    tap = { gestures = { sameTargetRelease = true, activateOnDown = true }, execute = function() end },
+  })
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(incompatible)
+  end), "preparing an incompatible plan fails before adoption")
+  Assert.equal(interaction:plan(), good, "the rejected preparation retains the admitted plan")
+  local adopt = interaction:preparePublish(good)
+  Assert.equal(adopt(), good)
+  Assert.isFalse(pcall(adopt), "a prepared adoption is single-use")
+end
+
+-- A geometry-only plan (built without command admission, as host
+-- geometry overrides are) still publishes only when every activatable
+-- target names a bound kind, uses a gesture the binding supports, and
+-- passes the binding's payload validator: the bound executable set is
+-- the one admission authority on every interactive path.
+function T.geometry_only_plans_are_validated_against_the_bound_commands()
+  local MenuSurface, MenuInteraction = modules()
+  local executed = 0
+  local commands = {
+    choose = {
+      gestures = { sameTargetRelease = true, activateOnDown = true },
+      validate = function(action)
+        assert(type(action.index) == "number", "choose needs an index")
+      end,
+      execute = function()
+        executed = executed + 1
+      end,
+    },
+  }
+  local function geometryPlan(action, gesture)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          gesture = gesture,
+          focusable = true,
+          action = action,
+        }),
+      },
+    }))
+  end
+  local interaction = MenuInteraction.new({ commands = commands })
+  local valid = geometryPlan({ kind = "choose", index = 1 }, "activateOnDown")
+  interaction:publish(valid)
+  interaction:activateId("a")
+  Assert.equal(executed, 1, "a valid geometry-only control executes through the binding")
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan({ kind = "choooose", index = 1 }, nil))
+  end), "a geometry-only control naming an unbound kind rejects at preparation")
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan({ kind = "choose", index = 1 }, "drag"))
+  end), "a geometry-only control with an unsupported gesture rejects at preparation")
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan({ kind = "choose" }, nil))
+  end), "a geometry-only control with a malformed payload rejects at preparation")
+  Assert.equal(interaction:plan(), valid, "rejected geometry-only preparations retain the admitted plan")
+end
+
+-- A candidate built under a weaker validator with matching metadata
+-- still proves every activatable payload against the bound set: the
+-- bound validators are the executable authority, not the shape of
+-- the candidate's own contract.
+function T.contract_bearing_malformed_payloads_reject_against_the_bound_validator()
+  local MenuSurface, MenuInteraction = modules()
+  local boundChoose = {
+    gestures = { sameTargetRelease = true },
+    validate = function(action)
+      assert(type(action.index) == "number", "choose needs an index")
+    end,
+    execute = function() end,
+  }
+  local weakChoose = {
+    gestures = { sameTargetRelease = true },
+    execute = function() end,
+  }
+  local function contractPlan(action)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          focusable = true,
+          action = action,
+        }),
+      },
+    }), { commands = { choose = weakChoose } })
+  end
+  local interaction = MenuInteraction.new({ commands = { choose = boundChoose } })
+  local valid = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        focusable = true,
+        action = { kind = "choose", index = 1 },
+      }),
+    },
+  }), { commands = { choose = boundChoose } })
+  interaction:publish(valid)
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(contractPlan({ kind = "choose" }))
+  end), "a contract-bearing candidate with a malformed payload rejects at preparation")
+  Assert.equal(interaction:plan(), valid, "the rejected contract-bearing preparation retains the admitted plan")
+end
+
+-- Stage eligibility rides the publication scope, not the visible
+-- target list: a valid union kind outside the current stage cannot
+-- publish as an activatable target or execute directly merely
+-- because the override carries no contract, while paint-only plans
+-- stay legal under any scope.
+function T.stage_scope_constrains_geometry_and_direct_routes()
+  local MenuSurface, MenuInteraction = modules()
+  local browse = { gestures = { sameTargetRelease = true }, execute = function() end }
+  local confirm = { gestures = { sameTargetRelease = true }, execute = function() end }
+  local bound = { browse = browse, confirm = confirm }
+  local function geometryPlan(kind)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          focusable = true,
+          action = { kind = kind },
+        }),
+      },
+    }))
+  end
+  local function contractPlan(kind)
+    local spec = kind == "browse" and browse or confirm
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          focusable = true,
+          action = { kind = kind },
+        }),
+      },
+    }), { commands = { [kind] = spec } })
+  end
+  local interaction = MenuInteraction.new({ commands = bound })
+  local browsePlan = geometryPlan("browse")
+  interaction:publish(browsePlan, { allowedKinds = { "browse" } })
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan("confirm"), { allowedKinds = { "browse" } })
+  end), "a geometry-only control outside the stage rejects at preparation")
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(contractPlan("confirm"), { allowedKinds = { "browse" } })
+  end), "a contract-bearing control outside the stage rejects at preparation")
+  Assert.isFalse(pcall(function()
+    interaction:executeCommand({ kind = "confirm" }, "keyboard")
+  end), "direct execution outside the stage fails")
+  interaction:executeCommand({ kind = "browse" }, "keyboard")
+  local paintOnly = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 40, 20), color = { r = 0, g = 0, b = 0, a = 1 } }),
+    },
+  }))
+  interaction:publish(paintOnly, { allowedKinds = {} })
+  Assert.equal(interaction:plan(), paintOnly, "paint-only plans stay legal under an empty stage scope")
+end
+
+-- A prepared adoption is bound to the publication epoch it was
+-- prepared in: once another publication (or a command binding) has
+-- committed, the stale closure -- including a stale scope retirement
+-- -- rejects before changing plan, focus, or capture. The binding
+-- itself is immutable for the per-open lifetime.
+function T.prepared_adoption_rejects_stale_candidates()
+  local MenuSurface, MenuInteraction = modules()
+  local tap = { gestures = { activateOnDown = true }, execute = function() end }
+  local function tapPlan(id)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = id,
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          gesture = "activateOnDown",
+          focusable = true,
+          action = { kind = "tap" },
+        }),
+      },
+    }), { commands = { tap = tap } })
+  end
+  local interaction = MenuInteraction.new({ commands = { tap = tap } })
+  local first, second, third = tapPlan("a"), tapPlan("b"), tapPlan("c")
+  interaction:publish(first)
+  interaction:setFocus("a")
+  local staleAdopt = interaction:preparePublish(second)
+  interaction:publish(third)
+  Assert.isFalse(pcall(staleAdopt), "adopting a candidate prepared before a later publication fails")
+  Assert.equal(interaction:plan(), third, "the stale adoption leaves the committed plan intact")
+  Assert.equal(interaction:focusId(), "c", "the stale adoption leaves retained focus intact")
+  local staleRetire = interaction:preparePublish(nil)
+  interaction:publish(first)
+  Assert.isFalse(pcall(staleRetire), "a stale scope retirement fails instead of retiring the later scope")
+  Assert.equal(interaction:plan(), first, "the stale retirement leaves the committed plan intact")
+  Assert.isFalse(pcall(function()
+    interaction:bindCommands({ tap = tap })
+  end), "rebinding an already-bound interaction fails")
+  Assert.equal(interaction:plan(), first, "the rejected rebind leaves the retained plan intact")
+  local late = MenuInteraction.new()
+  local latePlan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        gesture = "activateOnDown",
+        action = { kind = "tap" },
+      }),
+    },
+  }))
+  local lateAdopt = late:preparePublish(latePlan)
+  late:bindCommands({ tap = tap })
+  Assert.isFalse(pcall(lateAdopt), "binding after preparation stales the prepared adoption")
+  Assert.isNil(late:plan(), "the stale adoption installs nothing")
+end
+
+function T.activate_on_down_completes_its_press_inside_pointer_dispatch()
+  local MenuSurface, MenuInteraction = modules()
+  local executed = 0
+  local interaction = MenuInteraction.new({
+    commands = {
+      tap = {
+        gestures = { activateOnDown = true },
+        execute = function()
+          executed = executed + 1
+          return executed
+        end,
+      },
+    },
+  })
+  interaction:publish(MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "t",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        gesture = "activateOnDown",
+        action = { kind = "tap" },
+      }),
+    },
+  }), {
+    commands = {
+      tap = { gestures = { activateOnDown = true }, execute = function() end },
+    },
+  }))
+  local down = interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(down.type, "activate", "the down edge itself activates")
+  Assert.equal(down.result, 1)
+  Assert.isFalse(interaction:captureActive(), "no semantic capture is held after completion")
+  Assert.equal(executed, 1)
+  -- The host session owns one-down-per-contact, and an editor may
+  -- consume the release without notifying this owner: the next
+  -- click from the same stable pointer id (the desktop mouse) must
+  -- still activate, with or without an intervening release edge.
+  local second = interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(second.type, "activate", "the same pointer id activates again on its next click")
+  Assert.equal(second.result, 2)
+  Assert.equal(executed, 2)
+  local release = interaction:pointer({ type = "up", pointerId = "p1", x = 5, y = 5 })
+  Assert.isNil(release, "the completed press's release is cleanup, not a commit")
+  local third = interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(third.type, "activate")
+  Assert.equal(executed, 3)
+end
+
+function T.dragged_release_policy_and_feedback_payload_are_owned_by_the_binding()
+  local MenuSurface, MenuInteraction = modules()
+  local MenuTimeline = require("libs.ui.src.MenuTimeline")
+  local executed = {}
+  local commands = {
+    choose = {
+      gestures = { sameTargetRelease = true },
+      draggedCancels = true,
+      execute = function(action)
+        executed[#executed + 1] = action.index
+      end,
+    },
+  }
+  local interaction = MenuInteraction.new({ commands = commands })
+  interaction:publish(MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        focusable = true,
+        action = { kind = "choose", index = 7 },
+      }),
+    },
+  }), { commands = commands }))
+  interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  local dragged = interaction:pointer({ type = "up", pointerId = "p1", x = 5, y = 5, dragged = true })
+  Assert.equal(dragged.type, "cancel", "a dragged release cancels under the binding's policy")
+  Assert.equal(#executed, 0, "a dragged release never executes")
+  interaction:pointer({ type = "down", pointerId = "p1", x = 5, y = 5 })
+  local clean = interaction:pointer({ type = "up", pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(clean.type, "activate")
+  Assert.deepEqual(executed, { 7 })
+  -- Feedback owns its payload and schedule: one sample serves both
+  -- the phase for paint and the frozen payload for completion.
+  local schedule = MenuTimeline.prepare({ { name = "armed", ticks = 1 }, { name = "pressed", ticks = 2 } })
+  local completed
+  local armed = { index = 7 }
+  interaction:beginFeedback(10, MenuTimeline.total(schedule), {
+    gateInput = true,
+    schedule = schedule,
+    payload = armed,
+    onComplete = function(payload)
+      completed = payload.index
+    end,
+  })
+  armed.index = 99
+  local sample = interaction:sampleFeedback(11)
+  Assert.equal(sample.payload.index, 7, "the sample carries the latched payload")
+  sample.payload.index = 42
+  Assert.equal(interaction:sampleFeedback(11).payload.index, 7, "mutating a sample cannot rewrite the latched payload")
+  Assert.equal(sample.phase, "pressed", "the sample carries the schedule phase")
+  Assert.isFalse(interaction:advanceFeedback(12))
+  Assert.isTrue(interaction:advanceFeedback(13))
+  Assert.equal(completed, 7, "completion receives the latched payload exactly once")
+  Assert.isNil(interaction:sampleFeedback(13), "completion retires the slot")
+end
+
+function T.focus_change_reports_whether_focus_actually_moved()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  interaction:setFocus("a")
+  local moved = interaction:focusChange("down")
+  Assert.isTrue(moved.moved)
+  Assert.equal(moved.previousId, "a")
+  Assert.equal(moved.id, "b")
+  Assert.equal(moved.direction, "down")
+  local stuck = interaction:focusChange("down")
+  Assert.isFalse(stuck.moved, "a dead edge reports no move and requests no cue")
+  Assert.equal(stuck.id, "b")
+end
+
 return { tests = T }

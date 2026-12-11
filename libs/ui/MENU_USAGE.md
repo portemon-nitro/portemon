@@ -96,22 +96,57 @@ owners.
 
 ### Command bindings
 
-A screen binds its semantic commands at build: `opts.commands` maps
-each action `kind` to `true`, a payload validator function, or
-`{ gestures = {...}, validate = fn }`. When bound, every compiled
-control's kind must be bound, activatable controls must use a
-gesture the binding supports, and validators assert on malformed
-frozen payloads — a misspelled kind fails admission before any plan
-publishes, instead of doing nothing on first touch. Reuse the same
-table at dispatch; unknown kinds at dispatch assert too. The
-descriptor in the plan stays plain data (no closures); the screen
-owns the handlers, their cues, and their commit, and every input
-route (keyboard, pointer, semantic activation) resolves to the same
-handler. Modality differences that are real (for example a keyboard
-clamp vs. a touch wrap) stay explicit in the handler's arguments.
+A screen binds its semantic commands as one executable set:
+`opts.commands` maps each action `kind` to a definition
+`{ gestures = {...}, validate = fn, draggedCancels = bool, execute = fn }`
+where `execute` is required — admission without execution is not a
+binding. When bound, every compiled control's kind must be bound,
+activatable controls must use a supported gesture, and validators
+assert on malformed frozen payloads, so a misspelled kind, a wrong
+gesture, or a missing handler fails admission before any plan
+publishes instead of doing nothing on first touch. The same set is
+bound into the screen's `MenuInteraction`
+(`MenuInteraction.new({ commands = ... })` or `bindCommands`, once:
+the binding is immutable for the open's lifetime, and producers build
+the one spec table and share it with both `build` and the
+interaction); publication of a plan whose admitted contract (kinds,
+gesture support, dragged-release policy) the binding does not cover
+fails before adoption, leaving the retained plan, capture, and
+feedback intact. The bound validators are the executable authority:
+a contract-bearing candidate built under a weaker validator still
+proves every activatable payload against the bound set, so matching
+metadata alone never admits a malformed control. A geometry-only plan built without `commands`
+(host geometry overrides) is validated target-by-target against the
+same binding at preparation: unknown kinds, unsupported gestures,
+and malformed payloads reject before adoption, while paint-only
+plans with no activatable targets stay legal. The descriptor in the plan stays plain data (no closures);
+executables live with the interaction. Every input route
+(keyboard, pointer, semantic activation) resolves to the same
+handler with an explicit `origin` argument (`"pointer"`,
+`"keyboard"`, `"focused"`, `"semantic"`); modality differences that
+are real (for example a keyboard clamp vs. a touch wrap) stay
+explicit there, never in a second dispatch switch.
 `opts.textRoles` / `opts.customOps` close the skin vocabulary the
 same way, and `opts.strictHitRects = true` refuses exact-duplicate
-press rectangles with different actions at admission.
+press rectangles with different actions at admission. Stage-specific
+command sets are ordinary subsets: a browse plan and a quantity
+plan each bind only their own kinds while one interaction binding
+covers the union their kinds appear in. The current stage rides a
+separate publication scope (`preparePublish(plan, { allowedKinds })`):
+an override may omit or relocate controls, but it cannot add a
+command the stage does not admit, and direct routes are checked
+against the last accepted scope. The scope never infers permissions
+from visible targets (keyboard-only operations may have no plate).
+
+Controls carry fixed semantic subjects in their descriptors wherever
+the command names a specific thing (a summary address, a staged box
+destination); genuinely relative commands (confirm the current
+selection) declare that relativity instead of growing per-control
+exceptions in stale-batch admission. `MenuSurface.checkCommands`
+is the one validator both admission and binding share; a surface
+prepared without handlers composes paint-only plans for tests and
+renderers, while production composition always passes its screen's
+handlers so plans admit under executable bindings.
 
 Focus is declared per control (`focusable`, `neighbors`) or as one
 graph in `opts.focus`; controls named by either are focusable by
@@ -142,12 +177,26 @@ no lifetime semantics of its own:
 - `invalidate()` / `pointerCancel(id)` retire the held capture with an
   observable `cancel` event and leave feedback alone.
 
-Pointer edges route through `pointerDown`/`pointerMove`/`pointerUp`/
-`pointerCancel` and return normalized `activate`/`begin`/`move`/`end`/
-`cancel` events. Every edge carries the same frozen source descriptor
-(`action`, `targetId`, `identity`); the resolved destination rides
-separately on `end` as `destination` (nil when nothing admitted the
-drop). One pointer owns the capture; wrong-pointer and second-pointer
+Ordinary pointer edges go through the one edge-to-command
+dispatch, `pointer({ type = "down"|"move"|"up"|"cancel", pointerId, x, y, dragged })`,
+which returns at most one outcome (`activate`/`begin`/`move`/`end`/
+`cancel`) or nil when the edge was consumed without a semantic
+event, and executes the bound command inside the activate/begin
+edges — a begin handler returning `false` retires the capture at
+once. An activate-on-down edge completes its press at activation
+and holds no capture or completed-pointer state afterward: the
+host session guarantees one down per physical contact, so a
+release a modal owner consumes or drops can never suppress the
+next click from the same stable pointer id. A binding declaring
+`draggedCancels` rejects a host-dragged release as a cancel.
+Specialized owners that resolve destinations or raw custody
+continuations themselves may still use the lower-level
+`pointerDown`/`pointerMove`/`pointerUp`/`pointerCancel`, which
+return normalized event arrays and never execute commands. Every
+edge carries the same frozen source descriptor (`action`,
+`targetId`, `identity`); the resolved destination rides separately
+on `end` as `destination` (nil when nothing admitted the drop).
+One pointer owns the capture; wrong-pointer and second-pointer
 input is ignored.
 
 - Drags: `end` events carry the destination resolved by the injected
@@ -156,36 +205,52 @@ input is ignored.
   default. Domain owners decide commits from that destination. A
   resolver may return `false` for an explicit refusal.
 - Activation: `activateId`, `activateAction`, and `activateFocused`
-  dispatch through the same path as pointer activation — no synthesized
-  touch coordinates. Drag-only, disabled, and drop-only targets refuse
-  semantic activation. A
-  release-policy control emits its `activate` only through the gesture
-  policies in `MenuGesture`; owners that support only release
-  activation assert the down edge is empty, so a policy change fails
-  loudly instead of being silently discarded.
-- Focus: `moveFocus(direction)` retains the focused id across plans
-  over the published graph (`FocusGraph.move`). Stateful source
-  navigators with their own cursor authority (for example the PC
-  storage grid) stay sole owners of navigation and do not route through
-  a second focus mirror. Hover, focus, press, and carrying stay
-  distinct events/states.
-- Feedback: one exclusive caller-clock sequence per interaction.
-  `beginFeedback(now, duration, opts)` arms it (asserting none is
-  pending, and — with `gateInput` — that no capture is held, so the
-  caller retires it first and consumes its cancel), `sampleFeedback(now)`
-  exposes progress to components, `advanceFeedback(now)` retires the slot
-  and fires completion exactly once, and `cancelFeedback()` retires it
+  dispatch through the same bound handlers as pointer activation —
+  no synthesized touch coordinates — and `executeCommand(action, origin)`
+  runs a bound kind directly for keyboard routes whose selection is
+  domain state rather than a plan target. That direct route is
+  checked like every other ordinary route: while feedback gates
+  input it executes nothing (returning nil), and while a bound plan
+  is published the kind must be one that plan's contract admits
+  (handlers still validate payloads against live domain state).
+  It takes no event argument: already-admitted pointer/semantic
+  edges dispatch privately inside the interaction, so no caller can
+  opt out of the gate or scope by handing a direct call an event.
+  Drag-only, disabled, and
+  drop-only targets refuse semantic activation. A release-policy
+  control emits its `activate` only through the gesture policies in
+  `MenuGesture`; owners that support only release activation assert
+  the down outcome is nil, so a policy change fails loudly
+  instead of being silently discarded.
+- Focus: `focusChange(direction)` retains the focused id across plans
+  over the published graph (`FocusGraph.move`) and reports
+  `{ previousId, id, direction, moved }` — the caller supplies its
+  source cue exactly when `moved` is true. `moveFocus` returns just
+  the id. Stateful source navigators with their own cursor authority
+  (for example the PC storage grid) stay sole owners of navigation
+  and do not route through a second focus mirror. Hover, focus,
+  press, and carrying stay distinct events/states.
+- Feedback: one exclusive caller-clock sequence per interaction that
+  owns the latched payload, its prepared `MenuTimeline` schedule,
+  and the input gate together. `beginFeedback(now, duration, opts)`
+  arms it with `{ payload, schedule, gateInput, onComplete }`
+  (asserting none is pending, and — with `gateInput` — that no
+  capture is held, so the caller retires it first and consumes its
+  cancel), `sampleFeedback(now)` exposes elapsed/progress, the
+  schedule `phase`, and the frozen `payload` to components,
+  `advanceFeedback(now)` retires the slot and fires completion with
+  the payload exactly once, and `cancelFeedback()` retires it
   silently — together with its input gate, so a cancelled press can
-  never leave input gated behind a dead timer. While gated, every new
-  activation route is refused at this boundary: `pointerDown`,
-  `activateId`/`activateAction`/`activateFocused`, and `moveFocus`.
+  never leave input gated behind a dead timer. While gated, every
+  new activation route is refused at this boundary: `pointerDown`,
+  `activateId`/`activateAction`/`activateFocused`, direct
+  `executeCommand`, and `moveFocus`.
   Releases and cancellations of already-held captures stay routable,
   so no required drag cleanup is dropped. `publish(nil)` cancels it
   with the scope. The interaction's timer is the one clock: leaf
-  phase state derives from `sampleFeedback`, never a mirrored elapsed.
-  `MenuTimeline` remains the pure stage-schedule arithmetic
-  (`prepare`/`phase`/`advance`/`total`) feedback durations are derived
-  from.
+  phase and pending-action state derive from `sampleFeedback`,
+  never a mirrored record. `MenuTimeline` remains the pure
+  stage-schedule arithmetic (`prepare`/`phase`/`advance`/`total`).
 
 ## Host publication
 
@@ -196,10 +261,16 @@ must validate before the host plan swaps use the split form:
 candidate without touching the published plan, capture, or pending
 cancellation, and returns it with a synchronous single-use `adopt()`
 closure. The screen validates its own leaf content against the
-candidate, then calls `adopt()` and publishes the admitted token into
-its interaction and commits its accepted markers — no fallible work
-between those assignments. Adopting a stale, disposed, or already-used
-closure fails before anything changes, and a rejected candidate leaves
+candidate, then prepares the menu side with
+`interaction:preparePublish(token)` — which runs every fallible
+menu admission check and resolves retained focus before either side
+adopts — then calls the host `adopt()`, the menu adoption, and
+commits its accepted markers, in that order, with no fallible work
+between those assignments. Adopting a stale, disposed, or
+already-used closure fails before anything changes (a menu adoption
+is bound to its preparation epoch: a candidate prepared before a
+later publication or command binding rejects instead of overwriting
+it), and a rejected candidate leaves
 the previous host/menu pair, markers, capture, and feedback intact for
 a retry before the next input. `publish(nil)` is scope retirement at
 close/dispose only, never a missing-layout fallback: a live screen
@@ -249,6 +320,23 @@ local function Row(p)
   })
 end
 
+local commands = {
+  choose = {
+    gestures = { sameTargetRelease = true },
+    validate = function(action, id)
+      assert(type(action.index) == "number", id .. " choose needs an index")
+    end,
+    execute = function(action)
+      assert(entries[action.index] ~= nil, "choose names a real entry")
+      playDecideCue() -- the screen's own source cue, owned here
+      interaction:beginFeedback(now, PRESS_TICKS, { gateInput = true,
+        payload = action,
+        onComplete = function(done) commitChoice(entries[done.index]) end })
+    end,
+  },
+}
+local interaction = MenuInteraction.new({ commands = commands })
+
 local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
   children = MenuSurface.each(entries, function(entry, index)
     return Row({ id = "entry:" .. index, index = index,
@@ -256,45 +344,22 @@ local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
   end),
 }), {
   focus = graph,
-  -- Bound at admission: a misspelled kind or malformed payload
-  -- fails this build instead of no-oping on touch.
-  commands = {
-    choose = function(action, id)
-      assert(type(action.index) == "number", id .. " choose needs an index")
-    end,
-  },
+  -- Bound at admission: a misspelled kind, a wrong gesture, or a
+  -- missing handler fails this build instead of no-oping on touch.
+  commands = commands,
   textRoles = { ui = true },
 })
 ```
 
-The screen owns the one handler per command — cues, gating, and the
-commit live there, never on an input branch — and every route
-resolves to it:
+Every route resolves to the one bound handler — cues, gating, and
+the commit live there, never on an input branch:
 
 ```lua
--- The single execution path for a choose command.
-local function runChoose(action)
-  assert(entries[action.index] ~= nil, "choose names a real entry")
-  playDecideCue() -- the screen's own source cue, owned here
-  interaction:beginFeedback(now, PRESS_TICKS, { gateInput = true,
-    onComplete = function() commitChoice(entries[action.index]) end })
-end
-
--- Pointer activation and keyboard confirmation both land here.
-local function dispatch(events)
-  for _, event in ipairs(events) do
-    if event.type == "activate" then
-      assert(event.action.kind == "choose", "unknown menu command " .. event.action.kind)
-      runChoose(event.action)
-    end
-  end
-end
-
-dispatch(interaction:pointerUp(releaseEvent))     -- touch release
-
-dispatch(interaction:activateFocused())          -- keyboard confirm
-
-dispatch(interaction:activateId("entry:" .. n))  -- scripted intent
+interaction:pointer({ type = "up", pointerId = id, x = x, y = y })  -- touch release
+interaction:activateFocused()          -- keyboard confirm
+interaction:activateId("entry:" .. n)  -- scripted intent
+-- (a keyboard route whose selection is domain state instead:)
+interaction:executeCommand({ kind = "choose", index = n }, "keyboard")
 ```
 
 No generic cue is inferred from the command kind, and genuinely

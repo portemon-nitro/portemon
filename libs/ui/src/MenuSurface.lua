@@ -1137,18 +1137,29 @@ function MenuSurface.isPlan(plan)
   return type(plan) == "table" and planByToken[plan] ~= nil
 end
 
--- One bound command kind: `true` admits any payload under any shared
--- gesture, a function validates the frozen action payload (asserting
--- on a malformed one), and a record may restrict the supported
--- gestures and/or validate the payload.
----@alias MenuSurface.CommandSpec boolean|fun(action: table<string, unknown>, id: string)|{ gestures: table<string, boolean>?, validate: (fun(action: table<string, unknown>, id: string))? }
+-- One bound command kind: an executable screen-owned definition.
+-- `execute` is required — admission and dispatch consume the same
+-- definition, so a whitelisted kind with no executable handler fails
+-- at build, never on first touch. `gestures` restricts the supported
+-- shared gesture policies (absent admits any shared policy),
+-- `validate` asserts on malformed frozen payloads at admission (and
+-- again before execution), and `draggedCancels` opts release-policy
+-- controls into rejecting a host-dragged release. The execute
+-- signature is `(action, origin, event)` where origin is `"pointer"`,
+-- `"keyboard"`, `"focused"`, or `"semantic"` and event is the
+-- normalized interaction event (nil for non-pointer routes); it
+-- returns an optional outcome the dispatch reports to its caller.
+---@alias MenuSurface.CommandSpec { gestures: table<string, boolean>?, validate: (fun(action: table<string, unknown>, id: string))?, draggedCancels: boolean?, execute: fun(action: table<string, unknown>, origin: string, event: table<string, unknown>?): unknown? }
 
 ---@class MenuSurface.BuildOptions
 ---@field focus table<string, table<string, string[]>>?
--- Screen-owned command bindings keyed by action kind. When present,
--- every compiled control's action kind must be bound (and its gesture
--- supported / payload valid), so a misspelled kind fails admission
--- instead of doing nothing on first touch.
+-- Screen-owned executable command bindings keyed by action kind.
+-- When present, every compiled control's action kind must be bound
+-- with an executable definition (and its gesture supported / payload
+-- valid), so a misspelled kind fails admission instead of doing
+-- nothing on first touch. The same definitions are bound into the
+-- owning MenuInteraction, which refuses to publish a plan whose
+-- admitted contract its binding does not cover.
 ---@field commands table<string, MenuSurface.CommandSpec>?
 -- Closed skin vocabularies for this build: text roles and custom
 -- operation names outside the set fail admission instead of being
@@ -1159,6 +1170,91 @@ end
 -- different actions fail admission (see `hitConflicts`); screens whose
 -- source geometry relies on declared precedence leave it off.
 ---@field strictHitRects boolean?
+
+-- Validates one screen-owned executable command set and returns its
+-- detached plain-data contract (per kind: supported gestures, or
+-- false for any shared policy, plus the dragged-release policy).
+-- `build` admits plans against the definitions and `MenuInteraction`
+-- binds the same set for execution; both call this one validator so
+-- the admission view and the executable set can never drift apart.
+---@param commands unknown
+---@return table<string, { gestures: table<string, boolean>|false, draggedCancels: boolean }>
+function MenuSurface.checkCommands(commands)
+  assert(type(commands) == "table", "menu commands must be a record")
+  local record = commands --[[@as table<string, unknown>]]
+  local contract = {}
+  for kind, spec in pairs(record) do
+    assert(type(kind) == "string" and kind ~= "", "menu command kinds are nonempty strings")
+    assert(type(spec) == "table", "menu command " .. kind .. " binding must be an executable record")
+    local definition = spec --[[@as table<string, unknown>]]
+    checkKeys(
+      definition,
+      { gestures = true, validate = true, draggedCancels = true, execute = true },
+      "menu command " .. kind
+    )
+    assert(
+      type(definition.execute) == "function",
+      "menu command " .. kind .. " needs an executable handler: admission without execution is not a binding"
+    )
+    assert(
+      definition.validate == nil or type(definition.validate) == "function",
+      "menu command " .. kind .. " validate must be a function"
+    )
+    assert(
+      definition.draggedCancels == nil or type(definition.draggedCancels) == "boolean",
+      "menu command " .. kind .. " draggedCancels must be a boolean"
+    )
+    ---@type table<string, boolean>|false
+    local gestures = false
+    if definition.gestures ~= nil then
+      assert(type(definition.gestures) == "table", "menu command " .. kind .. " gestures must be a record")
+      local gestureRecord = definition.gestures --[[@as table<string, unknown>]]
+      gestures = {}
+      for gesture, admitted in pairs(gestureRecord) do
+        assert(
+          type(gesture) == "string" and MenuGesture.isPolicy(gesture) and gesture ~= "releaseWithinTolerance",
+          "menu command " .. kind .. " gestures name shared policies only"
+        )
+        assert(admitted == true, "menu command " .. kind .. " gestures name admitted policies only")
+        gestures --[[@as table<string, boolean>]][gesture] = true
+      end
+    end
+    contract[kind] = {
+      gestures = gestures,
+      draggedCancels = definition.draggedCancels == true,
+    }
+  end
+  return contract
+end
+
+-- The detached plain-data command contract a plan was admitted
+-- under, or nil when the build bound no commands. Interactions
+-- compare their bound set against this contract before adoption.
+---@param plan MenuSurface.Plan
+---@return table<string, { gestures: table<string, boolean>|false, draggedCancels: boolean }>|nil
+function MenuSurface.commandContract(plan)
+  local state = planByToken[plan]
+  assert(state ~= nil, "menu command contract needs an admitted plan")
+  local contract = state.commandContract --[[@as table<string, { gestures: table<string, boolean>|false, draggedCancels: boolean }>|nil]]
+  if contract == nil then
+    return nil
+  end
+  local copy = {}
+  for kind, entry in pairs(contract) do
+    ---@type table<string, boolean>|false
+    local gestures = false
+    if entry.gestures ~= false then
+      gestures = {}
+      for gesture in
+        pairs(entry.gestures --[[@as table<string, boolean>]])
+      do
+        gestures[gesture] = true
+      end
+    end
+    copy[kind] = { gestures = gestures, draggedCancels = entry.draggedCancels }
+  end
+  return copy
+end
 
 -- Validates and compiles one component tree into an opaque resolved
 -- plan. `root` is one node or a dense list of nodes (for example the
@@ -1183,6 +1279,7 @@ function MenuSurface.build(layers, root, opts)
     layerList[index] = layer
   end
   assert(opts == nil or type(opts) == "table", "menu build options must be a record")
+  local commandContract = nil
   if opts ~= nil then
     checkKeys(
       opts --[[@as table<string, unknown>]],
@@ -1190,25 +1287,7 @@ function MenuSurface.build(layers, root, opts)
       "menu build options"
     )
     if opts.commands ~= nil then
-      assert(type(opts.commands) == "table", "menu build commands must be a record")
-      for kind, spec in pairs(opts.commands) do
-        assert(type(kind) == "string" and kind ~= "", "menu build command kinds are nonempty strings")
-        assert(
-          spec == true or type(spec) == "function" or type(spec) == "table",
-          "menu command " .. kind .. " binding must be true, a validator, or a record"
-        )
-        if type(spec) == "table" then
-          checkKeys(spec, { gestures = true, validate = true }, "menu command " .. kind)
-          assert(
-            spec.gestures == nil or type(spec.gestures) == "table",
-            "menu command " .. kind .. " gestures must be a record"
-          )
-          assert(
-            spec.validate == nil or type(spec.validate) == "function",
-            "menu command " .. kind .. " validate must be a function"
-          )
-        end
-      end
+      commandContract = MenuSurface.checkCommands(opts.commands)
     end
     local function checkVocabulary(vocabulary, field)
       if vocabulary == nil then
@@ -1265,22 +1344,21 @@ function MenuSurface.build(layers, root, opts)
     do
       local action = record.action --[[@as table<string, unknown>]]
       local kind = action.kind --[[@as string]]
-      local spec = commands[kind]
-      assert(spec ~= nil, "menu control " .. id .. " names unbound command kind " .. tostring(kind))
+      local entry = assert(commandContract)[kind]
+      assert(entry ~= nil, "menu control " .. id .. " names unbound command kind " .. tostring(kind))
       local gesture = record.gesture or "sameTargetRelease"
       -- Gesture support binds activatable controls; a disabled record
       -- retained for identity carries no executable gesture.
       local activatable = record.touchable == true or record.focusable == true
-      if activatable and type(spec) == "table" and spec.gestures ~= nil then
+      if activatable and entry.gestures ~= false then
         assert(
-          spec.gestures[gesture] == true,
+          entry.gestures[gesture] == true,
           "menu control " .. id .. " command " .. kind .. " does not support gesture " .. tostring(gesture)
         )
       end
-      local validate = type(spec) == "function" and spec or (type(spec) == "table" and spec.validate or nil)
-      if validate ~= nil then
-        local validator = validate --[[@as fun(action: table<string, unknown>, id: string)]]
-        validator(action, id)
+      local spec = commands[kind] --[[@as MenuSurface.CommandSpec]]
+      if spec.validate ~= nil then
+        spec.validate(action, id)
       end
     end
   end
@@ -1333,6 +1411,7 @@ function MenuSurface.build(layers, root, opts)
     byId = out.byId,
     graph = resolveGraph(state, out),
     hitConflicts = hitConflictsList,
+    commandContract = commandContract,
   }
   return token --[[@as MenuSurface.Plan]]
 end

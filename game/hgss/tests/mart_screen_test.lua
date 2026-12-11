@@ -690,6 +690,17 @@ local function openGatedMart(resources, gate)
         plan.content.menuSurface = nil
       elseif gate.mode == "fake" then
         plan.content.menuSurface = {}
+      elseif gate.mode == "incompatible" then
+        plan.content.menuSurface = MenuSurface.build({ "rows" }, MenuSurface.group({
+          children = {
+            MenuSurface.control({
+              id = "bogus",
+              layer = "rows",
+              rect = { x = 0, y = 0, width = 40, height = 20 },
+              action = { kind = "bogusKind" },
+            }),
+          },
+        }), { commands = { bogusKind = { execute = function() end } } })
       elseif gate.mode == "zeroPane" then
         plan.panes = {}
       end
@@ -756,11 +767,11 @@ function T.an_invalid_live_candidate_cannot_strand_an_armed_control_feedback()
     -- legitimately publish newer plans, so identity anchors here.
     local accepted = state:status().presentation
     local acceptedToken = accepted.content.menuSurface
-    for _, mode in ipairs({ "missing", "fake" }) do
+    for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
       gate.mode = mode
       Assert.throws(function()
         state:refreshPresentation()
-      end, "a live candidate without a genuine surface is rejected before adoption")
+      end, "a live candidate without a compatible genuine surface is rejected before adoption")
       Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
       Assert.isTrue(
         state:status().presentation.content.menuSurface == acceptedToken,
@@ -783,7 +794,7 @@ function T.an_invalid_live_candidate_cannot_strand_an_armed_control_feedback()
   if not ok then
     error(failure, 0)
   end
-  for _, mode in ipairs({ "missing", "fake" }) do
+  for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
     local badResources = serviceFixture()
     local constructed, stance = pcall(openGatedMart, badResources, { mode = mode })
     if constructed then
@@ -822,6 +833,82 @@ function T.a_post_step_rejection_after_a_controller_only_change_retries_before_t
       "the retry republishes a genuine surface before further input"
     )
     completePurchaseExactlyOnce(state, resources, "the retried purchase")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- A valid union command from another stage cannot publish as an
+-- activatable target merely because the override carries no
+-- contract: a browse override containing a quantity-stage confirm
+-- rejects before adoption, whether geometry-only or
+-- contract-bearing, while the accepted pair survives.
+function T.wrong_stage_override_rejects_before_adoption()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen lifecycle is required")
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local resources = serviceFixture()
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function wrongStagePlan(contract)
+    local controlProps = {
+      id = "confirm",
+      layer = "rows",
+      rect = { x = 0, y = 0, width = 24, height = 24 },
+      action = { kind = "confirm" },
+    }
+    local node = MenuSurface.control(controlProps)
+    local opts = nil
+    if contract then
+      opts = { commands = { confirm = { execute = function() end } } }
+    end
+    return MenuSurface.build({ "rows" }, MenuSurface.group({ children = { node } }), opts)
+  end
+  local gate = { mode = nil }
+  local overrides = {
+    nativeLike = function(context, view)
+      local plan = defaults.nativeLike(context, view)
+      if gate.mode == "geometry" then
+        plan.content.menuSurface = wrongStagePlan(false)
+      elseif gate.mode == "contract" then
+        plan.content.menuSurface = wrongStagePlan(true)
+      end
+      return plan
+    end,
+  }
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = function()
+      return displayMeasurement(256, 192)
+    end,
+    frameIndex = 0,
+    overrides = overrides,
+  })
+  local ok, failure = xpcall(function()
+    Assert.equal(state:status().state, "browse", "setup opens in browse")
+    local accepted = state:status().presentation
+    Assert.isTrue(MenuSurface.isPlan(accepted.content.menuSurface), "setup publishes a genuine menu surface")
+    for _, mode in ipairs({ "geometry", "contract" }) do
+      gate.mode = mode
+      Assert.throws(function()
+        state:refreshPresentation()
+      end, "a browse candidate carrying a quantity-stage confirm rejects before adoption")
+      Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+    end
+    gate.mode = nil
+    state:refreshPresentation()
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "clearing the override republishes a genuine surface"
+    )
   end, debug.traceback)
   state:dispose()
   resources.session:close()

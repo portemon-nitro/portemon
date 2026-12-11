@@ -469,4 +469,37 @@ function T.spec_keys_are_pure_and_candidate_builds_do_not_disturb_built_plans()
   Assert.equal(#MenuSurface.targets(first), 3, "the first plan keeps every row after later builds")
 end
 
+-- The shared binding carries the stage-independent payload shape:
+-- a geometry-only control missing its entry index or kind rejects
+-- at preparation, while live index/entry correspondence stays with
+-- the per-plan validator and the domain owner.
+function T.shared_binding_rejects_geometry_controls_missing_index_or_kind()
+  local PartyMenuSurface = partyMenuSurface()
+  local MenuInteraction = require("libs.ui.src.MenuInteraction")
+  local commands = PartyMenuSurface.commandSpecs({ chooseEntry = function() end })
+  local interaction = MenuInteraction.new({ commands = commands })
+  local function geometryPlan(action)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "a",
+          layer = "rows",
+          rect = { x = 0, y = 0, width = 40, height = 20 },
+          focusable = true,
+          action = action,
+        }),
+      },
+    }))
+  end
+  local valid = geometryPlan({ kind = "chooseEntry", index = 1, entryKind = "summary" })
+  interaction:publish(valid)
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan({ kind = "chooseEntry", entryKind = "summary" }))
+  end), "a geometry control missing its index rejects at preparation")
+  Assert.isFalse(pcall(function()
+    interaction:preparePublish(geometryPlan({ kind = "chooseEntry", index = 1 }))
+  end), "a geometry control missing its entry kind rejects at preparation")
+  Assert.equal(interaction:plan(), valid, "rejected party geometry preparations retain the admitted plan")
+end
+
 return { tests = T }

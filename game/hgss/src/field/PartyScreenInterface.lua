@@ -170,12 +170,13 @@ end
 -- manifest rides the resolver closures; the effective nativeLike entry
 -- backs the below-1x framed fallback.
 ---@param manifest table<string, unknown> the validated party presentation manifest
+---@param commands table<string, MenuSurface.CommandSpec>? the controller's one prepared executable binding; production passes it so plans admit under executable bindings
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
-function PartyScreenInterface.defaults(manifest)
+function PartyScreenInterface.defaults(manifest, commands)
   assert(type(manifest) == "table", "the party interface requires its validated manifest")
   -- One prepared builder for this manifest: candidate construction is
   -- pure and shared with the battle composition's identical mechanism.
-  local prepared = PartyMenuSurface.prepare(manifest)
+  local prepared = PartyMenuSurface.prepare(manifest, commands)
 
   ---@param view table<string, unknown> the wrapper semantic snapshot
   ---@return table<string, unknown> the canonical native content for the controller's cancel permission

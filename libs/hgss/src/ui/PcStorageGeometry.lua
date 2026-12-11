@@ -268,6 +268,7 @@ PcStorageGeometry.NO_RECT = { x = 200, y = 128, width = 48, height = 32 }
 ---@field messageId integer
 ---@field target table<string, unknown>
 ---@field style string? plate role: nil for the framed plate, "tab"/"summary" otherwise
+---@field role string? semantic role: "widePlate" on the tray wide plate (SUMMARY / CHANGE BOX), nil elsewhere
 
 ---@param view table<string, unknown>
 ---@return PcStorageButton[]
@@ -308,17 +309,39 @@ function PcStorageGeometry.bottomButtons(view)
         occupied = type(view.party) == "table" and type(view.party[node - 29]) == "table"
       end
       if occupied then
+        -- The wide plate carries its real semantic subject (the held
+        -- mon's source while holding, else the occupied cell under
+        -- the cursor) frozen into the descriptor, so a same-batch
+        -- press mapped before a cursor move can be validated against
+        -- live eligibility instead of a hand-built identity string.
+        local subject
+        local carry = view.carry
+        if type(carry) == "table" and carry.holding == true and type(carry.source) == "table" then
+          local source = carry.source --[[@as table<string, unknown>]]
+          subject = { kind = source.kind, slot = source.slot }
+          if source.box ~= nil then
+            subject.box = source.box
+          end
+        elseif type(node) == "number" and node < 30 then
+          subject = { kind = "box", box = view.activeBox or 0, slot = node }
+        elseif type(node) == "number" then
+          subject = { kind = "party", slot = node - 30 }
+        end
         buttons[#buttons + 1] = {
           rect = PcStorageGeometry.TRAY_CHANGE_BOX_RECT,
           messageId = 65,
           style = "summary",
-          target = { type = "action", action = "summary" },
+          role = "widePlate",
+          target = { type = "action", action = "summary", subject = subject },
         }
       elseif (onThumbnail or onPlate) and view.boxTray.changeBox then
+        -- CHANGE BOX freezes the staged destination box it was
+        -- admitted for, for the same stale-batch validation.
         buttons[#buttons + 1] = {
           rect = PcStorageGeometry.TRAY_CHANGE_BOX_RECT,
           messageId = 63,
-          target = { type = "box_tray_change" },
+          role = "widePlate",
+          target = { type = "box_tray_change", box = view.boxTray.trayBox },
         }
       end
     end
@@ -341,6 +364,23 @@ function PcStorageGeometry.bottomButtons(view)
     }
   end
   return { { rect = right, messageId = 62, target = { type = "return" } } }
+end
+
+-- The tray wide plate's currently eligible semantic target for one
+-- view, identified by its semantic role rather than by matching
+-- rectangle coordinates: the same projection that composes the plate
+-- (`bottomButtons`) also answers live eligibility, so a plate field
+-- or geometry move cannot drift the two apart. Nil when no wide
+-- plate is eligible under the view.
+---@param view table<string, unknown>
+---@return table<string, unknown>?
+function PcStorageGeometry.widePlateTarget(view)
+  for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+    if button.role == "widePlate" then
+      return button.target
+    end
+  end
+  return nil
 end
 
 -- The party panel's own label plate: SWITCH opens the box tray, EXIT closes
