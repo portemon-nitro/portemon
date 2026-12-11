@@ -672,6 +672,10 @@ local function cancel(self)
     beginTransition(self, "ribbonDetail", "close", "ribbon_closing")
     return
   end
+  if self._phase == "picker_confirm" then
+    self._phase = "root"
+    return
+  end
   if self._mode == "move_pick" then
     terminate(self, { kind = "cancelled" })
     return
@@ -790,6 +794,17 @@ local function pickerMaxRow(self)
   return 3
 end
 
+-- Replacement and deletion picks forget a learned move, so retail's
+-- summary app asks once more inside the scene before reporting the
+-- slot (pokemon_summary.c state 9); every other picker reports on the
+-- first confirm.
+---@param self SummaryController
+---@return boolean
+local function asksToForget(self)
+  local request = assert(self._request, "move_pick mode carries its request")
+  return request.context == "replace_machine" or request.context == "replace_tutor" or request.context == "delete_move"
+end
+
 ---@param self SummaryController
 local function confirmPickerRow(self)
   if self._notice ~= nil then
@@ -797,6 +812,16 @@ local function confirmPickerRow(self)
   end
   local cursor = assert(self._moveSlot, "the picker carries its cursor")
   local request = assert(self._request, "move_pick mode carries its request")
+  if self._phase == "picker_confirm" then
+    play(self, EFFECT.decide)
+    terminate(self, {
+      kind = "move_selected",
+      slot = self._slot,
+      moveSlot = cursor,
+      partyRevision = assert(self._view.revision, "facts carry their party revision"),
+    })
+    return
+  end
   if request.prospectiveMove ~= nil and cursor == 4 then
     play(self, EFFECT.cancel)
     terminate(self, { kind = "cancelled" })
@@ -817,6 +842,10 @@ local function confirmPickerRow(self)
     end
   end
   play(self, EFFECT.decide)
+  if asksToForget(self) then
+    self._phase = "picker_confirm"
+    return
+  end
   terminate(self, {
     kind = "move_selected",
     slot = self._slot,
@@ -967,6 +996,9 @@ end
 ---@param direction string
 local function navigate(self, direction)
   if self._mode == "move_pick" then
+    if self._phase == "picker_confirm" then
+      return
+    end
     navigatePicker(self, direction)
     return
   end
@@ -1051,6 +1083,12 @@ local function activateRoot(self, target)
       return
     end
     if self._mode == "move_pick" then
+      if self._phase == "picker_confirm" then
+        if index == self._moveSlot then
+          confirmPickerRow(self)
+        end
+        return
+      end
       local maxRow = pickerMaxRow(self)
       if index > maxRow then
         return

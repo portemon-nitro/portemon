@@ -203,6 +203,7 @@ local function generatedLabels()
     cancelLabel = "SYN-CANCEL",
     forgetLabel = "SYN-FORGET",
     hmWarning = "SYN-HM-WARNING",
+    forgetButton = "SYN-FORGET",
     staleNotice = "SYN-STALE-NOTICE",
     emptyNotice = "SYN-EMPTY-NOTICE",
     nameLabel = "SYN-NAME",
@@ -1027,6 +1028,20 @@ function T.move_reorder_picker_and_footer_keep_native_roles()
   local record = facts()
   local text = textDouble(textCalls)
   local bundle = readyBundle(family, text, portraits, shader, realizeVisuals(family), {})
+  record.prospectiveMove = {
+    kind = "move",
+    moveSlot = 4,
+    key = "SYN-NEWLEAF",
+    name = "SYN-NEWLEAF",
+    type = "grass",
+    category = "physical",
+    powerText = "55",
+    accuracyText = "95",
+    description = "SYN-NEW-DESC",
+    pp = 25,
+    ppMax = 25,
+    ppUps = 0,
+  }
   local corpus = generatedCorpus(family, record)
   local reorder = openStatus(record, "skills", { phase = "move_reorder", moveSlot = 0, reorderSource = 1 })
   renderer:drawPane(reorder, "sub", bundle)
@@ -1044,11 +1059,29 @@ function T.move_reorder_picker_and_footer_keep_native_roles()
   renderer:drawPane(picker, "sub", bundle)
   local preview = callsInWindow(textCalls, sub.prospectiveRow)
   Assert.isTrue(#preview >= 1, "the picker keeps its preview role")
+  assertRoleValue(textCalls, sub.prospectiveRow, "SYN-NEWLEAF", family)
+  for _, call in ipairs(preview) do
+    Assert.isTrue(
+      tostring(call.value):find("SYN-GROWL", 1, true) == nil,
+      "the prospective row never copies the pointed learned move"
+    )
+  end
+  assertRoleValue(textCalls, sub.detailDescription, "SYN-GROWL-DESC", family)
+  assertRoleValue(textCalls, sub.detailAccuracy, "100", family)
+  local prospectivePicker = openStatus(record, "skills", { mode = "move_pick", moveSlot = 4 })
+  renderer:drawPane(prospectivePicker, "sub", bundle)
+  assertRoleValue(textCalls, sub.prospectiveRow, "SYN-NEWLEAF", family)
+  assertRoleValue(textCalls, sub.detailDescription, "SYN-NEW-DESC", family)
+  assertRoleValue(textCalls, sub.detailPower, "55", family)
+  local confirming = openStatus(record, "skills", { mode = "move_pick", moveSlot = 1, phase = "picker_confirm" })
+  renderer:drawPane(confirming, "sub", bundle)
+  assertRoleValue(textCalls, sub.detailDescription, "SYN-FORGET", family)
   for _, call in ipairs(textCalls) do
     if call.value ~= nil then
       Assert.isTrue(call.value ~= "-", "empty rows never print an invented dash")
     end
   end
+  preview = callsInWindow(textCalls, sub.prospectiveRow)
   for _, call in ipairs(textCalls) do
     local inPreview = false
     for _, seen in ipairs(preview) do

@@ -1975,6 +1975,55 @@ function T.tests.evolution_stone_spends_only_with_its_published_evolution(contex
   rig.flow:dispose()
 end
 
+function T.tests.evolution_stone_target_stamps_able_and_unable(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = progressionRig(versions[1], function()
+    error("inspecting stone stamps must not open the evolution scene", 0)
+  end)
+  Assert.isTrue(rig.mons:giveMon({
+    species = "TOTODILE",
+    level = 5,
+    heldItem = "NONE",
+    form = 0,
+    location = 7,
+    date = CatalogFixture.metDate(),
+  }))
+  Assert.isTrue(
+    rig.mons:giveEgg({ species = "CHIKORITA", locationOffset = 14, date = CatalogFixture.metDate() }),
+    "the egg joins the party"
+  )
+  Assert.isTrue(rig.bag:add("FIRE_STONE", 1), "the fixture must stock the stone")
+  rig.cursor:setPocket("items")
+  rig.cursor:setPosition("items", 0)
+  drive(rig, {})
+  drive(rig, { { type = "confirm" } })
+  local status = driveToAction(rig, "use")
+  Assert.equal(status.page, "party_item_target", "stone Use opens the party target page")
+  status = settleParty(rig)
+  local slots = assert(partyChild(status).view.slots, "the target carries its slot facts")
+  Assert.equal(slots[1].compatStamp, "evoAble", "the stone-compatible lead stamps ABLE")
+  Assert.equal(slots[2].compatStamp, "evoUnable", "the incompatible mon stamps UNABLE")
+  Assert.isTrue(slots[3].isEgg, "the third fixture is the egg")
+  Assert.equal(slots[3].compatStamp, "evoUnable", "the egg stamps UNABLE")
+  drive(rig, { { type = "navigate", direction = "right" } })
+  drive(rig, { { type = "navigate", direction = "right" } })
+  drive(rig, { { type = "confirm" } })
+  local eggStatus = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(eggStatus).message.templateKey,
+    "noEffect",
+    "confirming the egg reports the retail refusal"
+  )
+  Assert.equal(rig.bag:quantity("FIRE_STONE"), 1, "the egg refusal consumes nothing")
+  rig.flow:dispose()
+end
+
 -- Pages through the three-page delete-a-move question: the Yes/No
 -- prompt opens only over its last printer page.
 local function askToDeleteAMove(rig)
@@ -2068,6 +2117,18 @@ function T.tests.rare_candy_picked_move_is_forgotten_then_learned_before_evolvin
   local learning = partyChild(status).message.moveNames[1]
   drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
+  local promptStatus = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(promptStatus).message.templateKey,
+    "forgetMove",
+    "yes prompts which move to forget before the picker"
+  )
+  for _ = 1, 40 do
+    if partyChild(liveStatus(rig)).state ~= "message" then
+      break
+    end
+    drive(rig, { { type = "confirm" } })
+  end
   driveUntil(rig, "the move picker", 60, function(current)
     return current.page == "move_pick" and current.transition == nil
   end)
@@ -2075,6 +2136,8 @@ function T.tests.rare_candy_picked_move_is_forgotten_then_learned_before_evolvin
     rig.flow:updateFixed({})
   end
   Assert.equal(#rig.mons:partyMon(0).moves, 4, "the picker publishes nothing before a row is chosen")
+  drive(rig, { { type = "confirm" } })
+  Assert.equal(liveStatus(rig).page, "move_pick", "the first confirm only opens the forget confirm")
   drive(rig, { { type = "confirm" } })
   status = driveUntil(rig, "the resumed forgot message", 60, function(current)
     return current.page == "party_browse"
@@ -2147,12 +2210,26 @@ function T.tests.rare_candy_aborts_a_stale_replacement_after_the_forgot_message(
   askToDeleteAMove(rig)
   drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
+  local promptStatus = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(promptStatus).message.templateKey,
+    "forgetMove",
+    "yes prompts which move to forget before the picker"
+  )
+  for _ = 1, 40 do
+    if partyChild(liveStatus(rig)).state ~= "message" then
+      break
+    end
+    drive(rig, { { type = "confirm" } })
+  end
   driveUntil(rig, "the move picker", 60, function(current)
     return current.page == "move_pick" and current.transition == nil
   end)
   for _ = 1, 12 do
     rig.flow:updateFixed({})
   end
+  drive(rig, { { type = "confirm" } })
+  Assert.equal(liveStatus(rig).page, "move_pick", "the first confirm only opens the forget confirm")
   drive(rig, { { type = "confirm" } })
   local status = driveUntil(rig, "the resumed forgot message", 60, function(current)
     return current.page == "party_browse"
@@ -2342,6 +2419,20 @@ end
 local function answerTeachYes(rig)
   drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
+  -- Yes to the delete question prints the forget prompt (msg 60) before
+  -- the picker opens; settle until it appears, then acknowledge it
+  -- through its printer pages.
+  for _ = 1, 40 do
+    local child = partyChild(liveStatus(rig))
+    if liveStatus(rig).page == "move_pick" then
+      return
+    end
+    if child.state == "message" and child.message ~= nil and child.message.templateKey == "forgetMove" then
+      acknowledgeTeachMessage(rig)
+      return
+    end
+    rig.flow:updateFixed({})
+  end
 end
 
 function T.tests.tm_teach_target_lists_compat_stamps_and_keeps_teach_prompt(context)
@@ -2362,10 +2453,20 @@ function T.tests.tm_teach_target_lists_compat_stamps_and_keeps_teach_prompt(cont
   local child = partyChild(status)
   Assert.equal(child.targetPromptKey, "teachTarget", "machine Use keeps the Teach prompt")
   local slots = assert(child.view.slots, "the target carries its slot facts")
-  Assert.equal(slots[1].teachCompat, "able", "the compatible lead stamps ABLE")
-  Assert.equal(slots[2].teachCompat, "unable", "the incompatible mon stamps UNABLE")
+  Assert.equal(slots[1].compatStamp, "able", "the compatible lead stamps ABLE")
+  Assert.equal(slots[2].compatStamp, "unable", "the incompatible mon stamps UNABLE")
   Assert.isTrue(slots[3].isEgg, "the third fixture is the egg")
-  Assert.equal(slots[3].teachCompat, "unable", "the egg stamps UNABLE")
+  Assert.equal(slots[3].compatStamp, "unable", "the egg stamps UNABLE")
+  drive(rig, { { type = "navigate", direction = "right" } })
+  drive(rig, { { type = "navigate", direction = "right" } })
+  drive(rig, { { type = "confirm" } })
+  local eggStatus = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(eggStatus).message.templateKey,
+    "noEffect",
+    "confirming the egg reports the retail refusal, not incompatibility"
+  )
+  Assert.equal(rig.bag:quantity("TM01"), 1, "the egg refusal consumes nothing")
   rig.flow:dispose()
 end
 
@@ -2519,13 +2620,24 @@ function T.tests.tm_accept_forget_reports_both_beats_then_bag(context)
   openMachineTarget(rig)
   drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "learnMove")
-  answerTeachYes(rig)
+  drive(rig, { { type = "navigate", direction = "up" } })
+  drive(rig, { { type = "confirm" } })
+  local promptStatus = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(promptStatus).message.templateKey,
+    "forgetMove",
+    "yes prints the which-move-to-forget prompt before the picker"
+  )
+  Assert.equal(rig.bag:quantity("TM01"), 1, "the forget prompt spends nothing")
+  acknowledgeTeachMessage(rig)
   driveUntil(rig, "the move picker", 60, function(current)
     return current.page == "move_pick" and current.transition == nil
   end)
   driveUntil(rig, "the active picker", 120, function(current)
     return current.child ~= nil and current.child.wrapperPhase == "active"
   end)
+  drive(rig, { { type = "confirm" } })
+  Assert.equal(liveStatus(rig).page, "move_pick", "the first confirm only opens the forget confirm")
   drive(rig, { { type = "confirm" } })
   local sawForgot = false
   local sawLearned = false
@@ -2538,8 +2650,15 @@ function T.tests.tm_accept_forget_reports_both_beats_then_bag(context)
       if child.message.templateKey == "forgotMove" then
         sawForgot = true
         Assert.deepEqual(child.message.moveNames, { "Tackle" }, "the forgot message names the picked row")
+        Assert.deepEqual(
+          moveKeysOf(rig.mons:partyMon(0)),
+          { "TACKLE", "GROWL", "SYNTHESIS", "REFLECT" },
+          "the old moveset stays live while the forgot message displays"
+        )
+        Assert.equal(rig.bag:quantity("TM01"), 1, "the machine is spent only after the forgot message")
       elseif child.message.templateKey == "learned" then
         sawLearned = true
+        Assert.equal(rig.bag:quantity("TM01"), 0, "the learned message follows the spent machine")
       end
       drive(rig, { { type = "confirm" } })
     else

@@ -791,6 +791,8 @@ function T.machine_picker_round_trip_preserves_result_semantics_over_the_binding
     Assert.isNil(refusing:status().notice, "acknowledging clears the notice")
     refusing:updateFixed({ { type = "navigate", direction = "up" } })
     refusing:updateFixed({ { type = "confirm" } })
+    Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget confirm")
+    refusing:updateFixed({ { type = "confirm" } })
     local picked = assert(refusing:takeResult(), "an ordinary row completes the pick")
     Assert.equal(picked.kind, "move_selected", "the pick selects")
     Assert.equal(picked.slot, 0, "the pick carries its member")

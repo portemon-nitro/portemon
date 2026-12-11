@@ -81,6 +81,8 @@ local PAGE = {
 ---@field private _makeEvolutionScene fun(request: table<string, unknown>): table<string, unknown> the field evolution scene factory
 ---@field private _levelUp PartyMenuFlow.LevelUp? the open Rare Candy learning loop
 ---@field private _teachAsk PartyMenuFlow.TeachAsk? the open machine-teaching question (learn or stop)
+---@field private _teachPickPending boolean? the forget prompt (msg 60) is showing and the picker opens on acknowledge
+---@field private _teachCommit PartyMenuFlow.TeachCommit? picked replacement held until the forgotten message (msg 61) is acknowledged
 ---@field private _closingBeats table<integer, table<string, unknown>>? queued message completions closing back to the bag once drained
 ---@field private _disposed boolean
 local PartyMenuFlow = {}
@@ -132,6 +134,7 @@ PartyMenuFlow.__index = PartyMenuFlow
 ---@field asking "learn"|"stop"|nil
 ---@field resumeQuestion "learn"|"stop"|nil
 ---@field beats table<string, unknown>[]
+---@field pickPending boolean? the forget prompt (msg 60) is showing and the picker opens on acknowledge
 ---@field replacement { move: string, moveSlot: integer, expectedOldMove: string }? picked move awaiting the learned-message beat
 
 ---@alias PartyMenuFlow.Transition PartyMenuFlow.ReplacementTransition|PartyMenuFlow.TerminalTransition|PartyMenuFlow.MailOpenTransition
@@ -145,6 +148,14 @@ PartyMenuFlow.__index = PartyMenuFlow
 ---@field slot integer
 ---@field itemKey string
 ---@field phase "learn"|"stop"
+
+-- One picked machine replacement held uncommitted while the forgotten
+-- message prints (party_menu_items.c TMHMDoLearnMove prints msg 61
+-- before Subtask_TMHMLearnMove applies the move).
+---@class PartyMenuFlow.TeachCommit
+---@field request table<string, unknown>
+---@field slot integer
+---@field itemKey string
 
 local function checkServices(opts)
   local mons = assert(opts.mons, "the menu flow borrows the live mon service")
@@ -377,6 +388,8 @@ function PartyMenuFlow.new(opts)
     _makeEvolutionScene = assert(opts.makeEvolutionScene, "the menu flow borrows the evolution scene factory"),
     _levelUp = nil,
     _teachAsk = nil,
+    _teachPickPending = nil,
+    _teachCommit = nil,
     _closingBeats = nil,
     _effect = opts.effect,
     _playCry = opts.playCry,
@@ -497,9 +510,11 @@ function PartyMenuFlow:_openPage(page, continuation)
         targetPromptKey = "useTarget"
       end
     end
-    local teachCompat = nil
+    local compatStamp = nil
     if isMachine then
-      teachCompat = self:_teachCompat(itemKey)
+      compatStamp = self:_compatStamp(itemKey)
+    elseif page == PAGE.PARTY_ITEM_TARGET and self:_isStoneUse(itemKey) then
+      compatStamp = self:_stoneCompatStamp(itemKey)
     end
     local resume = nil
     if cont.resumeSlot ~= nil then
@@ -512,7 +527,7 @@ function PartyMenuFlow:_openPage(page, continuation)
       uiManifest = assets.uiManifest,
       context = context,
       targetPromptKey = targetPromptKey,
-      teachCompat = teachCompat,
+      compatStamp = compatStamp,
       resume = resume,
       item = {
         key = itemKey,
@@ -685,6 +700,8 @@ function PartyMenuFlow:_rewind(continuation)
   assert(returnPage == PAGE.BAG_BROWSE or returnPage == PAGE.PARTY_BROWSE, "continuations return to a root browse page")
   self._picker = nil
   self._teachAsk = nil
+  self._teachPickPending = nil
+  self._teachCommit = nil
   self._closingBeats = nil
   self:_replace(returnPage, nil)
 end
@@ -1510,14 +1527,20 @@ function PartyMenuFlow:_teachCompletion(outcome, slot, itemKey)
     if outcome.kind == "no_effect" then
       completion.message = { templateKey = "noEffect" }
     elseif outcome.kind == "known" or outcome.kind == "incompatible" then
-      local templateKey = outcome.kind == "known" and "teachKnown" or "teachIncompatible"
-      local moveKey = self:_teachingMove(itemKey)
-      local moveName = assert(self._assets.monCatalog:move(moveKey).name, "the mon catalog names its moves")
-      completion.message = {
-        templateKey = templateKey,
-        displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog()),
-        moveNames = { moveName },
-      }
+      if outcome.kind == "incompatible" and outcome.reason == "egg" then
+        -- Retail answers an egg selection with msg 102, not the
+        -- incompatible copy (party_menu.c Subtask_UseTMHM).
+        completion.message = { templateKey = "noEffect" }
+      else
+        local templateKey = outcome.kind == "known" and "teachKnown" or "teachIncompatible"
+        local moveKey = self:_teachingMove(itemKey)
+        local moveName = assert(self._assets.monCatalog:move(moveKey).name, "the mon catalog names its moves")
+        completion.message = {
+          templateKey = templateKey,
+          displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog()),
+          moveNames = { moveName },
+        }
+      end
     end
     return completion
   end
@@ -1754,6 +1777,22 @@ function PartyMenuFlow:_advanceLevelUp()
     self:_completeParty({ kind = "changed", message = beat, continues = true })
     return
   end
+  if levelUp.pickPending == true then
+    -- The forget prompt (msg 60) was acknowledged: retail exits to the
+    -- Summary picker only after printing it (LevelUpPromptForgetMove).
+    levelUp.pickPending = nil
+    self:_replace(PAGE.MOVE_PICK, {
+      operation = "level_up_pick",
+      slot = levelUp.slot,
+      returnPage = levelUp.returnPage,
+      pickerRequest = {
+        context = "replace_machine",
+        protected = protectedRows(self._mons, self._assets.monCatalog, self._assets.itemCatalog, levelUp.slot),
+        prospectiveMove = assert(levelUp.pending, "learning questions name the pending move"),
+      },
+    })
+    return
+  end
   local replacement = levelUp.replacement
   if replacement ~= nil then
     levelUp.replacement = nil
@@ -1877,15 +1916,11 @@ function PartyMenuFlow:_routeLevelUpIntent(intent)
   local move = assert(levelUp.pending, "answers resolve the pending move")
   if asking == "learn" then
     if intent.choice == "yes" then
-      self:_replace(PAGE.MOVE_PICK, {
-        operation = "level_up_pick",
-        slot = levelUp.slot,
-        returnPage = levelUp.returnPage,
-        pickerRequest = {
-          context = "replace_machine",
-          protected = protectedRows(self._mons, self._assets.monCatalog, self._assets.itemCatalog, levelUp.slot),
-          prospectiveMove = move,
-        },
+      levelUp.pickPending = true
+      self:_completeParty({
+        kind = "changed",
+        message = { templateKey = "forgetMove" },
+        continues = true,
       })
       return
     end
@@ -1938,13 +1973,13 @@ end
 
 -- Computes the retail TM/HM target stamps (party_context_menu.c
 -- DrawPartyMonsList_UseTMHM) for one machine: known moves stamp LEARNED,
--- incompatible sets (including eggs, which the input layer already
--- refuses) stamp UNABLE, and every other occupied slot stamps ABLE,
--- full sets included. Read-only through the pure teaching planner, so a
--- spent machine still stamps the reopened target behind its beats.
+-- incompatible sets (including eggs) stamp UNABLE, and every other
+-- occupied slot stamps ABLE, full sets included. Read-only through
+-- the pure teaching planner, so a spent machine still stamps the
+-- reopened target behind its beats.
 ---@param itemKey string
 ---@return table<integer, string>
-function PartyMenuFlow:_teachCompat(itemKey)
+function PartyMenuFlow:_compatStamp(itemKey)
   local catalogs = { items = self._assets.itemCatalog, mons = self._assets.monCatalog }
   local context = { location = self._mons:currentMapSection() }
   local markers = {}
@@ -1965,6 +2000,38 @@ function PartyMenuFlow:_teachCompat(itemKey)
         )
         markers[slot] = "able"
       end
+    end
+  end
+  return markers
+end
+
+-- Whether the item is an evolution stone: a deferred party use whose
+-- reason is evolution (handled by _routeUse's evolution branch).
+---@param itemKey string
+---@return boolean
+function PartyMenuFlow:_isStoneUse(itemKey)
+  local definition = self._assets.itemCatalog:item(itemKey)
+  local partyUse = definition.partyUse
+  return type(partyUse) == "table" and partyUse.kind == "deferred" and partyUse.reason == "evolution"
+end
+
+-- Computes the retail evolution-stone target stamps
+-- (party_context_menu.c DrawPartyMonsList_UseEvoStone): eggs and mons
+-- the stone cannot evolve stamp UNABLE, every other occupied slot
+-- stamps ABLE. Read-only through the pure evolution predicate the
+-- item planner shares, so the stamps survive reopened targets.
+---@param itemKey string
+---@return table<integer, string>
+function PartyMenuFlow:_stoneCompatStamp(itemKey)
+  local catalog = self._assets.monCatalog
+  local markers = {}
+  for slot = 0, self._mons:partyCount() - 1 do
+    local mon = self._mons:partyMon(slot)
+    if mon.isEgg == true then
+      markers[slot] = "evoUnable"
+    else
+      local trigger = { trigger = { kind = "item", item = itemKey } }
+      markers[slot] = Evolution.check(mon, trigger, catalog) ~= nil and "evoAble" or "evoUnable"
     end
   end
   return markers
@@ -2036,7 +2103,7 @@ function PartyMenuFlow:_routeTeach(intent, continuation, itemKey)
   self._closingBeats = {}
   local completion
   if decision.kind ~= "ready" then
-    completion = self:_teachCompletion({ kind = decision.kind }, slot, itemKey)
+    completion = self:_teachCompletion(decision, slot, itemKey)
   else
     local outcome = self._partyActions:commit(request)
     if outcome.kind ~= "changed" then
@@ -2057,6 +2124,8 @@ function PartyMenuFlow:_routeTargetContinue()
   local continuation = assert(self._continuation, "target dialogues resolve their captured item")
   if not self:_continuationCurrent(continuation) then
     self._teachAsk = nil
+    self._teachPickPending = nil
+    self._teachCommit = nil
     self._closingBeats = nil
     self:_rewind(continuation)
     return
@@ -2067,6 +2136,30 @@ function PartyMenuFlow:_routeTargetContinue()
     assert(type(completion) == "table", "queued beats complete as records")
     completion.kind = "changed"
     completion.continues = true
+    self:_completeParty(completion)
+    return
+  end
+  if self._teachPickPending == true then
+    -- The forget prompt (msg 60) was acknowledged: retail exits to the
+    -- Summary picker only after printing it.
+    self._teachPickPending = nil
+    assert(continuation.operation == "teach_pick", "a pending teach pick resumes the picker")
+    self:_replace(PAGE.MOVE_PICK, continuation)
+    return
+  end
+  local teachCommit = self._teachCommit
+  if teachCommit ~= nil then
+    -- The forgotten message was acknowledged: retail applies the move
+    -- only now (Subtask_TMHMLearnMove), then prints the learned copy.
+    self._teachCommit = nil
+    local outcome = self._partyActions:commit(teachCommit.request)
+    if outcome.kind ~= "changed" then
+      self:_rewind(continuation)
+      return
+    end
+    local completion = self:_teachCompletion(outcome, teachCommit.slot, teachCommit.itemKey)
+    completion.continues = true
+    self._closingBeats = {}
     self:_completeParty(completion)
     return
   end
@@ -2109,7 +2202,10 @@ function PartyMenuFlow:_routeTeachAnswer(intent)
   local itemKey = assert(ask.itemKey, "teach questions capture their machine")
   if ask.phase == "learn" then
     if intent.choice == "yes" then
+      -- Retail prints msg 60 ("which move to forget") and waits for it
+      -- before exiting to the picker (TMHMPromptForgetMove).
       self._teachAsk = nil
+      self._teachPickPending = true
       continuation.operation = "teach_pick"
       continuation.slot = slot
       continuation.pickerRequest = {
@@ -2117,7 +2213,7 @@ function PartyMenuFlow:_routeTeachAnswer(intent)
         protected = protectedRows(self._mons, self._assets.monCatalog, self._assets.itemCatalog, slot),
         prospectiveMove = self:_teachingMove(itemKey),
       }
-      self:_replace(PAGE.MOVE_PICK, continuation)
+      self:_completeParty({ kind = "changed", message = { templateKey = "forgetMove" }, continues = true })
       return
     end
     ask.phase = "stop"
@@ -2167,6 +2263,35 @@ function PartyMenuFlow:_resolveMovePick(result)
     item = itemKey,
     moveSlot = moveSlot,
   }
+  if operation == "teach_pick" then
+    -- Retail prints the forgotten message (msg 61) before applying the
+    -- replacement (TMHMDoLearnMove, then Subtask_TMHMLearnMove): hold
+    -- the commit until that beat is acknowledged in _routeTargetContinue.
+    local catalog = self._assets.monCatalog
+    local forgottenName = assert(
+      catalog:move(assert(forgottenKey, "replacements name their forgotten move")).name,
+      "the mon catalog names its moves"
+    )
+    local displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog())
+    self._teachCommit = { request = request, slot = slot, itemKey = itemKey }
+    self._teachPickPending = nil
+    self._closingBeats = {
+      {
+        kind = "changed",
+        message = { templateKey = "forgotMove", displayName = displayName, moveNames = { forgottenName } },
+      },
+    }
+    self:_replace(PAGE.PARTY_ITEM_TARGET, {
+      root = continuation.root,
+      returnPage = assert(continuation.returnPage, "continuations name their return page"),
+      operation = "use",
+      itemKey = itemKey,
+      partyRevision = self._mons:partyRevision(),
+      bagRevision = self._bag:revision(),
+      resumeSlot = slot,
+    })
+    return
+  end
   local outcome = self._partyActions:commit(request)
   if outcome.kind ~= "changed" then
     self:_rewind(continuation)
@@ -2190,29 +2315,7 @@ function PartyMenuFlow:_resolveMovePick(result)
     })
     return
   end
-  local catalog = self._assets.monCatalog
-  local newName = assert(catalog:move(self:_teachingMove(itemKey)).name, "the mon catalog names its moves")
-  local forgottenName = assert(
-    catalog:move(assert(forgottenKey, "replacements name their forgotten move")).name,
-    "the mon catalog names its moves"
-  )
-  local displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog())
-  self._closingBeats = {
-    {
-      kind = "changed",
-      message = { templateKey = "forgotMove", displayName = displayName, moveNames = { forgottenName } },
-    },
-    { kind = "changed", message = { templateKey = "learned", displayName = displayName, moveNames = { newName } } },
-  }
-  self:_replace(PAGE.PARTY_ITEM_TARGET, {
-    root = continuation.root,
-    returnPage = assert(continuation.returnPage, "continuations name their return page"),
-    operation = "use",
-    itemKey = itemKey,
-    partyRevision = self._mons:partyRevision(),
-    bagRevision = self._bag:revision(),
-    resumeSlot = slot,
-  })
+  error("move picks resolve PP restores after teaching held its commit", 0)
 end
 
 -- Routes a party browse intent: summary opens read-only, give without an
@@ -2401,6 +2504,8 @@ function PartyMenuFlow:_routeSummaryResult(result)
       itemKey = assert(continuation.itemKey, "teaching picks capture their machine"),
       phase = "stop",
     }
+    self._teachPickPending = nil
+    self._teachCommit = nil
     self._closingBeats = nil
     continuation.operation = "use"
     continuation.pickerRequest = nil
@@ -2422,7 +2527,8 @@ function PartyMenuFlow:_routeIntent(intent)
     return
   end
   if
-    (intent.kind == "continue" or intent.kind == "answer") and (self._teachAsk ~= nil or self._closingBeats ~= nil)
+    (intent.kind == "continue" or intent.kind == "answer")
+    and (self._teachAsk ~= nil or self._closingBeats ~= nil or self._teachPickPending == true)
   then
     if intent.kind == "answer" then
       self:_routeTeachAnswer(intent)
@@ -2824,6 +2930,8 @@ function PartyMenuFlow:dispose()
   self._terminalChildStatus = nil
   self._levelUp = nil
   self._teachAsk = nil
+  self._teachPickPending = nil
+  self._teachCommit = nil
   self._closingBeats = nil
   if child ~= nil then
     child:dispose()

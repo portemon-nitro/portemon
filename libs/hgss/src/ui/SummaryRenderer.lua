@@ -1130,7 +1130,7 @@ end
 ---@param tick integer non-negative animation tick
 local function drawMoveCursors(scope, status, tick)
   local nested = isMovePanelPhase(status.phase)
-  local picking = status.mode == "move_pick" and status.phase == "root"
+  local picking = status.mode == "move_pick" and (status.phase == "root" or status.phase == "picker_confirm")
   if not nested and not picking then
     return
   end
@@ -1337,11 +1337,31 @@ local function drawMoveDetailMon(scope, facts)
   end
 end
 
+-- The move row the detail readout follows: in the picker the fifth
+-- cursor position resolves to the prospective move being learned.
+---@param status table<string, unknown>
+---@param facts table<string, unknown>
+---@param moves table[]
+---@return table<string, unknown>?
+local function pointedMoveRow(status, facts, moves)
+  local cursor = status.moveSlot or 0
+  if status.mode == "move_pick" and cursor >= SummaryRenderer.MOVE_ROWS then
+    return facts.prospectiveMove
+  end
+  local row = moves[cursor + 1]
+  if row ~= nil and row.kind == "move" then
+    return row
+  end
+  return nil
+end
+
 -- The BATTLE MOVES sub pane: four move rows keep their windows; the
--- picker preview prints the pointed move in the prospective row. The
+-- picker prints the move being learned in the prospective row. The
 -- selected row opens its detail backing with the static labels, power
 -- and accuracy values, and the move description; the generated warning
--- replaces the description when an HM move is held.
+-- replaces the description when an HM move is held. The picker keeps
+-- the same readout live behind its cursor, and the forget-confirm
+-- state replaces the description with the forget label.
 ---@param scope SummaryRenderer.DrawScope
 ---@param status table<string, unknown>
 ---@param facts table<string, unknown>
@@ -1354,16 +1374,19 @@ local function drawMoves(scope, status, facts, tick)
     local move = assert(moves[row + 1], "move rows stay addressable")
     drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "moveRow" .. row), move.kind == "move" and move or nil)
   end
-  if status.mode == "move_pick" then
-    local pointed = moves[(status.moveSlot or 0) + 1]
-    if pointed ~= nil and pointed.kind == "move" then
-      drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "prospectiveRow"), pointed)
-    end
+  local picking = status.mode == "move_pick"
+  local confirming = picking and status.phase == "picker_confirm"
+  if picking and facts.prospectiveMove ~= nil then
+    drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "prospectiveRow"), facts.prospectiveMove)
   end
   -- The panel's background scrolls in and out with the slide; its text,
-  -- tab, and sprites exist only while it rests open.
+  -- tab, and sprites exist only while it rests open. The picker holds
+  -- the readout open behind its cursor at the terminal offset.
   local sliding = status.phase == "move_opening" or status.phase == "move_closing"
-  local detailOpen = status.phase == "move_detail" or status.phase == "move_arming" or status.phase == "move_reorder"
+  local detailOpen = status.phase == "move_detail"
+    or status.phase == "move_arming"
+    or status.phase == "move_reorder"
+    or picking
   if sliding or detailOpen then
     drawDetailBacking(scope, status, "moveDetail")
   end
@@ -1372,8 +1395,15 @@ local function drawMoves(scope, status, facts, tick)
     drawFixedLabel(scope, "categoryLabel", "categoryLabel")
     drawFixedLabel(scope, "powerLabel", "powerLabel")
     drawFixedLabel(scope, "accuracyLabel", "accuracyLabel")
-    local selected = moves[(status.moveSlot or 0) + 1]
-    if selected ~= nil and selected.kind == "move" then
+    local selected = pointedMoveRow(status, facts, moves)
+    if confirming then
+      drawWindowLine(
+        scope,
+        groupWindow(manifest, "skills", "sub", "detailDescription"),
+        labelText(manifest, "forgetButton"),
+        "left"
+      )
+    elseif selected ~= nil then
       drawDetailValue(
         scope,
         groupWindow(manifest, "skills", "sub", "detailPower"),
@@ -1395,16 +1425,18 @@ local function drawMoves(scope, status, facts, tick)
       drawMoveIcon(scope, "types", move.type, { x = icons.moveRowX, y = icons.moveRowBaseY + row * icons.moveRowStep })
     end
   end
-  if status.mode == "move_pick" then
-    local pointed = moves[(status.moveSlot or 0) + 1]
-    if pointed ~= nil and pointed.kind == "move" then
-      drawMoveIcon(scope, "types", pointed.type, icons.prospective)
-    end
+  if picking and facts.prospectiveMove ~= nil and not confirming then
+    drawMoveIcon(
+      scope,
+      "types",
+      assert(facts.prospectiveMove.type, "prospective moves carry a type"),
+      icons.prospective
+    )
   end
   if detailOpen then
-    local selected = moves[(status.moveSlot or 0) + 1]
-    if selected ~= nil and selected.kind == "move" then
-      drawMoveIcon(scope, "categories", selected.category, icons.category)
+    local selected = pointedMoveRow(status, facts, moves)
+    if selected ~= nil then
+      drawMoveIcon(scope, "categories", assert(selected.category, "moves carry a category"), icons.category)
     end
     drawMoveDetailMon(scope, facts)
   end

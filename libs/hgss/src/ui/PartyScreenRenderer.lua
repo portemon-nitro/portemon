@@ -783,9 +783,9 @@ end
 -- Draws one occupied slot's text row: the display name in the ordinary
 -- role at the name origin, the gender mark in its role at the fixed
 -- generated origin, the level for healthy non-eggs, and either the
--- machine-teaching stamp (retail party_context_menu.c
--- DrawPartyMonsList_UseTMHM prints ABLE!/UNABLE!/LEARNED where the HP
--- fields sit) or the fixed HP fields for non-egg slots. The status
+-- target compat stamp (retail party_context_menu.c prints
+-- ABLE!/UNABLE!/LEARNED where the HP fields sit in the TM/HM and
+-- evolution-stone targets) or the fixed HP fields for non-egg slots. The status
 -- sprite travels with the sprite pass below, never inside this
 -- panel-clipped row.
 ---@param record table<string, unknown>
@@ -810,6 +810,9 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
   end
   local status = assert(record.status, "occupied slots carry a status")
   local isEgg = record.isEgg == true
+  -- Retail's level printer (party_context_menu.c
+  -- PartyMenu_PrintMonLevelOnWindow) draws the level only for a healthy
+  -- non-egg, in the TM/HM target as in browse; the stamp never lifts it.
   if status == "ok" and not isEgg then
     local levelRect = assert(panel.text.level, "party panels carry the level subrect")
     self:_drawLevel(
@@ -817,9 +820,9 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
       { x = levelRect.x + dx, y = levelRect.y, width = levelRect.width, height = levelRect.height }
     )
   end
-  local teachCompat = record.teachCompat
-  if teachCompat ~= nil then
-    self:_drawTeachCompat(teachCompat, panel, dx, ordinary)
+  local compatStamp = record.compatStamp
+  if compatStamp ~= nil then
+    self:_drawCompatStamp(compatStamp, panel, dx, ordinary)
     return
   end
   if not isEgg then
@@ -838,23 +841,26 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
   end
 end
 
--- Draws one machine-teaching stamp centered in the generated compat
--- rectangle: the manifest's ABLE!/UNABLE!/LEARNED labels for the closed
--- able/unable/learned set.
----@param teachCompat string the closed stamp marker
+-- Draws one compat stamp centered in the generated compat rectangle:
+-- machine stamps use the ABLE!/UNABLE!/LEARNED labels, evolution-stone
+-- stamps the ABLE!/UNABLE! pair (retail msg_0300_00161/00162).
+---@param compatStamp string the closed stamp marker
 ---@param panel table<string, unknown>
 ---@param dx number horizontal swap offset applied to every panel coordinate
 ---@param ordinary table<string, unknown> the ordinary text role
-function PartyScreenRenderer:_drawTeachCompat(teachCompat, panel, dx, ordinary)
+function PartyScreenRenderer:_drawCompatStamp(compatStamp, panel, dx, ordinary)
   local labels = assert(self._manifest.text.labels, "party text carries labels")
-  local key = teachCompat == "able" and "compatAltAble"
-    or (teachCompat == "unable" and "compatAltUnable" or "compatAltLearned")
-  assert(
-    teachCompat == "able" or teachCompat == "unable" or teachCompat == "learned",
-    "teaching stamps stay in the closed able/unable/learned set"
-  )
-  local stamp = assert(labels[key], "party text carries teaching labels")
-  assert(type(stamp) == "string", "teaching stamps render as text")
+  local keyByStamp = {
+    able = "compatAltAble",
+    unable = "compatAltUnable",
+    learned = "compatAltLearned",
+    evoAble = "compatAble",
+    evoUnable = "compatUnable",
+  }
+  local key = keyByStamp[compatStamp]
+  assert(key ~= nil, "compat stamps stay in the closed able/unable/learned/evo set")
+  local stamp = assert(labels[key], "party text carries compat labels")
+  assert(type(stamp) == "string", "compat stamps render as text")
   local compatRect = assert(panel.compat, "party panels carry the compat subrect")
   local width = self._text:textWidth(stamp)
   self:_paletteText(stamp, compatRect.x + dx + math.floor((compatRect.width - width) / 2), compatRect.y, ordinary)

@@ -24,6 +24,7 @@ local SummaryScreenInterface = require("game.hgss.src.field.SummaryScreenInterfa
 ---@field _subjectPort SummarySubjectPort?
 ---@field _manifest table<string, unknown> the validated summary family
 ---@field _contextSource fun(): table<string, unknown> explicit read-only display context per refresh
+---@field _request table<string, unknown>? the picker request for move_pick mode
 ---@field _readNavigation fun(): table<string, unknown>? read-only navigation sample
 ---@field _acquirePreparation fun(): table<string, unknown> per-open lease factory
 ---@field _effect (fun(sequence: string))? the production semantic sound boundary
@@ -189,6 +190,7 @@ function SummaryScreenState.new(opts)
     _subjectPort = subjectPort,
     _manifest = manifest,
     _contextSource = contextSource,
+    _request = opts.request,
     _readNavigation = readNavigation,
     _acquirePreparation = acquirePreparation,
     _effect = opts.effect,
@@ -215,7 +217,19 @@ function SummaryScreenState.new(opts)
   self._lease = lease
   local wrapper = self
   local projection = SummaryModel.newProjection(modelService(wrapper), function()
-    return wrapper._contextSource()
+    local context = wrapper._contextSource()
+    local request = wrapper._request
+    if request ~= nil and request.prospectiveMove ~= nil then
+      -- The picker request owns the prospective move; the projection
+      -- reads it from the per-refresh context without owning it.
+      local copy = {}
+      for key, value in pairs(context) do
+        copy[key] = value
+      end
+      copy.prospectiveMove = request.prospectiveMove
+      return copy
+    end
+    return context
   end, manifest)
   local function refreshModel(slot)
     return projection.refresh(slot)
