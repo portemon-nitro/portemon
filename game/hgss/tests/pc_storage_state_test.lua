@@ -23,6 +23,7 @@ local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
 local BoxNamingState = require("game.hgss.src.pc.BoxNamingState")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
@@ -88,6 +89,50 @@ local function rawPointerDrag(state, fromRect, toRect, pointerId)
     { type = "pointer_move", pointerId = pointerId, x = toX, y = toY },
     { type = "pointer_up", pointerId = pointerId, x = toX, y = toY },
   })
+end
+
+-- Admitted-plan queries replacing the retired duplicate hit arrays:
+-- descriptors come from the live session's resting token.
+local function planTarget(state, id)
+  return MenuSurface.targetById(state._session:plan().content.menuPlan, id)
+end
+
+local function touchableCount(state, prefix)
+  local count = 0
+  for _, target in ipairs(MenuSurface.targets(state._session:plan().content.menuPlan)) do
+    if target.touchable and target.id:sub(1, #prefix) == prefix then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+local function hostPointForLogical(state, x, y)
+  local plan = state._session:plan()
+  for _, pane in ipairs(plan.panes) do
+    if pane.interactive and pane.placement ~= nil then
+      local hx, hy = LayoutGeometry.logicalToHost(pane.placement, x, y)
+      if hx ~= nil then
+        return hx, hy
+      end
+    end
+  end
+  error("Storage logical point has no placed pane")
+end
+
+local function touchDownAt(state, rect, pointerId)
+  local x, y = hostPointForRect(state, rect)
+  state:updateFixed({ { type = "pointer_down", pointerId = pointerId, x = x, y = y } })
+end
+
+local function touchMoveToRect(state, rect, pointerId)
+  local x, y = hostPointForRect(state, rect)
+  state:updateFixed({ { type = "pointer_move", pointerId = pointerId, x = x, y = y } })
+end
+
+local function touchUpAt(state, rect, pointerId)
+  local x, y = hostPointForRect(state, rect)
+  state:updateFixed({ { type = "pointer_up", pointerId = pointerId, x = x, y = y } })
 end
 
 local function setActiveBox(mons, box)
@@ -349,13 +394,13 @@ function T.retail_lists_follow_each_mode_and_context()
 
   -- Deposit mode hit-tests only the party tray until a deposit asks where.
   local deposit = PcStorageState.new(openOptions(mons, 0, "wide"))
-  Assert.equal(#deposit._session:plan().content.hitRegions.boxSlots, 0, "deposit mode has no box touch targets")
+  Assert.equal(touchableCount(deposit, "box:"), 0, "deposit mode has no box touch targets")
   deposit:updateFixed({ boxTap(4) })
   Assert.deepEqual(deposit:status().focus, { domain = "party", slot = 0 }, "a box tap in deposit mode is ignored")
   deposit:updateFixed({ { type = "confirm" } })
   Assert.deepEqual(deposit:status().menu.actions, { "deposit", "summary", "markings", "release" })
   deposit:updateFixed({ { type = "confirm" } })
-  Assert.equal(#deposit._session:plan().content.hitRegions.boxSlots, 0, "the deposit selector replaces the box grid")
+  Assert.equal(touchableCount(deposit, "box:"), 0, "the deposit selector replaces the box grid")
   Assert.equal(assert(deposit:_view().boxTray).mode, "deposit", "a deposit opens the source box selector")
   deposit:dispose()
 
@@ -453,8 +498,13 @@ function T.retail_lists_follow_each_mode_and_context()
   -- The title plate opens the Wallpaper / Name pair.
   local title = PcStorageState.new(openOptions(mons, 1, "wide"))
   local plan = title._session:plan()
-  local event = plan.mapInput({ type = "pointer_down", x = 84, y = 28 }, title:_view(), plan)
-  Assert.deepEqual(event, { type = "box_title" })
+  local event = plan.mapInput({ type = "pointer_down", pointerId = "title-tap", x = 84, y = 28 }, title:_view(), plan)
+  Assert.equal(event.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, 84, 28).action.event,
+    { type = "box_title" },
+    "the title plate raises its own event"
+  )
   title:updateFixed({ event })
   Assert.deepEqual(title:status().menu.actions, { "wallpaper", "boxName" })
   title:dispose()
@@ -465,11 +515,16 @@ function T.exit_prompts_leave_only_on_the_retail_answers()
   local state = PcStorageState.new(openOptions(mons, 1, "wide"))
   local plan = state._session:plan()
   local function tap(x, y)
-    return plan.mapInput({ type = "pointer_down", x = x, y = y }, state:_view(), plan)
+    return plan.mapInput({ type = "pointer_down", pointerId = "tap", x = x, y = y }, state:_view(), plan)
   end
   -- RETURN asks "Exit the Box?"; Yes leaves, No stays.
   local event = tap(224, 180)
-  Assert.deepEqual(event, { type = "return" }, "the RETURN button raises its own event")
+  Assert.equal(event.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, 224, 180).action.event,
+    { type = "return" },
+    "the RETURN button raises its own event"
+  )
   state:updateFixed({ event })
   Assert.equal(state:_view().message.id, 11, "RETURN asks to exit")
   Assert.isTrue(state:_view().message.yesNo)
@@ -510,12 +565,12 @@ function T.party_tray_follows_each_mode()
   local move = PcStorageState.new(openOptions(mons, 2, "wide"))
   Assert.equal(move:_view().tray, "closed", "Move starts with the tray closed")
   local plan = move._session:plan()
-  Assert.equal(#plan.content.hitRegions.partySlots, 0, "a closed tray has no party touch targets")
+  Assert.equal(touchableCount(move, "party:"), 0, "a closed tray has no party touch targets")
   move:updateFixed({ { type = "storage_target", target = { kind = "party", slot = 0 } } })
   Assert.equal(move:status().focus.domain, "box", "the default box focus is untouched by an ignored tap")
   move:updateFixed({ { type = "party" } })
   Assert.equal(move:_view().tray, "left", "the PARTY button opens the tray at the left")
-  Assert.equal(#move._session:plan().content.hitRegions.partySlots, 6)
+  Assert.equal(touchableCount(move, "party:"), 6)
   move:updateFixed({ { type = "tray_close" } })
   Assert.equal(move:_view().tray, "closed", "EXIT closes the tray")
   move:updateFixed({ { type = "party" }, { type = "cancel" } })
@@ -693,7 +748,7 @@ function T.occupied_box_to_party_swap_renders_both_real_mon_visuals_during_fligh
   }
   local function drawFrame()
     local frame = renderer:stepAnimation(view)
-    renderer:drawPane(view, { icons = iconProvider }, "touch", placement, frame)
+    renderer:drawPane(view, { icons = iconProvider }, "touch", placement, frame, view.menuPlan)
     return frame
   end
   local function drewIcon(iconKey, firstDraw)
@@ -908,8 +963,8 @@ function T.raw_pointer_selects_a_storage_target_through_the_state_owner()
   }, { boxUpdates = { { box = 0, slot = 4, mon = boxed } } }))
   change.publish()
   local state = PcStorageState.new(openOptions(mons, 1, "nativeLike"))
-  local target = assert(state._session:plan().content.hitRegions.boxSlots[5])
-  local x, y = hostPointForRect(state, target.rect)
+  local target = assert(planTarget(state, "box:0:4"))
+  local x, y = hostPointForRect(state, target.hitRect)
   local ok, failure = pcall(function()
     state:updateFixed({
       { type = "pointer_down", pointerId = "storage-target", x = x, y = y },
@@ -991,8 +1046,8 @@ function T.nested_child_receives_the_original_raw_pointer_batch()
   end
   local state = PcStorageState.new(options)
   state:updateFixed({ { type = "action", action = "summary" } })
-  local hit = assert(state._session:plan().content.hitRegions.boxSlots[1])
-  local x, y = hostPointForRect(state, hit.rect)
+  local hit = assert(planTarget(state, "box:0:0"))
+  local x, y = hostPointForRect(state, hit.hitRect)
   local raw = { type = "pointer_down", pointerId = "summary-touch", x = x, y = y }
   state:updateFixed({ raw })
   Assert.deepEqual(received, { raw }, "the child owns the raw host event and its coordinates")
@@ -1033,8 +1088,8 @@ end
 function T.storage_pointer_capture_cancellation_drops_release_and_reaches_child()
   local mons = monService()
   local state = PcStorageState.new(openOptions(mons, 1, "nativeLike"))
-  local target = assert(state._session:plan().content.hitRegions.boxSlots[3])
-  local x, y = hostPointForRect(state, target.rect)
+  local target = assert(planTarget(state, "box:0:2"))
+  local x, y = hostPointForRect(state, target.hitRect)
   state:updateFixed({ { type = "pointer_down", pointerId = "storage-touch", x = x, y = y } })
   Assert.deepEqual(state:status().focus, { domain = "box", slot = 2 })
   state:cancelPointerCapture()
@@ -1288,9 +1343,8 @@ function T.active_markings_editor_masks_box_slot_pointer_input()
 
   local state = PcStorageState.new(openOptions(mons, 1, "wide"))
   state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } } })
-  local browsePlan = state._session:plan()
-  local boxSlot = assert(browsePlan.content.hitRegions.boxSlots[8])
-  local x, y = hostPointForRect(state, boxSlot.rect)
+  local boxSlot = assert(planTarget(state, "box:0:7"))
+  local x, y = hostPointForRect(state, boxSlot.hitRect)
   state:updateFixed({ { type = "action", action = "markings" } })
 
   local before = state:status()
@@ -1388,11 +1442,14 @@ function T.markings_and_wallpaper_edit_as_local_source_phases()
   local markingPlan = state._session:plan()
   Assert.equal(#markingPlan.content.hitRegions.editorChoices, 6)
   Assert.deepEqual(markingPlan.content.hitRegions.editorChoices[1].rect, { x = 188, y = 60, width = 16, height = 16 })
-  Assert.deepEqual(
-    markingPlan.mapInput({ type = "pointer_down", x = 189, y = 61 }, state:_view(), markingPlan),
-    { type = "marking_choice", id = 0 },
-    "the source marking tile and its pointer target share one plan"
+  local markingTap = markingPlan.mapInput(
+    { type = "pointer_down", pointerId = "marking-tap", x = 189, y = 61 },
+    state:_view(),
+    markingPlan
   )
+  Assert.equal(markingTap.type, "marking_choice", "the source marking tile and its pointer target share one plan")
+  Assert.equal(markingTap.id, 0)
+  Assert.equal(markingTap.menuPlan, markingPlan.content.menuPlan, "the editor press carries its admission token")
   rawPointerAt(state, markingPlan.content.hitRegions.editorChoices[2].rect, "marking-choice")
   Assert.equal(state:status().editor.mask, 7, "raw pointer input toggles a local marking choice")
   state:updateFixed({ { type = "submit" } })
@@ -1404,23 +1461,17 @@ function T.markings_and_wallpaper_edit_as_local_source_phases()
   Assert.equal(state:status().editor.kind, "wallpaper")
   local plan = state._session:plan()
   Assert.equal(#plan.content.hitRegions.editorChoices, 8, "four swatches, two page arrows, confirm and Cancel")
-  local tap = plan.mapInput({ type = "pointer_down", x = 105, y = 35 }, state:_view(), plan)
-  Assert.deepEqual(tap, { type = "wallpaper_choice", id = 1 }, "pointer and draw plans share wallpaper geometry")
-  Assert.deepEqual(
-    plan.mapInput({ type = "pointer_down", x = 240, y = 35 }, state:_view(), plan),
-    { type = "wallpaper_page", delta = 1 },
-    "the right arrow pages forward"
-  )
-  Assert.deepEqual(
-    plan.mapInput({ type = "pointer_down", x = 200, y = 130 }, state:_view(), plan),
-    { type = "submit" },
-    "the confirm button submits"
-  )
-  Assert.deepEqual(
-    plan.mapInput({ type = "pointer_down", x = 200, y = 180 }, state:_view(), plan),
-    { type = "cancel" },
-    "the Cancel button cancels"
-  )
+  local tap = plan.mapInput({ type = "pointer_down", pointerId = "wallpaper-tap", x = 105, y = 35 }, state:_view(), plan)
+  Assert.equal(tap.type, "wallpaper_choice", "pointer and draw plans share wallpaper geometry")
+  Assert.equal(tap.id, 1)
+  Assert.equal(tap.menuPlan, plan.content.menuPlan, "the editor press carries its admission token")
+  local pageTap = plan.mapInput({ type = "pointer_down", pointerId = "page-tap", x = 240, y = 35 }, state:_view(), plan)
+  Assert.equal(pageTap.type, "wallpaper_page", "the right arrow pages forward")
+  Assert.equal(pageTap.delta, 1)
+  local submitTap = plan.mapInput({ type = "pointer_down", pointerId = "submit-tap", x = 200, y = 130 }, state:_view(), plan)
+  Assert.equal(submitTap.type, "submit", "the confirm button submits")
+  local cancelTap = plan.mapInput({ type = "pointer_down", pointerId = "cancel-tap", x = 200, y = 180 }, state:_view(), plan)
+  Assert.equal(cancelTap.type, "cancel", "the Cancel button cancels")
   rawPointerAt(state, plan.content.hitRegions.editorChoices[2].rect, "wallpaper-choice")
   Assert.equal(state:status().editor.selected, 1, "raw pointer input selects a local wallpaper choice")
   state:updateFixed({ { type = "wallpaper_choice", id = 16 } })
@@ -2155,10 +2206,10 @@ function T.state_changes_publish_once_while_idle_ticks_reuse_the_layout()
       builds = builds + 1
       return buildView(self)
     end
-    local resolve = state._session.resolve
-    state._session.resolve = function(self, measurement, view)
+    local prepare = state._session.prepare
+    state._session.prepare = function(self, measurement, view)
       resolves = resolves + 1
-      return resolve(self, measurement, view)
+      return prepare(self, measurement, view)
     end
     state:updateFixed({ { type = "storage_target", target = { kind = "box", slot = 3 } } })
     Assert.equal(builds, 1, configuration .. ": a focus tick maps against the pre-input layout and publishes once")
@@ -2241,8 +2292,8 @@ function T.state_changes_publish_once_while_idle_ticks_reuse_the_layout()
       "cancel restores the withdraw list"
     )
     Assert.equal(mons:boxMon(0, 3).markings, beforeMarkings, "cancel discards the editor draft")
-    local hit = assert(state._session:plan().content.hitRegions.boxSlots[1])
-    local x, y = hostPointForRect(state, hit.rect)
+    local hit = assert(planTarget(state, "box:0:0"))
+    local x, y = hostPointForRect(state, hit.hitRect)
     state:updateFixed({ { type = "pointer_down", pointerId = "republish-touch", x = x, y = y } })
     Assert.deepEqual(state:status().focus, { domain = "box", slot = 0 })
     state:cancelPointerCapture()
@@ -3182,8 +3233,8 @@ function T.retained_parent_plan_reflows_to_the_current_display_without_moving_in
 
   -- A held press keeps its existing cancellation rule: the stale release
   -- is dropped and never activates another target.
-  local held = assert(state._session:plan().content.hitRegions.boxSlots[3])
-  local x, y = hostPointForRect(state, held.rect)
+  local held = assert(planTarget(state, "box:0:2"))
+  local x, y = hostPointForRect(state, held.hitRect)
   state:updateFixed({ { type = "pointer_down", pointerId = "held-press", x = x, y = y } })
   Assert.deepEqual(state:status().focus, { domain = "box", slot = 2 })
   current = measurement("wide")
@@ -3195,8 +3246,8 @@ function T.retained_parent_plan_reflows_to_the_current_display_without_moving_in
 
   -- Fresh presses in the current topology still map through the live
   -- session to the correct target.
-  local fresh = assert(state._session:plan().content.hitRegions.boxSlots[6])
-  local fx, fy = hostPointForRect(state, fresh.rect)
+  local fresh = assert(planTarget(state, "box:0:5"))
+  local fx, fy = hostPointForRect(state, fresh.hitRect)
   state:updateFixed({
     { type = "pointer_down", pointerId = "fresh-press", x = fx, y = fy },
     { type = "pointer_up", pointerId = "fresh-press", x = fx, y = fy },
@@ -3321,7 +3372,7 @@ function T.rejected_parent_reflow_keeps_the_last_valid_plan_and_recovers()
   options.manifest = manifest
   local StorageInterface = require("game.hgss.src.pc.StorageInterface")
   local base = StorageInterface.defaults(manifest)
-  local gate = { throwFor = nil }
+  local gate = { throwFor = nil, tamperToken = false }
   options.overrides = {}
   for _, case in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
     local baseline = base[case]
@@ -3329,7 +3380,13 @@ function T.rejected_parent_reflow_keeps_the_last_valid_plan_and_recovers()
       if gate.throwFor ~= nil and view == gate.throwFor then
         error("admitted reflow rejected", 0)
       end
-      return baseline(context, view)
+      local plan = baseline(context, view)
+      if gate.tamperToken == "drop" then
+        plan.content.menuPlan = nil
+      elseif gate.tamperToken then
+        plan.content.menuPlan = "bogus-token"
+      end
+      return plan
     end
   end
   local current = measurement("wide")
@@ -3345,6 +3402,8 @@ function T.rejected_parent_reflow_keeps_the_last_valid_plan_and_recovers()
   -- Desired state advances so only the retained parent hits the rejected
   -- override; the live session keeps resolving normally.
   state:updateFixed({ { type = "navigate", direction = "down" } })
+  local livePlan = state._session:plan()
+  local liveToken = assert(livePlan.content.menuPlan, "the live session carries its resting token")
   gate.throwFor = admittedView
   current = measurement("tall")
   local published, failure = pcall(function()
@@ -3356,6 +3415,8 @@ function T.rejected_parent_reflow_keeps_the_last_valid_plan_and_recovers()
     "the failure carries the reflow cause"
   )
   Assert.isTrue(state:presentationPlan(false) == widePlan, "the failed reflow keeps the last valid plan")
+  Assert.equal(state._session:plan(), livePlan, "the rejected fallback never advances the live plan")
+  Assert.equal(state._session:plan().content.menuPlan, liveToken, "the live resting token survives the rejection")
   gate.throwFor = nil
   local recovered = state:status()
   Assert.isTrue(recovered.admittedParentView == admittedView, "the failed reflow never replaces the admitted view")
@@ -3367,6 +3428,42 @@ function T.rejected_parent_reflow_keeps_the_last_valid_plan_and_recovers()
   local plan = assert(state:presentationPlan(false), "recovery publishes a parent plan")
   Assert.equal(#plan.panes, #expected.panes, "recovery keeps the current pane count")
   Assert.equal(plan.inputKey, expected.inputKey, "recovery keeps the current input key")
+  local recoveredPlan = assert(state:presentationPlan(false))
+  local recoveredLive = state._session:plan()
+  -- A candidate whose menu token is not the view's exact resting
+  -- token is rejected whole: neither the live plan nor the retained
+  -- parent advances, and the next valid candidate recovers both.
+  gate.tamperToken = true
+  current = measurement("wide")
+  local tamperedPublished, tamperFailure = pcall(function()
+    return state:status()
+  end)
+  Assert.isFalse(tamperedPublished, "a mismatched menu token rejects instead of publishing")
+  Assert.equal(state._session:plan(), recoveredLive, "the tampered candidate never advances the live plan")
+  Assert.equal(state:presentationPlan(false), recoveredPlan, "the tampered candidate keeps the retained parent")
+  gate.tamperToken = false
+  state:status()
+  Assert.isTrue(state._session:plan().content.menuPlan ~= nil, "recovery republishes a genuine resting token")
+  -- A pane-bearing candidate that drops its token entirely is
+  -- rejected the same way: only an inactive no-pane candidate may
+  -- carry none.
+  local genuineLive = state._session:plan()
+  local genuineParent = state:presentationPlan(false)
+  gate.tamperToken = "drop"
+  current = measurement("tall")
+  local droppedPublished, dropFailure = pcall(function()
+    return state:status()
+  end)
+  Assert.isFalse(droppedPublished, "an active candidate without its resting token rejects instead of publishing")
+  Assert.isTrue(
+    tostring(dropFailure):find("exact resting menu plan", 1, true) ~= nil,
+    "the failure names the missing resting token"
+  )
+  Assert.equal(state._session:plan(), genuineLive, "the tokenless candidate never advances the live plan")
+  Assert.equal(state:presentationPlan(false), genuineParent, "the tokenless candidate keeps the retained parent")
+  gate.tamperToken = false
+  state:status()
+  Assert.isTrue(state._session:plan().content.menuPlan ~= nil, "recovery republishes a genuine resting token")
   state:dispose()
   state:dispose()
 end
@@ -3682,7 +3779,7 @@ function T.box_tray_closure_restores_box_input_and_modal_owns_deposit_input()
   local plan = move._session:plan()
   Assert.equal(move:_view().tray, "closed")
   Assert.equal(move:_view().cursor.layout, "move")
-  Assert.equal(#plan.content.hitRegions.boxSlots, 30)
+  Assert.equal(touchableCount(move, "box:"), 30)
   move:dispose()
 
   local depositMons = monService()
@@ -3696,8 +3793,8 @@ function T.box_tray_closure_restores_box_input_and_modal_owns_deposit_input()
   deposit:updateFixed({ { type = "confirm" } })
   deposit:updateFixed({ { type = "confirm" } })
   plan = deposit._session:plan()
-  Assert.equal(#plan.content.hitRegions.partySlots, 0, "the deposit selector exclusively owns pointer input")
-  Assert.isNil(plan.mapInput({ type = "pointer_down", pointerId = "underlay", x = 32, y = 106 }, deposit:_view(), plan))
+  Assert.equal(touchableCount(deposit, "party:"), 0, "the deposit selector exclusively owns pointer input")
+  Assert.isNil(MenuSurface.hitTest(plan.content.menuPlan, 32, 106), "the party underlay admits no press beneath the selector")
   deposit:dispose()
 end
 
@@ -3721,15 +3818,16 @@ function T.held_move_touch_on_occupied_destination_drops_the_held_source()
   state:updateFixed({ { type = "confirm" } })
   Assert.isTrue(state:status().carry.holding, "MOVE holds the selected source before pointer input")
   local plan = state._session:plan()
-  local hit = assert(plan.content.hitRegions.boxSlots[2])
+  local hit = assert(planTarget(state, "box:0:1"))
   local touch = plan.mapInput(
-    { type = "pointer_down", pointerId = "destination", x = hit.rect.x + 1, y = hit.rect.y + 1 },
+    { type = "pointer_down", pointerId = "destination", x = hit.hitRect.x + 1, y = hit.hitRect.y + 1 },
     state:_view(),
     plan
   )
+  local destX, destY = hostPointForRect(state, hit.hitRect)
   state:updateFixed({
     touch,
-    { type = "pointer_up", pointerId = "destination", x = hit.rect.x + 1, y = hit.rect.y + 1 },
+    { type = "pointer_up", pointerId = "destination", x = destX, y = destY },
   })
   Assert.equal(mons:boxMon(0, 1).personality, first.personality, "the held source is dropped onto the occupied target")
   Assert.equal(mons:boxMon(0, 0).personality, second.personality, "the occupied target swaps into the source")
@@ -3751,7 +3849,7 @@ function T.held_move_pointer_drops_on_empty_slots_and_box_thumbnails()
     { type = "confirm" },
   })
   local plan = state._session:plan()
-  local empty = assert(plan.content.hitRegions.boxSlots[3]).rect
+  local empty = assert(planTarget(state, "box:0:2")).hitRect
   local mapped = assert(
     plan.mapInput({ type = "pointer_down", pointerId = "empty", x = empty.x + 1, y = empty.y + 1 }, state:_view(), plan)
   )
@@ -3767,12 +3865,7 @@ function T.held_move_pointer_drops_on_empty_slots_and_box_thumbnails()
   })
   Assert.notNil(state:status().carry, "tray confirm picks the dropped mon back up")
   plan = state._session:plan()
-  local thumbnail = assert(plan.content.hitRegions.controls[1]).rect
-  for _, control in ipairs(plan.content.hitRegions.controls) do
-    if control.target.type == "box_tray_select" and control.target.column == 1 then
-      thumbnail = control.rect
-    end
-  end
+  local thumbnail = assert(planTarget(state, "tray_box:1")).hitRect
   mapped = assert(
     plan.mapInput(
       { type = "pointer_down", pointerId = "thumbnail", x = thumbnail.x + 1, y = thumbnail.y + 1 },
@@ -3807,7 +3900,7 @@ function T.item_menu_pointer_touch_starts_a_drag_from_the_touched_mon()
   local state = PcStorageState.new(openOptions(mons, 3, "wide"))
   state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } }, { type = "confirm" } })
   local plan = state._session:plan()
-  local hit = assert(plan.content.hitRegions.boxSlots[2]).rect
+  local hit = assert(planTarget(state, "box:0:1")).hitRect
   rawPointerAt(state, hit, "item-target")
   Assert.equal(mons:boxMon(0, 0).heldItem, "POTION", "tapping another mon does not swap its item")
   Assert.equal(mons:boxMon(0, 1).heldItem, "SITRUS_BERRY", "the touched mon retains its item")
@@ -3815,8 +3908,8 @@ function T.item_menu_pointer_touch_starts_a_drag_from_the_touched_mon()
   plan = state._session:plan()
   rawPointerDrag(
     state,
-    assert(plan.content.hitRegions.boxSlots[2]).rect,
-    assert(plan.content.hitRegions.boxSlots[1]).rect,
+    assert(planTarget(state, "box:0:1")).hitRect,
+    assert(planTarget(state, "box:0:0")).hitRect,
     "item-drag"
   )
   Assert.equal(mons:boxMon(0, 0).heldItem, "SITRUS_BERRY", "a later drag starts from touched mon B")
@@ -3847,24 +3940,32 @@ function T.hidden_box_controls_and_held_summary_match_visible_controls()
   local state = PcStorageState.new(options)
   state:updateFixed({ { type = "box_tab" } })
   local plan = state._session:plan()
-  local hiddenArrow = plan.mapInput({ type = "pointer_down", x = 163, y = 27 }, state:_view(), plan)
-  Assert.isNil(hiddenArrow, "hidden title and arrow gaps do not accept input")
+  Assert.isNil(
+    MenuSurface.hitTest(plan.content.menuPlan, 163, 27),
+    "hidden title and arrow gaps do not accept input"
+  )
   state:updateFixed({ { type = "box_tray_cancel" } })
   state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
   state:updateFixed({ { type = "confirm" } })
   state:updateFixed({ { type = "confirm" } })
   plan = state._session:plan()
   local summary
-  for _, control in ipairs(plan.content.hitRegions.controls) do
-    if control.target.type == "action" and control.target.action == "summary" then
+  for _, control in ipairs(MenuSurface.targets(plan.content.menuPlan)) do
+    if
+      control.action.kind == "command"
+      and control.action.event.type == "action"
+      and control.action.event.action == "summary"
+    then
       summary = control
     end
   end
   Assert.notNil(summary, "the held mon has a visible Summary shortcut")
-  local mapped = assert(
-    plan.mapInput({ type = "pointer_down", x = summary.rect.x + 1, y = summary.rect.y + 1 }, state:_view(), plan)
-  )
-  Assert.equal(mapped.action, "summary")
+  local mapped = assert(plan.mapInput(
+    { type = "pointer_down", pointerId = "summary-touch", x = summary.hitRect.x + 1, y = summary.hitRect.y + 1 },
+    state:_view(),
+    plan
+  ))
+  Assert.equal(mapped.type, "storage_pointer_down")
   state:updateFixed({ mapped })
   Assert.equal(state:status().childKind, "summary", "the visible plate opens Summary while holding")
   state:updateFixed({})
@@ -3905,12 +4006,16 @@ function T.held_move_summary_stays_bound_to_the_carried_mon_after_hovering()
   state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
   local plan = state._session:plan()
   local button
-  for _, control in ipairs(plan.content.hitRegions.controls) do
-    if control.target.type == "action" and control.target.action == "summary" then
+  for _, control in ipairs(MenuSurface.targets(plan.content.menuPlan)) do
+    if
+      control.action.kind == "command"
+      and control.action.event.type == "action"
+      and control.action.event.action == "summary"
+    then
       button = control
     end
   end
-  local rect = assert(button).rect
+  local rect = assert(button).hitRect
   local mapped = assert(
     plan.mapInput(
       { type = "pointer_down", pointerId = "summary-held", x = rect.x + 1, y = rect.y + 1 },
@@ -3939,12 +4044,12 @@ function T.held_move_disables_box_tray_paging_by_pointer_and_navigation()
   })
   local plan = state._session:plan()
   local mapped
-  for _, control in ipairs(plan.content.hitRegions.controls) do
-    if control.target.type == "box_tray_page" then
+  for _, control in ipairs(MenuSurface.targets(plan.content.menuPlan)) do
+    if control.action.kind == "command" and control.action.event.type == "box_tray_page" then
       mapped = control
     end
   end
-  Assert.isNil(mapped, "held Move omits tray page arrow hit regions")
+  Assert.isNil(mapped, "held Move omits tray page press admission")
   Assert.isFalse(state._grid:_isEnabled(43), "held Move disables the previous-page navigation node")
   Assert.isFalse(state._grid:_isEnabled(44), "held Move disables the next-page navigation node")
   local before = state:_view().boxTray.trayBox
@@ -4167,35 +4272,49 @@ local function storePartyMon(mons, partySlot, box, slot, heldItem)
   change.publish()
 end
 
-local function dragFrom(slot, pointerId)
+-- Raw host pointer events for one stylus drag: the logical cell
+-- centre mapped through the state's placed pane, exactly as the
+-- session inverts a physical press.
+local function dragFrom(state, slot, pointerId)
   local x, y = boxCenter(slot)
-  return { type = "storage_touch", target = { kind = "box", box = 0, slot = slot }, x = x, y = y, pointerId = pointerId }
+  local hx, hy = hostPointForLogical(state, x, y)
+  return { type = "pointer_down", pointerId = pointerId, x = hx, y = hy }
+end
+
+local function dragMoveTo(state, x, y, pointerId)
+  local hx, hy = hostPointForLogical(state, x, y)
+  return { type = "pointer_move", pointerId = pointerId, x = hx, y = hy }
+end
+
+local function dragReleaseAt(state, x, y, pointerId)
+  local hx, hy = hostPointForLogical(state, x, y)
+  return { type = "pointer_up", pointerId = pointerId, x = hx, y = hy }
 end
 
 function T.stylus_drag_moves_a_box_mon_and_releasing_on_its_cell_opens_the_list()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   Assert.equal(state:status().phase, "carry", "touching an occupied box cell picks the mon up immediately")
   Assert.notNil(state:status().visualView.drag, "the drag publishes its stylus position")
   Assert.equal(state:status().visualView.drag.kind, "mon")
 
   local toX, toY = boxCenter(7)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
   Assert.deepEqual(
     { state:status().visualView.drag.x, state:status().visualView.drag.y },
     { toX, toY },
     "the drag follows the stylus"
   )
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
   Assert.notNil(mons:boxMon(0, 7), "the drop cell holds the mon")
   Assert.isNil(state:status().carry, "the drop ends the carry")
 
-  state:updateFixed({ dragFrom(7, "pen-2") })
+  state:updateFixed({ dragFrom(state, 7, "pen-2") })
   local x, y = boxCenter(7)
-  state:updateFixed({ { type = "storage_drag_release", x = x, y = y, pointerId = "pen-2" } })
+  state:updateFixed({ dragReleaseAt(state, x, y, "pen-2") })
   Assert.equal(state:status().phase, "menu", "releasing on the source cell opens the action list")
   Assert.deepEqual(state:status().menu.actions, { "move", "summary", "heldItems", "markings", "release" })
   Assert.deepEqual(state:status().focus, { domain = "box", slot = 7 })
@@ -4211,10 +4330,10 @@ function T.stylus_drag_cancelled_by_source_replacement_commits_nothing()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   Assert.equal(state:status().phase, "carry", "setup picks the source mon up")
   local toX, toY = boxCenter(7)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
   local factory = CatalogFixture.makeFactory(0x2468ACE0, mons:catalog())
   local replacement = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
   local change = assert(mons:preparePcChanges({
@@ -4222,7 +4341,7 @@ function T.stylus_drag_cancelled_by_source_replacement_commits_nothing()
     boxRevision = mons:boxRevision(),
   }, { boxUpdates = { { box = 0, slot = 4, mon = replacement } } }))
   change.publish()
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.isNil(mons:boxMon(0, 7), "the cancelled drag drops nothing")
   local source = assert(mons:boxMon(0, 4), "the replacement occupant stays in the source cell")
   Assert.equal(source.species, "EEVEE")
@@ -4234,7 +4353,7 @@ end
 function T.stylus_touch_on_an_empty_cell_never_picks_anything_up()
   local mons = monService()
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
-  state:updateFixed({ dragFrom(9, "pen") })
+  state:updateFixed({ dragFrom(state, 9, "pen") })
   Assert.isNil(state:status().carry)
   Assert.deepEqual(state:status().focus, { domain = "box", slot = 9 })
   state:dispose()
@@ -4245,19 +4364,16 @@ function T.stylus_deposit_drag_lowers_the_party_panel_and_drops_into_the_box()
   addPartyMon(mons, 0x1234)
   local state = PcStorageState.new(openOptions(mons, 0, "wide"))
   local rect = PcStorageGeometry.partySlotRect(0, "left")
-  local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
-  state:updateFixed({
-    { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" },
-  })
+  touchDownAt(state, rect, "pen")
   Assert.equal(state:_view().tray, "left", "the deposit drag keeps the party panel up on its cell")
   Assert.equal(state:_view().message.window, "W40", "a party drag prints the source hint strip")
   Assert.equal(state:_view().message.id, 36, "a deposit with room in the box prints Place it in the Box!")
 
   local toX, toY = boxCenter(5)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
   Assert.equal(state:_view().tray, "left", "lowering keeps the panel logically open")
   Assert.isTrue(state:_view().partyPanelLowered, "leaving the party panel lowers it")
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.notNil(mons:boxMon(0, 5), "the party mon lands in the dropped-on box cell")
   Assert.equal(mons:partyCount(), 1, "the deposit removes one party member")
   Assert.isTrue(
@@ -4271,12 +4387,12 @@ function T.stylus_withdraw_drag_raises_the_right_panel_and_withdraws()
   local mons = monService()
   storePartyMon(mons, 0, 0, 6)
   local state = PcStorageState.new(openOptions(mons, 1, "wide"))
-  state:updateFixed({ dragFrom(6, "pen") })
+  state:updateFixed({ dragFrom(state, 6, "pen") })
   Assert.equal(state:_view().message.id, 37, "a withdraw with room in the party prints its hint")
   local x, y = partyDropCenter(2, "right")
-  state:updateFixed({ { type = "storage_drag_move", x = x, y = y, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, x, y, "pen") })
   Assert.equal(state:_view().tray, "right", "leaving the cell raises the right party panel")
-  state:updateFixed({ { type = "storage_drag_release", x = x, y = y, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, x, y, "pen") })
   Assert.isNil(mons:boxMon(0, 6), "the withdrawn mon leaves the box")
   Assert.equal(mons:partyCount(), 2, "the withdrawn mon joins the party")
   for _ = 1, 9 do
@@ -4285,8 +4401,8 @@ function T.stylus_withdraw_drag_raises_the_right_panel_and_withdraws()
   Assert.equal(state:_view().transferSide, "right", "fixed updates without a draw do not retire the transfer panel")
   local transferView = state:_view()
   local function hasBoxTitle()
-    for _, control in ipairs(state._session:plan().content.hitRegions.controls) do
-      if control.target.type == "box_title" then
+    for _, control in ipairs(MenuSurface.targets(state._session:plan().content.menuPlan)) do
+      if control.action.kind == "command" and control.action.event.type == "box_title" then
         return true
       end
     end
@@ -4310,23 +4426,23 @@ function T.stylus_item_drag_swaps_held_items_and_releases_back_on_the_source()
   }, { boxUpdates = { { box = 0, slot = 7, mon = other } } }))
   change.publish()
   local state = PcStorageState.new(openOptions(mons, 3, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   Assert.equal(state:status().phase, "carry")
   Assert.equal(state:status().visualView.drag.kind, "items", "item mode lifts the held item")
   Assert.equal(state:_view().message.id, 60, "a non-Mail item prints the give hint")
   local toX, toY = boxCenter(7)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.equal(mons:boxMon(0, 4).heldItem, "NONE", "the source mon gives its item up")
   Assert.equal(mons:boxMon(0, 7).heldItem, "POTION", "the destination mon takes the item")
   Assert.isNil(state:status().menu, "an item drop never opens the action list")
 
   -- Releasing a lifted item back on its own mon returns it without a message.
   local back = PcStorageState.new(openOptions(mons, 3, "wide"))
-  back:updateFixed({ dragFrom(7, "pen-2") })
+  back:updateFixed({ dragFrom(back, 7, "pen-2") })
   Assert.equal(back:status().phase, "carry", "the mon now holding the item lifts it")
   local x, y = boxCenter(7)
-  back:updateFixed({ { type = "storage_drag_release", x = x, y = y, pointerId = "pen-2" } })
+  back:updateFixed({ dragReleaseAt(back, x, y, "pen-2") })
   Assert.isNil(back:status().carry)
   Assert.isNil(back:status().menu)
   Assert.equal(mons:boxMon(0, 7).heldItem, "POTION", "dropping the item back changes nothing")
@@ -4338,9 +4454,9 @@ function T.stylus_drag_cancel_restores_the_source_without_committing()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   local toX, toY = boxCenter(9)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
   state:updateFixed({ { type = "pointer_cancel", pointerId = "pen" } })
   Assert.isNil(state:status().carry)
   Assert.isNil(state:status().visualView.drag)
@@ -4353,7 +4469,7 @@ function T.stylus_tap_on_a_mon_without_an_item_opens_the_give_list()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 3, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   Assert.equal(state:status().phase, "menu", "an item-less mon opens the GIVE/BAG list on touch")
   Assert.deepEqual(state:status().menu.actions, { "giveItem" })
   Assert.isNil(state:status().carry)
@@ -4364,12 +4480,12 @@ function T.real_stylus_drag_moves_a_box_mon_through_the_session_pointer_capture(
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 2, "nativeLike"))
-  local source = assert(state._session:plan().content.hitRegions.boxSlots[5])
-  local fromX, fromY = hostPointForRect(state, source.rect)
+  local source = assert(planTarget(state, "box:0:4"))
+  local fromX, fromY = hostPointForRect(state, source.hitRect)
   state:updateFixed({ { type = "pointer_down", pointerId = "stylus", x = fromX, y = fromY } })
   Assert.equal(state:status().phase, "carry", "the captured pointer press starts the drag")
-  local destination = assert(state._session:plan().content.hitRegions.boxSlots[8])
-  local toX, toY = hostPointForRect(state, destination.rect)
+  local destination = assert(planTarget(state, "box:0:7"))
+  local toX, toY = hostPointForRect(state, destination.hitRect)
   state:updateFixed({ { type = "pointer_move", pointerId = "stylus", x = toX, y = toY } })
   state:updateFixed({ { type = "pointer_up", pointerId = "stylus", x = toX, y = toY } })
   Assert.isNil(mons:boxMon(0, 4), "the pointer release commits the drop")
@@ -4469,9 +4585,7 @@ function T.drag_hints_follow_the_source_guards()
   local rect = PcStorageGeometry.partySlotRect(0, "left")
   local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
   local guarded = PcStorageState.new(openOptions(mons, 0, "wide"))
-  guarded:updateFixed({
-    { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "p" },
-  })
+  touchDownAt(guarded, rect, "p")
   Assert.equal(guarded:_view().message.id, 58, "a last usable party mon prints its warning hint")
   guarded:dispose()
 
@@ -4481,9 +4595,7 @@ function T.drag_hints_follow_the_source_guards()
   end
   local withdraw = PcStorageState.new(openOptions(full, 1, "wide"))
   storePartyMon(full, 0, 0, 4)
-  withdraw:updateFixed({
-    { type = "storage_touch", target = { kind = "box", box = 0, slot = 4 }, x = 0, y = 0, pointerId = "p" },
-  })
+  touchDownAt(withdraw, PcStorageGeometry.boxSlotRect(4), "p")
   Assert.equal(withdraw:_view().message.id, 39, "a full party prints the party-full hint")
   withdraw:dispose()
 end
@@ -4494,21 +4606,12 @@ function T.stylus_tray_drag_drops_a_box_mon_onto_a_thumbnail_and_returns_to_the_
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
   state:updateFixed({ { type = "box_tab" } })
   Assert.equal(assert(state:_view().boxTray).mode, "box", "the Move tray opens")
-  local fromX, fromY = boxCenter(4)
-  state:updateFixed({
-    {
-      type = "storage_touch",
-      target = { kind = "box", box = 0, slot = 4 },
-      x = fromX,
-      y = fromY,
-      pointerId = "pen",
-    },
-  })
+  touchDownAt(state, PcStorageGeometry.boxSlotRect(4), "pen")
   Assert.equal(state:status().phase, "carry", "the tray keeps the box grid draggable")
   local rect = PcStorageGeometry.trayDropRect(2, false)
   local toX, toY = rect.x + rect.width / 2, rect.y + rect.height / 2
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.notNil(mons:boxMon(2, 0), "the drop lands in the thumbnail's box")
   Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
   local returnedView, returnedPlan = state:_view(), state._session:plan()
@@ -4519,8 +4622,8 @@ function T.stylus_tray_drag_drops_a_box_mon_onto_a_thumbnail_and_returns_to_the_
   )
   Assert.equal(returnedView.tray, "right", "the right panel stays open after the drop")
   Assert.equal(returnedView.cursor.layout, "tray", "the tray layout keeps input")
-  Assert.equal(#returnedPlan.content.hitRegions.boxSlots, 30, "the box grid stays live behind the strip")
-  Assert.equal(#returnedPlan.content.hitRegions.partySlots, 6, "the open party panel keeps its touch targets")
+  Assert.equal(touchableCount(state, "box:"), 30, "the box grid stays live behind the strip")
+  Assert.equal(touchableCount(state, "party:"), 6, "the open party panel keeps its touch targets")
 
   state:dispose()
 
@@ -4530,16 +4633,8 @@ function T.stylus_tray_drag_drops_a_box_mon_onto_a_thumbnail_and_returns_to_the_
   local back = PcStorageState.new(openOptions(held, 2, "wide"))
   back:updateFixed({ { type = "box_tab" } })
   local bx, by = boxCenter(4)
-  back:updateFixed({
-    {
-      type = "storage_touch",
-      target = { kind = "box", box = 0, slot = 4 },
-      x = bx,
-      y = by,
-      pointerId = "pen",
-    },
-  })
-  back:updateFixed({ { type = "storage_drag_release", x = bx, y = by, pointerId = "pen" } })
+  touchDownAt(back, PcStorageGeometry.boxSlotRect(4), "pen")
+  back:updateFixed({ dragReleaseAt(back, bx, by, "pen") })
   Assert.equal(assert(back:_view().boxTray).mode, "box", "a drop-back keeps the tray open")
   Assert.notNil(held:boxMon(0, 4), "the mon stays in its cell")
   Assert.isNil(back:status().carry)
@@ -4553,8 +4648,12 @@ function T.mapped_party_touch_owns_the_hit_area_over_the_box_grid()
   state:updateFixed({ { type = "party" } })
   local plan = state._session:plan()
   local mapped = plan.mapInput({ type = "pointer_down", pointerId = "touch", x = 32, y = 58 }, state:_view(), plan)
-  Assert.equal(mapped.type, "storage_touch")
-  Assert.deepEqual(mapped.target, { kind = "party", slot = 0 })
+  Assert.equal(mapped.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, 32, 58).action.address,
+    { kind = "party", slot = 0 },
+    "the party panel owns the overlap above the box grid"
+  )
   state:updateFixed({ mapped })
   Assert.deepEqual(state:status().carry.source, { kind = "party", slot = 0 })
   state:dispose()
@@ -4571,26 +4670,32 @@ function T.move_box_tray_keeps_box_and_right_party_targets_mapped()
   })
   local view, plan = state:_view(), state._session:plan()
   Assert.equal(view.tray, "right", "the box-side tray raises the right party panel")
-  Assert.equal(#plan.content.hitRegions.boxSlots, 30)
-  Assert.equal(#plan.content.hitRegions.partySlots, 6)
-  local hit = assert(plan.content.hitRegions.boxSlots[5])
+  Assert.equal(touchableCount(state, "box:"), 30)
+  Assert.equal(touchableCount(state, "party:"), 6)
+  local hit = assert(planTarget(state, "box:0:4"))
   local mapped = plan.mapInput({
     type = "pointer_down",
     pointerId = "touch",
-    x = hit.rect.x + hit.rect.width / 2,
-    y = hit.rect.y + hit.rect.height / 2,
+    x = hit.hitRect.x + hit.hitRect.width / 2,
+    y = hit.hitRect.y + hit.hitRect.height / 2,
   }, view, plan)
-  Assert.equal(mapped.type, "storage_touch")
-  Assert.deepEqual(mapped.target, { kind = "box", slot = 4 })
-  local partyHit = assert(plan.content.hitRegions.partySlots[1])
+  Assert.equal(mapped.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, hit.hitRect.x + 2, hit.hitRect.y + 2).action.address,
+    { kind = "box", box = 0, slot = 4 }
+  )
+  local partyHit = assert(planTarget(state, "party:0"))
   local mappedParty = plan.mapInput({
     type = "pointer_down",
     pointerId = "touch-party",
-    x = partyHit.rect.x + partyHit.rect.width / 2,
-    y = partyHit.rect.y + partyHit.rect.height / 2,
+    x = partyHit.hitRect.x + partyHit.hitRect.width / 2,
+    y = partyHit.hitRect.y + partyHit.hitRect.height / 2,
   }, view, plan)
-  Assert.equal(mappedParty.type, "storage_touch")
-  Assert.deepEqual(mappedParty.target, { kind = "party", slot = 0 })
+  Assert.equal(mappedParty.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, partyHit.hitRect.x + 2, partyHit.hitRect.y + 2).action.address,
+    { kind = "party", slot = 0 }
+  )
   state:updateFixed({ { type = "cancel" } })
   Assert.isNil(state:status().carry)
   Assert.equal(state:_view().tray, "right", "cancel keeps the box-side party panel up")
@@ -4630,32 +4735,14 @@ function T.deposit_selector_cancel_restores_the_party_action_address()
 end
 
 function T.refused_pointer_drop_clears_drag_and_returns_the_source()
-  local MenuSurface = require("libs.ui.src.MenuSurface")
-  -- Press admission is the published plan's source press rect (the
-  -- same admission StorageInterface applies to real touches), so the
-  -- synthetic touches below start at its centre.
-  local function partyPressPoint(state)
-    local plan = assert(state:_view().menuPlan, "setup publishes the slice plan")
-    local target = assert(MenuSurface.targetById(plan, "party:0"), "setup party slot is admitted")
-    local rect = assert(target.hitRect, "setup party slot is touch-admitted")
-    return rect.x + rect.width / 2, rect.y + rect.height / 2
-  end
   local mons = monService()
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
   state:updateFixed({ { type = "party" } })
-  local pressX, pressY = partyPressPoint(state)
-  state:updateFixed({
-    {
-      type = "storage_touch",
-      target = { kind = "party", slot = 0 },
-      pointerId = "pen",
-      x = pressX,
-      y = pressY,
-    },
-  })
+  local pressRect = assert(planTarget(state, "party:0")).hitRect
+  touchDownAt(state, pressRect, "pen")
   Assert.notNil(state:status().visualView.drag)
   local x, y = boxCenter(0)
-  state:updateFixed({ { type = "storage_drag_release", pointerId = "pen", x = x, y = y } })
+  state:updateFixed({ dragReleaseAt(state, x, y, "pen") })
   Assert.isNil(state:status().carry)
   Assert.isNil(state:status().visualView.drag)
   Assert.isNil(state._hint)
@@ -4665,16 +4752,8 @@ function T.refused_pointer_drop_clears_drag_and_returns_the_source()
 
   local cancelled = PcStorageState.new(openOptions(mons, 2, "wide"))
   cancelled:updateFixed({ { type = "party" } })
-  local cancelX, cancelY = partyPressPoint(cancelled)
-  cancelled:updateFixed({
-    {
-      type = "storage_touch",
-      target = { kind = "party", slot = 0 },
-      pointerId = "pen-cancel",
-      x = cancelX,
-      y = cancelY,
-    },
-  })
+  local cancelRect = assert(planTarget(cancelled, "party:0")).hitRect
+  touchDownAt(cancelled, cancelRect, "pen-cancel")
   cancelled:updateFixed({ { type = "cancel" } })
   Assert.isNil(cancelled:status().carry)
   Assert.isNil(cancelled:status().visualView.drag)
@@ -4779,11 +4858,11 @@ function T.drag_positions_snap_to_the_pixel_grid()
   local state = PcStorageState.new(openOptions(mons, 0, "wide"))
   local rect = PcStorageGeometry.partySlotRect(0, "left")
   local x, y = rect.x + rect.width / 2 + 0.5, rect.y + rect.height / 2 + 0.7
-  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  touchDownAt(state, rect, "pen")
   local drag = assert(state:status().visualView.drag, "the touch starts a drag")
   Assert.equal(drag.x, math.floor(x), "the touch point floors")
   Assert.equal(drag.y, math.floor(y), "the touch point floors")
-  state:updateFixed({ { type = "storage_drag_move", x = x + 10.9, y = y + 20.2, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, x + 10.9, y + 20.2, "pen") })
   drag = assert(state:status().visualView.drag, "the drag follows the stylus")
   Assert.equal(drag.x, math.floor(x + 10.9), "drag moves floor")
   Assert.equal(drag.y, math.floor(y + 20.2), "drag moves floor")
@@ -5009,8 +5088,13 @@ function T.box_menu_title_touch_and_thumbnail_confirm_follow_the_source()
   state:updateFixed({ { type = "box_title" } })
   Assert.equal(state._grid:layoutName(), "boxMenu", "the title opens the box menu")
   local plan = state._session:plan()
-  local mapped = plan.mapInput({ type = "pointer_down", x = 200, y = 80 }, state:_view(), plan)
-  Assert.deepEqual(mapped, { type = "box_menu_title" }, "the CHANGE BOX title is touchable")
+  local mapped = plan.mapInput({ type = "pointer_down", pointerId = "title-touch", x = 200, y = 80 }, state:_view(), plan)
+  Assert.equal(mapped.type, "storage_pointer_down")
+  Assert.deepEqual(
+    MenuSurface.hitTest(plan.content.menuPlan, 200, 80).action.event,
+    { type = "box_menu_title" },
+    "the CHANGE BOX title is touchable"
+  )
   state:updateFixed({ assert(mapped) })
   Assert.equal(state._grid:index(), 8, "the title touch lands on the title")
   -- A on the current box's thumbnail moves to the title with DECIDE.
@@ -5334,9 +5418,9 @@ function T.tap_release_on_the_same_party_cell_reopens_its_list()
   state:updateFixed({ { type = "party" } })
   local rect = PcStorageGeometry.partySlotRect(0, "left")
   local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
-  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  touchDownAt(state, rect, "pen")
   Assert.equal(state:status().phase, "carry", "touching the party mon starts its drag")
-  state:updateFixed({ { type = "storage_drag_release", x = x, y = y, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, x, y, "pen") })
   Assert.equal(state:status().phase, "menu", "releasing on the source cell slides the menu in")
   Assert.deepEqual(
     state:status().menu.actions,
@@ -5355,10 +5439,10 @@ function T.stylus_drop_in_browse_opens_the_move_list()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
-  state:updateFixed({ dragFrom(4, "pen") })
+  state:updateFixed({ dragFrom(state, 4, "pen") })
   local toX, toY = boxCenter(7)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
   Assert.notNil(mons:boxMon(0, 7), "the drop cell holds the mon")
   Assert.equal(state:status().phase, "menu", "the drop slides the move list in")
@@ -5380,15 +5464,15 @@ function T.party_drag_lowering_latches_until_the_drop()
   local state = PcStorageState.new(openOptions(mons, 0, "wide"))
   local rect = PcStorageGeometry.partySlotRect(0, "left")
   local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
-  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  touchDownAt(state, rect, "pen")
   Assert.equal(state:_view().tray, "left")
   local toX, toY = boxCenter(5)
-  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
   Assert.equal(state:_view().tray, "left", "leaving the band never hides the panel")
   Assert.isTrue(state:_view().partyPanelLowered, "the panel lowers once")
-  state:updateFixed({ { type = "storage_drag_move", x = x, y = y, pointerId = "pen" } })
+  state:updateFixed({ dragMoveTo(state, x, y, "pen") })
   Assert.isTrue(state:_view().partyPanelLowered, "sliding back never raises the panel")
-  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ dragReleaseAt(state, toX, toY, "pen") })
   Assert.notNil(mons:boxMon(0, 5), "the lowered drop targets the box grid")
   state:dispose()
 end
@@ -5469,6 +5553,312 @@ function T.box_and_party_egg_slots_publish_egg_icons()
   Assert.equal(view.boxSlots[5].iconKey, expected, "the box shows the egg icon")
   Assert.isTrue(view.party[1].iconKey ~= mons:catalog():iconSelection(egg), "the egg icon differs from the species icon")
   state:dispose()
+end
+
+-- Mixed keyboard/pointer cancellation: B pressed mid-drag retires the
+-- domain carry and the shared capture together, the late release is
+-- inert, and the very next physical gesture drags cleanly. The same
+-- holds for an explicit pointer cancellation.
+-- The mon service copies records on read and on publish, so custody
+-- identity is anchored on the unique personality (and species), never
+-- on table identity.
+local function monIs(actual, expected)
+  return actual ~= nil
+    and expected ~= nil
+    and actual.personality == expected.personality
+    and actual.species == expected.species
+end
+
+local function hostPointAt(state, rect)
+  return hostPointForRect(state, rect)
+end
+
+local function rawDown(state, rect, pointerId)
+  local x, y = hostPointAt(state, rect)
+  state:updateFixed({ { type = "pointer_down", pointerId = pointerId, x = x, y = y } })
+  return x, y
+end
+
+local function rawMoveTo(state, rect, pointerId)
+  local x, y = hostPointAt(state, rect)
+  state:updateFixed({ { type = "pointer_move", pointerId = pointerId, x = x, y = y } })
+  return x, y
+end
+
+local function rawUpAt(state, rect, pointerId)
+  local x, y = hostPointAt(state, rect)
+  state:updateFixed({ { type = "pointer_up", pointerId = pointerId, x = x, y = y } })
+  return x, y
+end
+
+function T.mixed_cancel_retires_capture_and_the_next_gesture_drags()
+  local mons = monService()
+  addPartyMon(mons, 0xB0B)
+  storePartyMon(mons, 0, 0, 4)
+  storePartyMon(mons, 1, 0, 9)
+  local cues = {}
+  local options = openOptions(mons, 2, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry", "setup: the real press picks the mon up")
+  rawMoveTo(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.isNil(state:status().carry, "B puts the held mon back")
+  Assert.isNil(state:status().visualView.drag, "B clears the drag ghost")
+  Assert.isTrue(cues[#cues] == "SEQ_SE_DP_SELECT", "B keeps its source cancel cue")
+  Assert.notNil(mons:boxMon(0, 4), "the cancelled mon stays in its cell")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isNil(mons:boxMon(0, 7), "the late release after B commits nothing")
+  rawDown(state, PcStorageGeometry.boxSlotRect(9), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh press begins a new drag after B")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(11), "pen")
+  Assert.isNil(mons:boxMon(0, 9), "the fresh drag lifts its source")
+  Assert.notNil(mons:boxMon(0, 11), "the fresh drag lands exactly once")
+  rawDown(state, PcStorageGeometry.boxSlotRect(11), "pen")
+  Assert.equal(state:status().phase, "carry", "setup: the mon can be picked up again")
+  rawMoveTo(state, PcStorageGeometry.boxSlotRect(2), "pen")
+  state:updateFixed({ { type = "pointer_cancel", pointerId = "pen" } })
+  Assert.isNil(state:status().carry, "pointer cancellation drops the carry")
+  Assert.notNil(mons:boxMon(0, 11), "pointer cancellation commits nothing")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(2), "pen")
+  Assert.isNil(mons:boxMon(0, 2), "the late release after cancellation is inert")
+  rawDown(state, PcStorageGeometry.boxSlotRect(11), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh press begins after pointer cancellation")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(2), "pen")
+  Assert.notNil(mons:boxMon(0, 2), "the post-cancellation drag lands")
+  Assert.isNil(mons:boxMon(0, 11), "and lifts its source")
+  state:dispose()
+end
+
+-- Wrong-pointer edges never touch a held gesture; every matching
+-- terminal edge (commit, same-cell menu, resize) retires it exactly
+-- once and leaves the next gesture free to begin.
+function T.terminal_edges_retire_exactly_the_matching_gesture()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local current = measurement("wide")
+  local options = openOptions(mons, 2, "wide")
+  options.measureDisplay = function()
+    return current
+  end
+  local state = PcStorageState.new(options)
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry")
+  rawMoveTo(state, PcStorageGeometry.boxSlotRect(7), "other-pen")
+  Assert.equal(state:status().phase, "carry", "a wrong-pointer move keeps the drag")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "other-pen")
+  Assert.equal(state:status().phase, "carry", "a wrong-pointer release keeps the drag")
+  state:updateFixed({ { type = "pointer_cancel", pointerId = "other-pen" } })
+  Assert.equal(state:status().phase, "carry", "a wrong-pointer cancel keeps the drag")
+  Assert.notNil(mons:boxMon(0, 4), "nothing committed under the wrong pointer")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.notNil(mons:boxMon(0, 7), "the matching release commits once")
+  Assert.isNil(state:status().carry, "the commit retires the carry")
+  rawDown(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "carry")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "menu", "same-cell release opens the action list")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.equal(state:status().phase, "browse")
+  rawDown(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh drag begins after the menu terminal edge")
+  current = measurement("tall")
+  state:updateFixed({})
+  Assert.isNil(state:status().carry, "the resize retires the held drag")
+  Assert.notNil(mons:boxMon(0, 7), "the resized drag commits nothing")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(2), "pen")
+  Assert.isNil(mons:boxMon(0, 2), "the pre-resize release stays inert")
+  rawDown(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh drag begins after the resize")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(2), "pen")
+  Assert.notNil(mons:boxMon(0, 2), "the post-resize drag lands")
+  state:dispose()
+end
+
+-- A press mapped against box A must never be reinterpreted against
+-- box B when the box switches earlier in the same host batch.
+function T.stale_same_batch_press_never_rebinds_to_another_box()
+  local mons = monService()
+  local factory = CatalogFixture.makeFactory(0xA0A0, mons:catalog())
+  local inB = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 1, slot = 4, mon = inB } } })).publish()
+  storePartyMon(mons, 0, 0, 4)
+  local aMon = assert(mons:boxMon(0, 4))
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local fromX, fromY = hostPointAt(state, PcStorageGeometry.boxSlotRect(4))
+  local toX, toY = hostPointAt(state, PcStorageGeometry.boxSlotRect(7))
+  state:updateFixed({
+    { type = "box_next" },
+    { type = "pointer_down", pointerId = "pen", x = fromX, y = fromY },
+    { type = "pointer_up", pointerId = "pen", x = toX, y = toY },
+  })
+  Assert.equal(state:status().activeBox, 1, "the box navigation itself still happens")
+  Assert.isTrue(monIs(mons:boxMon(0, 4), aMon), "box A's mon is untouched by the stale press")
+  Assert.isTrue(monIs(mons:boxMon(1, 4), inB), "box B's mon is not lifted by box A's mapped press")
+  Assert.isNil(mons:boxMon(0, 7), "nothing lands in box A")
+  Assert.isNil(mons:boxMon(1, 7), "nothing lands in box B")
+  Assert.isNil(state:status().carry, "no ghost carry survives the stale press")
+  state:updateFixed({})
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh press on the published box begins")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isNil(mons:boxMon(1, 4), "the fresh drag lifts box B's source")
+  Assert.isTrue(monIs(mons:boxMon(1, 7), inB), "box B's mon lands in box B")
+  Assert.isTrue(monIs(mons:boxMon(0, 4), aMon), "box A remains untouched")
+  state:dispose()
+  local trayMons = monService()
+  storePartyMon(trayMons, 0, 0, 4)
+  local trayMon = assert(trayMons:boxMon(0, 4))
+  local trayState = PcStorageState.new(openOptions(trayMons, 2, "wide"))
+  local trayFromX, trayFromY = hostPointAt(trayState, PcStorageGeometry.boxSlotRect(4))
+  local trayToX, trayToY = hostPointAt(trayState, PcStorageGeometry.boxSlotRect(7))
+  trayState:updateFixed({
+    { type = "box_tab" },
+    { type = "pointer_down", pointerId = "pen", x = trayFromX, y = trayFromY },
+    { type = "pointer_up", pointerId = "pen", x = trayToX, y = trayToY },
+  })
+  Assert.isTrue(monIs(trayMons:boxMon(0, 4), trayMon), "the press mapped before the tray opened lifts nothing")
+  Assert.isNil(trayMons:boxMon(0, 7), "the stale press lands nothing")
+  trayState:dispose()
+end
+
+-- The frozen source (address + revision) gates every later edge: a
+-- replacement occupant or a box switch mid-hold cancels instead of
+-- committing, from either domain, and a fresh gesture then works.
+function T.frozen_source_revision_gates_commit_from_box_and_party()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry")
+  local factory = CatalogFixture.makeFactory(0xF04, mons:catalog())
+  local replacement = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 4, mon = replacement } } })).publish()
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isTrue(monIs(mons:boxMon(0, 4), replacement), "the replacement occupant stays at the source")
+  Assert.isNil(mons:boxMon(0, 7), "the stale release lands nothing")
+  Assert.isNil(state:status().carry, "no ghost carry survives the stale release")
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry", "the replacement can be picked up fresh")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isTrue(monIs(mons:boxMon(0, 7), replacement), "the fresh drag commits the replacement")
+  rawDown(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "carry")
+  local releaseX, releaseY = hostPointAt(state, PcStorageGeometry.boxSlotRect(2))
+  state:updateFixed({
+    { type = "box_next" },
+    { type = "pointer_up", pointerId = "pen", x = releaseX, y = releaseY },
+  })
+  Assert.isTrue(monIs(mons:boxMon(0, 7), replacement), "the switched-away source keeps its mon")
+  Assert.isNil(mons:boxMon(1, 2), "nothing lands across the switch")
+  Assert.isNil(state:status().carry, "the invalidated hold retires")
+  state:dispose()
+  local partyMons = monService()
+  addPartyMon(partyMons, 0x9A7)
+  local partyState = PcStorageState.new(openOptions(partyMons, 2, "wide"))
+  partyState:updateFixed({ { type = "party" } })
+  Assert.equal(partyState:_view().tray, "left")
+  rawDown(partyState, PcStorageGeometry.partySlotRect(0, "left"), "pen")
+  Assert.equal(partyState:status().phase, "carry", "setup: the party press picks up")
+  local partyFactory = CatalogFixture.makeFactory(0x9A8, partyMons:catalog())
+  local partyReplacement = partyFactory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  local fresh = assert(partyMons:preparePartyChanges(partyMons:partyRevision(), { { slot = 0, mon = partyReplacement } }))
+  fresh.publish()
+  rawUpAt(partyState, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isTrue(monIs(partyMons:partyMon(0), partyReplacement), "the replacement party mon stays")
+  Assert.isNil(partyMons:boxMon(0, 7), "the stale party release lands nothing")
+  Assert.isNil(partyState:status().carry, "no ghost party carry survives")
+  partyState:dispose()
+end
+
+-- The effective host content carries the exact resting token of the
+-- published view in every mode, and the migrated hit arrays are gone.
+function T.effective_content_carries_the_exact_resting_token()
+  for mode = 0, 3 do
+    local mons = monService()
+    local state = PcStorageState.new(openOptions(mons, mode, "wide"))
+    local view = state:_view()
+    local content = state._session:plan().content
+    Assert.notNil(view.menuPlan, "mode " .. mode .. " publishes a resting workspace token")
+    Assert.equal(content.menuPlan, view.menuPlan, "mode " .. mode .. " content carries the view's exact token")
+    Assert.isNil(content.hitRegions.boxSlots, "mode " .. mode .. " has no duplicate box hit array")
+    Assert.isNil(content.hitRegions.partySlots, "mode " .. mode .. " has no duplicate party hit array")
+    Assert.isNil(content.hitRegions.menuButtons, "mode " .. mode .. " has no duplicate menu-button array")
+    Assert.isNil(content.hitRegions.controls, "mode " .. mode .. " has no duplicate ordinary control array")
+    state:dispose()
+  end
+end
+
+-- Ordinary physical controls answer through the admitted token at
+-- their source points: bottom bar, action rows and tray thumbnails.
+function T.ordinary_controls_answer_raw_pointer_at_source_points()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local buttons = PcStorageGeometry.bottomButtons(state:_view())
+  Assert.isTrue(#buttons >= 1, "setup: the bottom bar is showing")
+  rawPointerAt(state, buttons[1].rect, "pen")
+  Assert.equal(state:_view().tray, "left", "the PARTY bottom button opens the panel by touch")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.equal(state:_view().tray, "closed", "closing the panel by keyboard restores browse")
+  rawPointerAt(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "menu", "the action list opens by touch")
+  local rows = assert(state:status().menu).actions
+  Assert.isTrue(#rows >= 1)
+  rawPointerAt(state, PcStorageGeometry.actionButtonRect(#rows, 0), "pen")
+  Assert.notNil(state:_view().boxTray, "the touched MOVE row opens the tray without picking up")
+  Assert.isNil(state:status().carry, "the MOVE row touch itself holds nothing")
+  Assert.notNil(mons:boxMon(0, 4), "the mon stays in its cell")
+  state:updateFixed({ { type = "box_tray_cancel" } })
+  Assert.equal(state:status().phase, "browse")
+  state:updateFixed({ { type = "box_tab" } })
+  Assert.notNil(state:_view().boxTray, "setup: the tray strip is open")
+  rawPointerAt(state, PcStorageGeometry.traySlotRect(3, false), "pen")
+  Assert.equal(assert(state:_view().boxTray).trayBox, 3, "the touched thumbnail selects its box")
+  state:dispose()
+end
+
+-- The accepted resting token is stable across idle ticks and
+-- drag-coordinate-only updates, and idle projection stays bounded.
+function T.resting_token_survives_idle_ticks_and_drag_motion()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local fullCaptures = 0
+  local originalSnapshot = mons.boxSnapshot
+  mons.boxSnapshot = function(self)
+    fullCaptures = fullCaptures + 1
+    return originalSnapshot(self)
+  end
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local token = assert(state._session:plan().content.menuPlan, "setup: a resting token is published")
+  state:updateFixed({})
+  state:updateFixed({})
+  Assert.equal(state._session:plan().content.menuPlan, token, "idle ticks reuse the resting token")
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry")
+  local carryingToken = assert(state._session:plan().content.menuPlan)
+  local fromX, fromY = hostPointAt(state, PcStorageGeometry.boxSlotRect(4))
+  state:updateFixed({ { type = "pointer_move", pointerId = "pen", x = fromX + 6, y = fromY + 4 } })
+  Assert.equal(
+    state._session:plan().content.menuPlan,
+    carryingToken,
+    "drag coordinates alone never rebuild the resting token"
+  )
+  state:updateFixed({ { type = "pointer_cancel", pointerId = "pen" } })
+  Assert.equal(fullCaptures, 0, "idle and drag-coordinate updates never copy whole storage")
+  state:dispose()
+  mons.boxSnapshot = originalSnapshot
 end
 
 return { tests = T }

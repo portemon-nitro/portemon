@@ -500,4 +500,42 @@ function T.tests.pick_up_dip_lowers_the_open_hand_before_lifting_the_icon()
   Assert.deepEqual(lifts, { 6, 4, 2, 0, 0, 0, 0, 0, 0 }, "the icon holds its slot while the hand descends")
 end
 
+-- The resting sample is a pure projection of one view: it names the
+-- resting cursor and panels without stepping the animator, and asking
+-- for it never advances or disturbs the live motion state.
+function T.tests.rest_frame_is_a_pure_resting_projection()
+  Assert.notNil(PcStorageAnimation.restFrame, "the animator exposes its resting projection")
+  local resting = view({ tray = "left", infoPanel = "moves", cursor = { x = 48, y = 52 } })
+  local frame = PcStorageAnimation.restFrame(resting)
+  Assert.deepEqual(frame.cursor, { x = 48, y = 52 }, "the resting cursor sits on the view anchor")
+  Assert.equal(frame.panels.partyX, 16, "the open panel rests at its side origin")
+  Assert.equal(frame.panels.partyY, 48, "the open panel rests at its visible row")
+  Assert.equal(frame.panels.movesX, 0, "the published sub-panel rests shown")
+  Assert.isFalse(frame.scrolling == true, "a resting sample never owns a scroll set")
+  Assert.isNil(frame.icons, "no resting flight overrides the resting icons")
+  Assert.deepEqual(PcStorageAnimation.restFrame(resting), frame, "the resting projection is repeatable")
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ cursor = { x = 24, y = 36 } }))
+  PcStorageAnimation.restFrame(view({ cursor = { x = 96, y = 36 } }))
+  local slid = animator:step(view({ cursor = { x = 48, y = 36 } }))
+  Assert.equal(slid.cursor.x, 30, "reading the resting projection does not step the animator")
+end
+
+-- Every sampled scroll frame (the source 23 steps, final one included)
+-- owns the complete box icon set; the settled frame after it does not.
+function T.tests.scroll_samples_own_the_box_set_until_the_settle()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ activeBox = 0, wallpaperId = 0, boxSlots = { mon(1) } }))
+  local nextBox = view({ activeBox = 1, wallpaperId = 1, boxSlots = { mon(2) } })
+  for scrollStep = 1, 23 do
+    Assert.isTrue(animator:step(nextBox).scrolling == true, "scroll step " .. scrollStep .. " owns the box set")
+  end
+  Assert.isFalse(animator:step(nextBox).scrolling == true, "the settled frame releases the box set")
+  local sparse = PcStorageAnimation.new()
+  sparse:step(view({ boxSlots = { mon(3) } }))
+  local flight = sparse:step(view({ boxSlots = { false, mon(3) } }))
+  Assert.notNil(flight.icons, "a sparse flight still reports its icons")
+  Assert.isFalse(flight.scrolling == true, "a sparse flight never claims the whole box set")
+end
+
 return T

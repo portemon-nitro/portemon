@@ -168,6 +168,29 @@ a retry before the next input. `publish(nil)` is scope retirement at
 close/dispose only, never a missing-layout fallback: a live screen
 whose candidate lacks its required token rejects instead.
 
+## Animated composition: rest plan plus sampled paint
+
+A screen with source-specific animation keeps one admitted *resting*
+plan — the token input reads and settled paint executes — and lets
+its animator sample pure per-frame facts. Each presented frame, the
+screen asks its own composition layer which paint layers that sample
+differs on and builds at most one transient paint-only plan for
+those layers (an intentionally empty replacement hides resting
+paint); unchanged layers emit from the resting plan. Paint-only
+nodes never admit input, focus, or drops, and a visual-only
+replacement never republishes the interaction. The PC Storage
+workspace is the production example: `PcStorageMenu.planFor` composes
+the resting workspace in all four modes from components that declare
+control and sprite together, `PcStorageAnimation` supplies the
+sampled frame (scroll sets, panel slide offsets, flights, release
+scale), `PcStorageMenu.paintFrame` selects the replaced layers, and
+`PcStorageRenderer` executes the chosen plan per layer through
+`MenuSurface.emit` with narrow skin adapters — no second painter, no
+per-frame control rebuild, and no generic animation runtime. A
+resting token is memoized on the facts that affect it (custody
+revisions, mode, tray/menu scope, carry existence), never on pointer
+coordinates or animation ticks.
+
 ## Example
 
 One static button row set, built per state:

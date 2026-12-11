@@ -2,6 +2,7 @@
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageActions = require("libs.hgss.src.field.PcStorageActions")
 local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
 local StorageInterface = require("game.hgss.src.pc.StorageInterface")
@@ -22,7 +23,10 @@ local Personality = require("libs.mons.src.gen4.Personality")
 ---@field _manifest table<string, unknown>
 ---@field _measureDisplay fun(): DisplayMeasurement
 ---@field _session ApplicationPresentation
----@field _menuInteraction MenuInteraction per-open Move-slice interaction (capture, destination, focus strategy)
+---@field _menuInteraction MenuInteraction per-open interaction (capture, destination, feedback) over the admitted workspace plan
+---@field _menuPrepared PcStorageMenu.Prepared per-open prepared source geometry, borrowed read-only by every view
+---@field _restKey string? the resting facts the retained resting plan was composed from
+---@field _restPlan MenuSurface.Plan? the one retained resting workspace token
 ---@field _admittedLayoutSession ApplicationPresentation?
 ---@field _publishedMeasurementSignature string?
 ---@field _admittedParentSignature string?
@@ -206,16 +210,18 @@ function StorageScreenState.new(options)
     _state = "browse",
   }, StorageScreenState)
   self:_syncPanelSide()
-  -- The Move-slice interaction: the injected custody destination
-  -- resolver is the only drop authority (the plan owns press admission;
-  -- PcStorageGeometry owns drop geometry). Navigation stays with the
-  -- retail grid, the sole cursor authority. Other modes never publish
-  -- a plan into it and keep their existing input paths.
-  local function resolveSliceDestination(x, y)
+  -- The one per-open interaction over the admitted workspace plan:
+  -- the injected custody destination resolver is the only drop
+  -- authority and press admission reads the same resting token paint
+  -- executes. Navigation stays with the retail grid, the sole cursor
+  -- authority. Source geometry is prepared once for the whole open.
+  self._menuPrepared = PcStorageMenu.prepare(manifest)
+  self._restKey, self._restPlan = nil, nil
+  local function resolveDestination(x, y)
     return PcStorageMenu.destinationAt(self:_destinationSpec(), x, y)
   end
   self._menuInteraction = MenuInteraction.new({
-    destination = resolveSliceDestination,
+    destination = resolveDestination,
   })
   self._session = ApplicationPresentation.new(StorageInterface.defaults(manifest), options.overrides)
   local fallbackBuilt, fallbackSession =
@@ -683,26 +689,37 @@ function StorageScreenState:_buildView()
     editor = copy(self._editor),
     wallpaperUnlocks = copy(contents.unlocks),
   }
-  -- The Move-mode menu slice rides the published view: the admitted
-  -- plan the interface hit-tests press admission from, built from this
-  -- exact snapshot (nil outside the slice). Animated paint stays with
-  -- the renderer's animation loops, which own icon displacement.
-  view.menuPlan = PcStorageMenu.planFor(view, {
-    box = self._mons:boxRevision(),
-    party = self._mons:partyRevision(),
-  })
+  -- The resting workspace token rides the published view: composed
+  -- from this exact snapshot through the per-open prepared source
+  -- facts, memoized on the compact resting key so idle ticks and
+  -- drag-coordinate-only updates reuse the identical token. Animated
+  -- paint substitutes sampled layers of this same plan in the
+  -- renderer; it never republishes here.
+  view.menuPrepared = self._menuPrepared
+  local revisions = { box = contents.boxRevision, party = contents.partyRevision }
+  local restKey = PcStorageMenu.restKey(self._menuPrepared, view, revisions)
+  if restKey == self._restKey and self._restPlan ~= nil then
+    view.menuPlan = self._restPlan
+  else
+    local plan = PcStorageMenu.planFor(self._menuPrepared, view, revisions)
+    self._restKey, self._restPlan = restKey, plan
+    view.menuPlan = plan
+  end
   return view
 end
 
--- Publishes the slice plan into the per-open interaction: every
--- publication swaps in the current plan (the same token the interface
--- hit-tests), and a nil plan (outside the slice) retires the scope.
--- Capture lifetime is the interaction's identity check at the next
--- edge, so panel-only changes keep a held drag while occupant/box
--- changes cancel it.
----@param view table<string, unknown>
-function StorageScreenState:_publishMenuPlan(view)
-  self._menuInteraction:publish(view.menuPlan --[[@as MenuSurface.Plan?]])
+-- Publishes the adopted live candidate's resting token into the
+-- per-open interaction: the identical token the effective host
+-- content carries (nil on an inactive no-pane candidate, which
+-- retires the whole scope), never a token read from any other view.
+-- Capture lifetime is the interaction's frozen-source identity
+-- check at the next edge, so panel-only changes keep a held drag
+-- while occupant/box changes cancel it. Scope loss (child/inactive)
+-- retires capture after the domain drag has been cancelled by its
+-- owner.
+---@param token MenuSurface.Plan?
+function StorageScreenState:_publishMenuPlan(token)
+  self._menuInteraction:publish(token --[[@as MenuSurface.Plan?]])
 end
 
 function StorageScreenState:_view()
@@ -1465,8 +1482,14 @@ function StorageScreenState:_updateEditor(events)
     self._grid:setNode(node)
     self:_applyCursorFocus()
   end
+  local dispatchedAny = false
   for _, event in ipairs(events) do
-    if event.type == "cancel" then
+    -- The same same-batch barrier as the workspace path: a press
+    -- mapped before an earlier event changed the editor scope is
+    -- dropped, never reinterpreted.
+    if dispatchedAny and event._admissionKey ~= nil and event._admissionKey ~= self:_semanticKey() then
+      -- stale mapped press: skip it
+    elseif event.type == "cancel" then
       if editor.kind == "markings" then
         self:_cue("SEQ_SE_DP_SELECT")
         closeMarkings()
@@ -1550,10 +1573,12 @@ function StorageScreenState:_updateEditor(events)
         "unknown Storage editor input " .. event.type
       )
     end
+    dispatchedAny = true
   end
 end
 
 function StorageScreenState:_openChild(kind, request)
+  self:_dropDragState()
   self._menuInteraction:invalidate()
   local factory = assert(self._children[kind], "Storage child factory is composed: " .. kind)
   self._child = assert(factory(request), "Storage child factory returns its state")
@@ -1817,31 +1842,63 @@ function StorageScreenState:_finishCarry(destination)
   end
 end
 
+-- Validates one prepared host candidate against the view it was
+-- built from: an active native workspace candidate must carry that
+-- view's exact resting token (a genuine admitted plan); an inactive
+-- no-pane candidate carries none. Rejection happens before either
+-- candidate of the pair is adopted, so the previous complete pair,
+-- its keys and any held capture survive intact.
+---@param plan table<string, unknown>
+---@param view table<string, unknown>
+local function validateWorkspaceCandidate(plan, view)
+  local content = plan.content
+  if type(content) ~= "table" then
+    return
+  end
+  local token = content.menuPlan
+  if token == nil then
+    -- Only an inactive no-pane candidate may lack the token; a
+    -- pane-bearing candidate without it would drive native input
+    -- from a plan its content never admitted.
+    assert(
+      type(plan.panes) ~= "table" or #plan.panes == 0,
+      "an active workspace candidate requires its exact resting menu plan"
+    )
+    return
+  end
+  assert(MenuSurface.isPlan(token), "workspace candidates carry a genuine admitted menu plan")
+  assert(token == view.menuPlan, "workspace candidates carry the exact resting token of their view")
+end
+
 function StorageScreenState:_resolve()
   assert(not self._disposed, "disposed Storage has no plan")
   self:_refreshContents()
   local view = self:_buildView()
   local measurement = self._measureDisplay()
-  self._session:resolve(measurement, view)
+  local livePlan, adoptLive = self._session:prepare(measurement, view)
+  validateWorkspaceCandidate(livePlan, view)
   -- The fallback session tracks the same classification history from the
   -- start so a later resize reflows the admitted view to the same case
   -- the live session would select. Nothing is admitted until the host
   -- says ready, so the plan is synchronized here but never stored.
-  assert(self._admittedLayoutSession):resolve(measurement, view)
-  self:_publishMenuPlan(view)
+  local fallbackPlan, adoptFallback = assert(self._admittedLayoutSession):prepare(measurement, view)
+  validateWorkspaceCandidate(fallbackPlan, view)
+  adoptLive()
+  adoptFallback()
+  self:_publishMenuPlan(type(livePlan.content) == "table" and livePlan.content.menuPlan or nil)
   self._publishedView = view
   self._publishedKey = self:_publishKey(measurement)
   self._publishedMeasurementSignature = measurement.signature
 end
 
--- Identifies everything the published pair was built from: the measured
--- display signature plus each screen-owned fact the view and its layout
--- read. Domain revisions cover external party/box drift; the transition
--- clock and the last action stay out because neither reaches the published
--- view nor its plan.
-function StorageScreenState:_publishKey(measurement)
+-- The semantic half of the publication key: every screen-owned fact
+-- the published view and its input admission read, without the
+-- measured display signature. The same-batch press barrier compares
+-- this scope before dispatching a press mapped against an earlier
+-- snapshot of it.
+---@return string
+function StorageScreenState:_semanticKey()
   return table.concat({
-    assert(measurement.signature, "Storage publication keys on a measured display signature"),
     tostring(self._mode),
     tostring(self._state),
     tostring(self._activeBox),
@@ -1869,6 +1926,18 @@ function StorageScreenState:_publishKey(measurement)
   }, "\0")
 end
 
+-- Identifies everything the published pair was built from: the measured
+-- display signature plus each screen-owned fact the view and its layout
+-- read. Domain revisions cover external party/box drift; the transition
+-- clock and the last action stay out because neither reaches the published
+-- view nor its plan.
+function StorageScreenState:_publishKey(measurement)
+  return table.concat({
+    assert(measurement.signature, "Storage publication keys on a measured display signature"),
+    self:_semanticKey(),
+  }, "\0")
+end
+
 -- Returns the view input mapping and rendering must use, rebuilding and
 -- resolving only when the measured display or a semantic fact moved since
 -- the last publication. The first input of a tick therefore maps against
@@ -1885,23 +1954,31 @@ function StorageScreenState:_ensurePublished()
     return self._publishedView
   end
   local view = self:_buildView()
-  self._session:resolve(measurement, view)
-  -- A changed display signature reflows only the retained parent: the
-  -- live session keeps its current view for input while the fallback
-  -- session resolves the admitted view under the same measurement. The
-  -- new parent plan and its signature publish together only after the
-  -- fallback resolve returns a valid plan, so a rejected measurement
-  -- keeps the last valid pair and retries on the next refresh.
+  -- Prepare every candidate the publication needs and validate the
+  -- leaf token of each before adopting either: a rejection leaves
+  -- the previous complete live/fallback pair, keys and captures
+  -- intact, and the next refresh retries with a fresh candidate.
+  -- A changed display signature also reflows only the retained
+  -- parent: the fallback session resolves the admitted view under
+  -- the same measurement beside the live candidate.
+  local livePlan, adoptLive = self._session:prepare(measurement, view)
+  validateWorkspaceCandidate(livePlan, view)
+  local fallbackPlan, adoptFallback = nil, nil
   if measurement.signature ~= self._publishedMeasurementSignature then
     local fallbackView = self._admittedParentView or view
-    local fallbackPlan = assert(self._admittedLayoutSession):resolve(measurement, fallbackView)
+    fallbackPlan, adoptFallback = assert(self._admittedLayoutSession):prepare(measurement, fallbackView)
+    validateWorkspaceCandidate(fallbackPlan, fallbackView)
+  end
+  adoptLive()
+  if adoptFallback ~= nil then
+    adoptFallback()
     if self._admittedParentView ~= nil then
       self._admittedParentPlan = fallbackPlan
       self._admittedParentSignature = measurement.signature
     end
   end
   self._publishedView = view
-  self:_publishMenuPlan(view)
+  self:_publishMenuPlan(type(livePlan.content) == "table" and livePlan.content.menuPlan or nil)
   self._publishedKey = key
   self._publishedMeasurementSignature = measurement.signature
   return view
@@ -1909,6 +1986,7 @@ end
 
 -- Slides the party tray out (modes 2 and 3 only: Deposit keeps it open).
 function StorageScreenState:_closeTray()
+  self:_dropDragState()
   if self._boxTray ~= "closed" then
     -- The EXIT label with the tray open closes the tray strip, never the
     -- drawer behind it.
@@ -1932,6 +2010,10 @@ end
 -- shortcut that keeps the cursor on the title.
 ---@param delta integer
 function StorageScreenState:_switchBox(delta)
+  -- A box switch invalidates any held source in the old box: retire
+  -- the gesture (capture and domain together) before the switch, so
+  -- no later edge of it can commit or strand across the boundary.
+  self:_dropDragState()
   local count = self._mons:boxCount()
   -- The box arrows name their side for the scroll, including across the
   -- wrap; any other box change (the Change Box jump, a deposit) leaves the
@@ -1979,6 +2061,7 @@ function StorageScreenState:_closeBoxTray()
   if self._boxTray == "closed" then
     return
   end
+  self:_dropDragState()
   self._boxTray = "closed"
   self._boxTrayChangeBox = false
   self._carry = nil
@@ -2247,99 +2330,142 @@ function StorageScreenState:_dragHint(drag)
   return 36
 end
 
--- Opens one stylus drag from an occupied custody cell. The source picks the
--- mon up immediately (no threshold): the icon follows the stylus, the hand
--- cursor hides, and the action list slides out until the drop.
----@param target table<string, unknown>
----@param pointerId unknown
+-- Whether the frozen source still names the live occupant: exact
+-- address, mode, owner scope and the custody revision captured at
+-- admission. Checked at every matching drag edge so a same-batch or
+-- external change cancels instead of committing a rebound source.
+---@param drag table<string, unknown>
+---@return boolean
+function StorageScreenState:_sourceValid(drag)
+  if drag == nil or self._child ~= nil then
+    return false
+  end
+  if drag.mode ~= nil and drag.mode ~= self._mode then
+    return false
+  end
+  local source = drag.source
+  if type(source) ~= "table" then
+    return false
+  end
+  if source.kind == "box" and source.box ~= self._activeBox then
+    return false
+  end
+  local revision = source.kind == "box" and self._mons:boxRevision() or self._mons:partyRevision()
+  return revision == drag.sourceRevision
+end
+
+-- Retires the shared capture and the domain drag together, exactly
+-- once: capture first so no later edge can observe a half-retired
+-- gesture, then the drag-owned carry. A keyboard-held carry (no
+-- drag) is untouched. Used by the close, child and box-switch
+-- transitions that end a gesture without the drag restore policy.
+function StorageScreenState:_dropDragState()
+  local drag = self._drag
+  if drag == nil then
+    return
+  end
+  if type(drag.pointerId) == "string" then
+    self._menuInteraction:pointerCancel(drag.pointerId)
+  end
+  self._drag, self._hint = nil, nil
+  self._carry, self._menu = nil, nil
+end
+
+-- Opens one stylus drag from the normalized begin descriptor the
+-- shared interaction admitted against the current token: the frozen
+-- address, mode and revision are validated against live custody
+-- before any drag state exists, and a mismatch retires the capture
+-- with no custody change (never a raw re-hit or active-box rebind).
+-- The source picks the mon up immediately: the icon follows the
+-- stylus, the hand cursor hides, and the action list slides out
+-- until the drop.
+---@param action table<string, unknown>
+---@param pointerId string
 ---@param x number
 ---@param y number
 ---@return boolean started
-function StorageScreenState:_startDrag(target, pointerId, x, y)
+function StorageScreenState:_startDrag(action, pointerId, x, y)
   if self._prompt ~= nil or self._child ~= nil or self._editor ~= nil then
     return false
   end
-  local address = self:_address(target)
+  assert(action.kind == "slot", "drag admission carries a slot source descriptor")
+  local address = copy(assert(action.address, "slot sources carry their exact address"))
+  local mode = assert(action.mode, "slot sources carry their mode")
+  local dragAction = assert(action.dragAction, "drag sources carry their pickup action")
+  if mode ~= self._mode then
+    return false
+  end
+  if address.kind == "box" and address.box ~= self._activeBox then
+    return false
+  end
+  local revision = address.kind == "box" and self._mons:boxRevision() or self._mons:partyRevision()
+  if revision ~= action.sourceRevision then
+    return false
+  end
   local mon = self:_occupant(address)
   if mon == nil then
     return false
   end
-  local kind, action = "mon", nil
-  if self._mode == 0 then
-    if address.kind ~= "party" then
+  local kind
+  if mode == 0 then
+    if address.kind ~= "party" or dragAction ~= "deposit" then
       return false
     end
-    action = "deposit"
-  elseif self._mode == 1 then
-    if address.kind ~= "box" then
+    kind = "mon"
+  elseif mode == 1 then
+    if address.kind ~= "box" or dragAction ~= "withdraw" then
       return false
     end
-    action = "withdraw"
-  elseif self._mode == 2 then
-    action = "move"
+    kind = "mon"
+  elseif mode == 2 then
+    if dragAction ~= "move" then
+      return false
+    end
+    kind = "mon"
   else
-    -- PCBox_StartItemModeBoxDrag: a mon without a held item opens GIVE/BAG
-    -- instead; a held item is lifted onto the stylus.
-    if mon.heldItem == "NONE" then
+    -- PCBox_StartItemModeBoxDrag: only a held item lifts onto the stylus.
+    if dragAction ~= "swapItems" or mon.heldItem == "NONE" then
       return false
     end
-    kind, action = "items", "swapItems"
+    kind = "items"
   end
   local monVisual = self:_monVisual(address)
-  -- The Move slice owns the physical capture: admission is decided by
-  -- the shared interaction against the published plan BEFORE any drag
-  -- or carry state exists, and the frozen begin descriptor must name
-  -- this source cell. Controls outside the slice (other modes) are
-  -- explicitly unmigrated and never take a capture; the choice is made
-  -- here at admission, never as a fallback for a rejected slice press.
-  local slice = self._mode == 2
-    and type(pointerId) == "string"
-    and self._publishedView ~= nil
-    and self._publishedView.menuPlan ~= nil
-  if slice then
-    local events = self._menuInteraction:pointerDown({
-      pointerId = pointerId,
-      x = x ~= nil and math.floor(x) or 0,
-      y = y ~= nil and math.floor(y) or 0,
-    })
-    local begin = events[1]
-    if begin == nil or begin.type ~= "begin" or begin.targetId ~= address.kind .. ":" .. address.slot then
-      return false
-    end
-  end
   self._focus = { domain = address.kind, slot = address.slot }
-  if address.kind == "box" then
-    self._activeBox = address.box or self._activeBox
-  end
   self._infoVisible = true
   self._menu = nil
   self._drag = {
     pointerId = pointerId,
     kind = kind,
-    action = action,
+    action = dragAction,
     source = address,
+    sourceRevision = action.sourceRevision,
+    mode = mode,
     mon = monVisual,
     -- DS sprites sit on the pixel grid: the logical touch point floors.
-    x = x ~= nil and math.floor(x) or 0,
-    y = y ~= nil and math.floor(y) or 0,
+    x = math.floor(x),
+    y = math.floor(y),
     -- The panel the stylus carries along: party sources keep their panel
     -- visible until the stylus leaves it; a withdraw drag raises the right
     -- panel once the stylus leaves the source cell.
     panelSide = address.kind == "party" and (self._tray ~= "closed" and self._tray or "left") or "right",
     trayBefore = self._tray,
     boxTrayBefore = self._boxTray,
-    slice = slice or nil,
   }
-  self._carry = { kind = kind, action = action, source = copy(address), mon = monVisual }
+  self._carry = { kind = kind, action = dragAction, source = copy(address), mon = monVisual }
   self._hint = self:_dragHint(self._drag)
   return true
 end
 
--- Ends the current drag, returning the browse grid to the source cell.
--- Ends the current drag. The tray and panel stay exactly as they are: a
--- tap that never leaves its cell reopens its list, and drops settle through
--- the carry path with the tray still open.
+-- Ends the current drag's domain state, retiring its shared capture
+-- with it so a stranded capture can never outlive its drag. The tray
+-- and panel stay exactly as they are: a tap that never leaves its
+-- cell reopens its list, and drops settle through the carry path
+-- with the tray still open.
 function StorageScreenState:_endDrag()
+  local drag = self._drag
+  if drag ~= nil and type(drag.pointerId) == "string" then
+    self._menuInteraction:pointerCancel(drag.pointerId)
+  end
   self._drag = nil
   self._hint = nil
   self._carry, self._menu = nil, nil
@@ -2375,9 +2501,6 @@ function StorageScreenState:_returnDragToSource()
   end
 end
 
--- Keeps the panel the drag carries in step with the stylus: a party source
--- lowers its panel once the stylus leaves the panel band, and a withdraw
--- drag raises the right panel once the stylus leaves the source cell.
 -- Keeps the panel the drag carries in step with the stylus: a browse-origin
 -- party source lowers its panel once the stylus leaves the panel band and
 -- never recomputes it afterwards (the latch kills the flicker); a withdraw
@@ -2430,29 +2553,20 @@ function StorageScreenState:_destinationSpec()
   }
 end
 
--- Resolves the held stylus point into its custody destination through
--- the shared slice resolver (also the interaction's injected resolver).
----@return table<string, unknown>|false|nil
-function StorageScreenState:_dragDestination()
-  local drag = assert(self._drag)
-  return PcStorageMenu.destinationAt(self:_destinationSpec(), drag.x, drag.y)
-end
-
--- Starts one stylus drag from an occupied custody cell, or falls back to the
--- cursor placement and item list the source shows for a mere tap.
----@param event table<string, unknown>
-function StorageScreenState:_handleStorageTouch(event)
+-- Dispatches one normalized slot activation (an immediate press that
+-- is not a pickup): the held-carry drop, the Item-mode selection
+-- replacement and the cursor/menu touch the source shows for a tap.
+-- The descriptor is the frozen admitted address; nothing is
+-- re-derived from live focus or the active box.
+---@param action table<string, unknown>
+function StorageScreenState:_handleSlotActivate(action)
   if self:_yesNoPrompt() ~= nil then
     -- An open confirmation owns every press that is not one of its buttons.
     return
   end
-  local target = copy(assert(event.target, "mapped Storage touch identifies a target"))
+  local address = copy(assert(action.address, "slot activations carry their exact address"))
   local carry = self._carry
   if carry ~= nil and carry.holding == true then
-    local address = self:_address(target)
-    if address.kind == "box" then
-      self._activeBox = address.box or self._activeBox
-    end
     local node = self:_nodeForSlot(address.kind, address.slot)
     if node ~= nil then
       self._grid:setNode(node)
@@ -2468,44 +2582,91 @@ function StorageScreenState:_handleStorageTouch(event)
   end
   if carry ~= nil and carry.kind == "items" and carry.holding ~= true and self._drag == nil then
     -- The BAG row is a selection, not a hand-held drop. A touch on another
-    -- mon starts a fresh item-mode drag from that mon.
+    -- mon replaces the selection (and, in Item mode, opens its list).
     self._carry, self._menu = nil, nil
     carry = nil
   end
   if self._boxTray == "deposit" or carry ~= nil then
     return
   end
-  if self:_startDrag(target, event.pointerId, event.x, event.y) then
-    self:_syncCarryGrid()
-    return
-  end
-  self:_touchTarget(target)
+  self:_touchTarget({ domain = address.kind, slot = address.slot, box = address.box })
   if self._mode == 3 and self._boxTray == "closed" then
     self:_cue("SEQ_SE_DP_BOX02")
     self:_openMenu()
   end
 end
 
+-- Routes one physical press through the shared interaction over the
+-- exact token it was mapped against, then dispatches the normalized
+-- descriptor: a validated begin opens the domain drag; an activation
+-- applies its slot or command action and retires its immediate
+-- capture so no terminal edge can act twice or strand in the next
+-- scope. A press mapped against any other token is dropped whole.
+---@param event table<string, unknown>
+function StorageScreenState:_handlePointerDown(event)
+  if self._child ~= nil or self._editor ~= nil or self:_yesNoPrompt() ~= nil then
+    return
+  end
+  if event.menuPlan == nil or event.menuPlan ~= self._menuInteraction:plan() then
+    return
+  end
+  local events = self._menuInteraction:pointerDown({
+    pointerId = event.pointerId,
+    x = math.floor(event.x),
+    y = math.floor(event.y),
+  })
+  for _, normalized in ipairs(events) do
+    if normalized.type == "begin" then
+      if not self:_startDrag(normalized.action, normalized.pointerId, normalized.x, normalized.y) then
+        self._menuInteraction:pointerCancel(normalized.pointerId)
+      end
+    elseif normalized.type == "activate" then
+      local action = normalized.action
+      if action.kind == "slot" then
+        self:_handleSlotActivate(action)
+      elseif action.kind == "command" then
+        self:_dispatchStorageEvent(copy(assert(action.event, "command activations carry their semantic event")))
+      else
+        assert(false, "unknown workspace activation kind " .. tostring(action.kind))
+      end
+      -- Immediate activations retire their capture here: the domain
+      -- action has been applied (or rejected) and no drag owns it.
+      self._menuInteraction:pointerCancel(normalized.pointerId)
+    end
+  end
+end
+
 ---@param event table<string, unknown>
 function StorageScreenState:_handleDragMove(event)
   local drag = self._drag
-  if drag == nil or (drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId) then
+  if drag == nil then
+    -- No domain drag owns this edge: retire any stranded immediate
+    -- capture through the shared owner and move on.
+    if type(event.pointerId) == "string" and type(event.x) == "number" and type(event.y) == "number" then
+      self._menuInteraction:pointerMove({ pointerId = event.pointerId, x = event.x, y = event.y })
+    end
     return
   end
-  -- Slice drags live and die by the shared capture: a cancelled or
-  -- retired capture ends the drag here with no custody change, never
-  -- by silently continuing on speculatively created drag state.
-  if drag.slice then
-    if type(event.pointerId) ~= "string" or not self._menuInteraction:captureActive() then
+  if drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId then
+    return
+  end
+  if not self:_sourceValid(drag) then
+    self:_cancelDrag()
+    return
+  end
+  if type(event.pointerId) ~= "string" or not self._menuInteraction:captureActive() then
+    self:_cancelDrag()
+    return
+  end
+  local events = self._menuInteraction:pointerMove({
+    pointerId = event.pointerId,
+    x = math.floor(event.x),
+    y = math.floor(event.y),
+  })
+  for _, normalized in ipairs(events) do
+    if normalized.type == "cancel" then
       self:_cancelDrag()
       return
-    end
-    local events = self._menuInteraction:pointerMove({ pointerId = event.pointerId, x = event.x, y = event.y })
-    for _, normalized in ipairs(events) do
-      if normalized.type == "cancel" then
-        self:_cancelDrag()
-        return
-      end
     end
   end
   drag.x, drag.y = math.floor(event.x), math.floor(event.y)
@@ -2518,7 +2679,14 @@ end
 ---@param event table<string, unknown>
 function StorageScreenState:_handleDragRelease(event)
   local drag = self._drag
-  if drag == nil or (drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId) then
+  if drag == nil then
+    -- Retire any stranded immediate capture; it commits nothing.
+    if type(event.pointerId) == "string" and type(event.x) == "number" and type(event.y) == "number" then
+      self._menuInteraction:pointerUp({ pointerId = event.pointerId, x = event.x, y = event.y })
+    end
+    return
+  end
+  if drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId then
     return
   end
   drag.x, drag.y = math.floor(event.x), math.floor(event.y)
@@ -2526,36 +2694,33 @@ function StorageScreenState:_handleDragRelease(event)
     drag.panelLowered = 2
   end
   self:_updateDragPanel(drag)
-  -- Release resolves through the interaction's end edge for slice
-  -- drags: the destination comes from the injected custody resolver
-  -- over current facts, and a missing/cancelled end commits nothing
-  -- (the legacy resolver below serves only explicitly unmigrated
-  -- controls, chosen at admission in _startDrag).
-  local destination
-  if drag.slice then
-    if type(event.pointerId) ~= "string" or not self._menuInteraction:captureActive() then
-      self:_cancelDrag()
-      return
-    end
-    local events = self._menuInteraction:pointerUp({ pointerId = event.pointerId, x = drag.x, y = drag.y })
-    local endEvent = nil
-    for _, normalized in ipairs(events) do
-      if normalized.type == "cancel" then
-        self:_cancelDrag()
-        return
-      end
-      if normalized.type == "end" then
-        endEvent = normalized
-      end
-    end
-    if endEvent == nil then
-      self:_cancelDrag()
-      return
-    end
-    destination = endEvent.destination
-  else
-    destination = self:_dragDestination()
+  if not self:_sourceValid(drag) then
+    self:_cancelDrag()
+    return
   end
+  if type(event.pointerId) ~= "string" or not self._menuInteraction:captureActive() then
+    self:_cancelDrag()
+    return
+  end
+  -- The release consumes the interaction's normalized end edge: the
+  -- destination comes from the injected custody resolver over
+  -- current facts, and a missing or cancelled end commits nothing.
+  local events = self._menuInteraction:pointerUp({ pointerId = event.pointerId, x = drag.x, y = drag.y })
+  local endEvent = nil
+  for _, normalized in ipairs(events) do
+    if normalized.type == "cancel" then
+      self:_cancelDrag()
+      return
+    end
+    if normalized.type == "end" then
+      endEvent = normalized
+    end
+  end
+  if endEvent == nil then
+    self:_cancelDrag()
+    return
+  end
+  local destination = endEvent.destination
   if destination == nil or destination == false then
     if destination == false then
       self._lastAction = { kind = "refused", reason = "box_full", action = drag.action }
@@ -2592,23 +2757,45 @@ function StorageScreenState:_handleDragRelease(event)
       self:_placeCursor(assert(self:_firstMenuNode(), "the drop list carries source row nodes"))
     end
   end
+  -- The normalized end already retired the capture and _finishCarry
+  -- settled the carry; the drag record itself retires here.
   self._drag = nil
   self._hint = nil
 end
 
--- Cancels an in-flight drag without committing it (pointer capture loss).
-function StorageScreenState:_cancelDrag()
+-- Cancels an in-flight drag without committing it (pointer capture
+-- loss, B, or a stale source): the shared capture and the domain
+-- drag retire together even if the drag already vanished, the tray
+-- and panel return to their pre-drag flags, and a tray-origin drag
+-- resumes tray input at the source cell. A wrong-pointer cancel is
+-- a no-op; an unqualified one retires any held gesture.
+---@param pointerId string?
+function StorageScreenState:_cancelDrag(pointerId)
   local drag = self._drag
-  if drag == nil then
+  if drag ~= nil and pointerId ~= nil and drag.pointerId ~= nil and pointerId ~= drag.pointerId then
     return
   end
-  if type(drag.pointerId) == "string" then
-    self._menuInteraction:pointerCancel(drag.pointerId)
+  if drag == nil then
+    self._menuInteraction:invalidate()
+    return
   end
+  local trayWasOpen = drag.boxTrayBefore == "box"
+  local source = drag.source
+  local trayBefore = drag.trayBefore
+  local boxTrayBefore = drag.boxTrayBefore
   self:_endDrag()
-  self._boxTray = drag.boxTrayBefore
-  self:_flagsFromSide(drag.trayBefore)
-  self._focus = { domain = drag.source.kind, slot = drag.source.slot }
+  self._boxTray = boxTrayBefore
+  self:_flagsFromSide(trayBefore)
+  self._focus = { domain = source.kind, slot = source.slot }
+  if trayWasOpen then
+    self._boxTray = "box"
+    self._trayBox = self._activeBox
+    self._grid:setLayout("tray", 0)
+    self._grid:setNode(self:_nodeForSlot(source.kind, source.slot) or 0)
+    self:_syncGridAvailability()
+    self:_applyCursorFocus()
+    return
+  end
   self:_restoreBrowseGrid()
 end
 
@@ -2684,15 +2871,17 @@ function StorageScreenState:_handleCancelInput()
     self:_cue("SEQ_SE_DP_SELECT")
   elseif self._carry ~= nil then
     local carry = assert(self._carry)
-    local drag = self._drag
-    if drag ~= nil then
-      self._boxTray = drag.boxTrayBefore
-      self:_flagsFromSide(drag.trayBefore)
+    if self._drag ~= nil then
+      -- B mid-drag retires the shared capture and the domain drag
+      -- together through the one cancellation path, keeping the
+      -- source B cue and the tray/focus restore that path owns.
+      self:_cue("SEQ_SE_DP_SELECT")
+      self:_cancelDrag()
+      return
     end
     -- Cancelling a hold only puts the mon back: the tray and panel stay
     -- open with the cursor on the source cell.
     self._carry, self._menu = nil, nil
-    self._drag, self._hint = nil, nil
     self:_cue("SEQ_SE_DP_SELECT")
     if self._boxTray == "box" then
       self._focus = { domain = carry.source.kind, slot = carry.source.slot }
@@ -2816,7 +3005,14 @@ function StorageScreenState:_handleFocusInput(event)
     end
     self:_cue("SEQ_SE_DP_SELECT")
   elseif event.type == "box_prev" or event.type == "box_next" then
-    if self._carry == nil and self._menu == nil then
+    if self._drag ~= nil then
+      -- A box switch mid-hold invalidates the frozen source: retire
+      -- the gesture first (inside _switchBox), then switch. The
+      -- alternative (rejecting the switch) would let the later
+      -- release commit both actions against the old box.
+      self:_cue("SEQ_SE_DP_SELECT")
+      self:_switchBox(event.type == "box_prev" and -1 or 1)
+    elseif self._carry == nil and self._menu == nil then
       self:_cue("SEQ_SE_DP_SELECT")
       self:_switchBox(event.type == "box_prev" and -1 or 1)
     end
@@ -3038,13 +3234,13 @@ function StorageScreenState:_dispatchStorageEvent(event)
   then
     self:_handleFocusInput(event)
     return false
-  elseif eventType == "storage_touch" then
-    self:_handleStorageTouch(event)
+  elseif eventType == "storage_pointer_down" then
+    self:_handlePointerDown(event)
     return false
-  elseif eventType == "storage_drag_move" then
+  elseif eventType == "storage_pointer_move" then
     self:_handleDragMove(event)
     return false
-  elseif eventType == "storage_drag_release" then
+  elseif eventType == "storage_pointer_up" then
     self:_handleDragRelease(event)
     return false
   elseif eventType == "release" then
@@ -3067,7 +3263,7 @@ function StorageScreenState:_dispatchStorageEvent(event)
     return false
   elseif eventType == "pointer_cancel" then
     -- The paired session has already discarded the invalid pointer capture.
-    self:_cancelDrag()
+    self:_cancelDrag(event.pointerId)
     return false
   end
   self:_handleConfirmInput(event)
@@ -3082,10 +3278,21 @@ end
 ---@return boolean, boolean
 function StorageScreenState:_dispatchStorageBatch(events)
   local beganScan = false
+  local dispatchedAny = false
   for _, event in ipairs(events) do
     assert(type(event) == "table" and type(event.type) == "string", "Storage events are tagged records")
-    if self:_dispatchStorageEvent(event) then
-      beganScan = true
+    -- Same-batch barrier: a physical press mapped against the
+    -- snapshot at batch start may not be reinterpreted after an
+    -- earlier event in this batch changed the admission scope (the
+    -- active box above all). Valid drag continuations (move/up for
+    -- a held source) are not presses and keep flowing; their source
+    -- is revalidated at the edge instead.
+    local barrierDrops = dispatchedAny and event._admissionKey ~= nil and event._admissionKey ~= self:_semanticKey()
+    if not barrierDrops then
+      if self:_dispatchStorageEvent(event) then
+        beganScan = true
+      end
+      dispatchedAny = true
     end
     if self._closed then
       return beganScan, true
@@ -3191,7 +3398,7 @@ function StorageScreenState:updateFixed(events)
     local dismisses = false
     for _, event in ipairs(events) do
       local kind = event.type
-      if kind == "confirm" or kind == "cancel" or kind == "storage_touch" then
+      if kind == "confirm" or kind == "cancel" or kind == "storage_pointer_down" then
         dismisses = true
         break
       end
@@ -3246,6 +3453,19 @@ function StorageScreenState:updateFixed(events)
   end
   local view = self:_ensurePublished()
   events = self._session:mapInput(events, view)
+  -- Tag every press-derived mapped event with the admission scope it
+  -- was mapped against (and the token it already carries) so the
+  -- dispatch barrier can drop a press that an earlier event in this
+  -- same batch has made stale. Move/up continuations of a held press
+  -- stay untagged: they are validated against the frozen source at
+  -- their edge, never dropped as stale presses. Non-pointer
+  -- semantics stay untagged.
+  local admissionKey = self:_semanticKey()
+  for _, event in ipairs(events) do
+    if event.menuPlan ~= nil and event.type ~= "storage_pointer_move" and event.type ~= "storage_pointer_up" then
+      event._admissionKey = admissionKey
+    end
+  end
   if self._editor ~= nil then
     self:_updateEditor(events)
     self:_ensurePublished()
@@ -3459,6 +3679,7 @@ function StorageScreenState:cancel(_)
     return
   end
   self._closed = true
+  self:_dropDragState()
   self:_disposeChild()
   self._editor = nil
   if self._releaseCheck ~= nil and self._releaseCheck.outcome == "pending" then
@@ -3474,6 +3695,8 @@ function StorageScreenState:dispose()
   end
   self._disposed = true
   self._contents = nil
+  self._restKey, self._restPlan = nil, nil
+  self._menuInteraction:publish(nil)
   self._publishedView = nil
   self._publishedKey = nil
   self._publishedMeasurementSignature = nil
