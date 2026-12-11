@@ -42,6 +42,10 @@ local KNOWN = {
   -- avoids displacing the ITEM_1 placeholder other suites stock; battle capture keys balls by semantic key, so no
   -- behavior depends on it. Production catalogs carry the retail identity.
   MASTER_BALL = { nativeId = 7, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
+  -- Safari-zone captures stock this ball; the synthetic identity
+  -- replaces an unreferenced placeholder (production catalogs carry
+  -- the retail identity), like the Master Ball entry above.
+  SAFARI_BALL = { nativeId = 14, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
   SMOKE_BALL = { nativeId = 228, pocket = "items", name = "Smoke Ball", battlePocket = 2, battleUseFunc = 0 },
   -- Retail escape dolls (ITEMATTR_BATTLEUSEFUNC 3): trainer battles refuse
   -- them with the no-stealing message, wild battles consume them to flee.

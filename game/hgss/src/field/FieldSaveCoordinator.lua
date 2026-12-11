@@ -46,6 +46,52 @@ local function hostIsActive(runtime)
   return host ~= nil and host:isActive()
 end
 
+-- The contest-session save gate: a live bug-contest session owns a
+-- deliberately reduced party, so no capture may describe it as normal
+-- play. The gate reads the one explicit transient owner slot the
+-- field composition binds and asks that owner whether it is live;
+-- finished or cancelled sessions capture normally again. A bound
+-- owner that does not answer the predicate is malformed composition
+-- and fails closed instead of permitting a reduced-roster capture.
+---@param runtime table<string, unknown>
+---@return string? busy reason naming the contest, or nil when no live session owns the field
+local function contestBusyReason(runtime)
+  local session = runtime.bugContest
+  if session == nil then
+    return nil
+  end
+  if type(session) ~= "table" or type(session.isActive) ~= "function" then
+    return "Save deferred: a bug contest session owns the field"
+  end
+  if session:isActive() == true then
+    return "Save deferred: a bug contest session owns the field"
+  end
+  return nil
+end
+
+-- The safari-visit save gate: a live visit owns transient counters
+-- (balls, steps, visit identity) that the saved bucket deliberately
+-- does not carry, so no capture may describe a visit in progress as
+-- ordinary play. Retail entry stays deferred and headless visits
+-- end through the zone owner before a stable capture can resume;
+-- a bound owner that does not answer the predicate is malformed
+-- composition and fails closed, never a silent ordinary-play record.
+---@param runtime table<string, unknown>
+---@return string? busy reason naming the safari visit, or nil when no live visit owns the field
+local function safariBusyReason(runtime)
+  local zone = runtime.safariZone
+  if zone == nil then
+    return nil
+  end
+  if type(zone) ~= "table" or type(zone.isActive) ~= "function" then
+    return "Save deferred: a safari visit owns the field"
+  end
+  if zone:isActive() == true then
+    return "Save deferred: a safari visit owns the field"
+  end
+  return nil
+end
+
 -- The battle-lifetime save gate: an owned battle denies capture from
 -- launch acquisition through every completion subflow, and a prepared but
 -- unconsumed encounter denies it the same way. Only the stable field
@@ -128,6 +174,14 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     if host ~= nil and host.isStableForSave ~= nil and host:isStableForSave() ~= true then
       return nil, "Save deferred: a companion application is active"
     end
+  end
+  local contestReason = contestBusyReason(runtime)
+  if contestReason ~= nil then
+    return nil, contestReason
+  end
+  local safariReason = safariBusyReason(runtime)
+  if safariReason ~= nil then
+    return nil, safariReason
   end
   local battleReason = battleBusyReason(runtime)
   if battleReason ~= nil then
@@ -238,6 +292,8 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     hallOfFame = assert(runtime.hallOfFame, "field runtime has no Hall of Fame history"):capture(),
     mailbox = assert(runtime.mailbox, "field runtime has no mailbox"):capture(),
     photoAlbum = assert(runtime.photoAlbum, "field runtime has no photo album"):capture(),
+    safari = assert(runtime.safariZone, "field runtime has no solo Safari zone state"):capture(),
+    pokeathlon = assert(runtime.pokeathlonSave, "field runtime has no Pokeathlon achievements"):capture(),
     fieldPoison = FieldPoisonSave.capture(assert(runtime.fieldPoison, "field runtime has no poison counter")),
     fieldFriendship = FieldFriendshipSave.capture(
       assert(runtime.fieldFriendship, "field runtime has no friendship counter")

@@ -13,6 +13,9 @@ local BinaryReader = require("libs.codec.src.BinaryReader")
 local Errors = require("libs.errors.src.Errors")
 local MonSources = require("romdump.src.config.MonSources")
 local BattleSources = require("romdump.src.config.BattleSources")
+local BugContestCompiler = require("romdump.src.digest.encounters.BugContestCompiler")
+local SafariZoneCompiler = require("romdump.src.digest.encounters.SafariZoneCompiler")
+local PokeathlonTeamCompiler = require("romdump.src.digest.mons.PokeathlonTeamCompiler")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 
@@ -368,7 +371,14 @@ function EncounterCatalogCompiler.compileFromDump(romFs, opts)
     for memberId = 0, count - 1 do
       members[memberId] = must(archive:readMember(memberId))
     end
-    return must(EncounterCatalogCompiler.compile({ versionId = versionId, members = members }))
+    local compiled = must(EncounterCatalogCompiler.compile({ versionId = versionId, members = members }))
+    compiled.bugContest = must(BugContestCompiler.compileFromDump(romFs))
+    compiled.safari = must(SafariZoneCompiler.compileFromDump(romFs))
+    compiled.pokeathlonTeams = must(PokeathlonTeamCompiler.compileFromDump(romFs, versionId))
+    -- Final attestation of the published artifact: all three activity
+    -- datasets ride beside the member tables in the current schema.
+    must(BattleDataSchema.assertEncounterCatalogComplete(compiled))
+    return compiled
   end)
   if not ok then
     if Errors.is(result) then

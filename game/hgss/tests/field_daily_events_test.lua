@@ -107,6 +107,11 @@ local function harness(options)
   local mart = {
     dates = {},
   }
+  function mart:ageAprijuiceDays(days, penalty)
+    order[#order + 1] = "juice"
+    self.juiceDays = days
+    self.juicePenalty = penalty
+  end
   function mart:processDate(date)
     order[#order + 1] = "mart"
     self.dates[#self.dates + 1] = date
@@ -123,6 +128,11 @@ local function harness(options)
   -- PhoneCallPersistentState_BlackBeltKenji_UpdateWaitDays: a covering wait only
   -- decrements, and an overdue one takes the source reroll draw.
   local calls = { advanced = {}, waitDays = options.waitDays or 0 }
+  calls.triggers = {}
+  function calls:setTrigger(key, accelerate)
+    order[#order + 1] = "safari-trigger"
+    self.triggers[#self.triggers + 1] = { key = key, accelerate = accelerate }
+  end
   function calls:advanceDays(days)
     order[#order + 1] = "kenji"
     self.advanced[#self.advanced + 1] = days
@@ -145,6 +155,12 @@ local function harness(options)
     mart = mart,
     calls = calls,
     random = preparedRandom,
+    safari = options.safari or {
+      advanceDays = function()
+        return { newPokemon = false }
+      end,
+    },
+    hasPenalty = options.hasPenalty,
     regrowApricorns = function(date)
       order[#order + 1] = "apricorn"
       mart.apricornDate = date
@@ -364,7 +380,7 @@ function T.tests.a_positive_day_applies_the_source_order_and_both_daily_draws()
   Assert.equal(rig.mart.apricornDate, SAMPLE, "the Apricorn pass reads the one observed sample")
   Assert.deepEqual(
     rig.order,
-    { "daily-var4041", "apricorn", "kenji", "mart", "daily-password-set" },
+    { "daily-var4041", "apricorn", "kenji", "juice", "mart", "daily-password-set" },
     "the day work runs in the source order around the two linear values"
   )
 end
@@ -449,6 +465,88 @@ function T.tests.an_owner_that_cannot_process_the_day_terminates_before_any_muta
   Assert.equal(rig.world:getVar(VARS.VAR_UNK_4041), 1, "the shared variable is untouched")
   Assert.deepEqual(rig.draws, {}, "no linear value is taken before the failure")
   Assert.deepEqual(rig.calls.advanced, {}, "the errand wait is untouched")
+end
+
+-- Solo Safari aging rides the same ordered dispatcher in the no-penalty
+-- gate beside the juice aging: a real slot change raises the
+-- new-encounter caller trigger through the incoming-call owner, the
+-- aging draws nothing, and a penalized day ages nothing.
+function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
+  local aged = {}
+  local safari = {
+    advanceDays = function(_, days)
+      aged[#aged + 1] = days
+      return { changedAreas = { 0 }, newPokemon = true }
+    end,
+  }
+  local rig = harness({
+    safari = safari,
+    waitDays = 4,
+    random = { values = { 4, 33 }, index = 0 },
+  })
+  applyDay(rig, 1)
+  Assert.deepEqual(aged, { 1 }, "one elapsed day ages the safari areas once")
+  Assert.deepEqual(
+    rig.calls.triggers,
+    { { key = "gear.trigger.6", accelerate = false } },
+    "a real encounter change raises the new-encounter caller trigger"
+  )
+  Assert.deepEqual(
+    rig.draws,
+    { "daily-var4041", "daily-password-set" },
+    "safari aging draws nothing and leaves the daily draw order intact"
+  )
+  local juiceAt, triggerAt, martAt = nil, nil, nil
+  for index, entry in ipairs(rig.order) do
+    if entry == "juice" then
+      juiceAt = index
+    end
+    if entry == "safari-trigger" then
+      triggerAt = index
+    end
+    if entry == "mart" then
+      martAt = index
+    end
+  end
+  Assert.isTrue(
+    juiceAt ~= nil and triggerAt ~= nil and martAt ~= nil and juiceAt < triggerAt and triggerAt < martAt,
+    "safari aging runs after the juice aging and before the purchase reset"
+  )
+
+  local quietAged = {}
+  local quietSafari = {
+    advanceDays = function(_, days)
+      quietAged[#quietAged + 1] = days
+      return { changedAreas = {}, newPokemon = false }
+    end,
+  }
+  local quietRig = harness({
+    safari = quietSafari,
+    waitDays = 4,
+    random = { values = { 4, 33 }, index = 0 },
+  })
+  applyDay(quietRig, 1)
+  Assert.deepEqual(quietRig.calls.triggers, {}, "an unchanged slot table raises no caller trigger")
+  Assert.deepEqual(quietAged, { 1 }, "unchanged areas still age")
+
+  local penalizedAged = {}
+  local penalizedSafari = {
+    advanceDays = function(_, days)
+      penalizedAged[#penalizedAged + 1] = days
+      return { changedAreas = { 0 }, newPokemon = true }
+    end,
+  }
+  local penalizedRig = harness({
+    safari = penalizedSafari,
+    hasPenalty = function()
+      return true
+    end,
+    waitDays = 4,
+    random = { values = { 4, 33 }, index = 0 },
+  })
+  applyDay(penalizedRig, 1)
+  Assert.deepEqual(penalizedAged, {}, "a penalized clock ages no safari areas")
+  Assert.deepEqual(penalizedRig.calls.triggers, {}, "a penalized day raises no caller trigger")
 end
 
 return { tests = T.tests }

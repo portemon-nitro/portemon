@@ -1019,7 +1019,7 @@ local function minimalCatalog()
     return curve
   end
   return {
-    schema = "g4-mon-catalog-v7",
+    schema = "g4-mon-catalog-v8",
     version = { id = "heartgold", language = "english" },
     species = {},
     moves = {},

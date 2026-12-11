@@ -1,8 +1,8 @@
 -- Catalog trust: the mons owner neither persists nor compares an aggregate
 -- catalog fingerprint. Current captures omit the field entirely; a v2
 -- predecessor bucket whose fingerprint disagrees with the current catalog
--- migrates through the outer save boundary into the fingerprint-free v3
--- shape and restores without a compatibility gate. Store loading itself
+-- migrates through the outer save boundary into the fingerprint-free
+-- current shape and restores without a compatibility gate. Store loading itself
 -- stays at the envelope: only the restoring domain proof reads the bucket.
 
 local Assert = require("tests.support.Assert")
@@ -17,11 +17,13 @@ local Party = require("libs.mons.src.Party")
 local T = {}
 
 local function staleV2Mons()
+  local party = Party.new():capture()
+  party.aprijuiceBySlot = nil
   return {
     schema = "g4-mons-save-v2",
     catalogFingerprint = "stale-catalog-fingerprint",
     rng = Lcrng.new(0x99999999):capture(),
-    party = Party.new():capture(),
+    party = party,
     boxes = Boxes.new():capture(),
   }
 end
@@ -73,7 +75,7 @@ function T.mismatched_v2_fingerprint_migrates_and_restores_without_a_gate()
   local candidate = v7record(staleV2Mons(), quiescentV1Scripts())
   local normalized = assert(GameSave.normalize(candidate))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "the predecessor advances to the current outer schema")
-  Assert.equal(normalized.mons.schema, "g4-mons-save-v3", "the nested mons bucket advances to its current schema")
+  Assert.equal(normalized.mons.schema, "g4-mons-save-v4", "the nested mons bucket advances to its current schema")
   Assert.isNil(normalized.mons.catalogFingerprint, "migration drops the obsolete fingerprint field")
   Assert.equal(normalized.scripts.schema, "g4-script-save-v2", "the nested scripts bucket advances as well")
   Assert.equal(

@@ -8,17 +8,17 @@ local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 
 local T = {}
 
-local function photoRecord(leadNickname)
+local function photoRecord(leadNickname, schema, fieldX, fieldZ)
   return {
-    schema = "g4-photo-v1",
+    schema = schema or "g4-photo-v2",
     icon = 0,
     playerName = "GOLD",
     playerGender = 0,
     leadNickname = leadNickname,
     avatarState = "walking",
     mapSymbol = "MAP_NEW_BARK_TOWN",
-    fieldX = 1,
-    fieldZ = 2,
+    fieldX = fieldX or 1,
+    fieldZ = fieldZ or 2,
     date = { year = 2026, month = 10, day = 4, weekday = 0 },
     hour = 12,
     minute = 30,
@@ -93,6 +93,92 @@ function T.explicit_photo_validation_still_rejects_malformed_snapshots()
   Assert.throws(function()
     PhotoAlbum.new(drifted)
   end, "an explicitly invalid snapshot never becomes a live album")
+end
+
+local function legacySnapshot()
+  local slots = {}
+  for index = 1, PhotoAlbum.CAPACITY do
+    slots[index] = false
+  end
+  slots[1] = photoRecord("CHIKORITA", "g4-photo-v1")
+  slots[36] = photoRecord("EEVEE", "g4-photo-v1")
+  return { schema = "g4-photo-album-v1", slots = slots }
+end
+
+function T.legacy_v1_album_migrates_to_v2_with_values_unchanged()
+  local legacy = legacySnapshot()
+  local migrated = PhotoAlbum.migrateV1(legacy)
+  Assert.equal(migrated.schema, "g4-photo-album-v2", "the migrated bucket carries the current album schema")
+  Assert.equal(legacy.slots[1].schema, "g4-photo-v1", "migration never mutates the predecessor snapshot")
+  local expectedFirst = photoRecord("CHIKORITA", "g4-photo-v2")
+  local expectedLast = photoRecord("EEVEE", "g4-photo-v2")
+  Assert.deepEqual(migrated.slots[1], expectedFirst, "the first v1 record migrates with its values unchanged")
+  Assert.deepEqual(migrated.slots[36], expectedLast, "the last v1 record migrates with its values unchanged")
+  Assert.isTrue(PhotoAlbum.validate(legacy), "explicit validation accepts a migratable legacy snapshot")
+  local restored = PhotoAlbum.new(legacy)
+  Assert.deepEqual(restored:capture(), migrated, "trusted restore migrates a legacy snapshot to the current schema")
+  Assert.equal(restored:get(0).fieldX, 1, "migrated locals keep their stored values")
+  Assert.equal(restored:get(35).fieldZ, 2, "migrated locals keep their stored values")
+end
+
+function T.malformed_legacy_and_out_of_range_current_photos_are_rejected()
+  local function bucketCode(fn)
+    local err = Assert.throws(fn)
+    Assert.isTrue(Errors.is(err))
+    return err.code
+  end
+  local malformedLegacy = legacySnapshot()
+  malformedLegacy.slots[1].hour = 24
+  Assert.equal(
+    bucketCode(function()
+      PhotoAlbum.migrateV1(malformedLegacy)
+    end),
+    "GAME_SAVE_BUCKET_INVALID",
+    "a malformed v1 record cannot migrate"
+  )
+  local negativeLegacy = legacySnapshot()
+  negativeLegacy.slots[1].fieldZ = -1
+  Assert.equal(
+    bucketCode(function()
+      PhotoAlbum.new(negativeLegacy)
+    end),
+    "GAME_SAVE_BUCKET_INVALID",
+    "a v1 record outside the unsigned local domain cannot migrate"
+  )
+  local tooHigh = populatedSnapshot()
+  tooHigh.slots[1].fieldX = 65536
+  Assert.equal(
+    bucketCode(function()
+      PhotoAlbum.validate(tooHigh)
+    end),
+    "GAME_SAVE_BUCKET_INVALID",
+    "a v2 local above the signed domain is rejected"
+  )
+  local tooLow = populatedSnapshot()
+  tooLow.slots[1].fieldZ = -65536
+  Assert.equal(
+    bucketCode(function()
+      PhotoAlbum.new(tooLow)
+    end),
+    "GAME_SAVE_BUCKET_INVALID",
+    "a v2 local below the signed domain is rejected"
+  )
+  local album = PhotoAlbum.new()
+  Assert.throws(function()
+    album:prepareChanges(album:revision(), { { slot = 0, value = photoRecord("CHIKORITA", "g4-photo-v2", 1, 65536) } })
+  end, "an out-of-range v2 record cannot be prepared into the album")
+end
+
+function T.negative_local_photo_round_trips_through_capture_and_restore()
+  local album = PhotoAlbum.new()
+  local record = photoRecord("CHIKORITA", "g4-photo-v2", 11, -12)
+  local preparation = assert(album:prepareChanges(album:revision(), { { slot = 0, value = record } }))
+  preparation.publish()
+  local snapshot = album:capture()
+  Assert.equal(snapshot.slots[1].fieldZ, -12, "capture keeps the negative chosen-cell local")
+  local restored = PhotoAlbum.new(snapshot)
+  Assert.deepEqual(restored:get(0), record, "the restored photo keeps the negative chosen-cell local")
+  Assert.deepEqual(restored:capture(), snapshot, "capture and restore round-trip a negative local")
 end
 
 function T.stale_photo_preparations_still_refuse_without_publication()

@@ -1245,7 +1245,7 @@ function T.tests.saved_letters_keep_identity_and_appearance_across_party_boxes_m
     local saved = MonsSaveOwner.restore({
       schema = MonsSaveOwner.SCHEMA,
       rng = Lcrng.new(1):capture(),
-      party = { max = PartyOwner.MAX, mons = {} },
+      party = { max = PartyOwner.MAX, mons = {}, aprijuiceBySlot = {} },
       boxes = boxSnapshot,
     }, { catalog = monCatalog })
     local boxed = saved.boxes

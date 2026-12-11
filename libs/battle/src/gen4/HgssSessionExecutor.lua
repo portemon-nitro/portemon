@@ -5274,8 +5274,21 @@ end
 ---@param speciesFacts table<string, SpeciesFormFacts> static species facts for operation sampling
 ---@return integer[] native slot positions in current CheckSortSpeed order
 local function sampleBattlerPositions(state, speciesFacts)
+  if state.mode == "safari" then
+    -- Safari checkpoints walk native battler-index order, never the
+    -- ordinary speed ordering machinery or its tie draws: the slot
+    -- sequence itself is the order, detached from caller mutation.
+    local positions = {} ---@type integer[]
+    for _, positionId in
+      ipairs(state.positionOrder --[[@as integer[] ]])
+    do
+      positions[#positions + 1] = positionId
+    end
+    return positions
+  end
+  local entries = NativeAbilitySupport.battlerSpeedEntries(state, speciesFacts)
   local ordered = NativeAbilitySupport.TurnOrder.orderSpeed(
-    NativeAbilitySupport.battlerSpeedEntries(state, speciesFacts),
+    entries,
     { trickRoom = NativeAbilitySupport.fieldActive(state, "trickroom") },
     state.rng
   )
@@ -5726,6 +5739,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     local Bridge = require("libs.battle.src.gen4.NativePassiveBridge")
     local bridge = Bridge.wrap(state)
     local candidates = {} ---@type table<integer, table<string, unknown>>
+    local safari = state.mode == "safari"
     for ordinal, entry in ipairs(choices) do
       local choice = entry.choice --[[@as table<string, unknown>]]
       local actor = choice.actor --[[@as table<string, unknown>]]
@@ -5745,13 +5759,20 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         forcedMove = stagedMove.forcedMove
         priority = stagedMove.priority --[[@as integer]]
       end
-      local speed = NativeAbilitySupport.projectCombatant(combatant, speciesFacts, bridge, state).speed
-      -- Tailwind doubles its side sampled speed at order time.
+      -- Safari executes in native battler-index order: no speed
+      -- projection, no Tailwind doubling, and no ordering facts are
+      -- sampled for either actor. The neutral speed below only
+      -- satisfies the candidate shape; index order never compares it.
+      local speed = 0
       local participant = BattleState.participant(state, combatant.participant --[[@as integer]])
-      if
-        sideActive(state, participant.side --[[@as integer]], "tailwind")
-      then
-        speed = speed * 2
+      if not safari then
+        speed = NativeAbilitySupport.projectCombatant(combatant, speciesFacts, bridge, state).speed
+        -- Tailwind doubles its side sampled speed at order time.
+        if
+          sideActive(state, participant.side --[[@as integer]], "tailwind")
+        then
+          speed = speed * 2
+        end
       end
       -- Live ordering facts stage with the candidate: the stored
       -- pre-turn sample maps through the holder position, early-order
@@ -5764,24 +5785,29 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         error(BattleErrors.invalidState("ordering stages only entered actors", {}))
       end
       local position = (liveEntry --[[@as table<string, unknown>]]).position --[[@as integer]]
-      local orderContext = {
-        actionCheck = kind == "attack",
-        berryCheck = true,
-        rawOrderRoll = NativeAbilitySupport.preTurnOrderRoll(state, position),
-        moveUse = { user = actor.combatant },
-      }
-      local heldItemAtOrder = (combatant.mon --[[@as table<string, unknown>]]).heldItem
-      local order = bridge:orderFacts(actor.combatant --[[@as integer]], orderContext)
-      if (heldItemAtOrder == "QUICK_CLAW" and order.first) or (heldItemAtOrder == "CUSTAP_BERRY" and order.consume) then
-        local activations = state.turnItemActivations --[[@as table<integer, string>]]
-        activations[
-          actor.combatant --[[@as integer]]
-        ] = heldItemAtOrder
+      local boosted, lowered, stalled = false, false, false
+      if not safari then
+        local orderContext = {
+          actionCheck = kind == "attack",
+          berryCheck = true,
+          rawOrderRoll = NativeAbilitySupport.preTurnOrderRoll(state, position),
+          moveUse = { user = actor.combatant },
+        }
+        local heldItemAtOrder = (combatant.mon --[[@as table<string, unknown>]]).heldItem
+        local order = bridge:orderFacts(actor.combatant --[[@as integer]], orderContext)
+        if
+          (heldItemAtOrder == "QUICK_CLAW" and order.first) or (heldItemAtOrder == "CUSTAP_BERRY" and order.consume)
+        then
+          local activations = state.turnItemActivations --[[@as table<integer, string>]]
+          activations[
+            actor.combatant --[[@as integer]]
+          ] = heldItemAtOrder
+        end
+        if order.consume == true then
+          BattleContext.wrap(state):consumeHeldItem(actor.combatant --[[@as integer]])
+        end
+        boosted, lowered, stalled = order.first, order.last, order.stall
       end
-      if order.consume == true then
-        BattleContext.wrap(state):consumeHeldItem(actor.combatant --[[@as integer]])
-      end
-      local boosted, lowered, stalled = order.first, order.last, order.stall
       local actionPayload = copyValue(choice.payload)
       if forcedMove ~= nil then
         (actionPayload --[[@as table<string, unknown>]]).forcedMove = forcedMove
@@ -5802,8 +5828,14 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       entry.ordinal = ordinal
     end
     -- Execution order owns its independent action comparison and draws.
-    local ordered =
-      TurnOrder.buildActions(candidates, { trickRoom = NativeAbilitySupport.fieldActive(state, "trickroom") }, stream)
+    -- Safari instead executes by battler index: the player's action
+    -- lands before the foe's sealed flee/watch selection (the flee
+    -- roll itself was sealed at selection time), with no comparison
+    -- draws at all.
+    local ordered = TurnOrder.buildActions(candidates, {
+      trickRoom = not safari and NativeAbilitySupport.fieldActive(state, "trickroom"),
+      indexOrder = safari,
+    }, stream)
     local queue = state.queue --[[@as table<integer, table<string, unknown>>]]
     for _, action in ipairs(ordered) do
       local staged = action --[[@as table<string, unknown>]]
@@ -5819,7 +5851,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           staged.controller = entry.controller
         end
       end
-      if staged.kind == "run" then
+      if staged.kind == "run" and not safari then
         -- Flight odds compare the committed matchup: both speeds freeze
         -- here, so a mid-turn arrival never rewrites the staged escape.
         local runner = BattleState.combatant(state, staged.actor.combatant --[[@as integer]])
@@ -7334,6 +7366,11 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
   ---@param ordinal integer commit order of this action
   ---@param cause table<string, unknown> semantic reason carried by the emitted events
   local function executeBall(state, context, action, plan, choice, ordinal, cause)
+    -- Chunk-local require: the turn seam already holds the maximum
+    -- chunk references, so the capture-format policy resolves here
+    -- instead of through a new chunk upvalue (see the bridge note in
+    -- openTurn).
+    local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
     local actor = action.actor --[[@as table<string, unknown>]]
     local target = choice.target --[[@as table<string, unknown>]]
     -- Retail tutorial throws are not deflected like trainer throws
@@ -7380,6 +7417,23 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     end
     if outcome.result.success == true then
       endBattleEarly(state, { kind = "captured", rounds = state.round })
+    else
+      -- A missed throw that spends the last special ball ends the
+      -- battle on the spot (the native throw scripts set the
+      -- player-fled outcome when the counter reaches zero without a
+      -- catch): no further decision may ask for a ball that does not
+      -- exist, and ordinary escape or strike flow never resumes.
+      local mode = state.mode
+      if type(mode) == "string" then
+        local okPolicy, policy = pcall(CaptureFormats.policyFor, CaptureFormats.register(), mode)
+        if okPolicy and policy.counter ~= nil and state[policy.counter] == 0 then
+          endBattleEarly(state, {
+            kind = "escaped",
+            rounds = state.round,
+            fleeCombatant = actor.combatant,
+          })
+        end
+      end
     end
   end
 
@@ -7518,6 +7572,27 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
   ---@param cause table<string, unknown> semantic reason carried by the emitted event
   local function executeRun(state, context, action, ordinal, cause)
     local actor = action.actor --[[@as table<string, unknown>]]
+    if state.mode == "safari" then
+      -- BattleTryRun returns true outright on the no-EXP safari flag:
+      -- no trap check, no assured-flight passive reading, no speed
+      -- comparison, and no escape-odds roll or attempt increment.
+      local result = Escape.attempt({ guaranteed = true, attempts = state.escapeAttempts })
+      assert(result.escaped == true, "safari flight always succeeds")
+      local fled = context:emit("flee", cause, {
+        combatant = actor.combatant,
+        activation = actor.activation,
+        escaped = true,
+        reason = result.reason,
+        attempts = result.attempts,
+      })
+      fled.actionId = ordinal
+      endBattleEarly(state, {
+        kind = "escaped",
+        rounds = state.round,
+        fleeCombatant = actor.combatant,
+      })
+      return
+    end
     local staged = action.escapeSpeeds --[[@as table<string, unknown>?]]
     if type(staged) ~= "table" or type(staged.player) ~= "number" or type(staged.enemy) ~= "number" then
       error(BattleErrors.invalidState("flight carries its staged speeds", {}))
@@ -7613,8 +7688,51 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         cursor = "apply",
         state = { combatant = actor.combatant, activation = actor.activation },
       })
-      local event = context:emit("acknowledge", cause, {})
-      event.actionId = ordinal
+      local payload = action.payload --[[@as table<string, unknown>]]
+      local specialAction = type(payload) == "table" and payload.action or nil
+      if state.mode == "safari" and specialAction == "safari_flee" then
+        -- The foe-side safari selection: the sealed flee roll stands,
+        -- so the foe leaves outright and the battle closes on the
+        -- foe-fled outcome beside the player's spent balls.
+        local fled = context:emit("flee", cause, {
+          combatant = actor.combatant,
+          activation = actor.activation,
+          escaped = true,
+          reason = "safari_flee",
+          attempts = state.escapeAttempts,
+        })
+        fled.actionId = ordinal
+        endBattleEarly(state, {
+          kind = "escaped",
+          rounds = state.round,
+          fleeCombatant = actor.combatant,
+        })
+      elseif state.mode == "safari" and specialAction ~= nil then
+        -- Safari bait/rock/watch ride the confirm vocabulary: the
+        -- format owner applies the native stage transitions against
+        -- the live format state, and the emitted event publishes the
+        -- settled stages beside the throw. Binding already refused
+        -- any other safari confirmation shape.
+        local formatState = state.formatState --[[@as table<string, unknown>]]
+        assert(type(formatState) == "table", "safari actions mutate the live safari format state")
+        if specialAction == "throw_bait" or specialAction == "throw_rock" then
+          local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
+          CaptureFormats.applyAction("safari", specialAction, formatState, state.rng --[[@as table<string, unknown>]])
+        elseif specialAction ~= "watch" then
+          error(BattleErrors.input("safari confirmations name bait, rock, or watch", {}))
+        end
+        local event = context:emit("safari_" .. tostring(specialAction), cause, {
+          combatant = actor.combatant,
+          activation = actor.activation,
+          action = specialAction,
+          safariCatchRateStage = formatState.safariCatchRateStage,
+          safariRunAttempts = formatState.safariRunAttempts,
+        })
+        event.actionId = ordinal
+      else
+        local event = context:emit("acknowledge", cause, {})
+        event.actionId = ordinal
+      end
       local frames = state.frames --[[@as table<integer, table<string, unknown>>]]
       frames[#frames] = nil
     elseif action.kind == "item" then
@@ -7924,6 +8042,13 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
 
   local function applyResiduals(checkpointOrder, checkpointPositions, resumeFrame, resumeSpeeds, resumeAnswers)
     local state = executor:_live()
+    if state.mode == "safari" then
+      -- Safari turns run no ordinary residual processing: the native
+      -- action-end path bypasses the regular status processing for
+      -- safari battles, so no condition tick, passive, or holding
+      -- answer fires and the durable condition rides untouched.
+      return
+    end
     local stream = state.rng --[[@as table<string, unknown>]]
     assert(type(stream.nextU16) == "function", "native residuals draw from the battle stream")
     local bag = liveEffectBag(state)
@@ -10563,6 +10688,74 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
   if commonError ~= nil then
     return commonError
   end
+  -- Special-capture modes bind through the one CaptureFormats
+  -- policy as a concrete (role, kind, payload) tuple, never as a
+  -- bare action string: a confirmation naming "run" is not a run,
+  -- a confirmation naming "throw_ball" spends no ball, and a
+  -- contest confirmation naming "attack" strikes nothing, so each
+  -- mode admits only the tuples its execution path implements.
+  -- Anything else — strikes or exchanges in safari, every non-ball
+  -- bag item in either mode, foe selections outside watch/flee —
+  -- refuses here, before stock or RNG moves.
+  local specialMode = state.mode
+  if specialMode == "safari" and (choice.kind == "attack" or choice.kind == "switch") then
+    -- No combatant strikes or exchanges in a safari battle: the foe
+    -- selects flee/watch through its own controller, so a strike
+    -- sealed by any broker refuses here instead of executing.
+    return BattleErrors.input("safari actions refuse strikes and exchanges", { reason = "special_mode_action" })
+  end
+  if specialMode == "safari" or specialMode == "contest" then
+    local actorCombatant = BattleState.combatant(state, actor.combatant --[[@as integer]])
+    local actorParticipant = BattleState.participant(state, actorCombatant.participant --[[@as integer]])
+    local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
+    local policy = CaptureFormats.policyFor(CaptureFormats.register(), specialMode)
+    if specialMode == "safari" and actorParticipant.controller ~= PLAYER_CONTROLLER then
+      -- The foe-side safari selection is exactly watch or flee,
+      -- carried on confirmations; every other foe tuple refuses.
+      local foeAction = choice.kind == "confirm" and type(payload.action) == "string" and payload.action or nil
+      if foeAction ~= "watch" and foeAction ~= "safari_flee" then
+        return BattleErrors.input("special-capture actions refuse this decision", {
+          reason = "special_mode_action",
+        })
+      end
+      return nil
+    end
+    if actorParticipant.controller == PLAYER_CONTROLLER then
+      local semantic = nil ---@type string?
+      if choice.kind == "attack" and specialMode == "contest" then
+        semantic = "attack"
+      elseif choice.kind == "run" then
+        semantic = "run"
+      elseif choice.kind == "item" and policy.specialBall ~= nil and payload.item == policy.specialBall then
+        semantic = "throw_ball"
+      elseif
+        choice.kind == "confirm"
+        and specialMode == "safari"
+        and (payload.action == "throw_bait" or payload.action == "throw_rock")
+      then
+        semantic = payload.action --[[@as string]]
+      end
+      if semantic == nil then
+        return BattleErrors.input("special-capture actions refuse this decision", {
+          reason = "special_mode_action",
+        })
+      end
+      local admittedSemantic = false
+      for _, admittedAction in ipairs(policy.actions) do
+        if admittedAction == semantic then
+          admittedSemantic = true
+        end
+      end
+      if not admittedSemantic then
+        return BattleErrors.input("special-capture actions refuse this decision", {
+          reason = "special_mode_action",
+        })
+      end
+      if choice.kind == "confirm" then
+        return nil
+      end
+    end
+  end
   if choice.kind == "confirm" then
     return nil
   end
@@ -10645,6 +10838,10 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
       inventories = state.inventories,
       combatants = state.combatants,
       outstanding = outstanding,
+      mode = state.mode,
+      safariBalls = state.safariBalls,
+      sportBalls = state.sportBalls,
+      parkBalls = state.parkBalls,
     })
     if okChoice == nil then
       local reason = refusal ~= nil and refusal.code or "refused"
@@ -10726,8 +10923,14 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
       return BattleErrors.input("flight refuses trainer battles", {})
     end
     -- battle_controller_player.c SSI_STATE_11 refuses a trapped runner at
-    -- selection through CantEscape, before any turn is spent.
-    local trap = escapeTrapOf(state, actor.combatant --[[@as integer]], speciesFacts)
+    -- selection through CantEscape, before any turn is spent. Safari
+    -- flight is unconditional (BattleTryRun answers true on the no-EXP
+    -- flag before any trap, odds, or passive check), so no trap of any
+    -- kind holds a safari runner.
+    local trap = nil ---@type table<string, unknown>?
+    if state.mode ~= "safari" then
+      trap = escapeTrapOf(state, actor.combatant --[[@as integer]], speciesFacts)
+    end
     if trap ~= nil then
       if trap.trapper ~= nil then
         return BattleErrors.input("the runner is held by a trapping ability", {
@@ -11377,6 +11580,31 @@ local function actionActorOptions(state, actor, admitted, battleKind, moveFacts,
   end
   local run = { actor = fragmentActor(actor), kind = "run", payload = {} } --[[@as table<string, unknown>]]
   choices[#choices + 1] = probedOption(state, run, "run", "run", {}, admitted, battleKind, moveFacts, speciesFacts)
+  -- Safari's bait and rock ride the confirm vocabulary beside the
+  -- ball and run the mode admits (watch is the foe-side selection,
+  -- never a player offer); binding probes above refuse every strike,
+  -- exchange, and non-ball item option in this mode, so the offered
+  -- vocabulary is exactly the CaptureFormats safari policy.
+  if state.mode == "safari" then
+    for _, specialAction in ipairs({ "throw_bait", "throw_rock" }) do
+      local confirmation = {
+        actor = fragmentActor(actor),
+        kind = "confirm",
+        payload = { action = specialAction },
+      } --[[@as table<string, unknown>]]
+      choices[#choices + 1] = probedOption(
+        state,
+        confirmation,
+        "safari:" .. specialAction,
+        specialAction,
+        { action = specialAction },
+        admitted,
+        battleKind,
+        moveFacts,
+        speciesFacts
+      )
+    end
+  end
   return entry
 end
 

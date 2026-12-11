@@ -27,6 +27,9 @@ PcSources.archives = {
   -- character 12..23, screen 24..35).
   stationery = { alias = "NARC_a_0_7_9", path = "a/0/7/9", memberCount = 37, selectedMemberCount = 37 },
   photoAlbum = { alias = "NARC_a_1_7_1", path = "a/1/7/1", memberCount = 13, selectedMemberCount = 13 },
+  -- One sixteen-byte PhotoData row per member, indexed by the script's
+  -- native photo index (decomp photo_album.h PhotoData, file a/2/5/4).
+  photoData = { alias = "NARC_data_photo_data", path = "a/2/5/4", memberCount = 93, selectedMemberCount = 93 },
 }
 
 PcSources.wallpaperIds = {}

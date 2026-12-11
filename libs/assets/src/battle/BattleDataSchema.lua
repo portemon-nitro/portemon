@@ -521,6 +521,273 @@ function BattleDataSchema.assertEncounterRoamers(roamers)
   end
 end
 
+-- One contest encounter slot: species, level window, cumulative rate and
+-- base judging score.
+local function assertContestSlot(slot, context, field)
+  checkRecord(slot, {
+    species = true,
+    form = true,
+    minLevel = true,
+    lvlmin = true,
+    maxLevel = true,
+    lvlmax = true,
+    rate = true,
+    weight = true,
+    score = true,
+  }, context, "BATTLE_DATA_INVALID", field)
+  checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  local minLevel = slot.lvlmin
+  if minLevel == nil then
+    minLevel = slot.minLevel
+  end
+  local maxLevel = slot.lvlmax
+  if maxLevel == nil then
+    maxLevel = slot.maxLevel
+  end
+  checkInt(minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
+  checkInt(maxLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".maxLevel")
+  if minLevel > maxLevel then
+    fail("BATTLE_DATA_INVALID", field .. " carries an inverted level window", context)
+  end
+  local rate = slot.rate
+  if rate == nil then
+    rate = slot.weight
+  end
+  checkInt(rate, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".rate")
+  checkInt(slot.score, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".score")
+end
+
+-- One contest opponent candidate: species, base score, score draw modulus
+-- and the national-dex/weekday eligibility gates.
+local function assertContestOpponent(record, context, field)
+  checkRecord(
+    record,
+    { species = true, score = true, randmod = true, national = true, day = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    field
+  )
+  checkNonEmptyString(record.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  checkInt(record.score, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".score")
+  checkInt(record.randmod, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".randmod")
+  if record.national ~= true and record.national ~= false then
+    fail("BATTLE_DATA_INVALID", field .. ".national must be a boolean", context)
+  end
+  checkInt(record.day, 0, 7, context, "BATTLE_DATA_INVALID", field .. ".day")
+end
+
+-- The compiled contest tables beside the member tables: four ten-slot
+-- encounter sets and ten eight-record opponent lists.
+local function assertBugContestRecord(record)
+  local context = {}
+  checkRecord(
+    record,
+    { context = true, sets = true, opponents = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    "contest tables"
+  )
+  if record.context ~= "bug_contest" then
+    fail("BATTLE_DATA_INVALID", "contest tables must name the bug-contest context", context)
+  end
+  if type(record.sets) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "contest tables require their encounter sets", context)
+  end
+  for set = 0, 3 do
+    local slots = record.sets[set]
+    if not Validate.isArray(slots) or #slots ~= 10 then
+      fail("BATTLE_DATA_INVALID", "contest encounter set " .. set .. " must carry ten slots", context)
+    end
+    for position, slot in ipairs(slots) do
+      assertContestSlot(slot, context, "contest set " .. set .. " slot " .. position)
+    end
+  end
+  if type(record.opponents) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "contest tables require their opponent lists", context)
+  end
+  for opponent = 0, 9 do
+    local records = record.opponents[opponent]
+    if not Validate.isArray(records) or #records ~= 8 then
+      fail("BATTLE_DATA_INVALID", "contest opponent " .. opponent .. " must carry eight records", context)
+    end
+    for position, entry in ipairs(records) do
+      assertContestOpponent(entry, context, "contest opponent " .. opponent .. " record " .. position)
+    end
+  end
+  return true
+end
+
+-- One compiled solo Safari slot: species and one fixed level.
+local function assertSafariSlot(slot, context, field)
+  checkRecord(
+    slot,
+    { species = true, level = true, minLevel = true, maxLevel = true, requires = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    field
+  )
+  checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  checkInt(slot.level, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".level")
+  checkInt(slot.minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
+  checkInt(slot.maxLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".maxLevel")
+  if slot.minLevel ~= slot.level or slot.maxLevel ~= slot.level then
+    fail("BATTLE_DATA_INVALID", field .. " must carry one fixed level", context)
+  end
+end
+
+-- The compiled solo Safari tables beside the member tables: twelve area
+-- records with ten base slots and any bonus slots per method and time
+-- band, plus the twenty-four placed-object facts.
+local function assertSafariRecord(record)
+  local context = {}
+  checkRecord(record, { context = true, areas = true, objects = true }, context, "BATTLE_DATA_INVALID", "safari tables")
+  if record.context ~= "safari" then
+    fail("BATTLE_DATA_INVALID", "safari tables must name the safari context", context)
+  end
+  if type(record.areas) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "safari tables require their area records", context)
+  end
+  local methods = { "land", "surf", "oldRod", "goodRod", "superRod" }
+  local times = { "morning", "day", "night" }
+  for areaType = 0, 11 do
+    local area = record.areas[areaType]
+    local field = "safari area " .. areaType
+    if type(area) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(area) == "table")
+    checkRecord(area, { base = true, bonus = true }, context, "BATTLE_DATA_INVALID", field)
+    for _, groupName in ipairs({ "base", "bonus" }) do
+      local group = area[groupName]
+      if type(group) ~= "table" then
+        fail("BATTLE_DATA_INVALID", field .. " requires its " .. groupName .. " tables", context)
+      end
+      assert(type(group) == "table")
+      for _, method in ipairs(methods) do
+        local byMethod = group[method]
+        if type(byMethod) ~= "table" then
+          fail("BATTLE_DATA_INVALID", field .. " requires its " .. method .. " tables", context)
+        end
+        assert(type(byMethod) == "table")
+        for _, time in ipairs(times) do
+          local slots = byMethod[time]
+          local slotField = field .. " " .. groupName .. " " .. method .. " " .. time
+          if not Validate.isArray(slots) then
+            fail("BATTLE_DATA_INVALID", slotField .. " must be a slot array", context)
+          end
+          assert(type(slots) == "table")
+          if groupName == "base" and #slots ~= 10 then
+            fail("BATTLE_DATA_INVALID", slotField .. " must carry ten slots", context)
+          end
+          if groupName == "bonus" and #slots > 10 then
+            fail("BATTLE_DATA_INVALID", slotField .. " carries more bonus slots than seats", context)
+          end
+          for position, slot in ipairs(slots) do
+            assertSafariSlot(slot, context, slotField .. " slot " .. position)
+            if groupName == "bonus" then
+              local requires = slot.requires
+              if not Validate.isArray(requires) or #requires < 1 or #requires > 2 then
+                fail("BATTLE_DATA_INVALID", slotField .. " slot " .. position .. " requires its conditions", context)
+              end
+              assert(type(requires) == "table")
+              for _, requirement in ipairs(requires) do
+                if type(requirement) ~= "table" then
+                  fail("BATTLE_DATA_INVALID", slotField .. " conditions read as records", context)
+                end
+                assert(type(requirement) == "table")
+                checkRecord(
+                  requirement,
+                  { objectType = true, level = true },
+                  context,
+                  "BATTLE_DATA_INVALID",
+                  slotField .. " condition"
+                )
+                checkInt(requirement.objectType, 1, 4, context, "BATTLE_DATA_INVALID", slotField .. ".objectType")
+                checkInt(requirement.level, 0, 255, context, "BATTLE_DATA_INVALID", slotField .. ".level")
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if type(record.objects) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "safari tables require their object facts", context)
+  end
+  for objectId = 0, 23 do
+    local facts = record.objects[objectId]
+    local field = "safari object " .. objectId
+    if type(facts) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(facts) == "table")
+    checkRecord(
+      facts,
+      { width = true, height = true, objectType = true, onWater = true },
+      context,
+      "BATTLE_DATA_INVALID",
+      field
+    )
+    checkInt(facts.width, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".width")
+    checkInt(facts.height, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".height")
+    checkInt(facts.objectType, 0, 4, context, "BATTLE_DATA_INVALID", field .. ".objectType")
+    if facts.onWater ~= true and facts.onWater ~= false then
+      fail("BATTLE_DATA_INVALID", field .. ".onWater must be a boolean", context)
+    end
+  end
+  return true
+end
+
+-- The compiled solo Pokeathlon opposing teams published beside the
+-- member tables: one hundred members keyed by their zero-based pool
+-- index, each three species keys at form zero with the trainer name
+-- and message references the course reads.
+---@param record unknown candidate pokeathlon team record under validation
+local function assertPokeathlonTeams(record)
+  local context = {}
+  checkRecord(record, { teams = true }, context, "BATTLE_DATA_INVALID", "pokeathlon teams")
+  local teams = (record --[[@as table<string, unknown>]]).teams
+  if type(teams) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "pokeathlon teams require their member table", context)
+  end
+  assert(type(teams) == "table")
+  local count = 0
+  for memberId, team in pairs(teams) do
+    count = count + 1
+    local field = "pokeathlon team " .. tostring(memberId)
+    if type(memberId) ~= "number" or memberId % 1 ~= 0 or memberId < 0 or memberId > 99 then
+      fail("BATTLE_DATA_INVALID", field .. " key must be a zero-based pool index", context)
+    end
+    if type(team) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(team) == "table")
+    checkRecord(
+      team,
+      { species = true, form = true, nameId = true, msgId = true },
+      context,
+      "BATTLE_DATA_INVALID",
+      field
+    )
+    if team.form ~= 0 then
+      fail("BATTLE_DATA_INVALID", field .. " fields form zero", context)
+    end
+    checkInt(team.nameId, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".nameId")
+    checkInt(team.msgId, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".msgId")
+    local species = team.species
+    if type(species) ~= "table" or #species ~= 3 then
+      fail("BATTLE_DATA_INVALID", field .. " names three species", context)
+    end
+    assert(type(species) == "table")
+    for seat = 1, 3 do
+      checkNonEmptyString(species[seat], context, "BATTLE_DATA_INVALID", field .. " species " .. seat)
+    end
+  end
+  if count ~= 100 then
+    fail("BATTLE_DATA_INVALID", "pokeathlon teams hold one hundred members", context)
+  end
+end
+
 -- Projected encounter catalog: one version plus every map member table keyed
 -- by its native member identity with ordered per-method slots.
 function BattleDataSchema.assertEncounterCatalog(compiled)
@@ -530,6 +797,9 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
     version = true,
     tables = true,
     roamers = true,
+    bugContest = true,
+    safari = true,
+    pokeathlonTeams = true,
   }, context, "BATTLE_DATA_INVALID", "encounter catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "encounter catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "encounter catalog version")
@@ -543,6 +813,38 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
   end
   if compiled.roamers ~= nil then
     BattleDataSchema.assertEncounterRoamers(compiled.roamers)
+  end
+  if compiled.bugContest ~= nil then
+    assertBugContestRecord(compiled.bugContest)
+  end
+  if compiled.safari ~= nil then
+    assertSafariRecord(compiled.safari)
+  end
+  if compiled.pokeathlonTeams ~= nil then
+    assertPokeathlonTeams(compiled.pokeathlonTeams)
+  end
+  return true
+end
+
+-- The published-artifact completeness attestation: the current
+-- encounter schema carries the bug-contest tables, the solo Safari
+-- tables, and the Pokeathlon opposing teams beside the member
+-- tables, so a catalog missing any of them is not the current
+-- published shape. Intermediate compiler shapes (member tables
+-- before the activity producers attach) keep validating through
+-- assertEncounterCatalog above; only final attestation and cache
+-- readiness require completeness here.
+function BattleDataSchema.assertEncounterCatalogComplete(compiled)
+  BattleDataSchema.assertEncounterCatalog(compiled)
+  local context = {}
+  if compiled.bugContest == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its bug-contest tables", context)
+  end
+  if compiled.safari == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its safari tables", context)
+  end
+  if compiled.pokeathlonTeams == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its pokeathlon teams", context)
   end
   return true
 end

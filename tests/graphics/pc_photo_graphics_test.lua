@@ -182,7 +182,7 @@ end
 
 local function photoRecord()
   return {
-    schema = "g4-photo-v1",
+    schema = "g4-photo-v2",
     icon = 1,
     playerName = "GOLD",
     playerGender = 0,

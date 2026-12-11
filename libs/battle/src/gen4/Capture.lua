@@ -377,6 +377,13 @@ local function resolvePolicy(attempt, battle, combatant, targetId)
       refuse("wrong_ball", "the mode admits only its own balls", { ball = attempt.ball, mode = policy.mode })
     end
   end
+  -- A special mode pays for its own ball from its own counter and
+  -- admits no other ball at all: an ordinary bag ball in a safari or
+  -- contest battle refuses here, before any stock or counter moves,
+  -- never debiting ordinary bag stock behind a special receipt.
+  if policy.specialBall ~= nil and attempt.ball ~= policy.specialBall then
+    refuse("wrong_ball", "the mode admits only its special ball", { ball = attempt.ball, mode = policy.mode })
+  end
   return policy
 end
 

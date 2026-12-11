@@ -76,7 +76,7 @@ function T.party_keeps_dense_slots_revision_and_alive_lead()
   Assert.equal(party:leadAliveSlot(), 0)
 
   local snapshot = party:capture()
-  Assert.keySet(snapshot, "max,mons")
+  Assert.keySet(snapshot, "aprijuiceBySlot,max,mons")
   Assert.equal(snapshot.max, 6)
   Assert.deepEqual(snapshot.mons, { mons[1], mons[2], mons[3], mons[4], mons[5], mons[6] })
 
@@ -150,7 +150,7 @@ function T.save_bucket_round_trips_without_a_catalog_fingerprint()
   Assert.deepEqual(rngCapture, { state = 0x05856380, calls = 8 })
 
   local bucket = MonsSave.capture(party:capture(), rngCapture)
-  Assert.equal(bucket.schema, "g4-mons-save-v3")
+  Assert.equal(bucket.schema, "g4-mons-save-v4")
   Assert.keySet(bucket, "boxes,party,rng,schema")
   Assert.deepEqual(bucket.rng, rngCapture)
   Assert.deepEqual(bucket.party, party:capture())

@@ -57,7 +57,9 @@ local SLOTS_PER_BOX = require("libs.mons.src.Boxes").SLOTS_PER_BOX
 ---@field private _mart table<string, unknown> the live mart inventory/session service
 ---@field private _calls table<string, unknown> the field's incoming-call owner
 ---@field private _random table<string, unknown> the shared companion draw pair
+---@field private _safari table<string, unknown> the live solo Safari zone owner
 ---@field private _regrowApricorns fun(date: table<string, integer>) the field's Apricorn date pass
+---@field private _hasPenalty (fun(): boolean)? the source clock-penalty provider gating juice aging
 local FieldDailyEvents = {}
 FieldDailyEvents.__index = FieldDailyEvents
 
@@ -68,7 +70,9 @@ FieldDailyEvents.__index = FieldDailyEvents
 ---@field mart table<string, unknown> the live mart service
 ---@field calls table<string, unknown> the incoming-call owner carrying the errand wait
 ---@field random table<string, unknown> the shared companion draw pair
+---@field safari table<string, unknown> the live solo Safari zone owner
 ---@field regrowApricorns fun(date: table<string, integer>) the field's Apricorn regrowth pass
+---@field hasPenalty? (fun(): boolean) the source clock-penalty provider; absent means no penalty
 
 -- One required owner operation, resolved before the first mutation. A daily
 -- day-tick that cannot perform its ordered work must terminate the field
@@ -123,7 +127,11 @@ function FieldDailyEvents.new(opts)
   assert(opts.mart ~= nil, "the daily dispatcher requires the mart service")
   assert(opts.calls ~= nil, "the daily dispatcher requires the incoming-call owner")
   assert(opts.random ~= nil, "the daily dispatcher requires the companion draw pair")
+  assert(opts.safari ~= nil, "the daily dispatcher requires the solo Safari zone owner")
   assert(type(opts.regrowApricorns) == "function", "the daily dispatcher requires the Apricorn date pass")
+  if opts.hasPenalty ~= nil then
+    assert(type(opts.hasPenalty) == "function", "the daily dispatcher penalty provider is callable")
+  end
   return setmetatable({
     _world = opts.world,
     _state = opts.state,
@@ -131,7 +139,9 @@ function FieldDailyEvents.new(opts)
     _mart = opts.mart,
     _calls = opts.calls,
     _random = opts.random,
+    _safari = opts.safari,
     _regrowApricorns = opts.regrowApricorns,
+    _hasPenalty = opts.hasPenalty,
   }, FieldDailyEvents)
 end
 
@@ -175,8 +185,11 @@ function FieldDailyEvents:_requireOwners()
   requireOperation(self._mons, "partyRevision", "mon service")
   requireOperation(self._mons, "preparePartyChanges", "mon service")
   requireOperation(self._calls, "advanceDays", "incoming calls")
+  requireOperation(self._mart, "ageAprijuiceDays", "mart service")
   requireOperation(self._mart, "processDate", "mart service")
   requireOperation(self._random, "lc", "companion draw pair")
+  requireOperation(self._safari, "advanceDays", "safari zone")
+  requireOperation(self._calls, "setTrigger", "incoming calls")
 end
 
 -- One positive elapsed day in the source's own order.
@@ -217,6 +230,22 @@ function FieldDailyEvents:applyDay(sample, days)
   -- is the second daily linear draw, between the shared variable and the
   -- password set.
   self._calls:advanceDays(days)
+  -- ApricornBox_AddJuiceMildnessForDays, gated on the source clock having
+  -- no penalty, ahead of the athlete purchase reset.
+  local penalized = self._hasPenalty ~= nil and self._hasPenalty() == true
+  self._mart:ageAprijuiceDays(days, penalized)
+  -- SaveData_SafariZone_CheckAreasWithUpdatedEncounters, in the same
+  -- no-penalty gate: a real slot change raises the new-encounter caller
+  -- trigger through the existing pending-flag owner, and the aging draws
+  -- nothing, so the daily draw order is unchanged.
+  if not penalized then
+    local safariZone = self._safari --[[@as { advanceDays: fun(self: table<string, unknown>, days: integer): table<string, unknown> }]]
+    local safariResult = safariZone:advanceDays(days)
+    if safariResult.newPokemon == true then
+      local calls = self._calls --[[@as { setTrigger: fun(self: table<string, unknown>, key: string, accelerate: boolean) }]]
+      calls:setTrigger("gear.trigger.6", false)
+    end
+  end
   -- PokeathlonSave_ResetDailyItemsBought, through the mart service's date
   -- processing that owns the daily purchase mask.
   self._mart:processDate(sample)

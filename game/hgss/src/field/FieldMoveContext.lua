@@ -115,6 +115,9 @@ function FieldMoveContext.capture(sources)
     bikeHostileGround = sources.bikeHostileGround,
     alphFlashSpot = alphSpot(use.alphFlashRoom, sources),
     alphEscapeRopeSpot = alphSpot(use.alphEscapeRopeRoom, sources),
+    localX = sources.localX,
+    localZ = sources.localZ,
+    facing = sources.facing,
     fieldUse = use,
   }
 end

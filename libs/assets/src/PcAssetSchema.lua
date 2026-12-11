@@ -417,6 +417,82 @@ local function checkSequences(value, label)
   end
 end
 
+-- Normalized retail photo locations: one dense source-indexed record per
+-- native photo row. Coordinates are chosen-cell locals (a source global
+-- minus the map record's chosen-cell world origin), the difference of two
+-- unsigned 16-bit field coordinates, so they range over the signed domain
+-- -65535..65535 and may be negative at a cell edge; hidden props name their
+-- building model by the shared kind:member:hash identity the field scene
+-- carries, and the special subject is a decimal sprite id or absent.
+local function checkPhotoLocations(locations)
+  if type(locations) ~= "table" then
+    fail("photoAlbum.photoLocations must be a record")
+  end
+  local count = 0
+  for index in pairs(locations) do
+    if type(index) ~= "number" or index % 1 ~= 0 or index < 0 then
+      fail("photoAlbum.photoLocations has a non-source index")
+    end
+    count = count + 1
+  end
+  if count == 0 then
+    fail("photoAlbum.photoLocations must carry the source photo rows")
+  end
+  for index = 0, count - 1 do
+    local label = "photoAlbum.photoLocations[" .. index .. "]"
+    local location = locations[index]
+    if type(location) ~= "table" then
+      fail(label .. " must be a record")
+    end
+    local allowed = {
+      icon = true,
+      mapSymbol = true,
+      fieldX = true,
+      fieldZ = true,
+      hiddenPropModels = true,
+      subjectSprite = true,
+    }
+    for key in pairs(location) do
+      if not allowed[key] then
+        fail(label .. " has unexpected key " .. tostring(key))
+      end
+    end
+    for _, key in ipairs({ "icon", "mapSymbol", "fieldX", "fieldZ", "hiddenPropModels" }) do
+      if location[key] == nil then
+        fail(label .. " is missing " .. key)
+      end
+    end
+    if type(location.icon) ~= "number" or location.icon % 1 ~= 0 or location.icon < 0 or location.icon > 255 then
+      fail(label .. ".icon must be a byte")
+    end
+    if type(location.mapSymbol) ~= "string" or location.mapSymbol == "" then
+      fail(label .. ".mapSymbol must be a semantic map symbol")
+    end
+    for _, key in ipairs({ "fieldX", "fieldZ" }) do
+      local value = location[key]
+      if type(value) ~= "number" or value % 1 ~= 0 or value < -65535 or value > 65535 then
+        fail(label .. "." .. key .. " must be a signed chosen-cell local coordinate")
+      end
+    end
+    local hidden = location.hiddenPropModels
+    if type(hidden) ~= "table" or #hidden ~= 2 then
+      fail(label .. ".hiddenPropModels must carry both source selectors")
+    end
+    for position = 1, 2 do
+      local model = hidden[position]
+      if model ~= false and (type(model) ~= "string" or model:match("^[^:]+:%d+:") == nil) then
+        fail(label .. ".hiddenPropModels[" .. position .. "] must be a building model identity or false")
+      end
+    end
+    if location.subjectSprite ~= nil then
+      local subject = location.subjectSprite
+      if type(subject) ~= "string" or subject:match("^%d+$") == nil or tonumber(subject) == 0 then
+        fail(label .. ".subjectSprite must be a decimal sprite id")
+      end
+    end
+  end
+end
+
 ---@param manifest unknown
 function PcAssetSchema.assertManifest(manifest)
   if type(manifest) ~= "table" then
@@ -737,7 +813,8 @@ function PcAssetSchema.assertManifest(manifest)
   end
 
   local photoAlbum = root.photoAlbum --[[@as table<string, unknown>]]
-  exactKeys(photoAlbum, { ui = true }, "photoAlbum")
+  exactKeys(photoAlbum, { ui = true, photoLocations = true }, "photoAlbum")
+  checkPhotoLocations(photoAlbum.photoLocations)
   exactKeys(photoAlbum.ui, { sprites = true, animations = true, backgrounds = true }, "photoAlbum.ui")
   checkVisualMap(photoAlbum.ui.backgrounds, "photoAlbum.ui.backgrounds", 2)
   if type(photoAlbum.ui.sprites) ~= "table" or #photoAlbum.ui.sprites ~= 5 then

@@ -649,10 +649,11 @@ DerivedAssetContract.starterChoice = {
 -- former generated item collection so item-only metadata changes never
 -- invalidate mon buckets. v4 adds the per-species source weight in
 -- hectograms (cacheFormat v2), so a stale v3 catalog without those facts
--- must fail readiness.
+-- must fail readiness. v8 (cacheFormat v6) requires the per-species Great
+-- Marsh flee byte, so a stale v7 catalog without it must fail readiness.
 DerivedAssetContract.mons = {
-  cacheFormat = "mon-cache-v5",
-  catalogSchema = "g4-mon-catalog-v7",
+  cacheFormat = "mon-cache-v6",
+  catalogSchema = "g4-mon-catalog-v8",
   -- v2 replaces the whole-atlas index with a page inventory: the index binds
   -- the catalog hash to one marker per icon/portrait page.
   indexSchema = "g4-mon-index-v2",
@@ -701,9 +702,16 @@ DerivedAssetContract.battlePresentation = {
   effectSchema = "g4-battle-effect-v8",
 }
 
+-- v2 publishes the compiled bug-contest encounter sets and opponent lists
+-- beside the member tables, so a v1 catalog without those facts must fail
+-- readiness. v3 also publishes the compiled solo Safari area tables and
+-- object facts beside them, so a v2 catalog without those facts must fail
+-- readiness. v4 also publishes the compiled solo Pokeathlon opposing
+-- teams beside them, so a v3 catalog without those facts must fail
+-- readiness.
 DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v1",
-  schema = "g4-encounter-catalog-v1",
+  cacheFormat = "encounter-catalog-cache-v4",
+  schema = "g4-encounter-catalog-v4",
 }
 
 -- The item class carries the source-independent item catalog (definitions,
@@ -851,9 +859,14 @@ DerivedAssetContract.party = {
 -- highlight frame sets, and the rect-local touch masks) plus the four
 -- source bank-233 messages; the duplicate Easy Chat template/word
 -- producer is retired with it.
+-- v7 requires the normalized photo locations beside the album art: one
+-- source-indexed record per retail photo row carrying its semantic map,
+-- map-local coordinates, hidden building-model keys, and subject sprite.
+-- v8 carries signed chosen-cell locals for those photo locations, so a
+-- stale v7 cache with containing-cell coordinates must fail readiness.
 DerivedAssetContract.pc = {
   cacheFormat = "pc-cache-v1",
-  schema = "g4-pc-v6",
+  schema = "g4-pc-v8",
 }
 
 -- The Pokegear family carries the source-independent shell, Configure,

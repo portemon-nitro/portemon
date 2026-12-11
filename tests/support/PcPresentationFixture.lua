@@ -370,6 +370,15 @@ function PcPresentationFixture.manifest()
         animations = photoAnimations,
         backgrounds = { [0] = visual("photo-background-0"), [1] = visual("photo-background-1") },
       },
+      photoLocations = {
+        [0] = {
+          icon = 1,
+          mapSymbol = "MAP_PHOTO_TEST",
+          fieldX = 5,
+          fieldZ = 7,
+          hiddenPropModels = { false, false },
+        },
+      },
     },
     text = { banks = textBanks },
     sequences = {},

@@ -835,12 +835,14 @@ end
 
 -- Applies the Baoba incoming trigger side effects behind the native
 -- selector (PhoneCall_GetScriptId_Baoba): 142 stages safari test 4,
--- 143/144 raise the object unlock level with the unlock time, 145/146
--- raise it by four, and every numbered trigger stages safari test 7.
--- The Var4057 writes ride the live event state today; the arrangement
--- unlock levels need the safari arrangement owner, so 143..146 fail
--- with attribution until that owner is composed. Non-142..146 scripts
--- resolve statically with no effect.
+-- 143/144 raise the object unlock level by one with the unlock time,
+-- 145/146 raise it by four, and every numbered trigger stages safari
+-- test 7. The unlock writes ride the live safari zone owner (the
+-- same owner placement and aging read), with the unlock snapshot
+-- taken through the native u16 IGT width. A trigger reaching the
+-- unlock writes without a composed zone owner fails with attribution
+-- instead of silently staging nothing. Non-142..146 scripts resolve
+-- statically with no effect.
 ---@param scriptId integer incoming trigger script identity
 function PhoneWorldContext:applyBaobaTrigger(scriptId)
   assert(type(scriptId) == "number" and scriptId % 1 == 0, "baoba triggers apply their source script identity")
@@ -861,7 +863,20 @@ function PhoneWorldContext:applyBaobaTrigger(scriptId)
   if scriptId < 143 or scriptId > 146 then
     return
   end
-  missingOwner("safari", "no live safari arrangement owner stages unlock levels")
+  local zone = type(runtime) == "table" and runtime.safariZone or nil
+  if type(zone) ~= "table" or type(zone.addUnlockLevel) ~= "function" then
+    missingOwner("safari", "no live safari arrangement owner stages unlock levels")
+  end
+  assert(type(zone) == "table", "baoba unlock writes read the live safari zone owner")
+  if scriptId <= 144 then
+    zone:addUnlockLevel(1)
+    local playTime =
+      assert(type(runtime) == "table" and runtime.playTime or nil, "the baoba unlock snapshot reads live play time")
+    zone:noteUnlockTime(math.floor(playTime:seconds() / 60) % 65536)
+  else
+    zone:addUnlockLevel(4)
+  end
+  setVar(flags, var4057 --[[@as integer]], 7)
 end
 
 -- Writes one story flag through the event-state owner behind static

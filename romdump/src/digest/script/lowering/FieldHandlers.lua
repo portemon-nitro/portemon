@@ -1846,6 +1846,12 @@ function FieldWindowLowering.setGameClearFlag()
   return { op = "set_game_clear", flag = "FLAG_GAME_CLEAR" }
 end
 
+-- ScrCmd_PhotoAlbumIsFull: reads whether the saved photo album is at
+-- capacity into the output variable in the same tick.
+function FieldWindowLowering.pcPhotoFull(ins)
+  return { op = "pc_photo_full", result = Operands.varRef(ins.operands[1]) }
+end
+
 local FieldHandlers = {
   [44] = nonNpcMessage,
   [45] = npcMessage,
@@ -2018,6 +2024,10 @@ local FieldHandlers = {
   [502] = pcTerminalOff,
   [616] = countPcPhotos,
   [617] = openPcPhotoAlbum,
+  [618] = FieldWindowLowering.pcPhotoFull,
+  [724] = FieldServiceHandlers.pokeathlonStat,
+  [725] = FieldServiceHandlers.pokeathlonAdjustFanCount,
+  [745] = FieldServiceHandlers.pokeathlonCourseName,
   [706] = pcHallOfFameStatus,
   [374] = ObjectDrawFlag.makeVisible,
   [375] = ObjectDrawFlag.makeInvisible,
@@ -2224,6 +2234,11 @@ local FieldHandlers = {
   [505] = FieldServiceHandlers.lotoIdSet,
   [534] = FieldServiceHandlers.getVar4041,
   [506] = FieldServiceHandlers.bufferBoxMonNick,
+  [447] = FieldServiceHandlers.safariZoneAction,
+  [719] = FieldServiceHandlers.getFacingSafariObject,
+  [720] = FieldServiceHandlers.removeSafariObject,
+  [791] = FieldServiceHandlers.checkSafariZoneChallengeCompleted,
+  [792] = FieldServiceHandlers.updateSafariZoneIGT,
   [793] = FieldServiceHandlers.bankTransaction,
   [794] = FieldServiceHandlers.checkBankBalance,
   [795] = FieldServiceHandlers.showSavingsBox,

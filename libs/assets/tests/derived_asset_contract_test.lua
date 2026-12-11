@@ -120,7 +120,7 @@ function T.summary_family_carries_the_v4_manifest_schema()
   )
   Assert.equal(
     DerivedAssetContract.mons.catalogSchema,
-    "g4-mon-catalog-v7",
+    "g4-mon-catalog-v8",
     "the mon sibling identity survives the summary schema change"
   )
   Assert.equal(
@@ -174,7 +174,62 @@ local function battleCacheFs()
   return CacheFs.forVersion("heartgold", FakeCache.new())
 end
 
+-- Minimal complete activity records for the current published
+-- encounter shape: bug-contest sets and opponents, safari areas and
+-- objects, and the one hundred pokeathlon teams, each at the
+-- smallest schema-valid size.
+local function completeActivityRecords()
+  local contestSlot = { species = "EEVEE", minLevel = 1, maxLevel = 1, rate = 1, score = 1 }
+  local sets = {}
+  for set = 0, 3 do
+    sets[set] = {}
+    for slot = 1, 10 do
+      sets[set][slot] = contestSlot
+    end
+  end
+  local opponents = {}
+  for opponent = 0, 9 do
+    opponents[opponent] = {}
+    for position = 1, 8 do
+      opponents[opponent][position] = { species = "EEVEE", score = 1, randmod = 1, national = true, day = 0 }
+    end
+  end
+  local safariSlot = { species = "EEVEE", level = 1, minLevel = 1, maxLevel = 1 }
+  local function safariMethods(slotsPerBand)
+    local methods = {}
+    for _, method in ipairs({ "land", "surf", "oldRod", "goodRod", "superRod" }) do
+      methods[method] = {}
+      for _, time in ipairs({ "morning", "day", "night" }) do
+        local slots = {}
+        for position = 1, slotsPerBand do
+          slots[position] = safariSlot
+        end
+        methods[method][time] = slots
+      end
+    end
+    return methods
+  end
+  local areas = {}
+  for areaType = 0, 11 do
+    areas[areaType] = { base = safariMethods(10), bonus = safariMethods(0) }
+  end
+  local objects = {}
+  for objectId = 0, 23 do
+    objects[objectId] = { width = 1, height = 1, objectType = 0, onWater = false }
+  end
+  local teams = {}
+  for member = 0, 99 do
+    teams[member] = { species = { "EEVEE", "EEVEE", "EEVEE" }, form = 0, nameId = 0, msgId = 0 }
+  end
+  return {
+    bugContest = { context = "bug_contest", sets = sets, opponents = opponents },
+    safari = { context = "safari", areas = areas, objects = objects },
+    pokeathlonTeams = { teams = teams },
+  }
+end
+
 local function validBattlePayloads()
+  local activity = completeActivityRecords()
   return {
     battleData = {
       schema = BattleDataCache.BATTLE_DATA_SCHEMA,
@@ -192,6 +247,9 @@ local function validBattlePayloads()
       schema = BattleDataCache.ENCOUNTER_SCHEMA,
       version = { id = "test" },
       tables = {},
+      bugContest = activity.bugContest,
+      safari = activity.safari,
+      pokeathlonTeams = activity.pokeathlonTeams,
     },
   }
 end
@@ -317,6 +375,27 @@ function T.battle_readiness_rejects_malformed_nested_records()
     BattleDataCache.isEncountersReady(good, markers.encounters),
     "valid encounter tables with a matching marker stay ready"
   )
+  -- A current-marker catalog missing any mandatory activity dataset
+  -- is incomplete and fails readiness (forcing a rebuild) instead of
+  -- being admitted and then failing field boot on the strict load.
+  for _, missingField in ipairs({ "bugContest", "safari", "pokeathlonTeams" }) do
+    local incompleteEncounters = {
+      schema = BattleDataCache.ENCOUNTER_SCHEMA,
+      version = { id = "test" },
+      tables = {},
+      bugContest = payloads.encounters.bugContest,
+      safari = payloads.encounters.safari,
+      pokeathlonTeams = payloads.encounters.pokeathlonTeams,
+    }
+    incompleteEncounters[missingField] = nil
+    local incomplete = battleCacheFs()
+    incomplete:writeLua(BattleDataCache.encountersPath(), incompleteEncounters)
+    incomplete:write(BattleDataCache.encountersMarkerPath(), markers.encounters)
+    Assert.isFalse(
+      BattleDataCache.isEncountersReady(incomplete, markers.encounters),
+      "a catalog without " .. missingField .. " fails readiness even with a matching marker"
+    )
+  end
   local unmarked = battleCacheFs()
   unmarked:writeLua(BattleDataCache.battleDataPath(), payloads.battleData)
   unmarked:writeLua(BattleDataCache.trainersPath(), payloads.trainers)

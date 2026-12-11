@@ -64,7 +64,7 @@ local SNAPSHOT_KEYS =
   "contextKey,iconKey,identity,indicators,info,isEgg,memo,moves,performance,pictureKey,portraitSelector,revision,ribbons,roster,skills,slot,slotCount"
 local MOVE_ROW_KEYS = "accuracyText,category,description,key,kind,moveSlot,name,powerText,pp,ppMax,ppUps,type"
 local DISPLAY_ORDER = { "speed", "power", "skill", "stamina", "jump" }
-local SOURCE_INDEX = { power = 0, stamina = 1, skill = 2, jump = 3, speed = 4 }
+local SOURCE_INDEX = { power = 0, skill = 1, speed = 2, jump = 3, stamina = 4 }
 local BOUNDARY_SCORES = {
   -121,
   -120,
@@ -119,8 +119,8 @@ local function digit(value, position)
 end
 
 -- Source daily modifier: nature row plus twice the pid/day residue,
--- centered by nine. Calculation order is power, stamina, skill, jump,
--- speed; presentation order differs and is asserted separately.
+-- centered by nine. Calculation order is power, skill, speed, jump,
+-- stamina; presentation order differs and is asserted separately.
 local function dailyScore(modifier, pid, day, sourceIndex)
   local residue = (digit(pid, sourceIndex) + (day + 7 - sourceIndex) * (day + sourceIndex + 3)) % 10
   return modifier + 2 * residue - 9
@@ -1152,6 +1152,37 @@ function T.producer_rejection_and_replaced_facts_stay_stable()
   local snapshot = service:partyMon(0)
   projection.refresh(0)
   Assert.deepEqual(service:partyMon(0), snapshot, "fact reads never mutate the borrowed mon")
+end
+
+-- The shared daily performance calculation: nature, personality digits,
+-- and calendar day produce each stat score in source stat order (power,
+-- skill, speed, jump, stamina), the signed juice row shifts the score
+-- before star conversion, and stars clamp inside the form bounds.
+function T.shared_performance_calculation_matches_the_source_vector()
+  local ok, Performance = pcall(require, "libs.mons.src.gen4.PokeathlonPerformance")
+  Assert.isTrue(
+    ok,
+    "the shared performance calculation is missing: libs.mons.src.gen4.PokeathlonPerformance must own the daily formula"
+  )
+  Assert.isTrue(type(Performance.calculate) == "function", "the shared calculation exposes calculate")
+  local form = {}
+  for _, stat in ipairs({ "power", "stamina", "skill", "jump", "speed" }) do
+    form[stat] = { base = 3, min = 1, max = 5 }
+  end
+  local modifiers = { power = 40, stamina = -20, skill = 15, jump = 0, speed = 0 }
+  local mon = { species = "CHIKORITA", form = 0, personality = 12345 }
+  local result = Performance.calculate(mon, 13, modifiers, form)
+  local expectedStars = { power = 3, stamina = 2, skill = 4, jump = 3, speed = 5 }
+  for stat, stars in pairs(expectedStars) do
+    Assert.equal(result[stat].stars, stars, stat .. " stars follow the source digit and juice score")
+    Assert.equal(result[stat].base, 3, stat .. " keeps its form base")
+    Assert.equal(result[stat].min, 1, stat .. " keeps its form minimum")
+    Assert.equal(result[stat].max, 5, stat .. " keeps its form maximum")
+    Assert.equal(result[stat].modifier, modifiers[stat], stat .. " publishes its signed juice modifier")
+  end
+  local nextDay = Performance.calculate(mon, 1, modifiers, form)
+  Assert.equal(nextDay.speed.stars, 5, "speed follows the explicit day through its source digit position")
+  Assert.equal(nextDay.stamina.stars, 2, "stamina follows the explicit day through its source digit position")
 end
 
 return { tests = T }

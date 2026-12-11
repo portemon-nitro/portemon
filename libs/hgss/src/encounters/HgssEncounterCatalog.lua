@@ -266,6 +266,15 @@ function HgssEncounterCatalog:specialTable(memberId, context)
   if type(special) == "table" then
     for _, record in pairs(special) do
       if type(record) == "table" and record.context == context then
+        -- The contest tables are global source data published once
+        -- beside the member tables; the per-member record only names
+        -- the context until the compiled tables ride along.
+        if context == "bug_contest" and type(record.sets) ~= "table" and type(self._compiled.bugContest) == "table" then
+          return copyValue(self._compiled.bugContest)
+        end
+        if context == "safari" and type(record.areas) ~= "table" and type(self._compiled.safari) == "table" then
+          return copyValue(self._compiled.safari)
+        end
         return copyValue(record)
       end
     end
@@ -276,6 +285,28 @@ function HgssEncounterCatalog:specialTable(memberId, context)
     { member = memberId, context = context }
   )
   error("unreachable special lookup", 0)
+end
+
+-- The compiled solo Safari tables the catalog publishes beside its member
+-- tables: the twelve area records and the placed-object facts. The
+-- current published catalog always carries them (readiness attests
+-- completeness before the cache is admitted), so absence is a
+-- malformed catalog, never empty tables slot queries would misread.
+---@return table<string, unknown>
+function HgssEncounterCatalog:safariData()
+  local safari = self._compiled.safari
+  assert(type(safari) == "table", "the compiled encounter catalog carries its safari tables")
+  return copyValue(safari)
+end
+
+-- The compiled solo Pokeathlon opposing teams the catalog publishes
+-- beside its member tables: the detached { teams = ... } record the
+-- course constructor consumes, keyed by zero-based pool member.
+---@return table<string, unknown> detached compiled team record
+function HgssEncounterCatalog:pokeathlonTeams()
+  local teams = self._compiled.pokeathlonTeams
+  assert(type(teams) == "table", "the compiled encounter catalog carries its pokeathlon teams")
+  return copyValue(teams)
 end
 
 -- The source roamer graph the compiled catalog publishes beside its member

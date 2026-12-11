@@ -1,6 +1,7 @@
 -- Coordinates HGSS shop sessions over the canonical profile, Bag service,
 -- and a copied MartSave bucket. No UI, disk, or event ownership lives here.
 
+local Aprijuice = require("libs.hgss.src.items.Aprijuice")
 local CivilDate = require("libs.hgss.src.field.CivilDate")
 local PlayerData = require("libs.hgss.src.save.PlayerData")
 local MartSave = require("libs.hgss.src.save.MartSave")
@@ -209,8 +210,17 @@ function MartService.new(options)
   )
   assert(type(options.bucket) == "table", "MartService requires the persisted mart bucket")
   local bucket = options.bucket
-  if bucket.schema == MartSave.LEGACY_V1_SCHEMA then
-    local migrated, migrationError = MartSave.migrateV1(bucket, options.catalog)
+  if bucket.schema == MartSave.LEGACY_V1_SCHEMA or bucket.schema == MartSave.LEGACY_V2_SCHEMA then
+    local migrated, migrationError
+    if bucket.schema == MartSave.LEGACY_V1_SCHEMA then
+      local v2, v1Error = MartSave.migrateV1(bucket, options.catalog)
+      if not v2 then
+        error(v1Error, 0)
+      end
+      migrated, migrationError = MartSave.migrateV2(v2, options.catalog)
+    else
+      migrated, migrationError = MartSave.migrateV2(bucket, options.catalog)
+    end
     if not migrated then
       error(migrationError, 0)
     end
@@ -329,6 +339,187 @@ function MartService:clearKurt()
   candidate.kurtOrder = nil
   publishApricornCandidate(self, candidate)
   return true
+end
+
+-- Aprijuice mixer ownership: queued Apricorns draw this bucket's stock
+-- once, blending and aging advance only through admitted step and day
+-- feeds, and feeding stages the party row together with the serving
+-- consumption. A live shop session refuses competing stock mutations
+-- instead of letting either side publish a stale snapshot.
+local function juiceBusy(service)
+  return service._active ~= nil and not service._active.closed
+end
+
+local function zeroJuiceRow()
+  return { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+end
+
+-- The detached mixer snapshot: queue, flavors, mildness, and servings.
+---@return { queue: string[], flavors: table<string, integer>, mildness: integer, servings: integer }
+function MartService:aprijuiceState()
+  local juice = self._bucket.aprijuice
+  return {
+    queue = copy(juice.queue),
+    flavors = copy(juice.flavors),
+    mildness = juice.mildness,
+    servings = juice.servings,
+  }
+end
+
+-- Queues one Apricorn for blending, drawing exactly one stock unit in the
+-- same candidate. Refuses a sixth queued Apricorn, absent stock, and any
+-- queue attempt during a live shop session, all without a write.
+---@param key string
+---@return boolean
+function MartService:queueApricornForJuice(key)
+  requireApricorn(self, key)
+  if juiceBusy(self) then
+    return false
+  end
+  local juice = self._bucket.aprijuice
+  local current = self._bucket.apricorns[key] or 0
+  if current < 1 or #juice.queue >= 5 then
+    return false
+  end
+  local candidate = copy(self._bucket)
+  local remaining = current - 1
+  candidate.apricorns[key] = remaining > 0 and remaining or nil
+  candidate.aprijuice.queue[#candidate.aprijuice.queue + 1] = key
+  candidate.aprijuice.mixProgress = 0
+  if candidate.aprijuice.servings == 0 then
+    candidate.aprijuice.ageRemainder = 0
+  end
+  publishApricornCandidate(self, candidate)
+  return true
+end
+
+-- Advances the mixer by admitted walked steps exactly once: aging keeps
+-- its hundred-step remainder, then a queued mix reaching one hundred
+-- steps since the last queued Apricorn blends into three servings with
+-- the native state chosen by whether servings already existed.
+---@param count integer non-negative admitted step count
+function MartService:noteAprijuiceSteps(count)
+  assert(integer(count, 0, 4294967295), "juice steps must be a non-negative integer")
+  if count == 0 then
+    return
+  end
+  local juice = self._bucket.aprijuice
+  local mixing = #juice.queue > 0
+  if not mixing and juice.servings == 0 then
+    return
+  end
+  local candidate = copy(self._bucket)
+  local nextJuice = candidate.aprijuice
+  nextJuice.ageRemainder = nextJuice.ageRemainder + count
+  if nextJuice.ageRemainder >= 100 then
+    local gained = math.floor(nextJuice.ageRemainder / 100)
+    nextJuice.mildness = math.min(255, nextJuice.mildness + gained)
+    nextJuice.ageRemainder = nextJuice.ageRemainder % 100
+  end
+  if mixing then
+    nextJuice.mixProgress = nextJuice.mixProgress + count
+    if nextJuice.mixProgress >= 100 then
+      nextJuice.mixState = nextJuice.servings > 0 and 3 or 2
+      local blended = Aprijuice.mix(nextJuice)
+      nextJuice.flavors = blended.flavors
+      nextJuice.mildness = blended.mildness
+      nextJuice.servings = blended.servings
+      nextJuice.queue = {}
+      nextJuice.mixProgress = 0
+    end
+  end
+  publishApricornCandidate(self, candidate)
+end
+
+-- Ages the juice by whole elapsed days at ten mildness per day, capped at
+-- the source byte maximum. A penalized clock never ages, and an empty
+-- mixer ignores the feed entirely.
+---@param days integer non-negative elapsed days
+---@param penalty boolean whether the source clock penalty applies
+function MartService:ageAprijuiceDays(days, penalty)
+  assert(integer(days, 0, 4294967295), "juice days must be a non-negative integer")
+  assert(type(penalty) == "boolean", "juice aging requires the explicit clock penalty")
+  if penalty or days == 0 or self._bucket.aprijuice.servings == 0 then
+    return
+  end
+  local candidate = copy(self._bucket)
+  candidate.aprijuice.mildness = math.min(255, candidate.aprijuice.mildness + days * 10)
+  publishApricornCandidate(self, candidate)
+end
+
+-- The source record behind one juice index: a preset (0..4) or the
+-- player's own juice (8, only while servings remain). Stored link records
+-- and every other index have no solo offer.
+---@param index integer
+---@return { fanCount: integer, mildness: integer, flavors: table<string, integer> }?
+function MartService:aprijuiceOffer(index)
+  if type(index) == "number" and index % 1 == 0 and index >= 0 and index < Aprijuice.PRESET_COUNT then
+    return Aprijuice.preset(index)
+  end
+  if index == Aprijuice.OWN_INDEX and self._bucket.aprijuice.servings > 0 then
+    return {
+      fanCount = 0,
+      mildness = self._bucket.aprijuice.mildness,
+      flavors = copy(self._bucket.aprijuice.flavors),
+    }
+  end
+  return nil
+end
+
+-- Feeds one juice index to one party slot: the native modifiers overwrite
+-- the slot's custody row and, for the player's own juice, exactly one
+-- serving is consumed in the same synchronous publication (the last
+-- serving clears flavors, mildness, and timers while any pending queue
+-- survives). Presets never touch the own mixer or the wallet; payment
+-- stays with the script money flow. Every refusal writes nothing.
+---@param index integer preset or own juice index
+---@param slot0 integer zero-based party slot
+---@param expectedPartyRevision integer
+---@param monService table<string, unknown> the live mon service
+---@return { aprijuice: table<string, integer>, servings: integer }|false
+function MartService:feedAprijuice(index, slot0, expectedPartyRevision, monService)
+  assert(type(monService) == "table", "feeding requires the mon service")
+  assert(type(monService.partyCount) == "function", "feeding reads the party count")
+  assert(type(monService.partyMon) == "function", "feeding reads the party slot")
+  assert(type(monService.partyRevision) == "function", "feeding checks the party revision")
+  assert(type(monService.preparePartyBatch) == "function", "feeding stages through the mon service")
+  if juiceBusy(self) then
+    return false
+  end
+  local offer = self:aprijuiceOffer(index)
+  if offer == nil then
+    return false
+  end
+  if type(slot0) ~= "number" or slot0 % 1 ~= 0 or slot0 < 0 or slot0 >= monService:partyCount() then
+    return false
+  end
+  if expectedPartyRevision ~= monService:partyRevision() then
+    return false
+  end
+  local mon = monService:partyMon(slot0)
+  if mon.isEgg == true then
+    return false
+  end
+  local modifiers = Aprijuice.modifiers(offer)
+  local preparation = monService:preparePartyBatch(expectedPartyRevision, {
+    { slot = slot0, mon = mon, aprijuice = modifiers },
+  }, {})
+  if preparation == nil or not preparation.isCurrent() then
+    return false
+  end
+  local candidate = copy(self._bucket)
+  if index == Aprijuice.OWN_INDEX then
+    candidate.aprijuice.servings = candidate.aprijuice.servings - 1
+    if candidate.aprijuice.servings == 0 then
+      candidate.aprijuice.flavors = zeroJuiceRow()
+      candidate.aprijuice.mildness = 0
+      candidate.aprijuice.mixProgress = 0
+      candidate.aprijuice.ageRemainder = 0
+    end
+  end
+  preparation.publish()
+  publishApricornCandidate(self, candidate)
+  return { aprijuice = copy(modifiers), servings = candidate.aprijuice.servings }
 end
 
 function MartService:processApricornDate(date)
@@ -454,6 +645,49 @@ end
 ---@return boolean
 function MartService:takeAthletePoints(amount)
   return self:_writeAthletePoints("subtract", amount)
+end
+
+-- Stages one Athlete Point award against the live wallet, for a caller
+-- that must publish the credit together with its own state change: the
+-- candidate carries the source saturation at the wallet cap, so a valid
+-- award at the cap stages an unchanged bucket instead of refusing. A
+-- live shop session refuses the staging outright, and any later wallet
+-- write makes the staging stale. Publication is single-use.
+---@param amount integer source-width award amount
+---@return table<string, unknown>|nil preparation with isCurrent, publish, changed and credited
+function MartService:prepareAthletePointsAward(amount)
+  local requested = checkAthleteAmount(amount)
+  if self._active ~= nil and not self._active.closed then
+    return nil
+  end
+  local current = self._bucket.athletePoints
+  local credited = math.min(MAX_ATHLETE_POINTS, current + requested) - current
+  local candidate = copy(self._bucket)
+  candidate.athletePoints = current + credited
+  local expectedRevision = self._revision
+  local published = false
+  local function isCurrent()
+    return not published and self._revision == expectedRevision
+  end
+  local function publish()
+    if published or self._revision ~= expectedRevision then
+      return false
+    end
+    if self._active ~= nil and not self._active.closed then
+      return false
+    end
+    published = true
+    self._bucket = candidate
+    self._revision = self._revision + 1
+    return true
+  end
+  return {
+    isCurrent = isCurrent,
+    changed = credited ~= 0,
+    credited = credited,
+    amount = requested,
+    publish = publish,
+  }
 end
 
 local function ownedCount(service, entry)

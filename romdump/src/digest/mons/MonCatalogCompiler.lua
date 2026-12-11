@@ -1072,6 +1072,7 @@ function MonCatalogCompiler.compileCatalog(romFs, opts)
           eggCycles = personalRecord.eggCycles,
           eggGroups = eggGroups,
           catchRate = personalRecord.catchRate,
+          marshRate = personalRecord.marshRate,
           baseExpYield = personalRecord.baseExpYield,
           evYield = personalRecord.evYield,
           heldItems = {

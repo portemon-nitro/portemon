@@ -154,6 +154,45 @@ function FieldEventState:setFlag(flagId)
   self:_writeFlag(flagId, true)
 end
 
+-- Stages a batch of flag writes for one coordinated publication: every
+-- id validates up front, publication applies all writes before any
+-- listener runs, and notifications flush only once the whole batch is
+-- coherent. A listener that throws during the flush therefore cannot
+-- leave a half-applied batch behind, and a repeated publish changes
+-- nothing.
+---@param flagIds integer[] flag ids to set, in publication order
+---@return { isCurrent: fun(): boolean, publish: fun(): boolean } preparation
+function FieldEventState:prepareFlagWrites(flagIds)
+  assert(type(flagIds) == "table", "flag write batches arrive as a list")
+  local ids = {}
+  for index, flagId in ipairs(flagIds) do
+    ids[index] = requireId(FieldErrors.EVENT_FLAG_ID_INVALID, "flag", flagId)
+  end
+  local published = false
+  local function isCurrent()
+    return not published
+  end
+  local function publish()
+    if published then
+      return false
+    end
+    published = true
+    local changes = {}
+    for _, flagId in ipairs(ids) do
+      local old = self._flags[flagId] == true
+      if not old then
+        self._flags[flagId] = true
+        changes[#changes + 1] = { kind = "flag", id = flagId, oldValue = old, newValue = true }
+      end
+    end
+    for _, change in ipairs(changes) do
+      self:_notify(change)
+    end
+    return true
+  end
+  return { isCurrent = isCurrent, publish = publish }
+end
+
 function FieldEventState:clearFlag(flagId)
   self:_writeFlag(flagId, false)
 end

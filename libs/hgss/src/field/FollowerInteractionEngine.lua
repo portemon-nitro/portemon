@@ -3,6 +3,7 @@
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local PokeathlonPerformance = require("libs.mons.src.gen4.PokeathlonPerformance")
 
 ---@class FollowerInteractionEngine
 ---@field catalog table<string, unknown>
@@ -36,7 +37,6 @@ local NATURE_CLASS = { 4, 5, 4, 4, 1, 4, 3, 2, 1, 2, 5, 6, 3, 1, 1, 3, 6, 3, 5, 
 local TYPE_CLASS = { 1, 7, 10, 8, 9, 13, 12, 14, 17, 0, 2, 3, 5, 4, 11, 6, 15, 16 }
 local POCK_CLASS = { items = 4, medicine = 2, balls = 1, tmhm = 7, berries = 6, mail = 5, battle_items = 3 }
 local CLASS_BY_STAT = { power = 1, skill = 3, speed = 5, jump = 4, stamina = 2 }
-local PERFORMANCE_ORDER = { "power", "skill", "speed", "jump", "stamina" }
 local FOLLOWER_SCAN_ORDER = { "power", "stamina", "jump", "skill", "speed" }
 
 -- Descending lower bounds for rangeClass: HP percentage and mood share the
@@ -50,33 +50,6 @@ local MOOD_LIMITS = { 127, 100, 50, 30, -29, -49, -126 }
 local TIME_CLASS_BUCKETS = { { 3, 5 }, { 9, 1 }, { 16, 2 }, { 19, 3 } }
 local LEVEL_CLASS_BUCKETS = { { 47, 4 }, { 52, 6 } }
 local WEATHER_CLASS_BY_ID = { [0] = 1, [1] = 3 }
-local NATURE_MODIFIERS = {
-  { 10, 0, 0, 0, -10 },
-  { 35, -35, 0, 0, 0 },
-  { 35, 0, 0, 0, -35 },
-  { 35, 0, 0, -35, 0 },
-  { 35, 0, -35, 0, 0 },
-  { -35, 35, 0, 0, 0 },
-  { 0, 10, 0, -10, 0 },
-  { 0, 35, 0, 0, -35 },
-  { 0, 35, 0, -35, 0 },
-  { 0, 35, -35, 0, 0 },
-  { -35, 0, 0, 0, 35 },
-  { 0, -35, 0, 0, 35 },
-  { 0, 0, -10, 0, 10 },
-  { 0, 0, 0, -35, 35 },
-  { 0, 0, -35, 0, 35 },
-  { -35, 0, 0, 35, 0 },
-  { 0, -35, 0, 35, 0 },
-  { 0, 0, 0, 35, -35 },
-  { -10, 0, 0, 10, 0 },
-  { 0, 0, -35, 35, 0 },
-  { -35, 0, 35, 0, 0 },
-  { 0, -35, 35, 0, 0 },
-  { 0, 0, 35, 0, -35 },
-  { 0, 0, 35, -35, 0 },
-  { 0, -10, 10, 0, 0 },
-}
 
 -- Semantic persistent effects share the native status word's class order:
 -- poison/toxic outrank sleep, which outranks burn, freeze, and paralysis.
@@ -257,7 +230,7 @@ function FollowerInteractionEngine.new(opts)
   }, FollowerInteractionEngine)
 end
 
-function FollowerInteractionEngine:_pokeathlonClass(mon, civilDate)
+function FollowerInteractionEngine:_pokeathlonClass(mon, civilDate, juiceRow)
   local catalog = self.mons:catalog()
   local species = catalog:species(mon.species)
   if species.nativeId == 494 or species.nativeId == 495 then
@@ -265,33 +238,11 @@ function FollowerInteractionEngine:_pokeathlonClass(mon, civilDate)
   end
   local form = catalog:form(mon.species, mon.form or 0)
   local performance = assert(form.performance, "mon form has no Pokéathlon performance")
-  local nature = (mon.personality or 0) % 25
-  local modifiers = assert(NATURE_MODIFIERS[nature + 1])
-  local stats = {}
-  for arrayIndex, stat in ipairs(PERFORMANCE_ORDER) do
-    local performanceIndex = arrayIndex - 1
-    local data = assert(performance[stat], "Pokéathlon performance stat is missing")
-    local digit = math.floor((mon.personality or 0) / (10 ^ performanceIndex)) % 10
-    local dateDigit = (digit + (civilDate.day + (7 - performanceIndex)) * (civilDate.day + (performanceIndex + 3))) % 10
-    -- Retail adds the party-slot Aprijuice modifier to the daily score before
-    -- star conversion; Portemon does not model that party-extra state, so this
-    -- path uses modifier zero.
-    local dailyMod = modifiers[arrayIndex] + 2 * dateDigit - 9
-    local deltaStars = dailyMod <= -120 and -4
-      or dailyMod <= -80 and -3
-      or dailyMod <= -40 and -2
-      or dailyMod <= -15 and -1
-      or dailyMod <= 14 and 0
-      or dailyMod <= 39 and 1
-      or dailyMod <= 79 and 2
-      or dailyMod <= 119 and 3
-      or 4
-    stats[stat] = math.max(data.min, math.min(data.max, data.base + deltaStars))
-  end
+  local calculated = PokeathlonPerformance.calculate(mon, civilDate.day, juiceRow, performance)
   local bestStars, bestStat = -math.huge, nil
   for _, stat in ipairs(FOLLOWER_SCAN_ORDER) do
-    if stats[stat] > bestStars then
-      bestStars, bestStat = stats[stat], stat
+    if calculated[stat].stars > bestStars then
+      bestStars, bestStat = calculated[stat].stars, stat
     end
   end
   return CLASS_BY_STAT[assert(bestStat)]
@@ -352,7 +303,7 @@ function FollowerInteractionEngine:_context(leadSlot)
     facingClass = ({ east = 1, west = 2, north = 3, south = 4 })[partner.facing],
     typeClass = 0,
     -- Special performance.
-    pokeathlonClass = self:_pokeathlonClass(mon, time),
+    pokeathlonClass = self:_pokeathlonClass(mon, time, self.mons:partyAprijuice(leadSlot)),
     levelClass = bucketClass(level, LEVEL_CLASS_BUCKETS, 5),
     encounterClass = 0,
     mapId = self.runtimeMap.mapId,

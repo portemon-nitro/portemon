@@ -41,7 +41,7 @@ function T.stale_joint_preparation_cannot_duplicate_or_lose_a_mon()
   })
   Assert.isTrue(type(service.boxRevision) == "function", "the joint preparation tracks a box revision")
   local expected = { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() }
-  local change = { party = {}, boxUpdates = { { box = 0, slot = 0, mon = mon } } }
+  local change = { party = {}, partyAprijuice = {}, boxUpdates = { { box = 0, slot = 0, mon = mon } } }
   local first = service:preparePcChanges(expected, change)
   local stale = service:preparePcChanges(expected, change)
   Assert.notNil(first)

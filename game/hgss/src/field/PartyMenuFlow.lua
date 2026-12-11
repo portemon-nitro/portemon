@@ -862,6 +862,21 @@ function PartyMenuFlow:_routeBagIntent(intent)
     self:_routeEscapeRope()
     return
   end
+  if intent.kind == "use" and itemKey == "WATER_STONE" then
+    -- At the exact Alph chamber spot the stone opens the secret room
+    -- before any party picker opens; everywhere else it stays an
+    -- evolution stone on the ordinary picker route.
+    local decision = self._fieldMoves.check({ item = "WATER_STONE" })
+    assert(type(decision) == "table" and type(decision.kind) == "string", "item checks answer decisions")
+    if decision.kind == "ok" then
+      self:_terminate({
+        kind = "field_action",
+        actionId = TERMINAL_FIELD_ACTION,
+        request = { move = "water_stone" },
+      })
+      return
+    end
+  end
   if intent.kind == "use" and FieldMovePolicy.hasKeyItemCheck(itemKey) then
     self:_routeKeyItem(itemKey)
     return

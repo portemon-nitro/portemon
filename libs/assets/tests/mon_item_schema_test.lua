@@ -34,7 +34,7 @@ end
 
 local function catalogRoot()
   return {
-    schema = "g4-mon-catalog-v7",
+    schema = "g4-mon-catalog-v8",
     version = { id = "heartgold", language = "english" },
     species = {
       CHIKORITA = {
@@ -46,6 +46,7 @@ local function catalogRoot()
         eggCycles = 20,
         eggGroups = { "monster", "grass" },
         catchRate = 45,
+        marshRate = 45,
         baseExpYield = 64,
         evYield = { hp = 0, attack = 0, defense = 0, speed = 0, specialAttack = 0, specialDefense = 1 },
         heldItems = { common = { item = "NONE", nativeId = 0 }, rare = { item = "NONE", nativeId = 0 } },

@@ -257,6 +257,41 @@ function FieldServiceHandlers.bufferDeptStoreFloorNo(ins)
   }
 end
 
+-- ScrCmd_GetPokeathlonStat statId, result: the source reads the statistic
+-- id through ScriptGetVar and writes the clamped owner answer into the
+-- result variable in the same tick; the id map and u16 clamp stay with
+-- the achievements owner.
+function FieldServiceHandlers.pokeathlonStat(ins)
+  return {
+    op = "pokeathlon_stat",
+    stat = Operands.varRef(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_AdjustPokeathlonStat11 subtract, amount: the source reads the
+-- subtract byte immediately and the amount through ScriptGetVar, then
+-- saturates or floors the fan count on the achievements owner.
+function FieldServiceHandlers.pokeathlonAdjustFanCount(ins)
+  return {
+    op = "pokeathlon_adjust_fan_count",
+    subtract = Operands.operandValue(ins.operands[1]) ~= 0,
+    amount = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_BufferPokeathlonCourseName slot, course: the slot is a source
+-- byte and the course id reads through ScriptGetVar; the name resolves
+-- lazily from the generated course-name messages like every other
+-- buffered text.
+function FieldServiceHandlers.pokeathlonCourseName(ins)
+  return {
+    op = "buffer_text",
+    slot = Operands.operandValue(ins.operands[1]),
+    value = { text = "pokeathlon_course_name", value = Operands.varRef(ins.operands[2]) },
+  }
+end
+
 -- ScrCmd_GiveEgg species, gift-location offset: both operands resolve
 -- like any variable-or-value source operand, there is no result, and
 -- the capacity check inside the service precedes any creation.
@@ -788,6 +823,57 @@ end
 
 function FieldServiceHandlers.updateSavingsBox()
   return { op = "savings_box", action = "update" }
+end
+
+-- The safari family (src/scrcmd_c.c::ScrCmd_SafariZoneAction,
+-- src/overlay_03/overlay_03_scrcmds.c): the zone action reads its
+-- two source bytes, the facing query writes id then index, the
+-- removal reads the stored index from its variable, the challenge
+-- reads its stage byte before the result pointer, and the IGT
+-- snapshot takes no operands. The zone action is partial: only the
+-- exit variant (action one, every native closing script) executes;
+-- retail entry (action zero) stays an explicit unsupported node
+-- until a live visit is saveable and resolvable.
+function FieldServiceHandlers.safariZoneAction(ins)
+  local action = Operands.operandValue(ins.operands[1])
+  if action ~= 1 then
+    return unsupportedNode(
+      ins,
+      "unimplemented part (safari_visit_lifecycle): retail safari entry stays deferred until a live visit is saveable and resolvable; the exit variant executes"
+    )
+  end
+  return {
+    op = "safari_zone_action",
+    action = action,
+    areaSet = Operands.operandValue(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.getFacingSafariObject(ins)
+  return {
+    op = "safari_facing_object",
+    resultId = Operands.varRef(ins.operands[1]),
+    resultIndex = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.removeSafariObject(ins)
+  return {
+    op = "safari_remove_object",
+    objectIndex = Operands.varRef(ins.operands[1]),
+  }
+end
+
+function FieldServiceHandlers.checkSafariZoneChallengeCompleted(ins)
+  return {
+    op = "safari_challenge_check",
+    stage = Operands.operandValue(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.updateSafariZoneIGT()
+  return { op = "safari_igt_update" }
 end
 
 function FieldServiceHandlers.bankOrWalletIsFull(ins)

@@ -383,6 +383,25 @@ function M.pcCount(spec)
   return op("pc_count", spec)
 end
 
+function M.pcPhotoFull(spec)
+  assert(type(spec) == "table", "PC photo-full spec must be a table")
+  return op("pc_photo_full", spec)
+end
+
+function M.pokeathlonStat(spec)
+  assert(type(spec) == "table", "pokeathlon statistic spec must be a table")
+  return op("pokeathlon_stat", spec)
+end
+
+function M.pokeathlonAdjustFanCount(spec)
+  assert(type(spec) == "table", "pokeathlon fan-count adjustment spec must be a table")
+  return op("pokeathlon_adjust_fan_count", spec)
+end
+
+function M.pokeathlonCourseName(v)
+  return text("pokeathlon_course_name", { value = v })
+end
+
 function M.phoneSetCall(spec)
   assert(type(spec) == "table", "phone call setup spec must be a table")
   return op("phone_set_call", spec)

@@ -180,7 +180,7 @@ function T.supported_history_migrates_to_current_without_generated_caches()
   Assert.deepEqual(migrated.fieldTravel, { lastHealSpawn = "SPAWN_NEW_BARK" })
   Assert.deepEqual(migrated.mart, MartSave.empty())
   Assert.deepEqual(migrated.fashionCase, FashionCaseState.empty())
-  Assert.equal(migrated.mons.schema, "g4-mons-save-v3")
+  Assert.equal(migrated.mons.schema, "g4-mons-save-v4")
   Assert.equal(migrated.scripts.schema, "g4-script-save-v2")
 end
 

@@ -351,4 +351,108 @@ function T.full_party_capture_with_default_box_names_spills_to_first_empty_slot(
   )
 end
 
+-- Battle publication preserves each occupant row through ordinary updates
+-- and spillover, while a fresh capture appended to the party starts at
+-- zero and a capture spilled to a box carries no row at all.
+function T.battle_updates_and_capture_spillover_preserve_custody_rows()
+  local Committer = requirePresent(COMMITTER_MODULE, "capture overflow staging")
+  local owner = newFullPartyOwner()
+  Assert.isTrue(
+    type(owner.partyAprijuice) == "function",
+    "party juice rows are missing: HgssMonService.partyAprijuice(slot0) must return the occupied slot row"
+  )
+  local rows = {}
+  local seeding = {}
+  for slot0 = 0, 5 do
+    rows[#rows + 1] = {
+      power = 10 + slot0,
+      stamina = -10 - slot0,
+      skill = slot0,
+      jump = slot0 * 2,
+      speed = -slot0,
+    }
+    seeding[#seeding + 1] = { slot = slot0, mon = owner:partyMon(slot0), aprijuice = rows[#rows] }
+  end
+  local seedPrep = assert(owner:preparePartyBatch(owner:partyRevision(), seeding, {}))
+  seedPrep.publish()
+
+  local damaged = owner:partyMon(0)
+  damaged.condition.currentHp = math.max(1, damaged.condition.currentHp - 1)
+  local evolved = owner:partyMon(1)
+  evolved.nickname = "EVOLVED"
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xB0000010, catalog)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local prepared = Committer.prepare({
+    outcome = { id = "outcome-row-custody", result = "capture" },
+    partyOwner = owner,
+    partyUpdates = { { slot = 0, mon = damaged }, { slot = 1, mon = evolved } },
+    captures = { { captureId = "row-custody-1", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the spillover commit publishes")
+  Assert.equal(receipt.placements[1].destination, "box", "a full party spills the capture")
+  for slot0 = 0, 5 do
+    Assert.deepEqual(owner:partyAprijuice(slot0), rows[slot0 + 1], "slot " .. slot0 .. " keeps its row")
+  end
+  Assert.equal(owner:partyMon(1).nickname, "EVOLVED", "the same-occupant update lands")
+
+  local openParty = newPartyOwner()
+  local keeper = { power = 61, stamina = 62, skill = 63, jump = 64, speed = 65 }
+  local openSeed = assert(openParty:preparePartyBatch(openParty:partyRevision(), {
+    { slot = 0, mon = openParty:partyMon(0), aprijuice = keeper },
+  }, {}))
+  openSeed.publish()
+  local fresh = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  local appendPrepared = Committer.prepare({
+    outcome = { id = "outcome-row-append", result = "capture" },
+    partyOwner = openParty,
+    partyUpdates = {},
+    captures = { { captureId = "row-append-1", success = true, mon = fresh } },
+  })
+  local appendReceipt = Committer.commit(appendPrepared)
+  Assert.isTrue(appendReceipt.committed, "the appended capture commits")
+  Assert.deepEqual(openParty:partyAprijuice(0), keeper, "the resident keeps its row")
+  Assert.deepEqual(
+    openParty:partyAprijuice(1),
+    { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    "a fresh party capture starts at zero"
+  )
+end
+
+-- A contest-mode capture through the committer spends no ordinary
+-- placement: the caught mon rides the receipt as a detached candidate,
+-- party updates still publish, and repeating the commit reuses the one
+-- receipt without inserting anything.
+function T.contest_capture_commits_detached_without_party_or_box_placement()
+  local Committer = requirePresent(COMMITTER_MODULE, "battle results publish through the committer")
+  local owner = newPartyOwner()
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xC04C0001, catalog)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "PICHU", level = 6 }))
+  local usedLead = owner:partyMon(0)
+  usedLead.condition.currentHp = math.max(1, usedLead.condition.currentHp - 2)
+  local prepared = Committer.prepare({
+    outcome = {
+      id = "contest-commit-1",
+      result = "capture",
+      captureContext = { mode = "contest", sessionId = "contest-session-1", ballsRemaining = 19 },
+    },
+    partyOwner = owner,
+    partyUpdates = { { slot = 0, mon = usedLead } },
+    captures = { { captureId = "contest-commit-1", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the contest settlement commits")
+  Assert.deepEqual(receipt.placements, {}, "a contest capture receives no party placement")
+  Assert.equal(receipt.mode, "contest", "the receipt names the contest mode")
+  Assert.equal(#receipt.candidates, 1, "the receipt carries the one detached candidate")
+  Assert.deepEqual(receipt.candidates[1].mon, caught, "the candidate keeps its caught record")
+  Assert.deepEqual(owner:partyMon(0), usedLead, "the used-lead update publishes")
+  Assert.equal(owner:partyCount(), 1, "the candidate joins no party slot")
+  local repeated = Committer.commit(prepared)
+  Assert.isTrue(repeated == receipt, "repeating the commit reuses the recorded receipt")
+  Assert.equal(owner:partyCount(), 1, "repeating the commit inserts nothing")
+end
+
 return { tests = T }

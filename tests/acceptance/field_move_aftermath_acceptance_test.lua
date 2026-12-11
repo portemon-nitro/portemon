@@ -63,7 +63,6 @@ local T = {
 local ROUTE_30 = "MAP_ROUTE_30"
 local ROCK_CAVE = "MAP_DARK_CAVE_ROUTE_31_SIDE"
 local ALPH_FLASH_ROOM = "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM"
-local ALPH_UNDERGROUND_HALL = "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL"
 local DIRECTIONS = {
   { facing = "north", dx = 0, dz = 1 },
   { facing = "south", dx = 0, dz = -1 },
@@ -418,20 +417,30 @@ function T.tests.flash_in_the_alph_chamber_runs_its_story_script_instead_of_cave
     Assert.equal(runtime.player.facing, "north")
 
     local scriptBankId = assert(map.fieldData.scriptBankId, "the Alph map owns its source story script bank")
-    local scriptId = ScriptIdentity.formatVanilla(scriptBankId, 3)
+    -- Flash at the chamber spot runs the room's reaction script first: the
+    -- shake that opens the secret room and sets its opened flag, with no
+    -- warp and no cave illumination.
+    local reactionId = ScriptIdentity.formatVanilla(scriptBankId, 2)
     local events = #game:hostEvents().records
     runtime:_admitFieldAction("pokemon.field_move", { move = "flash", slot = 0 })
-    local ended = runScriptToEnd(game, scriptId, events)
-    Assert.isTrue(ended.completed, "the source Alph Flash script completes its map transition")
-    Assert.equal(game:snapshot().mapSymbol, ALPH_UNDERGROUND_HALL, "the chamber sequence reaches the underground hall")
-    Assert.equal(
-      runtime.scripts.worldState:getVar(FieldScriptSymbols.variablesByName.VAR_UNK_40CE),
-      1,
-      "the source story script commits its Alph chamber progress variable"
+    local ended = runScriptToEnd(game, reactionId, events)
+    Assert.isTrue(ended.completed, "the source Alph Flash reaction script completes")
+    Assert.equal(game:snapshot().mapSymbol, ALPH_FLASH_ROOM, "the opened room stays the active map")
+    Assert.isTrue(
+      runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_OPENED_ALPH_FLASH_SECRET_ROOM),
+      "the reaction script commits the opened-room flag"
     )
     Assert.isFalse(
       runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_FLASH),
       "the Alph story route does not set the ordinary cave illumination flag"
+    )
+    -- The fall into the hall is the separate coordinate script beyond the
+    -- opened room, gated on the puzzle-completion visit variable; the
+    -- reaction itself neither warps nor sets the chamber progress variable.
+    Assert.equal(
+      runtime.scripts.worldState:getVar(FieldScriptSymbols.variablesByName.VAR_UNK_40CE),
+      0,
+      "the reaction script alone commits no chamber progress variable"
     )
   end)
 end

@@ -308,6 +308,7 @@ function T.tests.canonical_party_conditions_survive_session_entry()
   mon.condition.effects = require("libs.mons.src.gen4.StatusCodec").decode(0x8)
   local input = fixture.copy(fixture.initial)
   input.mons.party.mons[1] = mon
+  input.mons.party.aprijuiceBySlot[1] = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
 
   local session = assert(Session.new({
     record = input,

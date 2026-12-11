@@ -90,7 +90,7 @@ function T.real_source_compiles_all_wallpaper_and_stationery_variants(romFs, _)
   local selections = assert(bundle.provenance.selections)
   Assert.keySet(
     archives,
-    "font,mailbox,photoAlbum,stationery,storage,touch_subwindow",
+    "font,mailbox,photoAlbum,photoData,stationery,storage,touch_subwindow",
     "retained source archive inventory"
   )
   for _, expected in ipairs({
@@ -98,6 +98,7 @@ function T.real_source_compiles_all_wallpaper_and_stationery_variants(romFs, _)
     { key = "mailbox", path = "a/2/5/0", memberCount = 11, selectedMemberCount = 11 },
     { key = "stationery", path = "a/0/7/9", memberCount = 37, selectedMemberCount = 37 },
     { key = "photoAlbum", path = "a/1/7/1", memberCount = 13, selectedMemberCount = 13 },
+    { key = "photoData", path = "a/2/5/4", memberCount = 93, selectedMemberCount = 93 },
   }) do
     local archive = assert(archives[expected.key], "the compiler records " .. expected.key .. " archive provenance")
     Assert.equal(archive.path, expected.path, expected.key .. " uses the expected source archive")

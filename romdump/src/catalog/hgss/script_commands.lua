@@ -3406,7 +3406,17 @@ return {
       },
     },
     [447] = {
+      -- Only the exit variant executes: retail entry (action zero)
+      -- stays deferred until a live visit is saveable, restorable,
+      -- and its area topology resolves through the loaded world,
+      -- while every native closing script finishes through action
+      -- one and must reach the zone owner for real.
+      classification = "continue_same_tick",
       name = "ScrCmd_SafariZoneAction",
+      feature = "safari",
+      disposition = "partial",
+      deferredReason = "safari_visit_lifecycle",
+      deferredNote = "retail safari entry (action zero) stays deferred until a live visit is saveable, restorable, and its area topology resolves through the loaded world; the exit variant (action one) executes",
       widths = {
         [1] = 1,
         [2] = 1,
@@ -4778,6 +4788,9 @@ return {
       widths = {},
     },
     [618] = {
+      feature = "pc",
+      disposition = "supported",
+      classification = "continue_same_tick",
       name = "ScrCmd_PhotoAlbumIsFull",
       widths = {
         [1] = 2,
@@ -5573,14 +5586,20 @@ return {
       },
     },
     [719] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetFacingSafariObject",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [720] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_RemoveSafariObject",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -5612,6 +5631,9 @@ return {
       },
     },
     [724] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_GetPokeathlonStat",
       widths = {
         [1] = 2,
@@ -5619,6 +5641,9 @@ return {
       },
     },
     [725] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_AdjustPokeathlonStat11",
       widths = {
         [1] = 1,
@@ -5765,6 +5790,9 @@ return {
       widths = {},
     },
     [745] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_BufferPokeathlonCourseName",
       widths = {
         [1] = 1,
@@ -6109,14 +6137,20 @@ return {
       },
     },
     [791] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CheckSafariZoneChallengeCompleted",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 1,
         [2] = 2,
       },
     },
     [792] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_UpdateSafariZoneIGT",
+      feature = "safari",
+      disposition = "supported",
       widths = {},
     },
     [793] = {

@@ -12348,4 +12348,96 @@ function T.denied_strikes_spend_no_power_and_replay_identically_across_restore()
   twin:dispose()
 end
 
+-- Safari sessions run the native special-capture contract end to end:
+-- a slower, poisoned lead holding Quick Claw faces a trapping foe, yet
+-- bait executes behind no ordering or passive machinery, malformed
+-- confirmations from either role refuse before anything moves, and
+-- flight succeeds outright with no trap check and no odds draw.
+function T.safari_turns_skip_ordinary_escape_ordering_and_passives()
+  local contracts = SessionFixture.sessionContracts()
+  local Executor = executorOwner()
+  local player = tackleCombatant(1, 11)
+  player.mon.level = 5
+  player.mon.heldItem = "QUICK_CLAW"
+  player.mon.condition.effects = { { key = "poison", version = 1, state = {} } }
+  local foe = bareCombatant(2)
+  foe.mon.level = 50
+  foe.mon.ability = "SHADOW_TAG"
+  local scenario = {
+    ruleset = Executor.RULESET,
+    format = NATIVE_FORMAT,
+    kind = "wild",
+    mode = "safari",
+    safariBalls = 3,
+    sides = { SessionFixture.side(1, { 1 }), SessionFixture.side(2, { 2 }) },
+    participants = {
+      SessionFixture.participant(1, 1, "player", { player }),
+      SessionFixture.participant(2, 2, "beta", { foe }),
+    },
+    positions = {
+      SessionFixture.position(1, 1, { 1 }, 1),
+      SessionFixture.position(2, 2, { 2 }, 2),
+    },
+    inventories = {},
+    environment = { weather = "none" },
+    random = { seed = NATIVE_SEED },
+    formatState = { safariCatchRateStage = 6, safariRunAttempts = 6 },
+    moveFacts = scenarioMoveFacts({ player, foe }),
+    speciesFacts = scenarioSpeciesFacts({ player, foe }),
+  }
+  local session = contracts.Battle.newSession(scenario, nativeContent())
+
+  ---@param request table decision request under answer
+  ---@param action string confirmation action under submission
+  ---@return boolean, string? submission outcome
+  local function confirm(request, action)
+    local actor = assert(request.actors[1], "the safari decision addresses its actor")
+    return session:submit(SessionFixture.replyFor(request, {
+      { actor = actor, kind = "confirm", payload = { action = action } },
+    }))
+  end
+
+  local opening = SessionFixture.driveUntilSettled(session)
+  Assert.equal(opening.status, "waiting", "the safari session opens on a decision")
+  local playerRequest = requestFor(opening, "player")
+  local foeRequest = requestFor(opening, "beta")
+
+  Assert.isFalse(confirm(playerRequest, "run"), "a player confirmation never impersonates flight")
+  Assert.isFalse(confirm(playerRequest, "throw_ball"), "a player confirmation never impersonates a throw")
+  Assert.isFalse(confirm(playerRequest, "watch"), "watch is never a player selection")
+  Assert.isFalse(confirm(playerRequest, "safari_flee"), "the foe flight is never a player selection")
+  Assert.isFalse(confirm(foeRequest, "throw_bait"), "the foe never throws the player's bait")
+  Assert.isFalse(confirm(foeRequest, "throw_rock"), "the foe never throws the player's rock")
+  Assert.isFalse(confirm(foeRequest, "run"), "a foe confirmation never impersonates flight")
+  local refused = session:capture()
+  Assert.equal(refused.formatState.safariRunAttempts, 6, "refused confirmations spend no run attempt")
+  Assert.equal(refused.formatState.safariCatchRateStage, 6, "refused confirmations move no stage")
+
+  Assert.isTrue(confirm(foeRequest, "watch"), "the foe watch selection binds")
+  Assert.isTrue(confirm(playerRequest, "throw_bait"), "the player bait confirmation binds")
+  local afterBait = SessionFixture.driveUntilSettled(session)
+  Assert.equal(afterBait.status, "waiting", "the battle continues behind the foe watch")
+  local baited = session:capture()
+  Assert.equal(baited.formatState.safariRunAttempts, 5, "bait spends exactly one run attempt")
+  Assert.equal(baited.combatants[1].mon.heldItem, "QUICK_CLAW", "no ordering passive consumes the held item")
+  Assert.equal(baited.combatants[1].hp, baited.combatants[1].maxHp, "no residual tick damages the poisoned lead")
+  Assert.equal(rngLabelCount(session, "escape:odds"), 0, "safari turns draw no escape odds")
+
+  local secondPlayer = requestFor(afterBait, "player")
+  local secondFoe = requestFor(afterBait, "beta")
+  Assert.isTrue(confirm(secondFoe, "watch"), "the second foe watch binds")
+  local actor = assert(secondPlayer.actors[1], "the second decision addresses the lead")
+  local fled, fleeErr = session:submit(SessionFixture.replyFor(secondPlayer, {
+    { actor = actor, kind = "run", payload = {} },
+  }))
+  Assert.isTrue(fled, "flight binds against the trapping foe: " .. tostring(fleeErr))
+  local settled = SessionFixture.driveUntilSettled(session)
+  Assert.equal(settled.status, "ended", "the slower lead flees on the first attempt")
+  local outcome = session:capture()
+  Assert.equal(outcome.escapeAttempts, 0, "safari flight records no spent odds attempt")
+  Assert.equal(rngLabelCount(session, "escape:odds"), 0, "safari flight draws no escape odds")
+  Assert.equal(outcome.combatants[1].mon.heldItem, "QUICK_CLAW", "the held item survives the flight")
+  session:dispose()
+end
+
 return { tests = T }

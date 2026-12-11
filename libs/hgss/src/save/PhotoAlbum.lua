@@ -4,8 +4,17 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 
 local PhotoAlbum = {}
 PhotoAlbum.__index = PhotoAlbum
-PhotoAlbum.SCHEMA = "g4-photo-album-v1"
+PhotoAlbum.SCHEMA = "g4-photo-album-v2"
+PhotoAlbum.LEGACY_SCHEMA = "g4-photo-album-v1"
+PhotoAlbum.RECORD_SCHEMA = "g4-photo-v2"
+PhotoAlbum.LEGACY_RECORD_SCHEMA = "g4-photo-v1"
 PhotoAlbum.CAPACITY = 36
+-- Chosen-cell locals are a source global coordinate minus the map record's
+-- chosen-cell world origin: the difference of two unsigned 16-bit field
+-- coordinates, so the signed domain is -65535..65535 and a point just
+-- outside the chosen cell stays representable as a negative local.
+PhotoAlbum.FIELD_COORD_MIN = -65535
+PhotoAlbum.FIELD_COORD_MAX = 65535
 
 local function invalid(message)
   Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, message, { bucket = "photoAlbum" })
@@ -45,8 +54,8 @@ local function checkMon(mon, context)
   end
 end
 
-local function checkRecord(photo, context)
-  if type(photo) ~= "table" or photo.schema ~= "g4-photo-v1" then
+local function checkRecord(photo, context, schema, coordLow, coordHigh)
+  if type(photo) ~= "table" or photo.schema ~= schema then
     invalid("photo schema is invalid")
   end
   local date = photo.date
@@ -57,8 +66,8 @@ local function checkRecord(photo, context)
     or not integer(photo.playerGender, 0, 1)
     or type(photo.avatarState) ~= "string"
     or not nonEmptyString(photo.mapSymbol)
-    or not integer(photo.fieldX, 0, 65535)
-    or not integer(photo.fieldZ, 0, 65535)
+    or not integer(photo.fieldX, coordLow, coordHigh)
+    or not integer(photo.fieldZ, coordLow, coordHigh)
     or type(date) ~= "table"
     or not integer(date.year, 2000, 2255)
     or not integer(date.month, 1, 12)
@@ -88,7 +97,33 @@ local function checkRecord(photo, context)
   end
 end
 
+-- Pure v1 -> v2 migration: every stored record field is preserved exactly
+-- and only the bucket and record schema identities advance. A predecessor
+-- record validates under its own unsigned local domain first, so a malformed
+-- legacy record is rejected here rather than silently repaired.
+function PhotoAlbum.migrateV1(snapshot, context)
+  if type(snapshot) ~= "table" or snapshot.schema ~= PhotoAlbum.LEGACY_SCHEMA or type(snapshot.slots) ~= "table" then
+    invalid("photo album schema is invalid")
+  end
+  local slots = {}
+  for index = 1, PhotoAlbum.CAPACITY do
+    local photo = snapshot.slots[index]
+    if photo ~= false then
+      checkRecord(photo, context, PhotoAlbum.LEGACY_RECORD_SCHEMA, 0, 65535)
+      local migrated = copy(photo)
+      migrated.schema = PhotoAlbum.RECORD_SCHEMA
+      slots[index] = migrated
+    else
+      slots[index] = false
+    end
+  end
+  return { schema = PhotoAlbum.SCHEMA, slots = slots }
+end
+
 local function validate(snapshot, context)
+  if type(snapshot) == "table" and snapshot.schema == PhotoAlbum.LEGACY_SCHEMA then
+    snapshot = PhotoAlbum.migrateV1(snapshot, context)
+  end
   if type(snapshot) ~= "table" or snapshot.schema ~= PhotoAlbum.SCHEMA or type(snapshot.slots) ~= "table" then
     invalid("photo album schema is invalid")
   end
@@ -96,7 +131,7 @@ local function validate(snapshot, context)
   for index = 1, PhotoAlbum.CAPACITY do
     local photo = snapshot.slots[index]
     if photo ~= false then
-      checkRecord(photo, context)
+      checkRecord(photo, context, PhotoAlbum.RECORD_SCHEMA, PhotoAlbum.FIELD_COORD_MIN, PhotoAlbum.FIELD_COORD_MAX)
       result[index] = copy(photo)
     else
       result[index] = false
@@ -131,6 +166,9 @@ function PhotoAlbum:usedCount()
     end
   end
   return count
+end
+function PhotoAlbum:isFull()
+  return self:usedCount() >= PhotoAlbum.CAPACITY
 end
 
 function PhotoAlbum:get(slot)
@@ -183,7 +221,7 @@ function PhotoAlbum:prepareChanges(expectedRevision, updates)
     seen[update.slot] = true
     local value = update.value
     if value ~= false then
-      checkRecord(value)
+      checkRecord(value, nil, PhotoAlbum.RECORD_SCHEMA, PhotoAlbum.FIELD_COORD_MIN, PhotoAlbum.FIELD_COORD_MAX)
       value = copy(value)
     end
     if not deepEqual(candidate[update.slot + 1], value) then

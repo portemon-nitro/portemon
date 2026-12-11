@@ -16,6 +16,7 @@ local Errors = require("libs.errors.src.Errors")
 local BattleErrors = require("libs.battle.src.errors")
 local BattleContext = require("libs.battle.src.BattleContext")
 local CaptureContext = require("libs.battle.src.gen4.CaptureContext")
+local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
 local Friendship = require("libs.mons.src.gen4.Friendship")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
 local Moves = require("libs.mons.src.gen4.Moves")
@@ -120,16 +121,54 @@ local function refusalReason(choice, view)
   if type(quantities) ~= "table" then
     return "unknown_inventory"
   end
-  local units = (quantities --[[@as table<string, integer>]])[named.item]
-  if units == nil then
-    return "unknown_item"
+  -- A special-capture mode's own ball is planned against the battle
+  -- counter the mode owns, never against ordinary bag stock: the
+  -- counter is the availability authority from admission to
+  -- settlement, so an exhausted counter refuses the plan before any
+  -- throw executes.
+  local specialCounter = nil
+  local declaredMode = declared.mode
+  if type(declaredMode) == "string" and CaptureContext.isBall(named.item) then
+    local okPolicy, policy = pcall(CaptureFormats.policyFor, CaptureFormats.register(), declaredMode)
+    if okPolicy then
+      -- A mode that owns a special ball (or an admitted-ball list)
+      -- refuses every other ball at planning time, so the wrong
+      -- throw is a refused decision here, never a mid-flight
+      -- execution failure behind a special receipt.
+      if policy.specialBall ~= nil and named.item ~= policy.specialBall then
+        return "wrong_ball"
+      end
+      if policy.allowedBalls ~= nil then
+        local admitted = false
+        for _, allowed in ipairs(policy.allowedBalls) do
+          admitted = admitted or allowed == named.item
+        end
+        if not admitted then
+          return "wrong_ball"
+        end
+      end
+      if policy.counter ~= nil and policy.specialBall == named.item then
+        specialCounter = policy.counter --[[@as string]]
+      end
+    end
   end
-  if type(units) ~= "number" then
-    return "empty"
-  end
-  local available = units - plannableUnits(declared, named.inventoryId, named.item)
-  if available < 1 then
-    return "empty"
+  if specialCounter ~= nil then
+    local counter = declared[specialCounter]
+    if type(counter) ~= "number" or counter - plannableUnits(declared, named.inventoryId, named.item) < 1 then
+      return "empty"
+    end
+  else
+    local units = (quantities --[[@as table<string, integer>]])[named.item]
+    if units == nil then
+      return "unknown_item"
+    end
+    if type(units) ~= "number" then
+      return "empty"
+    end
+    local available = units - plannableUnits(declared, named.inventoryId, named.item)
+    if available < 1 then
+      return "empty"
+    end
   end
   if type(named.target) ~= "table" then
     return "invalid_target"
@@ -172,6 +211,7 @@ local function refusal(code)
     unknown_inventory = "the battle inventory owner is unknown",
     unknown_item = "the battle inventory carries no such item",
     empty = "the shared stack has no plannable unit left",
+    wrong_ball = "the capture mode admits only its own ball",
     invalid_target = "the chosen holder is not on the field",
     invalid_move = "the chosen move slot is not held by the holder",
     no_effect = "the serving would change neither health nor condition",

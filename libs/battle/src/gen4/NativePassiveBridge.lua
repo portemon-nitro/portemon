@@ -7,7 +7,10 @@
 -- instances scoped to the live entry, and runs them through the existing
 -- dispatch. Ephemeral instances are discarded after each invocation, so
 -- consumed or transferred holdings vanish from later checkpoints and no
--- innate instance ever reaches the live effect bag or snapshots.
+-- innate instance ever reaches the live effect bag or snapshots. Safari
+-- battles clear battle-local abilities and holdings outright, so this
+-- bridge answers no effective ability or held item there; raw
+-- possession stays readable and the durable mon is never rewritten.
 
 local BattleErrors = require("libs.battle.src.errors")
 local BattleState = require("libs.battle.src.BattleState")
@@ -152,9 +155,18 @@ function NativePassiveBridge:embargoed(combatantId)
   return false
 end
 
+---@param state table<string, unknown> live battle state under the read
+---@return boolean true while the live battle runs the safari mode
+local function safariBattle(state)
+  return state.mode == "safari"
+end
+
 ---@param combatantId integer holder whose current battle ability is read
 ---@return string? active Trace override or roster ability, without suppression
 function NativePassiveBridge:battleAbilityOf(combatantId)
+  if safariBattle(self._state) then
+    return nil
+  end
   local combatant = BattleState.combatant(self._state, combatantId)
   if combatant.active == nil then
     local positionOrder = self._state.positionOrder --[[@as integer[] ]]
@@ -317,6 +329,9 @@ end
 ---@param combatantId integer holder combatant under the read
 ---@return string? effective held-item key, absent under suppression
 function NativePassiveBridge:effectiveHeldItem(combatantId)
+  if safariBattle(self._state) then
+    return nil
+  end
   local combatant = BattleState.combatant(self._state, combatantId)
   local raw = readRawItem(combatant)
   if raw == nil then

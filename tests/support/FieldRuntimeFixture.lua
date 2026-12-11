@@ -18,6 +18,7 @@ function FieldRuntimeFixture.withApricornDateOwner(runtime)
       processApricornDate = function()
         return { advanced = false }
       end,
+      noteAprijuiceSteps = function() end,
     }
   -- The fixed tick samples the live input owner; a double that models no player
   -- input answers the production snapshot record with no held or fresh edges.

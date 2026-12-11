@@ -23,6 +23,7 @@
 -- origin record: without one generation records the lookup identity with
 -- fixed neutral values. Pure domain module: no love dependency.
 
+local AlphRules = require("libs.hgss.src.field.AlphRules")
 local EncounterSelection = require("libs.hgss.src.encounters.EncounterSelection")
 local Errors = require("libs.errors.src.Errors")
 local HgssEncounterRate = require("libs.hgss.src.encounters.HgssEncounterRate")
@@ -315,6 +316,19 @@ local function checkModifiers(modifiers)
   then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter headbutt state must carry its slots", {})
   end
+  -- The active contest session supplies its ten source slots through this
+  -- explicit fact; without it a contest attempt has no provider table.
+  if
+    modifiers.bugContest ~= nil
+    and (type(modifiers.bugContest) ~= "table" or type(modifiers.bugContest.slots) ~= "table")
+  then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter contest state must carry its slots", {})
+  end
+  -- The active safari visit supplies its ten source slots through this
+  -- explicit fact; without it a safari attempt has no provider table.
+  if modifiers.safari ~= nil and (type(modifiers.safari) ~= "table" or type(modifiers.safari.slots) ~= "table") then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter safari state must carry its slots", {})
+  end
   local leadAbility = modifiers.leadAbility
   if leadAbility ~= nil and LEAD_ABILITIES[leadAbility] ~= true then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter lead ability " .. tostring(leadAbility) .. " is unknown", {
@@ -344,6 +358,65 @@ local function checkModifiers(modifiers)
       }
     )
   end
+  -- The Alph facts behind gated maps and Unown form choice: puzzle flags
+  -- in source order and the caught-form set keyed by native form id.
+  local alph = modifiers.alph
+  if alph ~= nil then
+    if type(alph) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts must be a record", {})
+    end
+    assert(type(alph) == "table", "Alph checks read the Alph record")
+    for _, key in ipairs({ "gated", "sinjoh" }) do
+      if alph[key] ~= nil and alph[key] ~= true and alph[key] ~= false then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph " .. key .. " state must be a boolean", {})
+      end
+    end
+    if type(alph.flags) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts require the puzzle flags", {})
+    end
+    assert(type(alph.flags) == "table", "Alph checks read the puzzle flags")
+    for index = 1, 4 do
+      if alph.flags[index] ~= true and alph.flags[index] ~= false then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph puzzle flags must be booleans", {})
+      end
+    end
+    if type(alph.caught) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts require the caught forms", {})
+    end
+    assert(type(alph.caught) == "table", "Alph checks read the caught forms")
+    for form, caught in pairs(alph.caught) do
+      if type(form) ~= "number" or form % 1 ~= 0 or form < 0 or form > 27 or (caught ~= true and caught ~= false) then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph caught forms key native ids to booleans", {})
+      end
+    end
+  end
+end
+
+-- Assigns the chosen Unown form after generation, matching the native
+-- order in addGeneratedMonToBattleSetupParty: held item first, form second.
+-- Maps without Alph facts keep the generated form untouched and draw nothing.
+---@param mon table<string, unknown>
+---@param species string
+---@param modifiers table<string, unknown>
+---@param stream table<string, unknown>
+local function applyAlphForm(mon, species, modifiers, stream)
+  if species ~= "UNOWN" or type(modifiers.alph) ~= "table" then
+    return
+  end
+  local alph = modifiers.alph --[[@as table<string, unknown>]]
+  local flags = alph.flags --[[@as table<integer, boolean>]]
+  local pool = AlphRules.availableForms(flags, { sinjoh = alph.sinjoh == true })
+  local form = AlphRules.chooseForm(
+    pool,
+    alph.caught --[[@as table<integer, boolean>]],
+    modifiers.radio == "unown",
+    stream,
+    alph.sinjoh == true
+  )
+  if form == nil then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "Unown generation has no available Alph form", {})
+  end
+  mon.form = form
 end
 
 ---@param lead unknown
@@ -776,6 +849,23 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   assert(type(modifiers) == "table", "table attempts read the modifier record")
   local method = context.method
   assert(type(method) == "string", "table attempts read the encounter method")
+  -- The Alph gate stands before any encounter draw: on a gated map with no
+  -- solved puzzle, step and Sweet Scent checks generate nothing (the
+  -- native CanGenerateStepEncounter refusal). Other methods never gate.
+  local alph = modifiers.alph
+  if
+    type(alph) == "table"
+    and alph.gated == true
+    and (method == "grass" or method == "surf")
+    and (context.movement == "step" or modifiers.sweetScent == true)
+  then
+    local facts = alph --[[@as table<string, unknown>]]
+    if
+      not AlphRules.hasAnyPuzzleFlag(facts.flags --[[@as table<integer, boolean>]])
+    then
+      return self:_miss(context, attemptId, "alph_gate")
+    end
+  end
   local missReason, slots = self:_stageTileOpportunity(context, stream, method)
   if missReason ~= nil then
     return self:_miss(context, attemptId, missReason)
@@ -892,6 +982,241 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
+  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  return self:_prepare(mon, context, attemptId, "triggered")
+end
+
+-- Contest attempts draw from the active session's ten source slots: a
+-- step attempt first stages the standing land tile's opportunity rolls,
+-- then the slot roll walks the cumulative rate thresholds to the first
+-- slot whose rate exceeds the roll, then the level roll resolves inside
+-- that slot's window. Repel suppression reads the rolled level with no
+-- further draw, exactly like the native contest generation.
+---@param self HgssEncounterService
+---@param context table<string, unknown>
+---@param stream table<string, unknown>
+---@param attemptId integer
+---@return table<string, unknown>
+function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
+  local modifiers = context.modifiers
+  assert(type(modifiers) == "table", "contest attempts read the modifier record")
+  local contest = modifiers.bugContest
+  if type(contest) ~= "table" or type(contest.slots) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "encounter method bug_contest has no provider slots", {
+      method = "bug_contest",
+    })
+  end
+  assert(type(contest) == "table", "contest attempts read their session slots")
+  local slots = contest.slots
+  if #slots ~= 10 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounters carry exactly ten source slots", {
+      slots = #slots,
+    })
+  end
+  if context.movement == "step" then
+    local missReason = self:_stageTileOpportunity(context, stream, "grass")
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  end
+  assert(type(stream.nextU16) == "function", "contest attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "bug_contest" }
+  local roll = draw(stream, "slot", cause) % 100
+  local chosen = slots[#slots]
+  for _, slot in ipairs(slots) do
+    if type(slot) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slots must be records", {})
+    end
+    assert(type(slot) == "table", "contest slot selection reads its slots")
+    local threshold = slot.rate
+    if threshold == nil then
+      threshold = slot.cumulativeRate
+    end
+    if threshold == nil then
+      threshold = slot.weight
+    end
+    if
+      type(slot.species) ~= "string"
+      or type(threshold) ~= "number"
+      or threshold % 1 ~= 0
+      or threshold < 0
+      or threshold > 100
+    then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries invalid facts", {})
+    end
+    assert(type(threshold) == "number")
+    if roll < threshold then
+      chosen = slot
+      break
+    end
+  end
+  assert(type(chosen) == "table", "contest slot selection resolves its slot")
+  local minLevel = chosen.lvlmin
+  if minLevel == nil then
+    minLevel = chosen.minLevel
+  end
+  local maxLevel = chosen.lvlmax
+  if maxLevel == nil then
+    maxLevel = chosen.maxLevel
+  end
+  if
+    type(minLevel) ~= "number"
+    or minLevel % 1 ~= 0
+    or type(maxLevel) ~= "number"
+    or maxLevel % 1 ~= 0
+    or minLevel < 0
+    or maxLevel < minLevel
+    or maxLevel > 255
+  then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries an invalid level window", {})
+  end
+  assert(type(minLevel) == "number" and type(maxLevel) == "number")
+  local level =
+    EncounterSelection.selectLevel({ minLevel = minLevel, maxLevel = maxLevel }, draw(stream, "level", cause))
+  if modifiers.sweetScent ~= true then
+    local repelSteps = modifiers.repelSteps
+    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+      local repelLead = context.firstAlive or context.lead
+      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        return self:_miss(context, attemptId, "repel")
+      end
+    end
+  end
+  local options = self:_wildOptions(context, attemptId)
+  local leadAbility = modifiers.leadAbility
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+  local mon = self._factory:create(chosen.species, level, stream, options)
+  return self:_prepare(mon, context, attemptId, "triggered")
+end
+
+-- Safari attempts draw from the active visit's ten fixed-level slots: a
+-- step or fishing attempt first stages the tile opportunity, then magnet
+-- pull or static may coerce the slot ahead of the uniform slot roll, and
+-- the slot level reads fixed with no level roll. Deterrence and repel
+-- suppression read that fixed level before generation, exactly like the
+-- native safari generation.
+---@param self HgssEncounterService
+---@param context table<string, unknown>
+---@param stream table<string, unknown>
+---@param attemptId integer
+---@return table<string, unknown>
+function HgssEncounterService:_attemptSafari(context, stream, attemptId)
+  local modifiers = context.modifiers
+  assert(type(modifiers) == "table", "safari attempts read the modifier record")
+  local safari = modifiers.safari
+  if type(safari) ~= "table" or type(safari.slots) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "encounter method safari has no provider slots", {
+      method = "safari",
+    })
+  end
+  assert(type(safari) == "table", "safari attempts read their visit slots")
+  local slots = safari.slots
+  if #slots ~= 10 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounters carry exactly ten source slots", {
+      slots = #slots,
+    })
+  end
+  for _, slot in ipairs(slots) do
+    if type(slot) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounter slots must be records", {})
+    end
+    assert(type(slot) == "table")
+    local minLevel = slot.minLevel
+    if minLevel == nil then
+      minLevel = slot.level
+    end
+    if minLevel == nil then
+      minLevel = slot.lvlmin
+    end
+    local maxLevel = slot.maxLevel
+    if maxLevel == nil then
+      maxLevel = slot.level
+    end
+    if maxLevel == nil then
+      maxLevel = slot.lvlmax
+    end
+    if
+      type(slot.species) ~= "string"
+      or slot.species == ""
+      or type(minLevel) ~= "number"
+      or minLevel % 1 ~= 0
+      or minLevel < 0
+      or minLevel > 255
+      or minLevel ~= maxLevel
+    then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounter slots carry one fixed level", {})
+    end
+  end
+  if context.movement == "step" then
+    local tileMethod = safari.tileMethod
+    if tileMethod ~= "surf" then
+      tileMethod = "grass"
+    end
+    local missReason = self:_stageTileOpportunity(context, stream, tileMethod)
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  elseif context.movement == "fish" then
+    local missReason = self:_stageTileOpportunity(context, stream, "fish")
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  end
+  assert(type(stream.nextU16) == "function", "safari attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "safari" }
+  local leadAbility = modifiers.leadAbility
+  local slotIndex = self:_coercedSlot(slots, leadAbility, stream, cause)
+  if slotIndex == nil then
+    slotIndex = draw(stream, "slot", cause) % 10 + 1
+  end
+  local slot = slots[slotIndex]
+  assert(type(slot) == "table", "safari slot selection resolves its slot")
+  local level = slot.level
+  if level == nil then
+    level = slot.minLevel
+  end
+  if level == nil then
+    level = slot.lvlmin
+  end
+  assert(type(level) == "number", "safari slots resolve their fixed level")
+  if modifiers.sweetScent ~= true then
+    if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
+      local leadLevel = leadLevelOrRaise(context.lead)
+      if leadLevel > 5 and level <= leadLevel - 5 then
+        if draw(stream, "suppress", cause) % 2 == 0 then
+          return self:_miss(context, attemptId, "suppressed")
+        end
+      end
+    end
+    local repelSteps = modifiers.repelSteps
+    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+      local repelLead = context.firstAlive or context.lead
+      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        return self:_miss(context, attemptId, "repel")
+      end
+    end
+  end
+  local options = self:_wildOptions(context, attemptId)
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+  local mon = self._factory:create(slot.species, level, stream, options)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
@@ -942,6 +1267,7 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
+  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
@@ -1005,6 +1331,38 @@ function HgssEncounterService:attempt(context, stream)
     self._nextAttemptId = attemptId + 1
     self._revision = self._revision + 1
     return self:_attemptHeadbutt(checked, stream, attemptId)
+  end
+  if method == "bug_contest" then
+    checkLeadRequirements(checked)
+    if self._protected then
+      Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
+    end
+    if movement == "step" and self._inhibitSteps < 0xFFFF then
+      self._inhibitSteps = self._inhibitSteps + 1
+    end
+    local contestAttemptId = self._nextAttemptId
+    self._nextAttemptId = contestAttemptId + 1
+    self._revision = self._revision + 1
+    if movement == "step" and self._inhibitSteps <= 3 then
+      return self:_miss(checked, contestAttemptId, "grace")
+    end
+    return self:_attemptBugContest(checked, stream, contestAttemptId)
+  end
+  if method == "safari" then
+    checkLeadRequirements(checked)
+    if self._protected then
+      Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
+    end
+    if movement == "step" and self._inhibitSteps < 0xFFFF then
+      self._inhibitSteps = self._inhibitSteps + 1
+    end
+    local safariAttemptId = self._nextAttemptId
+    self._nextAttemptId = safariAttemptId + 1
+    self._revision = self._revision + 1
+    if movement == "step" and self._inhibitSteps <= 3 then
+      return self:_miss(checked, safariAttemptId, "grace")
+    end
+    return self:_attemptSafari(checked, stream, safariAttemptId)
   end
   if not isTableMethod(method) and method ~= "roamer" then
     if method == "headbutt" or method == "safari" or method == "bug_contest" or method == "unown" then

@@ -359,6 +359,43 @@ local function deptStoreFloorGlyphs(descriptor, provider, fontDef)
   return scopedNameGlyphs(providerOwner, DEPT_STORE_FLOOR_BANK_ID, messageId, fontDef)
 end
 
+-- Pokeathlon course names: the generated course-name messages (files/
+-- msgdata/msg/msg_0313.gmm) that src/message_format.c::
+-- BufferPokeathlonCourseName reads, one message per source course id
+-- 0..10. The source command truncates the id to one byte and asserts
+-- that range, so any other value is an attributed fault instead of a
+-- read of an unrelated message.
+local POKEATHLON_COURSE_NAME_BANK_ID = 313
+local POKEATHLON_COURSE_NAME_MAX_ID = 10
+
+---@param descriptor table<string, unknown> pokeathlon_course_name text descriptor
+---@param provider FieldMessageProvider? scoped message bank provider
+---@param world table<string, unknown>|nil
+---@param fontDef table<string, unknown>
+---@return table<string, unknown> replacementTokens glyph-kind tokens without a terminal marker
+local function pokeathlonCourseNameGlyphs(descriptor, provider, world, fontDef)
+  local courseId = evaluateTextOperand(descriptor.value, world)
+  if type(courseId) ~= "number" or courseId % 1 ~= 0 or courseId < 0 then
+    local context = { course = courseId }
+    ---@cast context Errors.Context
+    Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "pokeathlon course names read a course id 0..10", context)
+  end
+  ---@cast courseId integer
+  courseId = courseId % 256
+  if courseId > POKEATHLON_COURSE_NAME_MAX_ID then
+    local context = { course = courseId }
+    ---@cast context Errors.Context
+    Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "pokeathlon course names read a course id 0..10", context)
+  end
+  if provider == nil then
+    local context = { course = courseId }
+    ---@cast context Errors.Context
+    Errors.raise(ScriptErrors.SCRIPT_SERVICE_MISSING, "pokeathlon course names require the message provider", context)
+  end
+  local providerOwner = provider --[[@as FieldMessageProvider]]
+  return scopedNameGlyphs(providerOwner, POKEATHLON_COURSE_NAME_BANK_ID, courseId, fontDef)
+end
+
 local function resolveTextValue(
   descriptor,
   player,
@@ -383,6 +420,9 @@ local function resolveTextValue(
   end
   if kind == "dept_store_floor_no" then
     return deptStoreFloorGlyphs(descriptor, provider, fontDef)
+  end
+  if kind == "pokeathlon_course_name" then
+    return pokeathlonCourseNameGlyphs(descriptor, provider, world, fontDef)
   end
   if kind == "player_name" then
     return FieldMessageProvider.asciiGlyphTokens(player:name(), fontDef)

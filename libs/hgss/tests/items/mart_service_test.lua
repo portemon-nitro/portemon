@@ -467,7 +467,8 @@ function T.legacy_save_bucket_upgrades_in_the_live_owner_without_losing_mart_sta
   local state = resources({ bucket = legacy })
   local captured = state.service:capture()
 
-  Assert.equal(captured.schema, "g4-mart-save-v2")
+  Assert.equal(captured.schema, "g4-mart-save-v3")
+  Assert.deepEqual(captured.aprijuice, MartSave.emptyJuice(), "the legacy upgrade starts with an empty mixer record")
   Assert.equal(captured.apricorns.RED_APRICORN, 41)
   Assert.equal(captured.dailyPurchasedMask, 0x801)
   Assert.equal(captured.sealCase.loose.SEAL_A, 2)

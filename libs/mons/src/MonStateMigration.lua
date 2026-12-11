@@ -27,7 +27,7 @@ MonStateMigration.RETIRED_BUCKET_SCHEMA = "g4-mons-save-v1"
 -- The current bucket tag lives with its owner (MonsSave.SCHEMA); the
 -- literal below names the same tag so this leaf reader never loads the
 -- bucket owner back. MonsSave.restore asserts the tags agree.
-local CURRENT_BUCKET_SCHEMA = "g4-mons-save-v3"
+local CURRENT_BUCKET_SCHEMA = "g4-mons-save-v4"
 
 local LEGACY_TOP_FIELDS = {
   schema = true,
@@ -171,10 +171,14 @@ function MonStateMigration.upgradeBucket(bucket, context)
   for index, mon in ipairs(party.mons) do
     mons[index] = MonStateMigration.upgradeMon(mon, context)
   end
+  local rows = {}
+  for index = 1, #mons do
+    rows[index] = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+  end
   return {
     schema = CURRENT_BUCKET_SCHEMA,
     rng = copyValue(bucket.rng),
-    party = { max = copyValue(party.max), mons = mons },
+    party = { max = copyValue(party.max), mons = mons, aprijuiceBySlot = rows },
     boxes = Boxes.new():capture(),
   }
 end

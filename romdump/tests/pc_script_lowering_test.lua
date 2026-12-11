@@ -41,6 +41,7 @@ function T.retail_pc_widths_and_execution_dispositions_are_catalogued()
     [502] = { { 1 }, "continue_same_tick" },
     [616] = { { 2 }, "continue_same_tick" },
     [617] = { {}, "native_wait" },
+    [618] = { { 2 }, "continue_same_tick" },
     [706] = { { 2 }, "continue_same_tick" },
   }
   for opcode, shape in pairs(expected) do
@@ -66,6 +67,7 @@ function T.pc_opcodes_lower_to_closed_semantics_and_verify_source_operands()
     command(502, { 90 }),
     command(308, { 90 }),
     command(309, { 90 }),
+    command(618, { 0x8004 }),
     { opcode = 2, operands = {}, offset = 0x4000 },
   }
   local script, member, lowered = lower(commands)
@@ -87,7 +89,8 @@ function T.pc_opcodes_lower_to_closed_semantics_and_verify_source_operands()
     local item = items[index + 7]
     Assert.deepEqual({ item.op, item.action, item.prop }, { "pc_terminal_effect", action, "pc_terminal" })
   end
-  Assert.equal(items[13].op, "stop")
+  Assert.deepEqual({ items[13].op, items[13].result }, { "pc_photo_full", { value = "var", id = 0x8004 } })
+  Assert.equal(items[14].op, "stop")
   local report = Verifier.verifyScript(items, script, member, lowered.omissions)
   Assert.isTrue(report.ok, "the verifier accepts every translated operand and timing boundary")
 end

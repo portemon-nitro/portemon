@@ -126,6 +126,13 @@ function BattleState.create(validated)
     metronome = {},
     environment = copyValue(validated.environment),
     formatState = copyValue(validated.formatState),
+    -- Special-capture session facts bound at scenario construction:
+    -- the capture mode and its balls counter ride the executed
+    -- battle so throws settle against the counter, never bag stock.
+    mode = validated.mode,
+    safariBalls = validated.safariBalls,
+    sportBalls = validated.sportBalls,
+    parkBalls = validated.parkBalls,
     frames = {},
     pending = nil,
     outbox = {},
@@ -1191,6 +1198,20 @@ function BattleState.validateSnapshot(snapshot)
   EffectBag.new(snapshot.effects --[[@as table<integer, unknown>]])
   if type(snapshot.environment) ~= "table" or type(snapshot.formatState) ~= "table" then
     error(BattleErrors.incompatibleSnapshot("battle snapshots must carry environment records", {}))
+  end
+  if snapshot.mode ~= nil and (type(snapshot.mode) ~= "string" or snapshot.mode == "") then
+    error(BattleErrors.incompatibleSnapshot("battle snapshots name their capture mode when present", {}))
+  end
+  for _, counterName in ipairs({ "safariBalls", "sportBalls", "parkBalls" }) do
+    local counter = snapshot[counterName]
+    if counter ~= nil and (type(counter) ~= "number" or counter % 1 ~= 0 or counter < 0) then
+      error(
+        BattleErrors.incompatibleSnapshot(
+          "battle snapshots carry whole special ball counters",
+          { counter = counterName }
+        )
+      )
+    end
   end
   if snapshot.status ~= "running" and snapshot.status ~= "waiting" and snapshot.status ~= "ended" then
     error(BattleErrors.incompatibleSnapshot("battle snapshots must carry a known status", {}))

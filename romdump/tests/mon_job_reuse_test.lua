@@ -448,7 +448,7 @@ function T.summary_dispatch_reads_published_results_without_recompiling()
     zeroCurve[level] = 0
   end
   local catalog = {
-    schema = "g4-mon-catalog-v7",
+    schema = "g4-mon-catalog-v8",
     version = { id = "heartgold", language = "english" },
     species = {},
     moves = {},

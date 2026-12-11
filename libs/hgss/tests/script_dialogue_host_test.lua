@@ -405,6 +405,49 @@ function T.department_store_floor_label_resolves_the_source_storey_messages()
   Assert.equal(provider:stats().references, before, "an invalid floor acquires no bank")
 end
 
+-- A pokeathlon course-name buffer reads the generated course-name bank:
+-- the source course id selects its own message, a variable-backed id
+-- resolves through the world, and an id outside the source course table
+-- is an attributed fault instead of an unrelated read.
+function T.pokeathlon_course_name_resolves_the_source_course_messages()
+  local messages = {}
+  for courseId = 0, 10 do
+    messages[courseId + 1] = glyphTokensFor(tostring(courseId % 10))
+  end
+  local provider = assert(FieldMessageFixture.provider({
+    [542] = substitutionBankMessages(),
+    [313] = messages,
+  }))
+  local world = {
+    getVar = function(_, id)
+      assert(id == "VAR_COURSE")
+      return 3
+    end,
+  }
+  local h = host({ provider = provider, world = world })
+  local function courseText(descriptor)
+    h:openMessage({})
+    h:startPrint("msg.hgss.0542.00000", { [0] = descriptor })
+    local hostObject = h --[[@as { _controller: { request: { message: { text: string } }|nil } } ]]
+    return assert(hostObject._controller.request).message.text
+  end
+  local before = provider:stats().references
+  Assert.equal(courseText({ text = "pokeathlon_course_name", value = 2 }), "2", "course 2 reads its own message")
+  Assert.equal(
+    courseText({ text = "pokeathlon_course_name", value = { value = "var", id = "VAR_COURSE" } }),
+    "3",
+    "a variable course id resolves through the world"
+  )
+  Assert.equal(provider:stats().references, before, "resolved course names release their bank")
+
+  local outOfRange = Assert.throws(function()
+    courseText({ text = "pokeathlon_course_name", value = 11 })
+  end)
+  Assert.isTrue(Errors.is(outOfRange), "a course beyond the source table is an attributed fault")
+  Assert.equal(outOfRange.code, "SCRIPT_INVALID_REFERENCE")
+  Assert.equal(provider:stats().references, before, "an invalid course acquires no bank")
+end
+
 -- Mon and party text identities resolve through the injected live service
 -- and its catalog; out-of-range positions fail explicitly, and a host
 -- without a service keeps faulting instead of rendering a marker.
@@ -498,8 +541,16 @@ function T.boxed_mon_text_resolves_the_stored_nickname()
     local hostObject = withMons --[[@as { _controller: { request: { message: { text: string } }|nil } }]]
     return assert(hostObject._controller.request).message.text
   end
-  Assert.equal(textAt({ text = "box_mon_nickname", boxSlot = 0 }), "CHIKORITA", "an unnamed stored mon shows its species")
-  Assert.equal(textAt({ text = "box_mon_nickname", boxSlot = 32 }), "GNARLY", "the stored nickname resolves by box slot")
+  Assert.equal(
+    textAt({ text = "box_mon_nickname", boxSlot = 0 }),
+    "CHIKORITA",
+    "an unnamed stored mon shows its species"
+  )
+  Assert.equal(
+    textAt({ text = "box_mon_nickname", boxSlot = 32 }),
+    "GNARLY",
+    "the stored nickname resolves by box slot"
+  )
   local err = Assert.throws(function()
     textAt({ text = "box_mon_nickname", boxSlot = 33 })
   end)

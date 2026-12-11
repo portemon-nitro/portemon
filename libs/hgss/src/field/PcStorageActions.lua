@@ -198,6 +198,23 @@ function PcStorageActions:_partyRoster()
   return roster
 end
 
+local function zeroRow()
+  return { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+end
+
+-- The live custody rows parallel to the party roster. Every commit below
+-- moves these rows with the exact roster operation it performs, so a mon
+-- entering from a box always starts at zero and a same-occupant edit
+-- never disturbs its row.
+function PcStorageActions:_partyRows()
+  assert(type(self._mons.partyAprijuice) == "function", "storage custody requires party juice rows")
+  local rows = {}
+  for slot = 0, self._mons:partyCount() - 1 do
+    rows[#rows + 1] = self._mons:partyAprijuice(slot)
+  end
+  return rows
+end
+
 function PcStorageActions:_previewCustodyMove(request, normalized, decision)
   self:_validateAddress(assert(request.source, "custody actions have a source"))
   local source = self:_read(request.source)
@@ -445,7 +462,7 @@ function PcStorageActions:preview(request)
 end
 
 function PcStorageActions:_commitCustodyMove(request, boxUpdates)
-  local party
+  local party, rows
   local source, destination = request.sourceMon, request.destinationMon
   if request.kind == "deposit" or request.kind == "withdraw" or request.kind == "move" then
     local mon = source
@@ -456,17 +473,22 @@ function PcStorageActions:_commitCustodyMove(request, boxUpdates)
     end
     if request.source.kind == "party" then
       party = self:_partyRoster()
+      rows = self:_partyRows()
       clearParty(party, request.source.slot)
+      clearParty(rows, request.source.slot)
     else
       boxUpdates[#boxUpdates + 1] = { box = request.source.box, slot = request.source.slot, mon = false }
     end
     if request.destination.kind == "party" then
       party = party or self:_partyRoster()
+      rows = rows or self:_partyRows()
       local slot = request.destination.slot or #party
       if slot >= #party then
         party[#party + 1] = mon
+        rows[#rows + 1] = zeroRow()
       else
         setParty(party, slot, mon)
+        rows[slot + 1] = zeroRow()
       end
     else
       boxUpdates[#boxUpdates + 1] = { box = request.destination.box, slot = request.destination.slot, mon = mon }
@@ -482,14 +504,20 @@ function PcStorageActions:_commitCustodyMove(request, boxUpdates)
     end
     if request.source.kind == "party" and request.destination.kind == "party" then
       party = self:_partyRoster()
+      rows = self:_partyRows()
       setParty(party, request.source.slot, destinationMon)
       setParty(party, request.destination.slot, sourceMon)
+      rows[request.source.slot + 1], rows[request.destination.slot + 1] =
+        rows[request.destination.slot + 1], rows[request.source.slot + 1]
     elseif request.source.kind == "party" or request.destination.kind == "party" then
       party = self:_partyRoster()
+      rows = self:_partyRows()
       if request.source.kind == "party" then
         setParty(party, request.source.slot, destinationMon)
+        rows[request.source.slot + 1] = zeroRow()
       else
         setParty(party, request.destination.slot, sourceMon)
+        rows[request.destination.slot + 1] = zeroRow()
       end
     end
     if request.source.kind == "box" then
@@ -507,18 +535,20 @@ function PcStorageActions:_commitCustodyMove(request, boxUpdates)
       }
     end
   end
-  return party
+  return party, rows
 end
 
 function PcStorageActions:_commitRelease(request, boxUpdates)
-  local party
+  local party, rows
   if request.source.kind == "party" then
     party = self:_partyRoster()
+    rows = self:_partyRows()
     clearParty(party, request.source.slot)
+    clearParty(rows, request.source.slot)
   else
     boxUpdates[#boxUpdates + 1] = { box = request.source.box, slot = request.source.slot, mon = false }
   end
-  return party
+  return party, rows
 end
 
 function PcStorageActions:_commitItemTransfer(request, boxUpdates)
@@ -539,12 +569,14 @@ function PcStorageActions:_commitItemTransfer(request, boxUpdates)
     updated.heldItem = itemKey
   end
   local party = request.source.kind == "party" and self:_partyRoster() or nil
+  local rows
   if party ~= nil then
+    rows = self:_partyRows()
     setParty(party, request.source.slot, updated)
   else
     boxUpdates[#boxUpdates + 1] = { box = request.source.box, slot = request.source.slot, mon = updated }
   end
-  return party, deltas
+  return party, deltas, rows
 end
 
 function PcStorageActions:_commitItemSwap(request, boxUpdates)
@@ -555,8 +587,10 @@ function PcStorageActions:_commitItemSwap(request, boxUpdates)
   local updatedSource = HeldItemFormPolicy.apply(source, self._bag:catalog():item(destinationItem), self._mons)
   local updatedDestination = HeldItemFormPolicy.apply(destination, self._bag:catalog():item(sourceItem), self._mons)
   updatedSource.heldItem, updatedDestination.heldItem = destinationItem, sourceItem
+  local rows
   if request.source.kind == "party" or request.destination.kind == "party" then
     party = self:_partyRoster()
+    rows = self:_partyRows()
     if request.source.kind == "party" then
       setParty(party, request.source.slot, updatedSource)
     end
@@ -578,20 +612,21 @@ function PcStorageActions:_commitItemSwap(request, boxUpdates)
       mon = updatedDestination,
     }
   end
-  return party
+  return party, rows
 end
 
 function PcStorageActions:_commitMarkings(request, boxUpdates)
-  local party
+  local party, rows
   local mon = copy(request.sourceMon)
   mon.markings = request.mask
   if request.source.kind == "party" then
     party = self:_partyRoster()
+    rows = self:_partyRows()
     setParty(party, request.source.slot, mon)
   else
     boxUpdates[#boxUpdates + 1] = { box = request.source.box, slot = request.source.slot, mon = mon }
   end
-  return party
+  return party, rows
 end
 
 function PcStorageActions:commit(intent, confirmation)
@@ -613,19 +648,19 @@ function PcStorageActions:commit(intent, confirmation)
   end
 
   local request = intent.request
-  local party, boxUpdates, metadata, activeBox, deltas = nil, {}, {}, nil, {}
+  local party, partyAprijuice, boxUpdates, metadata, activeBox, deltas = nil, nil, {}, {}, nil, {}
   local kind = request.kind
 
   if kind == "deposit" or kind == "withdraw" or kind == "move" or kind == "swap" then
-    party = self:_commitCustodyMove(request, boxUpdates)
+    party, partyAprijuice = self:_commitCustodyMove(request, boxUpdates)
   elseif kind == "release" then
-    party = self:_commitRelease(request, boxUpdates)
+    party, partyAprijuice = self:_commitRelease(request, boxUpdates)
   elseif kind == "takeItem" or kind == "giveItem" then
-    party, deltas = self:_commitItemTransfer(request, boxUpdates)
+    party, deltas, partyAprijuice = self:_commitItemTransfer(request, boxUpdates)
   elseif kind == "swapItems" then
-    party = self:_commitItemSwap(request, boxUpdates)
+    party, partyAprijuice = self:_commitItemSwap(request, boxUpdates)
   elseif kind == "markings" then
-    party = self:_commitMarkings(request, boxUpdates)
+    party, partyAprijuice = self:_commitMarkings(request, boxUpdates)
   elseif kind == "boxName" then
     metadata = { { box = request.box, name = request.name } }
   elseif kind == "wallpaper" then
@@ -644,6 +679,7 @@ function PcStorageActions:commit(intent, confirmation)
   end
   local monPreparation, reason = self._mons:preparePcChanges(expected, {
     party = party,
+    partyAprijuice = partyAprijuice,
     boxUpdates = boxUpdates,
     metadata = metadata,
     activeBox = activeBox,

@@ -105,7 +105,7 @@ end
 
 function PhotoScene:request(photo)
   assert(not self.disposed, "disposed photo scene cannot accept a request")
-  assert(type(photo) == "table" and photo.schema == "g4-photo-v1", "saved photo record is required")
+  assert(type(photo) == "table" and photo.schema == "g4-photo-v2", "saved photo record is required")
   if self.phase ~= "idle" then
     self:_releaseOwned()
   end

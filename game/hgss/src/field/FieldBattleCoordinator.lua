@@ -123,6 +123,23 @@ local function sourceFollowSlot(request)
   return selector
 end
 
+-- Whether a launch request carries the canonical contest capture
+-- context admitted by the contest session; a contest defeat routes to
+-- judging rather than recovery.
+---@param request table<string, unknown>
+---@return boolean
+local function launchIsContest(request)
+  if type(request) ~= "table" then
+    return false
+  end
+  local payload = request.payload
+  if type(payload) ~= "table" then
+    return false
+  end
+  local context = payload.captureContext
+  return type(context) == "table" and context.mode == "contest"
+end
+
 local NEXT_BATTLE_LAUNCH_ID = 0
 
 -- Outdoor background identities selecting source-daylight scenes; every
@@ -433,11 +450,13 @@ function FieldBattleCoordinator:updateBattle()
     end
     launch.phase = "complete"
     launch.committed = true
+    self:_consumeSpecialDecision(launch)
     self._lastBattleResult = {
       result = launch.result,
       sourceResult = launch.sourceResult,
       nativeOutcome = launch.nativeOutcome,
       rewards = launch.rewards,
+      specialDecision = launch.specialDecision,
     }
     self._battleReceipt = launch
     self._battleLaunch = nil
@@ -486,6 +505,7 @@ function FieldBattleCoordinator:updateBattle()
       -- The committed consequence plan is part of the settled receipt the
       -- field publishes beside the outcome words.
       rewards = launch ~= nil and launch.rewards or decision.receipt.rewards,
+      specialDecision = decision.specialDecision,
     }
     if launch == nil then
       self._lastBattleResult = published
@@ -500,6 +520,9 @@ function FieldBattleCoordinator:updateBattle()
     elseif not decision.successful then
       launch.phase = "complete"
       launch.committed = true
+      if launch ~= nil then
+        self:_consumeSpecialDecision(launch)
+      end
       self._lastBattleResult = published
       self._battleReceipt = launch
       self._battleLaunch = nil
@@ -588,6 +611,7 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
           sourceResult = launch.sourceResult,
           nativeOutcome = launch.nativeOutcome,
           rewards = launch.rewards,
+          specialDecision = launch.specialDecision,
         }
         fieldRuntime(self).overworld:requestRestore()
         launch.phase = "restoring"
@@ -605,9 +629,23 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
           sourceResult = launch.sourceResult,
           nativeOutcome = launch.nativeOutcome,
           rewards = launch.rewards,
+          specialDecision = launch.specialDecision,
         }
         self._battleReceipt = launch
         self.battleRuntime = nil
+      elseif launch.contest == true then
+        -- A contest defeat ends the session for judging in the field:
+        -- restore the world and publish the receipt like a continuing
+        -- return, never the ordinary automatic defeat recovery.
+        self._lastBattleResult = {
+          result = result,
+          sourceResult = launch.sourceResult,
+          nativeOutcome = launch.nativeOutcome,
+          rewards = launch.rewards,
+          specialDecision = launch.specialDecision,
+        }
+        fieldRuntime(self).overworld:requestRestore()
+        launch.phase = "restoring"
       else
         self:_beginAutomaticRecovery(launch)
       end
@@ -616,6 +654,7 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
         result = result,
         sourceResult = launch.sourceResult,
         nativeOutcome = launch.nativeOutcome,
+        specialDecision = launch.specialDecision,
       }
       fieldRuntime(self).overworld:requestRestore()
       launch.phase = "restoring"
@@ -656,6 +695,25 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     self:_finishScriptedTransfer(launch)
     return
   end
+end
+
+-- Consumes a launch's special-capture continuation at publication:
+-- safari closing scripts queue through the field runtime and contest
+-- decisions publish beside the outcome. An absent decision (every
+-- ordinary battle) is the explicit no-op; a present decision against
+-- a runtime without the seam is malformed composition and fails
+-- instead of silently dropping the continuation.
+---@param launch table<string, unknown> presented launch record
+function FieldBattleCoordinator:_consumeSpecialDecision(launch)
+  if type(launch.specialDecision) ~= "table" then
+    return
+  end
+  local runtime = fieldRuntime(self)
+  assert(
+    type(runtime.consumeSpecialCaptureDecision) == "function",
+    "a special-capture decision requires the field continuation owner"
+  )
+  runtime:consumeSpecialCaptureDecision(launch)
 end
 
 -- src/encounter.c::Task_StartEncounter heals the canonical party of an
@@ -859,6 +917,7 @@ function FieldBattleCoordinator:launchBattle(spec)
     launchId = launchId,
     phase = "leaving",
     request = request,
+    contest = launchIsContest(request),
     sourceHealOnLoss = sourceHealOnLoss(request),
     sourceFollowSlot = sourceFollowSlot(request),
   }
@@ -1052,6 +1111,7 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     request = request,
     presented = true,
     scripted = false,
+    contest = launchIsContest(request),
     environment = environment,
     transitionContext = transitionContext,
     coverComplete = false,
@@ -1829,11 +1889,13 @@ end
 -- through this boundary.
 ---@param launch table<string, unknown> presented launch record
 function FieldBattleCoordinator:_publishPresentedReceipt(launch)
+  self:_consumeSpecialDecision(launch)
   self._lastBattleResult = {
     result = launch.result,
     sourceResult = launch.sourceResult,
     nativeOutcome = launch.nativeOutcome,
     rewards = launch.rewards,
+    specialDecision = launch.specialDecision,
   }
   self._battleReceipt = launch
   launch.phase = "complete"
