@@ -17,9 +17,9 @@
 -- replacement therefore keeps a held capture, while removal of the
 -- source or an identity change turns the next move/release into an
 -- observable `cancel` instead of a commit. `publish(nil)` retires the
--- whole scope: plan, capture, feedback, and focus. `publishWith`
--- memoizes only the build (a rejected build leaves the retained plan
--- and capture untouched); its key is never a lifetime.
+-- whole scope: plan, capture, feedback, and focus. Leaf owners build
+-- and validate their candidate before publishing, so a rejected build
+-- never reaches this owner and the retained plan stays admitted.
 --
 -- Normalized events returned by the pointer/activation methods carry
 -- the frozen source descriptor on every edge:
@@ -58,7 +58,6 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 
 ---@class MenuInteraction
 ---@field private _plan MenuSurface.Plan?
----@field private _buildKey unknown
 ---@field private _capture MenuGesture.Capture?
 ---@field private _focusId string?
 ---@field private _destination (fun(x: number, y: number, plan: MenuSurface.Plan): table<string, unknown>|false|nil)?
@@ -104,7 +103,6 @@ function MenuInteraction.new(opts)
   end
   return setmetatable({
     _plan = nil,
-    _buildKey = nil,
     _capture = nil,
     _focusId = nil,
     _destination = opts ~= nil and opts.destination or nil,
@@ -167,7 +165,6 @@ end
 function MenuInteraction:publish(plan)
   if plan == nil then
     self._plan = nil
-    self._buildKey = nil
     self._focusId = nil
     self._feedback = nil
     self:invalidate()
@@ -177,29 +174,8 @@ function MenuInteraction:publish(plan)
   if plan == self._plan then
     return plan
   end
-  self._buildKey = nil
   self:_swapPlan(plan --[[@as MenuSurface.Plan]])
   return plan
-end
-
--- Build-memoizing publication: buildFn runs only when the key moved
--- since the last publishWith. The candidate is built before anything
--- swaps, so a rejected build propagates with the retained plan and
--- capture intact. The key memoizes construction cost only; it has no
--- lifetime semantics for capture or feedback.
----@param key unknown
----@param buildFn fun(): MenuSurface.Plan
----@return MenuSurface.Plan
-function MenuInteraction:publishWith(key, buildFn)
-  assert(key ~= nil, "menu interaction publication needs an explicit build key")
-  assert(type(buildFn) == "function", "menu interaction publication needs its builder")
-  if self._plan ~= nil and key == self._buildKey then
-    return self._plan
-  end
-  local candidate = self:_requirePlan(buildFn())
-  self:_swapPlan(candidate)
-  self._buildKey = key
-  return candidate
 end
 
 ---@param capture MenuGesture.Capture

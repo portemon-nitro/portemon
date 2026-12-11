@@ -3,15 +3,14 @@
 -- built per spec into an admitted plan. Static generated records are
 -- normalized once per kind/count; dynamic facts (frame state, ink
 -- treatment, label, identity) are ordinary Lua values captured by the
--- component. A Publisher owns the publication lifecycle shared by the
--- field and battle compositions: it memoizes on the spec's facts (the
--- previous review's per-screen key derivation now lives in exactly one
--- owner) and hands callers the per-open MenuInteraction the controller
--- consumes input through. Pure module: no love, no asset loads, no action
--- policy; the plan borrows generated frame records by reference.
+-- component. Construction is pure with respect to every live owner:
+-- callers compare specs with `key`, build a candidate with `resolve`,
+-- and publish the candidate into their own per-open interaction only
+-- after their wider candidate validates. Pure module: no love, no
+-- asset loads, no action policy; the plan borrows generated frame
+-- records by reference.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
-local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
 ---@class PartyMenuSurface.Entry
@@ -40,6 +39,8 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 ---@field preparedPartyMenuSurface true
 ---@field manifest table<string, unknown>
 ---@field cache table<string, table<integer, table<string, unknown>>> per-kind/count normalized static records
+---@field lastKey string? fingerprint of the last built candidate
+---@field lastPlan MenuSurface.Plan? the last built candidate (build memo only, never publication)
 
 local PartyMenuSurface = {}
 
@@ -184,6 +185,8 @@ function PartyMenuSurface.prepare(manifest)
     preparedPartyMenuSurface = true,
     manifest = manifest,
     cache = {},
+    lastKey = nil,
+    lastPlan = nil,
   }
 end
 
@@ -258,6 +261,35 @@ local function normalizedRecords(manifest, kind, count)
   return normalized
 end
 
+-- The spec fingerprint: every fact a published surface is built from.
+-- Pure: comparing keys never builds, publishes, or mutates an owner.
+---@param spec PartyMenuSurface.Spec
+---@return string
+local function fingerprint(spec)
+  local parts = { spec.kind, tostring(spec.slot), tostring(spec.revision), tostring(spec.focused) }
+  if spec.pressed ~= nil then
+    parts[#parts + 1] = tostring(spec.pressed.index)
+    parts[#parts + 1] = spec.pressed.phase
+  end
+  for _, entry in ipairs(spec.entries) do
+    parts[#parts + 1] = entry.kind
+    parts[#parts + 1] = entry.label
+  end
+  return table.concat(parts, "\0")
+end
+
+-- The pure key owners compare against their last accepted key: nil for
+-- an absent menu scope, otherwise the fingerprint of every fact the
+-- surface is built from.
+---@param spec PartyMenuSurface.Spec?
+---@return string?
+function PartyMenuSurface.key(spec)
+  if spec == nil then
+    return nil
+  end
+  return fingerprint(spec)
+end
+
 ---@param prepared PartyMenuSurface.Prepared
 ---@param spec PartyMenuSurface.Spec the live open-menu facts
 ---@return MenuSurface.Plan
@@ -288,6 +320,10 @@ function PartyMenuSurface.resolve(prepared, spec)
     )
   end
 
+  local key = fingerprint(spec)
+  if prepared.lastKey == key and prepared.lastPlan ~= nil then
+    return prepared.lastPlan
+  end
   local cacheKey = kind .. ":" .. count
   local normalized = prepared.cache[cacheKey]
   if normalized == nil then
@@ -341,7 +377,10 @@ function PartyMenuSurface.resolve(prepared, spec)
     graph[id] = record.links
   end
 
-  return MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), { focus = graph })
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), { focus = graph })
+  prepared.lastKey = key
+  prepared.lastPlan = plan
+  return plan
 end
 
 -- The one status-to-spec extraction shared by the field and battle
@@ -367,86 +406,6 @@ function PartyMenuSurface.specFromStatus(view)
     slot = assert(view.menuSlot, "open menu views carry their slot"),
     revision = assert(nestedRecord["revision"], "party views carry their revision"),
   }
-end
-
----@param spec PartyMenuSurface.Spec
----@return string the spec fingerprint: every fact the published surface is built from
-local function fingerprint(spec)
-  local parts = { spec.kind, tostring(spec.slot), tostring(spec.revision), tostring(spec.focused) }
-  if spec.pressed ~= nil then
-    parts[#parts + 1] = tostring(spec.pressed.index)
-    parts[#parts + 1] = spec.pressed.phase
-  end
-  for _, entry in ipairs(spec.entries) do
-    parts[#parts + 1] = entry.kind
-    parts[#parts + 1] = entry.label
-  end
-  return table.concat(parts, "\0")
-end
-
----@class PartyMenuSurface.Publisher
----@field private _prepared PartyMenuSurface.Prepared
----@field private _interaction MenuInteraction
----@field private _spec string?
-local Publisher = {}
-Publisher.__index = Publisher
-
--- The shared publication owner for one party composition (one field
--- screen, one battle child): field and battle both publish through this
--- one mechanism instead of per-screen key/getter protocols. `publish`
--- returns the retained plan, rebuilding only when the spec facts moved
--- (the fingerprint is a build memo key, never a capture lifetime: a
--- focus-only change rebuilds the paint but cannot retire a held press,
--- whose identity stamp is focus-independent); `changed` answers the
--- same question for owners that must decide whether to republish their
--- wider presentation plan. Publishing nil retires the whole scope.
----@param prepared PartyMenuSurface.Prepared
----@return PartyMenuSurface.Publisher
-function PartyMenuSurface.publisher(prepared)
-  assert(
-    type(prepared) == "table" and prepared.preparedPartyMenuSurface == true,
-    "the party menu publisher requires a prepared surface"
-  )
-  return setmetatable({
-    _prepared = prepared,
-    _interaction = MenuInteraction.new(),
-    _spec = nil,
-  }, Publisher)
-end
-
----@return MenuInteraction the per-open interaction over the published plan
-function Publisher:interaction()
-  return self._interaction
-end
-
----@param spec PartyMenuSurface.Spec?
----@return boolean true when publishing this spec would rebuild the plan
-function Publisher:changed(spec)
-  if spec == nil then
-    return self._spec ~= nil
-  end
-  if self._spec == nil then
-    return true
-  end
-  return fingerprint(spec --[[@as PartyMenuSurface.Spec]]) ~= self._spec
-end
-
---- publishing nil retires it through the interaction's scope loss.
----@param spec PartyMenuSurface.Spec?
----@return MenuSurface.Plan? the published plan, nil outside the menu states
-function Publisher:publish(spec)
-  if spec == nil then
-    self._spec = nil
-    self._interaction:publish(nil)
-    return nil
-  end
-  local key = fingerprint(spec)
-  local prepared = self._prepared
-  local plan = self._interaction:publishWith(key, function()
-    return PartyMenuSurface.resolve(prepared, spec)
-  end)
-  self._spec = key
-  return plan
 end
 
 return PartyMenuSurface

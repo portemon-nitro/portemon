@@ -26,6 +26,7 @@ local PixelScale = require("libs.ui.src.PixelScale")
 ---@field _pendingCancel string? pointer id owed a pointer_cancel before the next mapped batch
 ---@field _resolver (fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan)? the published plan's resolver
 ---@field _signature string? measurement signature behind the published plan
+---@field _epoch integer publication stamp; prepared closures bind to it
 ---@field _disposed boolean
 local ApplicationPresentation = {}
 ApplicationPresentation.__index = ApplicationPresentation
@@ -135,6 +136,7 @@ function ApplicationPresentation.new(defaults, overrides)
     _pendingCancel = nil,
     _resolver = nil,
     _signature = nil,
+    _epoch = 0,
     _disposed = false,
   }, ApplicationPresentation)
 end
@@ -214,19 +216,25 @@ local function plansEqual(candidate, candidateResolver, published, publishedReso
   return true
 end
 
--- Resolves a complete plan against fresh host facts without advancing
--- gameplay: classify with hysteresis, build the context, run the selected
--- case function, validate the candidate before publishing. A geometry or
--- resolver change drops any held content capture and queues pointer_cancel
--- when a content press was held; resolver failure propagates with the
--- previous plan intact. Never copies GPU objects, never renders.
+-- Prepares a complete candidate against fresh host facts without
+-- advancing gameplay or touching published state: classify with
+-- hysteresis, build the context, run the selected case function, and
+-- validate the candidate. Resolver failure propagates with the
+-- previous plan, capture, and pending cancellation intact. The
+-- returned adoption closure is synchronous and single-use: it is
+-- bound to this session's publication stamp, so adopting twice,
+-- after another publication, or after disposal fails before any
+-- mutation. Adoption performs only the already-decided assignments
+-- and the existing capture-retirement transition; no user code runs
+-- at adoption. Never copies GPU objects, never renders.
 ---@param measurement DisplayMeasurement
 ---@param view table<string, unknown> the current semantic snapshot for content
----@return ApplicationPlan
-function ApplicationPresentation:resolve(measurement, view)
-  assert(not self._disposed, "a disposed session resolves nothing")
-  assert(type(measurement) == "table", "resolution requires fresh host facts")
-  assert(type(view) == "table", "resolution requires the current semantic snapshot")
+---@return ApplicationPlan the prepared candidate
+---@return fun(): ApplicationPlan adopt installs the candidate and returns it
+function ApplicationPresentation:prepare(measurement, view)
+  assert(not self._disposed, "a disposed session prepares nothing")
+  assert(type(measurement) == "table", "preparation requires fresh host facts")
+  assert(type(view) == "table", "preparation requires the current semantic snapshot")
   local configuration = ApplicationLayout.classify(measurement, self._configuration)
   local selection = ApplicationLayout.selectSurfaces(measurement)
   local context = {
@@ -241,7 +249,6 @@ function ApplicationPresentation:resolve(measurement, view)
   local candidate = resolver(context, view)
   assertValidPlan(candidate)
   local previous = self._plan
-  local capture = self._capture
   local identityChanged = previous ~= nil and not plansEqual(candidate, resolver, previous, self._resolver or resolver)
   local externalReflow = false
   if previous ~= nil then
@@ -250,20 +257,46 @@ function ApplicationPresentation:resolve(measurement, view)
     local resolverChanged = self._resolver ~= nil and resolver ~= self._resolver
     externalReflow = signatureChanged or configurationChanged or resolverChanged
   end
-  -- Any structural change drops the held content gesture. Equivalent
-  -- resolves preserve content capture.
-  if identityChanged or externalReflow then
-    self._capture = nil
-    if capture ~= nil and capture.kind == "content" then
-      self._pendingCancel = capture.pointerId
+  local dropCapture = identityChanged or externalReflow
+  local epoch = self._epoch
+  local adopted = false
+  local function adopt()
+    assert(not adopted, "a prepared adoption is single-use")
+    assert(not self._disposed, "a disposed session adopts nothing")
+    assert(epoch == self._epoch, "a stale prepared adoption is rejected")
+    adopted = true
+    -- Any structural change drops the held content gesture. Equivalent
+    -- adoptions preserve content capture.
+    if dropCapture then
+      local capture = self._capture
+      self._capture = nil
+      if capture ~= nil and capture.kind == "content" then
+        self._pendingCancel = capture.pointerId
+      end
+      self._cancelled = {}
     end
-    self._cancelled = {}
+    self._plan = candidate
+    self._configuration = configuration
+    self._resolver = resolver
+    self._signature = measurement.signature
+    self._epoch = epoch + 1
+    return candidate
   end
-  self._plan = candidate
-  self._configuration = configuration
-  self._resolver = resolver
-  self._signature = measurement.signature
-  return candidate
+  return candidate, adopt
+end
+
+-- Resolves a complete plan against fresh host facts without advancing
+-- gameplay: prepare the candidate, then adopt it in the same call. A
+-- geometry or resolver change drops any held content capture and queues
+-- pointer_cancel when a content press was held; resolver failure
+-- propagates with the previous plan intact. Never copies GPU objects,
+-- never renders.
+---@param measurement DisplayMeasurement
+---@param view table<string, unknown> the current semantic snapshot for content
+---@return ApplicationPlan
+function ApplicationPresentation:resolve(measurement, view)
+  local _, adopt = self:prepare(measurement, view)
+  return adopt()
 end
 
 ---@return ApplicationPlan the published plan
@@ -517,6 +550,7 @@ function ApplicationPresentation:dispose()
   self._configuration = nil
   self._resolver = nil
   self._signature = nil
+  self._epoch = self._epoch + 1
   self._disposed = true
 end
 

@@ -2,6 +2,7 @@
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local MartController = require("libs.hgss.src.ui.MartController")
 local MartInterface = require("game.hgss.src.mart.MartInterface")
 
@@ -11,7 +12,7 @@ local MartInterface = require("game.hgss.src.mart.MartInterface")
 ---@field private _published table<string, unknown>?
 ---@field private _publishedKey integer?
 ---@field private _publishedValid boolean
----@field private _planProjectionKey integer?
+---@field private _planView table<string, unknown>? the exact semantic view the accepted plan was resolved from
 ---@field private _planMeasurementSignature string?
 ---@field private _lastMeasured DisplayMeasurement?
 ---@field private _presentation ApplicationPresentation
@@ -94,7 +95,7 @@ function MartScreenState.new(opts)
     _published = nil,
     _publishedKey = nil,
     _publishedValid = false,
-    _planProjectionKey = nil,
+    _planView = nil,
     _planMeasurementSignature = nil,
     _lastMeasured = nil,
     _presentation = presentation,
@@ -130,26 +131,26 @@ function MartScreenState:_view()
   return fresh
 end
 
--- Publishes the application plan for one semantic view and records the
--- projection generation and measurement it was resolved from, so status
--- reads and step mapping can tell a coherent pair from a stale plan.
+-- Publishes the application plan for one semantic view as one coherent
+-- adoption: prepare the host candidate, require its genuine menu
+-- surface (every live candidate, zero panes included), adopt the host
+-- plan, publish the identical token into the stable interaction, then
+-- record the accepted view and measurement. A candidate without a
+-- genuine surface is rejected before adoption, so the accepted pair
+-- and any armed controller feedback survive it untouched.
 ---@param measured DisplayMeasurement
 ---@param view table<string, unknown>
 ---@return ApplicationPlan
 function MartScreenState:_publish(measured, view)
-  local plan = self._presentation:resolve(measured, view)
-  self._planProjectionKey = self._session:projectionKey()
+  local candidate, adopt = self._presentation:prepare(measured, view)
+  local token = candidate.content.menuSurface
+  assert(MenuSurface.isPlan(token), "a live mart candidate requires its admitted menu surface")
+  adopt()
+  self._menuInteraction:publish(token --[[@as MenuSurface.Plan]])
+  self._planView = view
   self._planMeasurementSignature = measured.signature
   self._lastMeasured = measured
-  local content = plan.content
-  if type(content) == "table" and type(content.menuSurface) == "table" then
-    self._menuInteraction:publish(content.menuSurface --[[@as MenuSurface.Plan]])
-  else
-    -- No admitted menu surface in this plan: retire the interaction
-    -- scope instead of leaving a stale plan to admit input.
-    self._menuInteraction:publish(nil)
-  end
-  return plan
+  return candidate
 end
 
 ---@return ApplicationPlan
@@ -165,13 +166,11 @@ function MartScreenState:step(uiEvents)
   local presentation = self._presentation
   local measured = self:_measured()
   local before = self:_view()
-  -- The published plan already matches this view unless the session
-  -- projection or the measurement moved since it was resolved; only
-  -- then does the step pay a pre-input resolve. The post-step resolve
-  -- below is the one publication per step.
-  if
-    self._planProjectionKey ~= self._session:projectionKey() or self._planMeasurementSignature ~= measured.signature
-  then
+  -- The published plan already matches this view unless the accepted
+  -- view identity or the measurement moved since it was resolved;
+  -- only then does the step pay a pre-input resolve. The post-step
+  -- resolve below is the one publication per step.
+  if self._planView ~= before or self._planMeasurementSignature ~= measured.signature then
     self:_publish(measured, before)
   end
   local mapped = presentation:mapInput(uiEvents, before)
@@ -185,12 +184,13 @@ function MartScreenState:status()
   assert(not self._disposed, "a disposed mart screen has no status")
   local view = self:_view()
   -- Semantic status and the published plan are one coherent pair: a
-  -- projection change since the last publication republishes the plan
-  -- for the fresh view instead of handing stale paint to the renderer.
-  -- This read never measures the display: republication reuses the
+  -- newer cached view than the accepted one republishes the plan for
+  -- it instead of handing stale paint to the renderer. A rejected
+  -- retry propagates rather than serving the mismatched pair. This
+  -- read never measures the display: republication reuses the
   -- measurement of the last explicit step/refresh publication, and a
   -- measurement change reaches the plan through step/refresh only.
-  if self._planProjectionKey ~= self._session:projectionKey() then
+  if self._planView ~= view then
     self:_publish(assert(self._lastMeasured, "mart status republishes against the last measured display"), view)
   end
   local public = copyPublic(view)
@@ -222,6 +222,7 @@ function MartScreenState:dispose()
   end
   self._disposed = true
   self._published, self._publishedKey, self._publishedValid = nil, nil, false
+  self._planView = nil
   self._menuInteraction:publish(nil)
   self._presentation:dispose()
   self._controller:dispose()

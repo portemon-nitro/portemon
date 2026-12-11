@@ -674,4 +674,160 @@ function T.live_projection_change_republishes_status_and_plan_together()
   end
 end
 
+-- Gated composition helper: a default-delegating override whose gate
+-- can drop the menu token, substitute a table-shaped fake, or strip
+-- every pane while keeping the genuine token.
+local function openGatedMart(resources, gate)
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function gated(key)
+    return function(context, view)
+      local plan = defaults[key](context, view)
+      if gate.mode == "missing" then
+        plan.content.menuSurface = nil
+      elseif gate.mode == "fake" then
+        plan.content.menuSurface = {}
+      elseif gate.mode == "zeroPane" then
+        plan.panes = {}
+      end
+      return plan
+    end
+  end
+  return MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+    overrides = {
+      dualDisplay = gated("dualDisplay"),
+      nativeLike = gated("nativeLike"),
+      wide = gated("wide"),
+      tall = gated("tall"),
+    },
+  })
+end
+
+-- Completes the open purchase exactly once from the quantity prompt,
+-- asserting the pre-commit boundaries the live journey already owns.
+local function completePurchaseExactlyOnce(state, resources, label)
+  advanceUntil(state, label .. " selection entry", "quantity", 400)
+  Assert.equal(resources.profile.money, 500, label .. " selection settles without spending")
+  Assert.equal(resources.bag:quantity("POTION"), 0, label .. " selection delivers nothing yet")
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " quantity confirmation", "confirm", 400)
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " yes/no prompt", "confirm", 400)
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " success printing", "success_print", 400)
+  Assert.equal(resources.profile.money, 500, label .. " printing owns the pre-commit boundary")
+  advanceUntil(state, label .. " print completion", "success_ack", 400)
+  Assert.equal(resources.profile.money, 475, label .. " the purchase commits exactly once")
+  Assert.equal(resources.bag:quantity("POTION"), 1, label .. " exactly one item is delivered")
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " receipt acknowledgement", "browse", 400)
+  Assert.equal(resources.profile.money, 475, label .. " acknowledgement never charges again")
+  Assert.equal(resources.bag:quantity("POTION"), 1, label .. " acknowledgement never delivers again")
+end
+
+-- A live candidate without a genuine surface — missing or merely
+-- table-shaped — is rejected before adoption even while control
+-- feedback is armed: the accepted pair and the pending action survive,
+-- a zero-pane candidate carrying the genuine surface stays valid, and
+-- the original feedback later settles the purchase exactly once. An
+-- initially invalid live candidate rejects at open.
+function T.an_invalid_live_candidate_cannot_strand_an_armed_control_feedback()
+  local resources = serviceFixture()
+  local gate = { mode = nil }
+  local state = openGatedMart(resources, gate)
+  local ok, failure = xpcall(function()
+    local before = state:status()
+    Assert.isTrue(MenuSurface.isPlan(before.presentation.content.menuSurface), "setup publishes a genuine menu surface")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "selection_feedback", "setup arms the control feedback")
+    -- The accepted pair at rejection time: the arming steps above
+    -- legitimately publish newer plans, so identity anchors here.
+    local accepted = state:status().presentation
+    local acceptedToken = accepted.content.menuSurface
+    for _, mode in ipairs({ "missing", "fake" }) do
+      gate.mode = mode
+      Assert.throws(function()
+        state:refreshPresentation()
+      end, "a live candidate without a genuine surface is rejected before adoption")
+      Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+      Assert.isTrue(
+        state:status().presentation.content.menuSurface == acceptedToken,
+        "rejection keeps the accepted menu token"
+      )
+    end
+    gate.mode = "zeroPane"
+    state:refreshPresentation()
+    Assert.equal(#state:status().presentation.panes, 0, "the zero-pane candidate publishes no panes")
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "the zero-pane candidate still carries its genuine surface"
+    )
+    gate.mode = nil
+    state:refreshPresentation()
+    completePurchaseExactlyOnce(state, resources, "the rescued purchase")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+  for _, mode in ipairs({ "missing", "fake" }) do
+    local badResources = serviceFixture()
+    local constructed, stance = pcall(openGatedMart, badResources, { mode = mode })
+    if constructed then
+      stance:dispose()
+    end
+    Assert.isFalse(constructed, "an initially invalid live candidate rejects at open")
+    badResources.session:close()
+  end
+end
+
+-- A post-step candidate rejected after a controller-only change (the
+-- session projection unchanged) leaves the accepted pair intact;
+-- status and the next step retry before any new input maps, and the
+-- armed feedback still settles the purchase exactly once.
+function T.a_post_step_rejection_after_a_controller_only_change_retries_before_the_next_input()
+  local resources = serviceFixture()
+  local gate = { mode = nil }
+  local state = openGatedMart(resources, gate)
+  local ok, failure = xpcall(function()
+    local accepted = state:status().presentation
+    Assert.isTrue(MenuSurface.isPlan(accepted.content.menuSurface), "setup publishes a genuine menu surface")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "selection_feedback", "setup arms the control feedback")
+    gate.mode = "missing"
+    Assert.throws(function()
+      state:step({})
+    end, "the post-step candidate without a genuine surface is rejected before adoption")
+    Assert.throws(function()
+      return state:status()
+    end, "status retries against the still-invalid candidate instead of serving a mismatched pair")
+    gate.mode = nil
+    state:step({})
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "the retry republishes a genuine surface before further input"
+    )
+    completePurchaseExactlyOnce(state, resources, "the retried purchase")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return { tests = T }

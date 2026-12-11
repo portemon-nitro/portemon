@@ -23,6 +23,7 @@
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleFinger = require("game.hgss.src.battle.BattleFinger")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MonCache = require("libs.assets.src.MonCache")
 local NamingScreenController = require("libs.hgss.src.ui.NamingScreenController")
 local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
@@ -2152,6 +2153,7 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
     item = { key = itemKey, bagRevision = 1 },
     allowCancel = true,
     actionPolicy = policy,
+    menuInteraction = MenuInteraction.new(),
   })
   if not ok then
     return nil, tostring(controller)
@@ -2299,11 +2301,14 @@ local function openPartyChild(intent, services)
   -- layout it was drawn with. The getter below only reads the current
   -- snapshot.
   local controllerHolder = { controller = nil }
-  -- The shared PartyMenuSurface publisher: the same publication
-  -- mechanism (and per-open interaction) the field composition uses,
-  -- replacing this child's former private key/getter protocol.
-  local publisher = PartyMenuSurface.publisher(PartyMenuSurface.prepare(partyManifest))
+  -- One prepared pure builder and one stable per-open interaction for
+  -- this child: candidates are built without touching the owner and
+  -- published into it only after the new snapshot is complete, exactly
+  -- as the field composition does.
+  local prepared = PartyMenuSurface.prepare(partyManifest)
+  local menuInteraction = MenuInteraction.new()
   local publishedLayout = nativePartyLayout
+  local publishedKey = PartyMenuSurface.key(nil)
   local function currentSpec()
     local current = controllerHolder.controller
     if current == nil then
@@ -2314,22 +2319,26 @@ local function openPartyChild(intent, services)
   local function publishLayout()
     if controllerHolder.controller == nil then
       publishedLayout = nativePartyLayout
+      publishedKey = PartyMenuSurface.key(nil)
       return publishedLayout
     end
     local spec = currentSpec()
+    local key = PartyMenuSurface.key(spec)
+    if key == publishedKey then
+      return publishedLayout
+    end
+    local plan = nil
+    if spec ~= nil then
+      plan = PartyMenuSurface.resolve(prepared, spec)
+    end
     local snapshot = {}
     for field, value in pairs(nativePartyLayout) do
       snapshot[field] = value
     end
-    local plan = publisher:publish(spec)
-    if plan ~= nil then
-      snapshot["menuSurface"] = plan
-      snapshot["menuInteraction"] = publisher:interaction()
-    else
-      snapshot["menuSurface"] = nil
-      snapshot["menuInteraction"] = nil
-    end
+    snapshot["menuSurface"] = plan
+    menuInteraction:publish(plan)
     publishedLayout = snapshot
+    publishedKey = key
     return publishedLayout
   end
   -- The controller reads layout mid-batch (a menu opened earlier in the
@@ -2339,7 +2348,7 @@ local function openPartyChild(intent, services)
   -- views returned earlier keep their snapshot.
   local function pickLayout()
     if controllerHolder.controller ~= nil then
-      if publisher:changed(currentSpec()) then
+      if PartyMenuSurface.key(currentSpec()) ~= publishedKey then
         return publishLayout()
       end
     end
@@ -2472,6 +2481,7 @@ local function openPartyChild(intent, services)
     initialFocus = initialFocus,
     actionPolicy = { menuFor = menuFor, submenuFor = submenuFor, switchRefusalText = switchRefusalText },
     allowCancel = intent.cancellable == true,
+    menuInteraction = menuInteraction,
   })
   if not ok then
     return nil, tostring(controller)
@@ -2998,6 +3008,7 @@ local function openPartyChild(intent, services)
     -- input and seals nothing, so stale intents never report afterwards.
     self._nativeIntent = nil
     self._nativeResult = nil
+    menuInteraction:publish(nil)
     self._controller:dispose()
   end
   return child

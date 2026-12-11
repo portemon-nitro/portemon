@@ -96,10 +96,10 @@ between query paths.
 One `MenuInteraction` instance per open menu owns capture, focus,
 semantic activation, drag destinations, and the one pending feedback
 sequence. The screen that owns the facts publishes the plan painters
-read (`publish(plan)` always swaps it in; `publishWith(key, build)`
-memoizes only the build and swaps transactionally, so a rejected build
-keeps the retained plan). Publication has no lifetime semantics of its
-own:
+read (`publish(plan)` always swaps it in). The interaction is composed
+once per open and injected into its controller; it never rides inside
+plan content, and leaf builders never publish into it. Publication has
+no lifetime semantics of its own:
 
 - Capture validity is decided at the next pointer edge against the
   frozen source descriptor (target id + `identity`). A paint-, focus-,
@@ -149,6 +149,24 @@ input is ignored.
   `MenuTimeline` remains the pure stage-schedule arithmetic
   (`prepare`/`phase`/`advance`/`total`) feedback durations are derived
   from.
+
+## Host publication
+
+`ApplicationPresentation:resolve(measurement, view)` publishes a host
+plan in one call. Screens whose plan carries a leaf menu token that
+must validate before the host plan swaps use the split form:
+`prepare(measurement, view)` builds and validates the complete host
+candidate without touching the published plan, capture, or pending
+cancellation, and returns it with a synchronous single-use `adopt()`
+closure. The screen validates its own leaf content against the
+candidate, then calls `adopt()` and publishes the admitted token into
+its interaction and commits its accepted markers — no fallible work
+between those assignments. Adopting a stale, disposed, or already-used
+closure fails before anything changes, and a rejected candidate leaves
+the previous host/menu pair, markers, capture, and feedback intact for
+a retry before the next input. `publish(nil)` is scope retirement at
+close/dispose only, never a missing-layout fallback: a live screen
+whose candidate lacks its required token rejects instead.
 
 ## Example
 

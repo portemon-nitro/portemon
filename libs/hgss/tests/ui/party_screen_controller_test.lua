@@ -5,6 +5,7 @@
 -- are one-shot semantic records with no source sentinels.
 
 local Assert = require("tests.support.Assert")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
@@ -81,7 +82,9 @@ end
 -- Mirrors host publication for the fake layouts: while a menu is open the
 -- layout handed to the controller carries the surface resolved from the
 -- controller status, exactly as the canonical plan content does in
--- production. A surface a test published itself is never overwritten.
+-- production, and the resolved candidate is published into the same
+-- explicitly injected interaction the controller was composed with. A
+-- surface a test published itself is never overwritten.
 local function surfaceOps(plan)
   local MenuSurface = require("libs.ui.src.MenuSurface")
   local ops = {}
@@ -120,6 +123,7 @@ local function attachMenuSurface(holder, layout)
     if record["menuSurface"] == holder.attached then
       record["menuSurface"] = nil
       holder.attached = nil
+      holder.interaction:publish(nil)
     end
     return layout
   end
@@ -136,6 +140,7 @@ local function attachMenuSurface(holder, layout)
   })
   record["menuSurface"] = surface
   holder.attached = surface
+  holder.interaction:publish(surface)
   return layout
 end
 
@@ -234,11 +239,13 @@ local function newController(opts)
   local calls = { swaps = {} }
   local revision = opts.revision or 3
   local current = opts.slots or slots(2)
-  local holder = {}
+  local interaction = MenuInteraction.new()
+  local holder = { interaction = interaction }
   local controller = PartyScreenController.new({
     context = opts.context or "browse",
     initialFocus = opts.initialSlot,
     allowCancel = opts.allowCancel,
+    menuInteraction = interaction,
     model = {
       refresh = function()
         return { revision = revision, slots = current }
@@ -619,9 +626,11 @@ local function nativeController(opts)
   local calls = { swaps = {} }
   local revision = opts.revision or 11
   local specs = opts.specs
-  local holder = {}
+  local interaction = MenuInteraction.new()
+  local holder = { interaction = interaction }
   local controller = PartyScreenController.new({
     context = opts.context or "browse",
+    menuInteraction = interaction,
     model = {
       refresh = function()
         return { revision = revision, slots = nativeView(specs) }
@@ -659,6 +668,7 @@ local function nativeController(opts)
         specs = nextSpecs
         revision = revision + 1
       end,
+      menuInteraction = interaction,
     }
 end
 
@@ -3280,8 +3290,10 @@ local function publishedSurfaceController(opts)
         slot = shown.menuSlot,
         revision = shown.view.revision,
       })
+      control.menuInteraction:publish(layoutRecord["menuSurface"])
     else
       layoutRecord["menuSurface"] = nil
+      control.menuInteraction:publish(nil)
     end
     return layoutRecord["menuSurface"]
   end
@@ -3453,6 +3465,38 @@ function T.quit_press_uses_the_same_surface_cadence_with_one_cancel_cue()
   Assert.isNil(controller:takeIntent(), "quitting dispatches no intent")
   Assert.isNil(controller:takeResult(), "quitting completes nothing")
   Assert.deepEqual(sounds, { CANCEL_SOUND }, "the quit press sounds exactly once in total")
+end
+
+-- The per-open menu interaction is composed explicitly by the screen
+-- that owns the controller: constructing a controller without one
+-- fails instead of creating or adopting a competing owner.
+function T.a_controller_without_an_injected_menu_interaction_fails_to_construct()
+  Assert.throws(function()
+    return PartyScreenController.new({
+      context = "browse",
+      model = {
+        refresh = function()
+          return { revision = 3, slots = slots(2) }
+        end,
+      },
+      layout = function()
+        return fakeLayout(nil)
+      end,
+      swap = {
+        partyRevision = function()
+          return 1
+        end,
+        swapPartyMons = function() end,
+      },
+      actionPolicy = silentPolicy(),
+      promptShape = {
+        width = 48,
+        height = 32,
+        yes = { normal = {}, selected = {} },
+        no = { normal = {}, selected = {} },
+      },
+    })
+  end, "the per-open menu interaction is injected explicitly, never created or adopted as a fallback")
 end
 
 return { tests = T }

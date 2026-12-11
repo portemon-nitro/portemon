@@ -436,4 +436,37 @@ function T.caption_boxes_carry_box_relative_text_offsets()
   Assert.equal(cancelCaption.placement.box.alignment, "center")
 end
 
+-- The spec key is a pure fingerprint of the facts a surface is built
+-- from: absent scope keys to nil, equal specs key equally, focus or
+-- revision changes rekey, and building a second candidate never
+-- disturbs a plan built earlier.
+function T.spec_keys_are_pure_and_candidate_builds_do_not_disturb_built_plans()
+  local surface = partyMenuSurface()
+  Assert.isTrue(type(surface.key) == "function", "the spec fingerprint is exposed as a pure key")
+  Assert.isNil(surface.key(nil), "an absent menu scope keys to nil")
+  local spec = {
+    kind = "topLevel",
+    entries = liveEntries(3),
+    focused = 1,
+    pressed = nil,
+    slot = 0,
+    revision = 7,
+  }
+  local key = surface.key(spec)
+  Assert.isTrue(type(key) == "string", "a present spec keys to a fingerprint")
+  Assert.equal(surface.key(spec), key, "equal specs key equally")
+  local refocused = { kind = "topLevel", entries = liveEntries(3), focused = 2, pressed = nil, slot = 0, revision = 7 }
+  Assert.isTrue(surface.key(refocused) ~= key, "a focus change rekeys the spec")
+  local revised = { kind = "topLevel", entries = liveEntries(3), focused = 1, pressed = nil, slot = 0, revision = 8 }
+  Assert.isTrue(surface.key(revised) ~= key, "a revision change rekeys the spec")
+  local prepared = surface.prepare(syntheticManifest())
+  local first = surface.resolve(prepared, spec)
+  Assert.isTrue(MenuSurface.isPlan(first), "candidate building admits a genuine plan")
+  local firstIdentity = targetFor(first, "entry:1").identity
+  local second = surface.resolve(prepared, refocused)
+  Assert.isTrue(MenuSurface.isPlan(second), "the second candidate is also a genuine plan")
+  Assert.equal(targetFor(first, "entry:1").identity, firstIdentity, "building another candidate leaves the first plan intact")
+  Assert.equal(#MenuSurface.targets(first), 3, "the first plan keeps every row after later builds")
+end
+
 return { tests = T }

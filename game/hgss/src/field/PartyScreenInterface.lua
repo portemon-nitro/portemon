@@ -122,12 +122,44 @@ local function noopMap(_, _, _)
   return nil
 end
 
----@return ApplicationPlan a valid inactive plan: no panes, no targets, cancellation still deliverable
-local function inactivePlan()
+-- The canonical content for a view, built without touching any live
+-- owner: the menu candidate is a pure token placed in the content
+-- only when the logical context menu is open. Screen owners validate
+-- and publish it after their wider candidate validates.
+---@param prepared PartyMenuSurface.Prepared
+---@param manifest table<string, unknown>
+---@param view table<string, unknown>
+---@return table<string, unknown>
+local function canonicalContent(prepared, manifest, view)
+  -- A closed snapshot carries no cancel permission; its plan is discarded
+  -- at disposal, so the controller default applies without changing
+  -- visible behavior.
+  local cancellable = view.cancellable
+  if type(cancellable) ~= "boolean" then
+    cancellable = true
+  end
+  local content = PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
+  local spec = PartyMenuSurface.specFromStatus(view)
+  if spec ~= nil then
+    local record = content --[[@as table<string, unknown>]]
+    record["menuSurface"] = PartyMenuSurface.resolve(prepared, spec)
+  end
+  return content
+end
+
+-- A valid inactive plan: no panes, no targets, cancellation still deliverable.
+-- The canonical content rides along (including the menu candidate while the
+-- logical context is open) so semantic consumers keep one content shape;
+-- with no panes nothing paints or hit-tests through it.
+---@param prepared PartyMenuSurface.Prepared
+---@param manifest table<string, unknown>
+---@param view table<string, unknown>
+---@return ApplicationPlan
+local function inactivePlan(prepared, manifest, view)
   return {
     panes = {},
     frames = {},
-    content = {},
+    content = canonicalContent(prepared, manifest, view),
     inputKey = "party-inactive",
     render = noopRender,
     mapInput = noopMap,
@@ -141,33 +173,14 @@ end
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
 function PartyScreenInterface.defaults(manifest)
   assert(type(manifest) == "table", "the party interface requires its validated manifest")
-  -- One publisher for this manifest: publication (spec-change
-  -- memoization, retained plan, per-open interaction) is owned there
-  -- and shared with the battle composition's identical mechanism.
-  local publisher = PartyMenuSurface.publisher(PartyMenuSurface.prepare(manifest))
+  -- One prepared builder for this manifest: candidate construction is
+  -- pure and shared with the battle composition's identical mechanism.
+  local prepared = PartyMenuSurface.prepare(manifest)
 
   ---@param view table<string, unknown> the wrapper semantic snapshot
   ---@return table<string, unknown> the canonical native content for the controller's cancel permission
   local function partyContent(view)
-    -- A closed snapshot carries no cancel permission; its plan is discarded
-    -- at disposal, so the controller default applies without changing
-    -- visible behavior.
-    local cancellable = view.cancellable
-    if type(cancellable) ~= "boolean" then
-      cancellable = true
-    end
-    local content = PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
-    local spec = PartyMenuSurface.specFromStatus(view)
-    local record = content --[[@as table<string, unknown>]]
-    record["menuPublisher"] = publisher
-    -- Absence is a publication too: publishing nil retires the retained
-    -- menu scope, so a closed menu never lingers in the publisher.
-    local plan = publisher:publish(spec)
-    if plan ~= nil then
-      record["menuSurface"] = plan
-      record["menuInteraction"] = publisher:interaction()
-    end
-    return content
+    return canonicalContent(prepared, manifest, view)
   end
 
   ---@param panes table[] the resolved panes
@@ -198,7 +211,7 @@ function PartyScreenInterface.defaults(manifest)
     local geometry = ApplicationLayout.coverOrFrame(context, CONTENT_NATIVE, { maxOverdraw = ZERO_CROP })
     local placement = geometry.placements[CONTENT_NATIVE.id]
     if placement == nil then
-      return inactivePlan()
+      return inactivePlan(prepared, manifest, view)
     end
     local panes = { { id = CONTENT_NATIVE.id, placement = placement, interactive = true } }
     if view.detailOverlay == true then
@@ -227,7 +240,7 @@ function PartyScreenInterface.defaults(manifest)
     local detail = geometry.placements[DETAIL_NATIVE.id]
     local interaction = geometry.placements[CONTENT_NATIVE.id]
     if detail == nil or interaction == nil then
-      return inactivePlan()
+      return inactivePlan(prepared, manifest, view)
     end
     return partyPlan({
       { id = DETAIL_NATIVE.id, placement = detail, interactive = false },
@@ -247,7 +260,7 @@ function PartyScreenInterface.defaults(manifest)
     local detail = geometry.placements[DETAIL_NATIVE.id]
     local interaction = geometry.placements[CONTENT_NATIVE.id]
     if detail == nil or interaction == nil then
-      return inactivePlan()
+      return inactivePlan(prepared, manifest, view)
     end
     return partyPlan({
       { id = DETAIL_NATIVE.id, placement = detail, interactive = false },

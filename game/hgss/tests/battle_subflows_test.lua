@@ -3041,6 +3041,8 @@ function T.retained_party_view_keeps_its_menu_snapshot_after_the_menu_moves_on()
   local retained = flows:status().childView.native --[[@as table<string, unknown>]]
   local retainedLayout = assert(retained.layout, "the open-menu view carries its layout")
   local retainedSurface = assert(retainedLayout.menuSurface, "the open-menu view carries its menu surface")
+  Assert.isNil(retainedLayout.menuInteraction, "the retained snapshot carries no live interaction owner")
+  Assert.isNil(retainedLayout.menuPublisher, "the retained snapshot carries no mutable menu owner")
   local retainedIdentity = nil
   for _, target in ipairs(MenuSurface.targets(retainedSurface)) do
     if target.id == "entry:1" then

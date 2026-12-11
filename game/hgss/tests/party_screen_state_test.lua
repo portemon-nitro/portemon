@@ -1241,10 +1241,10 @@ function T.menu_toggle_with_pointer_input_publishes_once_with_matching_target()
   local state = openNative("publish-once:800x600")
   local resolves = 0
   local session = state._session
-  local baseResolve = session.resolve
-  session.resolve = function(self, measurement, view)
+  local basePrepare = session.prepare
+  session.prepare = function(self, measurement, view)
     resolves = resolves + 1
-    return baseResolve(self, measurement, view)
+    return basePrepare(self, measurement, view)
   end
   local before = state:status()
   local frame = contentPaneFrame(before)
@@ -1310,10 +1310,10 @@ function T.stable_ticks_reuse_the_published_plan_and_refresh_on_demand()
   end)
   local resolves = 0
   local session = state._session
-  local baseResolve = session.resolve
-  session.resolve = function(self, measurement, view)
+  local basePrepare = session.prepare
+  session.prepare = function(self, measurement, view)
     resolves = resolves + 1
-    return baseResolve(self, measurement, view)
+    return basePrepare(self, measurement, view)
   end
   local tickBefore = state:status().anim.tick
   local cursorBefore = state:status().cursorNode
@@ -1567,10 +1567,10 @@ end
 
 -- A held touch belongs to the row it started on: keyboard focus
 -- motion republishes the surface (new focus paint) through the field
--- publisher, but the press identity is focus-independent, so the
+-- composition, but the press identity is focus-independent, so the
 -- release on the original row still arms it. This is the production
--- publisher path, not the controller-only arrangement.
-function T.held_touch_survives_keyboard_focus_changes_through_the_field_publisher()
+-- field path, not the controller-only arrangement.
+function T.held_touch_survives_keyboard_focus_changes_through_the_field_composition()
   local calls = { swaps = {} }
   local policy = {
     menuFor = function()
@@ -1622,10 +1622,10 @@ function T.held_touch_survives_keyboard_focus_changes_through_the_field_publishe
   state:dispose()
 end
 
--- Closing the menu is a publication: the field publisher retires its
--- retained spec, so unchanged browse ticks never rebuild a dead menu
--- surface and reopening publishes a fresh one.
-function T.closing_a_menu_retires_the_field_publisher_scope()
+-- Closing the menu retires the accepted menu scope: browse ticks
+-- publish no menu surface, and reopening publishes a fresh one through
+-- the same stable screen. Published content carries data only.
+function T.closing_a_menu_retires_the_scope_and_reopening_publishes_fresh()
   local calls = { swaps = {} }
   local policy = {
     menuFor = function()
@@ -1658,12 +1658,11 @@ function T.closing_a_menu_retires_the_field_publisher_scope()
   Assert.equal(state:status().action, "browse", "cancelling closes the menu")
   Assert.isNil(publishedSurface(state), "browse publishes no menu surface after close")
   local content = assert(state:status().presentation.content, "the published plan carries canonical content")
-  local publisher = assert(content.menuPublisher, "the plan carries the shared menu publisher")
-  Assert.isFalse(publisher:changed(nil), "the closed menu scope is retired, not retained")
+  Assert.isNil(content.menuPublisher, "published content carries no mutable menu owner")
+  Assert.isNil(content.menuInteraction, "published content carries no live interaction owner")
   for _ = 1, 3 do
     state:updateFixed({})
     Assert.isNil(publishedSurface(state), "unchanged browse ticks publish no stale surface")
-    Assert.isFalse(publisher:changed(nil), "the retired scope stays retired")
   end
   state:updateFixed({ { type = "confirm" } })
   Assert.equal(state:status().action, "context", "the menu reopens")
@@ -1807,6 +1806,277 @@ function T.delayed_icon_readiness_republishes_surface_with_the_new_revision()
     identity:find(":" .. tostring(beforeRevision + 1) .. ":", 1, true) ~= nil,
     "the published surface identity carries the new revision after delayed readiness"
   )
+  state:dispose()
+end
+
+-- Gated composition fixtures: a default-delegating override whose gate
+-- can drop the menu token, substitute a table-shaped fake, or corrupt
+-- the content pane after the default resolver ran. The held row point
+-- derives from the published plan and the generated touch record.
+local function gatedPartyPolicy()
+  return {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+end
+
+---@param gate table { mode: string?, measurement: table }
+---@param calls table<string, unknown>
+---@param service table?
+local function openGatedParty(gate, calls, service)
+  local PartyScreenInterface = require("game.hgss.src.field.PartyScreenInterface")
+  local captured = PartyScreenInterface.defaults(sourceManifest())
+  local function gated(key)
+    return function(context, view)
+      local plan = captured[key](context, view)
+      if gate.mode == "missing" then
+        plan.content.menuSurface = nil
+      elseif gate.mode == "fake" then
+        plan.content.menuSurface = {}
+      elseif gate.mode == "corrupt" then
+        for _, pane in ipairs(plan.panes) do
+          if pane.id == "content" then
+            pane.placement.logicalWidth = 0
+          end
+        end
+      end
+      return plan
+    end
+  end
+  return PartyScreenState.new({
+    service = service or fakeService(calls),
+    manifest = sourceManifest(),
+    actionPolicy = gatedPartyPolicy(),
+    measureDisplay = function()
+      return gate.measurement
+    end,
+    prepareIcons = function()
+      return true
+    end,
+    cancelIconPreparation = function() end,
+    overrides = {
+      dualDisplay = gated("dualDisplay"),
+      nativeLike = gated("nativeLike"),
+      wide = gated("wide"),
+      tall = gated("tall"),
+    },
+  })
+end
+
+---@param state table<string, unknown>
+---@param rowIndex integer
+---@return number hostX
+---@return number hostY
+local function menuRowHostPoint(state, rowIndex)
+  local plan = assert(state:status().presentation, "the ready screen publishes its plan")
+  local touch = PartyPresentationFixture.manifest().contextMenu.topLevel[4][rowIndex].touch
+  local right = touch.right == 0 and 256 or touch.right
+  local centerX = touch.left + math.floor((right - touch.left) / 2)
+  local centerY = touch.top + 1
+  for _, pane in ipairs(assert(plan.panes, "the published plan carries its panes")) do
+    if pane.id == "content" then
+      return LayoutGeometry.logicalToHost(assert(pane.placement, "the content pane carries placement"), centerX, centerY)
+    end
+  end
+  error("the published plan carries no content pane", 0)
+end
+
+-- An active-context candidate whose menu token is missing or merely
+-- table-shaped is rejected before adoption: the accepted plan, its
+-- token, and a press held on the first row all survive, a valid retry
+-- at the same measurement lets the held release arm that row, and
+-- close/reopen with a fresh tap still dispatches through the same
+-- screen. Published content carries data only, never a live owner.
+function T.a_rejected_menu_candidate_keeps_the_accepted_plan_token_and_held_row()
+  local calls = { swaps = {} }
+  local gate = { mode = nil, measurement = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-token:800x600") }
+  local state = openGatedParty(gate, calls)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local acceptedToken = assert(accepted.content.menuSurface, "the open menu publishes its surface")
+  Assert.isTrue(MenuSurface.isPlan(acceptedToken), "the accepted surface is a genuine plan")
+  Assert.isNil(accepted.content.menuPublisher, "published content carries no mutable menu owner")
+  Assert.isNil(accepted.content.menuInteraction, "published content carries no live interaction owner")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-token", x = hostX, y = hostY } })
+  for _, mode in ipairs({ "missing", "fake" }) do
+    gate.mode = mode
+    Assert.throws(function()
+      state:refreshPresentation()
+    end, "a live menu candidate without a genuine surface is rejected before adoption")
+    Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+    Assert.isTrue(
+      state:status().presentation.content.menuSurface == acceptedToken,
+      "rejection keeps the accepted menu token"
+    )
+  end
+  gate.mode = nil
+  state:refreshPresentation()
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-token", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the held row survives rejected candidates and the same-layout retry")
+  Assert.equal(armed.index, 1, "the held release still arms the row it started on")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches after its press cadence")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "setup closes the menu")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "the menu reopens after rejection and dispatch")
+  Assert.isTrue(MenuSurface.isPlan(publishedSurface(state)), "the reopened menu publishes a genuine surface")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-row"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh tap dispatches after close/reopen")
+  Assert.equal(freshIntent.kind, "summary", "the fresh tap keeps its semantic action")
+  state:dispose()
+end
+
+-- A corrupted reflow candidate fails without cancelling the press held
+-- under the accepted layout; only a valid reflow adoption cancels it.
+-- Reverting to the accepted measurement lets the held release arm its
+-- row, while the valid reflow's stale release arms nothing and a fresh
+-- press in the new layout works.
+function T.a_rejected_reflow_candidate_cancels_the_held_press_only_when_a_valid_reflow_adopts()
+  local calls = { swaps = {} }
+  local native = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-reflow:native")
+  local gate = { mode = nil, measurement = native }
+  local state = openGatedParty(gate, calls)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-reflow", x = hostX, y = hostY } })
+  gate.mode = "corrupt"
+  gate.measurement = displayMeasurement(1280, 720, oneDisplayTopo(1280, 720), "gated-reflow:wide")
+  Assert.throws(function()
+    state:updateFixed({})
+  end, "a corrupted reflow candidate is rejected")
+  Assert.isTrue(state:status().presentation == accepted, "the rejected reflow keeps the accepted plan")
+  gate.mode = nil
+  gate.measurement = native
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-reflow", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the rejected reflow never cancelled the held press")
+  Assert.equal(armed.index, 1, "the held release still arms its original row")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches once")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  local heldX, heldY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-valid-reflow", x = heldX, y = heldY } })
+  gate.measurement = displayMeasurement(1280, 720, oneDisplayTopo(1280, 720), "gated-reflow:wide-valid")
+  state:updateFixed({})
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-valid-reflow", x = heldX, y = heldY } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.isNil(state:status().menuPress, "the valid reflow adoption cancels the held press")
+  Assert.isNil(state:takeIntent(), "the stale release after the valid reflow dispatches nothing")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-wide"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh press in the reflowed layout dispatches")
+  Assert.equal(freshIntent.kind, "summary")
+  state:dispose()
+end
+
+-- A menu-fact change whose end-of-tick candidate is rejected leaves
+-- the accepted pair intact, retries on the next input, and preserves
+-- the held row; a later party revision cancels an armed press without
+-- dispatching it, and close/reopen plus a fresh tap still work.
+function T.a_menu_fact_change_rejected_at_the_tick_boundary_retries_on_the_next_input()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local gate = { mode = nil, measurement = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-facts:800x600") }
+  local state = openGatedParty(gate, calls, backing.service)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-facts", x = hostX, y = hostY } })
+  gate.mode = "missing"
+  Assert.throws(function()
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end, "the end-of-tick candidate after a focus change is rejected before adoption")
+  Assert.equal(state:status().menuIndex, 2, "the domain tick already moved focus before rejection")
+  Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan from before the tick")
+  gate.mode = nil
+  state:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(state:status().menuIndex, 1, "the retry publishes current facts before the next input maps")
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-facts", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the held row survives the rejected tick and its retry")
+  Assert.equal(armed.index, 1, "the held release arms the row it started on, not the moved focus")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches once after retry")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  local armX, armY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(armX, armY, "arming-tap"))
+  Assert.notNil(state:status().menuPress, "setup arms a press for the revision change")
+  backing.setMon(0, monRecord("CHIKORITA"))
+  state:updateFixed({})
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.isNil(state:status().menuPress, "a party revision change cancels the armed press")
+  Assert.isNil(state:takeIntent(), "the revision-cancelled press never dispatches")
+  if state:status().action ~= "context" then
+    state:updateFixed({ { type = "confirm" } })
+    for _ = 1, 3 do
+      state:updateFixed({})
+    end
+  end
+  Assert.equal(state:status().action, "context", "the menu is open again for a fresh gesture")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-after-revision"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh tap after the revision cancellation dispatches")
+  Assert.equal(freshIntent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "close/reopen keeps a stable menu lifecycle")
+  Assert.isTrue(MenuSurface.isPlan(publishedSurface(state)), "the reopened menu publishes a genuine surface")
   state:dispose()
 end
 

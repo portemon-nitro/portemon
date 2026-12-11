@@ -1016,4 +1016,129 @@ function T.tests.outside_and_cancel_paths_gain_no_pane_identity()
   Assert.isNil(cancel[1].paneId, "cancellations carry no pane identity")
 end
 
+-- Candidate preparation fixtures: one interactive pane whose frame the
+-- gate can move or corrupt, with stable render/map callbacks so only
+-- placement identity separates one candidate from the next.
+local function preparableSession(gate)
+  local sessionModule = sharedSession()
+  local spy = { calls = {} }
+  local render = function(_, _, _) end
+  local map = function(event, _, _)
+    spy.calls[#spy.calls + 1] = event
+    return event
+  end
+  local function resolver(_, _)
+    if gate.invalid then
+      return { panes = nil, frames = {}, content = {}, inputKey = "prepared-stub", render = render, mapInput = map }
+    end
+    local offset = gate.offset or 0
+    return {
+      panes = {
+        {
+          id = "content",
+          placement = {
+            frame = { x = offset, y = 0, width = 256, height = 192 },
+            origin = { x = offset, y = 0 },
+            scale = 1,
+            logicalWidth = 256,
+            logicalHeight = 192,
+            clipRect = { x = offset, y = 0, width = 256, height = 192 },
+          },
+          interactive = true,
+        },
+      },
+      frames = {},
+      content = {},
+      inputKey = "prepared-stub",
+      render = render,
+      mapInput = map,
+    }
+  end
+  local interfaces = { dualDisplay = resolver, nativeLike = resolver, wide = resolver, tall = resolver }
+  return sessionModule.new(interfaces), spy
+end
+
+-- Preparation computes and validates a candidate without touching the
+-- published plan or a held capture; adoption installs that identical
+-- candidate and only then queues the placement-change cancellation.
+function T.tests.preparation_leaves_the_published_plan_and_held_capture_untouched_until_adoption()
+  local gate = { offset = 0 }
+  local session, spy = preparableSession(gate)
+  local view = {}
+  local measurement = stubMeasurement(256, 192)
+  local published = session:resolve(measurement, view)
+  local held = session:mapInput({ { type = "pointer_down", pointerId = "touch:1", x = 10, y = 10 } }, view)
+  Assert.equal(#held, 1, "the down captures its pane before preparation")
+  Assert.isTrue(
+    type(session.prepare) == "function",
+    "the session must offer candidate preparation before adoption"
+  )
+  gate.offset = 64
+  local candidate, adopt = session:prepare(measurement, view)
+  Assert.isTrue(type(adopt) == "function", "preparation returns a synchronous adoption closure")
+  Assert.isTrue(session:plan() == published, "preparation alone never replaces the published plan")
+  Assert.deepEqual(session:mapInput({}, view), {}, "preparation queues no cancellation")
+  local moved = session:mapInput({ { type = "pointer_move", pointerId = "touch:1", x = 20, y = 10 } }, view)
+  Assert.equal(#moved, 1, "the held capture still maps through the published plan")
+  Assert.equal(moved[1].type, "pointer_move", "preparation never disturbs the held press")
+  gate.invalid = true
+  Assert.throws(function()
+    session:prepare(measurement, view)
+  end, "an invalid candidate fails during preparation")
+  Assert.isTrue(session:plan() == published, "a failed preparation keeps the published plan")
+  Assert.deepEqual(session:mapInput({}, view), {}, "a failed preparation queues no cancellation")
+  gate.invalid = false
+  local fresh, adoptFresh = session:prepare(measurement, view)
+  Assert.isTrue(adoptFresh() == fresh, "adoption returns the identical prepared candidate")
+  Assert.isTrue(session:plan() == fresh, "adoption installs the prepared candidate")
+  local cancelled = session:mapInput({}, view)
+  Assert.equal(#cancelled, 1, "adoption of the moved placement queues exactly one cancellation")
+  Assert.equal(cancelled[1].type, "pointer_cancel", "the queued event cancels the held press")
+  Assert.equal(cancelled[1].pointerId, "touch:1", "the cancellation names the held pointer")
+  Assert.deepEqual(
+    session:mapInput({ { type = "pointer_up", pointerId = "touch:1", x = 20, y = 10 } }, view),
+    {},
+    "the stale release activates nothing after adoption"
+  )
+  local freshDown = session:mapInput({ { type = "pointer_down", pointerId = "touch:2", x = 100, y = 10 } }, view)
+  Assert.equal(#freshDown, 1, "a fresh press maps through the adopted placement")
+  local resolved = session:resolve(measurement, view)
+  Assert.isTrue(resolved == session:plan(), "resolve still prepares and adopts in one call")
+  Assert.isTrue(#spy.calls >= 3, "held, fresh, and resolved input reached the leaf mapper")
+end
+
+-- A prepared adoption is single-use: adopting twice, adopting after
+-- another publication intervened, or adopting after disposal all fail
+-- before anything changes.
+function T.tests.a_prepared_adoption_is_single_use_and_rejects_stale_and_disposed_closures()
+  local gate = { offset = 0 }
+  local session = preparableSession(gate)
+  local view = {}
+  local measurement = stubMeasurement(256, 192)
+  session:resolve(measurement, view)
+  Assert.isTrue(
+    type(session.prepare) == "function",
+    "the session must offer candidate preparation before adoption"
+  )
+  local candidate, adopt = session:prepare(measurement, view)
+  Assert.isTrue(adopt() == candidate, "the first adoption installs its candidate")
+  Assert.throws(function()
+    adopt()
+  end, "adopting the same closure twice fails")
+  Assert.isTrue(session:plan() == candidate, "a double adoption changes nothing")
+  gate.offset = 128
+  local _, staleAdopt = session:prepare(measurement, view)
+  local resolved = session:resolve(measurement, view)
+  Assert.throws(function()
+    staleAdopt()
+  end, "adopting a closure prepared before another publication fails")
+  Assert.isTrue(session:plan() == resolved, "a stale adoption changes nothing")
+  gate.offset = 0
+  local _, disposedAdopt = session:prepare(measurement, view)
+  session:dispose()
+  Assert.throws(function()
+    disposedAdopt()
+  end, "adopting a closure after disposal fails")
+end
+
 return T

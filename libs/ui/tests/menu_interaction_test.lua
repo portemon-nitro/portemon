@@ -1,11 +1,11 @@
 -- Per-open menu interaction owner: publication (always swaps the
--- current plan; publishWith memoizes only the build), pointer capture
--- with frozen source descriptors and drag destinations, semantic
--- activation, retained focus, and the one exclusive feedback sequence
--- with input gating. Plans are real MenuSurface builds; no production
--- screen is needed to prove the mechanics these owners share.
--- Production-composition regressions (held Party touch, Mart override
--- plan, PC slice drags) live in their screen suites.
+-- current plan), pointer capture with frozen source descriptors and
+-- drag destinations, semantic activation, retained focus, and the one
+-- exclusive feedback sequence with input gating. Plans are real
+-- MenuSurface builds; no production screen is needed to prove the
+-- mechanics these owners share. Production-composition regressions
+-- (held Party touch, Mart override plan, PC slice drags) live in
+-- their screen suites, including rejected-candidate publication.
 
 local Assert = require("tests.support.Assert")
 
@@ -339,35 +339,6 @@ function T.shared_events_carry_one_coherent_source_descriptor()
   }), "shared controls reject scope forwarding at construction")
 end
 
-function T.publish_with_key_memoizes_the_build_but_never_the_plan()
-  local MenuSurface, MenuInteraction = modules()
-  local interaction = MenuInteraction.new()
-  local builds = 0
-  local function build()
-    builds = builds + 1
-    return planWith(MenuSurface)
-  end
-  local first = interaction:publishWith("gen1", build)
-  local second = interaction:publishWith("gen1", build)
-  Assert.equal(second, first, "an unchanged build key reuses the retained plan")
-  Assert.equal(builds, 1, "unchanged build keys do not rebuild")
-  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
-  Assert.isTrue(interaction:captureActive())
-  -- A moved build key swaps in the newly built plan (the caller never
-  -- keeps a second plan), but capture lifetime is identity-based: the
-  -- same source identity keeps the held press valid.
-  local third = interaction:publishWith("gen2", build)
-  Assert.notNil(third)
-  Assert.isTrue(third ~= first, "publishWith installs the candidate it built")
-  Assert.equal(interaction:plan(), third)
-  Assert.isTrue(interaction:captureActive(), "republication alone never retires a held press")
-  Assert.equal(builds, 2)
-  local events = interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 })
-  Assert.equal(#events, 1)
-  Assert.equal(events[1].type, "activate")
-  Assert.equal(events[1].targetId, "a")
-end
-
 function T.publish_always_swaps_in_the_given_plan()
   local MenuSurface, MenuInteraction = modules()
   local interaction = MenuInteraction.new()
@@ -402,32 +373,32 @@ function T.publish_nil_retires_capture_feedback_and_plan()
   Assert.isFalse(interaction:inputGated())
 end
 
-function T.rejected_build_keeps_the_retained_plan_and_capture()
+function T.rejected_candidate_build_keeps_the_retained_plan_and_capture()
   local MenuSurface, MenuInteraction = modules()
   local interaction = MenuInteraction.new()
-  local good = interaction:publishWith("g1", function()
-    return planWith(MenuSurface)
-  end)
+  local good = planWith(MenuSurface)
+  interaction:publish(good)
   interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
   local ok = pcall(function()
-    interaction:publishWith("g2", function()
-      return MenuSurface.build({ "rows" }, MenuSurface.group({
-        children = {
-          MenuSurface.control({
-            id = "dup",
-            layer = "rows",
-            rect = rect(0, 0, 10, 10),
-            action = { kind = "x" },
-          }),
-          MenuSurface.control({
-            id = "dup",
-            layer = "rows",
-            rect = rect(0, 0, 10, 10),
-            action = { kind = "x" },
-          }),
-        },
-      }))
-    end)
+    -- The candidate is built and validated before publication: a
+    -- rejected build never reaches publish, so the retained plan and
+    -- the held capture stay admitted.
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "dup",
+          layer = "rows",
+          rect = rect(0, 0, 10, 10),
+          action = { kind = "x" },
+        }),
+        MenuSurface.control({
+          id = "dup",
+          layer = "rows",
+          rect = rect(0, 0, 10, 10),
+          action = { kind = "x" },
+        }),
+      },
+    }))
   end)
   Assert.isFalse(ok, "the invalid tree is rejected")
   Assert.equal(interaction:plan(), good, "the last valid plan stays published")

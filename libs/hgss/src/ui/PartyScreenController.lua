@@ -17,7 +17,6 @@
 -- never advances them. Pure module: no love, no I/O.
 
 local FocusGraph = require("libs.ui.src.FocusGraph")
-local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local MenuTimeline = require("libs.ui.src.MenuTimeline")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
@@ -134,7 +133,7 @@ PartyScreenController.__index = PartyScreenController
 ---@field effect fun(sequence: string)? the borrowed Party semantic sound boundary; screens without it stay silent and still transition
 ---@field initialMessage { templateKey: "giveHeldItem"|"switchHeldResult", displayName: string, itemNames: string[] }? initial Party-owned held-item result
 ---@field resume { slot: integer }? flow-owned dialogue resumption: the controller parks over the slot and emits one continue intent once interactive, returning to browse or the teach-target pick on acknowledgement
----@field menuInteraction MenuInteraction? the shared per-open interaction a screen publishes menu plans into; the controller creates its own when the layout carries none
+---@field menuInteraction MenuInteraction the per-open interaction the owning screen composes explicitly and publishes admitted menu plans into; the controller never creates, adopts, or publishes into a competing owner
 
 -- The native switch task slides each travelling slot out from its own
 -- column and back: sixteen tile-steps to full exit, eight pixels per
@@ -315,9 +314,11 @@ function PartyScreenController.new(opts)
   if opts.effect ~= nil then
     assert(type(opts.effect) == "function", "the Party semantic sound boundary is a function")
   end
-  if opts.menuInteraction ~= nil then
-    assert(type(opts.menuInteraction) == "table", "the Party menu interaction is a per-open owner")
-  end
+  assert(opts.menuInteraction ~= nil, "the Party controller requires its explicitly composed menu interaction")
+  assert(
+    type(opts.menuInteraction) == "table" and type(opts.menuInteraction.publish) == "function",
+    "the Party menu interaction is a per-open owner"
+  )
   local self = setmetatable({
     _context = opts.context,
     _model = opts.model,
@@ -339,7 +340,7 @@ function PartyScreenController.new(opts)
     _pressId = nil,
     _pressCapture = nil,
     _pressEpoch = nil,
-    _menuInteraction = opts.menuInteraction or MenuInteraction.new(),
+    _menuInteraction = opts.menuInteraction,
     _swapOp = nil,
     _intent = nil,
     _origin = nil,
@@ -553,10 +554,8 @@ function PartyScreenController:_transition(state)
   self._pressId = nil
   self._pressCapture = nil
   self._pressEpoch = nil
-  if self._menuInteraction ~= nil then
-    self._menuInteraction:invalidate()
-    self._menuInteraction:cancelFeedback()
-  end
+  self._menuInteraction:invalidate()
+  self._menuInteraction:cancelFeedback()
   self._menuPress = nil
   self._cancelPress = nil
 end
@@ -614,25 +613,23 @@ local PARTY_MENU_STAGES = MenuTimeline.prepare({
   { name = "selected", ticks = 2 },
 })
 
--- Adopts the layout's published interaction when the screen carries one
--- (the shared publisher's per-open owner), publishes the current menu
--- surface into it, and seeds retained focus from the domain index when
--- the interaction does not yet hold it or the domain moved it directly.
--- Republishing the surface the screen already published is a no-op swap;
--- a focus-only repaint keeps identity stamps, so a held press survives
+-- The injected per-open interaction for one active menu operation:
+-- the owning screen already published the accepted layout's menu token
+-- into it before the tick, so the layout token and the interaction plan
+-- must be the identical admitted plan. Focus is seeded from the domain
+-- index when the interaction does not yet hold it or the domain moved
+-- it directly; publishing is the screen's job, never the controller's.
+-- A focus-only repaint keeps identity stamps, so a held press survives
 -- keyboard motion and only identity/scope loss cancels it at release.
 ---@param layout table<string, unknown>
 ---@return MenuInteraction
-function PartyScreenController:_menuInteractionFor(layout)
+function PartyScreenController:_activeMenuInteraction(layout)
   assert(type(layout) == "table", "the party layout carries the published menu surface")
-  local shared = layout.menuInteraction
-  if type(shared) == "table" and type(shared.publish) == "function" then
-    self._menuInteraction = shared --[[@as MenuInteraction]]
-  end
+  local interaction = self._menuInteraction
   local surface = layout.menuSurface
   if surface ~= nil then
-    local interaction = self._menuInteraction
-    interaction:publish(surface --[[@as MenuSurface.Plan]])
+    assert(MenuSurface.isPlan(surface), "the party layout carries an admitted menu surface")
+    assert(interaction:plan() == surface, "the injected interaction already holds the layout's admitted menu surface")
     local index = self._menuIndex
     if index ~= nil then
       local expected = "entry:" .. index
@@ -640,9 +637,8 @@ function PartyScreenController:_menuInteractionFor(layout)
         interaction:setFocus(expected)
       end
     end
-    return interaction
   end
-  return self._menuInteraction
+  return interaction
 end
 
 -- Moves within the open menu through the retained interaction focus: the
@@ -658,7 +654,7 @@ function PartyScreenController:_moveMenu(direction)
   local index = assert(self._menuIndex, "menu motion needs an open menu")
   local menu = assert(self._menu, "menu motion needs an open menu")
   local layout = assert(self._layout(), "the party layout is required for menu motion")
-  local interaction = self:_menuInteractionFor(layout)
+  local interaction = self:_activeMenuInteraction(layout)
   local currentId = "entry:" .. index
   local nextId = interaction:moveFocus(direction)
   assert(type(nextId) == "string", "menu graph addresses string entry ids")
@@ -686,7 +682,7 @@ function PartyScreenController:activateMenuEntry(index)
   local menu = assert(self._menu, "menu activation needs an open menu")
   assert(index >= 1 and index <= #menu, "menu semantic activation names a real entry")
   local layout = assert(self._layout(), "the party layout is required for menu activation")
-  local interaction = self:_menuInteractionFor(layout)
+  local interaction = self:_activeMenuInteraction(layout)
   local events = interaction:activateAction({ kind = "chooseEntry", index = index })
   for _, event in ipairs(events) do
     assert(event.type == "activate", "party menu targets use release activation only")
@@ -1937,7 +1933,7 @@ function PartyScreenController:_pointerDown(event)
   if isMenuState(self._state) then
     -- The per-open interaction owns capture identity over the published
     -- surface; Party keeps _pressId only as its slot-press bookkeeping.
-    local interaction = self:_menuInteractionFor(layout)
+    local interaction = self:_activeMenuInteraction(layout)
     local downEvents = interaction:pointerDown(event)
     -- Party menu targets are release-only: a target declaring another
     -- policy (activate-on-down, drag) fails here instead of having its
@@ -1975,7 +1971,7 @@ function PartyScreenController:_pointerUp(event)
   local epoch = self._pressEpoch
   if isMenuState(self._state) then
     local layout = assert(self._layout(), "the party layout is required for pointer input")
-    local interaction = self:_menuInteractionFor(layout)
+    local interaction = self:_activeMenuInteraction(layout)
     self._pressId = nil
     self._pressCapture = nil
     self._pressEpoch = nil
@@ -2774,9 +2770,7 @@ function PartyScreenController:cancelPointerCapture()
   self._pressEpoch = nil
   -- Capture only: an armed menu press (and its feedback) is a separate
   -- fact a mere pointer cancellation never hurries or cancels.
-  if self._menuInteraction ~= nil then
-    self._menuInteraction:invalidate()
-  end
+  self._menuInteraction:invalidate()
   self._epoch = self._epoch + 1
 end
 
