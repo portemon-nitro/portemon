@@ -323,6 +323,7 @@ local function stageParents(versionId, specOrBuilder)
       records[index] = copy(capture.mons.party.mons[index])
     end
     capture.mons.party.mons = {}
+    capture.mons.party.aprijuiceBySlot = {}
     prepared = {
       records = records,
       mons = capture.mons,

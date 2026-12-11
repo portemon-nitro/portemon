@@ -15,6 +15,8 @@ end
 
 local T = {}
 
+local ZERO_ROW = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+
 local CRITERIA = {
   "heldItemClass",
   "hpClass",
@@ -193,6 +195,20 @@ local function engine(ruleSpecs, formPerformance, options)
         options.scriptMonLevelCalls.count = (options.scriptMonLevelCalls.count or 0) + 1
       end
       return mon.level
+    end,
+    partyAprijuice = function(_, slot0)
+      Assert.equal(slot0, 0, "the follower classifies its lead slot")
+      local juiceRow = options.aprijuiceRow
+      if juiceRow == nil then
+        return { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+      end
+      return {
+        power = juiceRow.power,
+        stamina = juiceRow.stamina,
+        skill = juiceRow.skill,
+        jump = juiceRow.jump,
+        speed = juiceRow.speed,
+      }
     end,
   }
   local followerPosition = options.followerPosition or { fieldX = 0, fieldZ = 0 }
@@ -408,7 +424,8 @@ T["Pokéathlon scoring preserves reachable threshold transitions and tie order"]
   -- so the follower scan order still selects Power first.
   local runtimeOrderClass = engine({}, runtimeOrderRecords):_pokeathlonClass(
     { species = "EEVEE", form = 0, personality = 1 },
-    { year = 2024, month = 1, day = 4 }
+    { year = 2024, month = 1, day = 4 },
+    ZERO_ROW
   )
   Assert.equal(
     runtimeOrderClass,
@@ -433,7 +450,7 @@ T["Pokéathlon scoring preserves reachable threshold transitions and tie order"]
     end
     local classifier = engine({}, records)
     local mon = { species = "EEVEE", form = 0, personality = vector.personality }
-    local actual = classifier:_pokeathlonClass(mon, { year = 2024, month = 1, day = vector.day })
+    local actual = classifier:_pokeathlonClass(mon, { year = 2024, month = 1, day = vector.day }, ZERO_ROW)
     Assert.equal(
       actual,
       vector.expected,
@@ -517,7 +534,8 @@ T["Pokéathlon scoring preserves reachable threshold transitions and tie order"]
   local tieClassifier = engine({}, tied)
   local tieClass = tieClassifier:_pokeathlonClass(
     { species = "EEVEE", form = 0, personality = 2 },
-    { year = 2024, month = 1, day = 1 }
+    { year = 2024, month = 1, day = 1 },
+    ZERO_ROW
   )
   Assert.equal(tieClass, 2, "equal Stamina/Jump stars keep earlier follower-scan Stamina (class 2)")
 
@@ -536,7 +554,7 @@ T["Pokéathlon scoring preserves reachable threshold transitions and tie order"]
         year = 2024,
         month = 1,
         day = 1,
-      }),
+      }, ZERO_ROW),
       vector.class,
       "winner class for " .. vector.stat
     )
@@ -994,7 +1012,8 @@ T["daily performance modifiers keep the retail winner on the boundary vector"] =
   local subject = engine({}, formPerformance)
   local actual = subject:_pokeathlonClass(
     { species = "EEVEE", form = 0, personality = 0 },
-    { year = 2024, month = 1, day = 1 }
+    { year = 2024, month = 1, day = 1 },
+    ZERO_ROW
   )
   Assert.equal(actual, 2, "the boundary vector keeps Stamina (class 2), got " .. tostring(actual))
 end
@@ -1055,6 +1074,24 @@ T["absent derived level falls back to the script level exactly once"] = function
   local derived = engine({}, nil, { mon = { level = 50 }, scriptMonLevelCalls = derivedCalls })
   Assert.equal(derived:_context(0).levelClass, 6, "present derived level 50 keeps class 6")
   Assert.isNil(derivedCalls.count, "a present derived level never consults the script level")
+end
+
+T["the lead party juice row feeds the pokeathlon class"] = function()
+  Assert.notNil(FollowerInteractionEngine, "Pokéathlon context classification must exist")
+  local plain = engine({}, performance(1, 1, 5))
+  Assert.equal(
+    plain:_context(0).pokeathlonClass,
+    1,
+    "with no juice every stat ties at one star and the scan keeps Power first"
+  )
+  local juiced = engine({}, performance(1, 1, 5), {
+    aprijuiceRow = { power = 0, stamina = 127, skill = 0, jump = 0, speed = 0 },
+  })
+  Assert.equal(
+    juiced:_context(0).pokeathlonClass,
+    2,
+    "a stamina juice row lifts stamina stars above the tie so Stamina wins the scan"
+  )
 end
 
 return { tests = T }

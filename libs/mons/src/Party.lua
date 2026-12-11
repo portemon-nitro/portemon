@@ -3,24 +3,102 @@
 -- copies of validated mon records: reads hand out copies so callers cannot
 -- bypass validation or revision, and every successful structural change
 -- increments the revision once. Adding to a full party returns false without
--- mutation; there is no PC fallback.
+-- mutation; there is no PC fallback. Each occupant also owns one signed
+-- five-stat Aprijuice modifier row held parallel to the roster: rows move
+-- with continuous party custody only, never with a copied mon record, and
+-- a fresh occupant always starts at zero.
 
 local Mon = require("libs.mons.src.Mon")
 local MonsErrors = require("libs.mons.src.errors")
 
 ---@class Party
 ---@field private _mons table[]
+---@field private _aprijuiceBySlot table[]
 ---@field private _revision integer
 local Party = {}
 Party.__index = Party
 
 Party.MAX = 6
 
+local ROW_KEYS = { "power", "stamina", "skill", "jump", "speed" }
+
+---@return table<string, integer>
+local function zeroRow()
+  return { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+end
+
+---@param value unknown
+---@return boolean
+local function isSignedByte(value)
+  return type(value) == "number" and value % 1 == 0 and value >= -128 and value <= 127
+end
+
+-- Validates one custody row: exactly the five signed stats, nothing else.
+---@param row unknown
+---@param what string
+local function checkRow(row, what)
+  if type(row) ~= "table" then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, what .. " must be a record", {})
+  end
+  assert(type(row) == "table")
+  local seen = 0
+  for key, value in pairs(row) do
+    seen = seen + 1
+    local known = false
+    for _, stat in ipairs(ROW_KEYS) do
+      if key == stat then
+        known = true
+      end
+    end
+    if not known or not isSignedByte(value) then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, what .. " carries an invalid signed stat", {})
+    end
+  end
+  if seen ~= #ROW_KEYS then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, what .. " must carry exactly five signed stats", {})
+  end
+end
+
+-- Validates a dense row array covering exactly count occupants and
+-- returns detached copies.
+---@param rows unknown
+---@param count integer
+---@return table[]
+local function checkedRows(rows, count)
+  if type(rows) ~= "table" then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "party custody rows must be an array", {})
+  end
+  assert(type(rows) == "table")
+  local maximum = 0
+  for key in pairs(rows) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "party custody rows must be dense from one", {})
+    end
+    maximum = math.max(maximum, key)
+  end
+  if maximum ~= count then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "party custody rows must cover every occupant", {})
+  end
+  local copies = {}
+  for index = 1, count do
+    checkRow(rows[index], "party custody row " .. index)
+    copies[index] = {
+      power = rows[index].power,
+      stamina = rows[index].stamina,
+      skill = rows[index].skill,
+      jump = rows[index].jump,
+      speed = rows[index].speed,
+    }
+  end
+  return copies
+end
+
 ---@param mons table[]?
+---@param rows table[]?
 ---@param revision integer?
 ---@return Party
-local function build(mons, revision)
-  return setmetatable({ _mons = mons or {}, _revision = revision or 0 }, Party)
+local function build(mons, rows, revision)
+  return setmetatable({ _mons = mons or {}, _aprijuiceBySlot = rows or {}, _revision = revision or 0 }, Party)
 end
 
 ---@return Party
@@ -74,6 +152,18 @@ local function sameRoster(left, right)
   return true
 end
 
+local function sameRows(left, right)
+  if #left ~= #right then
+    return false
+  end
+  for index, row in ipairs(left) do
+    if not sameValue(row, right[index]) then
+      return false
+    end
+  end
+  return true
+end
+
 ---@param slot integer
 ---@param count integer
 ---@param what string
@@ -95,6 +185,14 @@ function Party:get(slot0)
   return copyValue(self._mons[slot0 + 1])
 end
 
+-- The detached custody row of one occupied slot.
+---@param slot0 integer
+---@return table<string, integer>
+function Party:aprijuice(slot0)
+  checkSlot(slot0, #self._mons, "party slot")
+  return copyValue(self._aprijuiceBySlot[slot0 + 1])
+end
+
 -- Adds a copy of the mon; false when full, without mutation.
 ---@param mon table<string, unknown>
 ---@return boolean
@@ -104,6 +202,7 @@ function Party:add(mon)
     return false
   end
   self._mons[#self._mons + 1] = copyValue(mon)
+  self._aprijuiceBySlot[#self._aprijuiceBySlot + 1] = zeroRow()
   self._revision = self._revision + 1
   return true
 end
@@ -113,6 +212,7 @@ end
 function Party:remove(slot0)
   checkSlot(slot0, #self._mons, "party removal")
   local removed = table.remove(self._mons, slot0 + 1)
+  table.remove(self._aprijuiceBySlot, slot0 + 1)
   self._revision = self._revision + 1
   return copyValue(removed)
 end
@@ -126,6 +226,8 @@ function Party:swap(left0, right0)
     local left = left0 + 1
     local right = right0 + 1
     self._mons[left], self._mons[right] = self._mons[right], self._mons[left]
+    self._aprijuiceBySlot[left], self._aprijuiceBySlot[right] =
+      self._aprijuiceBySlot[right], self._aprijuiceBySlot[left]
     self._revision = self._revision + 1
   end
 end
@@ -139,7 +241,7 @@ function Party:set(slot0, mon)
   self._revision = self._revision + 1
 end
 
----@param updates { slot: integer, mon: table<string, unknown> }[]
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
 ---@param count integer live mon count
 local function checkUpdates(updates, count)
   assert(type(updates) == "table", "party staging requires an update array")
@@ -157,6 +259,9 @@ local function checkUpdates(updates, count)
     seen[slot] = true
     if type(update.mon) ~= "table" then
       MonsErrors.raise(MonsErrors.SAVE_INVALID, "party staging requires a mon record", { slot = slot })
+    end
+    if update.aprijuice ~= nil then
+      checkRow(update.aprijuice, "party staging row")
     end
   end
 end
@@ -182,31 +287,39 @@ end
 -- caller edits never leak into it. An empty batch preserves the
 -- revision; any non-empty batch advances it exactly once. Rejected
 -- stagings raise before allocating a candidate.
----@param updates { slot: integer, mon: table<string, unknown> }[]
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
 ---@param appends table<string, unknown>[]
 ---@return Party
 function Party:withChanges(updates, appends)
   checkUpdates(updates, #self._mons)
   checkAppends(appends, #self._mons)
   local mons = copyValue(self._mons)
+  local rows = copyValue(self._aprijuiceBySlot)
   for _, update in ipairs(updates) do
     mons[update.slot + 1] = copyValue(update.mon)
+    if update.aprijuice ~= nil then
+      rows[update.slot + 1] = copyValue(update.aprijuice)
+    end
   end
   for _, mon in ipairs(appends) do
     mons[#mons + 1] = copyValue(mon)
+    rows[#rows + 1] = zeroRow()
   end
   local revision = self._revision
   if #updates > 0 or #appends > 0 then
     revision = revision + 1
   end
-  return build(mons, revision)
+  return build(mons, rows, revision)
 end
 
--- Stages a complete compact roster while preserving this Party's ownership
--- and revision rules for deposit and withdrawal operations.
+-- Stages a complete compact roster with its explicit parallel custody
+-- rows while preserving this Party's ownership and revision rules for
+-- deposit and withdrawal operations. Rows are required: custody cannot
+-- be inferred from mon records, so no caller may omit them.
 ---@param mons table[]
+---@param aprijuiceBySlot table[] dense rows parallel to mons
 ---@return Party
-function Party:withRoster(mons)
+function Party:withRoster(mons, aprijuiceBySlot)
   assert(type(mons) == "table", "party roster staging requires an array")
   local count = 0
   for key in pairs(mons) do
@@ -225,8 +338,9 @@ function Party:withRoster(mons)
     end
     candidate[index] = copyValue(mons[index])
   end
-  local changed = not sameRoster(self._mons, candidate)
-  return build(candidate, self._revision + (changed and 1 or 0))
+  local rows = checkedRows(aprijuiceBySlot, count)
+  local changed = not sameRoster(self._mons, candidate) or not sameRows(self._aprijuiceBySlot, rows)
+  return build(candidate, rows, self._revision + (changed and 1 or 0))
 end
 
 -- Stages a same-size replacement without mutating the party: each update
@@ -234,7 +348,7 @@ end
 -- candidate carries copies, so later caller edits never leak into it. An
 -- empty update set preserves the revision; any non-empty set advances it
 -- exactly once. Rejected stagings raise before allocating a candidate.
----@param updates { slot: integer, mon: table<string, unknown> }[]
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
 ---@return Party
 function Party:withUpdates(updates)
   return self:withChanges(updates, {})
@@ -275,9 +389,13 @@ function Party:revision()
   return self._revision
 end
 
----@return { max: integer, mons: table[] }
+---@return { max: integer, mons: table[], aprijuiceBySlot: table[] }
 function Party:capture()
-  return { max = Party.MAX, mons = copyValue(self._mons) }
+  return {
+    max = Party.MAX,
+    mons = copyValue(self._mons),
+    aprijuiceBySlot = copyValue(self._aprijuiceBySlot),
+  }
 end
 
 ---@param snapshot table<string, unknown>
@@ -314,6 +432,7 @@ function Party.validate(snapshot, context)
   for _, mon in ipairs(snapshot.mons) do
     Mon.validate(mon, context)
   end
+  checkedRows(snapshot.aprijuiceBySlot, #snapshot.mons)
   return true
 end
 
@@ -334,7 +453,8 @@ function Party.restore(snapshot, context)
     end
     mons[#mons + 1] = restored
   end
-  return build(mons, #mons)
+  local rows = checkedRows(snapshot.aprijuiceBySlot, #mons)
+  return build(mons, rows, #mons)
 end
 
 return Party

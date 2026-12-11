@@ -186,7 +186,7 @@ end
 -- Stages every affected owner and validates the detached records without
 -- publishing anything. The returned preparation is committed once through
 -- commit; repeating commit reuses the recorded receipt.
----@param args { outcome: { id: string, result: string }, party: table<string, unknown>?, bag: table<string, unknown>?, dex: table<string, unknown>?, stats: table<string, unknown>?, partyOwner: table<string, unknown>?, partyUpdates: { slot: integer, mon: table<string, unknown> }[]?, captures: table<string, unknown>[]?, rewards: table<string, unknown>?, scriptFlags: table<string, unknown>?, player: { record: table<string, unknown>, context: table<string, unknown>, moneyDelta: integer? }?, pokegear: { isCurrent: fun(): boolean, publish: fun(): table<string, unknown> }?, roamer: { owner: table<string, unknown>, key: string, outcome: string, expectedRevision: integer, details: table<string, unknown> }?, stale: boolean? }
+---@param args { outcome: { id: string, result: string }, party: table<string, unknown>?, bag: table<string, unknown>?, dex: table<string, unknown>?, stats: table<string, unknown>?, partyOwner: table<string, unknown>?, partyUpdates: { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]?, captures: table<string, unknown>[]?, rewards: table<string, unknown>?, scriptFlags: table<string, unknown>?, player: { record: table<string, unknown>, context: table<string, unknown>, moneyDelta: integer? }?, pokegear: { isCurrent: fun(): boolean, publish: fun(): table<string, unknown> }?, roamer: { owner: table<string, unknown>, key: string, outcome: string, expectedRevision: integer, details: table<string, unknown> }?, stale: boolean? }
 ---@return table<string, unknown>
 function HgssBattleCommitter.prepare(args)
   if type(args) ~= "table" then
@@ -295,16 +295,23 @@ function HgssBattleCommitter.prepare(args)
       local freeSlots = collectFreeBoxSlots(owner, capacity, #captures - capacity, #captures)
       local activeBox = owner:activeBox()
       local activeName = effectiveBoxName(owner, activeBox)
+      assert(type(owner.partyAprijuice) == "function", "battle spillover custody requires party juice rows")
       local roster = {}
+      local rows = {}
       for slot = 0, owner:partyCount() - 1 do
         roster[#roster + 1] = owner:partyMon(slot)
+        rows[#rows + 1] = owner:partyAprijuice(slot)
       end
       for _, update in ipairs(updates) do
         roster[update.slot + 1] = update.mon
+        if update.aprijuice ~= nil then
+          rows[update.slot + 1] = update.aprijuice
+        end
       end
       for index = 1, capacity do
         local mon = captures[index].mon
         roster[#roster + 1] = mon
+        rows[#rows + 1] = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
         destinations[#destinations + 1] = {
           captureId = captures[index].captureId,
           destination = "party",
@@ -330,7 +337,7 @@ function HgssBattleCommitter.prepare(args)
       local pc, reason = owner:preparePcChanges({
         partyRevision = owner:partyRevision(),
         boxRevision = owner:boxRevision(),
-      }, { party = roster, boxUpdates = boxUpdates })
+      }, { party = roster, partyAprijuice = rows, boxUpdates = boxUpdates })
       if pc == nil then
         error("battle commit party and box staging went stale: " .. tostring(reason), 0)
       end

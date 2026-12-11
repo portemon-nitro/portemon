@@ -19,7 +19,8 @@ local DaycareState = require("libs.hgss.src.save.DaycareState")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v20"
+GameSave.SCHEMA = "g4-game-save-v21"
+GameSave.LEGACY_V20_SCHEMA = "g4-game-save-v20"
 GameSave.LEGACY_V19_SCHEMA = "g4-game-save-v19"
 GameSave.LEGACY_V18_SCHEMA = "g4-game-save-v18"
 GameSave.LEGACY_V17_SCHEMA = "g4-game-save-v17"
@@ -252,7 +253,10 @@ function GameSave.migrateV4(record)
   local migrated = deepCopy(record)
   local profile = migrated.playerData.profile
   profile.nationalDex = false
-  migrated.mart = MartSave.empty()
+  local mart = MartSave.empty()
+  mart.schema = MartSave.LEGACY_V2_SCHEMA
+  mart.aprijuice = nil
+  migrated.mart = mart
   migrated.schema = GameSave.LEGACY_V5_SCHEMA
   return migrated
 end
@@ -321,7 +325,7 @@ function GameSave.migrateV7(record)
   local ScriptSave = require("libs.script.src.ScriptSave")
   local monsSchema = record.mons.schema
   local migratedMons
-  if monsSchema == MonsSave.SCHEMA then
+  if monsSchema == MonsSave.LEGACY_V3_SCHEMA then
     migratedMons = deepCopy(record.mons)
   elseif monsSchema == MonsSave.LEGACY_V2_SCHEMA then
     migratedMons = MonsSave.migrateV2(record.mons)
@@ -651,8 +655,46 @@ function GameSave.migrateV19(record)
     Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v19 save cannot contain a friendship counter", {})
   end
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V20_SCHEMA
   migrated.fieldFriendship = FieldFriendshipSave.initial()
+  return migrated
+end
+
+-- Pure v20 -> v21 conversion. Only the party custody rows and Aprijuice
+-- mixer deltas are applied: the mons bucket advances v3 -> v4 with one
+-- zero row per occupant, and the mart bucket advances to v3 with an
+-- empty mixer record (a legacy v1 mart bucket first takes its v2 Kurt-era
+-- fields at zero). This is a shape upgrade only, with no catalog read:
+-- each nested owner validates its own state on restore. Recognized
+-- bucket shapes advance; absent or successor buckets pass through
+-- copied, and the source record is never mutated.
+---@param record table<string, unknown> a v20 save record
+---@return table<string, unknown> the migrated v21 record
+function GameSave.migrateV20(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V20_SCHEMA, "GameSave.migrateV20 requires v20")
+  local MonsSave = require("libs.mons.src.MonsSave")
+  local migrated = deepCopy(record)
+  if type(migrated.mons) == "table" and migrated.mons.schema == MonsSave.LEGACY_V3_SCHEMA then
+    migrated.mons = MonsSave.migrateV3(migrated.mons)
+  end
+  if type(migrated.mart) ~= "table" then
+    migrated.schema = GameSave.SCHEMA
+    return migrated
+  end
+  if migrated.mart.schema == MartSave.LEGACY_V1_SCHEMA then
+    if migrated.mart.apricornDayOrdinal == nil then
+      migrated.mart.apricornDayOrdinal = 0
+    end
+    if migrated.mart.apricornHarvestedMask == nil then
+      migrated.mart.apricornHarvestedMask = 0
+    end
+    migrated.mart.schema = MartSave.SCHEMA
+    migrated.mart.aprijuice = MartSave.emptyJuice()
+  elseif migrated.mart.schema == MartSave.LEGACY_V2_SCHEMA then
+    migrated.mart.schema = MartSave.SCHEMA
+    migrated.mart.aprijuice = MartSave.emptyJuice()
+  end
+  migrated.schema = GameSave.SCHEMA
   return migrated
 end
 
@@ -685,6 +727,7 @@ local MIGRATIONS = {
   { schema = GameSave.LEGACY_V17_SCHEMA, migrate = "migrateV17" },
   { schema = GameSave.LEGACY_V18_SCHEMA, migrate = "migrateV18" },
   { schema = GameSave.LEGACY_V19_SCHEMA, migrate = "migrateV19" },
+  { schema = GameSave.LEGACY_V20_SCHEMA, migrate = "migrateV20" },
 }
 
 local MIGRATION_BY_SCHEMA = {}

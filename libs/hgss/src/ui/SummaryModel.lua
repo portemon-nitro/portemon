@@ -13,6 +13,7 @@ local Moves = require("libs.mons.src.gen4.Moves")
 local MonCache = require("libs.assets.src.MonCache")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local Personality = require("libs.mons.src.gen4.Personality")
+local PokeathlonPerformance = require("libs.mons.src.gen4.PokeathlonPerformance")
 local Stats = require("libs.mons.src.gen4.Stats")
 local SummaryMemo = require("libs.hgss.src.ui.SummaryMemo")
 
@@ -21,9 +22,6 @@ local SummaryModel = {}
 
 SummaryModel.LEAF_COUNT = 5
 SummaryModel.CROWN_BIT = 32
-
--- Source stat order for the daily performance calculation.
-local SOURCE_INDEX = { power = 0, stamina = 1, skill = 2, jump = 3, speed = 4 }
 
 -- Presentation order for the performance rows.
 local DISPLAY_ORDER = { "speed", "power", "skill", "stamina", "jump" }
@@ -489,37 +487,6 @@ local function projectRibbons(mon, context, manifest)
   return earned
 end
 
----@param score integer
----@return integer
-local function starAdjustment(score)
-  if score <= -120 then
-    return -4
-  elseif score <= -80 then
-    return -3
-  elseif score <= -40 then
-    return -2
-  elseif score <= -15 then
-    return -1
-  elseif score <= 14 then
-    return 0
-  elseif score <= 39 then
-    return 1
-  elseif score <= 79 then
-    return 2
-  elseif score <= 119 then
-    return 3
-  else
-    return 4
-  end
-end
-
----@param value integer
----@param position integer
----@return integer
-local function pidDigit(value, position)
-  return math.floor(value / (10 ^ position)) % 10
-end
-
 --- Resolves the signed aprijuice modifier for the selected subject: the
 --- context row at the selected index when the subject set carries one,
 --- otherwise the generated zero modifiers. Detached subjects carry no
@@ -564,50 +531,41 @@ local function projectPerformance(mon, juice, context, manifest)
   assert(type(section) == "table", "performance tables are a record")
   local forms = assert(section.forms, "performance tables carry form rows")
   assert(type(forms) == "table", "performance form rows are a record")
-  local natureModifiers = assert(section.natureModifiers, "performance tables carry nature modifiers")
-  assert(type(natureModifiers) == "table", "nature modifiers are an array")
   local formKey = tostring(assert(mon.species, "stored mons carry their species"))
     .. "/f"
     .. tostring(assert(mon.form, "stored mons carry their form"))
   local form = forms[formKey]
   assert(type(form) == "table", "performance tables cover form " .. formKey)
-  local pid = assert(mon.personality, "stored mons carry their personality")
-  assert(type(pid) == "number", "personalities are numeric")
-  local nature = Personality.nature(pid)
-  local modifiers = natureModifiers[nature + 1]
-  assert(type(modifiers) == "table", "nature modifiers cover nature " .. nature)
   local day = assert(context.dayOfMonth, "the display context carries the day of the month")
   assert(type(day) == "number", "the day of the month is numeric")
   assert(type(juice) == "table", "performance consumes the selected aprijuice modifier")
-  local rows = {}
+  -- The manifest family spells bounds lo/hi; the shared calculation takes
+  -- the canonical min/max shape, normalized here at the adapter.
+  local boundsByStat = {}
   for _, stat in ipairs(DISPLAY_ORDER) do
-    local sourceIndex = assert(SOURCE_INDEX[stat], "performance covers stat " .. stat)
-    local modifier = assert(modifiers[stat], "nature modifiers cover stat " .. stat)
-    assert(type(modifier) == "number", "nature modifiers are numeric")
-    local extra = assert(juice[stat], "aprijuice modifiers cover stat " .. stat)
-    assert(type(extra) == "number", "aprijuice modifiers are numeric")
-    local residue = (pidDigit(pid, sourceIndex) + (day + 7 - sourceIndex) * (day + sourceIndex + 3)) % 10
-    local score = modifier + 2 * residue - 9 + extra
     local bounds = assert(form[stat], "performance form rows cover stat " .. stat)
     assert(type(bounds) == "table", "performance bounds are records")
-    local base = assert(bounds.base, "performance bounds carry a base")
-    local lo = assert(bounds.lo, "performance bounds carry a minimum")
-    local hi = assert(bounds.hi, "performance bounds carry a maximum")
-    assert(type(base) == "number" and type(lo) == "number" and type(hi) == "number", "performance bounds are numeric")
-    local stars = base + starAdjustment(score)
-    if stars < lo then
-      stars = lo
-    end
-    if stars > hi then
-      stars = hi
-    end
+    boundsByStat[stat] = { base = bounds.base, min = bounds.lo, max = bounds.hi }
+  end
+  local calculated = PokeathlonPerformance.calculate(mon, day, juice, boundsByStat)
+  local rows = {}
+  for _, stat in ipairs(DISPLAY_ORDER) do
+    local entry = assert(calculated[stat], "performance covers stat " .. stat)
     local tone = "base"
-    if stars < base then
+    if entry.stars < entry.base then
       tone = "below"
-    elseif stars > base then
+    elseif entry.stars > entry.base then
       tone = "above"
     end
-    rows[#rows + 1] = { stat = stat, base = base, min = lo, max = hi, stars = stars, tone = tone, modifier = extra }
+    rows[#rows + 1] = {
+      stat = stat,
+      base = entry.base,
+      min = entry.min,
+      max = entry.max,
+      stars = entry.stars,
+      tone = tone,
+      modifier = juice[stat],
+    }
   end
   return rows
 end

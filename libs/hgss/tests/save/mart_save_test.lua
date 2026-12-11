@@ -22,7 +22,7 @@ end
 
 local function empty()
   return {
-    schema = "g4-mart-save-v2",
+    schema = "g4-mart-save-v3",
     athletePoints = 0,
     dailyPurchasedMask = 0,
     lastProcessedDay = 0,
@@ -31,6 +31,7 @@ local function empty()
     apricornDayOrdinal = 0,
     apricornHarvestedMask = 0,
     kurtOrder = nil,
+    aprijuice = MartSave.emptyJuice(),
     sealCase = { loose = {}, capsules = { {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} } },
     statistics = { currencySpent = 0, premierBallsEarned = 0 },
   }
@@ -41,6 +42,7 @@ local function legacyV1()
   record.schema = "g4-mart-save-v1"
   record.apricornDayOrdinal = nil
   record.apricornHarvestedMask = nil
+  record.aprijuice = nil
   return record
 end
 
@@ -52,7 +54,8 @@ end
 
 function T.empty_record_is_valid_and_canonical()
   local canonical = assert(MartSave.validate(empty(), catalog()))
-  Assert.equal(canonical.schema, "g4-mart-save-v2")
+  Assert.equal(canonical.schema, "g4-mart-save-v3")
+  Assert.deepEqual(canonical.aprijuice, MartSave.emptyJuice())
   Assert.equal(canonical.athletePoints, 0)
   Assert.equal(canonical.dailyPurchasedMask, 0)
   Assert.equal(canonical.ownedDataCardsMask, 0)

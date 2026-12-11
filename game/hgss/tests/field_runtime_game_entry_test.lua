@@ -335,7 +335,7 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.equal(valid.audio.fieldMusicOverride, 123)
   Assert.equal(valid.weatherId, 11)
   Assert.equal(valid.world.objects.schema, "g4-field-objects-v1")
-  Assert.equal(valid.mons.schema, "g4-mons-save-v3", "every save captures the mons bucket")
+  Assert.equal(valid.mons.schema, "g4-mons-save-v4", "every save captures the mons bucket")
   Assert.equal(valid.bag.schema, "hgss-bag-v1", "every save captures the bag bucket")
   Assert.equal(valid.fashionCase.counts[1], 1, "every save captures Fashion Case quantities")
   Assert.equal(valid.encounters.schema, "hgss-encounter-v2", "every save captures the encounter bucket")

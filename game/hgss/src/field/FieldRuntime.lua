@@ -1778,6 +1778,13 @@ function FieldRuntime:_composeFieldServices(boot)
   local function regrowApricorns(date)
     self:_processApricornDate(date)
   end
+  local function dailyHasPenalty()
+    local clock = self.weatherClock
+    if clock == nil or type(clock.hasPenalty) ~= "function" then
+      return false
+    end
+    return clock:hasPenalty() == true
+  end
   self.dailyEvents = FieldDailyEvents.new({
     world = self.eventState,
     state = self.pokegearState,
@@ -1786,6 +1793,7 @@ function FieldRuntime:_composeFieldServices(boot)
     calls = self.incomingCalls,
     random = self.pokegearRandom,
     regrowApricorns = regrowApricorns,
+    hasPenalty = dailyHasPenalty,
   })
   -- The one following-mon controller: derived follower presentation over
   -- the live party, driven once per fixed tick after the session update.
@@ -5945,6 +5953,13 @@ function FieldRuntime:_consumeCommittedStep()
   local step = session:takeCommittedStep()
   if step == nil then
     return
+  end
+  -- The one Aprijuice step feed: every surfaced committed step advances
+  -- the mixer exactly once, before the poison tick like the source step
+  -- processing. The step is already claimed by consumption, so a later
+  -- guard return can never count it twice or drop it.
+  if self.martService ~= nil then
+    self.martService:noteAprijuiceSteps(1)
   end
   if self.battleCoordinator:hasBattleWork() or self.pendingEncounterId ~= nil then
     return

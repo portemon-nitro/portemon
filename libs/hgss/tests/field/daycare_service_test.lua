@@ -792,4 +792,38 @@ function T.service_capture_publishes_only_settled_custody()
   Assert.equal(world.service:savedState():count(), 1)
 end
 
+function T.deposit_loses_the_row_and_withdrawal_starts_at_zero()
+  local world = fixture()
+  Assert.isTrue(
+    type(world.mons.partyAprijuice) == "function",
+    "party juice rows are missing: HgssMonService.partyAprijuice(slot0) must return the occupied slot row"
+  )
+  local first = gift(world, { species = "CHIKORITA", level = 5 })
+  local second = gift(world, { species = "TOTODILE", level = 5 })
+  local keeper = { power = 81, stamina = 82, skill = 83, jump = 84, speed = 85 }
+  local departing = { power = -91, stamina = -92, skill = -93, jump = -94, speed = -95 }
+  local seeding = assert(world.mons:preparePartyBatch(world.mons:partyRevision(), {
+    { slot = first, mon = world.mons:partyMon(first), aprijuice = departing },
+    { slot = second, mon = world.mons:partyMon(second), aprijuice = keeper },
+  }, {}))
+  seeding.publish()
+
+  world.service:deposit(first)
+  Assert.equal(world.mons:partyCount(), 1, "the deposit compacts the party")
+  Assert.deepEqual(
+    world.mons:partyAprijuice(0),
+    keeper,
+    "the remaining occupant keeps its row after the deposit"
+  )
+
+  world.service:withdraw(0)
+  Assert.equal(world.mons:partyCount(), 2)
+  Assert.deepEqual(world.mons:partyAprijuice(0), keeper, "withdrawal preserves the resident row")
+  Assert.deepEqual(
+    world.mons:partyAprijuice(1),
+    { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    "a withdrawn parent re-enters the party at zero"
+  )
+end
+
 return { tests = T }

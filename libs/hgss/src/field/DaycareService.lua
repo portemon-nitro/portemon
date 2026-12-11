@@ -426,15 +426,17 @@ function DaycareService:deposit(partySlot0)
   end
   ---@cast parentPrep -nil
   local roster = {}
+  local rows = {}
   for slot = 0, mons:partyCount() - 1 do
     if slot ~= partySlot0 then
       roster[#roster + 1] = mons:partyMon(slot)
+      rows[#rows + 1] = mons:partyAprijuice(slot)
     end
   end
   local partyPrep, partyReason = mons:preparePcChanges({
     partyRevision = mons:partyRevision(),
     boxRevision = mons:boxRevision(),
-  }, { party = roster, boxUpdates = {} })
+  }, { party = roster, partyAprijuice = rows, boxUpdates = {} })
   if partyPrep == nil then
     fail("day care deposit lost its party revision: " .. tostring(partyReason), { slot = partySlot0 })
   end

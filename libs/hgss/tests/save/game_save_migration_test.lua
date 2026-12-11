@@ -92,6 +92,13 @@ local function v5record(overrides)
   return value
 end
 
+local function emptyV2Mart()
+  local mart = MartSave.empty()
+  mart.schema = "g4-mart-save-v2"
+  mart.aprijuice = nil
+  return mart
+end
+
 local function returnsCode(code, fn)
   local valid, err = fn()
   Assert.isNil(valid)
@@ -132,6 +139,7 @@ local HISTORICAL_SCHEMAS = {
   "g4-game-save-v17",
   "g4-game-save-v18",
   "g4-game-save-v19",
+  "g4-game-save-v20",
 }
 local MIGRATION_STEPS = {
   { name = "migrateV3", migrate = GameSave.migrateV3 },
@@ -151,13 +159,14 @@ local MIGRATION_STEPS = {
   { name = "migrateV17", migrate = GameSave.migrateV17 },
   { name = "migrateV18", migrate = GameSave.migrateV18 },
   { name = "migrateV19", migrate = GameSave.migrateV19 },
+  { name = "migrateV20", migrate = GameSave.migrateV20 },
 }
 
 -- One representative valid record per supported schema, built by walking
 -- the chain from a v3 fixture so each entry keeps the shape its own
 -- release wrote.
 local function historicalFixtures()
-  Assert.equal(GameSave.SCHEMA, "g4-game-save-v20", "the pinned current schema")
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v21", "the pinned current schema")
   Assert.equal(#MIGRATION_STEPS, #HISTORICAL_SCHEMAS, "one migration step per historical schema")
   local fixtures = { v3record() }
   for _, step in ipairs(MIGRATION_STEPS) do
@@ -240,9 +249,25 @@ function T.current_envelope_keeps_legacy_mart_until_its_owner_upgrades_it()
 
   local normalized = assert(GameSave.normalize(input))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "the top-level save remains at its current version")
-  Assert.deepEqual(normalized.mart, legacyMart, "the envelope leaves nested mart ownership to MartSave")
+  Assert.equal(normalized.mart.schema, "g4-mart-save-v3", "the v20 step carries the legacy mart to the current shape")
+  Assert.deepEqual(
+    normalized.mart.aprijuice,
+    {
+      queue = {},
+      flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      mildness = 0,
+      servings = 0,
+      mixState = 0,
+      mixProgress = 0,
+      ageRemainder = 0,
+    },
+    "the migrated mart starts with an empty mixer record"
+  )
+  Assert.equal(normalized.mart.apricorns.RED_APRICORN, 3, "legacy stock survives the envelope migration")
+  Assert.equal(normalized.mart.dailyPurchasedMask, 0x20, "legacy purchase state survives")
+  Assert.equal(normalized.mart.sealCase.loose.SEAL_A, 1, "legacy seals survive")
 
-  local upgraded = assert(MartSave.migrateV1(normalized.mart, {
+  local upgraded = assert(MartSave.migrateV1(legacyMart, {
     cards = {},
     apricorns = { RED_APRICORN = true },
     seals = { SEAL_A = true },
@@ -254,7 +279,7 @@ function T.current_envelope_keeps_legacy_mart_until_its_owner_upgrades_it()
   Assert.equal(upgraded.apricornHarvestedMask, 0)
   Assert.isNil(upgraded.kurtOrder)
   Assert.equal(normalized.schema, GameSave.SCHEMA)
-  Assert.equal(normalized.mart.schema, "g4-mart-save-v1", "the loaded envelope is never mutated")
+  Assert.equal(input.mart.schema, "g4-mart-save-v1", "the loaded envelope is never mutated")
 end
 
 function T.v4_migration_adds_only_national_dex_and_mart_state()
@@ -276,7 +301,10 @@ function T.v4_migration_adds_only_national_dex_and_mart_state()
   local migrated = GameSave.migrateV4(source)
   Assert.equal(migrated.schema, "g4-game-save-v5")
   Assert.equal(migrated.playerData.profile.nationalDex, false)
-  Assert.deepEqual(migrated.mart, MartSave.empty())
+  local expectedMart = MartSave.empty()
+  expectedMart.schema = "g4-mart-save-v2"
+  expectedMart.aprijuice = nil
+  Assert.deepEqual(migrated.mart, expectedMart)
   Assert.isNil(migrated.fashionCase, "the master advancement carries no fashion-case state")
   Assert.isNil(source.fashionCase)
   Assert.isNil(source.mart)
@@ -319,7 +347,7 @@ function T.v4_migration_adds_only_the_declared_state_and_does_not_mutate_input()
   local migrated = GameSave.migrateV4(input)
   Assert.equal(migrated.schema, "g4-game-save-v5")
   Assert.equal(migrated.playerData.profile.nationalDex, false)
-  Assert.deepEqual(migrated.mart, MartSave.empty())
+  Assert.deepEqual(migrated.mart, emptyV2Mart())
   Assert.deepEqual(migrated.world, beforeWorld)
   Assert.deepEqual(migrated.mons, beforeMons)
   Assert.deepEqual(migrated.bag, beforeBag)
@@ -344,7 +372,7 @@ function T.v3_migrates_through_v4_v5_and_both_v6_layout_steps()
   Assert.equal(current.playerData.profile.nationalDex, false)
   Assert.equal(current.playerData.profile.runningShoes, false)
   Assert.equal(current.playerData.profile.runningShoesLock, false)
-  Assert.deepEqual(current.mart, MartSave.empty())
+  Assert.deepEqual(current.mart, emptyV2Mart())
   Assert.notNil(current.pokegear, "the companion bucket arrives through the v8 step")
 end
 
@@ -570,11 +598,13 @@ function T.migrate_v7_advances_nested_buckets_and_drops_fingerprints_without_a_q
   v7.fashionCase = FashionCaseState.empty()
   v7.mailbox = Mailbox.new():capture()
   v7.photoAlbum = PhotoAlbum.new():capture()
+  local v2Party = Party.new():capture()
+  v2Party.aprijuiceBySlot = nil
   v7.mons = {
     schema = "g4-mons-save-v2",
     catalogFingerprint = "stale-catalog",
     rng = Lcrng.new(0x22222222):capture(),
-    party = Party.new():capture(),
+    party = v2Party,
     boxes = Boxes.new():capture(),
   }
   v7.scripts = predecessor
@@ -637,7 +667,7 @@ function T.version_advancement_keeps_each_historical_meaning()
   local v5 = GameSave.migrateV4(v4)
   Assert.equal(v5.schema, "g4-game-save-v5")
   Assert.equal(v5.playerData.profile.nationalDex, false)
-  Assert.deepEqual(v5.mart, MartSave.empty())
+  Assert.deepEqual(v5.mart, emptyV2Mart())
   Assert.isNil(v5.fashionCase, "the master advancement carries no fashion-case state")
   Assert.equal(v4.schema, "g4-game-save-v4")
   Assert.isNil(v4.playerData.profile.nationalDex)
@@ -661,6 +691,18 @@ local function v8record(overrides)
     bag = { items = {} },
     box = { boxes = {} },
     encounters = EncounterSave.initial(),
+    mons = {
+      schema = "g4-mons-save-v3",
+      rng = { state = 7, calls = 0 },
+      party = { max = 6, mons = {} },
+      boxes = {},
+    },
+    mart = (function()
+      local mart = MartSave.empty()
+      mart.schema = "g4-mart-save-v2"
+      mart.aprijuice = nil
+      return mart
+    end)(),
   }
   for key, replacement in pairs(overrides or {}) do
     rawset(value, key, replacement)
@@ -1184,7 +1226,7 @@ function T.v19_migration_adds_only_the_friendship_counter()
   Assert.equal(source.schema, GameSave.LEGACY_V19_SCHEMA, "the fixture reaches the v19 envelope")
   Assert.isNil(source.fieldFriendship, "a v19 record carries no friendship counter")
   local migrated = GameSave.migrateV19(source)
-  Assert.equal(migrated.schema, GameSave.SCHEMA, "the v19 step advances the envelope to the current schema")
+  Assert.equal(migrated.schema, "g4-game-save-v20", "the v19 step advances the envelope to its successor")
   Assert.equal(source.schema, GameSave.LEGACY_V19_SCHEMA, "migration leaves its input untouched")
   Assert.isNil(source.fieldFriendship, "migration never mutates its source record")
   Assert.deepEqual(
@@ -1401,8 +1443,8 @@ function T.normalize_dispatches_each_migration_once_in_order()
     Assert.equal(assert(GameSave.normalize(fixtures[1])).schema, GameSave.SCHEMA)
   end), names(1, #MIGRATION_STEPS), "a v3 record runs every migration once, in order")
   Assert.deepEqual(recordingDispatch(function()
-    Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS])).schema, GameSave.SCHEMA)
-  end), { "migrateV19" }, "a v19 record runs only the friendship migration")
+    Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS - 1])).schema, GameSave.SCHEMA)
+  end), { "migrateV19", "migrateV20" }, "a v19 record runs the friendship and custody migrations")
   Assert.deepEqual(recordingDispatch(function()
     Assert.equal(assert(GameSave.normalize(fixtures[#fixtures])).schema, GameSave.SCHEMA)
   end), {}, "a current record runs no migration")
@@ -1412,7 +1454,7 @@ end
 -- chain, never a silent skip or a loop: normalization reports it.
 function T.normalize_rejects_a_migration_that_misses_its_successor()
   local fixtures = historicalFixtures()
-  local v19 = fixtures[#HISTORICAL_SCHEMAS]
+  local v19 = fixtures[#HISTORICAL_SCHEMAS - 1]
   local original = GameSave.migrateV19
   local function withBrokenMigration(replacement)
     GameSave.migrateV19 = replacement
@@ -1445,7 +1487,7 @@ end
 function T.v19_payload_migrates_and_its_friendship_counter_persists()
   local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
   local fixtures = historicalFixtures()
-  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS])
+  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS - 1])
   v19.playerData.profile.coins = 12
   v19.playerData.profile.money = 7777
   v19.mons = {
@@ -1473,6 +1515,188 @@ function T.v19_payload_migrates_and_its_friendship_counter_persists()
     "the initialized counter persists across save/load cycles"
   )
   Assert.equal(reloaded.mons.party.mons[1].friendship, 77, "friendship values persist after reload")
+end
+
+local function emptyJuiceRecord()
+  return {
+    queue = {},
+    flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    mildness = 0,
+    servings = 0,
+    mixState = 0,
+    mixProgress = 0,
+    ageRemainder = 0,
+  }
+end
+
+local function populatedPartyBucket()
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local Lcrng = require("libs.mons.src.gen4.Lcrng")
+  local MonsSave = require("libs.mons.src.MonsSave")
+  local Party = require("libs.mons.src.Party")
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xB0210001, catalog)
+  local party = Party.new()
+  Assert.isTrue(party:add(factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))))
+  Assert.isTrue(party:add(factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))))
+  return MonsSave.capture(party:capture(), Lcrng.new(0xB0210002):capture()), catalog
+end
+
+local function v20Record(monsBucket, martBucket)
+  return {
+    schema = "g4-game-save-v20",
+    saveId = "save-00000021",
+    versionId = "heartgold",
+    playTimeSeconds = 99,
+    playerData = { profile = { name = "GOLD", coins = 4321, money = 777 } },
+    world = { flags = { [10] = true }, variables = {}, objects = {}, rng = { seed = 5 } },
+    mons = monsBucket,
+    mart = martBucket,
+  }
+end
+
+function T.v20_migration_adds_zero_rows_and_empty_juice_without_other_loss()
+  Assert.isTrue(
+    type(GameSave.migrateV20) == "function",
+    "the v20 step is missing: GameSave.migrateV20 must advance the envelope adding party rows and juice"
+  )
+  local monsBucket = populatedPartyBucket()
+  local martBucket = MartSave.empty()
+  martBucket.schema = "g4-mart-save-v2"
+  martBucket.apricorns.RED_APRICORN = 3
+  martBucket.athletePoints = 250
+  local source = v20Record(monsBucket, martBucket)
+  local before = deepCopy(source)
+
+  local migrated = GameSave.migrateV20(source)
+  Assert.equal(migrated.schema, "g4-game-save-v21", "the v20 step advances to its own successor")
+  Assert.equal(migrated.saveId, "save-00000021", "save identity survives")
+  Assert.equal(migrated.playerData.profile.coins, 4321)
+  Assert.equal(migrated.playerData.profile.money, 777)
+  Assert.deepEqual(migrated.world, before.world, "unrelated world state survives")
+  Assert.equal(migrated.mons.schema, "g4-mons-save-v4")
+  Assert.deepEqual(migrated.mons.party.mons, before.mons.party.mons, "party records survive untouched")
+  Assert.deepEqual(
+    migrated.mons.party.aprijuiceBySlot,
+    {
+      { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    },
+    "each existing occupant gains exactly one zero row"
+  )
+  Assert.equal(migrated.mart.schema, "g4-mart-save-v3")
+  Assert.deepEqual(migrated.mart.aprijuice, emptyJuiceRecord(), "migrated saves start with an empty juice record")
+  Assert.equal(migrated.mart.apricorns.RED_APRICORN, 3, "apricorn stock survives")
+  Assert.equal(migrated.mart.athletePoints, 250, "athlete points survive")
+  Assert.deepEqual(source, before, "migration leaves its source record untouched")
+end
+
+function T.v20_migration_carries_a_legacy_v1_mart_bucket_through_v2_to_v3()
+  Assert.isTrue(type(GameSave.migrateV20) == "function", "the v20 step must upgrade nested mart state")
+  local martBucket = MartSave.empty()
+  martBucket.schema = "g4-mart-save-v1"
+  martBucket.apricornDayOrdinal = nil
+  martBucket.apricornHarvestedMask = nil
+  martBucket.apricorns.RED_APRICORN = 9
+  martBucket.athletePoints = 42
+  martBucket.dailyPurchasedMask = 0x20
+  local source = v20Record(populatedPartyBucket(), martBucket)
+
+  local migrated = GameSave.migrateV20(source)
+  Assert.equal(migrated.mart.schema, "g4-mart-save-v3", "a v1 mart bucket reaches the current mart schema")
+  Assert.equal(migrated.mart.apricorns.RED_APRICORN, 9, "legacy stock survives both steps")
+  Assert.equal(migrated.mart.athletePoints, 42)
+  Assert.equal(migrated.mart.dailyPurchasedMask, 0x20)
+  Assert.deepEqual(migrated.mart.aprijuice, emptyJuiceRecord())
+  Assert.equal(source.mart.schema, "g4-mart-save-v1", "the source bucket is never relabelled in place")
+end
+
+function T.historical_steps_pin_their_successors_and_the_chain_reaches_v21()
+  local record = v3record()
+  for index = 1, #MIGRATION_STEPS - 2 do
+    record = MIGRATION_STEPS[index].migrate(record)
+  end
+  Assert.equal(record.schema, "g4-game-save-v19", "the walked chain reaches the v19 envelope")
+  local v20 = GameSave.migrateV19(deepCopy(record))
+  Assert.equal(v20.schema, "g4-game-save-v20", "the v19 step keeps its historical successor instead of the moving current")
+
+  local normalized = assert(GameSave.normalize(record))
+  Assert.equal(normalized.schema, "g4-game-save-v21", "normalization carries v19 records to the current envelope")
+  Assert.equal(normalized.mons.schema, "g4-mons-save-v4")
+  Assert.equal(normalized.mart.schema, "g4-mart-save-v3")
+  Assert.deepEqual(normalized.mart.aprijuice, emptyJuiceRecord())
+end
+
+function T.current_v21_rows_and_juice_round_trip_and_malformed_rows_are_refused()
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local MonsSave = require("libs.mons.src.MonsSave")
+  local bucket, catalog = populatedPartyBucket()
+  local nonzero = { power = 40, stamina = -20, skill = 15, jump = 3, speed = -7 }
+  local zero = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+  bucket.schema = "g4-mons-save-v4"
+  bucket.party.aprijuiceBySlot = { nonzero, zero }
+  local context = CatalogFixture.domainContext(catalog)
+
+  local validOk, validErr = pcall(MonsSave.validate, bucket, context)
+  Assert.isTrue(validOk, "a current v4 bucket with rows validates: " .. tostring(validErr))
+  local restored = MonsSave.restore(bucket, context)
+  Assert.isTrue(type(restored.party.aprijuice) == "function", "a restored party owns its juice rows")
+  Assert.deepEqual(restored.party:aprijuice(0), nonzero, "nonzero live rows survive restore")
+  Assert.deepEqual(restored.party:aprijuice(1), zero)
+
+  local missingKey = deepCopy(bucket)
+  missingKey.party.aprijuiceBySlot[1].speed = nil
+  Assert.throws(function()
+    MonsSave.validate(missingKey, context)
+  end, "a row missing a signed stat is refused")
+  local outOfRange = deepCopy(bucket)
+  outOfRange.party.aprijuiceBySlot[1].power = 128
+  Assert.throws(function()
+    MonsSave.validate(outOfRange, context)
+  end, "a row outside the signed byte range is refused")
+  local sparse = deepCopy(bucket)
+  sparse.party.aprijuiceBySlot = { [2] = zero }
+  Assert.throws(function()
+    MonsSave.validate(sparse, context)
+  end, "a sparse row array is refused")
+  local short = deepCopy(bucket)
+  short.party.aprijuiceBySlot = { zero }
+  Assert.throws(function()
+    MonsSave.validate(short, context)
+  end, "rows must cover every occupant")
+
+  local juice = {
+    queue = { "RED_APRICORN" },
+    flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    mildness = 7,
+    servings = 2,
+    mixState = 2,
+    mixProgress = 40,
+    ageRemainder = 30,
+  }
+  local martBucket = MartSave.empty()
+  martBucket.schema = "g4-mart-save-v3"
+  martBucket.aprijuice = juice
+  martBucket.apricorns.RED_APRICORN = 3
+  local canonical = assert(MartSave.validate(martBucket, {
+    cards = {},
+    apricorns = { RED_APRICORN = true },
+    seals = {},
+  }))
+  Assert.deepEqual(canonical.aprijuice, juice, "nonzero juice survives current validation")
+
+  local record = v3record()
+  for _, step in ipairs(MIGRATION_STEPS) do
+    record = step.migrate(record)
+  end
+  record.schema = "g4-game-save-v21"
+  record.mons = bucket
+  record.mart = martBucket
+  local normalized = assert(GameSave.normalize(record), "a current v21 envelope normalizes")
+  Assert.equal(normalized.schema, "g4-game-save-v21")
+  Assert.deepEqual(normalized.mons.party.aprijuiceBySlot, { nonzero, zero }, "live rows survive the envelope")
+  Assert.deepEqual(normalized.mart.aprijuice, juice, "live juice survives the envelope")
+  Assert.equal(normalized.mart.apricorns.RED_APRICORN, 3)
 end
 
 return { tests = T }

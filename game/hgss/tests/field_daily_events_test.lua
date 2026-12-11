@@ -107,6 +107,11 @@ local function harness(options)
   local mart = {
     dates = {},
   }
+  function mart:ageAprijuiceDays(days, penalty)
+    order[#order + 1] = "juice"
+    self.juiceDays = days
+    self.juicePenalty = penalty
+  end
   function mart:processDate(date)
     order[#order + 1] = "mart"
     self.dates[#self.dates + 1] = date
@@ -364,7 +369,7 @@ function T.tests.a_positive_day_applies_the_source_order_and_both_daily_draws()
   Assert.equal(rig.mart.apricornDate, SAMPLE, "the Apricorn pass reads the one observed sample")
   Assert.deepEqual(
     rig.order,
-    { "daily-var4041", "apricorn", "kenji", "mart", "daily-password-set" },
+    { "daily-var4041", "apricorn", "kenji", "juice", "mart", "daily-password-set" },
     "the day work runs in the source order around the two linear values"
   )
 end

@@ -518,19 +518,16 @@ end
 
 -- Builds the explicit read-only Summary display context per open: the
 -- trainer profile identity, the captured civil day, regional Dex mode
--- (no national-Dex owner exists on this path), zero aprijuice modifiers
--- for each current party member (no Aprijuice persistence exists here),
--- performance enablement from the world flag, and the source-initial
--- special-ribbon descriptions resolved through the message bank. These
--- current-owner limits are explicit values, never inferred flags.
+-- (no national-Dex owner exists on this path), the live Aprijuice
+-- custody row of each current party member read fresh from the mon
+-- service, performance enablement from the world flag, and the
+-- source-initial special-ribbon descriptions resolved through the
+-- message bank. These current-owner limits are explicit values, never
+-- inferred flags.
 ---@param innerRuntime table<string, unknown> the live field runtime
 ---@param manifest table<string, unknown> the validated summary family
 ---@return fun(): table<string, unknown> context provider
 local function summaryContextProvider(innerRuntime, manifest)
-  local performance = assert(manifest.performance, "the summary family carries performance rules")
-  assert(type(performance) == "table", "performance rules are a record")
-  local zero = assert(performance.zeroAprijuice, "performance rules carry the zero modifiers")
-  assert(type(zero) == "table", "zero modifiers are a record")
   local ribbons = assert(manifest.ribbons, "the summary family carries ribbon definitions")
   assert(type(ribbons) == "table", "ribbon definitions are a record")
   local initials =
@@ -543,17 +540,13 @@ local function summaryContextProvider(innerRuntime, manifest)
     assert(type(day) == "number", "the civil day stays numeric")
     local eventState = assert(innerRuntime.eventState, "the menu composition requires the event state")
     local performanceEnabled = eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_UNK_982) == true
-    local count = assert(innerRuntime.monService, "the menu composition requires the mon service"):partyCount()
+    local monService = assert(innerRuntime.monService, "the menu composition requires the mon service")
+    assert(type(monService.partyAprijuice) == "function", "the menu composition requires party custody rows")
+    local count = monService:partyCount()
     assert(type(count) == "number" and count >= 1, "summary contexts need a non-empty party")
     local rows = {}
-    for _ = 1, count do
-      rows[#rows + 1] = {
-        power = zero.power,
-        stamina = zero.stamina,
-        skill = zero.skill,
-        jump = zero.jump,
-        speed = zero.speed,
-      }
+    for slot0 = 0, count - 1 do
+      rows[#rows + 1] = monService:partyAprijuice(slot0)
     end
     local specials = {}
     for slot = 1, 14 do

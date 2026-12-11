@@ -1,4 +1,4 @@
--- Persisted mons bucket. The normative g4-mons-save-v3 record carries the
+-- Persisted mons bucket. The normative g4-mons-save-v4 record carries the
 -- exact generator state, the party snapshot, and the boxes snapshot.
 -- Capture copies live state into canonical records; restore rebuilds the
 -- live party and generator against the current catalog. The catalog is a
@@ -23,7 +23,8 @@ local Boxes = require("libs.mons.src.Boxes")
 ---@class MonsSave
 local MonsSave = {}
 
-MonsSave.SCHEMA = "g4-mons-save-v3"
+MonsSave.SCHEMA = "g4-mons-save-v4"
+MonsSave.LEGACY_V3_SCHEMA = "g4-mons-save-v3"
 MonsSave.LEGACY_V2_SCHEMA = "g4-mons-save-v2"
 MonsSave.LEGACY_SCHEMA = "g4-mons-save-v1"
 
@@ -239,7 +240,7 @@ function MonsSave.migrateV1(bucket)
     end
   end
   local migrated = copyValue(bucket)
-  migrated.schema = MonsSave.SCHEMA
+  migrated.schema = MonsSave.LEGACY_V3_SCHEMA
   migrated.catalogFingerprint = nil
   migrated.party = copyValue(bucket.party)
   for index, mon in ipairs(migrated.party.mons) do
@@ -251,7 +252,8 @@ end
 
 -- Pure v2 -> v3 migration: copies generator, party, and boxes state and
 -- drops only the obsolete catalog fingerprint. The fingerprint value itself
--- is never compared: any v2 bucket with usable state migrates.
+-- is never compared: any v2 bucket with usable state migrates. The output
+-- is pinned to the historical v3 schema, never the moving current one.
 ---@param bucket table<string, unknown> a v2 mons bucket
 ---@return MonsSave.Bucket the fingerprint-free v3 bucket
 function MonsSave.migrateV2(bucket)
@@ -274,8 +276,58 @@ function MonsSave.migrateV2(bucket)
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v2 mons bucket state is invalid", {})
   end
   local migrated = copyValue(bucket)
-  migrated.schema = MonsSave.SCHEMA
+  migrated.schema = MonsSave.LEGACY_V3_SCHEMA
   migrated.catalogFingerprint = nil
+  return migrated
+end
+
+-- Pure v3 -> v4 migration: copies generator, party, and boxes state and
+-- adds one zero custody row per existing party occupant. This is a shape
+-- upgrade only; mon and row validation against a catalog stays with the
+-- owning runtime restore. The source bucket is never mutated.
+---@param bucket table<string, unknown> a v3 mons bucket
+---@return MonsSave.Bucket the row-carrying v4 bucket
+function MonsSave.migrateV3(bucket)
+  if type(bucket) ~= "table" or bucket.schema ~= MonsSave.LEGACY_V3_SCHEMA then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 mons bucket schema is invalid", {})
+  end
+  assert(type(bucket) == "table", "legacy v3 migration requires its declared schema")
+  for key in pairs(bucket) do
+    if key ~= "schema" and key ~= "rng" and key ~= "party" and key ~= "boxes" then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 mons bucket has an unknown field", { field = key })
+    end
+  end
+  local party = bucket.party
+  if type(party) ~= "table" or type(party.mons) ~= "table" then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 party snapshot is invalid", {})
+  end
+  if party.max ~= nil and party.max ~= Party.MAX then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 party snapshot is invalid", {})
+  end
+  for key in pairs(party) do
+    if key ~= "max" and key ~= "mons" then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 party has an unknown field", {})
+    end
+  end
+  local count = 0
+  for key, mon in pairs(party.mons) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > Party.MAX or type(mon) ~= "table" then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 party mon array is invalid", {})
+    end
+    count = math.max(count, key)
+  end
+  for index = 1, count do
+    if party.mons[index] == nil then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy v3 party is sparse", {})
+    end
+  end
+  local migrated = copyValue(bucket)
+  migrated.schema = MonsSave.SCHEMA
+  local rows = {}
+  for index = 1, count do
+    rows[index] = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+  end
+  migrated.party.aprijuiceBySlot = rows
   return migrated
 end
 

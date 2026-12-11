@@ -303,6 +303,15 @@ function HgssMonService:partyRevision()
   return self._party:revision()
 end
 
+-- The detached Aprijuice custody row of one occupied party slot. Rows
+-- belong to party custody, never to the mon record, so this read goes
+-- through the party owner rather than the borrowed record.
+---@param slot0 integer
+---@return table<string, integer>
+function HgssMonService:partyAprijuice(slot0)
+  return self._party:aprijuice(slot0)
+end
+
 ---@param slot0 integer
 ---@return table<string, unknown>
 function HgssMonService:partyMon(slot0)
@@ -520,7 +529,7 @@ end
 ---@field isCurrent fun(): boolean
 ---@field publish fun()
 ---@param expectedRevision integer
----@param updates { slot: integer, mon: table<string, unknown> }[]
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
 ---@param appends table<string, unknown>[]
 ---@return PartyPreparation|nil, string|nil
 function HgssMonService:preparePartyBatch(expectedRevision, updates, appends)
@@ -533,7 +542,8 @@ function HgssMonService:preparePartyBatch(expectedRevision, updates, appends)
   local checked = {}
   for _, update in ipairs(updates) do
     assert(type(update) == "table", "party preparation updates must be records")
-    checked[#checked + 1] = { slot = update.slot, mon = self:_checked(update.mon) }
+    local staged = { slot = update.slot, mon = self:_checked(update.mon), aprijuice = update.aprijuice }
+    checked[#checked + 1] = staged
   end
   local catches = {}
   for _, mon in ipairs(appends) do
@@ -561,6 +571,9 @@ end
 function HgssMonService:preparePcChanges(expected, changes)
   assert(type(expected) == "table", "PC preparation requires both expected revisions")
   assert(type(changes) == "table", "PC preparation requires a change record")
+  if (changes.party ~= nil) ~= (changes.partyAprijuice ~= nil) then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "a full party roster requires explicit parallel custody rows", {})
+  end
   if expected.partyRevision ~= self._party:revision() or expected.boxRevision ~= self._boxes:revision() then
     return nil, "stale"
   end
@@ -584,7 +597,7 @@ function HgssMonService:preparePcChanges(expected, changes)
     for index, mon in ipairs(changes.party) do
       checked[index] = self:_checked(mon)
     end
-    partyCandidate = self._party:withRoster(checked)
+    partyCandidate = self._party:withRoster(checked, changes.partyAprijuice)
   end
   local boxUpdates = {}
   for _, update in ipairs(changes.boxUpdates or {}) do
@@ -650,7 +663,7 @@ function HgssMonService:preparePcChanges(expected, changes)
 end
 
 ---@param expectedRevision integer
----@param updates { slot: integer, mon: table<string, unknown> }[]
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
 ---@return PartyPreparation|nil, string|nil
 function HgssMonService:preparePartyChanges(expectedRevision, updates)
   return self:preparePartyBatch(expectedRevision, updates, {})
@@ -912,7 +925,9 @@ function HgssMonService:exchangePartyMon(slot0, mon)
     assert(type(stats) == "table", "mon service stats is the game-stats owner")
     statsPrep = stats:prepareChanges({ observations = statsObservations })
   end
-  local partyPrep, stale = self:preparePartyChanges(self._party:revision(), { { slot = slot0, mon = admitted } })
+  local partyPrep, stale = self:preparePartyChanges(self._party:revision(), {
+    { slot = slot0, mon = admitted, aprijuice = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+  })
   if partyPrep == nil then
     assert(stale == "stale", "party preparation reports its staleness")
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "party changed during the NPC exchange", { slot = slot0 })

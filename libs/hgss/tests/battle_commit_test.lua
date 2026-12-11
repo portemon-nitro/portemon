@@ -351,4 +351,73 @@ function T.full_party_capture_with_default_box_names_spills_to_first_empty_slot(
   )
 end
 
+-- Battle publication preserves each occupant row through ordinary updates
+-- and spillover, while a fresh capture appended to the party starts at
+-- zero and a capture spilled to a box carries no row at all.
+function T.battle_updates_and_capture_spillover_preserve_custody_rows()
+  local Committer = requirePresent(COMMITTER_MODULE, "capture overflow staging")
+  local owner = newFullPartyOwner()
+  Assert.isTrue(
+    type(owner.partyAprijuice) == "function",
+    "party juice rows are missing: HgssMonService.partyAprijuice(slot0) must return the occupied slot row"
+  )
+  local rows = {}
+  local seeding = {}
+  for slot0 = 0, 5 do
+    rows[#rows + 1] = {
+      power = 10 + slot0,
+      stamina = -10 - slot0,
+      skill = slot0,
+      jump = slot0 * 2,
+      speed = -slot0,
+    }
+    seeding[#seeding + 1] = { slot = slot0, mon = owner:partyMon(slot0), aprijuice = rows[#rows] }
+  end
+  local seedPrep = assert(owner:preparePartyBatch(owner:partyRevision(), seeding, {}))
+  seedPrep.publish()
+
+  local damaged = owner:partyMon(0)
+  damaged.condition.currentHp = math.max(1, damaged.condition.currentHp - 1)
+  local evolved = owner:partyMon(1)
+  evolved.nickname = "EVOLVED"
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xB0000010, catalog)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local prepared = Committer.prepare({
+    outcome = { id = "outcome-row-custody", result = "capture" },
+    partyOwner = owner,
+    partyUpdates = { { slot = 0, mon = damaged }, { slot = 1, mon = evolved } },
+    captures = { { captureId = "row-custody-1", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the spillover commit publishes")
+  Assert.equal(receipt.placements[1].destination, "box", "a full party spills the capture")
+  for slot0 = 0, 5 do
+    Assert.deepEqual(owner:partyAprijuice(slot0), rows[slot0 + 1], "slot " .. slot0 .. " keeps its row")
+  end
+  Assert.equal(owner:partyMon(1).nickname, "EVOLVED", "the same-occupant update lands")
+
+  local openParty = newPartyOwner()
+  local keeper = { power = 61, stamina = 62, skill = 63, jump = 64, speed = 65 }
+  local openSeed = assert(openParty:preparePartyBatch(openParty:partyRevision(), {
+    { slot = 0, mon = openParty:partyMon(0), aprijuice = keeper },
+  }, {}))
+  openSeed.publish()
+  local fresh = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  local appendPrepared = Committer.prepare({
+    outcome = { id = "outcome-row-append", result = "capture" },
+    partyOwner = openParty,
+    partyUpdates = {},
+    captures = { { captureId = "row-append-1", success = true, mon = fresh } },
+  })
+  local appendReceipt = Committer.commit(appendPrepared)
+  Assert.isTrue(appendReceipt.committed, "the appended capture commits")
+  Assert.deepEqual(openParty:partyAprijuice(0), keeper, "the resident keeps its row")
+  Assert.deepEqual(
+    openParty:partyAprijuice(1),
+    { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    "a fresh party capture starts at zero"
+  )
+end
+
 return { tests = T }

@@ -99,6 +99,7 @@ function T.tests.one_daily_observation_samples_the_apricorn_day_and_clears_forwa
     processDate = function()
       return { weekday = 0, dayOrdinal = 1 }
     end,
+    ageAprijuiceDays = function() end,
   }
 
   FieldRuntime._load = function() end
