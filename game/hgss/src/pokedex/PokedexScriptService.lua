@@ -166,13 +166,13 @@ function PokedexScriptService:nationalAction(action)
   error("unreachable", 0)
 end
 
--- Counts caught alphabet letters only: variants 26 and 27 never
--- substitute for missing ordinary letters.
+-- Counts every caught Unown form: all twenty-six letters plus both
+-- punctuation forms. The alphabet predicate below stays letters-only.
 ---@return integer
 function PokedexScriptService:caughtUnownCount()
   local count = 0
   for _, id in ipairs(self._dex:caughtVariants("UNOWN")) do
-    if id >= 0 and id <= 25 then
+    if id >= 0 and id <= 27 then
       count = count + 1
     end
   end

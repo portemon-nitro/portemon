@@ -6,6 +6,7 @@
 -- Disposal cancels owned field work exactly once and never releases
 -- borrowed collaborators. Game-side leaf: never imports producer code.
 
+local AlphRules = require("libs.hgss.src.field.AlphRules")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
@@ -96,6 +97,18 @@ local PartyMenuComposition = {}
 local function checkFieldMove(contextSources, request)
   assert(type(request) == "table", "field checks need a request record")
   local context = FieldMoveContext.capture(assert(contextSources, "field checks need live sources")())
+  if request.item == "WATER_STONE" then
+    -- The Water Stone is an evolution stone everywhere except the exact
+    -- Alph chamber spot, where its use opens the secret room instead.
+    local reaction = AlphRules.hiddenReaction(
+      context.mapSymbol --[[@as string]],
+      context.localX --[[@as integer]],
+      context.localZ --[[@as integer]],
+      context.facing --[[@as string]],
+      "water_stone"
+    )
+    return { kind = reaction ~= nil and "ok" or "not_here" }
+  end
   if request.item ~= nil then
     return FieldMovePolicy.checkKeyItem(request.item, context)
   end

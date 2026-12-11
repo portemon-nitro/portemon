@@ -62,7 +62,7 @@ local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 local VanillaMartStock = require("game.hgss.src.mart.VanillaMartStock")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
-local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
+local AlphRules = require("libs.hgss.src.field.AlphRules")
 local FieldSession = require("libs.hgss.src.field.FieldSession")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
 local FieldScriptPropAnimations = require("libs.hgss.src.field.FieldScriptPropAnimations")
@@ -5717,6 +5717,27 @@ function FieldRuntime:radioMusicIs(effect)
   return self:_currentRadioEffect() == effect
 end
 
+-- The Alph encounter facts for one map: the four puzzle flags and the
+-- caught Unown forms read live, resolved through the source map rules.
+-- Off the gated maps there are no facts and attempts carry no Alph state.
+---@param mapSymbol string
+---@return table<string, unknown>? facts for the encounter attempt, or nil
+function FieldRuntime:_alphEncounterFacts(mapSymbol)
+  local dex = self.dexKnowledge
+  local events = self.eventState
+  if dex == nil or events == nil then
+    return nil
+  end
+  local flagsByName = FieldScriptSymbols.flagsByName
+  local flags = {
+    events:isFlagSet(assert(flagsByName.FLAG_SYS_ALPH_PUZZLE_KABUTO, "the Kabuto puzzle flag identity")),
+    events:isFlagSet(assert(flagsByName.FLAG_SYS_ALPH_PUZZLE_AERODACTYL, "the Aerodactyl puzzle flag identity")),
+    events:isFlagSet(assert(flagsByName.FLAG_SYS_ALPH_PUZZLE_OMANYTE, "the Omanyte puzzle flag identity")),
+    events:isFlagSet(assert(flagsByName.FLAG_SYS_ALPH_PUZZLE_HO_OH, "the Ho-Oh puzzle flag identity")),
+  }
+  return AlphRules.encounterFacts(mapSymbol, flags, dex:caughtVariants("UNOWN"))
+end
+
 -- Whether the committed step swarms: the outbreak-active flag stays with
 -- the encounter owner while the outbreak identity is the shared companion
 -- seed resolved through the same lookup the broadcast announces, so field
@@ -6007,6 +6028,7 @@ function FieldRuntime:_consumeCommittedStep()
   local modifiers = {
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
+    alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]]),
     locomotion = self:_stepLocomotion(),
     veryTallGrass = arrival ~= nil and MetatileBehavior.isVeryTallGrass(arrival) or false,
     facing = self.player.facing,
@@ -6181,6 +6203,7 @@ function FieldRuntime:attemptSweetScentEncounter()
     sweetScent = true,
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
+    alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]]),
     roamerMapId = map.mapId,
   })
 end
@@ -6831,6 +6854,41 @@ function FieldRuntime:_admitFieldAction(actionId, request)
     local itemKey = assert(request and request.item, "direct item admission names its item")
     return self:useFieldItem(itemKey)
   end
+  if actionId == "pokemon.field_move" and type(request) == "table" and request.move == "water_stone" then
+    -- The Water Stone chamber use never reaches the field-move queue: the
+    -- source checks the spot before any party picker opens, spends no
+    -- stone, and jumps straight to the chamber reaction script with the
+    -- item identity in the first special variable.
+    local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
+    local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
+    local context = FieldMoveContext.capture(self:_menuFieldSources()())
+    local reaction = AlphRules.hiddenReaction(
+      context.mapSymbol --[[@as string]],
+      context.localX --[[@as integer]],
+      context.localZ --[[@as integer]],
+      context.facing --[[@as string]],
+      "water_stone"
+    )
+    if reaction == nil then
+      error("pokemon.field_move admission refused: water_stone chamber", 0)
+    end
+    local session = assert(self.session, "field admission requires the field session")
+    local client = assert(self.scripts and self.scripts.client, "field admission requires the script client")
+    local worldState = assert(self.scripts.worldState, "direct item use writes its script arguments")
+    local bag = assert(self.bagService, "chamber item use requires the bag service")
+    worldState:setVar(
+      0x8000,
+      assert(bag:catalog():item("WATER_STONE").nativeId, "the Water Stone names its native identity")
+    )
+    for id = 0x8001, 0x8003 do
+      worldState:setVar(id, 0)
+    end
+    local started = client:startApplicationScript(reaction.scriptId, session.tick + 1)
+    if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
+      error("pokemon.field_move admission scheduling failed without a foreground claim", 0)
+    end
+    return started
+  end
   assert(actionId == "pokemon.field_move", "unknown field action " .. tostring(actionId))
   local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
   local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
@@ -6910,10 +6968,16 @@ function FieldRuntime:_admitFieldAction(actionId, request)
   })[flowRequest.move]
   if flowRequest.move == "flash" then
     if context.alphFlashSpot then
-      local currentMap = session.currentMap or self.runtimeMap
-      local fieldData = assert(currentMap and currentMap.fieldData, "the current map carries field data")
-      local scriptBankId = assert(fieldData.scriptBankId, "the Alph Flash route needs the current map script bank")
-      menuScript = ScriptIdentity.formatVanilla(scriptBankId, 3)
+      -- The chamber spot runs its exact reaction script (the shake that
+      -- opens the secret room), never the ordinary cave illumination.
+      local reaction = AlphRules.hiddenReaction(
+        context.mapSymbol --[[@as string]],
+        context.localX --[[@as integer]],
+        context.localZ --[[@as integer]],
+        context.facing --[[@as string]],
+        "flash"
+      )
+      menuScript = assert(reaction, "the Alph Flash spot names its chamber reaction").scriptId
     else
       menuScript = "common.menu_flash"
     end
@@ -6947,6 +7011,32 @@ function FieldRuntime:_admitFieldAction(actionId, request)
     return reply
   end
   if flowRequest.move == "escape_rope" then
+    -- At the northeast chamber spot the Rope opens the secret room instead
+    -- of escaping, and the source spends no rope on that branch.
+    local reaction = AlphRules.hiddenReaction(
+      context.mapSymbol --[[@as string]],
+      context.localX --[[@as integer]],
+      context.localZ --[[@as integer]],
+      context.facing --[[@as string]],
+      "escape_rope"
+    )
+    if reaction ~= nil then
+      fieldMoves:discardPending()
+      local worldState = assert(self.scripts.worldState, "chamber item use writes its script arguments")
+      local bag = assert(self.bagService, "chamber item use requires the bag service")
+      worldState:setVar(
+        0x8000,
+        assert(bag:catalog():item("ESCAPE_ROPE").nativeId, "the Escape Rope names its native identity")
+      )
+      for id = 0x8001, 0x8003 do
+        worldState:setVar(id, 0)
+      end
+      local started = client:startApplicationScript(reaction.scriptId, session.tick + 1)
+      if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
+        error("pokemon.field_move admission scheduling failed without a foreground claim", 0)
+      end
+      return started
+    end
     -- The Rope is spent as the bag closes, before the return animation.
     assert(self.bagService:take("ESCAPE_ROPE", 1), "the Escape Rope use requires the item in the bag")
   end

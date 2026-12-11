@@ -23,6 +23,7 @@
 -- origin record: without one generation records the lookup identity with
 -- fixed neutral values. Pure domain module: no love dependency.
 
+local AlphRules = require("libs.hgss.src.field.AlphRules")
 local EncounterSelection = require("libs.hgss.src.encounters.EncounterSelection")
 local Errors = require("libs.errors.src.Errors")
 local HgssEncounterRate = require("libs.hgss.src.encounters.HgssEncounterRate")
@@ -344,6 +345,60 @@ local function checkModifiers(modifiers)
       }
     )
   end
+  -- The Alph facts behind gated maps and Unown form choice: puzzle flags
+  -- in source order and the caught-form set keyed by native form id.
+  local alph = modifiers.alph
+  if alph ~= nil then
+    if type(alph) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts must be a record", {})
+    end
+    assert(type(alph) == "table", "Alph checks read the Alph record")
+    for _, key in ipairs({ "gated", "sinjoh" }) do
+      if alph[key] ~= nil and alph[key] ~= true and alph[key] ~= false then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph " .. key .. " state must be a boolean", {})
+      end
+    end
+    if type(alph.flags) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts require the puzzle flags", {})
+    end
+    assert(type(alph.flags) == "table", "Alph checks read the puzzle flags")
+    for index = 1, 4 do
+      if alph.flags[index] ~= true and alph.flags[index] ~= false then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph puzzle flags must be booleans", {})
+      end
+    end
+    if type(alph.caught) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph facts require the caught forms", {})
+    end
+    assert(type(alph.caught) == "table", "Alph checks read the caught forms")
+    for form, caught in pairs(alph.caught) do
+      if type(form) ~= "number" or form % 1 ~= 0 or form < 0 or form > 27 or (caught ~= true and caught ~= false) then
+        Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter Alph caught forms key native ids to booleans", {})
+      end
+    end
+  end
+end
+
+-- Assigns the chosen Unown form after generation, matching the native
+-- order in addGeneratedMonToBattleSetupParty: held item first, form second.
+-- Maps without Alph facts keep the generated form untouched and draw nothing.
+---@param mon table<string, unknown>
+---@param species string
+---@param modifiers table<string, unknown>
+---@param stream table<string, unknown>
+local function applyAlphForm(mon, species, modifiers, stream)
+  if species ~= "UNOWN" or type(modifiers.alph) ~= "table" then
+    return
+  end
+  local alph = modifiers.alph --[[@as table<string, unknown>]]
+  local flags = alph.flags --[[@as table<integer, boolean>]]
+  local pool = AlphRules.availableForms(flags, { sinjoh = alph.sinjoh == true })
+  local form =
+    AlphRules.chooseForm(pool, alph.caught --[[@as table<integer, boolean>]], modifiers.radio == "unown", stream)
+  if form == nil then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "Unown generation has no available Alph form", {})
+  end
+  mon.form = form
 end
 
 ---@param lead unknown
@@ -776,6 +831,23 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   assert(type(modifiers) == "table", "table attempts read the modifier record")
   local method = context.method
   assert(type(method) == "string", "table attempts read the encounter method")
+  -- The Alph gate stands before any encounter draw: on a gated map with no
+  -- unlocked form, step and Sweet Scent checks generate nothing (the
+  -- native CanGenerateStepEncounter refusal). Other methods never gate.
+  local alph = modifiers.alph
+  if
+    type(alph) == "table"
+    and alph.gated == true
+    and (method == "grass" or method == "surf")
+    and (context.movement == "step" or modifiers.sweetScent == true)
+  then
+    local facts = alph --[[@as table<string, unknown>]]
+    local pool =
+      AlphRules.availableForms(facts.flags --[[@as table<integer, boolean>]], { sinjoh = facts.sinjoh == true })
+    if #pool == 0 then
+      return self:_miss(context, attemptId, "alph_gate")
+    end
+  end
   local missReason, slots = self:_stageTileOpportunity(context, stream, method)
   if missReason ~= nil then
     return self:_miss(context, attemptId, missReason)
@@ -892,6 +964,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
+  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
@@ -942,6 +1015,7 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
+  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 

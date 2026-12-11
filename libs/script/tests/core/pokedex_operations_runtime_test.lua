@@ -259,7 +259,7 @@ function T.form_detection_enables_only_its_owner_flag()
   Assert.isFalse(world.owner:hasPokedex(), "form detection grants no dex ownership")
 end
 
-function T.unown_alphabet_counts_caught_letters_only()
+function T.unown_count_covers_every_caught_form_but_the_alphabet_check_stays_letters_only()
   local world = openWorld(0xC009)
   local run = runWith(world)
   for _, variant in ipairs({ 0, 5, 26, 27 }) do
@@ -272,7 +272,7 @@ function T.unown_alphabet_counts_caught_letters_only()
     Runtime.executeNode({ op = "caught_unown_count", result = var("VAR_COUNT") }, run),
     Runtime.OUTCOME_CONTINUE
   )
-  Assert.equal(run.services.world.vars.VAR_COUNT, 2, "the count ignores the two non-alphabet variants")
+  Assert.equal(run.services.world.vars.VAR_COUNT, 4, "the count covers the letters and both punctuation forms")
   Assert.equal(
     Runtime.executeNode({ op = "caught_all_unown_letters", result = var("VAR_ALL") }, run),
     Runtime.OUTCOME_YIELD_TICK,
@@ -287,9 +287,24 @@ function T.unown_alphabet_counts_caught_letters_only()
     world.owner:prepareChanges({ observations = { { kind = "caught", specimen = descriptor } } }):publish()
   end
   Runtime.executeNode({ op = "caught_unown_count", result = var("VAR_COUNT") }, run)
-  Assert.equal(run.services.world.vars.VAR_COUNT, 26, "the count reaches all twenty-six letters")
+  Assert.equal(run.services.world.vars.VAR_COUNT, 28, "the count reaches every caught form")
   Runtime.executeNode({ op = "caught_all_unown_letters", result = var("VAR_ALL") }, run)
   Assert.equal(run.services.world.vars.VAR_ALL, 1, "the full alphabet passes")
+end
+
+function T.punctuation_alone_never_completes_the_alphabet_check()
+  local world = openWorld(0xC01A)
+  local run = runWith(world)
+  for _, variant in ipairs({ 26, 27 }) do
+    local descriptor = world.owner:describe(
+      PokedexDexFixture.makeMon(world.monCatalog, { species = "UNOWN", form = variant, personality = variant })
+    )
+    world.owner:prepareChanges({ observations = { { kind = "caught", specimen = descriptor } } }):publish()
+  end
+  Runtime.executeNode({ op = "caught_unown_count", result = var("VAR_COUNT") }, run)
+  Assert.equal(run.services.world.vars.VAR_COUNT, 2, "punctuation alone still counts as caught forms")
+  Runtime.executeNode({ op = "caught_all_unown_letters", result = var("VAR_ALL") }, run)
+  Assert.equal(run.services.world.vars.VAR_ALL, 0, "punctuation never substitutes for missing letters")
 end
 
 function T.synthetic_seen_and_query_execute_through_the_mon_service()
