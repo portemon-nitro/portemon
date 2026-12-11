@@ -5063,8 +5063,9 @@ function FieldRuntime:_staticWildKit()
 end
 
 ---@param payload table<string, unknown> wild launch payload naming its species and level
+---@param applyLead boolean? thread generation lead facts (scripted singles only; tutorial lessons mint lead-free)
 ---@return table<string, unknown>? full foe record, nil when uncomposable
-function FieldRuntime:_materializeDescriptorFoe(payload)
+function FieldRuntime:_materializeDescriptorFoe(payload, applyLead)
   if type(payload.level) ~= "number" then
     return nil
   end
@@ -5089,7 +5090,7 @@ function FieldRuntime:_materializeDescriptorFoe(payload)
   -- presentation choices.
   local args = payload.args
   local forcedShiny = type(args) == "table" and args[1] == 1
-  return factory:createStatic(species, payload.level --[[@as integer]], stream, {
+  local options = {
     profile = profile,
     ball = "POKE_BALL",
     location = met.location,
@@ -5097,7 +5098,24 @@ function FieldRuntime:_materializeDescriptorFoe(payload)
     date = met.date,
     forcedShiny = forcedShiny,
     fateful = payload.fateful == true,
-  })
+  }
+  -- Scripted singles generate through the native single-wild path,
+  -- which reads the slot-0 lead: a synchronizing, charming, or
+  -- compound-eyes lead shapes the foe exactly like a table encounter.
+  -- Egg leads arrive with no ability, matching the native state init.
+  if applyLead ~= false then
+    local leadFacts = self:_encounterLeadFacts()
+    if leadFacts.leadAbility == "synchronize" then
+      options.leadAbility = "synchronize"
+      options.leadNature = leadFacts.leadNature
+    elseif leadFacts.leadAbility == "cute_charm" then
+      options.leadAbility = "cute_charm"
+      options.leadGender = leadFacts.leadGender
+    elseif leadFacts.leadAbility == "compoundeyes" then
+      options.leadAbility = "compoundeyes"
+    end
+  end
+  return factory:createStatic(species, payload.level --[[@as integer]], stream, options)
 end
 
 -- Materializes one catching-tutorial lesson mon like a scripted static
@@ -5106,8 +5124,10 @@ end
 ---@param descriptor { species: string, level: integer } fixed lesson content
 ---@return table<string, unknown> full lesson record
 function FieldRuntime:_materializeLessonMon(descriptor)
-  local mon =
-    assert(self:_materializeDescriptorFoe(descriptor), "tutorial lessons materialize through the composed wild factory")
+  local mon = assert(
+    self:_materializeDescriptorFoe(descriptor, false),
+    "tutorial lessons materialize through the composed wild factory"
+  )
   local worldRng = self.scripts.worldState.rng
   local origin = mon.origin --[[@as table<string, unknown>]]
   repeat
@@ -5461,8 +5481,9 @@ function FieldRuntime:_relocateRoamersAfterBattle(launch, receipt)
 end
 
 -- Materializes one native roamer's identity through the ordinary static
--- creation owner: the source generates a fresh identity, individual values and
--- held item on the one world stream, exactly like a scripted static encounter.
+-- creation owner: the source mints roamers with a plain creation call
+-- (field_roamer.c Save_CreateRoamerByID), so no lead ability ever shapes
+-- them; identity, individual values, and held item draw on the world stream.
 ---@param fact { species: string, level: integer }
 ---@return table<string, unknown>? the created mon, nil when uncomposable
 function FieldRuntime:_materializeNativeRoamer(fact)

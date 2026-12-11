@@ -516,6 +516,25 @@ function HgssEncounterService:_miss(context, attemptId, reason)
   }
 end
 
+-- Carries the generation-relevant lead facts (synchronize nature,
+-- cute-charm gender, compound-eyes held odds) onto one wild options
+-- record. Every other lead ability stages nothing at generation, and
+-- an egg lead arrives with none, matching the native state init.
+---@param options table<string, unknown>
+---@param modifiers table<string, unknown>
+local function applyLeadGenerationOptions(options, modifiers)
+  local leadAbility = modifiers.leadAbility
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+end
+
 ---@param self HgssEncounterService
 ---@param context table<string, unknown>
 ---@param stream table<string, unknown>
@@ -530,6 +549,7 @@ function HgssEncounterService:_attemptStatic(context, stream, attemptId)
   end
   assert(type(scripted) == "table", "static attempts read the static record")
   local options = self:_wildOptions(context, attemptId)
+  applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:createStatic(scripted.species, scripted.level, stream, options)
   local encounter = {
     id = attemptId,
@@ -870,15 +890,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
     end
   end
   local options = self:_wildOptions(context, attemptId)
-  if leadAbility == "synchronize" then
-    options.leadAbility = "synchronize"
-    options.leadNature = modifiers.leadNature
-  elseif leadAbility == "compoundeyes" then
-    options.leadAbility = "compoundeyes"
-  elseif leadAbility == "cute_charm" then
-    options.leadAbility = "cute_charm"
-    options.leadGender = modifiers.leadGender
-  end
+  applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
@@ -928,15 +940,7 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
     end
   end
   local options = self:_wildOptions(context, attemptId)
-  if leadAbility == "synchronize" then
-    options.leadAbility = "synchronize"
-    options.leadNature = modifiers.leadNature
-  elseif leadAbility == "compoundeyes" then
-    options.leadAbility = "compoundeyes"
-  elseif leadAbility == "cute_charm" then
-    options.leadAbility = "cute_charm"
-    options.leadGender = modifiers.leadGender
-  end
+  applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
   return self:_prepare(mon, context, attemptId, "triggered")
 end

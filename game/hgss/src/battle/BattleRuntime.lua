@@ -55,6 +55,7 @@ local HgssTrainerFactory = require("libs.hgss.src.battle.HgssTrainerFactory")
 local Friendship = require("libs.mons.src.gen4.Friendship")
 local GameStats = require("libs.hgss.src.mons.GameStats")
 local HgssBattleRewards = require("libs.hgss.src.battle.HgssBattleRewards")
+local BattleRng = require("libs.battle.src.gen4.BattleRng")
 local HgssOpponentControllers = require("libs.hgss.src.battle.HgssOpponentControllers")
 local PhoneRewards = require("game.hgss.src.pokegear.PhoneRewards")
 local PlayerData = require("libs.hgss.src.save.PlayerData")
@@ -2649,6 +2650,92 @@ function BattleRuntime:_commitRewards(result)
   return {}
 end
 
+-- End-of-battle item generation (BtlCmd_GenerateEndOfBattleItem, run
+-- by the BattleWin subscript): on a won wild or trainer battle the
+-- whole final party rolls pickup and honey-gather settlements, drawn
+-- from the battle stream at its terminal position exactly as the
+-- native command draws them mid-battle. Settlements ride the staged
+-- party updates: sent-out mons mutate their writeback record, benched
+-- mons gain a held-item-only update copied from the live party.
+-- Capture, flee, draw, loss, tutorial, and frontier outcomes never
+-- roll. The plan is computed inside the exactly-once commit
+-- preparation, so a failed preparation settles nothing.
+---@param updates table<integer, table<string, unknown>> staged party updates
+---@param result string outcome word the commit carries
+---@return table<integer, table<string, unknown>> updates carrying the settlements
+function BattleRuntime:_settleEndOfBattleItems(updates, result)
+  if result ~= "win" then
+    return updates
+  end
+  local kind = self._request.kind
+  if kind ~= "wild" and kind ~= "trainer" then
+    return updates
+  end
+  local party = self._party
+  if party == nil or self._session == nil then
+    return updates
+  end
+  local owner = party --[[@as table<string, unknown>]]
+  assert(type(owner.partyCount) == "function", "end-of-battle items read the live party count")
+  assert(type(owner.partyMon) == "function", "end-of-battle items read the live party")
+  local count = owner.partyCount(owner)
+  assert(type(count) == "number" and count % 1 == 0 and count >= 0, "end-of-battle items read a party count")
+  if count == 0 then
+    return updates
+  end
+  local finalBySlot = {}
+  for _, update in ipairs(updates) do
+    finalBySlot[
+      update.slot --[[@as integer]]
+    ] = update.mon
+  end
+  local facts = {}
+  for slot0 = 0, count - 1 do
+    local record = finalBySlot[slot0] or owner.partyMon(owner, slot0)
+    assert(type(record) == "table", "end-of-battle items read every final party record")
+    facts[#facts + 1] = {
+      slot = slot0,
+      level = self:_combatantLevel(record),
+      ability = record.ability,
+      heldItem = record.heldItem,
+      isEgg = record.isEgg == true,
+    }
+  end
+  local session = self._session --[[@as table<string, unknown>]]
+  assert(type(session.capture) == "function", "end-of-battle items read the terminal battle stream")
+  local snapshot = session.capture(session)
+  assert(type(snapshot) == "table" and type(snapshot.rng) == "table", "the battle stream position rides the snapshot")
+  local rng = BattleRng.restore(snapshot.rng --[[@as table<string, unknown>]])
+  local function drawEndOfBattleItem(label)
+    return rng:nextU16(label, { kind = "end_of_battle_item" })
+  end
+  local settlements = HgssBattleRewards.planEndOfBattleItems({
+    party = facts,
+    draw = drawEndOfBattleItem,
+  })
+  if #settlements == 0 then
+    return updates
+  end
+  for _, settlement in ipairs(settlements) do
+    local slot0 = settlement.slot --[[@as integer]]
+    local target = finalBySlot[slot0]
+    if target ~= nil then
+      target.heldItem = settlement.item
+    else
+      local record = copyValue(owner.partyMon(owner, slot0))
+      assert(type(record) == "table", "a benched settlement copies its live party record")
+      record.heldItem = settlement.item
+      updates[#updates + 1] = { slot = slot0, mon = record }
+    end
+  end
+  table.sort(updates, function(left, right)
+    local leftSlot = left.slot --[[@as integer]]
+    local rightSlot = right.slot --[[@as integer]]
+    return leftSlot < rightSlot
+  end)
+  return updates
+end
+
 ---@param result string outcome word the commit carries
 ---@param rewards table<string, unknown> planned reward carrying its amount
 ---@return integer signed money delta, zero when nothing moves
@@ -2818,7 +2905,7 @@ function BattleRuntime:_prepareCommit()
     self._stagedCaptures = {}
     return HgssBattleCommitter.prepare({ outcome = { id = self._request.id, result = result }, rewards = {} })
   end
-  local updates = self:_partyUpdates()
+  local updates = self:_settleEndOfBattleItems(self:_partyUpdates(), result)
   local captures = self:_commitCaptures()
   self._stagedCaptures = captures
   local rewards = self._terminalRewards or self:_commitRewards(result)

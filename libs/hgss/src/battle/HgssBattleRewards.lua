@@ -179,6 +179,137 @@ function HgssBattleRewards.planLoss(args)
   }
 end
 
+-- End-of-battle item generation (battle_command.c
+-- BtlCmd_GenerateEndOfBattleItem, run by subscript_0004_BattleWin):
+-- the whole party is walked in slot order, fainted included, and every
+-- mon holding nothing rolls for its ability. Pickup gates on one draw
+-- in ten, then a percent draw walks the level-shifted weight bands;
+-- Honey Gather rolls once against a chance climbing five points per
+-- ten levels. Eggs, holders, and other abilities draw nothing. The
+-- caller supplies the raw draw stream (one unsigned value per call,
+-- reduced here exactly as the native command reduces its rolls) and
+-- the settlements it returns are applied to the party held items by
+-- the owning writeback. Plans are detached records.
+local PICKUP_COMMON = {
+  "POTION",
+  "ANTIDOTE",
+  "SUPER_POTION",
+  "GREAT_BALL",
+  "REPEL",
+  "ESCAPE_ROPE",
+  "FULL_HEAL",
+  "HYPER_POTION",
+  "ULTRA_BALL",
+  "REVIVE",
+  "RARE_CANDY",
+  "SUN_STONE",
+  "MOON_STONE",
+  "HEART_SCALE",
+  "FULL_RESTORE",
+  "MAX_REVIVE",
+  "PP_UP",
+  "MAX_ELIXIR",
+}
+local PICKUP_RARE = {
+  "HYPER_POTION",
+  "NUGGET",
+  "KINGS_ROCK",
+  "FULL_RESTORE",
+  "ETHER",
+  "IRON_BALL",
+  "TM56",
+  "ELIXIR",
+  "TM86",
+  "LEFTOVERS",
+  "TM26",
+}
+local PICKUP_WEIGHTS = { 30, 40, 50, 60, 70, 80, 90, 94, 98 }
+local HONEY_GATHER_CHANCE = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50 }
+
+---@param mon unknown
+---@param index integer party index in caller order
+---@return { slot: integer, level: integer, ability: string?, heldItem: string, isEgg: boolean }
+local function checkEndOfBattleMon(mon, index)
+  if type(mon) ~= "table" then
+    error("end-of-battle planning requires party mon " .. index .. " as a record", 0)
+  end
+  local slot = mon.slot
+  if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 0 or slot > 5 then
+    error("end-of-battle planning requires party mon " .. index .. " to name a slot in 0..5", 0)
+  end
+  local level = mon.level
+  if type(level) ~= "number" or level % 1 ~= 0 or level < 1 or level > 100 then
+    error("end-of-battle planning requires party mon " .. index .. " to carry a level in 1..100", 0)
+  end
+  local ability = mon.ability
+  if ability ~= nil and type(ability) ~= "string" then
+    error("end-of-battle planning requires party mon " .. index .. " ability as a key", 0)
+  end
+  local heldItem = mon.heldItem
+  if heldItem ~= nil and type(heldItem) ~= "string" then
+    error("end-of-battle planning requires party mon " .. index .. " held item as a key", 0)
+  end
+  if mon.isEgg ~= nil and mon.isEgg ~= true and mon.isEgg ~= false then
+    error("end-of-battle planning requires party mon " .. index .. " egg state as a flag", 0)
+  end
+  return {
+    slot = slot,
+    level = level,
+    ability = ability,
+    heldItem = heldItem or "NONE",
+    isEgg = mon.isEgg == true,
+  }
+end
+
+-- Plans the silent held-item settlements of one won battle: pickup and
+-- honey-gather rolls over the final party facts, in party order.
+---@param args { party: table<integer, table<string, unknown>>, draw: fun(label: string): integer }
+---@return { slot: integer, item: string }[] settlements in party order
+function HgssBattleRewards.planEndOfBattleItems(args)
+  if type(args) ~= "table" then
+    error("end-of-battle planning requires an argument record", 0)
+  end
+  if type(args.party) ~= "table" then
+    error("end-of-battle planning requires the final party facts", 0)
+  end
+  if type(args.draw) ~= "function" then
+    error("end-of-battle planning requires its draw source", 0)
+  end
+  local draw = args.draw
+  local settlements = {}
+  for index, mon in ipairs(args.party) do
+    local facts = checkEndOfBattleMon(mon, index)
+    if not facts.isEgg and facts.heldItem == "NONE" then
+      if facts.ability == "PICKUP" then
+        if draw("pickup_gate") % 10 == 0 then
+          local roll = draw("pickup_item") % 100
+          local band = math.min(math.floor((facts.level - 1) / 10), 9)
+          local item = nil
+          for offset, weight in ipairs(PICKUP_WEIGHTS) do
+            if weight > roll then
+              item = PICKUP_COMMON[band + offset]
+              break
+            end
+          end
+          if item == nil then
+            -- Rolls 98 and 99 land past the final weight and read the
+            -- rare table at band+1 and band respectively.
+            item = PICKUP_RARE[band + (99 - roll) + 1]
+          end
+          assert(item ~= nil, "the pickup bands cover every roll")
+          settlements[#settlements + 1] = { slot = facts.slot, item = item }
+        end
+      elseif facts.ability == "HONEY_GATHER" then
+        local bracket = math.min(math.floor((facts.level - 1) / 10), 9)
+        if draw("honey_gather") % 100 < HONEY_GATHER_CHANCE[bracket + 1] then
+          settlements[#settlements + 1] = { slot = facts.slot, item = "HONEY" }
+        end
+      end
+    end
+  end
+  return settlements
+end
+
 -- Shapes caller-declared post-battle effects (friendship awards the mon
 -- owner applies, Pokerus spread state, held-item settlements) without
 -- inventing rates: every effect carries its explicit slot and amount, and

@@ -190,6 +190,110 @@ function T.blackout_caps_the_corrected_debit_to_money_on_hand()
   Assert.equal(overfull.amount, fullSet.amount, "a badge count past eight shares the eight-badge penalty")
 end
 
+-- End-of-battle item generation (BtlCmd_GenerateEndOfBattleItem): the
+-- whole party rolls in slot order. Pickup gates at ten percent, then a
+-- percent band picks from the level-shifted tables; Honey Gather rolls
+-- once per eligible mon against a chance that climbs with level.
+-- Eggs and item holders never draw.
+function T.end_of_battle_items_roll_pickup_and_honey_gather()
+  local Rewards = requirePresent(REWARDS_MODULE, "end-of-battle item planning")
+  Assert.isTrue(type(Rewards.planEndOfBattleItems) == "function", "end-of-battle items plan through one entry point")
+
+  local function queuedDraw(values)
+    local queue = {}
+    for _, value in ipairs(values) do
+      queue[#queue + 1] = value
+    end
+    local labels = {}
+    return function(label)
+      labels[#labels + 1] = label
+      local value = table.remove(queue, 1)
+      assert(value ~= nil, "the planner draws only the queued rolls")
+      return value
+    end,
+      labels,
+      queue
+  end
+
+  -- Level 1-10 band head: gate 20 passes (% 10 == 0), band 0 picks the
+  -- first common entry. A failed gate consumes no band draw.
+  local draw, labels, queue = queuedDraw({ 20, 0, 11 })
+  local plan = Rewards.planEndOfBattleItems({
+    party = {
+      { slot = 0, level = 1, ability = "PICKUP", heldItem = "NONE" },
+      { slot = 1, level = 5, ability = "PICKUP", heldItem = "NONE" },
+    },
+    draw = draw,
+  })
+  Assert.equal(#plan, 1, "only the gated pickup mon settles")
+  Assert.equal(plan[1].slot, 0, "the settlement names its party slot")
+  Assert.equal(plan[1].item, "POTION", "band zero at level one picks the first common entry")
+  Assert.equal(#queue, 0, "a failed gate draws no band roll")
+  Assert.deepEqual(
+    labels,
+    { "pickup_gate", "pickup_item", "pickup_gate" },
+    "pickup draws gate then band, in party order"
+  )
+
+  -- Level 100 band tail: band 29 still lands the first entry of the
+  -- shifted window (REVIVE), 97 the last common entry, and 98/99 fall
+  -- to the rare table at lvl+1 / lvl.
+  local function pickupAtLevel100(band)
+    local bandDraw = queuedDraw({ 0, band })
+    local settled = Rewards.planEndOfBattleItems({
+      party = { { slot = 2, level = 100, ability = "PICKUP", heldItem = "NONE" } },
+      draw = bandDraw,
+    })
+    Assert.equal(#settled, 1, "a passed gate always settles an item")
+    return settled[1]
+  end
+  Assert.equal(pickupAtLevel100(29).item, "REVIVE", "the shifted window starts at the tenth entry")
+  Assert.equal(pickupAtLevel100(97).item, "MAX_ELIXIR", "band 97 picks the final common entry")
+  Assert.equal(pickupAtLevel100(98).item, "TM26", "band 98 picks the rare table at lvl+1")
+  Assert.equal(pickupAtLevel100(99).item, "LEFTOVERS", "band 99 picks the rare table at lvl")
+
+  -- Level 11 sits in the second band: band 0 picks the second entry.
+  local draw11 = queuedDraw({ 0, 0 })
+  local plan11 = Rewards.planEndOfBattleItems({
+    party = { { slot = 0, level = 11, ability = "PICKUP", heldItem = "NONE" } },
+    draw = draw11,
+  })
+  Assert.equal(plan11[1].item, "ANTIDOTE", "level band shifts the common window")
+
+  -- Honey Gather chances climb 5..50 by level bracket; the roll is
+  -- strict less-than against the bracket chance.
+  local function honeyAt(level, roll)
+    local honeyDraw = queuedDraw({ roll })
+    local settled = Rewards.planEndOfBattleItems({
+      party = { { slot = 0, level = level, ability = "HONEY_GATHER", heldItem = "NONE" } },
+      draw = honeyDraw,
+    })
+    return settled[1]
+  end
+  Assert.equal(honeyAt(10, 4).item, "HONEY", "level ten gathers at the five percent bracket")
+  Assert.isTrue(honeyAt(10, 5) == nil, "the bracket roll is strict")
+  Assert.equal(honeyAt(11, 9).item, "HONEY", "level eleven climbs to the ten percent bracket")
+  Assert.isTrue(honeyAt(100, 50) == nil, "level hundred caps at the fifty percent bracket")
+  Assert.equal(honeyAt(100, 49).item, "HONEY", "level hundred gathers below fifty")
+
+  -- Eggs, holders, and other abilities never draw.
+  local forbiddenLabels = {}
+  local forbidden = Rewards.planEndOfBattleItems({
+    party = {
+      { slot = 0, level = 50, ability = "PICKUP", heldItem = "NONE", isEgg = true },
+      { slot = 1, level = 50, ability = "PICKUP", heldItem = "POTION" },
+      { slot = 2, level = 50, ability = "HONEY_GATHER", heldItem = "HONEY" },
+      { slot = 3, level = 50, ability = "STATIC", heldItem = "NONE" },
+    },
+    draw = function(label)
+      forbiddenLabels[#forbiddenLabels + 1] = label
+      return 0
+    end,
+  })
+  Assert.equal(#forbidden, 0, "ineligible mons settle nothing")
+  Assert.equal(#forbiddenLabels, 0, "ineligible mons draw nothing")
+end
+
 function T.post_battle_effects_drop_defeat_gated_awards()
   local Rewards = requirePresent(REWARDS_MODULE, "native prize and loss planning")
   local won = Rewards.planPostBattle({

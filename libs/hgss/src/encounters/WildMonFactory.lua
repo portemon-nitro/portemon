@@ -442,15 +442,33 @@ end
 -- shifts the value left two places. The candidate is accepted only when its
 -- trainer/opponent parity against the owning trainer identity is shiny, so
 -- the palette comes from the drawn identity and never from a cosmetic flag.
--- The draws come from the one supplied stream; individual values are drawn
--- once afterwards like every other scripted creation.
+-- A coercing lead first rolls its check (cute charm against a coerceable
+-- species, else synchronize); a passed check accepts only candidates whose
+-- gender or nature matches the lead, redrawing fresh candidates exactly
+-- like the native shiny generator. The draws come from the one supplied
+-- stream; individual values are drawn once afterwards like every other
+-- scripted creation.
 ---@param stream table<string, unknown>
 ---@param trainerId integer the owning trainer identity (secret and public ids)
+---@param leadNature integer? forced nature behind a passed synchronize check
+---@param forcedGender string? forced gender behind a passed cute-charm check
+---@param genderRatio integer species gender ratio behind the gender read
 ---@return WildMonDraws
-local function drawShinyIdentity(stream, trainerId)
+local function drawShinyIdentity(stream, trainerId, leadNature, forcedGender, genderRatio)
   assert(type(stream.nextU16) == "function", "forced shiny construction consults the labeled stream")
   local draw = stream.nextU16
   local cause = { kind = "encounter" }
+  local targetNature = nil
+  local targetGender = nil
+  if forcedGender ~= nil then
+    if draw(stream, "cute_charm", cause) % 3 ~= 0 then
+      targetGender = forcedGender
+    end
+  elseif leadNature ~= nil then
+    if draw(stream, "synchronize", cause) % 2 == 0 then
+      targetNature = leadNature
+    end
+  end
   while true do
     local personality = draw(stream, "shiny_personality_low", cause) % 8
     personality = personality + (draw(stream, "shiny_personality_high", cause) % 8) * 8
@@ -458,39 +476,29 @@ local function drawShinyIdentity(stream, trainerId)
       personality = (personality * 4 + draw(stream, "shiny_personality_bit", cause) % 2) % U32.MOD
     end
     if Personality.shiny(trainerId, personality) then
-      return {
-        personality = personality,
-        ivFirst = draw(stream, "iv_first", cause),
-        ivSecond = draw(stream, "iv_second", cause),
-        held = draw(stream, "held_item", cause),
-      }
+      local natureOk = targetNature == nil or Personality.nature(personality) == targetNature
+      local genderOk = targetGender == nil or Personality.gender(genderRatio, personality) == targetGender
+      if natureOk and genderOk then
+        return {
+          personality = personality,
+          ivFirst = draw(stream, "iv_first", cause),
+          ivSecond = draw(stream, "iv_second", cause),
+          held = draw(stream, "held_item", cause),
+        }
+      end
     end
   end
 end
 
--- The ordinary scripted trace: the same positions the leadless wild path
--- uses, in the same order.
----@param stream table<string, unknown>
----@return WildMonDraws
-local function drawStaticIdentity(stream)
-  assert(type(stream.nextU16) == "function", "scripted construction consults the labeled stream")
-  local draw = stream.nextU16
-  local cause = { kind = "encounter" }
-  local low = draw(stream, "personality_low", cause)
-  local high = draw(stream, "personality_high", cause)
-  return {
-    personality = low + high * U32.HALF_BASE,
-    ivFirst = draw(stream, "iv_first", cause),
-    ivSecond = draw(stream, "iv_second", cause),
-    held = draw(stream, "held_item", cause),
-  }
-end
-
--- Builds one scripted wild mon with a fixed species and level. A launch that
--- asks for the source's forced shiny identity draws it from the same stream
--- before the individual values, and a fateful launch marks the created foe
--- through the mon record; every other scripted launch keeps the ordinary
--- fixed trace, which is no shiny lock: the drawn identity decides.
+-- Builds one scripted wild mon with a fixed species and level, through the
+-- native single-wild generation path: a supplied lead coerces exactly as on
+-- the ordinary wild path (synchronize nature, cute-charm gender, compound
+-- eyes held windows), and callers that mint identities without a battle
+-- lead (native roamers) simply supply none. A launch that asks for the
+-- source's forced shiny identity draws it from the same stream before the
+-- individual values, and a fateful launch marks the created foe through the
+-- mon record; every other scripted launch keeps the ordinary fixed trace,
+-- which is no shiny lock: the drawn identity decides.
 ---@param species string
 ---@param level integer
 ---@param stream table<string, unknown>
@@ -501,12 +509,13 @@ function WildMonFactory:createStatic(species, level, stream, options)
     Errors.raise("ENCOUNTER_INVALID_INPUT", "wild construction requires a capture record", { species = species })
   end
   assert(type(options) == "table", "scripted construction reads its capture record")
-  if options.leadAbility ~= nil or options.leadGender ~= nil then
-    Errors.raise("ENCOUNTER_INVALID_INPUT", "scripted construction takes no lead ability", { species = species })
-  end
   local speciesDef = self:_speciesOrRaise(species)
   checkLevel(level, species)
   checkStream(stream)
+  local leadNature = checkLeadAbility(options)
+  local forcedGender = checkCuteCharm(options)
+  local compoundEyes = options.leadAbility == WildMonFactory.COMPOUND_EYES_ABILITY
+  local coerceable = isGenderCoerceable(speciesDef)
   local draws
   if options.forcedShiny == true then
     local profile = options.profile
@@ -517,11 +526,17 @@ function WildMonFactory:createStatic(species, level, stream, options)
       })
     end
     assert(type(trainerId) == "number", "forced shiny construction reads its trainer identity")
-    draws = drawShinyIdentity(stream, trainerId)
+    draws = drawShinyIdentity(
+      stream,
+      trainerId,
+      leadNature,
+      (coerceable and forcedGender or nil),
+      speciesDef.genderRatio --[[@as integer]]
+    )
   else
-    draws = drawStaticIdentity(stream)
+    draws = drawIdentity(stream, leadNature, forcedGender, coerceable)
   end
-  local held = self:_heldItemOrRaise(speciesDef, draws.held, false)
+  local held = self:_heldItemOrRaise(speciesDef, draws.held, compoundEyes)
   local inner = MonFactory.new({
     catalog = self._catalog,
     rng = stagedGenerator(draws),

@@ -1038,6 +1038,23 @@ function T.static_attempts_generate_without_a_table_check()
   Assert.equal(stray:calls(), before)
 end
 
+function T.static_attempts_forward_lead_coercion_to_generation()
+  local host = service()
+  local context = Fixture.context({ method = "static", movement = "still", lead = leadTotodile() })
+  context.modifiers = Fixture.modifiers({
+    static = { species = "TOTODILE", level = 5 },
+    leadAbility = "synchronize",
+    leadNature = 4,
+  })
+  local stream = Fixture.spyStream(0)
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "prepared")
+  local mon = assert(result.encounter.mons[1].mon)
+  Assert.equal(Personality.nature(mon.personality), 4, "a scripted single honors the synchronizing lead")
+  Assert.equal(stream:labels()[1], "synchronize", "the coercion check draws before identity")
+  Assert.equal(stream:calls(), 6)
+end
+
 function T.roamer_step_attempts_take_the_tile_opportunity_rolls()
   local Roamers = Fixture.requirePresent(ROAMER_MODULE, "stable roaming state and lifecycle")
   local refs = Fixture.refs()

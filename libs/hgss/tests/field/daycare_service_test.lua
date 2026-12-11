@@ -137,9 +137,10 @@ local function newDraws()
   return draws
 end
 
+---@param catalogOverride table? catalog the fixture world lives on
 ---@return { service: DaycareService, mons: table, bag: table, stats: table, actors: table, catalog: table, state: table }
-local function fixture()
-  local catalog = CatalogFixture.makeCatalog()
+local function fixture(catalogOverride)
+  local catalog = catalogOverride or CatalogFixture.makeCatalog()
   local mons = newMons(catalog, 0x66666666)
   local factory = CatalogFixture.makeFactory(0x77777777, catalog)
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
@@ -596,6 +597,30 @@ function T.a_failed_check_stores_nothing_and_still_draws_once()
   Assert.equal(world.draws.lcCalls, 1, "an incompatible roll still draws its value")
   Assert.equal(world.state:pendingEggPid(), 0, "a failed roll stores no identity")
   Assert.equal(#world.phone.raised, 0, "a failed roll raises no call")
+end
+
+-- A party member carrying flame body doubles every completed cycle's
+-- decrement end to end (GetEggCyclesToSubtract through the committed
+-- step feed). The fixture catalog knows no flame-body species, so this
+-- leg builds its world on a copy whose Eevee carries only flame body.
+function T.a_flame_body_party_member_doubles_the_egg_decrement()
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local root = CatalogFixture.buildAssetRoot()
+  root.abilities.FLAME_BODY = { nativeId = 49, name = "Flame Body", description = "Flame Body" }
+  root.species.EEVEE.forms[0].abilities = { "FLAME_BODY" }
+  root.species.EEVEE.forms[0].abilitySlots = { "FLAME_BODY", "NONE" }
+  local world = fixture(MonCatalog.new(root, ItemFixture.makeCatalog()))
+  local bearer = gift(world, { species = "EEVEE", level = 5 })
+  Assert.equal(world.mons:partyMon(bearer).ability, "FLAME_BODY", "the bearer carries flame body")
+  Assert.isTrue(world.mons:giveEgg({ species = "PICHU", locationOffset = 14 }), "the party takes one Egg")
+  stageMon(world, bearer + 1, function(mon)
+    mon.friendship = 9
+  end)
+  for _ = 1, 255 do
+    world.service:noteCommittedStep()
+  end
+  Assert.equal(world.state:eggCycleCounter(), 0, "the full cycle completes and resets")
+  Assert.equal(world.mons:partyMon(bearer + 1).friendship, 7, "the completed cycle sheds two with a flame body bearer")
 end
 
 function T.the_cycle_counter_follows_the_source_date()

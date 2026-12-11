@@ -1009,4 +1009,109 @@ function T.progression_change_publishes_beside_untouched_health()
   battle:dispose()
 end
 
+-- A won battle settles end-of-battle items through the same durable
+-- writeback: sent-out and benched pickup mons alike receive their
+-- drawn item in the committed party. The foe only growls, so the
+-- lead's tackles end the battle quickly. The fixture catalog carries
+-- no pickup species, so this party builds on a copy whose Eevee knows
+-- only pickup; the battle seeds were fixed against the terminal
+-- stream position (seed 22 settles the lead, seed 12 the bench).
+---@param spec table lead/reserve description under test preparation
+---@return table live party owner holding the described pair on the pickup catalog
+local function makePickupParty(leadSpec, reserveSpec)
+  local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local root = CatalogFixture.buildAssetRoot()
+  root.abilities.PICKUP = { nativeId = 53, name = "Pickup", description = "Pickup" }
+  root.species.EEVEE.forms[0].abilities = { "PICKUP" }
+  root.species.EEVEE.forms[0].abilitySlots = { "PICKUP", "NONE" }
+  local catalog = MonCatalog.new(root, ItemFixture.makeCatalog())
+  local owner = HgssMonService.new({
+    catalog = catalog,
+    bucket = MonsSave.capture(Party.new():capture(), Lcrng.new(0x22222222):capture()),
+    profile = CatalogFixture.profile(),
+    game = "heartgold",
+    language = "english",
+    charmap = CatalogFixture.CHARMAP,
+    games = CatalogFixture.GAMES,
+    languages = CatalogFixture.LANGUAGES,
+    items = CatalogFixture.ITEMS,
+    balls = CatalogFixture.BALLS,
+    mapSection = 7,
+    date = CatalogFixture.metDate(),
+  })
+  for _, spec in ipairs({ leadSpec, reserveSpec }) do
+    local factory = CatalogFixture.makeFactory(spec.seed, catalog)
+    local record = withMoves(
+      factory:createNormal(CatalogFixture.normalRequest({ species = spec.species, level = spec.level })),
+      { { move = "TACKLE", pp = 35, ppUps = 0 } }
+    )
+    Assert.equal(record.ability, "PICKUP", "the pickup catalog mints pickup Eevees")
+    Assert.isTrue(owner:addMon(record), "the pickup path needs its live party member")
+  end
+  return owner
+end
+
+---@param seed integer fixed battle stream seed under test driving
+---@return table live party owner once the pickup battle committed
+local function winPickupBattle(seed)
+  local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local party = makePickupParty(
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444 }
+  )
+  Assert.equal(party:partyMon(0).heldItem, "NONE", "the lead starts empty-handed")
+  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+  local foe = foeWithMoves("TOTODILE", 4, 0x5EED0002, { { move = "GROWL", pp = 40, ppUps = 0 } })
+  local launch = wildLaunch("launch-writeback-pickup-win")
+  local scenario = ScenarioFactory.fromEncounter(
+    { attemptId = launch.id .. "-attempt", mon = foe },
+    {
+      party = party,
+      bag = bag,
+      player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+    }
+  )
+  local portRecord = { enters = 0, packets = {}, leaves = 0, disposed = 0 }
+  local battle = startBattle(launch, scenario, party, bag, headlessPort(portRecord), seed)
+  driveToDecision(battle, 400)
+  for _ = 1, 800 do
+    battle:update()
+    local current = battle:status()
+    Assert.isTrue(current.phase ~= "failed", "the pickup battle never fails")
+    if current.phase == "complete" then
+      break
+    end
+    if current.phase == "running" and current.request ~= nil then
+      local addressed = assert(current.request.actors[1], "every decision addresses its combatant")
+      local ok, err = battle:submit(SessionFixture.replyFor(current.request, {
+        SessionFixture.attackChoice(addressed, 0, SessionFixture.positionTarget(2)),
+      }))
+      Assert.isTrue(ok, "every strike is accepted: " .. tostring(err))
+    end
+  end
+  local final = battle:status()
+  Assert.equal(final.phase, "complete", "the pickup battle settles")
+  local receipt = assert(final.outcomeReceipt, "completion carries its owned receipt")
+  Assert.isTrue(receipt.committed, "the pickup win commits")
+  battle:dispose()
+  return party
+end
+
+function T.pickup_settlement_reaches_the_committed_party_on_a_win()
+  local leadParty = winPickupBattle(22)
+  Assert.equal(
+    leadParty:partyMon(0).heldItem,
+    "GREAT_BALL",
+    "the settled pickup item reaches the committed lead from the level-twenty band"
+  )
+  local benchParty = winPickupBattle(12)
+  Assert.equal(
+    benchParty:partyMon(1).heldItem,
+    "POTION",
+    "a benched pickup mon settles through its own held-item update"
+  )
+end
+
 return { tests = T }

@@ -592,6 +592,19 @@ function T.compatibility_categories_and_cycles_match_the_source()
     2,
     "either source ability doubles the tick"
   )
+  Assert.equal(
+    Breeding.cycleDecrement({
+      { isEgg = false, ability = "STATIC" },
+      { isEgg = false, ability = "FLAME_BODY", condition = { currentHp = 0 } },
+    }),
+    2,
+    "a fainted bearer in any slot still doubles the tick"
+  )
+  Assert.equal(
+    Breeding.cycleDecrement({ { isEgg = true, ability = "FLAME_BODY" } }),
+    1,
+    "an Egg never bears its own doubling"
+  )
 end
 
 return { tests = T }

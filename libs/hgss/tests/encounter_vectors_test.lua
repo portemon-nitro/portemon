@@ -569,9 +569,134 @@ function T.static_construction_fixes_species_and_level()
   Assert.deepEqual(mon.ivs, { hp = 17, attack = 19, defense = 20, speed = 16, specialAttack = 13, specialDefense = 12 })
   Assert.equal(mon.heldItem, "NONE")
   Assert.equal(stream:calls(), 5, "scripted construction keeps the uniform trace")
+  local before = stream:calls()
   rejectionCode(function()
-    factory:createStatic("CHIKORITA", 5, stream, wildOptions({ leadAbility = "synchronize", leadNature = 1 }))
+    factory:createStatic("CHIKORITA", 5, stream, wildOptions({ leadAbility = "wonder_sense" }))
   end, "ENCOUNTER_INVALID_INPUT")
+  Assert.equal(stream:calls(), before, "unknown lead abilities consume no draws")
+end
+
+-- Scripted singles generate through the native single-wild path, which
+-- reads the slot-0 lead exactly like a table encounter: synchronize,
+-- cute charm, and compound eyes all apply. The forced-shiny variant
+-- redraws personalities until the coerced attribute matches, so the
+-- queued streams below feed one shiny candidate that misses the
+-- coercion and a second that lands it (pids precomputed against the
+-- fixture trainer identity 2271560481; both are shiny for it).
+---@param pid integer target shiny personality
+---@return integer[] the fifteen convolution draws that build it
+local function shinyCandidateDraws(pid)
+  local draws = { math.floor(pid / 67108864) % 8, math.floor(pid / 536870912) % 8 }
+  local place = 16777216
+  for _ = 1, 13 do
+    draws[#draws + 1] = math.floor(pid / place) % 2
+    place = math.floor(place / 4)
+  end
+  return draws
+end
+
+---@param values integer[] queued raw draws served in order
+---@return table stream serving the queue under labeled draws
+local function queuedStream(values)
+  local queue = {}
+  for _, value in ipairs(values) do
+    queue[#queue + 1] = value
+  end
+  local labels = {}
+  local stream = {}
+  function stream:nextU16(label, _cause)
+    labels[#labels + 1] = label
+    local value = table.remove(queue, 1)
+    assert(value ~= nil, "the queued stream serves only the staged draws")
+    return value
+  end
+  function stream:labels()
+    return labels
+  end
+  return stream
+end
+
+function T.static_construction_applies_lead_ability_coercion()
+  local factory = standardFactory()
+  -- Synchronize: seed 0 opens with an even check draw, forcing nature 4
+  -- through the same identity trace ordinary creation takes.
+  local syncStream = Fixture.spyStream(0)
+  local synced =
+    factory:createStatic("CHIKORITA", 5, syncStream, wildOptions({ leadAbility = "synchronize", leadNature = 4 }))
+  Assert.equal(Personality.nature(synced.personality), 4, "scripted singles honor the synchronizing lead")
+  Assert.equal(syncStream:labels()[1], "synchronize", "the coercion check draws before identity")
+  Assert.equal(syncStream:calls(), 6)
+  -- Cute charm: seed 1 coerces, forcing the opposite (female) gender on
+  -- the same personality ordinary creation draws.
+  local charmed = factory:createStatic(
+    "EEVEE",
+    8,
+    Fixture.spyStream(1),
+    wildOptions({ leadAbility = "cute_charm", leadGender = "male" })
+  )
+  Assert.equal(charmed.personality, 3538856960, "scripted cute charm replays the ordinary identity")
+  Assert.equal(Personality.gender(31, charmed.personality), "female", "scripted singles honor the charming lead")
+  -- Compound eyes: seed 5 rolls 44, inside the widened twenty window.
+  local eyed = wildFactory(Fixture.berryCatalogs()):createStatic(
+    "EEVEE",
+    8,
+    Fixture.spyStream(5),
+    wildOptions({ leadAbility = "compoundeyes" })
+  )
+  Assert.equal(eyed.heldItem, "SITRUS_BERRY", "scripted singles honor compound eyes held odds")
+end
+
+function T.static_forced_shiny_redraws_until_the_coerced_attribute_matches()
+  local factory = standardFactory()
+  local trainerId = 2271560481
+  -- Nature 24 shiny candidate rejected, nature 4 shiny candidate kept.
+  local wrongNature = 2147501124
+  local rightNature = 2151957504
+  Assert.isTrue(Personality.shiny(trainerId, wrongNature), "the rejected candidate is shiny")
+  Assert.equal(Personality.nature(wrongNature), 24)
+  Assert.isTrue(Personality.shiny(trainerId, rightNature), "the kept candidate is shiny")
+  Assert.equal(Personality.nature(rightNature), 4)
+  local values = { 0 }
+  for _, draw in ipairs(shinyCandidateDraws(wrongNature)) do
+    values[#values + 1] = draw
+  end
+  for _, draw in ipairs(shinyCandidateDraws(rightNature)) do
+    values[#values + 1] = draw
+  end
+  values[#values + 1] = 0
+  values[#values + 1] = 0
+  values[#values + 1] = 0
+  local synced = factory:createStatic(
+    "EEVEE",
+    8,
+    queuedStream(values),
+    wildOptions({ leadAbility = "synchronize", leadNature = 4, forcedShiny = true })
+  )
+  Assert.equal(synced.personality, rightNature, "the redraw keeps the candidate matching the lead nature")
+  Assert.isTrue(Personality.shiny(trainerId, synced.personality), "the kept candidate stays shiny")
+  -- Male shiny candidate rejected for a male charming lead, female kept.
+  local malePid = 2147501124
+  local femalePid = 2151695364
+  Assert.equal(Personality.gender(31, malePid), "male")
+  Assert.equal(Personality.gender(31, femalePid), "female")
+  local charmValues = { 1 }
+  for _, draw in ipairs(shinyCandidateDraws(malePid)) do
+    charmValues[#charmValues + 1] = draw
+  end
+  for _, draw in ipairs(shinyCandidateDraws(femalePid)) do
+    charmValues[#charmValues + 1] = draw
+  end
+  charmValues[#charmValues + 1] = 0
+  charmValues[#charmValues + 1] = 0
+  charmValues[#charmValues + 1] = 0
+  local charmed = factory:createStatic(
+    "EEVEE",
+    8,
+    queuedStream(charmValues),
+    wildOptions({ leadAbility = "cute_charm", leadGender = "male", forcedShiny = true })
+  )
+  Assert.equal(charmed.personality, femalePid, "the redraw keeps the candidate matching the forced gender")
+  Assert.isTrue(Personality.shiny(trainerId, charmed.personality), "the gender-kept candidate stays shiny")
 end
 
 function T.lead_cute_charm_coerces_the_opposite_gender()
