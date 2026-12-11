@@ -14,6 +14,7 @@ local Errors = require("libs.errors.src.Errors")
 local MonSources = require("romdump.src.config.MonSources")
 local BattleSources = require("romdump.src.config.BattleSources")
 local BugContestCompiler = require("romdump.src.digest.encounters.BugContestCompiler")
+local SafariZoneCompiler = require("romdump.src.digest.encounters.SafariZoneCompiler")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 
@@ -371,6 +372,7 @@ function EncounterCatalogCompiler.compileFromDump(romFs, opts)
     end
     local compiled = must(EncounterCatalogCompiler.compile({ versionId = versionId, members = members }))
     compiled.bugContest = must(BugContestCompiler.compileFromDump(romFs))
+    compiled.safari = must(SafariZoneCompiler.compileFromDump(romFs))
     must(BattleDataSchema.assertEncounterCatalog(compiled))
     return compiled
   end)

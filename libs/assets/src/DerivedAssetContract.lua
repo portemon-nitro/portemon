@@ -703,10 +703,12 @@ DerivedAssetContract.battlePresentation = {
 
 -- v2 publishes the compiled bug-contest encounter sets and opponent lists
 -- beside the member tables, so a v1 catalog without those facts must fail
+-- readiness. v3 also publishes the compiled solo Safari area tables and
+-- object facts beside them, so a v2 catalog without those facts must fail
 -- readiness.
 DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v2",
-  schema = "g4-encounter-catalog-v2",
+  cacheFormat = "encounter-catalog-cache-v3",
+  schema = "g4-encounter-catalog-v3",
 }
 
 -- The item class carries the source-independent item catalog (definitions,

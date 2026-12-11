@@ -140,6 +140,7 @@ local HISTORICAL_SCHEMAS = {
   "g4-game-save-v18",
   "g4-game-save-v19",
   "g4-game-save-v20",
+  "g4-game-save-v21",
 }
 local MIGRATION_STEPS = {
   { name = "migrateV3", migrate = GameSave.migrateV3 },
@@ -160,13 +161,14 @@ local MIGRATION_STEPS = {
   { name = "migrateV18", migrate = GameSave.migrateV18 },
   { name = "migrateV19", migrate = GameSave.migrateV19 },
   { name = "migrateV20", migrate = GameSave.migrateV20 },
+  { name = "migrateV21", migrate = GameSave.migrateV21 },
 }
 
 -- One representative valid record per supported schema, built by walking
 -- the chain from a v3 fixture so each entry keeps the shape its own
 -- release wrote.
 local function historicalFixtures()
-  Assert.equal(GameSave.SCHEMA, "g4-game-save-v21", "the pinned current schema")
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v22", "the pinned current schema")
   Assert.equal(#MIGRATION_STEPS, #HISTORICAL_SCHEMAS, "one migration step per historical schema")
   local fixtures = { v3record() }
   for _, step in ipairs(MIGRATION_STEPS) do
@@ -250,19 +252,15 @@ function T.current_envelope_keeps_legacy_mart_until_its_owner_upgrades_it()
   local normalized = assert(GameSave.normalize(input))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "the top-level save remains at its current version")
   Assert.equal(normalized.mart.schema, "g4-mart-save-v3", "the v20 step carries the legacy mart to the current shape")
-  Assert.deepEqual(
-    normalized.mart.aprijuice,
-    {
-      queue = {},
-      flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
-      mildness = 0,
-      servings = 0,
-      mixState = 0,
-      mixProgress = 0,
-      ageRemainder = 0,
-    },
-    "the migrated mart starts with an empty mixer record"
-  )
+  Assert.deepEqual(normalized.mart.aprijuice, {
+    queue = {},
+    flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    mildness = 0,
+    servings = 0,
+    mixState = 0,
+    mixProgress = 0,
+    ageRemainder = 0,
+  }, "the migrated mart starts with an empty mixer record")
   Assert.equal(normalized.mart.apricorns.RED_APRICORN, 3, "legacy stock survives the envelope migration")
   Assert.equal(normalized.mart.dailyPurchasedMask, 0x20, "legacy purchase state survives")
   Assert.equal(normalized.mart.sealCase.loose.SEAL_A, 1, "legacy seals survive")
@@ -685,7 +683,7 @@ local function v8record(overrides)
     playTimeSeconds = 42,
     -- A real v8 profile carries the retail badge mask forward from v4;
     -- the v10 step converts it to the open set.
-    playerData = { profile = { name = "GOLD", badges = 0 } },
+    playerData = { profile = { name = "GOLD", trainerId = 0, badges = 0 } },
     world = { flags = {}, variables = {} },
     party = { members = {} },
     bag = { items = {} },
@@ -995,7 +993,7 @@ function T.v15_migration_adds_only_the_current_hall_of_fame_history()
     surfaceId = 0,
     terrainDependencyHash = "hash",
     facing = "south",
-    playerData = { profile = { name = "GOLD", badges = {} } },
+    playerData = { profile = { name = "GOLD", trainerId = 0, badges = {} } },
     world = { flags = {}, variables = {} },
     scripts = { schema = "g4-script-v3" },
     auxiliaryUi = {},
@@ -1017,11 +1015,7 @@ function T.v15_migration_adds_only_the_current_hall_of_fame_history()
   })
   Assert.isNil(source.hallOfFame, "v15 records carry no recorded-clear history")
   local migrated = GameSave.migrateV15(source)
-  Assert.equal(
-    migrated.schema,
-    GameSave.LEGACY_V16_SCHEMA,
-    "the v15 step advances the envelope to its own successor"
-  )
+  Assert.equal(migrated.schema, GameSave.LEGACY_V16_SCHEMA, "the v15 step advances the envelope to its own successor")
   Assert.equal(source.schema, GameSave.LEGACY_V15_SCHEMA, "migration leaves its input untouched")
   Assert.isNil(source.hallOfFame, "migration never mutates its source record")
   Assert.deepEqual(migrated.hallOfFame, {
@@ -1049,7 +1043,8 @@ end
 -- A current v14 record keeps whatever a settled ride wrote: normalization is
 -- envelope-only and never resets the union to its initial kind.
 function T.a_current_record_keeps_its_settled_gym_union()
-  local record = GameSave.migrateV14(GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))))
+  local record =
+    GameSave.migrateV14(GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))))
   record.gymmick = { schema = "hgss-gymmick-v1", kind = "violet", data = { raised = true } }
   record.followingMon = { schema = "hgss-following-mon-v1", inhibited = true }
   local normalized = assert(GameSave.normalize(record))
@@ -1078,7 +1073,7 @@ function T.v16_migration_adds_only_the_empty_day_care()
     surfaceId = 0,
     terrainDependencyHash = "hash",
     facing = "north",
-    playerData = { profile = { name = "GOLD", badges = {} } },
+    playerData = { profile = { name = "GOLD", trainerId = 0, badges = {} } },
     world = { flags = {}, variables = {} },
     scripts = { schema = "g4-script-v3" },
     auxiliaryUi = {},
@@ -1115,7 +1110,10 @@ function T.v16_migration_adds_only_the_empty_day_care()
   Assert.equal(migrated.gameStats.eggsHatched, 0, "no hatch count is invented")
   Assert.equal(migrated.gameStats.leagueWins, 0, "a v3 bucket predates the League-win total")
   Assert.equal(migrated.gameStats.score, 0, "the score survives the care step")
-  Assert.isFalse(pcall(GameSave.migrateV16, GameSave.migrateV16(source)), "a v16 record that carries a Day Care is rejected")
+  Assert.isFalse(
+    pcall(GameSave.migrateV16, GameSave.migrateV16(source)),
+    "a v16 record that carries a Day Care is rejected"
+  )
   local normalized = assert(GameSave.normalize(source))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v16 through every later step")
   Assert.deepEqual(normalized.daycare, migrated.daycare, "normalization installs the empty Day Care")
@@ -1139,7 +1137,7 @@ function T.v17_migration_adds_only_the_empty_battle_point_wallet()
     surfaceId = 0,
     terrainDependencyHash = "hash",
     facing = "north",
-    playerData = { profile = { name = "GOLD", badges = {} } },
+    playerData = { profile = { name = "GOLD", trainerId = 0, badges = {} } },
     world = { flags = {}, variables = {} },
     scripts = { schema = "g4-script-v3" },
     auxiliaryUi = {},
@@ -1219,10 +1217,17 @@ end
 -- that already carries a friendship counter is malformed, not migrated.
 function T.v19_migration_adds_only_the_friendship_counter()
   local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
-  local source =
-    GameSave.migrateV18(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
-      GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
-    )))))
+  local source = GameSave.migrateV18(
+    GameSave.migrateV17(
+      GameSave.migrateV16(
+        GameSave.migrateV15(
+          GameSave.migrateV14(
+            GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+          )
+        )
+      )
+    )
+  )
   Assert.equal(source.schema, GameSave.LEGACY_V19_SCHEMA, "the fixture reaches the v19 envelope")
   Assert.isNil(source.fieldFriendship, "a v19 record carries no friendship counter")
   local migrated = GameSave.migrateV19(source)
@@ -1253,9 +1258,17 @@ end
 -- normalization is envelope-only and never resets the saved counter.
 function T.a_current_record_keeps_its_settled_friendship_phase()
   local record = GameSave.migrateV19(
-    GameSave.migrateV18(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
-      GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
-    )))))
+    GameSave.migrateV18(
+      GameSave.migrateV17(
+        GameSave.migrateV16(
+          GameSave.migrateV15(
+            GameSave.migrateV14(
+              GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+            )
+          )
+        )
+      )
+    )
   )
   record.fieldFriendship = { schema = "hgss-field-friendship-v1", steps = 96 }
   local normalized = assert(GameSave.normalize(record))
@@ -1269,12 +1282,26 @@ end
 -- A current record keeps whatever settled balance it stores: normalization is
 -- envelope-only and never resets the saved wallet.
 function T.a_current_record_keeps_its_settled_battle_points()
-  local record = assert(GameSave.normalize(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(
-    GameSave.migrateV14(GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))))
-  )))))
+  local record = assert(
+    GameSave.normalize(
+      GameSave.migrateV17(
+        GameSave.migrateV16(
+          GameSave.migrateV15(
+            GameSave.migrateV14(
+              GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+            )
+          )
+        )
+      )
+    )
+  )
   record.battlePoints = { schema = "hgss-battle-points-v1", balance = 168 }
   local normalized = assert(GameSave.normalize(record))
-  Assert.deepEqual(normalized.battlePoints, { schema = "hgss-battle-points-v1", balance = 168 }, "the stored balance survives")
+  Assert.deepEqual(
+    normalized.battlePoints,
+    { schema = "hgss-battle-points-v1", balance = 168 },
+    "the stored balance survives"
+  )
   -- The envelope normalizes a present wallet untouched: its own owner refuses a
   -- balance outside the source range at restore time instead of clamping it.
   local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
@@ -1287,9 +1314,17 @@ end
 -- normalization is envelope-only and never resets the stored parents.
 function T.a_current_record_keeps_its_settled_day_care()
   local DaycareState = require("libs.hgss.src.save.DaycareState")
-  local record = assert(GameSave.normalize(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
-    GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
-  )))))
+  local record = assert(
+    GameSave.normalize(
+      GameSave.migrateV16(
+        GameSave.migrateV15(
+          GameSave.migrateV14(
+            GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+          )
+        )
+      )
+    )
+  )
   local bucket = DaycareState.initial()
   bucket.slots[1] = {
     mon = {
@@ -1439,22 +1474,34 @@ function T.normalize_dispatches_each_migration_once_in_order()
     end
     return expected
   end
-  Assert.deepEqual(recordingDispatch(function()
-    Assert.equal(assert(GameSave.normalize(fixtures[1])).schema, GameSave.SCHEMA)
-  end), names(1, #MIGRATION_STEPS), "a v3 record runs every migration once, in order")
-  Assert.deepEqual(recordingDispatch(function()
-    Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS - 1])).schema, GameSave.SCHEMA)
-  end), { "migrateV19", "migrateV20" }, "a v19 record runs the friendship and custody migrations")
-  Assert.deepEqual(recordingDispatch(function()
-    Assert.equal(assert(GameSave.normalize(fixtures[#fixtures])).schema, GameSave.SCHEMA)
-  end), {}, "a current record runs no migration")
+  Assert.deepEqual(
+    recordingDispatch(function()
+      Assert.equal(assert(GameSave.normalize(fixtures[1])).schema, GameSave.SCHEMA)
+    end),
+    names(1, #MIGRATION_STEPS),
+    "a v3 record runs every migration once, in order"
+  )
+  Assert.deepEqual(
+    recordingDispatch(function()
+      Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS - 2])).schema, GameSave.SCHEMA)
+    end),
+    { "migrateV19", "migrateV20", "migrateV21" },
+    "a v19 record runs the friendship, custody and safari migrations"
+  )
+  Assert.deepEqual(
+    recordingDispatch(function()
+      Assert.equal(assert(GameSave.normalize(fixtures[#fixtures])).schema, GameSave.SCHEMA)
+    end),
+    {},
+    "a current record runs no migration"
+  )
 end
 
 -- A migration that does not produce its expected successor is a broken
 -- chain, never a silent skip or a loop: normalization reports it.
 function T.normalize_rejects_a_migration_that_misses_its_successor()
   local fixtures = historicalFixtures()
-  local v19 = fixtures[#HISTORICAL_SCHEMAS - 1]
+  local v19 = fixtures[#HISTORICAL_SCHEMAS - 2]
   local original = GameSave.migrateV19
   local function withBrokenMigration(replacement)
     GameSave.migrateV19 = replacement
@@ -1487,7 +1534,7 @@ end
 function T.v19_payload_migrates_and_its_friendship_counter_persists()
   local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
   local fixtures = historicalFixtures()
-  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS - 1])
+  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS - 2])
   v19.playerData.profile.coins = 12
   v19.playerData.profile.money = 7777
   v19.mons = {
@@ -1576,14 +1623,10 @@ function T.v20_migration_adds_zero_rows_and_empty_juice_without_other_loss()
   Assert.deepEqual(migrated.world, before.world, "unrelated world state survives")
   Assert.equal(migrated.mons.schema, "g4-mons-save-v4")
   Assert.deepEqual(migrated.mons.party.mons, before.mons.party.mons, "party records survive untouched")
-  Assert.deepEqual(
-    migrated.mons.party.aprijuiceBySlot,
-    {
-      { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
-      { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
-    },
-    "each existing occupant gains exactly one zero row"
-  )
+  Assert.deepEqual(migrated.mons.party.aprijuiceBySlot, {
+    { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+  }, "each existing occupant gains exactly one zero row")
   Assert.equal(migrated.mart.schema, "g4-mart-save-v3")
   Assert.deepEqual(migrated.mart.aprijuice, emptyJuiceRecord(), "migrated saves start with an empty juice record")
   Assert.equal(migrated.mart.apricorns.RED_APRICORN, 3, "apricorn stock survives")
@@ -1611,17 +1654,22 @@ function T.v20_migration_carries_a_legacy_v1_mart_bucket_through_v2_to_v3()
   Assert.equal(source.mart.schema, "g4-mart-save-v1", "the source bucket is never relabelled in place")
 end
 
-function T.historical_steps_pin_their_successors_and_the_chain_reaches_v21()
+function T.historical_steps_pin_their_successors_and_the_chain_reaches_v22()
   local record = v3record()
-  for index = 1, #MIGRATION_STEPS - 2 do
+  for index = 1, #MIGRATION_STEPS - 3 do
     record = MIGRATION_STEPS[index].migrate(record)
   end
   Assert.equal(record.schema, "g4-game-save-v19", "the walked chain reaches the v19 envelope")
   local v20 = GameSave.migrateV19(deepCopy(record))
-  Assert.equal(v20.schema, "g4-game-save-v20", "the v19 step keeps its historical successor instead of the moving current")
+  Assert.equal(
+    v20.schema,
+    "g4-game-save-v20",
+    "the v19 step keeps its historical successor instead of the moving current"
+  )
 
   local normalized = assert(GameSave.normalize(record))
-  Assert.equal(normalized.schema, "g4-game-save-v21", "normalization carries v19 records to the current envelope")
+  Assert.equal(normalized.schema, "g4-game-save-v22", "normalization carries v19 records to the current envelope")
+  Assert.equal(normalized.safari.schema, "g4-safari-zone-v1", "normalization seeds the safari bucket")
   Assert.equal(normalized.mons.schema, "g4-mons-save-v4")
   Assert.equal(normalized.mart.schema, "g4-mart-save-v3")
   Assert.deepEqual(normalized.mart.aprijuice, emptyJuiceRecord())
@@ -1690,10 +1738,11 @@ function T.current_v21_rows_and_juice_round_trip_and_malformed_rows_are_refused(
     record = step.migrate(record)
   end
   record.schema = "g4-game-save-v21"
+  record.safari = nil
   record.mons = bucket
   record.mart = martBucket
-  local normalized = assert(GameSave.normalize(record), "a current v21 envelope normalizes")
-  Assert.equal(normalized.schema, "g4-game-save-v21")
+  local normalized = assert(GameSave.normalize(record), "a v21 envelope normalizes into the current schema")
+  Assert.equal(normalized.schema, "g4-game-save-v22")
   Assert.deepEqual(normalized.mons.party.aprijuiceBySlot, { nonzero, zero }, "live rows survive the envelope")
   Assert.deepEqual(normalized.mart.aprijuice, juice, "live juice survives the envelope")
   Assert.equal(normalized.mart.apricorns.RED_APRICORN, 3)

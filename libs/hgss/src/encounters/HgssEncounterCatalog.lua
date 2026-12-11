@@ -272,6 +272,9 @@ function HgssEncounterCatalog:specialTable(memberId, context)
         if context == "bug_contest" and type(record.sets) ~= "table" and type(self._compiled.bugContest) == "table" then
           return copyValue(self._compiled.bugContest)
         end
+        if context == "safari" and type(record.areas) ~= "table" and type(self._compiled.safari) == "table" then
+          return copyValue(self._compiled.safari)
+        end
         return copyValue(record)
       end
     end
@@ -282,6 +285,20 @@ function HgssEncounterCatalog:specialTable(memberId, context)
     { member = memberId, context = context }
   )
   error("unreachable special lookup", 0)
+end
+
+-- The compiled solo Safari tables the catalog publishes beside its member
+-- tables: the twelve area records and the placed-object facts. A catalog
+-- compiled before those tables ride along resolves to empty tables, so
+-- slot queries fail at their zone owner instead of inventing encounters.
+---@return table<string, unknown>
+function HgssEncounterCatalog:safariData()
+  local safari = self._compiled.safari
+  if type(safari) ~= "table" then
+    return { context = "safari", areas = {}, objects = {} }
+  end
+  assert(type(safari) == "table")
+  return copyValue(safari)
 end
 
 -- The source roamer graph the compiled catalog publishes beside its member

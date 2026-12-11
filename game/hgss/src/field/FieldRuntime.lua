@@ -1757,6 +1757,22 @@ function FieldRuntime:_composeFieldServices(boot)
     compiledEncounters
   )
   self:composeEncounters(compiledEncounters)
+  -- The solo Safari saved areas restore from the migrated or finalized
+  -- bucket beside the compiled tables; a record entering through those
+  -- paths always carries one, and the trainer seed only ever seeds the
+  -- legacy fallback for records composed before the bucket existed.
+  local SafariZone = require("libs.hgss.src.field.SafariZone")
+  local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
+  local safariBucket = boot.loadedGame and boot.loadedGame.safari
+    or (boot.activeGame and boot.activeGame.safari)
+    or SafariZoneSave.initial(self.playerData.profile.trainerId)
+  local safariData = self._encounterCatalog:safariData()
+  self.safariZone = SafariZone.new({
+    saved = safariBucket,
+    encounterData = { areas = safariData.areas },
+    objectData = safariData.objects --[[@as table<integer, table<string, unknown>>]],
+    trainerId = self.playerData.profile.trainerId,
+  })
   self:composeTrainers(BattleDataCache.loadTrainers(boot.cacheFs))
   local martBucket = boot.loadedGame and boot.loadedGame.mart
     or assert(self.game.mart, "finalized game mart bucket is required")
@@ -1792,6 +1808,7 @@ function FieldRuntime:_composeFieldServices(boot)
     mart = self.martService,
     calls = self.incomingCalls,
     random = self.pokegearRandom,
+    safari = self.safariZone,
     regrowApricorns = regrowApricorns,
     hasPenalty = dailyHasPenalty,
   })
@@ -7969,6 +7986,7 @@ function FieldRuntime:_releaseAll()
   self.dailyEvents = nil
   self.bankHost, self.savingsBox = nil, nil
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
+  self.safariZone = nil
   self.hallOfFame = nil
   self.fieldPoison, self.poisonEffect, self.poisonCure = nil, nil, nil
   self.fieldFriendship = nil

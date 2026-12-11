@@ -324,6 +324,11 @@ local function checkModifiers(modifiers)
   then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter contest state must carry its slots", {})
   end
+  -- The active safari visit supplies its ten source slots through this
+  -- explicit fact; without it a safari attempt has no provider table.
+  if modifiers.safari ~= nil and (type(modifiers.safari) ~= "table" or type(modifiers.safari.slots) ~= "table") then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter safari state must carry its slots", {})
+  end
   local leadAbility = modifiers.leadAbility
   if leadAbility ~= nil and LEAD_ABILITIES[leadAbility] ~= true then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter lead ability " .. tostring(leadAbility) .. " is unknown", {
@@ -1088,6 +1093,128 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
+-- Safari attempts draw from the active visit's ten fixed-level slots: a
+-- step or fishing attempt first stages the tile opportunity, then magnet
+-- pull or static may coerce the slot ahead of the uniform slot roll, and
+-- the slot level reads fixed with no level roll. Deterrence and repel
+-- suppression read that fixed level before generation, exactly like the
+-- native safari generation.
+---@param self HgssEncounterService
+---@param context table<string, unknown>
+---@param stream table<string, unknown>
+---@param attemptId integer
+---@return table<string, unknown>
+function HgssEncounterService:_attemptSafari(context, stream, attemptId)
+  local modifiers = context.modifiers
+  assert(type(modifiers) == "table", "safari attempts read the modifier record")
+  local safari = modifiers.safari
+  if type(safari) ~= "table" or type(safari.slots) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "encounter method safari has no provider slots", {
+      method = "safari",
+    })
+  end
+  assert(type(safari) == "table", "safari attempts read their visit slots")
+  local slots = safari.slots
+  if #slots ~= 10 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounters carry exactly ten source slots", {
+      slots = #slots,
+    })
+  end
+  for _, slot in ipairs(slots) do
+    if type(slot) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounter slots must be records", {})
+    end
+    assert(type(slot) == "table")
+    local minLevel = slot.minLevel
+    if minLevel == nil then
+      minLevel = slot.level
+    end
+    if minLevel == nil then
+      minLevel = slot.lvlmin
+    end
+    local maxLevel = slot.maxLevel
+    if maxLevel == nil then
+      maxLevel = slot.level
+    end
+    if maxLevel == nil then
+      maxLevel = slot.lvlmax
+    end
+    if
+      type(slot.species) ~= "string"
+      or slot.species == ""
+      or type(minLevel) ~= "number"
+      or minLevel % 1 ~= 0
+      or minLevel < 0
+      or minLevel > 255
+      or minLevel ~= maxLevel
+    then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounter slots carry one fixed level", {})
+    end
+  end
+  if context.movement == "step" then
+    local tileMethod = safari.tileMethod
+    if tileMethod ~= "surf" then
+      tileMethod = "grass"
+    end
+    local missReason = self:_stageTileOpportunity(context, stream, tileMethod)
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  elseif context.movement == "fish" then
+    local missReason = self:_stageTileOpportunity(context, stream, "fish")
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  end
+  assert(type(stream.nextU16) == "function", "safari attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "safari" }
+  local leadAbility = modifiers.leadAbility
+  local slotIndex = self:_coercedSlot(slots, leadAbility, stream, cause)
+  if slotIndex == nil then
+    slotIndex = draw(stream, "slot", cause) % 10 + 1
+  end
+  local slot = slots[slotIndex]
+  assert(type(slot) == "table", "safari slot selection resolves its slot")
+  local level = slot.level
+  if level == nil then
+    level = slot.minLevel
+  end
+  if level == nil then
+    level = slot.lvlmin
+  end
+  assert(type(level) == "number", "safari slots resolve their fixed level")
+  if modifiers.sweetScent ~= true then
+    if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
+      local leadLevel = leadLevelOrRaise(context.lead)
+      if leadLevel > 5 and level <= leadLevel - 5 then
+        if draw(stream, "suppress", cause) % 2 == 0 then
+          return self:_miss(context, attemptId, "suppressed")
+        end
+      end
+    end
+    local repelSteps = modifiers.repelSteps
+    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+      local repelLead = context.firstAlive or context.lead
+      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        return self:_miss(context, attemptId, "repel")
+      end
+    end
+  end
+  local options = self:_wildOptions(context, attemptId)
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+  local mon = self._factory:create(slot.species, level, stream, options)
+  return self:_prepare(mon, context, attemptId, "triggered")
+end
+
 -- Headbutt draws from the struck tree's supplied slots with no opportunity
 -- roll: the magnet-pull/static coercion or the slot roll, then the level
 -- roll, then deterrence, then the wild identity. Repel never arms off the
@@ -1215,6 +1342,22 @@ function HgssEncounterService:attempt(context, stream)
       return self:_miss(checked, contestAttemptId, "grace")
     end
     return self:_attemptBugContest(checked, stream, contestAttemptId)
+  end
+  if method == "safari" then
+    checkLeadRequirements(checked)
+    if self._protected then
+      Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
+    end
+    if movement == "step" and self._inhibitSteps < 0xFFFF then
+      self._inhibitSteps = self._inhibitSteps + 1
+    end
+    local safariAttemptId = self._nextAttemptId
+    self._nextAttemptId = safariAttemptId + 1
+    self._revision = self._revision + 1
+    if movement == "step" and self._inhibitSteps <= 3 then
+      return self:_miss(checked, safariAttemptId, "grace")
+    end
+    return self:_attemptSafari(checked, stream, safariAttemptId)
   end
   if not isTableMethod(method) and method ~= "roamer" then
     if method == "headbutt" or method == "safari" or method == "bug_contest" or method == "unown" then

@@ -1,0 +1,397 @@
+-- Solo Safari saved areas: the source default layouts seed the personal
+-- area set, swaps move whole area records with their objects while ages
+-- stay keyed by area type, placement follows the native footprint, water
+-- unlock and area-cap rules, and the captured bucket round-trips through
+-- strict validation. Object records are the native id plus the area-local
+-- anchor cell; object dimensions below mirror the source object table.
+
+local Assert = require("tests.support.Assert")
+
+local T = {}
+
+local loadZoneOk, SafariZone = pcall(require, "libs.hgss.src.field.SafariZone")
+local loadSaveOk, SafariZoneSave = pcall(require, "libs.hgss.src.save.SafariZoneSave")
+
+local function zoneModule()
+  Assert.isTrue(
+    loadZoneOk and SafariZone ~= nil,
+    "a safari zone owner exists at libs.hgss.src.field.SafariZone holding layouts, objects and ages"
+  )
+  return SafariZone
+end
+
+local function saveModule()
+  Assert.isTrue(
+    loadSaveOk and SafariZoneSave ~= nil,
+    "a safari save owner exists at libs.hgss.src.save.SafariZoneSave validating the persisted bucket"
+  )
+  return SafariZoneSave
+end
+
+-- Source default area sets in native area numbering (plains 0, meadow 1,
+-- savannah 2, peak 3, wetland 5, forest 6, swamp 7, marshland 8,
+-- wasteland 9, mountain 10), transcribed from the retail default table.
+local DEFAULT_SETS = {
+  [0] = { 0, 7, 1, 5, 3, 6 },
+  [3] = { 6, 10, 7, 8, 3, 9 },
+}
+
+local function objectData()
+  return {
+    [0] = { width = 1, height = 1, objectType = 1, onWater = false },
+    [3] = { width = 2, height = 2, objectType = 2, onWater = false },
+    [7] = { width = 2, height = 2, objectType = 3, onWater = false },
+    [9] = { width = 2, height = 2, objectType = 4, onWater = false },
+    [10] = { width = 2, height = 2, objectType = 4, onWater = true },
+    [12] = { width = 2, height = 1, objectType = 0, onWater = false },
+  }
+end
+
+---@param bucket table<string, unknown>
+---@return table zone owner restored from the bucket with the fixture catalogs
+local function newZone(bucket)
+  local Zone = zoneModule()
+  saveModule()
+  local args = { saved = bucket, encounterData = { areas = {} }, objectData = objectData(), trainerId = 0 }
+  if type(Zone.new) == "function" then
+    return Zone.new(args)
+  end
+  Assert.isTrue(type(Zone.restore) == "function", "the safari zone owner constructs from a saved bucket")
+  return Zone.restore(bucket, args)
+end
+
+---@param trainerId integer?
+---@return table<string, unknown>
+local function initialBucket(trainerId)
+  return saveModule().initial(trainerId or 0)
+end
+
+local function fieldOf(record, names)
+  for _, name in ipairs(names) do
+    if record[name] ~= nil then
+      return record[name]
+    end
+  end
+  return nil
+end
+
+local function agesOf(source)
+  local ages = fieldOf(source, { "ages", "areaLevels", "levels" })
+  Assert.isTrue(type(ages) == "table", "ages are published keyed by area type")
+  return ages
+end
+
+---@param zone table
+---@return { setId: integer?, types: integer[], objects: table[][], ages: table<integer, integer> }
+local function layoutOf(zone)
+  local layout = zone:activeLayout()
+  Assert.isTrue(type(layout) == "table", "the active layout is a detached value record")
+  local rawAreas = assert(layout.areas, "the active layout publishes its six areas in position order")
+  local types, objects = {}, {}
+  for index, area in ipairs(rawAreas) do
+    Assert.isTrue(type(area) == "table", "each layout area is a value record")
+    types[index] = assert(fieldOf(area, { "areaType", "area", "type", "areaNo" }), "each area names its type")
+    objects[index] = {}
+    for objectIndex, object in ipairs(area.objects or {}) do
+      objects[index][objectIndex] = {
+        id = assert(fieldOf(object, { "id", "objectId" }), "each placed object names its id"),
+        x = object.x,
+        z = object.z,
+      }
+    end
+  end
+  local setId = fieldOf(layout, { "setId", "activeSet", "areaSet" })
+  if setId == nil and type(layout.set) ~= "table" then
+    setId = layout.activeAreaSet
+  end
+  return { setId = setId, types = types, objects = objects, ages = agesOf(layout) }
+end
+
+local function isRefusal(first, second)
+  if first == false or first == nil then
+    return true
+  end
+  if type(first) == "table" and (first.ok == false or first.accepted == false or first.refused == true) then
+    return true
+  end
+  if type(second) == "string" and type(first) ~= "table" then
+    return true
+  end
+  return false
+end
+
+local function expectRefused(fn, message)
+  local ok, first, second = pcall(fn)
+  if ok and not isRefusal(first, second) then
+    Assert.isTrue(false, message)
+  end
+end
+
+local function callOk(fn, message)
+  local ok, first, second = pcall(fn)
+  Assert.isTrue(ok, message .. ": " .. tostring(first))
+  if isRefusal(first, second) and type(first) ~= "table" then
+    Assert.isTrue(false, message)
+  end
+  return first, second
+end
+
+---@param overrides table<string, unknown>?
+---@return table<string, unknown> placement facts for one facing cell
+local function placementContext(overrides)
+  local context = {
+    areaIndex = 0,
+    x = 5,
+    z = 5,
+    terrain = "land",
+    surfing = false,
+    elevationMatches = true,
+    fits = true,
+    trainerId = 1000,
+  }
+  for key, value in pairs(overrides or {}) do
+    context[key] = value
+  end
+  return context
+end
+
+local function isActive(zone)
+  if type(zone.isActive) == "function" then
+    return zone:isActive() == true
+  end
+  if type(zone:active()) == "boolean" then
+    return zone:active()
+  end
+  local layout = layoutOf(zone)
+  return layout.setId == 0 and type(zone.safariBalls) == "function" and zone:safariBalls() > 0
+end
+
+-- The saved bucket seeds the personal set from the source default chosen by
+-- the trainer seed relation, opens the personal set active with every age
+-- at zero, and stays detached from every published view.
+function T.initial_layout_is_the_source_default_for_the_trainer_seed()
+  local bucket = initialBucket(0)
+  Assert.equal(bucket.schema, "g4-safari-zone-v1", "the persisted safari bucket carries its schema")
+  local zone = newZone(bucket)
+  local layout = layoutOf(zone)
+  Assert.deepEqual(layout.types, DEFAULT_SETS[0], "trainer seed zero opens the first source default layout")
+  Assert.equal(layout.setId, 0, "the personal area set is the active set after initialization")
+  for _, areaType in ipairs(DEFAULT_SETS[0]) do
+    Assert.equal(layout.ages[areaType], 0, "every area type opens at age zero")
+  end
+  for index = 1, 6 do
+    Assert.deepEqual(layout.objects[index], {}, "no area opens with placed objects")
+  end
+
+  local seeded = layoutOf(newZone(initialBucket(13)))
+  Assert.deepEqual(seeded.types, DEFAULT_SETS[3], "trainer seed thirteen selects the fourth source default layout")
+
+  layout.types[1] = 99
+  layout.ages[0] = 99
+  local fresh = layoutOf(zone)
+  Assert.deepEqual(fresh.types, DEFAULT_SETS[0], "mutating a published layout touches no live area order")
+  Assert.equal(fresh.ages[0], 0, "mutating published ages touches no live age")
+
+  local captured = zone:capture()
+  captured.sets[1].areas[1].areaType = 99
+  Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "mutating a captured bucket touches no live state")
+end
+
+-- Reordering replaces the position order wholesale: objects travel with
+-- their complete area record, ages stay keyed by type, malformed orders
+-- publish nothing, and no order changes while a visit is underway.
+function T.reorder_moves_objects_with_their_area_and_keeps_type_ages()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 1
+  bucket.sets[1].ages[0] = 30
+  bucket.sets[1].ages[6] = 40
+  local zone = newZone(bucket)
+  callOk(function()
+    return zone:place(placementContext({ areaIndex = 0, x = 5, z = 5 }), 0)
+  end, "placing a shrubbery in the plains area succeeds")
+  callOk(function()
+    return zone:place(placementContext({ areaIndex = 5, x = 10, z = 11 }), 3)
+  end, "placing a tree in the forest area succeeds")
+
+  expectRefused(function()
+    return zone:replaceAreaOrder({ 0, 0, 5, 1, 3, 6 })
+  end, "an order repeating an area type is refused")
+  expectRefused(function()
+    return zone:replaceAreaOrder({ 0, 7, 5, 1, 3 })
+  end, "an order missing an area type is refused")
+  expectRefused(function()
+    return zone:replaceAreaOrder({ 0, 7, 5, 1, 3, 99 })
+  end, "an order naming an unknown area type is refused")
+  Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "refused orders publish no layout change")
+
+  callOk(function()
+    return zone:replaceAreaOrder({ 6, 7, 5, 1, 3, 0 })
+  end, "swapping the plains and forest positions succeeds")
+  local layout = layoutOf(zone)
+  Assert.deepEqual(layout.types, { 6, 7, 5, 1, 3, 0 }, "the proposed order becomes the layout order")
+  Assert.deepEqual(
+    layout.objects[6],
+    { { id = 0, x = 5, z = 5 } },
+    "the shrubbery travels with the plains record to its new position"
+  )
+  Assert.deepEqual(layout.objects[1], { { id = 3, x = 10, z = 11 } }, "the tree travels with the forest record")
+  Assert.equal(layout.ages[0], 30, "the plains age stays keyed by type across the swap")
+  Assert.equal(layout.ages[6], 40, "the forest age stays keyed by type across the swap")
+
+  callOk(function()
+    return zone:begin(0)
+  end, "beginning a visit on the personal set succeeds")
+  expectRefused(function()
+    return zone:replaceAreaOrder(DEFAULT_SETS[0])
+  end, "the layout cannot change while a visit is underway")
+  Assert.deepEqual(layoutOf(zone).types, { 6, 7, 5, 1, 3, 0 }, "the refused reorder keeps the live layout")
+  callOk(function()
+    return zone:finish()
+  end, "finishing the visit succeeds")
+end
+
+-- Placement: the decision codes name full areas, locked water and no room;
+-- footprints collide per cell, water objects need water and the matching
+-- trainer-digit unlock, elevation must match, and one area holds at most
+-- thirty objects. Removal shifts the remaining records like the source.
+function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 1
+  local zone = newZone(bucket)
+
+  Assert.equal(zone:placementDecision(placementContext(), 0), 0, "an empty land cell accepts a shrubbery")
+  callOk(function()
+    return zone:place(placementContext(), 0)
+  end, "placing into an empty cell succeeds")
+  Assert.equal(zone:placementDecision(placementContext(), 12), 3, "a footprint covering an occupied cell has no room")
+  expectRefused(function()
+    return zone:place(placementContext({ x = 5, z = 5 }), 12)
+  end, "placing over an occupied cell is refused")
+  expectRefused(function()
+    return zone:place(placementContext({ x = 20, z = 20 }), 24)
+  end, "placing an unknown object id is refused")
+  expectRefused(function()
+    return zone:place(placementContext({ x = 20, z = 20, elevationMatches = false }), 0)
+  end, "placing at a different elevation is refused")
+  Assert.equal(#layoutOf(zone).objects[1], 1, "refused placements store no object")
+
+  callOk(function()
+    return zone:place(placementContext({ areaIndex = 5, x = 10, z = 11 }), 3)
+  end, "placing a two-by-two tree succeeds")
+  expectRefused(function()
+    return zone:place(placementContext({ areaIndex = 5, x = 11, z = 10 }), 0)
+  end, "a one-cell object inside the tree footprint is refused")
+
+  expectRefused(function()
+    return zone:place(placementContext({ x = 20, z = 20 }), 10)
+  end, "a water object cannot be placed on land")
+  local water = placementContext({ x = 20, z = 21, terrain = "water", surfing = true, trainerId = 1008 })
+  Assert.equal(zone:placementDecision(water, 10), 0, "trainer digit eight unlocks water objects at unlock level one")
+  callOk(function()
+    return zone:place(water, 10)
+  end, "placing the fountain on unlocked water succeeds")
+  expectRefused(function()
+    return zone:place(placementContext({ x = 24, z = 21, terrain = "water", surfing = true }), 3)
+  end, "a land object cannot be placed while surfing")
+
+  local lockedBucket = initialBucket(0)
+  local locked = newZone(lockedBucket)
+  Assert.equal(
+    locked:placementDecision(placementContext({ terrain = "water", surfing = true }), 10),
+    2,
+    "water objects refuse while the object unlock level is zero"
+  )
+  local digitBucket = initialBucket(0)
+  digitBucket.unlockLevel = 2
+  local digitZone = newZone(digitBucket)
+  Assert.equal(
+    digitZone:placementDecision(placementContext({ terrain = "water", surfing = true, trainerId = 1005 }), 10),
+    2,
+    "trainer digit five keeps water locked below unlock level three"
+  )
+  Assert.equal(
+    digitZone:placementDecision(placementContext({ terrain = "water", surfing = true, trainerId = 1000 }), 10),
+    2,
+    "trainer digit zero keeps water locked below the final unlock level"
+  )
+
+  local fullBucket = initialBucket(0)
+  fullBucket.unlockLevel = 1
+  local full = newZone(fullBucket)
+  for cell = 0, 29 do
+    callOk(function()
+      return full:place(placementContext({ x = cell, z = 0 }), 0)
+    end, "filling the area to its thirty-object cap succeeds")
+  end
+  Assert.equal(
+    full:placementDecision(placementContext({ x = 0, z = 1 }), 0),
+    1,
+    "a thirtieth-object area reports full before any cell check"
+  )
+  expectRefused(function()
+    return full:place(placementContext({ x = 0, z = 1 }), 0)
+  end, "a thirty-first object is refused")
+
+  callOk(function()
+    return full:remove(0, 0)
+  end, "removing the first object succeeds")
+  local afterRemoval = layoutOf(full)
+  Assert.equal(#afterRemoval.objects[1], 29, "removal drops the stored count by one")
+  Assert.deepEqual(
+    afterRemoval.objects[1][1],
+    { id = 0, x = 1, z = 0 },
+    "removal shifts the remaining records toward the front"
+  )
+  expectRefused(function()
+    return full:remove(0, 29)
+  end, "removing past the stored records is refused")
+end
+
+-- A captured bucket validates back to itself, restoring it reproduces the
+-- layout, ages and objects, and malformed saved state is rejected by the
+-- owning validator instead of being repaired into plausible state.
+function T.capture_round_trips_and_malformed_buckets_are_rejected()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 2
+  bucket.unlockTime = 90
+  bucket.sets[1].ages[7] = 12
+  bucket.sets[1].areas[2].objects[1] = { id = 0, x = 3, y = 0, z = 4 }
+  local zone = newZone(bucket)
+  local captured = zone:capture()
+  local Save = saveModule()
+  Assert.deepEqual(Save.validate(captured), captured, "a captured bucket validates to itself")
+
+  local restored = layoutOf(newZone(Save.validate(captured)))
+  Assert.deepEqual(restored.types, DEFAULT_SETS[0], "the restored layout keeps its area order")
+  Assert.equal(restored.ages[7], 12, "the restored ages keep their per-type values")
+  Assert.deepEqual(restored.objects[2], { { id = 0, x = 3, z = 4 } }, "the restored objects keep their anchors")
+
+  local function malformed(mutate, message)
+    local bad = zone:capture()
+    mutate(bad)
+    local ok = pcall(function()
+      return Save.validate(bad)
+    end)
+    Assert.isFalse(ok, message)
+  end
+  malformed(function(bad)
+    bad.sets[1].areas[1].areaType = 99
+  end, "an unknown area type is rejected")
+  malformed(function(bad)
+    bad.sets[1].areas[2].areaType = bad.sets[1].areas[1].areaType
+  end, "a set repeating an area type is rejected")
+  malformed(function(bad)
+    bad.sets[1].ages[0] = 256
+  end, "an age past the source byte cap is rejected")
+  malformed(function(bad)
+    bad.unlockLevel = 5
+  end, "an object unlock level past its source bound is rejected")
+  malformed(function(bad)
+    bad.sets[1].areas[1].objects[1] = { id = 24, x = 0, y = 0, z = 0 }
+  end, "an unknown placed object is rejected")
+
+  Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "rejected buckets publish no live change")
+  Assert.isFalse(isActive(zone), "validation alone opens no visit")
+end
+
+return { tests = T }

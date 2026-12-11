@@ -16,10 +16,12 @@ local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local DaycareState = require("libs.hgss.src.save.DaycareState")
+local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v21"
+GameSave.SCHEMA = "g4-game-save-v22"
+GameSave.LEGACY_V21_SCHEMA = "g4-game-save-v21"
 GameSave.LEGACY_V20_SCHEMA = "g4-game-save-v20"
 GameSave.LEGACY_V19_SCHEMA = "g4-game-save-v19"
 GameSave.LEGACY_V18_SCHEMA = "g4-game-save-v18"
@@ -67,6 +69,7 @@ local TOP_LEVEL_FIELDS = {
   pokedex = true,
   playerData = true,
   photoAlbum = true,
+  safari = true,
   saveId = true,
   schema = true,
   scripts = true,
@@ -678,7 +681,7 @@ function GameSave.migrateV20(record)
     migrated.mons = MonsSave.migrateV3(migrated.mons)
   end
   if type(migrated.mart) ~= "table" then
-    migrated.schema = GameSave.SCHEMA
+    migrated.schema = GameSave.LEGACY_V21_SCHEMA
     return migrated
   end
   if migrated.mart.schema == MartSave.LEGACY_V1_SCHEMA then
@@ -694,7 +697,38 @@ function GameSave.migrateV20(record)
     migrated.mart.schema = MartSave.SCHEMA
     migrated.mart.aprijuice = MartSave.emptyJuice()
   end
+  migrated.schema = GameSave.LEGACY_V21_SCHEMA
+  return migrated
+end
+
+-- Pure v21 -> v22 conversion. Only the solo Safari bucket delta is
+-- applied: the bucket initializes from its owning module under the saved
+-- trainer seed, which selects the source default layout. Every other
+-- top-level field and nested bucket passes through copied, the source
+-- record is never mutated, and a predecessor that already carries a safari
+-- bucket is malformed rather than silently re-migrated. Nested rows and
+-- juice keep their exact v21 shapes until their own owners validate them.
+---@param record table<string, unknown> a v21 save record
+---@return table<string, unknown> the migrated v22 record
+function GameSave.migrateV21(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V21_SCHEMA, "GameSave.migrateV21 requires v21")
+  if record.safari ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v21 save cannot contain a safari bucket", {})
+  end
+  if
+    type(record.playerData) ~= "table"
+    or type(record.playerData.profile) ~= "table"
+    or not integer(record.playerData.profile.trainerId)
+    or record.playerData.profile.trainerId < 0
+  then
+    Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, "v21 save carries no trainer seed", {
+      bucket = "playerData",
+    })
+  end
+  local trainerSeed = record.playerData.profile.trainerId --[[@as integer]]
+  local migrated = deepCopy(record)
   migrated.schema = GameSave.SCHEMA
+  migrated.safari = SafariZoneSave.initial(trainerSeed)
   return migrated
 end
 
@@ -728,6 +762,7 @@ local MIGRATIONS = {
   { schema = GameSave.LEGACY_V18_SCHEMA, migrate = "migrateV18" },
   { schema = GameSave.LEGACY_V19_SCHEMA, migrate = "migrateV19" },
   { schema = GameSave.LEGACY_V20_SCHEMA, migrate = "migrateV20" },
+  { schema = GameSave.LEGACY_V21_SCHEMA, migrate = "migrateV21" },
 }
 
 local MIGRATION_BY_SCHEMA = {}

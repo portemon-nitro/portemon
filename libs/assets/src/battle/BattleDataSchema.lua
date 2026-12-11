@@ -617,6 +617,127 @@ local function assertBugContestRecord(record)
   return true
 end
 
+-- One compiled solo Safari slot: species and one fixed level.
+local function assertSafariSlot(slot, context, field)
+  checkRecord(
+    slot,
+    { species = true, level = true, minLevel = true, maxLevel = true, requires = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    field
+  )
+  checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  checkInt(slot.level, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".level")
+  checkInt(slot.minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
+  checkInt(slot.maxLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".maxLevel")
+  if slot.minLevel ~= slot.level or slot.maxLevel ~= slot.level then
+    fail("BATTLE_DATA_INVALID", field .. " must carry one fixed level", context)
+  end
+end
+
+-- The compiled solo Safari tables beside the member tables: twelve area
+-- records with ten base slots and any bonus slots per method and time
+-- band, plus the twenty-four placed-object facts.
+local function assertSafariRecord(record)
+  local context = {}
+  checkRecord(record, { context = true, areas = true, objects = true }, context, "BATTLE_DATA_INVALID", "safari tables")
+  if record.context ~= "safari" then
+    fail("BATTLE_DATA_INVALID", "safari tables must name the safari context", context)
+  end
+  if type(record.areas) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "safari tables require their area records", context)
+  end
+  local methods = { "land", "surf", "oldRod", "goodRod", "superRod" }
+  local times = { "morning", "day", "night" }
+  for areaType = 0, 11 do
+    local area = record.areas[areaType]
+    local field = "safari area " .. areaType
+    if type(area) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(area) == "table")
+    checkRecord(area, { base = true, bonus = true }, context, "BATTLE_DATA_INVALID", field)
+    for _, groupName in ipairs({ "base", "bonus" }) do
+      local group = area[groupName]
+      if type(group) ~= "table" then
+        fail("BATTLE_DATA_INVALID", field .. " requires its " .. groupName .. " tables", context)
+      end
+      assert(type(group) == "table")
+      for _, method in ipairs(methods) do
+        local byMethod = group[method]
+        if type(byMethod) ~= "table" then
+          fail("BATTLE_DATA_INVALID", field .. " requires its " .. method .. " tables", context)
+        end
+        assert(type(byMethod) == "table")
+        for _, time in ipairs(times) do
+          local slots = byMethod[time]
+          local slotField = field .. " " .. groupName .. " " .. method .. " " .. time
+          if not Validate.isArray(slots) then
+            fail("BATTLE_DATA_INVALID", slotField .. " must be a slot array", context)
+          end
+          assert(type(slots) == "table")
+          if groupName == "base" and #slots ~= 10 then
+            fail("BATTLE_DATA_INVALID", slotField .. " must carry ten slots", context)
+          end
+          if groupName == "bonus" and #slots > 10 then
+            fail("BATTLE_DATA_INVALID", slotField .. " carries more bonus slots than seats", context)
+          end
+          for position, slot in ipairs(slots) do
+            assertSafariSlot(slot, context, slotField .. " slot " .. position)
+            if groupName == "bonus" then
+              local requires = slot.requires
+              if not Validate.isArray(requires) or #requires < 1 or #requires > 2 then
+                fail("BATTLE_DATA_INVALID", slotField .. " slot " .. position .. " requires its conditions", context)
+              end
+              assert(type(requires) == "table")
+              for _, requirement in ipairs(requires) do
+                if type(requirement) ~= "table" then
+                  fail("BATTLE_DATA_INVALID", slotField .. " conditions read as records", context)
+                end
+                assert(type(requirement) == "table")
+                checkRecord(
+                  requirement,
+                  { objectType = true, level = true },
+                  context,
+                  "BATTLE_DATA_INVALID",
+                  slotField .. " condition"
+                )
+                checkInt(requirement.objectType, 1, 4, context, "BATTLE_DATA_INVALID", slotField .. ".objectType")
+                checkInt(requirement.level, 0, 255, context, "BATTLE_DATA_INVALID", slotField .. ".level")
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if type(record.objects) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "safari tables require their object facts", context)
+  end
+  for objectId = 0, 23 do
+    local facts = record.objects[objectId]
+    local field = "safari object " .. objectId
+    if type(facts) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(facts) == "table")
+    checkRecord(
+      facts,
+      { width = true, height = true, objectType = true, onWater = true },
+      context,
+      "BATTLE_DATA_INVALID",
+      field
+    )
+    checkInt(facts.width, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".width")
+    checkInt(facts.height, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".height")
+    checkInt(facts.objectType, 0, 4, context, "BATTLE_DATA_INVALID", field .. ".objectType")
+    if facts.onWater ~= true and facts.onWater ~= false then
+      fail("BATTLE_DATA_INVALID", field .. ".onWater must be a boolean", context)
+    end
+  end
+  return true
+end
+
 -- Projected encounter catalog: one version plus every map member table keyed
 -- by its native member identity with ordered per-method slots.
 function BattleDataSchema.assertEncounterCatalog(compiled)
@@ -627,6 +748,7 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
     tables = true,
     roamers = true,
     bugContest = true,
+    safari = true,
   }, context, "BATTLE_DATA_INVALID", "encounter catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "encounter catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "encounter catalog version")
@@ -643,6 +765,9 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
   end
   if compiled.bugContest ~= nil then
     assertBugContestRecord(compiled.bugContest)
+  end
+  if compiled.safari ~= nil then
+    assertSafariRecord(compiled.safari)
   end
   return true
 end

@@ -356,6 +356,15 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
     opponentParts[#opponentParts + 1] = u8(0) .. u8(7) .. u16(152) .. u16(50) .. u16(4)
   end
   local contestOpponentBytes = table.concat(opponentParts)
+  local safariParts = {}
+  for _ = 1, 5 do
+    safariParts[#safariParts + 1] = u8(0)
+  end
+  safariParts[#safariParts + 1] = u8(0) .. u8(0) .. u8(0)
+  for _ = 1, 150 do
+    safariParts[#safariParts + 1] = u16(152) .. u16(5)
+  end
+  local safariMemberBytes = table.concat(safariParts)
   local fakeRomFs = {
     version = function()
       return "soulsilver"
@@ -371,6 +380,16 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
       return contestOpponentBytes
     end,
     openNarc = function(_, alias)
+      if alias == "NARC_a_2_3_0" then
+        return {
+          memberCount = function()
+            return 12
+          end,
+          readMember = function()
+            return safariMemberBytes
+          end,
+        }
+      end
       Assert.equal(alias, "encounters", "the encounter job reads the version-neutral archive")
       return {
         memberCount = function()
@@ -404,6 +423,12 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
   local expected = assert(EncounterCatalogCompiler.compile(nativeInput("soulsilver", { [0] = member })))
   local BugContestCompiler = require("romdump.src.digest.encounters.BugContestCompiler")
   expected.bugContest = assert(BugContestCompiler.compileRecord(contestEncounterBytes, contestOpponentBytes))
+  local SafariZoneCompiler = require("romdump.src.digest.encounters.SafariZoneCompiler")
+  local safariMembers = {}
+  for areaType = 0, 11 do
+    safariMembers[areaType] = safariMemberBytes
+  end
+  expected.safari = assert(SafariZoneCompiler.compileRecord(safariMembers))
   Assert.deepEqual(BattleDataCache.loadEncounters(cacheFs), expected, "the published tables load exactly")
 end
 
