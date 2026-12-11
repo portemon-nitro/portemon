@@ -436,6 +436,7 @@ function CatalogFixture.buildAssetRoot()
       VOLT_TACKLE = moveEntry(344, "Volt Tackle", "The user electrifies.", "physical", 120, "electric", 100, 15),
       U_TURN = moveEntry(369, "U-turn", "Hit and switch.", "physical", 70, "bug", 100, 20),
       LAST_RESORT = moveEntry(387, "Last Resort", "All-out strike.", "physical", 130, "normal", 100, 5, 0, 246),
+      WISH = moveEntry(273, "Wish", "Heals the user.", "status", 0, "normal", 100, 10),
     },
     abilities = {
       OVERGROW = abilityEntry(65, "Overgrow"),

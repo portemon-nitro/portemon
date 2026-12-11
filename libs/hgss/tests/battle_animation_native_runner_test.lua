@@ -15,7 +15,10 @@ local function collaborators()
   function audio.play(name)
     log.played[#log.played + 1] = name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -37,7 +40,9 @@ local function collaborators()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   return { audio = audio, tasks = tasks, resources = resources, log = log }
 end
 

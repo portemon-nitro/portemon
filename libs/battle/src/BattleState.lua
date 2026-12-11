@@ -756,8 +756,9 @@ function BattleState.validateSnapshot(snapshot)
       end
       if active.originalMoves ~= nil then
         local originals = checkSnapshotSequence(active.originalMoves, "entry move snapshots")
-        if #originals ~= 4 then
-          error(BattleErrors.incompatibleSnapshot("Mimic entry snapshots carry four move slots", {}))
+        -- The entry snapshot copies the mon's known moves: one to four.
+        if #originals < 1 or #originals > 4 then
+          error(BattleErrors.incompatibleSnapshot("Mimic entry snapshots carry one to four move slots", {}))
         end
         for _, move in ipairs(originals) do
           if

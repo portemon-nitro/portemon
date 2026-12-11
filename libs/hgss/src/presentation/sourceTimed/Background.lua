@@ -5,6 +5,7 @@
 -- pinned pret/pokeheartgold tree). See Support.lua for the journaled write
 -- seams and the lifecycle every body shares.
 
+local PresentationFxMath = require("libs.hgss.src.presentation.PresentationFxMath")
 local Support = require("libs.hgss.src.presentation.sourceTimed.Support")
 
 local Background = {}
@@ -27,6 +28,30 @@ local function ownedActivation(args, context, kind, role)
   return Support.requiredActivation({ battlerTarget = role }, context, kind)
 end
 
+-- The occurrence topology binding behind one presented combatant.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param combatant number combatant whose binding is under reading
+---@return table<string, unknown>? frozen topology binding
+local function topologyBinding(context, combatant)
+  local topology = type(context) == "table" and context.topology or nil
+  if type(topology) ~= "table" then
+    return nil
+  end
+  local candidates = { topology.attacker }
+  local targets = topology.targets
+  if type(targets) == "table" then
+    for _, target in ipairs(targets) do
+      candidates[#candidates + 1] = target
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == "table" and candidate.combatant == combatant then
+      return candidate
+    end
+  end
+  return nil
+end
+
 -- BattleAnimUtil_GetBattlerType: the native battler type of one presented
 -- combatant, read from the occurrence topology.
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -34,23 +59,10 @@ end
 ---@param kind string task kind under diagnosis
 ---@return integer native battler type in 0..5
 local function battlerType(context, combatant, kind)
-  local topology = type(context) == "table" and context.topology or nil
-  if type(topology) == "table" then
-    local candidates = { topology.attacker }
-    local targets = topology.targets
-    if type(targets) == "table" then
-      for _, target in ipairs(targets) do
-        candidates[#candidates + 1] = target
-      end
-    end
-    for _, candidate in ipairs(candidates) do
-      if type(candidate) == "table" and candidate.combatant == combatant then
-        local sideType = candidate.sideType
-        if type(sideType) == "number" and sideType % 1 == 0 and sideType >= 0 and sideType <= 5 then
-          return math.floor(sideType)
-        end
-      end
-    end
+  local binding = topologyBinding(context, combatant)
+  local sideType = binding ~= nil and binding.sideType or nil
+  if type(sideType) == "number" and sideType % 1 == 0 and sideType >= 0 and sideType <= 5 then
+    return math.floor(sideType)
   end
   error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resolves the battler type of the picture it waves", 0)
 end
@@ -214,6 +226,165 @@ local function newDefenderWave(kind, args, context, services)
 end
 
 Background["battle-background-picture-wipe-transition"] = newDefenderWave
+
+-- BattleAnimTask_WobbleDefenderOnBgSetPhase: every phase restarts the wave
+-- angle at 0x7FFF with a sixteen-tick timer and its own slope and fx32
+-- amplitude.
+local WOBBLE_ANGLE = 0x7FFF
+local WOBBLE_TIMER = 16
+local WOBBLE_PHASES = {
+  { slope = 5, amplitude = 16 * Support.FX32_ONE },
+  { slope = -5, amplitude = -16 * Support.FX32_ONE },
+  { slope = 10, amplitude = 20 * Support.FX32_ONE },
+}
+-- BattleAnimTask_WobbleDefenderOnBgUpdateScanlines: the rows from eight
+-- above the picture top through eight below its 80-row bottom, and the
+-- per-row angle step.
+local WOBBLE_ROWS_ABOVE = 8
+local WOBBLE_ROWS_BELOW = 88
+local WOBBLE_ANGLE_STEP = 409
+local SCREEN_ROWS = 192
+-- BattleAnimFunc_WobbleDefenderOnBg moves the 3D layer (BG0) behind the
+-- effect layer (BG2) for these two native battler types
+-- (BATTLER_TYPE_ENEMY_SIDE_SLOT_1 and BATTLER_TYPE_PLAYER_SIDE_SLOT_2):
+-- BG2 takes the base priority and BG0 the base priority plus one.
+local WOBBLE_RAISED_TYPES = {
+  [3] = true,
+  [4] = true,
+}
+-- BattleAnimSystem_GetBasePriority.
+local BASE_BG_PRIORITY = 1
+
+---@class SourceTimedDefenderWobble
+---@field _activation table<string, unknown> defender picture the wobble hides
+---@field _owner string occurrence journal owner behind the effect layer clear
+---@field _center integer native row of the defender's pokepic less its shadow height
+---@field _top integer native row of the effect-layer picture top
+---@field _taskState string current native task state
+---@field _phase integer zero-based phase index
+---@field _slope integer per-row horizontal slope in tenths of a pixel
+---@field _amplitude integer fx32 wave amplitude
+---@field _timer integer wobble ticks left in the phase
+---@field _alternation integer one-pixel amplitude alternation sign
+
+-- BattleAnimTask_WobbleDefenderOnBgUpdateScanlines: one full scanline
+-- buffer for the effect layer. The pass flips the alternation first; each
+-- row in range offsets its horizontal register by the sine of the fixed
+-- phase angle stepped per row, scaled by the amplitude widened or narrowed
+-- by one pixel on alternate row pairs, plus the row's truncated slope from
+-- the picture center. The native writes row L's word at buffer index L - 1
+-- because the HBlank DMA loads it ahead of row L, so row L shows it. The
+-- scene samples a row at its position less the row offset, so the
+-- register offset enters negated.
+---@param own SourceTimedDefenderWobble wobble under advancement
+---@return table<integer, table<string, integer>> 192 per-row offsets
+local function wobbleRows(own)
+  local rows = {}
+  for index = 1, SCREEN_ROWS do
+    rows[index] = { x = 0, y = 0 }
+  end
+  local start = math.max(own._top - WOBBLE_ROWS_ABOVE, 0)
+  local finish = math.min(own._top + WOBBLE_ROWS_BELOW, SCREEN_ROWS)
+  own._alternation = -own._alternation
+  local swing = own._alternation * Support.FX32_ONE
+  for line = start, finish - 1 do
+    local amplitude = line % 4 >= 2 and own._amplitude + swing or own._amplitude - swing
+    local sine = PresentationFxMath.sinIdx(WOBBLE_ANGLE + (line - start) * WOBBLE_ANGLE_STEP)
+    local offset = PresentationFxMath.arithmeticShift(PresentationFxMath.fxMul(sine, amplitude), Support.FX32_SHIFT)
+    offset = offset + PresentationFxMath.truncDiv((line - own._center) * own._slope, 10)
+    rows[line + 1] = { x = 0 - offset, y = 0 }
+  end
+  return rows
+end
+
+-- BattleAnimFunc_WobbleDefenderOnBg (battle_anim_effects.c, selector 37 of
+-- gBattleAnimFuncTable): the callback hides the defender's pokepic behind
+-- the effect-layer copy CopyBattlerToBg drew, starts a scanline effect on
+-- the effect layer's horizontal register, and raises the effect layer over
+-- the 3D layer for the two inner battler types. The task runs three phases
+-- of one set-phase tick and seventeen wobble ticks, each rewriting the
+-- scanline buffer, then restores the pokepic, frees the scanline effect,
+-- restores both BG priorities, and clears the effect layer's character
+-- data and tilemap on its fifty-fifth tick. The battle-system
+-- semi-invulnerability gate on both pokepic writes has no occurrence fact,
+-- so the defender always hides.
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable defender wobble task
+local function newDefenderWobble(kind, args, context, services)
+  Support.parameters(args, kind)
+  local activation = ownedActivation(args, context, kind, "target")
+  local sideType = battlerType(context, activation.combatant, kind)
+  local binding = topologyBinding(context, activation.combatant) --[[@as table<string, unknown>]]
+  local pictureY, shadowHeight = binding.pictureY, binding.shadowHeight
+  if type(pictureY) ~= "number" or type(shadowHeight) ~= "number" then
+    Support.malformed(kind, "places the effect layer from the defender's pokepic anchor")
+  end
+  local owner = context.occurrenceKey
+  if type(owner) ~= "string" or owner == "" then
+    Support.malformed(kind, "clears the effect layer under its occurrence")
+  end
+  local scene = Support.checkScene(services, kind)
+  if type(scene.writeAnimationPlane) ~= "function" then
+    Support.malformed(kind, "clears the effect layer through the scene plane seam")
+  end
+  local center = math.floor(pictureY --[[@as number]]) - math.floor(shadowHeight --[[@as number]])
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedDefenderWobble]]
+    local state = own._taskState
+    if state == "set-phase" then
+      -- WOBBLE_STATE_SET_PHASE loads the phase and writes its first pass.
+      local phase = WOBBLE_PHASES[own._phase + 1]
+      own._slope = phase.slope
+      own._amplitude = phase.amplitude
+      own._timer = WOBBLE_TIMER
+      self:writeScanlineRows(wobbleRows(own), "transition")
+      own._taskState = "wobble"
+      return false
+    end
+    if state == "wobble" then
+      -- WOBBLE_STATE_WOBBLE writes one pass per tick and moves on once
+      -- its pre-decremented timer drops below zero.
+      own._timer = own._timer - 1
+      self:writeScanlineRows(wobbleRows(own), "transition")
+      if own._timer < 0 then
+        own._phase = own._phase + 1
+        own._taskState = own._phase < #WOBBLE_PHASES and "set-phase" or "end"
+      end
+      return false
+    end
+    -- WOBBLE_STATE_END: the pokepic shows again, the scanline effect and
+    -- the priority writes go back with the body's owned writes, and the
+    -- effect layer clears under the occurrence that drew it.
+    self:publishPicture(own._activation, { vanished = false, pictureVisible = true })
+    local ownScene = self:scene()
+    ownScene.writeAnimationPlane(ownScene, own._owner, "main", "bg2", { cleared = true })
+    return true
+  end
+  local body = Support.newBody(kind, services, {
+    _activation = activation,
+    _owner = owner,
+    _center = center,
+    _top = center - 40,
+    _taskState = "set-phase",
+    _phase = 0,
+    _slope = 0,
+    _amplitude = 0,
+    _timer = 0,
+    _alternation = 1,
+  }, advance)
+  body:publishPicture(activation, { vanished = true, pictureVisible = false })
+  if WOBBLE_RAISED_TYPES[sideType] == true then
+    body:writeCompositor({ priority = { transition = BASE_BG_PRIORITY, world3d = BASE_BG_PRIORITY + 1 } })
+  end
+  return body
+end
+
+Background["pokemon-picture-target-background-slide"] = newDefenderWobble
 
 -- BattleAnimFunc_WaveAttackerOnBg (battle_anim_move_effects.c): the callback
 -- starts the sixteen-tick coefficient walk, the wave gate waits for it, the

@@ -59,7 +59,10 @@ end
 local function collaborators(scene)
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -71,7 +74,9 @@ local function collaborators(scene)
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   return { scene = scene, audio = audio, tasks = tasks, resources = resources }
 end
 
@@ -143,6 +148,61 @@ function T.plane_clears_apply_synchronously_on_their_quantum()
   Assert.equal(planes[1].engine, "main", "the battler plane clears on the main engine")
   Assert.equal(planes[1].plane, "bg2", "the clear names the battler plane")
   Assert.isTrue(planes[1].patch.cleared == true, "the binding records the clear")
+end
+
+function T.battler_background_copy_lives_until_the_occurrence_end_resets_backgrounds()
+  -- CopyBattlerToBg binds the defender's picture to BG2 at the base
+  -- priority; ClearBattlerBg blanks only BG2; EndMove resets BG2, the BG
+  -- priorities, and the BG scroll registers while other compositor state
+  -- (the grayscale fade buffer) stays put.
+  local scene = BattleScene.new()
+  local helpers = collaborators(scene)
+  local player = assert(BattleAnimationPlayer.new({
+    scene = helpers.scene,
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(
+    packet(),
+    programOf({
+      { op = "show-pokemon-picture", values = { 1, 0 } },
+      { op = "set-background-component", values = { 2, 9 } },
+      { op = "grayscale-main-background-fade-buffer" },
+      { op = "interpreter-wait", values = { 1 } },
+      { op = "clear-background-plane", values = { 2 } },
+      { op = "interpreter-wait", values = { 1 } },
+      { op = "reset-blend-alpha" },
+    })
+  ))
+  player:stepSourceTick({ tick = 1 })
+  local shown = scene:animationFrame().main
+  Assert.deepEqual(
+    shown.planes.bg2,
+    { picture = { combatant = 3, activation = 3 }, follow = false, cleared = false },
+    "the copy binds the defender picture to BG2"
+  )
+  Assert.deepEqual(shown.compositor.priority, { transition = 1 }, "BG2 rises to the base priority")
+  local cleared = nil
+  for tick = 2, 20 do
+    player:stepSourceTick({ tick = tick })
+    local frame = scene:animationFrame().main
+    if cleared == nil and frame.planes.bg2.cleared == true then
+      cleared = frame
+    end
+    if player:status(handle) == "complete" then
+      break
+    end
+  end
+  Assert.equal(player:status(handle), "complete", "the copy program completes")
+  cleared = assert(cleared, "the clear lands before the end")
+  Assert.deepEqual(cleared.planes.bg2.picture, { combatant = 3, activation = 3 }, "the clear keeps the binding")
+  local ended = scene:animationFrame().main
+  Assert.deepEqual(ended.planes.bg2, {}, "the end resets BG2")
+  Assert.isNil(ended.compositor.priority, "the end restores the BG priorities")
+  Assert.isNil(ended.compositor.bgScrollX, "the end resets the BG scroll registers")
+  Assert.isTrue(ended.compositor.paletteGrayscale == true, "the end leaves other compositor state alone")
 end
 
 function T.plane_clears_land_on_their_precise_source_tick()

@@ -820,7 +820,7 @@ local function signed8(value)
   return value >= 0x80 and value - 0x100 or value
 end
 
--- Native battler-role flags behind the linear-slide and position-reset
+-- Native battler-role flags behind the linear-slide, offscreen-slide, and position-reset
 -- selectors (battle_anim_funcs.c: the attacker/defender role switch):
 -- only these four name a picture target, anything else asserts natively.
 local function linearRoleTargets(role)
@@ -1017,6 +1017,9 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       parameters = {},
     }
   elseif selector == 38 then
+    -- BattleAnimFunc_BlendBattlerSprites: arg 0 is the XLU copy mask (bits
+    -- 0..3), args 1/2 the EVA walk, args 3/4 the EVB walk (s16 through
+    -- BattleAnimUtil_StartBlendAlphaMotion), and arg 5 the u16 frame count.
     local spriteSlots = {}
     local spriteMask = operands[3] or 0
     for slot = 0, 3 do
@@ -1031,10 +1034,10 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       parameters = {
         oamModeSpriteSlots = spriteSlots,
         startCoefficientA = signed16(operands[4] or 0),
-        targetCoefficientA = signed32(operands[5] or 0),
+        targetCoefficientA = signed16(operands[5] or 0),
         startCoefficientB = signed16(operands[6] or 0),
-        targetCoefficientB = signed32(operands[8] or 0),
-        durationTicks = signed16(operands[7] or 0),
+        targetCoefficientB = signed16(operands[7] or 0),
+        durationTicks = (operands[8] or 0) % 0x10000,
       },
     }
   elseif selector == 71 then
@@ -1152,6 +1155,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
     local step = signed8(operands[5] or 0)
     local start = (operands[6] or 0) % 0x100
     local finish = (operands[7] or 0) % 0x100
+    -- StartPaletteBlend negates the step unless the blend rises.
+    local signedStep = start < finish and step or -step
     -- The native blend task applies its start coefficient first, then
     -- steps toward its end once per delay period: simulate that loop
     -- so the compiled duration retires exactly when the source does.
@@ -1165,12 +1170,12 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       if blends > 512 then
         return nil, "sprite palette blend callback never reaches its end coefficient"
       end
-      local next = current + step
+      local next = current + signedStep
       local nextS8 = next % 0x100
       if nextS8 >= 0x80 then
         nextS8 = nextS8 - 0x100
       end
-      if step > 0 then
+      if signedStep > 0 then
         current = nextS8 > finish and finish or next
       else
         current = nextS8 < finish and finish or next
@@ -1192,16 +1197,13 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       },
     }
   elseif selector == 77 then
+    -- MoveBattlerOffscreen (battle_anim_funcs.c) reads arg 0 (zero slides
+    -- to the offscreen edge, anything else slides back home), the arg 1
+    -- role, and the arg 2 duration narrowed to the u16 motion duration.
     if count < 3 then
       return nil, "selected picture position transition requires three source operands"
     end
-    local pictureTargets = {
-      [2] = "attacker",
-      [4] = "attacker-related-position-when-paired",
-      [8] = "target",
-      [16] = "target-related-position-when-paired",
-    }
-    local pictureTarget = pictureTargets[operands[4]]
+    local pictureTarget = linearRoleTargets(operands[4])
     if pictureTarget == nil then
       return nil, "selected picture position transition follows its source assertion path"
     end
@@ -1211,7 +1213,7 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       context = "pokemon-picture",
       parameters = {
         pictureTarget = pictureTarget,
-        positionBasis = operands[3] == 0 and "battle-position-anchors" or "selected-picture-origin",
+        direction = operands[3] == 0 and "offscreen" or "home",
         durationTicks = operands[5] % 0x10000,
       },
     }
@@ -1246,10 +1248,14 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       },
     }
   elseif selector == 75 then
+    -- BattleAnimFunc_DropSpriteStepwise (battle_anim_move_effects.c): CallFunc
+    -- zero-fills the unused argument words, so absent operands read 0.
     local spriteContextSlot = operands[3] or 0
     if spriteContextSlot >= 5 then
-      return nil, "battle sprite appearance context slot is outside the source table"
+      return nil, "battler sprite drop slot is outside the source battler sprite table"
     end
+    -- BattleAnimSystem_GetBgPriority: window, effect, battle, and base
+    -- priority kinds; 0xFF keeps the copy's priority.
     local spritePriorityByOperand = {
       [0] = "front",
       [1] = "middle",
@@ -1259,30 +1265,33 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
     }
     local spritePriority = spritePriorityByOperand[operands[5] or 0]
     if spritePriority == nil then
-      return nil, "battle sprite appearance priority follows an unsupported source path"
+      return nil, "battler sprite drop priority follows an unsupported source path"
     end
+    -- Placement modes 0/2 order the copy against the attacker, 1/3 against
+    -- the defender; 2/3 are the reversed draw-priority pattern.
     local battlerPriorityProfiles = {
       [0] = { battler = "attacker", pattern = "standard" },
-      [1] = { battler = "target", pattern = "standard" },
+      [1] = { battler = "defender", pattern = "standard" },
       [2] = { battler = "attacker", pattern = "reversed" },
-      [3] = { battler = "target", pattern = "reversed" },
+      [3] = { battler = "defender", pattern = "reversed" },
     }
-    local battlerPriority = (operands[6] or 0) ~= 0xFF and battlerPriorityProfiles[operands[7] or 0] or nil
+    local drawPriorityWord = operands[6] or 0
+    local battlerPriority = drawPriorityWord ~= 0xFF and battlerPriorityProfiles[operands[7] or 0] or nil
     return {
-      callback = "battle-sprite-priority-appearance-transition",
-      taskKind = "battle-sprite-priority-appearance-transition",
+      callback = "battle-sprite-stepwise-drop",
+      taskKind = "battle-sprite-stepwise-drop",
       context = "battle-display",
       parameters = {
         spriteContextSlot = spriteContextSlot,
         durationTicks = operands[4] or 0,
         spritePriority = spritePriority,
-        baseDrawPriorityEnabled = (operands[6] or 0) ~= 0xFF,
-        baseDrawPriority = (operands[6] or 0) == 0xFF and 0 or (operands[6] or 0),
+        baseDrawPriorityEnabled = drawPriorityWord ~= 0xFF,
+        baseDrawPriority = drawPriorityWord == 0xFF and 0 or drawPriorityWord,
         drawPriorityBattler = battlerPriority and battlerPriority.battler or "none",
         drawPriorityPattern = battlerPriority and battlerPriority.pattern or "unchanged",
         hideWhenNotDoubleBattle = operands[7] == 2 or operands[7] == 3,
-        appearanceMotionEnabled = (operands[8] or 0) ~= 0,
-        appearanceBlendProfile = (operands[9] or 0) == 0 and "primary" or "alternate",
+        stepwiseDrop = (operands[8] or 0) ~= 0,
+        dropWindow = (operands[9] or 0) == 0 and "player-side" or "enemy-side",
       },
     }
   elseif selector == 42 then
@@ -1668,7 +1677,13 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       },
     }
   elseif selector == 10 then
-    local mode = operands[5] or 0
+    -- CircleBattler (battle_anim_funcs.c) reads the arg 0 orbit count, the
+    -- arg 1 frames per orbit (the InitCircleMotion angle-step divisor), and
+    -- the arg 2 role; the amplitudes are fixed by the source.
+    if count < 3 then
+      return nil, "picture circle callback requires three source operands"
+    end
+    local mode = operands[5]
     local modeDefinitions = {
       [2] = { callback = "pokemon-picture-sinusoidal-position-attacker", battlerTarget = "attacker" },
       [4] = { callback = "pokemon-picture-sinusoidal-position-attacker-pair", battlerTarget = "attacker" },
@@ -1685,8 +1700,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       context = "pokemon-picture",
       battlerTarget = modeDefinition.battlerTarget,
       parameters = {
-        oscillationCycles = operands[3] or 0,
-        durationTicks = operands[4] or 0,
+        orbitCount = operands[3],
+        orbitTicks = operands[4],
       },
     }
   elseif selector == 9 then
@@ -1819,24 +1834,37 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       parameters = {},
     }
   elseif selector == 73 then
-    local spriteContextSlot = operands[3]
-    if spriteContextSlot > 9 then
-      return nil, "paired picture interpolation sprite context slot is outside the source table"
+    -- BattleAnimFunc_MoveEmitterVertical: arg 0 is the emitter slot, arg 1
+    -- the battler (zero the attacker, otherwise the defender), arg 2 the
+    -- mode (zero starts at the high position, otherwise ends there), arg 3
+    -- the u16 duration, arg 4 the s16 delay, and arg 5 the frame window
+    -- (start high, end low, a zero end meaning 255). Words past the
+    -- script count are zero-filled by the source argument loader.
+    local emitterSlot = operands[3] or 0
+    if emitterSlot > 15 then
+      return nil, "particle emitter vertical path slot is outside the source emitter table"
     end
-    local packedTiming = operands[8] or 0
-    local battlerTarget = operands[4] == 0 and "attacker" or "target"
+    local durationTicks = (operands[6] or 0) % 0x10000
+    if durationTicks == 0 then
+      return nil, "particle emitter vertical path divides its endpoints by a positive duration"
+    end
+    local packedFrames = operands[8] or 0
+    local endFrame = packedFrames % 0x10000
+    if endFrame == 0 then
+      endFrame = 0xFF
+    end
     return {
-      callback = "pokemon-picture-paired-position-interpolation-" .. battlerTarget,
-      taskKind = "pokemon-picture-paired-position-interpolation",
-      context = "pokemon-picture",
-      battlerTarget = battlerTarget,
+      callback = "battle-particle-emitter-battler-vertical-path",
+      taskKind = "battle-particle-emitter-battler-vertical-path",
+      context = "battle-particle-emitter",
       parameters = {
-        spriteContextSlot = spriteContextSlot,
-        reverseEndpoints = operands[5] ~= 0,
-        endpointX = signed16(operands[6]),
-        endpointY = signed16(operands[7]),
-        initialSteps = math.floor(packedTiming / 0x10000),
-        stepIntervalTicks = packedTiming % 0x10000,
+        emitterSlot = emitterSlot,
+        battler = (operands[4] or 0) == 0 and "attacker" or "target",
+        highPosition = (operands[5] or 0) == 0 and "start" or "end",
+        durationTicks = durationTicks,
+        delayTicks = signed16(operands[7] or 0),
+        startFrame = math.floor(packedFrames / 0x10000),
+        endFrame = endFrame,
       },
     }
   elseif selector == 26 then
@@ -1908,6 +1936,9 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       },
     }
   elseif selector == 53 then
+    -- ShakeAndScaleBattler (battle_anim_funcs.c) scales the attacker from
+    -- 100/100 to arg 0 over arg 2 ticks, waits its u8 arg 4, then scales
+    -- from arg 0 to arg 1 over arg 3 ticks; both scale words are s16.
     if count < 5 then
       return nil, "picture scale transition requires five source operands"
     end
@@ -1916,12 +1947,11 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       taskKind = "pokemon-picture-two-phase-scale-transition",
       context = "pokemon-picture",
       parameters = {
-        firstEndpoint = signed16(operands[3]),
+        firstScale = signed16(operands[3]),
+        secondScale = signed16(operands[4]),
         firstDurationTicks = operands[5],
-        phaseDelayTicks = operands[7] % 0x100,
-        secondEndpointX = signed16(operands[3]),
-        secondEndpointY = signed16(operands[4]),
         secondDurationTicks = operands[6],
+        phaseDelayTicks = operands[7] % 0x100,
       },
     }
   elseif selector == 47 then
@@ -2097,29 +2127,38 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       },
     }
   elseif selector == 72 then
-    local spriteContextSlot = operands[3] or 0
-    local callbackContextSlot = operands[12] or 0
-    if spriteContextSlot > 70 then
-      return nil, "sinusoidal sprite motion slot is outside the source sprite context table"
+    -- BattleAnimFunc_EmitterSinMotion: arg 0 is the emitter slot, args 1-4
+    -- the horizontal then vertical start/end angles in degrees, args 5-6
+    -- the horizontal and vertical pixel amplitudes, arg 7 the duration,
+    -- arg 8 the attacker/defender selector, and arg 9 the particle system
+    -- slot that deletes the emitter.
+    local emitterSlot = operands[3] or 0
+    if emitterSlot > 15 then
+      return nil, "particle emitter sine motion slot is outside the source emitter table"
     end
-    if callbackContextSlot > 70 then
-      return nil, "sinusoidal sprite callback slot is outside the source callback context table"
+    local particleSystemSlot = operands[12] or 0
+    if particleSystemSlot > 15 then
+      return nil, "particle emitter sine motion system slot is outside the source particle system table"
+    end
+    local durationTicks = signed32(operands[10] or 0)
+    if durationTicks < 1 then
+      return nil, "particle emitter sine motion divides its angles by a positive duration"
     end
     return {
-      callback = "battle-sprite-sinusoidal-position-animation",
-      taskKind = "battle-sprite-sinusoidal-position-animation",
-      context = "battle-sprite",
+      callback = "battle-particle-emitter-battler-sine-motion",
+      taskKind = "battle-particle-emitter-battler-sine-motion",
+      context = "battle-particle-emitter",
       parameters = {
-        spriteContextSlot = spriteContextSlot,
-        callbackContextSlot = callbackContextSlot,
-        positionSource = (operands[11] or 0) == 0 and "first-active-position" or "second-active-position",
+        emitterSlot = emitterSlot,
+        particleSystemSlot = particleSystemSlot,
+        battler = (operands[11] or 0) == 0 and "attacker" or "target",
         horizontalStartAngleDegrees = signed32(operands[4] or 0),
         horizontalEndAngleDegrees = signed32(operands[5] or 0),
         verticalStartAngleDegrees = signed32(operands[6] or 0),
         verticalEndAngleDegrees = signed32(operands[7] or 0),
         horizontalAmplitude = signed32(operands[8] or 0),
         verticalAmplitude = signed32(operands[9] or 0),
-        durationTicks = operands[10] or 0,
+        durationTicks = durationTicks,
       },
     }
   elseif selector >= 80 and selector <= 83 then

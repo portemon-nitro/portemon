@@ -12,6 +12,7 @@ local Accuracy = require("libs.battle.src.gen4.Accuracy")
 local BattleErrors = require("libs.battle.src.errors")
 local BattleRng = require("libs.battle.src.gen4.BattleRng")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
+local PresentationFacts = require("libs.battle.src.gen4.PresentationFacts")
 local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
 local StatusAdmission = require("libs.battle.src.gen4.behaviors.moves.StatusAdmission")
@@ -371,7 +372,8 @@ local function conditionExecution(ctx, record, branch)
     local id = targetOf(entry)
     targets[#targets + 1] = { combatant = id, activation = ctx:entryOf(id).activation }
   end
-  local defender = targets[1] or attacker
+  local locals = record.locals --[[@as table<string, unknown>?]]
+  local defender = PresentationFacts.executionDefender(locals ~= nil and locals.move or nil, attacker, targets)
   local scope = ctx:moveScope()
   if type(scope) == "table" then
     (scope --[[@as table<string, unknown>]]).primaryMomentMarked = true
@@ -964,13 +966,16 @@ end
 
 -- Pain Split averages the user and defender current health. Both readings
 -- travel the validated surface as zero-quantity probes, so no battle
--- state is read around the mutation endpoints.
+-- state is read around the mutation endpoints. Retail prints the attack
+-- message and plays the animation before averaging, so the reached call
+-- marks its execution moment first.
 local function stepPainSplit(ctx, frame)
   assert(type(ctx) == "table", "conditions step through the battle context")
   assert(type(frame) == "table", "conditions step from their move frame")
   local record = frame --[[@as table<string, unknown>]]
   local user = userOf(record)
   local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
+  emitUsed(ctx, record)
   local userHealth = ctx:damage(user, 0, causeFor(record))
   local foeHealth = ctx:damage(defender, 0, causeFor(record))
   local average = math.floor((userHealth.before + foeHealth.before) / 2)
@@ -1026,10 +1031,18 @@ local function stepLeechSeed(ctx, frame)
   if ctx:hasBattleEffect(defender, "leechseed") then
     return { kind = "complete", result = "failed" }
   end
+  -- The drain heals and pictures the seeder's positional slot, not the
+  -- seeder mon: retail records the seeder battler ID and the residual
+  -- subscript saps into whoever holds that slot when the tick lands
+  -- (battle_controller_player.c UMC_STATE_LEECH_SEED). The seeder
+  -- position rides the causal source so the tick resolves its current
+  -- occupant without touching the victim-scoped instance identity.
+  local userEntry = ctx:entryOf(userOf(record))
+  assert(type(userEntry.position) == "number", "leech seeds name their seeder position")
   ctx:addBattleEffect(
     NativeEffectHandlers.definitionFor("leechseed"),
     activeScope(ctx, defender),
-    moveSource(userOf(record)),
+    { kind = "move", combatant = userOf(record), position = userEntry.position },
     { version = 1 }
   )
   emitUsed(ctx, record)
@@ -1108,6 +1121,7 @@ local function stepCurse(ctx, frame)
       reason = "ghost-curse",
       relation = "follows-owner",
       ownerEventSequence = usedEvent.sequence,
+      cursed = { combatant = defender, activation = ctx:entryOf(defender).activation },
     },
     healthChanges = {
       {
@@ -1332,6 +1346,7 @@ local function stepRoost(ctx, frame)
   then
     return { kind = "complete", result = "failed" }
   end
+  emitUsed(ctx, record)
   local outcome = ctx:heal(user, math.floor(entry.maxHp --[[@as integer]] / 2), causeFor(record))
   ctx:addBattleEffect(
     NativeEffectHandlers.definitionFor("roost"),
@@ -2163,18 +2178,40 @@ local function stepSpite(ctx, frame)
   return { kind = "complete", result = "hit" }
 end
 
--- Teleport fails trainer battles through its battle-kind fact; without
--- a battle-ending surface wild flight stays a documented follow-up.
--- Source reference: the teleport subscript in
--- files/battledata/script/subscript/subscript_0122_Teleport.s.
+-- Teleport flees wild singles through the battle-ending switch intent;
+-- trainer battles, wild doubles, and trapped users fail like the native
+-- TryTeleport gate (files/battledata/script/subscript/subscript_0122_Teleport.s
+-- and src/battle/battle_util.c::CantEscape). The reached call marks its
+-- execution moment first so the teleport animation plays before departure.
+-- Gating stays single-owned here: Shadow Tag is the only trapping ability
+-- the move layer can read (foe ability facts); Arena Trap and Magnet Pull
+-- need the user's grounded type facts the move layer does not carry, so a
+-- trapped-by-ability teleport currently over-succeeds pending that seam.
 local function stepTeleport(ctx, frame)
   assert(type(ctx) == "table", "conditions step through the battle context")
   assert(type(frame) == "table", "conditions step from their move frame")
-  -- Teleport refuses trainer battles through the battle-kind law, and
-  -- wild flight stays refused until a battle-ending surface exists: the
-  -- move layer cannot end battles, so refusal is the safe closed
-  -- answer in both scopes for now.
-  return { kind = "complete", result = "failed" }
+  local record = frame --[[@as table<string, unknown>]]
+  local user = userOf(record)
+  if ctx:trainerBattle() then
+    return { kind = "complete", result = "failed" }
+  end
+  if #ctx:activeCombatants() > 2 then
+    return { kind = "complete", result = "failed" }
+  end
+  if
+    ctx:hasBattleEffect(user, "trapped")
+    or ctx:hasBattleEffect(user, "bind")
+    or ctx:hasBattleEffect(user, "ingrain")
+  then
+    return { kind = "complete", result = "failed" }
+  end
+  local foeAbility = abilityOf(frame, "foe")
+  if foeAbility == "SHADOW_TAG" and abilityOf(frame, "user") ~= "SHADOW_TAG" then
+    return { kind = "complete", result = "failed" }
+  end
+  emitUsed(ctx, record)
+  ctx:emit("switch-intent", causeFor(record), { target = user, mode = "teleport" })
+  return { kind = "complete", result = "hit" }
 end
 
 -- Captivate drops special attack by two for opposite genders and
@@ -2234,13 +2271,29 @@ local function swaggerLike(spec)
       local stat = spec.stat --[[@as string]]
       climbed = changeStage(ctx, record, defender, stat, spec.delta --[[@as integer]])
     end
-    local danced = applyConfusion(ctx, record, defender)
-    if not climbed and not danced then
+    -- Spread confusion reaches every sampled target instead of stopping
+    -- at the first: an immune partner in the leading slot never vetoes
+    -- the confusable foes behind it, so the dance lands whenever any
+    -- target can take the confusion. Single-target callers keep their
+    -- exact behavior: the loop covers only their one defender.
+    local dancedId = nil ---@type integer?
+    if applyConfusion(ctx, record, defender) then
+      dancedId = defender
+    end
+    for _, entry in
+      ipairs(record.targets --[[@as table<integer, unknown>]])
+    do
+      local id = targetOf(entry)
+      if id ~= defender and applyConfusion(ctx, record, id) then
+        dancedId = dancedId or id
+      end
+    end
+    if not climbed and dancedId == nil then
       return { kind = "complete", result = "failed" }
     end
     local swaggerOperation = nil ---@type table<string, unknown>?
-    if danced then
-      swaggerOperation = confusionOperation(ctx, record, defender)
+    if dancedId ~= nil then
+      swaggerOperation = confusionOperation(ctx, record, dancedId)
     end
     emitUsed(ctx, record, nil, swaggerOperation)
     return { kind = "complete", result = "hit" }

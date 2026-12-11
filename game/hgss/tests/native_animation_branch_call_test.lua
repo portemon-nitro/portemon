@@ -186,6 +186,7 @@ function T.branch_call_zero_wait_and_terminal_reset_keep_their_normalized_form()
   end
   function resources.release(lease)
     leases.released[#leases.released + 1] = lease
+    return true
   end
   local player = assert(Player.new({
     scene = scene,

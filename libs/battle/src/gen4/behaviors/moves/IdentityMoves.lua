@@ -11,6 +11,7 @@ local CalledMoves = require("libs.battle.src.gen4.behaviors.moves.CalledMoves")
 local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
 local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
+local PresentationFacts = require("libs.battle.src.gen4.PresentationFacts")
 local StatusAdmission = require("libs.battle.src.gen4.behaviors.moves.StatusAdmission")
 local StatusReflection = require("libs.battle.src.gen4.behaviors.moves.StatusReflection")
 
@@ -225,14 +226,52 @@ local function markVolatile(ctx, combatant, key)
   )
 end
 
+-- Announces the reached source call (ATTACK_MESSAGE_AND_ANIMATION) with
+-- its primary execution moment, so the move animation plays before the
+-- move's own outcome events.
 ---@param ctx BattleContext mechanics context under execution
 ---@param frame table<string, unknown> move frame under execution
 local function emitUsed(ctx, frame)
   local record = frame --[[@as table<string, unknown>]]
-  ctx:emit("move-used", causeFor(record), {
-    user = userOf(record),
-    targets = #record.targets,
+  local user = userOf(record)
+  local attacker = { combatant = user, activation = ctx:entryOf(user).activation }
+  local targets = {} ---@type table<integer, table<string, unknown>>
+  for _, entry in ipairs(record.targets) do
+    local id = targetOf(entry)
+    targets[#targets + 1] = { combatant = id, activation = ctx:entryOf(id).activation }
+  end
+  local locals = record.locals --[[@as table<string, unknown>?]]
+  local moveFacts = locals ~= nil and locals.move or nil
+  local power = 0
+  if type(moveFacts) == "table" and type(moveFacts.power) == "number" then
+    power = moveFacts.power --[[@as integer]]
+  end
+  local scope = ctx:moveScope()
+  local friendship = 0
+  if type(scope) == "table" and type(scope.friendship) == "number" then
+    friendship = scope.friendship --[[@as integer]]
+  end
+  local selectedMove = record.executingMove
+  if type(record.requestedMove) == "string" and record.requestedMove ~= "" then
+    selectedMove = record.requestedMove --[[@as string]]
+  end
+  ctx:emit("move-used", causeFor(record), { user = user, targets = #record.targets }, nil, {
+    execution = {
+      selectedMove = selectedMove,
+      executedMove = record.executingMove,
+      moment = "use",
+      branch = "default",
+      attacker = attacker,
+      defender = PresentationFacts.executionDefender(moveFacts, attacker, targets),
+      targets = targets,
+      damage = 0,
+      power = power,
+      friendship = friendship,
+    },
   })
+  if type(scope) == "table" then
+    (scope --[[@as table<string, unknown>]]).primaryMomentMarked = true
+  end
 end
 
 ---@param frame table<string, unknown> move frame carrying immutable item facts
@@ -595,7 +634,9 @@ local function stepSketch(ctx, frame)
     return { kind = "complete", result = "failed" }
   end
   local user = userOf(record)
-  if ctx:hasBattleEffect(user, "TRANSFORM") then
+  -- subscript_0080_Sketch: CheckSubstitute on the defender fails first.
+  local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
+  if ctx:hasBattleEffect(defender, "substitute") or ctx:hasBattleEffect(user, "TRANSFORM") then
     return { kind = "complete", result = "failed" }
   end
   local moves = record.moves --[[@as table<integer, unknown>]]
@@ -633,6 +674,7 @@ local function stepSketch(ctx, frame)
   if copiedMove == "LAST_RESORT" then
     ctx:resetUsedMoves(user)
   end
+  emitUsed(ctx, record)
   ctx:emit("sketched", causeFor(record), { target = user, copied = copiedMove })
   return { kind = "complete", result = "hit" }
 end
@@ -688,6 +730,7 @@ local function stepMimic(ctx, frame)
   if copiedMove == "LAST_RESORT" then
     ctx:resetUsedMoves(user)
   end
+  emitUsed(ctx, record)
   ctx:emit("mimicked", causeFor(record), {
     user = user,
     target = defender,

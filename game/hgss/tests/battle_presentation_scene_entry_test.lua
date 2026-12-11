@@ -61,6 +61,9 @@ local function recordingEncounterAudio()
     audio.voices[#audio.voices + 1] = symbol
     return true
   end
+  function audio:setEffectPan(_pan)
+    return true
+  end
   function audio:playPanned(symbol, _)
     audio.voices[#audio.voices + 1] = symbol
     return true
@@ -877,11 +880,7 @@ function T.screen_draws_source_sampled_terrain_under_untinted_encounter_particle
       particlePrimitive.color5,
       "the overlay keeps the submitted five-bit color"
     )
-    Assert.equal(
-      overlayPrimitive.alpha5,
-      particlePrimitive.alpha5,
-      "the overlay keeps the submitted five-bit alpha"
-    )
+    Assert.equal(overlayPrimitive.alpha5, particlePrimitive.alpha5, "the overlay keeps the submitted five-bit alpha")
 
     rig.compact()
     local compact = FakeGraphics.new({})

@@ -780,13 +780,10 @@ end
 function T.timing_verdicts_present_silently()
   for _, case in ipairs({
     { kind = "slept", payload = { key = "yawn", combatant = 3 } },
-    { kind = "blocked", payload = { key = "flinch", combatant = 3 } },
-    { kind = "expire", payload = { key = "confusion", combatant = 3 } },
     { kind = "redirected", payload = { key = "encore", combatant = 3, move = "TACKLE" } },
     { kind = "hazard", payload = { key = "spikes", combatant = 3, amount = 7 } },
     { kind = "absorb", payload = { key = "toxicspikes", combatant = 3 } },
     { kind = "damaged", payload = { target = 1, amount = 7 } },
-    { kind = "health-cost", payload = { target = 1 } },
     { kind = "pp-restored", payload = { target = 1, moves = 4 } },
   }) do
     local timeline = BattleTimeline.new({ textSpeed = "fastest" })
@@ -861,6 +858,9 @@ function T.first_packet_events_play_after_the_opening_once()
   local audio = { plays = {} }
   function audio.play(name)
     audio.plays[#audio.plays + 1] = name
+    return true
+  end
+  function audio.setEffectPan(_, _pan)
     return true
   end
   function audio.playPanned(name, _)
@@ -3090,7 +3090,10 @@ local function taskAwareEffects(program)
   function audio.play(name)
     audio.played[#audio.played + 1] = name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -3101,6 +3104,7 @@ local function taskAwareEffects(program)
   end
   function resources.release(lease)
     resources.released[#resources.released + 1] = lease
+    return true
   end
   local player = assert(Player.new({
     scene = scene,
@@ -4261,25 +4265,13 @@ function T.recall_forces_native_frame_holds_across_create_and_second_hold()
       break
     end
   end
-  Assert.equal(
-    cellsByTick[3],
-    "cell:POKE_BALL:open:0",
-    "ticks 1-3 hold frame 0"
-  )
+  Assert.equal(cellsByTick[3], "cell:POKE_BALL:open:0", "ticks 1-3 hold frame 0")
   Assert.equal(cellsByTick[4], "cell:POKE_BALL:open:2", "tick 4 forces frame 2")
   Assert.equal(cellsByTick[5], "cell:POKE_BALL:open:2", "tick 5 holds frame 2 across the native create edge")
   Assert.equal(#burstTicks, 1, "the recall requests one generic burst")
   Assert.equal(burstTicks[1], 6, "the burst starts on tick 6, two ticks after the frame-2 edge")
-  Assert.equal(
-    cellsByTick[11],
-    "cell:POKE_BALL:open:2",
-    "frame 2 spans the second six-frame hold"
-  )
-  Assert.equal(
-    cellsByTick[17],
-    "cell:POKE_BALL:open:2",
-    "frame 2 holds through tick 17"
-  )
+  Assert.equal(cellsByTick[11], "cell:POKE_BALL:open:2", "frame 2 spans the second six-frame hold")
+  Assert.equal(cellsByTick[17], "cell:POKE_BALL:open:2", "frame 2 holds through tick 17")
   Assert.equal(cellsByTick[18], "cell:POKE_BALL:open:1", "tick 18 forces frame 1")
   Assert.equal(cellsByTick[23], "cell:POKE_BALL:open:1", "frame 1 holds through tick 23")
   Assert.equal(cellsByTick[24], "cell:POKE_BALL:open:0", "tick 24 returns to frame 0")

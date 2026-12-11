@@ -262,6 +262,131 @@ function T.pokemon_picture_vanish_affine_restores_the_picture_before_retiring()
   cancelled:dispose()
 end
 
+-- Selector 37 lowers the defender as its battler target with no operands.
+-- The defender's frozen pokepic anchor puts POKEPIC_Y - SHADOW_H on row 62,
+-- so the effect-layer picture top sits on row 22 and the wobble spans rows
+-- 14 through 109.
+local WOBBLE_KIND = "pokemon-picture-target-background-slide"
+local WOBBLE_OWNER = "background-wave-probe:1:1"
+
+local function spawnWobble(scene, defenderSideType)
+  local context = occurrenceContext(defenderSideType)
+  context.occurrenceKey = WOBBLE_OWNER
+  local defender = context.topology.targets[1]
+  defender.pictureY = 66
+  defender.shadowHeight = 4
+  return assert(BattleEffectTasks.create(WOBBLE_KIND, {
+    callback = WOBBLE_KIND,
+    taskContext = "battle-display",
+    battlerTarget = "target",
+    parameters = {},
+  }, context, services(scene)))
+end
+
+-- The published effect-layer scanline offsets at the probed rows.
+local function wobbleOffsets(scene, lines)
+  local frame = scene:animationFrame()
+  Assert.equal(frame.scanlineLayer, "transition", "the wobble drives the effect layer's registers")
+  local offsets = {}
+  for _, line in ipairs(lines) do
+    offsets[#offsets + 1] = frame.scanlines[line + 1].x
+  end
+  return offsets
+end
+
+local WOBBLE_LINES = { 13, 14, 15, 16, 40, 62, 63, 100, 109, 110 }
+
+-- A freed scanline effect publishes zero rows on the default layer.
+local function assertScanlinesFreed(scene, message)
+  local frame = scene:animationFrame()
+  Assert.equal(frame.scanlineLayer, "battlefield", message .. ": no effect layer keeps the rows")
+  for _, line in ipairs(WOBBLE_LINES) do
+    Assert.equal(frame.scanlines[line + 1].x, 0, message .. ": row " .. line .. " is back at rest")
+  end
+end
+
+-- BattleAnimFunc_WobbleDefenderOnBg (battle_anim_effects.c, selector 37 of
+-- gBattleAnimFuncTable): the callback vanishes the pokepic at once; every
+-- task tick rewrites the BG2 rows top-8..top+87 with the fixed-angle sine
+-- times the phase amplitude, alternately widened and narrowed by one pixel
+-- per row pair and flipped every pass, plus the truncated slope from the
+-- center row. Offsets are the negated BG2 horizontal register deltas.
+function T.target_background_slide_wobbles_the_effect_layer_rows_per_phase()
+  local scene = sceneWithPair()
+  local task = spawnWobble(scene)
+  local hidden = scene:pictureState(DEFENDER)
+  Assert.equal(hidden.vanished, true, "the callback vanishes the defender pokepic before the first tick")
+  Assert.equal(hidden.pictureVisible, false, "the vanished picture draws nothing")
+  Assert.isNil(scene:animationFrame().main.compositor.priority, "solo battler types keep the BG priorities")
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(
+    wobbleOffsets(scene, WOBBLE_LINES),
+    { 0, 24, 24, 25, 26, 15, 15, -22, -32, 0 },
+    "phase zero's first pass narrows the amplitude on row pairs with bit one set"
+  )
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(
+    wobbleOffsets(scene, WOBBLE_LINES),
+    { 0, 24, 24, 25, 24, 17, 16, -22, -31, 0 },
+    "the next pass flips the one-pixel alternation"
+  )
+  step(task, 16)
+  Assert.deepEqual(
+    wobbleOffsets(scene, WOBBLE_LINES),
+    { 0, 24, 24, 25, 24, 17, 16, -22, -31, 0 },
+    "the seventeenth wobble tick closes phase zero"
+  )
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(
+    wobbleOffsets(scene, WOBBLE_LINES),
+    { 0, -23, -23, -24, -23, -16, -15, 23, 32, 0 },
+    "phase one mirrors slope and amplitude"
+  )
+  step(task, 18)
+  Assert.deepEqual(
+    wobbleOffsets(scene, WOBBLE_LINES),
+    { 0, 48, 48, 48, 40, 19, 17, -42, -58, 0 },
+    "phase two steepens the slope and widens the amplitude"
+  )
+  Assert.equal(scene:pictureState(DEFENDER).vanished, true, "the picture stays hidden through the wobble")
+  task:dispose()
+end
+
+function T.target_background_slide_retires_on_tick_fifty_five_and_clears_the_effect_layer()
+  local scene = sceneWithPair()
+  pinBystander(scene, ATTACKER)
+  local task = spawnWobble(scene, 3)
+  Assert.deepEqual(
+    scene:animationFrame().main.compositor.priority,
+    { transition = 1, world3d = 2 },
+    "enemy slot one raises BG2 over the 3D layer"
+  )
+  step(task, 54)
+  Assert.equal(task:status(), "running", "three phases of one set tick and seventeen wobble ticks take 54")
+  Assert.equal(scene:animationFrame().main.planes.bg2, nil, "the effect layer survives the wobble")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the end state retires on tick 55")
+  local frame = scene:animationFrame()
+  Assert.isNil(scene:pictureState(DEFENDER), "completion shows the defender pokepic again")
+  assertScanlinesFreed(scene, "the scanline effect frees")
+  Assert.isNil(frame.main.compositor.priority, "both BG priorities return")
+  Assert.isTrue(frame.main.planes.bg2.cleared == true, "the end state clears the effect layer")
+  Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the bystander overlay survives completion")
+  scene:restoreAnimationBackgrounds(WOBBLE_OWNER)
+  Assert.deepEqual(scene:animationFrame().main.planes.bg2, {}, "the occurrence end owns the effect layer clear")
+
+  local cancelled = spawnWobble(scene, 3)
+  step(cancelled, 20)
+  cancelled:cancel("withdrawn")
+  Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
+  local after = scene:animationFrame()
+  Assert.isNil(scene:pictureState(DEFENDER), "cancellation shows the defender pokepic again")
+  assertScanlinesFreed(scene, "cancellation frees rows")
+  Assert.isNil(after.main.compositor.priority, "cancellation restores both BG priorities")
+  Assert.deepEqual(after.main.planes.bg2, {}, "a cancelled wobble never reaches its effect layer clear")
+  cancelled:dispose()
+end
+
 -- The battlefield palette writes both flash kinds share: the native palette
 -- callbacks blend the battle BG plane, which the scene presents as its
 -- battlefield fade.

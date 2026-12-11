@@ -32,7 +32,9 @@ local function servicesFor(scene)
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   return { scene = scene, audio = {}, resources = resources }
 end
 

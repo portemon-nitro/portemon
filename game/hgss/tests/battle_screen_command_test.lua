@@ -708,6 +708,9 @@ local function openRig(opts)
     rig.audio.plays[#rig.audio.plays + 1] = name
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol, pan)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     rig.audio.pans = rig.audio.pans or {}
@@ -1765,6 +1768,9 @@ function openSealingScreen(launchId, specs, requestId)
   rig.audio = { plays = {} }
   function rig.audio.play(_, name)
     rig.audio.plays[#rig.audio.plays + 1] = name
+    return true
+  end
+  function rig.audio.setEffectPan(_, _pan)
     return true
   end
   function rig.audio.playPanned(_, symbol, pan)
@@ -3438,10 +3444,10 @@ function T.native_menu_priorities_follow_each_layouts_descriptors()
   end
 end
 
-function T.main_battler_plane_clear_blanks_the_battlefield_plane()
-  -- Native ClearBattlerBg fills the main-engine battler plane: the
-  -- composition consumer drops the battlefield plane for the same
-  -- quantum while narration keeps its own plane.
+function T.main_battler_plane_clear_keeps_the_battlefield_plane()
+  -- Native ClearBattlerBg zeroes only the effect layer's (BG2) character
+  -- data: the battlefield layer (BG3) keeps its own VRAM and narration
+  -- keeps its own plane.
   local function detailFrame(sceneAnimation, message)
     local observer = {}
     drawNativePane(
@@ -3458,15 +3464,13 @@ function T.main_battler_plane_clear_blanks_the_battlefield_plane()
     return frame
   end
   local cleared = detailFrame({ main = { planes = { bg2 = { cleared = true } }, compositor = {} } })
-  Assert.isNil(cleared.planes.battlefield, "the cleared battler plane draws no battlefield content")
+  Assert.notNil(cleared.planes.battlefield, "the battlefield survives the effect layer clear")
+  Assert.isNil(cleared.planes.transition, "the cleared effect layer paints nothing")
   Assert.notNil(cleared.planes.window, "narration still rides its own plane past the clear")
-  local settled = detailFrame({ main = { planes = {}, compositor = {} } })
-  Assert.notNil(settled.planes.battlefield, "the settled scene keeps its battlefield plane")
   -- Absent narration omits the window plane instead of submitting an
   -- empty painter: a cleared battler plane with no message draws no
   -- window, and a warm nonempty-to-nil transition must clear old pixels.
-  local emptyCleared =
-    detailFrame({ main = { planes = { bg2 = { cleared = true } }, compositor = {} } }, "")
+  local emptyCleared = detailFrame({ main = { planes = { bg2 = { cleared = true } }, compositor = {} } }, "")
   Assert.isNil(emptyCleared.planes.window, "absent narration omits the window plane")
 end
 
@@ -3909,6 +3913,9 @@ local function openWeakTerminalRig(launchId)
     rig.audio.plays[#rig.audio.plays + 1] = name
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol, pan)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     rig.audio.pans = rig.audio.pans or {}
@@ -4077,6 +4084,9 @@ local function openLongOutcomeRig(launchId)
     rig.audio.plays[#rig.audio.plays + 1] = name
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol, pan)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     rig.audio.pans = rig.audio.pans or {}
@@ -4220,6 +4230,9 @@ local function openPacedScreen(launchId, speed)
   rig.audio = { plays = {} }
   function rig.audio.play(_, name)
     rig.audio.plays[#rig.audio.plays + 1] = name
+    return true
+  end
+  function rig.audio.setEffectPan(_, _pan)
     return true
   end
   function rig.audio.playPanned(_, symbol, pan)

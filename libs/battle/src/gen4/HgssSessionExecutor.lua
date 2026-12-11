@@ -2003,6 +2003,13 @@ function StrikeFacts.calledMove(state, caller, actorId, targets)
     local move = type(recent) == "table" and (recent --[[@as table<integer, string>]])[targetId] or nil
     return type(move) == "string" and move or nil
   end
+  -- Mimic copies the target's previously used move (BtlCmd_TryMimic
+  -- reads moveNoBattlerPrev), the same ledger Sketch reads.
+  if caller == "MIMIC" then
+    local recent = state.lastMoves
+    local move = type(recent) == "table" and (recent --[[@as table<integer, string>]])[targetId] or nil
+    return type(move) == "string" and move or nil
+  end
   if caller == "MIRROR_MOVE" then
     local copied = state.mirrorMoves
     local record = type(copied) == "table" and (copied --[[@as table<integer, unknown>]])[actorId] or nil
@@ -6005,9 +6012,17 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     local activation = type(entry) == "table" and (entry --[[@as table<string, unknown>]]).activation or false
     local subject = { combatant = combatant, activation = activation }
     local source = { kind = "system", key = "status-gate" }
-    if kind == "blocked" and (key == "confusion" or key == "infatuation") then
+    -- The confusion and infatuation checks own their animation; the
+    -- block and self-hit that follow them only narrate and drain.
+    if kind == "status-gate" and (key == "confusion" or key == "infatuation") then
       return {
-        operation = { kind = "status-gate", subject = subject, source = source, condition = key, outcome = "blocked" },
+        operation = {
+          kind = "status-gate",
+          subject = subject,
+          source = source,
+          condition = key,
+          outcome = record.outcome,
+        },
       }
     end
     if kind == "expire" and key == "confusion" then
@@ -6020,8 +6035,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       if type(amount) ~= "number" or amount < 0 then
         return nil
       end
-      local operation =
-        { kind = "status-gate", subject = subject, source = source, condition = key, outcome = "self-hit" }
+      local operation = { kind = "status-gate", subject = subject, source = source, condition = key, outcome = "hurt" }
       local before = live.hp
       local ceiling = live.maxHp
       if type(before) ~= "number" or type(ceiling) ~= "number" then
@@ -6362,7 +6376,8 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         combatant.mon --[[@as table<string, unknown>]],
         stream --[[@as table<string, unknown>]],
         { kind = "status-gate", combatant = actor.combatant },
-        NativeAbilitySupport.handlers.earlyBird(state, actor.combatant --[[@as integer]])
+        NativeAbilitySupport.handlers.earlyBird(state, actor.combatant --[[@as integer]]),
+        moveName
       )
     if gate.event ~= nil then
       local gateKey = gate.event.key --[[@as string]]
@@ -6845,6 +6860,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       genders = strike.genders,
       targetMoves = targetMoves,
       imprisonedMoves = imprisonedMoves,
+      terrain = strike.terrain,
       moves = ppOwnerMoves,
       moveFacts = moveFacts,
       combat = facts,
@@ -6852,7 +6868,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       guts = attackerAbility == "GUTS",
       weather = strike.weather,
       weatherSuppressed = strike.weatherSuppressed,
-      terrain = strike.terrain,
       attackerTypes = NativeAbilitySupport.combatantTypes(effectiveCombatant, speciesFacts, state),
       defenderTypes = defenderTypes,
       typeChart = chart,
@@ -7696,6 +7711,15 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     if type(moveKey) ~= "string" or moveKey == "" then
       moveKey = pivotReason == "baton-pass" and "BATON_PASS" or "U_TURN"
     end
+    -- The departure replays the move program against the pivot target,
+    -- so positioned effects keep their strike sides: resolve the live
+    -- target entry now, while both sides still hold the field.
+    local struckEntry = BattleState.combatant(state, payload.target --[[@as integer]]).active
+    assert(
+      type(struckEntry) == "table" and type(struckEntry.activation) == "number",
+      "pivots depart against a live target"
+    )
+    local struck = { combatant = payload.target, activation = struckEntry.activation }
     local readyEvent = pivotCtx:emit(
       "switch-ready",
       copyValue(intentCause),
@@ -7711,6 +7735,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           source = { kind = "move", key = moveKey, actor = departing },
           reason = pivotReason,
           departing = departing,
+          target = struck,
           position = active.position,
         },
       }
@@ -7871,6 +7896,32 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             actor = { combatant = outgoing, activation = outgoingEntry.activation },
             payload = { replacement = plan.incoming },
           }, event.actionId --[[@as integer]], event.cause, "forced", nil, checkpointPositions)
+        end
+      elseif event.kind == "switch-intent" and type(payload) == "table" and payload.mode == "teleport" then
+        -- Teleport flees wild battles outright with no odds (the teleport
+        -- subscript ends BATTLE_RESULT_PLAYER_FLED right after the move
+        -- animation). Gating stays single-owned by the move: trainer
+        -- battles, wild doubles, and trapped users fail closed there, so
+        -- only a cleared wild user reaches this branch.
+        if battleKind == "wild" then
+          local user = payload.target --[[@as integer]]
+          local departing = BattleState.combatant(state, user)
+          local departingEntry = departing.active --[[@as table<string, unknown>?]]
+          local activation = type(departingEntry) == "table" and departingEntry.activation or nil
+          local fled = BattleContext.wrap(state):emit("flee", event.cause, {
+            combatant = user,
+            activation = activation,
+            escaped = true,
+            reason = "teleport",
+            attempts = state.escapeAttempts,
+          })
+          fled.actionId = event.actionId
+          endBattleEarly(state, {
+            kind = "escaped",
+            rounds = state.round,
+            fleeCombatant = user,
+          })
+          return
         end
       end
     end
@@ -8088,6 +8139,34 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           and (victimEntry --[[@as table<string, unknown>]]).activation
         or false
       local subject = { combatant = victim, activation = victimActivation }
+      if outcomeKey == "bind" then
+        return {
+          operation = {
+            kind = "residual",
+            subject = subject,
+            source = { kind = "system", key = outcomeKey },
+            effect = "bind",
+            bindingMove = outcomeRecord.bindingMove,
+          },
+        }
+      end
+      if outcomeKey == "leechseed" and type(outcomeRecord.seeder) == "number" then
+        local seeder = outcomeRecord.seeder --[[@as integer]]
+        local seederEntry = BattleState.combatant(state, seeder).active
+        return {
+          operation = {
+            kind = "residual",
+            subject = subject,
+            source = { kind = "system", key = outcomeKey },
+            effect = "leech-seed",
+            beneficiary = {
+              combatant = seeder,
+              activation = type(seederEntry) == "table" and (seederEntry --[[@as table<string, unknown>]]).activation or false,
+            },
+            transfer = outcomeRecord.transfer,
+          },
+        }
+      end
       local effect = RESIDUAL_OPERATION_EFFECTS[outcomeKey]
       if effect ~= nil then
         return {
@@ -8238,6 +8317,27 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
                 },
               }
             end
+          end
+          -- Effect-handler ticks (binding, leech seed, curse, nightmare)
+          -- carry the same residual facts as the condition ticks. Delayed
+          -- wish heals animate through the residual restoration root on
+          -- their occupant subject.
+          if residualFacts == nil and record.kind == "tick" then
+            residualFacts = residualTickFacts(record, passOrdinal)
+          end
+          if residualFacts == nil and record.kind == "healed" and record.key == "wish" then
+            local occupantEntry = BattleState.combatant(state, record.combatant).active
+            residualFacts = {
+              operation = {
+                kind = "hp-restored",
+                profile = "wish",
+                subject = {
+                  combatant = record.combatant,
+                  activation = type(occupantEntry) == "table" and occupantEntry.activation or false,
+                },
+                source = { kind = "system", key = "wish" },
+              },
+            }
           end
           context:emit(record.kind --[[@as string]], cause, payload, nil, residualFacts)
         end
@@ -11884,6 +11984,53 @@ function HgssSessionExecutor:answerTrainer(request)
   -- twice, while capture and restore observe only committed memory.
   -- The map is entered inside the lease so rejected requests fail
   -- before any bookkeeping exists.
+  -- Mid-turn pivot prompts constrain the live combatant to its offered
+  -- switch fragments: the exposed request carries bare actors, so the
+  -- answer resolves the offered replacement here instead of running
+  -- the ordinary attack scoring, mirroring the binding that rejects
+  -- every non-switch pivot reply.
+  local pending = state.pending --[[@as table<string, unknown>?]]
+  local intent = type(pending) == "table" and pending.switchIntent or nil
+  if type(intent) == "table" then
+    local owner = (intent --[[@as table<string, unknown>]]).actor --[[@as table<string, unknown>?]]
+    local pivotCombatant = type(owner) == "table" and owner.combatant or nil
+    if type(pivotCombatant) == "number" and #request.actors == 1 then
+      local addressed = request.actors[1] --[[@as table<string, unknown>]]
+      if addressed.combatant == pivotCombatant then
+        local options = self:decisionOptions(request.requestId --[[@as integer]])
+        if type(options) == "table" then
+          local offered = (options --[[@as table<string, unknown>]]).actors --[[@as table<integer, unknown>?]]
+          if type(offered) == "table" then
+            for _, entry in ipairs(offered) do
+              local projected = entry --[[@as table<string, unknown>]]
+              if projected.kind == "switch" and type(projected.choices) == "table" then
+                for _, option in
+                  ipairs(projected.choices --[[@as table<integer, unknown>]])
+                do
+                  local candidate = option --[[@as table<string, unknown>]]
+                  local choice = candidate.choice --[[@as table<string, unknown>?]]
+                  if candidate.enabled == true and type(choice) == "table" and choice.kind == "switch" then
+                    local payload = choice.payload --[[@as table<string, unknown>?]]
+                    if type(payload) == "table" then
+                      return {
+                        requestId = request.requestId,
+                        epoch = request.epoch,
+                        controller = request.controller,
+                        choices = {
+                          { actor = addressed, kind = "switch", payload = { replacement = payload.replacement } },
+                        },
+                      }
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        error(BattleErrors.invalidState("pivot prompts offer their replacement", { request = request.requestId }))
+      end
+    end
+  end
   return self:withDecisionStream(request, function(stream)
     local taken = self._trainerProvisional[
       request.requestId --[[@as integer]]

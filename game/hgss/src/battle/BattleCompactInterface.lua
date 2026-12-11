@@ -50,7 +50,7 @@ local PROMPT_MAX_WIDTH = 88
 -- Yes/No cells while keeping the long replacement wording whole. It rises
 -- above the narration dock like the move and target docks do, because a
 -- two-line question and two answer rows do not fit the command strip.
-local TWO_OPTION_OUTER = { x = 0, y = 100, width = 256, height = 92 }
+local TWO_OPTION_OUTER = { x = 0, y = 96, width = 256, height = 96 }
 local TWO_OPTION_QUESTION_LINES = 2
 local TWO_OPTION_ROW_HEIGHT = 20
 local COMMAND_IDS = { "fight", "bag", "pokemon", "run" }

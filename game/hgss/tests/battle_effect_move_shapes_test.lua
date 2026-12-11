@@ -86,6 +86,7 @@ local function playbackPacket()
   packet.visualSeed = 1
   packet.topology = {
     attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
+    defender = { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 },
     targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
   }
   return packet
@@ -217,6 +218,7 @@ function T.shapes_execute_with_source_order_targets_completion_and_audio()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -224,7 +226,9 @@ function T.shapes_execute_with_source_order_targets_completion_and_audio()
   function resources.resolve(key)
     return BattleParticleLeaseFixture.resolve(key)
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -328,6 +332,7 @@ local function pairPlayback(packetId, attackerSlot, attackerType, targetSlot, ta
     visualSeed = 777,
     topology = {
       attacker = { combatant = 1, activation = 7, slot = attackerSlot, sideType = attackerType },
+      defender = { combatant = 2, activation = 9, slot = targetSlot, sideType = targetType },
       targets = { { combatant = 2, activation = 9, slot = targetSlot, sideType = targetType } },
     },
   }
@@ -362,6 +367,7 @@ function T.position_pair_selects_only_its_matching_emitter_ordinal()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -386,7 +392,9 @@ function T.position_pair_selects_only_its_matching_emitter_ordinal()
     leased[#leased + 1] = key
     return { key = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -420,6 +428,7 @@ function T.attacker_dash_stages_timed_afterimages_and_settles()
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local attacker = { combatant = 1, activation = 1 }
   local context = {
@@ -431,6 +440,7 @@ function T.attacker_dash_stages_timed_afterimages_and_settles()
     end,
     topology = {
       attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
+      defender = { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 },
       targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
     },
   }
@@ -492,7 +502,10 @@ function T.move_power_profiles_diverge_through_player()
     local scene = sceneWithPair()
     local audio = {}
     function audio.play(_name) end
-    function audio.stop(_name) end
+    function audio.stop(_name)
+      return true
+    end
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(_name)
       return true
     end
@@ -502,6 +515,7 @@ function T.move_power_profiles_diverge_through_player()
     end
     function resources.release(_lease)
       error("power-selected background transitions release no leases", 0)
+      return true
     end
     local player = assert(Player.new({
       scene = scene,

@@ -250,6 +250,7 @@ function MoveExecution.start(inputs)
     gravity = plan.gravity,
     healBlock = plan.healBlock,
     userAsleep = plan.userAsleep,
+    terrain = plan.terrain,
   })
   local executing = plan.executingMove --[[@as string]]
   local failed = nil
@@ -259,6 +260,14 @@ function MoveExecution.start(inputs)
     else
       executing = decision.executingMove
     end
+  end
+  -- Callers with their own visual program play its gesture before the
+  -- drawn move runs: the flag rides the frame so the first step emits
+  -- the caller moment once, even when later checks fail the drawn move
+  -- (the gesture already played in the source order).
+  local gestureCaller = nil
+  if failed == nil and executing ~= plan.requestedMove and CalledMoves.hasOwnGesture(plan.requestedMove) then
+    gestureCaller = plan.requestedMove
   end
   if failed == nil and plan.gravity == true and CalledMoves.GRAVITY_ILLEGAL[executing] == true then
     failed = "gravity"
@@ -371,12 +380,76 @@ function MoveExecution.start(inputs)
   end
   locals.move = facts[executing]
   locals.byNative = byNative
+  if gestureCaller ~= nil then
+    locals.gestureCaller = gestureCaller
+  end
   return MoveExecution.validateFrame(frame)
 end
 
---- Advances one move frame through the native registry. Completed results
---- pass through untouched, pushed frames resume behind their cursor, and
---- failed selections settle without side effects.
+--- Emits one calling move's own visual program before its drawn move
+--- runs: attack message and gesture first, drawn script after (the
+--- caller roots the battle scripts play before jumping into the drawn
+--- move). Runs once per drawn call; resumed frames already cleared
+--- their flag. Calling moves without their own program (Mirror Move)
+--- never carry the flag.
+---@param ctx BattleContext mechanics context under execution
+---@param frame table<string, unknown> calling move frame under advancement
+---@param scope table<string, unknown> frozen invocation facts behind the gesture
+---@param caller string calling move identity owning the gesture
+local function emitCallerGesture(ctx, frame, scope, caller)
+  local record = frame --[[@as table<string, unknown>]]
+  local actor = record.actor --[[@as table<string, unknown>]]
+  local user = actor.combatant --[[@as integer]]
+  local userEntry = ctx:entryOf(user)
+  local attacker = { combatant = user, activation = userEntry.activation }
+  local targets = {} ---@type table<integer, table<string, unknown>>
+  for _, entry in
+    ipairs(record.targets --[[@as table<integer, unknown>]])
+  do
+    local id = (entry --[[@as table<string, unknown>]]).combatant --[[@as integer]]
+    local targetEntry = ctx:entryOf(id)
+    targets[#targets + 1] = { combatant = id, activation = targetEntry.activation }
+  end
+  local locals = record.locals --[[@as table<string, unknown>]]
+  local moveFacts = locals ~= nil and locals.moveFacts or nil
+  local candidate = type(moveFacts) == "table" and (moveFacts --[[@as table<string, unknown>]])[caller] or nil
+  local power = 0
+  if
+    type(candidate) == "table" and type((candidate --[[@as table<string, unknown>]]).power) == "number"
+  then
+    power = (candidate --[[@as table<string, unknown>]]).power --[[@as integer]]
+  end
+  local friendship = 0
+  if
+    type(scope) == "table" and type((scope --[[@as table<string, unknown>]]).friendship) == "number"
+  then
+    friendship = (scope --[[@as table<string, unknown>]]).friendship --[[@as integer]]
+  end
+  ctx:emit(
+    "move-used",
+    { kind = "move", key = caller, combatant = user, activation = attacker.activation },
+    {
+      user = user,
+      targets = #targets,
+    },
+    nil,
+    {
+      execution = {
+        selectedMove = caller,
+        executedMove = caller,
+        moment = "use",
+        branch = "default",
+        attacker = attacker,
+        defender = targets[1] or attacker,
+        targets = targets,
+        damage = 0,
+        power = power,
+        friendship = friendship,
+      },
+    }
+  )
+end
+
 ---@param ctx BattleContext mechanics context under execution
 ---@param node table<string, unknown> move frame or execution step under advancement
 ---@return table<string, unknown> terminal or pushed execution step
@@ -455,6 +528,15 @@ function MoveExecution.step(ctx, node)
   scope.hitCycle = 1
   scope.primaryMomentMarked = false
   ctx:setMoveScope(scope)
+  -- Calling moves with their own visual program play its gesture
+  -- before the drawn move runs: the flag set at selection-draw time
+  -- emits the caller moment once, then clears so resumed frames never
+  -- replay it.
+  local gestureCaller = locals.gestureCaller
+  if type(gestureCaller) == "string" and gestureCaller ~= "" then
+    locals.gestureCaller = nil
+    emitCallerGesture(ctx, frame, scope, gestureCaller)
+  end
   -- Restoration runs on normal return and on raised failure alike:
   -- a failed handler must not leak its scope into the resumed frame.
   local ok, result = pcall(handler, ctx, frame)

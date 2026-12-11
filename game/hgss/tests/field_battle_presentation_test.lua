@@ -95,6 +95,9 @@ local function recordingAudio()
     audio.plays[#audio.plays + 1] = name
     return true
   end
+  function audio.setEffectPan(_, _pan)
+    return true
+  end
   function audio.playPanned(_, name)
     audio.plays[#audio.plays + 1] = name
     return true
@@ -186,7 +189,9 @@ local function scriptedPool(cacheFs, failure)
   function sourceQueue:request(kind, path)
     assert(kind == "source", "the scripted preparation queue only stages sources")
     local token = #sources + 1
-    while sources[token] ~= nil do token = token + 1 end
+    while sources[token] ~= nil do
+      token = token + 1
+    end
     local bytes = assert(cacheFs:read(path), "scripted source is staged: " .. path)
     local data = assert(love.data.newByteData(bytes))
     sources[token] = { path = path, data = data }
@@ -3415,7 +3420,8 @@ local function bindScheduledEnvelope(runtime, versionId, measurement, graphicsOv
       return measurement
     end,
     graphics = graphicsOverride or uploadCapableGraphics(),
-    imagePool = poolOverride or scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)), imageFailure),
+    imagePool = poolOverride
+      or scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)), imageFailure),
     derivedAssets = derivedAssets,
   })
   local ports = {}
@@ -4455,10 +4461,7 @@ function T.carried_wild_foe_preseeds_its_cry_bank()
     for _, entry in ipairs(bankRequests) do
       requested[#requested + 1] = entry.bank
     end
-    Assert.isTrue(
-      requested[#requested] == 16,
-      "preseed requests the wild foe cry bank at required urgency"
-    )
+    Assert.isTrue(requested[#requested] == 16, "preseed requests the wild foe cry bank at required urgency")
     for _, entry in ipairs(bankRequests) do
       Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
     end

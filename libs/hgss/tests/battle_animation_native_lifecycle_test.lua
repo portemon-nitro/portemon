@@ -46,11 +46,10 @@ local function motionProgram()
   return programOf({
     {
       op = "invoke-battle-animation-callback",
-      taskKind = "pokemon-picture-sinusoidal-position-motion",
-      callback = "pokemon-picture-sinusoidal-position-attacker",
+      taskKind = "pokemon-picture-selected-position-transition",
+      callback = "pokemon-picture-selected-position-transition",
       taskContext = "pokemon-picture",
-      battlerTarget = "attacker",
-      parameters = { oscillationCycles = 1, durationTicks = 4 },
+      parameters = { pictureTarget = "attacker", direction = "offscreen", durationTicks = 4 },
     },
   })
 end
@@ -81,7 +80,10 @@ local function startLive(program)
   local journal = { acquired = {}, released = {} }
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -92,6 +94,7 @@ local function startLive(program)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local player = assert(BattleAnimationPlayer.new({
     scene = scene,
@@ -120,7 +123,7 @@ function T.completed_work_keeps_its_terminal_writes()
   Assert.equal(player:status(handle), "complete", "the motion occurrence drains to completion")
   local final = scene:pictureState(activation())
   Assert.notNil(final, "normal completion preserves the terminal picture write")
-  Assert.equal(final.centerX, 16, "the terminal center keeps the commanded endpoint")
+  Assert.equal(final.pictureXOffset, -144, "the exited battler stays on its offscreen edge")
 end
 
 function T.published_frames_are_detached_from_scene_state()
@@ -205,7 +208,10 @@ local function startPanelled(scriptArgs)
   local scene = sceneWithPair()
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -213,7 +219,9 @@ local function startPanelled(scriptArgs)
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(BattleAnimationPlayer.new({
     scene = scene,
     audio = audio,

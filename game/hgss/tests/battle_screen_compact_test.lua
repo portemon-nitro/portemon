@@ -687,11 +687,7 @@ function T.resolution_narration_answers_dialogue_taps()
     local down = mappedAt(plan, view, 128, 96)
     Assert.notNil(down, "the " .. mode .. " surface answers taps while narration plays")
     Assert.equal(down.type, "battle_press", "the " .. mode .. " tap arms through the battle press")
-    Assert.equal(
-      down.control.scope,
-      mode,
-      "the " .. mode .. " tap carries its own mode scope"
-    )
+    Assert.equal(down.control.scope, mode, "the " .. mode .. " tap carries its own mode scope")
     local up = plan.mapInput({ type = "pointer_up", pointerId = "touch:0", x = 128, y = 96 }, view, plan)
     Assert.notNil(up, "the " .. mode .. " tap completes")
     Assert.equal(up.type, "battle_activate", "the " .. mode .. " tap completes through the battle release")
@@ -706,10 +702,7 @@ function T.resolution_narration_answers_dialogue_taps()
     )
     local quietPlan = resolve(compactMeasurement(), snapshot(mode, { selection = nil, message = "" }))
     local quietView = snapshot(mode, { selection = nil, message = "" })
-    Assert.isNil(
-      mappedAt(quietPlan, quietView, 128, 96),
-      "the settled " .. mode .. " surface claims no tap"
-    )
+    Assert.isNil(mappedAt(quietPlan, quietView, 128, 96), "the settled " .. mode .. " surface claims no tap")
   end
 end
 
@@ -868,6 +861,9 @@ local function openRig(opts)
   rig.audio = { plays = {} }
   function rig.audio.play(name)
     rig.audio.plays[#rig.audio.plays + 1] = name
+    return true
+  end
+  function rig.audio.setEffectPan(_, _pan)
     return true
   end
   function rig.audio.playPanned(_, name)
@@ -1210,6 +1206,9 @@ local function openLearnRig(layout)
   rig.audio = { plays = {} }
   function rig.audio.play(name)
     rig.audio.plays[#rig.audio.plays + 1] = name
+    return true
+  end
+  function rig.audio.setEffectPan(_, _pan)
     return true
   end
   function rig.audio.playPanned(_, name)

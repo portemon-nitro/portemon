@@ -155,6 +155,7 @@ local function services(scene, systemPayload)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = {}, resources = resources, splRandomState = { state = 0 } }, journal
 end
@@ -164,6 +165,7 @@ local function context()
     particles = BattleParticleSystems.newRegistry(),
     topology = {
       attacker = { slot = "solo-player" },
+      defender = { slot = "solo-enemy" },
       targets = { { slot = "solo-enemy" } },
     },
   }
@@ -420,10 +422,12 @@ function T.emitter_creation_fails_loudly_outside_the_replay_vocabulary()
   twice:cancel("test")
   twice:dispose()
   ctx.particles.flipY[0] = 0
-  ctx.topology.targets = { { slot = "solo-enemy" }, { slot = "enemy-side-slot-1" } }
+  local defender = ctx.topology.defender
+  ctx.topology.defender = nil
   Assert.throws(function()
     createEmitter(ctx)
-  end, "an emitter placed at one of several targets fails")
+  end, "an emitter placed at a missing defender fails")
+  ctx.topology.defender = defender
   Assert.equal(#system.simulation.emitters, 0, "failed creations add no emitters")
   Assert.throws(function()
     createEmitter(ctx, { systemIndex = 5 })
@@ -795,6 +799,7 @@ function T.production_randomized_position_profile_reads_battler_type_offsets()
   local ctx = context()
   ctx.topology = {
     attacker = { slot = "player-side-slot-1" },
+    defender = { slot = "enemy-side-slot-1" },
     targets = { { slot = "enemy-side-slot-1" } },
   }
   local staged = payload({ emitterRecord({ persistent = true }) })
@@ -977,6 +982,7 @@ function T.configured_position_modes_cover_all_defined_kinds_and_tables()
   )
   local foeCtx = context()
   foeCtx.topology.attacker = { slot = "solo-enemy" }
+  foeCtx.topology.defender = { slot = "solo-player" }
   foeCtx.topology.targets = { { slot = "solo-player" } }
   local foeScene = BattleScene.new()
   local foeStaged = payload({ emitterRecord({ persistent = true }) })
@@ -1075,6 +1081,7 @@ function T.configured_static_axis_rows_follow_the_native_flag_choices()
   local function expectStaticAxis(attackerSlot, defenderSlot, expected, message)
     local ctx = staticCtx
     ctx.topology.attacker = { slot = attackerSlot }
+    ctx.topology.defender = { slot = defenderSlot }
     ctx.topology.targets = { { slot = defenderSlot } }
     local emitter = BattleEffectTasks.create(BattleEffectTasks.PARTICLE_CONTINUATION_KIND, {
       systemIndex = 0,
@@ -1186,6 +1193,7 @@ function T.configured_field_masks_cover_magnet_spin_and_convergence()
   end, "a magnet target reading position mode 0 rejects its uninitialized variable")
   local foeCtx = context()
   foeCtx.topology.attacker = { slot = "solo-enemy" }
+  foeCtx.topology.defender = { slot = "solo-player" }
   foeCtx.topology.targets = { { slot = "solo-player" } }
   local foeScene = BattleScene.new()
   local foeSystem = loadSystem(foeScene, payload({ emitterRecord({ persistent = true }) }), foeCtx)
@@ -1270,6 +1278,7 @@ function T.physical_battler_callbacks_place_from_fixed_identity()
   )
   local foeCtx = context()
   foeCtx.topology.attacker = { slot = "solo-enemy" }
+  foeCtx.topology.defender = { slot = "solo-player" }
   foeCtx.topology.targets = { { slot = "solo-player" } }
   local foeScene = BattleScene.new()
   local foeSystem = loadSystem(foeScene, nil, foeCtx)

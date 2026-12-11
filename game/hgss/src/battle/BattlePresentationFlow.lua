@@ -414,6 +414,10 @@ local STATUS_ROOTS = {
   burn = "BATTLE_ANIMATION_BURNED",
   freeze = "BATTLE_ANIMATION_FROZEN",
   paralysis = "BATTLE_ANIMATION_PARALYZED",
+  -- subscript_0038_Confused and subscript_0107_Infatuated animate every
+  -- surviving gate check.
+  confusion = "BATTLE_ANIMATION_CONFUSED",
+  infatuation = "BATTLE_ANIMATION_INFATUATED",
 }
 
 ---@param packet table<string, unknown> detached delivery packet picturing the event battlers
@@ -922,7 +926,17 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     local executed = moment.executedMove
     assert(type(executed) == "string" and executed ~= "", "primary moments name their executed move")
     local variant = variantFor(moment.moment --[[@as string]], moment.branch --[[@as string?]])
-    local attacker, defender, targets = admitRoles(nil)
+    local attacker, _, recipients = admitRoles(nil)
+    -- The source call plays with one defender battler, which the
+    -- execution moment froze (field and side moves name their user);
+    -- the ordered targets lead with it.
+    local defender = resolveRoles(packet, { moment.defender }, "defender", slotGeometry)[1]
+    local targets = { defender }
+    for _, recipient in ipairs(recipients) do
+      if recipient.combatant ~= defender.combatant then
+        targets[#targets + 1] = recipient
+      end
+    end
     -- The transformed subject pictures its donor: the game-side
     -- projection resolves the donor appearance from the marker facts,
     -- never by re-reading the pre-copy views.
@@ -1039,7 +1053,7 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
         pushOperationAdmit("BATTLE_ANIMATION_HELD_ITEM", "before-feedback-message", nil, applied)
       end
     elseif operationKind == "hp-restored" then
-      if applied.profile == "weather-recovery" then
+      if applied.profile == "weather-recovery" or applied.profile == "wish" then
         pushOperationAdmit("BATTLE_ANIMATION_RESTORE_HP", "before-health", nil, applied)
       else
         pushOmit("omit:ordinary-recovery-carries-no-auxiliary-root")
@@ -1073,7 +1087,19 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
           applied.bindingMove --[[@as string]]
         ]
       end
-      if type(root) == "string" then
+      if type(root) == "string" and effect == "leech-seed" then
+        -- PlayBattleAnimationOnMons MSG_ATTACKER, MSG_DEFENDER in
+        -- subscript_0069_LeechSeed: the seeder attacks the seeded victim.
+        local beneficiary = applied.beneficiary --[[@as table<string, unknown>]]
+        local seeder = resolveRoles(packet, { beneficiary }, "actor", slotGeometry)[1]
+        local victims = resolveRoles(packet, { applied.subject }, "target", slotGeometry)
+        pushRequest(root, "feedback-script", gateOperationDisposition(root, applied), "before-health", 1, {
+          attacker = seeder,
+          defender = victims[1],
+          targets = victims,
+          context = requestContext(0, nil),
+        })
+      elseif type(root) == "string" then
         pushOperationAdmit(root, "before-health", nil, applied)
       else
         pushOmit("omit:residual-route-pending-producer-facts")
@@ -1130,11 +1156,14 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
         root = nil
       end
       if type(root) == "string" and type(departing) == "table" then
+        -- The departure replays the strike against its original target,
+        -- so positioned effects keep their strike sides.
         local attacker = resolveEntry(packet, departing --[[@as table<string, unknown>]], "actor", slotGeometry)
+        local defender = resolveEntry(packet, applied.target --[[@as table<string, unknown>]], "target", slotGeometry)
         pushRequest(root, "move-script", "admit", "before-departure", 1, {
           attacker = attacker,
-          defender = false,
-          targets = { attacker },
+          defender = defender,
+          targets = { defender },
           context = requestContext(variant, nil),
         })
       else

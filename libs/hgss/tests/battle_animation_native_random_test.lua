@@ -23,7 +23,10 @@ local function collaborators()
   local contexts = {}
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -43,7 +46,9 @@ local function collaborators()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   return { audio = audio, tasks = tasks, resources = resources, contexts = contexts }
 end
 

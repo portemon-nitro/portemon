@@ -148,10 +148,18 @@ function FieldDialogueTheme.applicationFrameTilePlacements(box)
     box.width > 0 and box.height > 0 and box.width == math.floor(box.width) and box.height == math.floor(box.height),
     "applicationFrameTilePlacements requires positive integral content dimensions"
   )
-  assert(
-    box.width % TILE_SIZE == 0 and box.height % TILE_SIZE == 0,
-    "applicationFrameTilePlacements requires 8px-compatible content"
-  )
+  if box.width % TILE_SIZE ~= 0 or box.height % TILE_SIZE ~= 0 then
+    error(
+      string.format(
+        "applicationFrameTilePlacements requires 8px-compatible content, got %dx%d at %d,%d",
+        box.width,
+        box.height,
+        box.x,
+        box.y
+      ),
+      2
+    )
+  end
   local insets = FieldDialogueTheme.applicationFrameInsets()
   local capY = box.y + box.height
   local outerX = box.x - insets.left

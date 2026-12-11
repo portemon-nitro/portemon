@@ -290,7 +290,9 @@ end
 
 -- Sleep talk calls only usable moves: the caller stays asleep, the drawn
 -- move executes with the power-point owner on the sleep-talk slot, and
--- the calling slot itself is never drawn.
+-- the calling slot itself is never drawn. Selection leaves the draw to
+-- execution like every other calling move; only the caller identity is
+-- stamped up front so the frame records it.
 function T.sleep_talk_calls_only_usable_moves_through_the_calling_slot()
   local Selection = selectionOwner("usable-move and forced-action checks own move selection")
   local Execution = executionOwner("the shared move continuation owns hit progression")
@@ -305,17 +307,34 @@ function T.sleep_talk_calls_only_usable_moves_through_the_calling_slot()
     local plan = Selection.resolveExecution(inputs)
     Assert.equal(plan.requestedMove, "SLEEP_TALK", "the requested move stays on the calling slot")
     Assert.equal(plan.ppOwnerSlot, 0, "the power-point owner stays on the calling slot")
-    local drawn = plan.executingMove
-    Assert.isTrue(drawn ~= "SLEEP_TALK", "sleep talk never calls its own slot")
+    Assert.equal(plan.executingMove, "SLEEP_TALK", "the draw waits for execution like other callers")
+    local frame = Execution.validateFrame(Execution.start(plan))
+    Assert.equal(frame.calledBy, "SLEEP_TALK", "the frame records the calling move")
+  end
+end
+
+-- Sleep talk draws at execution from the usable pool: the shared
+-- continuation selects a usable, non-self move once the caller owns the
+-- turn, mirroring the other calling moves.
+function T.sleep_talk_draws_usable_moves_at_execution()
+  local Called = calledOwner("metronome-class selection owns the called-move path")
+  Assert.isTrue(type(Called.choose) == "function", "called moves draw through their chooser")
+  local usable = { "TACKLE", "SPLASH" }
+  for seed = FIXED_SEED, FIXED_SEED + 15 do
+    local select = calledInputs("SLEEP_TALK", seed)
+    select.usable = usable
+    select.userAsleep = true
+    local decision = Called.choose(select)
+    Assert.notNil(decision, "sleep talk draws while its user sleeps")
+    Assert.isNil(decision.failed, "the sleep-talk draw succeeds")
+    Assert.isTrue(decision.executingMove ~= "SLEEP_TALK", "sleep talk never calls its own slot")
     local allowed = false
     for _, move in ipairs(usable) do
-      if move == drawn then
+      if move == decision.executingMove then
         allowed = true
       end
     end
-    Assert.isTrue(allowed, "sleep talk draws a usable move, got " .. tostring(drawn))
-    local frame = Execution.validateFrame(Execution.start(plan))
-    Assert.equal(frame.calledBy, "SLEEP_TALK", "the frame records the calling move")
+    Assert.isTrue(allowed, "sleep talk draws a usable move, got " .. tostring(decision.executingMove))
   end
 end
 

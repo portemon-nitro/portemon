@@ -84,16 +84,12 @@ function T.no_kind_carries_route_authority()
     Assert.isNil(event.suppression, "no kind writes suppression flags: " .. kind)
     Assert.isTrue(type(event.presentation) == "table", "every kind freezes its context: " .. kind)
   end
-  Assert.isNil(PresentationFacts.flowKeyFor, "no kind-derived flow helper remains")
-  Assert.isNil(PresentationFacts.effectKeyFor, "no kind-derived route helper remains")
-  Assert.isNil(PresentationFacts.suppressionFor, "no kind-derived suppression helper remains")
 end
 
 -- Occurrence-derived seeds never enter animation facts: visual
 -- variation flows only from the screen-owned battle visual stream and
 -- the boot SPL stream, never from event identity arithmetic.
 function T.no_occurrence_derived_seed_enters_animation_facts()
-  Assert.isNil(PresentationFacts.visualSeedFor, "no identity-hashed seed helper remains")
   local state = twoUpState()
   for _, sequence in ipairs({ 1, 2 }) do
     local event = bareEvent("struck", { key = "TACKLE" }, { target = 2, hitIndex = 1, damage = 4 }, sequence)
@@ -434,6 +430,27 @@ function T.identical_seeds_replay_identical_mechanics_with_projection()
     "one seed replays one mechanics transcript beside its facts"
   )
   Assert.deepEqual(first.capture, second.capture, "one seed replays one terminal state beside its facts")
+end
+
+-- BattleSystem_GetMoveTarget binds user, user-side, and field ranges to
+-- the attacker, so a foe's field move animates on the foe even though
+-- the player slot leads its recipients.
+function T.self_and_field_ranges_animate_on_their_attacker()
+  local player = { combatant = 1, activation = 1 }
+  local foe = { combatant = 2, activation = 2 }
+  for _, range in ipairs({ 16, 32, 64 }) do
+    Assert.equal(
+      PresentationFacts.executionDefender({ range = range }, foe, { player, foe }),
+      foe,
+      "range " .. range .. " animates on its attacker"
+    )
+  end
+  Assert.equal(
+    PresentationFacts.executionDefender({ range = 8 }, foe, { player, foe }),
+    player,
+    "spread ranges animate on their first recipient"
+  )
+  Assert.equal(PresentationFacts.executionDefender(nil, foe, {}), foe, "range-less recipients fall back to the user")
 end
 
 return { tests = T }

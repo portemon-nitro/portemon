@@ -205,19 +205,21 @@ function T.two_phase_picture_scale_callback_has_typed_source_parameters()
     taskKind = "pokemon-picture-two-phase-scale-transition",
     taskContext = "pokemon-picture",
     parameters = {
-      firstEndpoint = -8,
+      firstScale = -8,
+      secondScale = 7,
       firstDurationTicks = 9,
-      phaseDelayTicks = 11,
-      secondEndpointX = -8,
-      secondEndpointY = 7,
       secondDurationTicks = 3,
+      phaseDelayTicks = 11,
     },
   }
   Assert.isTrue(schema().assertProgram(program(instruction)))
   instruction.parameters.phaseDelayTicks = 256
   Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
   instruction.parameters.phaseDelayTicks = 11
-  instruction.parameters.firstEndpoint = 0x8000
+  instruction.parameters.firstScale = 0x8000
+  Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
+  instruction.parameters.firstScale = -8
+  instruction.parameters.secondDurationTicks = 0
   Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
 end
 
@@ -252,7 +254,7 @@ function T.selected_position_transition_requires_topology_and_closed_targets()
     taskContext = "pokemon-picture",
     parameters = {
       pictureTarget = "attacker-related-position-when-paired",
-      positionBasis = "selected-picture-origin",
+      direction = "home",
       durationTicks = 30,
     },
   }
@@ -261,6 +263,9 @@ function T.selected_position_transition_requires_topology_and_closed_targets()
   Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
   instruction.parameters.pictureTarget = "attacker"
   instruction.parameters.durationTicks = 0x10000
+  Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
+  instruction.parameters.durationTicks = 30
+  instruction.parameters.direction = "sideways"
   Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
 end
 
@@ -339,11 +344,11 @@ function T.background_alpha_slide_callbacks_require_the_five_selected_resources(
   Assert.isFalse(pcall(schema().assertProgram, program(instruction)))
 end
 
-function T.sprite_priority_appearance_requires_topology_and_registered_sprite_context()
+function T.sprite_stepwise_drop_requires_topology_and_registered_sprite_context()
   local instruction = {
     op = "invoke-battle-animation-callback",
-    callback = "battle-sprite-priority-appearance-transition",
-    taskKind = "battle-sprite-priority-appearance-transition",
+    callback = "battle-sprite-stepwise-drop",
+    taskKind = "battle-sprite-stepwise-drop",
     taskContext = "battle-display",
     parameters = {
       spriteContextSlot = 2,
@@ -351,16 +356,16 @@ function T.sprite_priority_appearance_requires_topology_and_registered_sprite_co
       spritePriority = "back",
       baseDrawPriorityEnabled = true,
       baseDrawPriority = 20,
-      drawPriorityBattler = "target",
+      drawPriorityBattler = "defender",
       drawPriorityPattern = "reversed",
       hideWhenNotDoubleBattle = true,
-      appearanceMotionEnabled = true,
-      appearanceBlendProfile = "alternate",
+      stepwiseDrop = true,
+      dropWindow = "enemy-side",
     },
   }
   local effect = {
     schema = "g4-battle-effect-v7",
-    key = "sprite-priority-appearance-effect",
+    key = "sprite-stepwise-drop-effect",
     catalogIdentity = "synthetic-catalog",
     program = program(instruction),
     dependencies = {},
@@ -604,6 +609,35 @@ function T.particle_emitter_curved_path_callback_has_a_typed_context_and_curve_c
   Assert.isFalse(ok, "native pair-order selector values cannot enter runtime IR")
 end
 
+function T.particle_emitter_sine_motion_callback_has_a_closed_emitter_contract()
+  local instruction = {
+    op = "invoke-battle-animation-callback",
+    callback = "battle-particle-emitter-battler-sine-motion",
+    taskKind = "battle-particle-emitter-battler-sine-motion",
+    taskContext = "battle-particle-emitter",
+    parameters = {
+      emitterSlot = 14,
+      particleSystemSlot = 2,
+      battler = "target",
+      horizontalStartAngleDegrees = -90,
+      horizontalEndAngleDegrees = 360,
+      verticalStartAngleDegrees = 0,
+      verticalEndAngleDegrees = 360,
+      horizontalAmplitude = 64,
+      verticalAmplitude = 48,
+      durationTicks = 40,
+    },
+  }
+  Assert.isTrue(schema().assertProgram(program(instruction)))
+  instruction.parameters.emitterSlot = 16
+  local ok = pcall(schema().assertProgram, program(instruction))
+  Assert.isFalse(ok, "emitter slots index only the sixteen source emitter entries")
+  instruction.parameters.emitterSlot = 14
+  instruction.parameters.durationTicks = 0
+  ok = pcall(schema().assertProgram, program(instruction))
+  Assert.isFalse(ok, "the source angle steps divide by a positive duration")
+end
+
 function T.particle_continuation_slot_covers_the_source_allocated_seventy_one_entry_table()
   local instruction = {
     op = "create-parameterized-battler-effect",
@@ -730,11 +764,25 @@ function T.picture_sinusoidal_callback_schema_closes_battler_and_partner_modes()
         taskKind = "pokemon-picture-sinusoidal-position-motion",
         taskContext = "pokemon-picture",
         battlerTarget = case.target,
-        parameters = { oscillationCycles = 7, durationTicks = 10 },
+        parameters = { orbitCount = 7, orbitTicks = 10 },
       })),
       "source mode has a named semantic contract"
     )
   end
+  Assert.isFalse(
+    pcall(
+      schema().assertProgram,
+      program({
+        op = "invoke-battle-animation-callback",
+        callback = "pokemon-picture-sinusoidal-position-target",
+        taskKind = "pokemon-picture-sinusoidal-position-motion",
+        taskContext = "pokemon-picture",
+        battlerTarget = "target",
+        parameters = { orbitCount = 7, orbitTicks = 0 },
+      })
+    ),
+    "a zero-frame orbit has no angle step"
+  )
 end
 
 function T.picture_affine_sprite_entry_schema_has_a_closed_empty_parameter_shape()
@@ -1645,20 +1693,18 @@ function T.position_offset_callback_declares_its_battler_topology()
   Assert.isTrue(schema().assertEffect(effect))
 end
 
-function T.interpolated_picture_effect_declares_its_sprite_context_table()
+function T.sprite_slot_effect_declares_its_sprite_context_table()
   local instruction = {
     op = "invoke-battle-animation-callback",
-    callback = "pokemon-picture-paired-position-interpolation-target",
-    taskKind = "pokemon-picture-paired-position-interpolation",
-    taskContext = "pokemon-picture",
-    battlerTarget = "target",
+    callback = "battle-sprite-mosaic-transition",
+    taskKind = "battle-sprite-mosaic-transition",
+    taskContext = "battle-sprite",
     parameters = {
       spriteContextSlot = 0,
-      reverseEndpoints = false,
-      endpointX = 10,
-      endpointY = 4,
-      initialSteps = 0,
-      stepIntervalTicks = 0,
+      step = 1,
+      initialHorizontal = 0,
+      initialVertical = 0,
+      durationTicks = 4,
     },
   }
   local effect = {
@@ -1672,12 +1718,43 @@ function T.interpolated_picture_effect_declares_its_sprite_context_table()
     displayPolicy = { suspendHealthbarUpdates = false, updateBattlerG3 = false },
   }
   local ok = pcall(schema().assertEffect, effect)
-  Assert.isFalse(ok, "interpolation requires the declared sprite-context table")
+  Assert.isFalse(ok, "a sprite slot requires the declared sprite-context table")
   effect.requiredContext.spriteContextTable = { type = "battle-animation-sprite-context-table" }
   Assert.isTrue(schema().assertEffect(effect), "the sprite-context table uses a named semantic context type")
   effect.requiredContext.spriteContextTable.type = "native-callback-arguments"
   ok = pcall(schema().assertEffect, effect)
   Assert.isFalse(ok, "source ABI arrays cannot be declared as runtime context")
+end
+
+function T.vertical_emitter_path_effect_declares_its_battler_topology()
+  local effect = {
+    schema = "g4-battle-effect-v7",
+    key = "vertical-emitter-path-effect",
+    catalogIdentity = "synthetic-catalog",
+    program = program({
+      op = "invoke-battle-animation-callback",
+      callback = "battle-particle-emitter-battler-vertical-path",
+      taskKind = "battle-particle-emitter-battler-vertical-path",
+      taskContext = "battle-particle-emitter",
+      parameters = {
+        emitterSlot = 0,
+        battler = "target",
+        highPosition = "start",
+        durationTicks = 10,
+        delayTicks = 4,
+        startFrame = 0,
+        endFrame = 255,
+      },
+    }),
+    dependencies = {},
+    resources = {},
+    requiredContext = {},
+    displayPolicy = { suspendHealthbarUpdates = false, updateBattlerG3 = false },
+  }
+  local ok = pcall(schema().assertEffect, effect)
+  Assert.isFalse(ok, "the emitter path needs declared battler topology")
+  effect.requiredContext.battlerTopology = { type = "battle-animation-battler-topology" }
+  Assert.isTrue(schema().assertEffect(effect))
 end
 
 function T.effect_resource_descriptors_accept_typed_multicell_formats()

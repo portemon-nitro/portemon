@@ -80,6 +80,29 @@ local function turnsState(version, minimum, maximum)
   return validateTurns
 end
 
+-- A binding trap's countdown plus the move that bound it.
+---@param version integer
+---@return fun(state: unknown): table<string, unknown> validator for the binding state
+local function bindState(version)
+  local function validateBind(state)
+    local checked = checkVersioned(version, state)
+    local turns = checked.turns
+    if type(turns) ~= "number" or turns % 1 ~= 0 or turns < 0 or turns > 8 then
+      error("the turn counter stays inside its declared bounds")
+    end
+    if type(checked.move) ~= "string" or checked.move == "" then
+      error("a binding trap names its binding move")
+    end
+    for name in pairs(checked) do
+      if name ~= "version" and name ~= "turns" and name ~= "move" then
+        error("the binding trap carries no further state")
+      end
+    end
+    return { version = version, turns = turns, move = checked.move }
+  end
+  return validateBind
+end
+
 ---@param version integer
 ---@return fun(state: unknown): table<string, unknown> validator for a non-empty move-key list
 local function movesState(version)
@@ -444,8 +467,8 @@ local DEFINITIONS = {
   -- through the residual pass.
   {
     key = "bind",
-    stateVersion = 1,
-    validateState = turnsState(1, 0, 8),
+    stateVersion = 2,
+    validateState = bindState(2),
     timings = { binding("residual", "bind", "affliction") },
     lifecycle = lifecycle("replace", "clear"),
   },

@@ -1152,17 +1152,51 @@ function T.swagger_flatter_and_teeter_dance_confuse()
   Assert.isTrue(dance.ctx:hasBattleEffect(2, "confusion"), "teeter dance confuses")
 end
 
--- Teleport fails trainer battles through its battle-kind fact.
+-- Teleport fails trainer battles through its battle-kind law: enemy
+-- participants behind a trainer controller refuse wild flight.
 function T.teleport_fails_trainer_battles()
   conditionOwner("teleport owns its battle-kind law")
   local probe = runCondition(
     "TELEPORT",
     moveFacts("TELEPORT", { accuracy = 0, moveType = "psychic" }),
     FIXED_SEED,
-    { battleKind = "trainer" }
+    nil,
+    function(state)
+      local BattleState = require("libs.battle.src.BattleState")
+      BattleState.participant(state, 2).controller = "trainer:TEST"
+    end
   )
   local outcome = probe.outcome --[[@as table<string, unknown>]]
   Assert.equal(outcome.result, "failed", "teleport fails trainer battles")
+end
+
+-- Teleport flees wild singles: the reached call marks its execution
+-- moment first so the animation plays, then emits the battle-ending
+-- switch intent the session settles into flight.
+function T.teleport_flees_wild_singles()
+  conditionOwner("teleport owns its wild flight")
+  local probe = runCondition("TELEPORT", moveFacts("TELEPORT", { accuracy = 0, moveType = "psychic" }), FIXED_SEED)
+  local outcome = probe.outcome --[[@as table<string, unknown>]]
+  Assert.equal(outcome.result, "hit", "teleport connects in the wild")
+  local used, intent = nil, nil
+  for _, event in ipairs(probe.state.outbox or {}) do
+    if event.kind == "move-used" and event.cause.key == "TELEPORT" then
+      used = event
+    end
+    if event.kind == "switch-intent" and event.cause.key == "TELEPORT" then
+      intent = event
+    end
+  end
+  Assert.notNil(used, "teleport marks its execution moment for the animation")
+  local execution = used ~= nil and used.presentation ~= nil and used.presentation.execution or nil
+  Assert.equal(
+    type(execution) == "table" and execution.executedMove,
+    "TELEPORT",
+    "the moment names the executed teleport"
+  )
+  Assert.notNil(intent, "teleport emits its battle-ending switch intent")
+  Assert.equal(intent ~= nil and intent.payload.mode, "teleport", "the intent carries the teleport mode")
+  Assert.equal(intent ~= nil and intent.payload.target, 1, "the intent flees the user")
 end
 
 -- Captivate drops special attack by two for opposite genders and
@@ -1218,6 +1252,29 @@ function T.destiny_knot_reciprocates_infatuation()
   Assert.equal(outcome.result, "hit", "attract connects across genders")
   Assert.isTrue(probe.ctx:hasBattleEffect(2, "infatuation"), "attract infatuates the defender")
   Assert.isTrue(probe.ctx:hasBattleEffect(1, "infatuation"), "the knot infatuates the user back")
+end
+
+-- Teeter Dance confuses around an immune leader: the dance checks
+-- every sampled target instead of stopping at the first, so an Own
+-- Tempo leader in the leading slot never vetoes the confusable
+-- follower behind it.
+function T.teeter_dance_confuses_around_an_immune_leader()
+  conditionOwner("teeter dance owns its spread")
+  local probe = runCondition(
+    "TEETER_DANCE",
+    moveFacts("TEETER_DANCE", { accuracy = 100, moveType = "normal" }),
+    FIXED_SEED,
+    {
+      targets = { { combatant = 1 }, { combatant = 2 } },
+      abilities = { user = "OWN_TEMPO", foe = "NONE" },
+      targetFacts = {
+        [1] = { abilities = { user = "OWN_TEMPO", foe = "OWN_TEMPO" } },
+        [2] = { abilities = { user = "NONE", foe = "NONE" } },
+      },
+    }
+  )
+  Assert.equal(probe.outcome.result, "hit", "teeter dance lands around its immune leader")
+  Assert.isTrue(probe.ctx:hasBattleEffect(2, "confusion"), "the confusable follower still dances")
 end
 
 return { tests = T }

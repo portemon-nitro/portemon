@@ -8,6 +8,7 @@
 local Assert = require("tests.support.Assert")
 local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
 local BattleScene = require("libs.hgss.src.presentation.BattleScene")
+local BattleSourceTimedEffects = require("libs.hgss.src.presentation.BattleSourceTimedEffects")
 
 local T = {}
 
@@ -398,7 +399,7 @@ function T.two_phase_entry_motion_holds_then_settles_the_stretched_picture()
   task:stepSourceTick({ tick = 1 })
   local settling = assert(scene:pictureState(ATTACKER))
   Assert.equal(settling.affineWidth, 368, "the settle leg walks the scale back one sixteenth per tick")
-  Assert.equal(settling.pictureYOffset, -18, "the settling picture follows its scale row")
+  Assert.equal(settling.pictureYOffset, -17, "the settling picture follows its truncated scale row")
   step(task, 7)
   Assert.equal(scene:pictureState(ATTACKER).affineWidth, 256, "the eighth settle tick returns the authored scale")
   Assert.equal(scene:pictureState(ATTACKER).pictureYOffset, 0, "the settled picture sits on its authored row")
@@ -750,6 +751,199 @@ function T.target_priority_transition_wipes_on_its_native_tick_and_restores()
   cancelled:cancel("repeated")
   cancelled:dispose()
   Assert.isTrue(scene:pictureState(BYSTANDER).pictureVisible == true, "repeated release stays exactly once")
+end
+
+-- BattleAnimFunc_MoveBattlerOffscreen (battle_anim_funcs.c, selector 77)
+-- slides the role's picture between its column and its side's offscreen edge
+-- (-80 on the player side, 336 on the enemy side) over the duration word.
+-- BattleAnimTask_MoveBattlerLinear writes on every motion frame and on the
+-- exhausted frame, then destroys itself on the following frame.
+local OFFSCREEN = "pokemon-picture-selected-position-transition"
+
+local function offscreenX(scene, activation)
+  local state = scene:pictureState(activation)
+  return state ~= nil and state.pictureXOffset or nil
+end
+
+function T.move_offscreen_slides_the_player_battler_off_its_left_edge_and_keeps_it_there()
+  local scene = sceneWithPair()
+  local task = spawnWith(scene, OFFSCREEN, { pictureTarget = "attacker", direction = "offscreen", durationTicks = 20 })
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(offscreenX(scene, ATTACKER), -8, "the first frame leaves the 64 column toward -80")
+  step(task, 9)
+  Assert.equal(offscreenX(scene, ATTACKER), -72, "the tenth frame is halfway to the edge")
+  step(task, 10)
+  Assert.equal(offscreenX(scene, ATTACKER), -144, "the twentieth frame reaches the -80 edge")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(offscreenX(scene, ATTACKER), -144, "the exhausted frame rewrites the edge")
+  Assert.equal(task:status(), "running", "the exhausted frame precedes the destroy frame")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the task retires on its native 22nd frame")
+  Assert.equal(offscreenX(scene, ATTACKER), -144, "the native leaves the battler offscreen")
+  Assert.isNil(scene:pictureState(DEFENDER), "the other battler stays untouched")
+end
+
+function T.move_offscreen_returns_the_enemy_battler_from_its_right_edge()
+  local scene = sceneWithPair()
+  local task = spawnWith(scene, OFFSCREEN, { pictureTarget = "target", direction = "home", durationTicks = 20 })
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(offscreenX(scene, DEFENDER), 136, "the return starts from the 336 edge toward the 192 column")
+  step(task, 19)
+  Assert.equal(offscreenX(scene, DEFENDER), 0, "the twentieth frame lands on the column")
+  Assert.equal(tickUntilComplete(task), 2, "the exhausted and destroy frames follow")
+  Assert.isNil(scene:pictureState(DEFENDER), "the returned battler sits on its authored column")
+
+  local exit = spawnWith(scene, OFFSCREEN, { pictureTarget = "target", direction = "offscreen", durationTicks = 20 })
+  exit:stepSourceTick({ tick = 1 })
+  Assert.equal(offscreenX(scene, DEFENDER), 7, "the enemy-side exit heads right toward 336")
+  exit:cancel("withdrawn")
+  Assert.isNil(scene:pictureState(DEFENDER), "cancellation restores the owned picture")
+end
+
+function T.move_offscreen_uses_the_double_battle_slot_column()
+  local scene = sceneWithPair()
+  local context = occurrenceContext()
+  context.topology.attacker.slot = "player-side-slot-1"
+  context.topology.attacker.sideType = 2
+  local task =
+    spawnWith(scene, OFFSCREEN, { pictureTarget = "attacker", direction = "offscreen", durationTicks = 1 }, context)
+  Assert.equal(tickUntilComplete(task), 3, "a one-frame slide retires on its third frame")
+  Assert.equal(offscreenX(scene, ATTACKER), -120, "the 40 column leaves for the -80 edge")
+end
+
+function T.move_offscreen_with_zero_duration_writes_its_start_pose()
+  local scene = sceneWithPair()
+  local task = spawnWith(scene, OFFSCREEN, { pictureTarget = "attacker", direction = "home", durationTicks = 0 })
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(offscreenX(scene, ATTACKER), -144, "the exhausted zero-frame motion writes the offscreen start")
+  Assert.equal(tickUntilComplete(task), 1, "the destroy frame follows")
+end
+
+function T.move_offscreen_refuses_malformed_words_and_unknown_slots()
+  local scene = sceneWithPair()
+  for _, parameters in ipairs({
+    { pictureTarget = "attacker", direction = "sideways", durationTicks = 20 },
+    { pictureTarget = "attacker", direction = "home", durationTicks = 0x10000 },
+    { pictureTarget = "attacker", direction = "home" },
+    { direction = "home", durationTicks = 20 },
+  }) do
+    Assert.throws(function()
+      spawnWith(scene, OFFSCREEN, parameters)
+    end, "the offscreen slide refuses malformed words")
+  end
+  local context = occurrenceContext()
+  context.topology.attacker.slot = "contest-slot"
+  Assert.throws(function()
+    spawnWith(scene, OFFSCREEN, { pictureTarget = "attacker", direction = "home", durationTicks = 20 }, context)
+  end, "the offscreen slide never guesses a column for an unknown slot")
+  Assert.isNil(scene:pictureState(ATTACKER), "refused constructions publish nothing")
+end
+
+-- BattleAnimFunc_CircleBattler (battle_anim_funcs.c, selector 10) walks the
+-- role's picture around a 32-by-8 ellipse below an eight-pixel row: each
+-- frame writes X = x + sin * ampX and Y = (y + 8) + cos * -8, and the
+-- exhausted frame writes x, y and a zero Z rotation before destroying the
+-- task. Attacker roles negate the horizontal amplitude.
+local CIRCLE = "pokemon-picture-sinusoidal-position-motion"
+
+local function spawnCircle(scene, battlerTarget, parameters)
+  return assert(BattleSourceTimedEffects.create(CIRCLE, {
+    callback = CIRCLE,
+    taskContext = "pokemon-picture",
+    battlerTarget = battlerTarget,
+    parameters = parameters,
+  }, occurrenceContext(), services(scene)))
+end
+
+-- Records every overlay the scene receives, so the retirement frame's own
+-- write is observable even though completion drops the overlay at once.
+local function recordWrites(scene)
+  local writes = {}
+  local apply = scene.applyTaskPicturePatch
+  scene.applyTaskPicturePatch = function(self, owner, battler, patch)
+    writes[#writes + 1] = { combatant = battler.combatant, patch = patch }
+    return apply(self, owner, battler, patch)
+  end
+  return writes
+end
+
+local function circlePoses(writes)
+  local poses = {}
+  for _, write in ipairs(writes) do
+    poses[#poses + 1] = { write.patch.pictureXOffset, write.patch.pictureYOffset, write.patch.rotationZ }
+  end
+  return poses
+end
+
+function T.circle_battler_walks_the_defender_around_its_ellipse()
+  local scene = sceneWithPair()
+  pinBystander(scene, ATTACKER)
+  local writes = recordWrites(scene)
+  local task = spawnCircle(scene, "target", { orbitCount = 1, orbitTicks = 4 })
+  for _ = 1, 4 do
+    task:stepSourceTick({ tick = 1 })
+    Assert.equal(task:status(), "running", "every orbit frame keeps the task alive")
+  end
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the exhausted frame destroys the task")
+  local own = {}
+  for _, write in ipairs(writes) do
+    if write.combatant == DEFENDER.combatant then
+      own[#own + 1] = write
+    end
+  end
+  Assert.deepEqual(circlePoses(own), {
+    { 32, 7 },
+    { 0, 16 },
+    { -32, 8 },
+    { -1, 0 },
+    { 0, 0, 0 },
+  }, "the ellipse frames, then the authored x, y and zero rotation")
+  Assert.isNil(scene:pictureState(DEFENDER), "completion leaves the authored pose")
+  Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the bystander overlay survives completion")
+end
+
+function T.circle_battler_mirrors_the_attacker_and_repeats_its_orbits()
+  local scene = sceneWithPair()
+  local writes = recordWrites(scene)
+  local task = spawnCircle(scene, "attacker", { orbitCount = 2, orbitTicks = 4 })
+  Assert.equal(tickUntilComplete(task), 9, "two four-frame orbits and the exhausted frame take nine frames")
+  local poses = circlePoses(writes)
+  Assert.deepEqual(poses[1], { -32, 7 }, "the attacker circles the other way")
+  Assert.deepEqual(poses[3], { 32, 8 }, "the mirrored ellipse crosses to the right")
+  Assert.deepEqual(poses[4], { 0, 0 }, "the mirrored sine floors to the column")
+  Assert.deepEqual(poses[5], { -32, 7 }, "the second orbit keeps walking the wrapped angle")
+  Assert.deepEqual(poses[9], { 0, 0, 0 }, "the exhausted frame writes the authored pose")
+end
+
+function T.circle_battler_with_no_orbits_writes_only_its_authored_pose()
+  local scene = sceneWithPair()
+  local writes = recordWrites(scene)
+  local task = spawnCircle(scene, "attacker", { orbitCount = 0, orbitTicks = 4 })
+  Assert.equal(tickUntilComplete(task), 1, "a zero-orbit motion is exhausted on its first frame")
+  Assert.deepEqual(circlePoses(writes), { { 0, 0, 0 } }, "only the authored pose is written")
+end
+
+function T.circle_battler_cancels_and_refuses_malformed_words()
+  local scene = sceneWithPair()
+  local task = spawnCircle(scene, "target", { orbitCount = 1, orbitTicks = 16 })
+  step(task, 3)
+  Assert.notNil(scene:pictureState(DEFENDER), "the circle owns the picture mid-run")
+  task:cancel("withdrawn")
+  Assert.isNil(scene:pictureState(DEFENDER), "cancellation restores the owned picture")
+  for _, parameters in ipairs({
+    { orbitCount = 1, orbitTicks = 0 },
+    { orbitCount = -1, orbitTicks = 4 },
+    { orbitCount = 1 },
+    { orbitCount = 1.5, orbitTicks = 4 },
+  }) do
+    Assert.throws(function()
+      spawnCircle(scene, "target", parameters)
+    end, "the circle refuses malformed words")
+  end
+  Assert.throws(function()
+    spawnCircle(scene, nil, { orbitCount = 1, orbitTicks = 4 })
+  end, "the circle names the role whose sign it takes")
 end
 
 return { tests = T }

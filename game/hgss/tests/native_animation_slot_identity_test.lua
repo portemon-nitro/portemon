@@ -80,6 +80,7 @@ function T.late_work_for_a_withdrawn_activation_never_touches_its_replacement()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -103,7 +104,9 @@ function T.late_work_for_a_withdrawn_activation_never_touches_its_replacement()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -399,6 +402,7 @@ function T.event_time_topology_binds_stable_slots_for_singles_doubles_and_replac
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -422,7 +426,9 @@ function T.event_time_topology_binds_stable_slots_for_singles_doubles_and_replac
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -525,6 +531,7 @@ function T.invalid_position_pair_fails_naming_its_pair_without_leasing()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -549,7 +556,9 @@ function T.invalid_position_pair_fails_naming_its_pair_without_leasing()
     leased[#leased + 1] = key
     return { key = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -647,6 +656,7 @@ function T.fainted_target_missing_from_after_view_keeps_event_slot_without_reser
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -670,7 +680,9 @@ function T.fainted_target_missing_from_after_view_keeps_event_slot_without_reser
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -747,6 +759,71 @@ function T.resolved_power_rides_the_frozen_occurrence_detached()
   Assert.isNil(plainRequests[1].playback.context.movePower, "events without a resolved value omit the fact")
 end
 
+-- The timeline freezes each bound battler's pokepic anchor beside its
+-- slot: POKEPIC_Y is the settled row plus the species picture height, and
+-- the shadow height rides with it, so effect-layer callbacks place their
+-- BG2 rows without a live layout read.
+function T.ledgered_topology_carries_each_battlers_pokepic_anchor()
+  local BattleTimelineFixture = require("game.hgss.tests.support.BattleTimelineFixture")
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local view = {
+    own = {
+      { combatant = 1, activation = 7, side = 1, position = 1, active = true, species = "EEVEE", name = "LEAD" },
+    },
+    foes = {
+      { combatant = 2, activation = 9, side = 2, position = 2, active = true, species = "EEVEE", name = "FOE" },
+    },
+  }
+  local packet = packetFor(view, view, {
+    strikeEvent(4, { { combatant = 1, activation = 7, side = 1, position = 1 } }, {
+      { combatant = 2, activation = 9, side = 2, position = 2 },
+    }, { actionId = 2, hitIndex = 1, effectKey = "anchor-strike", visualSeed = 4242 }),
+  }, "anchor-probe", 1)
+  packet.events[1].move = { selected = "TACKLE", executed = "TACKLE", phase = "direct" }
+  packet.events[1].cause.key = "TACKLE"
+  packet.events[1].presentation.execution.selectedMove = "TACKLE"
+  packet.events[1].presentation.execution.executedMove = "TACKLE"
+  local started = {}
+  local timeline = BattleTimelineFixture.new({
+    faintAppearance = function(record)
+      return record.side == 2 and { height = 12, shadowHeight = 5 } or { height = 20, shadowHeight = 0 }
+    end,
+    effects = {
+      start = function(cue)
+        started[#started + 1] = cue
+        return { phase = "pending" }
+      end,
+      status = function(handle)
+        return handle.phase
+      end,
+      cancel = function(handle)
+        handle.phase = "cancelled"
+        return true
+      end,
+    },
+  })
+  timeline:reset(view)
+  Assert.isTrue(timeline:present(packet), "the strike packet is accepted")
+  for _ = 1, 600 do
+    if #started > 0 then
+      break
+    end
+    timeline:update(1 / 60, function()
+      return true
+    end)
+  end
+  local topology = assert(started[1], "the strike starts its native visual").request.playback.topology
+  local rows = {}
+  for _, row in ipairs(geometry) do
+    rows[row.sideType] = row
+  end
+  Assert.equal(topology.attacker.pictureY, rows[0].settledY + 20, "the attacker anchors on its settled row")
+  Assert.equal(topology.attacker.shadowHeight, 0, "the attacker carries its shadow height")
+  Assert.equal(topology.targets[1].pictureY, rows[1].settledY + 12, "the defender anchors on its settled row")
+  Assert.equal(topology.targets[1].shadowHeight, 5, "the defender carries its shadow height")
+  timeline:dispose()
+end
+
 -- Event-time sides select the side branches: a player-side user takes
 -- the ordinary predicate target while a foe-side user takes the
 -- special one, and a cross-side pair falls through the equality
@@ -816,6 +893,7 @@ function T.event_time_sides_select_the_side_branches()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -827,7 +905,9 @@ function T.event_time_sides_select_the_side_branches()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,

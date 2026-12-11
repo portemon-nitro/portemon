@@ -47,7 +47,10 @@ local function factoryServices(scene)
     audio.played[#audio.played + 1] = name
     return name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -58,6 +61,7 @@ local function factoryServices(scene)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = audio, resources = resources }, journal, audio
 end

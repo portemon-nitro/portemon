@@ -2,9 +2,9 @@
 -- duration owns the run boundary, so a timed mosaic stays running for
 -- its first two source ticks and completes after the third, while the
 -- same kind without compiled timing still fails closed instead of
--- retiring silently. No mosaic scene writes are asserted here; the
--- visual size registers have no headless seam, so this pins timing and
--- retirement only.
+-- retiring silently. BattleAnimFunc_SpriteMosaic flags its battler sprite
+-- and writes only the OBJ half of REG_MOSAIC: the backgrounds never
+-- mosaic.
 
 local Assert = require("tests.support.Assert")
 local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
@@ -64,6 +64,17 @@ function T.mosaic_transition_without_timing_fails_closed()
       and string.find(tostring(failure), "BATTLE_EFFECT_TASK_MALFORMED", 1, true) ~= nil,
     "the timing-less mosaic fails closed naming itself: " .. tostring(failure)
   )
+end
+
+function T.mosaic_transition_flags_its_sprite_and_writes_only_the_obj_register()
+  local scene = BattleScene.new()
+  local task = assert(BattleEffectTasks.create(KIND, timedArgs(), {}, { scene = scene, audio = {}, resources = {} }))
+  task:stepSourceTick({ tick = 1 })
+  Assert.isTrue(scene:animationSprite(2).mosaic, "the compiled battler sprite carries the mosaic flag")
+  local mosaic = scene:animationFrame().mosaic
+  Assert.equal(mosaic.objHorizontal, 2, "the OBJ register half steps toward its target")
+  Assert.equal(mosaic.objVertical, 10, "the OBJ register half keeps its own vertical size")
+  Assert.isNil(mosaic.bgEnabled, "the sprite mosaic never enables background mosaic")
 end
 
 return { tests = T }

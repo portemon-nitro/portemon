@@ -497,6 +497,27 @@ function T.panned_effects_apply_the_source_track_pan()
   end
 end
 
+-- SetAllSEPan pans whatever the SE players (3 through 6) are playing.
+function T.effect_pan_reaches_the_effect_players()
+  local sound, player = newGameSound()
+  for _, pan in ipairs({ 117, -117 }) do
+    sound:play("SEQ_TEST_FANFARE")
+    Assert.isTrue(sound:setEffectPan(pan), "the effect pan applies")
+    local pcm = player:render(4000)
+    local leftEnergy, rightEnergy = 0, 0
+    for frame = 0, 3999 do
+      leftEnergy = leftEnergy + math.abs(pcm[frame * 2 + 1])
+      rightEnergy = rightEnergy + math.abs(pcm[frame * 2 + 2])
+    end
+    if pan > 0 then
+      Assert.isTrue(rightEnergy > leftEnergy, "a positive effect pan routes player 3 right")
+    else
+      Assert.isTrue(leftEnergy > rightEnergy, "a negative effect pan routes player 3 left")
+    end
+    sound:stop("SEQ_TEST_FANFARE")
+  end
+end
+
 -- The HGSS wait model (IsSEPlaying): resolve the sequence's player and test
 -- that player's playback state, not an individual host-source token.
 function T.effect_waits_follow_the_sequence_player_state()
@@ -1594,27 +1615,18 @@ function T.battle_effects_accelerate_with_tempo_ratio_while_defaults_hold()
   local sound, player = newGameSound()
   sound:play("SEQ_TEST_EFFECT", nil, 1024)
   player:render(500)
-  Assert.isTrue(
-    sound:isEffectWaitComplete("SEQ_TEST_EFFECT"),
-    "a quadrupled effect completes after 500 frames"
-  )
+  Assert.isTrue(sound:isEffectWaitComplete("SEQ_TEST_EFFECT"), "a quadrupled effect completes after 500 frames")
 end
 
 function T.panned_battle_effects_accelerate_with_tempo_ratio()
   local sound, player = newGameSound()
   sound:playPanned("SEQ_TEST_EFFECT", 117, 1024)
   player:render(500)
-  Assert.isTrue(
-    sound:isEffectWaitComplete("SEQ_TEST_EFFECT"),
-    "a quadrupled panned effect completes after 500 frames"
-  )
+  Assert.isTrue(sound:isEffectWaitComplete("SEQ_TEST_EFFECT"), "a quadrupled panned effect completes after 500 frames")
   local steady, steadyPlayer = newGameSound()
   steady:playPanned("SEQ_TEST_EFFECT", 117)
   steadyPlayer:render(500)
-  Assert.isFalse(
-    steady:isEffectWaitComplete("SEQ_TEST_EFFECT"),
-    "a default panned effect still plays after 500 frames"
-  )
+  Assert.isFalse(steady:isEffectWaitComplete("SEQ_TEST_EFFECT"), "a default panned effect still plays after 500 frames")
 end
 
 function T.accelerated_effects_do_not_leak_into_later_playbacks()

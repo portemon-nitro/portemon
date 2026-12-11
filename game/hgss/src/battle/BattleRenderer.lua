@@ -705,11 +705,15 @@ local function pictureRecords(view, players, enemies, singles)
     records[#records + 1] = { battler = battler, row = row, insertion = #records + 1 }
   end
   if singles then
-    if enemies[1] ~= nil then
-      add(enemies[1], sourceSlotGeometry(view, 1))
+    -- Every sourced battler joins, not just the live lead: withdrawn
+    -- or hidden slot occupants keep their side row for sprite-copy
+    -- resolution while the visibility guard below still suppresses
+    -- their own pictures.
+    for _, enemy in ipairs(enemies) do
+      add(enemy, sourceSlotGeometry(view, 1))
     end
-    if players[1] ~= nil then
-      add(players[1], sourceSlotGeometry(view, 0))
+    for _, player in ipairs(players) do
+      add(player, sourceSlotGeometry(view, 0))
     end
   else
     for _, entry in ipairs(doublesRoles(view, players, enemies)) do
@@ -932,11 +936,11 @@ end
 -- palette, form, or visibility mutations move only the source-defined
 -- follow transform, never the copy's pixels. Only that transform stays
 -- live; size, orientation, tint, fade, and visibility freeze at creation.
--- An unresolvable frozen portrait draws nothing, never a substitute.
+-- An unresolvable frozen portrait fails instead of drawing nothing.
 ---@param assets table<string, unknown> injected asset holder
 ---@param picture table<string, unknown> slot picture with its follow flag and frozen source
 ---@param source { battler: table<string, unknown>, row: table<string, unknown>, picture: table<string, unknown> } live source picture behind the slot
----@return table<string, unknown>? copy picture for the picture pass
+---@return table<string, unknown> copy picture for the picture pass
 local function battlerCopyPicture(assets, picture, source)
   local frozenSelector = picture.frozenSelector
   local copy = nil
@@ -960,7 +964,7 @@ local function battlerCopyPicture(assets, picture, source)
       sourceHeight = source.battler.sourceHeight,
     }, source.row)
     if frozen == nil then
-      return nil
+      error("battler sprite copy names frozen portrait " .. frozenSelector .. " the assets never staged", 0)
     end
     frozen.centerY = frozen.centerY - numberOr(source.battler.shadowHeight, 0)
     if picture.follow ~= true then
@@ -997,6 +1001,7 @@ end
 ---@param singles boolean true while the battle keeps its single layout
 ---@return table<integer, table<string, unknown>> picture submissions in native order
 ---@return table<integer, table<string, unknown>> animation sprite copies in creation order
+---@return table<string, table<string, unknown>> live source pictures keyed by combatant and activation
 local function collectPictureSubmissions(assets, view, players, enemies, singles)
   local pictures = {}
   local copies = {}
@@ -1080,21 +1085,30 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
       local sourceActivation = picture.battlerActivation
       if type(sourceActivation) == "table" then
         local source = battlerPictures[activationKey(sourceActivation)]
-        if source ~= nil then
-          local copy = battlerCopyPicture(assets, picture, source)
-          if copy ~= nil then
-            if type(effect.priority) == "number" then
-              copy.priority = effect.priority
-            end
-            copies[#copies + 1] = copy
-          end
+        if source == nil then
+          error(
+            "battler sprite copy names battler "
+              .. activationKey(sourceActivation)
+              .. " whose picture the scene does not present",
+            0
+          )
         end
+        local copy = battlerCopyPicture(assets, picture, source)
+        if type(effect.priority) == "number" then
+          copy.priority = effect.priority
+        end
+        -- A slot palette blend rewrites the copy's own OBJ palette.
+        if type(effect.paletteFade) == "table" then
+          copy.paletteFade = effect.paletteFade
+        end
+        copy.mosaic = effect.mosaic == true
+        copies[#copies + 1] = copy
       else
         submit(effectPicture(assets, picture))
       end
     end
   end
-  return pictures, copies
+  return pictures, copies, battlerPictures
 end
 
 -- Native clip-space extent behind one submitted picture: the shared 3D
@@ -1102,11 +1116,11 @@ end
 -- the submitted screen rectangle maps exactly once here.
 ---@param picture table<string, unknown> collected picture submission
 ---@param ordinal integer native submission ordinal behind the primitive
----@return table<string, unknown>? ordered native polygon, nil while the staged image stays unmeasurable
+---@return table<string, unknown> ordered native polygon
 local function pictureToPrimitive(picture, ordinal)
   local staged = picture.image
-  if type(staged.getDimensions) ~= "function" then
-    return nil
+  if type(staged) ~= "userdata" and (type(staged) ~= "table" or type(staged.getDimensions) ~= "function") then
+    error("picture submission " .. tostring(picture.kind) .. " carries no measurable image", 0)
   end
   local imageWidth, imageHeight = staged:getDimensions()
   local function five(value)
@@ -1432,27 +1446,34 @@ local function compositionAnimation(view, engine, priorityOverride)
   }
 end
 
--- Normalizes the published mosaic block behind the typed frame.
+-- Normalizes the published OBJ mosaic register behind the typed frame:
+-- the battle animation system writes only the OBJ half of REG_MOSAIC, a
+-- register value v selects a (v + 1)-pixel block, and flagged sprites
+-- sample through it. The picture pass expresses square blocks only.
 ---@param view table<string, unknown> internal semantic snapshot under drawing
----@return table<string, unknown>? mosaic frame state, nil while disabled
+---@return table<string, unknown>? mosaic frame state, nil without an OBJ mosaic write
 local function frameMosaic(view)
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local mosaic = type(sceneAnimation) == "table" and sceneAnimation.mosaic or nil
-  if type(mosaic) ~= "table" then
+  if type(mosaic) ~= "table" or (mosaic.objHorizontal == nil and mosaic.objVertical == nil) then
     return nil
   end
-  local size = math.max(mosaic.horizontal or 0, mosaic.vertical or 0)
-  if size <= 1 then
-    return nil
+  local horizontal, vertical = mosaic.objHorizontal, mosaic.objVertical
+  assert(
+    type(horizontal) == "number"
+      and horizontal % 1 == 0
+      and horizontal >= 0
+      and horizontal <= 15
+      and type(vertical) == "number"
+      and vertical % 1 == 0
+      and vertical >= 0
+      and vertical <= 15,
+    "OBJ mosaic registers carry 4-bit sizes"
+  )
+  if horizontal ~= vertical then
+    error("unsupported OBJ mosaic: " .. horizontal .. "x" .. vertical .. " blocks are not square", 0)
   end
-  if size > 16 then
-    size = 16
-  end
-  local enabled = type(mosaic) == "table" and mosaic.bgEnabled == true
-  return {
-    size = math.floor(size),
-    layers = { battlefield = enabled, window = enabled, transition = enabled },
-  }
+  return { objSize = horizontal + 1 }
 end
 
 -- Selects the published scanline rows behind the typed frame.
@@ -1461,30 +1482,20 @@ end
 local function frameScanlines(view)
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local rows = type(sceneAnimation) == "table" and sceneAnimation.scanlines or nil
-  if type(rows) ~= "table" or #rows ~= 192 then
+  if rows == nil then
     return nil
   end
+  assert(type(rows) == "table" and #rows == 192, "scene scanlines cover all 192 visible rows")
+  local shifted = false
   for index = 1, 192 do
     local entry = rows[index]
-    if type(entry) == "table" and ((entry.x or 0) ~= 0 or (entry.y or 0) ~= 0) then
-      return rows
-    end
+    assert(
+      type(entry) == "table" and type(entry.x) == "number" and type(entry.y) == "number",
+      "scene scanline rows carry numeric offsets"
+    )
+    shifted = shifted or entry.x ~= 0 or entry.y ~= 0
   end
-  return nil
-end
-
--- Reports whether the scripted ClearBattlerBg cleared the main-engine
--- battler plane: the plane binding records the clear for the
--- composition consumer in the same quantum the source program clears
--- it, so the screen clears on its precise source tick.
----@param view table<string, unknown> internal semantic snapshot under drawing
----@return boolean cleared true while the battler plane stays cleared
-local function mainBattlerPlaneCleared(view)
-  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
-  local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
-  local planes = type(main) == "table" and main.planes or nil
-  local bg2 = type(planes) == "table" and planes.bg2 or nil
-  return type(bg2) == "table" and bg2.cleared == true
+  return shifted and rows or nil
 end
 
 -- Builds the object-window coverage fragment for a panel run: the
@@ -1503,9 +1514,10 @@ local function silhouetteFragment(view, submissions)
   end
   local combatant = silhouette.combatant
   local activation = silhouette.activation
-  if type(combatant) ~= "number" or type(activation) ~= "number" then
-    return nil
-  end
+  assert(
+    type(combatant) == "number" and type(activation) == "number",
+    "object-window silhouettes name their battler activation"
+  )
   local picture = nil
   for _, submission in ipairs(submissions) do
     if submission.combatant == combatant and submission.activation == activation and submission.kind ~= "shadow" then
@@ -1750,6 +1762,7 @@ local function copyFragment(picture)
     objPriority = priority,
     submissionOrder = 0,
     oamMode = oamMode,
+    mosaicEnabled = picture.mosaic == true,
     draw = draw,
   }
 end
@@ -1994,6 +2007,48 @@ local function stripeContentKey(stripe)
   })
 end
 
+-- The effect BG layer (BG2) content a scripted CopyBattlerToBg bound:
+-- the copied battler's first picture frame with its base palette, placed
+-- over the battler's settled pokepic less its shadow height, or over the
+-- live picture while the copy follows it. A ClearBattlerBg zeroes only
+-- this layer's character data, so a cleared or unbound layer paints
+-- nothing here and the battlefield layer keeps its own VRAM.
+---@param assets table<string, unknown> injected asset holder
+---@param view table<string, unknown> internal semantic snapshot under drawing
+---@param sources table<string, table<string, unknown>> live source pictures keyed by combatant and activation
+---@return table<string, unknown>? transition plane record, nil while BG2 holds no copy
+local function effectLayerPicture(assets, view, sources)
+  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
+  local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
+  local planes = type(main) == "table" and main.planes or nil
+  local bg2 = type(planes) == "table" and planes.bg2 or nil
+  if type(bg2) ~= "table" or bg2.cleared == true or type(bg2.picture) ~= "table" then
+    return nil
+  end
+  local bound = bg2.picture --[[@as table<string, unknown>]]
+  local source = sources[tostring(bound.combatant) .. ":" .. tostring(bound.activation)]
+  if source == nil or type(source.battler.portraitSelector) ~= "string" then
+    return nil
+  end
+  local copy = battlerCopyPicture(assets, {
+    frozenSelector = source.battler.portraitSelector,
+    follow = bg2.follow == true,
+  }, source)
+  -- The effect plane scrolls as a whole (BgSetPosTextAndCommit on
+  -- MAIN_2): shift the bound copy by the published BG2 scroll,
+  -- independently of the battlefield (BG3) scroll.
+  local effectScroll = view.effectScroll --[[@as table<string, unknown>?]]
+  if type(effectScroll) == "table" then
+    copy.centerX = numberOr(copy.centerX, 0) - numberOr(effectScroll.x, 0)
+    copy.centerY = numberOr(copy.centerY, 0) - numberOr(effectScroll.y, 0)
+  end
+  local fragment = copy ~= nil and copyFragment(copy) or nil
+  if fragment == nil then
+    return nil
+  end
+  return { draw = fragment.draw }
+end
+
 -- Presents one main-engine frame through the screen compositor.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot under drawing
@@ -2007,12 +2062,9 @@ local function presentMainFrame(resources, view, layout, planes, objects)
   collectParticlePrimitives(view, primitives)
   local players, enemies = BattleViewRoster.liveSides(view)
   local singles = not doublesFormat(view, players, enemies)
-  local submissions, copies = collectPictureSubmissions(assets, view, players, enemies, singles)
+  local submissions, copies, sources = collectPictureSubmissions(assets, view, players, enemies, singles)
   for _, picture in ipairs(submissions) do
-    local primitive = pictureToPrimitive(picture, #primitives + 1)
-    if primitive ~= nil then
-      primitives[#primitives + 1] = primitive
-    end
+    primitives[#primitives + 1] = pictureToPrimitive(picture, #primitives + 1)
   end
   local frameObjects = {}
   for _, fragment in ipairs(objects) do
@@ -2026,10 +2078,7 @@ local function presentMainFrame(resources, view, layout, planes, objects)
       fragment.submissionOrder = index
       frameObjects[#frameObjects + 1] = fragment
     else
-      local primitive = pictureToPrimitive(copy, #primitives + 1)
-      if primitive ~= nil then
-        primitives[#primitives + 1] = primitive
-      end
+      primitives[#primitives + 1] = pictureToPrimitive(copy, #primitives + 1)
     end
   end
   local silhouette = silhouetteFragment(view, submissions)
@@ -2041,14 +2090,15 @@ local function presentMainFrame(resources, view, layout, planes, objects)
     frameObjects[#frameObjects + 1] = silhouette
   end
   local framePlanes = planes
-  if mainBattlerPlaneCleared(view) then
+  local effectLayer = effectLayerPicture(assets, view, sources)
+  if effectLayer ~= nil then
     framePlanes = {}
     for role, entry in pairs(planes) do
-      if role ~= "battlefield" then
-        framePlanes[role] = entry
-      end
+      framePlanes[role] = entry
     end
+    framePlanes.transition = effectLayer
   end
+  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local frame = {
     sourceTick = type(view.requestId) == "number" and view.requestId or 0,
     engine = "main",
@@ -2058,7 +2108,7 @@ local function presentMainFrame(resources, view, layout, planes, objects)
     objects = frameObjects,
     layout = layout,
     scanlines = frameScanlines(view),
-    scanlineLayer = "battlefield",
+    scanlineLayer = type(sceneAnimation) == "table" and sceneAnimation.scanlineLayer or nil,
     mosaic = frameMosaic(view),
   }
   local r, g, b, a = saveColor(graphics)

@@ -148,13 +148,17 @@ end
 
 --- Gates one action through the live condition. Sleep consumes exactly one
 --- turn per gate and wakes at zero; paralysis and freeze roll one labeled
---- draw; every other condition and full health act untouched.
+--- draw; every other condition and full health act untouched. Moves that
+--- execute through sleep (Snore, Sleep Talk) pass the gate while the
+--- counter still ticks: the source scripts check sleep themselves instead
+--- of taking the fast-asleep block.
 ---@param mon MonStatusView canonical mon record owning its persistent condition
 ---@param stream table<string, unknown> labeled battle stream for rolled gates
 ---@param cause table<string, unknown> semantic reason ordering the gate
 ---@param earlyBird boolean? whether the holder halves sleep duration
+---@param actingMove string? executing move identity behind sleep-talking checks
 ---@return StatusGateResult action permission with its gate event
-function Status.beforeAction(mon, stream, cause, earlyBird)
+function Status.beforeAction(mon, stream, cause, earlyBird, actingMove)
   local checked = checkMon(mon)
   assert(type(cause) == "table", "status gates carry their semantic cause")
   local current = checked.condition.effects[1]
@@ -174,6 +178,9 @@ function Status.beforeAction(mon, stream, cause, earlyBird)
       return { acts = true, event = { key = "sleep", outcome = "woke" } }
     end
     current.state = { turns = remaining }
+    if actingMove == "SNORE" or actingMove == "SLEEP_TALK" then
+      return { acts = true, event = nil }
+    end
     return { acts = false, event = { key = "sleep", outcome = "blocked" } }
   end
   if key == "paralysis" then

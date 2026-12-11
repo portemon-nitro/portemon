@@ -218,6 +218,9 @@ local function openRig(opts)
     rig.audio.plays[#rig.audio.plays + 1] = second ~= nil and second or first
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol, pan)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     rig.audio.pans = rig.audio.pans or {}
@@ -336,6 +339,7 @@ local function openRig(opts)
       rig.submits[#rig.submits + 1] = reply
       return holder.battle:submit(reply)
     end,
+    openRequest = opts.openRequest,
     measureDisplay = function()
       return rig.measurement
     end,
@@ -2742,6 +2746,111 @@ function T.forced_replacement_holds_cancel_and_seals_one_reply()
   end
 end
 
+-- A use-next prompt answered outside the screen menu releases: the
+-- runtime accepts the programmatic reply, and the screen drops the dead
+-- prompt so the advance never waits behind a question nobody can answer
+-- (the census SELFDESTRUCT stall: replacement flight answered through
+-- the runtime left the screen parked on use-next forever).
+function T.externally_answered_use_next_releases_the_prompt()
+  local rigHandle = nil
+  local rig = openRig({
+    layout = "paired",
+    launchId = "launch-external-use-next",
+    party = {
+      { species = "EEVEE", level = 5, seed = 0x55555555, ability = "RUN_AWAY" },
+      { species = "EEVEE", level = 5, seed = 0x66666666 },
+    },
+    bag = {},
+    foe = { species = "EEVEE", level = 30, seed = 0x5EED0002 },
+    -- The programmatic reply below answers through the runtime, so the
+    -- screen learns the open request is gone through the same poll the
+    -- production envelope wires.
+    openRequest = function()
+      local battle = rigHandle ~= nil and rigHandle.battle or nil
+      if battle == nil then
+        return nil
+      end
+      local ok, status = pcall(function()
+        return battle:status()
+      end)
+      if not ok or type(status) ~= "table" then
+        return nil
+      end
+      local open = status.request
+      if type(open) ~= "table" then
+        return nil
+      end
+      return { requestId = open.requestId, epoch = open.epoch, controller = open.controller }
+    end,
+  })
+  rigHandle = rig
+  driveToMode(rig, "command")
+  waitForBattleDecision(rig, "replacement")
+  waitForScreenDecision(rig, "replacement")
+  Assert.equal(rig.screen:status().mode, "use-next", "the wild faint offers its next mon")
+  local open = rig.battle:status().request
+  Assert.notNil(open, "the runtime holds the replacement request")
+  local shown = rig.screen:status().request
+  Assert.notNil(shown, "the screen shows the replacement request")
+  Assert.equal(shown.requestId, open.requestId, "both sides agree on the open request")
+  local fragment = nil
+  for _, actor in ipairs(optionsFor(rig, open).actors) do
+    for _, choice in ipairs(actor.choices) do
+      if choice.role == "run" and choice.enabled == true then
+        fragment = choice.choice
+      end
+    end
+  end
+  Assert.notNil(fragment, "the wild replacement offers flight")
+  local accepted, acceptErr = rig.battle:submit({
+    requestId = open.requestId,
+    epoch = open.epoch,
+    controller = open.controller,
+    choices = { fragment },
+  })
+  Assert.isTrue(accepted, "the external run reply is accepted: " .. tostring(acceptErr))
+  local settled, retried = false, false
+  for _ = 1, 600 do
+    local status = rig.battle:status()
+    if status.phase == "complete" or status.phase == "failed" then
+      settled = true
+      break
+    end
+    if status.request ~= nil and status.request.requestId ~= open.requestId then
+      retried = true
+      break
+    end
+    ackNarration(rig)
+    rig.pump(1)
+  end
+  Assert.equal(#rig.submits, 0, "no screen menu sealed the reply")
+  local shown = rig.screen:status().request
+  Assert.isTrue(
+    shown == nil or shown.requestId ~= open.requestId,
+    "the screen dropped the externally answered prompt"
+  )
+  if settled then
+    Assert.equal(rig.battle:status().phase, "complete", "the replacement flight settles the battle")
+  else
+    Assert.isTrue(retried, "the failed flight re-opens switch-only replacement")
+    local retry = rig.battle:status().request
+    Assert.equal(requestKind(retry), "replacement", "the retry asks for the reserve")
+    for _ = 1, 120 do
+      shown = rig.screen:status().request
+      if shown ~= nil and shown.requestId == retry.requestId then
+        break
+      end
+      ackNarration(rig)
+      rig.pump(1)
+    end
+    shown = rig.screen:status().request
+    Assert.notNil(shown, "the screen mirrors the retry")
+    Assert.equal(shown.requestId, retry.requestId, "both sides agree on the retry")
+  end
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
 -- The voluntary party child shares its native roster across display
 -- cases: paired and compact focus the same reserve, move it together,
 -- paint it through the same native renderer, and cancelling from
@@ -2913,8 +3022,8 @@ function T.wild_replacement_offer_names_the_source_answers_and_seals_flight()
       -- surface. A tap that moves the cursor and one that settles arrive
       -- as a single gesture: the compact input identity tracks the
       -- selection, so a gesture split across batches is remeasured.
-      local down = { type = "pointer_down", pointerId = "tap:flee", x = 160, y = 176 }
-      local up = { type = "pointer_up", pointerId = "tap:flee", x = 160, y = 176 }
+      local down = { type = "pointer_down", pointerId = "tap:flee", x = 160, y = 166 }
+      local up = { type = "pointer_up", pointerId = "tap:flee", x = 160, y = 166 }
       rig.screen:input({ down, up })
       rig.pump(1)
     end

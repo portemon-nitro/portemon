@@ -283,8 +283,7 @@ function T.resolution_narration_answers_dialogue_taps()
     snapshot.message = "A wild test."
     snapshot.selection = nil
     local plan = session:resolve(dualMeasurement(), snapshot)
-    local down =
-      plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 128, y = 96 }, snapshot, plan)
+    local down = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 128, y = 96 }, snapshot, plan)
     Assert.notNil(down, "the " .. mode .. " surface answers taps while narration plays")
     Assert.equal(down.type, "battle_press", "the " .. mode .. " tap arms through the battle press")
     Assert.equal(down.control.scope, mode, "the " .. mode .. " tap carries its own mode scope")
@@ -785,6 +784,9 @@ local function openInterfaceRig(opts)
     rig.audio.plays[#rig.audio.plays + 1] = name
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, name, pan)
     rig.audio.plays[#rig.audio.plays + 1] = name
     rig.audio.pans = rig.audio.pans or {}
@@ -1123,6 +1125,9 @@ local function openChildRig(opts)
   end
   function rig.audio.play(name)
     rig.audio.plays[#rig.audio.plays + 1] = name
+    return true
+  end
+  function rig.audio.setEffectPan(_, _pan)
     return true
   end
   function rig.audio.playPanned(_, name, pan)

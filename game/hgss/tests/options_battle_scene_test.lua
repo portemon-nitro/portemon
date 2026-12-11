@@ -202,7 +202,10 @@ local function openScreenRig(opts)
   function audio.play(_name)
     return true
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end

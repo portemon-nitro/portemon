@@ -496,9 +496,17 @@ local function selectFromFrame(frame)
   }
 end
 
----@param frame table<string, unknown> move frame under copying
----@param executingMove string resolved drawn identity replacing the calling move
----@return table<string, unknown> resumed frame carrying the drawn identity
+-- Calling moves whose source script plays no animation of its own:
+-- Mirror Move swaps the current move outright (BtlCmd_SetMirrorMove),
+-- so its attack message and animation already name the copied move.
+-- Every other caller plays its own visual program first (attack message
+-- and gesture), then jumps into the drawn move's script.
+---@param name string calling move identity under gesture lookup
+---@return boolean gestures true while the caller plays its own animation
+function CalledMoves.hasOwnGesture(name)
+  return type(name) == "string" and CALLING[name] == true and name ~= "MIRROR_MOVE"
+end
+
 local function resolvedCopy(frame, executingMove)
   local copy = {}
   for key, value in pairs(frame) do

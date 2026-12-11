@@ -86,6 +86,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _buttonFeedback table<string, unknown>? native release feedback task owning a pending activation
 ---@field _child table<string, unknown>? open child intent
 ---@field _request table<string, unknown>? mirrored open request
+---@field _openRequestPoll (fun(): table<string, unknown>?)? borrowed runtime open-request identity behind external answers
 ---@field _options table<string, unknown>? latest decision options for the open request
 ---@field _actorIndex integer one-based cursor into the mirrored request actors
 ---@field _staged table<integer, table<string, unknown>> staged choice fragments by request position
@@ -417,6 +418,7 @@ end
 ---@field manifest table<string, unknown> planning manifest behind the demand
 ---@field model table<string, unknown> detached opening and packet boundary
 ---@field submit fun(reply: table<string, unknown>): boolean, table<string, unknown>? accepted-choice boundary
+---@field openRequest (fun(): table<string, unknown>?)? borrowed runtime open-request identity behind external answers
 ---@field onResultMusic fun(word: string): boolean? bound terminal-music beat behind the outcome narration
 ---@field measureDisplay fun(): table<string, unknown> live display facts
 ---@field assets BattlePresentationAssets.Services preparation services carrying prepare/drawable/release
@@ -519,11 +521,9 @@ local function nativeVoiceStop(screen, name)
     return
   end
   screen._nativeVoices[name] = nil
-  -- Best effort over launch-owned handles only: a sink without a
-  -- stop port simply keeps its shared player.
-  pcall(function()
-    screen._battleAudio:stopVoice(handle)
-  end)
+  -- Launch-owned handles only: a sink without a stop port reports its
+  -- shared-player reality through stopVoice instead of raising.
+  screen._battleAudio:stopVoice(handle)
 end
 
 ---@param screen BattleScreenState owning screen behind voice routing
@@ -592,7 +592,11 @@ local function nativeVoiceAdapter(screen)
   local function isFinished(name)
     return nativeVoiceFinished(screen, name)
   end
-  return { play = play, stop = stop, isFinished = isFinished }
+  ---@param pan integer converted source pan for every effect player
+  local function setEffectPan(pan)
+    screen._battleAudio:setEffectPan(pan)
+  end
+  return { play = play, stop = stop, isFinished = isFinished, setEffectPan = setEffectPan }
 end
 
 ---@param screen BattleScreenState owning screen behind lease routing
@@ -630,17 +634,10 @@ local function nativeResourceAdapter(screen)
   end
   ---@param lease unknown occurrence lease under release
   ---@return boolean? released
+  ---@return string? terminal release failure, nil on success
   function adapter.release(lease)
-    if type(lease) ~= "table" then
-      return true
-    end
-    local ok, released = pcall(function()
-      return screen._assets:releaseEffectResource(lease)
-    end)
-    if not ok then
-      return nil
-    end
-    return released
+    assert(type(lease) == "table", "effect leases release by their staged record")
+    return screen._assets:releaseEffectResource(lease)
   end
   return adapter
 end
@@ -1230,6 +1227,7 @@ function BattleScreenState.new(opts)
     _hapticFeedback = opts.hapticFeedback,
     _child = nil,
     _request = nil,
+    _openRequestPoll = opts.openRequest,
     _options = nil,
     _actorIndex = 1,
     _staged = {},
@@ -3190,6 +3188,9 @@ function BattleScreenState:_snapshot(borrowStatic)
     -- background; the specimen scene therefore publishes a neutral
     -- origin while the outgoing battle keeps its live scroll.
     bgScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:scroll(),
+    -- The effect plane (BG2) scrolls independently of the battlefield
+    -- (BG3); the renderer offsets the bound effect copy by this scroll.
+    effectScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:effectScroll(),
     -- The nickname specimen scene replaces the battle main over the
     -- restored BG3: terrain, trainer, HUD, and effects retire with the
     -- old battle, while the unbaked intro raster stays as the
@@ -5883,6 +5884,56 @@ function BattleScreenState:_submitStaged()
   self._mode = "awaiting_resolution"
   self:cancelPointerCapture()
   self:_playCue("select")
+end
+
+-- Drops a prompt answered outside the screen menu: programmatic drivers
+-- submit battle commands instead of navigating the menus, and the
+-- answered request must release the prompt barrier the same way a local
+-- submit does, or the runtime waits behind a prompt nobody can answer.
+-- Only identity decides: an open request the runtime no longer holds
+-- was answered elsewhere. Screens without the poll keep their prompts.
+function BattleScreenState:_reconcileExternallyAnsweredPrompt()
+  local poll = self._openRequestPoll
+  local request = self._request
+  if poll == nil or request == nil then
+    return
+  end
+  -- Ordinary menus report ready with their prompt open, so the advance
+  -- that answers them also delivers the packet that replaces them; only
+  -- readiness-holding prompts (the use-next offer and open children)
+  -- can deadlock behind an external answer and need the poll.
+  if self._mode ~= "use-next" and self._child == nil then
+    return
+  end
+  local ok, open = pcall(poll)
+  if not ok then
+    return
+  end
+  if
+    type(open) == "table"
+    and open.requestId == request.requestId
+    and open.epoch == request.epoch
+    and open.controller == request.controller
+  then
+    return
+  end
+  -- Mirror the answered-submit tail: the request is gone, staged
+  -- fragments belong to it, and resolution owns the mode. Options stay
+  -- cached for display until the next delivery replaces them.
+  self._request = nil
+  self._staged = {}
+  self._lastStaged = nil
+  self._actorIndex = 1
+  self._targetCandidates = nil
+  self._pendingMoveId = nil
+  self._notice = nil
+  self._mode = "awaiting_resolution"
+  self:cancelPointerCapture()
+  if self._child ~= nil then
+    self._subflows:closeChild()
+    self._child = nil
+  end
+  self._armed = nil
 end
 
 -- Names the acting combatant behind per-battler cursor memory: the
@@ -9742,6 +9793,9 @@ function BattleScreenState:updateFixed(dt)
     self._mode = "failed"
     self._error = self._assets:error()
   end
+  -- A prompt answered outside the screen menu releases here so the
+  -- runtime advance never waits behind it.
+  self:_reconcileExternallyAnsweredPrompt()
   local measurement = self._measureDisplay()
   assert(measurement ~= nil, "the battle screen requires current display facts")
   local signature = measurement.signature

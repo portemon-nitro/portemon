@@ -468,7 +468,7 @@ local function handleWaitForBattlerEffects(exec, instruction, index)
   end
   wait.parked = wait.parked + 1
   if wait.parked > PARTICLE_ESCAPE_TICKS then
-    exec.fail("battler-effects wait never drained its particle tasks")
+    exec.fail("battler-effects wait never drained its particle emitters: " .. exec.describeParticleEmitters())
     return "done"
   end
   return exec.park(wait)
@@ -592,6 +592,11 @@ local function handleBranchOnParameter(exec, instruction, index)
 end
 Handlers["branch-on-parameter"] = handleBranchOnParameter
 
+-- Forward dispatch for the attacker-active branch below: the
+-- battle-flag dispatcher is registered before the topology reader it
+-- needs, so the local is declared before either definition.
+local branchOnAttackerActive
+
 local function failContextField(exec, name)
   exec.fail(name .. " reads a battle context field the playback packet does not carry")
   return "done"
@@ -633,12 +638,16 @@ Handlers["branch-on-battle-field"] = handleBranchOnBattleField
 -- word (the branchTarget) when the bit is set. Charge-turn executions
 -- observe the bit clear and strike-turn executions observe it set, so
 -- the charge occurrence advances through the fallthrough charge half
--- and the direct (strike) occurrence jumps to the strike half. Any
--- other operand, or a missing or malformed move phase, fails closed
--- with provenance instead of guessing a presentation path.
+-- and the direct (strike) occurrence jumps to the strike half. Opcode 87
+-- (JumpIfAttackerActive) dispatches separately on the fielded attacker
+-- below. Any other operand, or a missing or malformed move phase, fails
+-- closed with provenance instead of guessing a presentation path.
 local function handleBranchOnBattleFlag(exec, instruction, index)
   local _ = index
   local values = instruction.values --[[@as table<integer, integer>?]]
+  if type(values) == "table" and #values == 1 and values[1] == 2 then
+    return branchOnAttackerActive(exec, instruction)
+  end
   if type(values) == "table" and #values == 1 and values[1] == 1 then
     local phase = exec.movePhase()
     if phase == nil then
@@ -752,6 +761,35 @@ local function lockedTopology(exec)
   return nil
 end
 
+-- Opcode 87 jumps while the occurrence attacker is still the fielded
+-- mon (BattleAnimScriptCmd_JumpIfAttackerActive reads
+-- context->attackerActive, set at admission from the follow slot
+-- against the selected index). The live scene picture state behind the
+-- frozen attacker identity answers: a pictured attacker is still
+-- fielded, while an unknown activation already left. Missing topology
+-- or scene detail fails closed instead of guessing a taken arm.
+---@param exec BattleAnimationExec occurrence facade behind the branch
+---@param instruction table<string, unknown> branch instruction under evaluation
+---@return string "continue" behind the taken edge
+local function handleBranchOnAttackerActive(exec, instruction)
+  local topology = lockedTopology(exec)
+  local attacker = type(topology) == "table" and topology.attacker or nil
+  if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+    return failContextField(exec, "attacker-active branches")
+  end
+  if type(exec.pictureState) ~= "function" then
+    return failContextField(exec, "attacker-active branches")
+  end
+  local state = exec.pictureState({ combatant = attacker.combatant, activation = attacker.activation })
+  if state ~= nil then
+    exec.jump(instruction.branchTarget)
+  else
+    exec.advance()
+  end
+  return "continue"
+end
+branchOnAttackerActive = handleBranchOnAttackerActive
+
 local function handleBranchOnSidePredicate(exec, instruction, index)
   local _ = index
   local values = instruction.values --[[@as table<integer, integer>?]]
@@ -764,26 +802,12 @@ local function handleBranchOnSidePredicate(exec, instruction, index)
   -- target only on the enemy side class.
   local topology = lockedTopology(exec)
   local side = nil ---@type string?
-  local targetCount = 0
   if type(topology) == "table" then
-    if values[1] == 0 then
-      side = sideClassOf(topology.attacker --[[@as table<string, unknown>?]])
-    else
-      local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
-      if type(targets) == "table" then
-        targetCount = #targets
-        if targetCount == 1 then
-          side = sideClassOf(targets[1])
-        end
-      end
-    end
+    local role = values[1] == 0 and topology.attacker or topology.defender
+    side = sideClassOf(role --[[@as table<string, unknown>?]])
   end
   if side == nil then
-    if targetCount > 1 then
-      exec.fail("side-predicate branches need one event target but the packet carries " .. tostring(targetCount))
-    else
-      exec.fail("side-predicate branches read a battle side the playback packet does not carry")
-    end
+    exec.fail("side-predicate branches read a battle side the playback packet does not carry")
     return "done"
   end
   if side == "enemy" then
@@ -799,25 +823,12 @@ local function handleBranchOnSideEquality(exec, instruction, index)
   local _ = index
   -- ov07_0221D270 compares the attacker side class against the target
   -- side class: equal sides take the count-derived branch target,
-  -- mixed sides fall through to the alternate target. A spread names
-  -- no single native target, so it fails instead of guessing one.
+  -- mixed sides fall through to the alternate target.
   local topology = lockedTopology(exec)
   local attackerSide = sideClassOf(type(topology) == "table" and topology.attacker or nil)
-  local targetSide = nil ---@type string?
-  local targetCount = 0
-  if type(topology) == "table" and type(topology.targets) == "table" then
-    local targets = topology.targets --[[@as table<integer, table<string, unknown>>]]
-    targetCount = #targets
-    if targetCount == 1 then
-      targetSide = sideClassOf(targets[1])
-    end
-  end
+  local targetSide = sideClassOf(type(topology) == "table" and topology.defender or nil)
   if attackerSide == nil or targetSide == nil then
-    if targetCount > 1 then
-      exec.fail("side-equality branches need one event target but the packet carries " .. tostring(targetCount))
-    else
-      exec.fail("side-equality branches read a battle side the playback packet does not carry")
-    end
+    exec.fail("side-equality branches read a battle side the playback packet does not carry")
     return "done"
   end
   if attackerSide == targetSide then
@@ -947,11 +958,12 @@ local function handleStopSound(exec, instruction, index)
 end
 Handlers["stop-sound"] = handleStopSound
 
+-- Native BattleAnimSystem_ConvertPan: the script pan mirrors by the
+-- attacker and defender sides, then again in contests.
 local function sourcePan(exec, pan)
   local topology = lockedTopology(exec)
   local attacker = sideClassOf(type(topology) == "table" and topology.attacker or nil)
-  local targets = type(topology) == "table" and topology.targets or nil
-  local defender = sideClassOf(type(targets) == "table" and targets[1] or nil)
+  local defender = sideClassOf(type(topology) == "table" and topology.defender or nil)
   if attacker == nil or defender == nil then
     exec.fail("positioned voices require attacker and defender sides")
     return nil
@@ -984,16 +996,18 @@ local function handlePlayPositionedSound(exec, instruction, index)
 end
 Handlers["play-positioned-sound"] = handlePlayPositionedSound
 
-local function handleStopPositionedSound(exec, instruction, index)
-  local _ = instruction
-  -- The operand carries source pan, not a voice identity: with no
-  -- resolvable owned voice the stop is journaled for the audio adapter
-  -- seam rather than aimed at an unrelated voice.
-  exec.note({ op = "stop-positioned-sound", index = index })
+-- Native SetSEPan: every SE player takes the converted pan.
+local function handleSetEffectPan(exec, instruction, index)
+  local values = instruction.values --[[@as table<integer, integer>]]
+  local pan = sourcePan(exec, values[1])
+  if pan == nil or not exec.setEffectPan(pan) then
+    return "done"
+  end
+  exec.note({ op = "set-effect-pan", index = index })
   exec.advance()
   return "continue"
 end
-Handlers["stop-positioned-sound"] = handleStopPositionedSound
+Handlers["set-effect-pan"] = handleSetEffectPan
 
 local function handlePlayCry(exec, instruction, index)
   local values = instruction.values --[[@as table<integer, integer>]]
@@ -1218,10 +1232,69 @@ local function handleStartSpriteEffect(exec, instruction, index)
 end
 Handlers["start-sprite-effect"] = handleStartSpriteEffect
 
+-- Native BattleAnimSystem_GetPanStep: the step magnitude toward the end pan.
+local function panStepToward(startPan, endPan, step)
+  if startPan < endPan then
+    return math.abs(step)
+  elseif startPan > endPan then
+    return -math.abs(step)
+  end
+  return 0
+end
+
+-- Converts one sound action's source operands the way its native
+-- command does before the task starts (PanSweepSE, PanSweepSERaw,
+-- PanSweepSEConverted, RepeatSE, and DelayedSE in battle_anim_system.c).
+local function soundActionPan(exec, instruction)
+  local values = instruction.values --[[@as table<integer, integer>]]
+  local kind = instruction.taskKind
+  if kind == "positioned-sound-motion" then
+    local startPan, endPan, step = values[1], values[2], values[3]
+    local conversion = instruction.panConversion
+    if conversion == "converted-step" or conversion == "converted" then
+      local convertedStartPan = sourcePan(exec, startPan)
+      local convertedEndPan = sourcePan(exec, endPan)
+      if convertedStartPan == nil or convertedEndPan == nil then
+        return nil
+      end
+      startPan = convertedStartPan --[[@as integer]]
+      endPan = convertedEndPan --[[@as integer]]
+      if conversion == "converted-step" then
+        step = panStepToward(startPan, endPan, step) --[[@as integer]]
+      else
+        local convertedStep = sourcePan(exec, step)
+        if convertedStep == nil then
+          return nil
+        end
+        step = convertedStep --[[@as integer]]
+      end
+    elseif conversion ~= "raw" then
+      exec.fail("pan sweeps name their native pan conversion")
+      return nil
+    end
+    if step == nil then
+      return nil
+    end
+    return { startPan = startPan, endPan = endPan, panStep = step, interval = values[4] }
+  end
+  local pan = sourcePan(exec, values[1])
+  if pan == nil then
+    return nil
+  end
+  if kind == "repeated-sound-playback" then
+    return { pan = pan, interval = values[2], repeatCount = values[3] }
+  end
+  return { pan = pan, interval = values[2] }
+end
+
 local function handleSubmitSoundAction(exec, instruction, index)
+  local sourcePanOperands = soundActionPan(exec, instruction)
+  if sourcePanOperands == nil then
+    return "done"
+  end
   local record = exec.spawn(instruction.taskKind, "sound", {
     sound = instruction.sound,
-    values = instruction.values,
+    sourcePan = sourcePanOperands,
   })
   if record == nil then
     return "done"
@@ -1346,11 +1419,10 @@ local function handleCreateBattlerEffect(exec, instruction, index)
 end
 Handlers["create-battler-effect"] = handleCreateBattlerEffect
 
--- The one event target a position-pair emitter selection keys on.
+-- The attacker/defender slot pair a position-pair emitter selection keys on.
 ---@param exec BattleAnimationExec player capability facade behind one occurrence
----@param instruction table<string, unknown> position-pair emitter creation
 ---@return string|nil pairKey attacker and target slots, nil after failing the occurrence
-local function emitterPairKey(exec, instruction)
+local function emitterPairKey(exec)
   local topology = nil
   if type(exec.topology) == "function" then
     local ok, resolved = pcall(exec.topology)
@@ -1367,30 +1439,7 @@ local function emitterPairKey(exec, instruction)
     exec.fail("runtime-selected particle emitters need an attacker slot the packet does not carry")
     return nil
   end
-  local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
-  if type(targets) ~= "table" or #targets == 0 then
-    exec.fail("runtime-selected particle emitters need an event target the packet does not carry")
-    return nil
-  end
-  local target = nil ---@type table<string, unknown>?
-  if #targets == 1 then
-    target = targets[1]
-  else
-    local ordinal = nil ---@type integer?
-    if type(instruction.targetOrdinal) == "number" then
-      ordinal = instruction.targetOrdinal --[[@as integer]]
-    elseif type(instruction.battlerTarget) == "number" then
-      ordinal = instruction.battlerTarget --[[@as integer]]
-    end
-    if type(ordinal) == "number" and targets[ordinal + 1] ~= nil then
-      target = targets[ordinal + 1]
-    else
-      exec.fail(
-        "runtime-selected particle emitters need one event target but the packet carries " .. tostring(#targets)
-      )
-      return nil
-    end
-  end
+  local target = topology.defender --[[@as table<string, unknown>?]]
   if type(target) ~= "table" or type(target.slot) ~= "string" then
     exec.fail("runtime-selected particle emitters need a target slot the packet does not carry")
     return nil
@@ -1403,7 +1452,7 @@ end
 local function handleCreateParameterizedBattlerEffect(exec, instruction, index)
   local ordinal = instruction.emitter
   if instruction.emitterCases ~= nil then
-    local pairKey = emitterPairKey(exec, instruction)
+    local pairKey = emitterPairKey(exec)
     if pairKey == nil then
       return "done"
     end
@@ -1617,11 +1666,33 @@ local function vanishActivations(exec, pictureSets)
   return identities
 end
 
+-- BattleAnimSystem_GetBasePriority: the BG priority the animation system
+-- gives its effect layer and the 3D layer.
+local BASE_BG_PRIORITY = 1
+
 local function handleShowPokemonPicture(exec, instruction, index)
   local values = instruction.values --[[@as table<integer, integer>]]
   local identity = exec.activationFor(values[1])
   if identity == nil then
     exec.fail("picture shows need a battler topology the packet does not carry")
+    return "done"
+  end
+  -- Native CopyBattlerToBg loads the battler's first picture frame and
+  -- base palette into the effect BG layer (BG2), scrolls it so the
+  -- picture sits over the battler's settled pokepic, and raises BG2 to
+  -- the base priority; mode one also binds the layer to follow the
+  -- pokepic. The plane binding names the copied battler for the
+  -- composition consumer and drops an earlier clear.
+  if
+    not exec.writePlane("main", "bg2", {
+      picture = { combatant = identity.combatant, activation = identity.activation },
+      follow = values[2] == 1,
+      cleared = false,
+    })
+  then
+    return "done"
+  end
+  if not exec.writeCompositor("main", { priority = { transition = BASE_BG_PRIORITY } }) then
     return "done"
   end
   if values[2] == 1 then
@@ -1631,13 +1702,6 @@ local function handleShowPokemonPicture(exec, instruction, index)
       activation = identity,
     })
     if record == nil then
-      return "done"
-    end
-  else
-    -- Mode zero copies the battler picture onto the background plane
-    -- synchronously: the plane binding records the shown selector for
-    -- the composition consumer.
-    if not exec.writePlane("main", "battler-picture", { battlerSelector = values[1], mode = values[2] }) then
       return "done"
     end
   end
@@ -1762,10 +1826,10 @@ end
 Handlers["set-background-component"] = handleSetBackgroundComponent
 
 local function handleClearBackgroundPlane(exec, _, index)
-  -- Native ClearBattlerBg fills the main-engine battler plane and stops
-  -- its follow binding: the plane binding records the clear for the
-  -- composition consumer in the same quantum the source program clears
-  -- it, so the EXTRASENSORY clear lands on its precise source tick.
+  -- Native ClearBattlerBg zeroes the effect BG layer's (BG2) character
+  -- data and stops its follow binding: the plane binding records the
+  -- clear for the composition consumer in the same quantum the source
+  -- program clears it. The battlefield layer (BG3) keeps its own VRAM.
   if not exec.writePlane("main", "bg2", { cleared = true }) then
     return "done"
   end

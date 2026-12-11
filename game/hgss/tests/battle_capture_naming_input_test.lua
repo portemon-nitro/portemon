@@ -116,6 +116,9 @@ local function openRig()
     rig.audio.plays[#rig.audio.plays + 1] = second ~= nil and second or first
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     return true

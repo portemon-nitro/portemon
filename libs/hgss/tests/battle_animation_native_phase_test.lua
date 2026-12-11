@@ -14,7 +14,10 @@ local function collaborators(observer)
   function audio.play(name)
     return name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -33,7 +36,9 @@ local function collaborators(observer)
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local services = nil
   if observer ~= nil then
     services = {

@@ -68,8 +68,7 @@ local TASK_KINDS = {
   ["battle-background-scanline-sine-wave-transition"] = true,
   ["battle-background-alpha-scroll-transition"] = true,
   ["battle-background-sprite-slide-transition"] = true,
-  ["battle-sprite-sinusoidal-position-animation"] = true,
-  ["battle-sprite-priority-appearance-transition"] = true,
+  ["battle-sprite-stepwise-drop"] = true,
   ["pokemon-picture-cyclic-two-phase-position-transition"] = true,
   ["pokemon-picture-defender-knockback"] = true,
   ["pokemon-picture-palette-fade-position-transition"] = true,
@@ -96,6 +95,8 @@ local TASK_KINDS = {
   ["managed-sprite-draw-loop"] = true,
   ["battle-particle-emitter-battler-path"] = true,
   ["battle-particle-emitter-curved-battler-path"] = true,
+  ["battle-particle-emitter-battler-sine-motion"] = true,
+  ["battle-particle-emitter-battler-vertical-path"] = true,
   ["sprite-spread-copies"] = true,
   ["sprite-blink-scale-fade"] = true,
   ["sprite-orbit-trail"] = true,
@@ -129,7 +130,6 @@ local TASK_KINDS = {
   ["pokemon-picture-oscillating-axis-motion"] = true,
   ["pokemon-picture-two-battler-crossing-motion"] = true,
   ["pokemon-picture-two-phase-entry-motion"] = true,
-  ["pokemon-picture-paired-position-interpolation"] = true,
   ["battle-sprite-panel-slide"] = true,
   ["pokemon-picture-pic-orbit"] = true,
   ["pokemon-picture-battler-pair-scale-transition"] = true,
@@ -362,15 +362,6 @@ local SCALE_PULSE_PARAMETERS = {
   returnDurationTicks = { min = 0, max = 0xFFFF },
 }
 
-local PAIRED_POSITION_PARAMETERS = {
-  spriteContextSlot = { min = 0, max = 9 },
-  reverseEndpoints = { type = "boolean" },
-  endpointX = { min = -0x8000, max = 0x7FFF },
-  endpointY = { min = -0x8000, max = 0x7FFF },
-  initialSteps = { min = 0, max = 0xFFFF },
-  stepIntervalTicks = { min = 0, max = 0xFFFF },
-}
-
 local Z_ROTATION_PARAMETERS = {
   startAngle = { min = -0x80000000, max = 0x7FFFFFFF },
   targetAngle = { min = -0x80000000, max = 0x7FFFFFFF },
@@ -387,8 +378,8 @@ for name, declaration in pairs(Z_ROTATION_PARAMETERS) do
 end
 
 local SINUSOIDAL_POSITION_PARAMETERS = {
-  oscillationCycles = { min = 0, max = 0xFFFFFFFF },
-  durationTicks = { min = 0, max = 0xFFFFFFFF },
+  orbitCount = { min = 0, max = 0xFFFFFFFF },
+  orbitTicks = { min = 1, max = 0xFFFFFFFF },
 }
 
 local PANEL_SLIDE_RESOURCE_SLOTS = {}
@@ -444,30 +435,6 @@ local ANIMATION_CALLBACKS = {
     taskContext = "pokemon-picture",
     battlerTarget = "attacker",
     parameters = {},
-  },
-  ["battle-sprite-sinusoidal-position-animation"] = {
-    taskKind = "battle-sprite-sinusoidal-position-animation",
-    taskContext = "battle-sprite",
-    requiresBattlerTopology = true,
-    requiresSpriteContextTable = true,
-    parameters = {
-      spriteContextSlot = { min = 0, max = 70 },
-      callbackContextSlot = { min = 0, max = 70 },
-      positionSource = {
-        type = "enum",
-        values = {
-          ["first-active-position"] = true,
-          ["second-active-position"] = true,
-        },
-      },
-      horizontalStartAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
-      horizontalEndAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
-      verticalStartAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
-      verticalEndAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
-      horizontalAmplitude = { min = -0x80000000, max = 0x7FFFFFFF },
-      verticalAmplitude = { min = -0x80000000, max = 0x7FFFFFFF },
-      durationTicks = { min = 0, max = 0xFFFFFFFF },
-    },
   },
   ["battle-background-alpha-scroll-transition"] = {
     taskKind = "battle-background-alpha-scroll-transition",
@@ -537,10 +504,10 @@ local ANIMATION_CALLBACKS = {
         },
       },
       startCoefficientA = { min = -0x8000, max = 0x7FFF },
-      targetCoefficientA = { min = -0x80000000, max = 0x7FFFFFFF },
+      targetCoefficientA = { min = -0x8000, max = 0x7FFF },
       startCoefficientB = { min = -0x8000, max = 0x7FFF },
-      targetCoefficientB = { min = -0x80000000, max = 0x7FFFFFFF },
-      durationTicks = { min = -0x8000, max = 0x7FFF },
+      targetCoefficientB = { min = -0x8000, max = 0x7FFF },
+      durationTicks = { min = 0, max = 0xFFFF },
     },
   },
   ["pokemon-picture-target-background-slide"] = {
@@ -577,12 +544,11 @@ local ANIMATION_CALLBACKS = {
     taskKind = "pokemon-picture-two-phase-scale-transition",
     taskContext = "pokemon-picture",
     parameters = {
-      firstEndpoint = { min = -0x8000, max = 0x7FFF },
-      firstDurationTicks = { min = 0, max = 0xFFFFFFFF },
+      firstScale = { min = -0x8000, max = 0x7FFF },
+      secondScale = { min = -0x8000, max = 0x7FFF },
+      firstDurationTicks = { min = 1, max = 0xFFFFFFFF },
+      secondDurationTicks = { min = 1, max = 0xFFFFFFFF },
       phaseDelayTicks = { min = 0, max = 0xFF },
-      secondEndpointX = { min = -0x8000, max = 0x7FFF },
-      secondEndpointY = { min = -0x8000, max = 0x7FFF },
-      secondDurationTicks = { min = 0, max = 0xFFFFFFFF },
     },
   },
   ["pokemon-picture-managed-sprite-scale-pulse-attacker"] = {
@@ -605,18 +571,18 @@ local ANIMATION_CALLBACKS = {
     requiresBattlerTopology = true,
     parameters = {
       pictureTarget = { type = "enum", values = RELATED_PICTURE_TARGETS },
-      positionBasis = {
+      direction = {
         type = "enum",
         values = {
-          ["battle-position-anchors"] = true,
-          ["selected-picture-origin"] = true,
+          offscreen = true,
+          home = true,
         },
       },
       durationTicks = { min = 0, max = 0xFFFF },
     },
   },
-  ["battle-sprite-priority-appearance-transition"] = {
-    taskKind = "battle-sprite-priority-appearance-transition",
+  ["battle-sprite-stepwise-drop"] = {
+    taskKind = "battle-sprite-stepwise-drop",
     taskContext = "battle-display",
     requiresBattlerTopology = true,
     requiresSpriteContextTable = true,
@@ -631,17 +597,17 @@ local ANIMATION_CALLBACKS = {
       baseDrawPriority = { min = 0, max = 0xFFFFFFFF },
       drawPriorityBattler = {
         type = "enum",
-        values = { attacker = true, target = true, none = true },
+        values = { attacker = true, defender = true, none = true },
       },
       drawPriorityPattern = {
         type = "enum",
         values = { standard = true, reversed = true, unchanged = true },
       },
       hideWhenNotDoubleBattle = { type = "boolean" },
-      appearanceMotionEnabled = { type = "boolean" },
-      appearanceBlendProfile = {
+      stepwiseDrop = { type = "boolean" },
+      dropWindow = {
         type = "enum",
-        values = { primary = true, alternate = true },
+        values = { ["player-side"] = true, ["enemy-side"] = true },
       },
     },
   },
@@ -723,28 +689,10 @@ local ANIMATION_CALLBACKS = {
     taskContext = "pokemon-picture",
     parameters = {},
   },
-  ["pokemon-picture-paired-position-interpolation-attacker"] = {
-    taskKind = "pokemon-picture-paired-position-interpolation",
-    taskContext = "pokemon-picture",
-    battlerTarget = "attacker",
-    parameters = PAIRED_POSITION_PARAMETERS,
-  },
-  ["pokemon-picture-paired-position-interpolation-target"] = {
-    taskKind = "pokemon-picture-paired-position-interpolation",
-    taskContext = "pokemon-picture",
-    battlerTarget = "target",
-    parameters = PAIRED_POSITION_PARAMETERS,
-  },
   ["pokemon-picture-two-phase-entry-motion"] = {
     taskKind = "pokemon-picture-two-phase-entry-motion",
     taskContext = "pokemon-picture",
     parameters = {},
-  },
-  ["pokemon-picture-paired-position-interpolation"] = {
-    taskKind = "pokemon-picture-paired-position-interpolation",
-    taskContext = "pokemon-picture",
-    battlerTarget = "target",
-    parameters = PAIRED_POSITION_PARAMETERS,
   },
   ["pokemon-picture-pic-orbit"] = {
     taskKind = "pokemon-picture-pic-orbit",
@@ -1151,6 +1099,37 @@ local ANIMATION_CALLBACKS = {
       sinusoidalOffset = { type = "boolean" },
     },
   },
+  ["battle-particle-emitter-battler-vertical-path"] = {
+    taskKind = "battle-particle-emitter-battler-vertical-path",
+    taskContext = "battle-particle-emitter",
+    requiresBattlerTopology = true,
+    parameters = {
+      emitterSlot = { min = 0, max = 15 },
+      battler = { type = "enum", values = { attacker = true, target = true } },
+      highPosition = { type = "enum", values = { start = true, ["end"] = true } },
+      durationTicks = { min = 1, max = 0xFFFF },
+      delayTicks = { min = -0x8000, max = 0x7FFF },
+      startFrame = { min = 0, max = 0xFFFF },
+      endFrame = { min = 1, max = 0xFFFF },
+    },
+  },
+  ["battle-particle-emitter-battler-sine-motion"] = {
+    taskKind = "battle-particle-emitter-battler-sine-motion",
+    taskContext = "battle-particle-emitter",
+    requiresBattlerTopology = true,
+    parameters = {
+      emitterSlot = { min = 0, max = 15 },
+      particleSystemSlot = { min = 0, max = 15 },
+      battler = { type = "enum", values = { attacker = true, target = true } },
+      horizontalStartAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
+      horizontalEndAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
+      verticalStartAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
+      verticalEndAngleDegrees = { min = -0x80000000, max = 0x7FFFFFFF },
+      horizontalAmplitude = { min = -0x80000000, max = 0x7FFFFFFF },
+      verticalAmplitude = { min = -0x80000000, max = 0x7FFFFFFF },
+      durationTicks = { min = 1, max = 0x7FFFFFFF },
+    },
+  },
 }
 
 local RESOURCE_KEY_SLOTS = {
@@ -1253,6 +1232,11 @@ local STRING_FIELDS = {
   "taskContext",
 }
 
+-- Native pan sweeps: PanSweepSE converts its endpoints and derives the
+-- step direction, PanSweepSERaw keeps every pan, PanSweepSEConverted
+-- converts endpoints and step alike.
+local PAN_CONVERSIONS = { ["converted-step"] = true, raw = true, converted = true }
+
 local ENUM_FIELDS = {
   { name = "cursorRule", values = CURSOR_RULES },
   { name = "taskKind", values = TASK_KINDS },
@@ -1264,6 +1248,7 @@ local ENUM_FIELDS = {
   { name = "actionProfile", values = PARTICLE_ACTION_PROFILES },
   { name = "taskInputRule", values = TASK_INPUT_RULES },
   { name = "taskStartRule", values = TASK_START_RULES },
+  { name = "panConversion", values = PAN_CONVERSIONS },
 }
 
 local SIDE_MASK_BRANCH_FIELDS = { sideMask = true, otherwise = true, target = true }
@@ -1497,6 +1482,15 @@ local function checkPictureVanished(instruction, context, code, field)
     fail(code, field .. ".vanished must be boolean", context)
   end
   checkEnumArray(instruction.pictureSets, PICTURE_SETS, context, code, field .. ".pictureSets")
+end
+
+-- Pan sweeps name their native conversion; the fixed-pan sound actions
+-- carry none.
+local function checkSoundAction(instruction, context, code, field)
+  local sweep = instruction.taskKind == "positioned-sound-motion"
+  if sweep ~= (instruction.panConversion ~= nil) then
+    fail(code, field .. ".panConversion belongs to pan sweeps alone", context)
+  end
 end
 
 local function checkConfiguredSprite(instruction, context, code, field)
@@ -2005,8 +1999,12 @@ local OPERATIONS = {
     resourceSlots = { "character", "palette", "screenDefault", "screenAlternate" },
   },
   ["play-positioned-sound"] = { values = true, fields = { "sound" } },
-  ["stop-positioned-sound"] = { values = true },
-  ["submit-sound-action"] = { values = true, fields = { "sound", "taskKind" } },
+  ["set-effect-pan"] = { values = 1 },
+  ["submit-sound-action"] = {
+    values = true,
+    fields = { "sound", "taskKind", "panConversion" },
+    check = checkSoundAction,
+  },
   ["submit-battle-action"] = { values = true, fields = { "taskKind" } },
   ["branch-on-interpreter-state"] = { values = true, fields = { "branchTarget", "alternateTarget" } },
   ["show-pokemon-picture"] = { values = true, fields = { "taskKind" } },

@@ -94,6 +94,9 @@ local function methodAudio()
     controller.calls[#controller.calls + 1] = { method = "play", receiver = self, symbol = symbol }
     return true
   end
+  function controller:setEffectPan(_pan)
+    return true
+  end
   function controller:playPanned(symbol, pan)
     controller.calls[#controller.calls + 1] = { method = "playPanned", receiver = self, symbol = symbol, pan = pan }
     return true
@@ -158,6 +161,9 @@ local function faultyAudio()
   end
   function controller:play(_)
     checkReceiver(self)
+  end
+  function controller:setEffectPan(_pan)
+    return true
   end
   function controller:playPanned(_, _)
     checkReceiver(self)

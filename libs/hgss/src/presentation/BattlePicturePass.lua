@@ -849,9 +849,10 @@ end
 --     uniformly inside it, padding keeps the backdrop.
 --   frame.scanlines: optional 192 {x,y} pixel rows applied to
 --     frame.scanlineLayer (a 2D role, "battlefield" when absent).
---   frame.mosaic: optional {size=1..16 block, layers={role=true}}; each
---     enabled 2D role samples its block-origin texel. The 3D world plane
---     never takes mosaic.
+--   frame.mosaic: optional {size=1..16 block, layers={role=true},
+--     objSize=1..16 block}; each enabled 2D role samples its block-origin
+--     texel, and mosaic-flagged OBJ fragments sample the objSize block.
+--     The 3D world plane never takes mosaic.
 -- A window record is {x,y,width,height,mask,effect}: mask names visible
 -- roles (absent mask shows every plane), effect nil allows color effects
 -- while false/"none" disables them for that window. objWindow carries
@@ -2114,6 +2115,14 @@ function BattlePicturePass:renderComposition(graphics, frame)
     -- the type checker, never the value.
     mosaicSize = math.floor(mosaicSize)
     local mosaicLayers = mosaic.layers or {}
+    -- OBJ mosaic rides its own register half: flagged fragments sample
+    -- the OBJ block, never the background block.
+    local objMosaicSize = mosaic.objSize or 1
+    assert(
+      type(objMosaicSize) == "number" and objMosaicSize % 1 == 0 and objMosaicSize >= 1 and objMosaicSize <= 16,
+      "OBJ mosaic blocks are 1..16 native pixels"
+    )
+    objMosaicSize = math.floor(objMosaicSize)
     local scanlines = frame.scanlines
     if scanlines ~= nil then
       assert(type(scanlines) == "table" and #scanlines == HEIGHT, "scanline rows cover every native row")
@@ -2160,13 +2169,13 @@ function BattlePicturePass:renderComposition(graphics, frame)
     -- reuses while the ordered trusted content still matches; keyless
     -- fragments always rerun and force the resolve below to follow.
     local sorted = compositionSortedObjects(frame.objects)
-    local objSig = objStageSignature(sorted, mosaicSize)
+    local objSig = objStageSignature(sorted, objMosaicSize)
     local colorAcc, metaAcc, coverageAcc = laneObjTargets(self, lane)
     local objChanged = false
     if objSig == nil or lane.objValid ~= true or lane.objSig ~= objSig then
       lane.objValid = false
       lane.objSig = false
-      rasterizeObjects(graphics, self, sorted, mosaicSize, colorAcc, metaAcc, coverageAcc)
+      rasterizeObjects(graphics, self, sorted, objMosaicSize, colorAcc, metaAcc, coverageAcc)
       if objSig ~= nil then
         lane.objSig = objSig
         lane.objValid = true

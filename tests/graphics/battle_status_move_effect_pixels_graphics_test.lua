@@ -27,7 +27,7 @@ local PIXEL_STRIDE = 2
 
 local function firstReadyVersion()
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       return versionId
     end
   end
@@ -86,15 +86,20 @@ local function runVersion(scope, versionId)
       end
       return lease
     end
-    function resources.release(_lease) end
+    function resources.release(_lease)
+      return true
+    end
 
     local audio = {}
     function audio.play(name)
       return name
     end
-    function audio.stop(_name) end
+    function audio.stop(_name)
+      return true
+    end
     -- Healthy voices park one query, then complete (BattleVoiceDouble).
     local finishVoice = require("tests.support.BattleVoiceDouble").healthyWait()
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(name)
       return finishVoice(name)
     end

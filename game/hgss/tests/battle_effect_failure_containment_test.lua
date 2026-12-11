@@ -141,6 +141,7 @@ function T.mid_run_resource_and_voice_failures_fail_loudly_and_stay_live()
   function audio.stop(name)
     journal.stopped[#journal.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return not audio.stuck
   end
@@ -168,6 +169,7 @@ function T.mid_run_resource_and_voice_failures_fail_loudly_and_stay_live()
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local player = assert(Player.new({
     scene = scene,
@@ -816,6 +818,7 @@ function T.faulted_occurrences_keep_provenance_until_the_owner_releases_them()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -829,7 +832,9 @@ function T.faulted_occurrences_keep_provenance_until_the_owner_releases_them()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(BattleAnimationPlayer.new({
     scene = {},
     audio = audio,

@@ -144,6 +144,7 @@ function T.overlapping_tasks_cancel_and_replace_without_stale_restores()
     function audio.stop(name)
       journal.stopped[#journal.stopped + 1] = name
     end
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(_name)
       return true
     end
@@ -154,6 +155,7 @@ function T.overlapping_tasks_cancel_and_replace_without_stale_restores()
     end
     function resources.release(lease)
       journal.released[#journal.released + 1] = lease
+      return true
     end
     return { audio = audio, resources = resources, journal = journal }
   end

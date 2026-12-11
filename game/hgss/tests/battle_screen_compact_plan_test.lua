@@ -215,6 +215,23 @@ function T.command_dock_derives_from_real_theme_insets()
   Assert.equal(#content.commands.cursors, 4, "every command cell carries its cursor origin")
 end
 
+-- The two-option dock (use-next, shift, confirm) frames its content
+-- through the same 8-pixel tile frame as every other dock.
+function T.two_option_dock_frames_eight_pixel_content()
+  require(COMPACT_MODULE)
+  for _, mode in ipairs({ "use-next", "shift", "confirm" }) do
+    local plan = resolve(singleMeasurement(256, 192, "compact-plan-test:" .. mode), snapshot(mode))
+    local dock = assert(plan.content.twoOption, mode .. " publishes its two-option dock")
+    Assert.equal(dock.content.width % 8, 0, mode .. " content width stays 8-pixel compatible")
+    Assert.equal(dock.content.height % 8, 0, mode .. " content height stays 8-pixel compatible")
+    local lastRow = dock.rows[#dock.rows]
+    Assert.isTrue(
+      lastRow.y + lastRow.height <= dock.content.y + dock.content.height,
+      mode .. " answer rows stay inside the framed content"
+    )
+  end
+end
+
 -- The move dock uses the taller allocation with the fixed grid
 -- constants, an operable Back cell and a measured information panel.
 function T.move_dock_grid_back_and_info()

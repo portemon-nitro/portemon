@@ -18,6 +18,7 @@
 ---@field _entries table<string, { visible: boolean, phase: string, x?: number, targetX?: number, stepX?: number, wait?: integer }> source entry task by combatant and activation identity
 ---@field _opened boolean true once the first observation installed the opening positions
 ---@field _scroll { x: number, y: number } background viewport scroll in native pixels
+---@field _effectScroll { x: number, y: number } effect-layer (BG2) viewport scroll in native pixels
 ---@field _scrollAccum number accepted seconds banked toward the next source tick
 ---@field _background table<string, unknown>? mutable launch-owned BG3 layer
 ---@field _backgroundRasterizer table<string, unknown>? lazily composed BG3 surface
@@ -78,6 +79,7 @@ function BattleScene.new()
     _entries = {},
     _opened = false,
     _scroll = { x = 0, y = 0 },
+    _effectScroll = { x = 0, y = 0 },
     _scrollAccum = 0,
     _background = nil,
     _backgroundRasterizer = nil,
@@ -91,6 +93,7 @@ function BattleScene.new()
     _animationCompositor = {},
     _animationJournals = {},
     _scanlineRows = nil,
+    _scanlineLayer = nil,
     _taskPicturePatches = {},
     _taskScalarPatches = {},
     _taskScalarPatchClock = 0,
@@ -1294,12 +1297,70 @@ function BattleScene:restoreAnimationCompositor(owner, engine)
   end
 end
 
--- Writes the full 192-row source scanline buffer in native row order.
+-- Main-compositor fields the native end-of-animation command resets:
+-- the BG priorities and the BG2/BG3 scroll registers.
+local BACKGROUND_RESET_FIELDS = {
+  priority = true,
+  bgScrollX = true,
+  bgScrollDx = true,
+  bgScrollDy = true,
+}
+
+-- Undoes one owner's main-engine background writes the way the native
+-- end-of-animation command resets them (battle_anim_system.c): the BG2
+-- character data and tilemap clear, the BG priorities return to their
+-- stored values, and the BG2/BG3 scroll registers return to zero. Every
+-- other compositor field the owner wrote stays in place.
+---@param owner table<string, unknown>|integer|string owning occurrence behind the reset
+function BattleScene:restoreAnimationBackgrounds(owner)
+  if self._released then
+    return
+  end
+  local journal = self._animationJournals[owner]
+  if journal == nil then
+    return
+  end
+  local planes = self._animationPlanes.main or {}
+  local compositor = self._animationCompositor.main or {}
+  local remaining = {}
+  for index = #journal, 1, -1 do
+    local record = journal[index]
+    local target = nil
+    if record.plane ~= nil and record.plane:sub(1, 5) == "main/" then
+      target = planes[record.plane:sub(6)]
+    elseif record.compositor == "main" and BACKGROUND_RESET_FIELDS[record.field] == true then
+      target = compositor
+    end
+    if target ~= nil then
+      if record.had then
+        target[record.field] = record.old
+      else
+        target[record.field] = nil
+      end
+    else
+      remaining[#remaining + 1] = record
+    end
+  end
+  if #remaining == 0 then
+    self._animationJournals[owner] = nil
+  else
+    local ordered = {}
+    for index = #remaining, 1, -1 do
+      ordered[#ordered + 1] = remaining[index]
+    end
+    self._animationJournals[owner] = ordered
+  end
+end
+
+-- Writes the full 192-row source scanline buffer in native row order for
+-- the main-engine 2D layer whose offset registers the buffer drives.
 -- Wave rows differ across scanlines instead of shifting one viewport.
 ---@param rows table<integer, table<string, integer>> per-row offsets, exactly 192 entries
-function BattleScene:writeScanlineRows(rows)
+---@param layer string "battlefield" (BG3) or "transition" (BG2) role behind the offset registers
+function BattleScene:writeScanlineRows(rows, layer)
   assert(not self._released, "released scenes write no scanline rows")
   assert(type(rows) == "table" and #rows == 192, "scanline writes cover every visible scanline")
+  assert(layer == "battlefield" or layer == "transition", "scanline writes name their main-engine BG layer")
   local copy = {}
   for index = 1, 192 do
     local row = rows[index]
@@ -1307,6 +1368,15 @@ function BattleScene:writeScanlineRows(rows)
     copy[index] = { x = row.x or 0, y = row.y or 0 }
   end
   self._scanlineRows = copy
+  self._scanlineLayer = layer
+end
+
+-- Frees the scanline override, as the native task frees its HBlank
+-- scanline effect on retirement.
+function BattleScene:clearScanlineRows()
+  assert(not self._released, "released scenes clear no scanline rows")
+  self._scanlineRows = nil
+  self._scanlineLayer = nil
 end
 
 -- Installs the active script-wrapper root display policy: the wrapper
@@ -1418,6 +1488,7 @@ function BattleScene:animationFrame()
     mosaic = copyValue(mainCompositor.mosaic or subCompositor.mosaic or {}, 1),
     scanlines = rows,
     scanlineBuffer = rowsCopy,
+    scanlineLayer = self._scanlineLayer or "battlefield",
     pictures = pictures,
     particles = {},
     stripe = stripe,
@@ -2125,6 +2196,24 @@ function BattleScene:scroll()
   return { x = self._scroll.x, y = self._scroll.y }
 end
 
+-- Applies a source effect-layer (BG2) scroll patch to the decoded layer
+-- state. Values are native pixels; the effect plane draws shifted by
+-- their negation, independently of the battlefield (BG3) scroll above.
+---@param x number horizontal scroll under patching
+---@param y number vertical scroll under patching
+function BattleScene:applyEffectScrollPatch(x, y)
+  assert(not self._released, "released scenes patch nothing")
+  assert(type(x) == "number", "scroll patches carry their horizontal pixels")
+  assert(type(y) == "number", "scroll patches carry their vertical pixels")
+  self._effectScroll.x = x
+  self._effectScroll.y = y
+end
+
+---@return { x: number, y: number } current effect-layer scroll in native pixels
+function BattleScene:effectScroll()
+  return { x = self._effectScroll.x, y = self._effectScroll.y }
+end
+
 -- Installs the staged BG3 payload without retaining mutable aliases to its
 -- decoded map or palette. Character bytes are immutable and remain shared.
 ---@param payload { characters: string, baseCharacters: string?, map: { width: integer, height: integer, entries: table[] }, palette: { colors: table[] }, colorMode: "4bpp"|"8bpp" } staged BG3 layer
@@ -2799,6 +2888,9 @@ function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivatio
     self._battlerSpriteSlots[ownerKey] = slots
   end
   assert(slots[spriteSlot] == nil, "source battler sprite slots are created once before deletion")
+  -- A created sprite starts from its source defaults: no draw flag,
+  -- priority, or palette blend survives from an earlier sprite in the slot.
+  self._animationSprites[spriteSlot] = nil
   -- Prepare every fallible snapshot before publishing: a failed copy or
   -- appearance lookup must leave no orphan effect in `_effects`.
   local snapshot = self:materializeCopyChar(battlerActivation)
@@ -2873,14 +2965,16 @@ function BattleScene:releaseBattlerSpriteSlots(ownerKey, spriteSlot)
     if effectId ~= nil then
       self:releaseEffect(effectId)
       slots[spriteSlot] = nil
+      self._animationSprites[spriteSlot] = nil
     end
     if next(slots) == nil then
       self._battlerSpriteSlots[ownerKey] = nil
     end
     return
   end
-  for _, effectId in pairs(slots) do
+  for slot, effectId in pairs(slots) do
     self:releaseEffect(effectId)
+    self._animationSprites[slot] = nil
   end
   self._battlerSpriteSlots[ownerKey] = nil
 end
@@ -2993,6 +3087,39 @@ function BattleScene:setAnimationSpritePriority(slot, priority)
   record.priority = priority
 end
 
+-- Records one battler-sprite OBJ palette blend on its slot: the native
+-- BattleAnimUtil_StartPaletteBlend rewrites the sprite's own OBJ palette,
+-- so the blend holds until the sprite is deleted.
+---@param slot integer source battler-sprite slot under blending
+---@param intensity integer native blend coefficient 0..16
+---@param targetColor integer RGB555 blend target
+function BattleScene:setAnimationSpritePaletteBlend(slot, intensity, targetColor)
+  assert(not self._released, "released scenes blend no battler sprites")
+  assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "sprite palette blends name a source slot")
+  assert(type(intensity) == "number" and intensity % 1 == 0 and intensity >= 0, "sprite blends carry a coefficient")
+  assert(type(targetColor) == "number" and targetColor % 1 == 0, "sprite blends carry an RGB555 target")
+  local record = self._animationSprites[slot]
+  if record == nil then
+    record = { draw = true, followStopped = false }
+    self._animationSprites[slot] = record
+  end
+  record.paletteFade = { applied = true, intensity = intensity, targetColor = targetColor }
+end
+
+-- Sets one battler sprite's OBJ mosaic flag (ManagedSprite_SetMosaicFlag):
+-- the sprite then samples through the OBJ mosaic register until deleted.
+---@param slot integer source battler-sprite slot under mosaic
+function BattleScene:setAnimationSpriteMosaic(slot)
+  assert(not self._released, "released scenes mosaic no battler sprites")
+  assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "sprite mosaics name a source slot")
+  local record = self._animationSprites[slot]
+  if record == nil then
+    record = { draw = true, followStopped = false }
+    self._animationSprites[slot] = record
+  end
+  record.mosaic = true
+end
+
 -- Starts one native battler-sprite draw loop: StartBattlerSpriteDraw
 -- creates a main-queue task that draws the shared battler sprite
 -- manager every frame, so copies stay invisible until a loop runs.
@@ -3054,14 +3181,21 @@ end
 -- Returns a detached copy of one slot record, absent before any native
 -- draw or follow transition names the slot.
 ---@param slot integer source battler-sprite slot under reading
----@return { draw: boolean, followStopped: boolean, priority: integer? }? detached slot record
+---@return { draw: boolean, followStopped: boolean, priority: integer?, paletteFade: table<string, unknown>?, mosaic: boolean }? detached slot record
 function BattleScene:animationSprite(slot)
   assert(not self._released, "released scenes expose no battler sprites")
   local record = self._animationSprites[slot]
   if record == nil then
     return nil
   end
-  return { draw = record.draw, followStopped = record.followStopped, priority = record.priority }
+  local fade = record.paletteFade
+  return {
+    draw = record.draw,
+    followStopped = record.followStopped,
+    priority = record.priority,
+    paletteFade = fade ~= nil and { applied = true, intensity = fade.intensity, targetColor = fade.targetColor } or nil,
+    mosaic = record.mosaic == true,
+  }
 end
 
 -- Records one sprite-manager lifetime transition by name: the battler
@@ -3119,9 +3253,14 @@ function BattleScene:effectViews()
         end
       end
     end
-    local draw, priority = nil, nil
+    local draw, priority, paletteFade, mosaic = nil, nil, nil, nil
     if type(picture) == "table" and type(picture.spriteSlot) == "number" then
       local slotRecord = self._animationSprites[picture.spriteSlot]
+      mosaic = slotRecord ~= nil and slotRecord.mosaic == true or nil
+      if slotRecord ~= nil and slotRecord.paletteFade ~= nil then
+        local fade = slotRecord.paletteFade
+        paletteFade = { applied = true, intensity = fade.intensity, targetColor = fade.targetColor }
+      end
       -- The native draw task paints the shared manager only while that
       -- manager is allocated, so copies need both the manager and an
       -- active draw loop or frame-loop window beside their own slot flag.
@@ -3136,6 +3275,8 @@ function BattleScene:effectViews()
       age = record.age,
       draw = draw,
       priority = priority,
+      paletteFade = paletteFade,
+      mosaic = mosaic,
       picture = picture,
     }
   end
@@ -3264,6 +3405,7 @@ function BattleScene:release()
   self._stripe = nil
   self._objWindowSilhouette = nil
   self._scanlineRows = nil
+  self._scanlineLayer = nil
 end
 
 return BattleScene

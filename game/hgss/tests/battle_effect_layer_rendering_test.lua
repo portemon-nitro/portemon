@@ -281,6 +281,7 @@ function T.effect_background_tasks_install_and_remove_the_staged_layer_through_t
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local services = { scene = scene, audio = {}, resources = resources }
   local context = {
@@ -341,7 +342,10 @@ function T.effect_runs_over_each_layer_class_restore_the_clean_scene_exactly()
   local Factory = effectFactoryModule()
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -349,7 +353,9 @@ function T.effect_runs_over_each_layer_class_restore_the_clean_scene_exactly()
   function resources.resolve(key)
     return BattleParticleLeaseFixture.resolve(key)
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = poisoned,
     audio = audio,
@@ -417,7 +423,10 @@ function T.callback_program_mutates_scene_and_completes_at_its_source_boundary()
   local scene = sceneWithPair()
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -425,7 +434,9 @@ function T.callback_program_mutates_scene_and_completes_at_its_source_boundary()
   function resources.resolve(key)
     return BattleParticleLeaseFixture.resolve(key)
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,

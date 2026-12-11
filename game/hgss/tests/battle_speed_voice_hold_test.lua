@@ -23,6 +23,9 @@ local function voiceSink(state)
   function sink.play(_)
     return true
   end
+  function sink.setEffectPan(_, _pan)
+    return true
+  end
   function sink.playPanned(_, _, _)
     return true
   end
@@ -245,14 +248,16 @@ function T.tracked_send_out_cries_stage_the_single_voice_slot()
   end
 end
 
-function T.fast_rate_retires_positioned_sound_tasks_without_arming_escape()
+-- Pan sweeps retire on their own counter through the production screen
+-- audio adapter, whatever the voice state at quadruple rate.
+function T.fast_rate_pan_sweeps_retire_through_the_screen_audio()
   local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
   local screen = newScreen(4, { effectDone = false })
   local ok, failure = xpcall(function()
     for _, symbol in ipairs({ "SEQ_SE_DP_209", "SEQ_SE_DP_209" }) do
       local task = assert(BattleEffectTasks.create("positioned-sound-motion", {
         sound = symbol,
-        values = { 0, 0, 0, 0 },
+        sourcePan = { startPan = -117, endPan = 117, panStep = 39, interval = 0 },
       }, {}, { audio = screen._player._audio }))
       for _ = 1, 100 do
         task:stepSourceTick({ tick = 1 })
@@ -260,11 +265,7 @@ function T.fast_rate_retires_positioned_sound_tasks_without_arming_escape()
           break
         end
       end
-      Assert.equal(
-        task:status(),
-        "complete",
-        "quadruple rate retires the positioned voice " .. symbol .. " instead of escaping"
-      )
+      Assert.equal(task:status(), "complete", "quadruple rate retires the pan sweep of " .. symbol)
       task:dispose()
     end
   end, debug.traceback)
@@ -516,6 +517,9 @@ local function recordingSink(calls)
   local sink = {}
   function sink.play(_, symbol, initialVolume, tempoRatio)
     calls[#calls + 1] = { op = "play", symbol = symbol, tempoRatio = tempoRatio }
+    return true
+  end
+  function sink.setEffectPan(_, _pan)
     return true
   end
   function sink.playPanned(_, symbol, pan, tempoRatio)

@@ -15,6 +15,7 @@ local DamageMoves = require("libs.battle.src.gen4.behaviors.moves.DamageMoves")
 local StatStages = require("libs.battle.src.gen4.StatStages")
 local StagedTypeModifiers = require("libs.battle.src.gen4.behaviors.moves.StagedTypeModifiers")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
+local PresentationFacts = require("libs.battle.src.gen4.PresentationFacts")
 local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 
 ---@class SequenceMoves
@@ -237,9 +238,9 @@ local function sequenceExecution(ctx, record, moment, branch)
     local targetEntry = ctx:entryOf(id)
     targets[#targets + 1] = { combatant = id, activation = targetEntry.activation }
   end
-  local defender = targets[1] or attacker
+  local locals = record.locals --[[@as table<string, unknown>?]]
+  local defender = PresentationFacts.executionDefender(locals ~= nil and locals.move or nil, attacker, targets)
   local power = 0
-  local locals = record.locals
   if type(locals) == "table" then
     local facts = (locals --[[@as table<string, unknown>]]).move
     if
@@ -980,6 +981,9 @@ end
 -- Pursuit resolves before a selected switch and doubles against that
 -- departing target, as in BtlCmd_CalcPursuitPower.
 -- Switch control emits its intent and completes; the native session owns the roster exchange.
+-- Retail plays the move animation first (the force-switch and teleport
+-- subscripts call ATTACK_MESSAGE_AND_ANIMATION before departing), so the
+-- reached call marks its execution moment before emitting the intent.
 ---@param mode string switch-control mode under the intent
 ---@return fun(ctx: BattleContext, frame: table<string, unknown>): table<string, unknown> step handler emitting the switch intent
 local function makeSwitchIntent(mode)
@@ -987,6 +991,7 @@ local function makeSwitchIntent(mode)
     assert(type(ctx) == "table", "sequences step through the battle context")
     assert(type(frame) == "table", "sequences step from their move frame")
     local record = frame --[[@as table<string, unknown>]]
+    emitMoveUsed(ctx, record)
     ctx:emit("switch-intent", causeFor(record), {
       target = targetOf((record.targets --[[@as table<integer, unknown>]])[1]),
       mode = mode,

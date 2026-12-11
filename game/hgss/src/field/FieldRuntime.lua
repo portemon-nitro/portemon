@@ -5122,13 +5122,7 @@ function FieldRuntime:_trainerPayload(payload)
   for _, entry in ipairs(source) do
     assert(type(entry) == "table", "trainer entries stay records")
     local item = entry --[[@as table<string, unknown>]]
-    if type(item.party) == "table" and #item.party > 0 then
-      local staged = { id = item.id, party = item.party }
-      if item.doubleBattle ~= nil then
-        staged.doubleBattle = item.doubleBattle
-      end
-      resolved[#resolved + 1] = staged
-    else
+    do
       local id = item.id
       if id == nil then
         id = payload.trainer
@@ -5144,14 +5138,27 @@ function FieldRuntime:_trainerPayload(payload)
         storyVariant = item.storyVariant or payload.storyVariant,
         rng = stream,
       })
+      -- A staged launch may supply the party records; the trainer
+      -- identity still owns its class, name, speech, AI, items, and prize
+      -- facts, and the prize levels follow the supplied party.
+      local party, partyLevels = bundle.mons, bundle.partyLevels
+      if type(item.party) == "table" and #item.party > 0 then
+        party = item.party
+        partyLevels = {}
+        for index, mon in
+          ipairs(item.party --[[@as table<integer, table<string, unknown>>]])
+        do
+          partyLevels[index] = self.monService:derive(mon).level
+        end
+      end
       resolved[#resolved + 1] = {
         id = id,
         class = bundle.trainerClass,
         name = bundle.name,
         speechSelector = bundle.speechSelector,
         speechKinds = bundle.speechKinds,
-        party = bundle.mons,
-        partyLevels = bundle.partyLevels,
+        party = party,
+        partyLevels = partyLevels,
         prizeMoney = bundle.prizeMoney,
         aiPasses = bundle.aiPasses,
         items = bundle.items,

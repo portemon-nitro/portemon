@@ -906,6 +906,143 @@ function T.leech_seed_replaces_instead_of_stacking()
   session:dispose()
 end
 
+-- A wish landing on its occupant heals and announces the coming-true
+-- line: the delayed slot resolves its current holder, the heal reports
+-- through the residual restoration root, and the expiry names the
+-- healed outcome. A wish landing at full health expires full with no
+-- heal and no animation root.
+function T.wish_landing_heals_its_occupant_and_announces_coming_true()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local alpha = movesetCombatant(1, 11, { moveSlot("WISH", 10), moveSlot("SPLASH", 40) })
+  local beta = movesetCombatant(2, 31, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+  local scenario = duelScenario({ alpha, beta }, {}, {})
+  scenario.moveFacts.WISH =
+    { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 926, effect = 0 }
+  local session = contracts.Battle.newSession(scenario, content)
+  local strike = strikeAnswer({
+    alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+    beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+  })
+  local first, _ = playTurn(session, strike)
+  Assert.equal(first.status, "waiting", "the wishing turn settles")
+  local splash = strikeAnswer({
+    alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+    beta = { slot = 1, target = SessionFixture.positionTarget(1) },
+  })
+  local healed, expired = nil, nil
+  for _ = 1, 3 do
+    local _, events = playTurn(session, splash)
+    for _, event in ipairs(events) do
+      local payload = event.payload --[[@as table<string, unknown>]]
+      if type(payload) == "table" then
+        if event.kind == "healed" and payload.key == "wish" then
+          healed = event
+        end
+        if event.kind == "expire" and payload.key == "wish" then
+          expired = event
+        end
+      end
+    end
+  end
+  Assert.notNil(healed, "the landing wish heals its occupant")
+  Assert.notNil(expired, "the landing wish expires")
+  Assert.equal(expired ~= nil and expired.payload.outcome, "healed", "the expiry names the healed landing")
+  session:dispose()
+end
+
+-- A wish landing at full health expires full with no heal and no
+-- restoration root: only the coming-true line remains.
+function T.wish_landing_at_full_health_expires_full_without_healing()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local alpha = movesetCombatant(1, 11, { moveSlot("WISH", 10), moveSlot("SPLASH", 40) })
+  local beta = movesetCombatant(2, 31, { moveSlot("SPLASH", 40) })
+  local scenario = duelScenario({ alpha, beta }, {}, {})
+  scenario.moveFacts.WISH =
+    { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 926, effect = 0 }
+  local session = contracts.Battle.newSession(scenario, content)
+  local splash = strikeAnswer({
+    alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+    beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+  })
+  -- The opener wishes at full health; the following splashes idle
+  -- until the countdown lands.
+  local _, _ = playTurn(session, splash)
+  local idle = strikeAnswer({
+    alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+    beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+  })
+  local healed, expired = nil, nil
+  for _ = 1, 3 do
+    local _, events = playTurn(session, idle)
+    for _, event in ipairs(events) do
+      local payload = event.payload --[[@as table<string, unknown>]]
+      if type(payload) == "table" then
+        if event.kind == "healed" and payload.key == "wish" then
+          healed = event
+        end
+        if event.kind == "expire" and payload.key == "wish" then
+          expired = event
+        end
+      end
+    end
+  end
+  Assert.isNil(healed, "a full-health landing heals nothing")
+  Assert.notNil(expired, "the landing still expires")
+  Assert.equal(expired ~= nil and expired.payload.outcome, "full", "the expiry names the full landing")
+  session:dispose()
+end
+
+-- The sapped drain follows the seeder's positional slot: when the seeder
+-- leaves, the tick still drains the victim but names and heals the
+-- slot's current occupant, so the residual animation keeps a pictured
+-- attacker (retail battler-slot sourcing).
+function T.leech_seed_drain_follows_the_seeder_slot_after_a_switch()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local alpha = movesetCombatant(1, 11, { moveSlot("SPLASH", 40) })
+  local beta = movesetCombatant(2, 31, { moveSlot("LEECH_SEED", 10), moveSlot("SPLASH", 40) })
+  local reserve = movesetCombatant(3, 41, { moveSlot("SPLASH", 40) })
+  local session = contracts.Battle.newSession(duelScenario({ alpha, beta }, {}, { reserve }), content)
+
+  local seed = strikeAnswer({
+    alpha = { slot = 0, target = SessionFixture.positionTarget(1) },
+    beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+  })
+  local seeded, _ = playTurn(session, seed)
+  Assert.equal(seeded.status, "waiting", "the seeding turn settles")
+  local victimBefore = session:capture().combatants[1].hp
+
+  local function switchBeta(request)
+    if request.controller == "beta" then
+      return { SessionFixture.switchChoice(assert(request.actors[1]), 3) }
+    end
+    return strikeAnswer({ alpha = { slot = 0, target = SessionFixture.positionTarget(1) } })(request)
+  end
+  local _, departed = playTurn(session, switchBeta)
+  local _, settled = playTurn(session, seed)
+  local drained, occupantHeals = false, false
+  for _, events in ipairs({ departed, settled }) do
+    for _, event in ipairs(events) do
+      local payload = event.payload --[[@as table<string, unknown>?]]
+      if event.kind == "tick" and type(payload) == "table" and payload.key == "leechseed" then
+        drained = true
+        if payload.seeder == 3 and payload.transfer == "heal" then
+          occupantHeals = true
+        end
+      end
+    end
+  end
+  Assert.isTrue(drained, "the victim still pays after the seeder leaves")
+  Assert.isTrue(occupantHeals, "the slot occupant, not the benched seeder, receives the sap")
+  Assert.isTrue(
+    session:capture().combatants[1].hp < victimBefore,
+    "the victim loses health across the occupant-sourced drain"
+  )
+  session:dispose()
+end
+
 -- Replacement transfer follows definition lifecycle through the real
 -- owners: clear-policy seeds leave with the entry while carry-policy
 -- curses re-anchor onto the incoming token.
@@ -3025,7 +3162,7 @@ function T.live_turn_residuals_heal_before_they_drain_the_same_battler()
     "leechseed",
     1,
     { kind = "active", combatant = 1, activation = activation },
-    { kind = "move", combatant = 2 },
+    { kind = "move", combatant = 2, position = 2 },
     { version = 1 }
   )
   snapshot.effects[#snapshot.effects + 1] = effectRecord(
@@ -3457,13 +3594,17 @@ end
 ---@param sourceCombatant integer causal combatant for the seeded instance
 ---@return table restored session carrying the seeded record
 local function restoreWithNative(session, content, key, id, combatantId, sourceCombatant)
-  local activation = combatantOf(session:capture(), combatantId).active.activation --[[@as integer]]
+  local combatant = combatantOf(session:capture(), combatantId)
+  local activation = combatant.active.activation --[[@as integer]]
+  local sourceEntry = combatantOf(session:capture(), sourceCombatant).active
   return restoreWithEffects(session, content, {
     effectRecord(
       key,
       id,
       { kind = "active", combatant = combatantId, activation = activation },
-      { kind = "move", combatant = sourceCombatant },
+      -- Leech seeds name their seeder position like the production
+      -- seeding step; other effects ignore the causal extra.
+      { kind = "move", combatant = sourceCombatant, position = sourceEntry.position },
       { version = 1 }
     ),
   })

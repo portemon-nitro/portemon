@@ -145,6 +145,7 @@ function T.cancel_from_every_phase_releases_only_its_own_holdings()
     function audio.stop(name)
       journal.stopped[#journal.stopped + 1] = name
     end
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(_name)
       return stuckVoice ~= true
     end
@@ -176,6 +177,7 @@ function T.cancel_from_every_phase_releases_only_its_own_holdings()
     end
     function resources.release(lease)
       journal.released[#journal.released + 1] = lease
+      return true
     end
     return { audio = audio, resources = resources, tasks = tasks, journal = journal }
   end

@@ -71,7 +71,10 @@ function T.same_program_and_seed_give_the_same_trace_at_any_host_schedule()
     function audio.play(name)
       audio.played[#audio.played + 1] = name
     end
-    function audio.stop(_name) end
+    function audio.stop(_name)
+      return true
+    end
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(_name)
       return true
     end
@@ -95,7 +98,9 @@ function T.same_program_and_seed_give_the_same_trace_at_any_host_schedule()
     function resources.resolve(key)
       return { key = key, lease = key }
     end
-    function resources.release(_lease) end
+    function resources.release(_lease)
+      return true
+    end
     local player = assert(Player.new({
       scene = scene,
       audio = audio,

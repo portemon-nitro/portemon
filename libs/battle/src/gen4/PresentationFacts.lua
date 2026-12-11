@@ -833,6 +833,7 @@ local function checkOperation(value, path)
       outcome ~= "passed"
       and outcome ~= "blocked"
       and outcome ~= "self-hit"
+      and outcome ~= "hurt"
       and outcome ~= "expired"
       and outcome ~= "cured"
     then
@@ -939,6 +940,7 @@ local function checkOperation(value, path)
     if
       record.profile ~= "ordinary"
       and record.profile ~= "weather-recovery"
+      and record.profile ~= "wish"
       and record.profile ~= "rest"
       and record.profile ~= "roost"
       and record.profile ~= "present"
@@ -1070,6 +1072,7 @@ local function checkOperation(value, path)
     end
     out.reason = record.reason
     out.departing = checkSemanticRole(record.departing, path .. ".departing")
+    out.target = checkSemanticRole(record.target, path .. ".target")
     out.position = checkPositiveInt(record.position, path .. ".position")
   elseif kind == "switch-applied" then
     if
@@ -1151,6 +1154,9 @@ local function checkOperation(value, path)
     out.relation = record.relation
     if record.relation == "follows-owner" then
       out.ownerEventSequence = checkPositiveInt(record.ownerEventSequence, path .. ".ownerEventSequence")
+    end
+    if record.reason == "ghost-curse" then
+      out.cursed = checkSemanticRole(record.cursed, path .. ".cursed")
     end
   else
     error("semantic operations name a closed operation kind at " .. path .. ": " .. tostring(kind))
@@ -1347,6 +1353,25 @@ function PresentationFacts.decorate(state, event, scope, facts)
   event.visualSeed = nil
   event.presentation = PresentationFacts.projectPresentation(state, liveScope, facts, event.sequence)
   return event
+end
+
+-- Native ranges whose move-animation defender is the attacker itself:
+-- BattleSystem_GetMoveTarget (src/battle/battle_util.c) binds
+-- battlerIdTarget to battlerIdAttacker for RANGE_USER, RANGE_USER_SIDE,
+-- and RANGE_FIELD however many battlers the move then touches.
+local SELF_DEFENDER_RANGES = { [16] = true, [32] = true, [64] = true }
+
+-- Resolves the source defender behind one execution moment from the
+-- executing move's compiled facts and its ordered recipients.
+---@param moveFacts table<string, unknown>? compiled facts of the executing move, nil for range-less custom moves
+---@param attacker table<string, unknown> frozen attacker role
+---@param targets table<integer, table<string, unknown>> frozen recipients in battle order
+---@return table<string, unknown> frozen defender role
+function PresentationFacts.executionDefender(moveFacts, attacker, targets)
+  if type(moveFacts) == "table" and SELF_DEFENDER_RANGES[moveFacts.range] == true then
+    return attacker
+  end
+  return targets[1] or attacker
 end
 
 return PresentationFacts

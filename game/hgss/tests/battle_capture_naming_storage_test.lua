@@ -251,6 +251,9 @@ local function openCaptureRig(opts)
     rig.audio.plays[#rig.audio.plays + 1] = second ~= nil and second or first
     return true
   end
+  function rig.audio.setEffectPan(_, _pan)
+    return true
+  end
   function rig.audio.playPanned(_, symbol)
     rig.audio.plays[#rig.audio.plays + 1] = symbol
     return true
@@ -453,11 +456,7 @@ local function driveToNamingLane(rig, budget, what)
   rig.pump(1)
   local fading = rig.screen:status().completion
   Assert.notNil(fading, "answering yes keeps the completion open (" .. what .. ")")
-  Assert.equal(
-    fading.stage,
-    "naming-fade",
-    "answering yes parks behind the black fade (" .. what .. ")"
-  )
+  Assert.equal(fading.stage, "naming-fade", "answering yes parks behind the black fade (" .. what .. ")")
   for _ = 1, budget do
     rig.pump(1)
     local naming = rig.screen:status().completion
@@ -844,11 +843,7 @@ function T.declined_box_catch_holds_the_transfer_line_until_it_finishes()
   rig.pump(1)
   local waiting = rig.screen:status().completion
   Assert.notNil(waiting, "the decline parks behind the transfer line instead of sealing at once")
-  Assert.equal(
-    waiting.stage,
-    "transfer",
-    "the decline waits for the box transfer line instead of sealing at once"
-  )
+  Assert.equal(waiting.stage, "transfer", "the decline waits for the box transfer line instead of sealing at once")
   -- The line prints glyph by glyph; wait until the destination reads.
   local printed = false
   for _ = 1, 200 do
@@ -859,14 +854,8 @@ function T.declined_box_catch_holds_the_transfer_line_until_it_finishes()
     end
   end
   Assert.isTrue(printed, "the transfer line names the PC destination while it prints")
-  Assert.isTrue(
-    rig.battle:status().phase ~= "complete",
-    "the battle holds while the transfer line prints"
-  )
-  Assert.notNil(
-    rig.screen:status().completion,
-    "the completion stays open while the transfer line prints"
-  )
+  Assert.isTrue(rig.battle:status().phase ~= "complete", "the battle holds while the transfer line prints")
+  Assert.notNil(rig.screen:status().completion, "the completion stays open while the transfer line prints")
   local sealed = false
   for _ = 1, 600 do
     rig.pump(1)
@@ -923,10 +912,7 @@ function T.named_full_party_catch_announces_the_saved_pc_transfer()
   rig.screen:input({ { type = "name_control", id = "ok" } })
   rig.pump(120)
   local message = rig.screen:view().message
-  Assert.isTrue(
-    message:find("PC", 1, true) ~= nil,
-    "the named box catch announces the PC transfer after its seal"
-  )
+  Assert.isTrue(message:find("PC", 1, true) ~= nil, "the named box catch announces the PC transfer after its seal")
   Assert.isTrue(
     message:find(rig.party:boxMetadata(0).name, 1, true) ~= nil,
     "the named transfer names the destination box"

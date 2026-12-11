@@ -28,6 +28,7 @@ local function collaborators()
   function audio.stop(name)
     log.stopped[#log.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -61,6 +62,7 @@ local function collaborators()
   end
   function resources.release(lease)
     log.released[#log.released + 1] = lease
+    return true
   end
   return { audio = audio, tasks = tasks, resources = resources, log = log }
 end
@@ -1406,7 +1408,7 @@ local function sidePacket(attacker, targets)
     packetId = 7,
     event = { sequence = 1, effectKey = "side-branch-probe" },
     visualSeed = 11,
-    topology = { attacker = attacker, targets = targets },
+    topology = { attacker = attacker, defender = targets[1], targets = targets },
   }
 end
 
@@ -1421,6 +1423,37 @@ local function startWithSides(program, attacker, targets)
   }))
   local handle = assert(player:start(sidePacket(attacker, targets), program))
   return player, handle, helpers
+end
+
+-- SetSEPan and PanSweepSE convert their pans by the battler sides before
+-- the effect players or the sweep task see them.
+function T.effect_pan_and_pan_sweeps_convert_by_battler_sides()
+  local player, handle, helpers = startWithSides(
+    programOf({
+      { op = "set-effect-pan", values = { 45 } },
+      {
+        op = "submit-sound-action",
+        sound = "sweep-cue",
+        taskKind = "positioned-sound-motion",
+        panConversion = "converted-step",
+        values = { -117, 117, -39, 1 },
+      },
+    }),
+    sideBattler("solo-enemy", 1, 3, 9),
+    { sideBattler("solo-player", 0, 1, 7) }
+  )
+  local pans = {}
+  function helpers.audio.setEffectPan(pan)
+    pans[#pans + 1] = pan
+  end
+  player:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(pans, { -45 }, "an enemy attacker on a player defender mirrors the effect pan")
+  Assert.deepEqual(
+    helpers.log.spawnArgs[1].args.sourcePan,
+    { startPan = 117, endPan = -117, panStep = -39, interval = 1 },
+    "the sweep mirrors its endpoints and steps toward the end pan"
+  )
+  Assert.isTrue(player:status(handle) ~= "failed", "the conversions keep the occurrence running")
 end
 
 function T.positioned_sound_pan_follows_both_battler_sides()
@@ -1548,39 +1581,26 @@ function T.side_predicate_other_selectors_read_the_single_target_side()
   Assert.deepEqual(helpers.log.played, { "target-foe-cue" }, "a foe-side target takes the special branch")
 end
 
-function T.side_branches_fail_closed_on_ambiguous_or_missing_topology()
+-- The native run keeps one defender even across a spread: the side
+-- branches read that frozen defender and never a later recipient.
+function T.side_branches_read_the_frozen_defender_and_fail_without_topology()
   local spread = {
-    sideBattler("enemy-side-slot-1", 3, 2, 9),
-    sideBattler("enemy-side-slot-2", 5, 4, 10),
+    sideBattler("player-side-slot-2", 4, 2, 9),
+    sideBattler("enemy-side-slot-1", 3, 4, 10),
   }
-  local equalitySpread, equalitySpreadHandle = startWithSides(
+  local player, handle, helpers = startWithSides(
     programOf({
-      { op = "branch-on-side-equality", values = {}, branchTarget = 3, alternateTarget = 2 },
-      { op = "reset-blend-alpha" },
-      { op = "reset-blend-alpha" },
+      { op = "branch-on-side-equality", values = {}, branchTarget = 4, alternateTarget = 2 },
+      { op = "play-sound", sound = "cross-side-cue" },
+      { op = "skip-words", target = 5 },
+      { op = "play-sound", sound = "equal-side-cue" },
     }),
     sideBattler("player-side-slot-1", 2),
     spread
   )
-  equalitySpread:stepSourceTick({ tick = 1 })
-  Assert.equal(equalitySpread:status(equalitySpreadHandle), "failed", "equality never guesses across a spread")
-  Assert.equal(
-    equalitySpread:failure(equalitySpreadHandle).op,
-    "branch-on-side-equality",
-    "the spread failure names its branch"
-  )
-
-  local predicateSpread, predicateSpreadHandle = startWithSides(
-    programOf({
-      { op = "branch-on-side-predicate", values = { 1 }, branchTarget = 3, alternateTarget = 2 },
-      { op = "reset-blend-alpha" },
-      { op = "reset-blend-alpha" },
-    }),
-    sideBattler("player-side-slot-1", 2),
-    spread
-  )
-  predicateSpread:stepSourceTick({ tick = 1 })
-  Assert.equal(predicateSpread:status(predicateSpreadHandle), "failed", "target predicates never take the first foe")
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "waiting", "a spread branches on its frozen defender")
+  Assert.deepEqual(helpers.log.played, { "equal-side-cue" }, "the same-side defender takes the equal branch")
 
   local bare, bareHandle = startNew(programOf({
     { op = "branch-on-side-equality", values = {}, branchTarget = 2, alternateTarget = 2 },
@@ -1630,6 +1650,64 @@ function T.side_classes_follow_side_type_parity_without_slot_names()
   player:stepSourceTick({ tick = 1 })
   Assert.equal(player:status(handle), "waiting", "odd side types share the foe-side class without slot names")
   Assert.deepEqual(helpers.log.played, { "equal-side-cue" }, "the foe-side pair takes the equal branch")
+end
+
+-- Opcode 87 jumps while the occurrence attacker is still the fielded
+-- mon (BattleAnimScriptCmd_JumpIfAttackerActive): a pictured attacker
+-- takes the branch target, an unknown activation falls through, and a
+-- missing topology stays loud.
+local function startAttackerActive(program, attacker, pictured)
+  local helpers = collaborators()
+  local scene = {}
+  function scene.pictureState(_, activation)
+    if
+      type(activation) == "table"
+      and activation.combatant == attacker.combatant
+      and activation.activation == attacker.activation
+      and pictured
+    then
+      return {}
+    end
+    return nil
+  end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = scene,
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(sidePacket(attacker, {}), program))
+  return player, handle, helpers
+end
+
+local function attackerActiveProgram()
+  return programOf({
+    { op = "branch-on-battle-flag", values = { 2 }, branchTarget = 4, alternateTarget = 2 },
+    { op = "play-sound", sound = "left-cue" },
+    { op = "skip-words", target = 5 },
+    { op = "play-sound", sound = "active-cue" },
+  })
+end
+
+function T.attacker_active_branches_follow_the_fielded_attacker()
+  local attacker = sideBattler("player-side-slot-1", 2, 1, 7)
+  local present, presentHandle, presentHelpers = startAttackerActive(attackerActiveProgram(), attacker, true)
+  present:stepSourceTick({ tick = 1 })
+  Assert.equal(present:status(presentHandle), "waiting", "a pictured attacker keeps playing")
+  Assert.deepEqual(presentHelpers.log.played, { "active-cue" }, "the fielded attacker takes the branch target")
+
+  local gone, goneHandle, goneHelpers = startAttackerActive(attackerActiveProgram(), attacker, false)
+  gone:stepSourceTick({ tick = 1 })
+  Assert.equal(gone:status(goneHandle), "waiting", "a departed attacker keeps playing")
+  Assert.deepEqual(goneHelpers.log.played, { "left-cue" }, "the unknown activation falls through")
+
+  local bare, bareHandle = startNew(programOf({
+    { op = "branch-on-battle-flag", values = { 2 }, branchTarget = 2, alternateTarget = 2 },
+    { op = "reset-blend-alpha" },
+  }))
+  bare:stepSourceTick({ tick = 1 })
+  Assert.equal(bare:status(bareHandle), "failed", "attacker-active branches without topology stay loud")
 end
 
 -- The charge/strike dispatch behind opcode 13 (native ov07_0221D148 at

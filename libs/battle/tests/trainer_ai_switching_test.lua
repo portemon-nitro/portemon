@@ -200,4 +200,53 @@ function T.normalize_turns_holder_coverage_neutral()
   session:dispose()
 end
 
+-- A trainer that pivots mid-turn answers its switch-intent prompt with
+-- an offered reserve: the pivot constrains the live combatant to its
+-- switch fragments, so the ordinary attack scoring never answers.
+function T.trainer_pivot_answers_its_switch_intent_with_a_reserve()
+  local holder = F.testMon(11, 23, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "U_TURN" } })
+  local reserve = F.testMon(12, 24, "TOTODILE", 20, { ability = "TORRENT", moves = { "WATER_GUN" } })
+  local foe = F.testMon(41, 41, "CHIKORITA", 40, { ability = "OVERGROW", moves = { "GROWL" } })
+  local contracts = SessionFixture.sessionContracts()
+  local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
+  local scenario = F.trainerScenario(
+    pack,
+    { holder, reserve },
+    { foe },
+    { "U_TURN", "WATER_GUN", "GROWL" },
+    {
+      passes = { "ai_pass_0", "ai_pass_1" },
+    }
+  )
+  local session = F.waitingSession(contracts, scenario)
+  local opening = F.openRequest(session, "player")
+  local playerChoices = {}
+  for _, actor in ipairs(opening.actors) do
+    playerChoices[#playerChoices + 1] = SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(2))
+  end
+  local ok, err = session:submit(SessionFixture.replyFor(opening, playerChoices))
+  Assert.isTrue(ok, "the player opening is accepted")
+  Assert.isNil(err, "the accepted opening has no input error")
+  local trainerOpening = F.openRequest(session, "trainer:1")
+  local trainerReply = session:answerTrainer(trainerOpening)
+  local okTrainer, errTrainer = session:submit(trainerReply)
+  Assert.isTrue(okTrainer, "the trainer opening is accepted")
+  Assert.isNil(errTrainer, "the accepted trainer opening has no input error")
+  local frame = SessionFixture.driveUntilSettled(session)
+  Assert.equal(frame.status, "waiting", "the trainer pivot pauses for its switch intent")
+  local pivot = nil
+  for _, request in ipairs(frame.request.requests) do
+    if request.controller == "trainer:1" then
+      pivot = request
+    end
+  end
+  Assert.notNil(pivot, "the trainer pivot pauses for its switch intent")
+  local reply = session:answerTrainer(pivot)
+  Assert.equal(reply.choices[1].kind, "switch", "the pivot answers with a replacement")
+  local okPivot, errPivot = session:submit(reply)
+  Assert.isTrue(okPivot, "the pivot replacement is accepted")
+  Assert.isNil(errPivot, "the accepted pivot replacement has no input error")
+  session:dispose()
+end
+
 return { tests = T }

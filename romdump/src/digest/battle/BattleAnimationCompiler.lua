@@ -680,7 +680,7 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
       end
       offset = offset + 8
     elseif opcode == 23 then
-      instruction = { op = "stop-positioned-sound", values = { signed8(readWord(stream, key, offset)) } }
+      instruction = { op = "set-effect-pan", values = { signed8(readWord(stream, key, offset)) } }
       offset = offset + 4
     elseif opcode == 24 then
       local soundId = readWord(stream, key, offset) % 65536
@@ -688,6 +688,7 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
         op = "submit-sound-action",
         sound = resolveSound(key, soundId, sounds, start),
         taskKind = "positioned-sound-motion",
+        panConversion = "converted-step",
         values = {
           signed8(readWord(stream, key, offset + 4)),
           signed8(readWord(stream, key, offset + 8)),
@@ -722,11 +723,14 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
       }
       offset = offset + 12
     elseif opcode == 35 or opcode == 36 then
+      -- PanSweepSERaw keeps its pans; PanSweepSEConverted converts the
+      -- step like the endpoints (PanSweepSE derives it from them).
       local soundId = readWord(stream, key, offset) % 65536
       instruction = {
         op = "submit-sound-action",
         sound = resolveSound(key, soundId, sounds, start),
         taskKind = "positioned-sound-motion",
+        panConversion = opcode == 35 and "raw" or "converted",
         values = {
           signed8(readWord(stream, key, offset + 4)),
           signed8(readWord(stream, key, offset + 8)),

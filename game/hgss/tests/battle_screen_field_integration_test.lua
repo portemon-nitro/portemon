@@ -167,6 +167,9 @@ local function recordingAudio()
     audio.plays[#audio.plays + 1] = name
     return true
   end
+  function audio.setEffectPan(_, _pan)
+    return true
+  end
   function audio.playPanned(_, name)
     audio.plays[#audio.plays + 1] = name
     return true

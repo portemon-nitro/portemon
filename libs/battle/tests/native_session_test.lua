@@ -7488,6 +7488,111 @@ function T.sketch_replaces_its_slot_from_the_targets_last_executed_move()
   session:dispose()
 end
 
+-- Mimic copies the target's last executed move through the same ledger
+-- Sketch reads: the mimicked event names the copied move and the Mimic
+-- slot becomes a five-PP copy of it.
+function T.mimic_copies_the_targets_last_executed_move()
+  local contracts = SessionFixture.sessionContracts()
+  local content = actionContent()
+  local user = leveledCombatant(1, 11, "CHIKORITA", 20)
+  user.mon.moves = {
+    { move = "GROWL", pp = 40, ppUps = 0 },
+    { move = "MIMIC", pp = 10, ppUps = 0 },
+  }
+  local target = leveledCombatant(2, 23, "EEVEE", 20)
+  target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
+  withMoveFacts(scenario, {
+    GROWL = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 909, effect = 0 },
+    MIMIC = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 908, effect = 0 },
+  })
+  -- The target's move history is established before Mimic resolves.
+  scenario.moveFacts.TACKLE.priority = 1
+  local session = contracts.Battle.newSession(scenario, content)
+  local opening = SessionFixture.driveUntilSettled(session)
+  local alpha = requestFor(opening, "alpha")
+  local beta = requestFor(opening, "beta")
+  local acceptedAlpha, alphaErr = session:submit(SessionFixture.replyFor(alpha, {
+    SessionFixture.attackChoice(assert(alpha.actors[1]), 1, SessionFixture.positionTarget(2)),
+  }))
+  Assert.isTrue(acceptedAlpha, "Mimic is accepted")
+  Assert.isNil(alphaErr, "Mimic carries no selection error")
+  local acceptedBeta, betaErr = session:submit(SessionFixture.replyFor(beta, {
+    SessionFixture.attackChoice(assert(beta.actors[1]), 0, SessionFixture.positionTarget(1)),
+  }))
+  Assert.isTrue(acceptedBeta, "the target move is accepted")
+  Assert.isNil(betaErr, "the target move carries no selection error")
+  local _, events = advanceCollecting(session, 64)
+  local mimicked = false
+  for _, event in ipairs(events) do
+    if event.kind == "mimicked" then
+      local payload = event.payload --[[@as table<string, unknown>]]
+      mimicked = payload.copied == "TACKLE"
+    end
+  end
+  local learnedSlot = session:capture().combatants[1].mon.moves[2]
+  Assert.isTrue(mimicked, "Mimic presents the copied target move")
+  Assert.equal(learnedSlot.move, "TACKLE", "Mimic replaces the selected Mimic slot")
+  Assert.equal(learnedSlot.pp, 5, "Mimic caps the replaced slot at five PP")
+  session:dispose()
+end
+
+
+-- Forced departures mark their execution moment first: Roar admits its
+-- move animation through move-used then announces the force-foe-out
+-- switch intent, and the wild battle ends with the foe's flight.
+function T.roar_marks_its_execution_before_forcing_the_foe_out()
+  local contracts = SessionFixture.sessionContracts()
+  local content = actionContent()
+  local user = leveledCombatant(1, 11, "CHIKORITA", 20)
+  user.mon.moves = { { move = "ROAR", pp = 20, ppUps = 0 } }
+  local target = leveledCombatant(2, 23, "EEVEE", 5)
+  target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
+  withMoveFacts(scenario, {
+    ROAR = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 46, effect = 28 },
+  })
+  local session = contracts.Battle.newSession(scenario, content)
+  local opening = SessionFixture.driveUntilSettled(session)
+  local alpha = requestFor(opening, "alpha")
+  local beta = requestFor(opening, "beta")
+  Assert.isTrue(
+    session:submit(SessionFixture.replyFor(alpha, {
+      SessionFixture.attackChoice(assert(alpha.actors[1]), 0, SessionFixture.positionTarget(2)),
+    })),
+    "Roar is accepted"
+  )
+  Assert.isTrue(
+    session:submit(SessionFixture.replyFor(beta, {
+      SessionFixture.attackChoice(assert(beta.actors[1]), 0, SessionFixture.positionTarget(1)),
+    })),
+    "the foe strike is accepted"
+  )
+  local final, events = advanceCollecting(session, 64)
+  local used, intent = nil, nil
+  for _, event in ipairs(events) do
+    if event.kind == "move-used" and event.cause.key == "ROAR" then
+      used = event
+    end
+    if event.kind == "switch-intent" and event.cause.key == "ROAR" then
+      intent = event
+    end
+  end
+  Assert.notNil(used, "Roar marks its execution moment for the animation")
+  local execution = used ~= nil and used.presentation ~= nil and used.presentation.execution or nil
+  Assert.equal(
+    type(execution) == "table" and execution.executedMove,
+    "ROAR",
+    "the moment names the executed Roar"
+  )
+  Assert.notNil(intent, "Roar announces its forced departure")
+  Assert.equal(intent ~= nil and intent.payload.mode, "force-foe-out", "the intent carries the force-foe-out mode")
+  Assert.equal(final.status, "ended", "the wild battle ends on the forced flight")
+  Assert.equal(session:capture().outcome.kind, "escaped", "the forced flight escapes")
+  Assert.equal(session:capture().outcome.fledSide, "foe", "the foe's flight names its side")
+  session:dispose()
+end
+
 ---@param alpha table[] owning-side combatant seeds in battle order
 ---@param beta table[] opposing-side combatant seeds in battle order
 ---@return table detached native doubles setup record for the scope probes

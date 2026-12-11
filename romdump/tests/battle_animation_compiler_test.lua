@@ -43,10 +43,15 @@ end
 function T.dispatch_labels_cover_the_native_table_without_the_guard_overrun()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   Assert.equal(Sources.DISPATCH_EXTENT_BYTES, 0x160, "pinned table byte extent stays explicit")
-  Assert.equal(Sources.handlerCount(), 88, "all native table entries have labels")
+  local count = Sources.handlerCount()
+  Assert.equal(count * 4, Sources.DISPATCH_EXTENT_BYTES, "every table entry is one handler pointer")
+  for index = 0, count - 1 do
+    local label = Sources.handlerLabel(index)
+    Assert.isTrue(type(label) == "string" and label ~= "", "dispatch word " .. index .. " names its handler")
+  end
   Assert.equal(Sources.handlerLabel(0), "ov07_0221C6EC", "first pointer matches the source table")
-  Assert.equal(Sources.handlerLabel(87), "ov07_0221D23C", "last pointer matches the source table")
-  Assert.isNil(Sources.handlerLabel(88), "the source guard does not invent a table entry")
+  Assert.equal(Sources.handlerLabel(count - 1), "ov07_0221D23C", "last pointer matches the source table")
+  Assert.isNil(Sources.handlerLabel(count), "the source guard does not invent a table entry")
 end
 
 function T.callback_count_controls_cursor_and_resolves_to_semantic_identity()
@@ -491,8 +496,8 @@ function T.battler_blend_alpha_callback_normalizes_its_sprite_and_timing_inputs(
       startCoefficientA = 2,
       targetCoefficientA = 10,
       startCoefficientB = 4,
-      targetCoefficientB = 12,
-      durationTicks = 6,
+      targetCoefficientB = 6,
+      durationTicks = 12,
     },
   })
   local program = assert(compiler().compile({
@@ -893,48 +898,68 @@ function T.picture_rotation_callback_normalizes_target_and_rotation_fields()
   })
 end
 
-function T.paired_picture_interpolation_callback_lowers_source_context_and_motion_fields()
+function T.selector_73_lowers_the_vertical_emitter_path_with_zero_filled_words()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local plan, reason =
-    Sources.resolveSourceSelection("battle-animation-callback", { 73, 6, 6, 2, 1, 0xFFFE, 0x0003, 0x00040005 })
+    Sources.resolveSourceSelection("battle-animation-callback", { 73, 6, 6, 0, 1, 0x10012, 0xFFFE, 0x00040005 })
   Assert.isNil(reason)
   Assert.deepEqual(plan, {
-    callback = "pokemon-picture-paired-position-interpolation-target",
-    taskKind = "pokemon-picture-paired-position-interpolation",
-    context = "pokemon-picture",
-    battlerTarget = "target",
+    callback = "battle-particle-emitter-battler-vertical-path",
+    taskKind = "battle-particle-emitter-battler-vertical-path",
+    context = "battle-particle-emitter",
     parameters = {
-      spriteContextSlot = 6,
-      reverseEndpoints = true,
-      endpointX = -2,
-      endpointY = 3,
-      initialSteps = 4,
-      stepIntervalTicks = 5,
+      emitterSlot = 6,
+      battler = "attacker",
+      highPosition = "end",
+      durationTicks = 0x12,
+      delayTicks = -2,
+      startFrame = 4,
+      endFrame = 5,
     },
   })
 
   local program, compileReason = compiler().compile({
-    key = "paired-picture-interpolation",
-    stream = table.concat({ u32(45), u32(73), u32(6), u32(6), u32(2), u32(1), u32(0xFFFE), u32(3), u32(0x00040005) }),
+    key = "vertical-emitter-path",
+    stream = table.concat({
+      u32(45),
+      u32(73),
+      u32(6),
+      u32(6),
+      u32(0),
+      u32(1),
+      u32(0x10012),
+      u32(0xFFFE),
+      u32(0x00040005),
+    }),
     resolveSourceInput = function(role, operands)
       return Sources.resolveSourceSelection(role, operands)
     end,
   })
   Assert.isNil(compileReason)
-  Assert.equal(program.instructions[1].callback, "pokemon-picture-paired-position-interpolation-target")
+  Assert.equal(program.instructions[1].callback, "battle-particle-emitter-battler-vertical-path")
   Assert.deepEqual(program.instructions[1].parameters, plan.parameters)
   Assert.isNil(program.instructions[1].selector, "native callback selector remains source-only")
 
-  local fiveArgumentPlan =
-    assert(Sources.resolveSourceSelection("battle-animation-callback", { 73, 5, 0, 1, 0, 10, 4 }))
-  Assert.deepEqual(fiveArgumentPlan.parameters, {
-    spriteContextSlot = 0,
-    reverseEndpoints = false,
-    endpointX = 10,
-    endpointY = 4,
-    initialSteps = 0,
-    stepIntervalTicks = 0,
-  }, "the native callback frame zero-fills omitted context words")
+  -- FLY's five-word frame: the zero-filled frame word opens the window.
+  local fly = assert(Sources.resolveSourceSelection("battle-animation-callback", { 73, 5, 0, 1, 0, 10, 4 }))
+  Assert.deepEqual(fly.parameters, {
+    emitterSlot = 0,
+    battler = "target",
+    highPosition = "start",
+    durationTicks = 10,
+    delayTicks = 4,
+    startFrame = 0,
+    endFrame = 255,
+  }, "the native callback frame zero-fills omitted words")
+
+  local invalidSlot, slotReason =
+    Sources.resolveSourceSelection("battle-animation-callback", { 73, 5, 16, 1, 0, 10, 4 })
+  Assert.isNil(invalidSlot)
+  Assert.isTrue(slotReason:find("emitter table", 1, true) ~= nil)
+  local zeroDuration, durationReason =
+    Sources.resolveSourceSelection("battle-animation-callback", { 73, 5, 0, 1, 0, 0x10000, 4 })
+  Assert.isNil(zeroDuration)
+  Assert.isTrue(durationReason:find("positive duration", 1, true) ~= nil)
 end
 
 function T.randomized_picture_motion_selects_the_source_attacker_or_target()
@@ -1275,14 +1300,18 @@ function T.picture_sinusoidal_callback_maps_each_source_battler_mode()
     Assert.equal(plan.context, "pokemon-picture")
     Assert.equal(plan.battlerTarget, case.target)
     Assert.deepEqual(plan.parameters, {
-      oscillationCycles = 7,
-      durationTicks = 10,
+      orbitCount = 7,
+      orbitTicks = 10,
     })
     Assert.isNil(plan.selector, "native selector stays out of semantic callback plan")
   end
   local invalid, reason = Sources.resolveSourceSelection("battle-animation-callback", { 10, 3, 7, 10, 3 })
   Assert.isNil(invalid, "initializer asserts outside its four source modes")
   Assert.isTrue(reason:find("assert", 1, true) ~= nil, "assert path is diagnosed explicitly")
+  Assert.isNil(
+    Sources.resolveSourceSelection("battle-animation-callback", { 10, 2, 7, 10 }),
+    "the role word is required"
+  )
 end
 
 function T.picture_position_path_callback_normalizes_every_source_mask_branch()
@@ -1659,14 +1688,14 @@ function T.sound_action_records_lower_to_typed_audio_tasks()
     u32(54),
   })
   local program = assert(compiler().compile({ key = "audio-action-records", stream = stream }))
-  Assert.equal(program.instructions[1].op, "stop-positioned-sound", "opcode 23 updates the positioned sound")
+  Assert.equal(program.instructions[1].op, "set-effect-pan", "opcode 23 pans every effect player")
   Assert.deepEqual(program.instructions[1].values, { -2 }, "position selector narrows as signed byte")
   local expected = {
-    { taskKind = "positioned-sound-motion", values = { -1, 2, 3, 1 } },
+    { taskKind = "positioned-sound-motion", values = { -1, 2, 3, 1 }, panConversion = "converted-step" },
     { taskKind = "repeated-sound-playback", values = { -2, 5, 6 } },
     { taskKind = "delayed-sound-playback", values = { -3, 7 } },
-    { taskKind = "positioned-sound-motion", values = { -4, -5, -6, 8 } },
-    { taskKind = "positioned-sound-motion", values = { -7, -8, -9, 9 } },
+    { taskKind = "positioned-sound-motion", values = { -4, -5, -6, 8 }, panConversion = "raw" },
+    { taskKind = "positioned-sound-motion", values = { -7, -8, -9, 9 }, panConversion = "converted" },
   }
   for index, expectation in ipairs(expected) do
     local instruction = program.instructions[index + 1]
@@ -1674,6 +1703,7 @@ function T.sound_action_records_lower_to_typed_audio_tasks()
     Assert.equal(instruction.sound, sound, "source sound resolves through the normalized sequence catalog")
     Assert.equal(instruction.taskKind, expectation.taskKind, "callback behavior has a semantic task kind")
     Assert.deepEqual(instruction.values, expectation.values, "record parameters preserve source conversions")
+    Assert.equal(instruction.panConversion, expectation.panConversion, "pan sweeps keep their native conversion")
   end
   Assert.equal(program.instructions[7].op, "noop", "all action records preserve their full cursor layout")
   Assert.deepEqual(
@@ -2339,19 +2369,18 @@ function T.configured_sprite_dispatch_lowers_resources_task_context_and_script_p
   )
 end
 
-function T.selector_53_lowers_both_picture_scale_interpolation_phases()
+function T.selector_53_lowers_both_shake_and_scale_phases()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local plan = assert(Sources.resolveBattleAnimationCallback({ 53, 5, 0xfffffff8, 7, 9, 3, 11 }))
   Assert.equal(plan.callback, "pokemon-picture-two-phase-scale-transition")
   Assert.equal(plan.taskKind, "pokemon-picture-two-phase-scale-transition")
   Assert.equal(plan.context, "pokemon-picture")
   Assert.deepEqual(plan.parameters, {
-    firstEndpoint = -8,
+    firstScale = -8,
+    secondScale = 7,
     firstDurationTicks = 9,
-    phaseDelayTicks = 11,
-    secondEndpointX = -8,
-    secondEndpointY = 7,
     secondDurationTicks = 3,
+    phaseDelayTicks = 11,
   })
 
   local program = assert(compiler().compile({
@@ -2416,7 +2445,7 @@ function T.selector_35_lowers_picture_relative_managed_sprite_scale_cycles()
   Assert.isTrue(reason:find("sprite context slot", 1, true) ~= nil)
 end
 
-function T.selector_77_lowers_closed_picture_target_and_position_basis()
+function T.selector_77_lowers_closed_picture_target_and_slide_direction()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local operands = { 77, 3, 1, 4, 0x1234001e }
   local plan = assert(Sources.resolveBattleAnimationCallback(operands))
@@ -2425,9 +2454,12 @@ function T.selector_77_lowers_closed_picture_target_and_position_basis()
   Assert.equal(plan.context, "pokemon-picture")
   Assert.deepEqual(plan.parameters, {
     pictureTarget = "attacker-related-position-when-paired",
-    positionBasis = "selected-picture-origin",
+    direction = "home",
     durationTicks = 30,
   })
+  operands[3] = 0
+  Assert.equal(assert(Sources.resolveBattleAnimationCallback(operands)).parameters.direction, "offscreen")
+  operands[3] = 1
 
   local program = assert(compiler().compile({
     key = "selector-77-selected-position",
@@ -2660,20 +2692,20 @@ function T.selector_36_maps_source_position_mask_and_transition_modes()
   Assert.isTrue(reason:find("five source operands", 1, true) ~= nil)
 end
 
-function T.selector_72_lowers_managed_sprite_sinusoidal_motion_and_context_slots()
+function T.selector_72_lowers_emitter_sine_motion_around_a_battler()
   local Sources = require("romdump.src.config.BattleAnimationSources")
-  local operands = { 72, 10, 2, 15, 75, 45, 135, 4, 6, 3, 0, 5 }
+  local operands = { 72, 10, 2, 15, 75, 0xFFFFFFA6, 135, 4, 6, 3, 1, 5 }
   local plan = assert(Sources.resolveBattleAnimationCallback(operands))
-  Assert.equal(plan.callback, "battle-sprite-sinusoidal-position-animation")
-  Assert.equal(plan.taskKind, "battle-sprite-sinusoidal-position-animation")
-  Assert.equal(plan.context, "battle-sprite")
+  Assert.equal(plan.callback, "battle-particle-emitter-battler-sine-motion")
+  Assert.equal(plan.taskKind, "battle-particle-emitter-battler-sine-motion")
+  Assert.equal(plan.context, "battle-particle-emitter")
   Assert.deepEqual(plan.parameters, {
-    spriteContextSlot = 2,
-    callbackContextSlot = 5,
-    positionSource = "first-active-position",
+    emitterSlot = 2,
+    particleSystemSlot = 5,
+    battler = "target",
     horizontalStartAngleDegrees = 15,
     horizontalEndAngleDegrees = 75,
-    verticalStartAngleDegrees = 45,
+    verticalStartAngleDegrees = -90,
     verticalEndAngleDegrees = 135,
     horizontalAmplitude = 4,
     verticalAmplitude = 6,
@@ -2681,7 +2713,7 @@ function T.selector_72_lowers_managed_sprite_sinusoidal_motion_and_context_slots
   })
 
   local program = assert(compiler().compile({
-    key = "selector-72-sinusoidal-sprite-motion",
+    key = "selector-72-emitter-sine-motion",
     stream = table.concat({
       u32(45),
       u32(72),
@@ -2689,12 +2721,12 @@ function T.selector_72_lowers_managed_sprite_sinusoidal_motion_and_context_slots
       u32(2),
       u32(15),
       u32(75),
-      u32(45),
+      u32(0xFFFFFFA6),
       u32(135),
       u32(4),
       u32(6),
       u32(3),
-      u32(0),
+      u32(1),
       u32(5),
       u32(54),
     }),
@@ -2708,27 +2740,29 @@ function T.selector_72_lowers_managed_sprite_sinusoidal_motion_and_context_slots
   Assert.isNil(program.instructions[1].sourceSelections)
   Assert.equal(program.instructions[2].op, "noop", "all ten callback words preserve the next cursor")
 
-  operands[3] = 71
-  local invalidSpriteSlot, spriteReason = Sources.resolveBattleAnimationCallback(operands)
-  Assert.isNil(invalidSpriteSlot)
-  Assert.isTrue(spriteReason:find("sprite context table", 1, true) ~= nil)
+  operands[11] = 0
+  Assert.equal(assert(Sources.resolveBattleAnimationCallback(operands)).parameters.battler, "attacker")
+  operands[3] = 16
+  local invalidEmitter, emitterReason = Sources.resolveBattleAnimationCallback(operands)
+  Assert.isNil(invalidEmitter)
+  Assert.isTrue(emitterReason:find("emitter table", 1, true) ~= nil)
   operands[3] = 2
-  operands[12] = 71
-  local invalidCallbackSlot, callbackReason = Sources.resolveBattleAnimationCallback(operands)
-  Assert.isNil(invalidCallbackSlot)
-  Assert.isTrue(callbackReason:find("callback context table", 1, true) ~= nil)
-
+  operands[12] = 16
+  local invalidSystem, systemReason = Sources.resolveBattleAnimationCallback(operands)
+  Assert.isNil(invalidSystem)
+  Assert.isTrue(systemReason:find("particle system table", 1, true) ~= nil)
   operands[12] = 5
-  operands[11] = 1
-  local secondPosition = assert(Sources.resolveBattleAnimationCallback(operands))
-  Assert.equal(secondPosition.parameters.positionSource, "second-active-position")
+  operands[10] = 0
+  local zeroDuration, durationReason = Sources.resolveBattleAnimationCallback(operands)
+  Assert.isNil(zeroDuration)
+  Assert.isTrue(durationReason:find("positive duration", 1, true) ~= nil)
 end
 
-function T.selector_75_lowers_registered_sprite_priority_and_appearance_context()
+function T.selector_75_lowers_the_battler_sprite_stepwise_drop()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local plan = assert(Sources.resolveBattleAnimationCallback({ 75, 7, 2, 12, 2, 20, 3, 1, 1 }))
-  Assert.equal(plan.callback, "battle-sprite-priority-appearance-transition")
-  Assert.equal(plan.taskKind, "battle-sprite-priority-appearance-transition")
+  Assert.equal(plan.callback, "battle-sprite-stepwise-drop")
+  Assert.equal(plan.taskKind, "battle-sprite-stepwise-drop")
   Assert.equal(plan.context, "battle-display")
   Assert.deepEqual(plan.parameters, {
     spriteContextSlot = 2,
@@ -2736,14 +2770,14 @@ function T.selector_75_lowers_registered_sprite_priority_and_appearance_context(
     spritePriority = "back",
     baseDrawPriorityEnabled = true,
     baseDrawPriority = 20,
-    drawPriorityBattler = "target",
+    drawPriorityBattler = "defender",
     drawPriorityPattern = "reversed",
     hideWhenNotDoubleBattle = true,
-    appearanceMotionEnabled = true,
-    appearanceBlendProfile = "alternate",
+    stepwiseDrop = true,
+    dropWindow = "enemy-side",
   })
   local program = assert(compiler().compile({
-    key = "selector-75-registered-sprite-appearance",
+    key = "selector-75-battler-sprite-drop",
     stream = table.concat({
       u32(45),
       u32(75),
@@ -2766,7 +2800,7 @@ function T.selector_75_lowers_registered_sprite_priority_and_appearance_context(
   Assert.deepEqual(program.instructions[1].parameters, plan.parameters)
   Assert.equal(program.instructions[2].op, "noop", "the seven callback words preserve the next cursor")
 
-  local battlerByMode = { "attacker", "target", "attacker", "target" }
+  local battlerByMode = { "attacker", "defender", "attacker", "defender" }
   local patternByMode = { "standard", "standard", "reversed", "reversed" }
   for mode = 0, 3 do
     local modePlan = assert(Sources.resolveBattleAnimationCallback({ 75, 7, 0, 0, 0xFF, 20, mode, 0, 0 }))
@@ -2779,7 +2813,13 @@ function T.selector_75_lowers_registered_sprite_priority_and_appearance_context(
   Assert.equal(noDrawPriority.parameters.drawPriorityPattern, "unchanged")
   local invalidSprite, reason = Sources.resolveBattleAnimationCallback({ 75, 7, 5, 0, 0, 0, 0, 0, 0 })
   Assert.isNil(invalidSprite, "the source asserts for a sprite registry slot outside 0–4")
-  Assert.isTrue(reason:find("outside the source table", 1, true) ~= nil)
+  Assert.isTrue(reason:find("outside the source battler sprite table", 1, true) ~= nil)
+  -- Dark Pulse's five-word call: CallFunc zero-fills the stepwise and
+  -- window words, so the copy only draws for the duration.
+  local fiveWords = assert(Sources.resolveBattleAnimationCallback({ 75, 5, 0, 30, 3, 0, 0 }))
+  Assert.equal(fiveWords.parameters.spritePriority, "middle")
+  Assert.isFalse(fiveWords.parameters.stepwiseDrop)
+  Assert.equal(fiveWords.parameters.dropWindow, "player-side")
 end
 
 function T.selector_42_lowers_source_selected_cyclic_picture_position_transitions()

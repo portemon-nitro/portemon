@@ -1429,6 +1429,7 @@ local function indexCostLinks(launch, fresh)
   for _, event in ipairs(fresh) do
     local presentation = type(event.presentation) == "table" and event.presentation or nil
     local links = {} ---@type table<integer, unknown>
+    local follows = false
     if type(presentation) == "table" then
       local execution = presentation.execution --[[@as table<string, unknown>?]]
       if type(execution) == "table" and type(execution.costEventSequence) == "number" then
@@ -1445,6 +1446,7 @@ local function indexCostLinks(launch, fresh)
         links[
           operation.ownerEventSequence --[[@as integer]]
         ] = event.sequence
+        follows = true
       end
       if
         type(operation) == "table"
@@ -1465,7 +1467,11 @@ local function indexCostLinks(launch, fresh)
       if owner == nil or costEvent == nil then
         error("cost link " .. tostring(ownerSequence) .. " for launch " .. launch .. " names a missing event", 0)
       end
-      if cost >= ownerSequence then
+      -- Owner-linked health costs (Ghost Curse) follow their use; every
+      -- other cost precedes the event it pays for.
+      if follows and cost <= ownerSequence then
+        error("cost link " .. tostring(ownerSequence) .. " for launch " .. launch .. " precedes its owner", 0)
+      elseif not follows and cost >= ownerSequence then
         error("cost link " .. tostring(ownerSequence) .. " for launch " .. launch .. " guesses a future cost event", 0)
       end
       if owner.actionId ~= costEvent.actionId then
@@ -1544,6 +1550,73 @@ local function snapshotSourceBindings(self, packet)
   return snapshot
 end
 
+-- Freezes each topology binding's native picture anchor beside its slot:
+-- POKEPIC_Y at the settled slot row (the row plus the species picture
+-- height) and POKEPIC_SHADOW_H, the facts native callbacks read to place
+-- effect layers over a battler. Bindings whose event-time record names no
+-- portrait stay unanchored.
+---@param self BattleTimeline
+---@param packet table<string, unknown> delivery carrying event-time views
+---@param slots table<integer, table<string, number>> published native slot rows
+---@param request table<string, unknown> frozen request under anchoring
+local function anchorTopology(self, packet, slots, request)
+  local appearanceOf = self._faintAppearance
+  local playback = request.playback --[[@as table<string, unknown>?]]
+  local topology = type(playback) == "table" and playback.topology or nil
+  if appearanceOf == nil or type(topology) ~= "table" then
+    return
+  end
+  local function recordOf(binding)
+    for _, name in ipairs({ "eventTime", "before", "after" }) do
+      local view = packet[name]
+      if type(view) == "table" then
+        for _, group in ipairs({ view.own, view.foes }) do
+          if type(group) == "table" then
+            for _, record in ipairs(group) do
+              if
+                type(record) == "table"
+                and record.combatant == binding.combatant
+                and record.activation == binding.activation
+              then
+                return record
+              end
+            end
+          end
+        end
+      end
+    end
+    return nil
+  end
+  local function anchor(binding)
+    if type(binding) ~= "table" or binding.pictureY ~= nil then
+      return
+    end
+    local record = recordOf(binding)
+    local appearance = record ~= nil and appearanceOf(record) or nil
+    if appearance == nil then
+      return
+    end
+    for _, row in ipairs(slots) do
+      if row.sideType == binding.sideType then
+        binding.pictureY = row.settledY + appearance.height
+        binding.shadowHeight = appearance.shadowHeight
+        return
+      end
+    end
+  end
+  anchor(topology.attacker)
+  anchor(topology.defender)
+  anchor(topology.attackerPartner)
+  anchor(topology.defenderPartner)
+  for _, list in ipairs({ topology.targets, topology.sourceBattlers }) do
+    if type(list) == "table" then
+      for _, binding in ipairs(list) do
+        anchor(binding)
+      end
+    end
+  end
+end
+
 -- Selects the frozen requests for every fresh event exactly once and
 -- records each in the per-launch ledger, including omissions. The
 -- selector runs once per event; redelivery replays identical content
@@ -1583,6 +1656,7 @@ local function prepassRequests(self, packet, fresh)
     end
     local requests = selected --[[@as table<integer, table<string, unknown>>]]
     for _, request in ipairs(requests) do
+      anchorTopology(self, envelope, slots, request)
       ledgerRecord(self, request, event.kind --[[@as string]])
     end
     if type(event.sequence) == "number" and type(event.kind) == "string" then
@@ -1654,9 +1728,13 @@ end
 
 -- Whether the use announcement owns its action's visual: an attack
 -- announcement alone never proves a source animation call, so a use
--- event sharing its action with a hit event in the same batch only
--- narrates while the hit drains the visual. A use with no hit in the
--- batch is a no-strike execution and drains its own selected call.
+-- event sharing its action with a hit event playing the same executed
+-- move in the same batch only narrates while the hit drains the
+-- visual. A use with no hit in the batch is a no-strike execution
+-- and drains its own selected call, as is a use whose executed move
+-- differs from every hit sibling's: a calling move's own gesture and
+-- its drawn strike are distinct source calls sharing one action, so
+-- the gesture drains its own cue while the drawn hit keeps its own.
 -- Uses whose hit lands in a later batch can still double-play; that
 -- needs producer execution moments to close.
 -- Queues one native-effect cue per admitted frozen request of the
@@ -1675,19 +1753,33 @@ end
 ---@param fresh table<integer, table<string, unknown>>? fresh batch behind the use/hit rule, nil outside batch translation
 local function enqueueNativeEffect(self, event, packet, fresh)
   ---@param batch table<integer, table<string, unknown>> fresh events in sequence order
-  ---@return table<string, boolean> actions owning at least one hit event in this batch
-  local function batchHitActions(batch)
-    local hits = {} ---@type table<string, boolean>
+  ---@return table<string, table<string, boolean>> executed moves behind each action's hit events in this batch;
+  --- an empty-string member marks a hit whose executed move is unknown, which keeps owning its action's uses
+  local function batchHitEffects(batch)
+    local effects = {} ---@type table<string, table<string, boolean>>
     for _, batchEvent in ipairs(batch) do
       if batchEvent.kind == "struck" then
         local action = batchEvent.actionId
         if type(action) ~= "number" and type(action) ~= "string" then
           action = batchEvent.sequence
         end
-        hits[tostring(action)] = true
+        local key = tostring(action)
+        local entry = effects[key]
+        if entry == nil then
+          entry = {}
+          effects[key] = entry
+        end
+        local presentation = batchEvent.presentation --[[@as table<string, unknown>?]]
+        local execution = type(presentation) == "table" and presentation.execution or nil
+        local executed = type(execution) == "table" and execution.executedMove or nil
+        if type(executed) == "string" then
+          entry[executed] = true
+        else
+          entry[""] = true
+        end
       end
     end
-    return hits
+    return effects
   end
   -- Without an animation collaborator the screen presents the
   -- established generic cue vocabulary: narration and health
@@ -1703,19 +1795,29 @@ local function enqueueNativeEffect(self, event, packet, fresh)
         tostring(event.sequence) .. "\0" .. event.kind --[[@as string]]
       ]
     or nil
-  local hits = fresh ~= nil and batchHitActions(fresh) or nil
+  local hitEffects = fresh ~= nil and batchHitEffects(fresh) or nil
   if requests == nil then
     return
   end
   for _, request in ipairs(requests) do
     if request.disposition == "admit" then
       local drains = true
-      if event.kind == "move-used" and hits ~= nil then
+      if event.kind == "move-used" and hitEffects ~= nil then
         local action = event.actionId
         if type(action) ~= "number" and type(action) ~= "string" then
           action = event.sequence
         end
-        drains = hits[tostring(action)] ~= true
+        local entry = hitEffects[tostring(action)]
+        if entry ~= nil then
+          local presentation = event.presentation --[[@as table<string, unknown>?]]
+          local execution = type(presentation) == "table" and presentation.execution or nil
+          local executed = type(execution) == "table" and execution.executedMove or nil
+          if type(executed) == "string" and entry[""] ~= true then
+            drains = entry[executed] ~= true
+          else
+            drains = false
+          end
+        end
       end
       -- One source call drains one cue: admitted siblings sharing
       -- the action, kind, selected-call ordinal, and catalog key are
@@ -3701,15 +3803,27 @@ local function translateStatusGate(self, event)
   end
   local address = target ~= nil and self._addressing[target] or "own"
   local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-  local outcome = payload.outcome == "woke" and "woke" or payload.outcome == "thawed" and "thawed" or nil
-  local condition = payload.key == "sleep" and "asleep" or payload.key
-  local route = outcome or (condition == "paralysis" and "paralysis" or condition == "freeze" and "freeze" or "asleep")
-  local key = "battle/narration/status-gate/" .. tostring(route) .. "/" .. side
   assert(type(target) == "number", "status gate narration names its battler")
-  local name = combatName(self, target)
+  local outcome = payload.outcome == "woke" and "woke" or payload.outcome == "thawed" and "thawed" or nil
+  local condition = payload.key
+  local routes = { sleep = "asleep", paralysis = "paralysis", freeze = "freeze", confusion = "confused" }
+  local route = outcome or routes[condition]
+  local substitutions = { combatName(self, target) }
+  if outcome == nil and condition == "infatuation" then
+    -- subscript_0107_Infatuated names the lover (TAG_NICKNAME_NICKNAME).
+    local lover = payload.lover --[[@as integer]]
+    local loverAddress = self._addressing[lover]
+    route = "infatuated/" .. side
+    side = loverAddress == "wild" and "wild" or loverAddress == "foe" and "foe" or "own"
+    substitutions[2] = combatName(self, lover)
+  end
+  if route == nil then
+    error("unrepresentable status gate: " .. tostring(condition), 0)
+  end
+  local key = "battle/narration/status-gate/" .. tostring(route) .. "/" .. side
   -- The gate lines print with WaitButtonABTime 30 (subscript_0020 and
   -- its freeze, paralysis, and confusion siblings).
-  enqueueMessage(self, messageText(self, key, { name }), false, 30, true)
+  enqueueMessage(self, messageText(self, key, substitutions), false, 30, true)
   -- Waking and thawing clear the major badge on the same beat retail
   -- SetHealthbarStatus does; blocked gates keep the badge, so syncing
   -- to the event-time checkpoint covers both without guessing.
@@ -3769,7 +3883,9 @@ end
 
 local function translateMultiHit(self, event)
   local hits = (event.payload --[[@as table<string, unknown>]]).hits
-  assert(type(hits) == "number" and hits > 1 and hits % 1 == 0, "multi-hit summary carries connected hit count")
+  -- Interrupted multi-strike sequences report one connected hit;
+  -- the summary narrates that single landing like any longer chain.
+  assert(type(hits) == "number" and hits > 0 and hits % 1 == 0, "multi-hit summary carries connected hit count")
   enqueueMessage(self, messageText(self, "battle/narration/multi-hit", { tostring(hits) }), false, 30, true)
 end
 
@@ -3858,21 +3974,44 @@ end
 local function translateTick(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
   local target = payload.combatant
-  if type(target) == "number" then
+  if type(target) ~= "number" then
+    error("unrepresentable residual tick " .. tostring(payload.key) .. ": it names no combatant to narrate", 0)
+  end
+  target = target --[[@as integer]]
+  local substitutions = { combatName(self, target) }
+  local key = nil
+  local weatherMoves = { hail = "HAIL", sandstorm = "SANDSTORM" }
+  if payload.key == "liquid-ooze" then
+    -- subscript_0069_LeechSeed prints the sideless Liquid Ooze line.
+    key = "battle/narration/residual/liquid-ooze"
+    substitutions = {}
+  elseif payload.key == "confusion" then
+    -- subscript_0039_HurtSelfInConfusion: the sideless self-hit line
+    -- follows the confused gate's own line and animation.
+    key = "battle/narration/confusion-hurt"
+    substitutions = {}
+  elseif weatherMoves[payload.key] ~= nil then
+    -- subscript_0104_WeatherContinue msg 285: buffer 0 names the weather
+    -- move, buffer 1 the buffeted battler.
     local address = self._addressing[target]
     local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-    local key = "battle/narration/residual/" .. tostring(payload.key) .. "/" .. side
-    enqueueMessage(
-      self,
-      messageText(self, key, {
-        combatName(self, target --[[@as integer]]),
-      }),
-      false,
-      30,
-      true
-    )
-    enqueueCheckpointHealth(self, target --[[@as integer]], event)
+    key = "battle/narration/residual/weather/" .. side
+    substitutions = { moveName(self, target, weatherMoves[payload.key]), combatName(self, target) }
+  else
+    local address = self._addressing[target]
+    local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+    key = "battle/narration/residual/" .. tostring(payload.key) .. "/" .. side
+    if payload.key == "bind" then
+      -- subscript_0059_Bind names the binding move (msg_0197_00262).
+      local presentation = event.presentation --[[@as table<string, unknown>?]]
+      local operation = type(presentation) == "table" and presentation.operation or nil
+      local bindingMove = type(operation) == "table" and operation.bindingMove or nil
+      assert(type(bindingMove) == "string", "binding residuals carry their binding move")
+      substitutions[2] = moveName(self, target, bindingMove --[[@as string]])
+    end
   end
+  enqueueMessage(self, messageText(self, key, substitutions), false, 30, true)
+  enqueueCheckpointHealth(self, target, event)
 end
 
 -- subscript_0063_Recoil_1_4: the attacker's bar moves, then its line holds.
@@ -3924,27 +4063,26 @@ end
 local translateLeveled = translateHealed
 local translateLearn = moveOutcome("battle/narration/learn-move", "combatant", "move")
 local translateDeclined = moveOutcome("battle/narration/did-not-learn", "combatant", "move")
-local function translateSketched(self, event)
+-- subscript_0080_Sketch and subscript_0067_Mimic name the user and the
+-- copied move after the move animation (msg 385 / 836), each with its
+-- 30-frame button wait. Sketch names its user as the event target.
+---@param self BattleTimeline
+---@param event table<string, unknown> copy event under narration
+local function translateCopiedMove(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
-  local targetValue = payload.target
-  assert(type(targetValue) == "number", "Sketch event names its user")
-  local target = targetValue --[[@as integer]]
-  local copiedValue = payload.copied
-  assert(type(copiedValue) == "string", "Sketch event names its copied move")
-  local copied = copiedValue --[[@as string]]
-  local address = self._addressing[target]
+  local sketched = event.kind == "sketched"
+  local user = sketched and payload.target or payload.user
+  assert(type(user) == "number", "copy events name their user")
+  assert(type(payload.copied) == "string", "copy events name their copied move")
+  local address = self._addressing[user]
   local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-  enqueueMessage(
-    self,
-    messageText(
-      self,
-      "battle/narration/sketched/" .. side,
-      { combatName(self, target), moveName(self, target, copied) }
-    ),
-    false
-  )
+  local text = messageText(self, "battle/narration/" .. (sketched and "sketched" or "mimicked") .. "/" .. side, {
+    combatName(self, user --[[@as integer]]),
+    moveName(self, user --[[@as integer]], payload.copied --[[@as string]]),
+  })
+  enqueueMessage(self, text, false, 30, true)
 end
-local translateMimicked = translateSilent
+
 ---@param self BattleTimeline
 ---@param event table<string, unknown> identification event under narration
 local function translateIdentified(self, event)
@@ -4881,8 +5019,164 @@ local function translateAndDots(self, event)
   )
 end
 
----@type table<string, fun(self: BattleTimeline, event: table<string, unknown>)>
+-- Refused actions and turn-end expiries share one local namespace.
+-- Refused actions narrate on their own line; Disable and Taunt name the
+-- refused move. Other refusals have no source line here and fail.
+local Interrupts = {}
+Interrupts.BLOCKED_NAMES_MOVE = { flinch = false, recharge = false, infatuation = false, disable = true, taunt = true }
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.blocked(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local key = payload.key
+  local namesMove = nil
+  if type(key) == "string" then
+    namesMove = Interrupts.BLOCKED_NAMES_MOVE[key]
+  end
+  if namesMove == nil then
+    error("unrepresentable blocked action: " .. tostring(key), 0)
+  end
+  local target = payload.combatant
+  assert(type(target) == "number", "blocked actions name their battler")
+  target = target --[[@as integer]]
+  local address = self._addressing[target]
+  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  local substitutions = { combatName(self, target) }
+  if namesMove then
+    assert(type(payload.move) == "string", "move refusals name the refused move")
+    substitutions[2] = moveName(self, target, payload.move --[[@as string]])
+  end
+  local messageKey = "battle/narration/blocked/" .. key .. "/" .. side
+  enqueueMessage(self, messageText(self, messageKey, substitutions), false, 30, true)
+end
+
+-- Turn-end expiries and their source lines: battler lines name the
+-- battler, side lines read "Your team"/"The foe", field lines are global.
+-- Substitutions follow the source TAG: the move names the binding move,
+-- the fixed Heal Block, or the side condition; perish names its count.
+Interrupts.EXPIRE_ROUTES = {
+  bind = { scope = "battler", move = "payload" },
+  wish = { scope = "battler" },
+  uproar = { scope = "battler" },
+  encore = { scope = "battler" },
+  confusion = { scope = "battler" },
+  perishsong = { scope = "battler", count = "0" },
+  magnetrise = { scope = "battler" },
+  healblock = { scope = "battler", move = "HEAL_BLOCK" },
+  embargo = { scope = "battler" },
+  reflect = { scope = "side", sideMove = "REFLECT" },
+  lightscreen = { scope = "side", sideMove = "LIGHT_SCREEN" },
+  mist = { scope = "side", sideMove = "MIST" },
+  safeguard = { scope = "side" },
+  tailwind = { scope = "side" },
+  luckychant = { scope = "side" },
+  raindance = { scope = "field" },
+  sunnyday = { scope = "field" },
+  gravity = { scope = "field" },
+  trickroom = { scope = "field" },
+}
+-- Turn-local flags the source clears at turn end without any line or
+-- animation (the protection, redirection, and reflection flags plus
+-- the one-turn Roost, Rage, Charge, Destiny Bond, and Grudge marks).
+Interrupts.SILENT_EXPIRES = {
+  followme = true,
+  magiccoat = true,
+  snatch = true,
+  protect = true,
+  detect = true,
+  endure = true,
+  roost = true,
+  rage = true,
+  charge = true,
+  destinybond = true,
+  grudge = true,
+}
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.expire(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local key = payload.key
+  if type(key) == "string" and Interrupts.SILENT_EXPIRES[key] == true then
+    return
+  end
+  local route = type(key) == "string" and Interrupts.EXPIRE_ROUTES[key] or nil
+  if route == nil then
+    error("unrepresentable expiry: " .. tostring(key), 0)
+  end
+  local messageKey = "battle/narration/expire/" .. key
+  local substitutions = {}
+  if key == "wish" then
+    -- The coming-true line depends on the landing: a healed occupant
+    -- regained health, a full one hears it is full, and a Heal Blocked
+    -- one hears the block (subscript_0136_WishHeal).
+    local outcome = payload.outcome
+    if outcome ~= "healed" and outcome ~= "full" and outcome ~= "blocked" then
+      error("wish expiries name their landing outcome: " .. tostring(outcome), 0)
+    end
+    messageKey = "battle/narration/expire/wish-" .. outcome
+  end
+  if route.scope == "battler" then
+    local target = payload.combatant
+    assert(type(target) == "number", "battler expiries name their battler")
+    target = target --[[@as integer]]
+    local address = self._addressing[target]
+    messageKey = messageKey .. "/" .. (address == "wild" and "wild" or address == "foe" and "foe" or "own")
+    substitutions[1] = combatName(self, target)
+    local move = route.move == "payload" and payload.move or route.move
+    if move ~= nil then
+      assert(type(move) == "string", "move-naming expiries carry their move")
+      substitutions[2] = moveName(self, target, move --[[@as string]])
+    end
+    if key == "wish" and payload.outcome == "blocked" then
+      substitutions[2] = moveName(self, target, "HEAL_BLOCK")
+    end
+    if route.count ~= nil then
+      substitutions[2] = route.count
+    end
+  elseif route.scope == "side" then
+    assert(type(payload.side) == "number", "side expiries name their side")
+    messageKey = messageKey .. "/" .. (payload.side == 1 and "own" or "foe")
+    if route.sideMove ~= nil then
+      substitutions[1] = moveName(self, 0, route.sideMove)
+    end
+  end
+  enqueueMessage(self, messageText(self, messageKey, substitutions), false, 30, true)
+end
+
+-- Standalone health costs. subscript_0097_CurseGhost drains the user
+-- after its attack animation, then names user and cursed battler;
+-- Healing Wish and Lunar Dance (subscript_0159/0261) zero the user's bar
+-- before the announcement without a line of their own.
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.healthCost(self, event)
+  local presentation = event.presentation --[[@as table<string, unknown>]]
+  local operation = presentation.operation --[[@as table<string, unknown>]]
+  local user = (operation.subject --[[@as table<string, unknown>]]).combatant --[[@as integer]]
+  enqueueCheckpointHealth(self, user, event)
+  if operation.reason ~= "ghost-curse" then
+    return
+  end
+  local cursed = (operation.cursed --[[@as table<string, unknown>]]).combatant --[[@as integer]]
+  local function sideOf(combatant)
+    local address = self._addressing[combatant]
+    return address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  end
+  local key = "battle/narration/curse-ghost/" .. sideOf(user) .. "/" .. sideOf(cursed)
+  enqueueMessage(self, messageText(self, key, { combatName(self, user), combatName(self, cursed) }), false, 30, true)
+end
+
 local OTHER_TRANSLATORS = {
+  blocked = Interrupts.blocked,
+  ["health-cost"] = Interrupts.healthCost,
+  -- Silent markers: a pivot's departure readiness plays its move root
+  -- before the replacement (subscript_0114_BatonPass), Yawn's sleep
+  -- narrates through its status event (BATTLE_SUBSCRIPT_FALL_ASLEEP), and
+  -- a running Encore counts down without a line until it ends.
+  ["switch-ready"] = translateSilent,
+  expire = Interrupts.expire,
   flee = translateFlee,
   missed = translateMissed,
   ability = translateAbility,
@@ -4920,8 +5214,8 @@ local OTHER_TRANSLATORS = {
   avoided = translateAvoided,
   immune = translateImmune,
   transformed = translateTransformed,
-  sketched = translateSketched,
-  mimicked = translateMimicked,
+  sketched = translateCopiedMove,
+  mimicked = translateCopiedMove,
   identified = translateIdentified,
   aimed = translateAimed,
   switch = translateSwitch,
@@ -4930,19 +5224,17 @@ local OTHER_TRANSLATORS = {
   ["switch-intent"] = translateIntent,
   ["substitute-broke"] = translateSubstituteBroke,
   acknowledge = translateSilent,
-  -- Mechanics bookkeeping verdicts (drowsy sleep, gates, expiries,
-  -- redirects, hazard prices, absorptions, self-damage costs, PP
-  -- restoration): beside the canonical status, status-gate, tick, and
-  -- move events that own every visible line, so the verdicts
-  -- themselves stay silent.
+  -- Mechanics bookkeeping verdicts (drowsy sleep, gates, hazards,
+  -- absorptions, self-damage costs, PP restoration): beside the
+  -- canonical status, status-gate, tick, and move events that own
+  -- every visible line, so the verdicts themselves stay silent.
+  -- Blocked refusals, turn-end expiries, and health costs are not in
+  -- this group: they own their interruptions above.
   slept = translateSilent,
-  blocked = translateSilent,
-  expire = translateSilent,
   redirected = translateSilent,
   hazard = translateSilent,
   absorb = translateSilent,
   damaged = translateSilent,
-  ["health-cost"] = translateSilent,
   ["pp-restored"] = translateSilent,
   join = translateJoin,
   throw = translateThrow,

@@ -67,6 +67,7 @@ local function servicesWith(options)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local scene = BattleScene.new()
   scene:observe({

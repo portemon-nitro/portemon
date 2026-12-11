@@ -7543,8 +7543,9 @@ local CONTEXT_TYPES = {
 -- Typed context each native callback reads beyond its instruction.
 local CALLBACK_REQUIRED_CONTEXT = {
   ["pokemon-picture-affine-blend-palette-transition"] = { "spriteContextTable" },
-  ["battle-sprite-sinusoidal-position-animation"] = { "battlerTopology", "spriteContextTable" },
-  ["battle-sprite-priority-appearance-transition"] = { "battlerTopology", "spriteContextTable" },
+  ["battle-particle-emitter-battler-sine-motion"] = { "battlerTopology" },
+  ["battle-particle-emitter-battler-vertical-path"] = { "battlerTopology" },
+  ["battle-sprite-stepwise-drop"] = { "battlerTopology", "spriteContextTable" },
   ["battle-background-alpha-scroll-transition"] = { "battlerTopology" },
   ["battle-background-sprite-slide-transition"] = { "battlerTopology" },
   ["pokemon-picture-selected-position-offset-transition"] = { "battlerTopology" },
@@ -7926,17 +7927,38 @@ local function pairPendingCharacterPalettes(state, instructions)
   return pairByCharacter
 end
 
+-- Rewrites every exact resource-key string inside one value tree.
+---@param value unknown program or provenance subtree
+---@param renames table<string, string> replacement key by original key
+local function renameResourceKeys(value, renames)
+  if type(value) ~= "table" then
+    return
+  end
+  for field, nested in pairs(value) do
+    if type(nested) == "string" and renames[nested] ~= nil then
+      value[field] = renames[nested]
+    else
+      renameResourceKeys(nested, renames)
+    end
+  end
+end
+
 -- Rasterize every pending character tile set through its paired source
 -- palette into the exact RGBA drawable the live image upload path
 -- requires. A character with no discoverable palette fails the build
--- instead of publishing raw Nitro bitfields.
+-- instead of publishing raw Nitro bitfields. The drawable's identity is
+-- the character and palette pair: effects pairing one character set with
+-- different palettes publish distinct shared resources instead of
+-- contradicting one content-addressed artifact.
 ---@param state BattleEffectStaging
----@param instructions BattleAnimationInstruction[]
-local function rasterizePendingCharacters(state, instructions)
+---@param program table<string, unknown> lowered program whose resource references follow the rasters
+local function rasterizePendingCharacters(state, program)
   if next(state.pendingCharacterRasters) == nil then
     return
   end
+  local instructions = program.instructions --[[@as BattleAnimationInstruction[] ]]
   local pairByCharacter = pairPendingCharacterPalettes(state, instructions)
+  local renames = {}
   for characterKey, pending in pairs(state.pendingCharacterRasters) do
     local paletteKey = pending.paletteKey or pairByCharacter[characterKey]
     local paletteDescriptor = paletteKey ~= nil and state.resolvedResources[paletteKey] or nil
@@ -7960,12 +7982,31 @@ local function rasterizePendingCharacters(state, instructions)
     local raster = G2dRasterizer.renderTileStrip(pending.chars, { colors = paletteColors }, 0, tileCount, 0, {
       role = "battle effect " .. state.effectKey .. " " .. pending.role .. " characters",
     })
-    state.resourcePayloads[pending.payloadPath] = {
+    local characterDescriptor = state.resolvedResources[characterKey]
+    assert(
+      paletteDescriptor ~= nil and characterDescriptor ~= nil,
+      "rasterized character and palette descriptors are staged"
+    )
+    local rasterKey = characterKey .. "/palette/" .. paletteDescriptor.contentIdentity
+    local rasterPath = BattlePresentationCache.globalResourcePath(rasterKey)
+    state.resourcePayloads[pending.payloadPath] = nil
+    state.resolvedResources[characterKey] = nil
+    state.resolvedResources[rasterKey] = {
+      kind = characterDescriptor.kind,
+      contentIdentity = Hashing.sha1hex(
+        characterDescriptor.contentIdentity .. ":" .. paletteDescriptor.contentIdentity
+      ),
+      payload = rasterPath,
+    }
+    state.resourcePayloads[rasterPath] = {
       width = raster.width,
       height = raster.height,
       rgba8888 = raster.pixels,
     }
+    renames[characterKey] = rasterKey
   end
+  renameResourceKeys(program, renames)
+  renameResourceKeys(state.resolvedSourceInputs, renames)
 end
 
 -- Validates the published effect record, re-raising a schema failure with
@@ -8096,7 +8137,7 @@ function BattlePresentationCompiler.compileEffect(romFs, opts, effectKey)
   if particleProvenance == nil then
     return nil, particleErr
   end
-  local rasterOk, rasterErr = pcall(rasterizePendingCharacters, state, effectProgram.instructions)
+  local rasterOk, rasterErr = pcall(rasterizePendingCharacters, state, effectProgram)
   if not rasterOk then
     return nil, structuredFailure(rasterErr)
   end

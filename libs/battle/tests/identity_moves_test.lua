@@ -371,6 +371,18 @@ function T.mimic_replaces_its_slot_for_the_entry_and_restores_it_on_leave()
   Assert.equal(moves[1].pp, 10, "the copied move's PP never persists into the Mimic slot")
 end
 
+function T.mimic_snapshots_a_mon_that_knows_fewer_than_four_moves()
+  local State =
+    SessionFixture.requirePresent("libs.battle.src.BattleState", "private battle data owns move restoration")
+  local state = liveState()
+  local mon = combatantOf(state, 1).mon --[[@as table<string, unknown>]]
+  State.leave(state, 1)
+  mon.moves = { { move = "MIMIC", pp = 10, ppUps = 0 }, { move = "TACKLE", pp = 20, ppUps = 0 } }
+  State.enter(state, 1, 1)
+  local Snapshot = require("libs.battle.src.BattleSnapshot")
+  Assert.isTrue(Snapshot.validate(Snapshot.capture(state)), "a two-move Mimic user snapshots its entry moves")
+end
+
 function T.mimic_rejects_banned_duplicate_transformed_and_substituted_targets()
   local Identity = identityOwner("Mimic enforces its native restrictions")
   local NativeEffects = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
@@ -429,6 +441,58 @@ function T.mimic_rejects_banned_duplicate_transformed_and_substituted_targets()
     Assert.equal(result.result, "failed", "Mimic refuses " .. case.blocker)
     Assert.equal(moves[1].move, "MIMIC", "a refused Mimic leaves its source slot intact")
   end
+end
+
+-- subscript_0080_Sketch: a substitute on the defender refuses the copy,
+-- and a reached Sketch announces its primary execution moment before
+-- the sketched line, so the move animation plays first.
+function T.sketch_refuses_substitutes_and_announces_before_its_line()
+  local Identity = identityOwner("Sketch follows its native subscript")
+  local NativeEffects = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
+  local owned = {}
+  Identity.register(owned)
+  local function attempt(substitute)
+    local State = require("libs.battle.src.BattleState")
+    local state = liveState()
+    local user = combatantOf(state, 1)
+    State.leave(state, 1)
+    local moves = (user.mon --[[@as table<string, unknown>]]).moves --[[@as table<integer, table<string, unknown>>]]
+    moves[1] = { move = "SKETCH", pp = 1, ppUps = 0 }
+    State.enter(state, 1, 1)
+    local ctx = liveContext(state)
+    if substitute then
+      ctx:addBattleEffect(
+        NativeEffects.definitionFor("substitute"),
+        { kind = "active", combatant = 2, activation = ctx:entryOf(2).activation },
+        { kind = "move", combatant = 2 },
+        { version = 1, hp = 10 }
+      )
+    end
+    local before = #state.outbox
+    local result = owned.SKETCH(ctx, {
+      actor = { combatant = 1 },
+      executingMove = "SKETCH",
+      requestedMove = "SKETCH",
+      ppOwnerSlot = 0,
+      moves = moves,
+      targets = { { combatant = 2 } },
+      locals = { copiedMove = "RECOVER", moveFacts = { RECOVER = { basePp = 10 } } },
+    })
+    local kinds = {}
+    for index = before + 1, #state.outbox do
+      kinds[#kinds + 1] = state.outbox[index]
+    end
+    return result, moves, kinds
+  end
+  local refused, refusedMoves = attempt(true)
+  Assert.equal(refused.result, "failed", "a substitute refuses Sketch")
+  Assert.equal(refusedMoves[1].move, "SKETCH", "a refused Sketch keeps its slot")
+  local _, moves, events = attempt(false)
+  Assert.equal(moves[1].move, "RECOVER", "a reached Sketch copies the move")
+  Assert.equal(events[1].kind, "move-used", "the use announces first")
+  local execution = events[1].presentation and events[1].presentation.execution
+  Assert.equal(execution and execution.executedMove, "SKETCH", "the use carries its execution moment")
+  Assert.equal(events[2].kind, "sketched", "the sketched line follows the animation")
 end
 
 -- Delayed damage is held by the target position, not the attacker's

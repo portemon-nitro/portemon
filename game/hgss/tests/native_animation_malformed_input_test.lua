@@ -84,7 +84,10 @@ function T.missing_playback_detail_and_zero_time_cycles_fail_instead_of_completi
   })
   local audio = {}
   function audio.play(_name) end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -96,7 +99,9 @@ function T.missing_playback_detail_and_zero_time_cycles_fail_instead_of_completi
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,

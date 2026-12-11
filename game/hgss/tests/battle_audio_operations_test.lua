@@ -101,6 +101,9 @@ local function richCueDouble(log)
     restartVoice(symbol)
     return true
   end
+  function controller:setEffectPan(_pan)
+    return true
+  end
   function controller:playPanned(symbol, pan)
     log[#log + 1] = { method = "playPanned", receiver = self, symbol = symbol, pan = pan }
     restartVoice(symbol)
@@ -152,6 +155,9 @@ local function flatCueDouble(log, answer)
   function controller:play(symbol)
     log[#log + 1] = { method = "play", receiver = self, symbol = symbol }
     return answer
+  end
+  function controller:setEffectPan(_pan)
+    return true
   end
   function controller:playPanned(symbol, pan)
     log[#log + 1] = { method = "playPanned", receiver = self, symbol = symbol, pan = pan }
@@ -1084,7 +1090,8 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
+      local envelope, binding, doubles =
+        bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()
@@ -1560,7 +1567,8 @@ function T.every_outcome_hands_music_back_exactly_once_without_retiring_the_engi
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
+      local envelope, binding, doubles =
+        bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()

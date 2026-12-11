@@ -904,18 +904,39 @@ local function buildResidualHandlers(facts)
       return nil
     end
     local damage = dealFraction(facts, health, victim, 8)
-    local source = instance
-      .source --[[@as table<string, unknown>]]
-      .combatant
-    if type(source) == "number" and type(health[source]) == "number" and health[source] > 0 then
+    -- The seeder and what its sapped health became ride the tick for the
+    -- seeder-to-victim residual animation (subscript_0069_LeechSeed).
+    -- Retail saps into the seeder's positional slot: the drain runs only
+    -- while that slot holds a living mon, and the occupant is pictured
+    -- and healed even after the seeder itself left the field. Resolve
+    -- the occupant through the seeded position recorded at seed time;
+    -- without one there is no drain, exactly like the native hp gate.
+    local sourcePosition = type(instance.source) == "table"
+        and (instance.source --[[@as table<string, unknown>]]).position
+      or nil
+    local occupant = type(sourcePosition) == "number" and facts.occupants[
+      sourcePosition --[[@as integer]]
+    ] or nil
+    if type(occupant) ~= "number" or type(health[occupant]) ~= "number" or health[occupant] <= 0 then
+      return nil
+    end
+    local transfer = "none"
+    do
       local abilities = facts.abilities
       if type(abilities) == "table" and abilities[victim] == "LIQUID_OOZE" then
         magicGuard = facts.magicGuard
-        if type(magicGuard) ~= "table" or magicGuard[source] ~= true then
-          health[source] = health[source] - damage
+        if type(magicGuard) ~= "table" or magicGuard[occupant] ~= true then
+          health[occupant] = health[occupant] - damage
           return {
-            { kind = "tick", key = "leechseed", combatant = victim, amount = damage },
-            { kind = "tick", key = "liquid-ooze", combatant = source, amount = damage },
+            {
+              kind = "tick",
+              key = "leechseed",
+              combatant = victim,
+              amount = damage,
+              seeder = occupant,
+              transfer = "liquid-ooze",
+            },
+            { kind = "tick", key = "liquid-ooze", combatant = occupant, amount = damage },
           }
         end
       else
@@ -923,24 +944,33 @@ local function buildResidualHandlers(facts)
         -- Block refuses it; the victim still pays (retail LeechSeed
         -- LEECH_BOOST and heal-block gates).
         local healBlocked = facts.healBlocked
-        if type(healBlocked) ~= "table" or healBlocked[source] ~= true then
-          local ceiling = maxHpOf(facts, source)
-          local missing = ceiling - healthOf(health, source)
+        transfer = "none"
+        if type(healBlocked) ~= "table" or healBlocked[occupant] ~= true then
+          transfer = "heal"
+          local ceiling = maxHpOf(facts, occupant)
+          local missing = ceiling - healthOf(health, occupant)
           if missing > 0 then
             local bigRoot = facts.bigRoot
             local restored = damage
-            if type(bigRoot) == "table" and bigRoot[source] == true then
+            if type(bigRoot) == "table" and bigRoot[occupant] == true then
               restored = math.floor(damage * 130 / 100)
             end
             if restored > missing then
               restored = missing
             end
-            health[source] = healthOf(health, source) + restored
+            health[occupant] = healthOf(health, occupant) + restored
           end
         end
       end
     end
-    return { kind = "tick", key = "leechseed", combatant = victim, amount = damage }
+    return {
+      kind = "tick",
+      key = "leechseed",
+      combatant = victim,
+      amount = damage,
+      seeder = occupant,
+      transfer = transfer,
+    }
   end
   handlers.leechseed = leechseed
 
@@ -1027,33 +1057,47 @@ local function buildResidualHandlers(facts)
     if countDown(instance) > 0 then
       return nil
     end
-    local events = { expireEvent(instance) }
+    -- The sapped slot resolves like leech seed: the wish lands on
+    -- whoever holds the wished position when the countdown ends
+    -- (subscript_0136_WishHeal heals MSG_TEMP, the slot occupant).
     local occupant = facts.occupants[
       instance
         .scope --[[@as table<string, unknown>]]
         .position --[[@as integer]]
     ]
-    if type(occupant) == "number" and type(health[occupant]) == "number" and health[occupant] > 0 then
-      -- Heal Block refuses the incoming wish (retail WishHeal gate).
-      local healBlocked = facts.healBlocked
-      if type(healBlocked) == "table" and healBlocked[occupant] == true then
-        return events
-      end
-      local ceiling = maxHpOf(facts, occupant --[[@as integer]])
-      local missing = ceiling - health[occupant]
-      if missing > 0 then
-        local restored = math.floor(ceiling / 2)
-        if restored < 1 then
-          restored = 1
-        end
-        if restored > missing then
-          restored = missing
-        end
-        health[occupant] = health[occupant] + restored
-        events[#events + 1] = { kind = "healed", key = "wish", combatant = occupant, restored = restored }
-      end
+    if type(occupant) ~= "number" or type(health[occupant]) ~= "number" or health[occupant] <= 0 then
+      return nil
     end
-    return events
+    -- Heal Block refuses the incoming wish (retail WishHeal gate).
+    local healBlocked = facts.healBlocked
+    if type(healBlocked) == "table" and healBlocked[occupant] == true then
+      return {
+        { kind = "expire", key = "wish", combatant = occupant, outcome = "blocked" },
+      }
+    end
+    local ceiling = maxHpOf(facts, occupant --[[@as integer]])
+    local missing = ceiling - health[occupant]
+    if missing <= 0 then
+      return {
+        { kind = "expire", key = "wish", combatant = occupant, outcome = "full" },
+      }
+    end
+    local restored = math.floor(ceiling / 2)
+    if restored < 1 then
+      restored = 1
+    end
+    if restored > missing then
+      restored = missing
+    end
+    health[occupant] = health[occupant] + restored
+    -- The heal lands before its coming-true line, like the subscript's
+    -- animation and HP update ahead of its message. The landed heal
+    -- reports through the residual operation below; the expire only
+    -- selects the coming-true narration.
+    return {
+      { kind = "healed", key = "wish", combatant = occupant, restored = restored },
+      { kind = "expire", key = "wish", combatant = occupant, outcome = "healed" },
+    }
   end
   handlers.wish = wish
 
@@ -1152,7 +1196,10 @@ local function buildResidualHandlers(facts)
       return nil
     end
     if countDown(instance) <= 0 then
-      return expireEvent(instance)
+      -- The release names the binding move (subscript_0060_BindEnd).
+      local released = expireEvent(instance)
+      released.move = (instance.state --[[@as table<string, unknown>]]).move
+      return released
     end
     local magicGuard = facts.magicGuard
     if
@@ -1162,7 +1209,8 @@ local function buildResidualHandlers(facts)
     end
     local damage = math.floor(maxHpOf(facts, victim) / 16)
     health[victim] = healthOf(health, victim) - damage
-    return { kind = "tick", key = "bind", combatant = victim, amount = damage }
+    local state = instance.state --[[@as table<string, unknown>]]
+    return { kind = "tick", key = "bind", combatant = victim, amount = damage, bindingMove = state.move }
   end
   handlers.bind = bind
 
@@ -1597,9 +1645,13 @@ local function buildBeforeActionHandlers(facts)
     local stream = checkBattleStream(context)
     local cause = { kind = "confusion", combatant = combatant }
     local draw = stream.nextU16(stream, "confusion_hit", cause)
+    -- subscript_0038_Confused announces every surviving check;
+    -- subscript_0039_HurtSelfInConfusion follows it with the self-hit.
+    local gate = { kind = "status-gate", key = instance.key, combatant = combatant, outcome = "passed" }
     if draw >= CONFUSION_HIT_THRESHOLD then
-      return nil
+      return gate
     end
+    gate.outcome = "self-hit"
     local stats = statsOf(facts, combatant)
     -- Confusion self-hits stay outside the strike-law checkpoints:
     -- explicit neutral facts keep the canonical owner strict without
@@ -1627,7 +1679,7 @@ local function buildBeforeActionHandlers(facts)
     }, stream)
     health[combatant] = healthOf(health, combatant) - result.amount
     context.blockedBy = instance.key
-    return { kind = "tick", key = instance.key, combatant = combatant, amount = result.amount }
+    return { gate, { kind = "tick", key = instance.key, combatant = combatant, amount = result.amount } }
   end
   handlers.confusion = confusion
 
@@ -1649,11 +1701,20 @@ local function buildBeforeActionHandlers(facts)
     end
     local stream = checkBattleStream(context)
     local cause = { kind = "infatuation", combatant = combatant }
+    -- subscript_0107_Infatuated names the lover on every check;
+    -- subscript_0108_ImmobilizedByLove follows it with the block.
+    local source = instance.source --[[@as table<string, unknown>]]
+    local lover = source.combatant
+    if type(lover) ~= "number" then
+      error(BattleErrors.invalidState("infatuation names its lover", { key = instance.key }))
+    end
+    local gate = { kind = "status-gate", key = instance.key, combatant = combatant, outcome = "passed", lover = lover }
     if stream.nextU16(stream, "infatuation_gate", cause) % 2 == 0 then
-      return nil
+      return gate
     end
     context.blockedBy = instance.key
-    return { kind = "blocked", key = instance.key, combatant = combatant }
+    gate.outcome = "blocked"
+    return { gate, { kind = "blocked", key = instance.key, combatant = combatant } }
   end
   handlers.infatuation = infatuation
 
@@ -1706,7 +1767,7 @@ local function buildBeforeActionHandlers(facts)
     local state = instance.state --[[@as table<string, unknown>]]
     if context.move == state.move then
       context.blockedBy = instance.key
-      return { kind = "blocked", key = instance.key, combatant = combatant }
+      return { kind = "blocked", key = instance.key, combatant = combatant, move = state.move }
     end
     return nil
   end
@@ -1733,7 +1794,7 @@ local function buildBeforeActionHandlers(facts)
     end
     if context.power == 0 then
       context.blockedBy = instance.key
-      return { kind = "blocked", key = instance.key, combatant = combatant }
+      return { kind = "blocked", key = instance.key, combatant = combatant, move = context.move }
     end
     return nil
   end

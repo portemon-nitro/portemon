@@ -19,6 +19,8 @@ local PARTICLE_KINDS = {
   ["battler-effect-continuation"] = true,
   ["battle-particle-emitter-battler-path"] = true,
   ["battle-particle-emitter-curved-battler-path"] = true,
+  ["battle-particle-emitter-battler-sine-motion"] = true,
+  ["battle-particle-emitter-battler-vertical-path"] = true,
 }
 
 -- Configured sprite selector parameter words whose callbacks read script
@@ -80,6 +82,7 @@ local function configuredServices(scene, journal, audio)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = audio, resources = resources }
 end
@@ -188,6 +191,7 @@ local function occurrenceContext()
   return {
     launchId = "inventory-probe",
     packetId = 1,
+    occurrenceKey = "inventory-probe:1:1",
     programKey = "inventory-probe",
     seed = 4242,
     -- The executed move power behind selector 28's four-picture profile
@@ -200,8 +204,10 @@ local function occurrenceContext()
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
+      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0, pictureY = 132, shadowHeight = 0 },
+      targets = {
+        { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1, pictureY = 66, shadowHeight = 4 },
+      },
     },
     visualSeed = 4242,
   }
@@ -215,6 +221,7 @@ local function factoryServices(scene, journal, audio)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = audio, resources = resources }
 end
@@ -240,7 +247,10 @@ local function controllableAudio()
     audio.played[#audio.played + 1] = name
     return name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return audio.finished
   end
@@ -476,28 +486,17 @@ function T.every_derived_nonparticle_kind_runs_to_its_own_completion()
           -- bodies without an owned activation hold their boundary, and
           -- both repeat deterministically across seeded runs without
           -- publishing pictures or staging leases. An addressed timed run
-          -- that stays imageless is only accepted for the three documented
-          -- holds below: the sinusoidal motion carries cycles but no
-          -- amplitude operand, the selected-position transition moves
-          -- between anchors with no magnitude operand, and the
-          -- target-background slide owns only the fixed 55-tick native
-          -- wobble lifetime (three phases of one setup plus seventeen
-          -- wobble ticks, then teardown) while its scanline wobble pixels
-          -- stay unreproduced.
+          -- never stays imageless.
           while task:status() ~= "complete" and ticks < 600 do
             task:stepSourceTick({ tick = 1 })
             ticks = ticks + 1
           end
           Assert.isTrue(task:status() == "complete", "kind reaches its own completion instead of stalling: " .. kind)
           Assert.isTrue(ticks >= 1, "kind retires on its own boundary: " .. kind)
-          if ticks > 1 and args.activation ~= nil and kind ~= "pokemon-picture-animation" then
-            Assert.isTrue(
-              kind == "pokemon-picture-sinusoidal-position-motion"
-                or kind == "pokemon-picture-selected-position-transition"
-                or kind == "pokemon-picture-target-background-slide",
-              "addressed timed runs show pixels unless documented: " .. kind
-            )
-          end
+          Assert.isFalse(
+            ticks > 1 and args.activation ~= nil and kind ~= "pokemon-picture-animation",
+            "addressed timed runs show pixels: " .. kind
+          )
           local repeatScene = sceneWithPair()
           local repeatJournal = { acquired = {}, released = {} }
           local repeatAudio = controllableAudio()

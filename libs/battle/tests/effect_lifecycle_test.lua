@@ -651,14 +651,19 @@ function T.confusion_branches_share_one_decrement()
 
   local through = runPass(probeSeed(false))
   Assert.isTrue(through.outcome.done, "an unbounded pass runs to completion")
-  Assert.deepEqual(through.outcome.events, {}, "fighting through emits nothing")
+  Assert.deepEqual(
+    through.outcome.events,
+    { { kind = "status-gate", key = "confusion", combatant = 1, outcome = "passed" } },
+    "fighting through still announces the confusion"
+  )
   Assert.isNil(through.context.blockedBy, "fighting through permits the action")
   Assert.deepEqual(through.bag:capture()[1].state, { version = 1, turns = 2 }, "the pass decrements exactly once")
 
   local struck = runPass(probeSeed(true))
   Assert.isTrue(struck.outcome.done, "an unbounded pass runs to completion")
-  Assert.equal(#struck.outcome.events, 1, "the self-hit emits exactly one event")
-  local event = struck.outcome.events[1]
+  Assert.equal(#struck.outcome.events, 2, "the confused check precedes its self-hit")
+  Assert.equal(struck.outcome.events[1].outcome, "self-hit", "the check announces the self-hit")
+  local event = struck.outcome.events[2]
   Assert.equal(event.kind, "tick", "the self-hit travels as a tick")
   Assert.equal(event.key, "confusion", "the tick names its finite effect")
   Assert.isTrue(event.amount > 0, "the self-hit spends health")

@@ -235,7 +235,7 @@ end
 
 ---@param moveKey string strike identity under execution
 ---@return table terminal execution step plus observed damage and context
-local function runStrike(moveKey)
+local function runStrike(moveKey, userSpecies)
   local Execution = SessionFixture.requirePresent(
     "libs.battle.src.gen4.MoveExecution",
     "the shared move continuation owns native hit progression"
@@ -289,6 +289,7 @@ local function runStrike(moveKey)
     typeChart = chart(),
     stream = BattleRng.new(STRIKE_SEED),
     abilities = { user = "NONE", foe = "NONE" },
+    userSpecies = userSpecies,
   }
   local node = Execution.start(inputs)
   for _ = 1, 16 do
@@ -408,11 +409,15 @@ function T.representative_damage_bindings_keep_their_outcomes()
   Assert.equal(double.strikes, 2, "double hit strikes twice")
 end
 
-function T.chatter_still_fails_without_voice_facts()
-  local chatterErr = Assert.throws(function()
-    runStrike("CHATTER")
-  end, "Chatter stays gated without recorded voice facts")
-  assertFailureNames(chatterErr, "CHATTER")
+-- BtlCmd_CheckChatterActivation rolls only for Chatot; with no recorded
+-- voice the zero chance still confuses on a zero roll.
+function T.chatter_rolls_confusion_only_for_chatot()
+  local other = runStrike("CHATTER", "MEW")
+  Assert.equal((other.outcome --[[@as table<string, unknown>]]).result, "hit", "chatter strikes for any user")
+  Assert.isFalse(other.ctx:hasBattleEffect(2, "confusion"), "a non-Chatot user never confuses")
+  local chatot = runStrike("CHATTER", "CHATOT")
+  Assert.equal((chatot.outcome --[[@as table<string, unknown>]]).result, "hit", "chatter strikes for Chatot")
+  Assert.isTrue(chatot.dealt > 0, "chatter deals damage")
 end
 
 function T.duplicate_member_registration_fails()

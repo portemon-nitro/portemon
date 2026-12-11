@@ -6,6 +6,7 @@
 -- pret/pokeheartgold tree). See Support.lua for the journaled write seams and
 -- the lifecycle every body shares.
 
+local BattleSlotCenters = require("libs.hgss.src.presentation.BattleSlotCenters")
 local PresentationFxMath = require("libs.hgss.src.presentation.PresentationFxMath")
 local Support = require("libs.hgss.src.presentation.sourceTimed.Support")
 
@@ -1127,5 +1128,185 @@ local function newWipeOutDefender(kind, args, context, services)
 end
 
 PositionMotion["pokemon-picture-target-priority-transition"] = newWipeOutDefender
+
+-- BattleAnimFunc_MoveBattlerOffscreen (battle_anim_funcs.c, selector 77)
+-- slides the role's picture from its column to its side's offscreen edge, or
+-- from that edge back to the battler's screen column
+-- (BattleAnimSystem_GetBattlerScreenCoord). BattleAnimTask_MoveBattlerLinear
+-- writes POKEPIC_X on every motion frame and again on the exhausted frame,
+-- then destroys itself on the following frame. Its POKEPIC_Y write repeats
+-- the row it read, so the body publishes only the column. The native never
+-- moves an exited picture back, so the exit keeps its offscreen pose after
+-- retirement; the return ends on the authored column, which is the restored
+-- pose.
+local OFFSCREEN_EDGE_X = { player = -80, enemy = 336 }
+
+local OFFSCREEN_SLOT_SIDES = {
+  ["solo-player"] = "player",
+  ["player-side-slot-1"] = "player",
+  ["player-side-slot-2"] = "player",
+  ["solo-enemy"] = "enemy",
+  ["enemy-side-slot-1"] = "enemy",
+  ["enemy-side-slot-2"] = "enemy",
+}
+
+---@class SourceTimedMoveOffscreen
+---@field _activation table<string, unknown> picture the slide owns
+---@field _motion SourceTimedLinearMotion column offset motion
+---@field _toOffscreen boolean the slide exits rather than returns
+---@field _exhausted boolean the exhausted frame has written
+
+-- The battler's slot names both its native screen column and its side.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param activation table<string, unknown> combatant and activation pair under placement
+---@param kind string task kind under diagnosis
+---@return integer homeX native screen column
+---@return integer edgeX native offscreen column on the battler's side
+local function offscreenColumns(context, activation, kind)
+  local topology = type(context) == "table" and context.topology or nil
+  local candidates = {}
+  if type(topology) == "table" then
+    candidates[#candidates + 1] = topology.attacker
+    if type(topology.targets) == "table" then
+      for _, target in ipairs(topology.targets) do
+        candidates[#candidates + 1] = target
+      end
+    end
+  end
+  local homeX, edgeX = nil, nil
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == "table" and candidate.combatant == activation.combatant then
+      local side = OFFSCREEN_SLOT_SIDES[candidate.slot]
+      local center = BattleSlotCenters.get(candidate.slot --[[@as string?]])
+      if side ~= nil and center ~= nil then
+        homeX, edgeX = center.x, OFFSCREEN_EDGE_X[side]
+        break
+      end
+    end
+  end
+  if homeX == nil or edgeX == nil then
+    Support.malformed(kind, "slides a battler whose slot names its column and side")
+  end
+  local home = homeX --[[@as integer]]
+  local edge = edgeX --[[@as integer]]
+  return home, edge
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable offscreen slide task
+local function newMoveOffscreen(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local direction = parameters.direction
+  if direction ~= "offscreen" and direction ~= "home" then
+    Support.malformed(kind, "names its slide direction as offscreen or home")
+  end
+  local duration = parameters.durationTicks
+  if type(duration) ~= "number" or duration % 1 ~= 0 or duration < 0 or duration > 0xFFFF then
+    Support.malformed(kind, "carries its u16 duration word")
+  end
+  if type(parameters.pictureTarget) ~= "string" then
+    Support.malformed(kind, "names its picture target")
+  end
+  local activation = args.activation ~= nil and Support.requiredActivation(args, context, kind)
+    or Support.requiredActivation({ battlerTarget = parameters.pictureTarget }, context, kind)
+  local homeX, edgeX = offscreenColumns(context, activation, kind)
+  local edgeOffset = edgeX - homeX
+  local toOffscreen = direction == "offscreen"
+  local fromX = toOffscreen and 0 or edgeOffset
+  local toX = toOffscreen and edgeOffset or 0
+  -- A zero-frame motion never steps, so its exhausted frame writes the start.
+  local motion = Support.linear(fromX, toX, 0, 0, math.max(duration --[[@as integer]], 1))
+  if duration == 0 then
+    motion.remaining = 0
+  end
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedMoveOffscreen]]
+    if own._exhausted then
+      return true
+    end
+    if not own._motion:step() then
+      own._exhausted = true
+      self._persist = own._toOffscreen
+    end
+    self:publishPicture(own._activation, { pictureXOffset = Support.clampOffset(own._motion.x) })
+    return false
+  end
+  return Support.newBody(kind, services, {
+    _activation = activation,
+    _motion = motion,
+    _toOffscreen = toOffscreen,
+    _exhausted = false,
+  }, advance)
+end
+
+PositionMotion["pokemon-picture-selected-position-transition"] = newMoveOffscreen
+
+-- BattleAnimFunc_CircleBattler (battle_anim_funcs.c, selector 10):
+-- BattleAnimUtil_InitCircleMotion starts one 0..0xFFFF sine/cosine orbit of
+-- arg 1 frames with a 32-pixel horizontal and a negative 8-pixel vertical
+-- amplitude, then multiplies the frame count by the arg 0 orbit count.
+-- Attacker roles negate the horizontal amplitude. Every frame writes
+-- POKEPIC_X = x + sin and POKEPIC_Y = (y + 8) + cos around the picture's
+-- authored position; the exhausted frame writes x, y and a zero
+-- POKEPIC_ZROT, then destroys the task on that same frame.
+local CIRCLE_ANGLE_END = 0xFFFF
+local CIRCLE_AMPLITUDE_X = 2 * 65536
+local CIRCLE_AMPLITUDE_Y = -0x8000
+local CIRCLE_ROW = 8
+
+---@class SourceTimedCircleBattler
+---@field _activation table<string, unknown> picture the circle owns
+---@field _orbit SourceTimedSinMotion ellipse under advancement
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable circle task
+local function newCircleBattler(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local orbitCount = parameters.orbitCount
+  if type(orbitCount) ~= "number" or orbitCount % 1 ~= 0 or orbitCount < 0 then
+    Support.malformed(kind, "carries its orbit count as a non-negative whole word")
+  end
+  local orbitTicks = parameters.orbitTicks
+  if type(orbitTicks) ~= "number" or orbitTicks % 1 ~= 0 or orbitTicks < 1 then
+    Support.malformed(kind, "carries its frames per orbit as a positive whole word")
+  end
+  local battlerTarget = args.battlerTarget
+  if battlerTarget ~= "attacker" and battlerTarget ~= "target" then
+    Support.malformed(kind, "names the attacker or target role whose picture it circles")
+  end
+  local activation = Support.requiredActivation(args, context, kind)
+  local ampX = battlerTarget == "attacker" and -CIRCLE_AMPLITUDE_X or CIRCLE_AMPLITUDE_X
+  local orbit =
+    sinMotion(0, CIRCLE_ANGLE_END, 0, CIRCLE_ANGLE_END, ampX, CIRCLE_AMPLITUDE_Y, orbitTicks --[[@as integer]])
+  orbit.remaining = orbitTicks * orbitCount
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedCircleBattler]]
+    if own._orbit:step() then
+      self:publishPicture(own._activation, {
+        pictureXOffset = Support.clampOffset(own._orbit.x),
+        pictureYOffset = Support.clampOffset(CIRCLE_ROW + own._orbit.y),
+      })
+      return false
+    end
+    self:publishPicture(own._activation, { pictureXOffset = 0, pictureYOffset = 0, rotationZ = 0 })
+    return true
+  end
+  return Support.newBody(kind, services, {
+    _activation = activation,
+    _orbit = orbit,
+  }, advance)
+end
+
+PositionMotion["pokemon-picture-sinusoidal-position-motion"] = newCircleBattler
 
 return PositionMotion

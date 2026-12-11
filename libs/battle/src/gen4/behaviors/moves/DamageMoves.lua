@@ -193,6 +193,9 @@ local STRIKERS = {
   DIZZY_PUNCH = { secondaries = { { volatile = "confusion" } } },
   WATER_PULSE = { secondaries = { { volatile = "confusion" } } },
   DYNAMIC_PUNCH = { secondaries = { { volatile = "confusion" } } },
+  -- subscript_0260_Chater (BtlCmd_CheckChatterActivation): only an
+  -- untransformed Chatot rolls, with no Serene Grace.
+  CHATTER = { secondaries = { { chatter = true } } },
   -- Fanged strikes roll their condition and their flinch independently.
   FIRE_FANG = { secondaries = { { status = "burn" }, { volatile = "flinch" } } },
   ICE_FANG = { secondaries = { { status = "freeze" }, { volatile = "flinch" } } },
@@ -348,12 +351,6 @@ local OHKO = {
 local WEIGHT = {
   LOW_KICK = true,
   GRASS_KNOT = true,
-}
-
--- Chatter requires the recorded Chatot voice activation facts, which the
--- session does not carry yet. It fails explicitly instead of guessing.
-local GATED = {
-  CHATTER = true,
 }
 
 -- Two-to-five-hit members sample a genuine hit count, then land every
@@ -2049,11 +2046,15 @@ local function markSecondaryTrap(ctx, frame, defender)
   end
   local stream = checkSecondaryStream(frame.stream)
   local turns = 3 + (stream:nextU16("bind_turns", causeFor(frame)) % 4)
+  -- The binding move rides the trap: its residual tick plays and names
+  -- that move (files/battledata/script/subscript/subscript_0059_Bind.s).
+  local move = frame.executingMove
+  assert(type(move) == "string" and move ~= "", "binding traps name their binding move")
   ctx:addBattleEffect(
     NativeEffectHandlers.definitionFor("bind"),
     secondaryScope(ctx, defender),
     { kind = "move", combatant = userOf(frame) },
-    { version = 1, turns = turns }
+    { version = 2, turns = turns, move = move }
   )
 end
 
@@ -2132,6 +2133,31 @@ end
 ---@param substituteHit boolean true when this hit was absorbed by a substitute
 local function applySecondary(ctx, frame, defender, spec, substituteHit)
   local record = frame --[[@as table<string, unknown>]]
+  if spec.chatter == true then
+    local user = userOf(frame)
+    local defenderHp = ctx:entryOf(defender).hp
+    if
+      userSpeciesOf(frame) ~= "CHATOT"
+      or ctx:hasBattleEffect(user, "TRANSFORM")
+      or type(defenderHp) ~= "number"
+      or defenderHp <= 0
+    then
+      return
+    end
+    -- The confusion chance follows the recorded voice
+    -- (Chatot_GetVoiceParam); the port records none, which the source
+    -- reads as voice parameter 0: a zero chance that still confuses on a
+    -- zero roll because the check is roll > chance.
+    local chatterChance = 0
+    local chatterStream = checkSecondaryStream(frame.stream)
+    if (chatterStream:nextU16("secondary_effect", causeFor(frame)) % 100) > chatterChance then
+      return
+    end
+    if not substituteHit then
+      markSecondaryConfusion(ctx, frame, defender)
+    end
+    return
+  end
   local chance = spec.chance
   if type(chance) ~= "number" then
     chance = secondaryChanceOf(frame)
@@ -4126,13 +4152,6 @@ local function stepCanonical(ctx, frame)
   }))
 end
 
-local function stepGated(ctx, frame)
-  local record = damageRecord(ctx, frame) --[[@as table<string, unknown>]]
-  error(BattleErrors.missingBehavior("no native damage semantics are modeled for the source identity", {
-    key = record.executingMove --[[@as string]],
-  }))
-end
-
 ---@param ctx BattleContext mechanics context under execution
 ---@param frame table<string, unknown> move frame under execution
 ---@param amount integer|fun(ctx: BattleContext, defender: integer): integer? fixed damage amount or law under application
@@ -5862,10 +5881,6 @@ define("GYRO_BALL", { step = stepGyroBall })
 
 for key in pairs(OHKO) do
   define(key, { step = stepOhko })
-end
-
-for key in pairs(GATED) do
-  define(key, { step = stepGated })
 end
 
 define("TRIPLE_KICK", { step = stepTripleKick })

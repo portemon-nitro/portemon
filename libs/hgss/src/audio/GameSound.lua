@@ -67,6 +67,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string)
 ---@field play fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field playPanned fun(self: GameSound, idOrSymbol: integer|string, pan: integer, tempoRatio: integer?): boolean
+---@field setEffectPan fun(self: GameSound, pan: integer): boolean
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectPlaying fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectWaitComplete fun(self: GameSound, idOrSymbol: integer|string): boolean
@@ -395,6 +396,22 @@ function GameSound:playPanned(idOrSymbol, pan, tempoRatio)
     self._player:setHandleTrackPan(self:_handleForPlayer(sequence.player.id), pan)
   end
   return accepted
+end
+
+-- Native SetAllSEPan (src/sound_playback.c): the four SE players
+-- (PLAYER_SE_1 = 3 through 6) take one track-pan offset on whatever they
+-- currently play.
+---@param pan integer signed NNS track-pan offset
+---@return boolean applied always true once every effect handle took the pan
+function GameSound:setEffectPan(pan)
+  assert(type(pan) == "number" and pan % 1 == 0, "effect pan must be an integer track offset")
+  for playerId = 3, 6 do
+    local handle = self._handles[playerId]
+    if handle ~= nil then
+      self._player:setHandleTrackPan(handle, pan)
+    end
+  end
+  return true
 end
 
 -- Stops every instance of the requested sequence ID. Effect waits remain

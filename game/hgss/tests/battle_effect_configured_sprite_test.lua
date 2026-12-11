@@ -162,6 +162,7 @@ local function journalResources(journal, store)
   function resources.release(lease)
     local key = type(lease) == "table" and lease.key or lease
     journal.released[#journal.released + 1] = key
+    return true
   end
   return resources
 end
@@ -180,7 +181,10 @@ local function controllableAudio()
   function audio.play(name)
     audio.played[#audio.played + 1] = name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end

@@ -91,6 +91,7 @@ function BattleAnimationPlayer.new(collaborators)
   assert(type(collaborators.audio.play) == "function", "player audio voices play by name")
   assert(type(collaborators.audio.stop) == "function", "player audio voices stop by name")
   assert(type(collaborators.audio.isFinished) == "function", "player audio voices report completion")
+  assert(type(collaborators.audio.setEffectPan) == "function", "player audio voices pan every effect player")
   assert(type(collaborators.resources) == "table", "the animation player requires its resources")
   assert(type(collaborators.resources.resolve) == "function", "player resources resolve by key")
   assert(type(collaborators.resources.release) == "function", "player resources release by lease")
@@ -300,49 +301,86 @@ function BattleAnimationPlayer:failure(handle)
   return occurrence.fault
 end
 
+-- Teardown keeps going past a failing step so every acquisition still
+-- releases exactly once, but each failure is kept: a broken release is a
+-- contract violation the occurrence reports, never a silent success.
+---@param failures string[] teardown failures in encounter order
+---@param what string teardown step under diagnosis
+---@param ok boolean pcall status
+---@param err unknown pcall error
+local function noteTeardown(failures, what, ok, err)
+  if not ok then
+    failures[#failures + 1] = what .. ": " .. tostring(err)
+  end
+end
+
 ---@param self BattleAnimationPlayer
 ---@param occurrence BattleAnimationOccurrence occurrence under teardown
-local function releaseLeases(self, occurrence)
+---@param failures string[] teardown failures in encounter order
+local function releaseLeases(self, occurrence, failures)
   for _, record in ipairs(occurrence.leases) do
     if not record.released then
       record.released = true
-      pcall(self._resources.release, record.lease)
+      local ok, released, refusal = pcall(self._resources.release, record.lease)
+      noteTeardown(failures, "lease " .. tostring(record.key) .. " release", ok, released)
+      if ok and released ~= true then
+        failures[#failures + 1] = "lease " .. tostring(record.key) .. " release refused: " .. tostring(refusal)
+      end
     end
   end
 end
 
 ---@param self BattleAnimationPlayer
 ---@param occurrence BattleAnimationOccurrence occurrence under teardown
-local function stopVoices(self, occurrence)
+---@param failures string[] teardown failures in encounter order
+local function stopVoices(self, occurrence, failures)
   for _, voice in ipairs(occurrence.voices) do
     if not voice.stopped then
       voice.stopped = true
-      pcall(self._audio.stop, voice.key)
+      noteTeardown(failures, "voice " .. tostring(voice.key) .. " stop", pcall(self._audio.stop, voice.key))
     end
   end
 end
 
+-- Stable occurrence identity behind scene journals: battler sprite slots,
+-- scene writes, and background resets stay attributable to the
+-- occurrence that made them.
+---@param occurrence BattleAnimationOccurrence occurrence under keying
+---@return string scene journal owner
+local function occurrenceOwner(occurrence)
+  return occurrence.launchId .. ":" .. tostring(occurrence.packetId) .. ":" .. tostring(occurrence.id)
+end
+
 ---@param record table<string, unknown> owned task under retirement
-local function retireRecord(record)
+---@param failures string[] teardown failures in encounter order
+local function retireRecord(record, failures)
   if record.retired then
     return
   end
   record.retired = true
-  pcall(record.task.dispose, record.task)
+  noteTeardown(failures, "task " .. tostring(record.kind) .. " disposal", pcall(record.task.dispose, record.task))
 end
 
 ---@param occurrence BattleAnimationOccurrence occurrence under teardown
 ---@param reason string cancellation cause under diagnosis
-local function retireTasks(occurrence, reason)
+---@param failures string[] teardown failures in encounter order
+local function retireTasks(occurrence, reason, failures)
   for _, record in ipairs(occurrence.owned) do
     if not record.retired then
       record.retired = true
-      pcall(record.task.cancel, record.task, reason)
-      pcall(record.task.dispose, record.task)
+      noteTeardown(
+        failures,
+        "task " .. tostring(record.kind) .. " cancel",
+        pcall(record.task.cancel, record.task, reason)
+      )
+      noteTeardown(failures, "task " .. tostring(record.kind) .. " disposal", pcall(record.task.dispose, record.task))
     end
   end
 end
 
+-- Moves one live occurrence to its terminal phase and releases what it
+-- owns. A teardown failure turns any terminal phase into failed with the
+-- failing steps appended to the fault.
 ---@param self BattleAnimationPlayer
 ---@param occurrence BattleAnimationOccurrence occurrence entering a terminal state
 ---@param phase string cancelled, failed, or complete
@@ -352,29 +390,32 @@ local function settle(self, occurrence, phase, fault)
     return
   end
   occurrence.wait = nil
+  local failures = {}
+  local owner = occurrenceOwner(occurrence)
   local releaseSlots = self._scene.releaseBattlerSpriteSlots
   if type(releaseSlots) == "function" then
-    releaseSlots(
-      self._scene,
-      occurrence.launchId .. ":" .. tostring(occurrence.packetId) .. ":" .. tostring(occurrence.id)
-    )
+    noteTeardown(failures, "sprite slot release", pcall(releaseSlots, self._scene, owner))
   end
   if phase == "complete" then
     -- The stream end drains every owned task including uncounted visual
     -- work, so completion retires each remaining owned record exactly
     -- once instead of abandoning live raw motion or its resources.
     for _, record in ipairs(occurrence.owned) do
-      retireRecord(record)
+      retireRecord(record, failures)
     end
-    stopVoices(self, occurrence)
-    releaseLeases(self, occurrence)
   else
-    retireTasks(occurrence, occurrence.cancelReason or "animation occurrence ends")
-    stopVoices(self, occurrence)
-    releaseLeases(self, occurrence)
+    retireTasks(occurrence, occurrence.cancelReason or "animation occurrence ends", failures)
+  end
+  stopVoices(self, occurrence, failures)
+  releaseLeases(self, occurrence, failures)
+  -- Native EndMove resets the effect BG layer, the BG priorities, and the
+  -- BG scroll registers once the script ends; the occurrence's own
+  -- background writes, and those its tasks journaled under it, go back.
+  local resetBackgrounds = self._scene.restoreAnimationBackgrounds
+  if type(resetBackgrounds) == "function" then
+    noteTeardown(failures, "background reset", pcall(resetBackgrounds, self._scene, owner))
   end
   occurrence.phase = phase
-  occurrence.fault = fault
   -- Native EndMove restores the default blend once the move animation
   -- system settles; overlapping occurrences keep the system blend
   -- installed until the last live machine ends.
@@ -388,9 +429,28 @@ local function settle(self, occurrence, phase, fault)
       end
     end
     if not live then
-      pcall(endBlend, self._scene)
+      noteTeardown(failures, "default blend restore", pcall(endBlend, self._scene))
     end
   end
+  if #failures > 0 then
+    local detail = "teardown failed: " .. table.concat(failures, "; ")
+    if fault ~= nil then
+      fault.reason = tostring(fault.reason) .. "; " .. detail
+    else
+      local instructions = occurrence.program.instructions --[[@as table<integer, table<string, unknown>>]]
+      local current = instructions[occurrence.pc]
+      fault = {
+        launchId = occurrence.launchId,
+        packetId = occurrence.packetId,
+        programKey = occurrence.programKey,
+        instructionIndex = occurrence.pc,
+        op = type(current) == "table" and current.op or nil,
+        reason = detail,
+      }
+    end
+    occurrence.phase = "failed"
+  end
+  occurrence.fault = fault
 end
 
 ---@param self BattleAnimationPlayer
@@ -460,6 +520,9 @@ function BattleAnimationPlayer:_taskContext(occurrence)
     launchId = occurrence.launchId,
     packetId = occurrence.packetId,
     occurrenceId = occurrence.id,
+    -- Scene journal owner behind writes a task makes to occurrence-owned
+    -- state that outlives the task until the occurrence ends.
+    occurrenceKey = occurrenceOwner(occurrence),
     programKey = occurrence.programKey,
     seed = occurrence.seed,
     random = occurrenceRandom,
@@ -609,6 +672,14 @@ function BattleAnimationPlayer:_exec(occurrence)
     occurrence.voices[#occurrence.voices + 1] = { key = key, tag = "sound", stopped = false, finished = false }
     return key
   end
+  function exec.setEffectPan(pan)
+    local ok, err = pcall(player._audio.setEffectPan, pan)
+    if not ok then
+      failOccurrence(player, occurrence, "effect pan failure: " .. tostring(err))
+      return false
+    end
+    return true
+  end
   function exec.playCry(values)
     if type(values) ~= "table" then
       failOccurrence(player, occurrence, "cry playback carries no voice facts")
@@ -644,7 +715,10 @@ function BattleAnimationPlayer:_exec(occurrence)
     for _, voice in ipairs(occurrence.voices) do
       if voice.key == sound and not voice.stopped then
         voice.stopped = true
-        pcall(player._audio.stop, voice.key)
+        local ok, err = pcall(player._audio.stop, voice.key)
+        if not ok then
+          failOccurrence(player, occurrence, "voice stop failure: " .. tostring(err))
+        end
       end
     end
   end
@@ -696,11 +770,8 @@ function BattleAnimationPlayer:_exec(occurrence)
     end
     return exec.voiceFinished(key)
   end
-  -- Stable occurrence identity behind scene journals: the key the settle
-  -- path uses to release battler sprite slots, so scene writes stay
-  -- attributable to the occurrence that made them.
   local function occurrenceKey()
-    return occurrence.launchId .. ":" .. tostring(occurrence.packetId) .. ":" .. tostring(occurrence.id)
+    return occurrenceOwner(occurrence)
   end
   -- Applies one scene mutation synchronously in the interpreter quantum:
   -- scenes without the seam (owner-test stubs and non-battle hosts) stay
@@ -898,6 +969,29 @@ function BattleAnimationPlayer:_exec(occurrence)
     end
     return total
   end
+  -- Names every live emitter behind a stuck particle wait: its system
+  -- slot, lifespan, persistence, age, and live particle counts.
+  function exec.describeParticleEmitters()
+    local registry = occurrence.particles
+    local parts = {}
+    for slot, system in pairs(type(registry) == "table" and registry.systems or {}) do
+      local simulation = type(system) == "table" and system.simulation or nil
+      for _, runtime in ipairs(type(simulation) == "table" and simulation.emitters or {}) do
+        local record = runtime.record or {}
+        parts[#parts + 1] = string.format(
+          "system %s life %s%s age %s started %s particles %d children %d",
+          tostring(slot),
+          tostring(record.emitterLife),
+          record.persistent and " persistent" or "",
+          tostring(runtime.age),
+          tostring(runtime.started),
+          #(runtime.particles or {}),
+          #(runtime.children or {})
+        )
+      end
+    end
+    return table.concat(parts, "; ")
+  end
   function exec.eventIdentity()
     local packet = occurrence.packet
     if type(packet) == "table" and type(packet.event) == "table" then
@@ -1002,7 +1096,12 @@ function BattleAnimationPlayer:_stepTasks(occurrence, tick)
         return false
       end
       if state == "complete" then
-        retireRecord(record)
+        local failures = {}
+        retireRecord(record, failures)
+        if failures[1] ~= nil then
+          failOccurrence(self, occurrence, "child " .. failures[1])
+          return false
+        end
       elseif state == "failed" then
         failOccurrence(self, occurrence, "child task reported failure for kind " .. tostring(record.kind))
         return false
@@ -1251,15 +1350,11 @@ function BattleAnimationPlayer:dispose()
     if LIVE_PHASES[occurrence.phase] == true then
       occurrence.cancelReason = occurrence.cancelReason or "player released"
       settle(self, occurrence, "cancelled", nil)
-    else
-      releaseLeases(self, occurrence)
-      stopVoices(self, occurrence)
-      retireTasks(occurrence, "player released")
     end
   end
   local endBlend = self._scene.setDefaultAnimationBlend
   if type(endBlend) == "function" then
-    pcall(endBlend, self._scene)
+    endBlend(self._scene)
   end
 end
 

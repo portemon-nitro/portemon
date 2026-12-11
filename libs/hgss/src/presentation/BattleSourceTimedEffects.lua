@@ -18,6 +18,8 @@ local FAMILIES = {
   require("libs.hgss.src.presentation.sourceTimed.ShakeAndPalette"),
   require("libs.hgss.src.presentation.sourceTimed.SpriteFormation"),
   require("libs.hgss.src.presentation.sourceTimed.Background"),
+  require("libs.hgss.src.presentation.sourceTimed.SpriteBlend"),
+  require("libs.hgss.src.presentation.sourceTimed.SpriteDrop"),
 }
 
 ---@type table<string, fun(kind: string, args: table<string, unknown>, context: table<string, unknown>, services: table<string, unknown>): table<string, unknown>>

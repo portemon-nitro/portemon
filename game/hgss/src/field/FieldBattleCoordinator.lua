@@ -1634,6 +1634,7 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     committed = launch.committed == true,
     scripted = launch.scripted == true,
     battlePhase = nil,
+    battleRequest = nil,
     overworld = nil,
     blackoutPhase = nil,
   }
@@ -1644,6 +1645,16 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     end)
     if okBattle and type(battleStatus) == "table" then
       snapshot.battlePhase = battleStatus.phase
+      -- The runtime open-request identity lets the screen release a
+      -- prompt answered outside its menu; only the identity travels.
+      local open = battleStatus.request
+      if type(open) == "table" then
+        snapshot.battleRequest = {
+          requestId = open.requestId,
+          epoch = open.epoch,
+          controller = open.controller,
+        }
+      end
     end
   end
   if fieldRuntime(self).overworld ~= nil then

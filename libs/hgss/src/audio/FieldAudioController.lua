@@ -955,6 +955,12 @@ function FieldAudioController:playPanned(idOrSymbol, pan, tempoRatio)
   return self._sound:playPanned(idOrSymbol, pan, tempoRatio)
 end
 
+---@param pan integer signed NNS track-pan offset
+---@return boolean applied true once every effect player takes the pan
+function FieldAudioController:setEffectPan(pan)
+  return self._sound:setEffectPan(pan)
+end
+
 ---@param idOrSymbol integer|string effect sequence reference under release
 ---@return boolean stopped true once the stop reaches the engine player
 function FieldAudioController:stop(idOrSymbol)

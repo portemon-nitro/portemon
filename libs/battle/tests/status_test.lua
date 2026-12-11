@@ -100,6 +100,36 @@ function T.sleep_counts_down_and_wakes()
   Assert.deepEqual(mon.condition.effects, {}, "waking clears the condition record")
 end
 
+-- Sleep-talking moves act through sleep while the counter still ticks:
+-- Snore and Sleep Talk pass the gate without the fast-asleep block so
+-- their own scripts can run, and the turn is still consumed.
+function T.sleep_talking_moves_act_through_sleep()
+  local Status = statusOwner("native major status law owns application and replacement resets")
+
+  local snoring = freshMon()
+  Assert.isTrue(Status.apply(snoring, "sleep", EffectFixture.cause(2, 1), { turns = 2 }), "sleep applies")
+  local snore = Status.beforeAction(snoring, fixedStream(7), EffectFixture.cause(1, 1), nil, "SNORE")
+  Assert.isTrue(snore.acts, "Snore acts while asleep")
+  Assert.isNil(snore.event, "the sleep-talking gate emits no block")
+  Assert.deepEqual(
+    snoring.condition.effects,
+    { { key = "sleep", version = 1, state = { turns = 1 } } },
+    "the sleep-talking turn still consumes a sleep turn"
+  )
+
+  local talking = freshMon()
+  Assert.isTrue(Status.apply(talking, "sleep", EffectFixture.cause(2, 1), { turns = 2 }), "sleep applies")
+  local talk = Status.beforeAction(talking, fixedStream(7), EffectFixture.cause(1, 1), nil, "SLEEP_TALK")
+  Assert.isTrue(talk.acts, "Sleep Talk acts while asleep")
+  Assert.isNil(talk.event, "the sleep-talking gate emits no block")
+
+  local ordinary = freshMon()
+  Assert.isTrue(Status.apply(ordinary, "sleep", EffectFixture.cause(2, 1), { turns = 2 }), "sleep applies")
+  local blocked = Status.beforeAction(ordinary, fixedStream(7), EffectFixture.cause(1, 1), nil, "TACKLE")
+  Assert.isFalse(blocked.acts, "ordinary moves still block while asleep")
+  Assert.equal(blocked.event.outcome, "blocked", "the ordinary gate keeps its block")
+end
+
 -- The paralysis gate is deterministic under a fixed stream: two runs from
 -- the same seed agree on action and event, and a block always carries its
 -- condition event while a success carries none.

@@ -219,6 +219,9 @@ local function recordingAudio(muted)
     audio.plays[#audio.plays + 1] = second ~= nil and second or first
     return true
   end
+  function audio.setEffectPan(_, _pan)
+    return true
+  end
   function audio.playPanned(_, symbol, pan)
     audio.plays[#audio.plays + 1] = symbol
     audio.pans = audio.pans or {}
@@ -1866,6 +1869,7 @@ function T.native_animation_positioned_sound_reaches_screen_audio()
     packetId = 1,
     topology = {
       attacker = { combatant = 3, activation = 9, sideType = 1 },
+      defender = { combatant = 1, activation = 7, sideType = 0 },
       targets = { { combatant = 1, activation = 7, sideType = 0 } },
     },
   }, {
@@ -1919,6 +1923,7 @@ function T.native_animation_cry_reaches_the_attacker_voice()
     packetId = 1,
     topology = {
       attacker = { combatant = 3, activation = 9, sideType = 1 },
+      defender = { combatant = 1, activation = 7, sideType = 0 },
       targets = { { combatant = 1, activation = 7, sideType = 0 } },
     },
   }, {
@@ -2030,10 +2035,7 @@ function T.unstaged_send_out_cry_holds_its_delivery_until_staged()
     end
   end
   Assert.equal(audio.count("cry:PICHU"), 0, "the unstaged foe cry never voices ahead of its bank")
-  Assert.isTrue(
-    #rig.screen._deferredPackets > 0,
-    "the opening delivery waits for its cry bank"
-  )
+  Assert.isTrue(#rig.screen._deferredPackets > 0, "the opening delivery waits for its cry bank")
   bankStaged = true
   driveToMode(rig, "command", 600)
   Assert.equal(audio.count("cry:PICHU"), 1, "the staged foe cry voices once with its send-out")

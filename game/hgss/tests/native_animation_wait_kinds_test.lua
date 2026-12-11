@@ -161,7 +161,9 @@ function T.each_wait_form_lowers_to_its_own_operation_and_resumes_on_its_own_con
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   -- The effects wait polls live SPL emitters, not task records: plant one
   -- live emitter through the fake factory so the wait genuinely holds,
   -- then drain it once the scheduled tasks retire.
@@ -241,7 +243,9 @@ function T.unawaited_children_hold_the_main_stream_end_until_they_drain()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,

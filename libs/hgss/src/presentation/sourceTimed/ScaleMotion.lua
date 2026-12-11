@@ -857,4 +857,148 @@ end
 
 ScaleMotion["pokemon-picture-affine-blend-palette-transition"] = newSquashSprite
 
+-- BattleAnimFunc_ShakeAndScaleBattler (battle_anim_funcs.c, selector 53):
+-- the attacker scales from 100/100 to the first scale word while the
+-- two-pixel shake (BattleAnimUtil_InitShake(2, 0, 0, 10)) adds into its X
+-- every tick, then the task spends one transition tick, counts its u8 delay
+-- (the tick after it re-initializes the second leg without a write), scales
+-- from the first word to the second, spends one transition tick, writes the
+-- authored scale and row, and destroys itself on the next tick. Every scale
+-- write realigns the row from the picture's base Y. The native never restores
+-- the accumulated shake X; the scene drops it with the rest of the owned
+-- overlay when the task retires.
+local SHAKE_SCALE_DIVISOR = 100
+local SHAKE_SCALE_AMPLITUDE = 2
+local SHAKE_SCALE_INTERVAL = 0
+local SHAKE_SCALE_ROUNDS = 10
+
+---@class SourceTimedShakeAndScale
+---@field _activation table<string, unknown> attacker picture the run owns
+---@field _inset integer battler picture inset behind the row alignment
+---@field _phase string current native state
+---@field _motion SourceTimedScaleMotion current leg scale motion
+---@field _shake SourceTimedShake horizontal source shake
+---@field _shakeX integer shake offset accumulated into the picture X
+---@field _timer integer delay ticks counted
+---@field _delay integer delay ticks before the second leg
+---@field _firstScale integer second leg start scale word
+---@field _secondScale integer second leg end scale word
+---@field _secondTicks integer second leg tick count
+
+---@param parameters table<string, unknown> compiled parameter record
+---@param field string parameter under validation
+---@param min integer smallest admitted word
+---@param max integer largest admitted word
+---@param kind string task kind under diagnosis
+---@return integer validated word
+local function boundedWord(parameters, field, min, max, kind)
+  local value = parameters[field]
+  if type(value) ~= "number" or value % 1 ~= 0 or value < min or value > max then
+    Support.malformed(kind, "carries " .. field .. " as a whole word in " .. min .. ".." .. max)
+  end
+  return value --[[@as integer]]
+end
+
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedShakeAndScale run state behind the pose
+---@param width integer horizontal 1/256 scale
+---@param height integer vertical 1/256 scale
+---@param rowOffset integer aligned picture row offset
+local function publishShakeAndScale(sourceTimedBody, own, width, height, rowOffset)
+  sourceTimedBody:publishPicture(own._activation, {
+    affineMode = true,
+    affineWidth = width,
+    affineHeight = height,
+    pictureXOffset = Support.clampOffset(own._shakeX),
+    pictureYOffset = rowOffset,
+  })
+end
+
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedShakeAndScale run state behind the pose
+local function publishScaleStep(sourceTimedBody, own)
+  local motion = own._motion
+  publishShakeAndScale(sourceTimedBody, own, motion.x, motion.y, Support.alignY(0, own._inset, motion.curY, 0))
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable shake and scale task
+local function newShakeAndScale(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local firstScale = boundedWord(parameters, "firstScale", -0x8000, 0x7FFF, kind)
+  local secondScale = boundedWord(parameters, "secondScale", -0x8000, 0x7FFF, kind)
+  local firstTicks = boundedWord(parameters, "firstDurationTicks", 1, 0xFFFFFFFF, kind)
+  local secondTicks = boundedWord(parameters, "secondDurationTicks", 1, 0xFFFFFFFF, kind)
+  local delay = boundedWord(parameters, "phaseDelayTicks", 0, 0xFF, kind)
+  local activation = ownedActivation(args, context, kind, "attacker")
+  local inset = pictureInset(parameters, kind)
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedShakeAndScale]]
+    local phase = own._phase
+    if phase == "shake" then
+      if not own._motion:step() then
+        own._phase = "delay"
+        return false
+      end
+      own._shake:step()
+      own._shakeX = own._shakeX + own._shake.x
+      publishScaleStep(self, own)
+      return false
+    end
+    if phase == "delay" then
+      own._timer = own._timer + 1
+      if own._timer <= own._delay then
+        return false
+      end
+      own._motion = Support.scaleMotion(
+        own._firstScale,
+        own._secondScale,
+        own._firstScale,
+        own._secondScale,
+        SHAKE_SCALE_DIVISOR,
+        own._secondTicks
+      )
+      own._phase = "scale"
+      return false
+    end
+    if phase == "scale" then
+      if own._motion:step() then
+        publishScaleStep(self, own)
+      else
+        own._phase = "restore"
+      end
+      return false
+    end
+    if phase == "restore" then
+      -- SHAKE_SCALE_STATE_RESTORE steps the exhausted second leg, which
+      -- reports done at once, so the source writes the authored scale and
+      -- base Y on this tick.
+      publishShakeAndScale(self, own, AFFINE_ONE, AFFINE_ONE, 0)
+      own._phase = "destroy"
+      return false
+    end
+    return true
+  end
+  return Support.newBody(kind, services, {
+    _activation = activation,
+    _inset = inset,
+    _phase = "shake",
+    _motion = Support.scaleMotion(100, firstScale, 100, firstScale, SHAKE_SCALE_DIVISOR, firstTicks),
+    _shake = Support.shake(SHAKE_SCALE_AMPLITUDE, 0, SHAKE_SCALE_INTERVAL, SHAKE_SCALE_ROUNDS),
+    _shakeX = 0,
+    _timer = 0,
+    _delay = delay,
+    _firstScale = firstScale,
+    _secondScale = secondScale,
+    _secondTicks = secondTicks,
+  }, advance)
+end
+
+ScaleMotion["pokemon-picture-two-phase-scale-transition"] = newShakeAndScale
+
 return ScaleMotion

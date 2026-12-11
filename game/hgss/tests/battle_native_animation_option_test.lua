@@ -57,7 +57,10 @@ local function optionTaskAwareEffects(program)
   function audio.play(name)
     audio.played[#audio.played + 1] = name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -65,7 +68,9 @@ local function optionTaskAwareEffects(program)
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -386,7 +391,10 @@ function T.effect_execution_runs_through_the_animation_player()
   function audio.play(name)
     audio.played[#audio.played + 1] = name
   end
-  function audio.stop(_name) end
+  function audio.stop(_name)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return true
   end
@@ -394,7 +402,9 @@ function T.effect_execution_runs_through_the_animation_player()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,

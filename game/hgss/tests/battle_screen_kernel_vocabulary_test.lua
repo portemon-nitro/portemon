@@ -67,6 +67,9 @@ end
 ---@param after table detached after view under test driving
 ---@return table delivery-shaped packet
 local function packet(id, events, after)
+  for index, entry in ipairs(events) do
+    entry.sequence = index
+  end
   return {
     launchId = "vocabulary-probe",
     packetId = id,
@@ -213,6 +216,90 @@ function T.residual_tick_damages_with_a_message()
   Assert.notNil(shown, "the damaged battler still plays")
   Assert.equal(shown.hp, 46, "residual damage animates toward its checkpoint")
   assertNoPlaceholder(timeline, "tick")
+end
+
+function T.binding_tick_names_its_binding_move()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local tick = event("tick", { combatant = 1, key = "bind", amount = 3 }, { [1] = 49, [3] = 57 })
+  tick.presentation = { operation = { kind = "residual", effect = "bind", bindingMove = "WRAP" } }
+  timeline:present(packet(1, { tick }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("LEAD is hurt by", 1, true) ~= nil, "the binding tick names its battler: " .. messages)
+  Assert.isTrue(messages:find("WRAP", 1, true) ~= nil, "the binding tick names its binding move: " .. messages)
+end
+
+function T.refused_actions_narrate_their_source_lines()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  timeline:present(packet(1, {
+    event("blocked", { combatant = 1, key = "flinch" }, { [1] = 52, [3] = 57 }),
+    event("blocked", { combatant = 1, key = "disable", move = "TACKLE" }, { [1] = 52, [3] = 57 }),
+  }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("LEAD flinched!", 1, true) ~= nil, "a flinch narrates: " .. messages)
+  Assert.isTrue(messages:find("is disabled!", 1, true) ~= nil, "a disabled move narrates: " .. messages)
+  Assert.throws(function()
+    local unknown = BattleTimeline.new({})
+    unknown:reset(openingView())
+    unknown:present(packet(1, { event("blocked", { combatant = 1, key = "imaginary" }, { [1] = 52, [3] = 57 }) }))
+    drain(unknown)
+  end, "an unknown refusal fails instead of narrating nothing")
+end
+
+function T.turn_end_expiries_narrate_or_stay_silent_by_source()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  timeline:present(packet(1, {
+    event("expire", { combatant = 1, key = "bind", move = "WRAP" }, { [1] = 52, [3] = 57 }),
+    event("expire", { side = 1, key = "reflect" }, { [1] = 52, [3] = 57 }),
+    event("expire", { key = "raindance" }, { [1] = 52, [3] = 57 }),
+    event("expire", { combatant = 1, key = "protect" }, { [1] = 52, [3] = 57 }),
+  }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("LEAD was freed from WRAP!", 1, true) ~= nil, "a released trap narrates: " .. messages)
+  Assert.isTrue(messages:find("Your team's REFLECT wore off!", 1, true) ~= nil, "a side condition ends: " .. messages)
+  Assert.isTrue(messages:find("The rain stopped.", 1, true) ~= nil, "weather ends: " .. messages)
+  Assert.throws(function()
+    local unknown = BattleTimeline.new({})
+    unknown:reset(openingView())
+    unknown:present(packet(1, { event("expire", { combatant = 1, key = "imaginary" }, { [1] = 52, [3] = 57 }) }))
+    drain(unknown)
+  end, "an unknown expiry fails instead of narrating nothing")
+end
+
+-- subscript_0097_CurseGhost drains the user, then names user and cursed.
+function T.ghost_curse_cost_drains_the_user_then_names_both_battlers()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local cost = event("health-cost", { target = 1 }, { [1] = 26, [3] = 57 })
+  cost.presentation = {
+    operation = {
+      kind = "health-cost",
+      subject = { combatant = 1, activation = 1 },
+      reason = "ghost-curse",
+      relation = "follows-owner",
+      ownerEventSequence = 1,
+      cursed = { combatant = 3, activation = 3 },
+    },
+  }
+  local owner = event("acknowledge", { combatant = 1 }, { [1] = 52, [3] = 57 })
+  cost.sequence = 2
+  timeline:present(packet(1, { owner, cost }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(
+    messages:find("LEAD cut its own HP and laid a curse on the wild ", 1, true) ~= nil,
+    "the curse names its user and the cursed battler: " .. messages
+  )
+end
+
+-- subscript_0067_Mimic names the user and the learned move.
+function T.mimic_names_the_learned_move()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  timeline:present(packet(1, { event("mimicked", { user = 1, target = 3, copied = "GROWL", slot = 0 }) }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("LEAD learned GROWL!", 1, true) ~= nil, "Mimic names the learned move: " .. messages)
 end
 
 function T.self_inflicted_faint_hides_its_battler()

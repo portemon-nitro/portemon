@@ -340,6 +340,7 @@ local function productionPlayback(effectKey)
     visualSeed = 4242,
     topology = {
       attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
+      defender = { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 },
       targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
     },
   }
@@ -364,6 +365,7 @@ local function productionPlayback(effectKey)
     visualSeed = 4242,
     topology = {
       attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
+      defender = { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 },
       targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
     },
   }
@@ -409,7 +411,10 @@ function T.production_particle_lease_decodes_staged_records_and_completes()
   local scene = sceneWithPair()
   local audio = {}
   function audio.play(_) end
-  function audio.stop(_) end
+  function audio.stop(_)
+    return true
+  end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_)
     return true
   end

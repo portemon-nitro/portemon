@@ -272,6 +272,14 @@ function BattleAudio:playEffect(symbol, pan, tempoRatio)
   return self:_handle("effect", { symbol = cue, pan = pan })
 end
 
+-- Native SetAllSEPan: every effect player takes the signed track pan.
+---@param self BattleAudio
+---@param pan integer signed NNS track-pan offset
+function BattleAudio:setEffectPan(pan)
+  assert(type(pan) == "number" and pan % 1 == 0, "effect pan is an integer track offset")
+  self:_dispatch("effect-pan", "setEffectPan", "effect players", pan)
+end
+
 ---@param self BattleAudio
 ---@param symbol string fanfare sequence symbol under staging
 ---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate

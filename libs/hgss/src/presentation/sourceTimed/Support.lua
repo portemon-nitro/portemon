@@ -309,7 +309,7 @@ function Support.scaleYOffset(inset, scale)
   if frac ~= 0 then
     pixels = math.floor((whole * Support.FX32_ONE + frac + Support.FX32_ONE / 2) / Support.FX32_ONE)
   end
-  return math.floor(pixels / 2)
+  return PresentationFxMath.truncDiv(pixels, 2)
 end
 
 -- BattleAnimUtil_AlignPokepicToScale: writes the scaled picture's Y from its
@@ -398,6 +398,8 @@ end
 ---@field _scrollSaved { x: integer, y: integer }? viewport snapshot behind owned restoration
 ---@field _lastScroll { x: integer, y: integer }? last applied viewport behind owned restoration
 ---@field _scalar boolean the body wrote the scalar blend patch
+---@field _scanlineLayer string? BG layer whose scanline rows the body wrote
+---@field _spriteDraw boolean the body holds a battler-sprite manager draw window
 ---@field _ticks integer source ticks advanced
 ---@field _duration integer? source ticks behind completion, absent for self-retiring bodies
 ---@field _state string pending, running, complete, or cancelled
@@ -425,6 +427,7 @@ function Support.newBody(kind, services, fields, advance)
     _persist = false,
     _compositor = false,
     _scalar = false,
+    _spriteDraw = false,
     _ticks = 0,
     _state = "pending",
     _disposed = false,
@@ -516,6 +519,36 @@ function Body:writeScalar(patch)
   self._scalar = true
 end
 
+-- Draws the shared battler-sprite manager every frame this body runs, the
+-- native task's per-tick SpriteSystem_DrawSprites. Opens once; restoration
+-- closes it.
+function Body:drawBattlerSprites()
+  if self._spriteDraw then
+    return
+  end
+  local scene = self._scene
+  if
+    type(scene.openAnimationSpriteDrawWindow) ~= "function"
+    or type(scene.closeAnimationSpriteDrawWindow) ~= "function"
+  then
+    Support.malformed(self._kind, "draws through the scene battler-sprite draw seam")
+  end
+  scene.openAnimationSpriteDrawWindow(scene, self)
+  self._spriteDraw = true
+end
+
+-- Writes the scanline buffer this body owns for one main-engine BG layer.
+---@param rows table<integer, table<string, integer>> 192 per-row offsets
+---@param layer string BG layer role whose offset registers the rows drive
+function Body:writeScanlineRows(rows, layer)
+  local scene = self._scene
+  if type(scene.writeScanlineRows) ~= "function" or type(scene.clearScanlineRows) ~= "function" then
+    Support.malformed(self._kind, "waves through the scene scanline seam")
+  end
+  scene.writeScanlineRows(scene, rows, layer)
+  self._scanlineLayer = layer
+end
+
 -- Restores exactly the writes this body still owns. A completed body keeps
 -- its terminal picture patch only when the native task leaves one behind.
 ---@param completed boolean? whether the run reached its own completion
@@ -536,6 +569,10 @@ function Body:_restoreOwned(completed)
     self._scalar = false
     scene.removeTaskScalarPatch(scene, self)
   end
+  if self._spriteDraw then
+    self._spriteDraw = false
+    scene.closeAnimationSpriteDrawWindow(scene, self)
+  end
   if self._lastScroll ~= nil and self._scrollSaved ~= nil then
     local current = scene.scroll(scene)
     if current.x == self._lastScroll.x and current.y == self._lastScroll.y then
@@ -543,6 +580,12 @@ function Body:_restoreOwned(completed)
     end
   end
   self._lastScroll = nil
+  if self._scanlineLayer ~= nil then
+    -- BattleAnimScanline_Free: the freed buffer leaves every row at the
+    -- layer's own registers.
+    scene.clearScanlineRows(scene)
+    self._scanlineLayer = nil
+  end
 end
 
 -- Advances one source tick. Bodies with their own native retirement report it

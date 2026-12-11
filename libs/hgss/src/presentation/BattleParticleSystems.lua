@@ -1,7 +1,8 @@
 -- Battle move particle systems (src/battle/battle_anim_system.c
 -- BattleAnimScriptCmd_LoadParticleSystem / CreateEmitter / WaitForParticles /
 -- FreeParticleSystem, battle_anim_emitter.c emitter callbacks, and
--- battle_anim_funcs.c BattleAnimFunc_MoveEmitter). One system task owns one
+-- battle_anim_funcs.c BattleAnimFunc_MoveEmitter / MoveEmitterVertical /
+-- MoveEmitterArc / EmitterSinMotion). One system task owns one
 -- loaded particle system for the occurrence: its SPL simulation, its leased
 -- textures, and its scene registration for drawing. Each emitter creation is a
 -- particle-group task that owns one emitter of that system until the emitter
@@ -21,6 +22,8 @@ BattleParticleSystems.SYSTEM_KIND = "battle-particle-system"
 BattleParticleSystems.EMITTER_KIND = "battler-effect-continuation"
 BattleParticleSystems.PATH_KIND = "battle-particle-emitter-battler-path"
 BattleParticleSystems.CURVED_PATH_KIND = "battle-particle-emitter-curved-battler-path"
+BattleParticleSystems.SINE_MOTION_KIND = "battle-particle-emitter-battler-sine-motion"
+BattleParticleSystems.VERTICAL_PATH_KIND = "battle-particle-emitter-battler-vertical-path"
 
 local MAX_SYSTEM_INDEX = 15
 
@@ -104,9 +107,7 @@ local function isNonNegativeInteger(value)
 end
 
 -- The semantic battler position an emitter callback or path names. The
--- target role needs exactly one event target, as the retail defender is one
--- battler per animation run; any other count fails loudly instead of leaving
--- the work unplayed.
+-- target role is the single native defender of the animation run.
 ---@param context table<string, unknown> occurrence-bound playback context
 ---@param role "attacker"|"target"
 ---@param kind string task kind under construction
@@ -120,17 +121,7 @@ local function battlerPosition(context, role, kind)
   if role == "attacker" then
     battler = topology.attacker
   else
-    local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
-    if type(targets) ~= "table" or #targets == 0 then
-      error(malformedMessage(kind, "positions emitters at an event target the packet does not carry"), 0)
-    end
-    if #targets ~= 1 then
-      error(
-        malformedMessage(kind, "positions emitters at one event target but the packet carries " .. tostring(#targets)),
-        0
-      )
-    end
-    battler = (targets --[[@as table<integer, table<string, unknown>>]])[1]
+    battler = topology.defender
   end
   local slot = type(battler) == "table" and (battler --[[@as table<string, unknown>]]).slot or nil
   if type(slot) ~= "string" then
@@ -505,8 +496,7 @@ local function configuredSide(slot, kind)
 end
 
 -- Resolves the configured battler pair behind one occurrence: the event
--- attacker always names a slot, while the defender needs exactly one
--- event target, as the native run names a single defender battler.
+-- attacker and the single native defender battler both name a slot.
 -- Orders 1 and 3 name the defender first; every other order (matching
 -- the native default arm) names the attacker first.
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -522,18 +512,7 @@ local function configuredBattlers(context, kind)
   if type(attacker) ~= "table" or type(attacker.slot) ~= "string" then
     error(malformedMessage(kind, "configures emitters at an attacker slot the packet does not carry"), 0)
   end
-  local targets = topology.targets
-  if type(targets) ~= "table" or #targets ~= 1 then
-    error(
-      malformedMessage(
-        kind,
-        "configures emitters at one event target but the packet carries "
-          .. tostring(type(targets) == "table" and #targets or 0)
-      ),
-      0
-    )
-  end
-  local defender = targets[1]
+  local defender = topology.defender
   if type(defender) ~= "table" or type(defender.slot) ~= "string" then
     error(malformedMessage(kind, "configures emitters at a target slot the packet does not carry"), 0)
   end
@@ -2108,45 +2087,27 @@ local function placeEmitter(self)
   setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, y / FX_ONE, nil)
 end
 
--- BattleAnimFunc_MoveEmitter: moves a persistent emitter between the attacker
--- and target emitter placements over the callback duration, then removes it
--- once its motion ends and its oldest particle is on its last tick.
+-- Fx32 emitter placement to the source signed 16-bit pixel coordinate.
+---@param world number emitter placement component in world units
+---@return integer
+local function emitterPixel(world)
+  return toS16(cdiv(math.floor(world * FX_ONE + 0.5), EMITTER_PIXEL_RAW))
+end
 
----@param args table<string, unknown> instruction arguments carrying the path parameters
----@param context table<string, unknown> occurrence-bound playback context
+-- The shared BattleAnimTask_MoveEmitter setup tail: linear motion between
+-- two pixel endpoints, the start-frame pre-roll, the frame window, and the
+-- setup position write before the first task tick.
+---@param handle table<string, unknown> persistent emitter handle being moved
+---@param registry BattleParticleRegistry
+---@param startX integer
+---@param startY integer
+---@param endX integer
+---@param endY integer
+---@param parameters table<string, unknown> delayTicks, durationTicks, startFrame, endFrame
+---@param wave boolean
 ---@return BattleParticlePathTask
-function BattleParticleSystems.newPathTask(args, context)
-  local kind = BattleParticleSystems.PATH_KIND
-  local parameters = args.parameters --[[@as table<string, unknown>?]]
-  if type(parameters) ~= "table" then
-    error(malformedMessage(kind, "carries its path operands as a record"), 0)
-  end
-  local registry = registryOf(context, kind)
-  local handle = registry.emitters[parameters.emitterSlot]
-  if handle == nil then
-    error(malformedMessage(kind, "moves an emitter slot that holds no persistent emitter"), 0)
-  end
+local function startLinearPath(handle, registry, startX, startY, endX, endY, parameters, wave)
   local duration = parameters.durationTicks --[[@as integer]]
-  if type(duration) ~= "number" or duration % 1 ~= 0 or duration < 1 then
-    error(malformedMessage(kind, "moves over a positive duration"), 0)
-  end
-  local fromRole, toRole = "attacker", "target"
-  if parameters.pairOrder == "target-attacker" then
-    fromRole, toRole = "target", "attacker"
-  end
-  local attackerSlot = battlerPosition(context, "attacker", kind) --[[@as string]]
-  local fromSlot = battlerPosition(context, fromRole, kind) --[[@as string]]
-  local toSlot = battlerPosition(context, toRole, kind)
-  local payload = handle.system.payload --[[@as table<string, unknown>]]
-  local perspective = handle.perspective --[[@as integer]]
-  local from = placementOf(payload, fromSlot, perspective, kind, handle.kind or 0)
-  local to = placementOf(payload, toSlot, perspective, kind, handle.kind or 0)
-  local side = sideSign(attackerSlot)
-  local function pixel(world)
-    return toS16(cdiv(math.floor(world * FX_ONE + 0.5), EMITTER_PIXEL_RAW))
-  end
-  local startX, endX = pixel(from.x), toS16(pixel(to.x) + parameters.offsetX --[[@as integer]] * side)
-  local startY, endY = pixel(from.y), toS16(pixel(to.y) + parameters.offsetY --[[@as integer]] * side)
   local linear = {
     x = startX,
     y = startY,
@@ -2170,16 +2131,93 @@ function BattleParticleSystems.newPathTask(args, context)
     _delay = parameters.delayTicks --[[@as integer]],
     _counter = 0,
     _windowOpen = endFrame == 255 or (startFrame <= frame and endFrame >= frame),
-    _wave = parameters.wave == true,
+    _wave = wave,
     _angle = 0,
     _waveStep = cdiv(360, duration),
     _registry = registry,
     _state = "running",
   }, PathTask)
-  -- The retail setup writes the position before the first task tick.
   local runtime = handle.runtime --[[@as table<string, unknown>]]
   setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, linear.y * EMITTER_PIXEL_RAW / FX_ONE, nil)
   return self
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@return table<string, unknown> parameters
+---@return BattleParticleRegistry registry
+---@return BattleParticleEmitterHandle handle
+local function pathOperands(kind, args, context)
+  local parameters = args.parameters --[[@as table<string, unknown>?]]
+  if type(parameters) ~= "table" then
+    error(malformedMessage(kind, "carries its path operands as a record"), 0)
+  end
+  local registry = registryOf(context, kind)
+  local handle = registry.emitters[parameters.emitterSlot]
+  if handle == nil then
+    error(malformedMessage(kind, "moves an emitter slot that holds no persistent emitter"), 0)
+  end
+  local duration = parameters.durationTicks --[[@as integer]]
+  if type(duration) ~= "number" or duration % 1 ~= 0 or duration < 1 then
+    error(malformedMessage(kind, "moves over a positive duration"), 0)
+  end
+  return parameters, registry, handle
+end
+
+-- BattleAnimFunc_MoveEmitter: moves a persistent emitter between the attacker
+-- and target emitter placements over the callback duration, then removes it
+-- once its motion ends and its oldest particle is on its last tick.
+---@param args table<string, unknown> instruction arguments carrying the path parameters
+---@param context table<string, unknown> occurrence-bound playback context
+---@return BattleParticlePathTask
+function BattleParticleSystems.newPathTask(args, context)
+  local kind = BattleParticleSystems.PATH_KIND
+  local parameters, registry, handle = pathOperands(kind, args, context)
+  local fromRole, toRole = "attacker", "target"
+  if parameters.pairOrder == "target-attacker" then
+    fromRole, toRole = "target", "attacker"
+  end
+  local attackerSlot = battlerPosition(context, "attacker", kind) --[[@as string]]
+  local fromSlot = battlerPosition(context, fromRole, kind) --[[@as string]]
+  local toSlot = battlerPosition(context, toRole, kind)
+  local payload = handle.system.payload --[[@as table<string, unknown>]]
+  local perspective = handle.perspective --[[@as integer]]
+  local from = placementOf(payload, fromSlot, perspective, kind, handle.kind or 0)
+  local to = placementOf(payload, toSlot, perspective, kind, handle.kind or 0)
+  local side = sideSign(attackerSlot)
+  local startX, endX = emitterPixel(from.x), toS16(emitterPixel(to.x) + parameters.offsetX --[[@as integer]] * side)
+  local startY, endY = emitterPixel(from.y), toS16(emitterPixel(to.y) + parameters.offsetY --[[@as integer]] * side)
+  return startLinearPath(handle, registry, startX, startY, endX, endY, parameters, parameters.wave == true)
+end
+
+-- BattleAnimUtil_GetEmitterHighPosition: the fixed fx32 y above the field.
+local EMITTER_HIGH_Y_RAW = 0x68D0
+
+-- BattleAnimFunc_MoveEmitterVertical: moves a persistent emitter straight
+-- between one battler's emitter placement and the fixed high position on
+-- that battler's column, through the BattleAnimFunc_MoveEmitter task. The
+-- work never sets the wave flag, so the path stays straight.
+---@param args table<string, unknown> instruction arguments carrying the vertical path parameters
+---@param context table<string, unknown> occurrence-bound playback context
+---@return BattleParticlePathTask
+function BattleParticleSystems.newVerticalPathTask(args, context)
+  local kind = BattleParticleSystems.VERTICAL_PATH_KIND
+  local parameters, registry, handle = pathOperands(kind, args, context)
+  local role = parameters.battler
+  if role ~= "attacker" and role ~= "target" then
+    error(malformedMessage(kind, "moves above the attacker or the target"), 0)
+  end
+  local slot = battlerPosition(context, role --[[@as "attacker"|"target"]], kind)
+  local placement = placementOf(handle.system.payload, slot, handle.perspective --[[@as integer]], kind, 0)
+  local column, battlerY = emitterPixel(placement.x), emitterPixel(placement.y)
+  local highY = toS16(cdiv(EMITTER_HIGH_Y_RAW, EMITTER_PIXEL_RAW))
+  if parameters.highPosition == "start" then
+    return startLinearPath(handle, registry, column, highY, column, battlerY, parameters, false)
+  elseif parameters.highPosition == "end" then
+    return startLinearPath(handle, registry, column, battlerY, column, highY, parameters, false)
+  end
+  error(malformedMessage(kind, "starts or ends at the high position"), 0)
 end
 
 ---@param self BattleParticlePathTask
@@ -2433,6 +2471,137 @@ end
 
 ---@param self BattleParticleCurveTask
 function CurveTask:dispose()
+  self._state = self._state == "running" and "cancelled" or self._state
+end
+
+---@class BattleParticleSineTask
+---@field _handle table<string, unknown> emitter handle being moved
+---@field _sin table<string, integer> sine motion state
+---@field _baseX integer fx32 battler emitter placement x
+---@field _baseY integer fx32 battler emitter placement y
+---@field _registry BattleParticleRegistry
+---@field _state string running or complete or cancelled
+local SineTask = {}
+SineTask.__index = SineTask
+
+---@param self BattleParticleSineTask
+local function placeSineEmitter(self)
+  setEmitterPosition(
+    self._handle.runtime --[[@as table<string, unknown>]],
+    (self._baseX + self._sin.x * EMITTER_PIXEL_RAW) / FX_ONE,
+    (self._baseY + self._sin.y * EMITTER_PIXEL_RAW) / FX_ONE,
+    nil
+  )
+end
+
+-- BattleAnimFunc_EmitterSinMotion: offsets a persistent emitter from the
+-- attacker or defender kind-0 emitter placement by sin(angleX) * ampX and
+-- cos(angleY) * ampY pixels, both u16 angles stepping linearly from their
+-- start to end degrees over the duration. Setup takes the first step and
+-- writes it; the task keeps rewriting the last step after the motion ends
+-- and deletes the emitter from the named particle system once its oldest
+-- particle is on its last tick.
+---@param args table<string, unknown> instruction arguments carrying the sine parameters
+---@param context table<string, unknown> occurrence-bound playback context
+---@return BattleParticleSineTask
+function BattleParticleSystems.newSinMotionTask(args, context)
+  local kind = BattleParticleSystems.SINE_MOTION_KIND
+  local Fx = require("libs.hgss.src.presentation.PresentationFxMath")
+  local parameters = args.parameters --[[@as table<string, unknown>?]]
+  if type(parameters) ~= "table" then
+    error(malformedMessage(kind, "carries its sine operands as a record"), 0)
+  end
+  local registry = registryOf(context, kind)
+  local handle = registry.emitters[parameters.emitterSlot]
+  if handle == nil then
+    error(malformedMessage(kind, "moves an emitter slot that holds no persistent emitter"), 0)
+  end
+  if registry.systems[parameters.particleSystemSlot] ~= handle.system then
+    error(malformedMessage(kind, "deletes its emitter through a particle system slot that does not own it"), 0)
+  end
+  local duration = parameters.durationTicks --[[@as integer]]
+  if not isNonNegativeInteger(duration) or duration < 1 then
+    error(malformedMessage(kind, "moves over a positive duration"), 0)
+  end
+  local role = parameters.battler
+  if role ~= "attacker" and role ~= "target" then
+    error(malformedMessage(kind, "orbits the attacker or the target"), 0)
+  end
+  local slot = battlerPosition(context, role --[[@as "attacker"|"target"]], kind)
+  local base = placementOf(handle.system.payload, slot, handle.perspective --[[@as integer]], kind, 0)
+  -- Degrees scale to u16 angles through the source int arithmetic.
+  local function angle(degrees)
+    return Fx.u16(Fx.truncDiv(degrees * 0xFFFF, 360))
+  end
+  local startX = angle(parameters.horizontalStartAngleDegrees)
+  local startY = angle(parameters.verticalStartAngleDegrees)
+  local sin = {
+    angleX = startX,
+    ampX = Fx.s32(parameters.horizontalAmplitude --[[@as integer]] * FX_ONE),
+    angleY = startY,
+    ampY = Fx.s32(parameters.verticalAmplitude --[[@as integer]] * FX_ONE),
+    duration = duration,
+    stepX = Fx.truncDiv(angle(parameters.horizontalEndAngleDegrees) - startX, duration),
+    stepY = Fx.truncDiv(angle(parameters.verticalEndAngleDegrees) - startY, duration),
+    x = 0,
+    y = 0,
+  }
+  updateSin(sin)
+  local self = setmetatable({
+    _handle = handle,
+    _sin = sin,
+    _baseX = math.floor(base.x * FX_ONE + 0.5),
+    _baseY = math.floor(base.y * FX_ONE + 0.5),
+    _registry = registry,
+    _state = "running",
+  }, SineTask)
+  placeSineEmitter(self)
+  return self
+end
+
+---@param self BattleParticleSineTask
+---@param tick table<string, unknown>? source tick under advancement
+function SineTask:stepSourceTick(tick)
+  local _ = tick
+  if self._state ~= "running" then
+    return
+  end
+  local handle = self._handle
+  local simulation = handle.system.simulation --[[@as SplParticleSimulation]]
+  if not SplParticleSimulation.hasEmitter(simulation, handle.runtime) then
+    self._state = "complete"
+    return
+  end
+  local active = emitterActive(handle.runtime --[[@as table<string, unknown>]])
+  if not updateSin(self._sin) and not active then
+    SplParticleSimulation.removeEmitter(simulation, handle.runtime)
+    if self._registry.emitters[handle.slot] == handle then
+      self._registry.emitters[handle.slot] = nil
+    end
+    self._state = "complete"
+    return
+  end
+  placeSineEmitter(self)
+end
+
+---@param self BattleParticleSineTask
+---@return string
+function SineTask:status()
+  return self._state
+end
+
+---@param self BattleParticleSineTask
+---@param reason string cancellation cause under diagnosis
+function SineTask:cancel(reason)
+  local _ = reason
+  if self._state == "complete" then
+    return
+  end
+  self._state = "cancelled"
+end
+
+---@param self BattleParticleSineTask
+function SineTask:dispose()
   self._state = self._state == "running" and "cancelled" or self._state
 end
 

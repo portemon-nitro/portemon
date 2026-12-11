@@ -145,6 +145,7 @@ function T.construction_failure_releases_every_acquisition_once_and_stays_silent
   end
   function resources.release(lease)
     log.released[#log.released + 1] = lease
+    return true
   end
   local player = assert(Player.new({
     scene = scene,

@@ -2397,6 +2397,19 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/one-two-poof"] = { bank = "scriptController", messageId = 1189 },
   ["battle/narration/forgot-move"] = { bank = "scriptController", messageId = 1190 },
   ["battle/narration/and-dots"] = { bank = "scriptController", messageId = 1191 },
+  -- subscript_0097_CurseGhost: TAG_NICKNAME_NICKNAME offsets by the user
+  -- side, then the cursed side (BattleSystem_GetMessageIndex).
+  ["battle/narration/curse-ghost/own/own"] = { bank = "scriptController", messageId = 417 },
+  ["battle/narration/curse-ghost/own/wild"] = { bank = "scriptController", messageId = 418 },
+  ["battle/narration/curse-ghost/own/foe"] = { bank = "scriptController", messageId = 419 },
+  ["battle/narration/curse-ghost/wild/own"] = { bank = "scriptController", messageId = 420 },
+  ["battle/narration/curse-ghost/wild/wild"] = { bank = "scriptController", messageId = 421 },
+  ["battle/narration/curse-ghost/foe/own"] = { bank = "scriptController", messageId = 422 },
+  ["battle/narration/curse-ghost/foe/foe"] = { bank = "scriptController", messageId = 423 },
+  -- subscript_0039_HurtSelfInConfusion (msg 797, TAG_NONE).
+  ["battle/narration/confusion-hurt"] = { bank = "scriptController", messageId = 797 },
+  -- subscript_0069_LeechSeed: a Liquid Ooze victim drains its seeder.
+  ["battle/narration/residual/liquid-ooze"] = { bank = "scriptController", messageId = 720 },
   -- Source catching-tutorial select prompt on the throwing turn
   -- (battle_controller_opponent.c PRINT_PROMPT: msg_0197_01226 plus the
   -- lesson author's trainer gender), printed at text speed before the
@@ -2639,6 +2652,9 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/sketched/own"] = { bank = "scriptController", messageId = 385 },
   ["battle/narration/sketched/wild"] = { bank = "scriptController", messageId = 386 },
   ["battle/narration/sketched/foe"] = { bank = "scriptController", messageId = 387 },
+  ["battle/narration/mimicked/own"] = { bank = "scriptController", messageId = 836 },
+  ["battle/narration/mimicked/wild"] = { bank = "scriptController", messageId = 837 },
+  ["battle/narration/mimicked/foe"] = { bank = "scriptController", messageId = 838 },
   ["battle/narration/bide-release"] = { bank = "scriptController", messageId = 335 },
   ["battle/narration/bide-release/wild"] = { bank = "scriptController", messageId = 336 },
   ["battle/narration/bide-release/foe"] = { bank = "scriptController", messageId = 337 },
@@ -2660,11 +2676,90 @@ for status, variants in pairs(STATUS_VARIANT_RECORDS) do
     }
   end
 end
+-- Residual damage lines (files/battledata/script/subscript: Poison,
+-- Burn, subscript_0059_Bind msg 262 names the binding move,
+-- subscript_0069_LeechSeed msg 296, subscript_0094_Nightmare msg 414,
+-- subscript_0098_CurseDamage msg 424).
 local RESIDUAL_VARIANT_RECORDS = {
   poison = { own = 73, wild = 74, foe = 75 },
   toxic = { own = 73, wild = 74, foe = 75 },
   burn = { own = 95, wild = 96, foe = 97 },
+  bind = { own = 262, wild = 263, foe = 264 },
+  leechseed = { own = 296, wild = 297, foe = 298 },
+  nightmare = { own = 414, wild = 415, foe = 416 },
+  curse = { own = 424, wild = 425, foe = 426 },
+  -- subscript_0104_WeatherContinue msg 285 (hail and sandstorm alike).
+  weather = { own = 285, wild = 286, foe = 287 },
 }
+-- Actions refused before they start (subscript_0015_Flinched msg 181,
+-- the recharge turn msg 360, subscript_0071_Disabled msg 609 and
+-- subscript_0133_MoveFailTaunted msg 613 name the refused move).
+local BLOCKED_VARIANT_RECORDS = {
+  flinch = { own = 181, wild = 182, foe = 183 },
+  recharge = { own = 360, wild = 361, foe = 362 },
+  -- subscript_0108_ImmobilizedByLove (msg 172).
+  infatuation = { own = 172, wild = 173, foe = 174 },
+  disable = { own = 609, wild = 610, foe = 611 },
+  taunt = { own = 613, wild = 614, foe = 615 },
+}
+-- Effects ending at turn end (battle_controller_player.c field and
+-- battler condition updates over their *End subscripts). Battler lines
+-- vary own/wild/foe, side lines own/foe, field lines carry no side.
+local EXPIRE_VARIANT_RECORDS = {
+  bind = { own = 265, wild = 266, foe = 267 },
+  uproar = { own = 314, wild = 315, foe = 316 },
+  encore = { own = 375, wild = 376, foe = 377 },
+  confusion = { own = 153, wild = 154, foe = 155 },
+  perishsong = { own = 439, wild = 440, foe = 441 },
+  magnetrise = { own = 1039, wild = 1040, foe = 1041 },
+  healblock = { own = 1060, wild = 1061, foe = 1062 },
+  embargo = { own = 1138, wild = 1139, foe = 1140 },
+  reflect = { own = 288, foe = 289 },
+  lightscreen = { own = 288, foe = 289 },
+  mist = { own = 288, foe = 289 },
+  safeguard = { own = 203, foe = 204 },
+  tailwind = { own = 1232, foe = 1233 },
+  luckychant = { own = 1085, foe = 1086 },
+}
+local WISH_EXPIRE_VARIANTS = {
+  -- subscript_0136_WishHeal lines: the healed occupant regained
+  -- health, a full one hears it is full, and a Heal Blocked one hears
+  -- the block. Identifiers follow the battle message bank like the
+  -- neighboring per-effect records.
+  healed = { own = 184, wild = 185, foe = 186 },
+  full = { own = 187, wild = 188, foe = 189 },
+  blocked = { own = 1054, wild = 1055, foe = 1056 },
+}
+for outcome, variants in pairs(WISH_EXPIRE_VARIANTS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/expire/wish-" .. outcome .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
+for effect, variants in pairs(EXPIRE_VARIANT_RECORDS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/expire/" .. effect .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
+for effect, messageId in pairs({ raindance = 803, sunnyday = 809, gravity = 1004, trickroom = 1076 }) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/expire/" .. effect] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
+for action, variants in pairs(BLOCKED_VARIANT_RECORDS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/blocked/" .. action .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
 for condition, variants in pairs(RESIDUAL_VARIANT_RECORDS) do
   for side, messageId in pairs(variants) do
     BattlePresentationSources.MESSAGE_RECORDS["battle/narration/residual/" .. condition .. "/" .. side] = {
@@ -2689,6 +2784,19 @@ local STATUS_GATE_RECORDS = {
   ["thawed/own"] = 114,
   ["thawed/wild"] = 115,
   ["thawed/foe"] = 116,
+  -- subscript_0038_Confused (msg 150).
+  ["confused/own"] = 150,
+  ["confused/wild"] = 151,
+  ["confused/foe"] = 152,
+  -- subscript_0107_Infatuated (msg 165): TAG_NICKNAME_NICKNAME offsets by
+  -- the infatuated side, then the lover's side.
+  ["infatuated/own/own"] = 165,
+  ["infatuated/own/wild"] = 166,
+  ["infatuated/own/foe"] = 167,
+  ["infatuated/wild/own"] = 168,
+  ["infatuated/wild/wild"] = 169,
+  ["infatuated/foe/own"] = 170,
+  ["infatuated/foe/foe"] = 171,
 }
 for route, messageId in pairs(STATUS_GATE_RECORDS) do
   BattlePresentationSources.MESSAGE_RECORDS["battle/narration/status-gate/" .. route] = {

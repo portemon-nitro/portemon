@@ -25,8 +25,12 @@ local SAMPLE_RATE = 48000
 local function fullSink(log)
   local sink = { log = log, playing = {}, cry = nil, cryFinished = true, fanfare = false }
   function sink:play(symbol, initialVolume, tempoRatio)
-    log[#log + 1] = { op = "play", receiver = self, symbol = symbol, initialVolume = initialVolume, tempoRatio = tempoRatio }
+    log[#log + 1] =
+      { op = "play", receiver = self, symbol = symbol, initialVolume = initialVolume, tempoRatio = tempoRatio }
     sink.playing[symbol] = true
+    return true
+  end
+  function sink:setEffectPan(_pan)
     return true
   end
   function sink:playPanned(symbol, pan, tempoRatio)

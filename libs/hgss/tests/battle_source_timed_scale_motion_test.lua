@@ -398,6 +398,92 @@ function T.squash_sprite_retires_on_its_native_tick_and_restores()
   cancelled:dispose()
 end
 
+-- BattleAnimFunc_ShakeAndScaleBattler (battle_anim_funcs.c, selector 53)
+-- with the SPIT_UP words: the attacker shrinks to 70/100 over ten ticks while
+-- the two-pixel shake accumulates into its X, waits fifteen ticks, grows from
+-- 70/100 to 120/100 over five ticks, snaps back to the authored scale and row,
+-- and destroys its task on the following tick.
+local SPIT_UP_SCALE = {
+  firstScale = 70,
+  secondScale = 120,
+  firstDurationTicks = 10,
+  secondDurationTicks = 5,
+  phaseDelayTicks = 15,
+}
+
+local SHAKE_AND_SCALE = "pokemon-picture-two-phase-scale-transition"
+
+local function pose(scene)
+  local state = assert(scene:pictureState(ATTACKER))
+  return { state.affineWidth, state.affineHeight, state.pictureXOffset, state.pictureYOffset }
+end
+
+function T.shake_and_scale_shrinks_while_shaking_then_grows_and_snaps_back()
+  local scene = sceneWithPair()
+  pinBystander(scene, DEFENDER)
+  local task = spawn(scene, SHAKE_AND_SCALE, SPIT_UP_SCALE)
+  local shakes = {}
+  for _ = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+    shakes[#shakes + 1] = scene:pictureState(ATTACKER).pictureXOffset
+  end
+  Assert.deepEqual(shakes, { 2, 2, 0, 0, 2, 2, 0, 0, 2, 2 }, "the shake adds into the picture X every tick")
+  Assert.deepEqual(pose(scene), { 179, 179, 2, 12 }, "the shrink lands on 70/100 with the aligned row")
+  step(task, 17)
+  Assert.deepEqual(pose(scene), { 179, 179, 2, 12 }, "the transition and delay ticks write nothing")
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(pose(scene), { 204, 204, 2, 8 }, "the growth restarts from 70/100 and keeps the shaken X")
+  step(task, 4)
+  Assert.deepEqual(pose(scene), { 307, 307, 2, -8 }, "the growth reaches its 120/100 end")
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(pose(scene), { 307, 307, 2, -8 }, "the exhausted growth moves to the restore state")
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(pose(scene), { 256, 256, 2, 0 }, "the restore writes the authored scale and row")
+  Assert.equal(task:status(), "running", "the restore tick precedes the destroy tick")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the task retires on its native 35th tick")
+  Assert.isNil(scene:pictureState(ATTACKER), "completion restores the attacker picture")
+  Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
+end
+
+function T.shake_and_scale_truncates_the_lifted_row_like_the_native_helper()
+  local scene = sceneWithPair()
+  local task = spawn(scene, SHAKE_AND_SCALE, {
+    firstScale = 100,
+    secondScale = 119,
+    firstDurationTicks = 1,
+    secondDurationTicks = 1,
+    phaseDelayTicks = 0,
+  })
+  task:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(pose(scene), { 256, 256, 2, 0 }, "a held first scale still shakes")
+  step(task, 3)
+  Assert.deepEqual(pose(scene), { 304, 304, 2, -7 }, "the half lift truncates toward zero")
+  Assert.equal(tickUntilComplete(task), 3, "a zero delay still spends its re-initialization tick")
+end
+
+function T.shake_and_scale_cancels_and_refuses_malformed_words()
+  local scene = sceneWithPair()
+  pinBystander(scene, DEFENDER)
+  local cancelled = spawn(scene, SHAKE_AND_SCALE, SPIT_UP_SCALE)
+  step(cancelled, 4)
+  Assert.notNil(scene:pictureState(ATTACKER), "the shake owns the attacker picture mid-run")
+  cancelled:cancel("withdrawn")
+  Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
+  Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "cancellation never touches the other side")
+  cancelled:dispose()
+  for field, value in pairs({ firstScale = 1.5, secondScale = "120", firstDurationTicks = 0, phaseDelayTicks = -1 }) do
+    local parameters = {}
+    for key, word in pairs(SPIT_UP_SCALE) do
+      parameters[key] = word
+    end
+    parameters[field] = value
+    Assert.throws(function()
+      spawn(scene, SHAKE_AND_SCALE, parameters)
+    end, "the shake and scale refuses a malformed " .. field)
+  end
+end
+
 function T.scale_motion_kinds_refuse_a_run_without_a_presented_battler()
   local scene = sceneWithPair()
   local context = occurrenceContext()
@@ -413,6 +499,14 @@ function T.scale_motion_kinds_refuse_a_run_without_a_presented_battler()
       BattleEffectTasks.create(kind, { callback = kind, parameters = {} }, context, services(scene))
     end, kind .. " never guesses an absent attacker picture")
   end
+  Assert.throws(function()
+    BattleEffectTasks.create(
+      SHAKE_AND_SCALE,
+      { callback = SHAKE_AND_SCALE, parameters = SPIT_UP_SCALE },
+      context,
+      services(scene)
+    )
+  end, "the shake and scale never guesses an absent attacker picture")
   for _, kind in ipairs({
     "pokemon-picture-reciprocal-position-palette-transition",
     "pokemon-picture-three-sprite-position-wave-transition",

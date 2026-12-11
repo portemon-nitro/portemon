@@ -1,4 +1,3 @@
-
 ---@param formRecord table<string, unknown> catalog form record carrying its ability slots
 ---@return string[] detached ability slots in catalog order
 local function copyAbilities(formRecord)
@@ -302,6 +301,7 @@ function T.status_weather_item_and_restoration_effects_keep_their_own_traces()
   function audio.stop(name)
     audio.stopped[#audio.stopped + 1] = name
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     return audio.done[name] == true
   end
@@ -309,7 +309,9 @@ function T.status_weather_item_and_restoration_effects_keep_their_own_traces()
   function resources.resolve(key)
     return BattleParticleLeaseFixture.resolve(key)
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -374,7 +376,8 @@ function T.message_only_stand_in_is_rejected_for_non_damage_programs()
 end
 
 function T.submitted_sound_actions_run_through_real_factory_tasks()
-  local program = lowered("run-submitted-sound", { 24, 1, 0, 0, 0, 0, 50, 4 })
+  -- PanSweepSE from -117 to 117 in steps of 39, one wait tick per step.
+  local program = lowered("run-submitted-sound", { 24, 1, 0x8B, 0x75, 39, 1, 50, 4 })
   Assert.equal(program.instructions[1].op, "submit-sound-action", "the word keeps its sound submission")
   Assert.equal(
     program.instructions[1].taskKind,
@@ -404,6 +407,7 @@ function T.submitted_sound_actions_run_through_real_factory_tasks()
     audio.stopped[#audio.stopped + 1] = handle
     return true
   end
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(name)
     audio.queried[#audio.queried + 1] = name
     return audio.done[name] == true
@@ -412,7 +416,9 @@ function T.submitted_sound_actions_run_through_real_factory_tasks()
   function resources.resolve(key)
     return { key = key, lease = key }
   end
-  function resources.release(_lease) end
+  function resources.release(_lease)
+    return true
+  end
   local player = assert(Player.new({
     scene = scene,
     audio = audio,
@@ -420,27 +426,16 @@ function T.submitted_sound_actions_run_through_real_factory_tasks()
     tasks = Factory,
     services = { onNativeFrame = function() end },
   }))
-  local handle = assert(player:start(playbackPacket(), program))
-  for _ = 1, 10 do
+  local handle = assert(player:start(topologyPlayback("TACKLE"), program))
+  local ticks = 0
+  while player:status(handle) ~= "complete" and ticks < 30 do
     player:stepSourceTick({ tick = 1 })
+    ticks = ticks + 1
   end
-  Assert.equal(
-    player:status(handle),
-    "waiting",
-    "the submitted sound waits on its unfinished voice instead of failing or timing out"
-  )
-  Assert.isTrue(#audio.queried > 0, "the run polls real voice completion while it waits")
-  for _, key in ipairs(audio.queried) do
-    audio.done[key] = true
-  end
-  for _ = 1, 120 do
-    player:stepSourceTick({ tick = 1 })
-    if player:status(handle) == "complete" then
-      break
-    end
-  end
-  Assert.equal(player:status(handle), "complete", "the finished voice completes the submitted sound")
+  Assert.equal(player:status(handle), "complete", "the sweep retires on its own counter while the voice plays")
+  Assert.isTrue(ticks < 30, "an unfinished voice never parks the occurrence")
   Assert.isTrue(#audio.played > 0, "the submission stages a real voice instead of a silent timer")
+  Assert.deepEqual(audio.stopped, {}, "the retired sweep leaves its voice playing")
 end
 
 -- Successful status and stage execution through the real kernel session:
@@ -868,7 +863,10 @@ function T.named_status_and_stage_events_start_one_native_screen_task()
     function audio.play(_name)
       return true
     end
-    function audio.stop(_name) end
+    function audio.stop(_name)
+      return true
+    end
+    function audio.setEffectPan(_pan) end
     function audio.isFinished(_name)
       return true
     end

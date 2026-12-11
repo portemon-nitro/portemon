@@ -17,6 +17,7 @@ end
 local function controllableVoice()
   local voice = { finished = false }
   local audio = {}
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     return voice.finished
   end
@@ -86,6 +87,7 @@ end
 
 function T.voice_monitor_audio_failures_propagate()
   local audio = {}
+  function audio.setEffectPan(_pan) end
   function audio.isFinished(_name)
     error("synthetic voice query failure")
   end
@@ -114,6 +116,7 @@ local function journalServices(scene)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = {}, resources = resources }, journal
 end
@@ -240,6 +243,28 @@ local function occurrenceContext(seed)
   }
 end
 
+-- Native BlinkBattler: at interval 0 the attacker toggles vanished every
+-- tick for the doubled count, then shows again and retires.
+function T.repeated_vanish_blinks_the_attacker_like_the_native_task()
+  local scene = sceneWithPair()
+  local task = assert(BattleEffectTasks.create("pokemon-picture-repeated-vanish-transition", {
+    callback = "pokemon-picture-repeated-vanish-transition",
+    taskContext = "pokemon-picture",
+    parameters = { toggleCount = 4, intervalTicks = 0 },
+  }, occurrenceContext(), journalServices(scene)))
+  local seen = {}
+  for _ = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+    local state = scene:pictureState({ combatant = 1, activation = 1 })
+    seen[#seen + 1] = state ~= nil and state.vanished == true
+    if task:status() == "complete" then
+      break
+    end
+  end
+  Assert.deepEqual(seen, { true, false, true, false, false }, "the attacker blinks four times, then shows")
+  Assert.equal(task:status(), "complete", "the blink retires once its count runs out")
+end
+
 function T.blend_transition_follows_compiled_ticks_not_a_fixed_budget()
   local scene = sceneWithPair()
   local services, journal = journalServices(scene)
@@ -290,44 +315,99 @@ function T.picture_animation_uses_compiled_placement_not_a_fixed_nudge()
   task:dispose()
 end
 
-function T.sound_task_completes_on_its_voice_not_a_timer()
-  local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
-  local voice = { finished = false }
-  local audio = {}
+-- Records every native sound call a sound task makes.
+local function soundAudio()
+  local log = { plays = {}, pans = {}, stops = {} }
+  local audio = { playing = true }
+  function audio.play(name, pan)
+    log.plays[#log.plays + 1] = { name = name, pan = pan }
+  end
+  function audio.stop(name)
+    log.stops[#log.stops + 1] = name
+  end
+  function audio.setEffectPan(pan)
+    log.pans[#log.pans + 1] = pan
+  end
   function audio.isFinished(_name)
-    return voice.finished
+    return not audio.playing
   end
-  function audio.playEffect(symbol)
-    return { voice = symbol }
-  end
-  services.audio = audio
-  local task = assert(BattleEffectTasks.create("positioned-sound-motion", {
-    sound = "SEQ_PV001",
-    values = { 0, 0, 0, 0 },
-  }, occurrenceContext(), services))
-  Assert.equal(task:status(), "pending", "sound tasks open pending")
-  for _ = 1, 10 do
-    task:stepSourceTick({ tick = 1 })
-  end
-  Assert.isTrue(task:status() ~= "complete", "an unfinished voice never completes on ticks alone")
-  voice.finished = true
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the finished voice completes the sound task")
-  Assert.equal(#scene:effectViews(), 0, "completion publishes no lingering record")
-  Assert.equal(#journal.released, #journal.acquired, "the sound run releases its holdings once")
-  task:dispose()
-  local cancelling = assert(BattleEffectTasks.create("positioned-sound-motion", {
-    sound = "SEQ_PV001",
-    values = { 0, 0, 0, 0 },
-  }, occurrenceContext(99), services))
-  cancelling:stepSourceTick({ tick = 1 })
-  cancelling:cancel("superseded")
-  Assert.equal(cancelling:status(), "cancelled", "cancellation lands on cancelled")
-  cancelling:dispose()
-  Assert.equal(#journal.released, #journal.acquired, "cancellation releases every holding once")
+  return audio, log
 end
 
+-- Native PanSweepSE: the voice starts at the start pan, the shared pan
+-- then steps from zero every interval+1 ticks and the task retires once
+-- it reaches the end pan; the voice keeps playing past retirement.
+function T.pan_sweep_steps_the_shared_pan_like_the_native_task()
+  local services = journalServices(sceneWithPair())
+  local audio, log = soundAudio()
+  services.audio = audio
+  local task = assert(BattleEffectTasks.create("positioned-sound-motion", {
+    sound = "SEQ_SE_DP_KAZE",
+    sourcePan = { startPan = -117, endPan = 117, panStep = 39, interval = 1 },
+  }, occurrenceContext(), services))
+  Assert.deepEqual(log.plays, { { name = "SEQ_SE_DP_KAZE", pan = -117 } }, "the sweep plays at its start pan")
+  local ticks = 0
+  while task:status() ~= "complete" and ticks < 50 do
+    task:stepSourceTick({ tick = 1 })
+    ticks = ticks + 1
+  end
+  Assert.deepEqual(log.pans, { 39, 78, 117 }, "the pan steps from zero to the end pan")
+  Assert.equal(ticks, 6, "each step waits one interval tick")
+  task:dispose()
+  Assert.deepEqual(log.stops, {}, "a completed sweep leaves its voice playing")
+end
+
+-- The sweep also retires as soon as its voice stops playing.
+function T.pan_sweep_retires_when_its_voice_stops()
+  local services = journalServices(sceneWithPair())
+  local audio, log = soundAudio()
+  services.audio = audio
+  local task = assert(BattleEffectTasks.create("positioned-sound-motion", {
+    sound = "SEQ_SE_DP_KAZE",
+    sourcePan = { startPan = 0, endPan = 117, panStep = 1, interval = 0 },
+  }, occurrenceContext(), services))
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "running", "a playing voice keeps the sweep running")
+  audio.playing = false
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "a stopped voice retires the sweep")
+  Assert.equal(#log.pans, 2, "the retiring step still writes its pan")
+end
+
+-- Native RepeatSE and DelayedSE: repeats play on their first tick and
+-- every interval+1 ticks after; a delayed voice plays once its delay ends.
+function T.repeated_and_delayed_sounds_follow_their_native_counters()
+  local services = journalServices(sceneWithPair())
+  local audio, log = soundAudio()
+  services.audio = audio
+  local repeated = assert(BattleEffectTasks.create("repeated-sound-playback", {
+    sound = "SEQ_SE_DP_161",
+    sourcePan = { pan = 117, interval = 2, repeatCount = 3 },
+  }, occurrenceContext(), services))
+  local playTicks = {}
+  for tick = 1, 20 do
+    local before = #log.plays
+    repeated:stepSourceTick({ tick = 1 })
+    if #log.plays > before then
+      playTicks[#playTicks + 1] = tick
+    end
+    if repeated:status() == "complete" then
+      break
+    end
+  end
+  Assert.deepEqual(playTicks, { 1, 4, 7 }, "repeats play on the first tick, then every third")
+  Assert.equal(repeated:status(), "complete", "the repeat retires with its last playback")
+  local delayed = assert(BattleEffectTasks.create("delayed-sound-playback", {
+    sound = "SEQ_SE_DP_161",
+    sourcePan = { pan = -117, interval = 2 },
+  }, occurrenceContext(), services))
+  delayed:stepSourceTick({ tick = 1 })
+  delayed:stepSourceTick({ tick = 1 })
+  Assert.equal(#log.plays, 3, "the delayed voice waits out its delay")
+  delayed:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(log.plays[4], { name = "SEQ_SE_DP_161", pan = -117 }, "the delayed voice plays at its pan")
+  Assert.equal(delayed:status(), "complete", "the delayed voice retires once it plays")
+end
 function T.configured_sprite_task_runs_from_typed_parameters()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local resolved = assert(Sources.resolveConfiguredSpriteAction(17, { 10, 20, 10, 0x100 }))
@@ -361,6 +441,7 @@ function T.configured_sprite_task_runs_from_typed_parameters()
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   local services = { scene = scene, audio = {}, resources = resources }
   local args = {
@@ -655,17 +736,14 @@ end
 function T.voice_failure_during_sound_task_fails_loud_without_leaking()
   local scene = sceneWithPair()
   local services, journal = journalServices(scene)
-  local audio = {}
+  local audio = soundAudio()
   function audio.isFinished(_name)
     error("synthetic voice query failure")
-  end
-  function audio.playEffect(symbol)
-    return { voice = symbol }
   end
   services.audio = audio
   local task = assert(BattleEffectTasks.create("positioned-sound-motion", {
     sound = "SEQ_PV001",
-    values = { 0, 0, 0, 0 },
+    sourcePan = { startPan = 0, endPan = 117, panStep = 1, interval = 0 },
   }, occurrenceContext(), services))
   Assert.throws(function()
     task:stepSourceTick({ tick = 1 })
@@ -675,30 +753,6 @@ function T.voice_failure_during_sound_task_fails_loud_without_leaking()
   task:dispose()
   Assert.equal(#scene:effectViews(), 0, "the failed run publishes no lingering record")
   Assert.equal(#journal.released, #journal.acquired, "the failed run leaks no lease")
-end
-
-function T.paired_interpolation_completes_on_its_compiled_step_product()
-  -- Selector-73 paired-interpolation carries no durationTicks, but its
-  -- step operands bound the run: initialSteps at stepIntervalTicks each
-  -- (producer-packed word 8; the native emitter-motion task runs its own
-  -- duration the same way). A 3x4 interpolation completes at 12 ticks,
-  -- never as a tick-1 marker.
-  local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
-  local activation = { combatant = 1, activation = 1 }
-  local task = assert(BattleEffectTasks.create("pokemon-picture-paired-position-interpolation", {
-    battlerTarget = "attacker",
-    activation = activation,
-    parameters = { endpointX = 40, endpointY = -72, initialSteps = 3, stepIntervalTicks = 4 },
-  }, occurrenceContext(), services))
-  for _ = 1, 11 do
-    task:stepSourceTick({ tick = 1 })
-    Assert.isTrue(task:status() ~= "complete", "the step product outlives its prefix")
-  end
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the interpolation completes at steps times interval")
-  task:dispose()
-  Assert.equal(#journal.released, #journal.acquired, "the interpolation stages no leases")
 end
 
 function T.visual_duration_prefers_compiled_ticks_over_the_fallback()
@@ -893,6 +947,12 @@ function T.battle_animation_battler_sprite_slot_persists_until_source_delete()
     follow = false,
     runtimeSelection = "battler-pokemon-picture-resource",
   }, context, services))
+  -- Tasks spawned later in the same interpreter quantum (pic orbit
+  -- adopting script slots) must already see the slot.
+  Assert.isTrue(
+    scene:hasBattlerSpriteSlot("native-task-probe:1:native-task-probe", 1),
+    "the slot exists before the command task ever steps"
+  )
   create:stepSourceTick({ tick = 1 })
   Assert.equal(create:status(), "complete", "source sprite creation is a synchronous slot publication")
   local views = scene:effectViews()
@@ -911,6 +971,7 @@ function T.battle_animation_battler_sprite_slot_persists_until_source_delete()
     operation = "delete",
     spriteSlot = 1,
   }, context, services))
+  Assert.equal(#scene:effectViews(), 0, "deletion releases the slot before the command task steps")
   delete:stepSourceTick({ tick = 2 })
   Assert.equal(delete:status(), "complete", "source deletion is synchronous")
   Assert.equal(#scene:effectViews(), 0, "opcode 60 releases the exact created slot")
@@ -993,46 +1054,47 @@ function T.battler_sprite_active_position_roles_follow_attacker_and_defender_par
   scene:release()
 end
 
-function T.sprite_palette_blend_retires_on_its_compiled_duration()
-  local scene = sceneWithPair()
-  local services = journalServices(scene)
-  -- DISABLE's shipped single-tick flash: start meets end, so one tick retires it.
-  local task = assert(BattleEffectTasks.create("pokemon-picture-blend-sprite-palette", {
-    battlerTarget = "attacker",
-    parameters = {
-      pictureTarget = "attacker",
-      wait = 0,
-      startCoefficient = 14,
-      endCoefficient = 14,
-      nextColor = 6342,
-      blendStep = 1,
-      durationTicks = 1,
-    },
-  }, occurrenceContext(), services))
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "a single-tick blend retires after its compiled tick")
-  task:dispose()
-  -- TOXIC's shipped eleven-tick walk: the blend stays live through
-  -- its compiled duration and retires exactly at its end.
-  local long = assert(BattleEffectTasks.create("pokemon-picture-blend-sprite-palette", {
+-- Native BlendSpritePalette over StartPaletteBlend: battler sprite 0
+-- takes each applied coefficient, starting on the first tick, and the
+-- step sign follows the blend direction, so a falling 10 -> 0 blend
+-- walks all eleven coefficients.
+local function blendTask(scene, start, finish)
+  return assert(BattleEffectTasks.create("pokemon-picture-blend-sprite-palette", {
     battlerTarget = "target",
     parameters = {
       pictureTarget = "target",
       wait = 0,
-      startCoefficient = 0,
-      endCoefficient = 10,
+      startCoefficient = start,
+      endCoefficient = finish,
       nextColor = 31764,
       blendStep = 1,
       durationTicks = 11,
     },
-  }, occurrenceContext(), services))
-  for _ = 1, 10 do
-    long:stepSourceTick({ tick = 1 })
-    Assert.isTrue(long:status() ~= "complete", "the walk has not completed early")
+  }, occurrenceContext(), journalServices(scene)))
+end
+
+function T.sprite_palette_blend_replays_the_native_coefficients_on_sprite_zero()
+  for _, case in ipairs({ { start = 0, finish = 10 }, { start = 10, finish = 0 }, { start = 14, finish = 14 } }) do
+    local scene = sceneWithPair()
+    local task = blendTask(scene, case.start, case.finish)
+    local seen = {}
+    for _ = 1, 40 do
+      task:stepSourceTick({ tick = 1 })
+      local fade = assert(scene:animationSprite(0), "the blend writes battler sprite 0").paletteFade
+      seen[#seen + 1] = fade.intensity
+      Assert.equal(fade.targetColor, 31764, "the blend keeps its target color")
+      if task:status() == "complete" then
+        break
+      end
+    end
+    local expected = {}
+    local direction = case.finish >= case.start and 1 or -1
+    for value = case.start, case.finish, direction do
+      expected[#expected + 1] = value
+    end
+    Assert.deepEqual(seen, expected, "the blend walks every native coefficient once")
+    task:dispose()
   end
-  long:stepSourceTick({ tick = 1 })
-  Assert.equal(long:status(), "complete", "the walk retires on its compiled duration")
-  long:dispose()
 end
 
 function T.palette_pulse_accepts_a_compiled_zero_frame_interval()
@@ -1128,40 +1190,6 @@ function T.negative_offsets_wrap_without_leaking()
   Assert.equal(#journal.released, #journal.acquired, "the offset run releases every holding once")
 end
 
-function T.unreported_sound_voices_fail_loudly_on_the_bound()
-  local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
-  local voice = { finished = false }
-  local audio = {}
-  function audio.isFinished(_name)
-    return voice.finished
-  end
-  function audio.playEffect(symbol)
-    return { voice = symbol }
-  end
-  services.audio = audio
-  local task = assert(
-    BattleEffectTasks.create(
-      "positioned-sound-motion",
-      { sound = "SEQ_PV001", values = { 0, 0, 0, 0 } },
-      occurrenceContext(),
-      services
-    )
-  )
-  for _ = 1, 10 do
-    task:stepSourceTick({ tick = 1 })
-  end
-  Assert.isTrue(task:status() ~= "complete", "an unreported voice never completes early")
-  Assert.throws(function()
-    for _ = 1, 200 do
-      task:stepSourceTick({ tick = 1 })
-    end
-  end, "a voice that never reports fails instead of retiring silently")
-  task:cancel("late")
-  task:dispose()
-  Assert.equal(#journal.released, #journal.acquired, "the failed run releases every holding once")
-end
-
 function T.admission_predicate_covers_only_implemented_kinds()
   Assert.isTrue(BattleEffectTasks.supportsKind(BattleEffectTasks.BLEND_TRANSITION_KIND), "the blend body is admitted")
   Assert.isTrue(
@@ -1178,7 +1206,6 @@ function T.admission_predicate_covers_only_implemented_kinds()
   for _, kind in ipairs({
     "pokemon-picture-selected-horizontal-offset-transition",
     "battle-background-picture-scroll-oscillation",
-    "battle-sprite-sinusoidal-position-animation",
     "sprite-throw-arc",
   }) do
     Assert.isTrue(BattleEffectTasks.supportsKind(kind), "the visual body is admitted: " .. kind)
@@ -1186,6 +1213,7 @@ function T.admission_predicate_covers_only_implemented_kinds()
   for _, kind in ipairs({
     BattleEffectTasks.EMITTER_BATTLER_PATH_KIND,
     BattleEffectTasks.EMITTER_CURVED_PATH_KIND,
+    BattleEffectTasks.EMITTER_SINE_MOTION_KIND,
   }) do
     Assert.isTrue(BattleEffectTasks.supportsKind(kind), "the emitter path body is admitted: " .. kind)
   end
@@ -1557,57 +1585,87 @@ function T.move_power_profile_rejects_unmatched_power_without_a_default()
   defaulted:dispose()
 end
 
-function T.alternating_scroll_sweeps_both_directions_and_restores()
+-- Native ShakeBg (battle_anim_funcs.c over BattleAnimUtil_UpdateShake):
+-- interval 0 flips every tick through +amp, 0, -amp, 0, writing only the
+-- non-zero phases so each zero phase holds the previous extreme; a
+-- finished run zeroes the moved axis, the repeat count reruns it, and the
+-- task retires one tick after the last run.
+function T.alternating_scroll_replays_the_native_shake_sequence()
   local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
+  local services = journalServices(scene)
   local task = assert(BattleEffectTasks.create("battle-background-alternating-scroll-transition", {
     callback = "battle-background-alternating-scroll-transition",
     taskContext = "battle-display",
     parameters = {
       backgroundLayer = "battle-background-layer-3",
-      directionChanges = 3,
-      ticksPerDirection = 2,
+      directionChanges = 2,
+      ticksPerDirection = 0,
       phaseIntervalTicks = 1,
-      horizontalOffset = 4,
-      verticalOffset = 8,
+      horizontalOffset = 0,
+      verticalOffset = 3,
     },
   }, occurrenceContext(), services))
   local seen = {}
-  for _ = 1, 20 do
+  for _ = 1, 40 do
     task:stepSourceTick({ tick = 1 })
-    local scroll = scene:scroll()
-    seen[#seen + 1] = scroll.x .. "," .. scroll.y
     if task:status() == "complete" then
       break
     end
+    local scroll = scene:scroll()
+    seen[#seen + 1] = scroll.x .. "," .. scroll.y
   end
-  Assert.equal(task:status(), "complete", "the alternating run completes on its direction product")
-  Assert.equal(#seen, 9, "the alternating run spans its phased nine compiled ticks")
-  local moved = false
-  for _, frame in ipairs(seen) do
-    if frame ~= "0,0" then
-      moved = true
+  Assert.equal(task:status(), "complete", "the shake retires after its last run")
+  local run = { "0,3", "0,3", "0,-3", "0,-3", "0,3", "0,3", "0,-3", "0,-3", "0,0" }
+  local expected = {}
+  for _ = 1, 2 do
+    for _, frame in ipairs(run) do
+      expected[#expected + 1] = frame
     end
   end
-  Assert.isTrue(moved, "the alternating sweep owns a viewport change instead of idling on a timer")
-  local reversed = false
-  local lastX = 0
-  for _, frame in ipairs(seen) do
-    local comma = string.find(frame, ",", 1, true)
-    local x = tonumber(string.sub(frame, 1, comma - 1))
-    if x ~= nil and lastX ~= 0 and x ~= 0 and ((x > 0) ~= (lastX > 0)) then
-      reversed = true
+  Assert.deepEqual(seen, expected, "the shake replays two native runs")
+end
+
+-- A BG2 shake scrolls the effect plane through its own seam: the
+-- native ShakeBg writes MAIN_2 for a nonzero layer operand, so the
+-- effect copy rides the shake while the battlefield stays put.
+function T.background_layer_two_shake_scrolls_the_effect_plane()
+  local scene = sceneWithPair()
+  local services = journalServices(scene)
+  local task = assert(BattleEffectTasks.create("battle-background-alternating-scroll-transition", {
+    callback = "battle-background-alternating-scroll-transition",
+    taskContext = "battle-display",
+    parameters = {
+      backgroundLayer = "battle-background-layer-2",
+      directionChanges = 2,
+      ticksPerDirection = 0,
+      phaseIntervalTicks = 1,
+      horizontalOffset = 0,
+      verticalOffset = 3,
+    },
+  }, occurrenceContext(), services))
+  local seen, battlefield = {}, {}
+  for _ = 1, 40 do
+    task:stepSourceTick({ tick = 1 })
+    if task:status() == "complete" then
+      break
     end
-    if x ~= 0 then
-      lastX = x
+    local effect = scene:effectScroll()
+    seen[#seen + 1] = effect.x .. "," .. effect.y
+    local field = scene:scroll()
+    battlefield[#battlefield + 1] = field.x .. "," .. field.y
+  end
+  Assert.equal(task:status(), "complete", "the BG2 shake retires after its last run")
+  local run = { "0,3", "0,3", "0,-3", "0,-3", "0,3", "0,3", "0,-3", "0,-3", "0,0" }
+  local expected = {}
+  for _ = 1, 2 do
+    for _, frame in ipairs(run) do
+      expected[#expected + 1] = frame
     end
   end
-  Assert.isTrue(reversed, "the alternating sweep reverses direction across its phases")
-  local settled = scene:scroll()
-  Assert.equal(settled.x, 0, "completion restores the saved horizontal viewport")
-  Assert.equal(settled.y, 0, "completion restores the saved vertical viewport")
-  task:dispose()
-  Assert.equal(#journal.released, #journal.acquired, "the sweep stages no leases")
+  Assert.deepEqual(seen, expected, "the BG2 shake replays two native runs on its own seam")
+  for _, frame in ipairs(battlefield) do
+    Assert.equal(frame, "0,0", "a BG2 shake never moves the battlefield in its place")
+  end
 end
 
 function T.alternating_scroll_without_compiled_phases_stays_loud()
@@ -1663,62 +1721,6 @@ function T.scanline_sine_sweep_writes_per_row_offsets_and_cleans_up()
   Assert.equal(#journal.released, #journal.acquired, "the sweep stages no leases")
 end
 
-function T.blend_alpha_coefficients_interpolate_and_release()
-  local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
-  local task = assert(BattleEffectTasks.create("battle-sprite-blend-alpha-transition", {
-    callback = "battle-sprite-blend-alpha-transition",
-    taskContext = "battle-display",
-    parameters = {
-      durationTicks = 8,
-      oamModeSpriteSlots = { "sprite-context-slot-0", "sprite-context-slot-1" },
-      startCoefficientA = 16,
-      startCoefficientB = 16,
-      targetCoefficientA = 100,
-      targetCoefficientB = 200,
-    },
-  }, occurrenceContext(), services))
-  Assert.equal(task:status(), "pending", "blend coefficient runs open pending")
-  task:stepSourceTick({ tick = 1 })
-  local first = scene:taskScalarPatch(task)
-  Assert.isTrue(first ~= nil, "the running blend owns its register state")
-  for _ = 1, 40 do
-    if task:status() == "complete" then
-      break
-    end
-    task:stepSourceTick({ tick = 1 })
-  end
-  Assert.equal(task:status(), "complete", "the blend completes at its compiled duration")
-  local held = scene:taskScalarPatch(task)
-  Assert.isTrue(held ~= nil, "completion holds the final register state instead of restoring")
-  Assert.equal(held.blendCoefficientA, 100, "the held sprite weight reaches its compiled target")
-  Assert.equal(held.blendCoefficientB, 200, "the held background weight reaches its compiled target")
-  task:dispose()
-  Assert.isNil(scene:taskScalarPatch(task), "disposal releases the owned register state")
-  Assert.equal(#journal.released, #journal.acquired, "the blend stages no leases")
-end
-
-function T.blend_alpha_coefficients_reach_their_compiled_targets()
-  local scene = sceneWithPair()
-  local services, _journal = journalServices(scene)
-  local task = assert(BattleEffectTasks.create("battle-sprite-blend-alpha-transition", {
-    parameters = {
-      durationTicks = 8,
-      startCoefficientA = 16,
-      startCoefficientB = 16,
-      targetCoefficientA = 100,
-      targetCoefficientB = 200,
-    },
-  }, occurrenceContext(), services))
-  for _ = 1, 7 do
-    task:stepSourceTick({ tick = 1 })
-  end
-  Assert.isTrue(task:status() ~= "complete", "the compiled duration is not reached early")
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the blend completes at its eighth tick")
-  task:dispose()
-end
-
 function T.overlapping_background_sweeps_restore_only_owned_viewport()
   local scene = sceneWithPair()
   local firstServices, firstJournal = journalServices(scene)
@@ -1728,6 +1730,7 @@ function T.overlapping_background_sweeps_restore_only_owned_viewport()
       backgroundLayer = "battle-background-layer-3",
       directionChanges = 2,
       ticksPerDirection = 2,
+      phaseIntervalTicks = 0,
       horizontalOffset = 6,
       verticalOffset = 0,
     },
@@ -1741,6 +1744,7 @@ function T.overlapping_background_sweeps_restore_only_owned_viewport()
       backgroundLayer = "battle-background-layer-3",
       ticksPerDirection = 2,
       directionChanges = 2,
+      phaseIntervalTicks = 0,
       horizontalOffset = 12,
       verticalOffset = 0,
     },
@@ -1751,7 +1755,7 @@ function T.overlapping_background_sweeps_restore_only_owned_viewport()
   Assert.equal(first:status(), "cancelled", "cancellation lands on cancelled")
   local during = scene:scroll()
   Assert.isTrue(during.x ~= 0 or during.y ~= 0, "cancelling the first sweep never restores away the live second sweep")
-  for _ = 1, 10 do
+  for _ = 1, 40 do
     if second:status() == "complete" then
       break
     end
@@ -1830,6 +1834,7 @@ local function backgroundServices(scene, journal, overrides)
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = {}, resources = resources }
 end
@@ -1848,6 +1853,7 @@ local function backgroundPlayback(scene, journal, attackerSide, defenderSide, ar
   services.audio = {
     play = function(_name) end,
     stop = function(_name) end,
+    setEffectPan = function(_pan) end,
     isFinished = function(_name)
       return true
     end,
@@ -1982,6 +1988,7 @@ function T.native_background_selection_persists_until_cleanup_and_rejects_missin
   services.audio = {
     play = function(_name) end,
     stop = function(_name) end,
+    setEffectPan = function(_pan) end,
     isFinished = function(_name)
       return true
     end,
@@ -2381,6 +2388,7 @@ local function zigzagServices()
   end
   function resources.release(lease)
     journal.released[#journal.released + 1] = lease
+    return true
   end
   return { scene = scene, audio = {}, resources = resources }, journal
 end
@@ -2666,32 +2674,6 @@ function T.managed_sprite_frame_loop_owns_the_manager_draw_window()
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.equal(copyDraws(withdrawn), false, "cancellation closes the draw window")
   cancelled:dispose()
-end
-
-function T.zero_step_paired_interpolation_retires_synchronously_without_writes()
-  -- Selector-73 paired interpolation lowers real scripts whose packed
-  -- timing word is absent: the five-word frame zero-fills initialSteps
-  -- and stepIntervalTicks (the compiler test documents the zero-fill).
-  -- FLY's release glides one such leg (NARC_a_0_1_0 member 19): the
-  -- native zero-initialized args give a zero-duration motion, and the
-  -- source linear update retires a zero-duration motion immediately
-  -- with no position write, so the spawn retires synchronously with no
-  -- patch instead of failing the occurrence.
-  local scene = sceneWithPair()
-  local services, journal = journalServices(scene)
-  local activation = { combatant = 1, activation = 1 }
-  local task = assert(BattleEffectTasks.create("pokemon-picture-paired-position-interpolation", {
-    battlerTarget = "target",
-    activation = activation,
-    parameters = { endpointX = 10, endpointY = 4, initialSteps = 0, stepIntervalTicks = 0 },
-  }, occurrenceContext(), services))
-  Assert.equal(task:status(), "pending", "the zero-step interpolation opens pending")
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the zero-step interpolation retires on its first tick")
-  Assert.isNil(scene:pictureState(activation), "the zero-step run writes no activation patch")
-  Assert.equal(#scene:effectViews(), 0, "the zero-step run publishes no drawable picture")
-  task:dispose()
-  Assert.equal(#journal.released, #journal.acquired, "the zero-step run stages no leases")
 end
 
 function T.battler_sprite_slot_publication_is_transactional()

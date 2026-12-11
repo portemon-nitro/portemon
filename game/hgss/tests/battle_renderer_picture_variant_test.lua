@@ -174,6 +174,9 @@ local function pictureRenderer(graphics, opts)
       opts.pictureItems = primitives
       opts.objects = frame.objects
       opts.mosaic = frame.mosaic
+      opts.planes = frame.planes
+      opts.scanlines = frame.scanlines
+      opts.scanlineLayer = frame.scanlineLayer
     end
     CompositionFrameDrain.drain(drawGraphics, frame)
     for _, primitive in ipairs(primitives) do
@@ -326,6 +329,50 @@ function T.bound_copies_survive_live_visibility_changes()
   local graphics = drawnDetail(view, { frozenFrames = frozenFrames })
   Assert.equal(#picturesOf(graphics.pictureItems, "frozen-frame-0"), 0, "a hidden live battler submits no picture")
   Assert.equal(#copyDrawsOf(graphics, "frozen-frame-0"), 1, "the hidden live battler keeps its copy")
+end
+
+-- CopyBattlerToBg draws the defender's first frame into the effect layer
+-- (BG2) at its settled pokepic less the shadow height, or over the live
+-- picture while the copy follows; ClearBattlerBg blanks only BG2, and the
+-- wobble's scanline rows drive the BG2 registers.
+function T.effect_layer_copy_draws_on_bg2_until_its_clear()
+  local foeHandle = "mon:FOE/0/male/plain/front"
+  local foe = foeBattler()
+  foe.vanished = true
+  foe.sourceHeight = 10
+  foe.shadowHeight = 4
+  foe.entryDx = 7
+  local view = snapshot({ battler({ activation = 1 }), foe }, {})
+  local rows = {}
+  for index = 1, 192 do
+    rows[index] = { x = index == 40 and 3 or 0, y = 0 }
+  end
+  local function drawnWith(bg2)
+    view.sceneAnimation = {
+      main = { planes = { bg2 = bg2 }, compositor = {} },
+      scanlines = rows,
+      scanlineLayer = "transition",
+    }
+    local opts = {}
+    local graphics = drawnDetail(view, opts)
+    return opts, copyDrawsOf(graphics, foeHandle)
+  end
+  local shown, draws = drawnWith({ picture = { combatant = 2, activation = 2 }, follow = false, cleared = false })
+  Assert.notNil(shown.planes.transition, "the bound copy paints the effect layer")
+  Assert.notNil(shown.planes.battlefield, "the battlefield keeps its own layer")
+  Assert.equal(#draws, 1, "the copy draws the defender's first frame once")
+  Assert.equal(draws[1].x, 192 - 40, "the copy sits over the settled pokepic, not the live entry shift")
+  Assert.equal(draws[1].y, 50 + 10 - 4 - 40, "the copy rises by the pokepic shadow height")
+  Assert.equal(shown.scanlineLayer, "transition", "the wobble rows drive the effect layer")
+  Assert.equal(shown.scanlines[40].x, 3, "the published rows reach the frame")
+
+  local _, followed = drawnWith({ picture = { combatant = 2, activation = 2 }, follow = true, cleared = false })
+  Assert.equal(followed[1].x, 192 - 40 + 7, "a following copy rides the live picture")
+
+  local cleared, blank = drawnWith({ picture = { combatant = 2, activation = 2 }, follow = false, cleared = true })
+  Assert.isNil(cleared.planes.transition, "the clear blanks the effect layer")
+  Assert.notNil(cleared.planes.battlefield, "the clear never touches the battlefield layer")
+  Assert.equal(#blank, 0, "the cleared copy draws nothing")
 end
 
 function T.opposite_facing_layout_mirrors_the_attacker_picture()

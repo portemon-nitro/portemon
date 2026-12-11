@@ -9,7 +9,6 @@
 
 local BattleErrors = require("libs.battle.src.errors")
 local BattleRng = require("libs.battle.src.gen4.BattleRng")
-local CalledMoves = require("libs.battle.src.gen4.behaviors.moves.CalledMoves")
 
 ---@class MoveSelection
 local MoveSelection = {}
@@ -245,21 +244,11 @@ function MoveSelection.resolveExecution(inputs)
     plan.executingMove = plan.requestedMove
   end
   if record.requestedMove == "SLEEP_TALK" and plan.executingMove == "SLEEP_TALK" then
-    -- Failed draws stay on the calling slot: the shared continuation
-    -- settles them as failed selections without spending, drawing, or
-    -- emitting, so waking callers fail closed instead of crashing
-    -- selection.
-    local decision = CalledMoves.choose({
-      requestedMove = plan.requestedMove,
-      executingMove = plan.executingMove,
-      stream = plan.stream,
-      usable = plan.usable,
-      moveFacts = record.moveFacts,
-      userAsleep = plan.userAsleep,
-    })
-    if decision ~= nil and decision.failed == nil then
-      plan.executingMove = decision.executingMove
-    end
+    -- Sleep Talk draws at execution like every other calling move:
+    -- the selection only tags the caller identity and leaves the
+    -- drawn move, its gesture, and any failure to the shared
+    -- continuation, so waking callers fail closed through the same
+    -- failed-selection path as every other illegal call.
     if plan.calledBy == nil then
       plan.calledBy = "SLEEP_TALK"
     end

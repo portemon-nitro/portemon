@@ -68,7 +68,16 @@ end
 ---@return table<string, unknown> audio
 local function silentAudio()
   local audio = {}
-  for _, port in ipairs({ "play", "playPanned", "playFanfare", "playMusic", "playCry", "stop", "stopMusic" }) do
+  for _, port in ipairs({
+    "play",
+    "playPanned",
+    "setEffectPan",
+    "playFanfare",
+    "playMusic",
+    "playCry",
+    "stop",
+    "stopMusic",
+  }) do
     audio[port] = function()
       return true
     end
