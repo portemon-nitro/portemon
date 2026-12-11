@@ -3093,7 +3093,9 @@ local function real_starter_flips_map_each_source_engine_onto_its_authored_host_
   Assert.equal(currentStepId(single), "run-cyndaquil", "the single-surface movie holds its emitter beat")
   Assert.equal(single.current.mainPhysical, "upper", "the cyndaquil beat maps main to upper")
   for _, layout in ipairs({
-    { width = 600, height = 1000, first = { 300, 250 }, second = { 300, 750 }, name = "tall" },
+    -- The tall fractional pair fills the stage width at scale 600/256 with
+    -- the 52px band overlap: pane centers land at y 336 and 664.
+    { width = 600, height = 1000, first = { 300, 336 }, second = { 300, 664 }, name = "tall" },
     -- The wide pair stacks with one band height of overlap, so both probes
     -- sit on the centered image column: the upper-only rows map the main
     -- texel, the lower-only rows past the shared middle map it too.

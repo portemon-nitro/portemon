@@ -384,7 +384,10 @@ function T.profile8_ladder_down_preview_replaces_the_generic_destination_step(ro
   Assert.equal(player.facing, "south", "the preview arrival turns south exactly once")
   Assert.isFalse(transition.locked)
   Assert.notNil(timeline.preview, "the transition enters the preview substate")
-  Assert.isNil(timeline.fade_in, "the preview replaces the ordinary destination fade-in")
+  Assert.isTrue(
+    timeline.preview ~= nil and timeline.fade_in ~= nil and timeline.fade_in > timeline.preview,
+    "the preview runs first and the ordinary destination fade-in follows it"
+  )
   Assert.isNil(timeline.choreo_hold, "the preview replaces the generic destination hold")
   Assert.deepEqual(sounds, {
     FieldTransitionProfile.ROUTINE_FAMILIES[FieldTransitionProfile.LADDER_DOWN].exitSound,

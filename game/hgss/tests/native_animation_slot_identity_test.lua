@@ -216,7 +216,7 @@ local function topologyPlayback(packetId, attacker, targets)
     packetId = packetId,
     event = { sequence = 11, actionId = 3, hitIndex = 1, effectKey = "assert-pair-probe" },
     visualSeed = 4242,
-    topology = { attacker = attacker, targets = targets },
+    topology = { attacker = attacker, defender = targets[1], targets = targets },
   }
 end
 

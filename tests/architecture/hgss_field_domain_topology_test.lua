@@ -131,6 +131,7 @@ local FIELD_COORDINATION = {
   "FollowingMonController",
   "FollowingMonTransitionController",
   "LegendCutsceneRig",
+  "LighthouseLightUp",
   "LegendEventScene",
   "MapInitScriptController",
   "MailActions",
@@ -154,8 +155,11 @@ local FIELD_GYM_VARIANTS = {
   "BlackthornGym",
   "CianwoodGym",
   "EcruteakGym",
+  "FuchsiaGym",
   "SinjohGym",
+  "VermilionGym",
   "VioletGym",
+  "ViridianGym",
 }
 
 local PRESENTATION = { "BillboardTransform" }

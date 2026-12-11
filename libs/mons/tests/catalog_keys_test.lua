@@ -47,6 +47,7 @@ function T.species_and_move_key_views_are_sorted_copies()
     "PAIN_SPLIT",
     "SYNTHESIS",
     "HELPING_HAND",
+    "WISH",
     "BULLET_SEED",
     "VOLT_TACKLE",
     "U_TURN",

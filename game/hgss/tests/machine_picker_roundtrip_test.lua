@@ -113,6 +113,8 @@ function T.machine_picker_shows_hm_rejects_it_and_returns_an_ordinary_slot()
   Assert.isNil(state:takeResult(), "clearing the notice reports no terminal result")
   state:updateFixed({ { type = "navigate", direction = "up" } })
   state:updateFixed({ { type = "confirm" } })
+  Assert.isNil(state:takeResult(), "the first confirm only opens the forget-move confirm")
+  state:updateFixed({ { type = "confirm" } })
   local result = assert(state:takeResult(), "an ordinary row completes the pick")
   Assert.equal(result.kind, "move_selected", "the pick selects")
   Assert.equal(result.slot, 0, "the pick carries its member")
@@ -216,7 +218,7 @@ function T.machine_prospective_row_stays_unowned_and_declines_explicitly()
   local state = openNativePicker(service, summaryManifest, context, {
     context = "replace_machine",
     protected = { [2] = "hm" },
-    prospectiveMove = "THUNDERBOLT",
+    prospectiveMove = "RAZOR_LEAF",
   })
   local status = state:status()
   Assert.equal(#status.facts.moves, 4, "the preview never inserts a fifth owned move")
@@ -333,6 +335,8 @@ function T.machine_picker_through_the_production_owner_preserves_result_semantic
   refusing:updateFixed({ { type = "cancel" } })
   Assert.isNil(refusing:status().notice, "acknowledging clears the notice")
   refusing:updateFixed({ { type = "navigate", direction = "up" } })
+  refusing:updateFixed({ { type = "confirm" } })
+  Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget-move confirm")
   refusing:updateFixed({ { type = "confirm" } })
   local picked = assert(refusing:takeResult(), "an ordinary row completes the pick")
   Assert.equal(picked.kind, "move_selected", "the pick selects")

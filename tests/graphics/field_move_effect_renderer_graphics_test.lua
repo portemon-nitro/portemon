@@ -17,8 +17,15 @@ local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local FieldWeatherCache = require("libs.assets.src.field.FieldWeatherCache")
+local PixelScale = require("libs.ui.src.PixelScale")
 
 local T = {}
+
+-- The cut-in draw seam takes a resolved placement (frame plus scale); the
+-- native-size graphics probes run at integer scale 1 over their canvas rect.
+local function cutInPlacement(x, y, width, height)
+  return PixelScale.cover({ x = x, y = y, width = width, height = height }, 1).placement
+end
 
 function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   local GameVersion = require("romdump.src.source.GameVersion")
@@ -440,8 +447,8 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   local canvas = scope:own(love.graphics.newCanvas(256, 192))
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 0)
-  flyCutIn:drawFieldMoveCutIn(departureStatus, { x = 0, y = 0, width = 256, height = 192 }, 1)
-  flyCutIn:drawFieldMoveLanding(landingStatus, { x = 0, y = 0, width = 256, height = 192 }, 1)
+  flyCutIn:drawFieldMoveCutIn(departureStatus, cutInPlacement(0, 0, 256, 192))
+  flyCutIn:drawFieldMoveLanding(landingStatus, cutInPlacement(0, 0, 256, 192))
   love.graphics.setCanvas()
   local pixels = canvas:newImageData()
   local drawn = false
@@ -470,7 +477,11 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   local darknessDefinition = assert(cache:loadLua(FieldEffectAssetCache.definitionPath("flash_darkness")))
   local darknessBatch = assert(darknessDefinition.model.batches[1])
   local darknessMaterial = assert(darknessDefinition.model.materials[1])
-  Assert.equal(darknessBatch.alphaClass, "translucent", "the A5I3 aperture rides the hardware translucent list")
+  Assert.equal(
+    darknessBatch.alphaClass,
+    "mixed",
+    "the A5I3 aperture splits into opaque and translucent subpasses"
+  )
   Assert.equal(darknessBatch.polygonAlpha, 31, "the source model keeps full polygon alpha")
   Assert.isFalse(darknessBatch.fogEnabled, "the aperture overlay is not itself fogged")
   Assert.equal(darknessBatch.transformMode, "billboard", "the source aperture remains camera-facing")
@@ -662,7 +673,7 @@ function T.retail_move_cutin_draws_portrait_trainer_and_scrolling_art(scope, con
     status.scrollTick = tick
     love.graphics.setCanvas(canvas)
     love.graphics.clear(0, 0, 0, 0)
-    resources:drawFieldMoveCutIn(status, { x = 0, y = 0, width = 256, height = 192 }, 1)
+    resources:drawFieldMoveCutIn(status, cutInPlacement(0, 0, 256, 192))
     love.graphics.setCanvas()
     local pixels = canvas:newImageData()
     local bytes = pixels:getString()
@@ -689,7 +700,7 @@ function T.retail_move_cutin_draws_portrait_trainer_and_scrolling_art(scope, con
   })
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 0)
-  resources:drawFieldMoveCutIn(status, { x = 0, y = 0, width = 256, height = 192 }, 1)
+  resources:drawFieldMoveCutIn(status, cutInPlacement(0, 0, 256, 192))
   love.graphics.setCanvas()
   local flyPixels = canvas:newImageData()
   local outsideBannerPixels = 0
@@ -784,18 +795,13 @@ function T.move_cutin_banner_repeats_across_the_live_screen(scope, context)
   local narrow = scope:own(love.graphics.newCanvas(256, 192))
   love.graphics.setCanvas(narrow)
   love.graphics.clear(0, 0, 0, 0)
-  resources:drawFieldMoveCutIn(status, { x = 0, y = 0, width = 256, height = 192 }, 1)
+  resources:drawFieldMoveCutIn(status, cutInPlacement(0, 0, 256, 192))
   love.graphics.setCanvas()
   local narrowPixels = scope:own(narrow:newImageData())
   local wide = scope:own(love.graphics.newCanvas(384, 192))
   love.graphics.setCanvas(wide)
   love.graphics.clear(0, 0, 0, 0)
-  resources:drawFieldMoveCutIn(
-    status,
-    { x = 64, y = 0, width = 256, height = 192 },
-    1,
-    { x = 0, y = 0, width = 384, height = 192 }
-  )
+  resources:drawFieldMoveCutIn(status, cutInPlacement(64, 0, 256, 192), { x = 0, y = 0, width = 384, height = 192 })
   love.graphics.setCanvas()
   local widePixels = scope:own(wide:newImageData())
   local function pixel(data, x, y)
@@ -822,12 +828,7 @@ function T.move_cutin_banner_repeats_across_the_live_screen(scope, context)
   status.monX = 400
   love.graphics.setCanvas(wide)
   love.graphics.clear(0, 0, 0, 0)
-  resources:drawFieldMoveCutIn(
-    status,
-    { x = 64, y = 0, width = 256, height = 192 },
-    1,
-    { x = 0, y = 0, width = 384, height = 192 }
-  )
+  resources:drawFieldMoveCutIn(status, cutInPlacement(64, 0, 256, 192), { x = 0, y = 0, width = 384, height = 192 })
   love.graphics.setCanvas()
   widePixels:release()
   widePixels = scope:own(wide:newImageData())

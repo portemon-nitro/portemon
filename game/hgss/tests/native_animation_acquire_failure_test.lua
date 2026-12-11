@@ -59,6 +59,7 @@ local function voiceSink(log)
   function sink.stop(name)
     log.stopped[#log.stopped + 1] = name
   end
+  function sink.setEffectPan(_pan) end
   function sink.isFinished(name)
     return sink.done[name] == true
   end

@@ -399,7 +399,10 @@ end
 -- trainer/personality rule, it carries the authored species and level, and the
 -- identity is what the same restored journey draws again - so the palette comes
 -- from the drawn identity, not from a cosmetic flag or an individual-value
--- retry, and the party lead's ability never enters the scripted construction.
+-- retry. A generation-coercing party lead (Synchronize here) does enter
+-- scripted construction exactly like an ordinary wild single: its check
+-- draw precedes the identity draws, so the forced identity may differ from
+-- the leadless draw while staying shiny by the trainer/personality rule.
 -- ---------------------------------------------------------------------------
 
 ---@param mon table captured mon record as the party owner publishes it
@@ -462,15 +465,21 @@ function T.tests.source_forced_shiny_identity_is_drawn_once_and_survives_continu
   -- individual values are its own creation and no retry re-rolls them.
   local second = captureGyarados({ species = "TYPHLOSION", level = 100, move = "DRAGON_RAGE" })
   Assert.deepEqual(second, first, "the same journey state draws the same forced source identity")
-  -- A synchronizing lead never enters the scripted construction: the identity
-  -- is identical to the one drawn without it.
+  -- A synchronizing lead enters scripted construction like any wild single:
+  -- the same species and level materialize (asserted inside the capture)
+  -- and the identity stays shiny, but the lead's coercion draws precede the
+  -- identity draws, so the drawn personality is not the leadless one.
   local withLeadAbility = captureGyarados({
     species = "ABRA",
     level = 20,
     move = "DRAGON_RAGE",
     ability = "SYNCHRONIZE",
   })
-  Assert.deepEqual(withLeadAbility, first, "a lead ability never rewrites the scripted source identity")
+  Assert.isTrue(withLeadAbility.shiny, "the lead-coerced forced identity stays shiny")
+  Assert.isTrue(
+    withLeadAbility.personality ~= first.personality,
+    "the lead's generation draws enter the scripted identity"
+  )
 end
 
 return T

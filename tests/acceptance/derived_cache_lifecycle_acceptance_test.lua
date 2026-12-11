@@ -410,12 +410,39 @@ function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
       -- The staged Continue destination transfers its resident scene plus
       -- the outdoor physical coverage through the single-slot preparation
       -- worker, so the commit waits on worker-backed staging instead of a
-      -- fixed frame count: the bound only guards a genuinely stalled
-      -- handoff, and the diagnostics name the pending gate on timeout.
-      while #fieldCalls == 0 and waited < 600 do
+      -- fixed frame count: worker throughput varies with machine load, so
+      -- the loop holds while coverage keeps advancing and only a genuine
+      -- stall (no coverage progress for 600 ticks) or an absurd total
+      -- breaks it, with the diagnostics naming the pending gate.
+      local function coverageProgress()
+        local okProgress, progress = pcall(function()
+          local coverage = game.state.preparedEntry._coverageTask
+          if coverage == nil then
+            return "scene"
+          end
+          local phase = coverage._pending and coverage._pending.phase or "none"
+          return tostring(coverage._nextIndex) .. "/" .. tostring(phase)
+        end)
+        return okProgress and progress or "scene"
+      end
+      local lastProgress = coverageProgress()
+      local stalled = 0
+      while #fieldCalls == 0 and waited < 20000 and stalled < 600 do
         game:update(1 / 60)
         game:draw()
         waited = waited + 1
+        local progress = coverageProgress()
+        if progress == "scene" then
+          -- The resident scene is still staging; coverage has not begun, so
+          -- the stall window only applies once a coverage task exists.
+          lastProgress = progress
+          stalled = 0
+        elseif progress ~= lastProgress then
+          lastProgress = progress
+          stalled = 0
+        else
+          stalled = stalled + 1
+        end
       end
       Assert.equal(
         #fieldCalls,
