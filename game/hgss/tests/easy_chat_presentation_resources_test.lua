@@ -65,12 +65,14 @@ local function scriptedPool(behavior)
   local cancels, releases = 0, 0
   local nextToken, live = 0, {}
   local acquireCounts = {}
+  local requestCounts = {}
   local pendingSeen = {}
   local pool = { _paths = {} }
   function pool:request(path)
     nextToken = nextToken + 1
     live[nextToken] = { path = path }
     self._paths[path] = nextToken
+    requestCounts[path] = (requestCounts[path] or 0) + 1
     return nextToken
   end
   function pool:poll(token)
@@ -102,7 +104,7 @@ local function scriptedPool(behavior)
         return 32
       end,
     }
-    local handle = { _pool = pool, _released = false, path = record.path, image = image }
+    local handle = { _pool = pool, _released = false, path = record.path, image = image, width = 48, height = 32 }
     return handle
   end
   function pool:release(lease)
@@ -131,6 +133,13 @@ local function scriptedPool(behavior)
   function pool._acquireCounts()
     local out = {}
     for path, count in pairs(acquireCounts) do
+      out[path] = count
+    end
+    return out
+  end
+  function pool._requestCounts()
+    local out = {}
+    for path, count in pairs(requestCounts) do
       out[path] = count
     end
     return out
@@ -280,15 +289,21 @@ function T.tests.ready_commits_a_single_renderer_port_and_releases_exactly_once(
   Assert.equal(
     counts.releases,
     3,
-    "release returns every acquired image exactly once: two editor images plus the prompt borrow"
+    "release returns every acquired image exactly once: two editor images plus the prompt atlas"
   )
+  for path, count in pairs(pool._requestCounts()) do
+    Assert.equal(count, 1, "each distinct path requests exactly once, prompt included: " .. path)
+  end
+  for path, count in pairs(pool._acquireCounts()) do
+    Assert.equal(count, 1, "each distinct path acquires exactly once, prompt included: " .. path)
+  end
   lease:release()
   local repeated = pool._counts()
   Assert.equal(repeated.releases, 3, "repeated release never releases twice")
   Assert.equal(
     repeated.cancels,
-    1,
-    "the temporary prompt interest cancels once the prompt owns its borrow"
+    0,
+    "no readiness-only prompt interest exists to cancel: the scope owns the prompt borrow itself"
   )
   owner:release()
 end
@@ -405,16 +420,16 @@ function T.tests.renderer_construction_failure_reports_cause_and_returns_everyth
   )
   Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   local counts = pool._counts()
-  Assert.equal(counts.releases, 3, "every acquired image releases exactly once: images plus prompt borrow")
+  Assert.equal(counts.releases, 3, "every acquired image releases exactly once: editor images plus prompt atlas")
+  Assert.equal(counts.cancels, 0, "a construction failure cancels no readiness-only prompt interest")
   lease:release()
   owner:release()
 end
 
--- A prompt that turns ready late never dual-acquires: editor paths
--- acquire into the renderer image set while prompt-only paths stay
--- pending interests on both the first-poll-ready and delayed-ready
--- paths. The prompt constructor owns its single borrow, and the
--- renderer image set excludes prompt-only paths.
+-- A prompt that turns ready late settles through the same finite scope:
+-- editor and prompt-only paths each request and acquire exactly once, the
+-- prompt renders from the scope's borrow, and the committed image set is
+-- the whole union the renderer and prompt share.
 function T.tests.delayed_prompt_readiness_acquires_each_token_exactly_once()
   local pool = scriptedPool({ pendingOnce = { ["test/prompt-atlas.g4im"] = true } })
   local demand = scriptedDemand({ true })
@@ -424,21 +439,29 @@ function T.tests.delayed_prompt_readiness_acquires_each_token_exactly_once()
   local outcome = lease:prepare()
   Assert.equal(outcome.kind, "ready", "the settled prompt interest commits")
   local images = assert(outcome.assets ~= nil and outcome.assets.images, "the bundle carries its image set")
-  Assert.isNil(images["test/prompt-atlas.g4im"], "prompt-only interests never enter the renderer image set")
+  Assert.notNil(
+    images["test/prompt-atlas.g4im"],
+    "the prompt atlas is part of the one committed union, borrowed once for renderer and prompt alike"
+  )
   Assert.notNil(images["test/easy-chat-first.g4im"], "the renderer keeps its first editor image")
   Assert.notNil(images["test/easy-chat-second.g4im"], "the renderer keeps its second editor image")
   for path, count in pairs(pool._acquireCounts()) do
     Assert.equal(count, 1, "each image acquires exactly once: " .. path)
   end
+  for path, count in pairs(pool._requestCounts()) do
+    Assert.equal(count, 1, "each image requests exactly once, with no second prompt demand: " .. path)
+  end
+  Assert.equal(pool._counts().cancels, 0, "settling the prompt needs no readiness-only cancellation")
   local failure = lease:release()
   Assert.isNil(failure, "a clean ordinary close surfaces no failure")
+  Assert.equal(pool._counts().releases, 3, "the delayed-ready close returns each union borrow once")
+  Assert.equal(pool._counts().cancels, 0, "the delayed-ready close cancels nothing")
   owner:release()
 end
 
 -- An ordinary close surfaces its cleanup failure only after returning
--- everything possible: the failing prompt borrow reports while every other
--- acquired image still releases. The temporary readiness interest already
--- settled at commit, so the close cancels nothing further.
+-- everything possible: the failing prompt-atlas borrow reports while every
+-- other acquired image still releases, and no interest cancels at close.
 function T.tests.ordinary_close_surfaces_release_failure_after_returning_everything()
   local pool = scriptedPool({ failReleasePath = "test/prompt-atlas.g4im" })
   local demand = scriptedDemand({ true })
@@ -453,7 +476,7 @@ function T.tests.ordinary_close_surfaces_release_failure_after_returning_everyth
   )
   local counts = pool._counts()
   Assert.equal(counts.releases, 2, "both editor images still release past the prompt failure")
-  Assert.equal(counts.cancels, 1, "the temporary interest settled at commit, never again at close")
+  Assert.equal(counts.cancels, 0, "the scope close cancels no settled interest")
   owner:release()
 end
 
@@ -478,26 +501,25 @@ function T.tests.close_while_images_pending_cancels_and_never_commits_late()
   owner:release()
 end
 
--- A thrown prompt-interest cancellation is a preparation failure: the commit
--- retains the failed ticket for the remaining cleanup instead of publishing
--- an inconsistent bundle.
-function T.tests.prompt_cancel_fault_reports_preparation_failure()
+-- The ready path never cancels a prompt interest at all: poison the pool's
+-- cancel entry point and preparation still commits, because the prompt
+-- atlas settles as an ordinary acquired scope borrow, not as a temporary
+-- readiness-only ticket.
+function T.tests.ready_path_never_cancels_a_prompt_interest()
   local pool = scriptedPool()
   local demand = scriptedDemand({ true })
   local owner = openOwner(pool, demand, twoImageManifest())
   local lease = owner:acquire()
-  local realCancel = pool.cancel
+  local cancelAttempts = 0
   pool.cancel = function(self, token)
+    cancelAttempts = cancelAttempts + 1
     error("injected prompt cancel failure", 0)
   end
   local outcome = lease:prepare()
-  pool.cancel = realCancel
-  Assert.equal(outcome.kind, "failed", "the failed cancellation never commits")
-  Assert.isTrue(
-    tostring(outcome.error):find("easy chat prompt cancel failed", 1, true) ~= nil,
-    "the failure names its cause: " .. tostring(outcome.error)
-  )
-  lease:release()
+  Assert.equal(outcome.kind, "ready", "the ready path commits without ever cancelling a prompt interest")
+  Assert.equal(cancelAttempts, 0, "no prompt interest cancels at commit")
+  Assert.isNil(lease:release(), "a clean close surfaces no failure")
+  Assert.equal(cancelAttempts, 0, "no prompt interest cancels at close either")
   owner:release()
 end
 
@@ -517,28 +539,32 @@ function T.tests.construction_failure_appends_cleanup_failure_to_primary_cause()
     "the primary allocation cause stays first: " .. tostring(outcome.error)
   )
   Assert.isTrue(
-    tostring(outcome.error):find("release: ", 1, true) ~= nil,
+    tostring(outcome.error):find("injected image release failure", 1, true) ~= nil,
     "the cleanup failure appends instead of replacing: " .. tostring(outcome.error)
+  )
+  Assert.isTrue(
+    tostring(outcome.error):find("easy chat renderer failed", 1, true)
+      < tostring(outcome.error):find("injected image release failure", 1, true),
+    "the primary cause precedes the cleanup failure: " .. tostring(outcome.error)
   )
   Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   lease:release()
   owner:release()
 end
 
--- Prompt interests settle exactly once: a prompt-only readiness interest
--- cancels at commit and never again at close, while a path shared with
--- the editor closure reuses the already-acquired borrow instead of
--- re-polling a consumed token.
+-- Every path settles exactly once through the scope: prompt-only paths
+-- acquire like editor paths with no readiness-only ticket to cancel,
+-- while a path shared with the editor closure is one single borrow.
 function T.tests.prompt_and_shared_paths_settle_exactly_once()
   local pool = scriptedPool()
   local demand = scriptedDemand({ true })
   local owner = openOwner(pool, demand, twoImageManifest())
   local lease = owner:acquire()
   Assert.equal(lease:prepare().kind, "ready", "the demand commits")
-  Assert.equal(pool._counts().cancels, 1, "the temporary prompt interest cancels at commit")
-  local before = pool._counts().cancels
+  Assert.equal(pool._counts().cancels, 0, "no prompt interest cancels at commit")
   Assert.isNil(lease:release(), "a clean close surfaces no failure")
-  Assert.equal(pool._counts().cancels, before, "the ordinary close cancels nothing it never used")
+  Assert.equal(pool._counts().cancels, 0, "the ordinary close cancels nothing")
+  Assert.equal(pool._counts().releases, 3, "the close returns the whole union exactly once")
   owner:release()
   local sharedPool = scriptedPool()
   local sharedDemand = scriptedDemand({ true })
@@ -562,7 +588,13 @@ function T.tests.prompt_and_shared_paths_settle_exactly_once()
   local images = assert(outcome.assets ~= nil and outcome.assets.images, "the bundle carries its image set")
   Assert.notNil(images["test/easy-chat-first.g4im"], "the shared editor image stays committed")
   Assert.equal(sharedPool._counts().cancels, 0, "a shared path needs no temporary interest to cancel")
+  Assert.equal(
+    sharedPool._requestCounts()["test/easy-chat-first.g4im"],
+    1,
+    "a path shared by editor and prompt requests exactly once"
+  )
   Assert.isNil(sharedLease:release(), "a shared close surfaces no failure")
+  Assert.equal(sharedPool._counts().releases, 2, "the shared close returns each distinct borrow once")
   sharedOwner:release()
 end
 
@@ -578,10 +610,131 @@ function T.tests.reopen_releases_balanced_across_two_cycles()
     Assert.equal(lease:prepare().kind, "ready", "cycle " .. cycle .. " commits")
     Assert.isNil(lease:release(), "cycle " .. cycle .. " surfaces no failure")
   end
-  -- Per cycle: two editor borrows plus the prompt renderer borrow release,
-  -- and the temporary prompt-only interest cancels at commit.
+  -- Per cycle: two editor borrows plus the prompt atlas borrow release,
+  -- and nothing ever cancels.
   local counts = pool._counts()
-  Assert.equal(counts.releases + counts.cancels, 8, "both cycles settle every token exactly once")
+  Assert.equal(counts.releases, 6, "both cycles return every union borrow exactly once")
+  Assert.equal(counts.cancels, 0, "neither cycle cancels a prompt interest")
+  owner:release()
+end
+
+-- Close order is renderer, then prompt quads, then image borrows: at the
+-- first pool release the scratch canvas and every prompt quad must already
+-- be released, so no drawn frame can observe a returned borrow.
+function T.tests.close_releases_renderer_and_prompt_quads_before_returning_scope_images()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new()
+  local quads = {}
+  local originalNewQuad = graphics.newQuad
+  graphics.newQuad = function(x, y, w, h, imgW, imgH)
+    local quad = originalNewQuad(x, y, w, h, imgW, imgH)
+    quad.releaseCount = 0
+    quad.release = function()
+      quad.releaseCount = quad.releaseCount + 1
+    end
+    quads[#quads + 1] = quad
+    return quad
+  end
+  local atFirstRelease = nil
+  local originalRelease = pool.release
+  pool.release = function(self, lease)
+    if atFirstRelease == nil then
+      local quadsReleased = #quads > 0
+      for _, quad in ipairs(quads) do
+        if quad.releaseCount == 0 then
+          quadsReleased = false
+        end
+      end
+      atFirstRelease = {
+        canvasReleased = #graphics.canvases > 0 and graphics.canvases[1].releaseCount > 0,
+        quadsReleased = quadsReleased,
+      }
+    end
+    return originalRelease(self, lease)
+  end
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "ready", "the demand commits")
+  Assert.isTrue(#quads >= 1, "the prompt built its quad from the scope borrow")
+  Assert.isTrue(#graphics.canvases >= 1, "the renderer owns its scratch canvas")
+  Assert.isNil(lease:release(), "the ordered close surfaces no failure")
+  Assert.notNil(atFirstRelease, "the close returned borrows to the pool")
+  assert(atFirstRelease ~= nil, "close snapshot recorded")
+  Assert.isTrue(atFirstRelease.canvasReleased, "the renderer scratch releases before any image borrow")
+  Assert.isTrue(atFirstRelease.quadsReleased, "the prompt quads release before any image borrow")
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "prompt quad " .. index .. " releases exactly once at close")
+  end
+  owner:release()
+end
+
+-- A prompt quad release failure on ordinary close is not swallowed:
+-- it reaches the lease close as the reported cleanup failure, every
+-- remaining quad still drains, and the scope returns every image
+-- borrow exactly once afterwards.
+function T.tests.close_surfaces_a_prompt_quad_release_failure_and_still_returns_every_borrow()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new()
+  local quads = {}
+  local originalNewQuad = graphics.newQuad
+  graphics.newQuad = function(x, y, w, h, imgW, imgH)
+    local quad = originalNewQuad(x, y, w, h, imgW, imgH)
+    quad.releaseCount = 0
+    quad.release = function()
+      quad.releaseCount = quad.releaseCount + 1
+    end
+    quads[#quads + 1] = quad
+    return quad
+  end
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "ready", "the demand commits")
+  Assert.isTrue(#quads >= 1, "the prompt built its quad from the scope borrow")
+  -- The prompt builds before the renderer, so its quad is first: make
+  -- exactly that release throw after counting the attempt.
+  local promptQuad = quads[1]
+  promptQuad.release = function()
+    promptQuad.releaseCount = promptQuad.releaseCount + 1
+    error("injected prompt quad release failure", 0)
+  end
+  local failure = lease:release()
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("injected prompt quad release failure", 1, true) ~= nil,
+    "the lease close reports the prompt quad failure: " .. tostring(failure)
+  )
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "quad " .. index .. " releases exactly once despite the prompt failure")
+  end
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 3, "every image borrow still returns exactly once: two editor images plus the prompt atlas")
+  Assert.equal(counts.cancels, 0, "no borrow cancels on the failed close")
+  owner:release()
+end
+
+-- A prompt quad failure after the scope is ready discards the whole
+-- candidate: the injected cause propagates, every union borrow returns
+-- exactly once, nothing cancels, and no bundle publishes.
+function T.tests.prompt_quad_failure_discards_the_candidate_and_returns_every_borrow()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new({ failOnQuadCall = 1 })
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "failed", "the quad failure never commits")
+  Assert.isNil(outcome.assets, "no partial bundle publishes after a prompt quad failure")
+  Assert.isTrue(
+    tostring(outcome.error):find("injected newQuad failure", 1, true) ~= nil,
+    "the quad cause propagates: " .. tostring(outcome.error)
+  )
+  Assert.equal(#graphics.canvases, 0, "the renderer is never constructed after the prompt fails")
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 3, "every union borrow returns exactly once after the quad failure")
+  Assert.equal(counts.cancels, 0, "the discarded candidate cancels no prompt interest")
+  lease:release()
+  Assert.equal(pool._counts().releases, 3, "release after the failure never re-returns a borrow")
   owner:release()
 end
 

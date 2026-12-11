@@ -12,6 +12,7 @@
 
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local MenuVisual = require("libs.assets.src.MenuVisual")
 
 ---@class EasyChatRenderer
 ---@field _manifest table<string, unknown> borrowed presentation manifest
@@ -21,6 +22,7 @@ local LogicalSurface = require("libs.ui.src.LogicalSurface")
 ---@field _text4 table<string, unknown> borrowed Font4 renderer
 ---@field _window table<string, unknown> borrowed window renderer
 ---@field _prompt table<string, unknown>? borrowed compact prompt renderer
+---@field _clips table<string, MenuVisualPreparedClip> prepared sprite clips by sequence role
 ---@field _scratch love.Canvas owned 256x192 plane compositing surface
 ---@field _released boolean
 -- One reusable native scratch surface, allocated at construction and
@@ -132,6 +134,51 @@ local function checkManifest(manifest)
   return manifest --[[@as table<string, unknown>]]
 end
 
+-- The decoded playback modes lowered onto the canonical clip
+-- direction/playback pair: looping modes wrap over their suffix and
+-- reversed modes walk the sequence backwards.
+local CLIP_MODES = {
+  forward = { direction = "forward", playback = "once" },
+  forward_loop = { direction = "forward", playback = "loop" },
+  reverse = { direction = "reverse", playback = "once" },
+  reverse_loop = { direction = "reverse", playback = "loop" },
+}
+
+-- Converts every manifest sequence once into a prepared canonical clip:
+-- frame durations and signed offsets detach from the trusted manifest
+-- here so draws only sample. An omitted offset is the documented zero.
+---@param manifest table<string, unknown>
+---@return table<string, MenuVisualPreparedClip> prepared clips by role
+local function prepareClips(manifest)
+  local sequences = assert(manifest.sequences, "the editor manifest carries its sequences")
+  local clips = {}
+  for _, role in ipairs(SEQUENCE_ROLES) do
+    local sequence = assert(sequences[role], "the editor manifest carries its " .. role .. " sequence")
+    local mode = assert(CLIP_MODES[sequence.playMode], "sprite sequences carry a decoded playback mode")
+    local sourceFrames = assert(sequence.frames, "sprite sequences carry their frames")
+    local frames = {}
+    for index, frame in ipairs(sourceFrames) do
+      frames[index] = {
+        visual = MenuVisual.visual({
+          image = frame.image,
+          width = frame.width,
+          height = frame.height,
+          offsetX = frame.offsetX or 0,
+          offsetY = frame.offsetY or 0,
+        }),
+        durationTicks = frame.duration,
+      }
+    end
+    clips[role] = MenuVisual.prepareClip({
+      frames = frames,
+      direction = mode.direction,
+      playback = mode.playback,
+      loopFrom = assert(sequence.loopStartFrameIdx, "sprite sequences carry their loop index") + 1,
+    })
+  end
+  return clips
+end
+
 ---@class EasyChatRenderer.Options
 ---@field manifest table<string, unknown> borrowed presentation manifest
 ---@field images table<string, unknown> borrowed realized images by path
@@ -153,6 +200,7 @@ function EasyChatRenderer.new(opts)
   assert(type(opts.window) == "table", "the editor renderer borrows its window renderer")
   assert(type(opts.prompt) == "table", "the editor renderer borrows its required choice prompt")
   local manifest = checkManifest(opts.manifest)
+  local clips = prepareClips(manifest)
   -- The scratch surface is ready before the lease publishes the renderer,
   -- so a construction failure rolls the whole preparation back: nothing
   -- is allocated after the surface except the plain record below.
@@ -177,6 +225,7 @@ function EasyChatRenderer.new(opts)
     _text4 = opts.text4,
     _window = opts.window,
     _prompt = opts.prompt,
+    _clips = clips,
     _scratch = scratch,
     _released = false,
   }, EasyChatRenderer)
@@ -251,95 +300,6 @@ function EasyChatRenderer:_drawPatch(graphics, variant, role)
   self:_drawImage(graphics, role, patch.image, patch.x, patch.y)
 end
 
--- The closed decoded playback enum (G2dDecoder PLAY_MODE table).
-local PLAY_MODES = {
-  forward = true,
-  forward_loop = true,
-  reverse = true,
-  reverse_loop = true,
-}
-
--- Selects one sprite frame from its role elapsed ticks through the
--- decoded playback mode: looping sequences wrap over their loop region
--- (loopStartFrameIdx to the end), one-shot sequences clamp at their
--- terminal frame, reversed modes walk from the end. The per-role
--- timeline is the single clock: authored transparent frames blank the
--- sprite, so no second blink gate exists. The manifest schema guarantees
--- every frame carries a positive integral duration and a valid loop
--- index, so the selector consumes them strictly with no defaults.
----@param sequence table<string, unknown>
----@param ticks integer
----@return integer selected frame index
-local function selectFrame(sequence, ticks)
-  local frames = assert(sequence.frames, "sprite sequences carry their frames")
-  local count = #frames
-  assert(count > 0, "sprite sequences carry frames")
-  local playMode = assert(sequence.playMode, "sprite sequences carry a decoded playback mode")
-  assert(PLAY_MODES[playMode], "sprite sequences carry a decoded playback mode")
-  local looping = playMode == "forward_loop" or playMode == "reverse_loop"
-  local reversed = playMode == "reverse" or playMode == "reverse_loop"
-  local total = 0
-  for index = 1, count do
-    local duration = frames[index].duration
-    assert(type(duration) == "number" and duration > 0, "sprite frames carry positive timing")
-    total = total + duration
-  end
-  local loopStart = assert(sequence.loopStartFrameIdx, "sprite sequences carry their loop index")
-  assert(
-    type(loopStart) == "number" and loopStart >= 0 and loopStart < count,
-    "sprite sequences carry a valid loop index"
-  )
-  local loopStartTime = 0
-  for index = 1, loopStart do
-    loopStartTime = loopStartTime + frames[index].duration
-  end
-  local loopDur = total - loopStartTime
-  -- The loop region is the frame-index-defined suffix loopStart..end:
-  -- forward modes enter it at loopStartTime, reversed modes enter the
-  -- same suffix from its end. A forward time prefix must never offset
-  -- a reversed walk.
-  if looping and ticks >= total then
-    local offset = (ticks - total) % loopDur
-    if not reversed then
-      local elapsed = loopStartTime + offset
-      for index = 1, count do
-        elapsed = elapsed - frames[index].duration
-        if elapsed < 0 then
-          return index
-        end
-      end
-      return count
-    else
-      local elapsed = offset
-      for index = count, loopStart + 1, -1 do
-        elapsed = elapsed - frames[index].duration
-        if elapsed < 0 then
-          return index
-        end
-      end
-      return loopStart + 1
-    end
-  end
-  local elapsed = math.min(ticks, total - 1)
-  if not reversed then
-    for index = 1, count do
-      elapsed = elapsed - frames[index].duration
-      if elapsed < 0 then
-        return index
-      end
-    end
-    return count
-  else
-    for index = count, 1, -1 do
-      elapsed = elapsed - frames[index].duration
-      if elapsed < 0 then
-        return index
-      end
-    end
-    return 1
-  end
-end
-
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param role string
@@ -347,11 +307,9 @@ end
 ---@param x number
 ---@param y number
 function EasyChatRenderer:_drawSequenceFrame(graphics, role, ticks, x, y)
-  local sequences = assert(self._manifest.sequences, "the editor manifest carries its sequences")
-  local sequence = assert(sequences[role], "the editor manifest carries its " .. role .. " sequence")
-  local frames = assert(sequence.frames, "sequence " .. role .. " carries frames")
-  local frame = assert(frames[selectFrame(sequence, ticks)], "sequence " .. role .. " resolves its frame")
-  self:_drawImage(graphics, role, frame.image, x + (frame.offsetX or 0), y + (frame.offsetY or 0))
+  local clip = assert(self._clips[role], "sequence " .. role .. " resolves its prepared clip")
+  local visual = MenuVisual.sample(clip, ticks)
+  self:_drawImage(graphics, role, visual.image, x + visual.offsetX, y + visual.offsetY)
 end
 
 ---@param color table<string, number> byte RGB
@@ -1154,6 +1112,7 @@ function EasyChatRenderer:release()
     self._scratch = nil
   end
   self._manifest = { variants = {}, sequences = {} }
+  self._clips = {}
   self._images = {}
   self._released = true
 end

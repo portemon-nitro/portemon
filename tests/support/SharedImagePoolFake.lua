@@ -211,7 +211,7 @@ function SharedImagePoolFake:acquire(token)
   local key = assert(request.physicalKey, "staged image request has no physical identity")
   local physical = self._physicals[key]
   if physical == nil then
-    physical = { image = fakeImage(), leases = 0 }
+    physical = { image = fakeImage(), width = 64, height = 32, leases = 0 }
     self._physicals[key] = physical
     self.uploads = self.uploads + 1
   end

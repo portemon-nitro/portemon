@@ -566,4 +566,184 @@ function T.failed_rebuild_and_truncated_manifest_leave_no_usable_partial_family(
   Assert.isTrue(MartCache.isReady(cache, bundle.marker), "the previous family remains ready")
 end
 
+-- The compiled lower family must be exactly the family the pure mart
+-- recipe declares: same image paths, palette slots, sequence selectors,
+-- and playback order the existing compiler publishes. The declaration is
+-- enumerated without executing it, then compared against the bundle the
+-- production compiler staged through its writer path above.
+function T.declared_recipe_matches_the_compiled_lower_witnesses(romFs)
+  local bundle = compile(romFs)
+  local manifest = bundle.manifest
+  local MartUiAssets = feature(
+    "romdump.src.build.recipes.MartUiAssets",
+    "the declared mart recipe must describe the compiled lower family"
+  )
+  local MartSources = feature("romdump.src.config.MartSources", "mart source configuration is fingerprinted")
+  local G2dDecoder = feature("romdump.src.digest.ui.G2dDecoder", "mart control sources decode for comparison")
+  local Lz10 = feature("romdump.src.digest.Lz10", "mart control sources decompress for comparison")
+
+  local descriptors = MartUiAssets.declare(romFs:version())
+  local imagePaths, paletteDescriptor, animationByPrefix = {}, nil, {}
+  for _, descriptor in ipairs(descriptors) do
+    if descriptor.outputs and descriptor.outputs.image then
+      imagePaths[descriptor.outputs.image.path] = descriptor
+    elseif descriptor.operation == "nitro.g2d.palette" then
+      paletteDescriptor = descriptor
+    elseif descriptor.operation == "nitro.g2d.animation" then
+      animationByPrefix[descriptor.outputs.frames.prefix] = descriptor
+    end
+  end
+
+  Assert.isTrue(imagePaths[manifest.lower.backgrounds.quantity.image] ~= nil, "quantity background is declared")
+  Assert.isTrue(imagePaths[manifest.lower.backgrounds.confirm.image] ~= nil, "confirm background is declared")
+  Assert.isTrue(imagePaths[manifest.lower.focus.item.image] ~= nil, "item focus is declared")
+  Assert.isTrue(imagePaths[manifest.lower.focus.cancel.image] ~= nil, "cancel focus is declared")
+  for name, pair in pairs(manifest.controls) do
+    Assert.isTrue(imagePaths[pair.normal.image] ~= nil, name .. " normal control is declared")
+    Assert.isTrue(imagePaths[pair.selected.image] ~= nil, name .. " selected control is declared")
+  end
+
+  Assert.notNil(paletteDescriptor, "the text palette selection is declared")
+  Assert.deepEqual(paletteDescriptor.parameters.entries, {
+    { bank = 0, index = 13 },
+    { bank = 0, index = 12 },
+    { bank = 0, index = 15 },
+  }, "text palette declaration keeps the source slots")
+  local archive = assert(romFs:openNarc(MartSources.archive.alias), "the mart archive resolves")
+  local function decodeMember(memberId, kind, role)
+    local bytes = assert(archive:readMember(memberId), role .. " member resolves")
+    if string.byte(bytes, 1) == 0x10 then
+      bytes = assert(Lz10.decode(bytes), role .. " member decompresses")
+    end
+    return assert(G2dDecoder[kind](bytes, { label = "mart witness " .. role }), role .. " decodes")
+  end
+  local controlPalette =
+    decodeMember(MartSources.archive.resources.controls.palette, "decodePalette", "control palette")
+  local function textColor(index)
+    local color = assert(controlPalette.colors[index + 1], "control palette slot resolves")
+    return { color.r, color.g, color.b, 255 }
+  end
+  Assert.deepEqual(manifest.text.palettes.foreground, textColor(13), "foreground keeps its declared slot")
+  Assert.deepEqual(manifest.text.palettes.shadow, textColor(12), "shadow keeps its declared slot")
+  Assert.deepEqual(manifest.text.palettes.background, textColor(15), "background keeps its declared slot")
+
+  local controls = MartSources.controls
+  local controlAnimation =
+    decodeMember(MartSources.archive.resources.controls.animation, "decodeAnimation", "control animation")
+  local playbackByMode = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
+  for stem, clipName in pairs({
+    ["selection-entry-"] = "selectionEntry",
+    ["increment-"] = "increment",
+    ["decrement-"] = "decrement",
+  }) do
+    local descriptor = assert(animationByPrefix[stem], stem .. " clip is declared")
+    local selector = controls.animations[clipName]
+    Assert.equal(descriptor.parameters.sequenceId, selector, stem .. " sequence selector")
+    local sequence = assert(controlAnimation.anims[selector + 1], stem .. " source sequence exists")
+    local clip = assert(manifest.animations[clipName], clipName .. " clip compiles")
+    Assert.equal(clip.playback, playbackByMode[sequence.playMode], clipName .. " playback")
+    Assert.equal(#clip.frames, #sequence.frames, clipName .. " frame count")
+    local reverse = sequence.playMode == "reverse" or sequence.playMode == "reverse_loop"
+    local totalTicks = 0
+    for position, frame in ipairs(clip.frames) do
+      local frameId = reverse and (#sequence.frames - position) or (position - 1)
+      local sourceFrame = sequence.frames[frameId + 1]
+      Assert.equal(frame.visual.image:match("(%-%d+%.g4im)$"), "-" .. frameId .. ".g4im", clipName .. " frame order")
+      Assert.equal(frame.ticks, sourceFrame.duration, clipName .. " frame ticks")
+      totalTicks = totalTicks + sourceFrame.duration
+    end
+    Assert.equal(clip.totalTicks, totalTicks, clipName .. " total ticks")
+  end
+
+  -- Pixel parity: independently rasterize the declared sources from
+  -- the catalog selectors and compare encoded bytes and signed
+  -- origins with the compiled bundle, so a wrong member, palette, or
+  -- mapping cannot hide behind matching names and durations.
+  local G2dRasterizer = feature(
+    "romdump.src.digest.ui.G2dRasterizer",
+    "mart witness sources rasterize for pixel comparison"
+  )
+  local RasterEncoder = feature(
+    "romdump.src.digest.RasterEncoder",
+    "mart witness raster bytes encode for pixel comparison"
+  )
+  local function assertPixels(rendered, path, label)
+    Assert.equal(
+      bundle.assets[path],
+      RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels),
+      label .. " pixels match the independently rasterized source"
+    )
+  end
+  local lower = MartSources.archive.resources.lower
+  local lowerChar = decodeMember(lower.char, "decodeChar", "lower char")
+  local lowerPalette = decodeMember(lower.palette, "decodePalette", "lower palette")
+  local function renderScreen(memberId, role)
+    local screen = decodeMember(memberId, "decodeScreen", role)
+    return G2dRasterizer.renderScreen(lowerChar, { colors = lowerPalette.colors }, screen, { role = role }, {
+      transparentZero = true,
+      backdrop = false,
+    })
+  end
+  local quantityRendered = renderScreen(lower.quantityScreen, "quantity witness")
+  assertPixels(quantityRendered, manifest.lower.backgrounds.quantity.image, "quantity background")
+  Assert.equal(manifest.lower.backgrounds.quantity.width, quantityRendered.width, "quantity background width")
+  Assert.equal(manifest.lower.backgrounds.quantity.height, quantityRendered.height, "quantity background height")
+  local confirmRendered = renderScreen(lower.confirmScreen, "confirm witness")
+  assertPixels(confirmRendered, manifest.lower.backgrounds.confirm.image, "confirm background")
+  Assert.equal(manifest.lower.backgrounds.confirm.width, confirmRendered.width, "confirm background width")
+  Assert.equal(manifest.lower.backgrounds.confirm.height, confirmRendered.height, "confirm background height")
+
+  local controlResources = MartSources.archive.resources.controls
+  local controlChar = decodeMember(controlResources.char, "decodeChar", "control char")
+  local controlCells = decodeMember(controlResources.cell, "decodeCell", "control cells")
+  local focusCell = assert(controlCells.cells[controls.browseFocus.cell + 1], "focus cell resolves")
+  local focusRendered = G2dRasterizer.renderCell(controlChar, { colors = controlPalette.colors }, focusCell, {
+    role = "focus witness",
+  }, { paletteOverride = controls.paletteOverrides.focus - 6, mapping = 0 })
+  assertPixels(focusRendered, manifest.lower.focus.item.image, "item focus")
+  Assert.equal(manifest.lower.focus.item.offsetX, focusRendered.origin.x, "item focus origin x")
+  Assert.equal(manifest.lower.focus.item.offsetY, focusRendered.origin.y, "item focus origin y")
+
+  local increment = assert(manifest.animations.increment, "increment clip compiles")
+  local incrementSequence =
+    assert(controlAnimation.anims[controls.animations.increment + 1], "increment source sequence exists")
+  local incrementReverse = incrementSequence.playMode == "reverse" or incrementSequence.playMode == "reverse_loop"
+  local checkedFrames = 0
+  for position, frame in ipairs(increment.frames) do
+    local frameId = incrementReverse and (#incrementSequence.frames - position) or (position - 1)
+    local sourceFrame = incrementSequence.frames[frameId + 1]
+    local cell = controlCells.cells[sourceFrame.cell + 1]
+    if type(cell.objs) == "table" and #cell.objs > 0 then
+      local rendered = G2dRasterizer.renderAnimationFrame(
+        controlChar,
+        { colors = controlPalette.colors },
+        controlCells,
+        incrementSequence,
+        frameId + 1,
+        { role = "increment witness" },
+        nil,
+        0
+      )
+      assertPixels(rendered, frame.visual.image, "increment frame " .. frameId)
+      Assert.equal(frame.visual.width, rendered.width, "increment frame width")
+      Assert.equal(frame.visual.height, rendered.height, "increment frame height")
+      Assert.equal(frame.visual.offsetX, rendered.offset.x, "increment frame origin x")
+      Assert.equal(frame.visual.offsetY, rendered.offset.y, "increment frame origin y")
+      checkedFrames = checkedFrames + 1
+    else
+      Assert.equal(frame.visual.width, 1, "empty increment frame is the transparent cell")
+      Assert.equal(frame.visual.height, 1, "empty increment frame is the transparent cell")
+      Assert.equal(frame.visual.offsetX, sourceFrame.translateX, "empty increment frame keeps its translation")
+      Assert.equal(frame.visual.offsetY, sourceFrame.translateY, "empty increment frame keeps its translation")
+      assertPixels(
+        { width = 1, height = 1, pixels = string.char(0, 0, 0, 0) },
+        frame.visual.image,
+        "empty increment frame"
+      )
+      checkedFrames = checkedFrames + 1
+    end
+  end
+  Assert.isTrue(checkedFrames > 0, "increment frames rasterize for pixel comparison")
+end
+
 return RomSuite.fromFacts(T)

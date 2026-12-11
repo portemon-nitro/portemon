@@ -543,6 +543,13 @@ function PokedexRegistrationState:updateFixed(dt)
     assert(type(outcome) == "table" and type(outcome.kind) == "string", "leases answer pending, ready, or failed")
     if outcome.kind == "ready" then
       self._bundle = assert(outcome.assets, "ready outcomes carry their whole bundle")
+      if outcome.retirementError ~= nil then
+        -- The bundle is already committed and live; the cleanup
+        -- fault surfaces after installation, never as a rejection
+        -- of the adopted generation.
+        self._error = tostring(outcome.retirementError)
+        return
+      end
       local messages = self._bundle.messages --[[@as table<string, unknown>?]]
       local announcement = nil
       if type(messages) == "table" and type(messages.registrationAnnouncement) == "string" then

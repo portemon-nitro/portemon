@@ -17,6 +17,8 @@ local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local charmap = require("romdump.src.catalog.hgss.charmap")
+local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
+local MartUiAssets = require("romdump.src.build.recipes.MartUiAssets")
 
 local MartAssetCompiler = {}
 
@@ -369,23 +371,12 @@ local function compileMessageProgram(tokens, role)
   return { parts = parts }
 end
 
-local function compileMessages(archive, dependencies)
-  local member = readMember(archive, MartSources.messages.bank, "mart-message-bank", "messages", dependencies)
-  local bank, err = FieldMessageBank.decode(member, { label = "mart messages" })
-  if not bank then
-    sourceError("message bank does not decode", { cause = err and err.code })
-  end
-  bank = assert(bank)
+local function compileMessages(bank, archive, dependencies, tokensByRole)
   local templates, labels = {}, {}
   for role, messageIndex in pairs(MartSources.messages.roles) do
-    local message = bank.messages[messageIndex + 1]
-    if message == nil then
+    local tokens = tokensByRole[role]
+    if tokens == nil then
       sourceError("message role is absent", { role = role, messageIndex = messageIndex })
-    end
-    message = assert(message)
-    local tokens, tokenErr = FieldMessageTokenizer.tokenize(message.raw, charmap, {})
-    if not tokens then
-      sourceError("message role cannot be tokenized", { role = role, cause = tokenErr and tokenErr.code })
     end
     tokens = assert(tokens)
     templates[role] = compileMessageProgram(tokens, role)
@@ -414,11 +405,6 @@ local function copyRecord(value)
     result[key] = copyRecord(entry)
   end
   return result
-end
-
-local function rgba(palette, index)
-  local color = assert(palette.colors[index + 1], "source text color is present")
-  return { color.r, color.g, color.b, 255 }
 end
 
 local function _compile(romFs)
@@ -618,117 +604,92 @@ local function _compile(romFs)
     readMember(archive, members.lower.confirmScreen, "lower-confirm", MartSources.archive.alias, dependencies),
     "lower-confirm"
   )
-  manifest.lower.backgrounds.quantity = imageAsset(
-    G2dRasterizer.renderScreen(lowerChar, lowerPalette, quantity, { role = "lower-quantity" }),
-    "quantity",
-    assets
-  )
-  manifest.lower.backgrounds.confirm = imageAsset(
-    G2dRasterizer.renderScreen(lowerChar, lowerPalette, confirm, { role = "lower-confirm" }),
-    "confirm",
-    assets
-  )
-
-  -- Hardware OBJ palette slots 6-7 select the two banks of the SUB control
-  -- palette (a060:22) loaded at VRAM slots 6-7 via resdat67: six
-  -- single-slot palettes occupy slots 0-5, so file bank = slot - 6.
-  -- Slot 6 (restored) is the normal bank 0; slot 7 (focus/selected) is the
-  -- highlight bank 1. Banks 6-7 within the file itself are unpopulated
-  -- black, so the raw hardware slot must never rasterize directly.
-  local function controlPaletteBank(slot)
-    assert(slot == 6 or slot == 7, "mart control palette slot is a populated SUB bank")
-    return slot - 6
-  end
-  local function controlVisual(cellId, name, paletteOverride)
-    local cell = assert(cellData.cells[cellId + 1], "control cell exists")
-    if #cell.objs == 0 then
-      local path = MartCache.assetDir() .. "/" .. name .. ".g4im"
-      assets[path] = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
-      return { image = path, width = 1, height = 1, offsetX = 0, offsetY = 0 }
-    end
-    local source = { role = name }
-    local options = {}
-    if paletteOverride ~= nil then
-      options.paletteOverride = controlPaletteBank(paletteOverride)
-    end
-    local rendered = G2dRasterizer.renderCell(controlChar, controlPalette, cell, source, options)
-    local visual = imageAsset(rendered, name, assets)
-    visual.offsetX, visual.offsetY = rendered.origin.x, rendered.origin.y
-    return visual
-  end
-  local controls = MartSources.controls
-  local palettes = controls.paletteOverrides
-  manifest.lower.focus = {
-    item = controlVisual(controls.browseFocus.cell, "focus-item", palettes.focus),
-    cancel = controlVisual(controls.cancelFocus.cell, "focus-cancel", palettes.focus),
-  }
-  local pairSpecs = {
-    pagePrevious = { normal = controls.pagePrevious.cell, selected = controls.pagePrevious.cell, feedback = true },
-    pageNext = { normal = controls.pageNext.cell, selected = controls.pageNext.cell, feedback = true },
-    cancel = { normal = controls.cancel.cell, selected = controls.cancel.cell, feedback = true },
-    increment = { normal = controls.increment.cell, selected = controls.incrementSelected.cell },
-    decrement = { normal = controls.decrement.cell, selected = controls.decrementSelected.cell },
-    confirm = { normal = controls.confirm.cell, selected = controls.confirm.cell, feedback = true },
-    quantityCancel = {
-      normal = controls.quantityCancel.cell,
-      selected = controls.quantityCancel.cell,
-      feedback = true,
-    },
-  }
-  manifest.controls = {}
-  for name, cells in pairs(pairSpecs) do
-    manifest.controls[name] = {
-      normal = controlVisual(cells.normal, name .. "-normal", cells.feedback and palettes.restored or nil),
-      selected = controlVisual(cells.selected, name .. "-selected", cells.feedback and palettes.selected or nil),
-    }
-  end
-  local function animationClip(selector, name)
-    local sequence = animation.anims[selector + 1]
-    if sequence == nil then
-      sourceError("animation selector is outside the source bank", { name = name, selector = selector })
-    end
-    sequence = assert(sequence)
-    local frames, totalTicks = {}, 0
-    local reverse = sequence.playMode == "reverse" or sequence.playMode == "reverse_loop"
-    local looping = sequence.playMode == "forward_loop" or sequence.playMode == "reverse_loop"
-    if not reverse and sequence.playMode ~= "forward" and sequence.playMode ~= "forward_loop" then
-      sourceError("animation play mode is unsupported", { name = name, playMode = sequence.playMode })
-    end
-    for playbackIndex = 1, #sequence.frames do
-      local frameIndex = reverse and (#sequence.frames - playbackIndex + 1) or playbackIndex
-      local frame = assert(sequence.frames[frameIndex], "animation sequence frame exists")
-      local source = { role = name, animation = selector, frame = frameIndex - 1 }
-      local cell = assert(cellData.cells[frame.cell + 1], "animation references an existing cell")
-      local rendered
-      if #cell.objs == 0 then
-        rendered = {
-          width = 1,
-          height = 1,
-          pixels = string.char(0, 0, 0, 0),
-          offset = { x = frame.translateX, y = frame.translateY },
-        }
-      else
-        rendered =
-          G2dRasterizer.renderAnimationFrame(controlChar, controlPalette, cellData, sequence, frameIndex, source)
-      end
-      local visual = imageAsset(rendered, name .. "-" .. (frameIndex - 1), assets)
-      visual.offsetX, visual.offsetY = rendered.offset.x, rendered.offset.y
-      frames[#frames + 1] = { visual = visual, ticks = frame.duration }
-      totalTicks = totalTicks + frame.duration
-    end
-    return { playback = looping and "loop" or "once", frames = frames, totalTicks = totalTicks }
-  end
-  manifest.animations = {
-    selectionEntry = animationClip(MartSources.controls.animations.selectionEntry, "selection-entry"),
-    increment = animationClip(MartSources.controls.animations.increment, "increment"),
-    decrement = animationClip(MartSources.controls.animations.decrement, "decrement"),
-  }
-
   local messageArchive, messageErr = romFs:openNarc(MartSources.messages.archive.alias)
   if not messageArchive then
     sourceError("message archive is unavailable", { cause = messageErr and messageErr.code })
   end
-  local templates, labels, descriptionBanks = compileMessages(messageArchive, dependencies)
+  local messageMember =
+    readMember(messageArchive, MartSources.messages.bank, "mart-message-bank", "messages", dependencies)
+  local messageBank, bankErr = FieldMessageBank.decode(messageMember, { label = "mart messages" })
+  if not messageBank then
+    sourceError("message bank does not decode", { cause = bankErr and bankErr.code })
+  end
+  messageBank = assert(messageBank)
+
+  -- The lower witness family is declared once, executed by the disposable
+  -- legacy adapter over the already-decoded records above, and assembled
+  -- from compact results. Binding those records keeps every source read
+  -- and provenance entry in its predecessor order.
+  local descriptors = MartUiAssets.declare(romFs:version())
+  local byName = {}
+  for _, descriptor in ipairs(descriptors) do
+    local record = descriptor --[[@as table<string, unknown>]]
+    byName[
+      record.name --[[@as string]]
+    ] = record
+  end
+  local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
+  -- A decoded record binds under the source actually read above
+  -- (the catalog member in its resolved archive), never under the
+  -- destination declaration: a recipe edit naming a different
+  -- member or archive fails here instead of relabeling predecessor
+  -- bytes with the desired identity.
+  local function actualRef(alias, memberId)
+    local info = assert(romFs:resolvedNarc(alias), "mart source archive resolves")
+    assert(type(info.path) == "string", "mart source archive resolves a path")
+    return { kind = "narc_member", archive = { kind = "rom_file", path = info.path }, memberId = memberId }
+  end
+  local function bindRecord(family, role, kind, decoded, actual)
+    local record = assert(byName[family], "declared mart family is present")
+    local sources = record.sources --[[@as table<string, table>]]
+    local declared = sources[role]
+    local declaredArchive = declared.archive --[[@as table<string, unknown>]]
+    if declaredArchive.path ~= actual.archive.path or declared.memberId ~= actual.memberId then
+      sourceError("declared mart source does not match the predecessor read", {
+        family = family,
+        role = role,
+        declaredPath = declaredArchive.path,
+        declaredMemberId = declared.memberId,
+        actualPath = actual.archive.path,
+        actualMemberId = actual.memberId,
+      })
+    end
+    executor:bind(actual, kind, decoded --[[@as table<string, unknown>]])
+  end
+  local alias = MartSources.archive.alias
+  bindRecord("mart.quantity", "character", "character", lowerChar, actualRef(alias, members.lower.char))
+  bindRecord("mart.quantity", "palette", "palette", lowerPalette, actualRef(alias, members.lower.palette))
+  bindRecord("mart.quantity", "screen", "screen", quantity, actualRef(alias, members.lower.quantityScreen))
+  bindRecord("mart.confirm", "screen", "screen", confirm, actualRef(alias, members.lower.confirmScreen))
+  bindRecord("mart.focus.item", "character", "character", controlChar, actualRef(alias, members.controls.char))
+  bindRecord("mart.focus.item", "palette", "palette", controlPalette, actualRef(alias, members.controls.palette))
+  bindRecord("mart.focus.item", "cells", "cells", cellData, actualRef(alias, members.controls.cell))
+  bindRecord(
+    "mart.animation.selectionEntry",
+    "animation",
+    "animation",
+    animation,
+    actualRef(alias, members.controls.animation)
+  )
+  bindRecord(
+    "mart.messages",
+    "bank",
+    "bank",
+    messageBank,
+    actualRef(MartSources.messages.archive.alias, MartSources.messages.bank)
+  )
+  local results = executor:run(descriptors)
+  local fragments = MartUiAssets.assemble(results)
+  local lowerBackgrounds = fragments.lowerBackgrounds --[[@as table<string, unknown>]]
+  manifest.lower.backgrounds.quantity = lowerBackgrounds.quantity
+  manifest.lower.backgrounds.confirm = lowerBackgrounds.confirm
+  manifest.lower.focus = fragments.focus
+  manifest.controls = fragments.controls
+  manifest.animations = fragments.animations
+  local controls = MartSources.controls
+
+  local tokensByRole = fragments.messageTokensByRole --[[@as table<string, table<string, unknown>[]>]]
+  local templates, labels, descriptionBanks = compileMessages(messageBank, messageArchive, dependencies, tokensByRole)
   local geometry = MartSources.geometry
   manifest.upper.description = copyRecord(geometry.upper.description)
   manifest.upper.itemAnchor = copyRecord(geometry.upper.itemAnchor)
@@ -747,12 +708,7 @@ local function _compile(romFs)
   manifest.lower.yesNo = copyRecord(geometry.browse.yesNo)
   manifest.lower.quantity = copyRecord(geometry.quantity)
   manifest.lower.quantity.messages = nil
-  local textColors = {
-    foreground = rgba(controlPalette, 13),
-    shadow = rgba(controlPalette, 12),
-    background = rgba(controlPalette, 15),
-  }
-  manifest.text = { palettes = textColors, labels = labels, templates = templates }
+  manifest.text = { palettes = fragments.textPalettes, labels = labels, templates = templates }
   manifest.feedback = {
     dispatchTicks = controls.feedback.dispatchTicks,
     selectedTicks = controls.feedback.selectedTicks,

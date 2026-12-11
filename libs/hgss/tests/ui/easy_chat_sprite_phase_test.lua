@@ -164,10 +164,11 @@ local function handlesFor(manifest, graphics)
   return images
 end
 
+---@param manifestOverride table? manifest the renderer is constructed with
 ---@return table renderer with a sequence-call recorder
-local function rendererWithRecorder(calls)
+local function rendererWithRecorder(calls, manifestOverride)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
+  local manifest = manifestOverride or manifestDouble()
   local renderer = EasyChatRenderer.new({
     manifest = manifest,
     images = handlesFor(manifest, graphics),
@@ -459,27 +460,68 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
   -- into the post-cycle interval; the suffix walk must not.
   local graphics = FakeGraphics.new()
   local manifest = manifestDouble()
-  manifest.sequences.loopProbe = {
+  manifest.sequences.backCursor = {
     playMode = "reverse_loop",
     loopStartFrameIdx = 1,
     frames = {
-      { image = "assets/generated/easy-chat/test-loop-1.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 2 },
-      { image = "assets/generated/easy-chat/test-loop-2.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 3 },
-      { image = "assets/generated/easy-chat/test-loop-3.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 5 },
+      {
+        image = "assets/generated/easy-chat/test-loop-1.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 2,
+      },
+      {
+        image = "assets/generated/easy-chat/test-loop-2.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 3,
+      },
+      {
+        image = "assets/generated/easy-chat/test-loop-3.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 5,
+      },
     },
   }
-  manifest.sequences.loopProbeForward = {
+  manifest.sequences.sliderThumb = {
     playMode = "forward_loop",
     loopStartFrameIdx = 1,
     frames = {
-      { image = "assets/generated/easy-chat/test-loop-1.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 2 },
-      { image = "assets/generated/easy-chat/test-loop-2.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 3 },
-      { image = "assets/generated/easy-chat/test-loop-3.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 5 },
+      {
+        image = "assets/generated/easy-chat/test-loop-1.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 2,
+      },
+      {
+        image = "assets/generated/easy-chat/test-loop-2.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 3,
+      },
+      {
+        image = "assets/generated/easy-chat/test-loop-3.g4im",
+        width = 8,
+        height = 8,
+        offsetX = 0,
+        offsetY = 0,
+        duration = 5,
+      },
     },
   }
   local calls = {}
-  local renderer = rendererWithRecorder(calls)
-  renderer._manifest = manifest
+  local renderer = rendererWithRecorder(calls, manifest)
   local paths = recordDrawnImages(renderer)
   local function drawnAt(role, ticks)
     for index = #paths, 1, -1 do
@@ -491,24 +533,24 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
   end
   -- Total 10 ticks: reversed first pass visits frame 3 (5), frame 2 (3), frame 1 (2).
   Assert.equal(
-    drawnAt("loopProbe", 9),
+    drawnAt("backCursor", 9),
     "assets/generated/easy-chat/test-loop-1.g4im",
     "the reversed first pass ends on frame 1"
   )
   -- Post-cycle offset 2 lands inside the reversed suffix (frame 3 then
   -- frame 2): ticks=12 -> offset 2 -> frame 3, never frame 1.
   Assert.equal(
-    drawnAt("loopProbe", 12),
+    drawnAt("backCursor", 12),
     "assets/generated/easy-chat/test-loop-3.g4im",
     "the reversed loop re-enters from the suffix end"
   )
   Assert.equal(
-    drawnAt("loopProbe", 15),
+    drawnAt("backCursor", 15),
     "assets/generated/easy-chat/test-loop-2.g4im",
     "the reversed loop continues into the suffix start"
   )
   Assert.equal(
-    drawnAt("loopProbeForward", 12),
+    drawnAt("sliderThumb", 12),
     "assets/generated/easy-chat/test-loop-2.g4im",
     "the forward loop enters the suffix from its start"
   )

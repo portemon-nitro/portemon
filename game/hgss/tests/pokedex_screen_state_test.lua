@@ -109,6 +109,21 @@ local function compactMeasurement(signature)
     signature = signature or "single-compact",
   }
 end
+
+---@return table two-display dual measurement facts with a real touch surface
+local function dualMeasurement(signature)
+  local ScreenTopology = require("libs.ui.src.ScreenTopology")
+  return {
+    width = 512,
+    height = 384,
+    topology = ScreenTopology.dualDisplay(
+      { id = "main", rect = { x = 0, y = 0, width = 256, height = 192 }, touch = true, role = "world" },
+      { id = "sub", rect = { x = 0, y = 192, width = 256, height = 192 }, touch = false, role = "auxiliary" }
+    ),
+    pixelRatio = 1,
+    signature = signature or "dual",
+  }
+end
 local function requirePresent(behavior)
   local ok, loaded = pcall(require, SCREEN_MODULE)
   Assert.isTrue(ok, "missing per-open presented screen owner: " .. behavior .. " (" .. SCREEN_MODULE .. ")")
@@ -189,7 +204,7 @@ local function screenArgs(overrides)
     controller = controller,
     lease = stubLease(),
     measureDisplay = function()
-      return { width = 512, height = 384, layout = "dual" }
+      return dualMeasurement()
     end,
     effect = function() end,
     playCry = function() end,
@@ -458,7 +473,7 @@ function T.compact_inspection_shields_source_state_and_closes_cleanly()
   local ScreenState = requirePresent("private compact inspection ownership")
   local args = screenArgs({
     measureDisplay = function()
-      return { width = 256, height = 192, layout = "compact" }
+      return compactMeasurement()
     end,
   })
   local screen = ScreenState.new(args)
@@ -499,7 +514,7 @@ function T.size_presentation_toggle_keeps_the_source_clock_running()
   local ScreenState = requirePresent("compact size presentation selection")
   local args = screenArgs({
     measureDisplay = function()
-      return { width = 256, height = 192, layout = "compact" }
+      return compactMeasurement()
     end,
   })
   local screen = ScreenState.new(args)
@@ -992,14 +1007,14 @@ function T.held_input_cancels_once_across_a_display_reflow()
   screen:dispose()
 end
 
-function T.failed_candidate_plans_keep_the_last_ready_triplet()
+function T.failed_candidate_plans_fail_without_committing_the_candidate()
   local ScreenState = requirePresent("failed candidate plan retention")
   local PokedexInterface = require("game.hgss.src.pokedex.PokedexInterface")
   local defaults = PokedexInterface.browser()
   local gate = { open = true }
-  local template = { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} }
+  local lease = gateableLease(gate, { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} })
   local args = screenArgs({
-    lease = gateableLease(gate, template),
+    lease = lease,
     measureDisplay = function()
       return compactMeasurement()
     end,
@@ -1016,26 +1031,169 @@ function T.failed_candidate_plans_keep_the_last_ready_triplet()
   openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   local gridBundle = assert(screen:status().assets, "the grid demand commits its whole bundle")
-  local gridKey = screen:status().view.key
-  -- The search bundle turns ready on the same tick its plan fails to
-  -- resolve: the failed candidate must not replace the published grid.
+  local gridPlan = assert(screen:status().presentation, "the grid publishes its plan")
+  local gridInputKey = gridPlan.inputKey
+  local gridFooter = footerIds(gridPlan)
+  -- The search candidate's plan is rejected before the resource
+  -- layer can commit it: the published generation must stay the
+  -- whole coherent grid triplet, never the grid plan over a search
+  -- view/bundle or vice versa.
+  screen:updateFixed({ { type = "y" } })
+  for _ = 1, 40 do
+    if screen:status().phase == "failed" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  local failed = screen:status()
+  Assert.equal(failed.view.page, "grid", "the presented view stays the grid generation")
+  Assert.equal(
+    assert(failed.assets, "the grid bundle stays presented").generation,
+    gridBundle.generation,
+    "the presented bundle is still the grid generation"
+  )
+  local failedPlan = assert(failed.presentation, "the retained grid plan stays published")
+  Assert.equal(failedPlan.inputKey, gridInputKey, "the retained plan is the grid plan, not a search plan")
+  Assert.isTrue(
+    string.find(failedPlan.inputKey, ":search:", 1, true) == nil,
+    "no search input geometry leaks into the presented plan"
+  )
+  Assert.deepEqual(footerIds(failedPlan), gridFooter, "the plan compact content still belongs to the grid page")
+  Assert.equal(failed.phase, "failed", "a failed candidate reports through the failure phase")
+  Assert.isTrue(
+    type(failed.preparationError) == "string" and failed.preparationError:find("injected plan failure", 1, true) ~= nil,
+    "a failed candidate attributes its cause"
+  )
+  for _, demand in ipairs(lease.prepared) do
+    Assert.isTrue(
+      type(demand.pageRole) ~= "string" or demand.pageRole:sub(1, 6) ~= "search",
+      "the rejected search candidate never reaches the resource lease"
+    )
+  end
+  screen:dispose()
+end
+
+-- A ready outcome carrying a post-adoption retirement error installs
+-- the live committed bundle first and only then surfaces the
+-- cleanup failure: the presented assets are never the retired
+-- previous generation.
+function T.retirement_error_installs_the_new_bundle_before_failing()
+  local ScreenState = requirePresent("post-adoption retirement error")
+  local lease = { prepared = {}, released = 0, retirementError = nil }
+  function lease:prepare(demand)
+    self.prepared[#self.prepared + 1] = demand
+    local outcome = { kind = "ready", key = demand.key, assets = { generation = demand.key, animations = {} } }
+    if self.retirementError ~= nil and type(demand.pageRole) == "string" and demand.pageRole:sub(1, 6) == "search" then
+      outcome.retirementError = self.retirementError
+    end
+    return outcome
+  end
+  function lease:release()
+    self.released = self.released + 1
+  end
+  local screen = ScreenState.new(screenArgs({
+    lease = lease,
+    measureDisplay = function()
+      return compactMeasurement()
+    end,
+  }))
+  openAndCancelEntry(screen)
+  Assert.equal(screen:status().view.page, "grid", "the entry cancel returns to the grid")
+  local gridGeneration = assert(screen:status().assets, "the grid bundle commits").generation
+  lease.retirementError = "injected retirement failure"
+  screen:updateFixed({ { type = "y" } })
+  for _ = 1, 40 do
+    if screen:status().phase == "failed" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  local failed = screen:status()
+  Assert.equal(failed.phase, "failed", "the cleanup fault surfaces through the failure phase")
+  Assert.isTrue(
+    type(failed.preparationError) == "string" and failed.preparationError:find("injected retirement failure", 1, true) ~= nil,
+    "the failure keeps the retirement cause"
+  )
+  Assert.isTrue(
+    type(failed.assets) == "table" and failed.assets.generation ~= gridGeneration,
+    "status exposes the live committed replacement, never the retired grid bundle"
+  )
+  Assert.equal(
+    failed.assets.generation,
+    "pokedex-" .. tostring(failed.view.key),
+    "the exposed bundle matches the presented view key"
+  )
+  screen:dispose()
+end
+
+-- Without display facts no candidate plan can be validated, so
+-- resource adoption defers entirely: a first open stays preparing
+-- with the lease unpolled, and a published generation keeps its
+-- whole coherent triplet while the live browser moves on. Once
+-- facts arrive the new generation installs as one triplet.
+function T.missing_measurement_defers_adoption_and_retains_the_presented_generation()
+  local ScreenState = requirePresent("missing measurement deferral")
+  local gate = { open = true }
+  local lease = gateableLease(gate, { animations = {} })
+  local measured = nil
+  local screen = ScreenState.new(screenArgs({
+    lease = lease,
+    measureDisplay = function()
+      return measured
+    end,
+  }))
+  Assert.equal(#lease.prepared, 0, "the first demand never polls the lease without display facts")
+  Assert.isNil(screen:status().assets, "no bundle installs without display facts")
+  Assert.isNil(screen:status().presentation, "no plan publishes without display facts")
+  measured = compactMeasurement()
+  for _ = 1, 40 do
+    if screen:status().assets ~= nil then
+      break
+    end
+    screen:updateFixed({})
+  end
+  Assert.notNil(screen:status().assets, "the bundle installs once facts arrive")
+  Assert.notNil(screen:status().presentation, "the presented view resolves its plan once facts arrive")
+  openAndCancelEntry(screen)
+  Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
+  local gridBundle = assert(screen:status().assets, "the grid demand commits its whole bundle")
+  local gridPlan = assert(screen:status().presentation, "the grid publishes its plan")
+  -- Lose measurement while the search candidate becomes ready: the
+  -- lease is not polled and the whole grid triplet stays presented.
+  measured = nil
+  local preparedBefore = #lease.prepared
   screen:updateFixed({ { type = "y" } })
   for _ = 1, 4 do
     screen:updateFixed({})
   end
-  local failed = screen:status()
-  Assert.equal(failed.view.page, "grid", "a failed candidate keeps the displayed grid")
-  Assert.equal(failed.view.key, gridKey, "a failed candidate never advances the committed key")
-  -- The lease mints a fresh table per ready demand: the same generation
-  -- refreshes its presentation values, so identity would fail even without
-  -- a candidate switch. The failed candidate must keep the committed
-  -- generation, not a new object.
-  Assert.isTrue(
-    type(failed.assets) == "table" and failed.assets.generation == gridBundle.generation,
-    "a failed candidate keeps the committed bundle"
+  local held = screen:status()
+  Assert.equal(held.view.page, "grid", "the presented view stays the grid while facts are missing")
+  Assert.isTrue(held.assets == gridBundle, "the presented bundle stays the grid bundle")
+  Assert.equal(
+    assert(held.presentation, "the grid plan stays published").inputKey,
+    gridPlan.inputKey,
+    "the presented plan stays the grid plan while facts are missing"
   )
-  Assert.equal(failed.phase, "failed", "a failed candidate reports through the failure phase")
-  Assert.notNil(failed.preparationError, "a failed candidate attributes its cause")
+  Assert.equal(#lease.prepared, preparedBefore, "the lease is never polled without display facts")
+  -- Restore facts: view, bundle, and plan all become search together.
+  measured = compactMeasurement()
+  for _ = 1, 40 do
+    if screen:status().view.page == "search" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  local installed = screen:status()
+  Assert.equal(installed.view.page, "search", "the search generation publishes once facts arrive")
+  Assert.isTrue(
+    type(installed.assets) == "table" and installed.assets.generation == "pokedex-" .. tostring(installed.view.key),
+    "the search bundle matches the presented search view"
+  )
+  Assert.isTrue(installed.assets ~= gridBundle, "the grid bundle is replaced, not retained")
+  Assert.isTrue(
+    string.find(assert(installed.presentation, "the search plan publishes").inputKey, ":search:", 1, true) ~= nil,
+    "the published plan is the search plan matching the new generation"
+  )
   screen:dispose()
 end
 
@@ -1541,7 +1699,7 @@ function T.failing_restore_still_releases_owned_resources()
     controller = controller,
     lease = lease,
     measureDisplay = function()
-      return { width = 512, height = 384, layout = "dual" }
+      return dualMeasurement()
     end,
     effect = function() end,
     playCry = function() end,

@@ -16,6 +16,7 @@ local PartyCache = require("libs.assets.src.PartyCache")
 local Hashing = require("romdump.src.digest.Hashing")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Lz10 = require("romdump.src.digest.Lz10")
 local PngReader = require("tests.support.PngReader")
 local RgbaImage = require("romdump.src.digest.ui.RgbaImage")
@@ -965,6 +966,112 @@ function T.generated_party_manifest_declares_the_full_bag_schema(romFs, versionI
   local bundle = bundleFor(romFs, versionId)
   Assert.equal(bundle.manifest.schema, "g4-party-presentation-v9")
   Assert.notNil(bundle.manifest.text.templates.bagFull, "the full-bag template resolves")
+end
+
+-- The compiled ball/cursor/button visuals must be exactly the families
+-- the pure party recipe declares: same member selection, sequence
+-- selectors, frame paths, source-order frames, loop origins, and
+-- collapsed playback the production compiler publishes.
+function T.declared_sprite_groups_match_the_compiled_visuals(romFs, versionId)
+  local bundle = bundleFor(romFs, versionId)
+  local ok, PartyUiAssets = pcall(require, "romdump.src.build.recipes.PartyUiAssets")
+  Assert.isTrue(ok, "the declared party recipe must describe the compiled sprite visuals")
+  local PartySources = require("romdump.src.config.PartySources")
+  local HgssArchives = require("romdump.src.config.HgssArchives")
+  local descriptors = PartyUiAssets.declare(romFs:version())
+  local byPrefix = {}
+  for _, descriptor in ipairs(descriptors) do
+    Assert.equal(descriptor.operation, "nitro.g2d.animation", descriptor.name .. " operation")
+    byPrefix[descriptor.outputs.frames.prefix] = descriptor
+  end
+  local groups = {
+    balls = { prefix = "ball-", char = 2, palette = 8, cell = 1, anim = 0, sequences = { 0, 1 } },
+    cursor = { prefix = "cursor-", char = 7, palette = 8, cell = 6, anim = 5, sequences = { 0, 1, 2, 3 } },
+    buttons = { prefix = "button-", char = 11, palette = 8, cell = 10, anim = 9, sequences = { 0, 1, 2, 3 } },
+  }
+  local playbackByMode = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
+  local archive = assert(romFs:openNarc(PartySources.archive.symbol), "the party archive resolves")
+  local expectedPath = HgssArchives.resolve(PartySources.archive.symbol, romFs:version()).path
+  for key, group in pairs(groups) do
+    local visual = assert(bundle.manifest.visuals[key], key .. " visuals compile")
+    local animation = decodeArchiveMember(archive, group.anim, "decodeAnimation", key .. " animation")
+    Assert.equal(#visual.sequences, #group.sequences, key .. " sequence count")
+    for position, sequenceId in ipairs(group.sequences) do
+      local descriptor = assert(byPrefix[group.prefix .. sequenceId .. "-"], key .. " " .. sequenceId .. " is declared")
+      Assert.equal(descriptor.parameters.sequenceId, sequenceId, key .. " sequence selector")
+      Assert.equal(descriptor.sources.character.memberId, group.char, key .. " character member")
+      Assert.equal(descriptor.sources.palette.memberId, group.palette, key .. " palette member")
+      Assert.equal(descriptor.sources.cells.memberId, group.cell, key .. " cell member")
+      Assert.equal(descriptor.sources.animation.memberId, group.anim, key .. " animation member")
+      Assert.equal(descriptor.sources.animation.archive.path, expectedPath, key .. " archive path")
+      local source = assert(animation.anims[sequenceId + 1], key .. " source sequence exists")
+      local compiled = visual.sequences[position]
+      local binding = descriptor.outputs.frames
+      Assert.equal(#compiled.frames, #source.frames, key .. " " .. sequenceId .. " frame count")
+      for framePosition, frame in ipairs(compiled.frames) do
+        local frameId = framePosition - 1
+        local expectedImage = binding.directory .. "/" .. binding.prefix .. frameId .. binding.suffix
+        Assert.equal(frame.image, expectedImage, key .. " " .. sequenceId .. " frame " .. frameId .. " image")
+        Assert.equal(frame.durationTicks, source.frames[framePosition].duration, key .. " frame duration")
+      end
+      Assert.equal(compiled.loopFrom, source.loopStartFrameIdx + 1, key .. " loop origin")
+      local expectedPlayback = #source.frames == 1 and "static" or playbackByMode[source.playMode]
+      Assert.equal(compiled.playback, expectedPlayback, key .. " playback")
+    end
+  end
+
+  -- Pixel parity: independently rasterize every declared sequence
+  -- frame from the catalog selectors and compare encoded bytes,
+  -- dimensions, and signed origins with the compiled bundle, so a
+  -- wrong member or archive cannot hide behind matching names,
+  -- durations, and loop origins. Empty cells compare as the 1x1
+  -- transparent pixel carrying their source translation.
+  for key, group in pairs(groups) do
+    local visual = assert(bundle.manifest.visuals[key], key .. " visuals compile")
+    local charData = decodeArchiveMember(archive, group.char, "decodeChar", key .. " witness char")
+    local paletteData = decodeArchiveMember(archive, group.palette, "decodePalette", key .. " witness palette")
+    local cellData = decodeArchiveMember(archive, group.cell, "decodeCell", key .. " witness cells")
+    local animationData = decodeArchiveMember(archive, group.anim, "decodeAnimation", key .. " witness animation")
+    for position, sequenceId in ipairs(group.sequences) do
+      local source = assert(animationData.anims[sequenceId + 1], key .. " witness sequence exists")
+      local compiled = visual.sequences[position]
+      for framePosition, sourceFrame in ipairs(source.frames) do
+        local compiledFrame = compiled.frames[framePosition]
+        local cell = cellData.cells[sourceFrame.cell + 1]
+        local rendered
+        if type(cell.objs) == "table" and #cell.objs > 0 then
+          rendered = G2dRasterizer.renderAnimationFrame(
+            charData,
+            { colors = paletteData.colors },
+            cellData,
+            source,
+            framePosition,
+            { role = key .. " witness" },
+            0,
+            0
+          )
+        else
+          rendered = {
+            width = 1,
+            height = 1,
+            pixels = string.char(0, 0, 0, 0),
+            offset = { x = sourceFrame.translateX, y = sourceFrame.translateY },
+          }
+        end
+        local label = key .. " " .. sequenceId .. " frame " .. (framePosition - 1)
+        Assert.equal(
+          assetBytes(assert(bundle.assets[compiledFrame.image], label .. " image resolves")),
+          RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels),
+          label .. " pixels match the independently rasterized source"
+        )
+        Assert.equal(compiledFrame.width, rendered.width, label .. " width")
+        Assert.equal(compiledFrame.height, rendered.height, label .. " height")
+        local offset = compiledFrame.offset or { x = 0, y = 0 }
+        Assert.equal(offset.x, rendered.offset.x, label .. " origin x")
+        Assert.equal(offset.y, rendered.offset.y, label .. " origin y")
+      end
+    end
+  end
 end
 
 local suite = RomSuite.fromFacts(T)

@@ -199,7 +199,20 @@ function FakeGraphics.new(opts)
       if opts.failOnQuadCall == quadCalls then
         error("injected newQuad failure")
       end
-      return { x = x, y = y, w = w, h = h, imgW = imgW, imgH = imgH }
+      -- The data fields keep the recorded construction arguments;
+      -- the real Quad queries ride the metatable, like the real
+      -- object's methods, so field iteration sees only the record.
+      local quad = { x = x, y = y, w = w, h = h, imgW = imgW, imgH = imgH }
+      return setmetatable(quad, {
+        __index = {
+          getViewport = function(self)
+            return self.x, self.y, self.w, self.h
+          end,
+          getTextureDimensions = function(self)
+            return self.imgW, self.imgH
+          end,
+        },
+      })
     end,
     -- push("all") saves the full borrowed state like the real driver;
     -- a bare push() saves only the transform, matching the two stack
