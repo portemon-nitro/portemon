@@ -552,6 +552,28 @@ function VoltorbFlip:quit(roundId, confirmed)
   return self:view()
 end
 
+-- The detached full-board view of a finished round for the terminal
+-- reveal: every card carries its face while flipped and memo flags stay
+-- as gameplay history, and the authoritative board is never touched.
+---@param roundId integer
+---@return table<string, unknown>|boolean, string? reason
+function VoltorbFlip:revealView(roundId)
+  local refusal = self:_liveRoundRefusal(roundId)
+  if refusal ~= nil then
+    return false, refusal
+  end
+  local round = self._round
+  assert(round ~= nil)
+  if round.state == "playing" then
+    return refuse("the round is not finished")
+  end
+  local revealed = self:view()
+  for index = 1, CARD_COUNT do
+    revealed.cards[index].face = round.faces[index]
+  end
+  return revealed
+end
+
 -- Settles a terminal round exactly once: credits the fitting part of the
 -- earned payout through the profile coin owner (a loss earns nothing),
 -- retires the pending award, and records the history entry that the next
