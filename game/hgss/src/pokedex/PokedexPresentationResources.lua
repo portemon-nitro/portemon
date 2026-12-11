@@ -2864,10 +2864,15 @@ local function prepareLease(owner, lease, demand)
   lease._committedAssets = bundle
   lease._pending = nil
   local retirementFailure = retire()
+  local outcome = { kind = "ready", key = demand.key, assets = bundle }
   if retirementFailure ~= nil then
-    return { kind = "failed", error = retirementFailure }
+    -- Adoption already published this generation and retirement has
+    -- returned every old-only borrow it could; the committed bundle
+    -- stands, so the cleanup fault rides the ready outcome instead
+    -- of masquerading as a failed candidate over a retired display.
+    outcome.retirementError = retirementFailure
   end
-  return { kind = "ready", key = demand.key, assets = bundle }
+  return outcome
 end
 
 -- Stages the common cover, grid, and registration chrome plus one reusable

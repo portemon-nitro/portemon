@@ -41,6 +41,7 @@
 ---@field _retiringLeases table<string, table<string, unknown>>?
 ---@field _retiringPaths string[] sorted old-only paths awaiting retirement
 ---@field _retirementOutstanding boolean
+---@field _preparing boolean true while a preparation (and its gate) runs
 local MenuImageScope = {}
 MenuImageScope.__index = MenuImageScope
 
@@ -201,14 +202,16 @@ function MenuImageScope.new(pool)
     _retiringLeases = nil,
     _retiringPaths = {},
     _retirementOutstanding = false,
+    _preparing = false,
   }, MenuImageScope)
 end
 
+---@param self MenuImageScope
 ---@param paths string[] distinct logical image paths; duplicates collapse
 ---@param allowance { remaining: integer } shared budget, one credit per new request and per acquisition
 ---@param gate (fun(path: string): boolean, string?)? readiness gate for absent paths only
 ---@return MenuImageScopePrepareResult preparation outcome
-function MenuImageScope:prepare(paths, allowance, gate)
+local function prepareScope(self, paths, allowance, gate)
   assert(not self._closed, "preparing images on a released scope is forbidden")
   assert(not self._retirementOutstanding, "preparing images before the outstanding retirement drains is forbidden")
   assert(gate == nil or type(gate) == "function", "image preparation gate is a function")
@@ -245,6 +248,13 @@ function MenuImageScope:prepare(paths, allowance, gate)
   local blocked = false
   for _, path in ipairs(candidate.paths) do
     if candidate.held[path] == nil and candidate.tokens[path] == nil then
+      -- Fresh enrollment is charged before the gate runs: an exhausted
+      -- round starts no new semantic work, while already-enrolled
+      -- tokens still poll below for free.
+      if allowance.remaining <= 0 then
+        blocked = true
+        break
+      end
       local gatePending = false
       if gate ~= nil then
         local ok, admitted, cause = pcall(gate, path)
@@ -329,9 +339,29 @@ function MenuImageScope:prepare(paths, allowance, gate)
   return { kind = "ready", candidate = publicCandidate }
 end
 
+-- Preparation is non-reentrant: the caller gate runs inside the
+-- transaction, so it may not discard, release, adopt, or nest another
+-- preparation. Those calls fail before any mutation and the busy flag
+-- always resets, even when the gate or pool raises.
+---@param paths string[] distinct logical image paths; duplicates collapse
+---@param allowance { remaining: integer } shared budget, one credit per new request and per acquisition
+---@param gate (fun(path: string): boolean, string?)? readiness gate for absent paths only
+---@return MenuImageScopePrepareResult preparation outcome
+function MenuImageScope:prepare(paths, allowance, gate)
+  assert(not self._preparing, "image preparation is not reentrant")
+  self._preparing = true
+  local ok, result = pcall(prepareScope, self, paths, allowance, gate)
+  self._preparing = false
+  if not ok then
+    error(result, 0)
+  end
+  return result
+end
+
 ---@param candidate MenuImageScopeCandidate the current ready candidate from this scope
 ---@return fun(): string? single-use idempotent retirement closure for old-only borrows
 function MenuImageScope:adopt(candidate)
+  assert(not self._preparing, "adopting an image candidate during preparation is forbidden")
   assert(not self._closed, "adopting an image candidate on a released scope is forbidden")
   assert(not self._retirementOutstanding, "adopting before the outstanding retirement drains is forbidden")
   local current = self._candidate
@@ -383,6 +413,7 @@ end
 
 ---@return string? first candidate cleanup failure
 function MenuImageScope:discard()
+  assert(not self._preparing, "discarding image interests during preparation is forbidden")
   if self._closed then
     return nil
   end
@@ -396,6 +427,7 @@ end
 
 ---@return string? first cleanup failure
 function MenuImageScope:release()
+  assert(not self._preparing, "releasing an image scope during preparation is forbidden")
   if self._closed then
     return nil
   end

@@ -118,12 +118,16 @@ For a genuinely new application, follow the Mart/Party shape:
 2. Declare the families in an app-owned recipe under
    `romdump/src/build/recipes/`, beside `UiAssets`.
 3. In the app's compiler under `romdump/src/digest/ui/`, declare once,
-   bind the already-decoded source records into the disposable legacy
-   executor
-   ([`LegacyUiAssets.lua`](../romdump/src/digest/ui/LegacyUiAssets.lua)),
-   run the descriptors, assemble the compact results with the pure
-   recipe, and hand the fragments to the existing cache writer. The
-   writer stages only the complete, validated root.
+   then run the descriptors through the disposable legacy executor
+   ([`LegacyUiAssets.lua`](../romdump/src/digest/ui/LegacyUiAssets.lua))
+   with its default reader:
+   `LegacyUiAssets.new(romFs, dependencies, sourceError, assets):run(descriptors)`.
+   The default reader opens each declared archive, reads the declared
+   member, decodes it, and records provenance itself, so an ordinary
+   new screen never decodes or binds sources by hand. Assemble the
+   compact results with the pure recipe and hand the fragments to the
+   existing cache writer; the writer stages only the complete,
+   validated root.
 4. Publish through the ordinary cache schema and semantic reader in
    `libs/assets/src/` (the `*Cache.lua` owner for that app), and
    register the job in `ArtifactJobs` only where the existing
@@ -131,8 +135,12 @@ For a genuinely new application, follow the Mart/Party shape:
    a common registry.
 
 The legacy executor is an implementation seam of the current producer:
-bind records in predecessor source order, run, and discard it. Pure
-recipes and runtime code must never import it.
+run the default reader, and discard it. Its record-binding entry point
+exists only so the migrated Mart/Party witnesses can reuse their
+predecessor reads and provenance order; those compilers bind each
+already-decoded record under the source reference actually read and
+reject a declaration that names anything else. Pure recipes and
+runtime code must never import the executor.
 
 ## 4. Prepare runtime visuals through one scope
 
@@ -176,11 +184,27 @@ are detached records built with
 (`MenuVisual.visual({ image = ..., width = ..., height = ..., offsetX = ..., offsetY = ..., region = ... })`,
 with `region` optional, and
 `MenuVisual.prepareClip({ frames = ..., direction = ..., playback = ..., loopFrom = ... })`); sampling is
-pure fixed-tick arithmetic over the caller's clock, and
-[`PreparedMenuVisual.draw`](../libs/hgss/src/ui/PreparedMenuVisual.lua)
-paints one borrowed lease through the shared exact sampler, applying
-the signed offsets and the caller's region quad. The Easy Chat renderer
-prepared clips and the Party renderer draw through exactly this seam.
+pure fixed-tick arithmetic over the caller's clock. Bind each visual
+to its companions once, during preparation, through the path-keyed
+lookup — the lease is resolved from the candidate map by the visual's
+own image path, and the quad (region visuals only) must reproduce the
+canonical region:
+
+```lua
+local prepared = PreparedMenuVisual.prepare(candidate.images, visual, quad)
+-- paint later, with no revalidation or allocation:
+PreparedMenuVisual.drawPrepared(graphics, prepared, anchor)
+```
+
+[`PreparedMenuVisual`](../libs/hgss/src/ui/PreparedMenuVisual.lua)
+paints the record through the shared exact sampler, applying the
+signed offsets at the anchor; preparation rejects a quad on a
+full-image visual, any viewport that disagrees with the region, and
+any quad constructed for texture dimensions other than the lease's.
+The one inherited exception to paint-time purity is the sampler's own
+one-time lazy shader creation and filter normalization on first use.
+The Easy Chat renderer prepared clips and the Party renderer draw
+through exactly this seam.
 
 Publication is two-phase. Build and validate everything fallible about
 the candidate first (renderer construction, caller plan checks), then:
@@ -195,8 +219,19 @@ local retirementFailure = retire()
 that returns old-only borrows. Invoke it immediately after publishing
 the committed state; if it reports a failure, surface it as a
 post-publication failure — the committed state stands, it is never
-rolled back to already-released resources. While a candidate is
-pending or failed, the committed set stays pinned and drawable.
+rolled back to already-released resources. Whole-bundle leases whose
+resource layer adopts before the screen installs the bundle report
+exactly this case as a ready outcome carrying `retirementError`:
+install the live committed bundle first, then surface the cleanup
+fault. The visible generation is a triplet — view, bundle, and host
+plan — so the candidate plan must be validated *before* the
+resource layer commits, and the three install together. When no
+display facts exist to validate a plan, defer resource adoption
+and keep the presented generation pinned; if a committed
+replacement still cannot be made drawable, invalidate the
+presentation and terminate rather than publishing one generation's
+plan over another. While a candidate is pending or failed *before*
+adoption, the committed set stays pinned and drawable.
 Superseding a pending demand discards its candidate (candidate-only
 borrows return at once, shared borrows stay), and a failed preparation
 discards likewise, preserving the original cause. Closing the lease

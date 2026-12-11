@@ -761,7 +761,9 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
     offsetX = -3,
     offsetY = 5,
   })
-  PreparedMenuVisual.draw(graphics, visual, lease, { x = 100, y = 50 })
+  local images = ready.candidate.images
+  local preparedVisual = PreparedMenuVisual.prepare(images, visual)
+  PreparedMenuVisual.drawPrepared(graphics, preparedVisual, { x = 100, y = 50 })
   Assert.equal(#graphics.draws, 1, "the prepared draw paints once")
   Assert.equal(graphics.draws[1].x, 97, "the signed x offset applies once at the anchor")
   Assert.equal(graphics.draws[1].y, 55, "the signed y offset applies once at the anchor")
@@ -778,7 +780,8 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
     region = { x = 4, y = 2, width = 16, height = 8 },
   })
   local quad = graphics.newQuad(4, 2, 16, 8, 64, 32)
-  PreparedMenuVisual.draw(graphics, regionVisual, lease, { x = 100, y = 50 }, quad)
+  local preparedRegion = PreparedMenuVisual.prepare(images, regionVisual, quad)
+  PreparedMenuVisual.drawPrepared(graphics, preparedRegion, { x = 100, y = 50 })
   Assert.equal(#graphics.draws, 2, "the region draw paints once")
   Assert.isTrue(graphics.draws[2].quad == quad, "the region draw uses the caller-owned quad")
   Assert.deepEqual(
@@ -797,9 +800,10 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
       },
     })
   )
+  local preparedByPath = { [SHARED] = preparedVisual }
   local painter = MenuPainter.new(graphics, {
     image = function(surfaceVisual, anchor)
-      PreparedMenuVisual.draw(graphics, surfaceVisual, lease, anchor)
+      PreparedMenuVisual.drawPrepared(graphics, preparedByPath[surfaceVisual.image], anchor)
     end,
   })
   MenuSurface.draw(plan, painter)
@@ -810,14 +814,16 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
     "the surface path applies the signed offset exactly once"
   )
 
-  -- Drawing never acquires, requests, allocates images or quads, or
-  -- rebuilds the sampler: counts stay frozen across repeated paints.
+  -- Drawing never acquires, requests, or allocates images or quads,
+  -- and never rebuilds the sampler after its one-time creation: the
+  -- draws above already warmed the shared sampler's lazy shader, so
+  -- counts stay frozen across the repeated paints below.
   local requests = countOf(state.requests, SHARED)
   local acquires = countOf(state.acquires, SHARED)
   local imageCount = #graphics.images
   local shaderCount = #graphics.shaders
-  PreparedMenuVisual.draw(graphics, visual, lease, { x = 0, y = 0 })
-  PreparedMenuVisual.draw(graphics, regionVisual, lease, { x = 0, y = 0 }, quad)
+  PreparedMenuVisual.drawPrepared(graphics, preparedVisual, { x = 0, y = 0 })
+  PreparedMenuVisual.drawPrepared(graphics, preparedRegion, { x = 0, y = 0 })
   MenuSurface.draw(plan, painter)
   Assert.equal(countOf(state.requests, SHARED), requests, "draw makes no pool request")
   Assert.equal(countOf(state.acquires, SHARED), acquires, "draw makes no pool acquisition")
@@ -825,10 +831,11 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
   Assert.equal(#graphics.shaders, shaderCount, "draw rebuilds no sampler shader")
   Assert.isFalse(lease._released, "draw never releases the borrowed lease")
 
-  -- Missing companions and impossible bounds fail instead of falling back.
+  -- Missing companions and impossible bounds fail preparation
+  -- instead of falling back at paint.
   Assert.throws(function()
-    PreparedMenuVisual.draw(graphics, regionVisual, lease, { x = 0, y = 0 })
-  end, "a region visual without its quad fails")
+    PreparedMenuVisual.prepare(images, regionVisual)
+  end, "a region visual without its quad fails preparation")
   local outOfBounds = MenuVisual.visual({
     image = SHARED,
     width = 16,
@@ -838,8 +845,8 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
     region = { x = 56, y = 2, width = 16, height = 8 },
   })
   Assert.throws(function()
-    PreparedMenuVisual.draw(graphics, outOfBounds, lease, { x = 0, y = 0 }, graphics.newQuad(56, 2, 16, 8, 64, 32))
-  end, "a region past the lease bounds fails")
+    PreparedMenuVisual.prepare(images, outOfBounds, graphics.newQuad(56, 2, 16, 8, 64, 32))
+  end, "a region past the lease bounds fails preparation")
   local wrongSize = MenuVisual.visual({
     image = SHARED,
     width = 8,
@@ -848,11 +855,147 @@ function T.prepared_visual_draws_through_the_menu_surface_with_signed_offsets_an
     offsetY = 0,
   })
   Assert.throws(function()
-    PreparedMenuVisual.draw(graphics, wrongSize, lease, { x = 0, y = 0 })
-  end, "a full-image visual that disagrees with the lease size fails")
+    PreparedMenuVisual.prepare(images, wrongSize)
+  end, "a full-image visual that disagrees with the lease size fails preparation")
 
   Assert.isNil(scope:release())
   Assert.equal(state.inner:stats().outstandingLeases, 0, "prepared drawing leaks no borrow")
+end
+
+-- Prepared visuals bind the canonical record to its actual
+-- companions at preparation: a wrong in-bounds viewport, a quad on a
+-- full-image visual, and a path missing from the prepared map all
+-- fail, while the path-keyed record paints its own lease through a
+-- real MenuSurface plan.
+function T.prepared_visual_rejects_mismatched_companions()
+  local MenuImageScope = scopeModule()
+  local MenuVisual = menuVisualModule()
+  local PreparedMenuVisual = preparedVisualModule()
+  local pool, state = instrumentedPool()
+  local scope = MenuImageScope.new(pool)
+  local graphics = FakeGraphics.new()
+  local ready = readyCandidate(scope, { SHARED, B_PATH })
+  Assert.isNil(scope:adopt(ready.candidate)())
+  local images = ready.candidate.images
+  Assert.isTrue(images[SHARED] ~= images[B_PATH], "the two same-sized paths borrow distinct leases")
+
+  local regionVisual = MenuVisual.visual({
+    image = SHARED,
+    width = 16,
+    height = 8,
+    offsetX = 1,
+    offsetY = 2,
+    region = { x = 4, y = 2, width = 16, height = 8 },
+  })
+  Assert.throws(function()
+    PreparedMenuVisual.prepare(images, regionVisual, graphics.newQuad(8, 2, 16, 8, 64, 32))
+  end, "an in-bounds but wrong viewport quad is rejected")
+  Assert.throws(function()
+    PreparedMenuVisual.prepare(images, regionVisual, graphics.newQuad(4, 2, 16, 8, 128, 64))
+  end, "a quad built for different texture dimensions is rejected")
+
+  local fullVisual = MenuVisual.visual({ image = B_PATH, width = 64, height = 32, offsetX = 0, offsetY = 0 })
+  Assert.throws(function()
+    PreparedMenuVisual.prepare(images, fullVisual, graphics.newQuad(0, 0, 64, 32, 64, 32))
+  end, "a full-image visual with a quad is rejected")
+  Assert.throws(function()
+    PreparedMenuVisual.prepare({ [SHARED] = images[SHARED] }, fullVisual)
+  end, "a visual whose path is absent from the prepared map is rejected")
+
+  local preparedB = PreparedMenuVisual.prepare(images, fullVisual)
+  Assert.isTrue(preparedB.lease == images[B_PATH], "the path-keyed record binds its own path lease")
+  local preparedRegion = PreparedMenuVisual.prepare(images, regionVisual, graphics.newQuad(4, 2, 16, 8, 64, 32))
+  local plan = MenuSurface.build(
+    { "main" },
+    MenuSurface.group({
+      children = {
+        MenuSurface.image({ layer = "main", at = { x = 10, y = 10 }, visual = regionVisual }),
+      },
+    })
+  )
+  local preparedByPath = { [SHARED] = preparedRegion }
+  local painter = MenuPainter.new(graphics, {
+    image = function(surfaceVisual, anchor)
+      PreparedMenuVisual.drawPrepared(graphics, preparedByPath[surfaceVisual.image], anchor)
+    end,
+  })
+  MenuSurface.draw(plan, painter)
+  Assert.equal(#graphics.draws, 1, "the prepared record paints through the menu surface")
+  Assert.isTrue(graphics.draws[1].image == images[SHARED].image, "the surface paints the bound lease image")
+  Assert.isTrue(graphics.draws[1].quad == preparedRegion.quad, "the surface paints the bound region quad")
+  Assert.deepEqual(
+    { graphics.draws[1].x, graphics.draws[1].y },
+    { 11, 12 },
+    "the prepared record applies its signed offsets at the anchor"
+  )
+  Assert.isNil(scope:release())
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "companion checks leak no borrow")
+end
+
+-- An exhausted shared allowance stops fresh enrollment before the
+-- gate runs, so a pending semantic page is never requested by a round
+-- that cannot pay for its image; polling already-enrolled work stays
+-- free and the gate resumes once budget returns.
+function T.zero_budget_never_calls_the_gate_for_absent_paths()
+  local MenuImageScope = scopeModule()
+  local pool, state = instrumentedPool()
+  local scope = MenuImageScope.new(pool)
+  local gateCalls = 0
+  local function gate()
+    gateCalls = gateCalls + 1
+    return false
+  end
+  local starved = scope:prepare({ A_PATH }, budget(0), gate)
+  Assert.equal(starved.kind, "pending", "a zero-budget round stays pending")
+  Assert.equal(gateCalls, 0, "the gate never runs for a new enrollment the round cannot pay for")
+  Assert.equal(countOf(state.requests, A_PATH), 0, "a zero-budget round enrolls nothing")
+  local funded = scope:prepare({ A_PATH }, budget(64), gate)
+  Assert.equal(funded.kind, "pending", "the pending gate still holds preparation with budget")
+  Assert.equal(gateCalls, 1, "the gate runs once budget can pay for the enrollment")
+  Assert.isNil(scope:release())
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "the starved rounds leak no borrow")
+end
+
+-- The gate runs inside the preparation transaction: discard, release,
+-- and nested preparation are rejected before mutation. A gate that
+-- lets the rejection escape fails preparation without orphaning pool
+-- interests; a gate that catches it and admits proceeds normally, and
+-- ordinary release afterwards still drains everything.
+function T.reentrant_gate_calls_fail_without_orphaning_pool_interests()
+  local MenuImageScope = scopeModule()
+  local pool, state = instrumentedPool()
+  local scope = MenuImageScope.new(pool)
+  local failed = scope:prepare({ A_PATH }, budget(64), function()
+    return scope:discard()
+  end)
+  Assert.equal(failed.kind, "failed", "a reentrant discard fails the preparation")
+  Assert.isTrue(
+    tostring(failed.error):find("during preparation is forbidden", 1, true) ~= nil,
+    "the rejection names the busy boundary: " .. tostring(failed.error)
+  )
+  Assert.equal(countOf(state.requests, A_PATH), 0, "the rejected gate enrolls no pool interest")
+  Assert.isNil(scope:release(), "ordinary release still works after the failed preparation")
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "the failed reentrant preparation orphans nothing")
+
+  local pool2, state2 = instrumentedPool()
+  local scope2 = MenuImageScope.new(pool2)
+  local innerResults = {}
+  local ready = scope2:prepare({ A_PATH }, budget(64), function()
+    innerResults[#innerResults + 1] = pcall(function()
+      return scope2:release()
+    end)
+    innerResults[#innerResults + 1] = pcall(function()
+      return scope2:prepare({ B_PATH }, budget(64))
+    end)
+    return true
+  end)
+  Assert.equal(ready.kind, "ready", "a gate that catches rejections and admits still prepares")
+  Assert.equal(innerResults[1], false, "release during preparation is rejected")
+  Assert.equal(innerResults[2], false, "nested preparation during preparation is rejected")
+  Assert.equal(countOf(state2.requests, B_PATH), 0, "the nested preparation enrolls nothing")
+  Assert.isNil(scope2:adopt(ready.candidate)())
+  Assert.isNil(scope2:release())
+  Assert.equal(state2.inner:stats().outstandingLeases, 0, "the guarded preparation settles balanced")
 end
 
 return { tests = T }

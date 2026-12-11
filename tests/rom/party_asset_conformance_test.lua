@@ -16,6 +16,7 @@ local PartyCache = require("libs.assets.src.PartyCache")
 local Hashing = require("romdump.src.digest.Hashing")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Lz10 = require("romdump.src.digest.Lz10")
 local PngReader = require("tests.support.PngReader")
 local RgbaImage = require("romdump.src.digest.ui.RgbaImage")
@@ -1016,6 +1017,59 @@ function T.declared_sprite_groups_match_the_compiled_visuals(romFs, versionId)
       Assert.equal(compiled.loopFrom, source.loopStartFrameIdx + 1, key .. " loop origin")
       local expectedPlayback = #source.frames == 1 and "static" or playbackByMode[source.playMode]
       Assert.equal(compiled.playback, expectedPlayback, key .. " playback")
+    end
+  end
+
+  -- Pixel parity: independently rasterize every declared sequence
+  -- frame from the catalog selectors and compare encoded bytes,
+  -- dimensions, and signed origins with the compiled bundle, so a
+  -- wrong member or archive cannot hide behind matching names,
+  -- durations, and loop origins. Empty cells compare as the 1x1
+  -- transparent pixel carrying their source translation.
+  for key, group in pairs(groups) do
+    local visual = assert(bundle.manifest.visuals[key], key .. " visuals compile")
+    local charData = decodeArchiveMember(archive, group.char, "decodeChar", key .. " witness char")
+    local paletteData = decodeArchiveMember(archive, group.palette, "decodePalette", key .. " witness palette")
+    local cellData = decodeArchiveMember(archive, group.cell, "decodeCell", key .. " witness cells")
+    local animationData = decodeArchiveMember(archive, group.anim, "decodeAnimation", key .. " witness animation")
+    for position, sequenceId in ipairs(group.sequences) do
+      local source = assert(animationData.anims[sequenceId + 1], key .. " witness sequence exists")
+      local compiled = visual.sequences[position]
+      for framePosition, sourceFrame in ipairs(source.frames) do
+        local compiledFrame = compiled.frames[framePosition]
+        local cell = cellData.cells[sourceFrame.cell + 1]
+        local rendered
+        if type(cell.objs) == "table" and #cell.objs > 0 then
+          rendered = G2dRasterizer.renderAnimationFrame(
+            charData,
+            { colors = paletteData.colors },
+            cellData,
+            source,
+            framePosition,
+            { role = key .. " witness" },
+            0,
+            0
+          )
+        else
+          rendered = {
+            width = 1,
+            height = 1,
+            pixels = string.char(0, 0, 0, 0),
+            offset = { x = sourceFrame.translateX, y = sourceFrame.translateY },
+          }
+        end
+        local label = key .. " " .. sequenceId .. " frame " .. (framePosition - 1)
+        Assert.equal(
+          assetBytes(assert(bundle.assets[compiledFrame.image], label .. " image resolves")),
+          RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels),
+          label .. " pixels match the independently rasterized source"
+        )
+        Assert.equal(compiledFrame.width, rendered.width, label .. " width")
+        Assert.equal(compiledFrame.height, rendered.height, label .. " height")
+        local offset = compiledFrame.offset or { x = 0, y = 0 }
+        Assert.equal(offset.x, rendered.offset.x, label .. " origin x")
+        Assert.equal(offset.y, rendered.offset.y, label .. " origin y")
+      end
     end
   end
 end

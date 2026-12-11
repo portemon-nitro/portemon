@@ -200,6 +200,12 @@ function EasyChatScreenState:_stepPreparing(events)
     if not commitOk then
       error(self:_failWith(bundle, false), 0)
     end
+    if outcome.retirementError ~= nil then
+      -- Publication already happened in the resource layer; fail
+      -- through the lease-releasing path instead of presenting the
+      -- bundle as a clean commit.
+      error(self:_failWith(outcome.retirementError, false), 0)
+    end
     self._assets = bundle
     self._phase = "editor"
     self._entryTick = 0

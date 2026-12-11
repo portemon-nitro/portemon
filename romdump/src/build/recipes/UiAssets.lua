@@ -29,6 +29,7 @@ end
 -- empty, current-directory, and parent-directory segments.
 local function assertNormalizedPath(path, what)
   assert(type(path) == "string" and #path > 0, what .. " must be a nonempty string path")
+  assert(not path:find("\0", 1, true), what .. " must not contain a NUL byte")
   assert(not path:find("\\", 1, true), what .. " must use forward slashes")
   local segments = {}
   for segment in path:gmatch("[^/]+") do
@@ -157,13 +158,20 @@ local function copyFrameBinding(binding)
   )
   assert(binding.kind == "id", "frame output binding kind must be id")
   assertNormalizedPath(binding.directory, "frame output directory")
+  -- The expanded frame path concatenates directory, prefix, id, and
+  -- suffix, so the fragments carry the artifact boundary's NUL ban
+  -- too: admission rejects here what publication would refuse.
   assert(
-    type(binding.prefix) == "string" and not binding.prefix:find("[/\\]", 1, false),
-    "frame prefix must be one path segment stem"
+    type(binding.prefix) == "string"
+      and not binding.prefix:find("[/\\]", 1, false)
+      and not binding.prefix:find("\0", 1, true),
+    "frame prefix must be one path segment stem without a NUL byte"
   )
   assert(
-    type(binding.suffix) == "string" and not binding.suffix:find("[/\\]", 1, false),
-    "frame suffix must be one path segment suffix"
+    type(binding.suffix) == "string"
+      and not binding.suffix:find("[/\\]", 1, false)
+      and not binding.suffix:find("\0", 1, true),
+    "frame suffix must be one path segment suffix without a NUL byte"
   )
   assert(
     isInteger(binding.minDigits) and binding.minDigits >= 0 and binding.minDigits <= 99,
@@ -178,15 +186,113 @@ local function copyFrameBinding(binding)
   }
 end
 
-local function descriptor(name, operation, sources, parameters, outputs)
-  return {
-    name = assertName(name),
-    operation = operation,
-    sources = sources,
-    parameters = parameters,
-    outputs = outputs,
-    size = "normal",
-  }
+-- Validates one descriptor against the closed vocabulary and returns
+-- a detached normalized copy. The constructors below and the
+-- disposable legacy executor's admission both run through this one
+-- validator, so the permanent declaration contract and the legacy
+-- backend accept exactly the same language; raw or mutated
+-- descriptors are rejected at admission instead of having unknown
+-- fields silently ignored by a second, divergent validator.
+---@param input table<string, unknown>
+---@return table<string, unknown> normalized detached descriptor
+local function normalizeDescriptor(input)
+  local allKeys = keySet({ "name", "operation", "sources", "parameters", "outputs", "size" })
+  assertExactKeys(input, allKeys, allKeys, "descriptor")
+  assert(input.size == "normal", "descriptor size must be normal")
+  local name = assertName(input.name)
+  local operation = input.operation
+  local sources = input.sources --[[@as table<string, unknown>]]
+  local parameters = input.parameters --[[@as table<string, unknown>]]
+  local outputs = input.outputs --[[@as table<string, unknown>]]
+  local function copyFileImage()
+    assertExactKeys(outputs, keySet({ "image" }), keySet({ "image" }), "image outputs")
+    local image = outputs.image --[[@as table<string, unknown>]]
+    assertExactKeys(image, keySet({ "kind", "path" }), keySet({ "kind", "path" }), "image output")
+    assert(image.kind == "file", "image output kind must be file")
+    assertNormalizedPath(image.path, "image output path")
+    return { kind = "file", path = image.path }
+  end
+  if operation == "nitro.g2d.screen" then
+    assertExactKeys(
+      parameters,
+      keySet({ "transparentZero", "backdrop" }),
+      keySet({ "transparentZero", "backdrop" }),
+      "screen parameters"
+    )
+    assert(type(parameters.transparentZero) == "boolean", "screen transparentZero must be a boolean")
+    assert(type(parameters.backdrop) == "boolean", "screen backdrop must be a boolean")
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "character", "palette", "screen" }),
+      parameters = { transparentZero = parameters.transparentZero, backdrop = parameters.backdrop },
+      outputs = { image = copyFileImage() },
+      size = "normal",
+    }
+  elseif operation == "nitro.g2d.cell" then
+    assertExactKeys(
+      parameters,
+      keySet({ "cellId", "paletteOverride", "mapping", "emptyCell" }),
+      keySet({ "cellId" }),
+      "cell parameters"
+    )
+    assert(isU32(parameters.cellId), "cellId must be a zero-based u32")
+    local copied = { cellId = parameters.cellId }
+    copyOptionalCellOptions(parameters, copied)
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "character", "palette", "cells" }),
+      parameters = copied,
+      outputs = { image = copyFileImage() },
+      size = "normal",
+    }
+  elseif operation == "nitro.g2d.animation" then
+    assertExactKeys(
+      parameters,
+      keySet({ "sequenceId", "frameIds", "paletteOverride", "mapping", "emptyCell" }),
+      keySet({ "sequenceId" }),
+      "animation parameters"
+    )
+    assert(isU32(parameters.sequenceId), "sequenceId must be a zero-based u32")
+    local copied = { sequenceId = parameters.sequenceId }
+    if parameters.frameIds ~= nil then
+      copied.frameIds = copyIdList(parameters.frameIds, "frameIds")
+    end
+    copyOptionalCellOptions(parameters, copied)
+    assertExactKeys(outputs, keySet({ "frames" }), keySet({ "frames" }), "animation outputs")
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "character", "palette", "cells", "animation" }),
+      parameters = copied,
+      outputs = { frames = copyFrameBinding(outputs.frames) },
+      size = "normal",
+    }
+  elseif operation == "nitro.g2d.palette" then
+    assertExactKeys(parameters, keySet({ "entries" }), keySet({ "entries" }), "palette parameters")
+    assertExactKeys(outputs, keySet({}), keySet({}), "palette outputs")
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "palette" }),
+      parameters = { entries = copyPaletteEntries(parameters.entries) },
+      outputs = {},
+      size = "normal",
+    }
+  elseif operation == "hgss.message_entries" then
+    assertExactKeys(parameters, keySet({ "messageIds" }), keySet({ "messageIds" }), "message parameters")
+    assertExactKeys(outputs, keySet({}), keySet({}), "message outputs")
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "bank" }),
+      parameters = { messageIds = copyIdList(parameters.messageIds, "messageIds") },
+      outputs = {},
+      size = "normal",
+    }
+  end
+  error("descriptor operation is outside the closed vocabulary: " .. tostring(operation), 0)
 end
 
 ---@param versionId string active version selecting catalog archives
@@ -212,22 +318,14 @@ end
 ---@param outputPath string normalized generated image path
 ---@return table<string, unknown>
 function UiAssets.screen(name, sources, parameters, outputPath)
-  assertNormalizedPath(outputPath, "screen output path")
-  assertExactKeys(
-    parameters,
-    keySet({ "transparentZero", "backdrop" }),
-    keySet({ "transparentZero", "backdrop" }),
-    "screen parameters"
-  )
-  assert(type(parameters.transparentZero) == "boolean", "screen transparentZero must be a boolean")
-  assert(type(parameters.backdrop) == "boolean", "screen backdrop must be a boolean")
-  return descriptor(
-    name,
-    "nitro.g2d.screen",
-    copySources(sources, { "character", "palette", "screen" }),
-    { transparentZero = parameters.transparentZero, backdrop = parameters.backdrop },
-    { image = { kind = "file", path = outputPath } }
-  )
+  return normalizeDescriptor({
+    name = name,
+    operation = "nitro.g2d.screen",
+    sources = sources,
+    parameters = parameters,
+    outputs = { image = { kind = "file", path = outputPath } },
+    size = "normal",
+  })
 end
 
 ---@param name string
@@ -236,23 +334,14 @@ end
 ---@param outputPath string normalized generated image path
 ---@return table<string, unknown>
 function UiAssets.cell(name, sources, parameters, outputPath)
-  assertNormalizedPath(outputPath, "cell output path")
-  assertExactKeys(
-    parameters,
-    keySet({ "cellId", "paletteOverride", "mapping", "emptyCell" }),
-    keySet({ "cellId" }),
-    "cell parameters"
-  )
-  assert(isU32(parameters.cellId), "cellId must be a zero-based u32")
-  local copied = { cellId = parameters.cellId }
-  copyOptionalCellOptions(parameters, copied)
-  return descriptor(
-    name,
-    "nitro.g2d.cell",
-    copySources(sources, { "character", "palette", "cells" }),
-    copied,
-    { image = { kind = "file", path = outputPath } }
-  )
+  return normalizeDescriptor({
+    name = name,
+    operation = "nitro.g2d.cell",
+    sources = sources,
+    parameters = parameters,
+    outputs = { image = { kind = "file", path = outputPath } },
+    size = "normal",
+  })
 end
 
 ---@param name string
@@ -261,25 +350,14 @@ end
 ---@param outputBinding table<string, unknown> frozen id output binding for sequence frames
 ---@return table<string, unknown>
 function UiAssets.animation(name, sources, parameters, outputBinding)
-  assertExactKeys(
-    parameters,
-    keySet({ "sequenceId", "frameIds", "paletteOverride", "mapping", "emptyCell" }),
-    keySet({ "sequenceId" }),
-    "animation parameters"
-  )
-  assert(isU32(parameters.sequenceId), "sequenceId must be a zero-based u32")
-  local copied = { sequenceId = parameters.sequenceId }
-  if parameters.frameIds ~= nil then
-    copied.frameIds = copyIdList(parameters.frameIds, "frameIds")
-  end
-  copyOptionalCellOptions(parameters, copied)
-  return descriptor(
-    name,
-    "nitro.g2d.animation",
-    copySources(sources, { "character", "palette", "cells", "animation" }),
-    copied,
-    { frames = copyFrameBinding(outputBinding) }
-  )
+  return normalizeDescriptor({
+    name = name,
+    operation = "nitro.g2d.animation",
+    sources = sources,
+    parameters = parameters,
+    outputs = { frames = outputBinding },
+    size = "normal",
+  })
 end
 
 ---@param name string
@@ -287,14 +365,14 @@ end
 ---@param parameters { entries: { bank: integer, index: integer }[] }
 ---@return table<string, unknown>
 function UiAssets.palette(name, sources, parameters)
-  assertExactKeys(parameters, keySet({ "entries" }), keySet({ "entries" }), "palette parameters")
-  return descriptor(
-    name,
-    "nitro.g2d.palette",
-    copySources(sources, { "palette" }),
-    { entries = copyPaletteEntries(parameters.entries) },
-    {}
-  )
+  return normalizeDescriptor({
+    name = name,
+    operation = "nitro.g2d.palette",
+    sources = sources,
+    parameters = parameters,
+    outputs = {},
+    size = "normal",
+  })
 end
 
 ---@param name string
@@ -302,14 +380,23 @@ end
 ---@param parameters { messageIds: integer[] }
 ---@return table<string, unknown>
 function UiAssets.messages(name, sources, parameters)
-  assertExactKeys(parameters, keySet({ "messageIds" }), keySet({ "messageIds" }), "message parameters")
-  return descriptor(
-    name,
-    "hgss.message_entries",
-    copySources(sources, { "bank" }),
-    { messageIds = copyIdList(parameters.messageIds, "messageIds") },
-    {}
-  )
+  return normalizeDescriptor({
+    name = name,
+    operation = "hgss.message_entries",
+    sources = sources,
+    parameters = parameters,
+    outputs = {},
+    size = "normal",
+  })
+end
+
+-- The admission validator behind every constructor above, exposed for
+-- the disposable legacy executor so a raw or mutated descriptor is
+-- held to the permanent contract at `run` instead of drifting.
+---@param descriptor table<string, unknown>
+---@return table<string, unknown> normalized detached descriptor
+function UiAssets.validateDescriptor(descriptor)
+  return normalizeDescriptor(descriptor)
 end
 
 return UiAssets

@@ -481,6 +481,45 @@ function T.declarations_reject_malformed_selectors_and_paths()
   Assert.throws(function()
     Ui.cell("t.x", sources(), { cellId = math.huge }, out)
   end, "nonfinite selector is rejected")
+  -- NUL bytes are rejected at declaration admission, matching the
+  -- artifact boundary that would refuse publication later: literal
+  -- output, archive source, frame directory, and frame fragments.
+  local nul = string.char(0)
+  Assert.throws(function()
+    Ui.cell("t.x", sources(), { cellId = 0 }, "assets/generated/menu/ok" .. nul .. ".g4im")
+  end, "literal output containing NUL is rejected")
+  Assert.throws(function()
+    local nulSources = sources()
+    nulSources.character.archive.path = "font" .. nul .. "path"
+    Ui.cell("t.x", nulSources, { cellId = 0 }, out)
+  end, "archive source containing NUL is rejected")
+  Assert.throws(function()
+    Ui.animation("t.x", animSources(), { sequenceId = 0 }, {
+      kind = "id",
+      directory = "assets/generated/menu" .. nul .. "dir",
+      prefix = "c-",
+      suffix = ".g4im",
+      minDigits = 0,
+    })
+  end, "frame directory containing NUL is rejected")
+  Assert.throws(function()
+    Ui.animation("t.x", animSources(), { sequenceId = 0 }, {
+      kind = "id",
+      directory = "assets/generated/recipe",
+      prefix = "ok" .. nul .. "-",
+      suffix = ".g4im",
+      minDigits = 0,
+    })
+  end, "frame prefix containing NUL is rejected")
+  Assert.throws(function()
+    Ui.animation("t.x", animSources(), { sequenceId = 0 }, {
+      kind = "id",
+      directory = "assets/generated/recipe",
+      prefix = "c-",
+      suffix = ".g4im" .. nul,
+      minDigits = 0,
+    })
+  end, "frame suffix containing NUL is rejected")
 end
 
 local function recipeDescriptors(Ui, screenName)
@@ -805,6 +844,39 @@ function T.executor_rejects_collisions_bad_selections_and_broken_sources()
     freshExecutor():run({ screenDescriptor("t.one"), screenDescriptor("t.two") })
   end, "duplicate output paths are rejected")
 
+  -- Raw or mutated descriptors are held to the permanent contract at
+  -- admission: unknown parameter or output fields and invalid source
+  -- paths fail before execution instead of being silently ignored,
+  -- and known-frame id bindings collide with literal paths up front.
+  local guarded = { [dir .. "/keep.g4im"] = "sentinel" }
+  local mutated = screenDescriptor("t.mutated", dir .. "/mutated.g4im")
+  mutated.parameters.bogus = true
+  Assert.throws(function()
+    freshExecutor(guarded):run({ mutated })
+  end, "an unknown descriptor parameter is rejected at admission")
+  Assert.deepEqual(
+    guarded,
+    { [dir .. "/keep.g4im"] = "sentinel" },
+    "rejected admission publishes no compiled root entries"
+  )
+  local mutatedOutput = screenDescriptor("t.mutated-output", dir .. "/mutated-output.g4im")
+  mutatedOutput.outputs.extra = { kind = "file", path = dir .. "/extra.g4im" }
+  Assert.throws(function()
+    freshExecutor():run({ mutatedOutput })
+  end, "an unknown output role is rejected at admission")
+  local badPath = screenDescriptor("t.badpath", dir .. "/badpath.g4im")
+  badPath.sources.screen.archive.path = "../outside.g4im"
+  Assert.throws(function()
+    freshExecutor():run({ badPath })
+  end, "an invalid source path is rejected at admission")
+  local nulAssets = { [dir .. "/keep.g4im"] = "sentinel" }
+  local nulPath = screenDescriptor("t.nulpath", dir .. "/nulpath.g4im")
+  nulPath.outputs.image.path = dir .. "/ok" .. string.char(0) .. ".g4im"
+  Assert.throws(function()
+    freshExecutor(nulAssets):run({ nulPath })
+  end, "an output path containing NUL is rejected at admission")
+  Assert.deepEqual(nulAssets, { [dir .. "/keep.g4im"] = "sentinel" }, "NUL admission failure writes nothing")
+
   local taken = { [dir .. "/dup.g4im"] = "sentinel" }
   Assert.throws(function()
     freshExecutor(taken):run({ screenDescriptor("t.one") })
@@ -818,6 +890,12 @@ function T.executor_rejects_collisions_bad_selections_and_broken_sources()
     animation = member(Ui, ANIMS),
   }
   local binding = { kind = "id", directory = dir, prefix = "clip-", suffix = ".g4im", minDigits = 0 }
+  Assert.throws(function()
+    freshExecutor():run({
+      screenDescriptor("t.literal", dir .. "/clip-0.g4im"),
+      Ui.animation("t.clip-known", animSources, { sequenceId = 0, frameIds = { 0 }, mapping = 0 }, binding),
+    })
+  end, "a known-frame id binding colliding with a literal path is rejected at admission")
   Assert.throws(function()
     freshExecutor():run({ Ui.animation("t.clip", animSources, { sequenceId = 99, mapping = 0 }, binding) })
   end, "sequence outside the source bank is rejected")

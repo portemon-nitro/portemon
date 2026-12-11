@@ -880,24 +880,23 @@ end
 
 local RECIPES_PREFIX = "romdump/src/build/recipes/"
 
-local RECIPE_FILES = {
-  RECIPES_PREFIX .. "UiAssets.lua",
-  RECIPES_PREFIX .. "MartUiAssets.lua",
-  RECIPES_PREFIX .. "PartyUiAssets.lua",
-}
-
 local RECIPE_FORBIDDEN_PREFIXES = {
   "romdump.src.digest.",
   "romdump.src.source.",
+  "portemon.runtime.",
 }
 
 local RECIPE_FORBIDDEN_EXACT = {
   ffi = true,
   love = true,
+  ["portemon.runtime"] = true,
 }
 
 local function recipeForbiddenReason(module)
   if RECIPE_FORBIDDEN_EXACT[module] then
+    return "forbidden recipe dependency"
+  end
+  if module:sub(1, 5) == "love." then
     return "forbidden recipe dependency"
   end
   for _, prefix in ipairs(RECIPE_FORBIDDEN_PREFIXES) do
@@ -908,14 +907,40 @@ local function recipeForbiddenReason(module)
   return nil
 end
 
+local function moduleFilePath(module)
+  return (module:gsub("%.", "/") .. ".lua")
+end
+
+-- Every pure recipe discovered under the recipes prefix, plus its
+-- transitive first-party dependency closure: a recipe may not reach
+-- the disposable producer, source access, or a host runtime directly
+-- or through a config/helper intermediate. Discovery is structural
+-- (any file under the prefix), never a list of today's witnesses,
+-- and the visited set keeps the walk finite on cyclic imports.
 local function recipeViolations(files)
   local violations = {}
+  local visited = {}
+  local queue = {}
   for _, file in ipairs(sortedFiles(files)) do
     if file:sub(1, #RECIPES_PREFIX) == RECIPES_PREFIX then
-      for _, module in ipairs(files[file]) do
+      queue[#queue + 1] = file
+    end
+  end
+  local head = 1
+  while head <= #queue do
+    local file = queue[head]
+    head = head + 1
+    if visited[file] ~= true then
+      visited[file] = true
+      for _, module in ipairs(files[file] or {}) do
         local reason = recipeForbiddenReason(module)
         if reason ~= nil then
           violations[#violations + 1] = file .. " requires " .. module .. " (" .. reason .. ")"
+        else
+          local dependency = moduleFilePath(module)
+          if files[dependency] ~= nil and visited[dependency] ~= true then
+            queue[#queue + 1] = dependency
+          end
         end
       end
     end
@@ -923,14 +948,19 @@ local function recipeViolations(files)
   return violations
 end
 
+local function recipeFileCount(files)
+  local count = 0
+  for file in pairs(files) do
+    if file:sub(1, #RECIPES_PREFIX) == RECIPES_PREFIX then
+      count = count + 1
+    end
+  end
+  return count
+end
+
 function T.ui_recipes_stay_outside_the_legacy_digest_tree()
-  for _, file in ipairs(RECIPE_FILES) do
-    Assert.isTrue(pathExists(file), "permanent UI recipe declaration must exist outside the legacy tree: " .. file)
-  end
-  local files = {}
-  for _, file in ipairs(RECIPE_FILES) do
-    files[file] = requiredModules(readFile(file))
-  end
+  local files = scannedFiles()
+  Assert.isTrue(recipeFileCount(files) > 0, "permanent UI recipes must exist outside the legacy tree")
   local violations = recipeViolations(files)
   table.sort(violations)
   Assert.isTrue(#violations == 0, violationMessage("ui recipe forbidden imports:\n", violations))
@@ -943,6 +973,8 @@ function T.ui_recipe_import_fixtures_are_rejected_for_every_category()
     "romdump.src.source.RomFs",
     "ffi",
     "love",
+    "love.graphics",
+    "portemon.runtime",
   }
   local mismatches = {}
   for _, module in ipairs(forbiddenFixtures) do
@@ -950,6 +982,30 @@ function T.ui_recipe_import_fixtures_are_rejected_for_every_category()
     if #violations == 0 then
       mismatches[#mismatches + 1] = "not rejected: " .. module
     end
+  end
+  -- Discovery is structural: an arbitrarily named future recipe is
+  -- gated without naming it anywhere, and a forbidden dependency
+  -- reached through an intermediate helper/config is still rejected,
+  -- while the same helper over an allowed module stays legal.
+  local futureRecipe = recipeViolations({
+    [RECIPES_PREFIX .. "FutureThing.lua"] = { "romdump.src.digest.ui.LegacyUiAssets" },
+  })
+  if #futureRecipe == 0 then
+    mismatches[#mismatches + 1] = "not rejected: undiscovered future recipe"
+  end
+  local throughHelper = recipeViolations({
+    [RECIPES_PREFIX .. "FutureThing.lua"] = { "romdump.src.config.RecipeHelper" },
+    ["romdump/src/config/RecipeHelper.lua"] = { "romdump.src.source.RomFs" },
+  })
+  if #throughHelper == 0 then
+    mismatches[#mismatches + 1] = "not rejected: forbidden dependency through an intermediate helper"
+  end
+  local cleanHelper = recipeViolations({
+    [RECIPES_PREFIX .. "FutureThing.lua"] = { "romdump.src.config.RecipeHelper" },
+    ["romdump/src/config/RecipeHelper.lua"] = { "libs.errors.src.Errors" },
+  })
+  if #cleanHelper ~= 0 then
+    mismatches[#mismatches + 1] = "wrongly rejected: clean intermediate helper"
   end
   local allowedModules = {
     "romdump.src.config.HgssArchives",

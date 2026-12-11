@@ -371,4 +371,91 @@ function T.prepared_factory_rejects_rects_past_the_lease_bounds()
   Assert.equal(lease.image.releaseCount, 0, "a bounds failure never releases the caller's borrow")
 end
 
+-- A quad release failure during constructor unwind never replaces
+-- the primary construction cause and never skips the remaining
+-- built quads: every owned quad is attempted exactly once.
+function T.prepared_factory_failure_drains_quads_past_a_release_failure()
+  local newPrepared = preparedFactory()
+  local leases = {}
+  local images = {}
+  for _, path in ipairs({
+    FieldUiFixture.PROMPT_YES_NORMAL_PATH,
+    FieldUiFixture.PROMPT_YES_SELECTED_PATH,
+    FieldUiFixture.PROMPT_NO_NORMAL_PATH,
+    FieldUiFixture.PROMPT_NO_SELECTED_PATH,
+  }) do
+    leases[path] = preparedLease(48, 32)
+    images[path] = leases[path]
+  end
+  local lg, quads = trackingGraphics(3)
+  local trackingNewQuad = lg.newQuad
+  local firstQuad = true
+  lg.newQuad = function(x, y, w, h, imgW, imgH)
+    local quad = trackingNewQuad(x, y, w, h, imgW, imgH)
+    if firstQuad then
+      firstQuad = false
+      quad.release = function()
+        quad.releaseCount = quad.releaseCount + 1
+        error("injected quad release failure", 0)
+      end
+    end
+    return quad
+  end
+  local err = Assert.throws(function()
+    newPrepared({ manifest = manifest(), graphics = lg, images = images })
+  end)
+  local message = tostring(err)
+  Assert.isTrue(
+    message:find("injected prepared quad failure", 1, true) ~= nil,
+    "the primary construction cause survives: " .. message
+  )
+  Assert.isTrue(
+    message:find("injected quad release failure", 1, true) ~= nil,
+    "the cleanup failure appends instead of replacing: " .. message
+  )
+  Assert.equal(#quads, 2, "both quads before the failure were constructed")
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "quad " .. index .. " drains despite the sibling release failure")
+  end
+  for path, lease in pairs(leases) do
+    Assert.equal(lease.image.releaseCount, 0, "constructor failure never releases the borrow at " .. path)
+  end
+end
+
+-- An ordinary close whose quad release throws must still drain every
+-- remaining quad exactly once, keep the cleared idempotent state,
+-- and raise the captured failure so the caller's protected cleanup
+-- can report it instead of seeing a clean close.
+function T.prepared_factory_close_drains_quads_past_a_release_failure_and_raises()
+  local newPrepared = preparedFactory()
+  local lease = preparedLease(192, 32)
+  local lg, quads = trackingGraphics()
+  local renderer = newPrepared({
+    manifest = sharedAtlasManifest(),
+    graphics = lg,
+    images = { [SHARED_ATLAS_PATH] = lease },
+  })
+  Assert.equal(#quads, 4, "the four prompt states build one quad each")
+  local failingQuad = quads[2]
+  failingQuad.release = function()
+    failingQuad.releaseCount = failingQuad.releaseCount + 1
+    error("injected quad release failure", 0)
+  end
+  local err = Assert.throws(function()
+    renderer:release()
+  end)
+  Assert.isTrue(
+    tostring(err):find("injected quad release failure", 1, true) ~= nil,
+    "the ordinary close surfaces the quad release failure: " .. tostring(err)
+  )
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "quad " .. index .. " drains despite the sibling release failure")
+  end
+  Assert.equal(lease.image.releaseCount, 0, "release never returns the caller's borrowed lease")
+  renderer:release()
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "repeated release after the failure never re-releases quad " .. index)
+  end
+end
+
 return { tests = T }

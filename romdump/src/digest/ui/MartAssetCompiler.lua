@@ -629,20 +629,55 @@ local function _compile(romFs)
     ] = record
   end
   local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
-  local function bindRecord(family, role, kind, decoded)
-    local record = assert(byName[family], "declared mart family is present")
-    local sources = record.sources --[[@as table<string, table<string, unknown>>]]
-    executor:bind(sources[role], kind, decoded --[[@as table<string, unknown>]])
+  -- A decoded record binds under the source actually read above
+  -- (the catalog member in its resolved archive), never under the
+  -- destination declaration: a recipe edit naming a different
+  -- member or archive fails here instead of relabeling predecessor
+  -- bytes with the desired identity.
+  local function actualRef(alias, memberId)
+    local info = assert(romFs:resolvedNarc(alias), "mart source archive resolves")
+    assert(type(info.path) == "string", "mart source archive resolves a path")
+    return { kind = "narc_member", archive = { kind = "rom_file", path = info.path }, memberId = memberId }
   end
-  bindRecord("mart.quantity", "character", "character", lowerChar)
-  bindRecord("mart.quantity", "palette", "palette", lowerPalette)
-  bindRecord("mart.quantity", "screen", "screen", quantity)
-  bindRecord("mart.confirm", "screen", "screen", confirm)
-  bindRecord("mart.focus.item", "character", "character", controlChar)
-  bindRecord("mart.focus.item", "palette", "palette", controlPalette)
-  bindRecord("mart.focus.item", "cells", "cells", cellData)
-  bindRecord("mart.animation.selectionEntry", "animation", "animation", animation)
-  bindRecord("mart.messages", "bank", "bank", messageBank)
+  local function bindRecord(family, role, kind, decoded, actual)
+    local record = assert(byName[family], "declared mart family is present")
+    local sources = record.sources --[[@as table<string, table>]]
+    local declared = sources[role]
+    local declaredArchive = declared.archive --[[@as table<string, unknown>]]
+    if declaredArchive.path ~= actual.archive.path or declared.memberId ~= actual.memberId then
+      sourceError("declared mart source does not match the predecessor read", {
+        family = family,
+        role = role,
+        declaredPath = declaredArchive.path,
+        declaredMemberId = declared.memberId,
+        actualPath = actual.archive.path,
+        actualMemberId = actual.memberId,
+      })
+    end
+    executor:bind(actual, kind, decoded --[[@as table<string, unknown>]])
+  end
+  local alias = MartSources.archive.alias
+  bindRecord("mart.quantity", "character", "character", lowerChar, actualRef(alias, members.lower.char))
+  bindRecord("mart.quantity", "palette", "palette", lowerPalette, actualRef(alias, members.lower.palette))
+  bindRecord("mart.quantity", "screen", "screen", quantity, actualRef(alias, members.lower.quantityScreen))
+  bindRecord("mart.confirm", "screen", "screen", confirm, actualRef(alias, members.lower.confirmScreen))
+  bindRecord("mart.focus.item", "character", "character", controlChar, actualRef(alias, members.controls.char))
+  bindRecord("mart.focus.item", "palette", "palette", controlPalette, actualRef(alias, members.controls.palette))
+  bindRecord("mart.focus.item", "cells", "cells", cellData, actualRef(alias, members.controls.cell))
+  bindRecord(
+    "mart.animation.selectionEntry",
+    "animation",
+    "animation",
+    animation,
+    actualRef(alias, members.controls.animation)
+  )
+  bindRecord(
+    "mart.messages",
+    "bank",
+    "bank",
+    messageBank,
+    actualRef(MartSources.messages.archive.alias, MartSources.messages.bank)
+  )
   local results = executor:run(descriptors)
   local fragments = MartUiAssets.assemble(results)
   local lowerBackgrounds = fragments.lowerBackgrounds --[[@as table<string, unknown>]]

@@ -31,7 +31,7 @@ local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
 ---@field _leases table<integer, table<string, unknown>>? installed chrome leases returned on release
 ---@field _handles table<string, table<string, unknown>>? installed chrome leases by image key behind sampler draws
 ---@field _clips table<table<string, unknown>, MenuVisualPreparedClip> prepared clips keyed by borrowed manifest sequence
----@field _contextVisuals table<string, MenuVisualRecord> canonical full-image visuals by context frame path
+---@field _contextPrepared table<string, PreparedMenuVisualRecord> prepared full-image draw records by context frame path, pooled borrows only
 local PartyScreenRenderer = {}
 PartyScreenRenderer.__index = PartyScreenRenderer
 
@@ -130,15 +130,8 @@ local function leaseDimensions(lease)
   if lease == nil then
     return nil, nil
   end
-  local image = lease.image --[[@as table<string, unknown>?]]
   local width = lease.width
   local height = lease.height
-  if type(width) ~= "number" and image ~= nil and type(image.getWidth) == "function" then
-    width = image.getWidth(image)
-  end
-  if type(height) ~= "number" and image ~= nil and type(image.getHeight) == "function" then
-    height = image.getHeight(image)
-  end
   if
     type(width) == "number"
     and width % 1 == 0
@@ -230,7 +223,7 @@ function PartyScreenRenderer.new(opts)
     _pool = opts.imagePool,
     _leases = opts.imagePool ~= nil and {} or nil,
     _clips = {},
-    _contextVisuals = {},
+    _contextPrepared = {},
   }, PartyScreenRenderer)
   local ok, err = pcall(function()
     renderer._contextText =
@@ -325,12 +318,14 @@ function PartyScreenRenderer:_acquire(cacheFs, manifest, uiManifest)
       local visual = assert(group[state], "context " .. shape .. " frames carry " .. state)
       local path = assert(visual.image, "context frames carry image paths")
       acquire(path)
-      if self._contextVisuals[path] == nil then
+      if self._contextPrepared[path] == nil then
         local handles = self._handles
-        local width, height = leaseDimensions(handles ~= nil and handles["asset:" .. path] or nil)
-        if width ~= nil and height ~= nil then
-          self._contextVisuals[path] =
+        local handle = handles ~= nil and handles["asset:" .. path] or nil
+        local width, height = leaseDimensions(handle)
+        if handle ~= nil and width ~= nil and height ~= nil then
+          local canonical =
             MenuVisual.visual({ image = path, width = width, height = height, offsetX = 0, offsetY = 0 })
+          self._contextPrepared[path] = PreparedMenuVisual.prepare({ [path] = handle }, canonical)
         end
       end
     end
@@ -425,7 +420,7 @@ function PartyScreenRenderer:release()
   self._images = {}
   self._handles = {}
   self._clips = {}
-  self._contextVisuals = {}
+  self._contextPrepared = {}
   if pool ~= nil then
     for _, lease in ipairs(leases or {}) do
       pool:release(lease)
@@ -935,13 +930,13 @@ function PartyScreenRenderer:_drawMenu(layout)
     local frame = visual --[[@as table<string, unknown>]]
     setColor(graphics, WHITE)
     local path = assert(frame.image, "context frames carry image paths")
-    local canonical = self._contextVisuals[path]
-    local handles = self._handles
-    local handle = handles ~= nil and handles["asset:" .. path] or nil
-    if canonical ~= nil and handle ~= nil then
-      PreparedMenuVisual.draw(graphics, canonical, handle, anchor)
+    local prepared = self._contextPrepared[path]
+    if prepared ~= nil then
+      PreparedMenuVisual.drawPrepared(graphics, prepared, anchor)
       return
     end
+    -- Genuine raw-image path: eager acquisition has no pooled borrow
+    -- to bind, so the frame paints through its owned image directly.
     self:_drawKeyed("asset:" .. path, nil, anchor.x, anchor.y)
   end
   local function textSurface(value, role, placement)

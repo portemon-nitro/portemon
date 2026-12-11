@@ -23,8 +23,7 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@field _imageByAsset table<string, love.Image> acquired images by manifest asset id
 ---@field _quads table<string, love.Quad> quads by asset id plus rect
 ---@field _visuals table<string, { asset: string, rect: { x: integer, y: integer, width: integer, height: integer } }>
----@field _preparedLeases table<string, table<string, unknown>> borrowed prepared leases by manifest asset id
----@field _preparedVisuals table<string, { lease: table<string, unknown>, visual: MenuVisualRecord, quad: love.Quad }> prepared records by asset id plus rect
+---@field _preparedVisuals table<string, PreparedMenuVisualRecord> prepared records by asset id plus rect
 local YesNoPromptRenderer = {}
 YesNoPromptRenderer.__index = YesNoPromptRenderer
 
@@ -62,15 +61,8 @@ end
 ---@return integer width
 ---@return integer height
 local function leaseDimensions(lease)
-  local image = lease.image --[[@as table<string, unknown>?]]
   local width = lease.width
   local height = lease.height
-  if type(width) ~= "number" and image ~= nil and type(image.getWidth) == "function" then
-    width = image.getWidth(image)
-  end
-  if type(height) ~= "number" and image ~= nil and type(image.getHeight) == "function" then
-    height = image.getHeight(image)
-  end
   assert(
     type(width) == "number"
       and width % 1 == 0
@@ -82,6 +74,31 @@ local function leaseDimensions(lease)
   )
   return width, --[[@as integer]]
     height --[[@as integer]]
+end
+
+---@param assetId string
+---@param rect { x: integer, y: integer, width: integer, height: integer }
+---@return string quad cache key
+local function quadKey(assetId, rect)
+  return assetId .. "\0" .. rect.x .. "," .. rect.y .. "," .. rect.width .. "," .. rect.height
+end
+
+-- Releases every quad in the map despite individual failures,
+-- returning the first failure so construction cleanup can keep the
+-- primary cause and still drain the rest.
+---@param quads table<string, love.Quad>
+---@return string? first quad release failure
+local function drainQuads(quads)
+  local firstFailure = nil
+  for _, quad in pairs(quads) do
+    if type(quad.release) == "function" then
+      local ok, err = pcall(quad.release, quad)
+      if not ok and firstFailure == nil then
+        firstFailure = tostring(err)
+      end
+    end
+  end
+  return firstFailure
 end
 
 -- Prompt button art samples point-filtered and clamped, matching the
@@ -148,7 +165,6 @@ function YesNoPromptRenderer.new(opts)
     _imageByAsset = {},
     _quads = {},
     _visuals = visuals,
-    _preparedLeases = {},
     _preparedVisuals = {},
   }, YesNoPromptRenderer)
 
@@ -191,7 +207,6 @@ function YesNoPromptRenderer.newPrepared(opts)
     _imageByAsset = {},
     _quads = {},
     _visuals = promptVisuals(manifest),
-    _preparedLeases = {},
     _preparedVisuals = {},
   }, YesNoPromptRenderer)
   local ok, err = pcall(function()
@@ -224,27 +239,25 @@ function YesNoPromptRenderer.newPrepared(opts)
         offsetY = 0,
         region = { x = rect.x, y = rect.y, width = rect.width, height = rect.height },
       })
-      local quadKey = assetId .. "\0" .. rect.x .. "," .. rect.y .. "," .. rect.width .. "," .. rect.height
-      local quad = self._quads[quadKey]
+      local cacheKey = quadKey(assetId, rect)
+      local quad = self._quads[cacheKey]
       if quad == nil then
         quad = graphics.newQuad(rect.x, rect.y, rect.width, rect.height, leaseWidth, leaseHeight)
-        self._quads[quadKey] = quad
+        self._quads[cacheKey] = quad
       end
-      self._preparedLeases[assetId] = lease
-      self._preparedVisuals[quadKey] = { lease = lease, visual = canonical, quad = quad }
+      self._preparedVisuals[cacheKey] = PreparedMenuVisual.prepare(opts.images, canonical, quad)
     end
   end)
   if not ok then
     -- Release whatever quads were built before rethrowing; borrowed
-    -- leases are the caller's to unwind through its scope.
+    -- leases are the caller's to unwind through its scope. A failing
+    -- quad release never replaces the primary construction cause.
     local quads = self._quads
     self._quads = {}
-    self._preparedLeases = {}
     self._preparedVisuals = {}
-    for _, quad in pairs(quads) do
-      if quad.release then
-        quad:release()
-      end
+    local cleanup = drainQuads(quads)
+    if cleanup ~= nil then
+      error(tostring(err) .. "; quad release: " .. cleanup, 0)
     end
     error(err, 0)
   end
@@ -295,7 +308,7 @@ function YesNoPromptRenderer:_acquire(cacheFs, manifest)
     return image
   end
   local function quadFor(assetId, rect)
-    local key = assetId .. "\0" .. rect.x .. "," .. rect.y .. "," .. rect.width .. "," .. rect.height
+    local key = quadKey(assetId, rect)
     local quad = self._quads[key]
     if quad == nil then
       local image = acquire(assetId)
@@ -314,8 +327,7 @@ end
 ---@param rect { x: integer, y: integer, width: integer, height: integer }
 ---@return love.Quad
 function YesNoPromptRenderer:_quadFor(assetId, rect)
-  local key = assetId .. "\0" .. rect.x .. "," .. rect.y .. "," .. rect.width .. "," .. rect.height
-  return assert(self._quads[key], "a prompt button visual must have a built quad")
+  return assert(self._quads[quadKey(assetId, rect)], "a prompt button visual must have a built quad")
 end
 
 -- Draws the active prompt: the YES row then the NO row at the status button
@@ -330,7 +342,7 @@ function YesNoPromptRenderer:draw(status)
   -- Drawn chrome is either privately owned images, pooled borrows, or
   -- prepared borrows: an empty prompt with none draws nothing, including
   -- after release.
-  if #self._images == 0 and next(self._leases) == nil and next(self._preparedLeases) == nil then
+  if #self._images == 0 and next(self._leases) == nil and next(self._preparedVisuals) == nil then
     return
   end
   local selected = assert(status.selected, "an active prompt has a selection")
@@ -360,10 +372,9 @@ function YesNoPromptRenderer:_drawButton(visual, x, y)
   local graphics = assert(self._graphics)
   local asset = assert(visual.asset, "a prompt visual must name its atlas")
   local quad = self:_quadFor(asset, assert(visual.rect, "a prompt visual must carry its atlas rect"))
-  local prepared =
-    self._preparedVisuals[asset .. "\0" .. visual.rect.x .. "," .. visual.rect.y .. "," .. visual.rect.width .. "," .. visual.rect.height]
+  local prepared = self._preparedVisuals[quadKey(asset, visual.rect)]
   if prepared ~= nil then
-    PreparedMenuVisual.draw(graphics, prepared.visual, prepared.lease, { x = x, y = y }, prepared.quad)
+    PreparedMenuVisual.drawPrepared(graphics, prepared, { x = x, y = y })
     return
   end
   local lease = self._leases[asset]
@@ -381,12 +392,14 @@ function YesNoPromptRenderer:release()
     local quads = self._quads
     self._quads = {}
     self._preparedVisuals = {}
-    self._preparedLeases = {}
     self._imageByAsset = {}
-    for _, quad in pairs(quads) do
-      if quad.release then
-        quad:release()
-      end
+    -- Every quad drains and ownership stays cleared, but a release
+    -- failure must reach the caller (whose protected cleanup reports
+    -- it and still returns the image borrows) instead of looking
+    -- like a clean close.
+    local failure = drainQuads(quads)
+    if failure ~= nil then
+      error(failure, 0)
     end
     return
   end

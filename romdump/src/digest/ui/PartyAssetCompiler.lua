@@ -1155,8 +1155,15 @@ local function _compile(romFs)
   end
   local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
   local boundRecords = {}
+  -- The opened party archive is the identity these groups actually
+  -- read from; a declaration naming any other archive fails before
+  -- its member ids are read, and deduplication keys the full source
+  -- reference (archive plus member) with its kind, so a colliding
+  -- member number in a different NARC is never the same source.
+  local partyArchivePath = assert(romFs:resolvedNarc(PartySources.archive.symbol), "party archive resolves").path
+  assert(type(partyArchivePath) == "string", "party archive resolves a path")
   local function bindOnce(ref, kind, decoded)
-    local key = kind .. ":" .. tostring(ref.memberId)
+    local key = kind .. ":" .. tostring(ref.archive.path) .. ":" .. tostring(ref.memberId)
     local existing = boundRecords[key]
     if existing ~= nil then
       executor:bind(ref, kind, existing --[[@as table<string, unknown>]])
@@ -1174,6 +1181,24 @@ local function _compile(romFs)
       cells = sources.cells,
       animation = sources.animation,
     }
+    for _, entry in ipairs({
+      { role = "character", ref = group.character },
+      { role = "palette", ref = group.palette },
+      { role = "cells", ref = group.cells },
+      { role = "animation", ref = group.animation },
+    }) do
+      local ref = entry.ref --[[@as table<string, unknown>]]
+      local declaredArchive = ref.archive --[[@as table<string, unknown>]]
+      if declaredArchive.path ~= partyArchivePath then
+        sourceError("declared party source does not match the opened party archive", {
+          family = family,
+          role = entry.role,
+          declaredPath = declaredArchive.path,
+          actualPath = partyArchivePath,
+          memberId = ref.memberId,
+        })
+      end
+    end
     local charData = decode(
       "decodeChar",
       readMember(archive, group.character.memberId --[[@as integer]], role .. "-char", dependencies),

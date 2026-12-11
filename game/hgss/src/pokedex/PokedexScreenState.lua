@@ -310,14 +310,8 @@ local function planView(self, specificView)
 end
 
 ---@param self PokedexScreenState
----@param specificView table<string, unknown>? projection to resolve, defaulting to the published one
----@param measurement table<string, unknown>? fresh host display facts; without them the plan is retained
----@return boolean ok true when the session plan matches the projection
----@return string? cause resolution failure attribution when ok is false
-local function resolvePlan(self, specificView, measurement)
-  if measurement == nil then
-    return true
-  end
+---@param measurement table<string, unknown> fresh host display facts
+local function noteMeasurement(self, measurement)
   self._compactMode = measurement.layout == "compact"
   if self._compactMode ~= true and type(measurement.width) == "number" then
     local classify = require("libs.ui.src.ApplicationLayout").classify
@@ -326,14 +320,10 @@ local function resolvePlan(self, specificView, measurement)
       self._compactMode = true
     end
   end
-  -- The session validates its candidate before publishing, so a failed
-  -- resolve keeps the previous plan: the caller decides whether the
-  -- retained plan stays coherent (published reflow) or the failed
-  -- candidate must surface (pending replacement).
-  local ok, cause = pcall(self._session.resolve, self._session, measurement, planView(self, specificView))
-  if not ok then
-    return false, tostring(cause)
-  end
+end
+
+---@param self PokedexScreenState
+local function noteAdoptedPlan(self)
   local planOk, currentPlan = pcall(self._session.plan, self._session)
   if planOk and type(currentPlan) == "table" and type(currentPlan.inputKey) == "string" then
     -- A geometry change drops the held host capture, and the session
@@ -343,7 +333,45 @@ local function resolvePlan(self, specificView, measurement)
     -- it. Eagerly clearing it would swallow the rollback.
     self._lastInputKey = currentPlan.inputKey
   end
+end
+
+---@param self PokedexScreenState
+---@param specificView table<string, unknown>? projection to resolve, defaulting to the published one
+---@param measurement table<string, unknown>? fresh host display facts; without them the plan is retained
+---@return boolean ok true when the session plan matches the projection
+---@return string? cause resolution failure attribution when ok is false
+local function resolvePlan(self, specificView, measurement)
+  if measurement == nil then
+    return true
+  end
+  noteMeasurement(self, measurement)
+  -- The session validates its candidate before publishing, so a failed
+  -- resolve keeps the previous plan: the caller decides whether the
+  -- retained plan stays coherent (published reflow) or the failed
+  -- candidate must surface (pending replacement).
+  local ok, cause = pcall(self._session.resolve, self._session, measurement, planView(self, specificView))
+  if not ok then
+    return false, tostring(cause)
+  end
+  noteAdoptedPlan(self)
   return true
+end
+
+-- Validates a candidate plan without publishing it, so the plan
+-- swap can share the synchronous update that installs the matching
+-- ready bundle: adoption runs only once that bundle is in hand.
+---@param self PokedexScreenState
+---@param specificView table<string, unknown>
+---@param measurement table<string, unknown>
+---@return boolean ok
+---@return (fun(): ApplicationPlan)|string adopt or failure cause
+local function preparePlan(self, specificView, measurement)
+  noteMeasurement(self, measurement)
+  local ok, cause, adopt = pcall(self._session.prepare, self._session, measurement, planView(self, specificView))
+  if not ok then
+    return false, tostring(cause)
+  end
+  return true, adopt
 end
 
 ---@param self PokedexScreenState
@@ -447,41 +475,81 @@ local function consumeBatch(self, mapped)
 end
 
 ---@param self PokedexScreenState
+---@param cause unknown preparation failure attribution
+local function failPreparation(self, cause)
+  if self._phase ~= "failed" then
+    self._phase = "failed"
+    self._preparationError = tostring(cause)
+  end
+end
+
+---@param self PokedexScreenState
 ---@param demand table<string, unknown> finite demand for the current projection
----@param measurement table<string, unknown>? fresh host display facts; without them the plan is retained
+---@param measurement table<string, unknown>? fresh host display facts; without them no adoption happens
 local function advanceLease(self, demand, measurement)
+  if measurement == nil then
+    -- Without display facts no candidate plan can be validated, so
+    -- resource adoption defers entirely: the presented generation
+    -- (view, assets, and plan as one triplet) stays coherent while a
+    -- first open simply remains preparing until facts exist. The
+    -- lease is not even polled, so it cannot commit and retire the
+    -- generation on display underneath a stale plan.
+    return
+  end
+  -- The visible generation is a triplet: the browser plan derives
+  -- from measurement, projected view, and compact state alone, never
+  -- from prepared GPU assets, so validate the candidate plan before
+  -- the resource layer can commit. A rejected plan fails over the
+  -- still-coherent presented generation without committing the
+  -- candidate; adoption below runs the already validated closure.
+  local planOk, adoptOrCause = preparePlan(self, self._view, measurement)
+  if not planOk then
+    failPreparation(self, adoptOrCause)
+    return
+  end
+  local adopt = adoptOrCause --[[@as fun(): ApplicationPlan]]
   local outcome = self._lease:prepare(demand)
   assert(type(outcome) == "table" and type(outcome.kind) == "string", "leases answer pending, ready, or failed")
   if outcome.kind == "ready" then
     if outcome.key == demand.key then
-      -- A matching generation commits view, key, and bundle together
-      -- only after its own plan validates against the same display
-      -- facts: the commit and the plan swap share one synchronous
-      -- update, so no reader observes a mixed triplet. The same key
-      -- with refreshed presentation values simply refreshes the
-      -- presented projection without new acquisitions.
-      if measurement == nil then
+      -- The resource layer has committed this generation and retired
+      -- its predecessor. Adopt the prevalidated plan, then install
+      -- the matching view, key, and bundle synchronously so readers
+      -- only ever observe the whole new triplet. A retirement fault
+      -- surfaces over that coherent generation.
+      local adoptedOk, adoptErr = pcall(adopt)
+      if not adoptedOk then
+        -- The resource layer already committed, so the retired
+        -- predecessor must never be re-exposed under its old plan.
+        -- Install the live bundle but dispose the session: status
+        -- then publishes no drawable plan and the failed phase
+        -- terminates the screen instead of painting a mixed
+        -- generation.
+        self._assets = assert(outcome.assets, "ready outcomes carry their whole bundle")
+        self._readyKey = self._view.key
+        self._presentedView = self._view
+        pcall(self._session.dispose, self._session)
+        failPreparation(self, adoptErr)
         return
       end
-      local planOk, cause = resolvePlan(self, self._view, measurement)
-      if not planOk then
-        if self._phase ~= "failed" then
-          self._phase = "failed"
-          self._preparationError = tostring(cause)
-        end
-        return
-      end
+      noteAdoptedPlan(self)
       self._assets = assert(outcome.assets, "ready outcomes carry their whole bundle")
       self._readyKey = self._view.key
       self._presentedView = self._view
+      if outcome.retirementError ~= nil then
+        failPreparation(self, outcome.retirementError)
+      end
     end
+    -- A ready outcome for another key installs nothing: the
+    -- prevalidated adoption closure is discarded unadopted and the
+    -- presented triplet stays exactly as published.
   elseif outcome.kind == "failed" then
-    if self._phase ~= "failed" then
-      self._phase = "failed"
-      self._preparationError = tostring(outcome.error)
-    end
+    failPreparation(self, outcome.error)
   else
     assert(outcome.kind == "pending", "leases answer pending, ready, or failed")
+    -- Pending discards the prevalidated adoption unadopted: the
+    -- presented triplet stays coherent until a ready result pairs
+    -- with its own validated plan.
   end
 end
 
@@ -676,9 +744,11 @@ end
 -- The host-facing presentation snapshot: open lifetime, the detached
 -- browser projection paired with the committed bundle, the private
 -- compact record, the resolved plan, the terminal failure cause, and
--- the finite modal input profile. The exposed view and assets always
--- belong to one matching generation; while the first bundle is pending
--- the view stays live with no assets attached. Fresh tables per call.
+-- the finite modal input profile. The exposed view, assets, and plan
+-- always belong to one matching generation; while the first bundle is
+-- pending the view stays live with no assets attached, and a failed
+-- adoption that cannot be made drawable publishes no plan. Fresh
+-- tables per call.
 ---@return table<string, unknown>
 function PokedexScreenState:status()
   local status = {

@@ -278,7 +278,13 @@ local function prepareLease(owner, lease)
   }
   local retire = scope:adopt(candidate)
   lease._committed = committed
-  retire()
+  local retirementFailure = retire()
+  if retirementFailure ~= nil then
+    -- The committed bundle stands; the cleanup fault rides the ready
+    -- outcome so the screen can fail after publication instead of
+    -- treating the adopted generation as a rejected candidate.
+    return { kind = "ready", assets = committed, retirementError = retirementFailure }
+  end
   return { kind = "ready", assets = committed }
 end
 

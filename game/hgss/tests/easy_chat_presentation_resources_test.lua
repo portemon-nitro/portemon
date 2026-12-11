@@ -104,7 +104,7 @@ local function scriptedPool(behavior)
         return 32
       end,
     }
-    local handle = { _pool = pool, _released = false, path = record.path, image = image }
+    local handle = { _pool = pool, _released = false, path = record.path, image = image, width = 48, height = 32 }
     return handle
   end
   function pool:release(lease)
@@ -666,6 +666,50 @@ function T.tests.close_releases_renderer_and_prompt_quads_before_returning_scope
   for index, quad in ipairs(quads) do
     Assert.equal(quad.releaseCount, 1, "prompt quad " .. index .. " releases exactly once at close")
   end
+  owner:release()
+end
+
+-- A prompt quad release failure on ordinary close is not swallowed:
+-- it reaches the lease close as the reported cleanup failure, every
+-- remaining quad still drains, and the scope returns every image
+-- borrow exactly once afterwards.
+function T.tests.close_surfaces_a_prompt_quad_release_failure_and_still_returns_every_borrow()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new()
+  local quads = {}
+  local originalNewQuad = graphics.newQuad
+  graphics.newQuad = function(x, y, w, h, imgW, imgH)
+    local quad = originalNewQuad(x, y, w, h, imgW, imgH)
+    quad.releaseCount = 0
+    quad.release = function()
+      quad.releaseCount = quad.releaseCount + 1
+    end
+    quads[#quads + 1] = quad
+    return quad
+  end
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "ready", "the demand commits")
+  Assert.isTrue(#quads >= 1, "the prompt built its quad from the scope borrow")
+  -- The prompt builds before the renderer, so its quad is first: make
+  -- exactly that release throw after counting the attempt.
+  local promptQuad = quads[1]
+  promptQuad.release = function()
+    promptQuad.releaseCount = promptQuad.releaseCount + 1
+    error("injected prompt quad release failure", 0)
+  end
+  local failure = lease:release()
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("injected prompt quad release failure", 1, true) ~= nil,
+    "the lease close reports the prompt quad failure: " .. tostring(failure)
+  )
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "quad " .. index .. " releases exactly once despite the prompt failure")
+  end
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 3, "every image borrow still returns exactly once: two editor images plus the prompt atlas")
+  Assert.equal(counts.cancels, 0, "no borrow cancels on the failed close")
   owner:release()
 end
 

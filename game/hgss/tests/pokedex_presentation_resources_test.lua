@@ -3218,4 +3218,54 @@ function T.lease_close_surfaces_portrait_cleanup_failure_after_draining_the_rest
   Assert.isTrue(ownerOk, "owner close completes after the drained lease failure")
 end
 
+-- A retirement failure after adoption reports the committed
+-- replacement bundle with the cleanup fault attached: the old-only
+-- borrows still drain past the failing one, the new generation
+-- answers ready afterwards, and the failed borrow never retries.
+function T.post_adoption_retirement_failure_reports_the_committed_bundle()
+  local Owner = requirePresent("post-adoption retirement failure")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local eevee = portraitSpecimen("EEVEE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+    [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
+  }
+  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("retire-a", {
+    { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" },
+    { slot = "side", specimen = totodile, facing = "front", mode = "portrait" },
+  })
+  local readyA = pumpReady(lease, demandA)
+  local handleA = assert(readyA.assets.pictures.main.handle, "the first bundle carries its portrait")
+  state.failRelease[pageA] = true
+  local demandB = pictureDemand("retire-b", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } })
+  local readyB = pumpReady(lease, demandB)
+  Assert.isTrue(
+    type(readyB.retirementError) == "string" and readyB.retirementError:find("injected release failure", 1, true) ~= nil,
+    "the ready outcome carries the post-adoption cleanup fault"
+  )
+  Assert.isTrue(readyB.assets ~= readyA.assets, "the committed replacement is the new bundle")
+  Assert.isTrue(readyB.assets.pictures.main.handle ~= handleA, "the committed replacement carries its own portrait")
+  Assert.equal(tallyOf(state, "releases", pageB), 1, "retirement drains the other old-only borrow past the failure")
+  Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "the failing old-only borrow is attempted once")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "the failing borrow never settles in the pool")
+  Assert.equal(tallyOf(state, "releases", pageC), 0, "the committed replacement borrow stays live")
+  local repeated = lease:prepare(demandB)
+  Assert.equal(repeated.kind, "ready", "the committed replacement answers ready")
+  Assert.isTrue(repeated.assets == readyB.assets, "the repeated key returns the committed bundle")
+  Assert.isNil(repeated.retirementError, "the settled generation carries no stale cleanup fault")
+  state.failRelease[pageA] = false
+  lease:release()
+  Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "close never retries the settled retirement borrow")
+  Assert.equal(tallyOf(state, "releases", pageC), 1, "close returns the committed replacement borrow")
+  owner:release()
+end
+
 return { tests = T }

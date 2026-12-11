@@ -204,7 +204,11 @@ local function clipRecord(result, family, stem)
   local reverse = result.playMode == "reverse" or result.playMode == "reverse_loop"
   local directory = MartCache.assetDir()
   local frames, totalTicks = {}, 0
-  for position = #result.frames, 1, -1 do
+  local first, last, step = 1, #result.frames, 1
+  if reverse then
+    first, last, step = #result.frames, 1, -1
+  end
+  for position = first, last, step do
     local frame = result.frames[position]
     assert(type(frame) == "table", family .. " projection frame is malformed")
     assert(isInteger(frame.frameId) and frame.frameId >= 0, family .. " projection frame id is invalid")
@@ -227,13 +231,6 @@ local function clipRecord(result, family, stem)
     }
     totalTicks = totalTicks + frame.duration
   end
-  if not reverse then
-    local ordered = {}
-    for position = #frames, 1, -1 do
-      ordered[#ordered + 1] = frames[position]
-    end
-    frames = ordered
-  end
   return { playback = playback, frames = frames, totalTicks = totalTicks }
 end
 
@@ -254,9 +251,7 @@ function MartUiAssets.assemble(results)
     directory .. "/confirm.g4im",
     false
   )
-  local lowerBackgrounds = { quantity, confirm }
-  lowerBackgrounds.quantity = quantity
-  lowerBackgrounds.confirm = confirm
+  local lowerBackgrounds = { quantity = quantity, confirm = confirm }
 
   local focus = {
     item = imageRecord(

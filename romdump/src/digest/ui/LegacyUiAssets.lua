@@ -13,6 +13,7 @@ local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Narc = require("libs.nds.src.nitro.Narc")
 local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
+local UiAssets = require("romdump.src.build.recipes.UiAssets")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
 ---@class LegacyUiAssets
@@ -22,7 +23,7 @@ local charmap = require("romdump.src.catalog.hgss.charmap")
 ---@field private _assets table<string, string>
 ---@field private _bound table<string, table<string, unknown>>
 ---@field private _decoded table<string, table<string, unknown>>
----@field private _raw table<string, string>
+---@field private _cellMappings table<string, integer> compact decoded cell mapping by source key; raw member bytes are never retained
 ---@field private _archives table<string, Narc>
 local LegacyUiAssets = {}
 LegacyUiAssets.__index = LegacyUiAssets
@@ -34,14 +35,6 @@ local SOURCE_KINDS = {
   cells = "decodeCell",
   animation = "decodeAnimation",
   bank = false,
-}
-
-local OPERATIONS = {
-  ["nitro.g2d.screen"] = { "character", "palette", "screen" },
-  ["nitro.g2d.cell"] = { "character", "palette", "cells" },
-  ["nitro.g2d.animation"] = { "character", "palette", "cells", "animation" },
-  ["nitro.g2d.palette"] = { "palette" },
-  ["hgss.message_entries"] = { "bank" },
 }
 
 local PLAY_MODES = { forward = true, forward_loop = true, reverse = true, reverse_loop = true }
@@ -95,7 +88,7 @@ local function getDecoded(executor, descriptor, ref, kind)
   local key, path, memberId = sourceKey(ref, kind)
   local decoded = executor._decoded[key] or executor._bound[key]
   if decoded ~= nil then
-    return decoded, executor._raw[key]
+    return decoded
   end
 
   local archive = executor._archives[path]
@@ -151,8 +144,15 @@ local function getDecoded(executor, descriptor, ref, kind)
     decoded = UiAssetHelpers.decode(decoderName, memberBytes, kind, "ui-recipe", executor._sourceError)
   end
   executor._decoded[key] = decoded
-  executor._raw[key] = memberBytes
-  return decoded, memberBytes
+  if kind == "cells" then
+    -- Keep only the compact mapping integer, decoded once at read
+    -- time; unrelated raw member bytes are never retained.
+    local mapping = G2dDecoder.decodeCellMapping(memberBytes, { label = "ui-recipe:cells" })
+    if mapping ~= nil then
+      executor._cellMappings[key] = mapping
+    end
+  end
+  return decoded
 end
 
 local function resolveMapping(executor, descriptor, cellsRef, parameters)
@@ -160,23 +160,13 @@ local function resolveMapping(executor, descriptor, cellsRef, parameters)
     return parameters.mapping
   end
   local key, path, memberId = sourceKey(cellsRef, "cells")
-  local raw = executor._raw[key]
-  if raw == nil then
+  local mapping = executor._cellMappings[key]
+  if mapping == nil then
     fail(executor, "cell mapping must be declared when the cell source is predecoded", {
       role = "cells",
       source = descriptor.name,
       path = path,
       memberId = memberId,
-    })
-  end
-  local mapping, mappingErr = G2dDecoder.decodeCellMapping(assert(raw), { label = "ui-recipe:cells" })
-  if mapping == nil then
-    fail(executor, "cell mapping does not decode", {
-      role = "cells",
-      source = descriptor.name,
-      path = path,
-      memberId = memberId,
-      cause = mappingErr and mappingErr.code or nil,
     })
   end
   return assert(mapping)
@@ -490,64 +480,20 @@ local RUNNERS = {
   ["hgss.message_entries"] = runMessages,
 }
 
-local function assertDenseIds(value, field, descriptorName)
-  assert(type(value) == "table" and #value > 0, descriptorName .. " " .. field .. " must be a nonempty array")
-  local count = 0
-  for key in pairs(value) do
-    count = count + 1
-    assert(isInteger(key) and key >= 1 and key <= #value, descriptorName .. " " .. field .. " must be dense")
-  end
-  assert(count == #value, descriptorName .. " " .. field .. " must be dense")
-end
-
-local function validateCellOptions(executor, descriptor, parameters)
-  if
-    parameters.paletteOverride ~= nil and (not isInteger(parameters.paletteOverride) or parameters.paletteOverride < 0)
-  then
-    fail(executor, "palette override is invalid", { role = descriptor.name })
-  end
-  if
-    parameters.mapping ~= nil
-    and (not isInteger(parameters.mapping) or parameters.mapping < 0 or parameters.mapping > 3)
-  then
-    fail(executor, "mapping is outside 0..3", { role = descriptor.name, mapping = parameters.mapping })
-  end
-  if
-    parameters.emptyCell ~= nil
-    and parameters.emptyCell ~= "error"
-    and parameters.emptyCell ~= "transparent_pixel"
-  then
-    fail(executor, "empty-cell policy is unsupported", { role = descriptor.name, emptyCell = parameters.emptyCell })
-  end
-end
-
-local function validateOutputPath(executor, descriptor, path, seenPaths)
-  assert(type(path) == "string" and #path > 0, descriptor.name .. " output path must be a nonempty string")
-  assert(not path:find("\\", 1, true), descriptor.name .. " output path must use forward slashes")
-  local segments = {}
-  for segment in path:gmatch("[^/]+") do
-    assert(
-      segment ~= "." and segment ~= "..",
-      descriptor.name .. " output path must not traverse or reference dot segments"
-    )
-    segments[#segments + 1] = segment
-  end
-  assert(
-    #segments > 0 and table.concat(segments, "/") == path,
-    descriptor.name .. " output path must be a normalized relative path"
-  )
-  if seenPaths[path] ~= nil then
-    fail(executor, "declared output paths collide", { role = descriptor.name, path = path })
-  end
-  seenPaths[path] = descriptor.name
-  if executor._assets[path] ~= nil then
-    fail(executor, "output path is already present in the job bundle", { role = descriptor.name, path = path })
-  end
-end
-
--- Validates the whole frozen list before any source is read or byte is
--- written, so a colliding declaration cannot publish a partial bundle.
-local function validateDescriptors(executor, descriptors)
+-- Admission for one descriptor list. The permanent UiAssets validator
+-- owns the closed shape, so raw or mutated descriptors are held to
+-- exactly the contract every constructor enforces instead of being
+-- silently narrowed by a second validator here. This adapter adds
+-- only the execution-time checks a declaration cannot know:
+-- duplicate family names and output collisions against the list and
+-- the caller's job bundle. Literal paths and known-frame id bindings
+-- collide here, before any source is read; bindings whose frame
+-- count only the source determines keep the signature check here and
+-- the final concrete collision at write time.
+---@param executor LegacyUiAssets
+---@param descriptors table<string, unknown>[]
+---@return table<string, unknown>[] normalized admitted descriptors
+local function admitDescriptors(executor, descriptors)
   assert(type(descriptors) == "table", "legacy execution requires a descriptor list")
   local count = 0
   for key in pairs(descriptors) do
@@ -556,114 +502,50 @@ local function validateDescriptors(executor, descriptors)
   end
   assert(count == #descriptors, "descriptor list must be dense")
 
-  local seenNames, seenPaths, seenBindings = {}, {}, {}
-  for _, descriptor in ipairs(descriptors) do
-    assert(type(descriptor) == "table", "each descriptor must be a table")
-    assert(type(descriptor.name) == "string" and #descriptor.name > 0, "each descriptor needs a family name")
-    local requiredRoles = OPERATIONS[descriptor.operation]
-    if requiredRoles == nil then
-      fail(executor, "operation is outside the closed vocabulary", {
-        role = descriptor.name,
-        operation = descriptor.operation,
-      })
+  local admitted, seenNames, seenPaths, seenBindings = {}, {}, {}, {}
+  local function claimPath(descriptor, path)
+    if seenPaths[path] ~= nil then
+      fail(executor, "declared output paths collide", { role = descriptor.name, path = path })
     end
-    requiredRoles = assert(requiredRoles)
-    assert(descriptor.size == "normal", descriptor.name .. " size must be normal")
-    assert(type(descriptor.sources) == "table", descriptor.name .. " sources must be a table")
-    assert(type(descriptor.parameters) == "table", descriptor.name .. " parameters must be a table")
-    assert(type(descriptor.outputs) == "table", descriptor.name .. " outputs must be a table")
-    if seenNames[descriptor.name] ~= nil then
-      fail(executor, "duplicate family name in one declaration list", { role = descriptor.name })
-    end
-    seenNames[descriptor.name] = true
-
-    local allowed = {}
-    for _, role in ipairs(requiredRoles) do
-      allowed[role] = true
-      assert(descriptor.sources[role] ~= nil, descriptor.name .. " is missing source role " .. role)
-      refParts(descriptor.sources[role], role)
-    end
-    for role in pairs(descriptor.sources) do
-      assert(allowed[role] == true, descriptor.name .. " carries unknown source role " .. tostring(role))
-    end
-
-    local parameters = descriptor.parameters
-    if descriptor.operation == "nitro.g2d.screen" then
-      assert(type(parameters.transparentZero) == "boolean", descriptor.name .. " transparentZero must be a boolean")
-      assert(type(parameters.backdrop) == "boolean", descriptor.name .. " backdrop must be a boolean")
-      assert(
-        type(descriptor.outputs.image) == "table" and descriptor.outputs.image.kind == "file",
-        descriptor.name .. " screen output must be a file binding"
-      )
-      validateOutputPath(executor, descriptor, descriptor.outputs.image.path, seenPaths)
-    elseif descriptor.operation == "nitro.g2d.cell" then
-      assert(isInteger(parameters.cellId) and parameters.cellId >= 0, descriptor.name .. " cellId must be zero-based")
-      validateCellOptions(executor, descriptor, parameters)
-      assert(
-        type(descriptor.outputs.image) == "table" and descriptor.outputs.image.kind == "file",
-        descriptor.name .. " cell output must be a file binding"
-      )
-      validateOutputPath(executor, descriptor, descriptor.outputs.image.path, seenPaths)
-    elseif descriptor.operation == "nitro.g2d.animation" then
-      assert(
-        isInteger(parameters.sequenceId) and parameters.sequenceId >= 0,
-        descriptor.name .. " sequenceId must be zero-based"
-      )
-      if parameters.frameIds ~= nil then
-        assertDenseIds(parameters.frameIds, "frameIds", descriptor.name)
-        local seen = {}
-        for _, frameId in ipairs(parameters.frameIds) do
-          assert(isInteger(frameId) and frameId >= 0, descriptor.name .. " frameIds must be zero-based")
-          assert(seen[frameId] == nil, descriptor.name .. " frameIds must be distinct")
-          seen[frameId] = true
-        end
-      end
-      validateCellOptions(executor, descriptor, parameters)
-      local binding = descriptor.outputs.frames
-      assert(
-        type(binding) == "table" and binding.kind == "id",
-        descriptor.name .. " frame output must be an id binding"
-      )
-      assert(
-        type(binding.directory) == "string" and #binding.directory > 0,
-        descriptor.name .. " frame directory is missing"
-      )
-      assert(type(binding.prefix) == "string", descriptor.name .. " frame prefix is missing")
-      assert(type(binding.suffix) == "string", descriptor.name .. " frame suffix is missing")
-      assert(isInteger(binding.minDigits) and binding.minDigits >= 0, descriptor.name .. " frame minDigits is invalid")
-      local bindingKey = binding.directory
-        .. "\n"
-        .. binding.prefix
-        .. "\n"
-        .. binding.suffix
-        .. "\n"
-        .. binding.minDigits
-      if seenBindings[bindingKey] ~= nil then
-        fail(executor, "declared frame bindings collide", { role = descriptor.name })
-      end
-      seenBindings[bindingKey] = descriptor.name
-    elseif descriptor.operation == "nitro.g2d.palette" then
-      assertDenseIds(parameters.entries, "entries", descriptor.name)
-      for _, entry in ipairs(parameters.entries) do
-        assert(type(entry) == "table", descriptor.name .. " palette entry must be a table")
-        assert(isInteger(entry.bank) and entry.bank >= 0, descriptor.name .. " palette bank must be zero-based")
-        assert(
-          isInteger(entry.index) and entry.index >= 0 and entry.index <= 15,
-          descriptor.name .. " palette index must be within one bank"
-        )
-      end
-      assert(next(descriptor.outputs) == nil, descriptor.name .. " palette selection is metadata-only")
-    elseif descriptor.operation == "hgss.message_entries" then
-      assertDenseIds(parameters.messageIds, "messageIds", descriptor.name)
-      local seen = {}
-      for _, messageId in ipairs(parameters.messageIds) do
-        assert(isInteger(messageId) and messageId >= 0, descriptor.name .. " messageIds must be zero-based")
-        assert(seen[messageId] == nil, descriptor.name .. " messageIds must be distinct")
-        seen[messageId] = true
-      end
-      assert(next(descriptor.outputs) == nil, descriptor.name .. " message selection is metadata-only")
+    seenPaths[path] = descriptor.name
+    if executor._assets[path] ~= nil then
+      fail(executor, "output path is already present in the job bundle", { role = descriptor.name, path = path })
     end
   end
+  for index, descriptor in ipairs(descriptors) do
+    local valid = UiAssets.validateDescriptor(descriptor --[[@as table<string, unknown>]])
+    admitted[index] = valid
+    local name = valid.name --[[@as string]]
+    if seenNames[name] ~= nil then
+      fail(executor, "duplicate family name in one declaration list", { role = name })
+    end
+    seenNames[name] = true
+    local outputs = valid.outputs --[[@as table<string, unknown>]]
+    local image = outputs.image --[[@as table<string, unknown>?]]
+    if image ~= nil then
+      claimPath(valid, image.path --[[@as string]])
+    end
+    local frames = outputs.frames --[[@as table<string, unknown>?]]
+    if frames ~= nil then
+      local directory = frames.directory --[[@as string]]
+      local prefix = frames.prefix --[[@as string]]
+      local suffix = frames.suffix --[[@as string]]
+      local minDigits = frames.minDigits --[[@as integer]]
+      local bindingKey = directory .. "\n" .. prefix .. "\n" .. suffix .. "\n" .. minDigits
+      if seenBindings[bindingKey] ~= nil then
+        fail(executor, "declared frame bindings collide", { role = name })
+      end
+      seenBindings[bindingKey] = name
+      local parameters = valid.parameters --[[@as table<string, unknown>]]
+      local frameIds = parameters.frameIds --[[@as integer[]?]]
+      if frameIds ~= nil then
+        for _, frameId in ipairs(frameIds) do
+          claimPath(valid, framePath(frames, frameId))
+        end
+      end
+    end
+  end
+  return admitted
 end
 
 ---@param romFs RomFs borrowed source reader for this invocation only
@@ -683,13 +565,15 @@ function LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
     _assets = assets,
     _bound = {},
     _decoded = {},
-    _raw = {},
+    _cellMappings = {},
     _archives = {},
   }, LegacyUiAssets)
 end
 
 -- Borrows one already-decoded source record from the enclosing compiler so
 -- the witness path keeps its current read and provenance order exactly.
+-- Transitional only: permanent recipes and new screens use the default
+-- reader above and never bind records by hand.
 ---@param ref table<string, unknown> frozen source reference from a declaration
 ---@param kind string closed source kind: character, palette, screen, cells, animation, or bank
 ---@param decoded table<string, unknown> decoded record owned by the caller
@@ -705,9 +589,9 @@ end
 ---@param descriptors table<string, unknown>[] dense frozen declaration list
 ---@return table<string, unknown> compact results keyed by family name
 function LegacyUiAssets:run(descriptors)
-  validateDescriptors(self, descriptors)
+  local admitted = admitDescriptors(self, descriptors)
   local results = {}
-  for _, descriptor in ipairs(descriptors) do
+  for _, descriptor in ipairs(admitted) do
     local runner = RUNNERS[descriptor.operation]
     assert(runner ~= nil, "operation is outside the closed vocabulary")
     results[descriptor.name] = runner(self, descriptor)
