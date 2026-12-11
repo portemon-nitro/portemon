@@ -224,4 +224,151 @@ function T.release_is_idempotent_and_draw_after_release_is_a_noop()
   Assert.equal(#lg.draws, 0, "a released renderer draws nothing")
 end
 
+-- Prepared-prompt helpers: a borrowed lease-shaped handle over a stub image
+-- (the pool fake's lease surface) and a graphics namespace whose quads
+-- record their own release, so quad ownership is observable exactly.
+local function preparedLease(width, height)
+  local image = {
+    released = false,
+    releaseCount = 0,
+    setFilter = function() end,
+    setWrap = function() end,
+    getWidth = function()
+      return width
+    end,
+    getHeight = function()
+      return height
+    end,
+    getDimensions = function()
+      return width, height
+    end,
+  }
+  image.release = function()
+    image.released = true
+    image.releaseCount = image.releaseCount + 1
+  end
+  return { image = image, kind = "rgba8", width = width, height = height, _released = false }
+end
+
+---@return table graphics double
+---@return table[] quads every quad the factory created, in creation order
+local function trackingGraphics(failOnQuadCall)
+  local lg = fakeGraphics()
+  local created = {}
+  local originalNewQuad = lg.newQuad
+  local calls = 0
+  lg.newQuad = function(x, y, w, h, imgW, imgH)
+    calls = calls + 1
+    if failOnQuadCall ~= nil and calls == failOnQuadCall then
+      error("injected prepared quad failure", 0)
+    end
+    local quad = originalNewQuad(x, y, w, h, imgW, imgH)
+    quad.releaseCount = 0
+    quad.release = function()
+      quad.releaseCount = quad.releaseCount + 1
+    end
+    created[#created + 1] = quad
+    return quad
+  end
+  return lg, created
+end
+
+local function preparedFactory()
+  Assert.isTrue(
+    type(PromptRenderer.newPrepared) == "function",
+    "the prompt renderer must offer a prepared constructor for already-borrowed atlas handles"
+  )
+  return PromptRenderer.newPrepared
+end
+
+-- The prepared factory borrows handles the caller already owns: it needs no
+-- cache or pool, builds each state quad once, draws every state through the
+-- borrowed lease, and releases only its own quads.
+function T.prepared_factory_draws_every_state_from_borrowed_handles_and_releases_only_its_quads()
+  local newPrepared = preparedFactory()
+  local lease = preparedLease(192, 32)
+  local lg, quads = trackingGraphics()
+  local renderer = newPrepared({
+    manifest = sharedAtlasManifest(),
+    graphics = lg,
+    images = { [SHARED_ATLAS_PATH] = lease },
+  })
+  Assert.equal(#quads, 4, "the four prompt states build one quad each")
+  Assert.equal(#lg.images, 0, "the prepared factory creates no image")
+
+  renderer:draw(statusAt(200, 48, "yes", true))
+  renderer:draw(statusAt(200, 48, "no", true))
+  renderer:draw(statusAt(200, 48, "yes", false))
+  Assert.equal(#lg.draws, 6, "every selection and highlight state draws both rows")
+  Assert.equal(lg.draws[1].quad.x, 48, "highlighted YES samples the selected rect")
+  Assert.equal(lg.draws[2].quad.x, 96, "highlighted YES samples the NO normal rect")
+  Assert.equal(lg.draws[3].quad.x, 0, "highlighted NO samples the YES normal rect")
+  Assert.equal(lg.draws[4].quad.x, 144, "highlighted NO samples the NO selected rect")
+  Assert.isTrue(lg.draws[1].image == lease.image, "rows paint the borrowed lease image")
+  Assert.equal(#quads, 4, "drawing builds no further quad")
+
+  renderer:release()
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "prepared quad " .. index .. " releases exactly once")
+  end
+  Assert.equal(lease.image.releaseCount, 0, "release never returns the caller's borrowed lease")
+  Assert.isFalse(lease._released, "the borrowed lease stays live for its owner")
+  renderer:release()
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "repeated release never re-releases prepared quad " .. index)
+  end
+  renderer:draw(statusAt(200, 48, "yes", true))
+  Assert.equal(#lg.draws, 6, "a released prepared prompt draws nothing")
+end
+
+-- A quad failure mid-construction releases every quad already built and
+-- never touches the borrowed handles, so the caller can discard its scope
+-- candidate and keep its committed bundle pinned.
+function T.prepared_factory_failure_releases_constructed_quads_without_touching_borrows()
+  local newPrepared = preparedFactory()
+  local leases = {}
+  local images = {}
+  for _, path in ipairs({
+    FieldUiFixture.PROMPT_YES_NORMAL_PATH,
+    FieldUiFixture.PROMPT_YES_SELECTED_PATH,
+    FieldUiFixture.PROMPT_NO_NORMAL_PATH,
+    FieldUiFixture.PROMPT_NO_SELECTED_PATH,
+  }) do
+    leases[path] = preparedLease(48, 32)
+    images[path] = leases[path]
+  end
+  local lg, quads = trackingGraphics(2)
+  local err = Assert.throws(function()
+    newPrepared({ manifest = manifest(), graphics = lg, images = images })
+  end)
+  Assert.isTrue(
+    tostring(err):find("injected prepared quad failure", 1, true) ~= nil,
+    "the quad failure propagates: " .. tostring(err)
+  )
+  Assert.equal(#quads, 1, "only the quad before the failure was constructed")
+  Assert.equal(quads[1].releaseCount, 1, "the constructed quad releases during constructor unwind")
+  for path, lease in pairs(leases) do
+    Assert.equal(lease.image.releaseCount, 0, "constructor failure never releases the borrow at " .. path)
+  end
+end
+
+-- A lease too small for the atlas rects fails construction (releasing any
+-- quad already built) instead of sampling outside the borrowed image.
+function T.prepared_factory_rejects_rects_past_the_lease_bounds()
+  local newPrepared = preparedFactory()
+  local lease = preparedLease(64, 32)
+  local lg, quads = trackingGraphics()
+  Assert.throws(function()
+    newPrepared({
+      manifest = sharedAtlasManifest(),
+      graphics = lg,
+      images = { [SHARED_ATLAS_PATH] = lease },
+    })
+  end, "rects past the borrowed lease bounds fail construction")
+  for index, quad in ipairs(quads) do
+    Assert.equal(quad.releaseCount, 1, "quad " .. index .. " built before the bounds failure releases")
+  end
+  Assert.equal(lease.image.releaseCount, 0, "a bounds failure never releases the caller's borrow")
+end
+
 return { tests = T }

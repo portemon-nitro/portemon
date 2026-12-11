@@ -12,6 +12,8 @@ local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
 local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuVisual = require("libs.assets.src.MenuVisual")
+local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
@@ -28,6 +30,8 @@ local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
 ---@field _pool table<string, unknown>? the borrowed shared image owner; nil keeps eager construction
 ---@field _leases table<integer, table<string, unknown>>? installed chrome leases returned on release
 ---@field _handles table<string, table<string, unknown>>? installed chrome leases by image key behind sampler draws
+---@field _clips table<table<string, unknown>, MenuVisualPreparedClip> prepared clips keyed by borrowed manifest sequence
+---@field _contextVisuals table<string, MenuVisualRecord> canonical full-image visuals by context frame path
 local PartyScreenRenderer = {}
 PartyScreenRenderer.__index = PartyScreenRenderer
 
@@ -119,6 +123,73 @@ local function manifestSection(manifest, section)
   return value
 end
 
+---@param lease table<string, unknown>?
+---@return integer? width
+---@return integer? height
+local function leaseDimensions(lease)
+  if lease == nil then
+    return nil, nil
+  end
+  local image = lease.image --[[@as table<string, unknown>?]]
+  local width = lease.width
+  local height = lease.height
+  if type(width) ~= "number" and image ~= nil and type(image.getWidth) == "function" then
+    width = image.getWidth(image)
+  end
+  if type(height) ~= "number" and image ~= nil and type(image.getHeight) == "function" then
+    height = image.getHeight(image)
+  end
+  if
+    type(width) == "number"
+    and width % 1 == 0
+    and width >= 1
+    and type(height) == "number"
+    and height % 1 == 0
+    and height >= 1
+  then
+    return width, --[[@as integer]]
+      height --[[@as integer]]
+  end
+  return nil, nil
+end
+
+-- Converts one normalized party sequence into a prepared canonical
+-- clip once, at preparation: static playback is a one-frame once clip,
+-- loop and once keep the manifest's one-based loop start, and a frame
+-- without an authored offset rides the zero origin. Direction stays
+-- forward, preserving the renderer's established normalized playback.
+---@param sequence table<string, unknown>
+---@return MenuVisualPreparedClip
+local function preparePartyClip(sequence)
+  local frames = assert(sequence.frames, "party sequences carry frames")
+  local playback = assert(sequence.playback, "party sequences carry playback")
+  local prepared = {}
+  for index, frame in ipairs(frames) do
+    local offset = frame.offset or ZERO_OFFSET
+    prepared[index] = {
+      visual = MenuVisual.visual({
+        image = assert(frame.image, "party frames carry image paths"),
+        width = frame.width,
+        height = frame.height,
+        offsetX = offset.x,
+        offsetY = offset.y,
+      }),
+      durationTicks = frame.durationTicks,
+    }
+  end
+  if playback == "static" then
+    assert(#frames == 1, "static party sequences carry one frame")
+    return MenuVisual.prepareClip({ frames = prepared, direction = "forward", playback = "once", loopFrom = 1 })
+  end
+  assert(playback == "loop" or playback == "once", "party sequences play static, loop, or once")
+  return MenuVisual.prepareClip({
+    frames = prepared,
+    direction = "forward",
+    playback = playback,
+    loopFrom = assert(sequence.loopFrom, "party sequences carry a loop frame"),
+  })
+end
+
 ---@param opts { cacheFs: CacheFs, manifest: table<string, unknown>, uiManifest: table<string, unknown>?, text: table<string, unknown>, window: table<string, unknown>?, frameIndex: integer?, graphics?: love.graphics, imagePool?: table<string, unknown> }
 ---@return PartyScreenRenderer
 function PartyScreenRenderer.new(opts)
@@ -158,6 +229,8 @@ function PartyScreenRenderer.new(opts)
     _frameIndex = opts.frameIndex,
     _pool = opts.imagePool,
     _leases = opts.imagePool ~= nil and {} or nil,
+    _clips = {},
+    _contextVisuals = {},
   }, PartyScreenRenderer)
   local ok, err = pcall(function()
     renderer._contextText =
@@ -235,6 +308,7 @@ function PartyScreenRenderer:_acquire(cacheFs, manifest, uiManifest)
       for _, frame in ipairs(frames) do
         acquire(assert(frame.image, "party frames carry image paths"))
       end
+      self._clips[sequence] = preparePartyClip(sequence)
     end
   end
   acquireSequence("balls")
@@ -249,7 +323,16 @@ function PartyScreenRenderer:_acquire(cacheFs, manifest, uiManifest)
     local group = assert(contextFrames[shape], "context menus carry the " .. shape .. " frame")
     for _, state in ipairs({ "raised", "selected", "pressed" }) do
       local visual = assert(group[state], "context " .. shape .. " frames carry " .. state)
-      acquire(assert(visual.image, "context frames carry image paths"))
+      local path = assert(visual.image, "context frames carry image paths")
+      acquire(path)
+      if self._contextVisuals[path] == nil then
+        local handles = self._handles
+        local width, height = leaseDimensions(handles ~= nil and handles["asset:" .. path] or nil)
+        if width ~= nil and height ~= nil then
+          self._contextVisuals[path] =
+            MenuVisual.visual({ image = path, width = width, height = height, offsetX = 0, offsetY = 0 })
+        end
+      end
     end
   end
   local status = assert(visuals.status, "the party manifest carries status visuals")
@@ -319,70 +402,12 @@ end
 
 ---@param sequence table<string, unknown>
 ---@param tick integer
----@return table<string, unknown>
-local function frameAt(sequence, tick)
-  assert(type(tick) == "number" and tick % 1 == 0 and tick >= 0, "party animation tick is non-negative")
-  local frames = assert(sequence.frames, "party sequences carry frames")
-  local playback = assert(sequence.playback, "party sequences carry playback")
-  if playback == "static" then
-    return assert(frames[1], "static party sequences carry a frame")
-  end
-  local loopFrom = assert(sequence.loopFrom, "party sequences carry a loop frame")
-  local start = 1
-  if playback == "loop" then
-    local prefixDuration = 0
-    for index = 1, loopFrom - 1 do
-      prefixDuration = prefixDuration + assert(frames[index].durationTicks, "party frames carry duration")
-    end
-    if tick < prefixDuration then
-      local elapsed = tick
-      for index = 1, loopFrom - 1 do
-        local frame = frames[index]
-        local duration = assert(frame.durationTicks, "party frames carry duration")
-        if elapsed < duration then
-          return frame
-        end
-        elapsed = elapsed - duration
-      end
-    end
-    tick = (tick - prefixDuration)
-      % (function()
-        local duration = 0
-        for index = loopFrom, #frames do
-          duration = duration + assert(frames[index].durationTicks, "party frames carry duration")
-        end
-        return duration
-      end)()
-    start = loopFrom
-  end
-  local elapsed = tick
-  for index = start, #frames do
-    local frame = frames[index]
-    local duration = assert(frame.durationTicks, "party frames carry duration")
-    if elapsed < duration then
-      return frame
-    end
-    elapsed = elapsed - duration
-  end
-  if playback == "once" then
-    return frames[#frames]
-  end
-  error("party animation sequence has no frame at tick", 0)
-end
-
----@param sequence table<string, unknown>
----@param tick integer
 ---@param anchor { x: number, y: number }
 function PartyScreenRenderer:_drawSequence(sequence, tick, anchor)
-  local frame = frameAt(sequence, tick)
-  local offset = frame.offset or ZERO_OFFSET
+  local clip = assert(self._clips[sequence], "party sequence resolves its prepared clip")
+  local visual = MenuVisual.sample(clip, tick)
   setColor(self._graphics, WHITE)
-  self:_drawKeyed(
-    "asset:" .. assert(frame.image, "party frames carry image paths"),
-    nil,
-    anchor.x + assert(offset.x, "party frame offset carries x"),
-    anchor.y + assert(offset.y, "party frame offset carries y")
-  )
+  self:_drawKeyed("asset:" .. visual.image, nil, anchor.x + visual.offsetX, anchor.y + visual.offsetY)
 end
 
 -- Releases every owned image exactly once; draw-after-release is a no-op
@@ -399,6 +424,8 @@ function PartyScreenRenderer:release()
   local images = self._images
   self._images = {}
   self._handles = {}
+  self._clips = {}
+  self._contextVisuals = {}
   if pool ~= nil then
     for _, lease in ipairs(leases or {}) do
       pool:release(lease)
@@ -901,7 +928,15 @@ function PartyScreenRenderer:_drawMenu(layout)
     assert(type(visual) == "table", "context frames carry image paths")
     local frame = visual --[[@as table<string, unknown>]]
     setColor(graphics, WHITE)
-    self:_drawKeyed("asset:" .. assert(frame.image, "context frames carry image paths"), nil, anchor.x, anchor.y)
+    local path = assert(frame.image, "context frames carry image paths")
+    local canonical = self._contextVisuals[path]
+    local handles = self._handles
+    local handle = handles ~= nil and handles["asset:" .. path] or nil
+    if canonical ~= nil and handle ~= nil then
+      PreparedMenuVisual.draw(graphics, canonical, handle, anchor)
+      return
+    end
+    self:_drawKeyed("asset:" .. path, nil, anchor.x, anchor.y)
   end
   local function textSurface(value, role, placement)
     assert(type(value) == "string", "menu labels render as text")

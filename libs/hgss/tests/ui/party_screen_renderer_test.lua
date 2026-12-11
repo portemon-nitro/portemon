@@ -567,6 +567,96 @@ function T.source_frames_without_offsets_draw_at_their_anchor()
   Assert.deepEqual({ ballDraw.x, ballDraw.y }, { 16, 14 }, "an omitted zero offset uses the sprite anchor")
 end
 
+-- The normalized party loop keeps its whole first pass and then repeats
+-- only the suffix from loopFrom, at the cursor's own elapsed tick: uneven
+-- durations 2/3/5 with loopFrom 2 enter frame 2 at tick 2, frame 3 at
+-- tick 5, and re-enter the suffix (never frame 1) from tick 10 onward.
+function T.cursor_loop_repeats_only_its_suffix_after_the_first_pass()
+  local function cursorManifest(playback)
+    local current = v5Manifest()
+    local frames = {}
+    for index, duration in ipairs({ 2, 3, 5 }) do
+      local frame = frameRef("assets/generated/party/cursor-loop-" .. index .. ".g4im", 128, 48)
+      frame.durationTicks = duration
+      frame.offset = { x = index, y = 0 }
+      frames[index] = frame
+    end
+    current.visuals.cursor.sequences[1] = { frames = frames, loopFrom = 2, playback = playback }
+    return current
+  end
+
+  local graphics = fakeGraphics()
+  local manifest = cursorManifest("loop")
+  local renderer = newRenderer(graphics, stubText({}), manifest)
+  local frameByImage = {}
+  for index, frame in ipairs(manifest.visuals.cursor.sequences[1].frames) do
+    frameByImage[renderer._images["asset:" .. frame.image]] = index
+  end
+  local anchor = manifest.navigation.dpad.default[1]
+  local expected = {
+    { 0, 1 },
+    { 1, 1 },
+    { 2, 2 },
+    { 4, 2 },
+    { 5, 3 },
+    { 9, 3 },
+    { 10, 2 },
+    { 12, 2 },
+    { 13, 3 },
+    { 17, 3 },
+    { 18, 2 },
+  }
+  for _, case in ipairs(expected) do
+    local tick, frameIndex = case[1], case[2]
+    local firstDraw = #graphics.draws
+    local status = presentation({
+      cursorNode = 0,
+      anim = {
+        tick = tick,
+        sequences = { 1, 1, 1, 1, 1, 1 },
+        sequenceTicks = { tick, 0, 0, 0, 0, 0 },
+        panelSlide = 0,
+      },
+    })
+    renderer:draw(status, PartyScreenLayout.resolve({ manifest = manifest, cancellable = true }), icons())
+    local cursorDraw = nil
+    for index = firstDraw + 1, #graphics.draws do
+      local draw = graphics.draws[index]
+      if frameByImage[draw.image] ~= nil then
+        Assert.isNil(cursorDraw, "the cursor draws exactly once per frame")
+        cursorDraw = draw
+      end
+    end
+    Assert.notNil(cursorDraw, "the cursor draws at tick " .. tick)
+    assert(cursorDraw ~= nil, "cursor draw asserted")
+    Assert.equal(frameByImage[cursorDraw.image], frameIndex, "tick " .. tick .. " resolves cursor frame " .. frameIndex)
+    Assert.deepEqual(
+      { cursorDraw.x, cursorDraw.y },
+      { anchor.left + frameIndex, anchor.top },
+      "cursor frame " .. frameIndex .. " keeps its signed offset at tick " .. tick
+    )
+  end
+
+  -- One-shot playback of the same uneven sequence clamps on its terminal
+  -- frame instead of wrapping into the suffix.
+  local onceGraphics = fakeGraphics()
+  local onceManifest = cursorManifest("once")
+  local onceRenderer = newRenderer(onceGraphics, stubText({}), onceManifest)
+  local onceStatus = presentation({
+    cursorNode = 0,
+    anim = { tick = 9999, sequences = { 1, 1, 1, 1, 1, 1 }, sequenceTicks = { 9999, 0, 0, 0, 0, 0 }, panelSlide = 0 },
+  })
+  onceRenderer:draw(onceStatus, PartyScreenLayout.resolve({ manifest = onceManifest, cancellable = true }), icons())
+  local terminal = onceManifest.visuals.cursor.sequences[1].frames[3]
+  local terminalDraw = nil
+  for _, draw in ipairs(onceGraphics.draws) do
+    if draw.image == onceRenderer._images["asset:" .. terminal.image] then
+      terminalDraw = draw
+    end
+  end
+  Assert.notNil(terminalDraw, "once playback clamps on the terminal cursor frame")
+end
+
 function T.browse_message_draws_compiled_template_inside_source_window()
   local graphics = fakeGraphics()
   local texts = {}
