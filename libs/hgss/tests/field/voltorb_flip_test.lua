@@ -411,6 +411,60 @@ local function settleExpect(session, roundId, prof, outcome, earned)
   return receipt
 end
 
+local function revealViewExpect(session, roundId, message)
+  Assert.isTrue(type(session.revealView) == "function", "the session exposes a terminal reveal view")
+  local ok, revealed = pcall(function()
+    return session:revealView(roundId)
+  end)
+  if not ok then
+    Assert.isTrue(false, message .. ": " .. tostring(revealed))
+  end
+  Assert.isTrue(type(revealed) == "table", message .. ": the terminal reveal publishes a view")
+  return revealed
+end
+
+local function revealRefusedExpect(session, roundId, message)
+  Assert.isTrue(type(session.revealView) == "function", "the session exposes a terminal reveal view")
+  local ok, result, reason = pcall(function()
+    return session:revealView(roundId)
+  end)
+  Assert.isTrue(ok, message .. ": the refusal is returned, not raised: " .. tostring(result))
+  Assert.isTrue(result == false, message)
+  Assert.isTrue(type(reason) == "string" and reason ~= "", message .. ": the refusal carries a reason")
+end
+
+local function assertRevealMatchesBoard(revealed, board, ordinary)
+  assertHints(revealed, board)
+  local ordinarySnap = snapshot(ordinary)
+  local revealedSnap = snapshot(revealed)
+  Assert.equal(revealedSnap.level, ordinarySnap.level, "the terminal reveal keeps the round level")
+  Assert.equal(revealedSnap.roundId, ordinarySnap.roundId, "the terminal reveal keeps the round identity")
+  Assert.equal(revealedSnap.state, ordinarySnap.state, "the terminal reveal keeps the round state")
+  Assert.equal(revealedSnap.payout, ordinarySnap.payout, "the terminal reveal keeps the pending payout")
+  for cardId = 0, 24 do
+    local revealedCard = revealedSnap.cards[cardId + 1]
+    local ordinaryCard = ordinarySnap.cards[cardId + 1]
+    Assert.equal(
+      revealedCard.face,
+      expectedFace(board[cardId + 1]),
+      "card " .. cardId .. " shows its board face in the terminal reveal"
+    )
+    Assert.equal(
+      revealedCard.flipped,
+      ordinaryCard.flipped,
+      "card " .. cardId .. " keeps its gameplay flipped history in the terminal reveal"
+    )
+    Assert.deepEqual(
+      revealedCard.memo,
+      ordinaryCard.memo,
+      "card " .. cardId .. " keeps its memo history in the terminal reveal"
+    )
+    if not ordinaryCard.flipped then
+      Assert.isNil(ordinaryCard.face, "the ordinary view still conceals card " .. cardId)
+    end
+  end
+end
+
 -- The source MT trace at a fixed seed selects the first level-one board on
 -- its first generation attempt, rejects that board at the free-multiplier
 -- threshold, and accepts the regenerated board: hints, revealed faces and
@@ -950,6 +1004,157 @@ function T.settled_coins_survive_canonical_validation_and_reopening_starts_clean
     Assert.deepEqual(memoList(card), {}, "a reopened session starts with no memo")
   end
   Assert.equal(prof.coins, 50000, "reopening pays nothing")
+end
+
+-- A terminal reveal publishes every board face as a detached snapshot:
+-- play conceals its faces, a quit/loss/win exposes all 25 without rewriting
+-- flipped or memo history, mutating a snapshot reaches neither the session
+-- nor settlement, and the same faces remain available after settling.
+function T.terminal_reveal_exposes_every_face_without_changing_play_history()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  Assert.equal(stream.count, 11, "one selection draw and ten placement draws open the round")
+  flipExpect(session, roundId, 0, BOARDS[0])
+  flipExpect(session, roundId, 2, BOARDS[0])
+  expectOk(function()
+    return session:toggleMemo(roundId, 1, "one")
+  end, "toggling a memo flag before the quit is accepted")
+  expectOk(function()
+    return session:toggleMemo(roundId, 8, "two")
+  end, "toggling a second memo flag before the quit is accepted")
+
+  local playingSnap = snapshot(getView(session))
+  revealRefusedExpect(session, roundId, "revealing the board during play is refused")
+  Assert.deepEqual(snapshot(getView(session)), playingSnap, "a refused reveal during play leaves the round unchanged")
+  Assert.equal(stream.count, 11, "a refused reveal during play draws nothing")
+
+  expectOk(function()
+    return session:quit(roundId, true)
+  end, "confirming the quit is accepted")
+  local quitSnap = snapshot(getView(session))
+  Assert.equal(quitSnap.state, "quit", "the confirmed quit ends the round as quit")
+  local first = revealViewExpect(session, roundId, "a quit round can be revealed")
+  assertRevealMatchesBoard(first, BOARDS[0], getView(session))
+  Assert.deepEqual(snapshot(getView(session)), quitSnap, "the terminal reveal does not rewrite gameplay history")
+
+  cardAt(first, 0).face = 99
+  cardAt(first, 1).flipped = true
+  cardAt(first, 1).memo.one = false
+  rowsOf(first)[1].points = 999
+  first.payout = 999
+  local second = revealViewExpect(session, roundId, "a quit round can be revealed twice")
+  Assert.isTrue(first ~= second, "repeated terminal reveals publish independent views")
+  Assert.isTrue(cardAt(first, 0) ~= cardAt(second, 0), "repeated terminal reveals publish independent cards")
+  assertRevealMatchesBoard(second, BOARDS[0], getView(session))
+  Assert.deepEqual(snapshot(getView(session)), quitSnap, "mutating a terminal reveal does not reach the session")
+  Assert.equal(stream.count, 11, "terminal reveals draw nothing")
+
+  local prof = profile(10)
+  local receipt = settleExpect(session, roundId, prof, "quit", 3)
+  Assert.equal(receipt.credited, 3, "the quit pays the earned payout despite the mutated reveal")
+  Assert.equal(prof.coins, 13, "the quit payout reaches the profile exactly once")
+  local settled = revealViewExpect(session, roundId, "a settled round remains revealable")
+  assertRevealMatchesBoard(settled, BOARDS[0], getView(session))
+  Assert.equal(stream.count, 11, "revealing a settled round draws nothing")
+
+  local loseStream = placementStream()
+  local loseSession = newSession(drawOf(loseStream))
+  local loseRound = startRound(loseSession, loseStream, 0)
+  flipExpect(loseSession, loseRound, 0, BOARDS[0])
+  expectOk(function()
+    return loseSession:toggleMemo(loseRound, 1, "one")
+  end, "toggling a memo flag before the loss is accepted")
+  flipExpect(loseSession, loseRound, 3, BOARDS[0])
+  Assert.equal(stateOf(getView(loseSession)), "lost", "the Voltorb ends the round as a loss")
+  local lost = revealViewExpect(loseSession, loseRound, "a lost round can be revealed")
+  assertRevealMatchesBoard(lost, BOARDS[0], getView(loseSession))
+  local loseProf = profile(40)
+  local loseReceipt = settleExpect(loseSession, loseRound, loseProf, "lost", 0)
+  Assert.equal(loseReceipt.credited, 0, "a revealed loss settled at zero credits nothing")
+  Assert.equal(loseProf.coins, 40, "a revealed loss leaves the wallet alone")
+  local lostSettled = revealViewExpect(loseSession, loseRound, "a settled loss remains revealable")
+  assertRevealMatchesBoard(lostSettled, BOARDS[0], getView(loseSession))
+  Assert.equal(loseStream.count, 11, "loss reveals and settlement draw nothing")
+
+  local winStream = placementStream()
+  local winSession = newSession(drawOf(winStream))
+  local winRound = startRound(winSession, winStream, 0)
+  playWin(winSession, winRound, BOARDS[0])
+  Assert.equal(stateOf(getView(winSession)), "won", "finding every multiplier wins the round")
+  local won = revealViewExpect(winSession, winRound, "a won round can be revealed")
+  assertRevealMatchesBoard(won, BOARDS[0], getView(winSession))
+  cardAt(won, 3).face = 99
+  local fullProf = profile(50000)
+  local fullReceipt = settleExpect(winSession, winRound, fullProf, "won", 24)
+  Assert.equal(fullReceipt.credited, 0, "a full wallet credits nothing for the won round")
+  Assert.equal(fullProf.coins, 50000, "a full wallet stays at the cap after the won round")
+  local wonSettled = revealViewExpect(winSession, winRound, "a settled win remains revealable")
+  assertRevealMatchesBoard(wonSettled, BOARDS[0], getView(winSession))
+  Assert.equal(winStream.count, 11, "win reveals and settlement draw nothing")
+
+  local emptyStream = placementStream()
+  local emptySession = newSession(drawOf(emptyStream))
+  local emptyRound = startRound(emptySession, emptyStream, 0)
+  expectOk(function()
+    return emptySession:quit(emptyRound, true)
+  end, "confirming an immediate quit is accepted")
+  local empty = revealViewExpect(emptySession, emptyRound, "an immediate quit can be revealed")
+  assertRevealMatchesBoard(empty, BOARDS[0], getView(emptySession))
+  local emptyProf = profile(40)
+  local emptyReceipt = settleExpect(emptySession, emptyRound, emptyProf, "quit", 0)
+  Assert.equal(emptyReceipt.credited, 0, "an immediate quit settled at zero credits nothing")
+  Assert.equal(emptyProf.coins, 40, "an immediate quit leaves the wallet alone")
+  local emptySettled = revealViewExpect(emptySession, emptyRound, "a settled immediate quit remains revealable")
+  assertRevealMatchesBoard(emptySettled, BOARDS[0], getView(emptySession))
+  Assert.equal(emptyStream.count, 11, "immediate-quit reveals and settlement draw nothing")
+end
+
+-- Terminal reveal is bound to the live round identity and lifecycle: idle,
+-- stale, in-play, invalid and closed refusals return a reason, draw
+-- nothing, and leave the current round exactly as it was.
+function T.terminal_reveal_refuses_idle_stale_invalid_and_closed_rounds()
+  local idleStream = placementStream()
+  local idleSession = newSession(drawOf(idleStream))
+  revealRefusedExpect(idleSession, 1, "revealing before any round is refused")
+  Assert.equal(idleStream.count, 0, "an idle reveal refusal draws nothing")
+
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  flipExpect(session, roundId, 0, BOARDS[0])
+  flipExpect(session, roundId, 2, BOARDS[0])
+  expectOk(function()
+    return session:toggleMemo(roundId, 1, "one")
+  end, "toggling a memo flag before the quit is accepted")
+  expectOk(function()
+    return session:quit(roundId, true)
+  end, "confirming the quit is accepted")
+  local terminal = revealViewExpect(session, roundId, "the terminal round can be revealed")
+  assertRevealMatchesBoard(terminal, BOARDS[0], getView(session))
+  local prof = profile(0)
+  settleExpect(session, roundId, prof, "quit", 3)
+  Assert.equal(stream.count, 11, "the terminal reveal and settlement draw nothing")
+
+  local nextRoundId = startRound(session, stream, 0)
+  Assert.isTrue(nextRoundId ~= roundId, "the next round takes a new identity")
+  Assert.equal(stream.count, 22, "the next round draws its selection and placements once")
+  local nextSnap = snapshot(getView(session))
+  revealRefusedExpect(session, roundId, "revealing a superseded round by its stale identity is refused")
+  revealRefusedExpect(session, nextRoundId, "revealing the next round during play is refused")
+  revealRefusedExpect(session, nextRoundId + 999, "revealing under an unknown identity is refused")
+  revealRefusedExpect(session, nil, "revealing under a missing identity is refused")
+  revealRefusedExpect(session, nextRoundId + 0.5, "revealing under a fractional identity is refused")
+  Assert.deepEqual(snapshot(getView(session)), nextSnap, "refused reveals leave the current round unchanged")
+  Assert.equal(stream.count, 22, "refused reveals draw nothing")
+
+  expectOk(function()
+    return session:close()
+  end, "closing the session is accepted")
+  revealRefusedExpect(session, nextRoundId, "revealing after close is refused")
+  revealRefusedExpect(session, roundId, "revealing a stale round after close is refused")
+  Assert.deepEqual(snapshot(getView(session)), nextSnap, "closed-session reveal refusals leave the round unchanged")
+  Assert.equal(stream.count, 22, "closed-session reveal refusals draw nothing")
 end
 
 return { tests = T }
