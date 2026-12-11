@@ -797,6 +797,19 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     -- (party_menu_items.c HandleUseTMHMonMon msg 53).
     Assert.equal(status.page, "party_item_target", "a full moveset asks before opening the picker")
     status = answerTeachQuestion(flow, "learnMove", true)
+    -- Retail prints the which-move prompt (msg 60) before exiting to
+    -- the picker; acknowledging it opens the scene.
+    for _ = 1, 40 do
+      status = flowStatus(flow)
+      if status.page == "move_pick" then
+        break
+      end
+      if liveChild(status).state == "message" then
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    end
     status = driveUntil(flow, "the replacement picker", 30, function(current)
       return current.page == "move_pick" and current.transition == nil
     end)
@@ -876,10 +889,23 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     status = choosePartySlot(flow, 0)
     Assert.equal(status.page, "party_item_target", "reselecting the target re-asks first")
     status = answerTeachQuestion(flow, "learnMove", true)
+    for _ = 1, 40 do
+      status = flowStatus(flow)
+      if status.page == "move_pick" then
+        break
+      end
+      if liveChild(status).state == "message" then
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    end
     status = driveUntil(flow, "the replacement picker", 30, function(current)
       return current.page == "move_pick" and current.transition == nil
     end)
     status = settleSummary(flow)
+    status = drive(flow, { { type = "confirm" } })
+    Assert.equal(status.page, "move_pick", "the first confirm only opens the forget confirm")
     status = drive(flow, { { type = "confirm" } })
     -- The replacement reports the forgotten move and then the learned
     -- one before the bag reopens.

@@ -27,6 +27,7 @@ PartyActions.__index = PartyActions
 
 ---@class PartyActionDecision
 ---@field kind string
+---@field reason string? refusal detail for incompatible machine teaching (egg/form)
 ---@field updates { slot: integer, mon: table<string, unknown> }[]?
 ---@field deltas { op: string, item: string, quantity: integer }[]?
 ---@field before PartyActionDisplayFacts?
@@ -256,6 +257,7 @@ function PartyActions:_resolveTeach(request, mon)
   if planned.kind ~= "candidate" then
     return {
       kind = planned.kind --[[@as string]],
+      reason = planned.reason,
     }
   end
   local staged = assert(planned.mon) --[[@as table<string, unknown>]]
@@ -474,13 +476,13 @@ end
 -- Read-only preview: reports what commit would decide without preparing or
 -- publishing anything.
 ---@param request PartyActionRequest
----@return { kind: string }
+---@return { kind: string, reason: string? }
 function PartyActions:preview(request)
   local decision = self:_resolve(request)
   if decision.kind == "ready" then
     return { kind = "ready" }
   end
-  return { kind = decision.kind }
+  return { kind = decision.kind, reason = decision.reason }
 end
 
 -- Validates, prepares both owners, rechecks currency, then publishes once.

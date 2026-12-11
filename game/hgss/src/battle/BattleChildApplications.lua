@@ -3849,6 +3849,20 @@ local function openEvolutionChild(intent, services)
       moves[slot] = retained
     end
     summaryMon.moves = moves
+    -- Retail refuses forgetting HM moves in the Summary picker
+    -- (pokemon_summary.c); the field picker derives the same rows from
+    -- the item catalog, so evolution replacement does too.
+    local itemCatalog = assert(services.itemCatalog, "evolution children need their item catalog")
+    local hmMoves = itemCatalog:hmMoveNativeIds()
+    assert(type(hmMoves) == "table", "the item catalog names hidden-machine moves")
+    local protected = {}
+    for index, entry in ipairs(moves) do
+      local nativeId = self._catalog:move(assert(entry.move, "entries name their move")).nativeId
+      assert(type(nativeId) == "number", "catalog moves carry native identities")
+      if hmMoves[nativeId] == true then
+        protected[index] = "hm"
+      end
+    end
     local function subjectCount()
       return 1
     end
@@ -3873,7 +3887,7 @@ local function openEvolutionChild(intent, services)
       manifest = deps.manifest,
       measureDisplay = deps.measureDisplay,
       mode = "move_pick",
-      request = { context = "replace_machine", prospectiveMove = prompt.move },
+      request = { context = "replace_machine", protected = protected, prospectiveMove = prompt.move },
       subjectPort = subjectPort,
       context = deps.context,
       readNavigation = deps.readNavigation,

@@ -107,7 +107,7 @@ end
 ---@field canCancel boolean? false blocks cancel at the input boundary (defaults to true)
 ---@field context string? the named party context (defaults to browse)
 ---@field targetPromptKey ("giveTarget"|"useTarget"|"teachTarget")? the lower prompt for item target contexts
----@field teachCompat table<integer, string>? per-slot machine-teaching stamps for item target contexts
+---@field compatStamp table<integer, string>? per-slot target compat stamps for item target contexts
 ---@field item { key: string, bagRevision: integer }? the pending item for give continuation and target contexts
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field initialFocus integer|"cancel"? the opening cursor (defaults to the nearest selectable node)
@@ -169,8 +169,8 @@ function PartyScreenState.new(opts)
   local selectionOnly = opts.selectionOnly == true
   local isEligible = opts.isEligible
   assert(isEligible == nil or type(isEligible) == "function", "slot eligibility arrives as a predicate")
-  local teachCompat = opts.teachCompat
-  assert(teachCompat == nil or type(teachCompat) == "table", "teaching stamps arrive as a record")
+  local compatStamp = opts.compatStamp
+  assert(compatStamp == nil or type(compatStamp) == "table", "compat stamps arrive as a record")
   local canCancel = opts.canCancel
   if canCancel == nil then
     canCancel = true
@@ -203,7 +203,7 @@ function PartyScreenState.new(opts)
     _disposed = false,
   }, PartyScreenState)
   local function refreshModel()
-    return PartyScreenModel.build(service, { isEligible = isEligible, teachCompat = teachCompat })
+    return PartyScreenModel.build(service, { isEligible = isEligible, compatStamp = compatStamp })
   end
   local swapPort = nil
   if not selectionOnly then

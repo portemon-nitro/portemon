@@ -204,6 +204,12 @@ local function checkContext(context)
     "the display context names its dex display mode"
   )
   assert(type(context.performanceEnabled) == "boolean", "the display context enables performance explicitly")
+  if context.prospectiveMove ~= nil then
+    assert(
+      type(context.prospectiveMove) == "string" and context.prospectiveMove ~= "",
+      "the display context prospective move is a named move"
+    )
+  end
   -- Aprijuice rows stay decoupled from subject-set cardinality: Party
   -- selections read their own row while detached subjects without a
   -- per-subject row resolve the generated zero modifiers at projection
@@ -376,6 +382,48 @@ local function checkManifestRoles(manifest)
 end
 
 ---@param catalog MonCatalog
+---@param moveSlot integer
+---@param entry table<string, unknown>
+---@param dashes string generated wording for a move value the move lacks
+---@return table<string, unknown>
+local function projectMoveRow(catalog, moveSlot, entry, dashes)
+  local key = assert(entry.move, "stored move entries carry their key")
+  assert(type(key) == "string", "stored move keys are strings")
+  local definition = catalog:move(key)
+  local basePp = assert(definition.basePp, "catalog moves carry base power points")
+  assert(type(basePp) == "number", "base power points are numeric")
+  local pp = assert(entry.pp, "stored move entries carry current power points")
+  assert(type(pp) == "number", "current power points are numeric")
+  local ppUps = assert(entry.ppUps, "stored move entries carry power-point ups")
+  assert(type(ppUps) == "number", "power-point ups are numeric")
+  ---@cast ppUps integer
+  local power = assert(definition.power, "catalog moves carry power")
+  local accuracy = assert(definition.accuracy, "catalog moves carry accuracy")
+  local powerText = tostring(power)
+  if power == 0 or power == 1 then
+    powerText = dashes
+  end
+  local accuracyText = tostring(accuracy)
+  if accuracy == 0 then
+    accuracyText = dashes
+  end
+  return {
+    kind = "move",
+    moveSlot = moveSlot,
+    key = key,
+    name = assert(definition.name, "catalog moves carry a display name"),
+    type = assert(definition.moveType, "catalog moves carry a type"),
+    category = assert(definition.category, "catalog moves carry a category"),
+    powerText = powerText,
+    accuracyText = accuracyText,
+    description = assert(definition.description, "catalog moves carry a description"),
+    pp = pp,
+    ppMax = Moves.maxPp(basePp, ppUps),
+    ppUps = ppUps,
+  }
+end
+
+---@param catalog MonCatalog
 ---@param moves table[]
 ---@param dashes string generated wording for a move value the move lacks
 ---@return table[]
@@ -386,43 +434,24 @@ local function projectMoves(catalog, moves, dashes)
     if entry == nil then
       rows[#rows + 1] = { kind = "empty", moveSlot = moveSlot }
     else
-      local key = assert(entry.move, "stored move entries carry their key")
-      assert(type(key) == "string", "stored move keys are strings")
-      local definition = catalog:move(key)
-      local basePp = assert(definition.basePp, "catalog moves carry base power points")
-      assert(type(basePp) == "number", "base power points are numeric")
-      local pp = assert(entry.pp, "stored move entries carry current power points")
-      assert(type(pp) == "number", "current power points are numeric")
-      local ppUps = assert(entry.ppUps, "stored move entries carry power-point ups")
-      assert(type(ppUps) == "number", "power-point ups are numeric")
-      ---@cast ppUps integer
-      local power = assert(definition.power, "catalog moves carry power")
-      local accuracy = assert(definition.accuracy, "catalog moves carry accuracy")
-      local powerText = tostring(power)
-      if power == 0 or power == 1 then
-        powerText = dashes
-      end
-      local accuracyText = tostring(accuracy)
-      if accuracy == 0 then
-        accuracyText = dashes
-      end
-      rows[#rows + 1] = {
-        kind = "move",
-        moveSlot = moveSlot,
-        key = key,
-        name = assert(definition.name, "catalog moves carry a display name"),
-        type = assert(definition.moveType, "catalog moves carry a type"),
-        category = assert(definition.category, "catalog moves carry a category"),
-        powerText = powerText,
-        accuracyText = accuracyText,
-        description = assert(definition.description, "catalog moves carry a description"),
-        pp = pp,
-        ppMax = Moves.maxPp(basePp, ppUps),
-        ppUps = ppUps,
-      }
+      rows[#rows + 1] = projectMoveRow(catalog, moveSlot, entry, dashes)
     end
   end
   return rows
+end
+
+-- The picker preview row (retail POKEMON_SUMMARY_MOVE_SLOT_NEW): the move
+-- being learned projected at base power points with no ups, so the
+-- replacement picker shows it permanently beside the learned moves.
+---@param catalog MonCatalog
+---@param moveKey string
+---@param dashes string generated wording for a move value the move lacks
+---@return table<string, unknown>
+local function projectProspectiveMove(catalog, moveKey, dashes)
+  local definition = catalog:move(moveKey)
+  local basePp = assert(definition.basePp, "catalog moves carry base power points")
+  assert(type(basePp) == "number", "base power points are numeric")
+  return projectMoveRow(catalog, 4, { move = moveKey, pp = basePp, ppUps = 0 }, dashes)
 end
 
 ---@param mon table<string, unknown>
@@ -909,6 +938,11 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
         assert(mon.moves, "stored mons carry their moves"),
         assert(labels.dashesLong, "the summary family carries the dashed value label")
       ),
+      prospectiveMove = context.prospectiveMove ~= nil and projectProspectiveMove(
+        catalog,
+        assert(context.prospectiveMove, "prospective contexts name their move"),
+        assert(labels.dashesLong, "the summary family carries the dashed value label")
+      ) or nil,
       ribbons = projectRibbons(mon, context, manifest),
       performance = projectPerformance(mon, selectedModifier(context, slot0, manifest), context, manifest),
       indicators = nil,

@@ -6,9 +6,9 @@
 -- current HP and its fraction, the source status key, the catalog (or
 -- egg) icon key, egg state, the semantic held-item key, the capsule
 -- record (or nil), learned moves in move-slot order as semantic records,
--- the six-bit shiny-leaf mask, and an optional machine-teaching stamp
--- ("able"|"unable"|"learned") when the opener supplies per-slot
--- compatibility. Empty slots carry position and occupancy only. Every
+-- the six-bit shiny-leaf mask, and an optional target compat stamp
+-- when the opener supplies per-slot compatibility. Empty slots carry
+-- position and occupancy only. Every
 -- derived value comes from its domain owner (Mon,
 -- Personality, the HgssMonService derivation seam, the mon catalog); this
 -- module copies no stat, level, gender, or icon formula. Pure module:
@@ -19,7 +19,7 @@ local MonCache = require("libs.assets.src.MonCache")
 local Personality = require("libs.mons.src.gen4.Personality")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 
----@alias PartyScreenModelTeachCompat table<integer, string> per-slot machine-teaching stamps ("able"|"unable"|"learned")
+---@alias PartyScreenModelCompatStamp table<integer, string> per-slot target compat stamps ("able"|"unable"|"learned"|"evoAble"|"evoUnable")
 
 ---@class PartyScreenModel
 local PartyScreenModel = {}
@@ -55,19 +55,19 @@ end
 ---@param service HgssMonService
 ---@param slot0 integer
 ---@param isEligible fun(slot: integer): boolean
----@param teachCompat PartyScreenModelTeachCompat? per-slot machine-teaching stamps ("able"|"unable"|"learned")
+---@param compatStamp PartyScreenModelCompatStamp? per-slot target compat stamps
 ---@return table<string, unknown>
-local function projectSlot(service, slot0, isEligible, teachCompat)
+local function projectSlot(service, slot0, isEligible, compatStamp)
   local record = { slot = slot0, occupied = false, eligible = false }
-  local marker = teachCompat ~= nil and teachCompat[slot0] or nil
+  local marker = compatStamp ~= nil and compatStamp[slot0] or nil
   if marker ~= nil then
     assert(
-      marker == "able" or marker == "unable" or marker == "learned",
-      "teaching stamps stay in the closed able/unable/learned set"
+      marker == "able" or marker == "unable" or marker == "learned" or marker == "evoAble" or marker == "evoUnable",
+      "compat stamps stay in the closed able/unable/learned/evo set"
     )
   end
   if slot0 >= service:partyCount() then
-    assert(marker == nil, "teaching stamps mark occupied slots only")
+    assert(marker == nil, "compat stamps mark occupied slots only")
     return record
   end
   local mon = service:partyMon(slot0)
@@ -115,17 +115,17 @@ local function projectSlot(service, slot0, isEligible, teachCompat)
   )
   record.shinyLeaves = shinyLeaves
   if marker ~= nil then
-    record.teachCompat = marker
+    record.compatStamp = marker
   end
   return record
 end
 
 ---@class PartyScreenModel.Options
 ---@field isEligible (fun(slot: integer): boolean)? slot eligibility predicate (defaults to every slot)
----@field teachCompat PartyScreenModelTeachCompat? per-slot machine-teaching stamps ("able"|"unable"|"learned")
+---@field compatStamp PartyScreenModelCompatStamp? per-slot target compat stamps
 
 ---@param service HgssMonService the live mon service
----@param opts PartyScreenModel.Options? slot eligibility and machine-teaching stamps
+---@param opts PartyScreenModel.Options? slot eligibility and target compat stamps
 ---@return { revision: integer, slots: table[] }
 function PartyScreenModel.build(service, opts)
   assert(type(service) == "table", "the party view needs the live mon service")
@@ -144,11 +144,11 @@ function PartyScreenModel.build(service, opts)
     isEligible = allEligible
   end
   assert(type(isEligible) == "function", "slot eligibility must be a predicate")
-  local teachCompat = opts.teachCompat
-  assert(teachCompat == nil or type(teachCompat) == "table", "teaching stamps arrive as a record")
+  local compatStamp = opts.compatStamp
+  assert(compatStamp == nil or type(compatStamp) == "table", "compat stamps arrive as a record")
   local slots = {}
   for slot0 = 0, PartyScreenModel.SLOT_COUNT - 1 do
-    slots[slot0 + 1] = projectSlot(service, slot0, isEligible, teachCompat)
+    slots[slot0 + 1] = projectSlot(service, slot0, isEligible, compatStamp)
   end
   return { revision = service:partyRevision(), slots = slots }
 end

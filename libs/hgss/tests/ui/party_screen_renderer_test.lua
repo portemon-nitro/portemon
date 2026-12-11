@@ -3044,15 +3044,15 @@ function T.switch_settled_zero_offset_keeps_the_cursor_hidden()
   end
 end
 
-function T.teach_compat_stamps_replace_hp_fields_with_the_manifest_labels()
+function T.compat_stamps_replace_hp_fields_with_the_manifest_labels()
   local graphics = fakeGraphics()
   local texts = {}
   local manifest = v5Manifest()
   local renderer = newRenderer(graphics, stubText(texts), manifest)
   local status = presentation()
-  status.view.slots[1] = occupiedSlot(0, { teachCompat = "able", displayName = "LEAD" })
-  status.view.slots[2] = occupiedSlot(1, { teachCompat = "unable" })
-  status.view.slots[3] = occupiedSlot(2, { teachCompat = "learned", isEgg = true })
+  status.view.slots[1] = occupiedSlot(0, { compatStamp = "able", displayName = "LEAD" })
+  status.view.slots[2] = occupiedSlot(1, { compatStamp = "unable" })
+  status.view.slots[3] = occupiedSlot(2, { compatStamp = "learned", isEgg = true })
   renderer:draw(status, layout(), icons())
   Assert.isTrue(hasString(texts, "LEAD"), "stamped panels keep their name")
   Assert.isTrue(hasString(texts, "ABLE!"), "teachable slots stamp ABLE")
@@ -3072,12 +3072,30 @@ function T.teach_compat_stamps_replace_hp_fields_with_the_manifest_labels()
   )
 end
 
-function T.stamped_panels_skip_hp_fields_but_keep_levels()
+function T.evo_stamps_use_the_evo_label_pair()
+  local graphics = fakeGraphics()
+  local texts = {}
+  local manifest = v5Manifest()
+  local labels = assert(manifest.text.labels, "the party manifest carries labels")
+  labels.compatAble = "EVO-ABLE!"
+  labels.compatUnable = "EVO-UNABLE!"
+  local renderer = newRenderer(graphics, stubText(texts), manifest)
+  local status = presentation()
+  status.view.slots[1] = occupiedSlot(0, { compatStamp = "evoAble" })
+  status.view.slots[2] = occupiedSlot(1, { compatStamp = "evoUnable" })
+  renderer:draw(status, layout(), icons())
+  Assert.isTrue(hasString(texts, "EVO-ABLE!"), "stone-able slots stamp from the evo label")
+  Assert.isTrue(hasString(texts, "EVO-UNABLE!"), "stone-unable slots stamp from the evo label")
+  Assert.isFalse(hasString(texts, "ABLE!"), "stone stamps never borrow the machine labels")
+end
+
+function T.stamped_panels_skip_hp_fields_and_keep_the_level_guard()
   local graphics = fakeGraphics()
   local manifest = v5Manifest()
   local renderer = newRenderer(graphics, stubText({}), manifest)
   local status = presentation()
-  status.view.slots[1] = occupiedSlot(0, { teachCompat = "able", currentHp = 7, maxHp = 20, level = 5 })
+  status.view.slots[1] =
+    occupiedSlot(0, { compatStamp = "able", status = "faint", currentHp = 0, maxHp = 20, level = 5 })
   status.view.slots[2] = occupiedSlot(1, { currentHp = 7, maxHp = 20, level = 5 })
   renderer:draw(status, layout(), icons())
   local slash = renderer._images["slash"]
@@ -3092,7 +3110,7 @@ function T.stamped_panels_skip_hp_fields_but_keep_levels()
     end
   end
   Assert.equal(seen.slash, 1, "only the unstamped panel draws its HP slash")
-  Assert.equal(seen.level, 2, "stamped panels keep their level prefix")
+  Assert.equal(seen.level, 1, "the level printer hides the prefix for a fainted stamped panel, as retail")
   local stampedBar = manifest.panels[1].hp.bar
   for _, zone in ipairs({ "green", "yellow", "red" }) do
     local bar = renderer._images["asset:" .. manifest.visuals.hpBars[zone].image]

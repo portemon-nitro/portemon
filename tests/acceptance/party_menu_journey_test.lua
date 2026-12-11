@@ -1259,10 +1259,10 @@ function T.tests.production_tm_teach_target_marks_compat_and_terminal_teach_retu
     -- The target screen stamps every slot from the live check.
     local flow = openTeachingTarget(game, itemKey)
     local slots = assert(flowChild(flowStatus(flow)).view.slots, "the target carries its slot facts")
-    Assert.equal(slots[1].teachCompat, "able", "the compatible lead stamps ABLE")
-    Assert.equal(slots[2].teachCompat, "unable", "the incompatible mon stamps UNABLE")
+    Assert.equal(slots[1].compatStamp, "able", "the compatible lead stamps ABLE")
+    Assert.equal(slots[2].compatStamp, "unable", "the incompatible mon stamps UNABLE")
     Assert.isTrue(slots[3].isEgg, "the third fixture is the egg")
-    Assert.equal(slots[3].teachCompat, "unable", "the egg stamps UNABLE")
+    Assert.equal(slots[3].compatStamp, "unable", "the egg stamps UNABLE")
     -- A free slot teaches at once, spends the machine, and returns to the bag.
     choosePartySlot(flow, 0)
     local status = awaitMessage(flow, "learned")
@@ -1276,7 +1276,7 @@ function T.tests.production_tm_teach_target_marks_compat_and_terminal_teach_retu
     -- A known move reports without publishing or consuming.
     flow = openTeachingTarget(game, itemKey)
     slots = assert(flowChild(flowStatus(flow)).view.slots, "the reopened target restamps")
-    Assert.equal(slots[1].teachCompat, "learned", "the taught lead stamps LEARNED")
+    Assert.equal(slots[1].compatStamp, "learned", "the taught lead stamps LEARNED")
     choosePartySlot(flow, 0)
     awaitMessage(flow, "teachKnown")
     Assert.equal(bag:quantity(itemKey), 2, "the known report consumes nothing")
@@ -1356,6 +1356,8 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     openQuestion(flow, "learnMove")
     drive(flow, { { type = "navigate", direction = "up" } })
     drive(flow, { { type = "confirm" } })
+    awaitMessage(flow, "forgetMove")
+    acknowledgeMessage(flow)
     driveUntil(flow, "the move picker", 60, function(current)
       return current.page == "move_pick" and current.transition == nil
     end)
@@ -1381,12 +1383,16 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     openQuestion(flow, "learnMove")
     drive(flow, { { type = "navigate", direction = "up" } })
     drive(flow, { { type = "confirm" } })
+    awaitMessage(flow, "forgetMove")
+    acknowledgeMessage(flow)
     driveUntil(flow, "the move picker", 60, function(current)
       return current.page == "move_pick" and current.transition == nil
     end)
     driveUntil(flow, "the active picker", 120, function(current)
       return current.child ~= nil and current.child.wrapperPhase == "active"
     end)
+    drive(flow, { { type = "confirm" } })
+    Assert.equal(flowStatus(flow).page, "move_pick", "the first confirm only opens the forget confirm")
     drive(flow, { { type = "confirm" } })
     local sawForgot = false
     local sawLearned = false

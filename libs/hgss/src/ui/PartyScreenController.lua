@@ -1286,7 +1286,11 @@ function PartyScreenController:_confirmSlotTarget()
     return
   end
   local record = assert(self._view.slots[node + 1], "targeting reads visible slots")
-  if record.isEgg == true then
+  -- Retail answers an egg confirm in a stamped target (TM/HM or
+  -- evolution stone) with msg 102 via the flow (party_menu.c
+  -- Subtask_UseTMHM / HandleUseItemOnMon); other targets keep the
+  -- invalid-sound refusal here.
+  if record.isEgg == true and record.compatStamp == nil then
     self:_requestInvalidSound()
     return
   end
