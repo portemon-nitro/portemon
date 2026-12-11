@@ -1896,23 +1896,27 @@ function BattleParticleSystems.stepSourceDrawPhase(scene, sourceTick)
   end
   local frame = {}
   for _, view in ipairs(systems) do
-    local simulation = type(view) == "table" and view.simulation or nil
-    if type(simulation) == "table" and type(simulation.emitters) == "table" then
-      frame[#frame + 1] = {
-        simulation = SplParticleSimulation.copyForDraw(simulation),
-        textures = view.textures,
-        textureAlphaUsage = view.textureAlphaUsage,
-      }
-    end
+    -- A registered system whose simulation or texture table went
+    -- malformed fails here instead of vanishing from the frame.
+    assert(type(view) == "table", "particle draw systems stay records")
+    assert(type(view.simulation) == "table", "particle draw systems carry their simulation")
+    assert(type(view.simulation.emitters) == "table", "particle draw systems carry their emitters")
+    assert(type(view.textures) == "table", "particle draw systems carry their texture table")
+    frame[#frame + 1] = {
+      simulation = SplParticleSimulation.copyForDraw(view.simulation),
+      textures = view.textures,
+      textureAlphaUsage = view.textureAlphaUsage,
+    }
   end
   if type(scene.publishParticleDrawFrame) == "function" then
     scene:publishParticleDrawFrame(frame)
   end
   for _, view in ipairs(systems) do
-    local simulation = type(view) == "table" and view.simulation or nil
-    if type(simulation) == "table" and type(simulation.emitters) == "table" then
-      SplParticleSimulation.advance(simulation)
-    end
+    -- assert returns its message too, so bind the simulation first:
+    -- advance's second argument is an emitter-group filter, and a
+    -- stray message there would silently freeze every emitter.
+    local simulation = assert(view.simulation, "particle draw systems carry their simulation")
+    SplParticleSimulation.advance(simulation)
   end
 end
 

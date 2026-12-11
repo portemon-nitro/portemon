@@ -5145,6 +5145,12 @@ function FieldBattlePresentation:_buildPort(descriptor)
     if state ~= "open" and state ~= "closed" then
       return "unavailable"
     end
+    if state == "open" then
+      local open = snapshot.battleRequest
+      if type(open) ~= "table" or open.requestId == nil or open.epoch == nil or open.controller == nil then
+        return "unavailable"
+      end
+    end
     return state, snapshot.battleRequest
   end
   local launchSpeed = descriptor.textSpeed or "mid"

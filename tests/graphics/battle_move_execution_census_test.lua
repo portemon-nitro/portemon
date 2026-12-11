@@ -9,13 +9,19 @@
 -- (party records, foe records, environment) and decisions are answered
 -- programmatically from the runtime's own legal choice fragments. Per
 -- scenario the census proves the scripted moves executed on their
--- intended actors and their animations completed after that
--- execution, every admitted occurrence retired, drawable particle
--- systems reached primitives, nothing transient survived into the next
--- decision, and the battle returned to the field inside its
--- source-tick and wall-clock budgets. Animation roots battles never
--- reach play directly through the same live screen. Failures are
--- collected across the corpus and reported per ROM version.
+-- intended actors and the exact producer execution moments behind
+-- them completed under their event/action/actor identity, every
+-- admitted occurrence retired, drawable particle systems reached
+-- primitives in the pump that published them, nothing transient
+-- survived into the next decision, and the battle returned to the
+-- field inside its source-tick and wall-clock budgets. Coverage is
+-- accounted in three separate sets -- credited move actions, literal
+-- completed animation roots, and task kinds actually constructed per
+-- context (player/foe/double) -- and only the first asserts. Non-move
+-- roots no battle scenario reaches are reported as a limitation, not
+-- played directly. Failures are collected across the corpus and
+-- reported per ROM version, with each scenario's seed in its log line
+-- so a focused rerun reproduces it exactly.
 --
 -- This suite is manually gated behind the runner's full-corpus census
 -- tier (scripts/test.sh --full-corpus-census); it never runs in the
@@ -112,9 +118,13 @@ override(
   },
   { user = { hpFraction = 0.5 } }
 )
-override({ "COUNTER", "BIDE", "METAL_BURST", "REVENGE", "AVALANCHE", "PAYBACK", "SUCKER_PUNCH", "ME_FIRST" }, {
+override({ "COUNTER", "BIDE", "METAL_BURST", "REVENGE", "AVALANCHE", "PAYBACK", "SUCKER_PUNCH" }, {
   foeMove = "TACKLE",
 })
+-- Me First copies the target's intended move, so it must move first:
+-- the fast default Mew would act before the copy can read its move.
+-- Snorlax (base Speed 30) against Smeargle (80) guarantees the order.
+override({ "ME_FIRST" }, { foeMove = "TACKLE", foe = { species = "SNORLAX", level = 100 } })
 override({ "MIRROR_COAT" }, { foeMove = "EMBER" })
 override({ "MIRROR_MOVE", "COPYCAT", "MIMIC", "SKETCH", "DISABLE", "ENCORE", "SPITE", "CONVERSION_2" }, {
   foeMove = "TACKLE",
@@ -138,7 +148,15 @@ override({ "BATON_PASS", "U_TURN" }, { reserve = { species = "SMEARGLE", level =
 -- Imprison seals only moves its user shares with a foe: the user opens
 -- with the foe's filler so the seal has a legal target.
 override({ "IMPRISON" }, { foeMove = "SPLASH", before = { "SPLASH" } })
-override({ "FUTURE_SIGHT", "DOOM_DESIRE", "WISH", "YAWN" }, { after = { "SPLASH", "SPLASH" } })
+override({ "FUTURE_SIGHT", "DOOM_DESIRE", "YAWN" }, { after = { "SPLASH", "SPLASH" } })
+-- Wish restores the recipient a turn later; against a healthy user
+-- there is nothing to restore, so the user starts damaged and the
+-- delayed restoration branch is the one that runs.
+override({ "WISH" }, { after = { "SPLASH", "SPLASH" }, user = { hpFraction = 0.5 } })
+-- Curse's Ghost branch (halved HP cost and the opponent's curse
+-- drain) needs a Ghost user; the default Normal user would only
+-- exercise the stat-drop branch.
+override({ "CURSE" }, { user = { species = "GENGAR", level = 100 } })
 override({ "PERISH_SONG" }, {
   after = { "SPLASH", "SPLASH", "SPLASH" },
   reserve = { species = "SMEARGLE", level = 100 },
@@ -150,6 +168,8 @@ override({ "STRUGGLE" }, { struggle = true })
 
 -- Moves that end the battle, faint or replace the user, or change its
 -- identity run in their own battle instead of ending a batch early.
+-- PERISH_SONG joins them so its countdown cannot faint a doubles
+-- batch mid-plan; the doubles finisher uses it deliberately.
 local ALONE = {}
 for _, key in ipairs({
   "ROAR",
@@ -157,6 +177,7 @@ for _, key in ipairs({
   "TELEPORT",
   "DESTINY_BOND",
   "TRANSFORM",
+  "PERISH_SONG",
 }) do
   ALONE[key] = true
 end
@@ -385,9 +406,22 @@ local function doubleScenarios(moves, ranges)
     for _, move in ipairs(batch) do
       allyTarget[move] = ALLY_RANGES[ranges[move]] == true
     end
+    -- The finisher is Perish Song, appended once per user: its
+    -- countdown faints both foes together with no accuracy roll and
+    -- no finite-PP dependence, unlike repeated one-hit rolls.
+    -- Reserves stand behind the users because the countdown faints
+    -- them too; the battle is already won by then either way.
     for _, user in ipairs(party) do
-      user.moves[#user.moves + 1] = "SHEER_COLD"
+      local hasFinisher = false
+      for _, move in ipairs(user.moves) do
+        hasFinisher = hasFinisher or move == "PERISH_SONG"
+      end
+      if not hasFinisher then
+        user.moves[#user.moves + 1] = "PERISH_SONG"
+      end
     end
+    party[#party + 1] = { species = "SMEARGLE", level = 100, moves = { "SPLASH" } }
+    party[#party + 1] = { species = "SMEARGLE", level = 100, moves = { "SPLASH" } }
     scenarios[#scenarios + 1] = {
       name = "double:" .. table.concat(batch, ","),
       format = "double",
@@ -404,35 +438,47 @@ local function doubleScenarios(moves, ranges)
       expect = batch,
       allyTarget = allyTarget,
       ending = "finisher",
-      finisher = "SHEER_COLD",
+      finisher = "PERISH_SONG",
     }
   end
   return scenarios
 end
 
 -- Greedy cover of every native task kind the moves' compiled programs
--- construct: the representative set the opponent-side and double
--- passes run, so each task kind executes from the other side and from
--- an alternate position at least once.
+-- declare: the declared target set derives from the complete move
+-- inventory (not only the plain batch), while the representative
+-- moves the opponent-side and double passes actually run are greedy
+-- picks from the plain subset -- overridden moves need their setups
+-- to execute at all, so forcing one into a default foe/double batch
+-- would strand its siblings. The cover is only the initial plan:
+-- actual executed task kinds are accounted per context from the
+-- scenarios themselves, and kinds no selected scenario constructs
+-- stay reported gaps rather than claimed coverage.
 ---@param cacheFs table
----@param moves string[]
----@return string[]
-local function taskKindCover(cacheFs, moves)
+---@param moves string[] complete move inventory (declared-kind source)
+---@param eligible string[] moves the foe/double passes may run without setup
+---@return string[] chosen representative moves
+---@return table<string, boolean> declared task kinds across the whole inventory
+local function taskKindCover(cacheFs, moves, eligible)
   local kindsByMove = {}
-  local uncovered = {}
+  local declared = {}
   for _, move in ipairs(moves) do
     local effect = assert(BattlePresentationCache.loadEffect(cacheFs, move), move .. " has a staged effect")
     local kinds = {}
     for _, kind in ipairs(effect.program.taskKinds or {}) do
       kinds[kind] = true
-      uncovered[kind] = true
+      declared[kind] = true
     end
     kindsByMove[move] = kinds
+  end
+  local uncovered = {}
+  for _, kind in pairs(declared) do
+    uncovered[kind] = true
   end
   local chosen = {}
   while next(uncovered) ~= nil do
     local best, bestCount = nil, 0
-    for _, move in ipairs(moves) do
+    for _, move in ipairs(eligible) do
       local count = 0
       for kind in pairs(kindsByMove[move]) do
         if uncovered[kind] then
@@ -443,12 +489,17 @@ local function taskKindCover(cacheFs, moves)
         best, bestCount = move, count
       end
     end
-    chosen[#chosen + 1] = assert(best, "a move covers the remaining task kinds")
+    if best == nil then
+      -- Remaining declared kinds belong only to setup-dependent
+      -- moves: they stay uncovered-by-plan and report as gaps.
+      break
+    end
+    chosen[#chosen + 1] = best
     for kind in pairs(kindsByMove[best]) do
       uncovered[kind] = nil
     end
   end
-  return chosen
+  return chosen, declared
 end
 
 ---------------------------------------------------------------------------
@@ -487,7 +538,7 @@ local function censusScenarios(arena, cacheFs)
       plain[#plain + 1] = move
     end
   end
-  local cover = taskKindCover(cacheFs, plain)
+  local cover, declaredKinds = taskKindCover(cacheFs, moves, plain)
   local doubles, seen = {}, {}
   for _, move in ipairs(cover) do
     doubles[#doubles + 1] = move
@@ -506,7 +557,7 @@ local function censusScenarios(arena, cacheFs)
       end
     end
   end
-  return scenarios, moves, cover, doubles
+  return scenarios, moves, cover, doubles, declaredKinds
 end
 
 -- Runs the whole census for one version. The arena is disposed on
@@ -523,19 +574,21 @@ local function runVersion(versionId)
     failures = {},
     gaps = {},
     retried = {},
-    completed = {},
-    executed = {},
+    credited = {},
+    completedRoots = {},
     taskKinds = {},
+    taskKindsByContext = { player = {}, foe = {}, double = {} },
     frames = 0,
     started = love.timer.getTime(),
   }
   local arena = nil
   local ok, err = pcall(function()
     arena = Harness.Arena.boot(versionId, cacheFs)
-    local scenarios, moves, cover, doubles = censusScenarios(arena, cacheFs)
+    local scenarios, moves, cover, doubles, declaredKinds = censusScenarios(arena, cacheFs)
     Assert.isTrue(#scenarios > 0, "the census selection names at least one scenario: " .. tostring(FILTER))
     report.cover, report.doubles = #cover, #doubles
     report.moves = moves
+    report.declaredKinds = declaredKinds
     local index = 0
     while index < #scenarios do
       index = index + 1
@@ -552,26 +605,23 @@ local function runVersion(versionId)
         report.retried[#report.retried + 1] = key
         scenarios[#scenarios + 1] = aloneScenario(key, "player-retry:")
       end
-      for _, occurrence in ipairs(obs.occurrences) do
-        if occurrence.phase == "complete" then
-          report.completed[occurrence.key] = true
-        end
+      for key in pairs(obs.completedRoots) do
+        report.completedRoots[key] = true
       end
-      for key in pairs(Harness.CALLS_WITHOUT_OWN_ROOT) do
-        if Harness.completedCount(obs, key) > 0 then
-          report.completed[key] = true
-        end
+      for key in pairs(obs.credited) do
+        report.credited[key] = true
       end
-      for key in pairs(obs.executed) do
-        report.executed[key] = true
-      end
+      local context = scenario.format == "trainer" and "foe"
+        or scenario.format == "double" and "double"
+        or "player"
       for kind, count in pairs(obs.taskKinds) do
         report.taskKinds[kind] = (report.taskKinds[kind] or 0) + count
+        report.taskKindsByContext[context][kind] = true
       end
       collectgarbage("collect")
       emit(
         string.format(
-          "census %s %d/%d %s: %d failures, %.1fs, %d ticks, %.0f MiB Lua heap, %.0f MiB resident%s",
+          "census %s %d/%d %s: %d failures, %.1fs, %d ticks, %.0f MiB Lua heap, %.0f MiB resident%s, seed %d",
           versionId,
           index,
           #scenarios,
@@ -581,7 +631,8 @@ local function runVersion(versionId)
           obs.tick,
           collectgarbage("count") / 1024,
           residentMiB(),
-          obs.retry ~= nil and (", retrying alone: " .. table.concat(obs.retry, ",")) or ""
+          obs.retry ~= nil and (", retrying alone: " .. table.concat(obs.retry, ",")) or "",
+          obs.seed
         )
       )
       for _, failure in ipairs(obs.failures) do
@@ -614,14 +665,34 @@ local function runVersion(versionId)
     report.failures[#report.failures + 1] = versionId .. " harness raised: " .. tostring(err)
   end
   report.seconds = love.timer.getTime() - report.started
-  -- Coverage: every move completed its own animation somewhere. The
-  -- inventory is the canonical semantic-root list itself, so set
-  -- equality is asserted move by move rather than inferred from a
-  -- completed-animation count.
+  -- Coverage authority is the credited-action set: a move counts
+  -- only when its own selected producer execution completed under
+  -- its exact event/action/actor identity somewhere in the run.
+  -- Literal completed roots (ancillary playback included) and
+  -- actually-constructed task kinds are reported separately below
+  -- and never laundered into credited moves.
   if (FILTER == nil or FILTER == "") and report.moves ~= nil then
     for _, key in ipairs(report.moves) do
-      if not report.completed[key] then
-        report.failures[#report.failures + 1] = versionId .. " coverage: " .. key .. " never completed its animation"
+      if not report.credited[key] then
+        report.failures[#report.failures + 1] = versionId .. " coverage: " .. key .. " never completed a credited execution"
+      end
+    end
+    -- Declared task kinds no foe-side or doubles scenario actually
+    -- constructed stay explicit gaps: the greedy cover planned them,
+    -- but planned is not executed.
+    if report.declaredKinds ~= nil then
+      local unresolved = {}
+      for kind in pairs(report.declaredKinds) do
+        if not report.taskKindsByContext.foe[kind] then
+          unresolved[#unresolved + 1] = "foe-side task kind never executed: " .. kind
+        end
+        if not report.taskKindsByContext.double[kind] then
+          unresolved[#unresolved + 1] = "doubles task kind never executed: " .. kind
+        end
+      end
+      table.sort(unresolved)
+      for _, gap in ipairs(unresolved) do
+        report.gaps[#report.gaps + 1] = gap
       end
     end
   end
@@ -644,24 +715,24 @@ function T.every_move_executes_and_renders()
   end
   local failures = {}
   for _, report in ipairs(reports) do
-    local completed, executed, kinds = 0, 0, 0
-    for _ in pairs(report.completed) do
+    local completed, credited, kinds = 0, 0, 0
+    for _ in pairs(report.completedRoots) do
       completed = completed + 1
     end
-    for _ in pairs(report.executed) do
-      executed = executed + 1
+    for _ in pairs(report.credited) do
+      credited = credited + 1
     end
     for _ in pairs(report.taskKinds) do
       kinds = kinds + 1
     end
     print(
       string.format(
-        "census %s: %d scenarios (%d-move task-kind cover, %d doubles moves), %d moves executed, %d animation roots completed, %d task kinds, %d frames, %d failures, %d gaps, %d batch retries, %.0fs",
+        "census %s: %d scenarios (%d-move task-kind cover, %d doubles moves), %d moves credited, %d animation roots completed literally, %d task kinds, %d frames, %d failures, %d gaps, %d batch retries, %.0fs",
         report.versionId,
         report.scenarios,
         report.cover or 0,
         report.doubles or 0,
-        executed,
+        credited,
         completed,
         kinds,
         report.frames,
@@ -671,6 +742,24 @@ function T.every_move_executes_and_renders()
         report.seconds
       )
     )
+    -- Limitation, stated plainly: non-move roots are compiled by the
+    -- closure census but only played when a battle reaches them;
+    -- this suite credits no direct playback for roots no scenario
+    -- reached.
+    local unreached = {}
+    for _, key in ipairs(semanticRoots("battle-animation")) do
+      if not report.completedRoots[key] then
+        unreached[#unreached + 1] = key
+      end
+    end
+    if #unreached > 0 then
+      print(
+        "  limitation: "
+          .. #unreached
+          .. " non-move animation roots never played by a census scenario: "
+          .. table.concat(unreached, ",")
+      )
+    end
     for _, gap in ipairs(report.gaps) do
       print("  gap: " .. gap)
     end

@@ -3,13 +3,14 @@
 -- envelope of one booted FieldState arena, with every source tick
 -- drawn into a native-resolution offscreen canvas. The player batch
 -- proves the scripted moves executed on the intended actor and their
--- animations completed, every admitted occurrence retired, drawable
--- particle systems reached primitives, nothing transient survived
--- into the next decision, and the particle move (EMBER) changed real
--- canvas pixels while its animation ran. Opponent-side strikes are
--- covered by the presented field-integration journeys and doubles by
--- the synthetic screen batch suite; neither needs a second full
--- arena boot here.
+-- exact execution moments completed, every admitted occurrence
+-- retired, drawable particle systems reached primitives, and nothing
+-- transient survived into the next decision. Opponent-side strikes
+-- are covered by the presented field-integration journeys and doubles
+-- by the synthetic screen batch suite; neither needs a second full
+-- arena boot here. Pixel-level proof for specific effects lives with
+-- the controlled source-effect pixel suites, not a whole-canvas diff
+-- here.
 --
 -- Exhaustive per-move proof stays with the manual census gate:
 -- tests/graphics/battle_move_execution_census_test.lua runs every
@@ -52,41 +53,6 @@ local function patched(base, patch)
   return out
 end
 
--- Pixel evidence for the particle move: while no animation is live
--- the readable canvas refreshes the baseline idle frame; while EMBER
--- runs, sampled canvas bytes are compared against that baseline. A
--- completion with no pixel change means the credited animation never
--- reached the canvas.
-local function emberPixelHook(arena, obs)
-  local emberLive = false
-  for _, occurrence in ipairs(obs.occurrences) do
-    if occurrence.key == "EMBER" and occurrence.phase == nil then
-      emberLive = true
-    end
-  end
-  if not emberLive then
-    if not obs.emberSeen then
-      obs.pixelBaseline = arena.canvas:newImageData():getString()
-    end
-    return
-  end
-  obs.emberSeen = true
-  if obs.pixelBaseline == nil then
-    return
-  end
-  local data = arena.canvas:newImageData():getString()
-  local baseline = obs.pixelBaseline
-  local diff = 0
-  for index = 1, #data, 16 do
-    if data:byte(index) ~= baseline:byte(index) then
-      diff = diff + 1
-    end
-  end
-  if diff > (obs.pixelDiff or 0) then
-    obs.pixelDiff = diff
-  end
-end
-
 -- Player-side wild battle: the representative moves run batched on one
 -- level-100 user (it never gains experience, so no learn or evolution
 -- detours) against a filler-only foe, and the battle ends with a flight
@@ -106,7 +72,6 @@ local function playerScenario(moves)
     plan = plan,
     expect = moves,
     ending = "run",
-    frameHook = emberPixelHook,
   }
 end
 
@@ -121,68 +86,32 @@ end
 
 ---@param arena table
 ---@return table[] scenarios
----@return string[] smokeMoves
 local function smokeScenarios(arena)
   local catalog = arena.runtime.monService:catalog()
   for _, move in ipairs(PLAYER_MOVES) do
     assert(catalog:move(move), "the smoke names a catalog move: " .. move)
   end
-  return { playerScenario(PLAYER_MOVES) }, PLAYER_MOVES
+  return { playerScenario(PLAYER_MOVES) }
 end
 
--- Runs every smoke scenario for one version. The arena is disposed on
--- every path out of the run: scenario failures, a broken arena reboot,
--- and harness errors alike.
+-- Runs the smoke scenario for one version on one arena. The single
+-- scenario needs no reboot machinery: a broken arena records its
+-- failures and the arena still disposes on every path out.
 ---@param versionId string
 ---@return string[] failures every failure with version and scenario provenance
 local function runVersion(versionId)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local failures = {}
-  local completed = {}
   local arena = nil
   local ok, err = pcall(function()
     arena = Harness.Arena.boot(versionId, cacheFs)
-    local scenarios, smokeMoves = smokeScenarios(arena)
+    local scenarios = smokeScenarios(arena)
     for _, scenario in ipairs(scenarios) do
       local obs = Harness.runScenario(arena, scenario)
       for _, failure in ipairs(obs.failures) do
         failures[#failures + 1] = versionId .. " " .. scenario.name .. ": " .. failure
       end
-      if (obs.pixelDiff or 0) <= 32 then
-        failures[#failures + 1] = versionId
-          .. " "
-          .. scenario.name
-          .. ": EMBER changed "
-          .. tostring(obs.pixelDiff or 0)
-          .. " sampled canvas bytes while live (expected a rendered particle strike)"
-      end
-      for _, occurrence in ipairs(obs.occurrences) do
-        if occurrence.phase == "complete" then
-          completed[occurrence.key] = true
-        end
-      end
-      for key in pairs(Harness.CALLS_WITHOUT_OWN_ROOT) do
-        if Harness.completedCount(obs, key) > 0 then
-          completed[key] = true
-        end
-      end
       collectgarbage("collect")
-      if obs.broken then
-        local disposeOk, disposeErr = pcall(arena.dispose, arena)
-        if not disposeOk then
-          failures[#failures + 1] = versionId
-            .. " "
-            .. scenario.name
-            .. ": arena disposal failed: "
-            .. tostring(disposeErr)
-        end
-        arena = Harness.Arena.boot(versionId, cacheFs)
-      end
-    end
-    for _, key in ipairs(smokeMoves) do
-      if not completed[key] then
-        failures[#failures + 1] = versionId .. " coverage: " .. key .. " never completed its animation"
-      end
     end
   end)
   if arena ~= nil then

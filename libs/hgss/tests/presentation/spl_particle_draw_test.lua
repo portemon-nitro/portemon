@@ -544,4 +544,21 @@ function T.system_collection_attaches_compiled_coverage_per_texture()
   )
 end
 
+-- A submitted system missing its simulation or its texture table is
+-- malformed, never empty: collection fails loudly instead of erasing
+-- a live effect behind an empty primitive list. A genuinely empty
+-- system (simulation present, texture table present, no particles)
+-- stays legal and collects nothing.
+function T.system_collection_rejects_incomplete_systems()
+  local sim = simulate({ runtime(record(), { particle() }) })
+  Assert.throws(function()
+    SplParticleDraw.collectSystemsPrimitives({ { simulation = sim } })
+  end, "a system without its texture table fails collection")
+  Assert.throws(function()
+    SplParticleDraw.collectSystemsPrimitives({ { textures = {} } })
+  end, "a system without its simulation fails collection")
+  local empty = SplParticleDraw.collectSystemsPrimitives({ { simulation = simulate({}), textures = {} } })
+  Assert.equal(#empty, 0, "an empty system collects no primitives")
+end
+
 return { tests = T }

@@ -474,9 +474,15 @@ end
 function M.collectSystemsPrimitives(systems, out)
   local primitives = out or {}
   for _, system in ipairs(systems) do
-    local simulation = system.simulation --[[@as table<string, unknown>?]]
-    local textures = system.textures --[[@as table<integer, table<string, unknown>>?]]
-    if simulation ~= nil and textures ~= nil then
+    -- A submitted system missing its simulation or texture table is a
+    -- malformed record, never an empty system: silently skipping it
+    -- would erase a live effect exactly like an unstaged one.
+    assert(type(system) == "table", "particle draw systems stay records")
+    assert(type(system.simulation) == "table", "particle draw systems carry their simulation")
+    assert(type(system.textures) == "table", "particle draw systems carry their texture table")
+    local simulation = system.simulation --[[@as table<string, unknown>]]
+    local textures = system.textures --[[@as table<integer, table<string, unknown>>]]
+    do
       local usageByTexture = system.textureAlphaUsage --[[@as table<integer, table<string, unknown>>?]]
       if usageByTexture ~= nil and next(usageByTexture) == nil then
         usageByTexture = nil

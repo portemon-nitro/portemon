@@ -433,6 +433,80 @@ function T.object_window_silhouette_requires_its_battler()
   Assert.isTrue(tostring(err):find("1:1", 1, true) ~= nil, "the silhouette failure names the unresolved battler")
 end
 
+-- A bound BG2 layer over a substituted battler stays legitimately
+-- blank: the substitute owns no portrait to copy, so no copy draws
+-- and nothing fails -- unlike an unresolved bound source, which
+-- errors above.
+function T.effect_layer_copy_stays_blank_behind_a_substitute()
+  local substituted = foeBattler()
+  substituted.substitute = true
+  local view = snapshot({ battler({ activation = 1 }), substituted }, {})
+  view.sceneAnimation = {
+    main = {
+      planes = {
+        bg2 = { picture = { combatant = 2, activation = 2 }, follow = false, cleared = false },
+      },
+      compositor = {},
+    },
+  }
+  local graphics = drawnDetail(view, {})
+  Assert.equal(
+    #copyDrawsOf(graphics, "mon:FOE/0/male/plain/front"),
+    0,
+    "a substituted source submits no BG2 copy"
+  )
+end
+
+-- Doubles with both player slots occupied by live battlers plus a
+-- withdrawn bound source from the first slot: the source keeps its
+-- original claimed row (its slot position resolves inside the live
+-- claimed order) instead of being reallocated a third live slot,
+-- and its BG2 copy still draws.
+function T.doubles_withdrawn_bound_source_keeps_its_row()
+  -- hudVisible stays off so the fixture need not stage doubles HUD
+  -- sections; the picture rows under test are unaffected.
+  local lead = battler({ combatant = 1, activation = 1, position = 0, hudVisible = false })
+  local ally = battler({ combatant = 4, activation = 1, position = 1, name = "ALLY", hudVisible = false })
+  local withdrawn = battler({
+    combatant = 5,
+    activation = 1,
+    position = 0,
+    active = false,
+    visible = false,
+    name = "OLD",
+    portraitSelector = OTHER_SELECTOR,
+  })
+  local foe = battler({
+    combatant = 2,
+    activation = 2,
+    side = 2,
+    name = "FOE",
+    portraitSelector = "FOE/0/male/plain/front",
+    position = 2,
+    hudVisible = false,
+  })
+  local view = snapshot({ lead, ally, withdrawn, foe }, {})
+  view.sceneAnimation = {
+    main = {
+      planes = {
+        bg2 = { picture = { combatant = 5, activation = 1 }, follow = false, cleared = false },
+      },
+      compositor = {},
+    },
+  }
+  local graphics = drawnDetail(view, {})
+  Assert.equal(
+    #copyDrawsOf(graphics, "mon:" .. OTHER_SELECTOR),
+    1,
+    "the withdrawn doubles source still supplies its bound BG2 copy"
+  )
+  Assert.equal(
+    #picturesOf(graphics.pictureItems, "mon:" .. FROZEN_SELECTOR),
+    2,
+    "both live player slots still draw their own pictures"
+  )
+end
+
 function T.opposite_facing_layout_mirrors_the_attacker_picture()
   local frozenFrames = { portraitCell("frozen-frame-0"), portraitCell("frozen-frame-1") }
   local view = snapshot({ battler({ activation = 1 }), foeBattler() }, {})

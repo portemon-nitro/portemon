@@ -5919,9 +5919,13 @@ function BattleScreenState:_reconcileExternallyAnsweredPrompt()
     return
   end
   if state == "open" then
+    -- A malformed open identity proves nothing either: only a valid
+    -- identity can show whether the runtime still holds this prompt.
+    if type(open) ~= "table" or open.requestId == nil or open.epoch == nil or open.controller == nil then
+      return
+    end
     if
-      type(open) == "table"
-      and open.requestId == request.requestId
+      open.requestId == request.requestId
       and open.epoch == request.epoch
       and open.controller == request.controller
     then

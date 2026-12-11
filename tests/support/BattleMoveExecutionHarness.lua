@@ -14,12 +14,21 @@
 -- draws every source tick into a native-resolution readable canvas,
 -- and the driver additionally observes published particle systems on
 -- the scene before the renderer collects them, so a system the
--- renderer silently omits still fails the scenario. Scenario setup,
--- launch and execution all run inside one protected span: probe and
--- scenario-factory restoration happen on every path, and arena
--- disposal releases every owned resource even when an earlier cleanup
--- step fails. The wall-clock budget is cooperative (checked between
--- ticks); it cannot interrupt a pump that never returns.
+-- renderer silently omits still fails the scenario. Particle
+-- accounting is per-pump: published frame copies are keyed only until
+-- that pump's draw drains them, so the probe never retains a history
+-- of copied simulations. Scenario setup, launch and execution all run
+-- inside one protected span: probe and scenario-factory restoration
+-- happen on every path, and arena disposal releases every owned
+-- resource even when an earlier cleanup step fails. The wall-clock
+-- budget is cooperative (checked between ticks); it cannot interrupt
+-- a pump that never returns.
+--
+-- Every scenario derives its mon-creation, battle-stream, and
+-- presentation-stream seeds from its own name, so a focused replay
+-- of one named scenario reads the same initial state as its place
+-- in a full run; obs.seed/battleSeed/visualSeed carry the actual
+-- values for failure reports.
 
 local Assert = require("tests.support.Assert")
 local BattleAnimationPlayer = require("libs.hgss.src.presentation.BattleAnimationPlayer")
@@ -110,6 +119,65 @@ local function particleVisibleCount(simulation)
   return count
 end
 
+-- One pump's particle frame record, keyed by the published draw copy
+-- the collector receives this pump. Records live only until the
+-- pump's draw drains them (see drainFrameParticles); the harness
+-- never retains the copied simulations across ticks.
+local function frameParticleRecord(obs, simulation)
+  local record = obs.frameParticles[simulation]
+  if record == nil then
+    record = {
+      simulation = simulation,
+      visible = particleVisibleCount(simulation) > 0,
+      primitives = 0,
+      firstTick = obs.tick,
+      effect = obs.lastStarted,
+    }
+    obs.frameParticles[simulation] = record
+  end
+  return record
+end
+
+-- True when any visibly-alpha particle of this frame carries real
+-- geometry. The check asks the producer's own clip-quad boundary, so
+-- a directional billboard whose velocity parallels the camera axis
+-- (the producer's legitimate no-quad case) reads as no geometry
+-- instead of a spurious omission; geometry is only consulted for
+-- frames that produced no primitives at all.
+local function hasDrawableParticle(simulation)
+  if type(simulation) ~= "table" or type(simulation.emitters) ~= "table" then
+    return false
+  end
+  local ok, view, proj = pcall(SplParticleDraw.cameraViewProjection, simulation, nil)
+  if not ok then
+    return true
+  end
+  local function drawable(runtime, particle, child)
+    if math.floor(particle.baseAlpha * (particle.animAlpha + 1) / 32) <= 0 then
+      return false
+    end
+    local quadOk, quad = pcall(SplParticleDraw.particleClipQuad, runtime, particle, child, view, proj)
+    return not quadOk or quad ~= nil
+  end
+  for _, runtime in ipairs(simulation.emitters) do
+    if type(runtime) == "table" and type(runtime.record) == "table" then
+      if not runtime.record.hideParent then
+        for _, particle in ipairs(runtime.particles or {}) do
+          if drawable(runtime, particle, nil) then
+            return true
+          end
+        end
+      end
+      for _, particle in ipairs(runtime.children or {}) do
+        if drawable(runtime, particle, runtime.record.child) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
 function Probe.install()
   local originals = {
     start = BattleAnimationPlayer.start,
@@ -139,12 +207,35 @@ function Probe.install()
         obs.failures[#obs.failures + 1] = "animation " .. tostring(key) .. " refused admission: " .. tostring(refusal)
       else
         obs.lastStarted = key
+        -- The occurrence carries the frozen playback identity it was
+        -- admitted under: event sequence, action, topology attacker,
+        -- and the producer execution moment behind its event, so
+        -- completion accounting joins occurrences to the exact
+        -- execution moments they rendered.
+        local identity = type(playback) == "table" and type(playback.identity) == "table" and playback.identity
+          or nil
+        local event = type(playback) == "table" and type(playback.event) == "table" and playback.event or nil
+        local presentation = event ~= nil and type(event.presentation) == "table" and event.presentation or nil
+        local executed = presentation ~= nil and type(presentation.execution) == "table" and presentation.execution
+          or nil
+        local topology = type(playback) == "table" and type(playback.topology) == "table" and playback.topology
+          or nil
+        local attackerRole = executed ~= nil and type(executed.attacker) == "table" and executed.attacker
+          or (topology ~= nil and type(topology.attacker) == "table" and topology.attacker or nil)
         obs.occurrences[#obs.occurrences + 1] = {
           key = key,
           player = player,
           handle = handle,
           tick = obs.tick,
           packetId = playback.packetId,
+          eventSequence = identity ~= nil and identity.eventSequence or (event ~= nil and event.sequence or nil),
+          actionId = event ~= nil and event.actionId or nil,
+          origin = identity ~= nil and identity.origin or nil,
+          attackerCombatant = attackerRole ~= nil and attackerRole.combatant or nil,
+          attackerActivation = attackerRole ~= nil and attackerRole.activation or nil,
+          execSelected = executed ~= nil and executed.selectedMove or nil,
+          execExecuted = executed ~= nil and executed.executedMove or nil,
+          execMoment = executed ~= nil and executed.moment or nil,
         }
         obs.live[player] = obs.live[player] or {}
         obs.live[player][handle.id] = obs.occurrences[#obs.occurrences]
@@ -202,17 +293,8 @@ function Probe.install()
     for _, system in ipairs(systems) do
       local before = #primitives
       originals.collect({ system }, primitives)
-      local simulation = system.simulation
-      if simulation ~= nil then
-        local record = obs.particles[simulation]
-        if record == nil then
-          record =
-            { visibleDraws = 0, visibleTicks = 0, primitives = 0, firstTick = obs.tick, effect = obs.lastStarted }
-          obs.particles[simulation] = record
-        end
-        if particleVisibleCount(simulation) > 0 then
-          record.visibleDraws = record.visibleDraws + 1
-        end
+      if type(system) == "table" and type(system.simulation) == "table" then
+        local record = frameParticleRecord(obs, system.simulation)
         record.primitives = record.primitives + (#primitives - before)
       end
     end
@@ -319,6 +401,7 @@ function Arena.boot(versionId, cacheFs)
   derivedAssets.requestBattleScene = function()
     return true
   end
+  local splRandom = { state = 0 }
   local assetRuntime, releaseRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
   -- Construction past the asset runtime is one protected span: a
   -- partially built arena releases its state, runtime and canvas
@@ -329,7 +412,7 @@ function Arena.boot(versionId, cacheFs)
     audioOutput, advanceAudio = clockedAudioOutput()
     state = FieldState.new(game, {
       audioOutput = audioOutput,
-      splRandomState = { state = 0 },
+      splRandomState = splRandom,
       derivedAssets = derivedAssets,
       cacheFs = cacheFs,
       assetRuntime = assetRuntime,
@@ -348,7 +431,7 @@ function Arena.boot(versionId, cacheFs)
       canvas = canvas,
       packets = {},
       frames = 0,
-      seed = 0,
+      splRandom = splRandom,
       _disposed = false,
     }, Arena)
     -- Delivered packets are observed at the real presentation port: the
@@ -412,6 +495,11 @@ function Arena:pump()
   -- per-frame streamed buffers only at frame boundaries.
   love.graphics.present()
   self.frames = self.frames + 1
+  -- The pump's particle frame is spent once drawn: drain the
+  -- per-pump accounting so no draw copy outlives its tick.
+  if self.drainParticles ~= nil then
+    self.drainParticles()
+  end
 end
 
 -- Releases every owned resource exactly once: each step runs even
@@ -447,14 +535,35 @@ end
 
 local STATUS_WORDS = { sleep = 5, poison = 0x8, burn = 0x10, freeze = 0x20, paralysis = 0x40, toxic = 0x80 }
 
+-- Stable scenario-local seed streams: every seed a scenario reads
+-- (mon creation per participant, the battle stream, the
+-- presentation stream) derives from the scenario name alone, so
+-- running a scenario alone reproduces its full-run configuration.
+---@param name string scenario identity
+---@return integer unsigned seed below 2^31
+local function scenarioSeed(name)
+  local hash = 5381
+  for index = 1, #name do
+    hash = (hash * 33 + name:byte(index)) % 2147483648
+  end
+  return hash
+end
+
+---@param base integer scenario seed from scenarioSeed
+---@param stream integer participant or stream index within the scenario
+---@return integer unsigned seed below 2^31
+local function participantSeed(base, stream)
+  return (base + stream * 7919) % 2147483648
+end
+
 ---@param arena table
 ---@param spec table battler spec
 ---@param profile table original trainer profile
+---@param seed integer scenario-local creation stream for this participant
 ---@return table record
-local function makeMon(arena, spec, profile)
-  arena.seed = arena.seed + 1
+local function makeMon(arena, spec, profile, seed)
   local catalog = arena.runtime.monService:catalog()
-  local factory = CatalogFixture.makeFactory(0x5EED0000 + arena.seed, catalog)
+  local factory = CatalogFixture.makeFactory(seed, catalog)
   local record = factory:createNormal(
     CatalogFixture.normalRequest({ species = spec.species, level = spec.level, profile = profile })
   )
@@ -496,6 +605,7 @@ local function newObservation(arena, scenario)
   for _, step in ipairs(scenario.plan or {}) do
     plan[#plan + 1] = { user = step.user, move = step.move, attempts = 0 }
   end
+  local seedBase = scenarioSeed(scenario.name)
   return {
     scenario = scenario,
     versionId = arena.versionId,
@@ -504,52 +614,107 @@ local function newObservation(arena, scenario)
     occurrences = {},
     live = {},
     taskKinds = {},
-    particles = {},
+    frameParticles = {},
+    particleFailureKeys = {},
     answered = {},
-    executed = {},
-    executedAt = {},
-    called = {},
+    executions = {},
+    credited = {},
+    completedRoots = {},
+    seed = seedBase,
+    battleSeed = participantSeed(seedBase, 9001),
+    visualSeed = participantSeed(seedBase, 9002),
     plan = plan,
     foeTurns = {},
     idleChecks = 0,
   }
 end
 
--- Calling moves whose source script plays no animation of its own:
--- Mirror Move swaps the current move outright (BtlCmd_SetMirrorMove
--- resolves the copied move into moveTemp and jumps straight into its
--- script), so its attack message and animation already name the called
--- move. Every other caller plays its own gesture first and is covered
--- by that root. A caller covered here counts its called move's
--- completed animation.
-local CALLS_WITHOUT_OWN_ROOT = { MIRROR_MOVE = true }
+-- Producer execution moments that never by themselves prove the
+-- move struck: a charge preparation and Focus Punch preparation
+-- precede the release/strike moment that credits the move, so a
+-- completed preparation occurrence alone can never satisfy either.
+local PREPARATION_MOMENTS = { ["charge-start"] = true, ["focus-preparation"] = true }
 
-local function completedCount(obs, key)
-  local count = 0
-  local keys = { [key] = true }
-  if CALLS_WITHOUT_OWN_ROOT[key] then
-    for called in pairs(obs.called[key] or {}) do
-      keys[called] = true
+-- True when a completed animation occurrence rendered this exact
+-- producer execution moment: same event sequence, same attacker
+-- identity (combatant and activation), same action when both sides
+-- name one, and the occurrence root is the executed move (a caller
+-- gesture root under the called moment also qualifies, since the
+-- gesture already played for this action).
+local function executionCompleted(obs, execution)
+  if PREPARATION_MOMENTS[execution.moment] then
+    return false
+  end
+  for _, occurrence in ipairs(obs.occurrences or {}) do
+    if
+      occurrence.phase == "complete"
+      and occurrence.eventSequence ~= nil
+      and occurrence.eventSequence == execution.sequence
+      and occurrence.attackerCombatant == execution.attackerCombatant
+      and (
+        occurrence.attackerActivation == nil
+        or execution.attackerActivation == nil
+        or occurrence.attackerActivation == execution.attackerActivation
+      )
+      and (
+        occurrence.actionId == nil
+        or execution.actionId == nil
+        or occurrence.actionId == execution.actionId
+      )
+      and (occurrence.key == execution.executed or occurrence.key == execution.selected)
+    then
+      return true
     end
   end
-  for _, occurrence in ipairs(obs.occurrences) do
-    if keys[occurrence.key] and occurrence.phase == "complete" then
-      count = count + 1
+  return false
+end
+
+-- Actor selectors for credited executions: a combatant number names
+-- that battler; "player"/"foe" name the side (player party
+-- combatants precede every foe combatant in the battle numbering);
+-- nil accepts any actor.
+local function actorMatches(obs, execution, actor)
+  if type(actor) == "number" then
+    return execution.attackerCombatant == actor
+  end
+  if actor == "player" then
+    return execution.attackerCombatant ~= nil and execution.attackerCombatant <= #obs.scenario.party
+  end
+  if actor == "foe" then
+    return execution.attackerCombatant ~= nil and execution.attackerCombatant > #obs.scenario.party
+  end
+  return true
+end
+
+-- True when the move's selected execution on the given actor has a
+-- completed occurrence joined to that very moment. Gestureless
+-- callers (Mirror Move) credit through their own action's called
+-- execution: the produced moment names selected=caller and
+-- executed=called move, and the called root completing under that
+-- moment is the credit, never another actor's later use.
+local function moveCredited(obs, key, actor)
+  for _, execution in ipairs(obs.executions or {}) do
+    if
+      execution.selected == key
+      and actorMatches(obs, execution, actor)
+      and executionCompleted(obs, execution)
+    then
+      return true
     end
   end
-  return count
+  return false
 end
 
 -- The first unfinished plan step one actor should take: in singles the
 -- plan is one ordered list (a step for another user means switching),
--- in doubles each user walks its own steps. Steps whose animation
--- completed since their first attempt finish; steps out of attempts
--- drop and stay unexecuted for the coverage check.
+-- in doubles each user walks its own steps. A step finishes only when
+-- its own execution moment completes on its own actor; steps out of
+-- attempts drop and stay unexecuted for the coverage check.
 local function nextStep(obs, combatant)
   local singles = obs.scenario.format == "single"
   for _, step in ipairs(obs.plan) do
     if not step.done and (singles or step.user == combatant) then
-      if step.baseline ~= nil and completedCount(obs, step.move) > step.baseline then
+      if moveCredited(obs, step.move, step.user) then
         step.done = true
       elseif step.attempts >= MOVE_ATTEMPTS then
         step.done = true
@@ -644,7 +809,6 @@ local function chooseFor(obs, request, actorIndex, options)
       local entry = named(step.move)
       if entry ~= nil then
         step.attempts = step.attempts + 1
-        step.baseline = step.baseline or completedCount(obs, step.move)
         return targeted(entry)
       end
       -- A forced continuation (charge, rampage, recharge lock) offers
@@ -674,6 +838,26 @@ local function chooseFor(obs, request, actorIndex, options)
     return targeted(entry or assert(moves[1], "the cycling battler offers a move"))
   end
   if ending == "finisher" then
+    if obs.scenario.finisher == "PERISH_SONG" then
+      -- One Perish Song winds every battler down together: after the
+      -- first use per combatant, idle with any non-Perish move until
+      -- the countdown faints the foes. (A one-hit roll could strand
+      -- the battle on accuracy; the countdown cannot miss.)
+      obs.perishUsed = obs.perishUsed or {}
+      if not obs.perishUsed[actor.combatant] then
+        local entry = named("PERISH_SONG")
+        if entry ~= nil then
+          obs.perishUsed[actor.combatant] = true
+          return targeted(entry)
+        end
+      end
+      for _, entry in ipairs(moves) do
+        if entry.display.move ~= "PERISH_SONG" then
+          return targeted(entry)
+        end
+      end
+      return targeted(moves[1])
+    end
     local entry = named(obs.scenario.finisher)
     if entry ~= nil then
       return targeted(entry)
@@ -766,27 +950,25 @@ local function recordPacket(obs, packet)
     end
     emit("  trace packet " .. tostring(packet.packetId) .. ": " .. table.concat(kinds, " "))
   end
+  -- Only producer execution moments count as executions: the
+  -- descriptive move facts on an event can be built from a cause key
+  -- for events that never executed anything, so they never credit.
   for _, event in ipairs(packet.events or {}) do
-    local move = event.move
-    if type(move) == "table" and type(move.executed) == "string" then
-      local actor = type(event.actors) == "table" and event.actors[1] or nil
-      local combatant = type(actor) == "table" and actor.combatant or nil
-      obs.executed[move.executed] = obs.executed[move.executed] or {}
-      obs.executed[move.executed][tostring(combatant)] = true
-      obs.executedAt[move.executed] = obs.executedAt[move.executed] or {}
-      if obs.executedAt[move.executed][tostring(combatant)] == nil then
-        obs.executedAt[move.executed][tostring(combatant)] = obs.tick
-      end
-      if type(move.selected) == "string" and move.selected ~= move.executed then
-        obs.executed[move.selected] = obs.executed[move.selected] or {}
-        obs.executed[move.selected][tostring(combatant)] = true
-        obs.executedAt[move.selected] = obs.executedAt[move.selected] or {}
-        if obs.executedAt[move.selected][tostring(combatant)] == nil then
-          obs.executedAt[move.selected][tostring(combatant)] = obs.tick
-        end
-        obs.called[move.selected] = obs.called[move.selected] or {}
-        obs.called[move.selected][move.executed] = true
-      end
+    local presentation = type(event.presentation) == "table" and event.presentation or nil
+    local execution = presentation ~= nil and type(presentation.execution) == "table" and presentation.execution
+      or nil
+    if execution ~= nil and type(execution.attacker) == "table" then
+      obs.executions[#obs.executions + 1] = {
+        sequence = event.sequence,
+        actionId = event.actionId,
+        selected = execution.selectedMove,
+        executed = execution.executedMove,
+        moment = execution.moment,
+        branch = execution.branch,
+        attackerCombatant = execution.attacker.combatant,
+        attackerActivation = execution.attacker.activation,
+        tick = obs.tick,
+      }
     end
   end
 end
@@ -794,28 +976,51 @@ end
 -- Observes every particle system in the published draw frame this
 -- tick, before the renderer collects primitives from it. The draw
 -- frame carries draw copies of the live simulations, so observation
--- keys on the same identities the collector receives: a system
--- holding visible particles here but producing no primitives by
--- scenario end was omitted somewhere between publication and
--- collection, which the collector-side probe alone cannot see.
+-- keys on the same identities the collector receives this pump: a
+-- system holding visible drawable particles here but producing no
+-- primitives by the pump's drain was omitted somewhere between
+-- publication and collection, which the collector-side probe alone
+-- cannot see.
 local function observePublishedParticles(obs, arena)
   local screen = arena.state.battleEnvelope:liveScreen()
   if screen == nil then
     return
   end
   for _, system in ipairs(screen._scene:drawParticleSystems()) do
-    local simulation = system.simulation
-    if simulation ~= nil then
-      local record = obs.particles[simulation]
-      if record == nil then
-        record = { visibleDraws = 0, visibleTicks = 0, primitives = 0, firstTick = obs.tick, effect = obs.lastStarted }
-        obs.particles[simulation] = record
+    local simulation = type(system) == "table" and system.simulation or nil
+    if type(simulation) ~= "table" then
+      if not obs.particleFailureKeys["missing-simulation"] then
+        obs.particleFailureKeys["missing-simulation"] = true
+        obs.failures[#obs.failures + 1] =
+          "published particle system without a simulation at tick " .. obs.tick
       end
-      if particleVisibleCount(simulation) > 0 then
-        record.visibleTicks = record.visibleTicks + 1
+    else
+      frameParticleRecord(obs, simulation)
+    end
+  end
+end
+
+-- Drains one pump's particle frame after its draw: a frame whose
+-- visible particles carry drawable geometry but produced no
+-- primitives was omitted between publication and collection.
+-- Failures dedupe by effect so a systematic omission records once
+-- with its first tick instead of once per frame, and the frame map
+-- clears so no draw copy is retained past its pump.
+local function drainFrameParticles(obs)
+  for _, record in pairs(obs.frameParticles) do
+    if record.visible and record.primitives == 0 and hasDrawableParticle(record.simulation) then
+      local key = tostring(record.effect or "?")
+      if not obs.particleFailureKeys[key] then
+        obs.particleFailureKeys[key] = true
+        obs.failures[#obs.failures + 1] = "particle system from effect "
+          .. key
+          .. " at tick "
+          .. record.firstTick
+          .. " held visible drawable particles but produced no primitives in its draw frame"
       end
     end
   end
+  obs.frameParticles = {}
 end
 
 -- Answers the open decision once the screen exposes it: the harness acts
@@ -885,13 +1090,14 @@ local function answer(obs, arena)
 end
 
 local function payloadFor(arena, scenario)
+  local base = scenarioSeed(scenario.name)
   local playerRecords = {}
-  for _, spec in ipairs(scenario.party) do
-    playerRecords[#playerRecords + 1] = makeMon(arena, spec, PLAYER_PROFILE)
+  for index, spec in ipairs(scenario.party) do
+    playerRecords[#playerRecords + 1] = makeMon(arena, spec, PLAYER_PROFILE, participantSeed(base, index))
   end
   local foeRecords = {}
-  for _, spec in ipairs(scenario.foes) do
-    foeRecords[#foeRecords + 1] = makeMon(arena, spec, CatalogFixture.profile())
+  for index, spec in ipairs(scenario.foes) do
+    foeRecords[#foeRecords + 1] = makeMon(arena, spec, CatalogFixture.profile(), participantSeed(base, 1000 + index))
   end
   local environment = { weather = scenario.weather or "none" }
   if scenario.format == "single" then
@@ -908,57 +1114,26 @@ local function payloadFor(arena, scenario)
     }
 end
 
--- The tick a move first executed on the intended actor (or on any
--- actor when actor is nil), nil when it never executed there.
-local function executionTick(obs, key, actor)
-  local perActor = obs.executedAt[key]
-  if perActor == nil then
-    return nil
-  end
-  if actor ~= nil then
-    return perActor[tostring(actor)]
-  end
-  local earliest = nil
-  for _, tick in pairs(perActor) do
-    if earliest == nil or tick < earliest then
-      earliest = tick
-    end
-  end
-  return earliest
-end
-
--- True when a completed animation occurrence for the move (or, for
--- gestureless callers, its called move) started no earlier than the
--- mechanics execution it credits: completion alone never proves the
--- intended execution rendered.
-local function completedAfterExecution(obs, key, actor)
-  local at = executionTick(obs, key, actor)
-  if at == nil then
-    return false
-  end
-  local keys = { [key] = true }
-  if CALLS_WITHOUT_OWN_ROOT[key] then
-    for called in pairs(obs.called[key] or {}) do
-      keys[called] = true
-    end
-  end
-  for _, occurrence in ipairs(obs.occurrences) do
-    if keys[occurrence.key] and occurrence.phase == "complete" and occurrence.tick >= at then
-      return true
-    end
-  end
-  return false
-end
-
--- The planned actor behind an expected move, nil when the plan does
--- not name one (foe-side expectations credit any executing actor).
+-- The planned actor behind an expected move; player-side credit
+-- when the plan does not name one.
 local function plannedActor(scenario, key)
   for _, step in ipairs(scenario.plan or {}) do
     if step.move == key then
       return step.user
     end
   end
-  return nil
+  return "player"
+end
+
+-- True when any producer execution moment selected this move (the
+-- diagnostic behind an uncredited expectation).
+local function anyExecution(obs, key)
+  for _, execution in ipairs(obs.executions or {}) do
+    if execution.selected == key then
+      return true
+    end
+  end
+  return false
 end
 
 -- Runs one scenario from launch back to the idle field, collecting every
@@ -974,22 +1149,45 @@ local function runScenario(arena, scenario)
   local launchId = nil
   local seen = 0
   local original = nil
+  local originalStartBattle = nil
   -- Setup, launch and execution run inside one protected span, so a
   -- failure at any stage (party replacement, scenario factory,
   -- launch) becomes scenario evidence instead of escaping the
   -- harness; restoration below runs on every path.
   local ok, err = pcall(function()
+    -- The presentation stream restarts from this scenario's own
+    -- seed, so focused replay renders the same variation-bearing
+    -- frames as the full run.
+    if arena.splRandom ~= nil then
+      arena.splRandom.state = obs.visualSeed
+      arena.splRandom.calls = 0
+    end
     local playerRecords, launch, payload = payloadFor(arena, scenario)
     replaceParty(arena, playerRecords)
     original = runtime.buildBattleScenario
     runtime.buildBattleScenario = function(self, request)
       return original(self, { kind = request.kind, payload = payload })
     end
+    -- The battle stream is seeded from this scenario alone, not from
+    -- how many launches preceded it in the arena.
+    originalStartBattle = coordinator.startBattle
+    local battleSeed = obs.battleSeed
+    coordinator.startBattle = function(self, args)
+      local seeded = {}
+      for key, value in pairs(args) do
+        seeded[key] = value
+      end
+      seeded.seed = battleSeed
+      return originalStartBattle(self, seeded)
+    end
     -- Packets matter only within their own launch.
     arena.packets = {}
     launchId = runtime:launchBattle(launch)
     arena.observeParticles = function()
       observePublishedParticles(obs, arena)
+    end
+    arena.drainParticles = function()
+      drainFrameParticles(obs)
     end
     for tick = 1, SCENARIO_TICKS do
       obs.tick = tick
@@ -999,9 +1197,6 @@ local function runScenario(arena, scenario)
         recordPacket(obs, arena.packets[seen])
       end
       answer(obs, arena)
-      if scenario.frameHook ~= nil then
-        scenario.frameHook(arena, obs)
-      end
       local screen = arena.state.battleEnvelope:liveScreen()
       if screen ~= nil and screen:status().mode == "failed" then
         error("battle screen failed: " .. tostring(screen:status().error), 0)
@@ -1027,7 +1222,12 @@ local function runScenario(arena, scenario)
   if original ~= nil then
     runtime.buildBattleScenario = original
   end
+  if originalStartBattle ~= nil then
+    coordinator.startBattle = originalStartBattle
+  end
   arena.observeParticles = nil
+  arena.drainParticles = nil
+  obs.frameParticles = {}
   obs.seconds = love.timer.getTime() - started
   local receipt = nil
   if launchId ~= nil then
@@ -1050,7 +1250,9 @@ local function runScenario(arena, scenario)
     obs.failures[#obs.failures + 1] = "battle settled with error: " .. tostring(receipt.error)
   end
   Probe.current = nil
-  -- Occurrence and particle accounting.
+  -- Occurrence accounting: every admitted occurrence retired, and
+  -- the literal completed-root set (ancillary roots included, kept
+  -- distinct from credited move actions below).
   for _, occurrence in ipairs(obs.occurrences) do
     if occurrence.phase == nil then
       if not obs.broken then
@@ -1069,44 +1271,37 @@ local function runScenario(arena, scenario)
         .. tostring(occurrence.verb)
         .. (occurrence.fault and (": " .. occurrence.fault) or "")
         .. (occurrence.cancelReason and (" (" .. tostring(occurrence.cancelReason) .. ")") or "")
+    else
+      obs.completedRoots[occurrence.key] = true
     end
   end
-  for _, record in pairs(obs.particles) do
-    if (record.visibleDraws > 0 or record.visibleTicks > 0) and record.primitives == 0 then
-      obs.failures[#obs.failures + 1] = "particle system from tick "
-        .. record.firstTick
-        .. " held visible particles over "
-        .. record.visibleDraws
-        .. " collector draws and "
-        .. record.visibleTicks
-        .. " published ticks but produced no primitives"
+  -- Credited move actions: selected moves whose own producer
+  -- execution moment completed on their actor. This set, never the
+  -- literal root set, is the coverage authority.
+  for _, execution in ipairs(obs.executions) do
+    if executionCompleted(obs, execution) then
+      obs.credited[execution.selected] = true
     end
   end
-  -- Coverage of the scripted moves: completion counts only when it
-  -- follows the intended actor's mechanics execution.
+  -- Coverage of the scripted moves: completion counts only when the
+  -- intended actor's own execution moment completed.
   for _, key in ipairs(scenario.expect or {}) do
-    if completedCount(obs, key) == 0 then
+    if not moveCredited(obs, key, plannedActor(scenario, key)) then
       if scenario.retryAlone then
         obs.retry = obs.retry or {}
         obs.retry[#obs.retry + 1] = key
       else
         obs.failures[#obs.failures + 1] = key
-          .. " never completed its animation (mechanics executed: "
-          .. tostring(obs.executed[key] ~= nil)
+          .. " never completed a credited execution on the intended actor (mechanics executed: "
+          .. tostring(anyExecution(obs, key))
+          .. ", seed "
+          .. obs.seed
           .. ")"
-      end
-    elseif not completedAfterExecution(obs, key, plannedActor(scenario, key)) then
-      if scenario.retryAlone then
-        obs.retry = obs.retry or {}
-        obs.retry[#obs.retry + 1] = key
-      else
-        obs.failures[#obs.failures + 1] = key
-          .. " completed its animation without a matching mechanics execution on the intended actor"
       end
     end
   end
   for _, key in ipairs(scenario.expectFoe or {}) do
-    if completedCount(obs, key) == 0 or not completedAfterExecution(obs, key, nil) then
+    if not moveCredited(obs, key, "foe") then
       obs.gaps = obs.gaps or {}
       obs.gaps[#obs.gaps + 1] = key
     end
@@ -1119,7 +1314,10 @@ Harness.residentMiB = residentMiB
 Harness.Probe = Probe
 Harness.Arena = Arena
 Harness.runScenario = runScenario
-Harness.completedCount = completedCount
-Harness.CALLS_WITHOUT_OWN_ROOT = CALLS_WITHOUT_OWN_ROOT
+Harness.scenarioSeed = scenarioSeed
+Harness.participantSeed = participantSeed
+Harness.moveCredited = moveCredited
+Harness.executionCompleted = executionCompleted
+Harness.hasDrawableParticle = hasDrawableParticle
 
 return Harness

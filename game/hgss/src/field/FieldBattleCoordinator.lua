@@ -1653,12 +1653,18 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
       -- be read — a failed read is never evidence of an answer.
       local open = battleStatus.request
       if type(open) == "table" then
-        snapshot.battleRequestState = "open"
-        snapshot.battleRequest = {
-          requestId = open.requestId,
-          epoch = open.epoch,
-          controller = open.controller,
-        }
+        if open.requestId ~= nil and open.epoch ~= nil and open.controller ~= nil then
+          snapshot.battleRequestState = "open"
+          snapshot.battleRequest = {
+            requestId = open.requestId,
+            epoch = open.epoch,
+            controller = open.controller,
+          }
+        else
+          -- An open request without its identity cannot prove whether
+          -- the screen prompt was answered; report it unavailable.
+          snapshot.battleRequestState = "unavailable"
+        end
       else
         snapshot.battleRequestState = "closed"
       end

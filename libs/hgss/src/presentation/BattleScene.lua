@@ -3294,6 +3294,7 @@ end
 function BattleScene:allocParticleSystem(system)
   assert(not self._released, "released scenes register no particle systems")
   assert(type(system) == "table" and type(system.simulation) == "table", "particle systems carry their simulation")
+  assert(type(system.textures) == "table", "particle systems carry their texture table")
   local used = {}
   for _, entry in ipairs(self._particleSystems) do
     used[entry.id] = true
@@ -3318,6 +3319,11 @@ end
 function BattleScene:publishParticleDrawFrame(frame)
   assert(not self._released, "released scenes publish no particle frames")
   assert(type(frame) == "table", "particle draw phases publish their captured frame")
+  for _, system in ipairs(frame) do
+    assert(type(system) == "table", "published particle systems stay records")
+    assert(type(system.simulation) == "table", "published particle systems carry their simulation")
+    assert(type(system.textures) == "table", "published particle systems carry their texture table")
+  end
   self._drawParticleSystems = frame
 end
 

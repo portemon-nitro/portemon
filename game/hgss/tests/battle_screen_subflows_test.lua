@@ -2872,6 +2872,9 @@ function T.unavailable_open_request_status_keeps_the_prompt()
       if pollMode == "raise" then
         error("runtime status exploded", 0)
       end
+      if pollMode == "open-empty" then
+        return "open", {}
+      end
       return pollMode
     end,
   })
@@ -2881,7 +2884,9 @@ function T.unavailable_open_request_status_keeps_the_prompt()
   Assert.equal(rig.screen:status().mode, "use-next", "the wild faint offers its next mon")
   local shown = rig.screen:status().request
   Assert.notNil(shown, "the screen shows the replacement request")
-  for _, mode in ipairs({ "unavailable", "raise" }) do
+  -- "open" without a valid identity (absent or empty) proves as
+  -- little as "unavailable": neither may release the prompt.
+  for _, mode in ipairs({ "unavailable", "raise", "open", "open-empty" }) do
     pollMode = mode
     for _ = 1, 30 do
       rig.pump(1)
