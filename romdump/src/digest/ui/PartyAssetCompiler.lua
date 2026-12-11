@@ -22,6 +22,8 @@ local PartyCache = require("libs.assets.src.PartyCache")
 local PartySources = require("romdump.src.config.PartySources")
 local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
+local PartyUiAssets = require("romdump.src.build.recipes.PartyUiAssets")
 
 ---@class PartyAssetCompiler
 local PartyAssetCompiler = {}
@@ -1139,13 +1141,71 @@ local function _compile(romFs)
   local screens = compileScreens(archive, dependencies, assets)
   local panels, auxPanel = compilePanels(screens.panelChar, screens.panelScreen, screens.mainPalette, geometry, assets)
   local hpBars = compileHpBars(screens.mainPalette, assets)
-  local ballGroup = { char = 2, palette = 8, cell = 1, anim = 0, sequences = { 0, 1 } }
-  local cursorGroup = { char = 7, palette = 8, cell = 6, anim = 5, sequences = { 0, 1, 2, 3 } }
-  local buttonGroup = { char = 11, palette = 8, cell = 10, anim = 9, sequences = { 0, 1, 2, 3 } }
   local heldGroup = { char = 20, palette = 21, cell = 19, anim = 18, sequences = { 0, 1, 2 } }
-  local balls = compileSpriteGroup(archive, ballGroup, 0, "ball", dependencies, assets, "ball")
-  local cursor = compileSpriteGroup(archive, cursorGroup, 0, "cursor", dependencies, assets, "cursor")
-  local buttons = compileSpriteGroup(archive, buttonGroup, 0, "button", dependencies, assets, "button")
+  -- The ball/cursor/button groups are declared by the pure party recipe,
+  -- read and decoded here in the predecessor group order, bound into the
+  -- disposable legacy adapter, and assembled from compact results.
+  local descriptors = PartyUiAssets.declare(romFs:version())
+  local byName = {}
+  for _, descriptor in ipairs(descriptors) do
+    local record = descriptor --[[@as table<string, unknown>]]
+    byName[
+      record.name --[[@as string]]
+    ] = record
+  end
+  local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
+  local boundRecords = {}
+  local function bindOnce(ref, kind, decoded)
+    local key = kind .. ":" .. tostring(ref.memberId)
+    local existing = boundRecords[key]
+    if existing ~= nil then
+      executor:bind(ref, kind, existing --[[@as table<string, unknown>]])
+    else
+      executor:bind(ref, kind, decoded --[[@as table<string, unknown>]])
+      boundRecords[key] = decoded
+    end
+  end
+  local function readBoundGroup(family, role)
+    local record = assert(byName[family], "declared party family is present")
+    local sources = record.sources --[[@as table<string, table<string, unknown>>]]
+    local group = {
+      character = sources.character,
+      palette = sources.palette,
+      cells = sources.cells,
+      animation = sources.animation,
+    }
+    local charData = decode(
+      "decodeChar",
+      readMember(archive, group.character.memberId --[[@as integer]], role .. "-char", dependencies),
+      role .. "-char"
+    )
+    local paletteData = decode(
+      "decodePalette",
+      readMember(archive, group.palette.memberId --[[@as integer]], role .. "-palette", dependencies),
+      role .. "-palette"
+    )
+    local cellData = decode(
+      "decodeCell",
+      readMember(archive, group.cells.memberId --[[@as integer]], role .. "-cell", dependencies),
+      role .. "-cell"
+    )
+    local animationData = decode(
+      "decodeAnimation",
+      readMember(archive, group.animation.memberId --[[@as integer]], role .. "-anim", dependencies),
+      role .. "-anim"
+    )
+    bindOnce(group.character, "character", charData)
+    bindOnce(group.palette, "palette", paletteData)
+    bindOnce(group.cells, "cells", cellData)
+    bindOnce(group.animation, "animation", animationData)
+  end
+  readBoundGroup("party.ball.0", "ball")
+  readBoundGroup("party.cursor.0", "cursor")
+  readBoundGroup("party.button.0", "button")
+  local groupFragments = PartyUiAssets.assemble(executor:run(descriptors))
+  local balls = groupFragments.balls
+  local cursor = groupFragments.cursor
+  local buttons = groupFragments.buttons
   local held =
     compileSpriteGroup(archive, heldGroup, PartySources.heldItemPaletteBank, "held", dependencies, assets, "held")
   local statusChar = decode(

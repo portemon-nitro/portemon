@@ -870,4 +870,106 @@ function T.scanner_configuration_covers_runtime_package_roots()
   end
 end
 
+--------------------------------------------------------------------------
+-- Permanent UI asset recipes are pure declarations: production files under
+-- romdump/src/build/recipes/ may never import the disposable legacy
+-- digest tree, ROM source access, or a host runtime. Those declarations
+-- must survive replacement of the executor, so the boundary is structural
+-- rather than a naming convention.
+--------------------------------------------------------------------------
+
+local RECIPES_PREFIX = "romdump/src/build/recipes/"
+
+local RECIPE_FILES = {
+  RECIPES_PREFIX .. "UiAssets.lua",
+  RECIPES_PREFIX .. "MartUiAssets.lua",
+  RECIPES_PREFIX .. "PartyUiAssets.lua",
+}
+
+local RECIPE_FORBIDDEN_PREFIXES = {
+  "romdump.src.digest.",
+  "romdump.src.source.",
+}
+
+local RECIPE_FORBIDDEN_EXACT = {
+  ffi = true,
+  love = true,
+}
+
+local function recipeForbiddenReason(module)
+  if RECIPE_FORBIDDEN_EXACT[module] then
+    return "forbidden recipe dependency"
+  end
+  for _, prefix in ipairs(RECIPE_FORBIDDEN_PREFIXES) do
+    if module:sub(1, #prefix) == prefix then
+      return "forbidden recipe dependency"
+    end
+  end
+  return nil
+end
+
+local function recipeViolations(files)
+  local violations = {}
+  for _, file in ipairs(sortedFiles(files)) do
+    if file:sub(1, #RECIPES_PREFIX) == RECIPES_PREFIX then
+      for _, module in ipairs(files[file]) do
+        local reason = recipeForbiddenReason(module)
+        if reason ~= nil then
+          violations[#violations + 1] = file .. " requires " .. module .. " (" .. reason .. ")"
+        end
+      end
+    end
+  end
+  return violations
+end
+
+function T.ui_recipes_stay_outside_the_legacy_digest_tree()
+  for _, file in ipairs(RECIPE_FILES) do
+    Assert.isTrue(pathExists(file), "permanent UI recipe declaration must exist outside the legacy tree: " .. file)
+  end
+  local files = {}
+  for _, file in ipairs(RECIPE_FILES) do
+    files[file] = requiredModules(readFile(file))
+  end
+  local violations = recipeViolations(files)
+  table.sort(violations)
+  Assert.isTrue(#violations == 0, violationMessage("ui recipe forbidden imports:\n", violations))
+end
+
+function T.ui_recipe_import_fixtures_are_rejected_for_every_category()
+  local forbiddenFixtures = {
+    "romdump.src.digest.ui.LegacyUiAssets",
+    "romdump.src.digest.ui.UiAssetHelpers",
+    "romdump.src.source.RomFs",
+    "ffi",
+    "love",
+  }
+  local mismatches = {}
+  for _, module in ipairs(forbiddenFixtures) do
+    local violations = recipeViolations({ [RECIPES_PREFIX .. "Fixture.lua"] = { module } })
+    if #violations == 0 then
+      mismatches[#mismatches + 1] = "not rejected: " .. module
+    end
+  end
+  local allowedModules = {
+    "romdump.src.config.HgssArchives",
+    "romdump.src.config.MartSources",
+    "libs.assets.src.MartCache",
+    "libs.assets.src.field.FieldMessageText",
+    "libs.errors.src.Errors",
+  }
+  for _, module in ipairs(allowedModules) do
+    local violations = recipeViolations({ [RECIPES_PREFIX .. "Fixture.lua"] = { module } })
+    if #violations ~= 0 then
+      mismatches[#mismatches + 1] = "wrongly rejected: " .. module
+    end
+  end
+  local outside =
+    recipeViolations({ ["romdump/src/digest/ui/LegacyUiAssets.lua"] = { "romdump.src.digest.ui.G2dDecoder" } })
+  if #outside ~= 0 then
+    mismatches[#mismatches + 1] = "rule leaked outside romdump/src/build/recipes/"
+  end
+  Assert.isTrue(#mismatches == 0, violationMessage("ui recipe fixture mismatches:\n", mismatches))
+end
+
 return { tests = T }

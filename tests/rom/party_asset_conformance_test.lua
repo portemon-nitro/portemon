@@ -967,6 +967,59 @@ function T.generated_party_manifest_declares_the_full_bag_schema(romFs, versionI
   Assert.notNil(bundle.manifest.text.templates.bagFull, "the full-bag template resolves")
 end
 
+-- The compiled ball/cursor/button visuals must be exactly the families
+-- the pure party recipe declares: same member selection, sequence
+-- selectors, frame paths, source-order frames, loop origins, and
+-- collapsed playback the production compiler publishes.
+function T.declared_sprite_groups_match_the_compiled_visuals(romFs, versionId)
+  local bundle = bundleFor(romFs, versionId)
+  local ok, PartyUiAssets = pcall(require, "romdump.src.build.recipes.PartyUiAssets")
+  Assert.isTrue(ok, "the declared party recipe must describe the compiled sprite visuals")
+  local PartySources = require("romdump.src.config.PartySources")
+  local HgssArchives = require("romdump.src.config.HgssArchives")
+  local descriptors = PartyUiAssets.declare(romFs:version())
+  local byPrefix = {}
+  for _, descriptor in ipairs(descriptors) do
+    Assert.equal(descriptor.operation, "nitro.g2d.animation", descriptor.name .. " operation")
+    byPrefix[descriptor.outputs.frames.prefix] = descriptor
+  end
+  local groups = {
+    balls = { prefix = "ball-", char = 2, palette = 8, cell = 1, anim = 0, sequences = { 0, 1 } },
+    cursor = { prefix = "cursor-", char = 7, palette = 8, cell = 6, anim = 5, sequences = { 0, 1, 2, 3 } },
+    buttons = { prefix = "button-", char = 11, palette = 8, cell = 10, anim = 9, sequences = { 0, 1, 2, 3 } },
+  }
+  local playbackByMode = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
+  local archive = assert(romFs:openNarc(PartySources.archive.symbol), "the party archive resolves")
+  local expectedPath = HgssArchives.resolve(PartySources.archive.symbol, romFs:version()).path
+  for key, group in pairs(groups) do
+    local visual = assert(bundle.manifest.visuals[key], key .. " visuals compile")
+    local animation = decodeArchiveMember(archive, group.anim, "decodeAnimation", key .. " animation")
+    Assert.equal(#visual.sequences, #group.sequences, key .. " sequence count")
+    for position, sequenceId in ipairs(group.sequences) do
+      local descriptor = assert(byPrefix[group.prefix .. sequenceId .. "-"], key .. " " .. sequenceId .. " is declared")
+      Assert.equal(descriptor.parameters.sequenceId, sequenceId, key .. " sequence selector")
+      Assert.equal(descriptor.sources.character.memberId, group.char, key .. " character member")
+      Assert.equal(descriptor.sources.palette.memberId, group.palette, key .. " palette member")
+      Assert.equal(descriptor.sources.cells.memberId, group.cell, key .. " cell member")
+      Assert.equal(descriptor.sources.animation.memberId, group.anim, key .. " animation member")
+      Assert.equal(descriptor.sources.animation.archive.path, expectedPath, key .. " archive path")
+      local source = assert(animation.anims[sequenceId + 1], key .. " source sequence exists")
+      local compiled = visual.sequences[position]
+      local binding = descriptor.outputs.frames
+      Assert.equal(#compiled.frames, #source.frames, key .. " " .. sequenceId .. " frame count")
+      for framePosition, frame in ipairs(compiled.frames) do
+        local frameId = framePosition - 1
+        local expectedImage = binding.directory .. "/" .. binding.prefix .. frameId .. binding.suffix
+        Assert.equal(frame.image, expectedImage, key .. " " .. sequenceId .. " frame " .. frameId .. " image")
+        Assert.equal(frame.durationTicks, source.frames[framePosition].duration, key .. " frame duration")
+      end
+      Assert.equal(compiled.loopFrom, source.loopStartFrameIdx + 1, key .. " loop origin")
+      local expectedPlayback = #source.frames == 1 and "static" or playbackByMode[source.playMode]
+      Assert.equal(compiled.playback, expectedPlayback, key .. " playback")
+    end
+  end
+end
+
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }
 return suite
