@@ -647,6 +647,49 @@ function MartService:takeAthletePoints(amount)
   return self:_writeAthletePoints("subtract", amount)
 end
 
+-- Stages one Athlete Point award against the live wallet, for a caller
+-- that must publish the credit together with its own state change: the
+-- candidate carries the source saturation at the wallet cap, so a valid
+-- award at the cap stages an unchanged bucket instead of refusing. A
+-- live shop session refuses the staging outright, and any later wallet
+-- write makes the staging stale. Publication is single-use.
+---@param amount integer source-width award amount
+---@return table<string, unknown>|nil preparation with isCurrent, publish, changed and credited
+function MartService:prepareAthletePointsAward(amount)
+  local requested = checkAthleteAmount(amount)
+  if self._active ~= nil and not self._active.closed then
+    return nil
+  end
+  local current = self._bucket.athletePoints
+  local credited = math.min(MAX_ATHLETE_POINTS, current + requested) - current
+  local candidate = copy(self._bucket)
+  candidate.athletePoints = current + credited
+  local expectedRevision = self._revision
+  local published = false
+  local function isCurrent()
+    return not published and self._revision == expectedRevision
+  end
+  local function publish()
+    if published or self._revision ~= expectedRevision then
+      return false
+    end
+    if self._active ~= nil and not self._active.closed then
+      return false
+    end
+    published = true
+    self._bucket = candidate
+    self._revision = self._revision + 1
+    return true
+  end
+  return {
+    isCurrent = isCurrent,
+    changed = credited ~= 0,
+    credited = credited,
+    amount = requested,
+    publish = publish,
+  }
+end
+
 local function ownedCount(service, entry)
   local target = entry.destination
   if target.kind == "bag" then

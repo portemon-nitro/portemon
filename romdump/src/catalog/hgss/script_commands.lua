@@ -5615,6 +5615,9 @@ return {
       },
     },
     [724] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_GetPokeathlonStat",
       widths = {
         [1] = 2,
@@ -5622,6 +5625,9 @@ return {
       },
     },
     [725] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_AdjustPokeathlonStat11",
       widths = {
         [1] = 1,
@@ -5768,6 +5774,9 @@ return {
       widths = {},
     },
     [745] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "pokeathlon",
       name = "ScrCmd_BufferPokeathlonCourseName",
       widths = {
         [1] = 1,

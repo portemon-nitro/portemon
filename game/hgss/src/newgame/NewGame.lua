@@ -17,6 +17,7 @@ local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
 local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
+local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local MonsSave = require("libs.mons.src.MonsSave")
 local U32 = require("libs.codec.src.U32")
@@ -278,6 +279,7 @@ function NewGame.finalize(candidate, confirmation, options)
   -- exactly as the new-game path draws both facts from the one value.
   local trainerIdInteger = trainerId --[[@as integer]]
   candidate.safari = SafariZoneSave.initial(trainerIdInteger)
+  candidate.pokeathlon = PokeathlonSave.initial()
   populateRivalMailbox(candidate, finalized.profile.gender)
   return candidate
 end

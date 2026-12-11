@@ -266,6 +266,7 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     mailbox = assert(runtime.mailbox, "field runtime has no mailbox"):capture(),
     photoAlbum = assert(runtime.photoAlbum, "field runtime has no photo album"):capture(),
     safari = assert(runtime.safariZone, "field runtime has no solo Safari zone state"):capture(),
+    pokeathlon = assert(runtime.pokeathlonSave, "field runtime has no Pokeathlon achievements"):capture(),
     fieldPoison = FieldPoisonSave.capture(assert(runtime.fieldPoison, "field runtime has no poison counter")),
     fieldFriendship = FieldFriendshipSave.capture(
       assert(runtime.fieldFriendship, "field runtime has no friendship counter")

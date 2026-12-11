@@ -17,10 +17,12 @@ local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local DaycareState = require("libs.hgss.src.save.DaycareState")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
+local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v22"
+GameSave.SCHEMA = "g4-game-save-v23"
+GameSave.LEGACY_V22_SCHEMA = "g4-game-save-v22"
 GameSave.LEGACY_V21_SCHEMA = "g4-game-save-v21"
 GameSave.LEGACY_V20_SCHEMA = "g4-game-save-v20"
 GameSave.LEGACY_V19_SCHEMA = "g4-game-save-v19"
@@ -58,6 +60,7 @@ local TOP_LEVEL_FIELDS = {
   gymmick = true,
   hallOfFame = true,
   pokegear = true,
+  pokeathlon = true,
   fieldX = true,
   fieldZ = true,
   gameStats = true,
@@ -727,8 +730,27 @@ function GameSave.migrateV21(record)
   end
   local trainerSeed = record.playerData.profile.trainerId --[[@as integer]]
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V22_SCHEMA
   migrated.safari = SafariZoneSave.initial(trainerSeed)
+  return migrated
+end
+
+-- Pure v22 -> v23 conversion. Only the solo Pokeathlon achievements
+-- delta is applied: the bucket initializes in its native empty state
+-- and every other field and bucket passes through copied, including the
+-- Athlete Point wallet and the safari bucket. The source record is never
+-- mutated, and a predecessor that already carries an achievements bucket
+-- is malformed rather than silently re-migrated.
+---@param record table<string, unknown> a v22 save record
+---@return table<string, unknown> the migrated v23 record
+function GameSave.migrateV22(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V22_SCHEMA, "GameSave.migrateV22 requires v22")
+  if record.pokeathlon ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v22 save cannot contain a pokeathlon bucket", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.SCHEMA
+  migrated.pokeathlon = PokeathlonSave.initial()
   return migrated
 end
 
@@ -763,6 +785,7 @@ local MIGRATIONS = {
   { schema = GameSave.LEGACY_V19_SCHEMA, migrate = "migrateV19" },
   { schema = GameSave.LEGACY_V20_SCHEMA, migrate = "migrateV20" },
   { schema = GameSave.LEGACY_V21_SCHEMA, migrate = "migrateV21" },
+  { schema = GameSave.LEGACY_V22_SCHEMA, migrate = "migrateV22" },
 }
 
 local MIGRATION_BY_SCHEMA = {}

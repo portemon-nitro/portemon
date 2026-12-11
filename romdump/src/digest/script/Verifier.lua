@@ -276,6 +276,40 @@ local function checkPcCount(ins, step)
   end
 end
 
+local function checkPokeathlonStat(ins, step)
+  if step.op ~= "pokeathlon_stat" or not operandMatches(ins.operands[1].raw, step.stat) then
+    return "pokeathlon statistic id changed by translation"
+  end
+  if not operandMatches(ins.operands[2].raw, step.result) then
+    return "pokeathlon statistic output variable changed by translation"
+  end
+end
+
+local function checkPokeathlonAdjustFanCount(ins, step)
+  if step.op ~= "pokeathlon_adjust_fan_count" then
+    return "pokeathlon fan-count adjustment changed by translation"
+  end
+  if step.subtract ~= (ins.operands[1].raw ~= 0) then
+    return "pokeathlon fan-count subtract flag changed by translation"
+  end
+  if not operandMatches(ins.operands[2].raw, step.amount) then
+    return "pokeathlon fan-count amount changed by translation"
+  end
+end
+
+local function checkPokeathlonCourseName(ins, step)
+  if step.op ~= "buffer_text" or not operandMatches(ins.operands[1].raw, step.slot) then
+    return "pokeathlon course-name buffer slot changed by translation"
+  end
+  local value = step.value
+  if type(value) ~= "table" or value.text ~= "pokeathlon_course_name" then
+    return "pokeathlon course-name buffer changed by translation"
+  end
+  if not operandMatches(ins.operands[2].raw, value.value) then
+    return "pokeathlon course id changed by translation"
+  end
+end
+
 local function checkPcPhotoFull(ins, step)
   if step.op ~= "pc_photo_full" or not operandMatches(ins.operands[1].raw, step.result) then
     return "photo album full output variable changed by translation"
@@ -1201,6 +1235,9 @@ local CHECKERS = {
   [377] = checkPcCount,
   [616] = checkPcCount,
   [618] = checkPcPhotoFull,
+  [724] = checkPokeathlonStat,
+  [725] = checkPokeathlonAdjustFanCount,
+  [745] = checkPokeathlonCourseName,
   [706] = checkPcCount,
   [550] = checkPcCount,
   [500] = checkPcTerminalEffect,

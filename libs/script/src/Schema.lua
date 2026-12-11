@@ -245,6 +245,7 @@ Schema.TEXT_VALUES = {
   -- generated floor-label bank (src/message_format.c::BufferDeptStoreFloorNo):
   -- floor 0 is the basement, floors 1..6 are 1F..6F.
   dept_store_floor_no = { fields = { floor = { type = "integer", required = true } } },
+  pokeathlon_course_name = { fields = { value = { type = "scalar_or_value", required = true } } },
   map_name = { fields = { value = { type = "scalar_or_value", required = true } } },
   easy_chat_word = {
     fields = {
@@ -426,6 +427,18 @@ Schema.OPERATIONS = {
   },
   pc_capsules = { fields = {} },
   pc_photo_full = { fields = { result = { type = "writable_value", required = true } } },
+  pokeathlon_stat = {
+    fields = {
+      stat = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  pokeathlon_adjust_fan_count = {
+    fields = {
+      subtract = { type = "boolean", required = true },
+      amount = { type = "scalar_or_value", required = true },
+    },
+  },
   pc_terminal_effect = {
     fields = {
       action = { type = "enum:pc_terminal_action", required = true },
@@ -2714,6 +2727,11 @@ Schema.CONSTRUCTORS = {
       },
       { signature = "S.mapName(value)", canonical = "text=map_name", notes = "" },
       {
+        signature = "S.pokeathlonCourseName(value)",
+        canonical = "text=pokeathlon_course_name",
+        notes = "Course-name message for the source course id.",
+      },
+      {
         signature = "S.gendered(maleMessage, femaleMessage)",
         canonical = "text=gendered_message",
         notes = "Message selection, not rendered text concatenation.",
@@ -2893,6 +2911,16 @@ Schema.CONSTRUCTORS = {
         signature = "S.pcPhotoFull(spec)",
         canonical = "op=pc_photo_full",
         notes = "spec={result}; writes one exactly when the saved photo album is full.",
+      },
+      {
+        signature = "S.pokeathlonStat(spec)",
+        canonical = "op=pokeathlon_stat",
+        notes = "spec={stat,result}; writes the clamped source statistic the stat id names.",
+      },
+      {
+        signature = "S.pokeathlonAdjustFanCount(spec)",
+        canonical = "op=pokeathlon_adjust_fan_count",
+        notes = "spec={subtract,amount}; saturates or floors the fan count.",
       },
       { signature = "S.pcCapsules()", canonical = "op=pc_capsules", notes = "Runs the immediate Capsule UI handler." },
       {

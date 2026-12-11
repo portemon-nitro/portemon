@@ -144,7 +144,7 @@ function T.v21_record_migrates_with_only_the_safari_bucket_added()
   local input = v21Record()
   Assert.equal(input.schema, "g4-game-save-v21", "the fixture is the current predecessor envelope")
   Assert.isTrue(type(GameSave.migrateV21) == "function", "a v21-to-v22 migration step exists adding the safari bucket")
-  Assert.equal(GameSave.SCHEMA, "g4-game-save-v22", "the current save schema advances exactly once")
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v23", "the current save schema advances exactly once")
 
   local before = deepCopy(input)
   local migrated = GameSave.migrateV21(input)

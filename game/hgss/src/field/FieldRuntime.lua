@@ -690,6 +690,7 @@ end
 ---@field applicationHost FieldApplicationHost the one application modal owner the session steps
 ---@field pcApplicationHost PcApplicationHost the one script-owned PC child host
 ---@field pcTerminal table<string, unknown> source PC query and prop-effect owner
+---@field pokeathlonSave PokeathlonSave? the persisted pokeathlon achievements owner behind the statistic and fan-count commands
 ---@field displayContext DisplayContext the actual-display measurement owner (shared or runtime-owned)
 ---@field presentationDisplay DisplayMeasurement? the complete measured display rendering and menu input share
 ---@field _displayTopology ScreenTopology? the latest resize topology tracked by the default display context
@@ -1773,6 +1774,10 @@ function FieldRuntime:_composeFieldServices(boot)
     objectData = safariData.objects --[[@as table<integer, table<string, unknown>>]],
     trainerId = self.playerData.profile.trainerId,
   })
+  local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
+  local pokeathlonBucket = boot.loadedGame and boot.loadedGame.pokeathlon
+    or (boot.activeGame and boot.activeGame.pokeathlon)
+  self.pokeathlonSave = PokeathlonSave.new(pokeathlonBucket)
   self:composeTrainers(BattleDataCache.loadTrainers(boot.cacheFs))
   local martBucket = boot.loadedGame and boot.loadedGame.mart
     or assert(self.game.mart, "finalized game mart bucket is required")
@@ -7987,6 +7992,7 @@ function FieldRuntime:_releaseAll()
   self.bankHost, self.savingsBox = nil, nil
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
   self.safariZone = nil
+  self.pokeathlonSave = nil
   self.hallOfFame = nil
   self.fieldPoison, self.poisonEffect, self.poisonCure = nil, nil, nil
   self.fieldFriendship = nil

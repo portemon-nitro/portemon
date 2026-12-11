@@ -959,6 +959,7 @@ function FieldScriptComposition.compose(runtime, options)
     starterBalls = options.starterBalls,
     pcApplications = runtime.pcApplicationHost,
     pcTerminal = runtime.pcTerminal,
+    pokeathlon = runtime.pokeathlonSave,
     easyChatCatalog = assert(runtime.easyChatCatalog, "word scripts require the shared word catalog"),
     easyChatState = assert(runtime.easyChatState, "word scripts require the saved word state"),
     easyChatRandom = assert(runtime.pokegearRandom, "word scripts require the labeled random stream"),

@@ -2905,6 +2905,26 @@ function HANDLERS.pc_photo_full(node, run)
   semanticsFor(run).writeRef(node.result, full and 1 or 0, run)
   return Runtime.OUTCOME_CONTINUE
 end
+-- The source statistic query reads its id as one byte and writes the
+-- owner's clamped answer into the result reference in the same tick.
+function HANDLERS.pokeathlon_stat(node, run)
+  local statId = semanticsFor(run).evaluateValue(node.stat, run)
+  if type(statId) ~= "number" or statId % 1 ~= 0 or statId < 0 then
+    Errors.raise(
+      ScriptErrors.SCRIPT_INVALID_REFERENCE,
+      "pokeathlon statistic queries read a whole statistic id",
+      { scriptId = run.instance.scriptId, op = "pokeathlon_stat" }
+    )
+  end
+  local value = requireService(run, "pokeathlon"):stat(statId % 256)
+  semanticsFor(run).writeRef(node.result, value, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.pokeathlon_adjust_fan_count(node, run)
+  local amount = semanticsFor(run).evaluateValue(node.amount, run)
+  requireService(run, "pokeathlon"):adjustFanCount(amount, node.subtract)
+  return Runtime.OUTCOME_CONTINUE
+end
 function HANDLERS.pc_hof_status(node, run)
   local status = requireService(run, "pcTerminal"):hallOfFameStatus()
   semanticsFor(run).writeRef(node.result, status, run)

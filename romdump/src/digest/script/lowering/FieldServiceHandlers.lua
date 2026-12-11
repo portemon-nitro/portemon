@@ -257,6 +257,41 @@ function FieldServiceHandlers.bufferDeptStoreFloorNo(ins)
   }
 end
 
+-- ScrCmd_GetPokeathlonStat statId, result: the source reads the statistic
+-- id through ScriptGetVar and writes the clamped owner answer into the
+-- result variable in the same tick; the id map and u16 clamp stay with
+-- the achievements owner.
+function FieldServiceHandlers.pokeathlonStat(ins)
+  return {
+    op = "pokeathlon_stat",
+    stat = Operands.varRef(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_AdjustPokeathlonStat11 subtract, amount: the source reads the
+-- subtract byte immediately and the amount through ScriptGetVar, then
+-- saturates or floors the fan count on the achievements owner.
+function FieldServiceHandlers.pokeathlonAdjustFanCount(ins)
+  return {
+    op = "pokeathlon_adjust_fan_count",
+    subtract = Operands.operandValue(ins.operands[1]) ~= 0,
+    amount = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_BufferPokeathlonCourseName slot, course: the slot is a source
+-- byte and the course id reads through ScriptGetVar; the name resolves
+-- lazily from the generated course-name messages like every other
+-- buffered text.
+function FieldServiceHandlers.pokeathlonCourseName(ins)
+  return {
+    op = "buffer_text",
+    slot = Operands.operandValue(ins.operands[1]),
+    value = { text = "pokeathlon_course_name", value = Operands.varRef(ins.operands[2]) },
+  }
+end
+
 -- ScrCmd_GiveEgg species, gift-location offset: both operands resolve
 -- like any variable-or-value source operand, there is no result, and
 -- the capacity check inside the service precedes any creation.

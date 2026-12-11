@@ -549,6 +549,7 @@ end
 ---@field fashionCase table<string, unknown> live fashion accessory inventory
 ---@field pcApplications table<string, unknown> the script-owned PC application host
 ---@field pcTerminal table<string, unknown> source PC terminal effects
+---@field pokeathlon table<string, unknown>|nil the persisted pokeathlon achievements owner behind the statistic and fan-count commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field pokegearApplications table<string, unknown>|nil the script-owned companion host behind calls and town-map opens (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field phoneCalls table<string, unknown>|nil the field's phone call manager behind staged and forced calls (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field phoneContactIndex table<string, unknown>|nil the compiled phonebook index { byId, byTrainer } for number resolution (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1127,6 +1128,7 @@ function FieldScripts.new(opts)
       starterBalls = opts.starterBalls,
       pcApplications = opts.pcApplications,
       pcTerminal = opts.pcTerminal,
+      pokeathlon = opts.pokeathlon,
       pokegearApplications = opts.pokegearApplications,
       phoneCalls = opts.phoneCalls,
       phoneContactIndex = opts.phoneContactIndex,
