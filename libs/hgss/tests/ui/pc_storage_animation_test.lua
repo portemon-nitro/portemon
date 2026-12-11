@@ -538,4 +538,50 @@ function T.tests.scroll_samples_own_the_box_set_until_the_settle()
   Assert.isFalse(flight.scrolling == true, "a sparse flight never claims the whole box set")
 end
 
+-- A slot that wraps into the incoming box shows the incoming occupant
+-- (including the explicit empty sentinel), never the outgoing one, in
+-- both scroll directions and through the final sample.
+function T.tests.scroll_samples_show_the_incoming_occupant_after_the_wrap()
+  local function dense(fill)
+    local slots = {}
+    for slot = 1, 30 do
+      slots[slot] = fill[slot] or false
+    end
+    return slots
+  end
+  local outgoingMon, incomingMon = mon(101), mon(102)
+  -- Next (walls left): slots 0 and 6 wrap at step four. Slot 0 is
+  -- occupied outgoing and empty incoming; slot 6 is the reverse.
+  local nextAnimator = PcStorageAnimation.new()
+  nextAnimator:step(view({ activeBox = 0, boxSlots = dense({ [1] = outgoingMon }) }))
+  local nextBox = view({ activeBox = 1, wallpaperId = 1, boxSlots = dense({ [7] = incomingMon }) })
+  for step = 1, 23 do
+    local frame = nextAnimator:step(nextBox)
+    if step == 4 or step == 23 then
+      Assert.isNil(frame.icons.box[0], "next step " .. step .. ": no outgoing ghost in the empty incoming slot")
+      Assert.equal(
+        frame.icons.box[6] and frame.icons.box[6].mon,
+        incomingMon,
+        "next step " .. step .. ": the incoming occupant owns its wrapped slot"
+      )
+    end
+  end
+  -- Prev (walls right): slots 5 and 11 wrap at step four, with the same
+  -- occupied-to-empty and empty-to-occupied pair.
+  local prevAnimator = PcStorageAnimation.new()
+  prevAnimator:step(view({ activeBox = 1, boxSlots = dense({ [6] = outgoingMon }) }))
+  local prevBox = view({ activeBox = 0, wallpaperId = 1, boxSlots = dense({ [12] = incomingMon }) })
+  for step = 1, 23 do
+    local frame = prevAnimator:step(prevBox)
+    if step == 4 or step == 23 then
+      Assert.isNil(frame.icons.box[5], "prev step " .. step .. ": no outgoing ghost in the empty incoming slot")
+      Assert.equal(
+        frame.icons.box[11] and frame.icons.box[11].mon,
+        incomingMon,
+        "prev step " .. step .. ": the incoming occupant owns its wrapped slot"
+      )
+    end
+  end
+end
+
 return T

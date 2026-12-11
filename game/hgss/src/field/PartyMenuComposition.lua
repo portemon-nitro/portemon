@@ -592,14 +592,16 @@ function PartyMenuComposition.create(deps)
       })
     end
     local function makeBoxName(request)
-      local box = assert(request.box, "box naming carries its box index")
-      local metadata = mons:boxMetadata(box)
+      -- Storage sends the displayed name (persisted custom name or the
+      -- compiled default for a never-renamed box): raw box metadata
+      -- carries no name at all until the first rename submits one.
+      local text = assert(request.currentText, "box naming carries the displayed box name")
       local child = BoxNamingState.new({
         charmap = charmap,
         measureDisplay = measureDisplay,
         effect = assert(deps.effect, "box naming requires the menu effect boundary"),
       })
-      child:open({ currentText = metadata.name, maxLength = 8 })
+      child:open({ currentText = text, maxLength = 8 })
       return child
     end
     -- The info panel's dex number follows the summary's dex mode and tables;

@@ -1440,7 +1440,7 @@ function T.markings_and_wallpaper_edit_as_local_source_phases()
   Assert.equal(state:status().phase, "editor")
   Assert.equal(state:status().editor.kind, "markings")
   local markingPlan = state._session:plan()
-  Assert.equal(#markingPlan.content.hitRegions.editorChoices, 6)
+  Assert.equal(#markingPlan.content.hitRegions.editorChoices, 8, "six marking bits, OK and Cancel")
   Assert.deepEqual(markingPlan.content.hitRegions.editorChoices[1].rect, { x = 188, y = 60, width = 16, height = 16 })
   local markingTap = markingPlan.mapInput(
     { type = "pointer_down", pointerId = "marking-tap", x = 189, y = 61 },
@@ -4359,6 +4359,82 @@ function T.stylus_touch_on_an_empty_cell_never_picks_anything_up()
   state:dispose()
 end
 
+-- Item mode keeps the source's two touch intents apart: an empty cell only
+-- places the cursor (no BOX02, no list, and it never retires a BAG
+-- selection), while an occupied item-less cell plays BOX02 and opens its
+-- list, replacing any selection.
+function T.item_mode_empty_cells_only_place_the_cursor()
+  local mons = monService()
+  local factory = CatalogFixture.makeFactory(0x17E5, mons:catalog())
+  local boxed = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local heldBoxed = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  heldBoxed.heldItem = "POTION"
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, {
+    boxUpdates = {
+      { box = 0, slot = 3, mon = heldBoxed },
+      { box = 0, slot = 4, mon = boxed },
+    },
+  })).publish()
+  local cues = {}
+  local options = openOptions(mons, 3, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({})
+  local function box02PlayedSince(mark)
+    for index = mark + 1, #cues do
+      if cues[index] == "SEQ_SE_DP_BOX02" then
+        return true
+      end
+    end
+    return false
+  end
+  local mark = #cues
+  rawPointerAt(state, PcStorageGeometry.boxSlotRect(9), "pen")
+  Assert.isFalse(box02PlayedSince(mark), "an empty Item-mode cell plays no selection cue")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 9 })
+  Assert.isNil(state:status().menu, "an empty Item-mode cell opens no item list")
+  Assert.isNil(state:status().carry)
+  mark = #cues
+  rawPointerAt(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.isTrue(box02PlayedSince(mark), "an occupied item-less cell plays the selection cue")
+  Assert.deepEqual(state:status().menu.actions, { "giveItem" })
+  Assert.deepEqual(state:status().menu.address, { kind = "box", box = 0, slot = 4 })
+  state:updateFixed({ { type = "cancel" } })
+  Assert.isNil(state:status().menu)
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 3 } },
+    { type = "confirm" },
+  })
+  Assert.notNil(state:status().carry, "setup: the held item is selected for BAG")
+  Assert.deepEqual(state:status().menu.actions, { "bagItem" })
+  Assert.deepEqual(state:status().menu.address, { kind = "box", box = 0, slot = 3 })
+  mark = #cues
+  rawPointerAt(state, PcStorageGeometry.boxSlotRect(9), "pen")
+  Assert.isFalse(box02PlayedSince(mark), "an empty cell after a BAG selection plays no cue")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 9 })
+  Assert.notNil(state:status().carry, "an empty cell keeps the BAG selection")
+  Assert.deepEqual(state:status().menu.actions, { "bagItem" })
+  Assert.deepEqual(state:status().menu.address, { kind = "box", box = 0, slot = 3 })
+  mark = #cues
+  rawPointerAt(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.isTrue(box02PlayedSince(mark), "an occupied cell replaces the BAG selection with its cue")
+  Assert.isNil(state:status().carry, "an occupied cell retires the BAG selection")
+  Assert.deepEqual(state:status().menu.actions, { "giveItem" })
+  Assert.deepEqual(state:status().menu.address, { kind = "box", box = 0, slot = 4 })
+  Assert.equal(assert(mons:boxMon(0, 3)).heldItem, "POTION", "no tap moves the held item")
+  Assert.notNil(mons:boxMon(0, 4), "no tap moves the boxed mon")
+  Assert.equal(assert(mons:boxMon(0, 4)).personality, boxed.personality)
+  Assert.isNil(mons:boxMon(0, 9), "no tap fills the empty cell")
+  state:dispose()
+end
+
 function T.stylus_deposit_drag_lowers_the_party_panel_and_drops_into_the_box()
   local mons = monService()
   addPartyMon(mons, 0x1234)
@@ -4731,6 +4807,18 @@ function T.deposit_selector_cancel_restores_the_party_action_address()
   Assert.deepEqual(state:status().menu.address, { kind = "party", slot = 0 })
   state:updateFixed({ { type = "action", action = "deposit" } })
   Assert.equal(assert(state:_view().boxTray).mode, "deposit", "the restored party action can reopen its selector")
+  local cancelRect = { x = 192, y = 168, width = 64, height = 24 }
+  local cancelTarget =
+    assert(planTarget(state, "bottom:box_tray_cancel"), "the deposit selector admits its cancel target")
+  Assert.deepEqual(cancelTarget.hitRect, cancelRect, "the cancel target keeps the tray EXIT geometry")
+  local partyBefore = mons:partyMon(0)
+  rawPointerAt(state, cancelRect, "pen")
+  Assert.isNil(state:_view().boxTray, "tapping EXIT closes the deposit selector")
+  Assert.deepEqual(state:status().focus, { domain = "party", slot = 0 })
+  Assert.deepEqual(state:status().menu.address, { kind = "party", slot = 0 })
+  Assert.deepEqual(mons:partyMon(0), partyBefore, "the pointer cancel moves no custody")
+  Assert.equal(mons:partyCount(), 2)
+  Assert.isNil(mons:boxMon(0, 0), "the pointer cancel deposits nothing")
   state:dispose()
 end
 
@@ -5206,6 +5294,19 @@ function T.markings_ok_and_cancel_return_to_the_action_list()
   )
   Assert.equal(state._grid:index(), 39, "the cursor returns to the MARKING row")
   Assert.isTrue(#cues == selected + 1, "Cancel plays no extra cue")
+  -- The painted OK/Cancel plates are touch targets too (the source grid's
+  -- marking nodes 6 and 7), with the same cues and returns as the buttons.
+  state:updateFixed({ { type = "action", action = "markings" } })
+  Assert.equal(state:status().phase, "editor")
+  rawPointerAt(state, { x = 178, y = 130, width = 67, height = 27 }, "marking-ok")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "tapping OK plays DECIDE")
+  Assert.equal(state:status().phase, "menu", "tapping OK returns to the action list")
+  state:updateFixed({ { type = "action", action = "markings" } })
+  Assert.equal(state:status().phase, "editor")
+  rawPointerAt(state, { x = 178, y = 162, width = 67, height = 27 }, "marking-cancel")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_SELECT", "tapping Cancel plays SELECT")
+  Assert.equal(state:status().phase, "menu", "tapping Cancel returns to the action list")
+  Assert.equal(state._grid:index(), 39, "a tapped Cancel returns to the MARKING row")
   state:dispose()
 end
 
@@ -5730,6 +5831,71 @@ function T.stale_same_batch_press_never_rebinds_to_another_box()
   trayState:dispose()
 end
 
+-- Admission is scoped to target ownership, not the whole render
+-- fingerprint: a cursor move earlier in the batch does not stale a press
+-- whose target identity is unchanged, in the workspace or in an editor.
+function T.same_batch_navigation_keeps_unchanged_targets_admitted()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local moved = assert(mons:boxMon(0, 4))
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local fromX, fromY = hostPointAt(state, PcStorageGeometry.boxSlotRect(4))
+  local toX, toY = hostPointAt(state, PcStorageGeometry.boxSlotRect(7))
+  state:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "pointer_down", pointerId = "pen", x = fromX, y = fromY },
+    { type = "pointer_up", pointerId = "pen", x = toX, y = toY },
+  })
+  Assert.isNil(mons:boxMon(0, 4), "the navigated batch still lifts the pressed mon")
+  Assert.isTrue(monIs(mons:boxMon(0, 7), moved), "the navigated batch still lands the drag")
+  state:dispose()
+
+  local editorMons = monService()
+  local boxed = editorMons:partyMon(0)
+  boxed.markings = 5
+  assert(editorMons:preparePcChanges({
+    partyRevision = editorMons:partyRevision(),
+    boxRevision = editorMons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 7, mon = boxed } } })).publish()
+  local editorState = PcStorageState.new(openOptions(editorMons, 1, "wide"))
+  editorState:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } },
+    { type = "action", action = "markings" },
+  })
+  Assert.equal(editorState:status().editor.mask, 5, "setup: two markings are set")
+  local bit2X, bit2Y = hostPointAt(editorState, PcStorageGeometry.markingRect(2))
+  local bit3X, bit3Y = hostPointAt(editorState, PcStorageGeometry.markingRect(3))
+  editorState:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "pointer_down", pointerId = "pen-a", x = bit2X, y = bit2Y },
+    { type = "pointer_up", pointerId = "pen-a", x = bit2X, y = bit2Y },
+    { type = "pointer_down", pointerId = "pen-b", x = bit3X, y = bit3Y },
+    { type = "pointer_up", pointerId = "pen-b", x = bit3X, y = bit3Y },
+  })
+  Assert.equal(editorState:status().editor.mask, 9, "navigation and two marking presses in one batch all apply")
+  editorState:updateFixed({ { type = "submit" } })
+  Assert.equal(assert(editorMons:boxMon(0, 7)).markings, 9)
+  editorState:dispose()
+end
+
+-- The scoped barrier still fails closed across a real ownership change:
+-- a wallpaper press mapped against the previous page never lands on the
+-- new page in the same batch.
+function T.same_batch_press_mapped_against_another_wallpaper_page_is_dropped()
+  local mons = monService()
+  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  state:updateFixed({ { type = "action", action = "wallpaper" } })
+  Assert.equal(state:status().editor.selected, 0, "setup: the chooser opens on the first page")
+  local slotX, slotY = hostPointAt(state, PcStorageGeometry.wallpaperSlotRect(0))
+  state:updateFixed({
+    { type = "wallpaper_page", delta = 1 },
+    { type = "pointer_down", pointerId = "pen", x = slotX, y = slotY },
+  })
+  Assert.equal(state:status().editor.selected, 4, "the page turn applies and the stale-page press does not")
+  Assert.equal(state:status().phase, "editor")
+  state:dispose()
+end
+
 -- The frozen source (address + revision) gates every later edge: a
 -- replacement occupant or a box switch mid-hold cancels instead of
 -- committing, from either domain, and a fresh gesture then works.
@@ -5859,6 +6025,154 @@ function T.resting_token_survives_idle_ticks_and_drag_motion()
   Assert.equal(fullCaptures, 0, "idle and drag-coordinate updates never copy whole storage")
   state:dispose()
   mons.boxSnapshot = originalSnapshot
+end
+
+-- A stylus drag owns its carry until the matching release: keyboard
+-- confirm or navigation pressed while the stylus is held never commits
+-- custody independently, and the release still lands exactly once.
+function T.keyboard_input_cannot_commit_a_stylus_drag()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+  Assert.equal(state:status().phase, "carry", "setup: the press picks the mon up onto the stylus")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().phase, "carry", "A while the stylus is held does not commit the drag carry")
+  Assert.notNil(mons:boxMon(0, 4), "the held mon stays at its source after A")
+  Assert.isNil(mons:boxMon(0, 7), "A commits nothing while the stylus is held")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.isNil(mons:boxMon(0, 4), "the release lifts the source exactly once")
+  Assert.notNil(mons:boxMon(0, 7), "the release lands the mon on the destination")
+  Assert.isNil(state:status().carry, "the release retires the carry")
+  rawDown(state, PcStorageGeometry.boxSlotRect(7), "pen")
+  Assert.equal(state:status().phase, "carry", "a fresh press begins a new drag")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().phase, "carry", "navigation plus A while held still leaves the drag live")
+  Assert.notNil(mons:boxMon(0, 7), "the second drag source is untouched by keyboard input")
+  rawUpAt(state, PcStorageGeometry.boxSlotRect(9), "pen")
+  Assert.isNil(mons:boxMon(0, 7), "the second release lifts its source")
+  Assert.notNil(mons:boxMon(0, 9), "the second release lands exactly once")
+  Assert.isNil(state:status().carry, "the second release retires the carry")
+  state:dispose()
+  -- The Deposit selector path has the same single-owner rule: A during a
+  -- party-source stylus drag must not run its first-empty commit.
+  local depositMons = monService()
+  local depositExtra = CatalogFixture.makeFactory(0xDE901, depositMons:catalog())
+  Assert.isTrue(
+    depositMons:addMon(depositExtra:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" })))
+  )
+  local partyMon = assert(depositMons:partyMon(0))
+  local deposit = PcStorageState.new(openOptions(depositMons, 0, "wide"))
+  rawDown(deposit, PcStorageGeometry.partySlotRect(0, "left"), "pen")
+  Assert.equal(deposit:status().phase, "carry", "setup: the party press picks the mon up for deposit")
+  deposit:updateFixed({ { type = "confirm" } })
+  Assert.equal(deposit:status().phase, "carry", "A while the deposit stylus is held does not commit")
+  Assert.isTrue(monIs(depositMons:partyMon(0), partyMon), "the deposit source stays in the party after A")
+  Assert.isNil(depositMons:boxMon(0, 0), "A deposits nothing while the stylus is held")
+  rawUpAt(deposit, PcStorageGeometry.boxSlotRect(11), "pen")
+  Assert.isTrue(monIs(depositMons:boxMon(0, 11), partyMon), "the deposit release lands on the touched cell")
+  Assert.equal(depositMons:partyCount(), 1, "the deposit release lifts the party source")
+  Assert.isNil(deposit:status().carry, "the deposit release retires the carry")
+  deposit:dispose()
+end
+
+-- The tray plate paints SUMMARY on an occupied custody cell even when a
+-- different box thumbnail was visited on the way: touching the plate
+-- opens Summary and never switches the active box.
+function T.touched_tray_plate_dispatches_the_painted_summary_action()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 0)
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories = {
+    summary = function()
+      return {
+        updateFixed = function() end,
+        result = function()
+          return nil
+        end,
+        status = function()
+          return {}
+        end,
+        dispose = function() end,
+      }
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "box_tray_select", column = 1 } })
+  local tray = assert(state:_view().boxTray, "setup: the box tray is open")
+  Assert.isTrue(tray.changeBox, "setup: selecting another thumbnail arms the change flag")
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
+  local view = state:_view()
+  Assert.equal(view.cursor.node, 0, "setup: the thumbnail drops to the first box cell")
+  Assert.isFalse(assert(view.boxTray).changeBox, "landing on a custody cell retires the change plate")
+  local plate = nil
+  for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+    if button.rect.x == 0 and button.rect.width == 136 then
+      plate = button
+    end
+  end
+  Assert.equal(assert(plate).messageId, 65, "setup: the painted plate reads SUMMARY on the occupied cell")
+  touchDownAt(state, PcStorageGeometry.TRAY_CHANGE_BOX_RECT, "pen")
+  Assert.equal(state:status().childKind, "summary", "touching the SUMMARY plate opens Summary")
+  Assert.equal(state:status().activeBox, 0, "touching SUMMARY never switches the active box")
+  state:dispose()
+end
+
+-- Selecting another thumbnail puts the cursor on the wide plate itself:
+-- the plate paints CHANGE BOX, its published control dispatches that same
+-- action, and landing on an empty custody cell retires the plate so the
+-- blank rect admits nothing (Move and Item modes share the tray contract).
+function T.tray_plate_at_its_cursor_paints_change_box_and_retires_on_an_empty_cell()
+  local rect = PcStorageGeometry.TRAY_CHANGE_BOX_RECT
+  local function plateButton(view)
+    for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+      if button.rect.x == rect.x and button.rect.width == rect.width then
+        return button
+      end
+    end
+    return nil
+  end
+  local function scenario(mode)
+    local mons = monService()
+    storePartyMon(mons, 0, 0, 0)
+    local state = PcStorageState.new(openOptions(mons, mode, "wide"))
+    state:updateFixed({ { type = "box_tab" } })
+    state:updateFixed({ { type = "box_tray_select", column = 1 } })
+    local plate = assert(plateButton(state:_view()), "selecting another thumbnail paints the wide plate")
+    Assert.equal(plate.messageId, 63, "the painted plate reads CHANGE BOX at its own cursor")
+    Assert.deepEqual(plate.target, { type = "box_tray_change" }, "the painted plate targets Change Box")
+    local plan = assert(state._session:plan().content.menuPlan, "the resting plan is published")
+    local hit = MenuSurface.hitTest(plan, rect.x + rect.width / 2, rect.y + rect.height / 2)
+    Assert.deepEqual(
+      assert(hit).action.event,
+      { type = "box_tray_change" },
+      "the published plate dispatches its painted action"
+    )
+    Assert.isTrue(state._grid:_isEnabled(45), "the plate node is enabled while CHANGE BOX is shown")
+    touchDownAt(state, rect, "pen")
+    Assert.equal(state:status().activeBox, 1, "pressing the painted plate switches boxes")
+    state:updateFixed({ { type = "box_tray_select", column = 2 } })
+    Assert.equal(
+      assert(plateButton(state:_view())).messageId,
+      63,
+      "setup: restaging another thumbnail repaints CHANGE BOX"
+    )
+    state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 1, slot = 1 } } })
+    Assert.isNil(plateButton(state:_view()), "an empty custody cell paints no wide plate")
+    Assert.isFalse(state._grid:_isEnabled(45), "an empty custody cell disables the plate node")
+    local resting = assert(state._session:plan().content.menuPlan, "the resting plan is published")
+    Assert.isNil(
+      MenuSurface.hitTest(resting, rect.x + rect.width / 2, rect.y + rect.height / 2),
+      "the blank plate rect admits no control"
+    )
+    touchDownAt(state, rect, "pen")
+    Assert.equal(state:status().activeBox, 1, "pressing the blank plate changes nothing")
+    state:dispose()
+  end
+  scenario(2)
+  scenario(3)
 end
 
 return { tests = T }

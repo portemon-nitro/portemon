@@ -2098,8 +2098,8 @@ local function pcLeafPainter(self, resources)
       self:_drawImagePath(visual.image, rect.x, rect.y, visual.width, value.height)
     elseif name == "storageTrayText" then
       local palette = labelPalette(self, "trayName")
-      drawFieldCenteredLine(self, value.name, value.nameCenterX, value.y, palette)
-      drawFieldCenteredLine(self, value.count, value.countCenterX, value.y, palette)
+      drawFieldCenteredLine(self, value.name, op.anchor.x + value.nameDx, op.anchor.y, palette)
+      drawFieldCenteredLine(self, value.count, op.anchor.x + value.countDx, op.anchor.y, palette)
     else
       assert(false, "unknown storage paint leaf " .. tostring(name))
     end
@@ -2142,11 +2142,11 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
     copy.cursor = { x = 0, y = 0 }
     frame = copy
   end
-  -- Drawing never propagates: a malformed view skips its frame instead of
-  -- crashing the box screen. Preparation already gates admission (the
-  -- admitted-plan requirement above is a programming invariant, checked
-  -- before this scope).
-  pcall(LogicalSurface.draw, graphics, placement, function()
+  -- Programmer errors in the sampled composition and leaf painters
+  -- propagate to the host: preparation gates admission, and silently
+  -- continuing after a partially emitted plan would hide contract
+  -- failures. Narrow legacy catches stay local to their own overlays.
+  LogicalSurface.draw(graphics, placement, function()
     local manifest = self._manifest
     local storage = type(manifest) == "table" and manifest.storage or nil
     if type(storage) ~= "table" then
@@ -2213,34 +2213,21 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
       local source = transient ~= nil and transient.replaced[layer] == true and transient.plan or menuPlan
       MenuSurface.emit(source, layer, sink)
     end
-    emitLayer("background")
-    emitLayer("wallpaper")
-    emitLayer("boxIcons")
-    emitLayer("boxPane")
-    emitLayer("boxArrows")
-    emitLayer("partyPanel")
-    if type(view.editor) == "table" and view.editor.kind == "markings" then
-      local origins = PcStorageGeometry.PARTY_TRAY_ORIGINS
-      local panel = type(origins) == "table" and origins.right or nil
-      if type(panel) == "table" then
-        local markingY = type(panels) == "table" and type(panels.markingY) == "number" and panels.markingY or 0
-        drawVisual(self, storage.ui and storage.ui.markingPanel or nil, panel.x, panel.y + markingY)
+    for _, layer in ipairs(PcStorageMenu.LAYER_ORDER) do
+      emitLayer(layer)
+      if layer == "partyPanel" and type(view.editor) == "table" and view.editor.kind == "markings" then
+        local origins = PcStorageGeometry.PARTY_TRAY_ORIGINS
+        local panel = type(origins) == "table" and origins.right or nil
+        if type(panel) == "table" then
+          local markingY = type(panels) == "table" and type(panels.markingY) == "number" and panels.markingY or 0
+          drawVisual(self, storage.ui and storage.ui.markingPanel or nil, panel.x, panel.y + markingY)
+        end
+      elseif layer == "partyIcons" then
+        pcall(drawEditor, self, view, panels)
+      elseif layer == "bottomButtons" and type(view.message) == "table" then
+        drawMessage(self, resources, view.message)
       end
     end
-    emitLayer("tray")
-    emitLayer("movingIcons")
-    emitLayer("partyIcons")
-    pcall(drawEditor, self, view, panels)
-    emitLayer("partyLabel")
-    emitLayer("dragPreview")
-    emitLayer("actionRows")
-    emitLayer("bottomButtons")
-    if type(view.message) == "table" then
-      drawMessage(self, resources, view.message)
-    end
-    emitLayer("carried")
-    emitLayer("heldItem")
-    emitLayer("cursor")
   end)
 end
 

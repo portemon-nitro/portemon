@@ -1347,6 +1347,9 @@ function T.box_tray_plate_switches_between_summary_and_change_box()
   local change = assert(plateFor(38, false), "another box's thumbnail offers the wide plate")
   Assert.equal(change.messageId, 63, "the wide plate is CHANGE BOX on a thumbnail")
   Assert.deepEqual(change.target, { type = "box_tray_change" })
+  local atPlate = assert(plateFor(45, false), "the plate cursor itself offers the wide plate")
+  Assert.equal(atPlate.messageId, 63, "the wide plate is CHANGE BOX under the plate cursor")
+  Assert.deepEqual(atPlate.target, { type = "box_tray_change" })
 end
 
 local function colorOf(color)
@@ -2626,6 +2629,144 @@ function T.scroll_sample_never_reveals_the_resting_occupant()
   end
   Assert.equal(sampledAtOutgoing, 1, "the outgoing mon paints once at its sampled anchor")
   Assert.isTrue(frame.scrolling == true, "the presented sample owns the scroll set")
+end
+
+-- Closing a right-side panel without a retained transfer settles onto
+-- the resting plan: the slide still paints from sampled replacements
+-- until the panel is fully hidden, and afterwards no transient plan is
+-- rebuilt for the invisible side difference.
+function T.closed_right_panel_settles_onto_the_resting_plan()
+  local renderer, _, manifest = rendererFixture()
+  local function moveView(tray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      boxName = "BOX 1",
+      wallpaperUnlocks = {},
+      boxSlots = emptySlots(),
+      party = { { iconKey = "party-mon", heldItem = "NONE", markings = 0 } },
+      focus = { domain = "box", slot = 0 },
+      cursor = { x = 24, y = 52, pose = "browse" },
+    }
+  end
+  local open = moveView("right")
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  local shut = moveView("closed")
+  admit(renderer, shut)
+  local plan, prepared = restPlanFor(manifest, shut)
+  Assert.notNil(plan, "the closed resting plan exists")
+  Assert.notNil(prepared, "the closed view composes from prepared facts")
+  local sawClosingPaint = false
+  for _ = 1, 24 do
+    local framePlan = PcStorageMenu.paintFrame(prepared, shut, renderer:stepAnimation(shut))
+    if framePlan ~= nil and framePlan.replaced.partyPanel == true then
+      sawClosingPaint = true
+      Assert.equal(#MenuSurface.targets(framePlan.plan), 0, "closing paint admits no input")
+    end
+  end
+  Assert.isTrue(sawClosingPaint, "the last visible closing frames still paint the panel replacement")
+  for sample = 1, 3 do
+    Assert.isNil(
+      PcStorageMenu.paintFrame(prepared, shut, renderer:stepAnimation(shut)),
+      "settled sample " .. sample .. " reuses the resting plan"
+    )
+  end
+  renderer:release()
+end
+
+-- The tray name/count leaf resolves its text from the compiled anchor
+-- plus payload-relative offsets, so a translated composition moves the
+-- text with its siblings.
+function T.tray_text_resolves_from_its_anchor()
+  local renderer, graphics, manifest = rendererFixture()
+  local boxes = {}
+  for column = 0, 5 do
+    boxes[column + 1] = { box = column, name = "BOX " .. column, count = 3, wallpaperId = column, dots = {} }
+  end
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "left",
+    wallpaperId = 0,
+    boxName = "BOX 1",
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    cursor = { x = 24, y = 36, pose = "menu", layout = "tray", node = 38 },
+    boxTray = { mode = "box", trayBox = 1, page = 0, changeBox = true, boxes = boxes },
+  }
+  local plan = restPlanFor(manifest, view)
+  Assert.notNil(plan, "the tray resting plan exists")
+  local op = nil
+  for _, candidate in ipairs(emittedOps(plan, "tray")) do
+    if candidate.name == "storageTrayText" then
+      op = candidate
+    end
+  end
+  Assert.notNil(op, "the tray emits its name/count leaf")
+  Assert.isNil(op.value.nameCenterX, "the tray text payload carries no absolute name centre")
+  Assert.isNil(op.value.countCenterX, "the tray text payload carries no absolute count centre")
+  Assert.isNil(op.value.y, "the tray text payload carries no absolute row")
+  local text, drawn = recordingText(graphics)
+  renderer._text = text
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement(), true, plan)
+  local nameX, countX
+  for _, line in ipairs(drawn) do
+    if line[1] == "BOX 1" and line[2] ~= 84 then
+      nameX = line[2]
+    elseif line[1] == "3/30" then
+      countX = line[2]
+    end
+  end
+  Assert.equal(
+    nameX,
+    op.anchor.x + PcStorageGeometry.TRAY_NAME_OFFSET.x + 48,
+    "the box name centres on the resolved anchor"
+  )
+  Assert.equal(
+    countX,
+    op.anchor.x + PcStorageGeometry.TRAY_COUNT_OFFSET.x + 20,
+    "the count centres on the resolved anchor"
+  )
+  renderer:release()
+end
+
+-- A failure in the sampled composition propagates out of the pane draw
+-- instead of being silently swallowed mid-frame.
+function T.draw_pane_propagates_transient_composition_failures()
+  local renderer, _, manifest = rendererFixture()
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    boxName = "BOX 1",
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    focus = { domain = "box", slot = 0 },
+    cursor = { x = 24, y = 52, pose = "browse" },
+  }
+  admit(renderer, view)
+  local plan = restPlanFor(manifest, view)
+  local originalPaintFrame = PcStorageMenu.paintFrame
+  PcStorageMenu.paintFrame = function()
+    error("deliberate transient composition failure", 0)
+  end
+  local ok, failure = pcall(function()
+    renderer:drawPane(view, {}, "lower", placement(), true, plan)
+  end)
+  PcStorageMenu.paintFrame = originalPaintFrame
+  renderer:release()
+  Assert.isFalse(ok, "the pane draw propagates the composition failure")
+  Assert.isTrue(
+    tostring(failure):find("deliberate transient composition failure", 1, true) ~= nil,
+    "the propagated failure names the composition error"
+  )
 end
 
 return { tests = T }

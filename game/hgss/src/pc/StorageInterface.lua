@@ -10,6 +10,7 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
 
 local StorageInterface = {}
 local UPPER = { id = "upper", width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT }
@@ -28,6 +29,16 @@ local function specialRegions(view)
         target = { type = "marking_choice", id = bit },
       }
     end
+    -- The painted OK/Cancel plates are the marking grid's own nodes 6
+    -- and 7, so their source hit rects admit the same taps as the bits.
+    editorChoices[#editorChoices + 1] = {
+      rect = assert(PcStorageGrid.node("marking", 6).hit),
+      target = { type = "submit" },
+    }
+    editorChoices[#editorChoices + 1] = {
+      rect = assert(PcStorageGrid.node("marking", 7).hit),
+      target = { type = "cancel" },
+    }
   elseif editor ~= nil and editor.kind == "wallpaper" then
     local pageStart = editor.selected - editor.selected % PcStorageGeometry.WALLPAPER_PAGE_SIZE
     for slot = 0, PcStorageGeometry.WALLPAPER_PAGE_SIZE - 1 do

@@ -441,7 +441,8 @@ function PcStorageAnimation:_stepScroll()
       sx = sx + SCROLL_SPAN
       fromIncoming = true
     end
-    local mon = fromIncoming and view.boxSlots[slot + 1] or previous.boxSlots[slot + 1]
+    local slots = fromIncoming and view.boxSlots or previous.boxSlots
+    local mon = slots[slot + 1]
     if mon ~= false and type(mon) == "table" then
       frame.icons.box[slot] = { x = sx, y = y, mon = mon }
     end

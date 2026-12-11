@@ -275,7 +275,15 @@ function PcStorageGeometry.bottomButtons(view)
   if view.editor ~= nil then
     return {}
   end
-  if view.carry ~= nil and not (view.carry.holding == true and view.boxTray ~= nil and view.boxTray.mode == "box") then
+  -- The deposit selector stages its mon in carry without holding it, but
+  -- its EXIT plate (and press target) stays admitted for the whole
+  -- selection; every other non-held carry hides the bar.
+  local depositTray = view.boxTray ~= nil and view.boxTray.mode == "deposit"
+  if
+    view.carry ~= nil
+    and not depositTray
+    and not (view.carry.holding == true and view.boxTray ~= nil and view.boxTray.mode == "box")
+  then
     return {}
   end
   local right = { x = 192, y = 168, width = 64, height = 24 }
@@ -287,10 +295,12 @@ function PcStorageGeometry.bottomButtons(view)
     if view.boxTray.mode == "box" then
       -- The tray strip's left plate is SUMMARY while the cursor sits on an
       -- occupied box or party cell and CHANGE BOX while it sits on another
-      -- box.
+      -- box's thumbnail or on the plate node itself (node 45, where a
+      -- thumbnail selection lands the cursor).
       local node = view.cursor and view.cursor.node
       local inTray = type(node) == "number" and view.cursor.layout == "tray"
       local onThumbnail = inTray and node >= 37 and node <= 42
+      local onPlate = inTray and node == 45
       local occupied = false
       if inTray and node < 30 then
         occupied = type(view.boxSlots) == "table" and type(view.boxSlots[node + 1]) == "table"
@@ -304,7 +314,7 @@ function PcStorageGeometry.bottomButtons(view)
           style = "summary",
           target = { type = "action", action = "summary" },
         }
-      elseif onThumbnail and view.boxTray.changeBox then
+      elseif (onThumbnail or onPlate) and view.boxTray.changeBox then
         buttons[#buttons + 1] = {
           rect = PcStorageGeometry.TRAY_CHANGE_BOX_RECT,
           messageId = 63,

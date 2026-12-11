@@ -39,6 +39,11 @@ local LAYER_ORDER = {
   "cursor",
 }
 
+-- The single PC-local layer ordering: composition builds plans in this
+-- order and the renderer emits in this order, interleaving its
+-- specialized overlays at their seams.
+PcStorageMenu.LAYER_ORDER = LAYER_ORDER
+
 local DIMMED_ALPHA = 0.375
 local BOX_ICON_SIZE = 32
 
@@ -285,6 +290,21 @@ local function logicalSide(view)
   return nil
 end
 
+-- Whether the sampled party panels differ from rest in a way that can
+-- paint: an open (or transferring) panel compares both anchors, while a
+-- logically closed panel only matters until its Y reaches the hidden
+-- resting row -- the retained side's X is invisible there.
+---@param view table<string, unknown>
+---@param panels table<string, number>
+---@param restPanels table<string, number>
+---@return boolean
+local function partyPaintDiffers(view, panels, restPanels)
+  if logicalSide(view) ~= nil then
+    return panels.partyX ~= restPanels.partyX or panels.partyY ~= restPanels.partyY
+  end
+  return panels.partyY ~= restPanels.partyY
+end
+
 ---@param view table<string, unknown>
 ---@param panels table<string, number>
 ---@param restPanels table<string, number>
@@ -296,7 +316,7 @@ local function showPartyFor(view, panels, restPanels)
   if logicalSide(view) ~= nil then
     return true
   end
-  return panels.partyX ~= restPanels.partyX or panels.partyY ~= restPanels.partyY
+  return partyPaintDiffers(view, panels, restPanels)
 end
 
 ---@param view table<string, unknown>
@@ -454,8 +474,27 @@ local function partyPaintNode(view, slot, mon, side, frame, showParty)
   })
 end
 
+-- The one paint decision for a custody cell, shared by the resting
+-- control and the sampled paint-only layer: suppressions (carried,
+-- released, sampled override, hidden panel) live here and nowhere else.
+---@param view table<string, unknown>
+---@param domain "box"|"party"
+---@param slot integer
+---@param frame PcStorageAnimation.Frame
+---@param showParty boolean
+---@return MenuSurface.Node?
+local function slotPaintNode(view, domain, slot, frame, showParty)
+  local mon = monAt(view, domain, slot)
+  if mon == nil then
+    return nil
+  end
+  if domain == "box" then
+    return boxPaintNode(view, slot, mon, frame)
+  end
+  return partyPaintNode(view, slot, mon, sideFor(view, frame), frame, showParty)
+end
+
 ---@class PcStorageMenu.SlotProps
----@field admit boolean
 ---@field id string
 ---@field identity string
 ---@field layer string
@@ -465,15 +504,11 @@ end
 ---@field pressRect MenuSurface.Rect?
 ---@field paint MenuSurface.Node?
 
--- One custody cell component: at rest it declares the control (full
--- frozen source address, mode and revision) with its sprite as paint
--- child; sampled, the same component returns a paint-only group.
+-- One custody cell component: the resting control (full frozen source
+-- address, mode and revision) with its sprite as paint child.
 ---@param p PcStorageMenu.SlotProps
 ---@return MenuSurface.Node
 local function StorageSlot(p)
-  if not p.admit then
-    return MenuSurface.group({ layer = p.layer, children = MenuSurface.list(p.paint) })
-  end
   local touchable = p.touchable and p.pressRect ~= nil
   return MenuSurface.control({
     id = p.id,
@@ -542,16 +577,8 @@ local function slotNode(prepared, view, revisions, domain, slot, layoutName, tou
   if dragAction ~= nil then
     action.dragAction = dragAction
   end
-  local paint = nil
-  if mon ~= nil then
-    if domain == "box" then
-      paint = boxPaintNode(view, slot, mon, frame)
-    else
-      paint = partyPaintNode(view, slot, mon, sideFor(view, frame), frame, showParty)
-    end
-  end
+  local paint = slotPaintNode(view, domain, slot, frame, showParty)
   return StorageSlot({
-    admit = true,
     id = id,
     identity = id .. ":rev" .. tostring(revision) .. ":" .. (occupied and "occupied" or "empty"),
     layer = domain == "box" and "boxIcons" or "partyIcons",
@@ -842,9 +869,8 @@ local function traySuffixNodes(prepared, view, panels)
         value = {
           name = tostring(selected.name),
           count = tostring(selected.count) .. "/30",
-          nameCenterX = cursorX + PcStorageGeometry.TRAY_NAME_OFFSET.x + 48,
-          countCenterX = cursorX + PcStorageGeometry.TRAY_COUNT_OFFSET.x + 20,
-          y = textY,
+          nameDx = PcStorageGeometry.TRAY_NAME_OFFSET.x + 48,
+          countDx = PcStorageGeometry.TRAY_COUNT_OFFSET.x + 20,
         },
       })
     end
@@ -1199,6 +1225,9 @@ local function composeRest(prepared, view, revisions)
   if strip ~= nil then
     ordinary[#ordinary + 1] = strip
   end
+  -- The bottom bar is the one authority for the wide tray plate: its
+  -- painted buttons are the only controls declared over the plate rect.
+  local bottomButtons = PcStorageGeometry.bottomButtons(view)
   if type(view.boxTray) == "table" then
     local tray = view.boxTray
     local deposit = tray.mode == "deposit"
@@ -1239,20 +1268,12 @@ local function composeRest(prepared, view, revisions)
     if deposit then
       ordinary[#ordinary + 1] =
         commandControl("tray_confirm", PcStorageGeometry.DEPOSIT_CONFIRM_RECT, { type = "confirm" }, nil, "tray")
-    elseif tray.changeBox then
-      ordinary[#ordinary + 1] = commandControl(
-        "tray_change_box",
-        PcStorageGeometry.TRAY_CHANGE_BOX_RECT,
-        { type = "box_tray_change" },
-        nil,
-        "bottomButtons"
-      )
     end
     for _, node in ipairs(traySuffixNodes(prepared, view, panels)) do
       ordinary[#ordinary + 1] = node
     end
   end
-  for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+  for _, button in ipairs(bottomButtons) do
     local target = button.target
     local id = "bottom:" .. tostring(target.type)
     if target.action ~= nil then
@@ -1572,11 +1593,12 @@ local function composePaintOnly(prepared, view, frame, replaced)
   local side = sideFor(view, frame)
   local children = {}
 
+  -- An intentionally empty replacement needs no group: membership in
+  -- `replaced` already selects this plan for the layer, and emitting
+  -- nothing from it hides the resting paint.
   local function addGroup(nodes)
     if #nodes > 0 then
       children[#children + 1] = MenuSurface.group({ children = nodes })
-    else
-      children[#children + 1] = MenuSurface.group({ children = {} })
     end
   end
 
@@ -1587,12 +1609,9 @@ local function composePaintOnly(prepared, view, frame, replaced)
     local nodes = {}
     if frame.scrolling ~= true then
       for slot = 0, 29 do
-        local mon = monAt(view, "box", slot)
-        if mon ~= nil then
-          local paint = boxPaintNode(view, slot, mon, frame)
-          if paint ~= nil then
-            nodes[#nodes + 1] = paint
-          end
+        local paint = slotPaintNode(view, "box", slot, frame, showParty)
+        if paint ~= nil then
+          nodes[#nodes + 1] = paint
         end
       end
     end
@@ -1640,12 +1659,9 @@ local function composePaintOnly(prepared, view, frame, replaced)
     local nodes = {}
     if showParty then
       for slot = 0, 5 do
-        local mon = monAt(view, "party", slot)
-        if mon ~= nil then
-          local paint = partyPaintNode(view, slot, mon, side, frame, showParty)
-          if paint ~= nil then
-            nodes[#nodes + 1] = paint
-          end
+        local paint = slotPaintNode(view, "party", slot, frame, showParty)
+        if paint ~= nil then
+          nodes[#nodes + 1] = paint
         end
       end
     end
@@ -1781,7 +1797,7 @@ function PcStorageMenu.paintFrame(prepared, view, frame)
   if boxOverride or partyOverride or releaseBox or releaseParty or frame.item ~= nil then
     replaced.movingIcons = true
   end
-  if panels.partyX ~= restPanels.partyX or panels.partyY ~= restPanels.partyY then
+  if partyPaintDiffers(view, panels, restPanels) then
     replaced.partyPanel = true
     replaced.partyIcons = true
     replaced.partyLabel = true
