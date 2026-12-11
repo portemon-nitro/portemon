@@ -51,6 +51,294 @@ local function planWith(MenuSurface, identity)
   })
 end
 
+function T.returned_event_mutation_cannot_rewrite_the_held_source()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "src",
+        identity = "src-rev1",
+        layer = "rows",
+        rect = rect(0, 0, 24, 24),
+        gesture = "drag",
+        action = { kind = "move", from = 1 },
+      }),
+      MenuSurface.control({
+        id = "dst",
+        layer = "rows",
+        rect = rect(24, 0, 24, 24),
+        dropRect = rect(24, 0, 24, 24),
+        touchable = false,
+        action = { kind = "slot", to = 2 },
+      }),
+    },
+  })))
+  local began = interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  Assert.equal(began[1].type, "begin")
+  -- The caller scribbles on the returned edge: the held capture must
+  -- keep describing the original source on every later edge.
+  began[1].action.kind = "bogus"
+  began[1].action.from = 99
+  began[1].targetId = "elsewhere"
+  began[1].identity = "bogus"
+  local moved = interaction:pointerMove({ pointerId = "p1", x = 36, y = 12 })
+  Assert.equal(moved[1].type, "move")
+  Assert.equal(moved[1].targetId, "src", "move keeps the frozen source id after event mutation")
+  Assert.equal(moved[1].identity, "src-rev1")
+  Assert.deepEqual(moved[1].action, { kind = "move", from = 1 }, "move keeps the frozen source action")
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 36, y = 12 })
+  Assert.equal(ended[1].type, "end")
+  Assert.equal(ended[1].targetId, "src")
+  Assert.equal(ended[1].identity, "src-rev1")
+  Assert.deepEqual(ended[1].action, { kind = "move", from = 1 }, "end keeps the frozen source action")
+  Assert.equal(ended[1].destination.id, "dst")
+end
+
+function T.disabled_declaration_keeps_a_held_source_without_granting_input()
+  local MenuSurface, MenuInteraction = modules()
+  local function dragPlan(identity, sourceTouchable)
+    local sourceProps = {
+      id = "src",
+      identity = identity,
+      layer = "rows",
+      rect = rect(0, 0, 24, 24),
+      gesture = "drag",
+      action = { kind = "move", from = 1 },
+    }
+    if sourceTouchable == false then
+      sourceProps.touchable = false
+    end
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control(sourceProps),
+        MenuSurface.control({
+          id = "dst",
+          layer = "rows",
+          rect = rect(24, 0, 24, 24),
+          dropRect = rect(24, 0, 32, 23),
+          touchable = false,
+          action = { kind = "slot", to = 2 },
+        }),
+        MenuSurface.control({
+          id = "press",
+          layer = "rows",
+          rect = rect(0, 24, 40, 20),
+          action = { kind = "choose", index = 9 },
+        }),
+      },
+    }))
+  end
+  local function withoutSourcePlan()
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "dst",
+          layer = "rows",
+          rect = rect(24, 0, 24, 24),
+          dropRect = rect(24, 0, 32, 23),
+          touchable = false,
+          action = { kind = "slot", to = 2 },
+        }),
+      },
+    }))
+  end
+
+  -- The disabled declaration stays addressable by id while granting no
+  -- hit, drop, focus, target-list, or activation admission at all.
+  local disabledPlan = dragPlan("src-rev1", false)
+  local descriptor = MenuSurface.targetById(disabledPlan, "src")
+  Assert.notNil(descriptor, "a declared disabled control stays queryable by id")
+  Assert.isFalse(descriptor.touchable, "the disabled source is not touchable")
+  Assert.isNil(descriptor.hitRect, "the disabled source carries no hit rect")
+  Assert.isFalse(descriptor.focusable, "retaining the source never fabricates focusability")
+  Assert.isNil(MenuSurface.hitTest(disabledPlan, 12, 12), "the disabled source hits nowhere")
+  Assert.isNil(MenuSurface.dropTest(disabledPlan, 12, 12), "the disabled source drops nowhere")
+  Assert.isNil(MenuSurface.focusGraph(disabledPlan).src, "the disabled source is absent from the focus graph")
+  Assert.isNil(
+    MenuSurface.targetForAction(disabledPlan, { kind = "move", from = 1 }),
+    "action lookup excludes the non-activatable source"
+  )
+  for _, target in ipairs(MenuSurface.targets(disabledPlan)) do
+    Assert.isTrue(target.id ~= "src", "targets excludes the disabled source")
+  end
+
+  -- A source held across the replacement to the same-stamp disabled
+  -- declaration still ends against independent destination geometry.
+  local interaction = MenuInteraction.new()
+  interaction:publish(dragPlan("src-rev1", true))
+  local began = interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  Assert.equal(began[1].type, "begin")
+  local stolen = interaction:pointerDown({ pointerId = "p2", x = 20, y = 34 })
+  Assert.equal(#stolen, 0, "a second pointer cannot steal the held source")
+  interaction:publish(disabledPlan)
+  local moved = interaction:pointerMove({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#moved, 1, "the retained source keeps dragging")
+  Assert.equal(moved[1].type, "move")
+  Assert.equal(moved[1].targetId, "src")
+  Assert.equal(moved[1].identity, "src-rev1")
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#ended, 1, "the retained source ends validly")
+  Assert.equal(ended[1].type, "end")
+  Assert.equal(ended[1].targetId, "src", "end carries the frozen source, not the destination")
+  Assert.equal(ended[1].identity, "src-rev1")
+  Assert.deepEqual(ended[1].action, { kind = "move", from = 1 })
+  Assert.equal(ended[1].destination.id, "dst", "the destination resolves from independent drop geometry")
+
+  -- The disabled declaration grants no fresh input or activation.
+  local freshDown = interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  Assert.equal(#freshDown, 0, "no new capture starts on the disabled source")
+  Assert.isFalse(interaction:captureActive())
+  Assert.isFalse(pcall(function()
+    interaction:activateId("src")
+  end), "semantic activation rejects the disabled source")
+
+  -- Changed identity: exactly one cancel carrying the frozen stamp.
+  local changed = MenuInteraction.new()
+  changed:publish(dragPlan("src-rev1", true))
+  changed:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  changed:publish(dragPlan("src-rev2", true))
+  local cancelled = changed:pointerUp({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#cancelled, 1, "a changed source cancels exactly once")
+  Assert.equal(cancelled[1].type, "cancel")
+  Assert.equal(cancelled[1].targetId, "src")
+  Assert.equal(cancelled[1].identity, "src-rev1")
+  Assert.isFalse(changed:captureActive())
+  Assert.equal(#changed:pointerUp({ pointerId = "p1", x = 40, y = 10 }), 0, "no second terminal event follows")
+
+  -- Removed source: the next edge cancels once and never ends.
+  local removed = MenuInteraction.new()
+  removed:publish(dragPlan("src-rev1", true))
+  removed:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  removed:publish(withoutSourcePlan())
+  local removedEvents = removed:pointerMove({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#removedEvents, 1, "a removed source cancels exactly once")
+  Assert.equal(removedEvents[1].type, "cancel")
+  Assert.equal(removedEvents[1].identity, "src-rev1")
+  Assert.equal(#removed:pointerUp({ pointerId = "p1", x = 40, y = 10 }), 0, "a cancelled drag never ends later")
+end
+
+function T.shared_events_carry_one_coherent_source_descriptor()
+  local MenuSurface, MenuInteraction = modules()
+  local function assertSource(event, eventType, targetId, identity, action)
+    Assert.equal(event.type, eventType)
+    Assert.equal(event.targetId, targetId, "the event names its captured source")
+    Assert.equal(event.identity, identity, "the event carries its captured identity")
+    Assert.deepEqual(event.action, action, "the event carries its captured action")
+  end
+  local function sharedPlan(sourceIdentity)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "instant",
+          identity = "instant-1",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          gesture = "activateOnDown",
+          action = { kind = "choose", index = 3 },
+        }),
+        MenuSurface.control({
+          id = "release",
+          identity = "release-1",
+          layer = "rows",
+          rect = rect(0, 20, 40, 20),
+          action = { kind = "choose", index = 4 },
+        }),
+        MenuSurface.control({
+          id = "src",
+          identity = sourceIdentity,
+          layer = "rows",
+          rect = rect(0, 40, 24, 24),
+          gesture = "drag",
+          action = { kind = "move", from = 1 },
+        }),
+        MenuSurface.control({
+          id = "dst",
+          layer = "rows",
+          rect = rect(24, 40, 24, 24),
+          dropRect = rect(24, 40, 24, 24),
+          touchable = false,
+          action = { kind = "slot", to = 2 },
+        }),
+      },
+    }))
+  end
+
+  local interaction = MenuInteraction.new()
+  interaction:publish(sharedPlan("src-rev1"))
+
+  -- Immediate activation describes its source on the down edge.
+  local instant = interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(#instant, 1)
+  assertSource(instant[1], "activate", "instant", "instant-1", { kind = "choose", index = 3 })
+  Assert.equal(#interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 }), 0, "activation already happened on down")
+
+  -- Same-target release: the wrong pointer is a no-op, a release over
+  -- another control activates nothing, and a matching release carries
+  -- the captured descriptor.
+  Assert.equal(#interaction:pointerDown({ pointerId = "p1", x = 10, y = 30 }), 0)
+  Assert.equal(#interaction:pointerUp({ pointerId = "p2", x = 10, y = 30 }), 0, "the wrong pointer cannot release")
+  Assert.equal(#interaction:pointerMove({ pointerId = "p2", x = 10, y = 30 }), 0)
+  Assert.equal(#interaction:pointerCancel("p2"), 0, "cancelling the wrong pointer is a no-op")
+  Assert.isTrue(interaction:captureActive(), "wrong-pointer edges never retire the capture")
+  Assert.equal(#interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 }), 0, "release over a different control fires nothing")
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 30 })
+  local released = interaction:pointerUp({ pointerId = "p1", x = 10, y = 30 })
+  Assert.equal(#released, 1)
+  assertSource(released[1], "activate", "release", "release-1", { kind = "choose", index = 4 })
+
+  -- Drag edges share the frozen descriptor; explicit invalidate and
+  -- pointerCancel retire through one terminal cancel each.
+  local began = interaction:pointerDown({ pointerId = "p1", x = 12, y = 52 })
+  assertSource(began[1], "begin", "src", "src-rev1", { kind = "move", from = 1 })
+  local moved = interaction:pointerMove({ pointerId = "p1", x = 36, y = 52 })
+  assertSource(moved[1], "move", "src", "src-rev1", { kind = "move", from = 1 })
+  local invalidated = interaction:invalidate()
+  Assert.equal(#invalidated, 1, "invalidate reports the retired capture once")
+  assertSource(invalidated[1], "cancel", "src", "src-rev1", { kind = "move", from = 1 })
+  Assert.isFalse(interaction:captureActive())
+  Assert.equal(#interaction:pointerUp({ pointerId = "p1", x = 36, y = 52 }), 0, "an invalidated drag never ends")
+
+  interaction:pointerDown({ pointerId = "p1", x = 12, y = 52 })
+  local cancelled = interaction:pointerCancel("p1")
+  Assert.equal(#cancelled, 1, "pointerCancel reports the retired capture once")
+  assertSource(cancelled[1], "cancel", "src", "src-rev1", { kind = "move", from = 1 })
+
+  -- A stale release cancels with the frozen descriptor, never activates.
+  interaction:pointerDown({ pointerId = "p1", x = 12, y = 52 })
+  interaction:publish(sharedPlan("src-rev2"))
+  local stale = interaction:pointerUp({ pointerId = "p1", x = 36, y = 52 })
+  Assert.equal(#stale, 1)
+  assertSource(stale[1], "cancel", "src", "src-rev1", { kind = "move", from = 1 })
+  Assert.equal(#interaction:pointerUp({ pointerId = "p1", x = 36, y = 52 }), 0, "stale cancellation fires exactly once")
+
+  -- A press that misses every control captures nothing in the shared
+  -- interaction: no region capture is synthesized from a miss.
+  interaction:publish(sharedPlan("src-rev1"))
+  Assert.equal(#interaction:pointerDown({ pointerId = "p1", x = 200, y = 200 }), 0)
+  Assert.isFalse(interaction:captureActive(), "a shared miss starts no capture")
+  Assert.equal(#interaction:pointerUp({ pointerId = "p1", x = 200, y = 200 }), 0)
+
+  -- Unsupported shared declarations reject at admission, never at the
+  -- first press: raw tolerance/region forwarding is not a shared
+  -- control policy.
+  Assert.isFalse(pcall(MenuSurface.control, {
+    id = "tol",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "tol" },
+    gesture = "releaseWithinTolerance",
+    gestureParams = { toleranceX = 4, toleranceY = 4 },
+  }), "shared controls reject the raw tolerance policy at construction")
+  Assert.isFalse(pcall(MenuSurface.control, {
+    id = "scoped",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "scoped" },
+    scope = "region",
+  }), "shared controls reject scope forwarding at construction")
+end
+
 function T.publish_with_key_memoizes_the_build_but_never_the_plan()
   local MenuSurface, MenuInteraction = modules()
   local interaction = MenuInteraction.new()
@@ -393,27 +681,6 @@ function T.feedback_completes_once_gates_and_cancels_with_its_gate()
   -- The slot is free for the next sequence (arm/dispose cycles).
   interaction:beginFeedback(20, 1, {})
   Assert.isTrue(interaction:advanceFeedback(21))
-end
-
-function T.batch_dispatch_stops_on_transition_and_invalidates()
-  local MenuSurface, MenuInteraction = modules()
-  local interaction = MenuInteraction.new()
-  interaction:publish(planWith(MenuSurface))
-  local seen = {}
-  local emitted = interaction:dispatchPointerBatch({
-    { type = "pointer_down", pointerId = "p1", x = 10, y = 10 },
-    { type = "pointer_up", pointerId = "p1", x = 10, y = 10 },
-    { type = "pointer_down", pointerId = "p1", x = 10, y = 30 },
-  }, function(event)
-    seen[#seen + 1] = event.type
-    if event.type == "activate" then
-      return "invalidate"
-    end
-    return nil
-  end)
-  Assert.equal(emitted[1].type, "activate")
-  Assert.equal(seen[1], "activate", "the batch stops at the transition; later events never replay")
-  Assert.isFalse(interaction:captureActive())
 end
 
 function T.unpublished_interaction_fails_loudly()

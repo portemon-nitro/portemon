@@ -8,28 +8,28 @@
 -- `build(layers, root, opts?)` is the admission boundary for the layer
 -- list and focus graph. Nodes themselves are admitted exactly once, by
 -- the constructors below: they validate the static shape and detach
--- owned records where written, and `build` compiles only
--- constructor-produced nodes (raw hand-assembled records are rejected),
+-- owned records where written, and return opaque tokens whose records
+-- stay private to this module, so later mutation of props, child lists
+-- or the token itself cannot change admitted facts. `build` compiles
+-- private records only (raw hand-assembled records are rejected),
 -- applying group offsets and clip algebra without re-validating props.
 -- It validates the whole tree once -- present-payload companions (a text
 -- with a value needs
--- its role and placement), gesture policy parameters through
--- MenuGesture's shared validator, geometry, layers, duplicate ids, focus
--- links -- detaches every owned record, applies group offsets and clip
--- algebra, and resolves input order: paint follows layer order then
+-- its role and placement), shared gesture policies, geometry, layers,
+-- duplicate ids, focus links -- applies group offsets and clip algebra,
+-- and resolves input order: paint follows layer order then
 -- declaration order, while hit/drop admission follows the scoped input
 -- order (a group's `inputAbove` subtree precedes its earlier siblings). The resolved plan is the only snapshot painters and
 -- hit tests read; it stays opaque behind this module's queries.
 --
 -- Asset payloads (`visual`, text/custom `value`) are borrowed immutable
--- records; everything else (geometry, colors, actions, gesture params,
--- neighbor links) is copied at build. Neither construction nor build
+-- records; everything else (geometry, colors, actions, neighbor links)
+-- is copied at construction. Neither construction nor build
 -- acquires resources or graphics state. `draw` requires a clip-capable
 -- painter for clipped ops; `emit` hands each command its exact effective
 -- clip for compositor-owned clipping. See MENU_USAGE.md beside this file.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
-local MenuGesture = require("libs.ui.src.MenuGesture")
 
 ---@class MenuSurface.Rect
 ---@field x number
@@ -101,7 +101,7 @@ local MenuGesture = require("libs.ui.src.MenuGesture")
 -- Opaque resolved snapshot token; query it through this module.
 
 ---@class MenuSurface.Node
----@field kind string
+-- Opaque constructor token; its backing record is private to this module.
 
 ---@class MenuSurface.GroupProps
 ---@field layer string?
@@ -122,9 +122,7 @@ local MenuGesture = require("libs.ui.src.MenuGesture")
 ---@field clip MenuSurface.Rect?
 ---@field action table<string, unknown>
 ---@field identity string?
----@field scope string?
 ---@field gesture string?
----@field gestureParams table<string, unknown>?
 ---@field touchable boolean?
 ---@field focusable boolean?
 ---@field visible boolean?
@@ -146,17 +144,19 @@ local DIRECTIONS = { "up", "down", "left", "right" }
 -- mutate) the lowering representation.
 local planByToken = setmetatable({}, { __mode = "k" })
 
--- Constructor-produced nodes, by identity. Membership is the one node
--- admission boundary: constructors validate and detach props once, and
--- the compiler trusts member records instead of re-validating a second,
--- divergent representation.
-local admittedNodes = setmetatable({}, { __mode = "k" })
+-- Constructor-produced nodes: token -> private owned record. The token
+-- handed to authors carries no fields at all, so nothing a caller does
+-- to it (or to the props and child lists it was built from) can rewrite
+-- the admitted record the compiler reads.
+---@type table<table, table<string, unknown>>
+local nodeRecordByToken = setmetatable({}, { __mode = "k" })
 
----@param node MenuSurface.Node
+---@param record table<string, unknown>
 ---@return MenuSurface.Node
-local function admitNode(node)
-  admittedNodes[node] = true
-  return node
+local function admitNode(record)
+  local token = {}
+  nodeRecordByToken[token] = record
+  return token --[[@as MenuSurface.Node]]
 end
 
 -- Plain detached copies for compile-time use over already-admitted
@@ -459,6 +459,31 @@ local function checkNodeKeyAlphabet(node, name)
   end
 end
 
+-- Admitted children are copied into a fresh dense array of tokens at
+-- construction: the caller's list stays theirs to mutate, and every
+-- entry must already be a constructor token.
+---@param children MenuSurface.Node[]
+---@param name string
+---@return MenuSurface.Node[]
+local function copyChildren(children, name)
+  checkArray(children, name .. " children", true)
+  local copy = {}
+  for index, child in
+    ipairs(children --[[@as table<integer, unknown>]])
+  do
+    assert(nodeRecordByToken[
+      child --[[@as table]]
+    ] ~= nil, name .. " children are constructor-produced nodes")
+    copy[index] = child
+  end
+  return copy
+end
+
+-- The shared interaction admits only these policies. Raw region and
+-- tolerance policies stay in `MenuGesture` for owners that route raw
+-- events themselves; they are not shared control policies.
+local SHARED_GESTURES = { sameTargetRelease = true, activateOnDown = true, drag = true }
+
 ---@param props MenuSurface.GroupProps
 ---@return MenuSurface.Node
 function MenuSurface.group(props)
@@ -476,8 +501,7 @@ function MenuSurface.group(props)
   assert(props.layer == nil or (type(props.layer) == "string" and props.layer ~= ""), "menu group layer names itself")
   assert(props.inputAbove == nil or type(props.inputAbove) == "boolean", "menu group inputAbove must be a boolean")
   assert(props.visible == nil or type(props.visible) == "boolean", "menu group visible must be a boolean")
-  local children = props.children or {}
-  checkArray(children, "menu group children", true)
+  local children = copyChildren(props.children or {}, "menu group")
   return admitNode({
     kind = "group",
     layer = props.layer,
@@ -487,7 +511,7 @@ function MenuSurface.group(props)
     inputAbove = props.inputAbove,
     visible = props.visible,
     children = children,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 ---@param props MenuSurface.ControlProps
@@ -505,9 +529,7 @@ function MenuSurface.control(props)
     clip = true,
     action = true,
     identity = true,
-    scope = true,
     gesture = true,
-    gestureParams = true,
     touchable = true,
     focusable = true,
     visible = true,
@@ -520,16 +542,17 @@ function MenuSurface.control(props)
     props.identity == nil or (type(props.identity) == "string" and props.identity ~= ""),
     name .. " identity must be a nonempty string"
   )
-  assert(props.scope == nil or (type(props.scope) == "string" and props.scope ~= ""), name .. " scope names itself")
   assert(props.touchable == nil or type(props.touchable) == "boolean", name .. " touchable must be a boolean")
   assert(props.focusable == nil or type(props.focusable) == "boolean", name .. " focusable must be a boolean")
   assert(props.visible == nil or type(props.visible) == "boolean", name .. " visible must be a boolean")
-  -- Policy parameters are validated here through MenuGesture's shared
-  -- validator, so an invalid declaration never reaches a published plan
-  -- (or a first touch).
-  local gestureParams = MenuGesture.validateParams(props.gesture, props.gestureParams, name)
-  local children = props.children or {}
-  checkArray(children, name .. " children", true)
+  -- Shared policies only, rejected here so an unsupported policy fails
+  -- where it was written, never at the first press. Raw tolerance and
+  -- region policies remain available through `MenuGesture` directly.
+  assert(
+    props.gesture == nil or SHARED_GESTURES[props.gesture] == true,
+    name .. " names an unsupported shared gesture policy " .. tostring(props.gesture)
+  )
+  local children = copyChildren(props.children or {}, name)
   return admitNode({
     kind = "control",
     id = props.id,
@@ -541,15 +564,13 @@ function MenuSurface.control(props)
     clip = props.clip ~= nil and copyRectValue(props.clip, name .. " clip") or nil,
     action = copyActionValue(props.action, name .. " action"),
     identity = props.identity,
-    scope = props.scope,
     gesture = props.gesture,
-    gestureParams = gestureParams,
     touchable = props.touchable,
     focusable = props.focusable,
     visible = props.visible,
     neighbors = props.neighbors ~= nil and copyPlainValue(props.neighbors, name .. " neighbors") or nil,
     children = children,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 ---@param props MenuSurface.ImageProps
@@ -572,7 +593,7 @@ function MenuSurface.image(props)
     clip = props.clip ~= nil and copyRectValue(props.clip, "menu image clip") or nil,
     visible = props.visible,
     id = props.id,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 ---@param props MenuSurface.FillProps
@@ -589,7 +610,7 @@ function MenuSurface.fill(props)
     clip = props.clip ~= nil and copyRectValue(props.clip, "menu fill clip") or nil,
     visible = props.visible,
     id = props.id,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 ---@param props MenuSurface.TextProps
@@ -615,7 +636,7 @@ function MenuSurface.text(props)
     clip = props.clip ~= nil and copyRectValue(props.clip, "menu text clip") or nil,
     visible = props.visible,
     id = props.id,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 ---@param props MenuSurface.CustomProps
@@ -638,13 +659,15 @@ function MenuSurface.custom(props)
     clip = props.clip ~= nil and copyRectValue(props.clip, "menu custom clip") or nil,
     visible = props.visible,
     id = props.id,
-  } --[[@as MenuSurface.Node]])
+  })
 end
 
 -- Dense node list from the given nodes: nil and false entries are omitted
 -- structurally (the author writes conditionals in Lua), nested lists are
 -- flattened one level at a time until dense. Accepts varargs (nil holes
--- preserved by arity) or one dense array of nodes.
+-- preserved by arity, so a hole may sit at any position) or one dense
+-- array of nodes. Token identity comes from the private side table, so
+-- a list entry is never identified by fields a caller could forge.
 ---@param ... MenuSurface.Node|MenuSurface.Node[]|false|nil
 ---@return MenuSurface.Node[]
 function MenuSurface.list(...)
@@ -653,7 +676,7 @@ function MenuSurface.list(...)
     if value == nil or value == false then
       return
     end
-    if type(value) == "table" and value.kind == nil then
+    if type(value) == "table" and nodeRecordByToken[value] == nil then
       checkArray(value, "menu node list", true)
       for _, child in
         ipairs(value --[[@as table<integer, unknown>]])
@@ -662,12 +685,14 @@ function MenuSurface.list(...)
       end
       return
     end
-    assert(admittedNodes[value] == true, "menu list entries are constructor-produced nodes or node lists")
+    assert(nodeRecordByToken[
+      value --[[@as table]]
+    ] ~= nil, "menu list entries are constructor-produced nodes or node lists")
     out[#out + 1] = value
   end
   local args = { ... }
   local count = select("#", ...)
-  if count == 1 and type(args[1]) == "table" and args[1].kind == nil then
+  if count == 1 and type(args[1]) == "table" and nodeRecordByToken[args[1]] == nil then
     append(args[1])
   else
     for index = 1, count do
@@ -690,7 +715,9 @@ function MenuSurface.each(items, fn)
   for index, item in ipairs(items) do
     local node = fn(item, index)
     if node ~= nil and node ~= false then
-      assert(admittedNodes[node] == true, "menu each components return constructor-produced nodes")
+      assert(nodeRecordByToken[
+        node --[[@as table]]
+      ] ~= nil, "menu each components return constructor-produced nodes")
       out[#out + 1] = node
     end
   end
@@ -757,14 +784,24 @@ end
 ---@field hitClip MenuSurface.Rect|false|nil
 ---@field layer string?
 
+-- The one sibling traversal for roots, groups and control children:
+-- paint compiles in declaration order (each child compiles as visited),
+-- while targets collect `inputAbove` subtrees before ordinary siblings,
+-- declaration order kept within each bucket. Assigned below, after
+-- `compileNode`.
+---@type fun(ctx: MenuSurface.CompileCtx, children: MenuSurface.Node[], state: table<string, unknown>, out: table<string, unknown>): table<integer, table<string, unknown>>
+local compileChildren
+
 ---@param ctx MenuSurface.CompileCtx
----@param node table<string, unknown>
+---@param token MenuSurface.Node
 ---@param state table<string, unknown>
 ---@param out table<string, unknown>
 ---@return table<integer, table<string, unknown>> targets in scoped input order for this subtree
-local function compileNode(ctx, node, state, out)
-  assert(admittedNodes[node] == true, "menu nodes must be built by the MenuSurface constructors")
-  assert(type(node) == "table" and type(node.kind) == "string", "menu nodes are records naming their kind")
+local function compileNode(ctx, token, state, out)
+  local node = nodeRecordByToken[
+    token --[[@as table]]
+  ]
+  assert(node ~= nil, "menu nodes must be built by the MenuSurface constructors")
   local kind = node.kind --[[@as string]]
   local name = "menu " .. kind
   if node.visible == false then
@@ -775,11 +812,11 @@ local function compileNode(ctx, node, state, out)
     if node.offset ~= nil then
       offset = assert(offsetAnchor(node.offset --[[@as MenuSurface.Anchor]], ctx.offset))
     end
-    local ownClip = node.clip ~= nil and plainRect(node.clip --[[@as MenuSurface.Rect]]) or nil
-    local paintClip = ctx.paintClip
-    if ownClip ~= nil then
-      paintClip = intersectClip(ownClip, paintClip)
-    end
+    -- Group clips and hitClips are written in the group's own local
+    -- coordinates, so they translate by the accumulated offset
+    -- (including this group's own) before intersecting inherited clips.
+    local ownClip = node.clip ~= nil and offsetRect(node.clip --[[@as MenuSurface.Rect]], offset) or nil
+    local paintClip = intersectClip(ownClip, ctx.paintClip)
     local hitClip = ctx.hitClip
     if ownClip ~= nil then
       -- A group clip constrains descendants' paint and default hit
@@ -787,7 +824,7 @@ local function compileNode(ctx, node, state, out)
       hitClip = intersectClip(ownClip, hitClip)
     end
     if node.hitClip ~= nil then
-      hitClip = intersectClip(plainRect(node.hitClip --[[@as MenuSurface.Rect]]), hitClip)
+      hitClip = intersectClip(offsetRect(node.hitClip --[[@as MenuSurface.Rect]], offset), hitClip)
     end
     local layer = node.layer or ctx.layer
     if layer ~= nil then
@@ -795,30 +832,7 @@ local function compileNode(ctx, node, state, out)
       resolveLayer(state, layer, nil, name)
     end
     local childCtx = { offset = offset, paintClip = paintClip, hitClip = hitClip, layer = layer }
-    local children = node.children or {}
-    checkArray(children, name .. " children", true)
-    -- Scoped input order at this level: `inputAbove` subtrees precede
-    -- ordinary siblings (declaration order kept among themselves).
-    local above = {}
-    local ordinary = {}
-    for _, child in
-      ipairs(children --[[@as table<integer, unknown>]])
-    do
-      local childRecord = child --[[@as table<string, unknown>]]
-      local ordered = compileNode(childCtx, childRecord, state, out)
-      local bucket = (childRecord.kind == "group" and childRecord.inputAbove == true) and above or ordinary
-      for _, target in ipairs(ordered) do
-        bucket[#bucket + 1] = target
-      end
-    end
-    local combined = {}
-    for _, target in ipairs(above) do
-      combined[#combined + 1] = target
-    end
-    for _, target in ipairs(ordinary) do
-      combined[#combined + 1] = target
-    end
-    return combined
+    return compileChildren(childCtx, node.children --[[@as MenuSurface.Node[] ]], state, out)
   end
   if kind == "control" then
     local id = node.id
@@ -830,18 +844,19 @@ local function compileNode(ctx, node, state, out)
       resolveLayer(state, node.layer, nil, name)
     end
     local identity = node.identity or id
-    local scope = node.scope
-    local action = copyPlainValue(node.action, name .. " action") --[[@as table<string, unknown>]]
+    -- The private record's action is shared into the plan record;
+    -- query copies detach it, so plan state can never be rewritten
+    -- through a returned target.
+    local action = node.action --[[@as table<string, unknown>]]
     local gesture = node.gesture
-    local gestureParams = node.gestureParams ~= nil and copyPlainValue(node.gestureParams, name .. " gestureParams")
-      or nil
     -- Hit admission: own clip is paint-only; the effective hit clip is
     -- the enclosing group hit clip intersected with the control's own
-    -- hitClip. The effective touch rect is the source hitRect (or rect)
-    -- at the group offset intersected with that clip.
+    -- hitClip (written in local coordinates, translated by the
+    -- accumulated ancestor offset).
     local effectiveHitClip = ctx.hitClip
     if node.hitClip ~= nil then
-      effectiveHitClip = intersectClip(plainRect(node.hitClip --[[@as MenuSurface.Rect]]), effectiveHitClip)
+      effectiveHitClip =
+        intersectClip(offsetRect(node.hitClip --[[@as MenuSurface.Rect]], ctx.offset), effectiveHitClip)
     end
     local touchable = node.touchable
     if touchable == nil then
@@ -880,34 +895,39 @@ local function compileNode(ctx, node, state, out)
         dropRect = placed
       end
     end
-    ---@type table<string, unknown>?
-    local record = nil
-    if touchAdmitted or focusable or dropRect ~= nil then
-      record = {
-        id = id,
-        identity = identity,
-        action = action,
-        hitRect = hitRect,
-        dropRect = dropRect,
-        touchable = touchAdmitted,
-        focusable = focusable,
-        scope = scope,
-        gesture = gesture,
-        gestureParams = gestureParams,
-      }
+    -- Every visible declared control registers a by-id descriptor,
+    -- including disabled ones, so a held source stays addressable by
+    -- identity alone. Only press/focus/drop-eligible records join the
+    -- interactive admission sets below; a disabled record carries no
+    -- hitRect and grants no hit, drop, focus or activation admission.
+    local record = {
+      id = id,
+      identity = identity,
+      action = action,
+      hitRect = hitRect,
+      dropRect = dropRect,
+      touchable = touchAdmitted,
+      focusable = focusable,
+      gesture = gesture,
+    }
+    local byId = out.byId --[[@as table<string, table<string, unknown>>]]
+    byId[id] = record
+    local eligible = touchAdmitted or focusable or dropRect ~= nil
+    if eligible then
       local interactive = out.interactive --[[@as table<integer, table<string, unknown>>]]
       interactive[#interactive + 1] = record
     end
     if focusable then
       local focusNodes = out.focusNodes --[[@as table<string, unknown>]]
       -- false sentinel: a nil store would delete the focus node entirely.
-      focusNodes[id] = node.neighbors ~= nil and copyPlainValue(node.neighbors, name .. " neighbors") or false
+      focusNodes[id] = node.neighbors or false
     end
     -- Paint children compile under this control's layer fallback; the
-    -- control's own clip is paint-only and never cuts hit admission.
+    -- control's own clip is paint-only and never cuts hit admission
+    -- (its hitClip restricts only the control's own press, above).
     local childPaintClip = ctx.paintClip
     if node.clip ~= nil then
-      childPaintClip = intersectClip(plainRect(node.clip --[[@as MenuSurface.Rect]]), childPaintClip)
+      childPaintClip = intersectClip(offsetRect(node.clip --[[@as MenuSurface.Rect]], ctx.offset), childPaintClip)
     end
     local childCtx = {
       offset = ctx.offset,
@@ -915,20 +935,10 @@ local function compileNode(ctx, node, state, out)
       hitClip = ctx.hitClip,
       layer = node.layer or ctx.layer,
     }
-    local children = node.children or {}
-    checkArray(children, name .. " children", true)
     -- Nested interactive children precede their parent in input order:
     -- a child inside the parent's region wins the overlap.
-    local ordered = {}
-    for _, child in
-      ipairs(children --[[@as table<integer, unknown>]])
-    do
-      local childOrdered = compileNode(childCtx, child --[[@as table<string, unknown>]], state, out)
-      for _, target in ipairs(childOrdered) do
-        ordered[#ordered + 1] = target
-      end
-    end
-    if record ~= nil then
+    local ordered = compileChildren(childCtx, node.children --[[@as MenuSurface.Node[] ]], state, out)
+    if eligible then
       ordered[#ordered + 1] = record
     end
     return ordered
@@ -941,10 +951,20 @@ local function compileNode(ctx, node, state, out)
   local layer = resolveLayer(state, node.layer, ctx.layer, name)
   local clip = ctx.paintClip
   if node.clip ~= nil then
-    clip = intersectClip(plainRect(node.clip --[[@as MenuSurface.Rect]]), clip)
+    clip = intersectClip(offsetRect(node.clip --[[@as MenuSurface.Rect]], ctx.offset), clip)
   end
   if clip == false then
     return {}
+  end
+  -- A rect-bearing leaf wholly outside its effective clip paints
+  -- nothing: disjoint geometry produces no admitted paint.
+  if type(clip) == "table" and (kind == "fill" or (kind == "custom" and node.rect ~= nil)) then
+    local placed = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+    if
+      LayoutGeometry.intersect(placed --[[@as MenuSurface.Rect]], clip --[[@as MenuSurface.Rect]]) == nil
+    then
+      return {}
+    end
   end
   ---@type MenuSurface.Op
   local op = { kind = kind, layer = layer }
@@ -977,6 +997,30 @@ local function compileNode(ctx, node, state, out)
   end
   appendOp(out, op)
   return {}
+end
+
+function compileChildren(ctx, children, state, out)
+  local above = {}
+  local ordinary = {}
+  for _, child in ipairs(children) do
+    local childRecord = nodeRecordByToken[
+      child --[[@as table]]
+    ]
+    assert(childRecord ~= nil, "menu nodes must be built by the MenuSurface constructors")
+    local ordered = compileNode(ctx, child, state, out)
+    local bucket = (childRecord.kind == "group" and childRecord.inputAbove == true) and above or ordinary
+    for _, target in ipairs(ordered) do
+      bucket[#bucket + 1] = target
+    end
+  end
+  local combined = {}
+  for _, target in ipairs(above) do
+    combined[#combined + 1] = target
+  end
+  for _, target in ipairs(ordinary) do
+    combined[#combined + 1] = target
+  end
+  return combined
 end
 
 ---@param state table<string, unknown>
@@ -1068,9 +1112,6 @@ local function copyTarget(target)
   if type(target.dropRect) == "table" then
     copy.dropRect = plainRect(target.dropRect --[[@as MenuSurface.Rect]])
   end
-  if type(target.gestureParams) == "table" then
-    copy.gestureParams = copyPlainValue(target.gestureParams, "menu target gestureParams")
-  end
   return copy
 end
 
@@ -1111,13 +1152,13 @@ function MenuSurface.build(layers, root, opts)
   if opts ~= nil then
     checkKeys(opts --[[@as table<string, unknown>]], { focus = true }, "menu build options")
   end
-  local roots = root
-  if type(root) == "table" and root.kind == nil then
-    checkArray(root, "menu root nodes", true)
-    roots = root
+  local roots
+  if type(root) == "table" and nodeRecordByToken[root] ~= nil then
+    roots = { root }
   else
     assert(type(root) == "table", "menu root is required")
-    roots = { root }
+    checkArray(root, "menu root nodes", true)
+    roots = root
   end
   local opsByLayer = {}
   for _, layer in ipairs(layerList) do
@@ -1132,18 +1173,11 @@ function MenuSurface.build(layers, root, opts)
     opsByLayer = opsByLayer,
     ids = {},
     interactive = {},
+    byId = {},
     focusNodes = {},
   }
   local ctx = { offset = { x = 0, y = 0 }, paintClip = nil, hitClip = nil, layer = nil }
-  local ordered = {}
-  for _, node in
-    ipairs(roots --[[@as table<integer, unknown>]])
-  do
-    local targets = compileNode(ctx, node --[[@as table<string, unknown>]], state, out)
-    for _, target in ipairs(targets) do
-      ordered[#ordered + 1] = target
-    end
-  end
+  local ordered = compileChildren(ctx, roots --[[@as MenuSurface.Node[] ]], state, out)
   local ops = {}
   for _, layer in ipairs(layerList) do
     for _, op in ipairs(opsByLayer[layer]) do
@@ -1158,6 +1192,7 @@ function MenuSurface.build(layers, root, opts)
     layerIndex = layerIndex,
     ordered = ordered,
     interactive = out.interactive,
+    byId = out.byId,
     graph = resolveGraph(state, out),
   }
   return token --[[@as MenuSurface.Plan]]
@@ -1219,22 +1254,24 @@ end
 
 ---@param plan MenuSurface.Plan
 ---@param id string
----@return MenuSurface.Target? the interactive target with this id, when present
+---@return MenuSurface.Target? the descriptor of a compiled visible control with this id, when present;
+-- disabled controls answer with `touchable = false` and no hitRect
 function MenuSurface.targetById(plan, id)
   local state = planState(plan)
   assert(type(id) == "string" and id ~= "", "menu target lookup needs an id")
-  local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
-  for _, target in ipairs(interactive) do
-    if target.id == id then
-      return copyTarget(target)
-    end
+  local byId = state.byId --[[@as table<string, table<string, unknown>>]]
+  local target = byId[id]
+  if target == nil then
+    return nil
   end
-  return nil
+  return copyTarget(target)
 end
 
--- Semantic lookup without copying every target: the first interactive
--- target whose action carries every named field with the given scalar
--- value (the action `kind` plus, for example, an entry index or kind).
+-- Semantic lookup without copying every target: the first
+-- press/focus-activatable target whose action carries every named
+-- field with the given scalar value (the action `kind` plus, for
+-- example, an entry index or kind). Disabled, drop-only and drag-only
+-- controls never match: they are not semantically activatable.
 ---@param plan MenuSurface.Plan
 ---@param action table<string, unknown> action fields to match
 ---@return MenuSurface.Target?
@@ -1243,16 +1280,18 @@ function MenuSurface.targetForAction(plan, action)
   assert(type(action) == "table" and type(action.kind) == "string", "menu target lookup needs an action kind")
   local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
   for _, target in ipairs(interactive) do
-    local targetAction = target.action --[[@as table<string, unknown>]]
-    local matches = true
-    for key, value in pairs(action) do
-      if targetAction[key] ~= value then
-        matches = false
-        break
+    if (target.touchable == true or target.focusable == true) and target.gesture ~= "drag" then
+      local targetAction = target.action --[[@as table<string, unknown>]]
+      local matches = true
+      for key, value in pairs(action) do
+        if targetAction[key] ~= value then
+          matches = false
+          break
+        end
       end
-    end
-    if matches then
-      return copyTarget(target)
+      if matches then
+        return copyTarget(target)
+      end
     end
   end
   return nil

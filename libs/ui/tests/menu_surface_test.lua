@@ -163,7 +163,7 @@ function T.group_offset_and_clip_move_paint_and_hits_together()
   local MenuSurface = menuSurfaceModule()
   local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
     offset = { x = 100, y = 50 },
-    clip = { x = 100, y = 50, width = 60, height = 40 },
+    clip = { x = 0, y = 0, width = 60, height = 40 },
     children = {
       MenuSurface.control({
         id = "cell",
@@ -218,12 +218,11 @@ function T.paint_clip_never_cuts_hitbox_but_hitclip_does()
     layer = "rows",
     rect = rect(0, 0, 40, 20),
     hitClip = rect(100, 0, 10, 20),
-    focusable = true,
     action = { kind = "a" },
   }))
   Assert.isNil(MenuSurface.hitTest(whollyCut, 5, 10), "a wholly clipped row hits nowhere")
   local target = MenuSurface.targetById(whollyCut, "a")
-  Assert.notNil(target, "a focusable wholly clipped row stays queryable as focus-only")
+  Assert.notNil(target, "a wholly clipped row stays queryable by id without focusability")
   Assert.isFalse(target.touchable)
   Assert.isNil(target.hitRect)
 end
@@ -298,29 +297,35 @@ function T.admission_rejects_present_payloads_missing_companions()
   Assert.isFalse(pcall(MenuSurface.custom, { rect = rect(0, 0, 4, 4) }), "custom without a name fails")
 end
 
-function T.admission_rejects_invalid_gesture_params_before_publication()
+function T.admission_rejects_unsupported_shared_gesture_policies()
   local MenuSurface = menuSurfaceModule()
-  local function controlWith(gesture, params)
-    return MenuSurface.control({
-      id = "a",
-      layer = "rows",
-      rect = rect(0, 0, 40, 20),
-      action = { kind = "a" },
-      gesture = gesture,
-      gestureParams = params,
-    })
+  local function controlWith(props)
+    return MenuSurface.control(props)
   end
+  local base = { id = "a", layer = "rows", rect = rect(0, 0, 40, 20), action = { kind = "a" } }
+  local function with(extra)
+    local props = {}
+    for key, value in pairs(base) do
+      props[key] = value
+    end
+    for key, value in pairs(extra) do
+      props[key] = value
+    end
+    return props
+  end
+  -- Raw tolerance/region forwarding is not a shared control policy:
+  -- it rejects at construction, never at the first press.
   Assert.isFalse(
-    pcall(controlWith, "releaseWithinTolerance", nil),
-    "tolerance policy without params fails at declaration"
+    pcall(controlWith, with({ gesture = "releaseWithinTolerance", gestureParams = { toleranceX = 4, toleranceY = 6 } })),
+    "the raw tolerance policy is not a shared control policy"
   )
+  Assert.isFalse(pcall(controlWith, with({ scope = "region" })), "shared controls carry no scope field")
   Assert.isFalse(
-    pcall(controlWith, "releaseWithinTolerance", { toleranceX = 4 }),
-    "partial tolerance params fail"
+    pcall(controlWith, with({ gesture = "drag", gestureParams = { toleranceX = 1, toleranceY = 1 } })),
+    "shared controls carry no gesture params"
   )
-  Assert.isFalse(pcall(controlWith, "drag", { toleranceX = 1, toleranceY = 1 }), "non-tolerance policies carry no params")
-  Assert.isFalse(pcall(controlWith, "hover", nil), "unknown policies fail")
-  -- Raw hand-assembled records never reach the shared validator: only
+  Assert.isFalse(pcall(controlWith, with({ gesture = "hover" })), "unknown policies fail")
+  -- Raw hand-assembled records never reach admission: only
   -- constructor-produced nodes compile.
   Assert.isFalse(pcall(MenuSurface.build, { "rows" }, {
     kind = "control",
@@ -328,13 +333,16 @@ function T.admission_rejects_invalid_gesture_params_before_publication()
     layer = "rows",
     rect = rect(0, 0, 40, 20),
     action = { kind = "a" },
-    gesture = "releaseWithinTolerance",
+    gesture = "drag",
   }), "build rejects raw hand-assembled nodes")
   local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
-    children = { controlWith("releaseWithinTolerance", { toleranceX = 4, toleranceY = 6 }) },
+    children = { controlWith(with({ gesture = "drag" })) },
   }))
   local target = MenuSurface.targetById(plan, "a")
-  Assert.deepEqual(target.gestureParams, { toleranceX = 4, toleranceY = 6 })
+  Assert.notNil(target)
+  Assert.equal(target.gesture, "drag")
+  Assert.isNil(target.gestureParams)
+  Assert.isNil(target.scope)
 end
 
 function T.admission_rejects_duplicates_unknown_layers_and_bad_focus()
@@ -491,6 +499,221 @@ function T.aligned_text_origin_is_exact_and_snappable()
   }
   Assert.near(MenuSurface.alignedTextX(box, 40), 75, 0)
   Assert.isFalse(pcall(MenuSurface.alignedTextX, point, -1))
+end
+
+function T.declaration_admission_survives_props_token_and_child_list_mutation()
+  local MenuSurface = menuSurfaceModule()
+  local bounds = rect(0, 0, 40, 20)
+  local action = { kind = "move", from = 1 }
+  local originalChild = MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 40, 20), color = INK })
+  local childList = { originalChild }
+  local source = MenuSurface.control({
+    id = "src",
+    layer = "rows",
+    rect = bounds,
+    action = action,
+    gesture = "drag",
+    children = childList,
+  })
+  local groupChildren = { source }
+  local component = MenuSurface.group({ children = groupChildren })
+
+  -- Invalid declarations still fail at construction, and raw fabricated
+  -- records still fail at build, before any publication.
+  Assert.isFalse(pcall(MenuSurface.control, {
+    id = "bad",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "bad" },
+    gesture = "hover",
+  }), "an unknown gesture policy fails at construction")
+  Assert.isFalse(pcall(MenuSurface.control, {
+    id = "bad",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = {},
+  }), "an empty action fails at construction")
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, {
+    kind = "control",
+    id = "raw",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "raw" },
+  }), "build rejects a raw fabricated node")
+
+  -- Every author-held alias is rewritten after admission: the original
+  -- props, the child lists handed to the constructors, and the returned
+  -- token table itself.
+  bounds.x = 500
+  action.kind = "bogus"
+  action.from = 99
+  childList[1] = MenuSurface.fill({ layer = "rows", rect = rect(200, 0, 40, 20), color = INK })
+  groupChildren[1] = MenuSurface.fill({ layer = "rows", rect = rect(0, 200, 40, 20), color = INK })
+  source.kind = "hover"
+  source.gesture = "hover"
+  source.action = {}
+  source.rect = rect(500, 0, 40, 20)
+
+  local plan = MenuSurface.build({ "rows" }, component)
+  local hit = MenuSurface.hitTest(plan, 10, 10)
+  Assert.notNil(hit, "the admitted control still hits at its declared rect")
+  Assert.equal(hit.id, "src")
+  Assert.deepEqual(hit.action, { kind = "move", from = 1 }, "the admitted action keeps its declared facts")
+  Assert.deepEqual(hit.hitRect, rect(0, 0, 40, 20), "the admitted rect keeps its declared geometry")
+  Assert.equal(hit.gesture, "drag", "the admitted gesture policy survives token mutation")
+  Assert.isNil(MenuSurface.hitTest(plan, 510, 10), "mutated geometry never becomes hittable")
+
+  local calls = {}
+  MenuSurface.draw(plan, recordingPainter(calls))
+  Assert.equal(#calls, 1, "only the originally declared child paints")
+  Assert.deepEqual(calls[1].rect, rect(0, 0, 40, 20), "the admitted child list keeps its declared child")
+
+  -- Omitted conditional children compose through dense varargs lists,
+  -- including nil at the first and last positions.
+  local shown = MenuSurface.control({
+    id = "shown",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "shown" },
+  })
+  local listed = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = MenuSurface.list(nil, shown, nil),
+  }))
+  local targets = MenuSurface.targets(listed)
+  Assert.equal(#targets, 1, "varargs omission drops nil entries at every position")
+  Assert.equal(targets[1].id, "shown")
+end
+
+function T.reusable_local_viewport_moves_with_its_component()
+  local MenuSurface = menuSurfaceModule()
+  -- One component authored in local coordinates: the group sits at
+  -- (20, 30) in its parent, its clip covers local (0, 0, 40, 20), and
+  -- the control presses only inside its own local hitClip while its
+  -- drop rect spans the whole local cell. Hand-derived expectations:
+  -- enclosing offset (ox, oy) puts the origin at (ox + 20, oy + 30).
+  local function viewportPlan(ox, oy)
+    local cell = MenuSurface.control({
+      id = "cell",
+      layer = "rows",
+      rect = rect(0, 0, 80, 80),
+      hitClip = rect(0, 0, 10, 20),
+      dropRect = rect(0, 0, 80, 80),
+      action = { kind = "cell" },
+      children = { MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 80, 80), color = INK }) },
+    })
+    local outside = MenuSurface.control({
+      id = "outside",
+      layer = "rows",
+      rect = rect(100, 0, 20, 20),
+      action = { kind = "outside" },
+      children = { MenuSurface.fill({ layer = "rows", rect = rect(100, 0, 20, 20), color = INK }) },
+    })
+    local component = MenuSurface.group({
+      offset = { x = 20, y = 30 },
+      clip = rect(0, 0, 40, 20),
+      children = { cell, outside },
+    })
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      offset = { x = ox, y = oy },
+      children = { component },
+    }))
+  end
+
+  local function assertViewport(plan, ox, oy)
+    local originX, originY = ox + 20, oy + 30
+    local tag = " at enclosing offset " .. ox .. "," .. oy
+    local pressed = MenuSurface.hitTest(plan, originX + 5, originY + 10)
+    Assert.notNil(pressed, "the source-equivalent local point presses" .. tag)
+    Assert.equal(pressed.id, "cell")
+    Assert.isNil(
+      MenuSurface.hitTest(plan, originX + 25, originY + 10),
+      "the control hitClip cuts press admission outside its local rect" .. tag
+    )
+    local dropped = MenuSurface.dropTest(plan, originX + 25, originY + 10)
+    Assert.notNil(dropped, "the own hitClip never narrows the independent drop rect" .. tag)
+    Assert.equal(dropped.id, "cell")
+    Assert.deepEqual(dropped.dropRect, rect(originX, originY, 40, 20), "the drop rect ends at the local clip" .. tag)
+    Assert.isNil(MenuSurface.hitTest(plan, originX + 110, originY + 10), "the disjoint child hits nowhere" .. tag)
+    Assert.isNil(MenuSurface.dropTest(plan, originX + 110, originY + 10), "the disjoint child drops nowhere" .. tag)
+    Assert.isNil(MenuSurface.hitTest(plan, 5, 5), "unmoved local coordinates never hit" .. tag)
+    local calls = {}
+    MenuSurface.draw(plan, recordingPainter(calls))
+    Assert.equal(#calls, 1, "the disjoint child paints nothing" .. tag)
+    Assert.deepEqual(calls[1].rect, rect(originX, originY, 80, 80), "paint rects translate with the component" .. tag)
+    Assert.deepEqual(calls[1].clip, rect(originX, originY, 40, 20), "the local clip translates with the component" .. tag)
+  end
+
+  assertViewport(viewportPlan(10, 5), 10, 5)
+  assertViewport(viewportPlan(-50, -20), -50, -20)
+end
+
+function T.input_priority_is_independent_of_parent_kind()
+  local MenuSurface = menuSurfaceModule()
+  local function cell(id, x)
+    return MenuSurface.control({
+      id = id,
+      layer = "rows",
+      rect = rect(x, 0, 40, 20),
+      dropRect = rect(x, 0, 40, 20),
+      action = { kind = id },
+      children = { MenuSurface.fill({ layer = "rows", rect = rect(x, 0, 40, 20), color = INK }) },
+    })
+  end
+  local function overGroup()
+    return MenuSurface.group({ inputAbove = true, children = { cell("over", 10) } })
+  end
+  local function hiddenGroup()
+    return MenuSurface.group({ inputAbove = true, visible = false, children = { cell("hidden", 10) } })
+  end
+
+  local variants = {
+    rootList = MenuSurface.build({ "rows" }, { cell("under", 0), overGroup(), hiddenGroup() }),
+    grouped = MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = { cell("under", 0), overGroup(), hiddenGroup() },
+    })),
+    controlled = MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "parent",
+          layer = "rows",
+          rect = rect(0, 100, 40, 20),
+          action = { kind = "parent" },
+          children = { cell("under", 0), overGroup(), hiddenGroup() },
+        }),
+      },
+    })),
+  }
+  for name, plan in pairs(variants) do
+    Assert.equal(MenuSurface.hitTest(plan, 20, 10).id, "over", name .. ": inputAbove wins the overlap")
+    Assert.equal(MenuSurface.hitTest(plan, 5, 10).id, "under", name .. ": the ordinary sibling keeps its exclusive region")
+    Assert.equal(MenuSurface.dropTest(plan, 20, 10).id, "over", name .. ": drop admission follows the same order")
+    Assert.equal(MenuSurface.dropTest(plan, 5, 10).id, "under", name .. ": exclusive drop regions still resolve")
+    local calls = {}
+    MenuSurface.draw(plan, recordingPainter(calls))
+    Assert.equal(#calls, 2, name .. ": the invisible group paints nothing and paint stays in declaration order")
+    Assert.equal(calls[1].rect.x, 0, name .. ": ordinary paint emits first")
+    Assert.equal(calls[2].rect.x, 10, name .. ": inputAbove paint does not jump the paint order")
+  end
+  Assert.equal(
+    MenuSurface.hitTest(variants.controlled, 10, 110).id,
+    "parent",
+    "the parent control keeps its own non-overlapping hit area"
+  )
+
+  -- A nested child still precedes its parent control where they overlap.
+  local nested = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "parent",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        action = { kind = "parent" },
+        children = { cell("child", 10) },
+      }),
+    },
+  }))
+  Assert.equal(MenuSurface.hitTest(nested, 20, 10).id, "child", "a nested child beats its parent in the overlap")
+  Assert.equal(MenuSurface.hitTest(nested, 5, 10).id, "parent", "the parent keeps its exclusive region")
 end
 
 function T.build_requires_admitted_layers_and_nodes()

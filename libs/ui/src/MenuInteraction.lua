@@ -72,6 +72,23 @@ local function isFinite(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
 end
 
+-- Detached copy of an admitted action record at the event boundary:
+-- callers may scribble on returned events, and the held capture must
+-- keep describing its frozen source on every later edge.
+---@param action table<string, unknown>
+---@return table<string, unknown>
+local function copyAction(action)
+  local copy = {}
+  for key, value in pairs(action) do
+    if type(value) == "table" then
+      copy[key] = copyAction(value --[[@as table<string, unknown>]])
+    else
+      copy[key] = value
+    end
+  end
+  return copy
+end
+
 ---@param opts MenuInteraction.Options?
 ---@return MenuInteraction
 function MenuInteraction.new(opts)
@@ -188,11 +205,15 @@ end
 ---@param capture MenuGesture.Capture
 ---@return MenuInteraction.Event
 local function cancelEvent(capture)
+  assert(
+    capture.action ~= nil and capture.targetId ~= nil and capture.identity ~= nil,
+    "menu captures carry a source descriptor"
+  )
   return {
     type = "cancel",
-    action = capture.action or {},
-    targetId = capture.targetId or "",
-    identity = capture.identity or "",
+    action = copyAction(capture.action --[[@as table<string, unknown>]]),
+    targetId = capture.targetId,
+    identity = capture.identity,
     pointerId = capture.pointerId,
   }
 end
@@ -212,32 +233,27 @@ end
 
 ---@return MenuInteraction.Event[] a cancel event when a capture was held
 function MenuInteraction:invalidate()
-  local capture = self._capture
-  self._capture = nil
-  if capture == nil then
-    return {}
-  end
-  return { cancelEvent(capture) }
+  return self:_retireCapture(self._capture)
 end
 
 -- The frozen source descriptor carried by every edge: the capture's
--- own id/identity/action, never the target resolved under a later
--- point. Region-scoped captures (no source target) fall back to the
--- release target `fallback` names, which is the target their gesture
--- policy activates.
+-- own id/identity/action on every edge, detached at the boundary.
+-- The destination rides separately and is resolved by the owner.
 ---@param capture MenuGesture.Capture
 ---@param eventType string
 ---@param gestureEvent MenuGesture.Event
----@param fallback MenuSurface.Target?
 ---@param destination table<string, unknown>|false|nil
 ---@return MenuInteraction.Event
-local function sourceEvent(capture, eventType, gestureEvent, fallback, destination)
-  local hasSource = capture.targetId ~= nil
+local function sourceEvent(capture, eventType, gestureEvent, destination)
+  assert(
+    capture.action ~= nil and capture.targetId ~= nil and capture.identity ~= nil,
+    "menu captures carry a source descriptor"
+  )
   return {
     type = eventType,
-    action = gestureEvent.action or capture.action or (fallback ~= nil and fallback.action) or {},
-    targetId = hasSource and capture.targetId or (fallback ~= nil and fallback.id) or "",
-    identity = hasSource and capture.identity or (fallback ~= nil and fallback.identity) or "",
+    action = copyAction(capture.action --[[@as table<string, unknown>]]),
+    targetId = capture.targetId,
+    identity = capture.identity,
     destination = destination,
     x = gestureEvent.x,
     y = gestureEvent.y,
@@ -245,34 +261,27 @@ local function sourceEvent(capture, eventType, gestureEvent, fallback, destinati
   }
 end
 
--- A held capture is stale when the current plan no longer carries its
--- source id, or carries it under a different identity stamp (or a
--- different scope than the press took). Region-scoped tolerance
--- captures carry no source target; the gesture reducer guards those.
+-- A held capture is stale when the current plan no longer declares its
+-- source id, or declares it under a different identity stamp. Source
+-- validity is identity existence in the by-id lookup only: a declared
+-- but disabled source keeps a held drag valid without granting any
+-- new input.
 ---@param capture MenuGesture.Capture
 ---@return boolean
 function MenuInteraction:_captureStale(capture)
-  if capture.targetId == nil then
-    return false
-  end
+  assert(capture.targetId ~= nil, "shared menu captures carry a source id")
   local plan = self._plan
   if plan == nil then
     return true
   end
-  local target = MenuSurface.targetById(plan, capture.targetId)
+  local target = MenuSurface.targetById(plan, capture.targetId --[[@as string]])
   if target == nil then
     return true
   end
-  if target.identity ~= capture.identity then
-    return true
-  end
-  if capture.scope ~= nil and target.scope ~= capture.scope then
-    return true
-  end
-  return false
+  return target.identity ~= capture.identity
 end
 
----@param event { pointerId: string, x: number, y: number, scope: string?, gestureParams: table<string, unknown>? }
+---@param event { pointerId: string, x: number, y: number }
 ---@return MenuInteraction.Event[]
 function MenuInteraction:pointerDown(event)
   assert(type(event) == "table" and type(event.pointerId) == "string", "menu interaction press needs a pointer id")
@@ -285,12 +294,18 @@ function MenuInteraction:pointerDown(event)
   end
   local plan = assert(self._plan, "menu interaction presses need a published plan")
   local target = MenuSurface.hitTest(plan, event.x, event.y)
-  local capture, events = MenuGesture.down(nil, target, event)
+  if target == nil then
+    -- A miss starts no shared capture: region/tolerance routing is a
+    -- raw `MenuGesture` concern for specialized owners, never
+    -- synthesized here.
+    return {}
+  end
+  local capture, events = MenuGesture.down(nil, target, { pointerId = event.pointerId, x = event.x, y = event.y })
   self._capture = capture
   local out = {}
   if capture ~= nil then
     for _, gestureEvent in ipairs(events) do
-      out[#out + 1] = sourceEvent(capture, gestureEvent.type, gestureEvent, target, nil)
+      out[#out + 1] = sourceEvent(capture, gestureEvent.type, gestureEvent, nil)
     end
   end
   return out
@@ -304,13 +319,13 @@ function MenuInteraction:pointerMove(event)
   if capture ~= nil and capture.pointerId == event.pointerId and self:_captureStale(capture) then
     return self:_retireCapture(capture)
   end
-  local nextCapture, events = MenuGesture.move(capture, event)
+  local nextCapture, events = MenuGesture.move(capture, { pointerId = event.pointerId, x = event.x, y = event.y })
   self._capture = nextCapture
   local out = {}
   if nextCapture ~= nil then
     for _, gestureEvent in ipairs(events) do
       local eventType = gestureEvent.type == "drag" and "move" or gestureEvent.type
-      out[#out + 1] = sourceEvent(nextCapture, eventType, gestureEvent, nil, nil)
+      out[#out + 1] = sourceEvent(nextCapture, eventType, gestureEvent, nil)
     end
   end
   return out
@@ -329,7 +344,7 @@ function MenuInteraction:_resolveDestination(x, y)
   return MenuSurface.dropTest(plan, x, y)
 end
 
----@param event { pointerId: string, x: number, y: number, scope: string? }
+---@param event { pointerId: string, x: number, y: number }
 ---@return MenuInteraction.Event[]
 function MenuInteraction:pointerUp(event)
   assert(type(event) == "table" and type(event.pointerId) == "string", "menu interaction release needs a pointer id")
@@ -342,23 +357,24 @@ function MenuInteraction:pointerUp(event)
     return self:_retireCapture(capture)
   end
   local plan = assert(self._plan, "menu interaction releases need a published plan")
-  local target = MenuSurface.hitTest(plan, event.x, event.y)
-  local releaseTarget = target
+  local target = nil
   local destination = nil
   if capture.gesture == "drag" then
     -- Drops resolve against destination admission, never press hit
-    -- testing: the injected resolver (or admitted drop rects) decides.
+    -- testing: the injected resolver (or admitted drop rects) decides,
+    -- and no press hit test is needed for a drag release.
     destination = self:_resolveDestination(event.x, event.y)
-    releaseTarget = destination or target
+  else
+    target = MenuSurface.hitTest(plan, event.x, event.y)
   end
-  local released, events = MenuGesture.up(capture, releaseTarget, event)
+  local released, events = MenuGesture.up(capture, target, { pointerId = event.pointerId, x = event.x, y = event.y })
   self._capture = released
   local out = {}
   for _, gestureEvent in ipairs(events) do
     if gestureEvent.type == "dragEnd" then
-      out[#out + 1] = sourceEvent(capture, "end", gestureEvent, target, destination)
+      out[#out + 1] = sourceEvent(capture, "end", gestureEvent, destination)
     else
-      out[#out + 1] = sourceEvent(capture, gestureEvent.type, gestureEvent, target, nil)
+      out[#out + 1] = sourceEvent(capture, gestureEvent.type, gestureEvent, nil)
     end
   end
   return out
@@ -377,62 +393,6 @@ function MenuInteraction:pointerCancel(pointerId)
   return self:_retireCapture(capture)
 end
 
--- Routes one raw pointer batch through the pointer methods. The handler
--- receives each normalized event (and each non-pointer event untouched);
--- returning false stops the batch (a semantic transition consumed it),
--- returning "invalidate" additionally cancels any held capture and stops.
--- Remaining events are dropped, never replayed against new scope.
----@param events table<string, unknown>[]
----@param handler fun(event: MenuInteraction.Event|table<string, unknown>): boolean|string?
----@return MenuInteraction.Event[] events emitted before the batch stopped
-function MenuInteraction:dispatchPointerBatch(events, handler)
-  assert(type(events) == "table", "menu interaction batches are event lists")
-  assert(type(handler) == "function", "menu interaction batches need their handler")
-  local emitted = {}
-  local function route(list)
-    for _, event in ipairs(list) do
-      emitted[#emitted + 1] = event
-      local verdict = handler(event)
-      if verdict == "invalidate" then
-        self:invalidate()
-        return false
-      end
-      if verdict == false then
-        return false
-      end
-    end
-    return true
-  end
-  for _, event in ipairs(events) do
-    assert(type(event) == "table" and type(event.type) == "string", "menu interaction batch events need a type")
-    local list = nil
-    if event.type == "pointer_down" then
-      list = self:pointerDown(event)
-    elseif event.type == "pointer_move" then
-      list = self:pointerMove(event)
-    elseif event.type == "pointer_up" then
-      list = self:pointerUp(event)
-    elseif event.type == "pointer_cancel" then
-      list = self:pointerCancel(event.pointerId --[[@as string?]])
-    end
-    if list ~= nil then
-      if not route(list) then
-        return emitted
-      end
-    else
-      local verdict = handler(event)
-      if verdict == "invalidate" then
-        self:invalidate()
-        return emitted
-      end
-      if verdict == false then
-        return emitted
-      end
-    end
-  end
-  return emitted
-end
-
 -- Canonical semantic activation: the same dispatch keyboard, pointer,
 -- and automation use, with no synthesized coordinates. The target must
 -- exist in the published plan and declare an activation-capable policy
@@ -441,10 +401,14 @@ end
 ---@return MenuInteraction.Event[]
 function MenuInteraction:_activateTarget(target)
   assert(target.gesture ~= "drag", "drag-only menu targets are not semantically activatable")
+  assert(
+    target.touchable == true or target.focusable == true,
+    "menu targets without press or focus admission are not semantically activatable"
+  )
   return {
     {
       type = "activate",
-      action = target.action,
+      action = copyAction(target.action --[[@as table<string, unknown>]]),
       targetId = target.id,
       identity = target.identity,
     },

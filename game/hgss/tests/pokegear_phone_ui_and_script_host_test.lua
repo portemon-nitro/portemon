@@ -2348,6 +2348,9 @@ function T.tests.menu_surface_phone_scope_matches_the_real_menu_bands()
   -- {x=13, y=9, width=16} tiles with a 128px span, text top 8, row
   -- pitch 24, text height 16, three options, and the 8px press window
   -- menuPointerRow enforces. The recipe must admit the same bands.
+  -- The tolerance/scope routing itself is raw `MenuGesture` policy
+  -- (the phone controller owns it), so the admitted bands carry only
+  -- geometry and actions; the raw steps below supply the policy.
   local bands = {}
   for rowIndex = 0, 2 do
     bands[rowIndex + 1] = { x = 104, y = 80 + rowIndex * 24, width = 128, height = 16 }
@@ -2359,21 +2362,28 @@ function T.tests.menu_surface_phone_scope_matches_the_real_menu_bands()
         layer = "rows",
         hitRect = band,
         action = { kind = "chooseMain", row = rowIndex - 1 },
-        scope = "phone-menu",
-        gesture = "releaseWithinTolerance",
-        gestureParams = { toleranceX = 8, toleranceY = 8 },
       })
     end),
   }))
   local function hitAt(x, y)
     return MenuSurface.hitTest(plan, x, y)
   end
+  local function rawBandTarget(x, y)
+    local band = assert(hitAt(x, y), "the raw band target resolves under the point")
+    return {
+      id = band.id,
+      identity = band.identity,
+      action = band.action,
+      gesture = "releaseWithinTolerance",
+      gestureParams = { toleranceX = 8, toleranceY = 8 },
+      scope = "phone-menu",
+    }
+  end
 
   for rowIndex, band in ipairs(bands) do
     local center = hitAt(band.x + 16, band.y + 8)
     Assert.notNil(center, "each real menu band hits")
     Assert.equal(center.action.row, rowIndex - 1, "the band resolves its zero-based menu row")
-    Assert.equal(center.scope, "phone-menu")
     Assert.isNil(hitAt(band.x + 16, band.y + 20), "the gap below the text band hits no row")
   end
 
@@ -2388,29 +2398,28 @@ function T.tests.menu_surface_phone_scope_matches_the_real_menu_bands()
     gestureParams = { toleranceX = 8, toleranceY = 8 },
   })
   Assert.notNil(gapCapture)
-  local _, gapEvents = MenuGesture.up(gapCapture, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  local _, gapEvents = MenuGesture.up(gapCapture, rawBandTarget(120, 106), { pointerId = "p", x = 120, y = 104 })
   Assert.equal(#gapEvents, 1, "the gap press releases into the row under the release")
   Assert.equal(gapEvents[1].action.row, 1)
 
   -- Travelling past the window on move clears the held press, exactly
   -- like menuPointerRow retiring `held`; returning cannot resurrect it.
-  local pressed = hitAt(120, 88)
-  Assert.notNil(pressed)
+  local pressed = rawBandTarget(120, 88)
   local held = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
   Assert.notNil(held)
   Assert.equal(held.scope, "phone-menu", "the capture takes its scope from the resolved target")
   local cleared = MenuGesture.move(held, { pointerId = "p", x = 120, y = 110 })
   Assert.isNil(cleared, "travel past 8px clears the held press")
-  local _, clearedEvents = MenuGesture.up(cleared, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  local _, clearedEvents = MenuGesture.up(cleared, rawBandTarget(120, 106), { pointerId = "p", x = 120, y = 104 })
   Assert.equal(#clearedEvents, 0)
 
   -- A release beyond the window without an intervening move also
   -- activates nothing, while an in-window release on the same row does.
   local far = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
-  local _, farEvents = MenuGesture.up(far, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  local _, farEvents = MenuGesture.up(far, rawBandTarget(120, 106), { pointerId = "p", x = 120, y = 104 })
   Assert.equal(#farEvents, 0, "release travel past 8px activates nothing")
   local near = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
-  local _, nearEvents = MenuGesture.up(near, hitAt(120, 92), { pointerId = "p", x = 120, y = 92 })
+  local _, nearEvents = MenuGesture.up(near, rawBandTarget(120, 92), { pointerId = "p", x = 120, y = 92 })
   Assert.equal(#nearEvents, 1)
   Assert.equal(nearEvents[1].action.row, 0)
 

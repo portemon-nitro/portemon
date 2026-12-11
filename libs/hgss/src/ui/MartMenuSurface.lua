@@ -168,23 +168,27 @@ local function BrowseSlot(props)
     hitRect = props.hitRect,
     touchable = props.touchable,
     action = props.action,
-    children = MenuSurface.list({
+    children = MenuSurface.list(
       props.iconVisual ~= nil
           and MenuSurface.image({ layer = "entries", at = props.iconAnchor, visual = props.iconVisual })
         or nil,
-      props.name ~= nil and MenuSurface.text({
-        layer = "entries",
-        placement = { mode = "box", box = props.labelBox },
-        value = props.name,
-        role = "stock",
-      }) or nil,
-      props.price ~= nil and MenuSurface.text({
-        layer = "entries",
-        placement = { mode = "point", at = props.priceAt },
-        value = props.price,
-        role = "stock",
-      }) or nil,
-    }),
+      props.name ~= nil
+          and MenuSurface.text({
+            layer = "entries",
+            placement = { mode = "box", box = props.labelBox },
+            value = props.name,
+            role = "stock",
+          })
+        or nil,
+      props.price ~= nil
+          and MenuSurface.text({
+            layer = "entries",
+            placement = { mode = "point", at = props.priceAt },
+            value = props.price,
+            role = "stock",
+          })
+        or nil
+    ),
   })
 end
 

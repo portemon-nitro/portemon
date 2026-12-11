@@ -136,6 +136,34 @@ function T.region_scoped_capture_resolves_the_release_target_in_scope()
   Assert.isNil(noCapture, "a press without a target or a scope captures nothing")
 end
 
+function T.tolerance_release_chooses_the_release_target_within_its_scope()
+  local Gesture = gestureModule()
+  -- Targeted raw tolerance: the press starts on one target and the
+  -- release inside the tolerance window activates the release target.
+  local pressTarget = target("a", nil, "releaseWithinTolerance", { toleranceX = 8, toleranceY = 8 })
+  local releaseTarget = target("b", nil, "releaseWithinTolerance", { toleranceX = 8, toleranceY = 8 })
+  local capture = Gesture.down(nil, pressTarget, event("p1", 10, 10))
+  local _, events = Gesture.up(capture, releaseTarget, event("p1", 16, 14))
+  Assert.equal(#events, 1, "a release inside the tolerance activates")
+  Assert.equal(events[1].action.id, "b", "the release target's action fires, not the press target's")
+
+  local farCapture = Gesture.down(nil, pressTarget, event("p1", 10, 10))
+  local _, farEvents = Gesture.up(farCapture, releaseTarget, event("p1", 40, 10))
+  Assert.equal(#farEvents, 0, "a release beyond the tolerance activates nothing")
+
+  -- Region-scoped raw tolerance: no row under the press, so the owner
+  -- captures by scope and resolves the release target in that scope.
+  local regionCapture = Gesture.down(nil, nil, event("p1", 10, 10, "menu-region", { toleranceX = 8, toleranceY = 8 }))
+  Assert.notNil(regionCapture, "a scoped press with no target still captures raw")
+  local _, regionEvents = Gesture.up(regionCapture, target("row:2", nil, nil, nil, "menu-region"), event("p1", 14, 15))
+  Assert.equal(#regionEvents, 1)
+  Assert.equal(regionEvents[1].action.id, "row:2")
+
+  local otherCapture = Gesture.down(nil, nil, event("p1", 10, 10, "menu-region", { toleranceX = 8, toleranceY = 8 }))
+  local _, otherEvents = Gesture.up(otherCapture, target("row:9", nil, nil, nil, "other-region"), event("p1", 14, 15))
+  Assert.equal(#otherEvents, 0, "a release resolved in another scope activates nothing")
+end
+
 function T.drag_policy_emits_begin_move_and_end_with_coordinates()
   local Gesture = gestureModule()
   local capture, downEvents = Gesture.down(nil, target("track", nil, "drag"), event("p1", 10, 10))

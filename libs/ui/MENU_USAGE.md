@@ -19,11 +19,11 @@ local function Slot(p)
     focusable = true,
     gesture = p.occupied and "drag" or nil,
     action = { kind = "slot", slot = p.slot },
-    children = {
+    children = MenuSurface.list(
       p.occupied and MenuSurface.image({
         layer = "slots", at = p.iconAt, visual = p.monIcon,
-      }) or nil,
-    },
+      }) or nil
+    ),
   })
 end
 ```
@@ -32,12 +32,18 @@ end
   controls — nesting needs no compiler change).
 - `group` composes a subtree: `offset` translates descendants' paint and
   hit/drop geometry, `clip` constrains paint and default hit admission,
-  `hitClip` constrains hit admission only. A control's own `clip` is
-  paint-only; its `hitClip` cuts admission.
+  `hitClip` constrains hit admission only. All clips are written in the
+  local coordinates of the node declaring them and move with every
+  ancestor offset, so one component subtree can be reused at any
+  enclosing offset. A control's own `clip` is paint-only; its `hitClip`
+  cuts only its own press admission. Constructors return opaque tokens
+  backed by private records: mutating props, child lists, or the token
+  after construction cannot change admitted facts.
 - Repetition/omission are Lua: `MenuSurface.each(items, fn)`,
-  `MenuSurface.list({...})` (dense, nil/false dropped), and
-  `MenuSurface.when(cond, node)`. There are no string slots; dynamic
-  facts are the lexical values components close over.
+  `MenuSurface.list(...)` (varargs, so nil/false entries drop at any
+  position including first and last; one dense array argument also
+  works), and `MenuSurface.when(cond, node)`. There are no string
+  slots; dynamic facts are the lexical values components close over.
 - Paint order is layer order, then declaration order within a layer.
   Input order is scoped: declaration order by default, except a group's
   `inputAbove = true` subtree precedes its earlier siblings.
@@ -59,15 +65,20 @@ rejected) and resolves the tree once into an opaque plan: layer
 membership, duplicate ids, focus links, group offsets and clip algebra,
 and scoped input order. Present-payload companions (a text with a value
 needs role + placement; an image needs visual + anchor) fail at
-construction, never at first touch, and gesture policy parameters pass
-through `MenuGesture.validateParams`, the same validator execution
-uses. Asset payloads (`visual`, text/custom `value`) are borrowed
-immutable records; everything else (geometry, colors, actions, params)
-is detached into the plan. Neither construction nor build acquires
+construction, never at first touch. Shared controls admit only the
+`sameTargetRelease` (default), `activateOnDown`, and `drag` policies;
+raw tolerance/region policies live in `MenuGesture` for owners that
+route raw events themselves. Asset payloads (`visual`, text/custom
+`value`) are borrowed immutable records; everything else (geometry,
+colors, actions) is detached at construction. Neither construction nor build acquires
 resources or graphics state. Query the plan with `hitTest` (first
 touchable in scoped input order), `dropTest` (first drop rect in input
 order), `targets`, `targetById`, `targetForAction`, and `focusGraph`;
-execute paint with `draw` (clip-capable painter) or `emit` (per-layer,
+`targetById` answers for every compiled visible control, including a
+disabled one (no hit rect, no admission); `targets`, `hitTest`, and
+`dropTest` read only the eligible press/focus/drop records, and
+`targetForAction` matches only press/focus-activatable controls.
+Execute paint with `draw` (clip-capable painter) or `emit` (per-layer,
 exact clips). `alignedTextX` is the shared measured-origin calculation
 for painters. `isPlan` is the cheap token-membership check for plan
 owners.
@@ -116,7 +127,8 @@ input is ignored.
   resolver may return `false` for an explicit refusal.
 - Activation: `activateId`, `activateAction`, and `activateFocused`
   dispatch through the same path as pointer activation — no synthesized
-  touch coordinates. Drag-only targets refuse semantic activation. A
+  touch coordinates. Drag-only, disabled, and drop-only targets refuse
+  semantic activation. A
   release-policy control emits its `activate` only through the gesture
   policies in `MenuGesture`; owners that support only release
   activation assert the down edge is empty, so a policy change fails
