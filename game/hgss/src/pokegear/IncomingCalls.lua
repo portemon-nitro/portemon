@@ -664,8 +664,12 @@ function IncomingCalls:onFieldClock(sample)
     end
   end
   assert(type(report.dayAdvance) == "number", "calendar observations report whole elapsed days")
+  -- Only a manager-toned ring owns the source expiry timer
+  -- (GearPhoneRingManager_HandleTimeAdvance runs while active, which
+  -- the trigger and random picks set). A scripted or forced setup
+  -- merely stores caller parameters and never expires on the clock.
   local pending = self._pending
-  if pending ~= nil then
+  if pending ~= nil and pending.toned then
     if pending.startEpoch == nil then
       pending.startEpoch = epochSeconds(sample)
     else

@@ -92,6 +92,20 @@ function T.map_catalog_boundaries_are_stable()
   Assert.equal(maps.byId[539].symbol, "MAP_POKEMON_LEAGUE_ENTRANCE_WIFI_ROOM")
 end
 
+-- Phone coverage values are the retail map-header bits behind
+-- MapHeader_CanReceivePhoneCalls/CanPlacePhoneCalls: an outdoor town
+-- admits both directions, while a gym admits outgoing only. Pinning the
+-- values (not just their boolean type) keeps a flipped bitfield from
+-- silently disabling ambient calls on every map.
+function T.map_catalog_phone_coverage_values_are_stable()
+  Assert.equal(maps.byId[60].symbol, "MAP_NEW_BARK")
+  Assert.isTrue(maps.byId[60].incomingCalls, "New Bark receives pokegear calls")
+  Assert.isTrue(maps.byId[60].outgoingCalls, "New Bark places pokegear calls")
+  Assert.equal(maps.byId[135].symbol, "MAP_VIOLET_GYM")
+  Assert.isFalse(maps.byId[135].incomingCalls, "Violet Gym refuses incoming pokegear calls")
+  Assert.isTrue(maps.byId[135].outgoingCalls, "Violet Gym still places pokegear calls")
+end
+
 function T.new_bark_records_are_stable()
   local town = maps.byId[60]
   Assert.equal(town.symbol, "MAP_NEW_BARK")

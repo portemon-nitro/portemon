@@ -7,8 +7,9 @@
 -- performs the detection, and raises its flag instead of failing; the
 -- function then moves to its detecting owner. Already raised by their
 -- detectors: Elm's hatched-egg call (slot 0, the Day Care hatch), Elm's
--- Pokerus call (slot 1, its field script), and the Day-Care egg call
--- (slot 5, the Day Care step check).
+-- Pokerus call (slot 1, its field script), Bill's PC-full call and Oak's
+-- dex-progress call (slots 3-4, the committed-battle settlement), and
+-- the Day-Care egg call (slot 5, the Day Care step check).
 
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
@@ -26,18 +27,6 @@ local function missingDetector(slot, domain, condition)
     { slot = slot, condition = condition }
   )
   error({ code = failure.code, message = failure.message, context = failure.context, domain = domain })
-end
-
--- A full Bill PC raises slot 3 (Bill 93, FieldSystem_TryTriggerBillPCFullCall)
--- after wild/scripted battles, the PC, received Pokemon, and the Bug Contest.
-function PhoneTriggerSources.billPcFull()
-  missingDetector(3, "pc", "a full Bill PC")
-end
-
--- Oak dex progress raises slot 4 (Oak dynamic,
--- FieldSystem_TryTriggerOakDexProgressCall) after the same battles.
-function PhoneTriggerSources.oakDexProgress()
-  missingDetector(4, "dex", "an Oak dex progress milestone")
 end
 
 -- A Safari area gaining encounters on a day change raises slot 6 (Baoba

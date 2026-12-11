@@ -5308,6 +5308,13 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   if type(settledPokegear) == "table" and settledPokegear.triggered == true and self.incomingCalls ~= nil then
     self.incomingCalls:setTrigger(self:_pokegearTriggerKey(12), true)
   end
+  -- The source raises Bill's and Oak's calls from the same
+  -- copy-results settlement (encounter.c); the catching tutorial
+  -- discards its results and raises neither.
+  local launchRequest = type(launch) == "table" and launch.request or nil
+  if not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
+    self:_raisePostBattlePhoneTriggers()
+  end
   -- A committed roaming battle publishes its lifecycle word in this same
   -- publication step: 0 while roaming, 1 caught and 2 defeated. A rejected or stale
   -- outcome never returns a receipt, so it reaches no variable and leaves the
@@ -6485,6 +6492,43 @@ function FieldRuntime:_raiseBikeShopCall()
     return
   end
   assert(self.incomingCalls, "the Bike Shop call rings through the incoming calls"):setTrigger(BIKE_SHOP_TRIGGER, true)
+end
+
+-- FieldSystem_TryTriggerBillPCFullCall and
+-- FieldSystem_TryTriggerOakDexProgressCall at the committed-battle
+-- settlement: a PC with no empty box slot (Bill registered, his got-call
+-- flag clear) raises his hurried slot-3 call, and every unacknowledged
+-- fifty-owned national tier raises Oak's unhurried slot-4 call. The
+-- caller gates the discarded-results catching tutorial.
+function FieldRuntime:_raisePostBattlePhoneTriggers()
+  local calls = self.incomingCalls
+  if calls == nil then
+    return
+  end
+  local gear = assert(self.pokegearState, "post-battle calls read the live phonebook")
+  local contacts = gear:readPhone().contacts
+  assert(type(contacts) == "table", "post-battle calls read the registered contacts")
+  local mons = assert(self.monService, "Bill's call reads the live PC boxes")
+  if
+    contacts[self:_pokegearTriggerContact(3)] ~= nil
+    and not self.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_GOT_BILL_PC_FULL_CALL)
+    and mons:boxHasSpace() == false
+  then
+    calls:setTrigger(self:_pokegearTriggerKey(3), true)
+  end
+  if contacts[self:_pokegearTriggerContact(4)] ~= nil then
+    local dex = assert(self.dexKnowledge, "Oak's call reads the live dex knowledge")
+    local tier = math.floor(dex:countCaught("national") / 50)
+    if tier > 0 then
+      if tier > 9 then
+        tier = 9
+      end
+      local ackFlag = FieldScriptSymbols.flagsByName.FLAG_SYS_OAK_ACKNOWLEDGED_NATIONAL_DEX_COMPLETION + tier
+      if not self.eventState:isFlagSet(ackFlag) then
+        calls:setTrigger(self:_pokegearTriggerKey(4), false)
+      end
+    end
+  end
 end
 
 -- Derives the encounter lead facts from the live party: the slot-0 mon

@@ -880,6 +880,29 @@ function T.tests.ringing_expires_on_strict_second_bounds_with_nonstacking_repeat
   end
 end
 
+-- A scripted setup owns no active ring timer in the source:
+-- GearPhoneRingManager_HandleTimeAdvance only expires a manager that
+-- started ringing, while ScrCmd_SetPhoneCall merely stores the caller
+-- parameters. A scripted call staged well over thirty seconds before
+-- its launch therefore survives the clock instead of expiring.
+function T.tests.a_scripted_pending_never_expires_on_the_clock()
+  local rig = freshCoordinator(4242, {})
+  local calls = rig.calls
+  calls:stageCall({ contact = TRAINER_KEY, isScriptedCall = 2, callScriptID = 1 })
+  calls:onFieldClock(moment(20))
+  calls:onFieldClock(moment(21, 31))
+  local view = calls:notification()
+  Assert.notNil(view, "thirty-one seconds never expire a scripted pending")
+  assert(type(view) == "table", "the scripted pending publishes its caller view")
+  Assert.equal(view.contactKey, TRAINER_KEY, "the scripted pending still names its caller")
+  calls:onFieldClock(moment(25))
+  local taken = calls:takePendingCall()
+  Assert.notNil(taken, "the aged scripted pending still launches")
+  assert(type(taken) == "table", "the launch returns the consumed request")
+  Assert.equal(taken.contactKey, TRAINER_KEY, "the launch consumes the staged caller")
+  calls:dispose()
+end
+
 -- The ring task follows SysTask_RingGearPhone tick for tick: the first
 -- attempt runs on the tick after the ring starts, an attempt that finds
 -- the tone still playing jumps the counter to the half-period, so the

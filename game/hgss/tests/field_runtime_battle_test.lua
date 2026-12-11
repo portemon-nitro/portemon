@@ -74,6 +74,14 @@ local function fakeRuntime(overrides)
       partyRevision = function()
         return 7
       end,
+      boxHasSpace = function()
+        return true
+      end,
+    },
+    pokegearState = {
+      readPhone = function()
+        return { contacts = {}, triggers = {} }
+      end,
     },
     session = {
       setBattleActive = function(_, active)
@@ -3147,8 +3155,15 @@ function T.a_queued_mom_gift_accelerates_the_gift_call()
     },
     pokegearCatalog = {
       callTriggers = {
+        { slot = 3, key = "gear.trigger.3", contact = "custom.bill" },
+        { slot = 4, key = "gear.trigger.4", contact = "custom.oak" },
         { slot = 12, key = "gear.trigger.12", contact = "custom.mom" },
       },
+    },
+    dexKnowledge = {
+      countCaught = function()
+        return 0
+      end,
     },
   })
   runtime.battleCoordinator = {
@@ -3174,6 +3189,118 @@ function T.a_queued_mom_gift_accelerates_the_gift_call()
   Assert.equal(#raised, 0, "a giftless deposit never touches the phone line")
   settle(nil)
   Assert.equal(#raised, 0, "a battle without savings never touches the phone line")
+end
+
+-- A committed battle raises the source post-battle phone triggers at
+-- the same settlement boundary: Bill's PC-full call (slot 3, hurried)
+-- when Bill is registered, the got-call flag is clear, and every PC box
+-- is full; Oak's progress call (slot 4, unhurried) when Oak is
+-- registered and the national owned count first reaches an
+-- unacknowledged fifty tier. Flag ids are the source array slots
+-- (0x985 got-Bill-call, 0x988+1 first Oak tier acknowledgment).
+function T.a_committed_battle_raises_bill_and_oak_calls_on_their_milestones()
+  local active = {}
+  local raised = {}
+  local flags = {}
+  local contacts = { ["custom.bill"] = true, ["custom.oak"] = true }
+  local owned = 50
+  local boxesFull = true
+  local runtime = fakeRuntime({
+    incomingCalls = {
+      setTrigger = function(_, key, accelerate)
+        raised[#raised + 1] = { key = key, accelerate = accelerate }
+      end,
+    },
+    pokegearCatalog = {
+      callTriggers = {
+        { slot = 3, key = "gear.trigger.3", contact = "custom.bill" },
+        { slot = 4, key = "gear.trigger.4", contact = "custom.oak" },
+      },
+    },
+    pokegearState = {
+      readPhone = function()
+        return { contacts = contacts, triggers = {} }
+      end,
+    },
+    dexKnowledge = {
+      countCaught = function()
+        return owned
+      end,
+    },
+    monService = {
+      partyRevision = function()
+        return 7
+      end,
+      boxHasSpace = function()
+        return not boxesFull
+      end,
+    },
+    eventState = {
+      isFlagSet = function(_, flag)
+        return flags[flag] == true
+      end,
+    },
+  })
+  runtime.battleCoordinator = {
+    activeBattle = function()
+      return active
+    end,
+    adoptCommittedPlayerMoney = function() end,
+  }
+  local function settle(launch)
+    raised = {}
+    return runtime:acceptCommittedBattleStatus(launch, active, {
+      phase = "complete",
+      result = "win",
+      sourceResult = 1,
+      nativeOutcome = 1,
+      outcomeReceipt = { committed = true, rewards = {} },
+    })
+  end
+  local function keys()
+    local out = {}
+    for _, entry in ipairs(raised) do
+      out[#out + 1] = entry.key
+    end
+    return out
+  end
+
+  settle(nil)
+  Assert.equal(#raised, 2, "a full PC and the first dex tier raise both post-battle calls")
+  Assert.equal(keys()[1], "gear.trigger.3", "Bill's call raises first")
+  Assert.isTrue(raised[1].accelerate, "Bill's call rings soon like the source")
+  Assert.equal(keys()[2], "gear.trigger.4", "Oak's call raises at the tier")
+  Assert.isFalse(raised[2].accelerate, "Oak's call never hurries like the source")
+
+  boxesFull = false
+  settle(nil)
+  Assert.equal(#raised, 1, "a PC with a free slot never raises Bill's call")
+  Assert.equal(keys()[1], "gear.trigger.4", "only Oak's call raises with box room")
+
+  boxesFull = true
+  flags[2437] = true
+  settle(nil)
+  Assert.equal(#raised, 1, "the got-Bill-call flag silences Bill's call")
+
+  flags[2437] = false
+  owned = 49
+  settle(nil)
+  Assert.equal(#raised, 1, "forty-nine owned never raises Oak's call")
+  Assert.equal(keys()[1], "gear.trigger.3", "only Bill's call raises below the tier")
+
+  owned = 50
+  flags[2441] = true
+  settle(nil)
+  Assert.equal(#raised, 1, "an acknowledged tier never raises Oak's call again")
+
+  contacts = {}
+  flags[2441] = false
+  settle(nil)
+  Assert.equal(#raised, 0, "unregistered callers never raise either call")
+
+  contacts = { ["custom.bill"] = true, ["custom.oak"] = true }
+  settle({ request = { kind = "tutorial" } })
+  Assert.equal(#raised, 0, "the catching tutorial discards its results and raises no call")
 end
 
 -- The composed step path borrows the standing record: the gate passes the
