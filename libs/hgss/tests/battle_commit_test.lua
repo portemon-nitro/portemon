@@ -420,4 +420,35 @@ function T.battle_updates_and_capture_spillover_preserve_custody_rows()
   )
 end
 
+-- A contest-mode capture through the committer spends no ordinary
+-- placement: the caught mon rides the receipt as a detached candidate,
+-- party updates still publish, and repeating the commit reuses the one
+-- receipt without inserting anything.
+function T.contest_capture_commits_detached_without_party_or_box_placement()
+  local Committer = requirePresent(COMMITTER_MODULE, "battle results publish through the committer")
+  local owner = newPartyOwner()
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xC04C0001, catalog)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "PICHU", level = 6 }))
+  local usedLead = owner:partyMon(0)
+  usedLead.condition.currentHp = math.max(1, usedLead.condition.currentHp - 2)
+  local prepared = Committer.prepare({
+    outcome = { id = "contest-commit-1", result = "capture", mode = "contest" },
+    partyOwner = owner,
+    partyUpdates = { { slot = 0, mon = usedLead } },
+    captures = { { captureId = "contest-commit-1", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the contest settlement commits")
+  Assert.deepEqual(receipt.placements, {}, "a contest capture receives no party placement")
+  Assert.equal(receipt.mode, "contest", "the receipt names the contest mode")
+  Assert.equal(#receipt.candidates, 1, "the receipt carries the one detached candidate")
+  Assert.deepEqual(receipt.candidates[1].mon, caught, "the candidate keeps its caught record")
+  Assert.deepEqual(owner:partyMon(0), usedLead, "the used-lead update publishes")
+  Assert.equal(owner:partyCount(), 1, "the candidate joins no party slot")
+  local repeated = Committer.commit(prepared)
+  Assert.isTrue(repeated == receipt, "repeating the commit reuses the recorded receipt")
+  Assert.equal(owner:partyCount(), 1, "repeating the commit inserts nothing")
+end
+
 return { tests = T }

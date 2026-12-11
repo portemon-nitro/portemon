@@ -316,6 +316,14 @@ local function checkModifiers(modifiers)
   then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter headbutt state must carry its slots", {})
   end
+  -- The active contest session supplies its ten source slots through this
+  -- explicit fact; without it a contest attempt has no provider table.
+  if
+    modifiers.bugContest ~= nil
+    and (type(modifiers.bugContest) ~= "table" or type(modifiers.bugContest.slots) ~= "table")
+  then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter contest state must carry its slots", {})
+  end
   local leadAbility = modifiers.leadAbility
   if leadAbility ~= nil and LEAD_ABILITIES[leadAbility] ~= true then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter lead ability " .. tostring(leadAbility) .. " is unknown", {
@@ -968,6 +976,118 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
+-- Contest attempts draw from the active session's ten source slots: a
+-- step attempt first stages the standing land tile's opportunity rolls,
+-- then the slot roll walks the cumulative rate thresholds to the first
+-- slot whose rate exceeds the roll, then the level roll resolves inside
+-- that slot's window. Repel suppression reads the rolled level with no
+-- further draw, exactly like the native contest generation.
+---@param self HgssEncounterService
+---@param context table<string, unknown>
+---@param stream table<string, unknown>
+---@param attemptId integer
+---@return table<string, unknown>
+function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
+  local modifiers = context.modifiers
+  assert(type(modifiers) == "table", "contest attempts read the modifier record")
+  local contest = modifiers.bugContest
+  if type(contest) ~= "table" or type(contest.slots) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "encounter method bug_contest has no provider slots", {
+      method = "bug_contest",
+    })
+  end
+  assert(type(contest) == "table", "contest attempts read their session slots")
+  local slots = contest.slots
+  if #slots ~= 10 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounters carry exactly ten source slots", {
+      slots = #slots,
+    })
+  end
+  if context.movement == "step" then
+    local missReason = self:_stageTileOpportunity(context, stream, "grass")
+    if missReason ~= nil then
+      return self:_miss(context, attemptId, missReason)
+    end
+  end
+  assert(type(stream.nextU16) == "function", "contest attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "bug_contest" }
+  local roll = draw(stream, "slot", cause) % 100
+  local chosen = slots[#slots]
+  for _, slot in ipairs(slots) do
+    if type(slot) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slots must be records", {})
+    end
+    assert(type(slot) == "table", "contest slot selection reads its slots")
+    local threshold = slot.rate
+    if threshold == nil then
+      threshold = slot.cumulativeRate
+    end
+    if threshold == nil then
+      threshold = slot.weight
+    end
+    if
+      type(slot.species) ~= "string"
+      or type(threshold) ~= "number"
+      or threshold % 1 ~= 0
+      or threshold < 0
+      or threshold > 100
+    then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries invalid facts", {})
+    end
+    assert(type(threshold) == "number")
+    if roll < threshold then
+      chosen = slot
+      break
+    end
+  end
+  assert(type(chosen) == "table", "contest slot selection resolves its slot")
+  local minLevel = chosen.lvlmin
+  if minLevel == nil then
+    minLevel = chosen.minLevel
+  end
+  local maxLevel = chosen.lvlmax
+  if maxLevel == nil then
+    maxLevel = chosen.maxLevel
+  end
+  if
+    type(minLevel) ~= "number"
+    or minLevel % 1 ~= 0
+    or type(maxLevel) ~= "number"
+    or maxLevel % 1 ~= 0
+    or minLevel < 0
+    or maxLevel < minLevel
+    or maxLevel > 255
+  then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries an invalid level window", {})
+  end
+  assert(type(minLevel) == "number" and type(maxLevel) == "number")
+  local level =
+    EncounterSelection.selectLevel({ minLevel = minLevel, maxLevel = maxLevel }, draw(stream, "level", cause))
+  if modifiers.sweetScent ~= true then
+    local repelSteps = modifiers.repelSteps
+    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+      local repelLead = context.firstAlive or context.lead
+      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        return self:_miss(context, attemptId, "repel")
+      end
+    end
+  end
+  local options = self:_wildOptions(context, attemptId)
+  local leadAbility = modifiers.leadAbility
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+  local mon = self._factory:create(chosen.species, level, stream, options)
+  return self:_prepare(mon, context, attemptId, "triggered")
+end
+
 -- Headbutt draws from the struck tree's supplied slots with no opportunity
 -- roll: the magnet-pull/static coercion or the slot roll, then the level
 -- roll, then deterrence, then the wild identity. Repel never arms off the
@@ -1079,6 +1199,22 @@ function HgssEncounterService:attempt(context, stream)
     self._nextAttemptId = attemptId + 1
     self._revision = self._revision + 1
     return self:_attemptHeadbutt(checked, stream, attemptId)
+  end
+  if method == "bug_contest" then
+    checkLeadRequirements(checked)
+    if self._protected then
+      Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
+    end
+    if movement == "step" and self._inhibitSteps < 0xFFFF then
+      self._inhibitSteps = self._inhibitSteps + 1
+    end
+    local contestAttemptId = self._nextAttemptId
+    self._nextAttemptId = contestAttemptId + 1
+    self._revision = self._revision + 1
+    if movement == "step" and self._inhibitSteps <= 3 then
+      return self:_miss(checked, contestAttemptId, "grace")
+    end
+    return self:_attemptBugContest(checked, stream, contestAttemptId)
   end
   if not isTableMethod(method) and method ~= "roamer" then
     if method == "headbutt" or method == "safari" or method == "bug_contest" or method == "unown" then

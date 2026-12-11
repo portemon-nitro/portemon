@@ -346,12 +346,29 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
   local CacheFs = require("libs.storage.src.CacheFs")
   local FakeCache = require("tests.support.FakeCache")
   local member = encounterMember(baseFields())
+  local contestParts = {}
+  for _ = 1, 40 do
+    contestParts[#contestParts + 1] = u16(152) .. u8(5) .. u8(12) .. u8(10) .. u8(40) .. u8(0) .. u8(0)
+  end
+  local contestEncounterBytes = table.concat(contestParts)
+  local opponentParts = {}
+  for _ = 1, 80 do
+    opponentParts[#opponentParts + 1] = u8(0) .. u8(7) .. u16(152) .. u16(50) .. u16(4)
+  end
+  local contestOpponentBytes = table.concat(opponentParts)
   local fakeRomFs = {
     version = function()
       return "soulsilver"
     end,
     metadata = function()
       return { sha1 = string.rep("b", 40) }
+    end,
+    readSourcePath = function(_, path)
+      if path == "data/mushi/mushi_encount.bin" then
+        return contestEncounterBytes
+      end
+      Assert.equal(path, "data/mushi/mushi_trainer.bin", "the encounter job reads the contest opponent file")
+      return contestOpponentBytes
     end,
     openNarc = function(_, alias)
       Assert.equal(alias, "encounters", "the encounter job reads the version-neutral archive")
@@ -385,6 +402,8 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
     "the published stage reads ready"
   )
   local expected = assert(EncounterCatalogCompiler.compile(nativeInput("soulsilver", { [0] = member })))
+  local BugContestCompiler = require("romdump.src.digest.encounters.BugContestCompiler")
+  expected.bugContest = assert(BugContestCompiler.compileRecord(contestEncounterBytes, contestOpponentBytes))
   Assert.deepEqual(BattleDataCache.loadEncounters(cacheFs), expected, "the published tables load exactly")
 end
 

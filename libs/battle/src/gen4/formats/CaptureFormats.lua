@@ -18,7 +18,6 @@ local Errors = require("libs.errors.src.Errors")
 ---@field specialBall string? ball the mode counter pays for
 ---@field allowedBalls string[]? balls the mode admits, nil for battle stock
 ---@field scripted boolean true when throws belong to the script, not players
----@field compare ((fun(a: table<string, unknown>, b: table<string, unknown>): table<string, unknown>))? contest candidate ordering
 
 ---@class CaptureRegistry
 ---@field policies table<string, CapturePolicy> bound policies keyed by mode
@@ -30,21 +29,6 @@ CaptureFormats.BAIT_LABEL = "safari:bait"
 
 --- Labeled native draw spent by a rock action.
 CaptureFormats.ROCK_LABEL = "safari:rock"
-
----@param a table<string, unknown> earlier contest candidate under judging
----@param b table<string, unknown> later contest candidate under judging
----@return table<string, unknown> the leading candidate
-local function compareContest(a, b)
-  assert(type(a) == "table" and type(a.level) == "number", "contest candidates carry a level")
-  assert(type(b) == "table" and type(b.level) == "number", "contest candidates carry a level")
-  if
-    b.level --[[@as number]]
-    > a.level --[[@as number]]
-  then
-    return b
-  end
-  return a
-end
 
 ---@param mode string capture mode under binding
 ---@param actions string[] admitted action vocabulary under binding
@@ -71,7 +55,6 @@ local function nativeBindings()
   local contest = nativePolicy("contest", { "throw_ball", "attack", "run" })
   contest.counter = "sportBalls"
   contest.specialBall = "SPORT_BALL"
-  contest.compare = compareContest
   local park = nativePolicy("pal_park", { "throw_ball", "run" })
   park.counter = "parkBalls"
   park.specialBall = "PARK_BALL"

@@ -186,7 +186,7 @@ end
 -- Stages every affected owner and validates the detached records without
 -- publishing anything. The returned preparation is committed once through
 -- commit; repeating commit reuses the recorded receipt.
----@param args { outcome: { id: string, result: string }, party: table<string, unknown>?, bag: table<string, unknown>?, dex: table<string, unknown>?, stats: table<string, unknown>?, partyOwner: table<string, unknown>?, partyUpdates: { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]?, captures: table<string, unknown>[]?, rewards: table<string, unknown>?, scriptFlags: table<string, unknown>?, player: { record: table<string, unknown>, context: table<string, unknown>, moneyDelta: integer? }?, pokegear: { isCurrent: fun(): boolean, publish: fun(): table<string, unknown> }?, roamer: { owner: table<string, unknown>, key: string, outcome: string, expectedRevision: integer, details: table<string, unknown> }?, stale: boolean? }
+---@param args { outcome: { id: string, result: string, mode: string?, captureMode: string? }, mode: string?, captureMode: string?, party: table<string, unknown>?, bag: table<string, unknown>?, dex: table<string, unknown>?, stats: table<string, unknown>?, partyOwner: table<string, unknown>?, partyUpdates: { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]?, captures: table<string, unknown>[]?, rewards: table<string, unknown>?, scriptFlags: table<string, unknown>?, player: { record: table<string, unknown>, context: table<string, unknown>, moneyDelta: integer? }?, pokegear: { isCurrent: fun(): boolean, publish: fun(): table<string, unknown> }?, roamer: { owner: table<string, unknown>, key: string, outcome: string, expectedRevision: integer, details: table<string, unknown> }?, stale: boolean? }
 ---@return table<string, unknown>
 function HgssBattleCommitter.prepare(args)
   if type(args) ~= "table" then
@@ -226,8 +226,15 @@ function HgssBattleCommitter.prepare(args)
       end
     end
   end
+  -- A contest capture never enters party or box custody at commit: it is
+  -- held detached for the contest session's explicit candidate choice, so
+  -- the party owner is required only for the battle's party updates.
+  local contestMode = args.outcome.mode == "contest"
+    or args.outcome.captureMode == "contest"
+    or args.mode == "contest"
+    or args.captureMode == "contest"
   local owner = nil
-  if #updates > 0 or #captures > 0 then
+  if #updates > 0 or (#captures > 0 and contestMode ~= true) then
     if args.partyOwner == nil then
       error("battle commit captures and party updates need a party owner", 0)
     end
@@ -242,6 +249,7 @@ function HgssBattleCommitter.prepare(args)
   local ownerBatch = nil
   local ownerPc = nil
   local destinations = {}
+  local candidates = {}
   if owner ~= nil then
     -- Every successful capture needs a real destination before any
     -- publication exists: free party slots take captures in input order
@@ -263,7 +271,18 @@ function HgssBattleCommitter.prepare(args)
       -- read-only lookup that mutates nothing.
       owner:countSpecies(mon.species)
     end
-    if #captures <= capacity then
+    if contestMode == true then
+      for _, entry in ipairs(captures) do
+        candidates[#candidates + 1] = { captureId = entry.captureId, mon = entry.mon }
+      end
+      if #updates > 0 then
+        local batch, reason = owner:preparePartyBatch(owner:partyRevision(), updates, {})
+        if batch == nil then
+          error("battle commit party batch went stale: " .. tostring(reason), 0)
+        end
+        ownerBatch = batch
+      end
+    elseif #captures <= capacity then
       local appends = {}
       for _, entry in ipairs(captures) do
         appends[#appends + 1] = entry.mon
@@ -344,6 +363,11 @@ function HgssBattleCommitter.prepare(args)
       ownerPc = pc
     end
   end
+  if contestMode == true and owner == nil then
+    for _, entry in ipairs(captures) do
+      candidates[#candidates + 1] = { captureId = entry.captureId, mon = entry.mon }
+    end
+  end
   local playerCandidate = nil
   if args.player ~= nil then
     if type(args.player) ~= "table" then
@@ -390,6 +414,8 @@ function HgssBattleCommitter.prepare(args)
     ownerBatch = ownerBatch,
     ownerPc = ownerPc,
     captures = captures,
+    candidates = candidates,
+    contest = contestMode == true or nil,
     destinations = destinations,
     rewards = copyValue(args.rewards),
     scriptFlags = copyValue(args.scriptFlags) or {},
@@ -411,6 +437,8 @@ end
 ---@field ownerBatch { isCurrent: fun(): boolean, publish: fun() }?
 ---@field ownerPc { isCurrent: fun(): boolean, publish: fun() }?
 ---@field captures table<string, unknown>[]
+---@field candidates table<string, unknown>[]
+---@field contest boolean?
 ---@field destinations table<string, unknown>[]
 ---@field rewards table<string, unknown>?
 ---@field scriptFlags table<string, unknown>
@@ -530,6 +558,17 @@ function HgssBattleCommitter.commit(prepared)
     pokegear = copyValue(pokegearResult),
     roamer = copyValue(roamerResult),
   }
+  if staged.contest == true then
+    -- Contest captures publish no placement: the detached candidates ride
+    -- the receipt for the contest session to hold until its explicit
+    -- candidate choice and final restoration.
+    receipt.mode = "contest"
+    local held = {}
+    for _, entry in ipairs(staged.candidates or {}) do
+      held[#held + 1] = { captureId = entry.captureId, mon = copyValue(entry.mon) }
+    end
+    receipt.candidates = held
+  end
   staged.receipt = receipt
   return receipt
 end

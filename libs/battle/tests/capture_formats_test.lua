@@ -167,7 +167,13 @@ function T.safari_throws_spend_the_safari_counter_once()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
+    combatants = {
+      [2] = {
+        mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } },
+        hp = 1,
+        maxHp = 100,
+      },
+    },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -248,7 +254,13 @@ function T.contest_throws_record_the_candidate_for_judging()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
+    combatants = {
+      [2] = {
+        mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } },
+        hp = 1,
+        maxHp = 100,
+      },
+    },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -272,21 +284,16 @@ function T.contest_throws_record_the_candidate_for_judging()
   Assert.notNil(context, "the contest context still builds for diagnosis")
 end
 
--- Contest comparison keeps the stronger candidate and stays coherent: the
--- higher level leads either way round, and ties keep the earlier catch.
-function T.contest_comparison_keeps_the_stronger_candidate()
+-- The contest policy owns the sport-ball counter and ball, and carries no
+-- candidate ordering: which catch is kept is the player's explicit choice
+-- in the contest session, never a level comparison in the format policy.
+function T.contest_policy_defers_candidate_selection_to_explicit_choice()
   local Formats = formatsOwner("capture-only and special mechanics own their mode policies")
   local registry = Formats.register()
   local contest = policyFor(registry, "contest")
-  Assert.isTrue(type(contest.compare) == "function", "the contest policy compares candidates")
-  local young = { species = "CATERPIE", level = 9 }
-  local elder = { species = "SCYTHER", level = 14 }
-  local leading = contest.compare(young, elder)
-  Assert.deepEqual(leading, elder, "the higher level leads")
-  Assert.deepEqual(contest.compare(elder, young), elder, "the order of comparison never matters")
-  local first = { species = "WEEDLE", level = 12 }
-  local second = { species = "PARAS", level = 12 }
-  Assert.deepEqual(contest.compare(first, second), first, "ties keep the earlier catch")
+  Assert.equal(contest.counter, "sportBalls", "the contest policy owns the sport-ball counter")
+  Assert.equal(contest.specialBall, "SPORT_BALL", "the contest policy owns the sport ball")
+  Assert.isNil(contest.compare, "the contest policy never selects a candidate by comparing levels")
 end
 
 -- Pal Park admits only Park Balls and always lands them without a draw,
@@ -309,7 +316,13 @@ function T.pal_park_admits_only_park_balls_and_always_lands()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 100, maxHp = 100 } },
+    combatants = {
+      [2] = {
+        mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } },
+        hp = 100,
+        maxHp = 100,
+      },
+    },
   }
   local stream = scriptedStream({ 65535 })
   local outcome = Capture.execute(attempt, battle, stream)

@@ -701,9 +701,12 @@ DerivedAssetContract.battlePresentation = {
   effectSchema = "g4-battle-effect-v8",
 }
 
+-- v2 publishes the compiled bug-contest encounter sets and opponent lists
+-- beside the member tables, so a v1 catalog without those facts must fail
+-- readiness.
 DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v1",
-  schema = "g4-encounter-catalog-v1",
+  cacheFormat = "encounter-catalog-cache-v2",
+  schema = "g4-encounter-catalog-v2",
 }
 
 -- The item class carries the source-independent item catalog (definitions,

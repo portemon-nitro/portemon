@@ -266,6 +266,12 @@ function HgssEncounterCatalog:specialTable(memberId, context)
   if type(special) == "table" then
     for _, record in pairs(special) do
       if type(record) == "table" and record.context == context then
+        -- The contest tables are global source data published once
+        -- beside the member tables; the per-member record only names
+        -- the context until the compiled tables ride along.
+        if context == "bug_contest" and type(record.sets) ~= "table" and type(self._compiled.bugContest) == "table" then
+          return copyValue(self._compiled.bugContest)
+        end
         return copyValue(record)
       end
     end

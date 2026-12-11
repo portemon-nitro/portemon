@@ -844,6 +844,99 @@ function T.unknown_tables_and_methods_fail_without_draws()
   Assert.equal(stream:calls(), before, "rejected attempts consume no draws")
 end
 
+-- A scripted draw queue recording its labels, for exact contest traces.
+local function queueStream(values)
+  local stream = { labels = {}, index = 1 }
+  function stream:nextU16(label)
+    self.labels[#self.labels + 1] = label
+    local value = values[self.index]
+    Assert.isTrue(value ~= nil, "the scripted contest draw stream is not exhausted")
+    self.index = self.index + 1
+    return value
+  end
+  return stream
+end
+
+local function contestSlots()
+  local slots = {}
+  local species = { "EEVEE", "TOTODILE" }
+  for index = 1, 10 do
+    slots[index] = {
+      species = species[index] or "CHIKORITA",
+      minLevel = index == 1 and 5 or 4,
+      maxLevel = index == 1 and 12 or 6,
+      rate = index * 10,
+      score = 40,
+    }
+  end
+  return slots
+end
+
+local function contestContext(lead, mods)
+  local merged = { bugContest = { slots = contestSlots() } }
+  for key, value in pairs(mods or {}) do
+    merged[key] = value
+  end
+  local context = Fixture.context({ method = "bug_contest", lead = lead })
+  context.modifiers = Fixture.modifiers(merged)
+  return context
+end
+
+-- A contest step stages the land tile's opportunity rolls, then the slot
+-- roll walks the cumulative thresholds and the level roll resolves inside
+-- the chosen window before generation draws, and consumption is once.
+function T.contest_attempt_traces_opportunity_slot_level_and_generation()
+  local host = service()
+  Fixture.pastGrace(host)
+  local stream = queueStream({ 0, 0, 5, 3, 11, 22, 33, 44, 55 })
+  local result = attemptResult(host, contestContext(), stream)
+  Assert.equal(result.kind, "prepared")
+  Assert.equal(result.reason, "triggered")
+  local mon = assert(result.encounter.mons[1].mon, "the contest attempt carries its wild mon")
+  Assert.equal(mon.species, "EEVEE", "a slot roll of five lands in the first cumulative slot")
+  Assert.equal(mon.met.level, 8, "the level roll resolves inside the slot window")
+  Assert.deepEqual(stream.labels, {
+    "movement",
+    "opportunity",
+    "slot",
+    "level",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "held_item",
+  })
+  local encounter = host:consume(result.attemptId)
+  Assert.deepEqual(encounter.mons[1].mon, mon, "consumption transfers the prepared encounter without rerolling")
+  Assert.throws(function()
+    host:consume(result.attemptId)
+  end, "a contest encounter consumes exactly once")
+end
+
+-- Repel suppresses a rolled contest level below the lead with no
+-- generation draws, and a contest attempt without session slots refuses
+-- before drawing anything.
+function T.contest_repel_suppresses_without_generation_and_missing_slots_refuse()
+  local host = service()
+  Fixture.pastGrace(host)
+  local lead = Fixture.mon("TOTODILE", 20, 4242)
+  local stream = queueStream({ 0, 0, 25, 2 })
+  local result = attemptResult(host, contestContext(lead, { repel = true, repelSteps = 9 }), stream)
+  Assert.equal(result.kind, "none")
+  Assert.equal(result.reason, "repel")
+  Assert.deepEqual(stream.labels, { "movement", "opportunity", "slot", "level" })
+
+  local bare = service()
+  Fixture.pastGrace(bare)
+  local quiet = queueStream({})
+  rejectionCode(function()
+    local context = Fixture.context({ method = "bug_contest" })
+    context.modifiers = Fixture.modifiers()
+    bare:attempt(context, quiet)
+  end, "ENCOUNTER_MISSING_TABLE")
+  Assert.deepEqual(quiet.labels, {}, "a slotless contest attempt draws nothing")
+end
+
 function T.field_move_rock_smash_consults_its_table_without_counting_a_step()
   local host = service()
   local stream = Fixture.spyStream(0)
@@ -1889,13 +1982,34 @@ function T.unown_form_pools_follow_the_puzzle_flags()
     { 22, 23, 24, 25 },
     "the Ho-Oh puzzle opens W through Z"
   )
-  Assert.deepEqual(
-    Rules.availableForms({ true, true, true, true }, { sinjoh = false }),
-    {
-      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 18, 19, 20, 21, 10, 11, 12, 13, 14, 15, 16, 22, 23, 24, 25,
-    },
-    "every puzzle opens its pool in source order"
-  )
+  Assert.deepEqual(Rules.availableForms({ true, true, true, true }, { sinjoh = false }), {
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    17,
+    18,
+    19,
+    20,
+    21,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    22,
+    23,
+    24,
+    25,
+  }, "every puzzle opens its pool in source order")
   Assert.deepEqual(
     Rules.availableForms({ false, false, false, false }, { sinjoh = true }),
     { 26, 27 },
@@ -2042,15 +2156,12 @@ function T.alph_radio_choice_prefers_the_last_uncaught_form()
   local stream = queueStream({ 0, 0, 0, 100, 200, 300, 400, 0, 10, 0 })
   local result = attemptResult(
     host,
-    alphContext(
-      {
-        gated = true,
-        sinjoh = false,
-        flags = { true, false, false, false },
-        caught = caughtSet({ 0, 1, 2, 4, 5, 6, 7, 8, 9 }),
-      },
-      "unown"
-    ),
+    alphContext({
+      gated = true,
+      sinjoh = false,
+      flags = { true, false, false, false },
+      caught = caughtSet({ 0, 1, 2, 4, 5, 6, 7, 8, 9 }),
+    }, "unown"),
     stream
   )
   Assert.equal(result.kind, "prepared")

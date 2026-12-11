@@ -521,6 +521,102 @@ function BattleDataSchema.assertEncounterRoamers(roamers)
   end
 end
 
+-- One contest encounter slot: species, level window, cumulative rate and
+-- base judging score.
+local function assertContestSlot(slot, context, field)
+  checkRecord(slot, {
+    species = true,
+    form = true,
+    minLevel = true,
+    lvlmin = true,
+    maxLevel = true,
+    lvlmax = true,
+    rate = true,
+    weight = true,
+    score = true,
+  }, context, "BATTLE_DATA_INVALID", field)
+  checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  local minLevel = slot.lvlmin
+  if minLevel == nil then
+    minLevel = slot.minLevel
+  end
+  local maxLevel = slot.lvlmax
+  if maxLevel == nil then
+    maxLevel = slot.maxLevel
+  end
+  checkInt(minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
+  checkInt(maxLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".maxLevel")
+  if minLevel > maxLevel then
+    fail("BATTLE_DATA_INVALID", field .. " carries an inverted level window", context)
+  end
+  local rate = slot.rate
+  if rate == nil then
+    rate = slot.weight
+  end
+  checkInt(rate, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".rate")
+  checkInt(slot.score, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".score")
+end
+
+-- One contest opponent candidate: species, base score, score draw modulus
+-- and the national-dex/weekday eligibility gates.
+local function assertContestOpponent(record, context, field)
+  checkRecord(
+    record,
+    { species = true, score = true, randmod = true, national = true, day = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    field
+  )
+  checkNonEmptyString(record.species, context, "BATTLE_DATA_INVALID", field .. ".species")
+  checkInt(record.score, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".score")
+  checkInt(record.randmod, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".randmod")
+  if record.national ~= true and record.national ~= false then
+    fail("BATTLE_DATA_INVALID", field .. ".national must be a boolean", context)
+  end
+  checkInt(record.day, 0, 7, context, "BATTLE_DATA_INVALID", field .. ".day")
+end
+
+-- The compiled contest tables beside the member tables: four ten-slot
+-- encounter sets and ten eight-record opponent lists.
+local function assertBugContestRecord(record)
+  local context = {}
+  checkRecord(
+    record,
+    { context = true, sets = true, opponents = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    "contest tables"
+  )
+  if record.context ~= "bug_contest" then
+    fail("BATTLE_DATA_INVALID", "contest tables must name the bug-contest context", context)
+  end
+  if type(record.sets) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "contest tables require their encounter sets", context)
+  end
+  for set = 0, 3 do
+    local slots = record.sets[set]
+    if not Validate.isArray(slots) or #slots ~= 10 then
+      fail("BATTLE_DATA_INVALID", "contest encounter set " .. set .. " must carry ten slots", context)
+    end
+    for position, slot in ipairs(slots) do
+      assertContestSlot(slot, context, "contest set " .. set .. " slot " .. position)
+    end
+  end
+  if type(record.opponents) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "contest tables require their opponent lists", context)
+  end
+  for opponent = 0, 9 do
+    local records = record.opponents[opponent]
+    if not Validate.isArray(records) or #records ~= 8 then
+      fail("BATTLE_DATA_INVALID", "contest opponent " .. opponent .. " must carry eight records", context)
+    end
+    for position, entry in ipairs(records) do
+      assertContestOpponent(entry, context, "contest opponent " .. opponent .. " record " .. position)
+    end
+  end
+  return true
+end
+
 -- Projected encounter catalog: one version plus every map member table keyed
 -- by its native member identity with ordered per-method slots.
 function BattleDataSchema.assertEncounterCatalog(compiled)
@@ -530,6 +626,7 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
     version = true,
     tables = true,
     roamers = true,
+    bugContest = true,
   }, context, "BATTLE_DATA_INVALID", "encounter catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "encounter catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "encounter catalog version")
@@ -543,6 +640,9 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
   end
   if compiled.roamers ~= nil then
     BattleDataSchema.assertEncounterRoamers(compiled.roamers)
+  end
+  if compiled.bugContest ~= nil then
+    assertBugContestRecord(compiled.bugContest)
   end
   return true
 end

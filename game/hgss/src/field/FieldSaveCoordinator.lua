@@ -46,6 +46,29 @@ local function hostIsActive(runtime)
   return host ~= nil and host:isActive()
 end
 
+-- The contest-session save gate: a live bug-contest session owns a
+-- deliberately reduced party, so no capture may describe it as normal
+-- play. The gate reads the session the runtime actually holds and asks
+-- that owner whether it is still live; finished or cancelled sessions
+-- capture normally again.
+---@param runtime table<string, unknown>
+---@return string? busy reason naming the contest, or nil when no live session owns the field
+local function contestBusyReason(runtime)
+  for _, key in ipairs({ "bugContest", "bugContestSession", "contest" }) do
+    local session = runtime[key]
+    if session == true then
+      return "Save deferred: a bug contest session owns the field"
+    end
+    if type(session) == "table" and type(session.isActive) == "function" then
+      local ok, active = pcall(session.isActive, session)
+      if ok and active == true then
+        return "Save deferred: a bug contest session owns the field"
+      end
+    end
+  end
+  return nil
+end
+
 -- The battle-lifetime save gate: an owned battle denies capture from
 -- launch acquisition through every completion subflow, and a prepared but
 -- unconsumed encounter denies it the same way. Only the stable field
@@ -128,6 +151,10 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     if host ~= nil and host.isStableForSave ~= nil and host:isStableForSave() ~= true then
       return nil, "Save deferred: a companion application is active"
     end
+  end
+  local contestReason = contestBusyReason(runtime)
+  if contestReason ~= nil then
+    return nil, contestReason
   end
   local battleReason = battleBusyReason(runtime)
   if battleReason ~= nil then

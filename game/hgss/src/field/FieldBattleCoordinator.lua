@@ -123,6 +123,28 @@ local function sourceFollowSlot(request)
   return selector
 end
 
+-- Whether a launch request names the bug-contest capture mode: the
+-- request kind or its payload carries the mode the battle was launched
+-- under, and a contest defeat routes to judging rather than recovery.
+---@param request table<string, unknown>
+---@return boolean
+local function launchIsContest(request)
+  if type(request) ~= "table" then
+    return false
+  end
+  if request.kind == "bug-contest" or request.kind == "contest" then
+    return true
+  end
+  local payload = request.payload
+  if type(payload) ~= "table" then
+    return false
+  end
+  return payload.mode == "contest"
+    or payload.captureMode == "contest"
+    or payload.bugContest == true
+    or payload.contest == true
+end
+
 local NEXT_BATTLE_LAUNCH_ID = 0
 
 -- Outdoor background identities selecting source-daylight scenes; every
@@ -608,6 +630,18 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
         }
         self._battleReceipt = launch
         self.battleRuntime = nil
+      elseif launch.contest == true then
+        -- A contest defeat ends the session for judging in the field:
+        -- restore the world and publish the receipt like a continuing
+        -- return, never the ordinary automatic defeat recovery.
+        self._lastBattleResult = {
+          result = result,
+          sourceResult = launch.sourceResult,
+          nativeOutcome = launch.nativeOutcome,
+          rewards = launch.rewards,
+        }
+        fieldRuntime(self).overworld:requestRestore()
+        launch.phase = "restoring"
       else
         self:_beginAutomaticRecovery(launch)
       end
@@ -859,6 +893,7 @@ function FieldBattleCoordinator:launchBattle(spec)
     launchId = launchId,
     phase = "leaving",
     request = request,
+    contest = launchIsContest(request),
     sourceHealOnLoss = sourceHealOnLoss(request),
     sourceFollowSlot = sourceFollowSlot(request),
   }
@@ -1052,6 +1087,7 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     request = request,
     presented = true,
     scripted = false,
+    contest = launchIsContest(request),
     environment = environment,
     transitionContext = transitionContext,
     coverComplete = false,
