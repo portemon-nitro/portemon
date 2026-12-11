@@ -433,7 +433,11 @@ function T.contest_capture_commits_detached_without_party_or_box_placement()
   local usedLead = owner:partyMon(0)
   usedLead.condition.currentHp = math.max(1, usedLead.condition.currentHp - 2)
   local prepared = Committer.prepare({
-    outcome = { id = "contest-commit-1", result = "capture", mode = "contest" },
+    outcome = {
+      id = "contest-commit-1",
+      result = "capture",
+      captureContext = { mode = "contest", sessionId = "contest-session-1", ballsRemaining = 19 },
+    },
     partyOwner = owner,
     partyUpdates = { { slot = 0, mon = usedLead } },
     captures = { { captureId = "contest-commit-1", success = true, mon = caught } },

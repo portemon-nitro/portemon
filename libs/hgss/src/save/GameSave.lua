@@ -687,6 +687,33 @@ function GameSave.migrateV20(record)
     migrated.schema = GameSave.LEGACY_V21_SCHEMA
     return migrated
   end
+  -- A legacy mart payload carrying mixer state would lose it to the
+  -- empty record this step installs: only the exact empty placeholder
+  -- migrates losslessly; carried state refuses as malformed instead.
+  if migrated.mart.aprijuice ~= nil then
+    local function sameValue(left, right)
+      if type(left) ~= type(right) then
+        return false
+      end
+      if type(left) ~= "table" then
+        return left == right
+      end
+      for key, value in pairs(left) do
+        if not sameValue(value, right[key]) then
+          return false
+        end
+      end
+      for key in pairs(right) do
+        if left[key] == nil then
+          return false
+        end
+      end
+      return true
+    end
+    if not sameValue(migrated.mart.aprijuice, MartSave.emptyJuice()) then
+      Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v20 save mart bucket cannot carry aprijuice state", {})
+    end
+  end
   if migrated.mart.schema == MartSave.LEGACY_V1_SCHEMA then
     if migrated.mart.apricornDayOrdinal == nil then
       migrated.mart.apricornDayOrdinal = 0
@@ -694,10 +721,10 @@ function GameSave.migrateV20(record)
     if migrated.mart.apricornHarvestedMask == nil then
       migrated.mart.apricornHarvestedMask = 0
     end
-    migrated.mart.schema = MartSave.SCHEMA
+    migrated.mart.schema = MartSave.V3_SCHEMA
     migrated.mart.aprijuice = MartSave.emptyJuice()
   elseif migrated.mart.schema == MartSave.LEGACY_V2_SCHEMA then
-    migrated.mart.schema = MartSave.SCHEMA
+    migrated.mart.schema = MartSave.V3_SCHEMA
     migrated.mart.aprijuice = MartSave.emptyJuice()
   end
   migrated.schema = GameSave.LEGACY_V21_SCHEMA

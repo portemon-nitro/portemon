@@ -8,6 +8,7 @@
 -- opponent candidate lists of eight records each.
 
 local Assert = require("tests.support.Assert")
+local HgssBattleCommitter = require("libs.hgss.src.battle.HgssBattleCommitter")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -540,15 +541,22 @@ local function expectedPlayerScore(service, mon)
     + math.floor(mon.condition.currentHp * 100 / facts.maxHp)
 end
 
-local function receiptFor(launchId, caughtMon, leadMon, remaining)
-  return {
-    outcomeId = launchId,
-    result = "capture",
-    mode = "contest",
-    candidates = { { captureId = launchId, mon = caughtMon } },
-    leadMon = leadMon,
-    sportBallsRemaining = remaining,
-  }
+-- Builds a genuine contest receipt through the real committer: the
+-- used-lead party update publishes there, one capture attempt spends
+-- one ball, and the session consumes the committed receipt as-is.
+local function receiptFor(service, sessionId, launchId, caughtMon, leadMon, remaining, resultKind, modeOverride)
+  local mode = modeOverride or "contest"
+  local prepared = HgssBattleCommitter.prepare({
+    outcome = {
+      id = launchId,
+      result = resultKind or (caughtMon ~= nil and "capture" or "win"),
+      captureContext = { mode = mode, sessionId = sessionId, ballsRemaining = remaining },
+    },
+    partyOwner = service,
+    partyUpdates = { { slot = 0, mon = leadMon } },
+    captures = { { captureId = launchId, success = caughtMon ~= nil and mode == "contest", mon = caughtMon } },
+  })
+  return HgssBattleCommitter.commit(prepared)
 end
 
 local function judgedSession(service, factory, npcScores, extraDraws, mon)
@@ -566,7 +574,7 @@ local function judgedSession(service, factory, npcScores, extraDraws, mon)
   local sessionId = beginOk(session, service)
   local lead = service:partyMon(0)
   local applied = callOk(function()
-    return session:applyBattleReceipt(sessionId, "judge-launch-1", receiptFor("judge-launch-1", mon, lead, 19))
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "judge-launch-1", mon, lead, 19))
   end, "the caught candidate receipt is accepted for judging")
   Assert.equal(normalizedKind(applied), "choice", "a first catch yields a candidate choice")
   local choiceId = applied.choiceId or applied.id
@@ -768,7 +776,7 @@ function T.judging_consolation_no_catch_and_national_dex_prize_follow_the_source
   local dexSessionId = beginOk(dexSession, dexService)
   local dexLead = dexService:partyMon(0)
   local dexApplied = callOk(function()
-    return dexSession:applyBattleReceipt(dexSessionId, "dex-launch-1", receiptFor("dex-launch-1", dexMon, dexLead, 19))
+    return dexSession:applyBattleReceipt(receiptFor(dexService, dexSessionId, "dex-launch-1", dexMon, dexLead, 19))
   end, "the national-dex candidate receipt is accepted")
   Assert.equal(normalizedKind(dexApplied), "choice", "the national-dex catch yields a candidate choice")
   callOk(function()

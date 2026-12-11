@@ -496,6 +496,38 @@ function T.tests.baoba_trigger_hook_stages_vars_and_names_its_missing_safari_own
   Assert.isFalse(ok, "a trigger needing unlock levels fails without its safari owner")
   Assert.equal(failure.domain, "safari", "the failure names the safari domain")
   Assert.equal(#varWrites, 1, "the failed trigger writes nothing")
+
+  -- With the live zone owner composed, 143 raises the unlock level by
+  -- one with the u16 play-time snapshot and stages test 7; 145 raises
+  -- by four more against the native cap of four.
+  local unlockLevel = 0
+  local unlockTime = nil
+  local zone = {
+    addUnlockLevel = function(_, amount)
+      unlockLevel = math.min(4, unlockLevel + amount)
+      return unlockLevel
+    end,
+    noteUnlockTime = function(_, minutes)
+      unlockTime = minutes
+      return minutes
+    end,
+  }
+  local runtime = {
+    safariZone = zone,
+    playTime = {
+      seconds = function()
+        return 7200
+      end,
+    },
+  }
+  local composed = PhoneWorldContext.new({ state = {}, runtime = runtime, flags = flags })
+  composed:applyBaobaTrigger(143)
+  Assert.equal(unlockLevel, 1, "trigger 143 raises the object unlock level by one")
+  Assert.equal(unlockTime, 120, "trigger 143 snapshots play time in whole minutes")
+  Assert.deepEqual(varWrites[2], { var = var4057, value = 7 }, "trigger 143 stages safari test 7")
+  composed:applyBaobaTrigger(145)
+  Assert.equal(unlockLevel, 4, "trigger 145 raises the unlock level by four to the cap")
+  Assert.deepEqual(varWrites[3], { var = var4057, value = 7 }, "trigger 145 stages safari test 7")
 end
 
 return T

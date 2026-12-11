@@ -4662,6 +4662,13 @@ end
 -- money box's actions, and the bank transfer blocks on its own modal task while
 -- the two balance queries answer in the same tick. ScrCmd_BankOrWalletIsFull
 -- yields the next tick even though its query is synchronous.
+---@class ScriptSafariService
+---@field zoneAction fun(self: ScriptSafariService, action: integer, areaSet: integer)
+---@field challengeCompleted fun(self: ScriptSafariService, stage: integer): boolean
+---@field updateIGT fun(self: ScriptSafariService)
+---@field facingObject fun(self: ScriptSafariService): (integer, integer)
+---@field removeFacingObject fun(self: ScriptSafariService, objectIndex: integer)
+
 ---@class ScriptBankService
 ---@field savingsBox table<string, unknown>
 ---@field open fun(self: ScriptBankService): boolean
@@ -4699,6 +4706,41 @@ do
     local full = bank:isFull(node.action == 0 and "bank" or "wallet")
     semanticsFor(run).writeRef(node.result, full and 1 or 0, run)
     return Runtime.OUTCOME_YIELD_TICK
+  end
+  -- The source safari family: the zone action opens or finishes the
+  -- visit through its owner, the challenge and facing queries answer
+  -- in written variables, the removal reads its stored index, and
+  -- the IGT snapshot writes the unlock moment. All answer in the
+  -- same tick like the native commands.
+  function HANDLERS.safari_zone_action(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    safari:zoneAction(node.action, node.areaSet)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_challenge_check(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local done = safari:challengeCompleted(node.stage)
+    semanticsFor(run).writeRef(node.result, done and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_igt_update(_, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    safari:updateIGT()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_facing_object(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local objectId, objectIndex = safari:facingObject()
+    local semantics = semanticsFor(run)
+    semantics.writeRef(node.resultId, objectId, run)
+    semantics.writeRef(node.resultIndex, objectIndex, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_remove_object(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local index = semanticsFor(run).evaluateValue(node.objectIndex, run)
+    safari:removeFacingObject(index)
+    return Runtime.OUTCOME_CONTINUE
   end
 end
 -- ScrCmd_ShowPointsBox/HidePointsBox/UpdatePointsBox: the type selector is a

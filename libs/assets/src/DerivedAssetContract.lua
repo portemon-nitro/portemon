@@ -649,10 +649,11 @@ DerivedAssetContract.starterChoice = {
 -- former generated item collection so item-only metadata changes never
 -- invalidate mon buckets. v4 adds the per-species source weight in
 -- hectograms (cacheFormat v2), so a stale v3 catalog without those facts
--- must fail readiness.
+-- must fail readiness. v8 (cacheFormat v6) requires the per-species Great
+-- Marsh flee byte, so a stale v7 catalog without it must fail readiness.
 DerivedAssetContract.mons = {
-  cacheFormat = "mon-cache-v5",
-  catalogSchema = "g4-mon-catalog-v7",
+  cacheFormat = "mon-cache-v6",
+  catalogSchema = "g4-mon-catalog-v8",
   -- v2 replaces the whole-atlas index with a page inventory: the index binds
   -- the catalog hash to one marker per icon/portrait page.
   indexSchema = "g4-mon-index-v2",
@@ -705,10 +706,12 @@ DerivedAssetContract.battlePresentation = {
 -- beside the member tables, so a v1 catalog without those facts must fail
 -- readiness. v3 also publishes the compiled solo Safari area tables and
 -- object facts beside them, so a v2 catalog without those facts must fail
+-- readiness. v4 also publishes the compiled solo Pokeathlon opposing
+-- teams beside them, so a v3 catalog without those facts must fail
 -- readiness.
 DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v3",
-  schema = "g4-encounter-catalog-v3",
+  cacheFormat = "encounter-catalog-cache-v4",
+  schema = "g4-encounter-catalog-v4",
 }
 
 -- The item class carries the source-independent item catalog (definitions,

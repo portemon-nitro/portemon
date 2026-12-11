@@ -70,10 +70,7 @@ end
 
 function T.a_reaction_never_fires_for_another_actions_spot()
   local Rules = requireRules("cross-action chamber refusals")
-  Assert.isNil(
-    Rules.hiddenReaction(NORTHEAST, 6, 3, "north", "flash"),
-    "Flash never fires in the Escape Rope room"
-  )
+  Assert.isNil(Rules.hiddenReaction(NORTHEAST, 6, 3, "north", "flash"), "Flash never fires in the Escape Rope room")
   Assert.isNil(
     Rules.hiddenReaction(NORTHEAST, 6, 3, "north", "water_stone"),
     "the Water Stone never fires in the Escape Rope room"
@@ -82,10 +79,7 @@ function T.a_reaction_never_fires_for_another_actions_spot()
     Rules.hiddenReaction(SOUTHEAST, 6, 3, "north", "escape_rope"),
     "the Escape Rope never fires in the Flash room"
   )
-  Assert.isNil(
-    Rules.hiddenReaction(SOUTHWEST, 6, 3, "north", "flash"),
-    "Flash never fires in the Water Stone room"
-  )
+  Assert.isNil(Rules.hiddenReaction(SOUTHWEST, 6, 3, "north", "flash"), "Flash never fires in the Water Stone room")
 end
 
 -- The chamber reaction scripts are the room-shake scripts, never the
@@ -100,10 +94,7 @@ function T.no_reaction_selects_the_inscription_script()
   }) do
     local reaction = Rules.hiddenReaction(spot[1], 6, 3, "north", spot[2])
     Assert.isTrue(reaction ~= nil, spot[2] .. " selects a reaction at its spot")
-    Assert.isFalse(
-      reaction.scriptId:sub(-3) == "001",
-      spot[2] .. " never selects the inscription script"
-    )
+    Assert.isFalse(reaction.scriptId:sub(-3) == "001", spot[2] .. " never selects the inscription script")
   end
 end
 
@@ -182,6 +173,38 @@ function T.ordinary_eligibility_keeps_its_answers_at_the_spots()
     "not_here",
     "off the spot the ordinary cave refusal stands"
   )
+end
+
+-- The step-encounter gate and the Sinjoh form pick are separate native
+-- rules: the gate needs any one puzzle flag (the Sinjoh pool itself is
+-- never the gate), and the Sinjoh pick spends exactly one draw with no
+-- radio consultation.
+function T.step_gate_needs_any_puzzle_flag_and_sinjoh_spends_one_draw()
+  local Rules = requireRules("the Sinjoh gate and form pick")
+  Assert.isFalse(Rules.hasAnyPuzzleFlag({ false, false, false, false }), "no puzzle solved keeps the gate shut")
+  Assert.isTrue(Rules.hasAnyPuzzleFlag({ false, true, false, false }), "one puzzle solved opens the gate")
+  Assert.deepEqual(
+    Rules.availableForms({ false, false, false, false }, { sinjoh = true }),
+    { 26, 27 },
+    "the Sinjoh pool stands regardless of puzzle flags"
+  )
+
+  local draws = 0
+  local stream = {
+    nextU16 = function()
+      draws = draws + 1
+      return 3
+    end,
+  }
+  local caught = { [26] = true }
+  local form = Rules.chooseForm({ 26, 27 }, caught, true, stream, true)
+  Assert.equal(draws, 1, "the Sinjoh pick spends exactly one draw even with the radio on")
+  Assert.equal(form, 27, "the single draw indexes the punctuation pool natively")
+
+  draws = 0
+  local ordinary = Rules.chooseForm({ 26, 27 }, caught, true, stream, false)
+  Assert.equal(draws, 2, "the ordinary radio path spends its gate draw plus the pick draw")
+  Assert.equal(ordinary, 27, "the passed radio gate narrows the pool to the uncaught form")
 end
 
 return { tests = T }

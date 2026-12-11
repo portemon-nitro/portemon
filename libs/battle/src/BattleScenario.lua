@@ -358,6 +358,18 @@ function BattleScenario.validate(record)
   if type(record.formatState) ~= "table" then
     error(BattleErrors.input("battle scenarios must carry their format state", {}))
   end
+  -- Special-capture bindings are optional scenario facts, but when
+  -- present they must be well-formed: a named mode and whole
+  -- non-negative counters the executing battle will settle against.
+  if record.mode ~= nil and (type(record.mode) ~= "string" or record.mode == "") then
+    error(BattleErrors.input("battle scenarios name their capture mode when present", {}))
+  end
+  for _, counterName in ipairs({ "safariBalls", "sportBalls", "parkBalls" }) do
+    local counter = record[counterName]
+    if counter ~= nil and (type(counter) ~= "number" or counter % 1 ~= 0 or counter < 0) then
+      error(BattleErrors.input("battle scenarios carry whole special ball counters", { counter = counterName }))
+    end
+  end
 
   return copyValue(record) --[[@as table<string, unknown>]]
 end

@@ -70,6 +70,7 @@ local DOMAINS = {
     "MonCatalogCompiler",
     "MonPresentationCompiler",
     "PokemonCareCatalogCompiler",
+    "PokeathlonTeamCompiler",
   },
   battle = {
     "BattleAnimationCompiler",
@@ -79,7 +80,9 @@ local DOMAINS = {
     "TransitionCellNormalizer",
   },
   encounters = {
+    "BugContestCompiler",
     "EncounterCatalogCompiler",
+    "SafariZoneCompiler",
   },
   items = {
     "ItemCacheWriter",

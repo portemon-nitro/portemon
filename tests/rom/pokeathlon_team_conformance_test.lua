@@ -106,6 +106,27 @@ function T.compiled_course_teams_match_the_dump_team_archive(romFs, versionId)
       Assert.equal(msgId, expected[member].msgId, versionId .. " team member " .. member .. " message reference")
     end
   end
+
+  -- The teams publish through the ordinary encounter catalog build
+  -- and read back through its runtime loader, never only through
+  -- the leaf compiler: the course consumes exactly this record.
+  local EncounterCatalogCompiler = require("romdump.src.digest.encounters.EncounterCatalogCompiler")
+  local catalog = assert(EncounterCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+  Assert.isTrue(
+    type(catalog.pokeathlonTeams) == "table",
+    versionId .. " publishes pokeathlon teams in the encounter catalog"
+  )
+  local published = teamListOf(catalog.pokeathlonTeams)
+  for member = 0, 99 do
+    Assert.deepEqual(
+      speciesOf(published[member]),
+      expected[member].species,
+      versionId .. " published team member " .. member .. " species"
+    )
+  end
+  local HgssEncounterCatalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
+  local loaded = HgssEncounterCatalog.new(catalog):pokeathlonTeams()
+  Assert.deepEqual(teamListOf(loaded), published, versionId .. " teams read back through the encounter catalog loader")
 end
 
 return RomSuite.fromFacts(T)

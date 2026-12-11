@@ -104,6 +104,7 @@ function T.decodes_every_base_stat_and_scalar_field()
       eggGroup2 = 7,
       ability1 = 65,
       ability2 = 102,
+      marshRate = 173,
       itemCommon = 0,
       itemRare = 0,
       color = 3,
@@ -118,6 +119,7 @@ function T.decodes_every_base_stat_and_scalar_field()
   Assert.equal(record.baseStats.specialAttack, 65)
   Assert.equal(record.baseStats.specialDefense, 65)
   Assert.equal(record.catchRate, 45)
+  Assert.equal(record.marshRate, 173, "the source marsh byte at offset 24 decodes as the species flee rate")
   Assert.equal(record.baseExpYield, 64)
   Assert.equal(record.genderRatio, 31)
   Assert.equal(record.eggCycles, 20)

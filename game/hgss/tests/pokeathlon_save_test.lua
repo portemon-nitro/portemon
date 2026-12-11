@@ -111,7 +111,7 @@ local function newSave(bucket)
   local Save = saveModule()
   local owner = nil
   if type(Save.new) == "function" then
-    local ok, built = pcall(Save.new, bucket)
+    local ok, built = pcall(Save.new, bucket or Save.initial())
     if ok and type(built) == "table" and type(built.capture) == "function" then
       owner = built
     end
@@ -349,7 +349,7 @@ local function winningResult(service)
       selectedSlots = { 0, 1, 2 },
       dayOfMonth = 13,
       stream = zeroStream(),
-      teams = teams,
+      teams = { teams = teams },
       supreme = false,
     })
   end, "a course admits to settle into the bucket")
@@ -393,16 +393,19 @@ local function winningResult(service)
     { eventId = 6, scores = { 20480, 12288, 10240, 0 } },
   }) do
     callOk(function()
+      local admission = course:admission()
       return course:acceptRoundResult(round.eventId, {
+        admission = admission,
         scores = round.scores,
         counters = round.eventId == 0 and counters or emptyCounters,
         instructions = round.eventId == 0 and 2 or 0,
       })
     end, "round accepted for the saved settlement")
   end
-  return callOk(function()
+  local result = callOk(function()
     return course:result()
   end, "the course completes for the saved settlement")
+  return result, course
 end
 
 local function publishPrep(preparation)
@@ -413,26 +416,11 @@ local function publishPrep(preparation)
   return ok and published ~= false
 end
 
-local function settleWinning(save, mart, flags, result)
+local function settleWinning(save, mart, flags, course)
   local prep = callOk(function()
-    return save:prepareSettlement(result)
-  end, "the result stages into the achievements owner")
-  local total = fieldOf(result, { "totalPoints", "total", "playerTotal", "points", "award" })
-  Assert.isTrue(type(total) == "number", "the result carries its total")
-  local award = callOk(function()
-    return mart:prepareAthletePointsAward(total)
-  end, "the wallet stages the award")
-  Assert.isTrue(publishPrep(prep), "the achievements publish")
-  Assert.isTrue(publishPrep(award), "the award publishes")
-  local writes = fieldOf(prep, { "flagWrites", "flags", "milestoneFlags", "flagIds" })
-  if type(writes) == "table" then
-    for _, write in ipairs(writes) do
-      local flagId = type(write) == "table" and fieldOf(write, { "flag", "flagId", "id" }) or write
-      if type(flagId) == "number" then
-        flags:setFlag(flagId)
-      end
-    end
-  end
+    return course:prepareSettlement(save, mart, flags)
+  end, "the completed course stages its settlement")
+  Assert.isTrue(publishPrep(prep), "the settlement publishes")
 end
 
 local function statQuery(save, statId)
@@ -480,7 +468,8 @@ function T.settled_state_round_trips_and_statistic_queries_follow_source_ids()
   local save = newSave()
   local mart = makeMart(0)
   local flags = FieldEventState.new()
-  settleWinning(save, mart, flags, winningResult(service))
+  local _, winningCourse = winningResult(service)
+  settleWinning(save, mart, flags, winningCourse)
 
   local captured = save:capture()
   local Save = saveModule()

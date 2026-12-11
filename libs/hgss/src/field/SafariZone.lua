@@ -45,6 +45,7 @@ local NEXT_VISIT_ID = 0
 ---@field private _visitId string?
 ---@field private _visitSet integer
 ---@field private _balls integer
+---@field private _steps integer native visit step counter, no fictitious limit
 ---@field private _consumed table<string, boolean>
 local SafariZone = {}
 SafariZone.__index = SafariZone
@@ -143,6 +144,7 @@ function SafariZone.new(args)
     _visitId = nil,
     _visitSet = 0,
     _balls = 0,
+    _steps = 0,
     _consumed = {},
   }, SafariZone)
 end
@@ -203,9 +205,58 @@ function SafariZone:begin(setId)
   self._visitSet = setId --[[@as integer]]
   self._saved.activeSet = setId
   self._balls = BALLS_AT_ENTRY
+  self._steps = 0
   self._consumed = {}
   self._active = true
-  return { visitId = self._visitId, setId = setId, safariBalls = self._balls, ballsRemaining = self._balls }
+  return {
+    visitId = self._visitId,
+    sessionId = self._visitId,
+    setId = setId,
+    safariBalls = self._balls,
+    ballsRemaining = self._balls,
+    steps = self._steps,
+  }
+end
+
+-- Notes processed field steps inside the live visit. The native visit
+-- step counter has no step limit of its own; balls and warp rules own
+-- visit termination, never this count.
+---@param count integer
+---@return integer the visit step counter
+function SafariZone:noteSteps(count)
+  if not self._active then
+    fail("SAFARI_ZONE_INVALID", "safari steps count only inside a live visit", {})
+  end
+  if not isInteger(count) or count < 0 then
+    fail("SAFARI_ZONE_INVALID", "safari steps advance by a whole count", { count = count })
+  end
+  self._steps = self._steps + count
+  return self._steps
+end
+
+---@return integer the live visit step counter
+function SafariZone:visitSteps()
+  return self._steps
+end
+
+-- The layout position whose area cell contains one world coordinate
+-- (native SafariZone_GetAreaIndexAt): 32-cell areas across a 3-by-2
+-- grid offset from (32, 32). Column and row validate independently:
+-- a coordinate outside the grid in either axis falls back to position
+-- zero instead of linearizing into a valid neighbour position.
+---@param x integer world column
+---@param z integer world row
+---@return integer zero-based layout position
+function SafariZone:areaIndexAt(x, z)
+  if not isInteger(x) or not isInteger(z) then
+    fail("SAFARI_ZONE_INVALID", "safari areas resolve from whole world coordinates", { x = x, z = z })
+  end
+  local column = math.floor((x - 32) / 32)
+  local row = math.floor((z - 32) / 32)
+  if column < 0 or column > 2 or row < 0 or row > 1 then
+    return 0
+  end
+  return column + row * 3
 end
 
 -- Effective encounter slots for one area record: the ten base slots with
@@ -465,6 +516,8 @@ function SafariZone:finish()
   local deferred = saved.deferredDays --[[@as integer]]
   saved.deferredDays = 0
   saved.activeSet = 1
+  local visitSteps = self._steps
+  self._steps = 0
   self._balls = 0
   self._active = false
   self._visitId = nil
@@ -474,15 +527,18 @@ function SafariZone:finish()
     result = self:_applyAging(deferred)
   end
   result.kind = "finished"
+  result.steps = visitSteps
   result.safariBalls = 0
   result.ballsRemaining = 0
   result.deferredDays = 0
   return result
 end
 
--- Replaces the personal set position order wholesale from a validated
--- permutation: whole area records (objects included) move, ages stay keyed
--- by type, and nothing changes while a visit runs.
+-- Replaces the personal set position order wholesale. Types already in
+-- the set move with their whole area record (objects included); a type
+-- newly initialized into a slot (native SafariZone_InitAreaInSet)
+-- starts with cleared objects. Ages stay keyed by type, and nothing
+-- changes while a visit runs.
 ---@param order integer[] six area types in the proposed position order
 ---@return table<string, unknown> the new personal layout
 function SafariZone:replaceAreaOrder(order)
@@ -513,14 +569,44 @@ function SafariZone:replaceAreaOrder(order)
     end
     seen[areaType] = true
     local existing = byType[areaType]
-    if type(existing) ~= "table" then
-      fail("SAFARI_ZONE_INVALID", "a safari layout order permutes the personal set", { areaType = areaType })
+    if type(existing) == "table" then
+      assert(type(existing) == "table")
+      replacements[index] = copyValue(existing)
+    else
+      replacements[index] = { areaType = areaType, objects = {} }
     end
-    assert(type(existing) == "table")
-    replacements[index] = copyValue(existing)
   end
   personal.areas = replacements
   return self:activeLayout()
+end
+
+-- Swaps two personal-set positions (native SwapAreasInSet): whole area
+-- records move with their objects, ages stay keyed by type, and nothing
+-- changes while a visit runs.
+---@param first integer zero-based layout position
+---@param second integer zero-based layout position
+---@return table<string, unknown> the new personal layout
+function SafariZone:swapAreas(first, second)
+  if self._active then
+    fail("SAFARI_ZONE_INVALID", "the safari layout cannot change during a visit", {})
+  end
+  if not isInteger(first) or not isInteger(second) or first < 0 or first > 5 or second < 0 or second > 5 then
+    fail("SAFARI_ZONE_INVALID", "a safari area swap names two layout positions", { first = first, second = second })
+  end
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+  local personal = sets[1]
+  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  areas[first + 1], areas[second + 1] = areas[second + 1], areas[first + 1]
+  return self:activeLayout()
+end
+
+-- The normalized footprint facts for one known object identity.
+---@param objectId integer
+---@return table<string, unknown> normalized object facts
+function SafariZone:objectConfig(objectId)
+  return self:_objectConfig(objectId)
 end
 
 ---@param objectId integer
@@ -580,6 +666,11 @@ function SafariZone:placementDecision(context, objectId)
   if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 or not isInteger(x) or not isInteger(z) then
     fail("SAFARI_ZONE_INVALID", "safari placement names its area and cell", {})
   end
+  -- The native placement routine rejects anchors outside the area's
+  -- 32x32 cell bounds before any footprint math runs.
+  if x < 0 or x > AREA_CELLS - 1 or z < 0 or z > AREA_CELLS - 1 then
+    return 3
+  end
   local config = self:_objectConfig(objectId)
   local saved = self._saved
   assert(type(saved) == "table")
@@ -610,7 +701,13 @@ function SafariZone:placementDecision(context, objectId)
   if not onWater and surfing then
     return 3
   end
-  if facts.elevationMatches == false or facts.fits == false then
+  if facts.elevationMatches == false then
+    return 3
+  end
+  -- The field geometry owner's spot verdict (the native FindSpot
+  -- result): an explicit refusal is authoritative even when the
+  -- rectangle itself is free.
+  if facts.fits == false then
     return 3
   end
   local width = config.width --[[@as integer]]
@@ -652,22 +749,54 @@ function SafariZone:placementDecision(context, objectId)
   return 0
 end
 
+-- Native field placement prerequisites
+-- (FieldSystem_CanPlaceSafariObject): the player stands on a safari
+-- map with the safari system flag active, the personal (set zero)
+-- layout is the active visit set, objects are unlocked, and the
+-- facing cell is inside the areas at the player's elevation. Every
+-- fact is explicit: an absent fact is never permission, and no live
+-- personal-set visit means no decoration at all.
+---@param context table<string, unknown> facing-cell facts from the field geometry owner
+local function checkPlacementAdmission(self, context)
+  local saved = self._saved
+  assert(type(saved) == "table")
+  if type(context) ~= "table" then
+    fail("SAFARI_ZONE_INVALID", "safari placement reads its facing-cell facts", {})
+  end
+  assert(type(context) == "table")
+  if not self._active or self._visitSet ~= 0 then
+    fail("SAFARI_ZONE_INVALID", "safari objects place only during a personal-set visit", {
+      active = self._active == true,
+      setId = self._visitSet,
+    })
+  end
+  if saved.unlockLevel == 0 then
+    fail("SAFARI_ZONE_INVALID", "safari objects place only after the object unlock", {})
+  end
+  local facts = context --[[@as table<string, unknown>]]
+  if facts.onSafariMap ~= true or facts.systemActive ~= true then
+    fail(
+      "SAFARI_ZONE_INVALID",
+      "safari objects place only on a safari map with the system active",
+      { onSafariMap = facts.onSafariMap, systemActive = facts.systemActive }
+    )
+  end
+  if facts.elevationMatches ~= true then
+    fail("SAFARI_ZONE_INVALID", "safari placement needs the facing cell elevation fact", {})
+  end
+end
+
 -- Places one object on the personal set after every legality fact passes;
 -- a refused placement stores nothing.
 ---@param context { areaIndex: integer, x: integer, z: integer, terrain: string?, surfing: boolean?, elevationMatches: boolean?, fits: boolean?, trainerId: integer? }
 ---@param objectId integer
 ---@return table<string, unknown>
 function SafariZone:place(context, objectId)
-  if self._active then
-    fail("SAFARI_ZONE_INVALID", "safari objects are arranged outside a visit", {})
-  end
-  -- Unknown identities and mismatched elevation refuse before any ruling.
-  self:_objectConfig(objectId)
   assert(type(context) == "table", "safari placement reads its facing-cell facts")
+  checkPlacementAdmission(self, context)
+  -- Unknown identities refuse before any ruling.
+  self:_objectConfig(objectId)
   local facts = context --[[@as table<string, unknown>]]
-  if facts.elevationMatches == false then
-    fail("SAFARI_ZONE_INVALID", "safari placement needs the facing cell elevation", {})
-  end
   local decision = self:placementDecision(context, objectId)
   if decision ~= 0 then
     fail("SAFARI_ZONE_INVALID", "safari placement is refused for this cell", { decision = decision })
@@ -690,15 +819,64 @@ function SafariZone:place(context, objectId)
   return { ok = true, id = objectId, x = facts.x, z = facts.z }
 end
 
+-- Finds the stored object covering one facing cell (native
+-- FieldSystem_GetFacingSafariObject): the cell lies inside the
+-- object's footprint rectangle, width extending right from its
+-- anchor and height extending back from its anchor row. Returns the
+-- object id and its stored index, or nil identity (0xFF) when the
+-- facing cell holds no object.
+---@param areaIndex integer zero-based layout position
+---@param x integer facing cell column inside the area, 0..31
+---@param z integer facing cell row inside the area, 0..31
+---@return integer objectId or 255 when no object faces the player
+---@return integer? stored index when an object is found
+function SafariZone:facingObject(areaIndex, x, z)
+  if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 then
+    fail("SAFARI_ZONE_INVALID", "the facing safari object names a layout position", { areaIndex = areaIndex })
+  end
+  if not isInteger(x) or x < 0 or x > AREA_CELLS - 1 or not isInteger(z) or z < 0 or z > AREA_CELLS - 1 then
+    fail("SAFARI_ZONE_INVALID", "the facing safari object names its cell inside the area", { x = x, z = z })
+  end
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+  local personal = sets[1]
+  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  local area = areas[areaIndex + 1]
+  assert(type(area) == "table")
+  local objects = area.objects --[[@as table<integer, table<string, unknown>>]]
+  local xInt = x --[[@as integer]]
+  local zInt = z --[[@as integer]]
+  for index, object in ipairs(objects) do
+    local config = isInteger(object.id) and self._objectData[object.id] or nil
+    local width = 1
+    local height = 1
+    if type(config) == "table" then
+      if isInteger(config.width) and config.width >= 1 then
+        width = config.width --[[@as integer]]
+      end
+      if isInteger(config.height) and config.height >= 1 then
+        height = config.height --[[@as integer]]
+      end
+    end
+    if xInt >= object.x and zInt <= object.z and xInt < object.x + width and zInt > object.z - height then
+      return object.id, --[[@as integer]]
+        index - 1
+    end
+  end
+  return 255, nil
+end
+
 -- Removes one stored object, shifting the remaining records toward the
--- front exactly as the source removal does.
+-- front exactly as the source removal does. Removal runs under the
+-- same field admission as placement: a live personal-set visit on a
+-- safari map with the system active at the facing cell's elevation.
 ---@param areaIndex integer zero-based layout position
 ---@param objectIndex integer zero-based stored position
+---@param context table<string, unknown> facing-cell facts from the field geometry owner
 ---@return table<string, unknown>
-function SafariZone:remove(areaIndex, objectIndex)
-  if self._active then
-    fail("SAFARI_ZONE_INVALID", "safari objects are removed outside a visit", {})
-  end
+function SafariZone:remove(areaIndex, objectIndex, context)
+  checkPlacementAdmission(self, context)
   if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 then
     fail("SAFARI_ZONE_INVALID", "safari removal names a layout position", { areaIndex = areaIndex })
   end
@@ -758,6 +936,23 @@ function SafariZone:challengeCompleted(stage, facts)
   return false
 end
 
+-- Raises the object-unlock level by a whole amount, saturating at
+-- the native cap of four (the Baoba call progression increments it
+-- from the phone scripts; see PhoneCall_GetScriptId_Baoba).
+---@param amount integer whole unlock steps to add
+---@return integer the new unlock level
+function SafariZone:addUnlockLevel(amount)
+  if not isInteger(amount) or amount < 0 then
+    fail("SAFARI_ZONE_INVALID", "the safari unlock level raises by a whole count", { amount = amount })
+  end
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local unlockLevel = saved.unlockLevel --[[@as integer]]
+  unlockLevel = math.min(4, unlockLevel + amount)
+  saved.unlockLevel = unlockLevel
+  return unlockLevel
+end
+
 -- Snapshots the object-unlock moment in elapsed play-time minutes.
 ---@param totalMinutes integer
 ---@return integer
@@ -812,11 +1007,14 @@ function SafariZone:baobaTrigger(facts)
     return nil
   end
   local unlockTime = saved.unlockTime --[[@as integer]]
-  local delta = playTime - unlockTime
+  -- Native SafariZone_CheckUnlockWaitPassed reads IGT minutes through
+  -- a u16, so the live clock wraps at 65536 exactly like the snapshot.
+  local minutes = playTime % 65536
+  local delta = minutes - unlockTime
   local waitResult = 0
   if delta >= WAIT_MINUTES then
     waitResult = 1
-  elseif playTime >= SATURATED_MINUTES then
+  elseif minutes >= SATURATED_MINUTES then
     waitResult = 2
   end
   if stageInt == 3 then
@@ -849,6 +1047,22 @@ function SafariZone:baobaTrigger(facts)
   return 9
 end
 
+-- The special-capture context a safari battle launch must carry:
+-- admission proves a live visit with balls remaining before the
+-- battle starts, and the context names that visit and its counter.
+-- A launch without it, or with a stale visit or counter, refuses
+-- before any irreversible battle effect.
+---@return table<string, unknown> admitted safari capture context
+function SafariZone:admitBattle()
+  if not self._active then
+    fail("SAFARI_ZONE_STALE", "safari battle launches admit only inside a live visit", {})
+  end
+  if self._balls < 1 then
+    fail("SAFARI_ZONE_INVALID", "safari battle launches need a remaining safari ball", { balls = self._balls })
+  end
+  return { mode = "safari", sessionId = self._visitId, ballsRemainingBefore = self._balls }
+end
+
 -- Admits one battle receipt into the live visit exactly once: the visit
 -- identity and safari mode must name this run, the published ball counter
 -- lands once, and the continuation follows the source terminal branches
@@ -864,7 +1078,7 @@ function SafariZone:acceptBattleReceipt(receipt)
   end
   assert(type(receipt) == "table")
   local record = receipt --[[@as table<string, unknown>]]
-  if record.visitId == nil or tostring(record.visitId) ~= tostring(self._visitId) then
+  if record.sessionId == nil or tostring(record.sessionId) ~= tostring(self._visitId) then
     fail("SAFARI_ZONE_STALE", "battle receipts name another safari visit", {})
   end
   if record.mode ~= "safari" then
@@ -878,7 +1092,7 @@ function SafariZone:acceptBattleReceipt(receipt)
   if self._consumed[key] == true then
     fail("SAFARI_ZONE_STALE", "battle receipt was already admitted to this visit", { outcomeId = outcomeId })
   end
-  local remaining = record.safariBallsRemaining
+  local remaining = record.ballsRemaining
   if not isInteger(remaining) or remaining < 0 or remaining > self._balls then
     fail("SAFARI_ZONE_INVALID", "battle receipts carry the published safari ball counter", {
       ballsRemaining = remaining,
@@ -898,19 +1112,22 @@ function SafariZone:acceptBattleReceipt(receipt)
     visitId = self._visitId,
     outcomeId = outcomeId,
     caught = caught,
+    ballsRemaining = remainingInt,
     safariBallsRemaining = remainingInt,
   }
-  if record.storageFull == true then
-    decision.kind = "return"
-    decision.script = "safari_storage_out"
-    decision.storageFull = true
-    decision.caught = false
-  elseif caught and remainingInt == 0 then
+  if caught and remainingInt == 0 then
     decision.kind = "return"
     decision.script = "safari_balls_out"
   elseif not caught and remainingInt == 0 then
     decision.kind = "warp"
     decision.script = "safari_enter"
+  elseif record.storageFull == true then
+    -- Native priority after settlement: with balls remaining, a
+    -- party and PC left completely full exits through the
+    -- storage-out script, whatever the outcome was.
+    decision.kind = "return"
+    decision.script = "safari_storage_out"
+    decision.storageFull = true
   else
     decision.kind = "return"
   end

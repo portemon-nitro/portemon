@@ -6,6 +6,9 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 
 local MartSave = {}
 MartSave.SCHEMA = "g4-mart-save-v3"
+-- The historical v3 output identity, pinned so a future schema
+-- revision never rewrites what older migration steps produce.
+MartSave.V3_SCHEMA = "g4-mart-save-v3"
 MartSave.LEGACY_V2_SCHEMA = "g4-mart-save-v2"
 MartSave.LEGACY_V1_SCHEMA = "g4-mart-save-v1"
 

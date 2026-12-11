@@ -354,9 +354,33 @@ function BugContest:isActive()
   return self._state == "active" or self._state == "ended" or self._state == "judged"
 end
 
+---@return string? the admitted session identity, nil before begin
+function BugContest:sessionId()
+  return self._sessionId
+end
+
 ---@return integer sport balls remaining
 function BugContest:sportBalls()
   return self._sportBalls
+end
+
+-- The special-capture context a contest battle launch must carry:
+-- admission proves a live session with sport balls remaining before
+-- the battle starts. A launch without it, or with a stale session
+-- or counter, refuses before any irreversible battle effect.
+---@return table<string, unknown> admitted contest capture context
+function BugContest:admitBattle()
+  if self._state ~= "active" then
+    fail("BUG_CONTEST_INVALID", "contest battle launches admit only inside a live session", {
+      state = self._state,
+    })
+  end
+  if self._sportBalls < 1 then
+    fail("BUG_CONTEST_INVALID", "contest battle launches need a remaining sport ball", {
+      sportBalls = self._sportBalls,
+    })
+  end
+  return { mode = "contest", sessionId = self._sessionId, ballsRemainingBefore = self._sportBalls }
 end
 
 ---@return integer minutes showing, never below one
@@ -507,42 +531,35 @@ function BugContest:advanceMinutes(minutes)
   return { kind = "continue", sportBalls = self._sportBalls, timeLeft = self:timeLeft() }
 end
 
--- Consumes one terminal battle receipt exactly once: lands the used-lead
--- update on the reduced party, settles the sport-ball counter from the
--- admitted receipt, and holds any catch detached behind an explicit
--- candidate choice. Losses and ball exhaustion end the session for
--- judging instead of any ordinary field recovery.
----@param sessionId string
----@param launchId string
+-- Consumes one committed contest receipt exactly once. The committer
+-- already published the used-lead party update and derived the ball
+-- counter from the battle's real capture attempts; this owner settles
+-- only the session facts riding that receipt (balls, held candidate,
+-- terminal routing) and never restages the lead. Losses and ball
+-- exhaustion end the session for judging instead of any ordinary
+-- field recovery.
 ---@param receipt table<string, unknown>
 ---@return table<string, unknown>
-function BugContest:applyBattleReceipt(sessionId, launchId, receipt)
+function BugContest:applyBattleReceipt(receipt)
   if self._state ~= "active" then
     fail("BUG_CONTEST_INVALID", "battle receipts land only inside a live contest", { state = self._state })
-  end
-  if sessionId ~= self._sessionId then
-    fail("BUG_CONTEST_STALE", "battle receipts name another contest session", {})
-  end
-  if launchId == nil or launchId == "" then
-    fail("BUG_CONTEST_INVALID", "battle receipts carry their launch identity", {})
-  end
-  local launchKey = tostring(launchId)
-  if self._consumed[launchKey] == true then
-    fail("BUG_CONTEST_STALE", "battle receipt " .. launchKey .. " was already consumed", {})
-  end
-  if self._pending ~= nil then
-    fail("BUG_CONTEST_INVALID", "the held candidate choice resolves before another battle receipt", {})
   end
   if type(receipt) ~= "table" then
     fail("BUG_CONTEST_INVALID", "battle receipts arrive as records", {})
   end
   assert(type(receipt) == "table", "battle receipts read as records")
-  -- The admitted receipt is the field-composed shape over the committer's
-  -- contest receipt: its launch identity, the contest mode, the detached
-  -- held candidates (empty unless the battle caught), the used lead, and
-  -- the sport-ball counter the battle published.
-  if receipt.outcomeId == nil or tostring(receipt.outcomeId) ~= launchKey then
-    fail("BUG_CONTEST_STALE", "battle receipt outcome names another launch", {})
+  if receipt.sessionId == nil or tostring(receipt.sessionId) ~= tostring(self._sessionId) then
+    fail("BUG_CONTEST_STALE", "battle receipts name another contest session", {})
+  end
+  if receipt.outcomeId == nil or tostring(receipt.outcomeId) == "" then
+    fail("BUG_CONTEST_INVALID", "battle receipts carry their launch identity", {})
+  end
+  local launchKey = tostring(receipt.outcomeId)
+  if self._consumed[launchKey] == true then
+    fail("BUG_CONTEST_STALE", "battle receipt " .. launchKey .. " was already consumed", {})
+  end
+  if self._pending ~= nil then
+    fail("BUG_CONTEST_INVALID", "the held candidate choice resolves before another battle receipt", {})
   end
   if receipt.mode ~= "contest" then
     fail("BUG_CONTEST_INVALID", "battle receipts carry the contest capture mode", { mode = receipt.mode })
@@ -560,27 +577,13 @@ function BugContest:applyBattleReceipt(sessionId, launchId, receipt)
     assert(type(candidate) == "table")
     caught = copyValue(candidate.mon)
   end
-  local remaining = receipt.sportBallsRemaining
+  local remaining = receipt.ballsRemaining
   if not isInteger(remaining) or remaining < 0 or remaining > self._sportBalls then
     fail("BUG_CONTEST_INVALID", "battle receipts carry the admitted sport-ball counter", {})
   end
   local newBalls = remaining --[[@as integer]]
-  local leadMon = receipt.leadMon
-  if type(leadMon) ~= "table" then
-    fail("BUG_CONTEST_INVALID", "battle receipts carry the used lead", {})
-  end
-  assert(type(leadMon) == "table", "battle receipts read the used lead")
-  local staged, reason = self._mons:preparePartyBatch(self._mons:partyRevision(), { { slot = 0, mon = leadMon } }, {})
-  if staged == nil then
-    fail("BUG_CONTEST_STALE", "battle receipt lost the lead revision: " .. tostring(reason), {})
-  end
-  local preparation = staged
   self._consumed[launchKey] = true
   self._sportBalls = newBalls
-  if preparation ~= nil then
-    assert(preparation ~= nil)
-    preparation.publish()
-  end
   if caught ~= nil then
     self._choiceCounter = self._choiceCounter + 1
     local choiceId = tostring(self._sessionId) .. ":choice:" .. self._choiceCounter

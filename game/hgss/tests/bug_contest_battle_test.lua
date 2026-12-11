@@ -251,19 +251,22 @@ local function previousOf(result)
   return result.previous or result.previousCandidate or result.held or result.old
 end
 
-local function receiptFor(launchId, caughtMon, leadMon, remaining, resultKind)
-  local candidates = {}
-  if caughtMon ~= nil then
-    candidates[1] = { captureId = launchId, mon = caughtMon }
-  end
-  return {
-    outcomeId = launchId,
-    result = resultKind or (caughtMon ~= nil and "capture" or "win"),
-    mode = "contest",
-    candidates = candidates,
-    leadMon = leadMon,
-    sportBallsRemaining = remaining,
-  }
+-- Builds a genuine contest receipt through the real committer: the
+-- used-lead party update publishes there, one capture attempt spends
+-- one ball, and the session consumes the committed receipt as-is.
+local function receiptFor(service, sessionId, launchId, caughtMon, leadMon, remaining, resultKind, modeOverride)
+  local mode = modeOverride or "contest"
+  local prepared = HgssBattleCommitter.prepare({
+    outcome = {
+      id = launchId,
+      result = resultKind or (caughtMon ~= nil and "capture" or "win"),
+      captureContext = { mode = mode, sessionId = sessionId, ballsRemaining = remaining },
+    },
+    partyOwner = service,
+    partyUpdates = { { slot = 0, mon = leadMon } },
+    captures = { { captureId = launchId, success = caughtMon ~= nil and mode == "contest", mon = caughtMon } },
+  })
+  return HgssBattleCommitter.commit(prepared)
 end
 
 local function caughtMon(factory, species, level, nickname)
@@ -328,13 +331,7 @@ function T.capture_receipts_hold_the_candidate_until_an_explicit_choice()
 
   local weak = caughtMon(factory, "PICHU", 5, "WEAKBUG")
   local usedLead = damagedLead(service, 4)
-  local prepared = HgssBattleCommitter.prepare({
-    outcome = { id = "contest-catch-1", result = "capture", mode = "contest" },
-    partyOwner = service,
-    partyUpdates = { { slot = 0, mon = usedLead } },
-    captures = { { captureId = "contest-catch-1", success = true, mon = weak } },
-  })
-  local commitReceipt = HgssBattleCommitter.commit(prepared)
+  local commitReceipt = receiptFor(service, sessionId, "contest-catch-1", weak, usedLead, 19)
   Assert.isTrue(commitReceipt.committed == true, "the contest battle publishes through the committer")
   Assert.isTrue(
     commitReceipt.placements == nil or #commitReceipt.placements == 0,
@@ -346,10 +343,9 @@ function T.capture_receipts_hold_the_candidate_until_an_explicit_choice()
   )
   Assert.isNil(boxContainsPersonality(service, weak.personality), "the caught candidate is not inserted into a box")
 
-  local receipt = receiptFor("contest-catch-1", weak, usedLead, 19)
-  receipt.candidates = commitReceipt.candidates
+  local receipt = commitReceipt
   local applied = callOk(function()
-    return session:applyBattleReceipt(sessionId, "contest-catch-1", receipt)
+    return session:applyBattleReceipt(receipt)
   end, "applying the first capture receipt succeeds")
   Assert.equal(normalizedKind(applied), "choice", "a first catch yields a candidate choice")
   Assert.deepEqual(candidateOf(applied), weak, "the choice carries the caught candidate detached")
@@ -359,7 +355,7 @@ function T.capture_receipts_hold_the_candidate_until_an_explicit_choice()
   Assert.deepEqual(service:partyAprijuice(0), leadRow, "the lead update preserves its juice row")
 
   expectRefused(function()
-    return session:applyBattleReceipt(sessionId, "contest-catch-1", receipt)
+    return session:applyBattleReceipt(receipt)
   end, "replaying a consumed capture receipt is refused")
   Assert.equal(session:sportBalls(), 19, "a replayed receipt spends no second ball")
   Assert.equal(service:partyCount(), 1, "a replayed receipt inserts nothing")
@@ -384,11 +380,7 @@ function T.capture_receipts_hold_the_candidate_until_an_explicit_choice()
   local strong = caughtMon(factory, "EEVEE", 14, "STRONGBUG")
   local leadAfterSecond = damagedLead(service, 2)
   local secondApplied = callOk(function()
-    return session:applyBattleReceipt(
-      sessionId,
-      "contest-catch-2",
-      receiptFor("contest-catch-2", strong, leadAfterSecond, 18)
-    )
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "contest-catch-2", strong, leadAfterSecond, 18))
   end, "applying the second capture receipt succeeds")
   Assert.equal(normalizedKind(secondApplied), "choice", "a second catch yields a candidate choice")
   Assert.deepEqual(
@@ -439,21 +431,13 @@ function T.terminal_receipts_end_the_contest_for_judging_without_ordinary_recove
   local faintedLead = service:partyMon(0)
   faintedLead.condition.currentHp = 0
   local lost = callOk(function()
-    return session:applyBattleReceipt(
-      sessionId,
-      "contest-loss-1",
-      receiptFor("contest-loss-1", nil, faintedLead, 19, "loss")
-    )
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "contest-loss-1", nil, faintedLead, 19, "loss"))
   end, "applying a lost battle receipt succeeds")
   Assert.equal(normalizedKind(lost), "end", "losing the contest battle ends the contest for judging")
   Assert.equal(service:partyCount(), 1, "a lost contest battle triggers no ordinary return or party change")
   Assert.equal(session:sportBalls(), 19, "the lost battle receipt spends its ball once")
   expectRefused(function()
-    return session:applyBattleReceipt(
-      sessionId,
-      "contest-loss-1",
-      receiptFor("contest-loss-1", nil, faintedLead, 19, "loss")
-    )
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "contest-loss-1", nil, faintedLead, 19, "loss"))
   end, "replaying the terminal receipt is refused")
   Assert.equal(session:sportBalls(), 19, "the replayed terminal receipt spends nothing")
   local result = callOk(function()
@@ -468,9 +452,7 @@ function T.terminal_receipts_end_the_contest_for_judging_without_ordinary_recove
   local finalLead = damagedLead(finalService, 1)
   local finalApplied = callOk(function()
     return finalSession:applyBattleReceipt(
-      finalSessionId,
-      "contest-final-1",
-      receiptFor("contest-final-1", finalCatch, finalLead, 0)
+      receiptFor(finalService, finalSessionId, "contest-final-1", finalCatch, finalLead, 0)
     )
   end, "applying the final-ball capture succeeds")
   Assert.equal(normalizedKind(finalApplied), "choice", "a final-ball catch still yields its candidate choice")
@@ -480,9 +462,7 @@ function T.terminal_receipts_end_the_contest_for_judging_without_ordinary_recove
   end, "keeping the final-ball catch succeeds")
   expectRefused(function()
     return finalSession:applyBattleReceipt(
-      finalSessionId,
-      "contest-after-final",
-      receiptFor("contest-after-final", finalCatch, finalLead, 0)
+      receiptFor(finalService, finalSessionId, "contest-after-final", finalCatch, finalLead, 0)
     )
   end, "no further receipt lands after the final ball ends the contest")
   Assert.equal(finalSession:sportBalls(), 0, "the refused extra receipt spends nothing")
@@ -493,9 +473,7 @@ function T.terminal_receipts_end_the_contest_for_judging_without_ordinary_recove
   local missLead = damagedLead(missService, 1)
   local missed = callOk(function()
     return missSession:applyBattleReceipt(
-      missSessionId,
-      "contest-final-miss",
-      receiptFor("contest-final-miss", nil, missLead, 0, "win")
+      receiptFor(missService, missSessionId, "contest-final-miss", nil, missLead, 0, "win")
     )
   end, "applying the final-ball miss succeeds")
   Assert.equal(normalizedKind(missed), "end", "a final ball without a catch ends the contest")
@@ -539,7 +517,7 @@ function T.finish_restores_the_original_roster_with_the_used_lead_and_one_catch(
   usedLead.heldItem = "SITRUS_BERRY"
   local caught = caughtMon(factory, "PICHU", 7, "KEPTBUG")
   local applied = callOk(function()
-    return session:applyBattleReceipt(sessionId, "restore-catch-1", receiptFor("restore-catch-1", caught, usedLead, 19))
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "restore-catch-1", caught, usedLead, 19))
   end, "applying the catch receipt before restore succeeds")
   callOk(function()
     return session:resolveCandidate(choiceIdOf(applied), "keep_new")
@@ -617,7 +595,7 @@ function T.finish_places_the_catch_in_the_first_empty_box_when_the_party_is_full
   local usedLead = damagedLead(service, 2)
   local caught = caughtMon(factory, "PICHU", 6, "BOXKEPT")
   local applied = callOk(function()
-    return session:applyBattleReceipt(sessionId, "box-catch-1", receiptFor("box-catch-1", caught, usedLead, 19))
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "box-catch-1", caught, usedLead, 19))
   end, "applying the catch for a full party succeeds")
   callOk(function()
     return session:resolveCandidate(choiceIdOf(applied), "keep_new")
@@ -663,7 +641,7 @@ function T.finish_refuses_when_no_storage_can_hold_the_catch()
   local usedLead = damagedLead(service, 2)
   local caught = caughtMon(factory, "PICHU", 6, "NOWHERE")
   local applied = callOk(function()
-    return session:applyBattleReceipt(sessionId, "full-catch-1", receiptFor("full-catch-1", caught, usedLead, 19))
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "full-catch-1", caught, usedLead, 19))
   end, "applying the catch with full storage succeeds")
   callOk(function()
     return session:resolveCandidate(choiceIdOf(applied), "keep_new")
@@ -731,11 +709,7 @@ function T.cancel_and_timeout_restore_safely_and_saves_block_during_the_session(
   saveGateRefuses(session)
 
   local leadApplied = callOk(function()
-    return session:applyBattleReceipt(
-      sessionId,
-      "cancel-progress-1",
-      receiptFor("cancel-progress-1", nil, usedLead, 19, "win")
-    )
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "cancel-progress-1", nil, usedLead, 19, "win"))
   end, "applying ordinary contest progress succeeds")
   Assert.equal(normalizedKind(leadApplied), "continue", "an uneventful battle continues the contest")
   Assert.deepEqual(service:partyMon(0), usedLead, "contest progress lands on the live lead")
@@ -765,9 +739,7 @@ function T.cancel_and_timeout_restore_safely_and_saves_block_during_the_session(
   local timedLead = damagedLead(timedService, 3)
   callOk(function()
     return timedSession:applyBattleReceipt(
-      timedSessionId,
-      "timeout-progress-1",
-      receiptFor("timeout-progress-1", nil, timedLead, 18, "win")
+      receiptFor(timedService, timedSessionId, "timeout-progress-1", nil, timedLead, 18, "win")
     )
   end, "applying progress before expiry succeeds")
   local expired = callOk(function()

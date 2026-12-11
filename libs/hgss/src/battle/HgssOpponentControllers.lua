@@ -1,6 +1,9 @@
--- Wild and scripted opponent controllers. Wild fighters strike with their
+-- Wild, safari, and scripted opponent controllers. Wild fighters strike with their
 -- leading move through the shared reply shape, and the move slot replays
--- exactly for a fixed seed. Roaming wild fighters follow the native roaming
+-- exactly for a fixed seed. Safari foes follow the native safari policy
+-- instead: each selection rolls the stage-scaled flee chance
+-- (Task_SafariSelectCommand) and either flees or watches, never strikes.
+-- Roaming wild fighters follow the native roaming
 -- policy instead: every owned actor attempts flight (the source
 -- AI_ROAMING_POKEMON escape action), never a strike; trapping is answered
 -- by the battle execution (a held escape fails without fleeing), and the
@@ -208,6 +211,81 @@ function HgssOpponentControllers.roamer(request, view, rng)
       actor = actor,
       kind = "run",
       payload = {},
+    }
+  end
+  return {
+    requestId = request.requestId,
+    epoch = request.epoch,
+    controller = request.controller,
+    choices = choices,
+  }
+end
+
+-- Native safari flee-chance table (gSafariFleeRates): thirteen
+-- run-attempt stages (0..12), each a numerator/denominator pair the
+-- species Great Marsh rate scales through integer division. The roll
+-- itself is the battle stream draw modulo 0xFF compared with <=.
+local SAFARI_FLEE_RATES = {
+  [0] = { 10, 40 },
+  [1] = { 10, 35 },
+  [2] = { 10, 30 },
+  [3] = { 10, 25 },
+  [4] = { 10, 20 },
+  [5] = { 10, 15 },
+  [6] = { 10, 10 },
+  [7] = { 15, 10 },
+  [8] = { 20, 10 },
+  [9] = { 25, 10 },
+  [10] = { 30, 10 },
+  [11] = { 35, 10 },
+  [12] = { 40, 10 },
+}
+
+--- Whether one safari foe selection flees: the stage-scaled chance
+--- against the draw modulo 0xFF, exactly Task_SafariSelectCommand.
+---@param runAttempts integer safari run-attempt stage, 0..12
+---@param fleeRate integer species Great Marsh rate byte, 0..255
+---@param draw integer one raw battle-stream draw
+---@return boolean flees true when the foe runs this selection
+function HgssOpponentControllers.safariFoeFlees(runAttempts, fleeRate, draw)
+  assert(
+    type(runAttempts) == "number" and runAttempts % 1 == 0 and runAttempts >= 0 and runAttempts <= 12,
+    "safari flee stages name a run-attempt stage"
+  )
+  assert(
+    type(fleeRate) == "number" and fleeRate % 1 == 0 and fleeRate >= 0 and fleeRate <= 255,
+    "safari flee rates name the species marsh byte"
+  )
+  assert(type(draw) == "number" and draw % 1 == 0 and draw >= 0, "safari flee rolls draw from the battle stream")
+  local rate = SAFARI_FLEE_RATES[runAttempts]
+  local chance = math.floor(rate[1] * fleeRate / rate[2])
+  return draw % 0xFF <= chance
+end
+
+-- Answers one safari foe request: every owned actor rolls its flee
+-- chance against the run-attempt stage it was handed (selection
+-- precedes execution, so this turn's bait/rock adjustments land on
+-- later selections) and either flees or watches. No strike is ever
+-- sealed in a safari battle.
+---@param request table<string, unknown> pending decision request owned by this controller
+---@param view table<string, unknown> controller observation for this request
+---@param rng table<string, unknown> battle stream owned by the caller
+---@param facts { runAttempts: integer, fleeRate: integer } live safari selection facts
+---@return table<string, unknown> reply in the shared decision shape
+function HgssOpponentControllers.safariFoe(request, view, rng, facts)
+  assertRequest(request)
+  assert(type(view) == "table", "safari selection reads its controller observation")
+  assert(type(rng) == "table" and type(rng.nextU16) == "function", "safari selection draws from the battle stream")
+  assert(type(facts) == "table", "safari selection reads its stage and flee-rate facts")
+  local choices = {}
+  for _, actor in ipairs(request.actors) do
+    assert(type(actor) == "table", "replies answer actor records")
+    local draw = rng:nextU16("safari:foe_flee", { controller = request.controller, request = request.requestId })
+    local flees = HgssOpponentControllers.safariFoeFlees(facts.runAttempts, facts.fleeRate, draw)
+    choices[#choices + 1] = {
+      actor = actor,
+      kind = "confirm",
+      payload = { action = flees and "safari_flee" or "watch" },
     }
   end
   return {

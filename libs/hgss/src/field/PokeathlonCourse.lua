@@ -33,6 +33,10 @@ local PokeathlonPerformance = require("libs.mons.src.gen4.PokeathlonPerformance"
 ---@field private _instructions integer
 ---@field private _cancelled boolean
 ---@field private _result table<string, unknown>?
+---@field private _settled boolean
+---@field private _settlementPrep table<string, unknown>?
+---@field private _runId string
+---@field private _roundTokens table<integer, table<string, unknown>>
 local PokeathlonCourse = {}
 PokeathlonCourse.__index = PokeathlonCourse
 
@@ -51,13 +55,16 @@ local TEAM_SIZE = 3
 local POINTS_CAP = 999
 local EVENT_POINTS_CAP = 200
 local RECORD_SCORE_MAX = 0xFFFF
+-- POKEATHLON_NO_RECORD: the reserved empty-record sentinel. It names
+-- "no record yet" in saved rankings and is never a legal progress
+-- score a finished event reports (native IsNewRecord asserts against
+-- it), so admission refuses it for every participant.
+local NO_RECORD_SCORE = 0xFFFF
+
+local NEXT_RUN_ID = 0
 local COUNTER_CAP = 9999
 local NPC_TEAMS_PER_COURSE = 5
 local NPC_TEAMS_HARD_START = 50
-
--- Opposing participants carry no party custody row: their performance
--- reads through the same calculation with an explicit all-zero row.
-local ZERO_MODIFIERS = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
 
 -- The per-mon counter kinds a finished event reports, in source counter
 -- order (failed, jumped, points, hit, fell down, dashed, switched,
@@ -117,17 +124,18 @@ local function drawFrom(stream, label)
   return value --[[@as integer]]
 end
 
+-- Native NPC gender setup: fixed male/female/genderless ratios map
+-- directly and every mixed ratio reads male, because the source copies
+-- personality zero and switches only on the fixed ratios.
 ---@param ratio integer
----@param personality integer
 ---@return integer gender code in the script-boundary values (0 male, 1 female, 2 genderless)
-local function genderCodeFor(ratio, personality)
-  local gender = Personality.gender(ratio, personality)
-  if gender == "male" then
-    return 0
-  elseif gender == "female" then
+local function genderCodeFor(ratio)
+  if ratio == 254 then
     return 1
+  elseif ratio == 255 then
+    return 2
   end
-  return 2
+  return 0
 end
 
 ---@param points number
@@ -295,60 +303,55 @@ local function zeroCounters()
   return counters
 end
 
+-- A round result carries the complete counter matrix the event
+-- producer reports: four participants, three mons each, every source
+-- counter present. A legitimate zero is a present zero; a missing
+-- field is missing producer data and refuses without mutation.
 ---@param raw unknown
 ---@param what string
 ---@return table<string, unknown> normalized dense counters
 local function normalizeCounters(raw, what)
   local counters = zeroCounters()
-  if raw == nil then
-    return counters
-  end
   if type(raw) ~= "table" then
     fail("POKEATHLON_COURSE_INVALID", what .. " counters arrive as records", {})
   end
   assert(type(raw) == "table", "counters read as records")
   for participant = 1, PARTICIPANT_COUNT do
     local participantCounters = raw[participant]
-    if participantCounters ~= nil then
-      if type(participantCounters) ~= "table" then
+    if type(participantCounters) ~= "table" then
+      fail("POKEATHLON_COURSE_INVALID", what .. " counters arrive as records", {})
+    end
+    assert(type(participantCounters) == "table", "participant counters read as records")
+    for monIndex = 1, TEAM_SIZE do
+      local record = participantCounters[monIndex]
+      if type(record) ~= "table" then
         fail("POKEATHLON_COURSE_INVALID", what .. " counters arrive as records", {})
       end
-      assert(type(participantCounters) == "table", "participant counters read as records")
-      for monIndex = 1, TEAM_SIZE do
-        local record = participantCounters[monIndex]
-        if record ~= nil then
-          if type(record) ~= "table" then
-            fail("POKEATHLON_COURSE_INVALID", what .. " counters arrive as records", {})
-          end
-          assert(type(record) == "table", "mon counters read as records")
-          for _, field in ipairs(COUNTER_FIELDS) do
-            local value = record[field]
-            if value ~= nil then
-              if not isInteger(value) or value < 0 then
-                fail("POKEATHLON_COURSE_INVALID", what .. " carries an invalid " .. field .. " counter", {})
-              end
-              counters[participant][monIndex][field] = value --[[@as integer]]
-            end
-          end
+      assert(type(record) == "table", "mon counters read as records")
+      for _, field in ipairs(COUNTER_FIELDS) do
+        local value = record[field]
+        if not isInteger(value) or value < 0 or value > COUNTER_CAP then
+          fail("POKEATHLON_COURSE_INVALID", what .. " carries an invalid " .. field .. " counter", {})
         end
+        counters[participant][monIndex][field] = value --[[@as integer]]
       end
     end
   end
   return counters
 end
 
+-- The one canonical compiled shape: the team compiler emits a single
+-- { teams = ... } record keyed by zero-based member index. No alias
+-- negotiation at admission.
 ---@param raw unknown
 ---@return table<integer, unknown> the team table keyed by zero-based member
 local function teamTableOf(raw)
   assert(type(raw) == "table", "course teams arrive as a table")
-  local teams = raw --[[@as table<string, unknown>]]
-  if type(teams.teams) == "table" then
-    return teams.teams --[[@as table<integer, unknown>]]
+  local record = raw --[[@as table<string, unknown>]]
+  if type(record.teams) ~= "table" then
+    fail("POKEATHLON_COURSE_INVALID", "course teams arrive in the compiled shape", {})
   end
-  if type(teams.npcTeams) == "table" then
-    return teams.npcTeams --[[@as table<integer, unknown>]]
-  end
-  return teams --[[@as table<integer, unknown>]]
+  return record.teams --[[@as table<integer, unknown>]]
 end
 
 ---@param teams table<integer, unknown>
@@ -356,9 +359,6 @@ end
 ---@return table<string, unknown>
 local function teamAt(teams, member)
   local record = teams[member]
-  if record == nil then
-    record = teams[member + 1]
-  end
   if type(record) ~= "table" then
     fail("POKEATHLON_COURSE_INVALID", "course teams miss member " .. member, { member = member })
   end
@@ -498,7 +498,7 @@ function PokeathlonCourse.new(args)
   for offset = 0, NPC_TEAMS_PER_COURSE - 1 do
     pool[offset + 1] = offset
   end
-  local poolStart = supreme and NPC_TEAMS_HARD_START or soloCourseId * NPC_TEAMS_PER_COURSE
+  local poolStart = soloCourseId * NPC_TEAMS_PER_COURSE + (supreme and NPC_TEAMS_HARD_START or 0)
   local opponents = {}
   local remaining = NPC_TEAMS_PER_COURSE
   for _ = 1, PARTICIPANT_COUNT - 1 do
@@ -509,43 +509,40 @@ function PokeathlonCourse.new(args)
     local member = poolStart + offset
     local record = teamAt(teams, member)
     local species = speciesOf(record, member)
-    local teamForm = record.form
-    if teamForm == nil then
-      teamForm = 0
+    if record.form ~= 0 then
+      fail("POKEATHLON_COURSE_INVALID", "course teams field form zero", { member = member })
     end
     local npcMons = {}
     for seat = 1, TEAM_SIZE do
       local speciesKey = species[seat]
-      local bounds = nil
-      if type(record.performanceBySpecies) == "table" and type(record.performanceBySpecies[speciesKey]) == "table" then
-        bounds = record.performanceBySpecies[speciesKey]
-      elseif type(record.performance) == "table" then
-        bounds = record.performance
-      else
-        local formRecord = catalog.form(catalog, speciesKey, teamForm)
-        bounds = formRecord.performance
-      end
-      local syntheticMon = { personality = 0 }
-      local performance = PokeathlonPerformance.calculate(syntheticMon, admissionDay, ZERO_MODIFIERS, bounds)
+      -- Native NPC setup copies the compiled form performance bytes
+      -- directly: no daily player projection, no date or nature
+      -- adjustment. The canonical form facts carry those bytes as each
+      -- stat's base, so stars read the base at modifier zero.
+      local formRecord = catalog.form(catalog, speciesKey, 0)
+      local bounds = formRecord.performance
+      assert(type(bounds) == "table", "npc form facts carry performance")
+      local performance = {}
       local base = {}
       for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
-        local declared = nil
-        if type(record.base) == "table" then
-          local entry = record.base[stat]
-          if type(entry) == "number" then
-            declared = entry
-          elseif type(entry) == "table" and type(entry.base) == "number" then
-            declared = entry.base
-          end
-        end
-        base[stat] = declared ~= nil and declared or performance[stat].base
+        local statBounds = bounds[stat]
+        assert(type(statBounds) == "table", "npc form facts carry stat " .. stat)
+        local statRecord = statBounds --[[@as table<string, unknown>]]
+        base[stat] = statRecord.base
+        performance[stat] = {
+          base = statRecord.base,
+          min = statRecord.min,
+          stars = statRecord.base,
+          max = statRecord.max,
+          modifier = 0,
+        }
       end
       local speciesRecord = catalog.species(catalog, speciesKey) --[[@as table<string, unknown>]]
       npcMons[seat] = {
         species = speciesKey,
-        form = teamForm,
+        form = 0,
         personality = 0,
-        genderCode = genderCodeFor(speciesRecord.genderRatio, 0),
+        genderCode = genderCodeFor(speciesRecord.genderRatio),
         isShiny = false,
         performance = performance,
         aprijuice = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
@@ -585,7 +582,11 @@ function PokeathlonCourse.new(args)
     challengeBonus[participant] = bonus
   end
 
+  NEXT_RUN_ID = NEXT_RUN_ID + 1
   return setmetatable({
+    _runId = "pokeathlon-run#" .. NEXT_RUN_ID,
+    _roundTokens = {},
+    _settlementPrep = nil,
     _mons = mons,
     _stream = stream,
     _courseId = soloCourseId,
@@ -596,6 +597,7 @@ function PokeathlonCourse.new(args)
     _counters = zeroCounters(),
     _instructions = 0,
     _cancelled = false,
+    _settled = false,
     _result = nil,
   }, PokeathlonCourse)
 end
@@ -610,6 +612,34 @@ function PokeathlonCourse:participants()
   return copyValue(self._participants)
 end
 
+-- The opaque per-round admission token a finished event result must
+-- carry by identity: one token is issued per round of this exact
+-- course instance, and only that issued table admits its round.
+-- Course type and species seats ride along as presentation facts;
+-- they are not the identity proof, so a previous run of the same
+-- course with the same teams can never spend this run's token.
+---@return table<string, unknown> the issued admission token for the next round
+function PokeathlonCourse:admission()
+  local roundIndex = #self._rounds
+  local token = self._roundTokens[roundIndex + 1]
+  if token ~= nil then
+    return token
+  end
+  local participants = {}
+  for index, participant in ipairs(self._participants) do
+    participants[index] = copyValue(participant.species)
+  end
+  token = {
+    runId = self._runId,
+    courseId = self._courseId,
+    roundIndex = roundIndex,
+    eventId = self._events[roundIndex + 1],
+    participants = participants,
+  }
+  self._roundTokens[roundIndex + 1] = token
+  return token
+end
+
 ---@return boolean true once every round has been accepted
 function PokeathlonCourse:isComplete()
   return #self._rounds == #self._events
@@ -620,7 +650,7 @@ end
 -- participant, and the instruction count. Points and ranks derive here;
 -- a refused result changes nothing.
 ---@param eventId integer
----@param result { scores: integer[], counters: table<string, unknown>?, instructions: integer? }
+---@param result { admission: table<string, unknown>, courseId: integer, roundIndex: integer, participants: string[][], scores: integer[], counters: table<string, unknown>, instructions: integer }
 ---@return table<string, unknown>
 function PokeathlonCourse:acceptRoundResult(eventId, result)
   if self._cancelled then
@@ -637,6 +667,16 @@ function PokeathlonCourse:acceptRoundResult(eventId, result)
     fail("POKEATHLON_COURSE_INVALID", "a round result carries its source scores", {})
   end
   assert(type(result) == "table", "round results read as records")
+  -- Round admission binds the result to this course instance by the
+  -- exact token admission issued for the expected round. A token
+  -- from another run (even the same course type with the same
+  -- species teams), a replayed earlier round, or a hand-built
+  -- lookalike refuses before anything mutates.
+  if result.admission ~= self:admission() then
+    fail("POKEATHLON_COURSE_INVALID", "a round result carries this run's admission token", {
+      eventId = eventId,
+    })
+  end
   local scores = result.scores
   if type(scores) ~= "table" or #scores ~= PARTICIPANT_COUNT then
     fail("POKEATHLON_COURSE_INVALID", "a round result carries one raw score per participant", {})
@@ -645,19 +685,20 @@ function PokeathlonCourse:acceptRoundResult(eventId, result)
   local rawScores = {}
   for participant = 1, PARTICIPANT_COUNT do
     local score = scores[participant]
-    if not isInteger(score) or score < 0 or score > RECORD_SCORE_MAX then
-      fail("POKEATHLON_COURSE_INVALID", "raw scores stay inside the source record width", {
-        participant = participant,
-        score = score,
-      })
+    if not isInteger(score) or score < 0 or score > RECORD_SCORE_MAX or score == NO_RECORD_SCORE then
+      fail(
+        "POKEATHLON_COURSE_INVALID",
+        "raw scores stay inside the source record width and never carry the no-record sentinel",
+        {
+          participant = participant,
+          score = score,
+        }
+      )
     end
     rawScores[participant] = score --[[@as integer]]
   end
   local instructions = result.instructions
-  if instructions == nil then
-    instructions = 0
-  end
-  if not isInteger(instructions) or instructions < 0 then
+  if not isInteger(instructions) or instructions < 0 or instructions > COUNTER_CAP then
     fail("POKEATHLON_COURSE_INVALID", "a round result carries a whole instruction count", {})
   end
   local counters = normalizeCounters(result.counters, "round result")
@@ -730,7 +771,7 @@ end
 ---@return table<string, unknown>
 function PokeathlonCourse:result()
   if self._result ~= nil then
-    return self._result
+    return copyValue(self._result --[[@as table<string, unknown>]])
   end
   if self._cancelled then
     fail("POKEATHLON_COURSE_INVALID", "a cancelled course yields no result", {})
@@ -860,7 +901,118 @@ function PokeathlonCourse:result()
     eventPoints = eventPoints,
   }
   self._result = result
-  return result
+  return copyValue(result)
+end
+
+-- The one settlement operation for a completed course: stages the
+-- achievements candidate from the course-owned canonical completion,
+-- the wallet award, and the milestone flag writes together, then
+-- publishes all three exactly once. This course is the only
+-- authority that supplies a completion: the private canonical result
+-- never leaves the course, detached views callers hold stage nothing,
+-- and exactly one settlement ever publishes per course (a stale
+-- staging may be replaced and retried until one publishes). Publication
+-- checks every child result; flag notifications flush through the
+-- flag owner's deferred batch only after wallet, records, and the
+-- course's own consumed state are coherent, so a throwing listener
+-- cannot strand a half-published settlement or double an award.
+---@param saveOwner table<string, unknown>
+---@param mart table<string, unknown>
+---@param flags table<string, unknown>
+---@return table<string, unknown>|nil preparation
+function PokeathlonCourse:prepareSettlement(saveOwner, mart, flags)
+  if self._settled then
+    return nil
+  end
+  -- Any unconsumed preparation is replaceable: claiming the new
+  -- token below invalidates the previous one by identity (its
+  -- isCurrent reads this course's current token), so abandoning a
+  -- still-current preparation without publishing — or a stale one —
+  -- can always restage instead of locking the course forever. Only
+  -- a published settlement (settled) refuses new staging.
+  assert(
+    type(flags) == "table" and type(flags.prepareFlagWrites) == "function",
+    "settlement prevalidates its flag owner"
+  )
+  -- Computing the result fixes the canonical completion privately;
+  -- the detached view callers may hold never stages anything.
+  local canonical = self:result()
+  assert(type(canonical) == "table", "a completed course yields its result")
+  assert(self._result ~= nil, "a completed course owns its canonical result")
+  assert(type(saveOwner.prepareSettlement) == "function", "settlement stages through the achievements owner")
+  -- The achievements owner validates and retains its candidate
+  -- privately during preparation, before any sibling owner commits.
+  local savePrep = saveOwner:prepareSettlement(self._result)
+  assert(type(savePrep) == "table" and type(savePrep.publish) == "function", "achievements stage for publication")
+  local savePrepRecord = savePrep --[[@as table<string, unknown>]]
+  local flagWrites = savePrepRecord.flagWrites
+  assert(type(flagWrites) == "table", "achievements name their milestone flag writes")
+  local flagPrep = flags:prepareFlagWrites(flagWrites)
+  assert(type(flagPrep) == "table" and type(flagPrep.publish) == "function", "flag writes stage for publication")
+  local awardPrep = mart:prepareAthletePointsAward(self._result.totalPoints)
+  if awardPrep == nil then
+    return nil
+  end
+  -- One current prepared token per course, claimed only once every
+  -- child staged successfully. Replacing a stale token invalidates
+  -- the superseded preparation (its isCurrent reads this claim).
+  local awardPrepRecord = awardPrep --[[@as table<string, unknown>]]
+  local token = {} ---@type table<string, unknown>
+  local published = false
+  local function isCurrent()
+    return not published
+      and not self._settled
+      and self._settlementPrep == token
+      and savePrepRecord.isCurrent() == true
+      and awardPrepRecord.isCurrent() == true
+      and flagPrep.isCurrent() == true
+  end
+  local function abandon()
+    if self._settlementPrep == token then
+      self._settlementPrep = nil
+    end
+  end
+  local function publish()
+    if published then
+      return false
+    end
+    if not isCurrent() then
+      abandon()
+      return false
+    end
+    -- The wallet publishes first: its live-shop refusal is the one
+    -- publication-time refusal left, and it must land (checked)
+    -- before any other owner moves. Every child was validated at
+    -- preparation and rechecked current above, so the remaining
+    -- publications cannot fail.
+    if awardPrepRecord.publish() ~= true then
+      abandon()
+      return false
+    end
+    published = true
+    assert(savePrepRecord.publish() == true, "the validated achievements candidate publishes")
+    self._settled = true
+    abandon()
+    -- Flag writes apply and notify last, through the deferred batch:
+    -- wallet, records, and this course are already coherent, so a
+    -- listener failure propagates against a committed settlement and
+    -- can never re-open it or re-award.
+    flagPrep.publish()
+    return true
+  end
+  token = {
+    isCurrent = isCurrent,
+    publish = publish,
+    -- Aggregate change word: the wallet award, the achievements
+    -- candidate, or a closed milestone flag each count, so a capped
+    -- wallet never reports an unchanged settlement that moved
+    -- records and milestones.
+    changed = awardPrepRecord.changed == true or savePrepRecord.changed == true or #flagWrites > 0,
+    credited = awardPrepRecord.credited,
+    flagWrites = copyValue(flagWrites),
+  }
+  self._settlementPrep = token
+  return token
 end
 
 -- Cancels an unfinished course: no round lands afterwards and no result

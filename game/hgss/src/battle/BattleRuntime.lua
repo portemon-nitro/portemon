@@ -46,6 +46,7 @@ local EvolutionFlow = require("libs.hgss.src.mons.EvolutionFlow")
 local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentationModel")
 local BattleTrainerMessages = require("game.hgss.src.battle.BattleTrainerMessages")
 local CaptureContext = require("libs.battle.src.gen4.CaptureContext")
+local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
 local HgssBattleContent = require("game.hgss.src.battle.HgssBattleContent")
 local Executor = require("libs.battle.src.gen4.HgssSessionExecutor")
 local BattleErrors = require("libs.battle.src.errors")
@@ -270,6 +271,26 @@ local function checkRequest(request)
   assert(BattleRuntime.KINDS[launch.kind] == true, "battle launches name a known kind")
   assert(type(launch.payload) == "table", "battle launches carry their payload record")
   local payload = launch.payload --[[@as table<string, unknown>]]
+  -- The one canonical special-capture context: admitted by the owning
+  -- session (contest or safari) with its published ball counter.
+  -- Absent means an ordinary battle; present, it rides the outcome to
+  -- the committer so the receipt can be derived, never reconstructed.
+  if payload.captureContext ~= nil then
+    local context = payload.captureContext
+    assert(type(context) == "table", "battle launches carry their capture context as a record")
+    local record = context --[[@as table<string, unknown>]]
+    assert(record.mode == "contest" or record.mode == "safari", "battle capture contexts name a special mode")
+    assert(
+      type(record.sessionId) == "string" and record.sessionId ~= "",
+      "battle capture contexts name their admitted session"
+    )
+    assert(
+      type(record.ballsRemainingBefore) == "number"
+        and record.ballsRemainingBefore % 1 == 0
+        and record.ballsRemainingBefore >= 0,
+      "battle capture contexts carry the admitted ball counter"
+    )
+  end
   if launch.kind == "wild" then
     -- A wild launch names its species either as the mon catalog key or as the
     -- source's own native species number, which is what a script's literal
@@ -623,6 +644,51 @@ function BattleRuntime:_answerOwned(request)
     if self._roamerBattle == true then
       return session:withDecisionStream(request, function(stream)
         return HgssOpponentControllers.roamer(request, session:view(request.controller), stream)
+      end)
+    end
+    -- A safari launch carries its capture context beside the payload:
+    -- the foe answers through the native safari selection (flee roll
+    -- against the live run-attempt stage, else watch), never a strike.
+    -- The stage reads from the executed session snapshot and the
+    -- species marsh byte from the same catalog the session species
+    -- facts were built from; either missing fails the answer loudly
+    -- instead of inventing a flee chance.
+    local launchPayload = self._request.payload
+    local captureContext = type(launchPayload) == "table" and launchPayload.captureContext or nil
+    if type(captureContext) == "table" and captureContext.mode == "safari" then
+      local snapshot = session:capture()
+      assert(type(snapshot) == "table" and snapshot.mode == "safari", "safari foe selection reads the executed session")
+      local formatState = snapshot.formatState --[[@as table<string, unknown>]]
+      assert(type(formatState) == "table", "safari foe selection reads the live safari format state")
+      local runAttempts = formatState.safariRunAttempts
+      assert(
+        type(runAttempts) == "number" and runAttempts % 1 == 0 and runAttempts >= 0 and runAttempts <= 12,
+        "safari foe selection reads its run-attempt stage"
+      )
+      local view = session:view(request.controller)
+      local foeSpecies = nil
+      local addressed = request.actors[1] --[[@as table<string, unknown>]]
+      for _, entry in
+        ipairs(view.combatants --[[@as table<integer, table<string, unknown>>]])
+      do
+        if entry.combatant == addressed.combatant then
+          local mon = entry.mon --[[@as table<string, unknown>]]
+          foeSpecies = mon.species
+        end
+      end
+      assert(type(foeSpecies) == "string" and foeSpecies ~= "", "safari foe selection names the foe species")
+      local catalog = assert(self:_factCatalog(), "safari foe selection reads the live mon catalog")
+      local speciesByKey = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>]]
+      assert(type(speciesByKey) == "function", "safari foe selection resolves species through the mon catalog")
+      local speciesRecord = speciesByKey(catalog, foeSpecies --[[@as string]])
+      local fleeRate = speciesRecord.marshRate
+      assert(
+        type(fleeRate) == "number" and fleeRate % 1 == 0 and fleeRate >= 0 and fleeRate <= 255,
+        "safari foe selection reads the species marsh rate"
+      )
+      local facts = { runAttempts = runAttempts, fleeRate = fleeRate } --[[@as table<string, unknown>]]
+      return session:withDecisionStream(request, function(stream)
+        return HgssOpponentControllers.safariFoe(request, view, stream, facts)
       end)
     end
     return session:withDecisionStream(request, function(stream)
@@ -1232,6 +1298,11 @@ function BattleRuntime:_sessionSpeciesFacts(speciesForms)
     bucket[entry.form] = {
       baseStats = copyValue(formRecord.baseStats),
       catchRate = speciesRecord.catchRate,
+      -- The Great Marsh flee byte rides beside the catch rate so
+      -- safari foe decisions read the same catalog fact family;
+      -- records predating its publication stay absent and the
+      -- safari decision fails loudly rather than guessing.
+      marshRate = speciesRecord.marshRate,
       growthCurve = copyValue(curveByKey(source, curveKey --[[@as string]])),
       types = types,
       abilities = abilities,
@@ -1438,6 +1509,54 @@ function BattleRuntime:_buildSession()
   -- session itself is isolated again by scenario validation.
   local record = copyValue(self._scenario)
   assert(type(record) == "table", "session builds need their scenario")
+  -- A special-capture launch binds its mode into the executing
+  -- session itself: the policy's counter opens at the admitted
+  -- count, safari format state opens at its native stages, and the
+  -- player inventory names the special ball at that count so the
+  -- throw is plannable. Throws then settle against the counter
+  -- through the capture policy; ordinary bag stock is never the
+  -- authority behind a special receipt.
+  local launchPayload = self._request.payload
+  if type(launchPayload) == "table" and launchPayload.captureContext ~= nil then
+    local context = launchPayload.captureContext --[[@as table<string, unknown>]]
+    local policy = CaptureFormats.policyFor(CaptureFormats.register(), context.mode)
+    assert(type(policy.counter) == "string", "special capture modes own a ball counter")
+    assert(type(policy.specialBall) == "string", "special capture modes own their ball")
+    record.mode = policy.mode
+    record[policy.counter] = context.ballsRemainingBefore
+    local initialState = CaptureFormats.initialState(policy.mode)
+    if initialState ~= nil then
+      if type(record.formatState) ~= "table" then
+        record.formatState = {}
+      end
+      local formatState = record.formatState --[[@as table<string, unknown>]]
+      for key, value in pairs(initialState) do
+        if formatState[key] == nil then
+          formatState[key] = value
+        end
+      end
+    end
+    local playerInventoryId = nil
+    for _, participant in ipairs(record.participants or {}) do
+      if type(participant) == "table" and participant.controller == BattleRuntime.PLAYER_CONTROLLER then
+        playerInventoryId = participant.inventoryId
+        break
+      end
+    end
+    assert(type(playerInventoryId) == "string", "special capture launches name the player inventory")
+    local stocked = false
+    for _, inventory in ipairs(record.inventories or {}) do
+      if type(inventory) == "table" and inventory.id == playerInventoryId then
+        if type(inventory.quantities) ~= "table" then
+          inventory.quantities = {}
+        end
+        inventory.quantities[policy.specialBall] = context.ballsRemainingBefore
+        stocked = true
+        break
+      end
+    end
+    assert(stocked, "special capture launches stock the player inventory")
+  end
   -- The saved battle style reaches the actual player-controlled
   -- participant's context: production preparation projects it there by
   -- controller identity, never by assuming participant or side one. A
@@ -2909,8 +3028,41 @@ function BattleRuntime:_prepareCommit()
   local captures = self:_commitCaptures()
   self._stagedCaptures = captures
   local rewards = self._terminalRewards or self:_commitRewards(result)
+  local payload = self._request.payload --[[@as table<string, unknown>]]
+  local outcome = { id = self._request.id, result = result }
+  if payload.captureContext ~= nil then
+    -- The receipt counter is the executor's own settled counter,
+    -- read from the executed session snapshot and reconciled
+    -- against the admitted count minus the special throws actually
+    -- executed. The committer publishes that settled value; it
+    -- never re-derives a counter from attempt counts, and a
+    -- mismatch fails preparation before anything publishes.
+    local context = payload.captureContext --[[@as table<string, unknown>]]
+    local policy = CaptureFormats.policyFor(CaptureFormats.register(), context.mode)
+    assert(type(policy.counter) == "string", "special capture modes own a ball counter")
+    local session = assert(self._session, "special capture settlement reads the executed session")
+    local snapshot = session.capture(session) --[[@as table<string, unknown>]]
+    assert(snapshot.mode == context.mode, "the executed battle mode differs from the admitted capture context")
+    local settled = snapshot[policy.counter]
+    local before = context.ballsRemainingBefore
+    assert(
+      type(settled) == "number" and settled % 1 == 0 and settled >= 0 and settled <= before,
+      "the executed special ball counter stays inside the admitted count"
+    )
+    local specialThrows = 0
+    for _, entry in ipairs(captures) do
+      assert(entry.ball == policy.specialBall, "special captures settle only through the special ball")
+      specialThrows = specialThrows + 1
+    end
+    assert(before - settled == specialThrows, "the settled special ball counter reconciles with the executed throws")
+    outcome.captureContext = {
+      mode = context.mode,
+      sessionId = context.sessionId,
+      ballsRemaining = settled,
+    }
+  end
   local args = {
-    outcome = { id = self._request.id, result = result },
+    outcome = outcome,
     rewards = rewards,
   }
   if #updates > 0 or #captures > 0 then
@@ -2926,6 +3078,17 @@ function BattleRuntime:_prepareCommit()
     if #captures > 0 then
       args.captures = captures
     end
+  end
+  -- A safari settlement reports post-commit storage fullness from
+  -- the live party/PC owners even when the battle staged no party
+  -- write at all: the owner rides along for that read.
+  if
+    type(payload.captureContext) == "table"
+    and payload.captureContext.mode == "safari"
+    and args.partyOwner == nil
+    and self._party ~= nil
+  then
+    args.partyOwner = self._party
   end
   if self._dex ~= nil then
     -- A frozen first catch pairs its eligibility revision with the

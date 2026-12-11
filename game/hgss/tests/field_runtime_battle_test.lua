@@ -2385,6 +2385,8 @@ local function validEntry(versionId)
     mart = require("libs.hgss.src.save.MartSave").empty(),
     mailbox = require("libs.hgss.src.save.Mailbox").new():capture(),
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
+    safari = require("libs.hgss.src.save.SafariZoneSave").initial(1),
+    pokeathlon = require("libs.hgss.src.save.PokeathlonSave").initial(),
   }
   return entry
 end

@@ -48,23 +48,46 @@ end
 
 -- The contest-session save gate: a live bug-contest session owns a
 -- deliberately reduced party, so no capture may describe it as normal
--- play. The gate reads the session the runtime actually holds and asks
--- that owner whether it is still live; finished or cancelled sessions
--- capture normally again.
+-- play. The gate reads the one explicit transient owner slot the
+-- field composition binds and asks that owner whether it is live;
+-- finished or cancelled sessions capture normally again. A bound
+-- owner that does not answer the predicate is malformed composition
+-- and fails closed instead of permitting a reduced-roster capture.
 ---@param runtime table<string, unknown>
 ---@return string? busy reason naming the contest, or nil when no live session owns the field
 local function contestBusyReason(runtime)
-  for _, key in ipairs({ "bugContest", "bugContestSession", "contest" }) do
-    local session = runtime[key]
-    if session == true then
-      return "Save deferred: a bug contest session owns the field"
-    end
-    if type(session) == "table" and type(session.isActive) == "function" then
-      local ok, active = pcall(session.isActive, session)
-      if ok and active == true then
-        return "Save deferred: a bug contest session owns the field"
-      end
-    end
+  local session = runtime.bugContest
+  if session == nil then
+    return nil
+  end
+  if type(session) ~= "table" or type(session.isActive) ~= "function" then
+    return "Save deferred: a bug contest session owns the field"
+  end
+  if session:isActive() == true then
+    return "Save deferred: a bug contest session owns the field"
+  end
+  return nil
+end
+
+-- The safari-visit save gate: a live visit owns transient counters
+-- (balls, steps, visit identity) that the saved bucket deliberately
+-- does not carry, so no capture may describe a visit in progress as
+-- ordinary play. Retail entry stays deferred and headless visits
+-- end through the zone owner before a stable capture can resume;
+-- a bound owner that does not answer the predicate is malformed
+-- composition and fails closed, never a silent ordinary-play record.
+---@param runtime table<string, unknown>
+---@return string? busy reason naming the safari visit, or nil when no live visit owns the field
+local function safariBusyReason(runtime)
+  local zone = runtime.safariZone
+  if zone == nil then
+    return nil
+  end
+  if type(zone) ~= "table" or type(zone.isActive) ~= "function" then
+    return "Save deferred: a safari visit owns the field"
+  end
+  if zone:isActive() == true then
+    return "Save deferred: a safari visit owns the field"
   end
   return nil
 end
@@ -155,6 +178,10 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   local contestReason = contestBusyReason(runtime)
   if contestReason ~= nil then
     return nil, contestReason
+  end
+  local safariReason = safariBusyReason(runtime)
+  if safariReason ~= nil then
+    return nil, safariReason
   end
   local battleReason = battleBusyReason(runtime)
   if battleReason ~= nil then

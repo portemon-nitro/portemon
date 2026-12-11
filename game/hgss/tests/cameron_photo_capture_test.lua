@@ -92,4 +92,30 @@ function T.prepared_record_is_detached_from_facts_and_location()
   capture:cancel(token)
 end
 
+-- The shutter token is an opaque identity: editing its published
+-- projection (slot or record) or copying it cannot steer the capture
+-- onto an occupied slot or a fabricated record, and the genuine token
+-- still commits exactly once into the prepared hole.
+function T.edited_or_copied_token_cannot_overwrite_an_occupied_slot()
+  local album = PhotoAlbum.new()
+  local capture = PhotoCapture.new({ photoAlbum = album, photoLocations = locations() })
+  -- Occupy slot 0 through a first committed capture, leaving slot 1 the hole.
+  local first = assert(capture:prepare(0, facts()))
+  Assert.isTrue(capture:commitAtShutter(first, sample()), "the first capture commits")
+  local kept = album:get(0)
+  Assert.notNil(kept, "slot zero is occupied")
+
+  local token = assert(capture:prepare(0, facts()))
+  Assert.equal(token.slot, 1, "preparation selects the lowest empty slot")
+  local copy = { record = token.record, slot = token.slot }
+  token.slot = 0
+  token.record.leadNickname = "FORGED"
+  Assert.isNil(capture:commitAtShutter(copy, sample()), "a copied token never commits")
+  Assert.deepEqual(album:get(0), kept, "the copied token overwrites nothing")
+  Assert.isTrue(capture:commitAtShutter(token, sample()), "the genuine token commits despite projection edits")
+  Assert.equal(album:get(1).leadNickname, "LEAF", "the committed record is the owner's snapshot, not the edit")
+  Assert.deepEqual(album:get(0), kept, "the occupied slot survives the edited token")
+  Assert.isNil(capture:commitAtShutter(token, sample()), "a consumed token never commits twice")
+end
+
 return { tests = T }

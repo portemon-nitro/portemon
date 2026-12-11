@@ -119,6 +119,14 @@ local function makeService()
   return service, rows
 end
 
+local function participantSpecies(course)
+  local out = {}
+  for index, participant in ipairs(course:participants()) do
+    out[index] = participant.species
+  end
+  return out
+end
+
 local function makeTeams(baseValue)
   local bounds = {}
   for _, stat in ipairs({ "power", "stamina", "skill", "jump", "speed" }) do
@@ -141,7 +149,7 @@ local function makeTeams(baseValue)
       performance = bounds,
     }
   end
-  return teams
+  return { teams = teams }
 end
 
 ---@param service table
@@ -356,7 +364,7 @@ function T.all_courses_admit_exact_sequences_and_selected_participants()
       local member = expectedMembers[seat - 1] + courseId * 5
       Assert.deepEqual(
         speciesTripleOf(participants[seat]),
-        teams[member].species,
+        teams.teams[member].species,
         "opposing seat " .. seat .. " is the source team the draws select for course " .. courseId
       )
       seen[member] = true
@@ -386,8 +394,20 @@ function T.supreme_courses_draw_hard_teams()
   for seat, member in ipairs({ 50, 54, 53 }) do
     Assert.deepEqual(
       speciesTripleOf(participants[seat + 1]),
-      teams[member].species,
+      teams.teams[member].species,
       "a supreme course fields the hard source team in seat " .. seat
+    )
+  end
+
+  -- The hard offset adds to the course-relative pool: a supreme course
+  -- two draws its own five hard teams (60-based), not Speed's pool.
+  local courseTwo = newCourse(service, 2, { 0, 1, 2 }, zeroStream(), true)
+  local participantsTwo = participantsOf(courseTwo)
+  for seat, member in ipairs({ 60, 64, 63 }) do
+    Assert.deepEqual(
+      speciesTripleOf(participantsTwo[seat + 1]),
+      teams.teams[member].species,
+      "a supreme course two fields its own hard pool in seat " .. seat
     )
   end
 end

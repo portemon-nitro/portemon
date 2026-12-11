@@ -147,6 +147,8 @@ local function placementContext(overrides)
     surfing = false,
     elevationMatches = true,
     fits = true,
+    onSafariMap = true,
+    systemActive = true,
     trainerId = 1000,
   }
   for key, value in pairs(overrides or {}) do
@@ -205,13 +207,9 @@ function T.reorder_moves_objects_with_their_area_and_keeps_type_ages()
   bucket.unlockLevel = 1
   bucket.sets[1].ages[0] = 30
   bucket.sets[1].ages[6] = 40
+  bucket.sets[1].areas[1].objects[1] = { id = 0, x = 5, y = 0, z = 5 }
+  bucket.sets[1].areas[6].objects[1] = { id = 3, x = 10, y = 0, z = 11 }
   local zone = newZone(bucket)
-  callOk(function()
-    return zone:place(placementContext({ areaIndex = 0, x = 5, z = 5 }), 0)
-  end, "placing a shrubbery in the plains area succeeds")
-  callOk(function()
-    return zone:place(placementContext({ areaIndex = 5, x = 10, z = 11 }), 3)
-  end, "placing a tree in the forest area succeeds")
 
   expectRefused(function()
     return zone:replaceAreaOrder({ 0, 0, 5, 1, 3, 6 })
@@ -258,12 +256,29 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
   local bucket = initialBucket(0)
   bucket.unlockLevel = 1
   local zone = newZone(bucket)
+  expectRefused(function()
+    return zone:place(placementContext(), 0)
+  end, "placement without a live personal visit is refused")
+  expectRefused(function()
+    return zone:place({ areaIndex = 0, x = 5, z = 5, terrain = "land", elevationMatches = true, fits = true }, 0)
+  end, "placement without explicit safari-map facts is refused")
+  callOk(function()
+    return zone:begin(0)
+  end, "beginning a personal visit succeeds")
 
   Assert.equal(zone:placementDecision(placementContext(), 0), 0, "an empty land cell accepts a shrubbery")
   callOk(function()
     return zone:place(placementContext(), 0)
   end, "placing into an empty cell succeeds")
   Assert.equal(zone:placementDecision(placementContext(), 12), 3, "a footprint covering an occupied cell has no room")
+  Assert.equal(
+    zone:placementDecision(placementContext({ x = 20, z = 20, fits = false }), 0),
+    3,
+    "a refused geometry fit has no room even on a free rectangle"
+  )
+  expectRefused(function()
+    return zone:place(placementContext({ x = 20, z = 20, fits = false }), 0)
+  end, "placing against a refused geometry fit stores nothing")
   expectRefused(function()
     return zone:place(placementContext({ x = 5, z = 5 }), 12)
   end, "placing over an occupied cell is refused")
@@ -318,6 +333,9 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
   local fullBucket = initialBucket(0)
   fullBucket.unlockLevel = 1
   local full = newZone(fullBucket)
+  callOk(function()
+    return full:begin(0)
+  end, "beginning a personal visit on the filling zone succeeds")
   for cell = 0, 29 do
     callOk(function()
       return full:place(placementContext({ x = cell, z = 0 }), 0)
@@ -333,7 +351,7 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
   end, "a thirty-first object is refused")
 
   callOk(function()
-    return full:remove(0, 0)
+    return full:remove(0, 0, placementContext())
   end, "removing the first object succeeds")
   local afterRemoval = layoutOf(full)
   Assert.equal(#afterRemoval.objects[1], 29, "removal drops the stored count by one")
@@ -343,7 +361,7 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
     "removal shifts the remaining records toward the front"
   )
   expectRefused(function()
-    return full:remove(0, 29)
+    return full:remove(0, 29, placementContext())
   end, "removing past the stored records is refused")
 end
 
@@ -392,6 +410,83 @@ function T.capture_round_trips_and_malformed_buckets_are_rejected()
 
   Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "rejected buckets publish no live change")
   Assert.isFalse(isActive(zone), "validation alone opens no visit")
+end
+
+-- Native area replacement initializes a type absent from the current
+-- set with cleared objects, swapping preserves decorated records, and
+-- field placement/decoration runs during a personal-set visit (the
+-- retail prerequisite) while a linked visit refuses.
+function T.replace_initializes_new_types_swap_preserves_and_visit_placement_is_legal()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 1
+  bucket.sets[1].areas[6].objects[1] = { id = 3, x = 10, y = 0, z = 11 }
+  local zone = newZone(bucket)
+  callOk(function()
+    return zone:replaceAreaOrder({ 2, 7, 1, 5, 3, 6 })
+  end, "replacing in an absent area type succeeds")
+  local layout = layoutOf(zone)
+  Assert.deepEqual(layout.types, { 2, 7, 1, 5, 3, 6 }, "the initialized type takes the first position")
+  Assert.deepEqual(layout.objects[1], {}, "an initialized area starts with cleared objects")
+  Assert.deepEqual(layout.objects[6], { { id = 3, x = 10, z = 11 } }, "the untouched forest keeps its decoration")
+
+  callOk(function()
+    return zone:swapAreas(0, 5)
+  end, "swapping two positions succeeds")
+  local swapped = layoutOf(zone)
+  Assert.deepEqual(swapped.types, { 6, 7, 1, 5, 3, 2 }, "the swap exchanges whole area records")
+  Assert.deepEqual(swapped.objects[1], { { id = 3, x = 10, z = 11 } }, "the decoration travels with the swapped record")
+
+  callOk(function()
+    return zone:replaceAreaOrder({ 0, 7, 1, 5, 3, 6 })
+  end, "replacing back succeeds")
+  Assert.deepEqual(layoutOf(zone).objects[1], {}, "a re-initialized area clears its stored objects again")
+
+  callOk(function()
+    return zone:begin(0)
+  end, "beginning a personal-set visit succeeds")
+  callOk(function()
+    return zone:place(placementContext({ areaIndex = 0, x = 3, z = 3 }), 0)
+  end, "placement during a personal visit is legal once unlocked")
+  zone:noteSteps(7)
+  Assert.equal(zone:visitSteps(), 7, "the visit step counter tracks committed steps")
+  callOk(function()
+    return zone:finish()
+  end, "finishing the personal visit succeeds")
+  Assert.equal(zone:visitSteps(), 0, "finish resets the visit step counter")
+
+  callOk(function()
+    return zone:begin(1)
+  end, "beginning a linked visit succeeds")
+  expectRefused(function()
+    return zone:place(placementContext({ areaIndex = 0, x = 4, z = 4 }), 0)
+  end, "placement during a linked visit refuses")
+  expectRefused(function()
+    return zone:remove(0, 0, placementContext())
+  end, "removal during a linked visit refuses")
+  expectRefused(function()
+    return zone:remove(0, 0)
+  end, "removal without facing-cell facts refuses")
+  callOk(function()
+    return zone:finish()
+  end, "finishing the linked visit succeeds")
+end
+
+-- Area resolution validates column and row independently: a
+-- coordinate past the east edge falls back to position zero instead
+-- of linearizing into the next row's first position, and the unlock
+-- level saturates at the native cap.
+function T.area_index_validates_axes_and_unlock_level_caps()
+  local zone = newZone(initialBucket(0))
+  Assert.equal(zone:areaIndexAt(32, 32), 0, "the origin cell resolves to position zero")
+  Assert.equal(zone:areaIndexAt(64, 32), 1, "the second column resolves to position one")
+  Assert.equal(zone:areaIndexAt(32, 64), 3, "the second row resolves to position three")
+  Assert.equal(zone:areaIndexAt(127, 95), 5, "the far corner resolves to position five")
+  Assert.equal(zone:areaIndexAt(128, 32), 0, "past the east edge falls back instead of wrapping rows")
+  Assert.equal(zone:areaIndexAt(32, 96), 0, "past the south edge falls back to position zero")
+  Assert.equal(zone:areaIndexAt(31, 32), 0, "before the west edge falls back to position zero")
+  Assert.equal(zone:addUnlockLevel(1), 1, "the unlock level raises by one")
+  Assert.equal(zone:addUnlockLevel(4), 4, "the unlock level saturates at the native cap")
+  Assert.equal(zone:capture().unlockLevel, 4, "the capped unlock level persists")
 end
 
 return { tests = T }

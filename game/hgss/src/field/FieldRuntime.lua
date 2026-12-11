@@ -691,6 +691,9 @@ end
 ---@field pcApplicationHost PcApplicationHost the one script-owned PC child host
 ---@field pcTerminal table<string, unknown> source PC query and prop-effect owner
 ---@field pokeathlonSave PokeathlonSave? the persisted pokeathlon achievements owner behind the statistic and fan-count commands
+---@field pokeathlonTeams table<string, unknown>? the compiled solo opposing teams the encounter catalog publishes, consumed by course admission
+---@field safariZone SafariZone? the solo Safari zone owner behind layouts, visits and encounters
+---@field bugContest BugContest? the one transient bug-contest session owner slot, bound at admission
 ---@field displayContext DisplayContext the actual-display measurement owner (shared or runtime-owned)
 ---@field presentationDisplay DisplayMeasurement? the complete measured display rendering and menu input share
 ---@field _displayTopology ScreenTopology? the latest resize topology tracked by the default display context
@@ -1758,15 +1761,15 @@ function FieldRuntime:_composeFieldServices(boot)
     compiledEncounters
   )
   self:composeEncounters(compiledEncounters)
-  -- The solo Safari saved areas restore from the migrated or finalized
-  -- bucket beside the compiled tables; a record entering through those
-  -- paths always carries one, and the trainer seed only ever seeds the
-  -- legacy fallback for records composed before the bucket existed.
+  -- The admitted record is chosen once (loaded game, else the new-game
+  -- candidate); its current-schema safari and pokeathlon buckets are
+  -- required at this restore boundary. Initialization lives only in
+  -- the named migrations and new-game constructors, never as a silent
+  -- runtime fallback that would turn a missing bucket into empty state.
+  local admittedGame = boot.loadedGame or boot.activeGame
+  assert(admittedGame ~= nil, "field boot requires an admitted game record")
   local SafariZone = require("libs.hgss.src.field.SafariZone")
-  local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
-  local safariBucket = boot.loadedGame and boot.loadedGame.safari
-    or (boot.activeGame and boot.activeGame.safari)
-    or SafariZoneSave.initial(self.playerData.profile.trainerId)
+  local safariBucket = assert(admittedGame.safari, "the admitted game record carries its safari bucket")
   local safariData = self._encounterCatalog:safariData()
   self.safariZone = SafariZone.new({
     saved = safariBucket,
@@ -1775,9 +1778,14 @@ function FieldRuntime:_composeFieldServices(boot)
     trainerId = self.playerData.profile.trainerId,
   })
   local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
-  local pokeathlonBucket = boot.loadedGame and boot.loadedGame.pokeathlon
-    or (boot.activeGame and boot.activeGame.pokeathlon)
-  self.pokeathlonSave = PokeathlonSave.new(pokeathlonBucket)
+  local pokeathlonBucket = assert(admittedGame.pokeathlon, "the admitted game record carries its pokeathlon bucket")
+  self.pokeathlonSave = PokeathlonSave.restore(pokeathlonBucket)
+  self.pokeathlonTeams = self._encounterCatalog:pokeathlonTeams()
+  -- The one transient bug-contest owner slot: entry admission remains
+  -- deferred, so no session owns the field until composition binds a
+  -- begun session here. The save gate reads exactly this slot.
+  self.bugContest = nil
+  self.safariScriptHost = require("game.hgss.src.field.SafariScriptHost").new(self)
   self:composeTrainers(BattleDataCache.loadTrainers(boot.cacheFs))
   local martBucket = boot.loadedGame and boot.loadedGame.mart
     or assert(self.game.mart, "finalized game mart bucket is required")
@@ -3314,6 +3322,9 @@ function FieldRuntime:update(dt)
   if completed and self.incomingCalls ~= nil then
     self.incomingCalls:resetIfActive("transition")
   end
+  -- A safari balls-out warp queues its entrance script only once
+  -- the destination transition has committed (native sequencing).
+  self:_flushPendingSafariWarpScript()
   if completed and self.camera then
     -- The transition may finish on the same fixed tick that applies the
     -- destination stair/door arrival. Publish a settled camera pair with the
@@ -3382,6 +3393,67 @@ function FieldRuntime:_pumpIncomingClock()
   end
   local FieldDailyEvents = require("game.hgss.src.field.FieldDailyEvents")
   FieldDailyEvents.apply(self, sample, report)
+  -- The minute handlers run after the day handlers in source order:
+  -- a positive elapsed-minute report drives the Baoba safari-call
+  -- detection over the live stage var, play time, and pending flags.
+  if report.minuteAdvance ~= nil and report.minuteAdvance > 0 and report.backward ~= true then
+    self:_detectBaobaCalls()
+  end
+end
+
+-- GearPhoneRingManager_CheckSafariCalls over the live owners: the
+-- stage var (VAR_UNK_4057), the save's play time in whole minutes,
+-- and the pending Baoba trigger flags (slots 7-11 only) decide the
+-- next Baoba slot, which raises through the existing pending-flag
+-- owner. Only a pending Baoba trigger blocks selection, exactly
+-- like the native early return; an unrelated pending call does not.
+function FieldRuntime:_detectBaobaCalls()
+  local zone = self.safariZone
+  local calls = self.incomingCalls
+  if zone == nil or calls == nil or self.pokegearCatalog == nil or type(zone.baobaTrigger) ~= "function" then
+    return
+  end
+  local stageVar = FieldScriptSymbols.variablesByName.VAR_UNK_4057
+  assert(type(stageVar) == "number", "the Baoba stage variable resolves in the symbol catalog")
+  local pendingTriggers = {}
+  if self.pokegearState ~= nil then
+    local phone = self.pokegearState:readPhone()
+    for slot = 7, 11 do
+      if phone.triggers[self:_pokegearTriggerKey(slot)] == true then
+        pendingTriggers[slot] = true
+      end
+    end
+  end
+  local trigger = zone:baobaTrigger({
+    stage = self.eventState:getVar(stageVar),
+    nationalDex = self.dexKnowledge ~= nil and self.dexKnowledge:hasNationalDex() or false,
+    playTimeMinutes = math.floor(self.playTime:seconds() / 60),
+    pendingTriggers = pendingTriggers,
+  })
+  if trigger ~= nil then
+    calls:setTrigger(self:_pokegearTriggerKey(trigger), true)
+  end
+end
+
+-- Ends the live safari visit through its owner and routes the
+-- deferred-aging result: areas that gained encounters on exit raise
+-- the new-encounter caller trigger (slot 6) the daily dispatcher
+-- would have raised had the days not landed inside the visit.
+---@return table<string, unknown> the visit finish facts
+function FieldRuntime:finishSafariVisit()
+  local zone = assert(self.safariZone, "finishing a safari visit requires its zone owner")
+  local result = zone:finish()
+  -- The native visit exit clears the safari system flag
+  -- (ScrCmd_SafariZoneAction action one clears FLAG_SYS_SAFARI beside
+  -- the zone transition); the flag lives in the one event-state owner,
+  -- never a second safari-local flag namespace.
+  if self.eventState ~= nil then
+    self.eventState:clearFlag(FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI)
+  end
+  if result.newPokemon == true and self.incomingCalls ~= nil then
+    self.incomingCalls:setTrigger(self:_pokegearTriggerKey(6), false)
+  end
+  return result
 end
 
 -- Every semantic-input entry point below needs the same live-input guard;
@@ -5292,9 +5364,44 @@ function FieldRuntime:_trainerPayload(payload)
   }
 end
 
+-- Validates one special-capture launch context against its owning
+-- session BEFORE the battle starts: the context must name the live
+-- safari visit or bug-contest session and carry exactly the ball
+-- counter that owner currently publishes. A stale, foreign, or
+-- counter-mismatched context refuses here, never after the battle
+-- has published its irreversible effects.
+---@param context unknown capture context carried by the launch payload
+function FieldRuntime:_validateSpecialCaptureAdmission(context)
+  if context == nil then
+    return
+  end
+  assert(type(context) == "table", "special capture launches carry their context as a record")
+  local record = context --[[@as table<string, unknown>]]
+  if record.mode == "safari" then
+    local safari = assert(self.safariZone, "a safari battle launch requires its safari zone owner")
+    local admitted = safari:admitBattle()
+    assert(
+      record.sessionId == admitted.sessionId and record.ballsRemainingBefore == admitted.ballsRemainingBefore,
+      "a safari battle launch carries the live visit admission"
+    )
+  elseif record.mode == "contest" then
+    local contest = assert(self.bugContest, "a contest battle launch requires its contest session owner")
+    local admitted = contest:admitBattle()
+    assert(
+      record.sessionId == admitted.sessionId and record.ballsRemainingBefore == admitted.ballsRemainingBefore,
+      "a contest battle launch carries the live session admission"
+    )
+  else
+    error("special capture launches name a known special mode", 0)
+  end
+end
+
 ---@param args table<string, unknown>
 ---@return table<string, unknown> the owned application battle lifetime
 function FieldRuntime:startBattle(args)
+  local request = type(args) == "table" and args.request or nil
+  local payload = type(request) == "table" and request.payload or nil
+  self:_validateSpecialCaptureAdmission(type(payload) == "table" and payload.captureContext or nil)
   local battle = self.battleCoordinator:startBattle(args)
   if self.incomingCalls ~= nil then
     self.incomingCalls:resetIfActive("battle")
@@ -5312,7 +5419,7 @@ end
 ---@param launch table<string, unknown>? the active field launch, when present
 ---@param battle table<string, unknown> the matching live battle
 ---@param status table<string, unknown> terminal battle status
----@return { result: string, sourceResult: integer, nativeOutcome: integer, receipt: table<string, unknown>, successful: boolean }
+---@return { result: string, sourceResult: integer, nativeOutcome: integer, receipt: table<string, unknown>, successful: boolean, specialDecision: table<string, unknown>? }
 function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   assert(self.battleCoordinator:activeBattle() == battle, "only the owned battle can settle its field launch")
   assert(status.phase == "complete", "only a complete battle can be accepted")
@@ -5353,6 +5460,28 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   if type(settledRoamer) == "table" then
     self:_publishRoamerStatus(settledRoamer --[[@as table<string, unknown>]])
   end
+  -- A special-capture receipt routes to its admitted session owner in
+  -- this same publication step: contest candidates stay detached and
+  -- safari balls settle, exactly once per launch. The committer
+  -- already published every party/storage consequence.
+  if receipt.mode == "contest" and not (launch ~= nil and launch.specialReceiptDispatched == true) then
+    local contest = assert(self.bugContest, "a contest battle receipt requires its contest session owner")
+    local decision = contest:applyBattleReceipt(receipt)
+    if launch ~= nil then
+      launch.specialReceiptDispatched = true
+      -- The activity continuation (candidate choice, judging end)
+      -- rides the launch exactly once; the coordinator consumes it
+      -- at its publication point instead of dropping it here.
+      launch.specialDecision = decision
+    end
+  elseif receipt.mode == "safari" and not (launch ~= nil and launch.specialReceiptDispatched == true) then
+    local safari = assert(self.safariZone, "a safari battle receipt requires its safari zone owner")
+    local decision = safari:acceptBattleReceipt(receipt)
+    if launch ~= nil then
+      launch.specialReceiptDispatched = true
+      launch.specialDecision = decision
+    end
+  end
   -- The native post-wild-battle step relocates active slots standing on the
   -- player's current map, before reveal and before a new field capture is
   -- possible. A roaming battle always relocates its co-located peers; an
@@ -5366,8 +5495,102 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
     sourceResult = sourceResult,
     nativeOutcome = nativeOutcome,
     receipt = receipt,
+    specialDecision = type(launch) == "table" and launch.specialDecision or nil,
     successful = result ~= "loss" and result ~= "draw",
   }
+end
+
+-- Consumes one launch's special-capture continuation exactly once at
+-- the coordinator's publication point. A safari warp decision first
+-- starts the saved dynamic-warp transition through the field
+-- transition owner (the native balls-out miss warps to the recorded
+-- entrance and only queues std_safari_enter once the change-map
+-- completes; that script itself only finishes the visit, it does
+-- not warp), so its closing script queues from the pending warp
+-- slot _flushPendingSafariWarpScript drains once the transition
+-- commits. Return decisions queue immediately through the scheduler.
+-- A contest candidate choice stays pending in its owner for the
+-- explicit resolution path. The launch reads consumed only after
+-- every consequential handoff succeeded: an absent scheduler, an
+-- unresolvable script, or a missing dynamic destination fails
+-- explicitly and leaves the continuation retryable instead of
+-- stranding the player mid-visit.
+---@param launch table<string, unknown> the settled launch record
+---@return table<string, unknown>? the consumed continuation decision
+function FieldRuntime:consumeSpecialCaptureDecision(launch)
+  if type(launch) ~= "table" then
+    return nil
+  end
+  local decision = launch.specialDecision
+  if type(decision) ~= "table" or launch.specialDecisionConsumed == true then
+    return decision
+  end
+  -- Resolve (and thereby validate) the closing script before any
+  -- consequential step, so an unresolvable continuation fails with
+  -- the warp unstarted and stays retryable.
+  local scheduler = nil
+  local composed = nil
+  if type(decision.script) == "string" then
+    scheduler = assert(
+      self.scripts ~= nil and self.scripts.scheduler or nil,
+      "a special-capture continuation requires the script scheduler"
+    )
+    composed = scheduler:resolveComposition(decision.script)
+    assert(composed ~= nil, "the special-capture continuation script resolves: " .. decision.script)
+  end
+  if decision.kind == "warp" then
+    local travel = assert(self.fieldTravel, "the safari balls-out warp requires the travel owner")
+    local dynamicWarp = travel:dynamicWarp()
+    assert(dynamicWarp ~= nil, "the safari balls-out warp requires an established dynamic warp destination")
+    local session = assert(self.session, "the safari balls-out warp requires the live field session")
+    local transition = assert(session.transition, "the safari balls-out warp requires the field transition owner")
+    local sourceMap = assert(session.currentMap, "the safari balls-out warp requires the live source map")
+    transition:start(sourceMap, {
+      warp = {
+        index = 0,
+        destinationMapId = sourceMap.mapId,
+        destinationWarpId = WarpSystem.DYNAMIC_WARP_SENTINEL,
+      },
+    }, dynamicWarp.direction)
+    -- The entrance script queues only after the destination commits
+    -- (native sequencing); the pending slot below is the continuation
+    -- handoff the update loop flushes at transition idle.
+    self._pendingSafariWarpScript = composed
+    launch.specialDecisionConsumed = true
+    return decision
+  end
+  if composed ~= nil then
+    assert(scheduler ~= nil, "a special-capture continuation requires the script scheduler")
+    scheduler:createBackground(composed, nil, self.session ~= nil and self.session.tick or 0)
+  end
+  launch.specialDecisionConsumed = true
+  return decision
+end
+
+-- Queues the deferred entrance script once its warp transition has
+-- committed (idle phase): the native task sequences ChangeMap
+-- completion before std_safari_enter, so the closing script never
+-- runs against the departing safari map. No pending script, or a
+-- still-running transition, is a no-op; the queue happens exactly
+-- once because the pending slot clears on success.
+---@return boolean flushed true when the pending script queued this call
+function FieldRuntime:_flushPendingSafariWarpScript()
+  local composed = self._pendingSafariWarpScript
+  if composed == nil then
+    return false
+  end
+  local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+  local transition = self.session ~= nil and self.session.transition or self.transition
+  if transition ~= nil and transition.phase ~= FieldTransition.PHASES.idle then
+    return false
+  end
+  local scheduler = assert(
+    self.scripts ~= nil and self.scripts.scheduler or nil,
+    "a special-capture continuation requires the script scheduler"
+  )
+  scheduler:createBackground(composed, nil, self.session ~= nil and self.session.tick or 0)
+  self._pendingSafariWarpScript = nil
+  return true
 end
 
 function FieldRuntime:updateBattle()
@@ -5389,6 +5612,33 @@ end
 ---@param spec table<string, unknown>
 ---@return string launch identity
 function FieldRuntime:launchBattle(spec)
+  local details = type(spec) == "table" and spec.details or nil
+  -- A wild launch inside a live safari visit (the fishing-bite and
+  -- scripted-encounter lanes) admits through the visit owner here,
+  -- so the executed battle always carries the safari context;
+  -- launches that already carry one validate against the owner.
+  if
+    type(spec) == "table"
+    and spec.kind == "wild"
+    and type(details) == "table"
+    and details.captureContext == nil
+    and self.safariZone ~= nil
+    and self.safariZone:isActive()
+  then
+    local admitted = {}
+    for key, value in pairs(details) do
+      admitted[key] = value
+    end
+    admitted.captureContext = self.safariZone:admitBattle()
+    local staged = {}
+    for key, value in pairs(spec) do
+      staged[key] = value
+    end
+    staged.details = admitted
+    spec = staged
+    details = admitted
+  end
+  self:_validateSpecialCaptureAdmission(type(details) == "table" and details.captureContext or nil)
   return self.battleCoordinator:launchBattle(spec)
 end
 
@@ -5700,7 +5950,7 @@ function FieldRuntime:attemptEncounter(context)
         environment[key] = value
       end
       environment.timeOfDay = context.timeOfDay
-      environment.fished = context.method == "fish"
+      environment.fished = context.method == "fish" or context.movement == "fish"
       admitted.environment = environment
     end
   end
@@ -6015,6 +6265,12 @@ function FieldRuntime:_consumeCommittedStep()
   end
   local map = session.currentMap --[[@as table<string, unknown>]]
   local method = self:_stepEncounterMethod(map, self.player)
+  -- The native visit step counter advances on every committed step
+  -- inside a live visit, ahead of the repel wear-off claim below:
+  -- the visit counts the step even when the repel scene claims it.
+  if self.safariZone ~= nil and self.safariZone:isActive() then
+    self.safariZone:noteSteps(1)
+  end
   -- One repel tick per committed step that reaches method resolution,
   -- matching the native per-step update: the encounter check below reads
   -- the post-decrement counter. The step that spends the last repel step
@@ -6047,8 +6303,11 @@ function FieldRuntime:_consumeCommittedStep()
   )
   -- Maps without an encounter bank never roll: the native step check
   -- sits behind the map-level wild-encounter gate, so the ENCDATA_NA
-  -- sentinel counts grace without consulting any table.
-  if memberId == 255 then
+  -- sentinel counts grace without consulting any table. A live
+  -- safari visit is the exception: its slots come from the visit's
+  -- active area, never from a map encounter bank.
+  local safariActive = self.safariZone ~= nil and self.safariZone:isActive()
+  if memberId == 255 and not safariActive then
     self._encounters:noteStep()
     return
   end
@@ -6078,10 +6337,26 @@ function FieldRuntime:_consumeCommittedStep()
     followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
     roamerMapId = rawMapId,
   }
+  -- Inside a live safari visit the attempt reads the visit's own
+  -- slots for the area cell the player stands in and the source
+  -- time band; ordinary map tables, radio, swarm, and Alph facts
+  -- never reach a safari roll.
+  local attemptMethod = method
+  if safariActive then
+    modifiers.safari = {
+      slots = self.safariZone:encounterSlots(
+        self.safariZone:areaIndexAt(self.player.fieldX, self.player.fieldZ),
+        method == "surf" and "surf" or "land",
+        self:_encounterTimeOfDay()
+      ),
+      tileMethod = method,
+    }
+    attemptMethod = "safari"
+  end
   local result = self:attemptEncounter({
     eventId = session.tick,
     mapId = memberId,
-    method = method,
+    method = attemptMethod,
     movement = "step",
     modifiers = modifiers,
     lead = leadFacts.lead,
@@ -6257,25 +6532,42 @@ function FieldRuntime:attemptFishingEncounter(rodKey)
   local map = session.currentMap --[[@as table<string, unknown>]]
   local memberId = (map.fieldData --[[@as table<string, unknown>]]).wildEncounterMemberId
   assert(type(memberId) == "number" and memberId % 1 == 0, "fishing resolves its map's table member")
-  if memberId == 255 then
+  local safariActive = self.safariZone ~= nil and self.safariZone:isActive()
+  if memberId == 255 and not safariActive then
     return nil
   end
   local leadFacts = self:_encounterLeadFacts()
+  local modifiers = {
+    rod = rodKey,
+    radio = "none",
+    repel = false,
+    swarm = self:_stepSwarmActive(),
+    leadAbility = leadFacts.leadAbility,
+    leadNature = leadFacts.leadNature,
+    leadGender = leadFacts.leadGender,
+    followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
+  }
+  local method = "fish"
+  if safariActive then
+    -- A safari bite reads the rod method's slots from the visit's
+    -- active area, exactly like the native fishing generation.
+    local safariMethod = rodKey == "good_rod" and "goodRod" or rodKey == "super_rod" and "superRod" or "oldRod"
+    modifiers.safari = {
+      slots = self.safariZone:encounterSlots(
+        self.safariZone:areaIndexAt(self.player.fieldX, self.player.fieldZ),
+        safariMethod,
+        self:_encounterTimeOfDay()
+      ),
+      tileMethod = "fish",
+    }
+    method = "safari"
+  end
   return self:attemptEncounter({
     eventId = session.tick,
     mapId = memberId,
-    method = "fish",
+    method = method,
     movement = "fish",
-    modifiers = {
-      rod = rodKey,
-      radio = "none",
-      repel = false,
-      swarm = self:_stepSwarmActive(),
-      leadAbility = leadFacts.leadAbility,
-      leadNature = leadFacts.leadNature,
-      leadGender = leadFacts.leadGender,
-      followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
-    },
+    modifiers = modifiers,
     lead = leadFacts.lead,
     firstAlive = leadFacts.firstAlive,
     environment = { weather = self:_encounterWeather(map) },
@@ -6312,6 +6604,12 @@ end
 ---@param roamerKey string? the standing roaming record a roamer launch borrowed
 function FieldRuntime:_admitStepEncounter(encounter, method, roamerKey)
   local details = self:wildLaunchDetails(encounter)
+  -- A step encounter inside a live safari visit launches as a
+  -- safari-mode battle admitted by the visit owner before anything
+  -- irreversible happens.
+  if self.safariZone ~= nil and self.safariZone:isActive() then
+    details.captureContext = self.safariZone:admitBattle()
+  end
   local launchId = self.battleCoordinator:nextLaunchIdentity("wild")
   local request = { id = launchId, kind = "wild", payload = details }
   if roamerKey ~= nil then
@@ -7992,7 +8290,9 @@ function FieldRuntime:_releaseAll()
   self.bankHost, self.savingsBox = nil, nil
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
   self.safariZone = nil
+  self.safariScriptHost = nil
   self.pokeathlonSave = nil
+  self.pokeathlonTeams = nil
   self.hallOfFame = nil
   self.fieldPoison, self.poisonEffect, self.poisonCure = nil, nil, nil
   self.fieldFriendship = nil

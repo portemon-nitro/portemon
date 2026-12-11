@@ -555,6 +555,28 @@ end
 
 -- The source bank commands name their mode (deposit/withdraw, bank/wallet) as
 -- a raw halfword, and the balance query compares a u32 word.
+-- The safari zone action bytes: enter/exit and the local set
+-- selector are source bytes with exactly two legal values each.
+---@param context table<string, unknown>
+---@param step table<string, unknown>
+---@param path string
+---@param name string
+local function checkSafariActionStep(context, step, path, name)
+  local function checkByte(value, field)
+    if type(value) ~= "number" or value % 1 ~= 0 or (value ~= 0 and value ~= 1) then
+      fail(
+        context,
+        ScriptErrors.SCRIPT_SCHEMA_INVALID,
+        fieldPath(path, field),
+        "expected a source safari byte",
+        { field = field, op = name }
+      )
+    end
+  end
+  checkByte(step.action, "action")
+  checkByte(step.areaSet, "areaSet")
+end
+
 local function checkBankStep(context, step, path, name)
   local function checkMode(value, field)
     if type(value) ~= "number" or value % 1 ~= 0 or (value ~= 0 and value ~= 1) then
@@ -740,6 +762,8 @@ local function checkStep(context, step, path)
     checkCoinStep(context, step, path, name)
   elseif name == "bank_transaction" or name == "bank_overflow_check" or name == "bank_balance_check" then
     checkBankStep(context, step, path, name)
+  elseif name == "safari_zone_action" then
+    checkSafariActionStep(context, step, path, name)
   elseif name == "buffer_ribbon_name" or name == "buffer_stat_name" or name == "buffer_type_name" then
     checkBufferSlot(context, step, path, name)
   elseif name == "kenya_check" then

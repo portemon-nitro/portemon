@@ -6,6 +6,7 @@
 -- suites; this file pins the refusal edges only.
 
 local Assert = require("tests.support.Assert")
+local HgssBattleCommitter = require("libs.hgss.src.battle.HgssBattleCommitter")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -110,19 +111,22 @@ local function contestDraws()
   return values
 end
 
-local function receiptFor(launchId, caughtMon, leadMon, remaining, mode)
-  local candidates = {}
-  if caughtMon ~= nil then
-    candidates[1] = { captureId = launchId, mon = caughtMon }
-  end
-  return {
-    outcomeId = launchId,
-    result = caughtMon ~= nil and "capture" or "win",
-    mode = mode or "contest",
-    candidates = candidates,
-    leadMon = leadMon,
-    sportBallsRemaining = remaining,
-  }
+-- Builds a genuine contest receipt through the real committer: the
+-- used-lead party update publishes there, one capture attempt spends
+-- one ball, and the session consumes the committed receipt as-is.
+local function receiptFor(service, sessionId, launchId, caughtMon, leadMon, remaining, resultKind, modeOverride)
+  local mode = modeOverride or "contest"
+  local prepared = HgssBattleCommitter.prepare({
+    outcome = {
+      id = launchId,
+      result = resultKind or (caughtMon ~= nil and "capture" or "win"),
+      captureContext = { mode = mode, sessionId = sessionId, ballsRemaining = remaining },
+    },
+    partyOwner = service,
+    partyUpdates = { { slot = 0, mon = leadMon } },
+    captures = { { captureId = launchId, success = caughtMon ~= nil and mode == "contest", mon = caughtMon } },
+  })
+  return HgssBattleCommitter.commit(prepared)
 end
 
 -- Receipts for another session or another mode refuse before any ball is
@@ -136,15 +140,15 @@ function T.receipts_for_another_session_or_mode_spend_nothing()
   local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
 
   Assert.throws(function()
-    return session:applyBattleReceipt("another-session", "guard-1", receiptFor("guard-1", caught, lead, 19))
+    return session:applyBattleReceipt(receiptFor(service, "another-session", "guard-1", caught, lead, 19))
   end, "a receipt naming another session is refused")
   Assert.equal(session:sportBalls(), 20, "the refused receipt spends no ball")
   Assert.throws(function()
-    return session:applyBattleReceipt(sessionId, "guard-1", receiptFor("guard-1", caught, lead, 19, "wild"))
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "guard-1", caught, lead, 19, "win", "safari"))
   end, "a receipt in an ordinary capture mode is refused")
   Assert.equal(session:sportBalls(), 20, "the mode refusal spends no ball")
 
-  local applied = session:applyBattleReceipt(sessionId, "guard-1", receiptFor("guard-1", caught, lead, 19))
+  local applied = session:applyBattleReceipt(receiptFor(service, sessionId, "guard-1", caught, lead, 19))
   Assert.equal(applied.kind, "candidate_choice", "the genuine receipt still lands after the refusals")
   Assert.equal(session:sportBalls(), 19, "the genuine receipt spends its one ball")
 end
@@ -157,7 +161,7 @@ function T.pending_choice_blocks_judging_and_finishing_until_resolved()
   local begun = session:begin(service:partyRevision(), service:boxRevision())
   local lead = service:partyMon(0)
   local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
-  local applied = session:applyBattleReceipt(begun.sessionId, "pending-1", receiptFor("pending-1", caught, lead, 19))
+  local applied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "pending-1", caught, lead, 19))
   Assert.throws(function()
     return session:judge()
   end, "judging waits for the candidate choice")
@@ -201,14 +205,7 @@ function T.committer_candidate_receipts_yield_the_candidate_choice()
   local begun = session:begin(service:partyRevision(), service:boxRevision())
   local lead = service:partyMon(0)
   local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
-  local applied = session:applyBattleReceipt(begun.sessionId, "committer-1", {
-    outcomeId = "committer-1",
-    result = "capture",
-    mode = "contest",
-    candidates = { { captureId = "committer-1", mon = caught } },
-    leadMon = lead,
-    sportBallsRemaining = 19,
-  })
+  local applied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "committer-1", caught, lead, 19))
   Assert.equal(applied.kind, "candidate_choice")
   Assert.deepEqual(applied.new, caught, "the committer candidate is held detached for the choice")
   Assert.equal(session:sportBalls(), 19)

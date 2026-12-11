@@ -278,6 +278,7 @@ local function assertSpecies(key, species, context)
     eggCycles = true,
     eggGroups = true,
     catchRate = true,
+    marshRate = true,
     baseExpYield = true,
     evYield = true,
     heldItems = true,
@@ -295,6 +296,7 @@ local function assertSpecies(key, species, context)
   checkInt(species.genderRatio, 0, 255, context, "species " .. key .. " genderRatio")
   checkInt(species.eggCycles, 0, 255, context, "species " .. key .. " eggCycles")
   checkInt(species.catchRate, 0, 255, context, "species " .. key .. " catchRate")
+  checkInt(species.marshRate, 0, 255, context, "species " .. key .. " marshRate")
   checkFiniteInt(species.baseExpYield, 0, context, "species " .. key .. " baseExpYield")
   if not Validate.isArray(species.eggGroups) or #species.eggGroups ~= 2 then
     fail("species " .. key .. " must carry two egg groups", context)
@@ -498,8 +500,8 @@ function ResolvedMonSchema.assertCatalog(catalog)
     abilities = true,
     growthCurves = true,
   }, context, true)
-  if catalog.schema ~= "g4-mon-catalog-v7" then
-    fail("catalog schema must be g4-mon-catalog-v7", context)
+  if catalog.schema ~= "g4-mon-catalog-v8" then
+    fail("catalog schema must be g4-mon-catalog-v8", context)
   end
   if type(catalog.version) ~= "table" then
     fail("catalog version must be a record", context)

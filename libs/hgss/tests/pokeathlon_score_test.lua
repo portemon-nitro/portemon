@@ -93,6 +93,14 @@ end
 
 local SPECIES_POOL = { "CHIKORITA", "TOTODILE", "EEVEE", "PICHU", "SHEDINJA" }
 
+local function participantSpecies(course)
+  local out = {}
+  for index, participant in ipairs(course:participants()) do
+    out[index] = participant.species
+  end
+  return out
+end
+
 local function makeTeams(baseValue)
   local teams = {}
   for member = 0, 99 do
@@ -112,7 +120,7 @@ local function makeTeams(baseValue)
       performance = bounds,
     }
   end
-  return teams
+  return { teams = teams }
 end
 
 local function newCourse(service, courseId, npcBase)
@@ -153,7 +161,9 @@ end
 
 local function submit(course, eventId, scores, counters, instructions)
   return callOk(function()
+    local admission = course:admission()
     return course:acceptRoundResult(eventId, {
+      admission = admission,
       scores = scores,
       counters = counters or zeroCounters(),
       instructions = instructions or 0,
@@ -328,9 +338,9 @@ function T.goal_roll_ties_share_the_lower_rank_points()
 end
 
 -- With identical raw scores and no counter facts beyond zeroes, every mon
--- earns the no-miss and points-leader awards, and only the base
--- performance separates the teams: the fixture party bases sum to 45
--- points of challenge deductions against the opposing bases at 75.
+-- earns the no-miss and points-leader awards. Every fixture form carries
+-- base three in all five stats, so every team's challenge bonus is
+-- 75 - 3 mons * 5 stats * (3 + 1) = 15, and all totals tie.
 function T.course_total_adds_challenge_bonus_and_ceremony_awards()
   local service = makeService()
   local result = completeCourse(service, 0, {
@@ -339,14 +349,17 @@ function T.course_total_adds_challenge_bonus_and_ceremony_awards()
     [6] = { 10, 10, 10, 10 },
   }, 5)
   -- Event points per team: hurdle cap 200, pennant 30, relay 0.
+  Assert.equal(
+    fieldOf(result, { "challengeBonus", "bonus" }),
+    15,
+    "the player challenge bonus follows the summed bases"
+  )
   Assert.equal(playerTotalOf(result), 335, "the player total is event points plus challenge bonus plus ceremony awards")
-  Assert.equal(playerRankOf(result), 0, "the higher challenge bonus puts the player first on identical event scores")
-  Assert.isTrue(playerWonOf(result), "the higher total wins the course")
   local totals = teamTotalsOf(result)
   if totals ~= nil then
-    Assert.equal(totals[2], 320, "a stronger-base opposing team earns no challenge bonus")
-    Assert.equal(totals[3], 320, "every stronger-base opposing team totals alike")
-    Assert.equal(totals[4], 320, "every stronger-base opposing team totals alike")
+    Assert.equal(totals[2], 335, "an opposing team with the same bases totals alike")
+    Assert.equal(totals[3], 335, "every equal-base opposing team totals alike")
+    Assert.equal(totals[4], 335, "every equal-base opposing team totals alike")
   end
 end
 
@@ -367,6 +380,96 @@ function T.a_tied_course_has_exactly_one_winner()
       Assert.equal(totals[seat], 335, "every tied team keeps the same total")
     end
   end
+end
+
+-- Round admission binds the result to this exact course instance:
+-- a token from another run of the same course type with the same
+-- species teams, a hand-built lookalike, the no-record sentinel, a
+-- missing counter field, and an out-of-order round all refuse
+-- without mutation, while a legitimate all-zero counter matrix is
+-- accepted exactly once.
+function T.round_admission_rejects_foreign_and_incomplete_results()
+  local service = makeService()
+  local course = newCourse(service, 0, 5)
+  -- A second run of the same course type over the same party and the
+  -- same NPC stream freezes identical species teams; only its
+  -- identity differs.
+  local foreignCourse = newCourse(service, 0, 5)
+  local foreignAdmission = foreignCourse:admission()
+  local admission = course:admission()
+  local function attempt(mutated)
+    local result = {
+      admission = admission,
+      scores = { 10, 10, 10, 10 },
+      counters = zeroCounters(),
+      instructions = 0,
+    }
+    mutated(result)
+    return course:acceptRoundResult(0, result)
+  end
+  expectRefused(function()
+    return attempt(function(result)
+      result.admission = foreignAdmission
+    end)
+  end, "a previous run's token is refused even with identical teams")
+  expectRefused(function()
+    return attempt(function(result)
+      result.admission = {
+        runId = admission.runId,
+        courseId = admission.courseId,
+        roundIndex = admission.roundIndex,
+        eventId = admission.eventId,
+        participants = admission.participants,
+      }
+    end)
+  end, "a hand-built lookalike token is refused")
+  expectRefused(function()
+    return attempt(function(result)
+      result.scores = { 0xFFFF, 10, 10, 10 }
+    end)
+  end, "the no-record sentinel is refused as a raw score")
+  expectRefused(function()
+    return attempt(function(result)
+      result.counters[1][1].jumps = nil
+    end)
+  end, "a missing counter fact is refused")
+  expectRefused(function()
+    return attempt(function(result)
+      result.admission = foreignCourse:admission()
+      result.scores = { 10, 10, 10, 10 }
+      -- A later round's token presented for the opening round.
+      foreignCourse:acceptRoundResult(0, {
+        admission = foreignAdmission,
+        scores = { 10, 10, 10, 10 },
+        counters = zeroCounters(),
+        instructions = 0,
+      })
+      result.admission = foreignCourse:admission()
+    end)
+  end, "an out-of-order round token is refused")
+  expectRefused(function()
+    return attempt(function(result)
+      result.instructions = nil
+    end)
+  end, "a missing instruction count is refused")
+  -- The genuine all-zero matrix lands exactly once.
+  submit(course, 0, { 10, 10, 10, 10 })
+  expectRefused(function()
+    return attempt(function() end)
+  end, "the same round cannot land twice")
+  -- Cancelling a run spends its remaining tokens: a restarted course
+  -- never accepts the cancelled run's next-round token.
+  local restarted = newCourse(service, 0, 5)
+  local cancelledAdmission = course:admission()
+  course:cancel()
+  expectRefused(function()
+    return restarted:acceptRoundResult(0, {
+      admission = cancelledAdmission,
+      scores = { 10, 10, 10, 10 },
+      counters = zeroCounters(),
+      instructions = 0,
+    })
+  end, "a cancelled run's token spends nothing in the restarted course")
 end
 
 -- Rounds arrive once and in course order. Duplicates, a later round first,

@@ -8,6 +8,7 @@
 ---@field _photoAlbum table<string, unknown>
 ---@field _photoLocations table<integer, table<string, unknown>>
 ---@field _activeToken table<string, unknown>?
+---@field _active { slot: integer, revision: integer, record: table<string, unknown> }?
 local PhotoCapture = {}
 PhotoCapture.__index = PhotoCapture
 
@@ -52,6 +53,7 @@ function PhotoCapture.new(options)
     _photoAlbum = album,
     _photoLocations = options.photoLocations,
     _activeToken = nil,
+    _active = nil,
   }, PhotoCapture)
 end
 
@@ -121,14 +123,20 @@ function PhotoCapture:prepare(photoId, facts)
     record.subjectSprite = location.subjectSprite
   end
 
+  -- The token is an opaque identity carrying only a detached read
+  -- projection. The authoritative slot, revision and snapshot stay in
+  -- this owner, so editing or copying the projection can never steer
+  -- the shutter onto an occupied slot or a fabricated record.
   local token = {
-    record = record,
+    record = copyValue(record),
     slot = slot,
-    _owner = self,
-    _revision = self._photoAlbum:revision(),
-    _state = "prepared",
   }
   self._activeToken = token
+  self._active = {
+    slot = slot,
+    revision = self._photoAlbum:revision(),
+    record = record,
+  }
   return token
 end
 
@@ -138,35 +146,40 @@ end
 -- shutter writes nothing; a token consumed by the shutter stays saved
 -- even if cancelled afterwards.
 function PhotoCapture:commitAtShutter(token, clockSample)
-  if type(token) ~= "table" or token._owner ~= self or token._state ~= "prepared" then
+  if token == nil or token ~= self._activeToken or self._active == nil then
     return nil, "invalid_token"
   end
+  local active = self._active
+  assert(type(active) == "table", "the active capture reads as a record")
   local function retire(reason)
-    token._state = "retired"
-    if self._activeToken == token then
-      self._activeToken = nil
-    end
+    self._activeToken = nil
+    self._active = nil
     return nil, reason
   end
-  if self._photoAlbum:revision() ~= token._revision then
+  if self._photoAlbum:revision() ~= active.revision then
+    return retire("stale")
+  end
+  -- The chosen slot must still be the lowest empty slot at this
+  -- revision: an intervening write that kept the revision coherent
+  -- (for example filling the hole through this same owner shape)
+  -- refuses rather than overwriting.
+  if lowestEmptySlot(self._photoAlbum) ~= active.slot or self._photoAlbum:get(active.slot) ~= nil then
     return retire("stale")
   end
   assert(type(clockSample) == "table", "the shutter resamples the authoritative clock")
-  local record = copyValue(token.record)
+  local record = copyValue(active.record)
   record.date = copyValue(clockSample.date)
   record.hour = clockSample.hour
   record.minute = clockSample.minute
-  local preparation = self._photoAlbum:prepareChanges(token._revision, { { slot = token.slot, value = record } })
+  local preparation = self._photoAlbum:prepareChanges(active.revision, { { slot = active.slot, value = record } })
   if preparation == nil then
     return retire("stale")
   end
   if not preparation:isCurrent() then
     return retire("stale")
   end
-  token._state = "committed"
-  if self._activeToken == token then
-    self._activeToken = nil
-  end
+  self._activeToken = nil
+  self._active = nil
   preparation.publish()
   return true
 end
@@ -174,13 +187,11 @@ end
 -- Retires an uncommitted token; cancelling after the shutter never
 -- rolls back the saved record.
 function PhotoCapture:cancel(token)
-  if type(token) ~= "table" or token._owner ~= self or token._state ~= "prepared" then
+  if token == nil or token ~= self._activeToken then
     return
   end
-  token._state = "cancelled"
-  if self._activeToken == token then
-    self._activeToken = nil
-  end
+  self._activeToken = nil
+  self._active = nil
 end
 
 return PhotoCapture

@@ -738,6 +738,56 @@ local function assertSafariRecord(record)
   return true
 end
 
+-- The compiled solo Pokeathlon opposing teams published beside the
+-- member tables: one hundred members keyed by their zero-based pool
+-- index, each three species keys at form zero with the trainer name
+-- and message references the course reads.
+---@param record unknown candidate pokeathlon team record under validation
+local function assertPokeathlonTeams(record)
+  local context = {}
+  checkRecord(record, { teams = true }, context, "BATTLE_DATA_INVALID", "pokeathlon teams")
+  local teams = (record --[[@as table<string, unknown>]]).teams
+  if type(teams) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "pokeathlon teams require their member table", context)
+  end
+  assert(type(teams) == "table")
+  local count = 0
+  for memberId, team in pairs(teams) do
+    count = count + 1
+    local field = "pokeathlon team " .. tostring(memberId)
+    if type(memberId) ~= "number" or memberId % 1 ~= 0 or memberId < 0 or memberId > 99 then
+      fail("BATTLE_DATA_INVALID", field .. " key must be a zero-based pool index", context)
+    end
+    if type(team) ~= "table" then
+      fail("BATTLE_DATA_INVALID", field .. " is required", context)
+    end
+    assert(type(team) == "table")
+    checkRecord(
+      team,
+      { species = true, form = true, nameId = true, msgId = true },
+      context,
+      "BATTLE_DATA_INVALID",
+      field
+    )
+    if team.form ~= 0 then
+      fail("BATTLE_DATA_INVALID", field .. " fields form zero", context)
+    end
+    checkInt(team.nameId, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".nameId")
+    checkInt(team.msgId, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".msgId")
+    local species = team.species
+    if type(species) ~= "table" or #species ~= 3 then
+      fail("BATTLE_DATA_INVALID", field .. " names three species", context)
+    end
+    assert(type(species) == "table")
+    for seat = 1, 3 do
+      checkNonEmptyString(species[seat], context, "BATTLE_DATA_INVALID", field .. " species " .. seat)
+    end
+  end
+  if count ~= 100 then
+    fail("BATTLE_DATA_INVALID", "pokeathlon teams hold one hundred members", context)
+  end
+end
+
 -- Projected encounter catalog: one version plus every map member table keyed
 -- by its native member identity with ordered per-method slots.
 function BattleDataSchema.assertEncounterCatalog(compiled)
@@ -749,6 +799,7 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
     roamers = true,
     bugContest = true,
     safari = true,
+    pokeathlonTeams = true,
   }, context, "BATTLE_DATA_INVALID", "encounter catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "encounter catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "encounter catalog version")
@@ -768,6 +819,32 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
   end
   if compiled.safari ~= nil then
     assertSafariRecord(compiled.safari)
+  end
+  if compiled.pokeathlonTeams ~= nil then
+    assertPokeathlonTeams(compiled.pokeathlonTeams)
+  end
+  return true
+end
+
+-- The published-artifact completeness attestation: the current
+-- encounter schema carries the bug-contest tables, the solo Safari
+-- tables, and the Pokeathlon opposing teams beside the member
+-- tables, so a catalog missing any of them is not the current
+-- published shape. Intermediate compiler shapes (member tables
+-- before the activity producers attach) keep validating through
+-- assertEncounterCatalog above; only final attestation and cache
+-- readiness require completeness here.
+function BattleDataSchema.assertEncounterCatalogComplete(compiled)
+  BattleDataSchema.assertEncounterCatalog(compiled)
+  local context = {}
+  if compiled.bugContest == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its bug-contest tables", context)
+  end
+  if compiled.safari == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its safari tables", context)
+  end
+  if compiled.pokeathlonTeams == nil then
+    fail("BATTLE_DATA_INVALID", "encounter catalog requires its pokeathlon teams", context)
   end
   return true
 end

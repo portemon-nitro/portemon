@@ -181,39 +181,36 @@ local function makeService(partySize)
   return service, factory
 end
 
--- Runs one real safari capture through the shared committer and returns
--- its receipt, annotated with the visit identity and the counter the
--- battle published, exactly as the field composition hands it over.
+-- Runs one real safari battle through the shared committer with the
+-- canonical capture context the zone admitted at launch. The receipt
+-- is consumed exactly as committed: the mode, session identity and
+-- ball counter all derive inside the committer from the staged
+-- capture attempts, never from test-side decoration.
 ---@param service table party owner
 ---@param factory table mon factory
 ---@param launchId string
 ---@param visitId unknown
----@param ballsRemaining integer
+---@param ballsRemaining integer the counter after this battle's one throw
+---@param caughtMon table? nil for a throw that caught nothing
+---@param resultWord string?
 ---@return table receipt
-local function caughtReceipt(service, factory, launchId, visitId, ballsRemaining)
-  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
+local function safariReceipt(service, launchId, visitId, ballsRemaining, caughtMon, resultWord)
+  local captures = { { captureId = launchId, success = caughtMon ~= nil, mon = caughtMon } }
   local prepared = HgssBattleCommitter.prepare({
-    outcome = { id = launchId, result = "capture", mode = "safari" },
-    mode = "safari",
+    outcome = {
+      id = launchId,
+      result = resultWord or (caughtMon ~= nil and "capture" or "win"),
+      captureContext = { mode = "safari", sessionId = visitId, ballsRemaining = ballsRemaining },
+    },
     partyOwner = service,
-    partyUpdates = {},
-    captures = { { captureId = launchId, success = true, mon = caught } },
+    captures = captures,
   })
-  local receipt = HgssBattleCommitter.commit(prepared)
-  receipt.visitId = visitId
-  receipt.mode = "safari"
-  receipt.safariBallsRemaining = ballsRemaining
-  return receipt, caught
+  return HgssBattleCommitter.commit(prepared)
 end
 
-local function forgedReceipt(visitId, launchId, ballsRemaining)
-  return {
-    outcomeId = launchId,
-    visitId = visitId,
-    mode = "safari",
-    placements = {},
-    safariBallsRemaining = ballsRemaining,
-  }
+local function caughtReceipt(service, factory, launchId, visitId, ballsRemaining)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
+  return safariReceipt(service, launchId, visitId, ballsRemaining, caught), caught
 end
 
 -- A catch on the final ball commits to the party through the shared
@@ -272,7 +269,7 @@ function T.nonfinal_catch_and_flee_return_without_termination()
   Assert.equal(service:partyCount(), 2, "the mid-visit catch is stored")
 
   local fled = callOk(function()
-    return zone:acceptBattleReceipt(forgedReceipt(visitId, "safari-launch-fled", 28))
+    return zone:acceptBattleReceipt(safariReceipt(service, "safari-launch-fled", visitId, 28, nil, "flee"))
   end, "a flee receipt is admitted")
   Assert.equal(decisionKind(fled), "return", "a flee returns to the field")
   Assert.isNil(decisionScript(fled), "a mid-visit flee queues no closing script")
@@ -288,8 +285,9 @@ function T.final_ball_without_catch_warps_home()
   local visitId = visitIdOf(callOk(function()
     return zone:begin(0)
   end, "beginning a safari visit succeeds"))
+  local missService = select(1, makeService(1))
   local decision = callOk(function()
-    return zone:acceptBattleReceipt(forgedReceipt(visitId, "safari-launch-last-miss", 0))
+    return zone:acceptBattleReceipt(safariReceipt(missService, "safari-launch-last-miss", visitId, 0, nil, "win"))
   end, "the final-ball miss receipt is admitted")
   Assert.equal(decisionKind(decision), "warp", "running out of balls without a catch warps out")
   Assert.equal(decisionScript(decision), "safari_enter", "the warp queues the entrance closing script")
@@ -315,12 +313,19 @@ function T.stale_and_foreign_receipts_spend_nothing()
   end, "beginning a safari visit succeeds"))
 
   expectRefused(function()
-    return zone:acceptBattleReceipt(forgedReceipt("another-visit", "safari-launch-x", 29))
+    return zone:acceptBattleReceipt(safariReceipt(service, "safari-launch-x", "another-visit", 29, nil, "win"))
   end, "a receipt from another visit is refused")
   Assert.equal(zone:safariBalls(), 30, "the foreign receipt spends no ball")
 
-  local contestReceipt = forgedReceipt(visitId, "safari-launch-y", 29)
-  contestReceipt.mode = "contest"
+  local contestPrepared = HgssBattleCommitter.prepare({
+    outcome = {
+      id = "safari-launch-y",
+      result = "win",
+      captureContext = { mode = "contest", sessionId = visitId, ballsRemaining = 30 },
+    },
+    captures = { { captureId = "safari-launch-y", success = false } },
+  })
+  local contestReceipt = HgssBattleCommitter.commit(contestPrepared)
   expectRefused(function()
     return zone:acceptBattleReceipt(contestReceipt)
   end, "a receipt from another capture mode is refused")
@@ -368,6 +373,153 @@ function T.full_party_catch_spills_to_the_box()
   Assert.isNil(decisionScript(decision), "a stored catch queues no closing script while balls remain")
   Assert.notNil(service:boxMon(0, 0), "the caught mon occupies the first box slot")
   Assert.equal(service:boxMon(0, 0).species, "EEVEE", "the boxed mon is the caught species")
+end
+
+-- The field continuation dispatch honors the decision kind: a
+-- final-ball miss starts the saved dynamic-warp transition before
+-- the entrance script queues, an unresolvable script fails without
+-- consuming the continuation (and without starting the warp), and
+-- a balls-out return queues its script with no warp at all.
+function T.final_ball_miss_warps_before_queueing_the_entrance_script()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
+  local service, factory = makeService(1)
+  local zone = newZone()
+  local visitId = visitIdOf(callOk(function()
+    return zone:begin(0)
+  end, "beginning a safari visit succeeds"))
+  local miss = callOk(function()
+    return zone:acceptBattleReceipt(safariReceipt(service, "safari-launch-warp", visitId, 0, nil, "win"))
+  end, "the final-ball miss receipt is admitted")
+  Assert.equal(miss.kind, "warp", "the miss decision is a warp")
+  Assert.equal(miss.script, "safari_enter", "the miss decision queues the entrance script")
+
+  local order = {}
+  local resolvable = false
+  local queuedScript = nil
+  local transitionStub = {
+    phase = "fade_out",
+    start = function(_, sourceMap, trigger, facing)
+      order[#order + 1] = "warp"
+      Assert.equal(sourceMap.mapId, 99, "the warp starts from the live safari map")
+      Assert.equal(
+        trigger.warp.destinationWarpId,
+        WarpSystem.DYNAMIC_WARP_SENTINEL,
+        "the warp anchors on the dynamic destination"
+      )
+      Assert.equal(facing, "north", "the warp arrives with the recorded facing")
+      return true
+    end,
+  }
+  local runtime = setmetatable({
+    fieldTravel = {
+      dynamicWarp = function()
+        return { map = "MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR", warpId = 1, fieldX = 79, fieldZ = 100, direction = "north" }
+      end,
+    },
+    session = {
+      tick = 7,
+      currentMap = { mapId = 99 },
+      transition = transitionStub,
+    },
+    scripts = {
+      scheduler = {
+        resolveComposition = function(_, scriptId)
+          return resolvable and { scriptId = scriptId } or nil
+        end,
+        createBackground = function(_, composed)
+          order[#order + 1] = "queue"
+          queuedScript = composed.scriptId
+        end,
+      },
+    },
+  }, FieldRuntime)
+
+  local launch = { specialDecision = miss }
+  local ok = pcall(function()
+    return runtime:consumeSpecialCaptureDecision(launch)
+  end)
+  Assert.isFalse(ok, "an unresolvable entrance script fails the continuation explicitly")
+  Assert.equal(#order, 0, "the failed continuation starts neither warp nor queue")
+  Assert.isNil(launch.specialDecisionConsumed, "the failed continuation stays retryable")
+
+  resolvable = true
+  callOk(function()
+    return runtime:consumeSpecialCaptureDecision(launch)
+  end, "the resolved continuation is consumed")
+  -- Native sequencing: the warp starts now, but the entrance script
+  -- queues only once the transition commits (idle phase).
+  Assert.deepEqual(order, { "warp" }, "the warp starts before the entrance script may queue")
+  Assert.isNil(queuedScript, "no script queues while the transition runs")
+  Assert.isTrue(launch.specialDecisionConsumed == true, "the launch reads consumed after the warp handoff")
+  local function flush()
+    local flushOk, flushed = pcall(function()
+      return runtime:_flushPendingSafariWarpScript()
+    end)
+    Assert.isTrue(flushOk, "the pending warp flush runs: " .. tostring(flushed))
+    return flushed
+  end
+  Assert.isFalse(flush(), "a flush during the transition does not queue")
+  Assert.deepEqual(order, { "warp" }, "the entrance script still waits for the committed destination")
+  transitionStub.phase = "idle"
+  Assert.isTrue(flush(), "the committed warp flushes the entrance script")
+  Assert.deepEqual(order, { "warp", "queue" }, "the entrance script queues after the destination commits")
+  Assert.equal(queuedScript, "safari_enter", "the queued composition is the entrance script")
+  Assert.isFalse(flush(), "a second flush queues nothing more")
+  Assert.deepEqual(order, { "warp", "queue" }, "the flushed continuation never re-queues")
+  callOk(function()
+    return runtime:consumeSpecialCaptureDecision(launch)
+  end, "a repeated poll is a no-op")
+  Assert.deepEqual(order, { "warp", "queue" }, "the consumed continuation never re-dispatches")
+
+  -- A final-ball catch returns instead: its script queues directly.
+  local caught = caughtReceipt(service, factory, "safari-launch-warp-catch", visitId, 0)
+  local ballsOut = callOk(function()
+    return zone:acceptBattleReceipt(caught)
+  end, "the final-ball catch receipt is admitted")
+  Assert.equal(ballsOut.kind, "return", "the catch decision returns to the field")
+  order = {}
+  local catchLaunch = { specialDecision = ballsOut }
+  callOk(function()
+    return runtime:consumeSpecialCaptureDecision(catchLaunch)
+  end, "the balls-out continuation is consumed")
+  Assert.deepEqual(order, { "queue" }, "a return decision queues without warping")
+  Assert.equal(queuedScript, "safari_balls_out", "the queued composition is the balls-out script")
+end
+
+-- The real finish boundary (FieldRuntime:finishSafariVisit through
+-- the compiled exit handler's runtime seam) clears the native
+-- safari system flag, applies deferred aging exactly once, and a
+-- second finish refuses without aging again.
+function T.finish_clears_the_system_flag_and_ages_exactly_once()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local FieldEventState = require("libs.hgss.src.field.FieldEventState")
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local zone = newZone()
+  local visitId = visitIdOf(callOk(function()
+    return zone:begin(0)
+  end, "beginning a safari visit succeeds"))
+  Assert.notNil(visitId, "the visit carries its identity")
+  callOk(function()
+    return zone:advanceDays(1)
+  end, "a day passing inside the visit defers")
+  Assert.equal(zone:capture().deferredDays, 1, "the deferred day waits inside the visit")
+  local agesBefore = zone:capture().sets[1].ages[0]
+  local eventState = FieldEventState.new()
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+  eventState:setFlag(flagId)
+  local runtime = setmetatable({ safariZone = zone, eventState = eventState }, FieldRuntime)
+  callOk(function()
+    return runtime:finishSafariVisit()
+  end, "the runtime finish boundary closes the visit")
+  Assert.isFalse(zone:isActive(), "the visit is finished")
+  Assert.isFalse(eventState:isFlagSet(flagId), "the native safari system flag clears on exit")
+  Assert.equal(zone:capture().sets[1].ages[0], agesBefore + 1, "the deferred day ages the areas once on exit")
+  Assert.equal(zone:capture().deferredDays, 0, "no deferred days remain after the exit aging")
+  expectRefused(function()
+    return runtime:finishSafariVisit()
+  end, "a second finish refuses")
+  Assert.equal(zone:capture().sets[1].ages[0], agesBefore + 1, "the refused finish ages nothing more")
 end
 
 return { tests = T }

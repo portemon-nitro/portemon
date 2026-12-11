@@ -202,6 +202,15 @@ function T.baoba_selection_follows_stage_dex_wait_and_saturation_rules()
     7,
     "the next-test stage selects regardless of the saturated branch"
   )
+
+  -- The native wait check reads IGT minutes through a u16: a clock
+  -- past the wrap compares at its wrapped value, so 180 elapsed
+  -- unwrapped minutes across the wrap are a negative native delta
+  -- and select nothing.
+  Assert.isNil(
+    triggerOf(zoneWithUnlock(0, 65436), { stage = 6, playTimeMinutes = 65616 }),
+    "play time wraps at the native u16 width before the wait comparison"
+  )
 end
 
 -- Selection is a pure read of the facts: repeated ticks return the same

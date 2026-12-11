@@ -1344,6 +1344,35 @@ Schema.OPERATIONS = {
       result = { type = "writable_value", required = true },
     },
   },
+  -- The source safari family (src/scrcmd_c.c::ScrCmd_SafariZoneAction,
+  -- src/overlay_03/overlay_03_scrcmds.c): the zone action reads its
+  -- action and set bytes, the challenge and facing queries write
+  -- their result variables, the facing removal reads the stored
+  -- object index from its variable, and the IGT snapshot is bare.
+  safari_zone_action = {
+    fields = {
+      action = { type = "integer", required = true },
+      areaSet = { type = "integer", required = true },
+    },
+  },
+  safari_challenge_check = {
+    fields = {
+      stage = { type = "integer", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  safari_igt_update = { fields = {} },
+  safari_facing_object = {
+    fields = {
+      resultId = { type = "writable_value", required = true },
+      resultIndex = { type = "writable_value", required = true },
+    },
+  },
+  safari_remove_object = {
+    fields = {
+      objectIndex = { type = "scalar_or_value", required = true },
+    },
+  },
   -- The source lottery family (src/scrcmd_lottery.c, src/sys_vars.c): the get
   -- and set answer through one written variable, the set draws its two linear
   -- values and writes the retail low halfword, and the search reads its lottery

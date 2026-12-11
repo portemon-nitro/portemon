@@ -48,6 +48,7 @@
 
 ---@class TurnOrderOptions
 ---@field trickRoom boolean
+---@field indexOrder boolean? true to execute in controller slot order with no speed or priority comparison
 
 ---@class ResidualEntry
 ---@field id integer
@@ -221,22 +222,27 @@ function TurnOrder.buildActions(candidates, options, stream)
     staged[#staged + 1] = checkCandidate(candidate)
   end
   local reverse = options.trickRoom
+  local indexOrder = options.indexOrder == true
   local hasRun = false
   for _, action in ipairs(staged) do
     hasRun = hasRun or action.kind == "run"
   end
   -- The controller seeds Bag and Pokemon selections in native slot order,
   -- then the remaining selections. Run acts first through its own path.
+  -- Index-ordered builds (safari) skip every special branch and the
+  -- pairwise speed walk below: battler index alone is the order.
   table.sort(staged, function(a, b)
-    if hasRun then
-      if (a.kind == "run") ~= (b.kind == "run") then
-        return a.kind == "run"
-      end
-    else
-      local aEarly = a.kind == "item" or a.kind == "switch"
-      local bEarly = b.kind == "item" or b.kind == "switch"
-      if aEarly ~= bEarly then
-        return aEarly
+    if not indexOrder then
+      if hasRun then
+        if (a.kind == "run") ~= (b.kind == "run") then
+          return a.kind == "run"
+        end
+      else
+        local aEarly = a.kind == "item" or a.kind == "switch"
+        local bEarly = b.kind == "item" or b.kind == "switch"
+        if aEarly ~= bEarly then
+          return aEarly
+        end
       end
     end
     local aPosition = a.position or a.selectedOrdinal
@@ -249,7 +255,7 @@ function TurnOrder.buildActions(candidates, options, stream)
     end
     return a.id < b.id
   end)
-  if not hasRun then
+  if not indexOrder and not hasRun then
     for i = 1, #staged - 1 do
       for j = i + 1, #staged do
         if

@@ -406,8 +406,13 @@ local function applyAlphForm(mon, species, modifiers, stream)
   local alph = modifiers.alph --[[@as table<string, unknown>]]
   local flags = alph.flags --[[@as table<integer, boolean>]]
   local pool = AlphRules.availableForms(flags, { sinjoh = alph.sinjoh == true })
-  local form =
-    AlphRules.chooseForm(pool, alph.caught --[[@as table<integer, boolean>]], modifiers.radio == "unown", stream)
+  local form = AlphRules.chooseForm(
+    pool,
+    alph.caught --[[@as table<integer, boolean>]],
+    modifiers.radio == "unown",
+    stream,
+    alph.sinjoh == true
+  )
   if form == nil then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "Unown generation has no available Alph form", {})
   end
@@ -845,7 +850,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   local method = context.method
   assert(type(method) == "string", "table attempts read the encounter method")
   -- The Alph gate stands before any encounter draw: on a gated map with no
-  -- unlocked form, step and Sweet Scent checks generate nothing (the
+  -- solved puzzle, step and Sweet Scent checks generate nothing (the
   -- native CanGenerateStepEncounter refusal). Other methods never gate.
   local alph = modifiers.alph
   if
@@ -855,9 +860,9 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
     and (context.movement == "step" or modifiers.sweetScent == true)
   then
     local facts = alph --[[@as table<string, unknown>]]
-    local pool =
-      AlphRules.availableForms(facts.flags --[[@as table<integer, boolean>]], { sinjoh = facts.sinjoh == true })
-    if #pool == 0 then
+    if
+      not AlphRules.hasAnyPuzzleFlag(facts.flags --[[@as table<integer, boolean>]])
+    then
       return self:_miss(context, attemptId, "alph_gate")
     end
   end

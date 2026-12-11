@@ -288,17 +288,25 @@ function HgssEncounterCatalog:specialTable(memberId, context)
 end
 
 -- The compiled solo Safari tables the catalog publishes beside its member
--- tables: the twelve area records and the placed-object facts. A catalog
--- compiled before those tables ride along resolves to empty tables, so
--- slot queries fail at their zone owner instead of inventing encounters.
+-- tables: the twelve area records and the placed-object facts. The
+-- current published catalog always carries them (readiness attests
+-- completeness before the cache is admitted), so absence is a
+-- malformed catalog, never empty tables slot queries would misread.
 ---@return table<string, unknown>
 function HgssEncounterCatalog:safariData()
   local safari = self._compiled.safari
-  if type(safari) ~= "table" then
-    return { context = "safari", areas = {}, objects = {} }
-  end
-  assert(type(safari) == "table")
+  assert(type(safari) == "table", "the compiled encounter catalog carries its safari tables")
   return copyValue(safari)
+end
+
+-- The compiled solo Pokeathlon opposing teams the catalog publishes
+-- beside its member tables: the detached { teams = ... } record the
+-- course constructor consumes, keyed by zero-based pool member.
+---@return table<string, unknown> detached compiled team record
+function HgssEncounterCatalog:pokeathlonTeams()
+  local teams = self._compiled.pokeathlonTeams
+  assert(type(teams) == "table", "the compiled encounter catalog carries its pokeathlon teams")
+  return copyValue(teams)
 end
 
 -- The source roamer graph the compiled catalog publishes beside its member

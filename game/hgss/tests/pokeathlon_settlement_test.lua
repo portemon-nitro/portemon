@@ -127,7 +127,7 @@ local function makeTeams(baseValue)
       performance = bounds,
     }
   end
-  return teams
+  return { teams = teams }
 end
 
 local function zeroCounters()
@@ -156,6 +156,14 @@ end
 ---@param countersByEvent table<integer, table>|nil
 ---@param instructionsByEvent table<integer, integer>|nil
 ---@return table result the completed course result
+local function participantSpecies(course)
+  local out = {}
+  for index, participant in ipairs(course:participants()) do
+    out[index] = participant.species
+  end
+  return out
+end
+
 local function completedResult(service, courseId, scoresByEvent, countersByEvent, instructionsByEvent)
   local Course = courseModule()
   local teams = makeTeams(5)
@@ -174,16 +182,19 @@ local function completedResult(service, courseId, scoresByEvent, countersByEvent
     local counters = countersByEvent and countersByEvent[eventId] or zeroCounters()
     local instructions = instructionsByEvent and instructionsByEvent[eventId] or 0
     callOk(function()
+      local admission = course:admission()
       return course:acceptRoundResult(eventId, {
+        admission = admission,
         scores = scoresByEvent[eventId],
         counters = counters,
         instructions = instructions,
       })
     end, "round result accepted for event " .. eventId)
   end
-  return callOk(function()
+  local result = callOk(function()
     return course:result()
   end, "the completed course result settles")
+  return result, course
 end
 
 local function makeMart(balance)
@@ -222,7 +233,7 @@ local function newSave(bucket)
   local Save = saveModule()
   local owner = nil
   if type(Save.new) == "function" then
-    local ok, built = pcall(Save.new, bucket)
+    local ok, built = pcall(Save.new, bucket or Save.initial())
     if ok and type(built) == "table" and type(built.capture) == "function" then
       owner = built
     end
@@ -274,46 +285,23 @@ local function publishPrep(preparation)
   return ok and published ~= false
 end
 
--- Settle through the staged preparation: the achievements candidate and
--- the wallet candidate are both prepared and current-checked before
--- either publishes, then the milestone flag writes apply.
-local function settle(save, mart, flags, result)
+-- Settlement is the course-owned operation: one preparation stages
+-- achievements, wallet award and milestone flags from the canonical
+-- completion and publishes all three exactly once. Tests drive that
+-- operation directly; no test-local settlement algorithm remains.
+local function settle(save, mart, flags, course)
   local prep = callOk(function()
-    return save:prepareSettlement(result)
-  end, "the completed result stages a settlement")
+    return course:prepareSettlement(save, mart, flags)
+  end, "the completed course stages its settlement")
   Assert.isTrue(type(prep) == "table", "settlement staging returns a preparation")
-  Assert.isTrue(
-    type(mart.prepareAthletePointsAward) == "function",
-    "the wallet stages an award through MartService:prepareAthletePointsAward"
-  )
-  local amount = resultTotalOf(result)
-  local award = callOk(function()
-    return mart:prepareAthletePointsAward(amount)
-  end, "the wallet stages the course award")
-  Assert.isTrue(type(award) == "table", "the wallet award staging returns a preparation")
-  if type(prep.isCurrent) == "function" then
-    Assert.isTrue(prep:isCurrent(), "the settlement preparation is current before publication")
-  end
-  if type(award.isCurrent) == "function" then
-    Assert.isTrue(award:isCurrent(), "the wallet preparation is current before publication")
-  end
-  Assert.isTrue(publishPrep(prep), "the achievements publish exactly once")
-  Assert.isTrue(publishPrep(award), "the wallet award publishes exactly once")
-  local writes = fieldOf(prep, { "flagWrites", "flags", "milestoneFlags", "flagIds" })
-  if type(writes) == "table" then
-    for _, write in ipairs(writes) do
-      local flagId = type(write) == "table" and fieldOf(write, { "flag", "flagId", "id" }) or write
-      if type(flagId) == "number" then
-        flags:setFlag(flagId)
-      end
-    end
-  end
-  return prep, award
+  Assert.isTrue(prep:isCurrent(), "the settlement preparation is current before publication")
+  Assert.isTrue(publishPrep(prep), "the settlement publishes exactly once")
+  return prep
 end
 
-local function settleIfPossible(save, mart, flags, result)
-  local ok, prep, award = pcall(settle, save, mart, flags, result)
-  return ok, prep, award
+local function settleIfPossible(save, mart, flags, course)
+  local ok, prep = pcall(settle, save, mart, flags, course)
+  return ok, prep
 end
 
 local function bucketList(bucket, names)
@@ -518,10 +506,10 @@ function T.winning_settlement_pays_once_and_updates_every_achievement_kind()
   local save = newSave()
   local mart = makeMart(1000)
   local flags = FieldEventState.new()
-  local result = winningSpeedResult(service)
+  local result, course = winningSpeedResult(service)
   Assert.equal(resultTotalOf(result), 480, "the winning course total follows the source aggregation")
 
-  settle(save, mart, flags, result)
+  settle(save, mart, flags, course)
   Assert.equal(mart:athletePoints(), 1480, "the existing wallet is credited the source total once")
   Assert.equal(mart:capture().athletePoints, 1480, "the shop-facing capture reads the credited balance")
 
@@ -607,7 +595,7 @@ function T.winning_settlement_pays_once_and_updates_every_achievement_kind()
   Assert.isFalse(flags:isFlagSet(FLAG_ALL_EVENT_TARGETS), "three events raise no all-targets flag")
 
   local settledBucket = captureOf(save)
-  settleIfPossible(save, mart, flags, result)
+  settleIfPossible(save, mart, flags, course)
   Assert.equal(mart:athletePoints(), 1480, "repeating a completion never credits the wallet twice")
   Assert.deepEqual(captureOf(save), settledBucket, "repeating a completion never rewrites the achievements")
 end
@@ -617,14 +605,14 @@ function T.losing_settlement_pays_points_without_medal_or_course_record()
   local save = newSave()
   local mart = makeMart(0)
   local flags = FieldEventState.new()
-  local result = completedResult(service, 0, {
+  local result, course = completedResult(service, 0, {
     [0] = { 6900, 1725, 3000, 3450 },
     [1] = { 0, 30, 20, 10 },
     [6] = { 0, 20480, 12288, 10240 },
   })
   local total = resultTotalOf(result)
   Assert.isTrue(total > 0, "a losing course still earns its source points")
-  settle(save, mart, flags, result)
+  settle(save, mart, flags, course)
   Assert.equal(mart:athletePoints(), total, "the wallet receives the losing total exactly once")
 
   local bucket = captureOf(save)
@@ -655,7 +643,8 @@ function T.equal_totals_keep_the_record_and_wallet_caps_saturate()
   local save = newSave()
   local mart = makeMart(99990)
   local flags = FieldEventState.new()
-  settle(save, mart, flags, winningSpeedResult(service))
+  local _, capCourse = winningSpeedResult(service)
+  settle(save, mart, flags, capCourse)
   Assert.equal(mart:athletePoints(), 99999, "the wallet credit saturates at the source cap")
   local firstRecord = courseRecordOf(captureOf(save), 0)
   Assert.deepEqual(
@@ -664,13 +653,13 @@ function T.equal_totals_keep_the_record_and_wallet_caps_saturate()
     "the first record keeps its rounds"
   )
 
-  local second = completedResult(service, 0, {
+  local second, secondCourse = completedResult(service, 0, {
     [0] = { 3450, 6900, 1725, 3000 },
     [1] = { 45, 0, 10, 20 },
     [6] = { 14336, 0, 10240, 12288 },
   })
   Assert.equal(resultTotalOf(second), 480, "the second course reaches the same source total")
-  settle(save, mart, flags, second)
+  settle(save, mart, flags, secondCourse)
   local bucket = captureOf(save)
   local record = courseRecordOf(bucket, 0)
   Assert.deepEqual(
@@ -706,11 +695,13 @@ function T.milestone_flags_rise_only_when_their_predicates_close()
     [4] = { [5] = { 700, 7, 3, 350 }, [4] = { 75, 0, 25, 40 }, [0] = { 1725, 3450, 6900, 3000 } },
   }
   for courseId = 0, 3 do
-    settle(save, mart, flags, completedResult(service, courseId, winningScores[courseId]))
+    local _, course = completedResult(service, courseId, winningScores[courseId])
+    settle(save, mart, flags, course)
     Assert.isFalse(flags:isFlagSet(FLAG_ALL_MEDALS_FOR_SPECIES), "four medals raise no all-medals flag")
     Assert.isFalse(flags:isFlagSet(FLAG_ALL_COURSE_RECORDS), "four course records raise no all-records flag")
   end
-  settle(save, mart, flags, completedResult(service, 4, winningScores[4]))
+  local _, finalCourse = completedResult(service, 4, winningScores[4])
+  settle(save, mart, flags, finalCourse)
   Assert.isTrue(flags:isFlagSet(FLAG_ALL_MEDALS_FOR_SPECIES), "a species with all five medals raises its flag")
   Assert.isTrue(flags:isFlagSet(FLAG_ALL_COURSE_RECORDS), "all five course records raise their flag")
   Assert.isTrue(flags:isFlagSet(FLAG_ALL_EVENT_TARGETS), "beating every event target raises its flag")
@@ -723,18 +714,18 @@ function T.stale_preparation_and_active_shop_refuse_without_partial_publication(
   local save = newSave()
   local mart = makeMart(1000)
   local flags = FieldEventState.new()
-  local result = winningSpeedResult(service)
+  local result, course = winningSpeedResult(service)
   local total = resultTotalOf(result)
 
   local prep = callOk(function()
-    return save:prepareSettlement(result)
+    return course:prepareSettlement(save, mart, flags)
   end, "the result stages before going stale")
-  local other = completedResult(service, 0, {
+  local _, otherCourse = completedResult(service, 0, {
     [0] = { 6900, 1725, 3000, 3450 },
     [1] = { 0, 30, 20, 10 },
     [6] = { 0, 20480, 12288, 10240 },
   })
-  settle(save, mart, flags, other)
+  settle(save, mart, flags, otherCourse)
   local balanceAfterOther = mart:athletePoints()
   local bucketAfterOther = captureOf(save)
   if type(prep.isCurrent) == "function" then

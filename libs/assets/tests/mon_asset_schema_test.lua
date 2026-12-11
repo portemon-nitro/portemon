@@ -89,7 +89,7 @@ end
 
 local function catalogWith(species, moves, abilities, growthCurves)
   return {
-    schema = "g4-mon-catalog-v7",
+    schema = "g4-mon-catalog-v8",
     version = { id = "heartgold", language = "english" },
     species = species,
     moves = moves,
@@ -130,6 +130,7 @@ local function validSpecies()
       eggCycles = 20,
       eggGroups = { "monster", "grass" },
       catchRate = 45,
+      marshRate = 0,
       baseExpYield = 64,
       evYield = { hp = 0, attack = 0, defense = 0, speed = 0, specialAttack = 0, specialDefense = 1 },
       heldItems = { common = { item = "NONE", nativeId = 0 }, rare = { item = "NONE", nativeId = 0 } },
@@ -146,6 +147,7 @@ local function validSpecies()
       eggCycles = 20,
       eggGroups = { "monster", "grass" },
       catchRate = 45,
+      marshRate = 255,
       baseExpYield = 142,
       evYield = { hp = 0, attack = 0, defense = 1, speed = 0, specialAttack = 0, specialDefense = 1 },
       heldItems = { common = { item = "NONE", nativeId = 0 }, rare = { item = "NONE", nativeId = 0 } },
@@ -394,6 +396,26 @@ function T.species_reject_malformed_weights()
     catalog.species.CHIKORITA.weight = weight
     Assert.isFalse(MonAssetSchema.isValidCatalog(catalog), "malformed weight must be rejected: " .. name)
   end
+end
+
+function T.species_require_the_marsh_rate_byte()
+  local MonAssetSchema = schema()
+  Assert.isTrue(
+    MonAssetSchema.isValidCatalog(catalogWith(validSpecies(), validMoves(), validAbilities(), zeroCurves())),
+    "the byte bounds zero and 255 are real rates"
+  )
+  local missing = catalogWith(validSpecies(), validMoves(), validAbilities(), zeroCurves())
+  missing.species.CHIKORITA.marshRate = nil
+  Assert.isFalse(MonAssetSchema.isValidCatalog(missing), "a missing marsh rate breaks the current catalog")
+  local cases = { negative = -1, fractional = 10.5, text = "10", past_u8 = 256 }
+  for name, rate in pairs(cases) do
+    local catalog = catalogWith(validSpecies(), validMoves(), validAbilities(), zeroCurves())
+    catalog.species.CHIKORITA.marshRate = rate
+    Assert.isFalse(MonAssetSchema.isValidCatalog(catalog), "malformed marsh rate must be rejected: " .. name)
+  end
+  local stale = catalogWith(validSpecies(), validMoves(), validAbilities(), zeroCurves())
+  stale.schema = "g4-mon-catalog-v7"
+  Assert.isFalse(MonAssetSchema.isValidCatalog(stale), "the previous catalog generation never satisfies v8")
 end
 
 function T.catalogs_reject_dangling_references_and_duplicates()

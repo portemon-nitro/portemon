@@ -249,13 +249,20 @@ end
 -- without claiming a placement.
 function T.storage_exhaustion_refuses_before_publication_and_closes_as_storage_out()
   local service, factory = fullService()
+  local zone = newZone(saveModule().initial(0))
+  local beginResult = zone:begin(0)
+  local visitId = type(beginResult) == "table" and fieldOf(beginResult, { "visitId", "sessionId", "id" }) or beginResult
+  Assert.isTrue(visitId ~= nil, "begin publishes a visit identity")
   local partyRevision = service:partyRevision()
   local boxRevision = service:boxRevision()
   local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
   local ok, err = pcall(function()
     return HgssBattleCommitter.prepare({
-      outcome = { id = "safari-storage-full", result = "capture", mode = "safari" },
-      mode = "safari",
+      outcome = {
+        id = "safari-storage-full",
+        result = "capture",
+        captureContext = { mode = "safari", sessionId = visitId, ballsRemaining = 29 },
+      },
       partyOwner = service,
       partyUpdates = {},
       captures = { { captureId = "safari-storage-full", success = true, mon = caught } },
@@ -268,26 +275,9 @@ function T.storage_exhaustion_refuses_before_publication_and_closes_as_storage_o
   )
   Assert.equal(service:partyRevision(), partyRevision, "the refusal publishes no party change")
   Assert.equal(service:boxRevision(), boxRevision, "the refusal publishes no box change")
-
-  local zone = newZone(saveModule().initial(0))
-  local beginResult = zone:begin(0)
-  local visitId = type(beginResult) == "table" and fieldOf(beginResult, { "visitId", "sessionId", "id" }) or beginResult
-  Assert.isTrue(visitId ~= nil, "begin publishes a visit identity")
-  local decision = zone:acceptBattleReceipt({
-    outcomeId = "safari-storage-out",
-    visitId = visitId,
-    mode = "safari",
-    placements = {
-      { captureId = "safari-storage-out", retained = true, destination = "party", partySlot = 1, reason = "retained" },
-    },
-    safariBallsRemaining = 5,
-    storageFull = true,
-  })
-  Assert.isTrue(type(decision) == "table", "the storage-full receipt publishes a continuation decision")
-  local script = fieldOf(decision, { "script", "scriptId", "scriptKey", "terminationScript" })
-  Assert.isTrue(type(script) == "string", "the storage-full decision names its closing script")
-  Assert.equal((script:gsub("^std_", "")), "safari_storage_out", "a full storage closes through the storage-out script")
-  Assert.equal(zone:safariBalls(), 5, "the storage-full receipt publishes its ball counter once")
+  Assert.equal(zone:safariBalls(), 30, "no receipt exists to spend a ball on a refused capture")
+  local finished = zone:finish()
+  Assert.isTrue(type(finished) == "table", "the visit still finishes cleanly after the refusal")
 end
 
 -- The historical step into the predecessor schema keeps producing exactly

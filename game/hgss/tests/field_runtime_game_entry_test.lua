@@ -238,6 +238,10 @@ local function captureRuntime(overrides)
     battlePoints = require("libs.hgss.src.save.BattlePointsState").new(),
     mailbox = require("libs.hgss.src.save.Mailbox").new(),
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new(),
+    safariZone = require("libs.hgss.src.field.SafariZone").new({
+      saved = require("libs.hgss.src.save.SafariZoneSave").initial(1),
+    }),
+    pokeathlonSave = require("libs.hgss.src.save.PokeathlonSave").restore(require("libs.hgss.src.save.PokeathlonSave").initial()),
     sysInfo = require("libs.hgss.src.save.SysInfoState").new(require("libs.hgss.src.save.SysInfoState").empty()),
     bagService = {
       capture = function()

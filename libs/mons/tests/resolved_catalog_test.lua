@@ -94,6 +94,36 @@ function T.custom_entries_resolve_without_native_identities()
   Assert.equal(catalog:species("ember:EMBERPUP").name, "EMBERPUP")
 end
 
+function T.species_require_and_preserve_the_marsh_rate()
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local ResolvedMonSchema = require("libs.mons.src.ResolvedMonSchema")
+
+  local root = CatalogFixture.buildAssetRoot()
+  root.species.TOTODILE.marshRate = 173
+  Assert.isTrue(ResolvedMonSchema.assertCatalog(root) ~= false, "the composed schema accepts a real marsh rate")
+  local catalog = MonCatalog.fromResolved(root, CatalogFixture.makeItemCatalog())
+  Assert.equal(catalog:species("TOTODILE").marshRate, 173, "the resolved catalog preserves the marsh rate")
+
+  local missing = copy(root)
+  missing.species.TOTODILE.marshRate = nil
+  Assert.throws(function()
+    ResolvedMonSchema.assertCatalog(missing)
+  end)
+  local stale = copy(root)
+  stale.schema = "g4-mon-catalog-v7"
+  Assert.throws(function()
+    ResolvedMonSchema.assertCatalog(stale)
+  end)
+  local malformed = copy(root)
+  malformed.species.TOTODILE.marshRate = 256
+  Assert.throws(function()
+    ResolvedMonSchema.assertCatalog(malformed)
+  end)
+  local zero = copy(root)
+  zero.species.TOTODILE.marshRate = 0
+  Assert.isTrue(ResolvedMonSchema.assertCatalog(zero) ~= false, "zero is a real marsh rate")
+end
+
 function T.duplicate_declared_native_identities_fail()
   local MonCatalog = require("libs.mons.src.MonCatalog")
   local ResolvedMonSchema = require("libs.mons.src.ResolvedMonSchema")

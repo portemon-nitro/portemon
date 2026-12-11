@@ -156,7 +156,11 @@ function BattleDataCache.isEncountersReady(cacheFs, expectedMarker)
     return false
   end
   local ok = pcall(function()
-    BattleDataSchema.assertEncounterCatalog(assert(cacheFs:loadLua(BattleDataCache.encountersPath())))
+    -- Readiness attests the published shape, not the intermediate
+    -- compiler shape: a current-marker catalog missing its activity
+    -- tables (bug contest, safari, pokeathlon teams) is incomplete
+    -- and must rebuild instead of failing every field boot later.
+    BattleDataSchema.assertEncounterCatalogComplete(assert(cacheFs:loadLua(BattleDataCache.encountersPath())))
   end)
   return ok
 end

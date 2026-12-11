@@ -103,16 +103,8 @@ function T.two_part_bonus_conditions_need_every_part()
     "CHIKORITA",
     "a met forest half with no peak level seats no bonus"
   )
-  zone:place({
-    areaIndex = 5,
-    x = 4,
-    z = 10,
-    terrain = "land",
-    surfing = false,
-    elevationMatches = true,
-    fits = true,
-    trainerId = 0,
-  }, 7)
+  bucket.sets[1].areas[6].objects[2] = { id = 7, x = 4, y = 0, z = 10 }
+  zone = newZone(bucket)
   Assert.equal(
     zone:encounterSlots(5, "land", "morning")[1].species,
     "CHIKORITA",

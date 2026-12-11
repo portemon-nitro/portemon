@@ -72,8 +72,8 @@ CatalogFixture.GAMES = {
   gamecube = 15,
 }
 CatalogFixture.LANGUAGES = { english = 2 }
-CatalogFixture.ITEMS = { NONE = 0, POKE_BALL = 4, GREAT_BALL = 3, SITRUS_BERRY = 158 }
-CatalogFixture.BALLS = { POKE_BALL = 4, GREAT_BALL = 3 }
+CatalogFixture.ITEMS = { NONE = 0, POKE_BALL = 4, GREAT_BALL = 3, SITRUS_BERRY = 158, SAFARI_BALL = 14 }
+CatalogFixture.BALLS = { POKE_BALL = 4, GREAT_BALL = 3, SAFARI_BALL = 14 }
 
 function CatalogFixture.profile()
   return { name = "RED", gender = 0, trainerId = 2271560481 }
@@ -189,6 +189,7 @@ local function speciesEntry(fields)
     eggCycles = 20,
     eggGroups = fields.eggGroups,
     catchRate = 45,
+    marshRate = fields.marshRate or 100,
     baseExpYield = fields.baseExpYield,
     evYield = fields.evYield,
     heldItems = {
@@ -255,7 +256,7 @@ end
 
 function CatalogFixture.buildAssetRoot()
   local root = {
-    schema = "g4-mon-catalog-v7",
+    schema = "g4-mon-catalog-v8",
     version = { id = "heartgold", language = "english" },
     species = {
       CHIKORITA = speciesEntry({

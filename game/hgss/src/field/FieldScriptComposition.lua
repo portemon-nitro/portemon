@@ -942,6 +942,7 @@ function FieldScriptComposition.compose(runtime, options)
     sweetScent = sweetScentHost(runtime),
     iceBlocks = iceBlocksHost(runtime),
     fishing = runtime.fishingHost,
+    safari = runtime.safariScriptHost,
     bicycle = bicycleService(runtime),
     monNaming = options.monNaming,
     pokemonCare = options.pokemonCare,

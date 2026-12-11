@@ -86,8 +86,9 @@ end
 ---@param caught table<integer, boolean> caught forms keyed by native form id
 ---@param unownRadio boolean whether the Unown radio sound plays
 ---@param stream table<string, unknown> labeled draw stream
+---@param isSinjoh boolean? whether the special Sinjoh map selects from its punctuation pool
 ---@return integer? the chosen native form id, or nil for an empty pool
-function AlphRules.chooseForm(available, caught, unownRadio, stream)
+function AlphRules.chooseForm(available, caught, unownRadio, stream, isSinjoh)
   assert(type(available) == "table", "form choice reads its available pool")
   assert(type(caught) == "table", "form choice reads the caught forms")
   assert(type(unownRadio) == "boolean", "form choice reads the radio state")
@@ -101,6 +102,12 @@ function AlphRules.chooseForm(available, caught, unownRadio, stream)
   local draw = stream.nextU16
   local cause = { kind = "encounter" }
   local pool = available
+  -- The Sinjoh branch (encounter_check.c EncounterGen_ChooseUnownForm)
+  -- picks a punctuation form with one draw and never consults the radio
+  -- bias, however the radio state reads.
+  if isSinjoh == true then
+    return pool[draw(stream, "unown_form", cause) % #pool + 1]
+  end
   if unownRadio then
     local uncaught = {}
     for _, form in ipairs(available) do
@@ -152,6 +159,21 @@ function AlphRules.encounterFacts(mapSymbol, flags, caughtVariants)
     flags = { flags[1] == true, flags[2] == true, flags[3] == true, flags[4] == true },
     caught = caught,
   }
+end
+
+-- The step-encounter gate behind FieldSystem_CanGenerateStepEncounter:
+-- a gated map needs at least one solved puzzle, independently of which
+-- forms that unlocks (the Sinjoh pool is never gated by form count).
+---@param flags table<integer, boolean> the four puzzle flags in source order
+---@return boolean
+function AlphRules.hasAnyPuzzleFlag(flags)
+  assert(type(flags) == "table", "puzzle flags read as a list")
+  for index = 1, 4 do
+    if flags[index] == true then
+      return true
+    end
+  end
+  return false
 end
 
 return AlphRules

@@ -301,6 +301,7 @@ local SPECIES_FIELDS = {
   eggCycles = true,
   eggGroups = true,
   catchRate = true,
+  marshRate = true,
   baseExpYield = true,
   evYield = true,
   heldItems = true,
@@ -321,6 +322,7 @@ local function assertSpecies(key, species, context)
   checkU8(species.genderRatio, context, "MON_CATALOG_INVALID", "species " .. key .. " genderRatio")
   checkU8(species.eggCycles, context, "MON_CATALOG_INVALID", "species " .. key .. " eggCycles")
   checkU8(species.catchRate, context, "MON_CATALOG_INVALID", "species " .. key .. " catchRate")
+  checkU8(species.marshRate, context, "MON_CATALOG_INVALID", "species " .. key .. " marshRate")
   checkU8(species.baseExpYield, context, "MON_CATALOG_INVALID", "species " .. key .. " baseExpYield")
   if not Validate.isArray(species.eggGroups) or #species.eggGroups ~= 2 then
     fail("MON_CATALOG_INVALID", "species " .. key .. " must carry two egg groups", context)
@@ -520,8 +522,8 @@ function MonAssetSchema.assertCatalog(catalog)
     abilities = true,
     growthCurves = true,
   }, context, "MON_CATALOG_INVALID", "catalog")
-  if catalog.schema ~= "g4-mon-catalog-v7" then
-    fail("MON_CATALOG_INVALID", "catalog schema must be g4-mon-catalog-v7", context)
+  if catalog.schema ~= "g4-mon-catalog-v8" then
+    fail("MON_CATALOG_INVALID", "catalog schema must be g4-mon-catalog-v8", context)
   end
   checkRecord(catalog.version, { id = true, language = true }, context, "MON_CATALOG_INVALID", "catalog version")
   checkNonEmptyString(catalog.version.id, context, "MON_CATALOG_INVALID", "catalog version id")

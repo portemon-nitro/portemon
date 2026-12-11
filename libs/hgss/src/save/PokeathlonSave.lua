@@ -20,7 +20,6 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 ---@class PokeathlonSave
 ---@field private _bucket table<string, unknown>
 ---@field private _revision integer
----@field private _settled table<table<string, unknown>, boolean>
 local PokeathlonSave = {}
 PokeathlonSave.__index = PokeathlonSave
 
@@ -111,6 +110,29 @@ local function copyValue(value)
     out[key] = copyValue(item)
   end
   return out
+end
+
+---@param left unknown
+---@param right unknown
+---@return boolean
+local function valuesEqual(left, right)
+  if type(left) ~= type(right) then
+    return false
+  end
+  if type(left) ~= "table" then
+    return left == right
+  end
+  for key, value in pairs(left) do
+    if not valuesEqual(value, right[key]) then
+      return false
+    end
+  end
+  for key in pairs(right) do
+    if left[key] == nil then
+      return false
+    end
+  end
+  return true
 end
 
 ---@param value unknown
@@ -244,17 +266,22 @@ local function validateEventEntry(entry)
   local team = checkArray(record.team, TEAM_SIZE, "an event record team")
   local canonicalTeam = {}
   for index = 1, TEAM_SIZE do
-    local species = team[index]
-    if type(species) ~= "string" then
-      invalid("an event record team names its species")
+    -- Native solo event records persist (form << 10) + species for every
+    -- seat, so each entry keeps its form beside its species.
+    local mon = team[index]
+    checkKeys(mon, { species = true, form = true }, "an event record mon")
+    assert(type(mon) == "table", "event record mons read as records")
+    local monRecord = mon --[[@as table<string, unknown>]]
+    if type(monRecord.species) ~= "string" or not integerIn(monRecord.form, 0, 31) then
+      invalid("an event record team names its species and form")
     end
-    if record.score == NO_RECORD_SCORE and species ~= "" then
+    if record.score == NO_RECORD_SCORE and monRecord.species ~= "" then
       invalid("an empty event record entry carries no team")
     end
-    if record.score ~= NO_RECORD_SCORE and species == "" then
+    if record.score ~= NO_RECORD_SCORE and monRecord.species == "" then
       invalid("an event record team names its species")
     end
-    canonicalTeam[index] = species
+    canonicalTeam[index] = { species = monRecord.species, form = monRecord.form }
   end
   return { score = record.score, team = canonicalTeam }
 end
@@ -437,7 +464,14 @@ function PokeathlonSave.initial()
   for index = 0, EVENT_COUNT - 1 do
     local entries = {}
     for _ = 1, TOP_ENTRIES do
-      entries[#entries + 1] = { score = NO_RECORD_SCORE, team = { "", "", "" } }
+      entries[#entries + 1] = {
+        score = NO_RECORD_SCORE,
+        team = {
+          { species = "", form = 0 },
+          { species = "", form = 0 },
+          { species = "", form = 0 },
+        },
+      }
     end
     eventRecords[index] = { timesPlayed = 0, entries = entries }
   end
@@ -468,7 +502,7 @@ end
 ---@param bucket table<string, unknown>
 ---@return PokeathlonSave
 local function newOwner(bucket)
-  return setmetatable({ _bucket = bucket, _revision = 0, _settled = {} }, PokeathlonSave)
+  return setmetatable({ _bucket = bucket, _revision = 0 }, PokeathlonSave)
 end
 
 -- Restores the owner from one persisted bucket, validated by this owner.
@@ -478,14 +512,13 @@ function PokeathlonSave.restore(bucket)
   return newOwner(PokeathlonSave.validate(bucket))
 end
 
--- Opens the owner on one persisted bucket, or on the native empty
--- achievements when no bucket is given.
----@param bucket table<string, unknown>?
+-- Opens the owner on one persisted bucket. A missing bucket is a
+-- malformed current record, never silently empty achievements;
+-- initialization lives only in named constructors and migrations.
+---@param bucket table<string, unknown>
 ---@return PokeathlonSave
 function PokeathlonSave.new(bucket)
-  if bucket == nil then
-    return newOwner(PokeathlonSave.initial())
-  end
+  assert(type(bucket) == "table", "the achievements owner restores from a persisted bucket")
   return newOwner(PokeathlonSave.validate(bucket))
 end
 
@@ -649,8 +682,8 @@ local function settlementCandidate(bucket, result)
       }
     end
     local allRecorded = true
-    for _, existing in ipairs(candidate.courseRecords) do
-      if existing.totalPoints == 0 then
+    for courseIndex = 0, COURSE_COUNT - 1 do
+      if candidate.courseRecords[courseIndex].totalPoints == 0 then
         allRecorded = false
         break
       end
@@ -662,7 +695,7 @@ local function settlementCandidate(bucket, result)
 
   local playerSpecies = {}
   for index, snapshot in ipairs(playerTeam) do
-    playerSpecies[index] = snapshot.species
+    playerSpecies[index] = { species = snapshot.species, form = snapshot.form }
   end
   for _, round in ipairs(rounds) do
     local eventId = round.eventId --[[@as integer]]
@@ -756,22 +789,25 @@ local function checkResult(result)
   assert(type(record.lastInCourse) == "boolean", "a settlement result carries its last-place fact")
 end
 
--- Stages one completed course result into a revision-checked candidate:
--- medals, course and event records, best points, statistics, statues and
--- the milestone flag writes, all computed without touching the live
--- bucket. Publication applies the candidate exactly once and consumes
--- the result identity; a stale or repeated staging publishes nothing.
----@param result table<string, unknown>
----@return table<string, unknown>|nil preparation
+-- The settlement seam the course owner drives: preparation computes
+-- and validates the candidate (medals, course and event records,
+-- best points, statistics, statues, milestone flag writes) from the
+-- course's own canonical completion and retains it privately, so
+-- publication never runs rejecting validation after a sibling owner
+-- has committed and callers cannot mutate or forge a candidate. The
+-- course owns single-use consumption across owners; this owner owns
+-- only the bucket and its revision. `changed` aggregates the whole
+-- candidate: the achievements bucket moves, or the candidate closes
+-- milestone flags, even when a saturated count stays numerically
+-- equal.
+---@param result table<string, unknown> the course-owned canonical completion
+---@return { isCurrent: fun(): boolean, publish: fun(): boolean, changed: boolean, flagWrites: integer[] } preparation
 function PokeathlonSave:prepareSettlement(result)
   checkResult(result)
-  if self._settled[result] == true then
-    return nil
-  end
-  local candidate, flagWrites = settlementCandidate(self._bucket, result)
   local expectedRevision = self._revision
+  local candidate, flagWrites = settlementCandidate(self._bucket, result)
+  local changed = not valuesEqual(candidate, self._bucket) or #flagWrites > 0
   local published = false
-  local changed = true
   local function isCurrent()
     return not published and self._revision == expectedRevision
   end
@@ -780,17 +816,15 @@ function PokeathlonSave:prepareSettlement(result)
       return false
     end
     published = true
-    self._bucket = candidate
+    self._bucket = copyValue(candidate)
     self._revision = self._revision + 1
-    self._settled[result] = true
     return true
   end
   return {
     isCurrent = isCurrent,
-    changed = changed,
-    flagWrites = flagWrites,
-    award = result.totalPoints,
     publish = publish,
+    changed = changed,
+    flagWrites = copyValue(flagWrites),
   }
 end
 

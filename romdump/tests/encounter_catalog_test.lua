@@ -380,6 +380,17 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
       return contestOpponentBytes
     end,
     openNarc = function(_, alias)
+      if alias == "NARC_a_2_5_8" then
+        local teamBytes = u16(152) .. u16(152) .. u16(152) .. u8(3) .. u8(4)
+        return {
+          memberCount = function()
+            return 100
+          end,
+          readMember = function()
+            return teamBytes
+          end,
+        }
+      end
       if alias == "NARC_a_2_3_0" then
         return {
           memberCount = function()
@@ -429,6 +440,13 @@ function T.successful_encounter_job_stages_publishes_and_reads_ready()
     safariMembers[areaType] = safariMemberBytes
   end
   expected.safari = assert(SafariZoneCompiler.compileRecord(safariMembers))
+  local MonSources = require("romdump.src.config.MonSources")
+  local teamSpecies = assert(MonSources.speciesKeys[152])
+  expected.pokeathlonTeams = { teams = {} }
+  for member = 0, 99 do
+    expected.pokeathlonTeams.teams[member] =
+      { species = { teamSpecies, teamSpecies, teamSpecies }, form = 0, nameId = 3, msgId = 4 }
+  end
   Assert.deepEqual(BattleDataCache.loadEncounters(cacheFs), expected, "the published tables load exactly")
 end
 

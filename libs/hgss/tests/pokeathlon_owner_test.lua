@@ -85,7 +85,7 @@ local function makeTeams()
       performance = bounds,
     }
   end
-  return teams
+  return { teams = teams }
 end
 
 local function zeroCounters()
@@ -108,7 +108,15 @@ local function zeroCounters()
   return counters
 end
 
-local function completedResult(service, courseId, scoresByEvent, countersByEvent)
+local function participantSpecies(course)
+  local out = {}
+  for index, participant in ipairs(course:participants()) do
+    out[index] = participant.species
+  end
+  return out
+end
+
+local function completedCourse(service, courseId, scoresByEvent, countersByEvent)
   local course = PokeathlonCourse.new({
     mons = service,
     courseId = courseId,
@@ -120,18 +128,13 @@ local function completedResult(service, courseId, scoresByEvent, countersByEvent
   })
   for _, eventId in ipairs(COURSES[courseId]) do
     course:acceptRoundResult(eventId, {
+      admission = course:admission(),
       scores = scoresByEvent[eventId],
       counters = (countersByEvent and countersByEvent[eventId]) or zeroCounters(),
       instructions = 0,
     })
   end
-  return course:result()
-end
-
-local function settle(save, result)
-  local prep = assert(save:prepareSettlement(result))
-  Assert.isTrue(prep.publish(), "the settlement publishes")
-  return prep
+  return course
 end
 
 local function makeMart(balance)
@@ -163,6 +166,14 @@ local function makeMart(balance)
     },
     bucket = bucket,
   })
+end
+
+local FieldEventState = require("libs.hgss.src.field.FieldEventState")
+
+local function settle(save, course)
+  local prep = assert(course:prepareSettlement(save, makeMart(0), FieldEventState.new()))
+  Assert.isTrue(prep.publish(), "the settlement publishes")
+  return prep
 end
 
 -- A valid award staged at the wallet cap credits nothing, reports no
@@ -221,9 +232,18 @@ function T.completed_result_computes_once_and_cannot_cancel()
     teams = makeTeams(),
     supreme = false,
   })
-  course:acceptRoundResult(0, { scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 })
-  course:acceptRoundResult(1, { scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 })
-  course:acceptRoundResult(6, { scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 })
+  course:acceptRoundResult(
+    0,
+    { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 }
+  )
+  course:acceptRoundResult(
+    1,
+    { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 }
+  )
+  course:acceptRoundResult(
+    6,
+    { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 }
+  )
   local first = course:result()
   local drawsAfterFirst = stream.count
   local second = course:result()
@@ -250,12 +270,18 @@ function T.malformed_counters_are_refused_without_disturbing_rounds()
     teams = makeTeams(),
     supreme = false,
   })
-  course:acceptRoundResult(0, { scores = { 3000, 3000, 3000, 3000 }, counters = zeroCounters(), instructions = 0 })
+  course:acceptRoundResult(
+    0,
+    { admission = course:admission(), scores = { 3000, 3000, 3000, 3000 }, counters = zeroCounters(), instructions = 0 }
+  )
   local bad = zeroCounters()
   bad[1][1].jumps = 1.5
   Assert.isFalse(
     pcall(function()
-      return course:acceptRoundResult(1, { scores = { 10, 10, 10, 10 }, counters = bad, instructions = 0 })
+      return course:acceptRoundResult(
+        1,
+        { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = bad, instructions = 0 }
+      )
     end),
     "a fractional counter is refused"
   )
@@ -263,12 +289,21 @@ function T.malformed_counters_are_refused_without_disturbing_rounds()
   negative[2][3].falls = -1
   Assert.isFalse(
     pcall(function()
-      return course:acceptRoundResult(1, { scores = { 10, 10, 10, 10 }, counters = negative, instructions = 0 })
+      return course:acceptRoundResult(
+        1,
+        { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = negative, instructions = 0 }
+      )
     end),
     "a negative counter is refused"
   )
-  course:acceptRoundResult(1, { scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 })
-  course:acceptRoundResult(6, { scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 })
+  course:acceptRoundResult(
+    1,
+    { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 }
+  )
+  course:acceptRoundResult(
+    6,
+    { admission = course:admission(), scores = { 10, 10, 10, 10 }, counters = zeroCounters(), instructions = 0 }
+  )
   Assert.isTrue(type(course:result()) == "table", "the course completes after the refusals")
 end
 
@@ -277,12 +312,12 @@ end
 -- last entry and bubbles to its rank.
 function T.full_top_five_evicts_the_weakest_entry()
   local service = makeService()
-  local save = PokeathlonSave.new()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
   local pennantScores = { 10, 20, 30, 40, 50 }
   for index, pennant in ipairs(pennantScores) do
     settle(
       save,
-      completedResult(service, 0, {
+      completedCourse(service, 0, {
         [0] = { 3000, 3000, 3000, 3000 },
         [1] = { pennant, 0, 0, 0 },
         [6] = { 0, 0, 0, 0 },
@@ -293,7 +328,7 @@ function T.full_top_five_evicts_the_weakest_entry()
   end
   settle(
     save,
-    completedResult(service, 0, {
+    completedCourse(service, 0, {
       [0] = { 3000, 3000, 3000, 3000 },
       [1] = { 5, 0, 0, 0 },
       [6] = { 0, 0, 0, 0 },
@@ -310,7 +345,7 @@ function T.full_top_five_evicts_the_weakest_entry()
 
   settle(
     save,
-    completedResult(service, 0, {
+    completedCourse(service, 0, {
       [0] = { 3000, 3000, 3000, 3000 },
       [1] = { 45, 0, 0, 0 },
       [6] = { 0, 0, 0, 0 },
@@ -327,10 +362,10 @@ end
 -- score for best points does not replace the standing best.
 function T.strictly_greater_total_replaces_the_course_record()
   local service = makeService()
-  local save = PokeathlonSave.new()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
   settle(
     save,
-    completedResult(service, 0, {
+    completedCourse(service, 0, {
       [0] = { 1725, 3000, 3450, 6900 },
       [1] = { 30, 10, 0, 20 },
       [6] = { 12288, 10240, 0, 20480 },
@@ -340,7 +375,7 @@ function T.strictly_greater_total_replaces_the_course_record()
   Assert.isTrue(first.totalPoints > 0, "the win writes a course record")
   settle(
     save,
-    completedResult(service, 0, {
+    completedCourse(service, 0, {
       [0] = { 1725, 3000, 3450, 6900 },
       [1] = { 45, 10, 0, 20 },
       [6] = { 20480, 10240, 0, 12288 },
@@ -385,7 +420,7 @@ end
 -- A settlement staging refuses a result that is not a completed course
 -- result instead of publishing partial achievements.
 function T.malformed_result_is_refused_by_the_saver()
-  local save = PokeathlonSave.new()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
   Assert.isFalse(
     pcall(function()
       return save:prepareSettlement({ courseId = 0 })
@@ -398,7 +433,146 @@ function T.malformed_result_is_refused_by_the_saver()
     end),
     "a missing result is refused"
   )
+  Assert.isFalse(
+    pcall(function()
+      return PokeathlonSave.new(nil)
+    end),
+    "a missing current achievements bucket is refused, never silently emptied"
+  )
+  Assert.isFalse(
+    pcall(function()
+      return PokeathlonSave.restore(nil)
+    end),
+    "restoring a missing achievements bucket is refused"
+  )
   Assert.deepEqual(save:capture(), PokeathlonSave.initial(), "refusals write nothing")
+end
+
+local function winningCourse(service, courseId)
+  courseId = courseId or 0
+  local scores = {}
+  for _, eventId in ipairs(COURSES[courseId]) do
+    if eventId == 0 then
+      scores[eventId] = { 100, 9000, 9000, 9000 }
+    else
+      scores[eventId] = { 9000, 0, 0, 0 }
+    end
+  end
+  return completedCourse(service, courseId, scores)
+end
+
+-- One course stages exactly one settlement: a second staging against
+-- a fresh staging replaces an unconsumed (even still-current)
+-- preparation and invalidates it by identity, publication stays
+-- single-use, and a save owner whose revision moved since staging
+-- publishes nothing anywhere.
+function T.settlement_replacement_stages_once_and_stale_staging_publishes_nothing()
+  local service = makeService()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
+  local mart = makeMart(0)
+  local course = winningCourse(service)
+  local total = course:result().totalPoints
+  local prep = assert(course:prepareSettlement(save, mart, FieldEventState.new()))
+  -- Dropping the still-current preparation without publishing must
+  -- not lock the course: a fresh staging replaces it, and the
+  -- replaced token can never publish or credit.
+  local replacement = assert(
+    course:prepareSettlement(save, mart, FieldEventState.new()),
+    "a fresh staging replaces the abandoned preparation"
+  )
+  Assert.isFalse(prep.isCurrent(), "the replaced preparation is invalidated by identity")
+  Assert.isFalse(prep.publish(), "the replaced preparation publishes nothing")
+  Assert.equal(mart:athletePoints(), 0, "the replaced preparation credits nothing")
+  Assert.isTrue(replacement.publish(), "the replacement settlement publishes")
+  Assert.isFalse(replacement.publish(), "publication is single-use")
+  Assert.isFalse(prep.publish(), "the replaced preparation stays unpublished after the replacement lands")
+  Assert.equal(mart:athletePoints(), total, "the wallet credited exactly once")
+  Assert.isNil(course:prepareSettlement(save, mart, FieldEventState.new()), "a settled course never stages again")
+
+  local staleCourse = winningCourse(service)
+  local staleMart = makeMart(0)
+  local stalePrep = assert(staleCourse:prepareSettlement(save, staleMart, FieldEventState.new()))
+  settle(save, winningCourse(service))
+  Assert.isFalse(stalePrep.isCurrent(), "a staging against a moved save revision is stale")
+  Assert.isFalse(stalePrep.publish(), "the stale staging publishes nothing")
+  Assert.equal(staleMart:athletePoints(), 0, "the stale staging credits no wallet award")
+end
+
+-- A stale preparation never locks its course: after a sibling
+-- settlement moves the achievements revision, publishing the stale
+-- token refuses and credits nothing, and the same completed course
+-- restages fresh against the moved owners and publishes exactly once.
+function T.stale_preparation_is_replaceable_and_the_course_restages()
+  local service = makeService()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
+  local mart = makeMart(0)
+  local flags = FieldEventState.new()
+  local course = winningCourse(service)
+  local total = course:result().totalPoints
+  local stalePrep = assert(course:prepareSettlement(save, mart, flags))
+  -- A sibling settlement moves the achievements revision.
+  settle(save, winningCourse(service))
+  Assert.isFalse(stalePrep.isCurrent(), "the superseded preparation is stale")
+  Assert.isFalse(stalePrep.publish(), "the stale preparation publishes nothing")
+  Assert.equal(mart:athletePoints(), 0, "the stale publication credits no wallet award")
+  local freshPrep = assert(course:prepareSettlement(save, mart, flags), "the unsettled course restages afresh")
+  Assert.isFalse(stalePrep.isCurrent(), "the replaced preparation stays invalidated")
+  Assert.isFalse(stalePrep.publish(), "the replaced preparation can never publish")
+  Assert.isTrue(freshPrep.publish(), "the fresh staging publishes")
+  Assert.equal(mart:athletePoints(), total, "the wallet credited exactly once across the retry")
+  Assert.isNil(course:prepareSettlement(save, mart, flags), "the settled course stages nothing again")
+end
+
+-- At the wallet cap the award credits nothing, but the settlement
+-- still moves achievements, so the aggregate change word reports the
+-- settlement as changed instead of describing only the wallet delta.
+function T.capped_wallet_settlement_reports_aggregate_change()
+  local service = makeService()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
+  local mart = makeMart(99999)
+  local course = winningCourse(service)
+  local prep = assert(course:prepareSettlement(save, mart, FieldEventState.new()))
+  Assert.equal(prep.credited, 0, "nothing credits past the cap")
+  Assert.isTrue(prep.changed, "achievements move, so the settlement reports changed")
+  Assert.isTrue(prep.publish(), "the capped settlement publishes")
+  Assert.equal(mart:athletePoints(), 99999, "the balance stays at the cap")
+  Assert.equal(save:capture().statistics.coursesJoined, 1, "the achievements candidate landed")
+end
+
+-- A flag listener that throws during the deferred flush cannot strand
+-- a half-published settlement: wallet, records, and every milestone
+-- flag are already coherent when the notification runs, and the
+-- consumed course never re-awards.
+function T.throwing_flag_listener_cannot_strand_a_settlement()
+  local service = makeService()
+  local save = PokeathlonSave.new(PokeathlonSave.initial())
+  local mart = makeMart(0)
+  -- Seed one winning record per other course so the final course
+  -- closes the all-course-records milestone flag.
+  for otherCourseId = 1, 4 do
+    settle(save, winningCourse(service, otherCourseId))
+  end
+  local flags = FieldEventState.new()
+  local course = winningCourse(service, 0)
+  local total = course:result().totalPoints
+  local heard = 0
+  flags:subscribe(function()
+    heard = heard + 1
+    error("listener boom", 0)
+  end)
+  local prep = assert(course:prepareSettlement(save, mart, flags))
+  local flagWrites = prep.flagWrites
+  Assert.isTrue(#flagWrites > 0, "the winning course closes at least one milestone")
+  Assert.isFalse(pcall(prep.publish), "the throwing listener propagates")
+  Assert.equal(mart:athletePoints(), total, "the wallet award landed exactly once")
+  Assert.isTrue(save:capture().statistics.coursesJoined > 0, "the achievements candidate landed")
+  for _, flagId in ipairs(flagWrites) do
+    Assert.isTrue(flags:isFlagSet(flagId), "every milestone flag applied before notification")
+  end
+  Assert.isTrue(heard >= 1, "listeners ran after the batch applied")
+  Assert.isFalse(prep.publish(), "the consumed settlement cannot publish or re-award again")
+  Assert.equal(mart:athletePoints(), total, "the retry credits nothing more")
+  Assert.isNil(course:prepareSettlement(save, mart, flags), "the consumed course stages nothing again")
 end
 
 return { tests = T }

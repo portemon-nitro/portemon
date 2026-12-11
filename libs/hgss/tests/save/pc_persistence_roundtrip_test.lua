@@ -23,6 +23,12 @@ function T.v4_migration_adds_pc_state_without_changing_existing_values()
   originalMons.schema = MonsSave.LEGACY_SCHEMA
   originalMons.catalogFingerprint = "legacy-catalog"
   originalMons.boxes = nil
+  -- A genuine v1 party snapshot carries only the roster bound and the
+  -- mon rows: the Aprijuice custody rows are a later owner field the
+  -- v3 step adds back as zeros, so the historical fixture omits them
+  -- instead of relabeling a current capture the strict legacy
+  -- validator rightly refuses.
+  originalMons.party.aprijuiceBySlot = nil
   originalMons.party.mons[1].schema = require("libs.mons.src.Mon").LEGACY_SCHEMA
   -- A genuine v1 record carries the opaque native status word, not the
   -- semantic effect list: project the healthy condition back to zero.
@@ -83,6 +89,15 @@ function T.v4_migration_adds_pc_state_without_changing_existing_values()
   Assert.isNil(migrated.scripts.registryFingerprint)
   Assert.deepEqual(migrated.mons.rng, originalMons.rng)
   Assert.deepEqual(migrated.mons.party.mons[1], mon, "party health, nickname, markings and capsule survive")
+  -- The v3 mons step (reached later in the chain) adds the custody
+  -- rows the historical party never carried, as zeros per occupant.
+  local currentMons = MonsSave.migrateV3(migrated.mons)
+  Assert.deepEqual(
+    currentMons.party.aprijuiceBySlot,
+    { { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+    "the historical party gains zeroed Aprijuice custody rows"
+  )
+  Assert.deepEqual(currentMons.party.mons[1], mon, "the custody step leaves the migrated mon untouched")
   Assert.isNil(migrated.mons.catalogFingerprint, "migration drops the obsolete fingerprint")
   Assert.notNil(migrated.mailbox)
   Assert.notNil(migrated.photoAlbum)
