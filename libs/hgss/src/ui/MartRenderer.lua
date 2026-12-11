@@ -186,7 +186,8 @@ end
 
 function MartRenderer:_palette(role)
   local colors = assert(self._text.fontDef.palette, "field text renderer carries the generated field palette")
-  local roles = role == "stock" and STOCK_COLORS or SYSTEM_COLORS
+  local rolesByName = { stock = STOCK_COLORS, system = SYSTEM_COLORS }
+  local roles = assert(rolesByName[role], "mart text role " .. tostring(role) .. " has no palette")
   local function at(index)
     return color(assert(colors[index + 1], "font palette carries source color slot " .. index))
   end

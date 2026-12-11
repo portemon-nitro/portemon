@@ -67,7 +67,7 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _cosmeticTick number real-time tick behind decorative icon animation (fractional at accelerated battle speeds)
 ---@field _donorSlot integer?
 ---@field _donorMoveSlot integer?
----@field _menuPress { index: integer, elapsed: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch
+---@field _menuPress { index: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch (its clock is the interaction feedback sequence's)
 ---@field _cancelPress { timer: integer, restart: boolean }? the armed root footer press: an arm frame, two base ticks, two selected ticks, then the close publishes
 ---@field _swapSource integer?
 ---@field _seq integer[]
@@ -683,7 +683,7 @@ function PartyScreenController:activateMenuEntry(index)
   assert(index >= 1 and index <= #menu, "menu semantic activation names a real entry")
   local layout = assert(self._layout(), "the party layout is required for menu activation")
   local interaction = self:_activeMenuInteraction(layout)
-  local events = interaction:activateAction({ kind = "chooseEntry", index = index })
+  local events = interaction:activateId("entry:" .. index)
   for _, event in ipairs(events) do
     assert(event.type == "activate", "party menu targets use release activation only")
     self:_activate({ kind = "menu", index = index })
@@ -729,7 +729,8 @@ function PartyScreenController:_beginMenuPress()
   else
     self:_requestSelectSound()
   end
-  self._menuPress = { index = index, elapsed = 0 }
+  local armedPress = { index = index }
+  self._menuPress = armedPress
   self._pressId = nil
   self._pressCapture = nil
   self._pressEpoch = nil
@@ -739,11 +740,10 @@ function PartyScreenController:_beginMenuPress()
   -- sequence: completion fires exactly once, invalidation of the armed
   -- press cancels it with the gate, and input gates while armed. Its
   -- duration is the stage schedule's total, derived once here.
-  local armedIndex = index
   local function onPressComplete()
-    if self._menuPress ~= nil and self._menuPress.index == armedIndex then
+    if self._menuPress == armedPress then
       self._menuPress = nil
-      self._menuIndex = armedIndex
+      self._menuIndex = index
       self:_confirmMenuEntry()
     end
   end
@@ -758,9 +758,7 @@ end
 -- once on completion. Cancellation of the press always cancels the
 -- sequence with it (see _reconcileRevision), never a fallback timer.
 function PartyScreenController:_advanceMenuPress()
-  local armed = assert(self._menuPress, "press ticks require an armed press")
-  local sample = assert(self._menuInteraction:sampleFeedback(self._tick), "an armed press owns its feedback sequence")
-  armed.elapsed = sample.elapsed
+  assert(self._menuPress, "press ticks require an armed press")
   self._menuInteraction:advanceFeedback(self._tick)
 end
 
@@ -2371,8 +2369,9 @@ function PartyScreenController:status()
   end
   local menuPress
   if self._menuPress ~= nil then
+    local sample = assert(self._menuInteraction:sampleFeedback(self._tick), "an armed press owns its feedback sequence")
     local phase =
-      assert(MenuTimeline.phase(PARTY_MENU_STAGES, self._menuPress.elapsed), "an armed press stays inside its schedule")
+      assert(MenuTimeline.phase(PARTY_MENU_STAGES, sample.elapsed), "an armed press stays inside its schedule")
     menuPress = {
       index = self._menuPress.index,
       phase = phase --[[@as "armed"|"pressed"|"selected"]],

@@ -528,6 +528,31 @@ function T.editor_overlay_keeps_the_workspace_plan_beneath_it()
   )
   Assert.notNil(plan, "the ordinary workspace still composes beneath an editor")
   Assert.isTrue(#layerOps(plan, "wallpaper") >= 1, "beneath the editor the workspace paint remains")
+  -- The marking editor's own scope: six toggles and OK/Cancel are
+  -- admitted touchable controls, and no workspace control under the
+  -- editor grants activation.
+  local touchable = {}
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.touchable == true then
+      touchable[target.id] = target
+    end
+  end
+  for bit = 0, 5 do
+    local toggle = assert(touchable["editor:marking:" .. bit], "marking bit " .. bit .. " is an admitted control")
+    Assert.deepEqual(toggle.hitRect, PcStorageGeometry.markingRect(bit))
+    Assert.equal(toggle.action.kind, "markingChoice")
+    Assert.equal(toggle.action.bit, bit)
+  end
+  Assert.equal(touchable["editor:marking:ok"].action.kind, "markingSubmit")
+  Assert.equal(touchable["editor:marking:cancel"].action.kind, "markingCancel")
+  Assert.isFalse(
+    assert(MenuSurface.targetById(plan, "box:0:0")).touchable,
+    "workspace slots grant no activation beneath the editor"
+  )
+  Assert.isFalse(
+    assert(MenuSurface.targetById(plan, "party:0")).touchable,
+    "party slots grant no activation beneath the editor"
+  )
 end
 
 return { tests = T }

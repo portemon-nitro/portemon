@@ -19,6 +19,36 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 ---@class MartMenuSurface
 local MartMenuSurface = {}
 
+-- The screen-owned command bindings every mart lower-pane plan
+-- admits under: a control naming any other kind, or carrying a
+-- malformed payload, fails plan admission instead of no-oping on
+-- touch. Text roles are the renderer's closed palette vocabulary.
+local function validateBrowseEntry(action, id)
+  assert(
+    type(action.slot) == "number" and action.slot % 1 == 0 and action.slot >= 0 and action.slot <= 5,
+    "mart control " .. id .. " browseEntry needs a browse slot"
+  )
+  assert(
+    action.entryKey == nil or type(action.entryKey) == "string",
+    "mart control " .. id .. " browseEntry entryKey is a string"
+  )
+end
+
+local function validateAdjust(action, id)
+  local delta = action.delta
+  assert(delta == 1 or delta == -1 or delta == 10 or delta == -10, "mart control " .. id .. " adjust needs its delta")
+end
+
+local MART_COMMANDS = {
+  browseEntry = validateBrowseEntry,
+  pagePrevious = true,
+  pageNext = true,
+  cancel = true,
+  confirm = true,
+  adjust = validateAdjust,
+}
+local MART_TEXT_ROLES = { stock = true, system = true }
+
 ---@param rect table<string, unknown>
 ---@return table<string, unknown>
 local function rectOf(rect)
@@ -527,7 +557,8 @@ function MartMenuSurface.resolve(prepared, status)
 
     return MenuSurface.build(
       { "background", "controls", "focus", "entries", "footer" },
-      MenuSurface.group({ children = children })
+      MenuSurface.group({ children = children }),
+      { commands = MART_COMMANDS, textRoles = MART_TEXT_ROLES }
     )
   end
 
@@ -550,7 +581,11 @@ function MartMenuSurface.resolve(prepared, status)
     do
       children[#children + 1] = node
     end
-    return MenuSurface.build({ "background", "content" }, MenuSurface.group({ children = children }))
+    return MenuSurface.build(
+      { "background", "content" },
+      MenuSurface.group({ children = children }),
+      { textRoles = MART_TEXT_ROLES }
+    )
   end
 
   local maximum = status.maxQuantity
@@ -662,7 +697,8 @@ function MartMenuSurface.resolve(prepared, status)
 
   return MenuSurface.build(
     { "background", "content", "controls", "footer" },
-    MenuSurface.group({ children = children })
+    MenuSurface.group({ children = children }),
+    { commands = MART_COMMANDS, textRoles = MART_TEXT_ROLES }
   )
 end
 

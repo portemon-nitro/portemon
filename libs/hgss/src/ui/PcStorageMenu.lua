@@ -6,8 +6,11 @@
 -- `prepare`; the retail grid remains the sole navigation authority (no
 -- focus graph is declared here), custody destinations resolve through
 -- `destinationAt`, and sprite raster work stays with the renderer's
--- leaf adapters. Top-screen info, editors, prompts and child screens
--- keep their specialized paths outside this composition.
+-- leaf adapters. Top-screen info, prompts and child screens keep
+-- their specialized paths outside this composition; the marking
+-- editor is an admitted scope inside it (its toggles and OK/Cancel
+-- plates are ordinary controls), while the wallpaper editor keeps
+-- its raw hit routing.
 
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageAnimation = require("libs.hgss.src.ui.PcStorageAnimation")
@@ -43,6 +46,68 @@ local LAYER_ORDER = {
 -- order and the renderer emits in this order, interleaving its
 -- specialized overlays at their seams.
 PcStorageMenu.LAYER_ORDER = LAYER_ORDER
+
+-- The screen-owned command bindings every storage plan admits under:
+-- a control naming any other kind, or carrying a malformed frozen
+-- payload, fails plan admission instead of no-oping on touch. Slot
+-- drags admit the drag gesture; every other command is a press.
+local function validateSlotCommand(action, id)
+  local address = action.address
+  local prefix = "storage control " .. id .. " "
+  assert(type(address) == "table", prefix .. "slot needs its address")
+  assert(address.kind == "box" or address.kind == "party", prefix .. "slot address names its domain")
+  assert(
+    type(address.slot) == "number" and address.slot % 1 == 0 and address.slot >= 0,
+    prefix .. "slot needs its slot"
+  )
+  assert(type(action.mode) == "number" and action.mode % 1 == 0, prefix .. "slot needs its mode")
+  assert(type(action.sourceRevision) == "number", prefix .. "slot needs its source revision")
+  assert(type(action.occupied) == "boolean", prefix .. "slot needs its occupancy")
+  assert(
+    action.dragAction == nil or type(action.dragAction) == "string",
+    "storage control " .. id .. " slot drag action is a string"
+  )
+end
+
+local function validateCommandEvent(action, id)
+  local event = action.event
+  assert(type(event) == "table", "storage control " .. id .. " command needs its semantic event")
+  assert(
+    type(event.type) == "string" and event.type ~= "",
+    "storage control " .. id .. " command event names its type"
+  )
+end
+
+local function validateMarkingChoice(action, id)
+  assert(
+    type(action.bit) == "number" and action.bit % 1 == 0 and action.bit >= 0 and action.bit <= 5,
+    "storage control " .. id .. " markingChoice needs a mark bit"
+  )
+end
+
+local STORAGE_COMMANDS = {
+  slot = { gestures = { drag = true, activateOnDown = true }, validate = validateSlotCommand },
+  command = validateCommandEvent,
+  markingChoice = validateMarkingChoice,
+  markingSubmit = true,
+  markingCancel = true,
+}
+
+-- The closed custom-paint vocabulary the PC leaf painter executes:
+-- composition and execution share this one list, so an unknown leaf
+-- fails admission instead of at first paint.
+local STORAGE_CUSTOM_OPS = {
+  storageMonIcon = true,
+  storageItemIcon = true,
+  storageThumbnail = true,
+  storageButton = true,
+  storagePanelLabel = true,
+  storageWindow = true,
+  storageCursor = true,
+  storageWallpaperName = true,
+  storageDepositStrip = true,
+  storageTrayText = true,
+}
 
 local DIMMED_ALPHA = 0.375
 local BOX_ICON_SIZE = 32
@@ -625,6 +690,26 @@ local function commandControl(id, rect, event, paint, layer)
   })
 end
 
+-- One ordinary marking-editor button: the six mark toggles and the
+-- OK/Cancel plates are admitted controls over their source hit
+-- rects (the marking grid's own geometry), activated on touch down
+-- like the source's editor taps. Paint stays with the renderer's
+-- editor leaf; the control owns hit admission and the command.
+---@param suffix string
+---@param rect MenuSurface.Rect
+---@param action table<string, unknown>
+---@return MenuSurface.Node
+local function markingControl(suffix, rect, action)
+  return MenuSurface.control({
+    id = "editor:marking:" .. suffix,
+    layer = "cursor",
+    hitRect = rect,
+    touchable = true,
+    gesture = "activateOnDown",
+    action = action,
+  })
+end
+
 ---@param prepared PcStorageMenu.Prepared
 ---@param view table<string, unknown>
 ---@param frame PcStorageAnimation.Frame
@@ -1185,6 +1270,10 @@ local function composeRest(prepared, view, revisions)
   local panels = assert(frame.panels, "the resting sample carries its panels")
   local showParty = showPartyFor(view, panels, panels)
   local editorOpen = type(view.editor) == "table"
+  -- The marking editor is an admitted scope of its own: its controls
+  -- are the only touchable ones while it is open (workspace paint
+  -- remains beneath, granting no activation).
+  local markingsOpen = editorOpen and view.editor.kind == "markings"
   local children = {}
 
   -- Action rows (and the box-menu title plate) own the first input
@@ -1228,7 +1317,7 @@ local function composeRest(prepared, view, revisions)
   -- The bottom bar is the one authority for the wide tray plate: its
   -- painted buttons are the only controls declared over the plate rect.
   local bottomButtons = PcStorageGeometry.bottomButtons(view)
-  if type(view.boxTray) == "table" then
+  if type(view.boxTray) == "table" and not markingsOpen then
     local tray = view.boxTray
     local deposit = tray.mode == "deposit"
     local unfold = panels.trayUnfold or 6
@@ -1273,17 +1362,19 @@ local function composeRest(prepared, view, revisions)
       ordinary[#ordinary + 1] = node
     end
   end
-  for _, button in ipairs(bottomButtons) do
-    local target = button.target
-    local id = "bottom:" .. tostring(target.type)
-    if target.action ~= nil then
-      id = id .. ":" .. tostring(target.action)
+  if not markingsOpen then
+    for _, button in ipairs(bottomButtons) do
+      local target = button.target
+      local id = "bottom:" .. tostring(target.type)
+      if target.action ~= nil then
+        id = id .. ":" .. tostring(target.action)
+      end
+      ordinary[#ordinary + 1] =
+        commandControl(id, button.rect, target, bottomButtonNode(view, panels, button), "bottomButtons")
     end
-    ordinary[#ordinary + 1] =
-      commandControl(id, button.rect, target, bottomButtonNode(view, panels, button), "bottomButtons")
   end
   local panelLabel = PcStorageGeometry.partyPanelLabel(view)
-  if panelLabel ~= nil then
+  if panelLabel ~= nil and not markingsOpen then
     local paint = nil
     if showParty and view.partyPanelLowered ~= true then
       paint = panelLabelNode(panelLabel, 0, 0)
@@ -1310,6 +1401,19 @@ local function composeRest(prepared, view, revisions)
     end
   end
   children[#children + 1] = MenuSurface.group({ inputAbove = true, children = ordinary })
+
+  if markingsOpen then
+    local editorControls = {}
+    for bit = 0, 5 do
+      editorControls[#editorControls + 1] =
+        markingControl(tostring(bit), PcStorageGeometry.markingRect(bit), { kind = "markingChoice", bit = bit })
+    end
+    editorControls[#editorControls + 1] =
+      markingControl("ok", hitRect(assert(PcStorageGrid.node("marking", 6).hit)), { kind = "markingSubmit" })
+    editorControls[#editorControls + 1] =
+      markingControl("cancel", hitRect(assert(PcStorageGrid.node("marking", 7).hit)), { kind = "markingCancel" })
+    children[#children + 1] = MenuSurface.group({ inputAbove = true, children = editorControls })
+  end
 
   -- The party panel owns its overlap above the box grid; box sources
   -- stay declared (disabled) beneath it for held-source identity.
@@ -1384,10 +1488,12 @@ local function composeRest(prepared, view, revisions)
   return MenuSurface.group({ children = children })
 end
 
--- The genuine resting workspace plan for one view in every mode, even
--- beneath a specialized overlay (whose own controls stay outside this
--- plan): one admitted token carrying both press admission and settled
--- paint. Pure over its inputs; the caller owns memoization.
+-- The genuine resting workspace plan for one view in every mode:
+-- beneath the marking editor it carries that editor's admitted
+-- scope (workspace controls disabled); other specialized overlays
+-- keep their own controls outside this plan. One admitted token
+-- carrying both press admission and settled paint. Pure over its
+-- inputs; the caller owns memoization.
 ---@param prepared PcStorageMenu.Prepared
 ---@param view table<string, unknown>
 ---@param revisions { box: integer, party: integer }
@@ -1399,7 +1505,11 @@ function PcStorageMenu.planFor(prepared, view, revisions)
   )
   assert(type(view) == "table", "workspace plans compose from a storage view")
   assert(type(revisions) == "table", "workspace plans stamp their source revisions")
-  return MenuSurface.build(LAYER_ORDER, composeRest(prepared, view, revisions))
+  return MenuSurface.build(LAYER_ORDER, composeRest(prepared, view, revisions), {
+    commands = STORAGE_COMMANDS,
+    customOps = STORAGE_CUSTOM_OPS,
+    strictHitRects = true,
+  })
 end
 
 ---@param value unknown
@@ -1836,7 +1946,9 @@ function PcStorageMenu.paintFrame(prepared, view, frame)
   if not any then
     return nil
   end
-  local plan = MenuSurface.build(LAYER_ORDER, composePaintOnly(prepared, view, frame, replaced))
+  local plan = MenuSurface.build(LAYER_ORDER, composePaintOnly(prepared, view, frame, replaced), {
+    customOps = STORAGE_CUSTOM_OPS,
+  })
   return { plan = plan, replaced = replaced }
 end
 

@@ -1480,6 +1480,11 @@ function StorageScreenState:_updateEditor(events)
       end
     end
     if action ~= nil then
+      if editor.kind == "markings" then
+        -- The confirmation cue lives in the shared submit path, so the
+        -- touch OK plate sounds exactly like the keyboard OK node.
+        self:_cue("SEQ_SE_DP_DECIDE")
+      end
       self._lastAction = self._actions:commit(self:_preview(action))
       if editor.kind == "wallpaper" and editor.box ~= self._activeBox then
         self._activeBox = editor.box
@@ -1504,6 +1509,35 @@ function StorageScreenState:_updateEditor(events)
     self._grid:setNode(node)
     self:_applyCursorFocus()
   end
+  -- The one cancel operation every route shares (B, touch Cancel,
+  -- outside press): markings sound SELECT and discard the draft,
+  -- the wallpaper chooser just closes.
+  local function cancelEditor()
+    if editor.kind == "markings" then
+      self:_cue("SEQ_SE_DP_SELECT")
+      closeMarkings()
+    else
+      close()
+    end
+  end
+  -- Touch marking commands resolve through the admitted editor
+  -- controls to these same operations the keyboard nodes run.
+  -- Returns true when the editor closed and the batch must stop.
+  local function dispatchMarkingCommand(action)
+    if action.kind == "markingChoice" then
+      local bit = action.bit
+      assert(type(bit) == "number" and bit % 1 == 0 and bit >= 0 and bit < 6, "marking choices carry their mark bit")
+      placeEditorNode(bit)
+      toggleMarking(bit)
+      return false
+    elseif action.kind == "markingSubmit" then
+      return submit()
+    elseif action.kind == "markingCancel" then
+      cancelEditor()
+      return true
+    end
+    assert(false, "unknown marking command " .. tostring(action.kind))
+  end
   local dispatchedAny = false
   for _, event in ipairs(events) do
     -- The same same-batch barrier as the workspace path: a press
@@ -1512,12 +1546,7 @@ function StorageScreenState:_updateEditor(events)
     if dispatchedAny and event._admissionKey ~= nil and event._admissionKey ~= self:_admissionKey() then
       -- stale mapped press: skip it
     elseif event.type == "cancel" then
-      if editor.kind == "markings" then
-        self:_cue("SEQ_SE_DP_SELECT")
-        closeMarkings()
-      else
-        close()
-      end
+      cancelEditor()
       return
     elseif event.type == "pointer_cancel" then
       -- Pointer capture cancellation does not change the local draft.
@@ -1544,13 +1573,11 @@ function StorageScreenState:_updateEditor(events)
         if kind == "mark" then
           toggleMarking(editor.selected)
         elseif kind == "confirm" then
-          self:_cue("SEQ_SE_DP_DECIDE")
           if submit() then
             return
           end
         else
-          self:_cue("SEQ_SE_DP_SELECT")
-          closeMarkings()
+          cancelEditor()
           return
         end
       else
@@ -1559,7 +1586,7 @@ function StorageScreenState:_updateEditor(events)
             return
           end
         else
-          close()
+          cancelEditor()
           return
         end
       end
@@ -1567,11 +1594,31 @@ function StorageScreenState:_updateEditor(events)
       if submit() then
         return
       end
-    elseif editor.kind == "markings" and event.type == "marking_choice" then
-      local choice = event.id
-      if type(choice) == "number" and choice % 1 == 0 and choice >= 0 and choice < 6 then
-        placeEditorNode(choice)
-        toggleMarking(choice)
+    elseif editor.kind == "markings" and event.type == "storage_pointer_down" then
+      -- Admitted marking controls over the exact published token:
+      -- activateOnDown edges dispatch their bound command here, and
+      -- the immediate capture retires at once (the interface
+      -- consumes the release edge while an editor is open).
+      if
+        event.menuPlan ~= nil
+        and event.menuPlan == self._menuInteraction:plan()
+        and type(event.pointerId) == "string"
+        and type(event.x) == "number"
+        and type(event.y) == "number"
+      then
+        local normalizedEvents = self._menuInteraction:pointerDown({
+          pointerId = event.pointerId,
+          x = math.floor(event.x),
+          y = math.floor(event.y),
+        })
+        for _, normalized in ipairs(normalizedEvents) do
+          if normalized.type == "activate" then
+            self._menuInteraction:pointerCancel(normalized.pointerId)
+            if dispatchMarkingCommand(normalized.action) then
+              return
+            end
+          end
+        end
       end
     elseif editor.kind == "wallpaper" and event.type == "wallpaper_choice" then
       local choice = event.id
@@ -1591,7 +1638,7 @@ function StorageScreenState:_updateEditor(events)
       end
     else
       assert(
-        event.type == "marking_choice" or event.type == "wallpaper_choice" or event.type == "wallpaper_page",
+        event.type == "wallpaper_choice" or event.type == "wallpaper_page",
         "unknown Storage editor input " .. event.type
       )
     end
@@ -1961,10 +2008,10 @@ function StorageScreenState:_admissionKey()
   if self._boxTray ~= "closed" then
     trayPage = tostring(math.floor(self._trayBox / PcStorageGeometry.TRAY_PAGE_SIZE))
   end
-  -- While the box tray is open the cursor cell selects the wide plate
-  -- (SUMMARY / CHANGE BOX / none), so only there is the node part of the
-  -- admitted identity.
-  local trayNode = self._boxTray == "box" and tostring(self._grid:index()) or ""
+  -- The cursor node stays out on purpose: while the box tray is open it
+  -- selects the wide plate's meaning, which only a press on that plate
+  -- depends on. That narrower check is _trayPlateKey at resolution
+  -- time; folding the node in here would stale every other tray press.
   return table.concat({
     tostring(self._mode),
     tostring(self._activeBox),
@@ -1973,13 +2020,60 @@ function StorageScreenState:_admissionKey()
     self._grid:layoutName(),
     tostring(self._boxTray),
     trayPage,
-    trayNode,
     tostring(self._tray),
     tostring(self._transferSide),
     carryKey,
     menuKey,
     promptKey,
   }, "\0")
+end
+
+-- The current meaning of the box tray's wide plate (SUMMARY over the
+-- occupied cell under the cursor, or CHANGE BOX toward the staged tray
+-- box), or nil when the plate is absent. PcStorageGeometry.bottomButtons
+-- over the live cursor/occupancy facts stays the one authority for which
+-- plate is showing; this only names its target: the summary source
+-- address (the held mon's own while holding) or the staged box.
+---@return string?
+function StorageScreenState:_trayPlateKey()
+  if self._boxTray ~= "box" then
+    return nil
+  end
+  self:_refreshContents()
+  local contents = assert(self._contents)
+  local view = {
+    editor = self._editor,
+    carry = self._carry,
+    menu = self._menu,
+    boxTray = { mode = self._boxTray, changeBox = self._boxTrayChangeBox },
+    cursor = self:_cursorView(),
+    boxSlots = contents.boxSlots,
+    party = contents.party,
+    mode = self._mode,
+    tray = self._tray,
+  }
+  local wide = PcStorageGeometry.TRAY_CHANGE_BOX_RECT
+  for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+    local rect = button.rect
+    if rect.x == wide.x and rect.y == wide.y and rect.width == wide.width and rect.height == wide.height then
+      local target = button.target
+      if target.type == "box_tray_change" then
+        return "change:" .. tostring(self._trayBox)
+      end
+      if target.type == "action" and target.action == "summary" then
+        local carry = self._carry
+        local address
+        if carry ~= nil and carry.holding == true then
+          address = carry.source
+        else
+          address = self:_address(self._focus)
+        end
+        return "summary:" .. encodeFact(address)
+      end
+      return nil
+    end
+  end
+  return nil
 end
 
 -- The semantic half of the publication key: every screen-owned fact
@@ -2710,7 +2804,15 @@ function StorageScreenState:_handlePointerDown(event)
       if action.kind == "slot" then
         self:_handleSlotActivate(action)
       elseif action.kind == "command" then
-        self:_dispatchStorageEvent(copy(assert(action.event, "command activations carry their semantic event")))
+        -- The tray wide plate (the bottom bar's SUMMARY / CHANGE BOX
+        -- controls) means whatever the cursor cell meant when the press
+        -- was mapped; an earlier event in this batch that moved the
+        -- cursor or the staged box must not rebind it to the new cell.
+        local widePlate = normalized.targetId == "bottom:action:summary"
+          or normalized.targetId == "bottom:box_tray_change"
+        if not widePlate or event._trayPlateKey == self:_trayPlateKey() then
+          self:_dispatchStorageEvent(copy(assert(action.event, "command activations carry their semantic event")))
+        end
       else
         assert(false, "unknown workspace activation kind " .. tostring(action.kind))
       end
@@ -3572,9 +3674,16 @@ function StorageScreenState:updateFixed(events)
   -- their edge, never dropped as stale presses. Non-pointer
   -- semantics stay untagged.
   local admissionKey = self:_admissionKey()
+  local trayPlateKey = self:_trayPlateKey()
   for _, event in ipairs(events) do
     if event.menuPlan ~= nil and event.type ~= "storage_pointer_move" and event.type ~= "storage_pointer_up" then
       event._admissionKey = admissionKey
+      if event.type == "storage_pointer_down" then
+        -- Only a press that resolves onto the tray's wide plate depends
+        -- on the cursor cell it was mapped under; _handlePointerDown
+        -- re-reads that meaning at resolution time.
+        event._trayPlateKey = trayPlateKey
+      end
     end
   end
   if self._editor ~= nil then

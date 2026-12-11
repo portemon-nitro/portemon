@@ -238,7 +238,14 @@ local function sourceEvent(capture, eventType, gestureEvent, destination)
 end
 
 -- A held capture is stale when the current plan no longer declares its
--- source id, or declares it under a different identity stamp. Source
+-- source id, or declares it under a different identity stamp. For
+-- release-policy captures the frozen semantic action and gesture
+-- policy are part of that validity: the same id and identity carrying
+-- a changed action can never complete the old press. A held drag is
+-- the deliberate exception: its frozen source identity alone keeps
+-- it valid, because carrying legitimately disables the source and
+-- changes new-press eligibility and payload under it while the
+-- domain owner validates the original custody source. Source
 -- validity is identity existence in the by-id lookup only: a declared
 -- but disabled source keeps a held drag valid without granting any
 -- new input.
@@ -254,7 +261,14 @@ function MenuInteraction:_captureStale(capture)
   if target == nil then
     return true
   end
-  return target.identity ~= capture.identity
+  if target.identity ~= capture.identity then
+    return true
+  end
+  if capture.gesture == "drag" then
+    return false
+  end
+  return (target.gesture or "sameTargetRelease") ~= capture.gesture
+    or not MenuGesture.actionsEqual(capture.action, target.action)
 end
 
 ---@param event { pointerId: string, x: number, y: number }
@@ -394,6 +408,9 @@ end
 ---@param id string
 ---@return MenuInteraction.Event[]
 function MenuInteraction:activateId(id)
+  if self:inputGated() then
+    return {}
+  end
   local plan = assert(self._plan, "menu interaction activation needs a published plan")
   assert(type(id) == "string" and id ~= "", "menu interaction activation needs a target id")
   local target = assert(MenuSurface.targetById(plan, id), "menu interaction activation names a published target")
@@ -403,6 +420,9 @@ end
 ---@param action table<string, unknown>
 ---@return MenuInteraction.Event[]
 function MenuInteraction:activateAction(action)
+  if self:inputGated() then
+    return {}
+  end
   local plan = assert(self._plan, "menu interaction activation needs a published plan")
   local target =
     assert(MenuSurface.targetForAction(plan, action), "menu interaction activation names a published action")
@@ -436,6 +456,9 @@ function MenuInteraction:moveFocus(direction)
     direction == "up" or direction == "down" or direction == "left" or direction == "right",
     "menu interaction focus needs a direction"
   )
+  if self:inputGated() then
+    return self._focusId
+  end
   local plan = assert(self._plan, "menu interaction focus needs a published plan")
   local graph = MenuSurface.focusGraph(plan)
   if self._focusId == nil or graph[self._focusId] == nil then
@@ -461,13 +484,16 @@ function MenuInteraction:activateFocused()
 end
 
 -- The one exclusive caller-clock feedback sequence: a pending press
--- animation that gates pointer-down and fires its completion exactly
--- once. There is no multi-key scheduler -- consumers arm at most one
--- pending action, and the sequence owns gating, elapsed sampling,
--- completion, and cancellation together, so cancelling the sequence
--- can never leave input gated behind a dead timer. Scope loss
--- (`publish(nil)`) and `cancelFeedback()` retire it silently with no
--- completion.
+-- animation that, with `gateInput`, blocks every new activation route
+-- at this boundary -- pointer-down, semantic activation, and focus
+-- navigation alike -- and fires its completion exactly once.
+-- Cancellation and releases of already-held captures stay routable
+-- while gated, so no required drag cleanup is ever dropped. There is
+-- no multi-key scheduler -- consumers arm at most one pending action,
+-- and the sequence owns gating, elapsed sampling, completion, and
+-- cancellation together, so cancelling the sequence can never leave
+-- input gated behind a dead timer. Scope loss (`publish(nil)`) and
+-- `cancelFeedback()` retire it silently with no completion.
 ---@param now integer
 ---@param duration integer
 ---@param opts { onComplete: (fun())?, gateInput: boolean? }?
@@ -479,6 +505,12 @@ function MenuInteraction:beginFeedback(now, duration, opts)
   )
   assert(opts == nil or type(opts) == "table", "menu feedback options must be a record")
   assert(self._feedback == nil, "menu feedback is exclusive: one pending sequence at a time")
+  if opts ~= nil and opts.gateInput == true then
+    -- Arming a blocking sequence over a live capture would strand it
+    -- behind the gate: the caller retires the capture first (and
+    -- consumes its cancel event) so no held press or drag is lost.
+    assert(self._capture == nil, "menu feedback that gates input must retire any held capture first")
+  end
   self._feedback = {
     start = now --[[@as integer]],
     duration = duration --[[@as integer]],

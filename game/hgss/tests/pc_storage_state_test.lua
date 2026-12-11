@@ -1440,17 +1440,29 @@ function T.markings_and_wallpaper_edit_as_local_source_phases()
   Assert.equal(state:status().phase, "editor")
   Assert.equal(state:status().editor.kind, "markings")
   local markingPlan = state._session:plan()
-  Assert.equal(#markingPlan.content.hitRegions.editorChoices, 8, "six marking bits, OK and Cancel")
-  Assert.deepEqual(markingPlan.content.hitRegions.editorChoices[1].rect, { x = 188, y = 60, width = 16, height = 16 })
+  Assert.equal(
+    #markingPlan.content.hitRegions.editorChoices,
+    0,
+    "marking controls live in the admitted plan, not raw hit regions"
+  )
   local markingTap = markingPlan.mapInput(
     { type = "pointer_down", pointerId = "marking-tap", x = 189, y = 61 },
     state:_view(),
     markingPlan
   )
-  Assert.equal(markingTap.type, "marking_choice", "the source marking tile and its pointer target share one plan")
-  Assert.equal(markingTap.id, 0)
+  Assert.equal(
+    markingTap.type,
+    "storage_pointer_down",
+    "the source marking tile forwards over the admitted editor scope"
+  )
   Assert.equal(markingTap.menuPlan, markingPlan.content.menuPlan, "the editor press carries its admission token")
-  rawPointerAt(state, markingPlan.content.hitRegions.editorChoices[2].rect, "marking-choice")
+  for bit = 0, 5 do
+    local toggle = assert(planTarget(state, "editor:marking:" .. bit), "marking bit " .. bit .. " is admitted")
+    Assert.deepEqual(toggle.hitRect, PcStorageGeometry.markingRect(bit))
+  end
+  Assert.notNil(planTarget(state, "editor:marking:ok"), "the OK plate is an admitted editor control")
+  Assert.notNil(planTarget(state, "editor:marking:cancel"), "the Cancel plate is an admitted editor control")
+  rawPointerAt(state, PcStorageGeometry.markingRect(1), "marking-choice")
   Assert.equal(state:status().editor.mask, 7, "raw pointer input toggles a local marking choice")
   state:updateFixed({ { type = "submit" } })
   Assert.equal(assert(mons:boxMon(0, 7)).markings, 7)
@@ -5245,6 +5257,32 @@ function T.give_item_on_an_egg_refuses_before_opening_the_bag()
   state:dispose()
 end
 
+-- Two marking taps queued in one batch both toggle: toggling a bit
+-- in the draft does not stale the next admitted editor press.
+function T.marking_taps_in_one_batch_toggle_both_bits()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "markings" },
+  })
+  Assert.equal(state:status().phase, "editor")
+  local firstX, firstY = hostPointForRect(state, PcStorageGeometry.markingRect(0))
+  local secondX, secondY = hostPointForRect(state, PcStorageGeometry.markingRect(2))
+  state:updateFixed({
+    { type = "pointer_down", pointerId = "pen-a", x = firstX, y = firstY },
+    { type = "pointer_up", pointerId = "pen-a", x = firstX, y = firstY },
+    { type = "pointer_down", pointerId = "pen-b", x = secondX, y = secondY },
+    { type = "pointer_up", pointerId = "pen-b", x = secondX, y = secondY },
+  })
+  Assert.equal(state:status().editor.mask, 5, "both same-batch marking taps toggle the draft")
+  rawPointerAt(state, assert(planTarget(state, "editor:marking:ok")).hitRect, "marking-ok")
+  Assert.equal(assert(mons:boxMon(0, 4)).markings, 5, "OK persists both toggled bits")
+  state:dispose()
+end
+
 -- Markings OK/Cancel return to the action list they came from (MARKING row
 -- highlighted), with OK playing DECIDE and Cancel playing SELECT.
 function T.markings_ok_and_cancel_return_to_the_action_list()
@@ -5296,15 +5334,32 @@ function T.markings_ok_and_cancel_return_to_the_action_list()
   Assert.isTrue(#cues == selected + 1, "Cancel plays no extra cue")
   -- The painted OK/Cancel plates are touch targets too (the source grid's
   -- marking nodes 6 and 7), with the same cues and returns as the buttons.
+  -- Each tap's cue is measured as a delta from just before the tap (the
+  -- action that opened the editor already played DECIDE), and OK must
+  -- persist the toggled bit while Cancel discards its toggle.
   state:updateFixed({ { type = "action", action = "markings" } })
   Assert.equal(state:status().phase, "editor")
+  state:updateFixed({ { type = "navigate", direction = "down" }, { type = "confirm" } })
+  Assert.equal(state:status().editor.mask, 4, "setup: bit 2 is toggled in the draft")
+  local okCues = #cues
   rawPointerAt(state, { x = 178, y = 130, width = 67, height = 27 }, "marking-ok")
+  Assert.isTrue(#cues == okCues + 1, "tapping OK plays exactly one cue")
   Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "tapping OK plays DECIDE")
+  Assert.equal(assert(mons:boxMon(0, 4)).markings, 4, "tapping OK persists the toggled bit")
   Assert.equal(state:status().phase, "menu", "tapping OK returns to the action list")
   state:updateFixed({ { type = "action", action = "markings" } })
   Assert.equal(state:status().phase, "editor")
+  state:updateFixed({
+    { type = "navigate", direction = "down" },
+    { type = "navigate", direction = "right" },
+    { type = "confirm" },
+  })
+  Assert.equal(state:status().editor.mask, 12, "setup: bit 3 is toggled in the draft")
+  local cancelCues = #cues
   rawPointerAt(state, { x = 178, y = 162, width = 67, height = 27 }, "marking-cancel")
+  Assert.isTrue(#cues == cancelCues + 1, "tapping Cancel plays exactly one cue")
   Assert.equal(cues[#cues], "SEQ_SE_DP_SELECT", "tapping Cancel plays SELECT")
+  Assert.equal(assert(mons:boxMon(0, 4)).markings, 4, "tapping Cancel discards the toggled bit")
   Assert.equal(state:status().phase, "menu", "tapping Cancel returns to the action list")
   Assert.equal(state._grid:index(), 39, "a tapped Cancel returns to the MARKING row")
   state:dispose()
@@ -5876,6 +5931,82 @@ function T.same_batch_navigation_keeps_unchanged_targets_admitted()
   editorState:updateFixed({ { type = "submit" } })
   Assert.equal(assert(editorMons:boxMon(0, 7)).markings, 9)
   editorState:dispose()
+
+  -- The open box tray is the one scope where the cursor node used to
+  -- stale every press: a navigation that only moves the tray cursor
+  -- must keep an unrelated slot press (and its drag) admitted.
+  local trayMons = monService()
+  storePartyMon(trayMons, 0, 0, 1)
+  local trayMoved = assert(trayMons:boxMon(0, 1))
+  local trayState = PcStorageState.new(openOptions(trayMons, 2, "wide"))
+  trayState:updateFixed({ { type = "box_tab" } })
+  Assert.equal(assert(trayState:_view().boxTray).mode, "box", "setup: the box tray is open")
+  local trayFromX, trayFromY = hostPointAt(trayState, PcStorageGeometry.boxSlotRect(1))
+  local trayToX, trayToY = hostPointAt(trayState, PcStorageGeometry.boxSlotRect(7))
+  trayState:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "pointer_down", pointerId = "pen", x = trayFromX, y = trayFromY },
+    { type = "pointer_up", pointerId = "pen", x = trayToX, y = trayToY },
+  })
+  Assert.isNil(trayMons:boxMon(0, 1), "the tray navigation keeps the pressed mon admitted")
+  Assert.isTrue(monIs(trayMons:boxMon(0, 7), trayMoved), "the tray drag still lands the mon")
+  trayState:dispose()
+
+  -- Likewise an EXIT press queued after a tray navigation still closes
+  -- the tray: only the wide plate depends on the cursor cell.
+  local exitState = PcStorageState.new(openOptions(monService(), 2, "wide"))
+  exitState:updateFixed({ { type = "box_tab" } })
+  Assert.notNil(exitState:_view().boxTray, "setup: the box tray is open for the EXIT press")
+  local exitX, exitY = hostPointAt(exitState, { x = 192, y = 168, width = 64, height = 24 })
+  exitState:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "pointer_down", pointerId = "pen", x = exitX, y = exitY },
+    { type = "pointer_up", pointerId = "pen", x = exitX, y = exitY },
+  })
+  Assert.isNil(exitState:_view().boxTray, "the tray navigation keeps the EXIT press admitted")
+  exitState:dispose()
+end
+
+-- The wide tray plate is the one press whose meaning the cursor cell
+-- selects: mapped against one cell, it must not rebind to another when
+-- navigation or a thumbnail selection moves the cursor earlier in the
+-- same batch.
+function T.same_batch_wide_tray_plate_press_is_not_rebound_to_the_new_focus()
+  local mons = monService()
+  addPartyMon(mons, 0xB17)
+  local first, second = mons:partyMon(0), mons:partyMon(1)
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = first }, { box = 0, slot = 1, mon = second } } })).publish()
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  Assert.equal(state._grid:index(), 0, "setup: the tray cursor starts on the first occupied cell")
+  local plateX, plateY = hostPointAt(state, PcStorageGeometry.TRAY_CHANGE_BOX_RECT)
+  state:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "pointer_down", pointerId = "pen", x = plateX, y = plateY },
+    { type = "pointer_up", pointerId = "pen", x = plateX, y = plateY },
+  })
+  Assert.equal(state:status().phase, "browse", "the rebound SUMMARY press opens nothing")
+  Assert.isNil(state:status().childKind, "the rebound SUMMARY press opens no summary")
+  Assert.isTrue(monIs(mons:boxMon(0, 0), first), "the first mon is untouched")
+  Assert.isTrue(monIs(mons:boxMon(0, 1), second), "the second mon is untouched")
+  state:dispose()
+
+  local changeState = PcStorageState.new(openOptions(monService(), 2, "wide"))
+  changeState:updateFixed({ { type = "box_tab" } })
+  changeState:updateFixed({ { type = "box_tray_select", column = 3 } })
+  Assert.equal(assert(changeState:_view().boxTray).trayBox, 3, "setup: box 3 is staged")
+  local changeX, changeY = hostPointAt(changeState, PcStorageGeometry.TRAY_CHANGE_BOX_RECT)
+  changeState:updateFixed({
+    { type = "box_tray_select", column = 2 },
+    { type = "pointer_down", pointerId = "pen", x = changeX, y = changeY },
+    { type = "pointer_up", pointerId = "pen", x = changeX, y = changeY },
+  })
+  Assert.equal(changeState:status().activeBox, 0, "the rebound CHANGE BOX press switches nothing")
+  Assert.equal(assert(changeState:_view().boxTray).trayBox, 2, "the thumbnail selection itself still applies")
+  changeState:dispose()
 end
 
 -- The scoped barrier still fails closed across a real ownership change:

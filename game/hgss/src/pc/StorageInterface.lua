@@ -5,12 +5,14 @@
 -- host coordinates once and forwards pane-local pointer edges tagged
 -- with that exact token, never hit-testing ordinary controls itself.
 -- Only the genuinely specialized modal choices keep raw routing here:
--- the markings/wallpaper editor choices and the Yes/No prompt rects.
+-- the wallpaper editor choices and the Yes/No prompt rects. The
+-- marking editor's toggles and OK/Cancel plates are admitted
+-- controls in the resting plan itself, so their presses forward as
+-- ordinary workspace presses over that token.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
-local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
 
 local StorageInterface = {}
 local UPPER = { id = "upper", width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT }
@@ -22,24 +24,7 @@ local ZERO_CROP = { left = 0, right = 0, top = 0, bottom = 0 }
 local function specialRegions(view)
   local editorChoices = {}
   local editor = view.editor
-  if editor ~= nil and editor.kind == "markings" then
-    for bit = 0, 5 do
-      editorChoices[#editorChoices + 1] = {
-        rect = PcStorageGeometry.markingRect(bit),
-        target = { type = "marking_choice", id = bit },
-      }
-    end
-    -- The painted OK/Cancel plates are the marking grid's own nodes 6
-    -- and 7, so their source hit rects admit the same taps as the bits.
-    editorChoices[#editorChoices + 1] = {
-      rect = assert(PcStorageGrid.node("marking", 6).hit),
-      target = { type = "submit" },
-    }
-    editorChoices[#editorChoices + 1] = {
-      rect = assert(PcStorageGrid.node("marking", 7).hit),
-      target = { type = "cancel" },
-    }
-  elseif editor ~= nil and editor.kind == "wallpaper" then
+  if editor ~= nil and editor.kind == "wallpaper" then
     local pageStart = editor.selected - editor.selected % PcStorageGeometry.WALLPAPER_PAGE_SIZE
     for slot = 0, PcStorageGeometry.WALLPAPER_PAGE_SIZE - 1 do
       editorChoices[#editorChoices + 1] = {
@@ -124,6 +109,18 @@ local function mapInput(event, _, plan)
     end
   end
   if plan.content.editor ~= nil then
+    if plan.content.editor.kind == "markings" and menuPlan ~= nil then
+      -- The marking editor owns an admitted scope in the resting
+      -- plan: forward the press raw over that exact token (the
+      -- workspace beneath grants no activation while it is open).
+      return {
+        type = "storage_pointer_down",
+        pointerId = event.pointerId,
+        x = event.x,
+        y = event.y,
+        menuPlan = menuPlan,
+      }
+    end
     -- Editors are tap-only on their own choices: a press anywhere
     -- else is consumed, never forwarded to the workspace beneath.
     return nil

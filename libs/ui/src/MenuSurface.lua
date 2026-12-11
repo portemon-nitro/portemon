@@ -30,6 +30,7 @@
 -- clip for compositor-owned clipping. See MENU_USAGE.md beside this file.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local MenuGesture = require("libs.ui.src.MenuGesture")
 
 ---@class MenuSurface.Rect
 ---@field x number
@@ -979,11 +980,24 @@ local function compileNode(ctx, token, state, out)
     op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
   elseif kind == "text" then
     -- The constructor admitted the value/role/placement bundle;
-    -- compilation only offsets it.
+    -- compilation only offsets it. A build that binds its skin
+    -- vocabulary rejects a role outside it here, at admission.
+    local textRoles = state.textRoles --[[@as table<string, boolean>?]]
+    if textRoles ~= nil then
+      assert(textRoles[
+        node.role --[[@as string]]
+      ] == true, name .. " names unbound text role " .. tostring(node.role))
+    end
     op.value = node.value
     op.role = node.role --[[@as string]]
     op.placement = offsetPlacement(node.placement --[[@as MenuSurface.Placement]], ctx.offset)
   else
+    local customOps = state.customOps --[[@as table<string, boolean>?]]
+    if customOps ~= nil then
+      assert(customOps[
+        node.name --[[@as string]]
+      ] == true, name .. " names unbound custom operation " .. tostring(node.name))
+    end
     op.name = node.name --[[@as string]]
     if node.rect ~= nil then
       op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
@@ -1123,8 +1137,28 @@ function MenuSurface.isPlan(plan)
   return type(plan) == "table" and planByToken[plan] ~= nil
 end
 
+-- One bound command kind: `true` admits any payload under any shared
+-- gesture, a function validates the frozen action payload (asserting
+-- on a malformed one), and a record may restrict the supported
+-- gestures and/or validate the payload.
+---@alias MenuSurface.CommandSpec boolean|fun(action: table<string, unknown>, id: string)|{ gestures: table<string, boolean>?, validate: (fun(action: table<string, unknown>, id: string))? }
+
 ---@class MenuSurface.BuildOptions
 ---@field focus table<string, table<string, string[]>>?
+-- Screen-owned command bindings keyed by action kind. When present,
+-- every compiled control's action kind must be bound (and its gesture
+-- supported / payload valid), so a misspelled kind fails admission
+-- instead of doing nothing on first touch.
+---@field commands table<string, MenuSurface.CommandSpec>?
+-- Closed skin vocabularies for this build: text roles and custom
+-- operation names outside the set fail admission instead of being
+-- discovered at paint time.
+---@field textRoles table<string, boolean>?
+---@field customOps table<string, boolean>?
+-- When true, exact-duplicate effective press rectangles carrying
+-- different actions fail admission (see `hitConflicts`); screens whose
+-- source geometry relies on declared precedence leave it off.
+---@field strictHitRects boolean?
 
 -- Validates and compiles one component tree into an opaque resolved
 -- plan. `root` is one node or a dense list of nodes (for example the
@@ -1150,7 +1184,46 @@ function MenuSurface.build(layers, root, opts)
   end
   assert(opts == nil or type(opts) == "table", "menu build options must be a record")
   if opts ~= nil then
-    checkKeys(opts --[[@as table<string, unknown>]], { focus = true }, "menu build options")
+    checkKeys(
+      opts --[[@as table<string, unknown>]],
+      { focus = true, commands = true, textRoles = true, customOps = true, strictHitRects = true },
+      "menu build options"
+    )
+    if opts.commands ~= nil then
+      assert(type(opts.commands) == "table", "menu build commands must be a record")
+      for kind, spec in pairs(opts.commands) do
+        assert(type(kind) == "string" and kind ~= "", "menu build command kinds are nonempty strings")
+        assert(
+          spec == true or type(spec) == "function" or type(spec) == "table",
+          "menu command " .. kind .. " binding must be true, a validator, or a record"
+        )
+        if type(spec) == "table" then
+          checkKeys(spec, { gestures = true, validate = true }, "menu command " .. kind)
+          assert(
+            spec.gestures == nil or type(spec.gestures) == "table",
+            "menu command " .. kind .. " gestures must be a record"
+          )
+          assert(
+            spec.validate == nil or type(spec.validate) == "function",
+            "menu command " .. kind .. " validate must be a function"
+          )
+        end
+      end
+    end
+    local function checkVocabulary(vocabulary, field)
+      if vocabulary == nil then
+        return
+      end
+      assert(type(vocabulary) == "table", "menu build " .. field .. " must be a record")
+      for word, admitted in pairs(vocabulary) do
+        assert(
+          type(word) == "string" and word ~= "" and admitted == true,
+          "menu build " .. field .. " names admitted words only"
+        )
+      end
+    end
+    checkVocabulary(opts.textRoles, "textRoles")
+    checkVocabulary(opts.customOps, "customOps")
   end
   local roots
   if type(root) == "table" and nodeRecordByToken[root] ~= nil then
@@ -1168,6 +1241,9 @@ function MenuSurface.build(layers, root, opts)
     layers = layerList,
     layerIndex = layerIndex,
     focus = opts ~= nil and opts.focus or nil,
+    commands = opts ~= nil and opts.commands or nil,
+    textRoles = opts ~= nil and opts.textRoles or nil,
+    customOps = opts ~= nil and opts.customOps or nil,
   }
   local out = {
     opsByLayer = opsByLayer,
@@ -1178,6 +1254,68 @@ function MenuSurface.build(layers, root, opts)
   }
   local ctx = { offset = { x = 0, y = 0 }, paintClip = nil, hitClip = nil, layer = nil }
   local ordered = compileChildren(ctx, roots --[[@as MenuSurface.Node[] ]], state, out)
+  -- Command binding admission: a build that binds its screen-owned
+  -- commands rejects every control whose action kind is unbound, whose
+  -- gesture the binding does not support, or whose frozen payload the
+  -- binding's validator refuses -- before any plan is published.
+  local commands = state.commands --[[@as table<string, MenuSurface.CommandSpec>?]]
+  if commands ~= nil then
+    for id, record in
+      pairs(out.byId --[[@as table<string, table<string, unknown>> ]])
+    do
+      local action = record.action --[[@as table<string, unknown>]]
+      local kind = action.kind --[[@as string]]
+      local spec = commands[kind]
+      assert(spec ~= nil, "menu control " .. id .. " names unbound command kind " .. tostring(kind))
+      local gesture = record.gesture or "sameTargetRelease"
+      -- Gesture support binds activatable controls; a disabled record
+      -- retained for identity carries no executable gesture.
+      local activatable = record.touchable == true or record.focusable == true
+      if activatable and type(spec) == "table" and spec.gestures ~= nil then
+        assert(
+          spec.gestures[gesture] == true,
+          "menu control " .. id .. " command " .. kind .. " does not support gesture " .. tostring(gesture)
+        )
+      end
+      local validate = type(spec) == "function" and spec or (type(spec) == "table" and spec.validate or nil)
+      if validate ~= nil then
+        local validator = validate --[[@as fun(action: table<string, unknown>, id: string)]]
+        validator(action, id)
+      end
+    end
+  end
+  -- Hit audit: two touchable controls over the exact same effective
+  -- press rectangle with different actions are recorded as conflicts
+  -- (queryable via `hitConflicts`); a strict build refuses them at
+  -- admission instead. Partial overlaps keep declared precedence.
+  local hitConflictsList = {}
+  local pressRects = {}
+  for _, target in ipairs(ordered) do
+    if target.touchable == true and target.hitRect ~= nil then
+      local rect = target.hitRect --[[@as MenuSurface.Rect]]
+      local key = rect.x .. "," .. rect.y .. "," .. rect.width .. "," .. rect.height
+      local first = pressRects[key]
+      if first ~= nil then
+        if not MenuGesture.actionsEqual(first.action, target.action) then
+          hitConflictsList[#hitConflictsList + 1] = {
+            firstId = first.id,
+            secondId = target.id,
+            rect = plainRect(rect),
+          }
+          assert(
+            opts == nil or opts.strictHitRects ~= true,
+            "menu controls "
+              .. tostring(first.id)
+              .. " and "
+              .. tostring(target.id)
+              .. " share one exact press rectangle with different actions"
+          )
+        end
+      else
+        pressRects[key] = target
+      end
+    end
+  end
   local ops = {}
   for _, layer in ipairs(layerList) do
     for _, op in ipairs(opsByLayer[layer]) do
@@ -1194,6 +1332,7 @@ function MenuSurface.build(layers, root, opts)
     interactive = out.interactive,
     byId = out.byId,
     graph = resolveGraph(state, out),
+    hitConflicts = hitConflictsList,
   }
   return token --[[@as MenuSurface.Plan]]
 end
@@ -1267,17 +1406,21 @@ function MenuSurface.targetById(plan, id)
   return copyTarget(target)
 end
 
--- Semantic lookup without copying every target: the first
+-- Semantic lookup without copying every target: the unique
 -- press/focus-activatable target whose action carries every named
 -- field with the given scalar value (the action `kind` plus, for
 -- example, an entry index or kind). Disabled, drop-only and drag-only
--- controls never match: they are not semantically activatable.
+-- controls never match: they are not semantically activatable. Two
+-- distinct controls matching one query fails loudly instead of
+-- silently activating the first; callers that know the row use
+-- `targetById`.
 ---@param plan MenuSurface.Plan
 ---@param action table<string, unknown> action fields to match
 ---@return MenuSurface.Target?
 function MenuSurface.targetForAction(plan, action)
   local state = planState(plan)
   assert(type(action) == "table" and type(action.kind) == "string", "menu target lookup needs an action kind")
+  local found = nil
   local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
   for _, target in ipairs(interactive) do
     if (target.touchable == true or target.focusable == true) and target.gesture ~= "drag" then
@@ -1290,11 +1433,44 @@ function MenuSurface.targetForAction(plan, action)
         end
       end
       if matches then
-        return copyTarget(target)
+        assert(
+          found == nil,
+          "menu action ambiguously matches controls " .. tostring(found and found.id) .. " and " .. tostring(target.id)
+        )
+        found = target
       end
     end
   end
-  return nil
+  if found == nil then
+    return nil
+  end
+  return copyTarget(found)
+end
+
+-- Exact-duplicate press-rectangle conflicts recorded at admission:
+-- pairs of touchable controls over one effective press rectangle
+-- with different actions, naming both ids and the shared rectangle.
+-- Empty for plans without such pairs (partial overlaps are declared
+-- precedence, not conflicts).
+---@class MenuSurface.HitConflict
+---@field firstId string
+---@field secondId string
+---@field rect MenuSurface.Rect
+---@param plan MenuSurface.Plan
+---@return MenuSurface.HitConflict[]
+function MenuSurface.hitConflicts(plan)
+  local state = planState(plan)
+  local result = {}
+  for index, conflict in
+    ipairs(state.hitConflicts --[[@as MenuSurface.HitConflict[] ]])
+  do
+    result[index] = {
+      firstId = conflict.firstId,
+      secondId = conflict.secondId,
+      rect = plainRect(conflict.rect),
+    }
+  end
+  return result
 end
 
 ---@param plan MenuSurface.Plan

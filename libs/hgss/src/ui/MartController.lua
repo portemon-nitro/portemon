@@ -28,8 +28,7 @@ local MenuTimeline = require("libs.ui.src.MenuTimeline")
 ---@field private _animationFrame integer
 ---@field private _menuInteraction MenuInteraction per-open menu input owner (capture, publication, feedback)
 ---@field private _controlStages MenuTimeline.Prepared
----@field private _controlFeedback { key: string, elapsed: integer, pending: table<string, unknown>, generation: integer }?
----@field private _feedbackSeq integer
+---@field private _controlFeedback { key: string, pending: table<string, unknown> }? (its clock is the interaction feedback sequence's)
 ---@field private _clock integer caller clock for the feedback sequence
 ---@field private _amountAnimations table<string, { family: string, elapsed: integer }>
 ---@field private _quote unknown
@@ -185,7 +184,6 @@ function MartController.new(opts)
     _animationRemaining = 0,
     _animationFrame = 0,
     _menuInteraction = menuInteraction,
-    _feedbackSeq = 0,
     _clock = 0,
     _controlStages = controlStages,
     _controlFeedback = nil,
@@ -476,21 +474,14 @@ function MartController:_beginControlFeedback(controlKey, pending)
   -- the held pointer must not survive into the busy phase, where its
   -- release would be dropped and a fresh touch rejected.
   self._menuInteraction:invalidate()
-  self._feedbackSeq = self._feedbackSeq + 1
-  local generation = self._feedbackSeq
-  self._controlFeedback = {
-    key = controlKey,
-    elapsed = 0,
-    pending = pending,
-    generation = generation,
-  }
+  local armedFeedback = { key = controlKey, pending = pending }
+  self._controlFeedback = armedFeedback
   -- The feedback cadence is the interaction's one exclusive sequence:
   -- completion applies the pending action exactly once, input gates
   -- while busy, and cancelling the sequence retires the gate with it.
   local function onFeedbackComplete()
-    local feedback = self._controlFeedback
-    if feedback ~= nil and feedback.generation == generation then
-      local action = feedback.pending
+    if self._controlFeedback == armedFeedback then
+      local action = armedFeedback.pending
       self._controlFeedback = nil
       self:_applyPendingAction(action)
     end
@@ -563,11 +554,8 @@ function MartController:_applyPendingAction(action)
 end
 
 function MartController:_stepControlFeedback()
-  local feedback = assert(self._controlFeedback)
+  assert(self._controlFeedback, "control feedback ticks require an armed action")
   self._clock = self._clock + 1
-  local sample =
-    assert(self._menuInteraction:sampleFeedback(self._clock), "armed control feedback owns its interaction sequence")
-  feedback.elapsed = sample.elapsed
   self._menuInteraction:advanceFeedback(self._clock)
 end
 
@@ -653,6 +641,8 @@ function MartController:_activateBrowseAction(action)
   elseif action.kind == "cancel" then
     self._selection = 8
     self:_activateBrowse()
+  else
+    assert(false, "unknown mart browse action kind " .. tostring(action.kind))
   end
 end
 
@@ -669,6 +659,8 @@ function MartController:_activateQuantityAction(action)
     local direction = delta == 10 and "right" or delta == 1 and "up" or delta == -10 and "left" or "down"
     assert(delta == 10 or delta == 1 or delta == -10 or delta == -1, "mart quantity actions carry their delta")
     self:_quantityAdjust(direction, true)
+  else
+    assert(false, "unknown mart quantity action kind " .. tostring(action.kind))
   end
 end
 
@@ -857,12 +849,12 @@ function MartController:step(events)
       elseif event.type == "pointer_cancel" then
         self:cancelPointerCapture()
       elseif event.type == "confirm" then
-        self:_play(SOURCE_CUES.select)
-        self:_beginControlFeedback("confirm", { kind = "quote", quantity = self._quantity })
+        -- One shared quantity command path: keyboard confirm and the
+        -- touch confirm plate run the identical cue/feedback handler.
+        self:_activateQuantityAction({ kind = "confirm" })
         return
       elseif event.type == "cancel" then
-        self:_play(SOURCE_CUES.cancel)
-        self:_beginControlFeedback("cancel", { kind = "browse" })
+        self:_activateQuantityAction({ kind = "cancel" })
         return
       end
     end
@@ -987,12 +979,15 @@ function MartController:status()
   })
   local total = self._terms and self._terms.total or (selected and selected.unitPrice * self._quantity)
   local ownedQuantity = selected and selected.ownedQuantity or 0
-  local controlFeedback = self._controlFeedback
-      and {
-        key = self._controlFeedback.key,
-        phase = MenuTimeline.phase(self._controlStages, self._controlFeedback.elapsed),
-      }
-    or nil
+  local controlFeedback = nil
+  if self._controlFeedback ~= nil then
+    local sample =
+      assert(self._menuInteraction:sampleFeedback(self._clock), "armed control feedback owns its interaction sequence")
+    controlFeedback = {
+      key = self._controlFeedback.key,
+      phase = MenuTimeline.phase(self._controlStages, sample.elapsed),
+    }
+  end
   local amountAnimations = {}
   for key, animation in pairs(self._amountAnimations) do
     amountAnimations[key] = {

@@ -110,6 +110,43 @@ function MenuGesture.validateParams(gesture, params, name)
   return nil
 end
 
+-- Structural equality over plain-data action records: the one
+-- comparison capture validity and duplicate-target admission share,
+-- so a replaced action under an unchanged id/identity is detected
+-- the same way everywhere. Scalars compare by value; nested plain
+-- records and arrays recurse; anything else (functions, userdata)
+-- compares by identity only.
+---@param a unknown
+---@param b unknown
+---@return boolean
+function MenuGesture.actionsEqual(a, b)
+  if a == b then
+    return true
+  end
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return false
+  end
+  for key, value in
+    pairs(a --[[@as table<string, unknown>]])
+  do
+    if
+      not MenuGesture.actionsEqual(value, (b --[[@as table<string, unknown>]])[key])
+    then
+      return false
+    end
+  end
+  for key in
+    pairs(b --[[@as table<string, unknown>]])
+  do
+    if
+      (a --[[@as table<string, unknown>]])[key] == nil
+    then
+      return false
+    end
+  end
+  return true
+end
+
 ---@param gesture unknown
 ---@return boolean
 function MenuGesture.isPolicy(gesture)
@@ -253,7 +290,13 @@ function MenuGesture.up(capture, target, event)
   -- semantic identity may activate, so a different control sharing the
   -- revision identity, or a reused slot carrying a new entry, never
   -- fires the old press.
-  if target ~= nil and target.id == capture.targetId and target.identity == capture.identity then
+  if
+    target ~= nil
+    and target.id == capture.targetId
+    and target.identity == capture.identity
+    and (target.gesture or "sameTargetRelease") == capture.gesture
+    and MenuGesture.actionsEqual(capture.action, target.action)
+  then
     return nil,
       { { type = "activate", action = capture.action, pointerId = event.pointerId, x = event.x, y = event.y } }
   end

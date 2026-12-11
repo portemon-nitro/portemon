@@ -728,4 +728,133 @@ function T.build_requires_admitted_layers_and_nodes()
   Assert.equal(calls[1].name, "only")
 end
 
+-- Command binding admission: when a screen binds its command kinds at
+-- build, an unbound or malformed action fails the candidate before it
+-- can be published, instead of doing nothing on first touch.
+function T.build_rejects_unbound_and_malformed_bound_commands()
+  local MenuSurface = menuSurfaceModule()
+  local function row(action, gesture)
+    return MenuSurface.control({
+      id = "row",
+      layer = "rows",
+      rect = rect(0, 0, 40, 20),
+      gesture = gesture,
+      action = action,
+    })
+  end
+  local function validateChoose(action, id)
+    assert(type(action.index) == "number", id .. " choose needs an index")
+  end
+  local commands = {
+    choose = { validate = validateChoose },
+    dragRow = { gestures = { drag = true } },
+  }
+  local plan = MenuSurface.build({ "rows" }, row({ kind = "choose", index = 1 }), { commands = commands })
+  Assert.notNil(MenuSurface.targetById(plan, "row"), "a bound, well-formed command admits")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, row({ kind = "choooose", index = 1 }), { commands = commands })
+  end), "a misspelled command kind fails admission")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, row({ kind = "choose" }), { commands = commands })
+  end), "a malformed command payload fails admission")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, row({ kind = "dragRow" }), { commands = commands })
+  end), "a gesture the bound command does not support fails admission")
+  local dragPlan = MenuSurface.build({ "rows" }, row({ kind = "dragRow" }, "drag"), { commands = commands })
+  Assert.notNil(MenuSurface.targetById(dragPlan, "row"), "a supported drag binding admits")
+end
+
+-- Skin vocabulary admission: a build that names its text roles and
+-- custom operations rejects unknown ones at admission, not at paint.
+function T.build_rejects_unknown_skin_roles_and_custom_ops_when_bound()
+  local MenuSurface = menuSurfaceModule()
+  local opts = { textRoles = { ui = true }, customOps = { skinThing = true } }
+  local function text(role)
+    return MenuSurface.text({
+      layer = "rows",
+      placement = { mode = "point", at = { x = 0, y = 0 } },
+      value = "x",
+      role = role,
+    })
+  end
+  local function custom(name)
+    return MenuSurface.custom({ layer = "rows", name = name, rect = rect(0, 0, 4, 4) })
+  end
+  Assert.notNil(MenuSurface.build(
+    { "rows" },
+    MenuSurface.group({ children = { text("ui"), custom("skinThing") } }),
+    opts
+  ))
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, text("uis"), opts)
+  end), "a misspelled text role fails admission")
+  Assert.isFalse(pcall(function()
+    MenuSurface.build({ "rows" }, custom("skinThign"), opts)
+  end), "an unknown custom operation fails admission")
+end
+
+-- Exact duplicate press rectangles with different actions are an
+-- authoring conflict the compiler names via `hitConflicts`; a strict
+-- build refuses them, while declared precedence (partial overlap, or
+-- an exact duplicate carrying the same action) stays admitted.
+function T.hit_audit_flags_exact_duplicate_press_rects_with_different_actions()
+  local MenuSurface = menuSurfaceModule()
+  local function cell(id, kind, x)
+    return MenuSurface.control({ id = id, layer = "rows", rect = rect(x, 0, 40, 20), action = { kind = kind } })
+  end
+  local function pair(bKind, x, opts)
+    return MenuSurface.build(
+      { "rows" },
+      MenuSurface.group({ children = { cell("a", "one", 0), cell("b", bKind, x) } }),
+      opts
+    )
+  end
+  local conflicted = pair("two", 0)
+  local conflicts = MenuSurface.hitConflicts(conflicted)
+  Assert.equal(#conflicts, 1, "the exact duplicate is flagged")
+  Assert.equal(conflicts[1].firstId, "a")
+  Assert.equal(conflicts[1].secondId, "b")
+  Assert.deepEqual(conflicts[1].rect, rect(0, 0, 40, 20))
+  Assert.equal(MenuSurface.hitTest(conflicted, 5, 5).id, "a", "declared precedence still resolves the hit")
+  Assert.isFalse(pcall(function()
+    pair("two", 0, { strictHitRects = true })
+  end), "a strict build refuses the conflicting pair at admission")
+  Assert.equal(
+    #MenuSurface.hitConflicts(pair("one", 0)),
+    0,
+    "an exact duplicate carrying the same action is no conflict"
+  )
+  Assert.equal(#MenuSurface.hitConflicts(pair("two", 10)), 0, "a partial source overlap is declared precedence")
+end
+
+-- Semantic lookup never silently picks the first of two distinct
+-- controls sharing the queried action fields.
+function T.target_for_action_rejects_ambiguous_matches()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        action = { kind = "pick", slot = 1, side = "a" },
+      }),
+      MenuSurface.control({
+        id = "b",
+        layer = "rows",
+        rect = rect(0, 20, 40, 20),
+        action = { kind = "pick", slot = 1, side = "b" },
+      }),
+    },
+  }))
+  Assert.isFalse(pcall(function()
+    MenuSurface.targetForAction(plan, { kind = "pick", slot = 1 })
+  end), "an ambiguous semantic lookup fails loudly")
+  Assert.equal(
+    MenuSurface.targetForAction(plan, { kind = "pick", side = "a" }).id,
+    "a",
+    "a unique semantic lookup still answers"
+  )
+end
+
 return { tests = T }

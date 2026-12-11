@@ -53,6 +53,20 @@ function T.same_target_release_activates_only_for_the_captured_target_and_identi
   local _, slotEvents = Gesture.up(slot, target("slot", "item-new"), event("p1", 10, 10))
   Assert.equal(#slotEvents, 0, "a reused slot with a new entry never fires the old press")
 
+  -- Same id and identity but a changed semantic action: the release
+  -- must not fire the captured action under the replacement's meaning.
+  local changed = Gesture.down(nil, {
+    id = "row",
+    identity = "row",
+    action = { kind = "choose", item = 1 },
+  }, event("p1", 10, 10))
+  local _, changedEvents = Gesture.up(changed, {
+    id = "row",
+    identity = "row",
+    action = { kind = "choose", item = 2 },
+  }, event("p1", 10, 10))
+  Assert.equal(#changedEvents, 0, "a changed action with the same id and identity activates nothing")
+
   local capture2 = Gesture.down(nil, target("a"), event("p1", 10, 10))
   local _, hitEvents = Gesture.up(capture2, target("a"), event("p1", 11, 12))
   Assert.equal(#hitEvents, 1)

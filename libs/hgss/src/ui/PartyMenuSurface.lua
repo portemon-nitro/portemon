@@ -377,7 +377,20 @@ function PartyMenuSurface.resolve(prepared, spec)
     graph[id] = record.links
   end
 
-  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), { focus = graph })
+  local function validateChooseEntry(action, id)
+    assert(
+      type(action.index) == "number" and action.index % 1 == 0 and action.index >= 1 and action.index <= count,
+      "party menu control " .. id .. " chooseEntry needs a real entry index"
+    )
+    assert(
+      type(action.entryKind) == "string" and action.entryKind ~= "",
+      "party menu control " .. id .. " chooseEntry needs its entry kind"
+    )
+  end
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), {
+    focus = graph,
+    commands = { chooseEntry = validateChooseEntry },
+  })
   prepared.lastKey = key
   prepared.lastPlan = plan
   return plan

@@ -50,10 +50,15 @@ end
 - `dropRect` is independent source geometry (offsets and enclosing group
   clips apply; the control's own `hitClip` does not). Press and drop
   regions are deliberately separate in the source; keep them separate.
-- `identity` is the one validity stamp (it defaults to `id`): the
-  occupant/revision fact a held press or drag was taken under. Capture
-  validity keys on it alone — there is no second subject stamp to keep
-  in agreement.
+- `identity` is the occupant/revision validity stamp (it defaults
+  to `id`): a fact the frozen action cannot carry. Release-policy
+  capture validity also compares the frozen semantic action and
+  gesture policy structurally (`MenuGesture.actionsEqual`), so the
+  same id and identity under a changed action still stales a held
+  press — authors never copy the action into a hand-built stamp. A
+  held drag is the deliberate exception: only its source identity
+  validates it, because carrying legitimately disables the source
+  and changes new-press eligibility under it.
 
 ## Admission
 
@@ -73,15 +78,40 @@ route raw events themselves. Asset payloads (`visual`, text/custom
 colors, actions) is detached at construction. Neither construction nor build acquires
 resources or graphics state. Query the plan with `hitTest` (first
 touchable in scoped input order), `dropTest` (first drop rect in input
-order), `targets`, `targetById`, `targetForAction`, and `focusGraph`;
+order), `targets`, `targetById`, `targetForAction`, `hitConflicts`, and
+`focusGraph`;
 `targetById` answers for every compiled visible control, including a
 disabled one (no hit rect, no admission); `targets`, `hitTest`, and
 `dropTest` read only the eligible press/focus/drop records, and
-`targetForAction` matches only press/focus-activatable controls.
+`targetForAction` matches only the unique press/focus-activatable
+control for the queried fields (an ambiguous query fails loudly;
+callers that know the row use `targetById`). `hitConflicts` names
+pairs of touchable controls sharing one exact effective press
+rectangle with different actions; partial overlaps are declared
+precedence, not conflicts.
 Execute paint with `draw` (clip-capable painter) or `emit` (per-layer,
 exact clips). `alignedTextX` is the shared measured-origin calculation
 for painters. `isPlan` is the cheap token-membership check for plan
 owners.
+
+### Command bindings
+
+A screen binds its semantic commands at build: `opts.commands` maps
+each action `kind` to `true`, a payload validator function, or
+`{ gestures = {...}, validate = fn }`. When bound, every compiled
+control's kind must be bound, activatable controls must use a
+gesture the binding supports, and validators assert on malformed
+frozen payloads — a misspelled kind fails admission before any plan
+publishes, instead of doing nothing on first touch. Reuse the same
+table at dispatch; unknown kinds at dispatch assert too. The
+descriptor in the plan stays plain data (no closures); the screen
+owns the handlers, their cues, and their commit, and every input
+route (keyboard, pointer, semantic activation) resolves to the same
+handler. Modality differences that are real (for example a keyboard
+clamp vs. a touch wrap) stay explicit in the handler's arguments.
+`opts.textRoles` / `opts.customOps` close the skin vocabulary the
+same way, and `opts.strictHitRects = true` refuses exact-duplicate
+press rectangles with different actions at admission.
 
 Focus is declared per control (`focusable`, `neighbors`) or as one
 graph in `opts.focus`; controls named by either are focusable by
@@ -141,11 +171,18 @@ input is ignored.
   distinct events/states.
 - Feedback: one exclusive caller-clock sequence per interaction.
   `beginFeedback(now, duration, opts)` arms it (asserting none is
-  pending), `sampleFeedback(now)` exposes progress to components,
-  `advanceFeedback(now)` retires the slot and fires completion exactly
-  once, and `cancelFeedback()` retires it silently — together with its
-  input gate, so a cancelled press can never leave input gated behind
-  a dead timer. `publish(nil)` cancels it with the scope.
+  pending, and — with `gateInput` — that no capture is held, so the
+  caller retires it first and consumes its cancel), `sampleFeedback(now)`
+  exposes progress to components, `advanceFeedback(now)` retires the slot
+  and fires completion exactly once, and `cancelFeedback()` retires it
+  silently — together with its input gate, so a cancelled press can
+  never leave input gated behind a dead timer. While gated, every new
+  activation route is refused at this boundary: `pointerDown`,
+  `activateId`/`activateAction`/`activateFocused`, and `moveFocus`.
+  Releases and cancellations of already-held captures stay routable,
+  so no required drag cleanup is dropped. `publish(nil)` cancels it
+  with the scope. The interaction's timer is the one clock: leaf
+  phase state derives from `sampleFeedback`, never a mirrored elapsed.
   `MenuTimeline` remains the pure stage-schedule arithmetic
   (`prepare`/`phase`/`advance`/`total`) feedback durations are derived
   from.
@@ -217,5 +254,52 @@ local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
     return Row({ id = "entry:" .. index, index = index,
       label = entry.label, rect = rects[index], face = FACE })
   end),
-}), { focus = graph })
+}), {
+  focus = graph,
+  -- Bound at admission: a misspelled kind or malformed payload
+  -- fails this build instead of no-oping on touch.
+  commands = {
+    choose = function(action, id)
+      assert(type(action.index) == "number", id .. " choose needs an index")
+    end,
+  },
+  textRoles = { ui = true },
+})
 ```
+
+The screen owns the one handler per command — cues, gating, and the
+commit live there, never on an input branch — and every route
+resolves to it:
+
+```lua
+-- The single execution path for a choose command.
+local function runChoose(action)
+  assert(entries[action.index] ~= nil, "choose names a real entry")
+  playDecideCue() -- the screen's own source cue, owned here
+  interaction:beginFeedback(now, PRESS_TICKS, { gateInput = true,
+    onComplete = function() commitChoice(entries[action.index]) end })
+end
+
+-- Pointer activation and keyboard confirmation both land here.
+local function dispatch(events)
+  for _, event in ipairs(events) do
+    if event.type == "activate" then
+      assert(event.action.kind == "choose", "unknown menu command " .. event.action.kind)
+      runChoose(event.action)
+    end
+  end
+end
+
+dispatch(interaction:pointerUp(releaseEvent))     -- touch release
+
+dispatch(interaction:activateFocused())          -- keyboard confirm
+
+dispatch(interaction:activateId("entry:" .. n))  -- scripted intent
+```
+
+No generic cue is inferred from the command kind, and genuinely
+different keyboard/touch behavior stays explicit (here: none —
+choose means one thing). The PC marking editor is the production
+proof: its bit toggles and OK/Cancel plates are admitted controls
+whose commands run the same submit/cancel operations as the
+keyboard grid nodes.

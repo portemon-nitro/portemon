@@ -671,4 +671,88 @@ function T.unpublished_interaction_fails_loudly()
   end))
 end
 
+-- Capture validity is target-specific: the same id and identity with a
+-- changed semantic action invalidates a release-policy press, while an
+-- unchanged meaning after republication keeps it; a held drag keeps
+-- only its frozen source identity (the source may become ineligible
+-- for new presses while carrying).
+function T.changed_action_with_same_id_and_identity_stales_a_release_press()
+  local MenuSurface, MenuInteraction = modules()
+  local function rowPlan(item, gesture, touchable)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "row:0",
+          identity = "row:0:rev1",
+          layer = "rows",
+          rect = rect(0, 0, 40, 20),
+          hitRect = rect(0, 0, 40, 20),
+          touchable = touchable,
+          gesture = gesture,
+          action = { kind = "choose", item = item },
+        }),
+      },
+    }))
+  end
+  local interaction = MenuInteraction.new()
+  interaction:publish(rowPlan(1))
+  interaction:pointerDown({ pointerId = "p1", x = 5, y = 5 })
+  interaction:publish(rowPlan(2))
+  local released = interaction:pointerUp({ pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(#released, 1)
+  Assert.equal(released[1].type, "cancel", "a changed action cancels the held release press")
+  Assert.equal(released[1].action.item, 1, "the cancel carries the frozen original action")
+
+  interaction:publish(rowPlan(1))
+  interaction:pointerDown({ pointerId = "p1", x = 5, y = 5 })
+  interaction:publish(rowPlan(1))
+  local kept = interaction:pointerUp({ pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(#kept, 1)
+  Assert.equal(kept[1].type, "activate", "unchanged meaning keeps the held press")
+
+  -- A held drag: the source becoming press-ineligible (new gesture
+  -- policy, changed drag payload) does not cancel the retained drag
+  -- while its identity still names the same source revision.
+  interaction:publish(rowPlan(1, "drag"))
+  interaction:pointerDown({ pointerId = "p1", x = 5, y = 5 })
+  interaction:publish(rowPlan(2, nil, false))
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 5, y = 5 })
+  Assert.equal(#ended, 1)
+  Assert.equal(ended[1].type, "end", "a retained drag survives the source becoming ineligible")
+  Assert.equal(ended[1].action.item, 1, "the drag end carries the frozen source action")
+end
+
+-- The feedback gate is owned by the interaction itself: while a
+-- blocking sequence is armed, pointer/semantic activation and focus
+-- navigation are refused at this boundary, arming over a live capture
+-- is refused, and completion reopens every route exactly once.
+function T.feedback_gate_refuses_every_activation_route()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  interaction:setFocus("a")
+  interaction:beginFeedback(0, 3, { gateInput = true })
+  Assert.equal(#interaction:pointerDown({ pointerId = "p1", x = 5, y = 5 }), 0, "pointer down is gated")
+  Assert.isFalse(interaction:captureActive())
+  Assert.equal(#interaction:activateId("a"), 0, "direct activation is gated")
+  Assert.equal(#interaction:activateAction({ kind = "choose", index = 1 }), 0, "action activation is gated")
+  Assert.equal(#interaction:activateFocused(), 0, "focused activation is gated")
+  Assert.equal(interaction:moveFocus("down"), "a", "focus navigation is gated")
+  Assert.isTrue(interaction:advanceFeedback(3))
+  Assert.equal(interaction:moveFocus("down"), "b", "navigation reopens after completion")
+  Assert.equal(#interaction:activateFocused(), 1, "activation reopens after completion")
+
+  -- Arming a blocking sequence over a live capture fails loudly and
+  -- leaves the capture (and its cancel route) intact.
+  interaction:pointerDown({ pointerId = "p1", x = 5, y = 25 })
+  Assert.isTrue(interaction:captureActive())
+  Assert.isFalse(pcall(function()
+    interaction:beginFeedback(3, 3, { gateInput = true })
+  end), "arming gated feedback over a held capture fails loudly")
+  Assert.isFalse(interaction:feedbackActive())
+  local cancelled = interaction:pointerCancel("p1")
+  Assert.equal(#cancelled, 1, "cancellation of the held press stays routable")
+  Assert.equal(cancelled[1].type, "cancel")
+end
+
 return { tests = T }
