@@ -65,13 +65,16 @@ if [ "${STYLUA_ARGS[*]-}" = "" ]; then
 else
   echo "==> stylua --check"
 fi
-stylua ${STYLUA_ARGS[@]+"${STYLUA_ARGS[@]}"} "${LUA_FILES[@]}"
+# Foreground failures are recorded instead of aborting under `set -e`,
+# so the background LuaLS check is still awaited and reported.
+failures=0
+stylua ${STYLUA_ARGS[@]+"${STYLUA_ARGS[@]}"} "${LUA_FILES[@]}" || failures=1
 
-scripts/lib/check-repository.sh
-scripts/lib/check-invariants.sh
+scripts/lib/check-repository.sh || failures=1
+scripts/lib/check-invariants.sh || failures=1
 # The staged index is what a commit records: a worktree repair without
 # re-staging must still fail here so lint and the hook agree.
-scripts/lib/check-invariants.sh --cached
+scripts/lib/check-invariants.sh --cached || failures=1
 
 # Reject references to the planning spec ("tmp/spec", "spec section N",
 # "Workstream N", "milestone N", "slice N", "WS N"), planning language
@@ -91,7 +94,7 @@ if grep -RInE --include='*.lua' --include='*.md' --include='*.sh' --include='*.t
   --exclude='lint.sh' \
   "${permanent_prose_roots[@]}"; then
   echo "lint: temporary-spec references found; replace them with durable reasoning" >&2
-  exit 1
+  failures=1
 fi
 
 echo "==> waiting for lua-language-server --check"
@@ -101,6 +104,10 @@ luals_pid=""
 if [ "$luals_status" -ne 0 ]; then
   cat "$LUALS_OUTPUT" >&2
   echo "lint: LuaLS check failed" >&2
+  failures=1
+fi
+
+if [ "$failures" -ne 0 ]; then
   exit 1
 fi
 
