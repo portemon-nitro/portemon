@@ -7,7 +7,10 @@ local ScriptErrors = require("libs.script.src.errors")
 
 local T = { tests = {} }
 
+local h_full = false
+
 local function harness()
+  h_full = false
   local writes = {}
   local tasks = {}
   local calls = {}
@@ -40,6 +43,10 @@ local function harness()
     calls[#calls + 1] = { "hofStatus" }
     return 3
   end
+  function services.pcTerminal:photoAlbumFull()
+    calls[#calls + 1] = { "photoFull" }
+    return h_full
+  end
   function services.pcTerminal:openHallOfFame()
     calls[#calls + 1] = { "openHof" }
     error({ code = "FEATURE_UNAVAILABLE", message = "HOF viewer unavailable" })
@@ -66,12 +73,19 @@ function T.tests.count_and_status_nodes_write_the_source_results()
   Assert.equal(Runtime.executeNode({ op = "pc_count", kind = "photos", result = { id = "photos" } }, h.run), "continue")
   Assert.equal(Runtime.executeNode({ op = "pc_count", kind = "seals", result = { id = "seals" } }, h.run), "continue")
   Assert.equal(Runtime.executeNode({ op = "pc_hof_status", result = { id = "hof" } }, h.run), "continue")
-  Assert.deepEqual(h.writes, { mail = 4, photos = 2, seals = 0, hof = 3 })
+  Assert.deepEqual(S.pcPhotoFull({ result = { id = "full" } }), { op = "pc_photo_full", result = { id = "full" } })
+  h_full = false
+  Assert.equal(Runtime.executeNode({ op = "pc_photo_full", result = { id = "full" } }, h.run), "continue")
+  h_full = true
+  Assert.equal(Runtime.executeNode({ op = "pc_photo_full", result = { id = "full2" } }, h.run), "continue")
+  Assert.deepEqual(h.writes, { mail = 4, photos = 2, seals = 0, hof = 3, full = 0, full2 = 1 })
   Assert.deepEqual(h.calls, {
     { "count", "mailbox" },
     { "count", "photos" },
     { "count", "seals" },
     { "hofStatus" },
+    { "photoFull" },
+    { "photoFull" },
   })
 end
 

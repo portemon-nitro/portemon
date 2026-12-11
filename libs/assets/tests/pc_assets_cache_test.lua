@@ -48,6 +48,34 @@ function T.generated_terminal_policy_does_not_expose_source_selectors()
   )
 end
 
+function T.photo_locations_require_signed_coordinates_and_model_identities()
+  local function mutated(mutate)
+    local manifest = PcPresentationFixture.manifest()
+    mutate(manifest.photoAlbum.photoLocations[0])
+    return PcAssetSchema.isValidManifest(manifest)
+  end
+  Assert.isTrue(PcAssetSchema.isValidManifest(PcPresentationFixture.manifest()), "the fixture locations validate")
+  Assert.isTrue(mutated(function(location)
+    location.fieldX = -12
+    location.fieldZ = -4
+  end), "a negative chosen-cell local coordinate is a photo location")
+  Assert.isFalse(mutated(function(location)
+    location.fieldX = -65536
+  end), "a local coordinate below the signed domain is not a photo location")
+  Assert.isFalse(mutated(function(location)
+    location.fieldZ = 65536
+  end), "a local coordinate above the signed domain is not a photo location")
+  Assert.isFalse(mutated(function(location)
+    location.hiddenPropModels = { "22", false }
+  end), "a bare hidden selector is not a building model identity")
+  Assert.isFalse(mutated(function(location)
+    location.subjectSprite = "0"
+  end), "a zero subject is absent, never a sprite zero")
+  Assert.isFalse(mutated(function(location)
+    location.sourceMember = 22
+  end), "a physical source selector never enters the compiled location")
+end
+
 function T.readiness_accepts_generic_provenance_without_source_archive_knowledge()
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)

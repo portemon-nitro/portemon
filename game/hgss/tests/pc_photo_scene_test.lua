@@ -24,7 +24,7 @@ local T = {}
 
 local function savedPhoto()
   return {
-    schema = "g4-photo-v1",
+    schema = "g4-photo-v2",
     icon = 1,
     playerName = "GOLD",
     playerGender = 0,
@@ -896,6 +896,95 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
     Assert.equal(pool:stats().outstandingLeases, 0, "failed cleanup holds no lease")
     Assert.deepEqual(album:get(0), before, "failure leaves the persisted photo unchanged")
   end
+end
+
+-- A photo acquired through the shutter flow is an ordinary saved record:
+-- it round-trips through the album owner and opens in the existing viewer
+-- with its saved player and party subjects, then disposes without touching
+-- the album or the borrowed loader.
+function T.acquired_photo_opens_in_existing_viewer_after_save_round_trip()
+  local PhotoScene = sceneImplementation()
+  local ok, PhotoCapture = pcall(require, "game.hgss.src.pc.PhotoCapture")
+  Assert.isTrue(ok, "a Cameron photo acquisition owner prepares snapshots for the existing viewer")
+  local cache = multiSubjectCache()
+  local pool = SharedImagePoolFake.new()
+  seedSubjectAtlas(pool, cache, AVATAR_SPRITE)
+  seedSubjectAtlas(pool, cache, 21)
+  local loader = indoorLoader(cache, pool)
+  local album = PhotoAlbum.new()
+  local capture = PhotoCapture.new({
+    photoAlbum = album,
+    photoLocations = {
+      [0] = {
+        icon = 1,
+        mapSymbol = "MAP_PHOTO_TEST",
+        fieldX = 5,
+        fieldZ = 7,
+        hiddenPropModels = { false, false },
+      },
+    },
+  })
+  local token = assert(capture:prepare(0, {
+    playerName = "GOLD",
+    playerGender = 0,
+    avatarState = "normal",
+    date = { year = 2010, month = 1, day = 2, weekday = 6 },
+    hour = 18,
+    minute = 37,
+    party = {
+      {
+        species = "CHIKORITA",
+        form = 0,
+        gender = 1,
+        shiny = false,
+        isEgg = false,
+        currentHp = 20,
+        nickname = "LEAF",
+      },
+    },
+  }))
+  Assert.isTrue(capture:commitAtShutter(token, {
+    date = { year = 2010, month = 1, day = 2, weekday = 6 },
+    hour = 18,
+    minute = 37,
+  }))
+  local saved = assert(album:get(0), "the shutter saved the acquired photo")
+  local restored = PhotoAlbum.new(album:capture())
+  Assert.deepEqual(restored:get(0), saved, "the acquired photo round-trips through the album owner")
+
+  local scene = PhotoScene.new({
+    versionId = "heartgold",
+    cacheFs = cache,
+    derivedAssets = readyDerivedAssets(),
+    profile = { name = "GOLD", gender = 0 },
+    monCatalog = partyCatalog(),
+    fieldMapLoader = loader,
+    borrowFieldMapLoader = true,
+  })
+  scene:request(restored:get(0))
+  for _ = 1, 16 do
+    if scene:status().phase ~= "pending" then
+      break
+    end
+    scene:advance(16)
+  end
+  local status = scene:status()
+  Assert.equal(status.phase, "ready", "the acquired photo opens in the existing viewer")
+  Assert.isNil(status.failure, "the acquired photo carries no viewer failure")
+  local view = scene:takeReady()
+  Assert.equal(#view.subjects, 2, "the viewer carries the saved player and its party mon")
+  local spriteIds = {}
+  for _, subject in ipairs(view.subjects) do
+    spriteIds[subject.spriteId] = true
+  end
+  Assert.isTrue(spriteIds[AVATAR_SPRITE], "the acquired photo keeps its saved player subject")
+  Assert.isTrue(spriteIds[21], "the acquired photo keeps its saved party subject")
+
+  scene:dispose()
+  scene:dispose()
+  Assert.isFalse(loader.released, "closing the viewer leaves the borrowed live loader alive")
+  Assert.equal(pool:stats().outstandingLeases, 0, "closing the viewer returns its image leases exactly once")
+  Assert.deepEqual(album:get(0), saved, "viewing leaves the acquired photo unchanged")
 end
 
 return { tests = T }

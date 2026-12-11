@@ -112,6 +112,12 @@ function PcTerminal:openCapsules()
   -- data mutation, or wait token so the source shell can continue to its next command.
 end
 
+-- ScrCmd_PhotoAlbumIsFull: true exactly when every album slot is used.
+---@return boolean
+function PcTerminal:photoAlbumFull()
+  return self._photoAlbum:isFull()
+end
+
 -- ScrCmd_CheckHallOfFameSaveInvalid: the source answers zero only for a
 -- history it can read, and one for a missing or invalid recorded history.
 ---@return integer source invalid or missing record status

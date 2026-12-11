@@ -425,6 +425,7 @@ Schema.OPERATIONS = {
     },
   },
   pc_capsules = { fields = {} },
+  pc_photo_full = { fields = { result = { type = "writable_value", required = true } } },
   pc_terminal_effect = {
     fields = {
       action = { type = "enum:pc_terminal_action", required = true },
@@ -2887,6 +2888,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.pcCount(spec)",
         canonical = "op=pc_count",
         notes = "spec={kind,result}; kind is mailbox, photos, or seals.",
+      },
+      {
+        signature = "S.pcPhotoFull(spec)",
+        canonical = "op=pc_photo_full",
+        notes = "spec={result}; writes one exactly when the saved photo album is full.",
       },
       { signature = "S.pcCapsules()", canonical = "op=pc_capsules", notes = "Runs the immediate Capsule UI handler." },
       {

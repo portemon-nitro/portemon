@@ -11,6 +11,11 @@ local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
 local PcCache = require("libs.assets.src.PcCache")
 local PcSources = require("romdump.src.config.PcSources")
+local MapResolver = require("romdump.src.digest.map.MapResolver")
+local AreaData = require("romdump.src.digest.map.AreaData")
+local LandData = require("romdump.src.digest.map.LandData")
+local BuildingModelCompiler = require("romdump.src.digest.map.BuildingModelCompiler")
+local Maps = require("romdump.src.catalog.hgss.maps")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
 local charmap = require("romdump.src.catalog.hgss.charmap")
@@ -1154,6 +1159,125 @@ local function openSource(romFs, key, dependencies)
     }
 end
 
+-- Retail Cameron photo locations (decomp photo_album.h PhotoData): one
+-- sixteen-byte row per photo-data member. Outdoor rows carry global
+-- matrix coordinates, so the compiled record subtracts the world origin
+-- of the map record's chosen cell -- the same origin the field loader
+-- adds back to a local coordinate -- keeping the loader-consistent
+-- chosen-cell local even when it is negative; interior rows already
+-- carry local coordinates. A nonzero hidden-prop selector
+-- is a building-model member of the map area's archive, compiled through
+-- the shared selected-model path so the published key is the identity
+-- the field scene places. A zero subject records no special subject.
+local function compilePhotoLocations(romFs, photoDataArchive, dependencies)
+  local function u16le(bytes, offset)
+    return string.byte(bytes, offset + 1) + string.byte(bytes, offset + 2) * 256
+  end
+  local areas, lands, modelKeys, buildingArchives = {}, {}, {}, {}
+  local function areaFor(areaDataMemberId)
+    if areas[areaDataMemberId] == nil then
+      local narc = assert(romFs:openNarc("area_data"))
+      local bytes = assert(narc:readMember(areaDataMemberId), "area data member is present")
+      areas[areaDataMemberId] = assert(AreaData.decode(bytes, { alias = "area_data", memberId = areaDataMemberId }))
+    end
+    return areas[areaDataMemberId]
+  end
+  local function landFor(mapId, landDataMemberId)
+    if landDataMemberId == nil then
+      return { buildings = {} }
+    end
+    if lands[landDataMemberId] == nil then
+      local narc = assert(romFs:openNarc("land_data"))
+      local bytes = assert(narc:readMember(landDataMemberId), "land data member is present")
+      lands[landDataMemberId] =
+        assert(LandData.decode(bytes, { mapId = mapId, alias = "land_data", memberId = landDataMemberId }))
+    end
+    return lands[landDataMemberId]
+  end
+  local function hiddenPropModel(mapId, mapSymbol, areaDataMemberId, landDataMemberId, param)
+    if param == 0 then
+      return false
+    end
+    local cacheKey = mapId .. ":" .. param
+    if modelKeys[cacheKey] == nil then
+      local compiled = BuildingModelCompiler.compileSelected(
+        romFs,
+        areaFor(areaDataMemberId),
+        landFor(mapId, landDataMemberId),
+        param,
+        {
+          mapId = mapId,
+          mapSymbol = mapSymbol,
+          areaDataMemberId = areaDataMemberId,
+          landDataMemberId = landDataMemberId,
+          meshes = {},
+          textures = {},
+          finalizeMeshes = true,
+        }
+      )
+      local source = compiled.source
+      if buildingArchives[source.archive] == nil then
+        buildingArchives[source.archive] = assert(romFs:openNarc(source.archive))
+      end
+      local modelBytes = assert(buildingArchives[source.archive]:readMember(param))
+      dependencies[#dependencies + 1] = {
+        role = "photoLocations.model." .. source.archive .. "." .. param,
+        sha1 = Hashing.sha1hex(modelBytes),
+      }
+      if source.textureMemberSha1 ~= nil then
+        dependencies[#dependencies + 1] = {
+          role = "photoLocations.modelTexture." .. source.archive .. "." .. param,
+          sha1 = source.textureMemberSha1,
+        }
+      end
+      modelKeys[cacheKey] = compiled.modelKey
+    end
+    return modelKeys[cacheKey]
+  end
+  local locations = {}
+  for index = 0, photoDataArchive:memberCount() - 1 do
+    local bytes = assert(photoDataArchive:readMember(index), "photo data member is present")
+    if #bytes ~= 16 then
+      error("photo data row " .. index .. " is not one sixteen-byte PhotoData record", 0)
+    end
+    local mapId = u16le(bytes, 0)
+    local resolved = MapResolver.resolve(romFs, mapId)
+    local mapSymbol, originX, originZ, areaDataMemberId, landDataMemberId
+    if resolved ~= nil then
+      mapSymbol = resolved.map.symbol
+      originX, originZ = resolved.worldOriginX, resolved.worldOriginZ
+      areaDataMemberId, landDataMemberId = resolved.areaDataMemberId, resolved.landDataMemberId
+    else
+      local record = Maps.byId[mapId]
+      if record == nil then
+        error("photo data row " .. index .. " names unknown map " .. mapId, 0)
+      end
+      mapSymbol = record.symbol
+      originX, originZ = 0, 0
+      areaDataMemberId, landDataMemberId = record.areaDataMemberId, nil
+    end
+    local area = areaFor(areaDataMemberId)
+    local indoor = area.areaType == "indoor"
+    local fieldX, fieldZ = u16le(bytes, 4), u16le(bytes, 6)
+    if not indoor then
+      fieldX, fieldZ = fieldX - originX, fieldZ - originZ
+    end
+    local subject = u16le(bytes, 10)
+    locations[index] = {
+      icon = u16le(bytes, 2),
+      mapSymbol = mapSymbol,
+      fieldX = fieldX,
+      fieldZ = fieldZ,
+      hiddenPropModels = {
+        hiddenPropModel(mapId, mapSymbol, areaDataMemberId, landDataMemberId, u16le(bytes, 12)),
+        hiddenPropModel(mapId, mapSymbol, areaDataMemberId, landDataMemberId, u16le(bytes, 14)),
+      },
+      subjectSprite = subject ~= 0 and tostring(subject) or nil,
+    }
+  end
+  return locations
+end
+
 local function compileText(romFs, dependencies)
   local archive, err = romFs:openNarc("messages")
   if not archive then
@@ -1246,6 +1370,8 @@ local function _compile(romFs)
   fontArchive, archives.font = openSource(romFs, "font", dependencies)
   local promptArchive
   promptArchive, archives.touch_subwindow = openSource(romFs, "touch_subwindow", dependencies)
+  local photoDataArchive
+  photoDataArchive, archives.photoData = openSource(romFs, "photoData", dependencies)
 
   local storageUi = {} ---@type table<string, unknown>
   for _, role in ipairs({
@@ -1449,6 +1575,7 @@ local function _compile(romFs)
     },
     photoAlbum = {
       ui = albumUi,
+      photoLocations = compilePhotoLocations(romFs, photoDataArchive, dependencies),
     },
     text = text,
     sequences = sequences,

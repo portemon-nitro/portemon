@@ -383,6 +383,11 @@ function M.pcCount(spec)
   return op("pc_count", spec)
 end
 
+function M.pcPhotoFull(spec)
+  assert(type(spec) == "table", "PC photo-full spec must be a table")
+  return op("pc_photo_full", spec)
+end
+
 function M.phoneSetCall(spec)
   assert(type(spec) == "table", "phone call setup spec must be a table")
   return op("phone_set_call", spec)

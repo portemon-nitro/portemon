@@ -2900,6 +2900,11 @@ function HANDLERS.pc_terminal_effect(node, run)
   end
   return Runtime.OUTCOME_CONTINUE
 end
+function HANDLERS.pc_photo_full(node, run)
+  local full = requireService(run, "pcTerminal"):photoAlbumFull()
+  semanticsFor(run).writeRef(node.result, full and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
 function HANDLERS.pc_hof_status(node, run)
   local status = requireService(run, "pcTerminal"):hallOfFameStatus()
   semanticsFor(run).writeRef(node.result, status, run)

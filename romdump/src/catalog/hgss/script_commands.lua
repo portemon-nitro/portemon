@@ -4778,6 +4778,9 @@ return {
       widths = {},
     },
     [618] = {
+      feature = "pc",
+      disposition = "supported",
+      classification = "continue_same_tick",
       name = "ScrCmd_PhotoAlbumIsFull",
       widths = {
         [1] = 2,

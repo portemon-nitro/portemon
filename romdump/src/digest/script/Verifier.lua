@@ -276,6 +276,12 @@ local function checkPcCount(ins, step)
   end
 end
 
+local function checkPcPhotoFull(ins, step)
+  if step.op ~= "pc_photo_full" or not operandMatches(ins.operands[1].raw, step.result) then
+    return "photo album full output variable changed by translation"
+  end
+end
+
 local function checkPcTerminalEffect(ins, step)
   if (ins.opcode == 308 or ins.opcode == 309) and Operands.operandValue(ins.operands[1]) ~= 90 then
     local op = ins.opcode == 308 and "prop_animation_wait" or "prop_animation_unload"
@@ -1194,6 +1200,7 @@ local CHECKERS = {
   [617] = checkPcOpen,
   [377] = checkPcCount,
   [616] = checkPcCount,
+  [618] = checkPcPhotoFull,
   [706] = checkPcCount,
   [550] = checkPcCount,
   [500] = checkPcTerminalEffect,

@@ -1,5 +1,6 @@
 local Assert = require("tests.support.Assert")
 local PcTerminal = require("game.hgss.src.pc.PcTerminal")
+local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 
 local T = { tests = {} }
 
@@ -96,6 +97,58 @@ function T.tests.counts_and_capsule_defer_read_canonical_owners_without_mutation
   Assert.equal(terminal:count("seals"), 0, "the alpha has no Seal Case inventory")
   Assert.equal(terminal:hallOfFameStatus(), 1, "missing saved HOF data follows the source warning branch")
   terminal:openCapsules()
+end
+
+local function seededPhoto(slot)
+  return {
+    schema = "g4-photo-v2",
+    icon = 1,
+    playerName = "GOLD",
+    playerGender = 0,
+    leadNickname = "LEAF",
+    avatarState = "normal",
+    mapSymbol = "MAP_PHOTO_TEST",
+    fieldX = 1,
+    fieldZ = 1,
+    date = { year = 2010, month = 1, day = 2, weekday = 6 },
+    hour = 11,
+    minute = 24,
+    party = { false, false, false, false, false, false },
+    sourcePartyCount = 0,
+    hiddenPropModels = { false, false },
+  }
+end
+
+function T.tests.photo_album_full_answers_only_at_capacity()
+  local album = PhotoAlbum.new()
+  local updates = {}
+  for slot = 0, 34 do
+    updates[#updates + 1] = { slot = slot, value = seededPhoto(slot) }
+  end
+  assert(album:prepareChanges(0, updates)).publish()
+  local terminal = PcTerminal.new({
+    mailbox = {
+      usedCount = function()
+        return 0
+      end,
+    },
+    hallOfFame = {
+      isAvailable = function()
+        return false
+      end,
+      total = function()
+        return 0
+      end,
+    },
+    photoAlbum = album,
+    sourcePolicy = sourcePolicy(),
+    resolveTerminalProp = function()
+      error("the full query does not resolve a prop")
+    end,
+  })
+  Assert.isFalse(terminal:photoAlbumFull(), "thirty-five seeded photos do not fill the album")
+  assert(album:prepareChanges(album:revision(), { { slot = 35, value = seededPhoto(35) } })).publish()
+  Assert.isTrue(terminal:photoAlbumFull(), "thirty-six seeded photos fill the album")
 end
 
 return T

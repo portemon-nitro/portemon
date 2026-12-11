@@ -1846,6 +1846,12 @@ function FieldWindowLowering.setGameClearFlag()
   return { op = "set_game_clear", flag = "FLAG_GAME_CLEAR" }
 end
 
+-- ScrCmd_PhotoAlbumIsFull: reads whether the saved photo album is at
+-- capacity into the output variable in the same tick.
+function FieldWindowLowering.pcPhotoFull(ins)
+  return { op = "pc_photo_full", result = Operands.varRef(ins.operands[1]) }
+end
+
 local FieldHandlers = {
   [44] = nonNpcMessage,
   [45] = npcMessage,
@@ -2018,6 +2024,7 @@ local FieldHandlers = {
   [502] = pcTerminalOff,
   [616] = countPcPhotos,
   [617] = openPcPhotoAlbum,
+  [618] = FieldWindowLowering.pcPhotoFull,
   [706] = pcHallOfFameStatus,
   [374] = ObjectDrawFlag.makeVisible,
   [375] = ObjectDrawFlag.makeInvisible,

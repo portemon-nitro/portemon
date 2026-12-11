@@ -854,9 +854,14 @@ DerivedAssetContract.party = {
 -- highlight frame sets, and the rect-local touch masks) plus the four
 -- source bank-233 messages; the duplicate Easy Chat template/word
 -- producer is retired with it.
+-- v7 requires the normalized photo locations beside the album art: one
+-- source-indexed record per retail photo row carrying its semantic map,
+-- map-local coordinates, hidden building-model keys, and subject sprite.
+-- v8 carries signed chosen-cell locals for those photo locations, so a
+-- stale v7 cache with containing-cell coordinates must fail readiness.
 DerivedAssetContract.pc = {
   cacheFormat = "pc-cache-v1",
-  schema = "g4-pc-v6",
+  schema = "g4-pc-v8",
 }
 
 -- The Pokegear family carries the source-independent shell, Configure,
