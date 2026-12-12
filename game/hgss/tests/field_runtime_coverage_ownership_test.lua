@@ -75,7 +75,13 @@ local function runtimeForSwap(sourceCoverage)
     fieldTerrainEffectController = { clear = function() end },
     fieldReflections = { clear = function() end },
     actors = { leaveMap = function() end, dispose = function() end },
-    mapLoader = { protectMap = function() end, release = function() end },
+    mapLoader = {
+      protectMap = function() end,
+      release = function() end,
+      selectedFieldCellIndex = function()
+        return nil
+      end,
+    },
     residency = {
       commitTransition = function() end,
       discardTransition = function() end,

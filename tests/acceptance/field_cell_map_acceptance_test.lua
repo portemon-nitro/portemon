@@ -8,7 +8,7 @@ local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:60" },
+    derivedAssets = { "field-runtime", "map:60", "map-data:60" },
     tags = { "field", "field-cell", "map", "canonical-cache" },
   },
   tests = {},

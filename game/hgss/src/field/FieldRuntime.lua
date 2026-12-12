@@ -693,6 +693,7 @@ end
 ---@field pokeathlonSave PokeathlonSave? the persisted pokeathlon achievements owner behind the statistic and fan-count commands
 ---@field pokeathlonTeams table<string, unknown>? the compiled solo opposing teams the encounter catalog publishes, consumed by course admission
 ---@field safariZone SafariZone? the solo Safari zone owner behind layouts, visits and encounters
+---@field _safariBallsOutQueued boolean? true while the zero-ball field fallback already queued its closing script
 ---@field bugContest BugContest? the one transient bug-contest session owner slot, bound at admission
 ---@field displayContext DisplayContext the actual-display measurement owner (shared or runtime-owned)
 ---@field presentationDisplay DisplayMeasurement? the complete measured display rendering and menu input share
@@ -3435,6 +3436,41 @@ function FieldRuntime:_detectBaobaCalls()
   end
 end
 
+-- Admits one solo safari visit at the native reception boundary:
+-- only the personal set may open, the saved layout and its immutable
+-- cell variants validate through the loader before anything
+-- publishes, and only then do the domain visit and the native
+-- safari system flag stand together ahead of the script's warp.
+-- A guest set, a duplicate admission, or a flag/visit mismatch
+-- refuses before any fee-side state moves (the retail script has
+-- already debited by this point only on its admitted path, so a
+-- refusal here surfaces as an attributed session fault rather
+-- than a partial visit). Any pre-staged boot coverage is retired:
+-- it was built without the visit layout and must not survive.
+---@param setId integer
+---@return table<string, unknown> the visit admission facts
+function FieldRuntime:beginSafariVisit(setId)
+  local zone = assert(self.safariZone, "admitting a safari visit requires its zone owner")
+  assert(type(setId) == "number" and setId % 1 == 0, "safari admission names a local set")
+  if setId ~= 0 then
+    error("safari guest admission is unavailable without linked transport", 0)
+  end
+  assert(not zone:isActive(), "a safari visit is already underway")
+  local eventState = assert(self.eventState, "safari admission requires the event-state owner")
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+  assert(not eventState:isFlagSet(flagId), "the safari system flag already stands without a live visit")
+  local loader = assert(self.mapLoader, "safari admission requires the field map loader")
+  loader:bindSafariLayout(zone:activeLayout())
+  local facts = zone:begin(setId)
+  eventState:setFlag(flagId)
+  self._safariBallsOutQueued = false
+  if self.preparedCoverage ~= nil then
+    self.preparedCoverage:release()
+    self.preparedCoverage = nil
+  end
+  return facts
+end
+
 -- Ends the live safari visit through its owner and routes the
 -- deferred-aging result: areas that gained encounters on exit raise
 -- the new-encounter caller trigger (slot 6) the daily dispatcher
@@ -3450,6 +3486,10 @@ function FieldRuntime:finishSafariVisit()
   if self.eventState ~= nil then
     self.eventState:clearFlag(FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI)
   end
+  if self.mapLoader ~= nil then
+    self.mapLoader:clearSafariLayout()
+  end
+  self._safariBallsOutQueued = false
   if result.newPokemon == true and self.incomingCalls ~= nil then
     self.incomingCalls:setTrigger(self:_pokegearTriggerKey(6), false)
   end
@@ -5535,7 +5575,13 @@ function FieldRuntime:consumeSpecialCaptureDecision(launch)
       self.scripts ~= nil and self.scripts.scheduler or nil,
       "a special-capture continuation requires the script scheduler"
     )
-    composed = scheduler:resolveComposition(decision.script)
+    -- Zone decisions name standard scripts by their bare symbol;
+    -- the composition registry keys them under the common owner.
+    local scriptId = decision.script
+    if not scriptId:find(".", 1, true) then
+      scriptId = "common." .. scriptId
+    end
+    composed = scheduler:resolveComposition(scriptId)
     assert(composed ~= nil, "the special-capture continuation script resolves: " .. decision.script)
   end
   if decision.kind == "warp" then
@@ -5561,7 +5607,13 @@ function FieldRuntime:consumeSpecialCaptureDecision(launch)
   end
   if composed ~= nil then
     assert(scheduler ~= nil, "a special-capture continuation requires the script scheduler")
-    scheduler:createBackground(composed, nil, self.session ~= nil and self.session.tick or 0)
+    if scheduler:foregroundEnvironmentId() ~= nil then
+      -- A foreground environment still owns the field: leave the
+      -- continuation unconsumed so the next poll queues it instead
+      -- of stranding the close behind the current owner.
+      return decision
+    end
+    scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
   end
   launch.specialDecisionConsumed = true
   return decision
@@ -6268,8 +6320,31 @@ function FieldRuntime:_consumeCommittedStep()
   -- The native visit step counter advances on every committed step
   -- inside a live visit, ahead of the repel wear-off claim below:
   -- the visit counts the step even when the repel scene claims it.
+  -- A spent final ball claims the step for the native balls-out
+  -- close (FieldSystem_UpdateSafari) before any repel or encounter
+  -- work, and never queues a second close while one is already
+  -- scheduled through the receipt warp slot or this fallback.
   if self.safariZone ~= nil and self.safariZone:isActive() then
     self.safariZone:noteSteps(1)
+    if self.safariZone:safariBalls() == 0 then
+      if self._safariBallsOutQueued ~= true and self._pendingSafariWarpScript == nil then
+        local scheduler = assert(
+          self.scripts ~= nil and self.scripts.scheduler or nil,
+          "the safari balls-out close requires the script scheduler"
+        )
+        local composed = scheduler:resolveComposition("common.safari_balls_out")
+        assert(composed ~= nil, "the safari balls-out closing script resolves")
+        -- The closing script locks the field, so it owns the
+        -- foreground like the native scene script; while another
+        -- foreground environment owns the field the next committed
+        -- step retries instead of queueing a second close.
+        if scheduler:foregroundEnvironmentId() == nil then
+          scheduler:createForeground(composed, nil, self.session.tick)
+          self._safariBallsOutQueued = true
+        end
+      end
+      return
+    end
   end
   -- One repel tick per committed step that reaches method resolution,
   -- matching the native per-step update: the encounter check below reads
@@ -7177,6 +7252,19 @@ function FieldRuntime:_admitFieldAction(actionId, request)
   if actionId == "vanilla.save" then
     return self:_saveCheckpoint()
   end
+  if actionId == "vanilla.retire" then
+    -- Retire is the native safari-exit standard script through the
+    -- ordinary menu dispatch: the script owns the prompt, the
+    -- Yes/No return to the live visit, and the warp home.
+    local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
+    local session = assert(self.session, "field admission requires the field session")
+    local client = assert(self.scripts and self.scripts.client, "field admission requires the script client")
+    local started = client:startApplicationScript("common.safari_exit", session.tick + 1)
+    if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
+      error("safari retire admission scheduling failed without a foreground claim", 0)
+    end
+    return started
+  end
   if actionId == "pokemon.key_item" then
     local itemKey = assert(request and request.item, "key item admission names its item")
     -- The Bag checked the use on selection; a world that changed since
@@ -7646,6 +7734,7 @@ function FieldRuntime:beginDestinationStage(sourceMap, warp, dynamicWarp)
   -- by the staged runtime load. Window membership is decided from that
   -- validated runtime when preparation completes, not by a separate parse.
   local matrixMemberId, anchorX, anchorZ = nil, nil, nil
+  local stageIndex = nil
   local needsWindow = false
   ---@type FieldMapLoader.StagedTask?
   local loadTask = loader:beginLoad(plan.selector)
@@ -7670,13 +7759,19 @@ function FieldRuntime:beginDestinationStage(sourceMap, warp, dynamicWarp)
         anchorX = math.floor(position.fieldX / FieldGrid.CELL_TILES)
         anchorZ = math.floor(position.fieldZ / FieldGrid.CELL_TILES)
         local current = runtimeSelf.physicalCoverage
+        -- Same-anchor reuse also requires the same selected index:
+        -- a coverage staged under another layout generation (the
+        -- safari visit layout binds at admission) never survives
+        -- into a destination planned under the current one.
         needsWindow = not (
           current ~= nil
           and current.matrixMemberId == matrixMemberId
           and current.anchorX == anchorX
           and current.anchorZ == anchorZ
+          and current.index == loader:selectedFieldCellIndex()
         )
         if needsWindow then
+          stageIndex = loader:selectedFieldCellIndex()
           swap = coordinator:beginPhysicalCoverage(loadedMap, position, assert(matrixMemberId))
         end
       end
@@ -7702,7 +7797,10 @@ function FieldRuntime:beginDestinationStage(sourceMap, warp, dynamicWarp)
     if not needsWindow then
       return false
     end
-    return matrixMemberId == candidateMatrixMemberId and anchorX == candidateAnchorX and anchorZ == candidateAnchorZ
+    return matrixMemberId == candidateMatrixMemberId
+      and anchorX == candidateAnchorX
+      and anchorZ == candidateAnchorZ
+      and stageIndex == loader:selectedFieldCellIndex()
   end
   -- Transfer the finished window into the swap record exactly once.
   function stage:finish()
@@ -8291,6 +8389,7 @@ function FieldRuntime:_releaseAll()
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
   self.safariZone = nil
   self.safariScriptHost = nil
+  self._safariBallsOutQueued = nil
   self.pokeathlonSave = nil
   self.pokeathlonTeams = nil
   self.hallOfFame = nil

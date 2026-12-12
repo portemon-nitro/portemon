@@ -506,4 +506,22 @@ function T.stored_mon_count_covers_the_pc_boxes()
   Assert.equal(service:countAliveMons() + service:storedMonCount(), 3, "the care screen count adds both owners")
 end
 
+-- ScrCmd_CountPCEmptySpace counts empty slots in every PC box and
+-- never the party: filling one box slot drops the count by one.
+function T.pc_empty_space_counts_every_box_and_never_the_party()
+  local Boxes = require("libs.mons.src.Boxes")
+  local _, service = twoMonService()
+  local total = service:boxCount() * Boxes.SLOTS_PER_BOX
+  Assert.equal(service:partyCount(), 2, "the fixture party holds two mons")
+  Assert.equal(service:pcEmptySpace(), total, "an empty PC counts every box slot, party excluded")
+  local mon = service:partyMon(0)
+  mon.capsule = { id = 0, seals = {} }
+  local prepared = assert(service:preparePcChanges({
+    partyRevision = service:partyRevision(),
+    boxRevision = service:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mon } } }))
+  prepared.publish()
+  Assert.equal(service:pcEmptySpace(), total - 1, "one stored mon leaves one fewer empty slot")
+end
+
 return { tests = T }

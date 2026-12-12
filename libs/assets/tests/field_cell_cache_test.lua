@@ -553,4 +553,92 @@ function T.trusted_load_still_fails_on_a_missing_or_mistyped_index()
   Assert.isTrue(FieldCellCache.loadIndex(present) == valid, "a present schema-correct index still loads")
 end
 
+-- The six safari slots each carry twelve immutable variants on the one
+-- safari matrix: variant indices reserve past every canonical index,
+-- each variant keeps its slot's header, altitude and area identity,
+-- and its land member names the area type. The exact seventy-two are
+-- accepted; a forged land member, a repeated combination, a wrong
+-- index, a missing variant, or variants on any other matrix refuse.
+function T.safari_variant_index_validates_exactly_the_seventy_two_alternatives()
+  local function safariIndex()
+    local width, height = 5, 4
+    local cells, byCoordinate = {}, {}
+    for z = 0, height - 1 do
+      for x = 0, width - 1 do
+        local cell = {
+          matrixMemberId = 212,
+          index = z * width + x,
+          x = x,
+          z = z,
+          mapHeaderId = 357,
+          altitude = z,
+          landDataMemberId = 652,
+          areaDataMemberId = 75,
+          file = FieldCellCache.cellPath(212, z * width + x),
+        }
+        cells[#cells + 1] = cell
+        byCoordinate[x .. ":" .. z] = cell
+      end
+    end
+    local variants = {}
+    for slot = 0, 5 do
+      local x = 1 + slot % 3
+      local z = 1 + math.floor(slot / 3)
+      local canonical = byCoordinate[x .. ":" .. z]
+      for areaType = 0, 11 do
+        local variantIndex = width * height + slot * 12 + areaType
+        variants[#variants + 1] = {
+          matrixMemberId = 212,
+          index = variantIndex,
+          x = x,
+          z = z,
+          mapHeaderId = canonical.mapHeaderId,
+          altitude = canonical.altitude,
+          landDataMemberId = 652 + areaType,
+          areaDataMemberId = canonical.areaDataMemberId,
+          areaType = areaType,
+          file = FieldCellCache.cellPath(212, variantIndex),
+        }
+      end
+    end
+    return {
+      schema = FieldCellCache.INDEX_SCHEMA,
+      matrices = {
+        { matrixMemberId = 212, width = width, height = height, cells = cells, safariVariants = variants },
+      },
+    }
+  end
+
+  Assert.isTrue(FieldCellCache.validateIndex(safariIndex()), "the exact seventy-two variants validate")
+
+  local forgedLand = safariIndex()
+  forgedLand.matrices[1].safariVariants[40].landDataMemberId = 999
+  Assert.isFalse(FieldCellCache.validateIndex(forgedLand), "a forged variant land member refuses")
+
+  local repeated = safariIndex()
+  repeated.matrices[1].safariVariants[40].areaType = repeated.matrices[1].safariVariants[39].areaType
+  Assert.isFalse(FieldCellCache.validateIndex(repeated), "a repeated slot and area combination refuses")
+
+  local wrongIndex = safariIndex()
+  wrongIndex.matrices[1].safariVariants[40].index = 9999
+  wrongIndex.matrices[1].safariVariants[40].file = FieldCellCache.cellPath(212, 9999)
+  Assert.isFalse(FieldCellCache.validateIndex(wrongIndex), "a variant outside its reserved index refuses")
+
+  local missing = safariIndex()
+  table.remove(missing.matrices[1].safariVariants, 72)
+  Assert.isFalse(FieldCellCache.validateIndex(missing), "a missing variant refuses")
+
+  local wrongMatrix = safariIndex()
+  wrongMatrix.matrices[1].matrixMemberId = 213
+  for _, cell in ipairs(wrongMatrix.matrices[1].cells) do
+    cell.matrixMemberId = 213
+    cell.file = FieldCellCache.cellPath(213, cell.index)
+  end
+  for _, variant in ipairs(wrongMatrix.matrices[1].safariVariants) do
+    variant.matrixMemberId = 213
+    variant.file = FieldCellCache.cellPath(213, variant.index)
+  end
+  Assert.isFalse(FieldCellCache.validateIndex(wrongMatrix), "variants on a non-safari matrix refuse")
+end
+
 return { metadata = { capabilities = {} }, tests = T }

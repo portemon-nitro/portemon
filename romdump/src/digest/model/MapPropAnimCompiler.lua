@@ -67,6 +67,8 @@ local ROLE_PATTERNS = {
   door_cl = AnimationClip.ROLES.DOOR_CLOSE,
   door_mop = AnimationClip.ROLES.DOOR_OPEN,
   door_mcl = AnimationClip.ROLES.DOOR_CLOSE,
+  pc04_op = AnimationClip.ROLES.DOOR_OPEN,
+  pc04_cl = AnimationClip.ROLES.DOOR_CLOSE,
   stair_pc_u01u = AnimationClip.ROLES.ESCALATOR,
   stair_pc_u01d = AnimationClip.ROLES.ESCALATOR,
 }

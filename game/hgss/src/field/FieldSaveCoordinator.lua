@@ -72,10 +72,10 @@ end
 -- The safari-visit save gate: a live visit owns transient counters
 -- (balls, steps, visit identity) that the saved bucket deliberately
 -- does not carry, so no capture may describe a visit in progress as
--- ordinary play. Retail entry stays deferred and headless visits
--- end through the zone owner before a stable capture can resume;
--- a bound owner that does not answer the predicate is malformed
--- composition and fails closed, never a silent ordinary-play record.
+-- ordinary play. The visit ends through the zone owner before a
+-- stable capture can resume; a bound owner that does not answer
+-- the predicate is malformed composition and fails closed, never
+-- a silent ordinary-play record.
 ---@param runtime table<string, unknown>
 ---@return string? busy reason naming the safari visit, or nil when no live visit owns the field
 local function safariBusyReason(runtime)

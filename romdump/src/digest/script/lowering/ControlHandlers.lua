@@ -197,6 +197,7 @@ return {
   [1] = dummy,
   [2] = stop,
   [3] = wait,
+  [247] = dummy,
   [17] = compareVars,
   [18] = compareVarsAlt,
   [20] = callStandard,

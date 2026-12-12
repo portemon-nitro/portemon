@@ -32,6 +32,7 @@ local function descriptorIdentity(descriptor)
     altitude = descriptor.altitude,
     landDataMemberId = descriptor.landDataMemberId,
     areaDataMemberId = descriptor.areaDataMemberId,
+    areaType = descriptor.areaType,
   }
 end
 
@@ -63,12 +64,57 @@ local function descriptorFor(matrixMemberId, matrix, x, z, source)
   }
 end
 
+-- Safari alternate descriptors (matrix 212 only): the six inner
+-- slots x=1..3, z=1..2 each keep their canonical header, altitude,
+-- and area identity while the land member is substituted by
+-- 652 + areaType (the native PlaceSafariZoneAreas mapping) and the
+-- index reserves past every canonical index. A descriptor naming an
+-- area type must match that exact substitution or planning refuses.
+local SAFARI_MATRIX_MEMBER_ID = 212
+local SAFARI_AREA_TYPE_COUNT = 12
+local SAFARI_FIRST_LAND_MEMBER = 652
+
+local function isIntegerValue(value)
+  return type(value) == "number" and value % 1 == 0
+end
+
 local function readDescriptorSource(romFs, descriptor)
   local matrixNarc = assert(romFs:openNarc("map_matrices"))
   local bytes = readMember(matrixNarc, descriptor.matrixMemberId)
   local matrix = assert(MapMatrix.decode(bytes, descriptor.mapHeaderId))
   assert(descriptor.x < matrix.width and descriptor.z < matrix.height, "field cell coordinate is out of range")
   local source = matrix:cell(descriptor.x, descriptor.z)
+  if descriptor.areaType ~= nil then
+    local areaType = descriptor.areaType
+    assert(descriptor.matrixMemberId == SAFARI_MATRIX_MEMBER_ID, "safari variants belong to the safari matrix")
+    assert(
+      isIntegerValue(areaType) and areaType >= 0 and areaType < SAFARI_AREA_TYPE_COUNT,
+      "safari variant names a known area type"
+    )
+    local areaTypeInt = areaType --[[@as integer]]
+    assert(descriptor.x >= 1 and descriptor.x <= 3 and descriptor.z >= 1 and descriptor.z <= 2, "safari variant stays inside the six inner slots")
+    local slot = (descriptor.z - 1) * 3 + (descriptor.x - 1)
+    assert(
+      descriptor.index == matrix.width * matrix.height + slot * SAFARI_AREA_TYPE_COUNT + areaTypeInt,
+      "safari variant index does not match its reserved identity"
+    )
+    assert(
+      descriptor.landDataMemberId == SAFARI_FIRST_LAND_MEMBER + areaTypeInt,
+      "safari variant land member does not match its area type"
+    )
+    -- The raw slot carries the placeholder land member the runtime
+    -- substitution replaces, so slot facts come from the source
+    -- header and altitude directly, never a canonical descriptor.
+    local slotHeader = assert(MapCatalog.areaForMapHeader(source.mapHeaderId), "safari variant slot header is valid")
+    assert(descriptor.mapHeaderId == source.mapHeaderId, "safari variant keeps its slot header")
+    assert(descriptor.altitude == source.altitude, "safari variant keeps its slot altitude")
+    assert(descriptor.areaDataMemberId == slotHeader.areaDataMemberId, "safari variant keeps its slot area identity")
+    assert(
+      descriptor.file == FieldCellCache.cellPath(descriptor.matrixMemberId, descriptor.index),
+      "safari variant publishes at its own cell path"
+    )
+    return matrix, source, MapCatalog.areaForMapHeader(source.mapHeaderId)
+  end
   local expected = descriptorFor(descriptor.matrixMemberId, matrix, descriptor.x, descriptor.z, source)
   for key, value in pairs(descriptorIdentity(expected)) do
     assert(descriptor[key] == value, "field cell descriptor does not match the current matrix")
@@ -108,17 +154,26 @@ local function compileCell(romFs, descriptor, scratch, producerFingerprint)
     gxScratch = scratch and scratch.gxScratch,
     terrainScratch = scratch and scratch.terrainScratch,
   })
-  local building = BuildingModelCompiler.compile(romFs, chunk.area, chunk.land, {
-    mapId = source.mapHeaderId,
-    mapSymbol = assert(header).symbol,
-    areaDataMemberId = descriptor.areaDataMemberId,
-    landDataMemberId = descriptor.landDataMemberId,
-    meshes = chunk.meshes,
-    textures = chunk.textures,
-    finalizeMeshes = true,
-    geometryArena = scratch and scratch.geometryArena,
-    gxScratch = scratch and scratch.gxScratch,
-  })
+  -- Safari variants omit the slot's baked building instances: the
+  -- native replaced chunks carry no authoritative live props there
+  -- (saved decorations project separately), while perimeter and
+  -- ordinary cells keep their compiled buildings unchanged.
+  local building
+  if descriptor.areaType ~= nil then
+    building = { buildingInstances = {}, buildingModelShas = {}, modelKeyOf = {}, models = {} }
+  else
+    building = BuildingModelCompiler.compile(romFs, chunk.area, chunk.land, {
+      mapId = source.mapHeaderId,
+      mapSymbol = assert(header).symbol,
+      areaDataMemberId = descriptor.areaDataMemberId,
+      landDataMemberId = descriptor.landDataMemberId,
+      meshes = chunk.meshes,
+      textures = chunk.textures,
+      finalizeMeshes = true,
+      geometryArena = scratch and scratch.geometryArena,
+      gxScratch = scratch and scratch.gxScratch,
+    })
+  end
   local textureSrt = terrainAnimationCompiler:compileTextureSrt()
   local dependencies = {
     marker = marker,
@@ -187,6 +242,35 @@ local function compileIndex(romFs, producerFingerprint)
             matrixRecord.cells[#matrixRecord.cells + 1] = descriptorFor(record.matrixMemberId, matrix, x, z, source)
           end
         end
+      end
+      if record.matrixMemberId == SAFARI_MATRIX_MEMBER_ID then
+        -- Raw slots carry placeholder land members the runtime
+        -- substitution replaces, so slot facts come from the matrix
+        -- source header/altitude, not the canonical cell list.
+        local baseCount = matrix.width * matrix.height
+        local variants = {}
+        for slot = 0, 5 do
+          local x = 1 + slot % 3
+          local z = 1 + math.floor(slot / 3)
+          local source = matrix:cell(x, z)
+          local slotHeader = assert(MapCatalog.areaForMapHeader(source.mapHeaderId), "safari slot header is valid")
+          for areaType = 0, SAFARI_AREA_TYPE_COUNT - 1 do
+            local variantIndex = baseCount + slot * SAFARI_AREA_TYPE_COUNT + areaType
+            variants[#variants + 1] = {
+              matrixMemberId = SAFARI_MATRIX_MEMBER_ID,
+              index = variantIndex,
+              x = x,
+              z = z,
+              mapHeaderId = source.mapHeaderId,
+              altitude = source.altitude,
+              landDataMemberId = SAFARI_FIRST_LAND_MEMBER + areaType,
+              areaDataMemberId = slotHeader.areaDataMemberId,
+              areaType = areaType,
+              file = FieldCellCache.cellPath(SAFARI_MATRIX_MEMBER_ID, variantIndex),
+            }
+          end
+        end
+        matrixRecord.safariVariants = variants
       end
     end
   end
@@ -257,7 +341,16 @@ function Compiler.compile(romFs, producerFingerprint)
     models = {},
   }
   for _, matrix in ipairs(indexBundle.index.matrices) do
+    local descriptors = {}
     for _, descriptor in ipairs(matrix.cells) do
+      descriptors[#descriptors + 1] = descriptor
+    end
+    if matrix.safariVariants ~= nil then
+      for _, descriptor in ipairs(matrix.safariVariants) do
+        descriptors[#descriptors + 1] = descriptor
+      end
+    end
+    for _, descriptor in ipairs(descriptors) do
       local result = assert(Compiler.compileCell(romFs, descriptor, {}, producerFingerprint))
       bundle.cells[descriptorKey(descriptor)] = result.cell
       for key, value in pairs(result.meshes) do

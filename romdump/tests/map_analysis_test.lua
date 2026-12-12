@@ -96,6 +96,26 @@ function T.excludes_missing_cell_and_selects_multi_cell_region_centroid()
   Assert.equal(multiCell.landDataMemberId, 11)
 end
 
+-- Placeholder-land cells are runtime-substituted (the safari
+-- slots): when the centroid cell is a placeholder but another
+-- cell with the same header carries real land data, the real
+-- cell represents the map instead of excluding it.
+function T.placeholder_centroid_falls_back_to_the_real_cell()
+  local result = MapAnalysis.analyzeRecord(
+    { id = 10 },
+    matrix({
+      width = 3,
+      height = 2,
+      headers = { 10, 10, 10, 10, 10, 10 },
+      models = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 66 },
+    })
+  )
+  Assert.equal(result.status, "resolved")
+  Assert.equal(result.matrixX, 2)
+  Assert.equal(result.matrixZ, 1)
+  Assert.equal(result.landDataMemberId, 66)
+end
+
 function T.default_header_filler_is_excluded()
   local result = MapAnalysis.analyzeRecord(
     { id = 0 },

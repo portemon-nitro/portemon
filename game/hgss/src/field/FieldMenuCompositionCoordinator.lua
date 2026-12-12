@@ -91,7 +91,18 @@ local MENU_FACING_DELTAS = {
 -- for an action kind.
 local function implementationAvailable(runtime, entry)
   if entry.actionKind == "field_action" then
-    return entry.id == "vanilla.save" and runtime.saveStore ~= nil
+    if entry.id == "vanilla.save" then
+      return runtime.saveStore ~= nil
+    end
+    if entry.id == "vanilla.retire" then
+      -- Retire dispatches the native safari-exit script only while a
+      -- valid visit owns the field and the scheduler can claim it.
+      return runtime.safariZone ~= nil
+        and runtime.safariZone:isActive() == true
+        and runtime.scripts ~= nil
+        and runtime.scripts.scheduler ~= nil
+    end
+    return false
   end
   if entry.actionKind == "application" then
     return entry.targetApplication ~= nil and runtime.applications:has(entry.targetApplication)
@@ -345,6 +356,13 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
   local flags = FieldScriptSymbols.flagsByName
   local dex = assert(runtime.dexKnowledge, "the start menu requires the composed dex knowledge")
 
+  -- The safari context fact: the native mask applies only while the
+  -- live visit owner and the safari system flag agree, exactly the
+  -- published gameplay boundary; every other moment is normal.
+  local safariVisit = runtime.safariZone ~= nil
+    and runtime.safariZone:isActive() == true
+    and world:isFlagSet(flags.FLAG_SYS_SAFARI) == true
+
   -- Source policy: returns all present actions (regardless of implementation)
   local sourceEntries = StartMenuPolicy.actions({
     hasPokedex = dex:hasPokedex() == true,
@@ -354,6 +372,7 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     trainerCardUnlocked = world:isFlagSet(flags.FLAG_GOT_TRAINER_CARD),
     saveUnlocked = world:isFlagSet(flags.FLAG_GOT_SAVE_BUTTON),
     optionsUnlocked = world:isFlagSet(flags.FLAG_GOT_OPTIONS_BUTTON),
+    safari = safariVisit,
   })
 
   local function playMenuSequence(sequence)

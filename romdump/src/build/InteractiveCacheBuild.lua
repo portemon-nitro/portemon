@@ -802,6 +802,7 @@ function InteractiveCacheBuild:_payload(kind, key)
     payload.altitude = descriptor.altitude
     payload.landDataMemberId = descriptor.landDataMemberId
     payload.areaDataMemberId = descriptor.areaDataMemberId
+    payload.areaType = descriptor.areaType
   elseif kind == "map" or kind == "message-bank" or kind == "audio-bank" then
     if kind == "map" then
       payload.mapId = tonumber(key)
@@ -3248,6 +3249,12 @@ function buildCellIndex(indexBundle)
     for _, descriptor in ipairs(matrix.cells) do
       local key = matrixMemberId .. "-" .. tostring(descriptor.index)
       membership[key] = descriptor
+    end
+    if matrix.safariVariants ~= nil then
+      for _, descriptor in ipairs(matrix.safariVariants) do
+        local key = matrixMemberId .. "-" .. tostring(descriptor.index)
+        membership[key] = descriptor
+      end
     end
   end
   return membership

@@ -165,6 +165,56 @@ function SafariZone:capture()
   return SafariZoneSave.validate(self._saved)
 end
 
+-- The detached personal set an editor edits outside a visit: the six
+-- area records and every type-keyed age, deep-copied so no alias into
+-- the live bucket escapes. The second set and the selector never ride
+-- along; committing is the only way back in.
+---@return { areas: table<string, unknown>[], ages: table<integer, integer> }
+function SafariZone:personalSet()
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+  local personal = sets[1]
+  return {
+    areas = copyValue(personal.areas),
+    ages = copyValue(personal.ages),
+  }
+end
+
+-- Replaces the personal set wholesale with one validated detached
+-- candidate: the whole bucket is validated through the save owner
+-- before anything publishes, so a malformed candidate (repeated
+-- types, missing ages, unbounded objects) leaves every live record
+-- untouched. The second set, the active selector, and the unlock
+-- facts always survive from the current bucket, and no commit lands
+-- while a visit runs.
+---@param set table<string, unknown>
+---@return { areas: table<string, unknown>[], ages: table<integer, integer> } the committed detached set
+function SafariZone:commitPersonalSet(set)
+  if self._active then
+    fail("SAFARI_ZONE_INVALID", "the personal safari set cannot change during a visit", {})
+  end
+  if type(set) ~= "table" then
+    fail("SAFARI_ZONE_INVALID", "a committed safari personal set arrives as a record", {})
+  end
+  local candidate = SafariZoneSave.validate(self._saved)
+  local candidateSets = candidate.sets --[[@as table<integer, table<string, unknown>>]]
+  candidateSets[1] = set
+  local ok, validatedOrErr = pcall(SafariZoneSave.validate, candidate)
+  if not ok then
+    fail("SAFARI_ZONE_INVALID", "a committed safari personal set must validate", {
+      cause = Errors.format(validatedOrErr),
+    })
+  end
+  local validated = validatedOrErr --[[@as table<string, unknown>]]
+  local validatedSets = validated.sets --[[@as table<integer, table<string, unknown>>]]
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+  sets[1] = validatedSets[1]
+  return self:personalSet()
+end
+
 ---@return boolean true while a visit runs
 function SafariZone:isActive()
   return self._active

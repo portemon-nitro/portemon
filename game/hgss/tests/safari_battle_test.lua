@@ -427,7 +427,14 @@ function T.final_ball_miss_warps_before_queueing_the_entrance_script()
         resolveComposition = function(_, scriptId)
           return resolvable and { scriptId = scriptId } or nil
         end,
+        foregroundEnvironmentId = function()
+          return nil
+        end,
         createBackground = function(_, composed)
+          order[#order + 1] = "queue"
+          queuedScript = composed.scriptId
+        end,
+        createForeground = function(_, composed)
           order[#order + 1] = "queue"
           queuedScript = composed.scriptId
         end,
@@ -464,7 +471,7 @@ function T.final_ball_miss_warps_before_queueing_the_entrance_script()
   transitionStub.phase = "idle"
   Assert.isTrue(flush(), "the committed warp flushes the entrance script")
   Assert.deepEqual(order, { "warp", "queue" }, "the entrance script queues after the destination commits")
-  Assert.equal(queuedScript, "safari_enter", "the queued composition is the entrance script")
+  Assert.equal(queuedScript, "common.safari_enter", "the queued composition is the entrance script")
   Assert.isFalse(flush(), "a second flush queues nothing more")
   Assert.deepEqual(order, { "warp", "queue" }, "the flushed continuation never re-queues")
   callOk(function()
@@ -484,7 +491,7 @@ function T.final_ball_miss_warps_before_queueing_the_entrance_script()
     return runtime:consumeSpecialCaptureDecision(catchLaunch)
   end, "the balls-out continuation is consumed")
   Assert.deepEqual(order, { "queue" }, "a return decision queues without warping")
-  Assert.equal(queuedScript, "safari_balls_out", "the queued composition is the balls-out script")
+  Assert.equal(queuedScript, "common.safari_balls_out", "the queued composition is the balls-out script")
 end
 
 -- The real finish boundary (FieldRuntime:finishSafariVisit through

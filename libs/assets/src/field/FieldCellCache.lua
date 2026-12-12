@@ -83,6 +83,8 @@ local function validCell(record, matrix)
     and record.file == FieldCellCache.cellPath(matrix.matrixMemberId, record.index)
 end
 
+local validateSafariVariants
+
 local function validateIndex(index)
   if type(index) ~= "table" or index.schema ~= FieldCellCache.INDEX_SCHEMA or not Validate.isArray(index.matrices) then
     return false
@@ -104,6 +106,7 @@ local function validateIndex(index)
     seenMatrices[matrix.matrixMemberId] = true
     local seenCells = {}
     local seenCoordinates = {}
+    local canonicalByCoordinate = {}
     for _, cell in ipairs(matrix.cells) do
       local coordinateKey = type(cell) == "table" and string.format("%s:%s", cell.x, cell.z) or "invalid"
       if
@@ -116,7 +119,108 @@ local function validateIndex(index)
       end
       seenCells[cell.index] = true
       seenCoordinates[coordinateKey] = true
+      canonicalByCoordinate[coordinateKey] = cell
     end
+    if not validateSafariVariants(matrix, canonicalByCoordinate) then
+      return false
+    end
+  end
+  return true
+end
+
+-- The safari matrix carries seventy-two alternate descriptors beside
+-- its canonical cells: six inner slots times twelve area types, each
+-- reserved past every canonical index and keeping its slot's header,
+-- altitude, and area identity while its land member names
+-- 652 + areaType. A matrix that publishes variants must publish
+-- exactly those; variants on any other matrix refuse. A canonical-
+-- only index (no variant list) stays valid for synthetic views.
+local SAFARI_MATRIX_MEMBER_ID = 212
+local SAFARI_SLOT_COUNT = 6
+local SAFARI_AREA_TYPE_COUNT = 12
+
+---@param matrix table<string, unknown>
+---@param canonicalByCoordinate table<string, table<string, unknown>>
+---@return boolean
+function validateSafariVariants(matrix, canonicalByCoordinate)
+  local variants = matrix.safariVariants
+  if variants == nil then
+    return true
+  end
+  if matrix.matrixMemberId ~= SAFARI_MATRIX_MEMBER_ID then
+    return false
+  end
+  if not Validate.isArray(variants) or #variants ~= SAFARI_SLOT_COUNT * SAFARI_AREA_TYPE_COUNT then
+    return false
+  end
+  local width = matrix.width --[[@as integer]]
+  local height = matrix.height --[[@as integer]]
+  local baseCount = width * height
+  local seenIndexes = {}
+  local seenCombinations = {}
+  local slotFactBySlot = {}
+  for _, variant in ipairs(variants) do
+    if
+      type(variant) ~= "table"
+      or not validCell(variant, matrix)
+      or variant.matrixMemberId ~= SAFARI_MATRIX_MEMBER_ID
+    then
+      return false
+    end
+    local record = variant --[[@as table<string, unknown>]]
+    local areaType = record.areaType
+    if not validId(areaType) or areaType > SAFARI_AREA_TYPE_COUNT - 1 then
+      return false
+    end
+    local areaTypeInt = areaType --[[@as integer]]
+    local x = record.x --[[@as integer]]
+    local z = record.z --[[@as integer]]
+    if x < 1 or x > 3 or z < 1 or z > 2 then
+      return false
+    end
+    local slot = (z - 1) * 3 + (x - 1)
+    if record.index ~= baseCount + slot * SAFARI_AREA_TYPE_COUNT + areaTypeInt then
+      return false
+    end
+    if record.landDataMemberId ~= 652 + areaTypeInt then
+      return false
+    end
+    -- Slot facts: every variant of one slot shares its header,
+    -- altitude, and area identity, and matches the canonical cell
+    -- when the view being validated carries one at that coordinate
+    -- (published canonical slots are placeholders, selected views
+    -- carry a variant there, either way the facts must agree).
+    local slotFacts = slotFactBySlot[slot]
+    if slotFacts == nil then
+      slotFactBySlot[slot] = {
+        mapHeaderId = record.mapHeaderId,
+        altitude = record.altitude,
+        areaDataMemberId = record.areaDataMemberId,
+      }
+    elseif
+      record.mapHeaderId ~= slotFacts.mapHeaderId
+      or record.altitude ~= slotFacts.altitude
+      or record.areaDataMemberId ~= slotFacts.areaDataMemberId
+    then
+      return false
+    end
+    local canonical = canonicalByCoordinate[x .. ":" .. z]
+    if
+      canonical ~= nil
+      and (
+        record.mapHeaderId ~= canonical.mapHeaderId
+        or record.altitude ~= canonical.altitude
+        or record.areaDataMemberId ~= canonical.areaDataMemberId
+      )
+    then
+      return false
+    end
+    local combination = slot .. ":" .. areaTypeInt
+    if seenCombinations[combination] or seenIndexes[record.index] then
+      return false
+    end
+    seenCombinations[combination] = true
+    seenIndexes[record.index] = true
   end
   return true
 end
@@ -331,12 +435,21 @@ function FieldCellCache.isReady(cacheFs, expectedMarker)
   if not validateIndex(index) then
     return false
   end
-  for _, matrix in ipairs(index.matrices) do
-    for _, entry in ipairs(matrix.cells) do
+  local function entriesReady(entries)
+    for _, entry in ipairs(entries) do
       local cellMarker = cacheFs:read(FieldCellCache.cellMarkerPath(entry.matrixMemberId, entry.index))
       if not FieldCellCache.isCellReady(cacheFs, entry, cellMarker) then
         return false
       end
+    end
+    return true
+  end
+  for _, matrix in ipairs(index.matrices) do
+    if not entriesReady(matrix.cells) then
+      return false
+    end
+    if matrix.safariVariants ~= nil and not entriesReady(matrix.safariVariants) then
+      return false
     end
   end
   return true

@@ -168,6 +168,27 @@ local function isActive(zone)
   return layout.setId == 0 and type(zone.safariBalls) == "function" and zone:safariBalls() > 0
 end
 
+-- Every trainer seed opens a personal set of six distinct area
+-- types with all twelve ages at zero, and the detached personal
+-- set round-trips through capture unchanged.
+function T.every_trainer_seed_opens_a_valid_personal_set()
+  for trainerId = 0, 9 do
+    local zone = newZone(initialBucket(trainerId))
+    local personal = zone:personalSet()
+    Assert.equal(#personal.areas, 6, "seed " .. trainerId .. " opens six areas")
+    local seen = {}
+    for _, area in ipairs(personal.areas) do
+      Assert.isNil(seen[area.areaType], "seed " .. trainerId .. " repeats no area type")
+      seen[area.areaType] = true
+      Assert.deepEqual(area.objects, {}, "seed " .. trainerId .. " opens with no placed objects")
+    end
+    for areaType = 0, 11 do
+      Assert.equal(personal.ages[areaType], 0, "seed " .. trainerId .. " opens every age at zero")
+    end
+    Assert.deepEqual(zone:capture().sets[1], personal, "seed " .. trainerId .. " personal set round-trips")
+  end
+end
+
 -- The saved bucket seeds the personal set from the source default chosen by
 -- the trainer seed relation, opens the personal set active with every age
 -- at zero, and stays detached from every published view.
@@ -487,6 +508,91 @@ function T.area_index_validates_axes_and_unlock_level_caps()
   Assert.equal(zone:addUnlockLevel(1), 1, "the unlock level raises by one")
   Assert.equal(zone:addUnlockLevel(4), 4, "the unlock level saturates at the native cap")
   Assert.equal(zone:capture().unlockLevel, 4, "the capped unlock level persists")
+end
+
+-- The detached personal set is the editor transaction boundary: the
+-- snapshot carries the full areas and type-keyed ages with no alias into
+-- the live bucket, a commit publishes a validated replacement without
+-- touching the second set, the active selector, or unlock state, and
+-- malformed or mid-visit commits publish nothing.
+function T.personal_set_snapshot_and_commit_are_detached_and_atomic()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 2
+  bucket.unlockTime = 900
+  bucket.sets[1].ages[0] = 21
+  bucket.sets[1].areas[2].objects[1] = { id = 3, x = 4, y = 0, z = 6 }
+  local zone = newZone(bucket)
+  Assert.isTrue(
+    type(zone.personalSet) == "function",
+    "the zone owner publishes a detached personal set for editors"
+  )
+  Assert.isTrue(
+    type(zone.commitPersonalSet) == "function",
+    "the zone owner commits a detached personal set atomically"
+  )
+
+  local snapshot = zone:personalSet()
+  Assert.deepEqual(snapshot.areas, zone:capture().sets[1].areas, "the snapshot carries the full personal areas")
+  Assert.deepEqual(snapshot.ages, zone:capture().sets[1].ages, "the snapshot carries every type-keyed age")
+  snapshot.areas[1].areaType = 11
+  snapshot.areas[2].objects[1].x = 31
+  snapshot.ages[0] = 99
+  Assert.deepEqual(
+    zone:capture().sets[1].areas,
+    bucket.sets[1].areas,
+    "mutating the snapshot touches no live area record"
+  )
+  Assert.equal(zone:capture().sets[1].ages[0], 21, "mutating snapshot ages touches no live age")
+
+  local candidate = zone:personalSet()
+  candidate.areas[1], candidate.areas[6] = candidate.areas[6], candidate.areas[1]
+  candidate.areas[1].objects[1] = { id = 0, x = 1, y = 0, z = 2 }
+  candidate.ages[6] = 55
+  local committed = callOk(function()
+    return zone:commitPersonalSet(candidate)
+  end, "committing a valid detached personal set succeeds")
+  Assert.isTrue(type(committed) == "table", "the commit publishes the committed set")
+  Assert.deepEqual(
+    zone:capture().sets[1].areas,
+    candidate.areas,
+    "the committed areas replace the personal set wholesale"
+  )
+  Assert.equal(zone:capture().sets[1].ages[6], 55, "the committed type-keyed age persists")
+  Assert.deepEqual(zone:capture().sets[2], bucket.sets[2], "the second set is untouched by a personal commit")
+  Assert.equal(zone:capture().activeSet, bucket.activeSet, "a personal commit never moves the active selector")
+  Assert.equal(zone:capture().unlockLevel, 2, "a personal commit never moves the unlock level")
+  Assert.equal(zone:capture().unlockTime, 900, "a personal commit never moves the unlock snapshot")
+  candidate.areas[1].areaType = 4
+  Assert.isTrue(
+    zone:capture().sets[1].areas[1].areaType ~= 4,
+    "mutating the candidate after commit touches no live record"
+  )
+
+  local before = zone:capture()
+  local duplicate = zone:personalSet()
+  duplicate.areas[2].areaType = duplicate.areas[1].areaType
+  expectRefused(function()
+    return zone:commitPersonalSet(duplicate)
+  end, "a commit repeating an area type is refused")
+  Assert.deepEqual(zone:capture(), before, "the refused duplicate commit publishes nothing")
+
+  local incomplete = zone:personalSet()
+  incomplete.ages = nil
+  expectRefused(function()
+    return zone:commitPersonalSet(incomplete)
+  end, "a commit without every type-keyed age is refused")
+  Assert.deepEqual(zone:capture(), before, "the refused incomplete commit publishes nothing")
+
+  callOk(function()
+    return zone:begin(0)
+  end, "beginning a visit succeeds")
+  expectRefused(function()
+    return zone:commitPersonalSet(zone:personalSet())
+  end, "a personal commit during a live visit is refused")
+  Assert.deepEqual(zone:capture().sets[1].areas, before.sets[1].areas, "the live layout survives the refused commit")
+  callOk(function()
+    return zone:finish()
+  end, "finishing the visit succeeds")
 end
 
 return { tests = T }

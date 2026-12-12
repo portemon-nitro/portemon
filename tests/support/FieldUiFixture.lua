@@ -865,6 +865,7 @@ function FieldUiFixture.addStartMenuIconContract(manifest)
     { 1, 4, 6, false, false, false, false },
   }
   startMenu.actionIcons = {
+    ["vanilla.retire"] = 7,
     ["vanilla.pokedex"] = 0,
     ["vanilla.pokemon"] = 1,
     ["vanilla.bag"] = 2,

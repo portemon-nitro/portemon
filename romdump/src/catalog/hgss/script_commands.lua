@@ -1875,7 +1875,9 @@ return {
       },
     },
     [247] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_Dummy247",
+      disposition = "supported",
       widths = {},
     },
     [248] = {
@@ -3406,17 +3408,10 @@ return {
       },
     },
     [447] = {
-      -- Only the exit variant executes: retail entry (action zero)
-      -- stays deferred until a live visit is saveable, restorable,
-      -- and its area topology resolves through the loaded world,
-      -- while every native closing script finishes through action
-      -- one and must reach the zone owner for real.
       classification = "continue_same_tick",
       name = "ScrCmd_SafariZoneAction",
       feature = "safari",
-      disposition = "partial",
-      deferredReason = "safari_visit_lifecycle",
-      deferredNote = "retail safari entry (action zero) stays deferred until a live visit is saveable, restorable, and its area topology resolves through the loaded world; the exit variant (action one) executes",
+      disposition = "supported",
       widths = {
         [1] = 1,
         [2] = 1,
@@ -3958,7 +3953,10 @@ return {
       },
     },
     [507] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CountPCEmptySpace",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -6377,7 +6375,10 @@ return {
       },
     },
     [824] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CheckSafariZoneLinked",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },

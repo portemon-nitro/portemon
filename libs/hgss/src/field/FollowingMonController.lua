@@ -1696,6 +1696,12 @@ function FollowingMonController:classifyRecallGeometry()
   local anchor = self._playerOf():committedAnchor()
   local dx = position.fieldX - anchor.fieldX
   local dz = position.fieldZ - anchor.fieldZ
+  if dx == 0 and dz == 0 then
+    -- The exact-tile rejoin birth overlaps the player until the
+    -- first trail step settles it behind; recall from there walks
+    -- the south branch pair like a follower south of the player.
+    return { mirror = true, nextState = 2 }
+  end
   if dx == 0 and dz == 1 then
     return { mirror = true, nextState = 2 }
   end

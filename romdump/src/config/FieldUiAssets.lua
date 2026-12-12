@@ -173,6 +173,7 @@ return {
     -- visual buttons; the cancel sentinel and the bookkeeping specials carry
     -- no icon slot and stay source-policy facts outside the visual menu.
     actionIcons = {
+      ["vanilla.retire"] = 7,
       ["vanilla.pokedex"] = 0,
       ["vanilla.pokemon"] = 1,
       ["vanilla.bag"] = 2,

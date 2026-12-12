@@ -78,16 +78,18 @@ function T.finished_safari_visit_does_not_deny_at_the_safari_gate()
   local ok, record, reason = pcall(function()
     return coordinator:capture(true)
   end)
+  -- The gate's own refusal names the visit; a bare substring would
+  -- also match this worktree's path in an unrelated downstream error.
   if ok then
     if record == nil then
       Assert.isTrue(
-        tostring(reason):find("safari", 1, true) == nil,
+        tostring(reason):find("safari visit", 1, true) == nil,
         "a finished visit must not refuse at the safari gate, got: " .. tostring(reason)
       )
     end
   else
     Assert.isTrue(
-      tostring(record):find("safari", 1, true) == nil,
+      tostring(record):find("safari visit", 1, true) == nil,
       "a finished visit must pass the safari gate, got: " .. tostring(record)
     )
   end

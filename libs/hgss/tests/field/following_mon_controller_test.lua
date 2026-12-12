@@ -2581,6 +2581,22 @@ function T.recall_geometry_classifies_committed_tiles()
   west.mgr:dispose()
 end
 
+-- The exact-tile rejoin birth (partner overlapping the player until
+-- the first trail step) classifies with the south branch.
+function T.recall_geometry_classifies_the_exact_tile_overlap()
+  local w = world({ fieldX = 4, fieldZ = 5, facing = "north" })
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  local partnerId = assert(w.mgr:partnerId(), "setup installs the partner")
+  w.mgr:setPosition(partnerId, { fieldX = 4, fieldZ = 5 }, { scripted = true })
+  Assert.deepEqual(
+    w.controller:classifyRecallGeometry(),
+    { mirror = true, nextState = 2 },
+    "overlapping the player mirrors into the walk pair like the south branch"
+  )
+  w.mgr:dispose()
+end
+
 -- Any other committed geometry fails loudly instead of guessing a branch,
 -- and a missing partner fails as not installed.
 function T.recall_geometry_rejects_anything_outside_the_branches()

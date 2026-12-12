@@ -19,6 +19,7 @@ local ModelDoorMetadata = require("libs.hgss.src.world.ModelDoorMetadata")
 local FieldCoverage = require("libs.hgss.src.world.FieldCoverage")
 local FieldZoneIdentity = require("libs.hgss.src.world.FieldZoneIdentity")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
+local SafariCellLayout = require("libs.hgss.src.world.SafariCellLayout")
 local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 
 ---@class LogicalFieldMap
@@ -71,6 +72,8 @@ local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 ---@field imageAssets table<string, unknown>|nil session-scoped shared image owner borrowed into scene-loader options
 ---@field derivedAssets table<string, function>|nil semantic derived-asset host
 ---@field fieldCellIndex table<string, unknown>?
+---@field _safariLayout table<string, unknown>|nil detached safari layout bound for the live visit
+---@field _safariSelectedIndex table<string, unknown>|nil selected index view for the bound layout
 ---@field entries table<integer, table<string, unknown>>
 ---@field protectedMaps table<integer, boolean>
 ---@field _nearDemandIds integer[]? demand membership resolved by the latest location request
@@ -646,6 +649,51 @@ function FieldMapLoader.new(cacheFs, world, options)
   }, FieldMapLoader)
 end
 
+-- The index every demand and physical staging path consumes in this
+-- session: the canonical published index normally, or the selected
+-- safari view while a visit layout is bound. Selection is computed
+-- once per binding and held until the binding clears, so one
+-- coverage generation never mixes layouts.
+---@return table<string, unknown>|nil
+function FieldMapLoader:selectedFieldCellIndex()
+  if self._safariLayout == nil then
+    return self.fieldCellIndex
+  end
+  if self._safariSelectedIndex == nil then
+    local canonical = self.fieldCellIndex
+    if canonical == nil then
+      canonical = loadFieldCellIndex(self.cacheFs)
+      self.fieldCellIndex = canonical
+    end
+    self._safariSelectedIndex = SafariCellLayout.selectIndex(canonical, self._safariLayout)
+  end
+  return self._safariSelectedIndex
+end
+
+-- Binds one detached safari layout for the live visit: the canonical
+-- index loads and the selected view validates before the binding
+-- publishes, so a structurally unusable variant set refuses at
+-- admission time and leaves the loader untouched.
+---@param layout table<string, unknown>
+function FieldMapLoader:bindSafariLayout(layout)
+  assert(not self.released, "field map loader is released")
+  local canonical = self.fieldCellIndex
+  if canonical == nil then
+    canonical = loadFieldCellIndex(self.cacheFs)
+  end
+  local selected = SafariCellLayout.selectIndex(canonical, layout)
+  self.fieldCellIndex = canonical
+  self._safariLayout = layout
+  self._safariSelectedIndex = selected
+end
+
+-- Drops the visit binding and its selected view; the canonical
+-- published index stays loaded for ordinary demand.
+function FieldMapLoader:clearSafariLayout()
+  self._safariLayout = nil
+  self._safariSelectedIndex = nil
+end
+
 function FieldMapLoader:_touch(entry)
   self.clock = self.clock + 1
   entry.lastUsed = self.clock
@@ -993,7 +1041,8 @@ function FieldMapLoader:mapCellDomain(mapId)
   assert(not self.released, "field map loader is released")
   local record = worldRecord(self.world, mapId)
   local matrixMemberId = assert(record.matrix and record.matrix.memberId, "outdoor map matrix metadata is required")
-  local index = assert(self.fieldCellIndex, "field cell cache is unavailable")
+  assert(self.fieldCellIndex, "field cell cache is unavailable")
+  local index = assert(self:selectedFieldCellIndex(), "field cell cache is unavailable")
   local domain = {
     _matrices = assert(index.matrices),
     _matrixMemberId = matrixMemberId,
@@ -2077,7 +2126,8 @@ function FieldMapLoader:requestLocation(idOrSymbol, fieldX, fieldZ, urgency, opt
       self.fieldCellIndex = indexOrError
     end
     local anchorX, anchorZ = math.floor(fieldX / 32), math.floor(fieldZ / 32)
-    local committed = FieldCoverage.descriptorsAt(self.fieldCellIndex, matrix.memberId, anchorX, anchorZ)
+    local selectedIndex = assert(self:selectedFieldCellIndex(), "field cell cache is unavailable")
+    local committed = FieldCoverage.descriptorsAt(selectedIndex, matrix.memberId, anchorX, anchorZ)
     for _, descriptor in ipairs(committed) do
       committedKeys[descriptor.matrixMemberId .. ":" .. descriptor.index] = true
       local cellFailure = consume(host.requestCell(descriptor, urgency))
@@ -2117,8 +2167,9 @@ function FieldMapLoader:requestLocation(idOrSymbol, fieldX, fieldZ, urgency, opt
   -- first moves already compiled.
   if type(matrix) == "table" and type(matrix.memberId) == "number" then
     local anchorX, anchorZ = math.floor(fieldX / 32), math.floor(fieldZ / 32)
+    local selectedIndex = assert(self:selectedFieldCellIndex(), "field cell cache is unavailable")
     for _, descriptor in
-      ipairs(FieldCoverage.footprintDescriptorsAt(self.fieldCellIndex, matrix.memberId, anchorX, anchorZ))
+      ipairs(FieldCoverage.footprintDescriptorsAt(selectedIndex, matrix.memberId, anchorX, anchorZ))
     do
       local cellKey = descriptor.matrixMemberId .. ":" .. descriptor.index
       if not committedKeys[cellKey] then
@@ -2284,7 +2335,8 @@ end
 local function physicalCoverageOptions(loader, runtimeMap, position)
   assert(not loader.released, "field map loader is released")
   assert(runtimeMap and runtimeMap.scene and runtimeMap.scene.type == "outdoor", "outdoor logical map required")
-  local fieldCellIndex = assert(loader.fieldCellIndex, "field cell cache is unavailable")
+  assert(loader.fieldCellIndex, "field cell cache is unavailable")
+  local fieldCellIndex = assert(loader:selectedFieldCellIndex(), "field cell cache is unavailable")
   assert(type(position) == "table", "physical coverage position required")
   local record = worldRecord(loader.world, runtimeMap.mapId)
   local matrix = assert(record.matrix, "outdoor map matrix metadata is required")
@@ -2556,6 +2608,7 @@ function FieldMapLoader:release()
   self.entries, self.protectedMaps = {}, {}
   self.semanticMemo, self.semanticMemoOrder = {}, {}
   self.doorMetaMemo, self.doorMetaMemoOrder = {}, {}
+  self._safariLayout, self._safariSelectedIndex = nil, nil
 end
 
 return FieldMapLoader

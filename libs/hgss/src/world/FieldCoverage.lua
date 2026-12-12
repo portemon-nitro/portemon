@@ -209,7 +209,10 @@ local function runtimeFromDescriptor(self, descriptor, acquirePresentation)
   if self.loadCell then
     runtime = self.loadCell(descriptor)
   else
-    local cell = assert(self.cacheFs:loadLua(descriptor.file), "field cell descriptor is missing")
+    local cell = assert(
+      self.cacheFs:loadLua(descriptor.file),
+      "field cell descriptor is missing at " .. tostring(descriptor.file)
+    )
     local collisionPath = assert(cell.collision.file, "field cell descriptor names no collision asset")
     local collision, releaseCollision = acquireCellCollision(self, { file = collisionPath })
     local terrainArtifact = assert(self.cacheFs:loadLua(cell.terrain.file), "field cell terrain is missing")
@@ -2810,6 +2813,37 @@ function FieldCoverage:doorAt(runtimeMap, fieldX, fieldZ)
     end
   end
   return door
+end
+
+-- Resolve the nearest door-capable placement across committed cells
+-- as a placement-addressed door handle (the script door-load
+-- fallback for tiles that are not door-kind warp tiles). The
+-- owning cell's resolver retains the playback entry, exactly like
+-- its per-tile door entries.
+---@param runtimeMap table<string, unknown>
+---@param fieldX integer
+---@param fieldZ integer
+---@return table<string, unknown>?
+function FieldCoverage:doorPlacementAt(runtimeMap, fieldX, fieldZ)
+  assert(type(fieldX) == "number" and fieldX % 1 == 0, "door fieldX must be an integer")
+  assert(type(fieldZ) == "number" and fieldZ % 1 == 0, "door fieldZ must be an integer")
+  local bestCell, bestDistSq
+  for _, cell in pairs(self.cells) do
+    if
+      cell.mapProps
+      and cell.origin
+      and type(cell.mapProps.nearestDoorPlacement) == "function"
+    then
+      local placement, distSq = cell.mapProps:nearestDoorPlacement(fieldX, fieldZ, cell.origin.x, cell.origin.z)
+      if placement ~= nil and (bestDistSq == nil or distSq < bestDistSq) then
+        bestCell, bestDistSq = cell, distSq
+      end
+    end
+  end
+  if bestCell == nil then
+    return nil
+  end
+  return bestCell.mapProps:doorPlacementAt(cellSemanticView(runtimeMap, bestCell), fieldX, fieldZ)
 end
 
 -- Resolve the transition prop at a global outdoor coordinate through the

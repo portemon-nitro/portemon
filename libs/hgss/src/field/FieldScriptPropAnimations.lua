@@ -59,8 +59,23 @@ function FieldScriptPropAnimations:load(slot, fieldX, fieldZ)
     return
   end
   local prop = mapProps:scriptPropAt(self.runtimeMap, fieldX, fieldZ)
+  if prop ~= nil and prop.instance ~= nil then
+    self.slots[slot] = { runtimeMap = self.runtimeMap, prop = prop, playback = nil, direction = nil }
+    return
+  end
+  -- A script door load addresses the doorway the player stands
+  -- before, not necessarily a warp tile: when no live instance
+  -- backs the nearest prop (a static or headless composition),
+  -- the nearest door-capable placement still resolves as a
+  -- semantic door whose generated role durations drive the wait.
+  if type(mapProps.doorPlacementAt) == "function" then
+    local placedDoor = mapProps:doorPlacementAt(self.runtimeMap, fieldX, fieldZ)
+    if placedDoor ~= nil then
+      self.slots[slot] = { runtimeMap = self.runtimeMap, door = placedDoor, playback = nil, direction = nil }
+      return
+    end
+  end
   assert(prop ~= nil and prop.instance ~= nil, "no animatable prop at field coordinate")
-  self.slots[slot] = { runtimeMap = self.runtimeMap, prop = prop, playback = nil, direction = nil }
 end
 
 local function playbackFinished(record)

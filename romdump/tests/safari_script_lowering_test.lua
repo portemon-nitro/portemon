@@ -1,11 +1,8 @@
 -- Safari zone query commands lower to closed same-tick semantics
 -- and execute against the safari service through the script runtime:
 -- the facing-object query and removal, the challenge provenance
--- check, and the IGT unlock snapshot. Opcode 447 is partial: the
--- exit variant (action one, every native closing script) lowers to
--- the executable zone action, while retail entry (action zero)
--- stays an explicit unsupported node until a live visit can save
--- and resolve honestly.
+-- check, the IGT unlock snapshot, the zone enter/exit action, and
+-- the PC empty-space count over the live mon owner.
 -- Source: src/scrcmd_c.c::ScrCmd_SafariZoneAction and
 -- src/overlay_03/overlay_03_scrcmds.c for opcodes 447, 719, 720, 791,
 -- and 792.
@@ -110,16 +107,19 @@ function T.safari_commands_are_catalogued_as_supported_same_tick_operations()
     Assert.equal(entry.feature, "safari", "opcode " .. opcode .. " belongs to the safari feature")
     Assert.equal(entry.disposition, "supported", "opcode " .. opcode .. " has a closed semantic lowering")
   end
-  -- Opcode 447 is partial: the exit variant executes (every native
-  -- closing script finishes through it), while retail entry stays
-  -- deferred so no scripted entrance opens a visit the runtime
-  -- cannot yet save, restore, or resolve topologically.
+  -- Both zone actions execute: entry opens the visit and exit
+  -- finishes it, so no native closing or entrance script is left
+  -- with an unsupported node on the personal path.
   local entry447 = assert(ScriptCommands.byOpcode[447])
   Assert.deepEqual(entry447.widths, { 1, 1 }, "opcode 447 consumes its source operands")
   Assert.equal(entry447.classification, "continue_same_tick", "opcode 447 retains its source timing")
   Assert.equal(entry447.feature, "safari", "opcode 447 belongs to the safari feature")
-  Assert.equal(entry447.disposition, "partial", "opcode 447 executes only its exit variant")
-  Assert.equal(entry447.deferredReason, "safari_visit_lifecycle", "opcode 447 names its deferral dependency")
+  Assert.equal(entry447.disposition, "supported", "opcode 447 executes both its enter and exit variants")
+  Assert.isNil(entry447.deferredReason, "opcode 447 carries no deferral once entry executes")
+  local entry507 = assert(ScriptCommands.byOpcode[507])
+  Assert.deepEqual(entry507.widths, { 2 }, "opcode 507 consumes its source result operand")
+  Assert.equal(entry507.classification, "continue_same_tick", "opcode 507 answers in the same tick")
+  Assert.equal(entry507.disposition, "supported", "opcode 507 has a closed semantic lowering")
 end
 
 function T.safari_commands_lower_to_closed_semantics_and_verify_source_operands()
@@ -130,14 +130,14 @@ function T.safari_commands_lower_to_closed_semantics_and_verify_source_operands(
     command(720, { 0x8003 }),
     command(791, { 1, 0x8004 }),
     command(792, {}),
+    command(507, { 0x8005 }),
     { opcode = 2, operands = {}, offset = 0x4000 },
   })
   local items = lowered.items
-  Assert.equal(items[1].op, "unsupported", "deferred retail entry lowers to the explicit unsupported node")
-  Assert.equal(items[1].command, 447, "the unsupported node names opcode 447")
-  Assert.isTrue(
-    type(items[1].reason) == "string" and items[1].reason:find("safari_visit_lifecycle", 1, true) ~= nil,
-    "the unsupported node attributes the safari deferral"
+  Assert.deepEqual(
+    { items[1].op, items[1].action, items[1].areaSet },
+    { "safari_zone_action", 0, 1 },
+    "retail entry lowers to the executable zone action"
   )
   Assert.deepEqual({ items[2].op, items[2].action, items[2].areaSet }, { "safari_zone_action", 1, 0 })
   Assert.deepEqual(
@@ -150,7 +150,12 @@ function T.safari_commands_lower_to_closed_semantics_and_verify_source_operands(
     { "safari_challenge_check", 1, { value = "var", id = 0x8004 } }
   )
   Assert.equal(items[6].op, "safari_igt_update")
-  Assert.equal(items[7].op, "stop")
+  Assert.deepEqual(
+    { items[7].op, items[7].result },
+    { "pc_empty_space", { value = "var", id = 0x8005 } },
+    "the PC empty-space count lowers to its closed query node"
+  )
+  Assert.equal(items[8].op, "stop")
   local report = Verifier.verifyScript(items, script, member, lowered.omissions)
   Assert.isTrue(report.ok, "the verifier accepts every translated operand and timing boundary")
 end
@@ -217,6 +222,133 @@ function T.lowered_safari_commands_drive_the_zone_service()
     return Runtime.executeNode(lowered.items[5], exitRun)
   end)
   Assert.isFalse(secondOk, "a second compiled exit refuses: the visit finished exactly once")
+end
+
+-- The lowered PC empty-space query counts every box slot of the live
+-- mon owner, including the final slot of a nonactive box, never the
+-- party, and mutates nothing while answering.
+function T.pc_empty_space_counts_all_boxes_of_the_live_mon_owner()
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
+  local Lcrng = require("libs.mons.src.gen4.Lcrng")
+  local MonsSave = require("libs.mons.src.MonsSave")
+  local Party = require("libs.mons.src.Party")
+  local Boxes = require("libs.mons.src.Boxes")
+  local catalog = CatalogFixture.makeCatalog()
+  local service = HgssMonService.new({
+    catalog = catalog,
+    bucket = MonsSave.capture(
+      Party.new():capture(),
+      Lcrng.new(0x5A17B001):capture(),
+      nil,
+      { configuredCount = 2 }
+    ),
+    profile = CatalogFixture.profile(),
+    game = "heartgold",
+    language = "english",
+    charmap = CatalogFixture.CHARMAP,
+    games = CatalogFixture.GAMES,
+    languages = CatalogFixture.LANGUAGES,
+    items = CatalogFixture.ITEMS,
+    balls = CatalogFixture.BALLS,
+  })
+  local factory = CatalogFixture.makeFactory(0x5A17B002, catalog)
+  local lead = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA", level = 5 }))
+  Assert.isTrue(service:addMon(lead), "the party lead joins through the live mon owner")
+  local stored = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE", level = 5 }))
+  local updates = {}
+  for box = 0, service:boxCount() - 1 do
+    for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
+      if not (box == 1 and slot == Boxes.SLOTS_PER_BOX - 1) then
+        updates[#updates + 1] = { box = box, slot = slot, mon = stored }
+      end
+    end
+  end
+  local preparation = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = updates }
+    ),
+    "filling every box slot but the last prepares through the live mon owner"
+  )
+  preparation.publish()
+  Assert.isTrue(service:boxCount() >= 2, "the fixture owns multiple boxes of slots")
+  Assert.isNil(service:boxMon(1, Boxes.SLOTS_PER_BOX - 1), "only the nonactive final slot is empty")
+
+  local _, _, lowered = lower({
+    command(507, { 0x8021 }),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  local vars = {}
+  local before = service:capture()
+  local outcome = Runtime.executeNode(
+    lowered.items[1],
+    {
+      instance = { scriptId = "field.pc-count", locals = {}, textArgs = {} },
+      services = { mons = service, world = worldWith(vars) },
+      semantics = RuntimeValues,
+    }
+  )
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "the PC count answers in the same tick")
+  Assert.equal(vars[0x8021], 1, "exactly the one empty box slot counts, party excluded")
+  Assert.deepEqual(service:capture(), before, "the PC count query mutates no mon state")
+end
+
+-- The compiled enter action drives the real script host into the zone
+-- owner exactly once: a second enter refuses without resetting the
+-- live counter, the guest set refuses before any admission effect,
+-- and the compiled exit finishes the visit.
+function T.compiled_entry_admits_once_and_guest_sets_refuse_before_effects()
+  local SafariScriptHost = require("game.hgss.src.field.SafariScriptHost")
+  local _, _, lowered = lower({
+    command(447, { 0, 0 }),
+    command(447, { 0, 1 }),
+    command(447, { 1, 0 }),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  local zone = serviceWithZone().zone
+  local host = SafariScriptHost.new({
+    safariZone = zone,
+    beginSafariVisit = function(_, setId)
+      Assert.equal(setId, 0, "only the personal set may be admitted by the visit boundary")
+      return zone:begin(setId)
+    end,
+    finishSafariVisit = function()
+      return zone:finish()
+    end,
+  })
+  local run = {
+    instance = { scriptId = "field.safari-entry", locals = {}, textArgs = {} },
+    services = { safari = host, world = worldWith({}) },
+    semantics = RuntimeValues,
+  }
+  Assert.equal(
+    Runtime.executeNode(lowered.items[1], run),
+    Runtime.OUTCOME_CONTINUE,
+    "the compiled entry action continues in the same tick"
+  )
+  Assert.isTrue(zone:isActive(), "the compiled entry opens a live visit")
+  Assert.equal(zone:safariBalls(), 30, "entry counts thirty safari balls")
+  Assert.equal(zone:visitSteps(), 0, "entry zeroes the visit step counter")
+  local visitId = zone:admitBattle().sessionId
+  Assert.throws(function()
+    return Runtime.executeNode(lowered.items[1], run)
+  end)
+  Assert.isTrue(zone:isActive(), "a duplicate entry keeps the live visit")
+  Assert.equal(zone:safariBalls(), 30, "a duplicate entry spends no balls")
+  Assert.equal(zone:admitBattle().sessionId, visitId, "a duplicate entry keeps the same visit identity")
+  Assert.equal(
+    Runtime.executeNode(lowered.items[3], run),
+    Runtime.OUTCOME_CONTINUE,
+    "the compiled exit action continues in the same tick"
+  )
+  Assert.isFalse(zone:isActive(), "the compiled exit finishes the visit")
+
+  Assert.throws(function()
+    return Runtime.executeNode(lowered.items[2], run)
+  end)
+  Assert.isFalse(zone:isActive(), "a guest set opens no visit")
+  Assert.equal(zone:safariBalls(), 0, "a guest set counts no balls")
 end
 
 return { tests = T }

@@ -35,6 +35,7 @@ function FieldWorldSwapCoordinator:stagePhysicalCoverage(logicalMap, position, m
     and current.matrixMemberId == matrixMemberId
     and current.anchorX == destinationAnchorX
     and current.anchorZ == destinationAnchorZ
+    and current.index == runtime.mapLoader:selectedFieldCellIndex()
   then
     return { coverage = current, replacement = false, previous = nil, state = "prepared" }
   end

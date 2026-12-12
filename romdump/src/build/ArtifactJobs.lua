@@ -1231,6 +1231,7 @@ local function executeFieldCell(artifact, context, payload, producer)
     altitude = assert(payload.altitude, "field-cell jobs require altitude"),
     landDataMemberId = assert(payload.landDataMemberId, "field-cell jobs require landDataMemberId"),
     areaDataMemberId = assert(payload.areaDataMemberId, "field-cell jobs require areaDataMemberId"),
+    areaType = payload.areaType,
     file = FieldCellCache.cellPath(payload.matrixMemberId, payload.index),
   }
   local scratch = context.fieldCellScratch or {}
@@ -1851,6 +1852,14 @@ local function validateFieldCell(check)
         if cell.index == tonumber(index) then
           descriptor = cell
           break
+        end
+      end
+      if descriptor == nil and matrix.safariVariants ~= nil then
+        for _, cell in ipairs(matrix.safariVariants) do
+          if cell.index == tonumber(index) then
+            descriptor = cell
+            break
+          end
         end
       end
     end
@@ -2608,6 +2617,7 @@ function ArtifactJobs.completeIterator(plans)
   local position = 1
   local matrixPosition = 1
   local cellPosition = 1
+  local variantPosition = 1
   local leafTrainerKeys = nil
   local leafBallKeys = nil
   local leafPosition = 1
@@ -2699,14 +2709,22 @@ function ArtifactJobs.completeIterator(plans)
         phase = 8
       elseif phase == 8 then
         while matrixPosition <= #matrices do
-          local cells = matrices[matrixPosition].cells
+          local matrix = matrices[matrixPosition]
+          local cells = matrix.cells
           if cellPosition <= #cells then
             local descriptor = cells[cellPosition]
             cellPosition = cellPosition + 1
             return identify("field-cell", descriptor.matrixMemberId .. "-" .. descriptor.index)
           end
+          local variants = matrix.safariVariants
+          if variants ~= nil and variantPosition <= #variants then
+            local descriptor = variants[variantPosition]
+            variantPosition = variantPosition + 1
+            return identify("field-cell", descriptor.matrixMemberId .. "-" .. descriptor.index)
+          end
           matrixPosition = matrixPosition + 1
           cellPosition = 1
+          variantPosition = 1
         end
         phase, position = 9, 1
       elseif phase == 9 then

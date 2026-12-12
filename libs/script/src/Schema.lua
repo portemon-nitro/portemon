@@ -1362,6 +1362,16 @@ Schema.OPERATIONS = {
     },
   },
   safari_igt_update = { fields = {} },
+  safari_linked_check = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  pc_empty_space = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
   safari_facing_object = {
     fields = {
       resultId = { type = "writable_value", required = true },

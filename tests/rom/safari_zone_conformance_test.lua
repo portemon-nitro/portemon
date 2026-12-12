@@ -122,4 +122,95 @@ function T.compiled_safari_tables_match_the_dump_safari_archive(romFs, versionId
   Assert.equal(data.objects[10].onWater, true, "the fountain fact compiles as placeable on water")
 end
 
+-- The dump's safari matrix carries seventy-two alternate physical
+-- cells: each of the six inner slots owns one variant per area type,
+-- reserved past every canonical index, keeping the slot's own header,
+-- altitude and area identity while its land member names
+-- 652 + areaType. Two variants of one slot plan to distinct jobs, and
+-- a compiled alternate lands in the requested type's chunk at the
+-- slot's own origin.
+function T.safari_matrix_publishes_seventy_two_distinct_variant_cells(romFs, versionId)
+  Assert.notNil(romFs, "the safari variant oracle runs with its ready dump open")
+  local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
+  local FieldCellCompiler = require("romdump.src.digest.field.FieldCellCompiler")
+  local bundle = assert(FieldCellCompiler.compileIndex(romFs))
+  local matrix = nil
+  for _, record in ipairs(bundle.index.matrices) do
+    if record.matrixMemberId == 212 then
+      matrix = record
+    end
+  end
+  matrix = assert(matrix, versionId .. " publishes the safari matrix")
+  local variants = assert(matrix.safariVariants, versionId .. " safari matrix carries its alternate cells")
+  Assert.equal(#variants, 72, "six slots carry twelve area variants each")
+  -- Raw slot facts come from the matrix source itself: the inner
+  -- slots carry placeholder land members in the dump, so no
+  -- canonical cell exists there to inherit header/altitude/area
+  -- from; the source slot record is the authority.
+  local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+  local MapMatrix = require("romdump.src.digest.map.MapMatrix")
+  local matrixNarc = assert(romFs:openNarc("map_matrices"))
+  local rawMatrix = assert(MapMatrix.decode(assert(matrixNarc:readMember(212)), 357))
+  local seenIndex = {}
+  for _, cell in ipairs(matrix.cells) do
+    seenIndex[cell.index] = true
+  end
+  local baseCount = matrix.width * matrix.height
+  for slot = 0, 5 do
+    local x = 1 + slot % 3
+    local z = 1 + math.floor(slot / 3)
+    local source = rawMatrix:cell(x, z)
+    local slotHeader = assert(MapCatalog.areaForMapHeader(source.mapHeaderId))
+    local slotCell = {
+      mapHeaderId = source.mapHeaderId,
+      altitude = source.altitude,
+      areaDataMemberId = slotHeader.areaDataMemberId,
+    }
+    for areaType = 0, 11 do
+      local variant = variants[slot * 12 + areaType + 1]
+      Assert.isTrue(type(variant) == "table", "slot " .. slot .. " area " .. areaType .. " variant exists")
+      variant = assert(variant)
+      Assert.equal(variant.matrixMemberId, 212, "the variant belongs to the safari matrix")
+      Assert.equal(variant.x, x, "the variant keeps its slot column")
+      Assert.equal(variant.z, z, "the variant keeps its slot row")
+      Assert.equal(variant.areaType, areaType, "the variant names its semantic area type")
+      Assert.equal(variant.landDataMemberId, 652 + areaType, "the variant land member names the area type")
+      Assert.equal(variant.index, baseCount + slot * 12 + areaType, "the variant reserves its distinct index")
+      Assert.equal(variant.mapHeaderId, slotCell.mapHeaderId, "the variant keeps the slot header")
+      Assert.equal(variant.altitude, slotCell.altitude, "the variant keeps the slot altitude")
+      Assert.equal(variant.areaDataMemberId, slotCell.areaDataMemberId, "the variant keeps the slot area identity")
+      Assert.equal(
+        variant.file,
+        FieldCellCache.cellPath(212, variant.index),
+        "the variant publishes at its own cell path"
+      )
+      Assert.isNil(seenIndex[variant.index], "no variant aliases a canonical or sibling index")
+      seenIndex[variant.index] = true
+    end
+  end
+
+  local first = variants[1]
+  local sibling = variants[2]
+  Assert.equal(first.x, sibling.x, "both probed variants share one slot")
+  local firstPlan = FieldCellCompiler.planCell(romFs, first)
+  local siblingPlan = FieldCellCompiler.planCell(romFs, sibling)
+  Assert.isTrue(firstPlan.jobIdentity ~= siblingPlan.jobIdentity, "sibling variants plan to distinct jobs")
+  local compiled = FieldCellCompiler.compileCell(romFs, sibling, {})
+  Assert.equal(compiled.cell.landDataMemberId, 652 + sibling.areaType, "the compiled alternate lands in its chunk")
+  Assert.equal(compiled.cell.index, sibling.index, "the compiled alternate keeps its reserved identity")
+  Assert.equal(compiled.cell.origin.x, sibling.x * 32, "the compiled alternate keeps the slot origin column")
+  Assert.equal(compiled.cell.origin.z, sibling.z * 32, "the compiled alternate keeps the slot origin row")
+
+  -- A forged variant identity refuses planning before any job runs:
+  -- the land member must name the area type the descriptor claims.
+  local forged = {}
+  for key, value in pairs(sibling) do
+    forged[key] = value
+  end
+  forged.landDataMemberId = 999
+  Assert.throws(function()
+    return FieldCellCompiler.planCell(romFs, forged)
+  end, "a variant with a forged land member refuses to plan")
+end
+
 return RomSuite.fromFacts(T)

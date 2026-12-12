@@ -50,25 +50,33 @@ function SafariScriptHost:_map()
   return map --[[@as table<string, unknown>]]
 end
 
--- ScrCmd_SafariZoneAction: action one finishes the visit through
--- the runtime so deferred aging routes its caller trigger; action
--- zero is the deferred retail entry boundary. While entry stays
--- closed (the lowering defers action zero before any script can
--- charge for it, and this host refuses it again here), no capacity
--- scan runs: the party/box capacity gate belongs with the admitted
--- start that can actually use it, not on a path that always refuses.
--- The zone owner's begin remains the headless foundation.
+-- ScrCmd_SafariZoneAction: action zero admits the visit through
+-- the runtime boundary (which raises the safari system flag and
+-- binds the saved layout before any destination demand); action
+-- one finishes it through the same boundary so deferred aging
+-- routes its caller trigger. The guest set admission refuses at
+-- that boundary before any fee, flag, or visit effect: this solo
+-- build has no linked transport and never fabricates one.
 ---@param action integer source action byte, 0 enter or 1 exit
 ---@param areaSet integer local set selector for entry
 function SafariScriptHost:zoneAction(action, areaSet)
-  local _ = areaSet
   if action == 0 then
-    error("safari retail entry is deferred until the visit lifecycle is saveable and resolvable", 0)
+    self._runtime:beginSafariVisit(areaSet)
   elseif action == 1 then
     self._runtime:finishSafariVisit()
   else
     error("safari zone actions name enter or exit", 0)
   end
+end
+
+-- ScrCmd_CheckSafariZoneLinked: whether a wireless link session is
+-- currently active. No link exchange can ever begin in this solo
+-- build (the exchange command stays unsupported), so the answer is
+-- honestly false and the linked reception desk keeps its native
+-- refusal dialogue instead of a fabricated guest admission.
+---@return boolean
+function SafariScriptHost:isLinked()
+  return false
 end
 
 -- Whether the native safari system flag currently stands in the

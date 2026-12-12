@@ -236,4 +236,26 @@ function T.tests.actions_returns_fresh_records_and_does_not_mutate_facts()
   Assert.equal(second[1].displayPosition, 0, "the mutation of the first result did not leak into the second")
 end
 
+-- Inside a live visit the source menu masks Save (and the removed
+-- special entry) outright rather than disabling them, leaves Retire as
+-- the enabled field action, and keeps every other unlocked action
+-- present at its normal source-enabled state. Outside a visit the
+-- normal mask is unchanged.
+function T.tests.safari_visit_masks_save_and_offers_retire_without_touching_other_actions()
+  local inside = StartMenuPolicy.actions(facts({ safari = true }))
+  Assert.isNil(actionById(inside, "vanilla.save"), "Save is absent during a safari visit")
+  Assert.isNil(actionById(inside, "vanilla.special_7"), "the removed special entry stays absent during a visit")
+  local retire = assert(actionById(inside, "vanilla.retire"), "Retire is present during a safari visit")
+  Assert.equal(retire.actionKind, "field_action", "Retire routes as a field action")
+  Assert.isTrue(retire.sourceEnabled, "Retire is source-enabled during a live visit")
+  for _, id in ipairs({ "vanilla.pokedex", "vanilla.pokemon", "vanilla.bag", "vanilla.pokegear", "vanilla.trainer_card", "vanilla.options" }) do
+    local action = assert(actionById(inside, id), id .. " remains present during a safari visit")
+    Assert.isTrue(action.sourceEnabled, id .. " keeps its normal source-enabled state during a visit")
+  end
+
+  local outside = StartMenuPolicy.actions(facts({ safari = false }))
+  Assert.notNil(actionById(outside, "vanilla.save"), "Save returns outside a safari visit")
+  Assert.isNil(actionById(outside, "vanilla.retire"), "Retire is absent outside a safari visit")
+end
+
 return T

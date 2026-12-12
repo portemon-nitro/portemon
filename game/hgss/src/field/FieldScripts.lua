@@ -1105,6 +1105,7 @@ function FieldScripts.new(opts)
       sweetScent = opts.sweetScent,
       iceBlocks = opts.iceBlocks,
       fishing = opts.fishing,
+      safari = opts.safari,
       bicycle = opts.bicycle,
       fieldMoveCue = fieldMoveCue,
       monNaming = opts.monNaming,

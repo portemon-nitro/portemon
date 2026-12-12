@@ -4668,6 +4668,7 @@ end
 ---@field updateIGT fun(self: ScriptSafariService)
 ---@field facingObject fun(self: ScriptSafariService): (integer, integer)
 ---@field removeFacingObject fun(self: ScriptSafariService, objectIndex: integer)
+---@field isLinked fun(self: ScriptSafariService): boolean
 
 ---@class ScriptBankService
 ---@field savingsBox table<string, unknown>
@@ -4740,6 +4741,20 @@ do
     local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
     local index = semanticsFor(run).evaluateValue(node.objectIndex, run)
     safari:removeFacingObject(index)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_linked_check(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local linked = safari:isLinked()
+    semanticsFor(run).writeRef(node.result, linked and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  -- ScrCmd_CountPCEmptySpace answers in the same tick from the live
+  -- mon owner: every PC box slot counts, the party never does, and
+  -- the query mutates nothing.
+  function HANDLERS.pc_empty_space(node, run)
+    local empty = requireService(run, "mons"):pcEmptySpace()
+    semanticsFor(run).writeRef(node.result, empty, run)
     return Runtime.OUTCOME_CONTINUE
   end
 end

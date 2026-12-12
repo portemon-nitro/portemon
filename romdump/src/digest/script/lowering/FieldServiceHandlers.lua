@@ -827,25 +827,33 @@ end
 
 -- The safari family (src/scrcmd_c.c::ScrCmd_SafariZoneAction,
 -- src/overlay_03/overlay_03_scrcmds.c): the zone action reads its
--- two source bytes, the facing query writes id then index, the
--- removal reads the stored index from its variable, the challenge
--- reads its stage byte before the result pointer, and the IGT
--- snapshot takes no operands. The zone action is partial: only the
--- exit variant (action one, every native closing script) executes;
--- retail entry (action zero) stays an explicit unsupported node
--- until a live visit is saveable and resolvable.
+-- two source bytes (both legal actions lower; the host refuses the
+-- unsupported guest set before any effect), the facing query writes
+-- id then index, the removal reads the stored index from its
+-- variable, the challenge reads its stage byte before the result
+-- pointer, the linked check writes its result pointer, and the IGT
+-- snapshot takes no operands.
 function FieldServiceHandlers.safariZoneAction(ins)
-  local action = Operands.operandValue(ins.operands[1])
-  if action ~= 1 then
-    return unsupportedNode(
-      ins,
-      "unimplemented part (safari_visit_lifecycle): retail safari entry stays deferred until a live visit is saveable and resolvable; the exit variant executes"
-    )
-  end
   return {
     op = "safari_zone_action",
-    action = action,
+    action = Operands.operandValue(ins.operands[1]),
     areaSet = Operands.operandValue(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.safariLinkedCheck(ins)
+  return {
+    op = "safari_linked_check",
+    result = Operands.varRef(ins.operands[1]),
+  }
+end
+
+-- ScrCmd_CountPCEmptySpace (src/scrcmd_c.c): one result pointer,
+-- answered in the same tick from the live mon owner.
+function FieldServiceHandlers.countPCEmptySpace(ins)
+  return {
+    op = "pc_empty_space",
+    result = Operands.varRef(ins.operands[1]),
   }
 end
 

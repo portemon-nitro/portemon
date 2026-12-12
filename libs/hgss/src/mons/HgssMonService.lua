@@ -279,6 +279,25 @@ end
 -- Every mon the PC boxes currently store, the source
 -- PCStorage_CountMonsInAllBoxes answer behind ScrCmd_CountAliveMonsAndPC.
 -- Box slots are read through the same address pair the PC storage paths use.
+-- Empty PC box slots across every box, the native
+-- PCStorage_CountEmptySpotsInAllBoxes answer behind
+-- ScrCmd_CountPCEmptySpace. The party never counts; the scan reads
+-- every box slot through the same address pair the PC paths use and
+-- mutates nothing.
+---@return integer
+function HgssMonService:pcEmptySpace()
+  local Boxes = require("libs.mons.src.Boxes")
+  local empty = 0
+  for box = 0, self._boxes:count() - 1 do
+    for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
+      if self._boxes:mon(box, slot) == nil then
+        empty = empty + 1
+      end
+    end
+  end
+  return empty
+end
+
 ---@return integer
 function HgssMonService:storedMonCount()
   local Boxes = require("libs.mons.src.Boxes")

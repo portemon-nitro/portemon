@@ -151,10 +151,15 @@ function FieldMapEntryController:advance(tick)
     return false
   end
   if stage == "transition" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
-      return false
-    end
+    -- Only an actual on-transition lifecycle waits for the
+    -- foreground to clear: a continuity script that issued the
+    -- warp legitimately owns the field across it, and the
+    -- destination actor set must publish before it resumes
+    -- (it may immediately address the new map's actors).
     if self:hasLifecycle("on_transition") then
+      if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+        return false
+      end
       if self:startLifecycle("on_transition", tick) then
         self.stageName = "transition_running"
       end

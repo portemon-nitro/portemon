@@ -304,6 +304,7 @@ function MapProps.new(opts)
     placementIndex = {},
     doorIndex = buildDoorCensus(opts.placements, opts.doorTiles),
     foreignDoorEntries = {},
+    doorPlacementEntries = {},
   }, MapProps)
   for _, placement in ipairs(opts.placements) do
     assert(placement.placementIndex ~= nil, "placement missing placementIndex: " .. tostring(placement.modelKey))
@@ -338,6 +339,14 @@ function MapProps:updateFixed()
   end
   if self.foreignDoorEntries then
     for _, entry in pairs(self.foreignDoorEntries) do
+      local anim = entry.animation
+      if anim and anim.semantic and anim.player.frameCount and anim.player.frame < anim.player.frameCount then
+        anim.player.frame = anim.player.frame + 1
+      end
+    end
+  end
+  if self.doorPlacementEntries then
+    for _, entry in pairs(self.doorPlacementEntries) do
       local anim = entry.animation
       if anim and anim.semantic and anim.player.frameCount and anim.player.frame < anim.player.frameCount then
         anim.player.frame = anim.player.frame + 1
@@ -395,7 +404,7 @@ end
 ---@class MapDoor
 ---@field x integer
 ---@field z integer
----@field warp table<string, unknown> -- the warp record at the door tile
+---@field warp table<string, unknown>? -- the warp record at the door tile (nil for placement-addressed doors with no warp tile)
 ---@field placementIndex integer|nil -- nil only for a static tied door with no semantic owner
 ---@field modelKey string|nil -- nil only for a static tied door with no semantic owner
 ---@field doorSoundType integer|nil
@@ -585,6 +594,47 @@ function MapProps:foreignDoor(runtimeMap, fieldX, fieldZ, placement)
     instance = self.instances[entry.placementIndex],
     entry = entry,
     doorSoundType = entry.doorSoundType,
+  }, MapDoor)
+end
+
+-- Resolve the nearest door-capable placement as a door handle
+-- addressed by placement rather than by warp tile: script door
+-- loads name the doorway tile the player stands before, which is
+-- not always a door-kind warp tile. The retained entry is keyed by
+-- placement, so repeated resolutions share one playback slot
+-- exactly like the per-tile door entries do. Nil when no
+-- door-capable placement stands within the door pivot bound.
+---@param runtimeMap table<string, unknown>
+---@param fieldX integer
+---@param fieldZ integer
+---@return MapDoor?
+function MapProps:doorPlacementAt(runtimeMap, fieldX, fieldZ)
+  local origin = runtimeMap.coordinateOrigin
+  local placement = self:nearestDoorPlacement(fieldX, fieldZ, origin.x, origin.z)
+  if placement == nil then
+    return nil
+  end
+  self.doorPlacementEntries = self.doorPlacementEntries or {}
+  local entry = self.doorPlacementEntries[placement.placementIndex]
+  if entry == nil or entry.modelKey ~= placement.modelKey then
+    entry = {
+      placementIndex = placement.placementIndex,
+      modelKey = placement.modelKey,
+      animation = nil,
+      doorSoundType = placement.doorSoundType,
+      roles = placement.doorRoles,
+    }
+    self.doorPlacementEntries[placement.placementIndex] = entry
+  end
+  return setmetatable({
+    x = fieldX,
+    z = fieldZ,
+    warp = nil,
+    placementIndex = placement.placementIndex,
+    modelKey = placement.modelKey,
+    instance = self.instances[placement.placementIndex],
+    entry = entry,
+    doorSoundType = placement.doorSoundType,
   }, MapDoor)
 end
 

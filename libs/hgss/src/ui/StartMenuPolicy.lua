@@ -1,5 +1,6 @@
--- Pure HGSS Start Menu action policy for the implemented normal field
--- context: the canonical action definitions and the progression rules that
+-- Pure HGSS Start Menu action policy for the implemented normal and
+-- safari-visit field contexts: the canonical action definitions and the
+-- progression rules that
 -- build the menu's final action list. The facts are the seven unlock values
 -- the runtime reads from the event-state flags (the four CheckGot*
 -- progression gates plus the three FLAG_GOT_BAG+idx unlocks) as ordinary
@@ -42,7 +43,11 @@ local FACT_FIELDS = {
 -- FieldApplicationIds (nil when the destination is not an application:
 -- RUNNING_SHOES is a controller toggle, RETIRE is a field action, 7 is a
 -- removed feature). `actionKind` describes the semantic type: "application",
--- "field_action", "toggle", or "removed".
+-- "field_action", "toggle", or "removed". Inside a safari visit the
+-- source mask (FieldSystem_GetStartMenuButtonInhibitFlags_Safari) hides
+-- SAVE and the removed special outright while RETIRE leads the list;
+-- the remaining actions keep their normal source-enabled state and
+-- take the sequential display positions the source build assigns.
 local ACTIONS = {
   { id = "vanilla.retire", inhibitedBy = true, actionKind = "field_action" },
   { id = "vanilla.special_7", inhibitedBy = true, actionKind = "removed" },
@@ -119,27 +124,37 @@ local ACTIONS = {
 -- separate questions. The runtime composes this with implementation capability
 -- to decide the final enabled state. Fresh records per call; the facts are
 -- never mutated.
----@param value table<string, unknown> the seven unlock facts (asserted booleans, unknown keys tolerated)
+---@param value table<string, unknown> the seven unlock facts plus the optional safari-visit fact (asserted booleans, unknown keys tolerated)
 ---@return { id: string, actionKind: string, targetApplication: string?, sourceEnabled: boolean, displayPosition: integer }[]
 function StartMenuPolicy.actions(value)
   assert(type(value) == "table", "the start menu policy requires the unlock facts")
   for _, field in ipairs(FACT_FIELDS) do
     assert(type(value[field]) == "boolean", "the start menu policy requires boolean unlock facts")
   end
+  local safari = value.safari == true
   local actions = {}
   local presentCount = 0
   for _, definition in ipairs(ACTIONS) do
     local inhibitedBy = definition.inhibitedBy
     local present = inhibitedBy == nil or (inhibitedBy ~= true and value[inhibitedBy] == true)
+    if definition.id == "vanilla.retire" then
+      present = safari
+    elseif definition.id == "vanilla.save" then
+      present = not safari
+    end
     if present then
       local unlockedBy = definition.unlockedBy
       local sourceEnabled = unlockedBy == nil or value[unlockedBy] == true
+      local displayPosition = definition.displayPosition or presentCount
+      if safari and definition.id ~= "vanilla.special_9" and definition.id ~= "vanilla.special_10" then
+        displayPosition = presentCount
+      end
       actions[#actions + 1] = {
         id = definition.id,
         actionKind = definition.actionKind,
         targetApplication = definition.targetApplication,
         sourceEnabled = sourceEnabled,
-        displayPosition = definition.displayPosition or presentCount,
+        displayPosition = displayPosition,
       }
       presentCount = presentCount + 1
     end
