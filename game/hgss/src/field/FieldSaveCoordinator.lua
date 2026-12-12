@@ -312,6 +312,7 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     easyChat = assert(runtime.easyChatState, "field runtime has no word state"):capture(),
     gymmick = assert(runtime.gymMechanism, "field runtime has no gym mechanism"):capture(),
     followingMon = assert(runtime.followingMonState, "field runtime has no follower inhibit state"):capture(),
+    pokewalker = assert(runtime.pokewalkerState, "field runtime has no walker state"):capture(),
   }
   -- The runtime-owned companion bucket rides alongside the existing
   -- domains. The owner is required: capture never manufactures a default

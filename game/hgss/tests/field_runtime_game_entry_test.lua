@@ -291,8 +291,9 @@ local function captureRuntime(overrides)
   if runtime.saveCoordinator == nil then
     runtime.saveCoordinator = FieldSaveCoordinator.new(runtime)
   end
-  -- The capture boundary also composes the gym mechanism union and the
-  -- follower inhibit bit, so the fixture answers both like production does.
+  -- The capture boundary also composes the gym mechanism union, the
+  -- follower inhibit bit, and the walker bucket, so the fixture answers
+  -- each like production does.
   if runtime.gymMechanism == nil then
     local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
     local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
@@ -305,6 +306,9 @@ local function captureRuntime(overrides)
         return GymMechanismState.restore(nil):capture()
       end,
     }
+  end
+  if runtime.pokewalkerState == nil then
+    runtime.pokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState").restore(nil)
   end
   return runtime
 end

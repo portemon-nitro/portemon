@@ -49,6 +49,7 @@ local PlayTime = require("libs.hgss.src.save.PlayTime")
 local FieldScriptScreenFade = require("libs.hgss.src.transition.FieldScriptScreenFade")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
+local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 local Personality = require("libs.mons.src.gen4.Personality")
 local MonCache = require("libs.assets.src.MonCache")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
@@ -605,6 +606,7 @@ end
 ---@field itemCatalog ItemCatalog the shared item catalog behind mon and later Bag composition
 ---@field monLanguage string the semantic language key the mon catalog was built for
 ---@field monService HgssMonService the live party/creation/script mon service
+---@field pokewalkerState PokewalkerState? the owned walker bucket restored beside the saved domains (nil after teardown)
 ---@field _partyPrefetchRevision integer? last warmed party revision, nil before the first warmup
 ---@field _partyPrefetchCooldown number? seconds until a deferred party warmup retries, failing closed at zero
 ---@field fashionCase FashionCaseState live accessory inventory restored from the save
@@ -1341,6 +1343,12 @@ function FieldRuntime:_loadInitialWorld(boot)
   -- its owner's initial balance.
   local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
   self.battlePoints = BattlePointsState.restore(entryBucket("battlePoints"))
+  -- The walker bucket is additive beside the saved domains: a record that
+  -- predates it (or a finalized new game) restores the empty stroll, while
+  -- a present bucket must validate here or boot fails rather than losing
+  -- the away companion. The active mon itself is revalidated through the
+  -- composed mon service in _composeFieldServices.
+  self.pokewalkerState = PokewalkerState.restore(boot.activeGame.pokewalker)
   self.gymMechanismGeometry = GymMechanismGeometry.new()
   local composeInitialMap = boot.composeInitialMap
   local function composeAndDecorateInitialMap(logicalMap, position)
@@ -1706,6 +1714,14 @@ function FieldRuntime:_composeFieldServices(boot)
   self:_composeGameStats(boot.loadedGame, assert(boot.monRoot, "mon catalog root is required for game stats"))
   self:_composeEasyChat(boot.loadedGame, boot.cacheFs)
   self.monService = self:_newMonService(monBucket, boot.fontDef.charmap, monMetMapSection, monMetDate)
+  -- The away companion rides in the walker bucket, not the PC boxes: once
+  -- the mon service exists, its complete record validates through the same
+  -- catalog context before the field publishes.
+  local walkerBucket = assert(self.pokewalkerState, "field boot restores the walker bucket before services"):capture()
+  if walkerBucket.active ~= nil then
+    walkerBucket.active.mon = self.monService:validateStoredMon(walkerBucket.active.mon)
+    self.pokewalkerState:replace(walkerBucket)
+  end
   -- The field Pokémon picture window (452/453) borrows the generated portrait
   -- family and publishes its sighting through the one dex owner.
   self:_composeMonPictureWindow(boot.cacheFs)
@@ -8635,6 +8651,7 @@ function FieldRuntime:_releaseAll()
   self.gymMechanismGeometry = nil
   self.gymMechanismState = nil
   self.followingMonState = nil
+  self.pokewalkerState = nil
   if self.followingMon then
     self.followingMon:dispose()
   end
