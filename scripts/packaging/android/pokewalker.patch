@@ -1,0 +1,433 @@
+--- a/love/src/main/java/org/love2d/android/GameActivity.java
++++ b/love/src/main/java/org/love2d/android/GameActivity.java
+@@ -135,8 +135,9 @@
+ 
+         super.onCreate(savedInstanceState);
+         metrics = getResources().getDisplayMetrics();
+         RomPicker.restore(this, savedInstanceState);
+         RomPicker.attach(this);
++        PokewalkerBridge.onNewIntent(this, getIntent());
+ 
+         // Set low-latency audio values
+         nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
+@@ -300,5 +302,57 @@
+     }
+ 
++    @Keep
++    public String[] walkerStepStatus() {
++        return PokewalkerBridge.status(this);
++    }
++
++    @Keep
++    public String[] requestWalkerStepPermission() {
++        return PokewalkerBridge.requestPermission(this);
++    }
++
++    @Keep
++    public boolean beginWalkerStepQuery(String requestId, long startMs, long endMs) {
++        return PokewalkerBridge.beginQuery(this, requestId, startMs, endMs);
++    }
++
++    @Keep
++    public String[] pollWalkerStepQuery() {
++        return PokewalkerBridge.pollQuery();
++    }
++
++    @Keep
++    public String[] takeWalkerLaunch() {
++        return PokewalkerBridge.takeLaunch();
++    }
++
++    @Keep
++    public boolean canPinWalkerShortcut() {
++        return PokewalkerBridge.canPin(this);
++    }
++
++    @Keep
++    public String[] requestPinWalkerShortcut() {
++        return PokewalkerBridge.requestPin(this);
++    }
++
++    @Keep
++    public boolean setWalkerShortcutEnabled(boolean enabled) {
++        return PokewalkerBridge.setShortcutEnabled(this, enabled);
++    }
++
++    @Override
++    protected void onNewIntent(Intent intent) {
++        super.onNewIntent(intent);
++        PokewalkerBridge.onNewIntent(this, intent);
++    }
++
++    @Override
++    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
++        PokewalkerBridge.onRequestPermissionsResult(this, requestCode, permissions, grantResults);
++        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
++    }
++
+     @Override
+     protected void onDestroy() {
+         if (vibrator != null) {
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -3,5 +3,6 @@
+   <!-- Portemon update delivery fetches releases over HTTPS; cleartext stays disabled. -->
+   <uses-permission android:name="android.permission.INTERNET" />
+   <uses-permission android:name="android.permission.VIBRATE" />
+   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+   <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
++  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -20,4 +20,5 @@
+ -keep class org.libsdl.app.** { *; }
+ 
+ -keep class org.love2d.android.RomPicker { *; }
++-keep class org.love2d.android.PokewalkerBridge { *; }
+ -keep class org.love2d.android.UpdateDownload { *; }
+--- a/love/src/jni/love/src/common/android.h
++++ b/love/src/jni/love/src/common/android.h
+@@ -69,6 +69,24 @@
+ bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
+ bool pollRomPicker(RomPickerResult &result);
+ 
++struct WalkerStepResult
++{
++	std::string requestId;
++	long long startMs;
++	long long endMs;
++	std::string status;
++	std::string payload;
++};
++
++bool walkerStepStatus(std::string &status, std::string &message);
++bool requestWalkerStepPermission(std::string &status, std::string &message);
++bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs);
++bool pollWalkerStepQuery(WalkerStepResult &result);
++bool takeWalkerLaunch(std::string &kind);
++bool canPinWalkerShortcut();
++bool requestPinWalkerShortcut(std::string &status, std::string &message);
++bool setWalkerShortcutEnabled(bool enabled);
++
+ struct UpdateDownloadResult
+ {
+ 	std::string token;
+--- a/love/src/jni/love/src/common/android.cpp
++++ b/love/src/jni/love/src/common/android.cpp
+@@ -306,6 +306,175 @@
+ 	return true;
+ }
+ 
++namespace
++{
++
++long long walkerCountField(JNIEnv *env, jobjectArray array, jsize index)
++{
++	std::string value = arrayField(env, array, index);
++	try
++	{
++		size_t parsed = 0;
++		long long count = std::stoll(value, &parsed);
++		if (parsed != value.size())
++			throw std::runtime_error("Android walker bridge returned a malformed number");
++		return count;
++	}
++	catch (const std::runtime_error &)
++	{
++		throw;
++	}
++	catch (...)
++	{
++		throw std::runtime_error("Android walker bridge returned a malformed number");
++	}
++}
++
++void walkerStatusCall(JNIEnv *env, const char *name, std::string &status, std::string &message)
++{
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, name, "()[Ljava/lang/String;");
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
++	checkJni(env);
++	jsize count = values == nullptr ? 0 : env->GetArrayLength(values);
++	if (count == 1)
++	{
++		status = arrayField(env, values, 0);
++	}
++	else if (count == 2)
++	{
++		status = arrayField(env, values, 0);
++		message = arrayField(env, values, 1);
++	}
++	if (status.empty())
++		throw std::runtime_error("Android walker bridge returned a malformed status");
++}
++
++} // anonymous namespace
++
++bool walkerStepStatus(std::string &status, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	walkerStatusCall(env, "walkerStepStatus", status, message);
++	return true;
++}
++
++bool requestWalkerStepPermission(std::string &status, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	walkerStatusCall(env, "requestWalkerStepPermission", status, message);
++	return true;
++}
++
++bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "beginWalkerStepQuery", "(Ljava/lang/String;JJ)Z");
++	checkJni(env);
++	jstring id = env->NewStringUTF(requestId);
++	checkJni(env);
++	jboolean accepted = env->CallBooleanMethod(activity, method, id, (jlong) startMs, (jlong) endMs);
++	checkJni(env);
++	return accepted == JNI_TRUE;
++}
++
++bool pollWalkerStepQuery(WalkerStepResult &result)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "pollWalkerStepQuery", "()[Ljava/lang/String;");
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
++	checkJni(env);
++	if (values == nullptr)
++		return false;
++	if (env->GetArrayLength(values) != 5)
++		throw std::runtime_error("Android walker bridge returned a malformed query result");
++	result.requestId = arrayField(env, values, 0);
++	result.startMs = walkerCountField(env, values, 1);
++	result.endMs = walkerCountField(env, values, 2);
++	result.status = arrayField(env, values, 3);
++	result.payload = arrayField(env, values, 4);
++	if (result.requestId.empty() || result.endMs < result.startMs)
++		throw std::runtime_error("Android walker bridge returned a malformed query result");
++	if (result.status == "ok")
++	{
++		(void) walkerCountField(env, values, 4);
++	}
++	else if (result.status != "error" || result.payload.empty())
++		throw std::runtime_error("Android walker bridge returned a malformed query result");
++	return true;
++}
++
++bool canPinWalkerShortcut()
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "canPinWalkerShortcut", "()Z");
++	checkJni(env);
++	jboolean capable = env->CallBooleanMethod(activity, method);
++	checkJni(env);
++	return capable == JNI_TRUE;
++}
++
++bool takeWalkerLaunch(std::string &kind)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "takeWalkerLaunch", "()[Ljava/lang/String;");
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
++	checkJni(env);
++	if (values == nullptr)
++		return false;
++	if (env->GetArrayLength(values) != 1)
++		throw std::runtime_error("Android walker bridge returned a malformed launch intent");
++	kind = arrayField(env, values, 0);
++	if (kind != "pokewalker")
++		throw std::runtime_error("Android walker bridge returned a malformed launch intent");
++	return true;
++}
++
++bool requestPinWalkerShortcut(std::string &status, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	walkerStatusCall(env, "requestPinWalkerShortcut", status, message);
++	return true;
++}
++
++bool setWalkerShortcutEnabled(bool enabled)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "setWalkerShortcutEnabled", "(Z)Z");
++	checkJni(env);
++	jboolean accepted = env->CallBooleanMethod(activity, method, enabled ? JNI_TRUE : JNI_FALSE);
++	checkJni(env);
++	return accepted == JNI_TRUE;
++}
++
+ bool openURL(const std::string &url)
+ {
+ 	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+--- a/love/src/jni/love/src/modules/system/wrap_System.cpp
++++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
+@@ -460,6 +460,121 @@
+ 	return 1;
+ }
+ #endif
++
++#ifdef LOVE_ANDROID
++static void pushWalkerStatus(lua_State *L, const std::string &status, const std::string &message)
++{
++	lua_newtable(L);
++	lua_pushstring(L, status.c_str());
++	lua_setfield(L, -2, "status");
++	if (!message.empty())
++	{
++		lua_pushstring(L, message.c_str());
++		lua_setfield(L, -2, "message");
++	}
++}
++
++int w_walkerStepStatus(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::android::walkerStepStatus(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_requestWalkerStepPermission(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::android::requestWalkerStepPermission(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_beginWalkerStepQuery(lua_State *L)
++{
++	const char *requestId = luaL_checkstring(L, 1);
++	lua_Integer startMs = luaL_checkinteger(L, 2);
++	lua_Integer endMs = luaL_checkinteger(L, 3);
++	bool accepted = false;
++	luax_catchexcept(L, [&]() {
++		accepted = love::android::beginWalkerStepQuery(requestId, (long long) startMs, (long long) endMs);
++	});
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++
++int w_pollWalkerStepQuery(lua_State *L)
++{
++	love::android::WalkerStepResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::android::pollWalkerStepQuery(result); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.requestId.c_str());
++	lua_setfield(L, -2, "requestId");
++	lua_pushinteger(L, (lua_Integer) result.startMs);
++	lua_setfield(L, -2, "startMs");
++	lua_pushinteger(L, (lua_Integer) result.endMs);
++	lua_setfield(L, -2, "endMs");
++	lua_pushstring(L, result.status.c_str());
++	lua_setfield(L, -2, "status");
++	if (result.status == "ok")
++	{
++		lua_pushinteger(L, (lua_Integer) std::stoll(result.payload));
++		lua_setfield(L, -2, "count");
++	}
++	else
++	{
++		lua_pushstring(L, result.payload.c_str());
++		lua_setfield(L, -2, "error");
++	}
++	return 1;
++}
++
++int w_takeWalkerLaunch(lua_State *L)
++{
++	std::string kind;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::android::takeWalkerLaunch(kind); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, kind.c_str());
++	lua_setfield(L, -2, "kind");
++	return 1;
++}
++
++int w_canPinWalkerShortcut(lua_State *L)
++{
++	bool capable = false;
++	luax_catchexcept(L, [&]() { capable = love::android::canPinWalkerShortcut(); });
++	lua_pushboolean(L, capable);
++	return 1;
++}
++
++int w_requestPinWalkerShortcut(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::android::requestPinWalkerShortcut(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_setWalkerShortcutEnabled(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::android::setWalkerShortcutEnabled(lua_toboolean(L, 1) != 0); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++#endif
+ 
+ static const luaL_Reg functions[] =
+ {
+@@ -475,8 +587,16 @@
+ 	{ "startAndroidUpdate", w_startAndroidUpdate },
+ 	{ "pollAndroidUpdate", w_pollAndroidUpdate },
+ 	{ "continueAndroidUpdate", w_continueAndroidUpdate },
+ 	{ "cancelAndroidUpdate", w_cancelAndroidUpdate },
+ 	{ "recoverAndroidUpdate", w_recoverAndroidUpdate },
++	{ "walkerStepStatus", w_walkerStepStatus },
++	{ "requestWalkerStepPermission", w_requestWalkerStepPermission },
++	{ "beginWalkerStepQuery", w_beginWalkerStepQuery },
++	{ "pollWalkerStepQuery", w_pollWalkerStepQuery },
++	{ "takeWalkerLaunch", w_takeWalkerLaunch },
++	{ "canPinWalkerShortcut", w_canPinWalkerShortcut },
++	{ "requestPinWalkerShortcut", w_requestPinWalkerShortcut },
++	{ "setWalkerShortcutEnabled", w_setWalkerShortcutEnabled },
+ #endif
+ 	{ 0, 0 }
+ };

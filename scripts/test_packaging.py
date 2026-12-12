@@ -1033,6 +1033,64 @@ class AndroidUpdateDownloaderHostTest(unittest.TestCase):
                 self.assertIn(required, patch)
 
 
+class PokewalkerPackagingContractTest(unittest.TestCase):
+    def test_android_bridge_declares_the_step_and_launch_surface(self) -> None:
+        helper = REPO_ROOT / "scripts" / "packaging" / "android" / "PokewalkerBridge.java"
+        self.assertTrue(helper.is_file(), "the Android walker bridge helper must ship beside the other bridges")
+        source = helper.read_text(encoding="utf-8")
+        for required in (
+            "FitnessLocal",
+            "TYPE_STEP_COUNT_DELTA",
+            "ACTIVITY_RECOGNITION",
+            "pokewalker",
+            "onNewIntent",
+        ):
+            with self.subTest(fragment=required):
+                self.assertIn(required, source)
+        patch = REPO_ROOT / "scripts" / "packaging" / "android" / "pokewalker.patch"
+        self.assertTrue(patch.is_file(), "the Android walker patch must wire the helper into the pinned shell")
+        patch_text = patch.read_text(encoding="utf-8")
+        for required in (
+            "walkerStepStatus",
+            "requestWalkerStepPermission",
+            "beginWalkerStepQuery",
+            "pollWalkerStepQuery",
+            "takeWalkerLaunch",
+            "canPinWalkerShortcut",
+            "requestPinWalkerShortcut",
+        ):
+            with self.subTest(fragment=required):
+                self.assertIn(required, patch_text)
+
+    def test_android_builder_wires_the_bridge_after_the_picker(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_android.sh").read_text(encoding="utf-8")
+        self.assertIn("pokewalker.patch", builder, "the Android builder must apply the walker patch")
+        picker = builder.index("rom-picker.patch")
+        walker = builder.index("pokewalker.patch")
+        self.assertLess(picker, walker, "the walker bridge patch applies after the picker patch")
+        self.assertIn(
+            'cp scripts/packaging/android/PokewalkerBridge.java "$shell/love/src/main/java/org/love2d/android/PokewalkerBridge.java"',
+            builder,
+        )
+
+    def test_ios_bridge_declares_coremotion_and_launch_routes(self) -> None:
+        patch = REPO_ROOT / "scripts" / "packaging" / "ios" / "pokewalker.patch"
+        self.assertTrue(patch.is_file(), "the iOS walker patch must wire Core Motion into the pinned shell")
+        patch_text = patch.read_text(encoding="utf-8")
+        for required in ("CMPedometer", "pokewalker", "portemon"):
+            with self.subTest(fragment=required):
+                self.assertIn(required, patch_text)
+        builder = IOS_BUILDER.read_text(encoding="utf-8")
+        self.assertIn("pokewalker.patch", builder, "the iOS builder applies the walker patch")
+        self.assertIn("NSMotionUsageDescription", builder, "the iOS builder declares the motion usage description")
+
+    def test_packaged_smoke_exercises_the_walker_bridge_safely(self) -> None:
+        smoke = (REPO_ROOT / "scripts" / "packaging" / "smoke.lua").read_text(encoding="utf-8")
+        for required in ("walkerStepStatus", "takeWalkerLaunch"):
+            with self.subTest(fragment=required):
+                self.assertTrue(required in smoke, f"packaged smoke must exercise {required} safely")
+
+
 class AndroidUpdateInstallerHostTest(unittest.TestCase):
     def test_installer_and_receiver_compile_against_temporary_android_stubs(self) -> None:
         if host_java_tool("javac") is None:

@@ -142,9 +142,43 @@ local function verifyIosBuildOnly()
   io.flush()
 end
 
+-- The packaged walker bridge must answer safely on every host: an absent
+-- bridge reports unavailable without a prompt, and no smoke path ever
+-- asks for step permission or a shortcut pin.
+local function verifyWalkerBridge()
+  local NativeWalker = require("app.src.pokewalker.NativeWalker")
+  local walker = NativeWalker.new()
+  local bridgePresent = type(love.system.walkerStepStatus) == "function"
+    and type(love.system.takeWalkerLaunch) == "function"
+  local status = walker:status()
+  assert(
+    status == "ready"
+      or status == "pending"
+      or status == "permission_required"
+      or status == "denied"
+      or status == "unavailable"
+      or status == "error",
+    "walker bridge status is outside the snapshot vocabulary"
+  )
+  if not bridgePresent then
+    assert(status == "unavailable", "an absent walker bridge must report unavailable")
+  end
+  assert(walker:pollQuery() == nil, "no step query may be outstanding at smoke boot")
+  local launch = walker:takeWalkerLaunch()
+  if launch ~= nil then
+    assert(launch.kind == "pokewalker", "a delivered launch intent carries only the walker route")
+  end
+  assert(type(walker:canPinWalkerShortcut()) == "boolean", "shortcut pin capability must answer as a boolean")
+  assert(App ~= nil and App.stepSource ~= nil, "the packaged app must own its step source")
+  local snapshot = App.stepSource:snapshot()
+  assert(type(snapshot.status) == "string", "the packaged step source must publish a snapshot status")
+  assert(snapshot.simulated == false, "the non-dev packaged source must never be simulated")
+end
+
 local function finish()
   verifySelection()
   verifyWorkers()
+  verifyWalkerBridge()
   local BuildInfo = require("app.src.BuildInfo")
   local mobileIos = love.system.getOS() == "iOS"
   if mobileIos then

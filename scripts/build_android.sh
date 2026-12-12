@@ -166,10 +166,26 @@ patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/toolchain-an
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/rom-picker.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/update-download.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/update-install.patch
+patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/pokewalker.patch
 cp scripts/packaging/android/RomPicker.java "$shell/love/src/main/java/org/love2d/android/RomPicker.java"
 cp scripts/packaging/android/UpdateDownload.java "$shell/love/src/main/java/org/love2d/android/UpdateDownload.java"
 cp scripts/packaging/android/UpdateInstaller.java "$shell/love/src/main/java/org/love2d/android/UpdateInstaller.java"
 cp scripts/packaging/android/UpdateInstallReceiver.java "$shell/love/src/main/java/org/love2d/android/UpdateInstallReceiver.java"
+cp scripts/packaging/android/PokewalkerBridge.java "$shell/love/src/main/java/org/love2d/android/PokewalkerBridge.java"
+python3 - "$shell/app/build.gradle" <<'PY'
+import sys
+from pathlib import Path
+
+gradle = Path(sys.argv[1])
+text = gradle.read_text(encoding="utf-8")
+dependency = "com.google.android.gms:play-services-fitness:21.2.0"
+if dependency not in text:
+    marker = "dependencies {"
+    if marker not in text:
+        raise SystemExit("build_android: app module has no dependencies block for the fitness dependency")
+    text = text.replace(marker, marker + f"\n    implementation '{dependency}'", 1)
+    gradle.write_text(text, encoding="utf-8")
+PY
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform android --output "$shell" || {
   echo "build_android: application icon generation failed" >&2
   exit 1

@@ -1,0 +1,452 @@
+--- a/src/common/ios.h
++++ b/src/common/ios.h
+@@ -68,6 +68,25 @@
+ bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
+ bool pollRomPicker(RomPickerResult &result);
+ 
++struct WalkerStepResult
++{
++	std::string requestId;
++	long long startMs;
++	long long endMs;
++	std::string status;
++	long long count;
++	std::string error;
++};
++
++bool walkerStepStatus(std::string &status, std::string &message);
++bool requestWalkerStepPermission(std::string &status, std::string &message);
++bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs);
++bool pollWalkerStepQuery(WalkerStepResult &result);
++bool takeWalkerLaunch(std::string &kind);
++bool canPinWalkerShortcut();
++bool requestPinWalkerShortcut(std::string &status, std::string &message);
++bool setWalkerShortcutEnabled(bool enabled);
++
+ struct UpdateDownloadResult
+ {
+ 	std::string token;
+--- a/src/common/ios.mm
++++ b/src/common/ios.mm
+@@ -336,5 +336,25 @@
+ @end
+ 
++// Portemon walker launch queue: one pending semantic route, coalescing
++// duplicate cold/warm deliveries of the same activation. Consumed exactly
++// once through takeWalkerLaunch on the Lua thread.
++static std::mutex gWalkerLaunchMutex;
++static bool gWalkerLaunchPending = false;
++
++static void portemonQueueWalkerLaunch()
++{
++	std::lock_guard<std::mutex> guard(gWalkerLaunchMutex);
++	gWalkerLaunchPending = true;
++}
++
++static bool portemonTakeWalkerLaunch()
++{
++	std::lock_guard<std::mutex> guard(gWalkerLaunchMutex);
++	bool pending = gWalkerLaunchPending;
++	gWalkerLaunchPending = false;
++	return pending;
++}
++
+ @interface PortemonSceneDelegate : NSObject <UIWindowSceneDelegate>
+ @end
+ 
+@@ -367,16 +385,43 @@
+ 
+ - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
+ {
+ 	(void) session;
+-	(void) connectionOptions;
++	UIApplicationShortcutItem *shortcutItem = connectionOptions.shortcutItem;
++	if (shortcutItem != nil && [shortcutItem.type isEqualToString:@"pokewalker"])
++		portemonQueueWalkerLaunch();
++	for (UIOpenURLContext *context in connectionOptions.URLContexts)
++	{
++		NSURL *url = context.URL;
++		if ([url.scheme isEqualToString:@"portemon"] && [url.host isEqualToString:@"pokewalker"])
++			portemonQueueWalkerLaunch();
++	}
+ 	if ([scene isKindOfClass:[UIWindowScene class]])
+ 	{
+ 		gActiveWindowScene = (UIWindowScene *) scene;
+ 		for (UIWindow *window in [UIApplication sharedApplication].windows)
+ 			attachWindowToActiveScene(window);
+ 	}
+ }
+ 
++- (void)windowScene:(UIWindowScene *)windowScene performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL))completionHandler
++{
++	(void) windowScene;
++	if ([shortcutItem.type isEqualToString:@"pokewalker"])
++		portemonQueueWalkerLaunch();
++	completionHandler(YES);
++}
++
++- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)urlContexts
++{
++	(void) scene;
++	for (UIOpenURLContext *context in urlContexts)
++	{
++		NSURL *url = context.URL;
++		if ([url.scheme isEqualToString:@"portemon"] && [url.host isEqualToString:@"pokewalker"])
++			portemonQueueWalkerLaunch();
++	}
++}
++
+ - (void)sceneDidBecomeActive:(UIScene *)scene
+ {
+ 	if ([scene isKindOfClass:[UIWindowScene class]])
+@@ -1348,5 +1407,211 @@
+ 	return true;
+ }
+ 
++// Portemon walker steps: CMPedometer is loaded at runtime through the same
++// dlopen pattern the picker uses for optional frameworks, so the pinned
++// Xcode project needs no new framework linkage. Queries are data-only:
++// the handler publishes a compact result under the state mutex and the Lua
++// thread consumes it through pollWalkerStepQuery.
++#include <dlfcn.h>
++#include <objc/message.h>
++
++namespace
++{
++
++struct WalkerState
++{
++	std::mutex mutex;
++	bool hasQuery = false;
++	bool hasResult = false;
++	std::string requestId;
++	long long startMs = 0;
++	long long endMs = 0;
++	WalkerStepResult result;
++};
++
++WalkerState &walkerState()
++{
++	static WalkerState state;
++	return state;
++}
++
++Class walkerPedometerClass()
++{
++	static Class pedometerClass = nil;
++	static dispatch_once_t onceToken = 0;
++	dispatch_once(&onceToken, ^{
++		dlopen("/System/Library/Frameworks/CoreMotion.framework/CoreMotion", RTLD_LAZY);
++		pedometerClass = NSClassFromString(@"CMPedometer");
++	});
++	return pedometerClass;
++}
++
++id walkerPedometer()
++{
++	static id pedometer = nil;
++	Class pedometerClass = walkerPedometerClass();
++	if (pedometerClass == nil)
++		return nil;
++	if (pedometer == nil)
++		pedometer = [[pedometerClass alloc] init];
++	return pedometer;
++}
++
++bool walkerStepsAvailable()
++{
++	Class pedometerClass = walkerPedometerClass();
++	if (pedometerClass == nil)
++		return false;
++	BOOL (*available)(Class, SEL) = (BOOL (*)(Class, SEL)) objc_msgSend;
++	return available(pedometerClass, @selector(isStepCountingAvailable)) == YES;
++}
++
++std::string walkerAuthorizationName()
++{
++	Class pedometerClass = walkerPedometerClass();
++	if (pedometerClass == nil || !walkerStepsAvailable())
++		return "unavailable";
++	NSInteger (*status)(Class, SEL) = (NSInteger (*)(Class, SEL)) objc_msgSend;
++	// CMPedometerAuthorizationStatus: NotDetermined 0, Restricted 1,
++	// Denied 2, Authorized 3.
++	switch (status(pedometerClass, @selector(authorizationStatus)))
++	{
++	case 3:
++		return "authorized";
++	case 2:
++	case 1:
++		return "denied";
++	case 0:
++		return "not_determined";
++	default:
++		return "unavailable";
++	}
++}
++
++void walkerPublishResult(const std::string &requestId, long long startMs, long long endMs,
++	const std::string &status, long long count, const std::string &error)
++{
++	WalkerState &state = walkerState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (!state.hasQuery || state.requestId != requestId)
++		return;
++	state.result.requestId = requestId;
++	state.result.startMs = startMs;
++	state.result.endMs = endMs;
++	state.result.status = status;
++	state.result.count = count;
++	state.result.error = error;
++	state.hasQuery = false;
++	state.hasResult = true;
++}
++
++} // anonymous namespace
++
++bool walkerStepStatus(std::string &status, std::string &message)
++{
++	(void) message;
++	status = walkerAuthorizationName();
++	return true;
++}
++
++bool requestWalkerStepPermission(std::string &status, std::string &message)
++{
++	(void) message;
++	status = walkerAuthorizationName();
++	if (status != "not_determined")
++		return true;
++	// Querying is the documented prompt: one discarded one-shot query asks
++	// the system for motion authorization without retaining any result.
++	id pedometer = walkerPedometer();
++	if (pedometer != nil)
++	{
++		NSDate *now = [NSDate date];
++		typedef void (*QueryFn)(id, SEL, id, id, id);
++		QueryFn query = (QueryFn) objc_msgSend;
++		query(pedometer, @selector(queryPedometerDataFromDate:toDate:withHandler:), now, now,
++			^(id data, id error) { (void) data; (void) error; });
++	}
++	return true;
++}
++
++bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs)
++{
++	WalkerState &state = walkerState();
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.hasQuery)
++			return false;
++		state.hasQuery = true;
++		state.hasResult = false;
++		state.requestId = requestId;
++		state.startMs = startMs;
++		state.endMs = endMs;
++	}
++	id pedometer = walkerPedometer();
++	if (pedometer == nil || !walkerStepsAvailable())
++	{
++		walkerPublishResult(requestId, startMs, endMs, "error", 0, "step counting is unavailable on this device");
++		return true;
++	}
++	NSDate *start = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval) startMs / 1000.0];
++	NSDate *end = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval) endMs / 1000.0];
++	std::string capturedId = requestId;
++	typedef void (*QueryFn)(id, SEL, id, id, id);
++	QueryFn query = (QueryFn) objc_msgSend;
++	query(pedometer, @selector(queryPedometerDataFromDate:toDate:withHandler:), start, end,
++		^(id data, id error) {
++			@autoreleasepool
++			{
++				if (data == nil || error != nil)
++				{
++					walkerPublishResult(capturedId, startMs, endMs, "error", 0, "step query failed");
++					return;
++				}
++				id number = ((id (*)(id, SEL)) objc_msgSend)(data, @selector(numberOfSteps));
++				long long (*value)(id, SEL) = (long long (*)(id, SEL)) objc_msgSend;
++				walkerPublishResult(capturedId, startMs, endMs, "ok", value(number, @selector(longLongValue)), "");
++			}
++		});
++	return true;
++}
++
++bool pollWalkerStepQuery(WalkerStepResult &result)
++{
++	WalkerState &state = walkerState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (!state.hasResult)
++		return false;
++	result = state.result;
++	state.hasResult = false;
++	return true;
++}
++
++bool takeWalkerLaunch(std::string &kind)
++{
++	if (!portemonTakeWalkerLaunch())
++		return false;
++	kind = "pokewalker";
++	return true;
++}
++
++bool canPinWalkerShortcut()
++{
++	// iOS offers no programmatic Home Screen pinning.
++	return false;
++}
++
++bool requestPinWalkerShortcut(std::string &status, std::string &message)
++{
++	(void) message;
++	status = "unsupported";
++	return true;
++}
++
++bool setWalkerShortcutEnabled(bool enabled)
++{
++	(void) enabled;
++	return false;
++}
++
+ } // ios
+ } // love
+--- a/src/modules/system/wrap_System.cpp
++++ b/src/modules/system/wrap_System.cpp
+@@ -277,6 +277,121 @@
+ 	return 1;
+ }
+ #endif
++
++#ifdef LOVE_IOS
++static void pushWalkerStatus(lua_State *L, const std::string &status, const std::string &message)
++{
++	lua_newtable(L);
++	lua_pushstring(L, status.c_str());
++	lua_setfield(L, -2, "status");
++	if (!message.empty())
++	{
++		lua_pushstring(L, message.c_str());
++		lua_setfield(L, -2, "message");
++	}
++}
++
++int w_walkerStepStatus(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::ios::walkerStepStatus(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_requestWalkerStepPermission(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::ios::requestWalkerStepPermission(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_beginWalkerStepQuery(lua_State *L)
++{
++	const char *requestId = luaL_checkstring(L, 1);
++	lua_Integer startMs = luaL_checkinteger(L, 2);
++	lua_Integer endMs = luaL_checkinteger(L, 3);
++	bool accepted = false;
++	luax_catchexcept(L, [&]() {
++		accepted = love::ios::beginWalkerStepQuery(requestId, (long long) startMs, (long long) endMs);
++	});
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++
++int w_pollWalkerStepQuery(lua_State *L)
++{
++	love::ios::WalkerStepResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::ios::pollWalkerStepQuery(result); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.requestId.c_str());
++	lua_setfield(L, -2, "requestId");
++	lua_pushinteger(L, (lua_Integer) result.startMs);
++	lua_setfield(L, -2, "startMs");
++	lua_pushinteger(L, (lua_Integer) result.endMs);
++	lua_setfield(L, -2, "endMs");
++	lua_pushstring(L, result.status.c_str());
++	lua_setfield(L, -2, "status");
++	if (result.status == "ok")
++	{
++		lua_pushinteger(L, (lua_Integer) result.count);
++		lua_setfield(L, -2, "count");
++	}
++	else
++	{
++		lua_pushstring(L, result.error.c_str());
++		lua_setfield(L, -2, "error");
++	}
++	return 1;
++}
++
++int w_takeWalkerLaunch(lua_State *L)
++{
++	std::string kind;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::ios::takeWalkerLaunch(kind); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, kind.c_str());
++	lua_setfield(L, -2, "kind");
++	return 1;
++}
++
++int w_canPinWalkerShortcut(lua_State *L)
++{
++	bool capable = false;
++	luax_catchexcept(L, [&]() { capable = love::ios::canPinWalkerShortcut(); });
++	lua_pushboolean(L, capable);
++	return 1;
++}
++
++int w_requestPinWalkerShortcut(lua_State *L)
++{
++	std::string status, message;
++	luax_catchexcept(L, [&]() { love::ios::requestPinWalkerShortcut(status, message); });
++	pushWalkerStatus(L, status, message);
++	return 1;
++}
++
++int w_setWalkerShortcutEnabled(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::ios::setWalkerShortcutEnabled(lua_toboolean(L, 1) != 0); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++#endif
+ 
+ static const luaL_Reg functions[] =
+ {
+@@ -290,6 +407,14 @@
+ 	{ "startUpdateDownload", w_startUpdateDownload },
+ 	{ "pollUpdateDownload", w_pollUpdateDownload },
+ 	{ "cancelUpdateDownload", w_cancelUpdateDownload },
++	{ "walkerStepStatus", w_walkerStepStatus },
++	{ "requestWalkerStepPermission", w_requestWalkerStepPermission },
++	{ "beginWalkerStepQuery", w_beginWalkerStepQuery },
++	{ "pollWalkerStepQuery", w_pollWalkerStepQuery },
++	{ "takeWalkerLaunch", w_takeWalkerLaunch },
++	{ "canPinWalkerShortcut", w_canPinWalkerShortcut },
++	{ "requestPinWalkerShortcut", w_requestPinWalkerShortcut },
++	{ "setWalkerShortcutEnabled", w_setWalkerShortcutEnabled },
+ #endif
+ 	{ 0, 0 }
+ };

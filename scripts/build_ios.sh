@@ -163,6 +163,7 @@ ios_patch="$repo/scripts/packaging/ios/rom-picker.patch"
 patch -p1 -F0 -s -d "$apple_source" -i "$ios_patch" < /dev/null
 ios_update_patch="$repo/scripts/packaging/ios/update-download.patch"
 patch -p1 -F0 -s -d "$apple_source" -i "$ios_update_patch" < /dev/null
+patch -p1 -F0 -s -d "$apple_source" -i "$repo/scripts/packaging/ios/pokewalker.patch" < /dev/null
 
 ios_iconset="$apple_source/platform/xcode/Images.xcassets/iOS AppIcon.appiconset"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform ios --output "$ios_iconset" || {
@@ -220,6 +221,27 @@ info["CFBundleShortVersionString"] = numeric_core
 info["CFBundleVersion"] = build_code
 info["MinimumOSVersion"] = "15.0"
 info["LSMinimumSystemVersion"] = "15.0"
+info["NSMotionUsageDescription"] = "Portemon counts your steps so your walking companion can travel with you."
+url_types = info.get("CFBundleURLTypes")
+if not isinstance(url_types, list):
+    url_types = []
+url_types = [entry for entry in url_types if isinstance(entry, dict)]
+if not any("portemon" in (entry.get("CFBundleURLSchemes") or []) for entry in url_types):
+    url_types.append({"CFBundleURLName": "io.github.portemonnitro.portemon", "CFBundleURLSchemes": ["portemon"]})
+info["CFBundleURLTypes"] = url_types
+shortcut_items = info.get("UIApplicationShortcutItems")
+if not isinstance(shortcut_items, list):
+    shortcut_items = []
+shortcut_items = [
+    entry for entry in shortcut_items
+    if not (isinstance(entry, dict) and entry.get("UIApplicationShortcutItemType") == "pokewalker")
+]
+shortcut_items.append({
+    "UIApplicationShortcutItemType": "pokewalker",
+    "UIApplicationShortcutItemTitle": "Pokéwalker",
+    "UIApplicationShortcutItemSubtitle": "Walk with your companion",
+})
+info["UIApplicationShortcutItems"] = shortcut_items
 info["UIDeviceFamily"] = [1, 2]
 info["CFBundlePackageType"] = "APPL"
 info["UIApplicationSceneManifest"] = {

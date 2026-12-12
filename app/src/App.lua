@@ -27,6 +27,8 @@ local TouchGamepad = require("app.src.input.TouchGamepad")
 local HapticFeedback = require("app.src.input.HapticFeedback")
 local InputProfile = require("app.src.input.InputProfile")
 local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
+local StepSource = require("app.src.pokewalker.StepSource")
+local NativeWalker = require("app.src.pokewalker.NativeWalker")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local Errors = require("libs.errors.src.Errors")
 local StartupTitleState = require("app.src.launcher.StartupTitleState")
@@ -87,6 +89,7 @@ local BOOT_MAX_DURATION = 5
 ---@field startupAudioError string?|nil non-gating audio diagnostic
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
 ---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
+---@field stepSource StepSource?|nil process-owned installation step stream, retained across saves and versions
 ---@field _performanceOverlay table<string, function>?|nil process-owned host frame overlay, one instance for the App lifetime
 ---@field _perfArmed boolean worker telemetry settled an identity under the full preset
 ---@field _perfNextAt number? next eligible full-preset worker sample host time, nil when a sample is due at once
@@ -1931,6 +1934,21 @@ function App.load(opts)
   end
   App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
   App.inputProfile:setDevicePreferences(App.devicePreferences)
+  -- One process-owned installation step stream for the App lifetime: the
+  -- desktop development source is simulated, every other host reads the
+  -- real provider through the native bridge. Construction never prompts
+  -- and never starts a query; refresh happens on focus and on ticks.
+  if App.stepSource ~= nil then
+    App.stepSource:close()
+    App.stepSource = nil
+  end
+  local desktopDev = App.opts.dev == true
+    and (updateOsName() == "linux" or updateOsName() == "windows" or updateOsName() == "macos")
+  App.stepSource = StepSource.new({
+    storage = SaveFs.global(),
+    nativeWalker = desktopDev and nil or NativeWalker.new(),
+    simulated = desktopDev,
+  })
   -- One process-owned frame overlay for the App lifetime: created beside
   -- the device port so the committed preset applies before the first boot
   -- paint. Reinitialization releases the prior instance first.
@@ -2734,6 +2752,9 @@ function App.update(dt)
     App._touchGamepad:sync()
   end
   App._pollNativePicker()
+  if App.stepSource ~= nil then
+    App.stepSource:update()
+  end
   App._pollIconRecovery()
   App._pollUpdater(dt)
   if App._importAttempt ~= nil then
@@ -3235,6 +3256,28 @@ function App.keypressed(key, scancode, isrepeat)
     end
     return
   end
+  -- The desktop development pedometer: a focused, nonrepeat Insert in dev
+  -- mode credits exactly one simulated step through the app-owned source
+  -- and is consumed before boot or game routing. Every other Insert keeps
+  -- its ordinary routing; the simulated stream is never read outside dev
+  -- desktop mode because the source itself is only simulated there.
+  if (key == "insert" or scancode == "insert") and not isrepeat then
+    local osName = updateOsName()
+    local desktop = osName == "linux" or osName == "windows" or osName == "macos"
+    local windowFocused = love.window == nil or type(love.window.hasFocus) ~= "function" or love.window.hasFocus()
+    if
+      desktop
+      and App.opts ~= nil
+      and App.opts.dev == true
+      and App._foreground == true
+      and windowFocused
+      and App.stepSource ~= nil
+      and type(App.stepSource.addDebugStep) == "function"
+    then
+      App.stepSource:addDebugStep()
+      return
+    end
+  end
   App._syncDrawableSize()
   if App._touchGamepadSuspended then
     return
@@ -3535,6 +3578,9 @@ end
 
 function App.focus(focused)
   App._foreground = focused == true
+  if focused and App.stepSource ~= nil then
+    App.stepSource:refresh()
+  end
   if App._performanceOverlay ~= nil and not focused then
     App._performanceOverlay:suspend()
   end
@@ -3666,6 +3712,10 @@ function App.quit()
   if App._performanceOverlay ~= nil then
     App._performanceOverlay:release()
     App._performanceOverlay = nil
+  end
+  if App.stepSource ~= nil then
+    App.stepSource:close()
+    App.stepSource = nil
   end
 end
 
