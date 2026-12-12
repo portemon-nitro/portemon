@@ -17,6 +17,8 @@ local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local SummaryPresentationResources = require("game.hgss.src.field.SummaryPresentationResources")
 local SummaryRenderer = require("libs.hgss.src.ui.SummaryRenderer")
 local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
+local SafariAreaCustomizerPresentationResources =
+  require("game.hgss.src.safari.SafariAreaCustomizerPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -68,6 +70,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias SummaryPreparationAcquire fun(): table<string, unknown>
 ---@alias PokedexPreparationAcquire fun(options: table<string, unknown>): table<string, unknown>
 ---@alias EasyChatPreparationAcquire fun(): table<string, unknown>
+---@alias SafariAreaCustomizerPreparationAcquire fun(): table<string, unknown>
 
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
@@ -85,6 +88,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindPokedexPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime pokedex preparation unbinding in presented composition
 ---@field bindEasyChatPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: EasyChatPreparationAcquire): integer runtime editor preparation binding in presented composition
 ---@field unbindEasyChatPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime editor preparation unbinding in presented composition
+---@field bindSafariAreaCustomizerPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: SafariAreaCustomizerPreparationAcquire): integer runtime customizer preparation binding in presented composition
+---@field unbindSafariAreaCustomizerPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime customizer preparation unbinding in presented composition
 ---@field bindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: fun(status: table<string, unknown>): boolean, string?): integer runtime Mail preparation binding in presented composition
 ---@field unbindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime Mail preparation unbinding in presented composition
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
@@ -155,8 +160,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _pokedexBinding integer? installed pokedex preparation binding identity
 ---@field pokedexResources PokedexPresentationResources? the one lazily owned field pokedex preparation leaf
 ---@field _easyChatBinding integer? installed editor preparation binding identity
+---@field _safariAreaCustomizerBinding integer? installed customizer preparation binding identity
 ---@field _mailBinding integer? installed Mail preparation binding identity
 ---@field easyChatResources EasyChatPresentationResources? the one lazily owned field editor preparation leaf
+---@field safariAreaCustomizerResources SafariAreaCustomizerPresentationResources? the one lazily owned field customizer preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -515,6 +522,8 @@ local function buildPresenters(owner)
       }, status, plan)
     elseif inputKey == "easy-chat" or inputKey == "easy-chat-inactive" then
       owner:drawEasyChat(status)
+    elseif inputKey == "safari-area-customizer" or inputKey == "safari-area-customizer-inactive" then
+      owner:drawSafariAreaCustomizer(status)
     else
       error("the " .. applicationId .. " application cannot present plan " .. tostring(inputKey), 0)
     end
@@ -790,6 +799,15 @@ function FieldPresentationResources.new(runtime)
       assert(runtime.bindEasyChatPreparation, "presented editor preparation requires the runtime preparation binding")
     self._easyChatBinding = bindEasyChatPreparation(runtime, function()
       return self:easyChat():acquire()
+    end)
+    -- The customizer acquisition binding stays late-bound the same way:
+    -- installing it acquires no images and loads no graphics.
+    local bindSafariAreaCustomizerPreparation = assert(
+      runtime.bindSafariAreaCustomizerPreparation,
+      "presented customizer preparation requires the runtime preparation binding"
+    )
+    self._safariAreaCustomizerBinding = bindSafariAreaCustomizerPreparation(runtime, function()
+      return self:safariAreaCustomizer():acquire()
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3193,6 +3211,7 @@ function FieldPresentationResources:dispose()
   local summaryBinding = self._summaryBinding
   local pokedexBinding = self._pokedexBinding
   local easyChatBinding = self._easyChatBinding
+  local safariAreaCustomizerBinding = self._safariAreaCustomizerBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3200,6 +3219,7 @@ function FieldPresentationResources:dispose()
   self._summaryBinding = nil
   self._pokedexBinding = nil
   self._easyChatBinding = nil
+  self._safariAreaCustomizerBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3231,6 +3251,13 @@ function FieldPresentationResources:dispose()
     )
     unbindEasyChat(presentationRuntime, easyChatBinding)
   end
+  if safariAreaCustomizerBinding ~= nil and presentationRuntime ~= nil then
+    local unbindSafariAreaCustomizer = assert(
+      presentationRuntime.unbindSafariAreaCustomizerPreparation,
+      "the installed customizer binding requires its runtime unbinding"
+    )
+    unbindSafariAreaCustomizer(presentationRuntime, safariAreaCustomizerBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3250,6 +3277,10 @@ function FieldPresentationResources:dispose()
   if self.easyChatResources then
     self.easyChatResources:release()
     self.easyChatResources = nil
+  end
+  if self.safariAreaCustomizerResources then
+    self.safariAreaCustomizerResources:release()
+    self.safariAreaCustomizerResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3530,6 +3561,27 @@ function FieldPresentationResources:easyChat()
   return created
 end
 
+function FieldPresentationResources:safariAreaCustomizer()
+  local owned = self.safariAreaCustomizerResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "customizer preparation borrows the presented runtime")
+  local created = SafariAreaCustomizerPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "customizer preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    uiManifest = runtime.uiManifest,
+    text0 = assert(self.textRenderer, "customizer preparation borrows the Font0 renderer"),
+    text1 = assert(self.battleTextRenderers.narration, "customizer preparation borrows the Font1 renderer"),
+    text4 = assert(self.battleTextRenderers.menu, "customizer preparation borrows the Font4 renderer"),
+    window = assert(self.windowRenderer, "customizer preparation borrows the window renderer"),
+  })
+  self.safariAreaCustomizerResources = created
+  return created
+end
+
 -- The lazily owned hatch presentation leaf: one per-open lease over the
 -- generated hatch family, constructed against the presented runtime's cache
 -- and the shared image owner.
@@ -3617,6 +3669,35 @@ function FieldPresentationResources:drawEasyChat(status)
   if assets == nil then
     if status.preparationError ~= nil then
       error("editor preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    for _, pane in ipairs(plan.panes or {}) do
+      LogicalSurface.draw(hostGraphics, pane.placement, function()
+        hostGraphics.setColor(0, 0, 0, 1)
+        hostGraphics.rectangle("fill", 0, 0, 256, 192)
+        hostGraphics.setColor(1, 1, 1, 1)
+      end)
+    end
+    return
+  end
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    images = assets.images,
+  }, status, plan)
+end
+
+-- Draws the area customizer child through its committed bundle,
+-- mirroring the word editor: pending preparation draws black over
+-- the panes and the failed state surfaces its cause.
+---@param status table<string, unknown> committed customizer screen status
+function FieldPresentationResources:drawSafariAreaCustomizer(status)
+  assert(type(status) == "table", "the customizer application presents its status")
+  local plan = assert(status.presentation, "the customizer application presents its plan")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "customizer drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("safari area customizer preparation failed: " .. tostring(status.preparationError), 0)
     end
     for _, pane in ipairs(plan.panes or {}) do
       LogicalSurface.draw(hostGraphics, pane.placement, function()

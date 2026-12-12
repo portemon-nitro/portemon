@@ -5567,7 +5567,10 @@ return {
       widths = {},
     },
     [716] = {
+      classification = "yield_to_task",
       name = "ScrCmd_LaunchSafariAreaCustomizer",
+      feature = "safari",
+      disposition = "supported",
       widths = {},
     },
     [717] = {

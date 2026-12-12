@@ -149,6 +149,12 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if easyChatHost ~= nil and easyChatHost:isActive() then
     return nil, "Save deferred: a word editor is active"
   end
+  -- The area customizer owns the field the same way until its task
+  -- publishes: no save may capture a half-edited draft transition.
+  local safariCustomizerHost = runtime.safariAreaCustomizerScriptHost
+  if safariCustomizerHost ~= nil and safariCustomizerHost:isActive() then
+    return nil, "Save deferred: a safari area customizer is active"
+  end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and
   -- the unfinished memo must never compose a record that describes neither

@@ -508,7 +508,7 @@ local function admitDescriptors(executor, descriptors)
       fail(executor, "declared output paths collide", { role = descriptor.name, path = path })
     end
     seenPaths[path] = descriptor.name
-    if executor._assets[path] ~= nil then
+    if executor:hasAsset(path) then
       fail(executor, "output path is already present in the job bundle", { role = descriptor.name, path = path })
     end
   end
@@ -568,6 +568,15 @@ function LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
     _cellMappings = {},
     _archives = {},
   }, LegacyUiAssets)
+end
+
+-- Reports whether the caller's job bundle already carries an output
+-- at the path, so admission can reject declared collisions before any
+-- source is read.
+---@param path string output path in the job bundle
+---@return boolean present
+function LegacyUiAssets:hasAsset(path)
+  return self._assets[path] ~= nil
 end
 
 -- Borrows one already-decoded source record from the enclosing compiler so

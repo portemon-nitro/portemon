@@ -2017,6 +2017,10 @@ function FieldState:resize(width, height)
   if easyChatHost ~= nil then
     easyChatHost:cancelPointerCapture()
   end
+  local safariCustomizerHost = self.runtime.safariAreaCustomizerScriptHost
+  if safariCustomizerHost ~= nil then
+    safariCustomizerHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3288,6 +3292,15 @@ function FieldState:draw()
   local easyChatHost = self.runtime.easyChatScriptHost
   if easyChatHost ~= nil and easyChatHost:isActive() then
     resources:drawEasyChat(assert(easyChatHost:status(), "active word editor host publishes its status"))
+  end
+  -- The script-owned area customizer child draws the same way: the
+  -- inspected child status rides the scheduler update, and the
+  -- pending cover paints before the editor is ready.
+  local safariCustomizerHost = self.runtime.safariAreaCustomizerScriptHost
+  if safariCustomizerHost ~= nil and safariCustomizerHost:isActive() then
+    resources:drawSafariAreaCustomizer(
+      assert(safariCustomizerHost:status(), "active area customizer host publishes its status")
+    )
   end
   self:_drawEntryCoverIfNeeded(width, height)
   -- The hideout alarm's own red overlay paints over the world under every

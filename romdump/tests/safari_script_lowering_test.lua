@@ -351,4 +351,22 @@ function T.compiled_entry_admits_once_and_guest_sets_refuse_before_effects()
   Assert.equal(zone:safariBalls(), 0, "a guest set counts no balls")
 end
 
+function T.area_customizer_launch_is_a_supported_blocking_task()
+  local entry = assert(ScriptCommands.byOpcode[716])
+  Assert.deepEqual(entry.widths, {}, "opcode 716 consumes no operands")
+  Assert.equal(entry.feature, "safari", "opcode 716 belongs to the safari feature")
+  Assert.equal(entry.disposition, "supported", "opcode 716 has a closed semantic lowering")
+  Assert.equal(
+    entry.classification,
+    "yield_to_task",
+    "opcode 716 blocks the foreground script on the native application"
+  )
+  local _, _, lowered = lower({
+    command(716, {}),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  Assert.equal(lowered.items[1].op, "safari_area_customizer", "716 lowers to the area customizer task node")
+  Assert.equal(lowered.items[2].op, "stop", "the customizer launch is followed by the restored field script")
+end
+
 return { tests = T }

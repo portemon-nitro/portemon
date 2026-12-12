@@ -568,6 +568,24 @@ local function compositionRuntime()
       runtime.easyChatPreparation = nil
     end
   end
+  -- The area customizer preparation binding follows the same
+  -- late-bound shape the presented field installs for the editor.
+  runtime.safariAreaCustomizerBindCalls = {}
+  runtime.safariAreaCustomizerUnbindCalls = {}
+  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
+    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
+    runtime.safariAreaCustomizerBindCalls[#runtime.safariAreaCustomizerBindCalls + 1] = acquire
+    runtime._safariAreaCustomizerPreparation = { id = #runtime.safariAreaCustomizerBindCalls, acquire = acquire }
+    return runtime._safariAreaCustomizerPreparation.id
+  end
+  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
+    runtime.safariAreaCustomizerUnbindCalls[#runtime.safariAreaCustomizerUnbindCalls + 1] = binding
+    local current = runtime._safariAreaCustomizerPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariAreaCustomizerPreparation = nil
+    end
+  end
   -- The care presentation binding follows the same late-bound shape the
   -- presented field installs for the hatch scene.
   runtime.pokemonCareBindCalls = {}

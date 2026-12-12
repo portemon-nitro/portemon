@@ -92,7 +92,10 @@ local function readDescriptorSource(romFs, descriptor)
       "safari variant names a known area type"
     )
     local areaTypeInt = areaType --[[@as integer]]
-    assert(descriptor.x >= 1 and descriptor.x <= 3 and descriptor.z >= 1 and descriptor.z <= 2, "safari variant stays inside the six inner slots")
+    assert(
+      descriptor.x >= 1 and descriptor.x <= 3 and descriptor.z >= 1 and descriptor.z <= 2,
+      "safari variant stays inside the six inner slots"
+    )
     local slot = (descriptor.z - 1) * 3 + (descriptor.x - 1)
     assert(
       descriptor.index == matrix.width * matrix.height + slot * SAFARI_AREA_TYPE_COUNT + areaTypeInt,

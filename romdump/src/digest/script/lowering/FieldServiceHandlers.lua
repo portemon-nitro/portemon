@@ -850,6 +850,13 @@ end
 
 -- ScrCmd_CountPCEmptySpace (src/scrcmd_c.c): one result pointer,
 -- answered in the same tick from the live mon owner.
+-- ScrCmd_LaunchSafariAreaCustomizer (src/overlay_03/overlay_03_scrcmds.c):
+-- the bare blocking launch of the native area-arrangement application;
+-- it carries no operands and no result.
+function FieldServiceHandlers.launchSafariAreaCustomizer()
+  return { op = "safari_area_customizer" }
+end
+
 function FieldServiceHandlers.countPCEmptySpace(ins)
   return {
     op = "pc_empty_space",

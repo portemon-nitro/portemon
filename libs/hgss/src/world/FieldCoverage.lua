@@ -209,10 +209,8 @@ local function runtimeFromDescriptor(self, descriptor, acquirePresentation)
   if self.loadCell then
     runtime = self.loadCell(descriptor)
   else
-    local cell = assert(
-      self.cacheFs:loadLua(descriptor.file),
-      "field cell descriptor is missing at " .. tostring(descriptor.file)
-    )
+    local cell =
+      assert(self.cacheFs:loadLua(descriptor.file), "field cell descriptor is missing at " .. tostring(descriptor.file))
     local collisionPath = assert(cell.collision.file, "field cell descriptor names no collision asset")
     local collision, releaseCollision = acquireCellCollision(self, { file = collisionPath })
     local terrainArtifact = assert(self.cacheFs:loadLua(cell.terrain.file), "field cell terrain is missing")
@@ -2829,11 +2827,7 @@ function FieldCoverage:doorPlacementAt(runtimeMap, fieldX, fieldZ)
   assert(type(fieldZ) == "number" and fieldZ % 1 == 0, "door fieldZ must be an integer")
   local bestCell, bestDistSq
   for _, cell in pairs(self.cells) do
-    if
-      cell.mapProps
-      and cell.origin
-      and type(cell.mapProps.nearestDoorPlacement) == "function"
-    then
+    if cell.mapProps and cell.origin and type(cell.mapProps.nearestDoorPlacement) == "function" then
       local placement, distSq = cell.mapProps:nearestDoorPlacement(fieldX, fieldZ, cell.origin.x, cell.origin.z)
       if placement ~= nil and (bestDistSq == nil or distSq < bestDistSq) then
         bestCell, bestDistSq = cell, distSq

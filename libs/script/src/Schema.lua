@@ -1362,6 +1362,11 @@ Schema.OPERATIONS = {
     },
   },
   safari_igt_update = { fields = {} },
+  -- The bare native area-arrangement application launch: it blocks the
+  -- foreground script on the editor child and returns no scalar; the
+  -- edited set and the sticky modified flag publish through the zone
+  -- owner and the event flags at normal close.
+  safari_area_customizer = { fields = {} },
   safari_linked_check = {
     fields = {
       result = { type = "writable_value", required = true },

@@ -939,6 +939,14 @@ DerivedAssetContract.easyChat = {
   schema = "hgss-easy-chat-ui-v3",
 }
 
+-- The Safari area customizer family carries the overlay-108 BG screens
+-- (both unlock variants), the twelve area pictures, the cursor sprite
+-- sequences, and the bank-429 message tokens as one on-demand scope.
+DerivedAssetContract.safariAreaCustomizer = {
+  cacheFormat = "safari-area-customizer-cache-v1",
+  schema = "g4-safari-area-customizer-v1",
+}
+
 -- The summary class carries the source-independent native summary
 -- presentation: the canonical panes, group background variants, semantic
 -- windows, background/stamp/picture visuals, lowered text, palette roles,

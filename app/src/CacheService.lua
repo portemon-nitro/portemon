@@ -39,6 +39,7 @@ local VALID_KINDS = {
   ["audio-bank"] = true,
   pokedex = true,
   ["easy-chat"] = true,
+  ["safari-area-customizer"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -293,6 +294,17 @@ local function selectorKey(selector)
     assert(selector.trainerSelector == nil, "easy chat request carries no trainer selector")
     assert(selector.ballSelector == nil, "easy chat request carries no ball selector")
     return "easy-chat"
+  elseif kind == "safari-area-customizer" then
+    assert(selector.pageId == nil, "safari area customizer request carries no page selector")
+    assert(selector.name == nil, "safari area customizer request carries no milestone selector")
+    assert(selector.mapId == nil, "safari area customizer request carries no map selector")
+    assert(selector.matrixMemberId == nil, "safari area customizer request carries no cell selector")
+    assert(selector.index == nil, "safari area customizer request carries no cell selector")
+    assert(selector.sceneKey == nil, "safari area customizer request carries no scene selector")
+    assert(selector.bankId == nil, "safari area customizer request carries no bank selector")
+    assert(selector.trainerSelector == nil, "safari area customizer request carries no trainer selector")
+    assert(selector.ballSelector == nil, "safari area customizer request carries no ball selector")
+    return "safari-area-customizer"
   elseif kind == "ending" then
     assert(selector.pageId == nil, "ending request carries no page selector")
     assert(selector.name == nil, "ending request carries no milestone selector")
@@ -536,6 +548,9 @@ function CacheService:request(epoch, selector)
   elseif selector.requestKind == "easy-chat" then
     -- The selector-free easy chat demand carries no job, source, page, or
     -- map identity: the dispatched packet names its kind and urgency only.
+  elseif selector.requestKind == "safari-area-customizer" then
+    -- The selector-free safari area customizer demand carries no job,
+    -- source, page, or map identity: kind and urgency only.
   elseif selector.requestKind == "battle-effect" then
     command.effectKey = selector.effectKey
   elseif selector.requestKind == "battle-presentation" then

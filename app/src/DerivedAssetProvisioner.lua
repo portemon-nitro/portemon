@@ -193,6 +193,16 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Safari area customizer presentation demand:
+    -- the editor lease requests presentation through this one semantic
+    -- method (dot call), never a job selector.
+    requestSafariAreaCustomizer = function(urgency)
+      local ready, failure = ask("safari-area-customizer", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestPokedex = function(urgency)
       local ready, failure = ask("pokedex", urgency)
       if ready then

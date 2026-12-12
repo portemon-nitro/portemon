@@ -965,6 +965,10 @@ function FieldScriptComposition.compose(runtime, options)
     easyChatState = assert(runtime.easyChatState, "word scripts require the saved word state"),
     easyChatRandom = assert(runtime.pokegearRandom, "word scripts require the labeled random stream"),
     easyChatScriptHost = assert(runtime.easyChatScriptHost, "word scripts require the script-owned editor host"),
+    safariAreaCustomizerScriptHost = assert(
+      runtime.safariAreaCustomizerScriptHost,
+      "safari scripts require the script-owned area customizer host"
+    ),
     battle = options.battle,
     roamers = {
       create = createNativeRoamer,

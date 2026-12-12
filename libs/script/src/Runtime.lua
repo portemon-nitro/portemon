@@ -4724,6 +4724,13 @@ do
     semanticsFor(run).writeRef(node.result, done and 1 or 0, run)
     return Runtime.OUTCOME_CONTINUE
   end
+  -- The area customizer launch blocks on its script-owned editor task;
+  -- the task publishes the committed set and flag, never a scalar.
+  function HANDLERS.safari_area_customizer(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "safariAreaCustomizerScriptHost")
+    return blockOnTask(run, "safari_area_customizer", { node = node })
+  end
   function HANDLERS.safari_igt_update(_, run)
     local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
     safari:updateIGT()

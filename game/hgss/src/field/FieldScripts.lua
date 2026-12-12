@@ -531,6 +531,7 @@ end
 ---@field sweetScent table<string, unknown>|nil the Sweet Scent host seam for the scent task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field iceBlocks table<string, unknown>|nil the ice block host seam for the push task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fishing table<string, unknown>|nil the fishing rod host seam for the fishing task (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field safari table<string, unknown>|nil the solo Safari zone owner behind the safari script services (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bicycle table<string, unknown>|nil the bike mount/dismount service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field monNaming table<string, unknown>|nil the shared field naming host behind nickname and rival naming commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field pokemonCare table<string, unknown>|nil the script-owned care child host behind the hatch application (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -571,6 +572,7 @@ end
 ---@field easyChatState table<string, unknown>? the authoritative saved word state
 ---@field easyChatRandom table<string, unknown>? the labeled random stream behind trendy learning
 ---@field easyChatScriptHost table<string, unknown>? the script-owned word editor child host
+---@field safariAreaCustomizerScriptHost table<string, unknown>? the script-owned area customizer child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
 ---@field propAnimations table<string, unknown>|nil the map-scoped one-shot prop slot owner
 ---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1144,6 +1146,7 @@ function FieldScripts.new(opts)
       sysInfo = opts.sysInfo,
       easyChatService = easyChatService,
       easyChatScriptHost = opts.easyChatScriptHost,
+      safariAreaCustomizerScriptHost = opts.safariAreaCustomizerScriptHost,
       advanceAsync = advanceAsync,
     },
     taskRegistry = liveTaskRegistry,

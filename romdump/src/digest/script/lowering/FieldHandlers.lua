@@ -2237,6 +2237,7 @@ local FieldHandlers = {
   [447] = FieldServiceHandlers.safariZoneAction,
   [507] = FieldServiceHandlers.countPCEmptySpace,
   [824] = FieldServiceHandlers.safariLinkedCheck,
+  [716] = FieldServiceHandlers.launchSafariAreaCustomizer,
   [719] = FieldServiceHandlers.getFacingSafariObject,
   [720] = FieldServiceHandlers.removeSafariObject,
   [791] = FieldServiceHandlers.checkSafariZoneChallengeCompleted,

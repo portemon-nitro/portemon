@@ -89,6 +89,7 @@ local BLOCKING_OPS = {
   follower_recall = true,
   easy_chat_edit = true,
   easy_chat_greeting = true,
+  safari_area_customizer = true,
   frontier_intro_message = true,
   trainer_house_intro_message = true,
   tutor_choose_move = true,

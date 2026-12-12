@@ -70,6 +70,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
+---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host; absent sessions route no customizer lane
 ---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -160,6 +161,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
+---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host behind editor commands
 ---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -517,6 +519,16 @@ function FieldSession.new(options)
       "field session word editor host needs its active and input operations"
     )
   end
+  if options.safariAreaCustomizerScriptHost ~= nil then
+    assert(
+      type(options.safariAreaCustomizerScriptHost) == "table"
+        and type(options.safariAreaCustomizerScriptHost.isActive) == "function"
+        and type(options.safariAreaCustomizerScriptHost.activeHandle) == "function"
+        and type(options.safariAreaCustomizerScriptHost.activeUiInput) == "function"
+        and type(options.safariAreaCustomizerScriptHost.cancelPointerCapture) == "function",
+      "field session area customizer host needs its active and input operations"
+    )
+  end
   local session = setmetatable({
     versionId = options.versionId,
     currentMap = options.currentMap,
@@ -577,6 +589,7 @@ function FieldSession.new(options)
     incomingCalls = options.incomingCalls,
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
+    safariAreaCustomizerScriptHost = options.safariAreaCustomizerScriptHost,
     pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
@@ -1348,6 +1361,9 @@ function FieldSession:admitsTrainerSight()
   if self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() then
     return false
   end
+  if self.safariAreaCustomizerScriptHost ~= nil and self.safariAreaCustomizerScriptHost:isActive() then
+    return false
+  end
   return true
 end
 
@@ -1462,6 +1478,10 @@ function FieldSession:_phoneClaimed()
   end
   local easyChatHost = self.easyChatScriptHost
   if easyChatHost ~= nil and hostModal(easyChatHost) then
+    return true
+  end
+  local safariCustomizerHost = self.safariAreaCustomizerScriptHost
+  if safariCustomizerHost ~= nil and hostModal(safariCustomizerHost) then
     return true
   end
   if isPlayerInputOwned(self.scriptScheduler) or isForegroundActive(self.scriptScheduler) then
@@ -2026,6 +2046,7 @@ end
 ---@field pc boolean
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
+---@field safariCustomizer boolean script-owned area customizer child
 ---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
@@ -2057,6 +2078,8 @@ local function snapshotModalStatus(self)
     pc = self.pcApplications:isActive(),
     pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
+    safariCustomizer = self.safariAreaCustomizerScriptHost ~= nil and self.safariAreaCustomizerScriptHost:isActive()
+      or false,
     care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
@@ -2105,6 +2128,24 @@ local function snapshotModalStatus(self)
   )
   assert(
     not (
+        status.safariCustomizer
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
+          or status.care
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
         status.care
         and (
           status.starterChoice
@@ -2116,6 +2157,7 @@ local function snapshotModalStatus(self)
           or status.pc
           or status.pokegear
           or status.easyChat
+          or status.safariCustomizer
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2154,6 +2196,9 @@ local function captureOwner(status)
   end
   if status.easyChat then
     return "easyChat"
+  end
+  if status.safariCustomizer then
+    return "safariCustomizer"
   end
   if status.care then
     return "care"
@@ -2201,6 +2246,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.naming
     or before.pokegear
     or before.easyChat
+    or before.safariCustomizer
     or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
@@ -2225,12 +2271,15 @@ local function runScriptPhase(self, inputSnapshot)
     or before.yesNo
     or before.pokegear
     or before.easyChat
+    or before.safariCustomizer
     or before.care
   then
     local uiEvents = nil
     local easyChatHost = self.easyChatScriptHost
     if before.easyChat and easyChatHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
+    elseif before.safariCustomizer and self.safariAreaCustomizerScriptHost ~= nil then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, self.safariAreaCustomizerScriptHost:activeUiInput())
     elseif before.bank then
       uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
@@ -2275,6 +2324,7 @@ local function runScriptPhase(self, inputSnapshot)
         or before.yesNo
         or before.pokegear
         or before.easyChat
+        or before.safariCustomizer
       )
     if not careOnly then
       schedulerInput.pressedDirection = nil

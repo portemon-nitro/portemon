@@ -2168,9 +2168,7 @@ function FieldMapLoader:requestLocation(idOrSymbol, fieldX, fieldZ, urgency, opt
   if type(matrix) == "table" and type(matrix.memberId) == "number" then
     local anchorX, anchorZ = math.floor(fieldX / 32), math.floor(fieldZ / 32)
     local selectedIndex = assert(self:selectedFieldCellIndex(), "field cell cache is unavailable")
-    for _, descriptor in
-      ipairs(FieldCoverage.footprintDescriptorsAt(selectedIndex, matrix.memberId, anchorX, anchorZ))
-    do
+    for _, descriptor in ipairs(FieldCoverage.footprintDescriptorsAt(selectedIndex, matrix.memberId, anchorX, anchorZ)) do
       local cellKey = descriptor.matrixMemberId .. ":" .. descriptor.index
       if not committedKeys[cellKey] then
         committedKeys[cellKey] = true

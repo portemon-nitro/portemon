@@ -1597,6 +1597,35 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateSafariAreaCustomizer(check)
+  local SafariAreaCustomizerCache = require("libs.assets.src.SafariAreaCustomizerCache")
+  return SafariAreaCustomizerCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesSafariAreaCustomizer(key)
+  assert(key == "global", "safari-area-customizer family only has the global job")
+  return sortedJobs({
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+  }), true
+end
+
+local function executeSafariAreaCustomizer(artifact, context)
+  local SafariAreaCustomizerCompiler = require("romdump.src.digest.ui.SafariAreaCustomizerCompiler")
+  local SafariAreaCustomizerCacheWriter = require("romdump.src.digest.ui.SafariAreaCustomizerCacheWriter")
+  local romFs = assert(context.romFs, "safari-area-customizer jobs require a source reader")
+  local versionId = assert(context.versionId, "safari-area-customizer jobs require a version")
+  local bundle, bundleErr = SafariAreaCustomizerCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return SafariAreaCustomizerCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validatePokedexData(check)
   local PokedexCache = require("libs.assets.src.PokedexCache")
   return PokedexCache.isDataReady(check.cacheFs, check.marker)
@@ -2250,6 +2279,15 @@ DESCRIPTORS = {
     execute = executeEasyChatPresentation,
     validate = validateEasyChat,
   },
+  -- The Safari area customizer presentation scope: the complete bounded
+  -- overlay-108 editor closure, prepared on demand behind the shared
+  -- field UI/font families its prompt and window text borrow.
+  ["safari-area-customizer"] = {
+    size = "normal",
+    dependencies = dependenciesSafariAreaCustomizer,
+    execute = executeSafariAreaCustomizer,
+    validate = validateSafariAreaCustomizer,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2524,6 +2562,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "pokedex",
   "easy-chat-data",
   "easy-chat",
+  "safari-area-customizer",
   "mart",
   "summary",
   "spawns",
