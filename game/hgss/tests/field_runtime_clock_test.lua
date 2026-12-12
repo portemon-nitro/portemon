@@ -167,7 +167,7 @@ function T.tests.one_daily_observation_samples_the_apricorn_day_and_clears_forwa
       mart = mart,
       calls = {
         advanceDays = function() end,
-        setTrigger = function() end,
+        publishSafariArrangement = function() end,
       },
       safari = {
         advanceDays = function()

@@ -1179,6 +1179,37 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
   if slotIndex == nil then
     slotIndex = draw(stream, "slot", cause) % 10 + 1
   end
+  -- Land only, the native level effect reseats the chosen slot to the
+  -- highest same-species slot on an odd check
+  -- (ApplyAbilityEffectToSlotLevel in FieldSystem_GenerateSafariEncounter);
+  -- egg leads arrive with no ability, so no egg gate is owed here.
+  if
+    context.movement == "step"
+    and safari.tileMethod ~= "surf"
+    and (leadAbility == "hustle" or leadAbility == "vital_spirit" or leadAbility == "pressure")
+    and context.lead ~= nil
+  then
+    if draw(stream, "slot_level", cause) % 2 ~= 0 then
+      local chosen = slots[slotIndex]
+      assert(type(chosen) == "table", "safari slot selection resolves its slot")
+      local chosenMax = chosen.maxLevel
+      if chosenMax == nil then
+        chosenMax = chosen.level
+      end
+      for index, candidate in ipairs(slots) do
+        assert(type(candidate) == "table", "safari reseat reads its slot records")
+        local candidateMax = candidate.maxLevel
+        if candidateMax == nil then
+          candidateMax = candidate.level
+        end
+        if candidate.species == chosen.species and type(candidateMax) == "number" and candidateMax > chosenMax then
+          slotIndex = index
+          chosenMax = candidateMax
+          chosen = candidate
+        end
+      end
+    end
+  end
   local slot = slots[slotIndex]
   assert(type(slot) == "table", "safari slot selection resolves its slot")
   local level = slot.level

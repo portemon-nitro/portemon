@@ -3515,9 +3515,9 @@ function FieldRuntime:beginSafariVisit(setId)
 end
 
 -- Ends the live safari visit through its owner and routes the
--- deferred-aging result: areas that gained encounters on exit raise
--- the new-encounter caller trigger (slot 6) the daily dispatcher
--- would have raised had the days not landed inside the visit.
+-- deferred-aging result: an eligible flush on exit publishes its
+-- changed-area list (empty when nothing moved) through the same
+-- phone-owner operation the daily dispatcher uses.
 ---@return table<string, unknown> the visit finish facts
 function FieldRuntime:finishSafariVisit()
   local zone = assert(self.safariZone, "finishing a safari visit requires its zone owner")
@@ -3533,8 +3533,8 @@ function FieldRuntime:finishSafariVisit()
     self.mapLoader:clearSafariLayout()
   end
   self._safariBallsOutQueued = false
-  if result.newPokemon == true and self.incomingCalls ~= nil then
-    self.incomingCalls:setTrigger(self:_pokegearTriggerKey(6), false)
+  if result.eligibleScan == true and self.incomingCalls ~= nil then
+    self.incomingCalls:publishSafariArrangement(result.changedAreas)
   end
   return result
 end
@@ -6704,6 +6704,26 @@ function FieldRuntime:attemptSweetScentEncounter()
     return nil
   end
   local map = session.currentMap --[[@as table<string, unknown>]]
+  -- Inside a safari visit the scent routes to the native safari
+  -- generation (FieldSystem_PerformSweetScentEncounterCheck reads the
+  -- safari system flag): the visit's area slots for the standing
+  -- tile, no swarm or radio replacement, suppression exempt.
+  if self.safariZone ~= nil and self.safariZone:isActive() then
+    local tileMethod = method == "surf" and "surf" or "grass"
+    return self:attemptFieldMoveEncounter("safari", {
+      sweetScent = true,
+      radio = "none",
+      swarm = false,
+      safari = {
+        slots = self.safariZone:encounterSlots(
+          self.safariZone:areaIndexAt(self.player.fieldX, self.player.fieldZ),
+          tileMethod == "surf" and "surf" or "land",
+          self:_encounterTimeOfDay()
+        ),
+        tileMethod = tileMethod,
+      },
+    })
+  end
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
     radio = self:_currentRadioEffect(),

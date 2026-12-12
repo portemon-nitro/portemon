@@ -586,6 +586,60 @@ function PhoneWorldContext:read(key)
     return service
   end
   if domain == "safari" then
+    if fact == "arrangement" then
+      -- The changed-area payload lives in the companion state, not in a
+      -- safari domain owner: stored type ids resolve, in stored order,
+      -- to localized names through the live runtime message provider
+      -- (BufferSafariZoneAreaName: bank 428, entry by area type id).
+      -- The read still answers after call launch consumed the trigger
+      -- bit, because the payload outlives the bit.
+      local state = self._owners.state
+      assert(
+        type(state) == "table" and type(state.readPhone) == "function",
+        "safari arrangement reads the companion state"
+      )
+      local phone = state:readPhone()
+      assert(type(phone) == "table", "safari arrangement reads the phone projection")
+      local ids = phone.safariAreas
+      assert(type(ids) == "table", "safari arrangement reads its stored area list")
+      local runtime = self._owners.runtime
+      assert(type(runtime) == "table", "safari arrangement reads the live field runtime")
+      local provider = runtime.messageProvider
+      assert(
+        type(provider) == "table"
+          and type(provider.acquireBank) == "function"
+          and type(provider.get) == "function"
+          and type(provider.format) == "function"
+          and type(provider.releaseBank) == "function",
+        "safari arrangement names resolve through the runtime message provider"
+      )
+      local bank, bankErr = provider:acquireBank(428)
+      if bank == nil then
+        local reason = type(bankErr) == "table" and bankErr.message or tostring(bankErr)
+        assert(bank ~= nil, "safari arrangement names borrow bank 428: " .. reason)
+      end
+      local names = {}
+      for index, areaId in ipairs(ids) do
+        assert(
+          type(areaId) == "number" and areaId % 1 == 0 and areaId >= 0 and areaId <= 11,
+          "safari arrangement names carry native area types"
+        )
+        local template, getErr = provider:get(428, areaId)
+        if template == nil then
+          provider:releaseBank(428)
+          local reason = type(getErr) == "table" and getErr.message or tostring(getErr)
+          assert(template ~= nil, "safari arrangement names read bank 428: " .. reason)
+        end
+        local formatted = provider:format(template, {}, {})
+        assert(
+          type(formatted) == "table" and type(formatted.text) == "string",
+          "safari arrangement names format to text"
+        )
+        names[index] = formatted.text
+      end
+      provider:releaseBank(428)
+      return { count = #ids, names = names }
+    end
     return self:_domainOwner("safari")
   end
   if domain == "bill" then

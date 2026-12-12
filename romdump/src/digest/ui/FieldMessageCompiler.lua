@@ -255,6 +255,11 @@ function FieldMessageCompiler.requiredBankIds()
   -- ScrCmd_BufferSafariZoneObjectName, so the bank carries no map
   -- header or script association.
   set[430] = true
+  -- BufferSafariZoneAreaName reads area names from bank 428 by native
+  -- area type identity (src/message_format.c), staged by the Baoba
+  -- changed-area phone call, so the bank carries no map header or
+  -- script association either.
+  set[428] = true
   local out = {}
   for bankId in pairs(set) do
     out[#out + 1] = bankId

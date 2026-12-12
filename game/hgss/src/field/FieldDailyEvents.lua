@@ -189,7 +189,7 @@ function FieldDailyEvents:_requireOwners()
   requireOperation(self._mart, "processDate", "mart service")
   requireOperation(self._random, "lc", "companion draw pair")
   requireOperation(self._safari, "advanceDays", "safari zone")
-  requireOperation(self._calls, "setTrigger", "incoming calls")
+  requireOperation(self._calls, "publishSafariArrangement", "incoming calls")
 end
 
 -- One positive elapsed day in the source's own order.
@@ -235,15 +235,17 @@ function FieldDailyEvents:applyDay(sample, days)
   local penalized = self._hasPenalty ~= nil and self._hasPenalty() == true
   self._mart:ageAprijuiceDays(days, penalized)
   -- SaveData_SafariZone_CheckAreasWithUpdatedEncounters, in the same
-  -- no-penalty gate: a real slot change raises the new-encounter caller
-  -- trigger through the existing pending-flag owner, and the aging draws
-  -- nothing, so the daily draw order is unchanged.
+  -- no-penalty gate: an eligible scan publishes its changed-area list
+  -- (empty when nothing moved) to the phone owner in one operation,
+  -- and the aging draws nothing, so the daily draw order is unchanged.
+  -- Locked, zero-day, and still-deferred passes are not eligible and
+  -- publish nothing.
   if not penalized then
     local safariZone = self._safari --[[@as { advanceDays: fun(self: table<string, unknown>, days: integer): table<string, unknown> }]]
     local safariResult = safariZone:advanceDays(days)
-    if safariResult.newPokemon == true then
-      local calls = self._calls --[[@as { setTrigger: fun(self: table<string, unknown>, key: string, accelerate: boolean) }]]
-      calls:setTrigger("gear.trigger.6", false)
+    if safariResult.eligibleScan == true then
+      local calls = self._calls --[[@as { publishSafariArrangement: fun(self: table<string, unknown>, areaIds: table<string, unknown>) }]]
+      calls:publishSafariArrangement(safariResult.changedAreas)
     end
   end
   -- PokeathlonSave_ResetDailyItemsBought, through the mart service's date

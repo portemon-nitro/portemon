@@ -1792,6 +1792,68 @@ function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
   Assert.equal(context.modifiers.swarm, true, "sweet scent stages the live swarm")
 end
 
+-- Inside a live safari visit the same scent routes to the native
+-- safari generation (the source sweet-scent check reads the safari
+-- system flag): the visit's own area slots for the standing tile,
+-- with the scent exemption kept and no ordinary replacements staged.
+function T.sweet_scent_inside_a_safari_visit_reads_the_visit_slots()
+  local seen = {}
+  local service = {
+    attempt = function(_, context, _)
+      seen[#seen + 1] = context
+      return { kind = "miss", reason = "no_opportunity" }
+    end,
+  }
+  local slotArgs = {}
+  local safariSlots = { { species = "EEVEE", level = 5, minLevel = 5, maxLevel = 5 } }
+  local runtime = fakeRuntime({
+    _encounters = service,
+    player = { fieldX = 665, fieldZ = 404 },
+    safariZone = {
+      isActive = function()
+        return true
+      end,
+      areaIndexAt = function(_, x, z)
+        return x + z
+      end,
+      encounterSlots = function(_, areaIndex, method, time)
+        slotArgs[#slotArgs + 1] = { areaIndex = areaIndex, method = method, time = time }
+        return safariSlots
+      end,
+    },
+    session = {
+      tick = 9,
+      currentMap = {
+        mapId = 357,
+        mapSectionNativeId = 77,
+        coordinateOrigin = { x = 0, z = 0 },
+        collision = {
+          containsLocal = function()
+            return true
+          end,
+          getLocal = function()
+            return { behavior = 2 }
+          end,
+        },
+        fieldData = { wildEncounterMemberId = 255 },
+      },
+    },
+  })
+  local result = runtime:attemptSweetScentEncounter()
+  Assert.equal(assert(result).kind, "miss", "the safari scent attempt reaches the encounter service")
+  local context = assert(seen[1], "sweet scent attempts over the standing tile")
+  Assert.equal(context.method, "safari", "the standing scent routes to the safari context inside a visit")
+  Assert.equal(context.modifiers.sweetScent, true, "the scent exemption rides the safari attempt")
+  Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside the visit")
+  Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside the visit")
+  Assert.equal(
+    assert(context.modifiers.safari).slots,
+    safariSlots,
+    "the attempt carries the visit area slots"
+  )
+  Assert.deepEqual(slotArgs, { { areaIndex = 1069, method = "land", time = "day" } }, "slots read for the standing area")
+end
+
 function T.committed_steps_read_inactive_repel_without_a_party()
   local runtime, _, captured = leadStepRuntime({})
   runtime:_consumeCommittedStep()

@@ -881,6 +881,20 @@ function IncomingCalls:_startForcedCall(selected)
   )
 end
 
+-- Publishes one eligible safari aging scan to the phone owner: the
+-- ordered changed-area list and its slot-six trigger move together
+-- through the companion state's atomic operation, with no cooldown
+-- acceleration and no draw spent. Only eligible scans call this;
+-- no-op, deferred, and penalized passes never reach it.
+---@param areaIds integer[] ordered distinct native area type ids
+function IncomingCalls:publishSafariArrangement(areaIds)
+  self:_checkLive()
+  assert(type(areaIds) == "table", "published safari arrangements carry their area list")
+  local replace = self._state.replaceSafariArrangement
+  assert(type(replace) == "function", "incoming calls publish safari arrangements through the companion state")
+  replace(self._state, areaIds)
+end
+
 -- Raises one pending source trigger toward the threshold without ringing:
 -- the next minute completes eligibility for the accelerated caller.
 ---@param key string

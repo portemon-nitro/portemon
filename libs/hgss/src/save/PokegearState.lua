@@ -18,8 +18,12 @@ local bit = require("bit")
 local PokegearState = {}
 PokegearState.__index = PokegearState
 
-PokegearState.SCHEMA = "hgss-pokegear-v2"
-PokegearState.STATE_VERSION = 2
+PokegearState.SCHEMA = "hgss-pokegear-v3"
+PokegearState.STATE_VERSION = 3
+
+-- The previous schema pair, accepted only by the restore migrations.
+local PREVIOUS_SCHEMA = "hgss-pokegear-v2"
+local PREVIOUS_STATE_VERSION = 2
 
 -- The ordered recent-caller journal behind SaveMisc (save_misc.c
 -- _020F677C): one caller list per random-call group, sized 4/2/2.
@@ -76,7 +80,15 @@ local PHONE_FIELDS = {
   rematches = true,
   mom = true,
   kenji = true,
+  safariAreas = true,
 }
+
+-- The native changed-area caller trigger (slot six) and the payload it
+-- announces: the ordered distinct safari area type ids whose morning
+-- encounter tables changed at the last eligible aging scan.
+local SAFARI_ARRANGEMENT_TRIGGER = "gear.trigger.6"
+local MAX_SAFARI_AREAS = 6
+local MAX_SAFARI_AREA_TYPE = 11
 
 local CALENDAR_FIELDS = {
   checkpoint = true,
@@ -691,6 +703,49 @@ local function checkKenji(kenji)
   end
 end
 
+-- Validates one changed-area payload and returns its detached copy:
+-- a dense list of distinct native area type ids, at most six. Holes,
+-- duplicates, fractional or out-of-range ids, and overlong lists fail
+-- instead of normalizing corrupt data.
+---@param value unknown
+---@return integer[] copy
+local function checkSafariAreaList(value)
+  if type(value) ~= "table" then
+    fail("pokegear safari arrangement must be a list of area types", {})
+  end
+  local list = value --[[@as table<unknown, unknown>]]
+  local count = 0
+  for key in pairs(list) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then
+      fail("pokegear safari arrangement must be a dense list", {})
+    end
+    count = count + 1
+  end
+  if count ~= #list then
+    fail("pokegear safari arrangement must be a dense list", {})
+  end
+  if count > MAX_SAFARI_AREAS then
+    fail("pokegear safari arrangement names at most six areas", {})
+  end
+  local copy = {}
+  local seen = {}
+  for index = 1, count do
+    local areaType = list[index]
+    if
+      type(areaType) ~= "number"
+      or areaType % 1 ~= 0
+      or areaType < 0
+      or areaType > MAX_SAFARI_AREA_TYPE
+      or seen[areaType] == true
+    then
+      fail("pokegear safari arrangement carries distinct area types", {})
+    end
+    seen[areaType] = true
+    copy[index] = areaType
+  end
+  return copy
+end
+
 ---@param phone unknown
 ---@param contactOrder string[]
 ---@param contacts table<string, boolean>
@@ -708,6 +763,10 @@ local function checkPhone(phone, contactOrder, contacts)
   checkPhoneJournals(phone, contacts)
   phone.mom = checkMom(phone.mom)
   checkKenji(phone.kenji)
+  phone.safariAreas = checkSafariAreaList(phone.safariAreas)
+  if phone.triggers[SAFARI_ARRANGEMENT_TRIGGER] == true and #phone.safariAreas == 0 then
+    fail("pokegear safari arrangement trigger requires its payload", {})
+  end
 end
 
 ---@param calendar unknown
@@ -869,6 +928,7 @@ local function defaults(seed)
       rematches = {},
       mom = { balance = 0, purchases = {}, gifts = {} },
       kenji = { calls = 0, waitDays = 0, active = false },
+      safariAreas = {},
     },
     calendar = defaultCalendar(seed),
     random = PokegearState.freshRandom(seed),
@@ -928,7 +988,7 @@ end
 -- Migrates a version-one bucket in place: the flat caller set
 -- distributes into per-chunk caller lists by catalog random-call
 -- group in stable key order with ungrouped callers reading as group
--- zero, truncating overfull chunks. New saves always write version
+-- zero, truncating overfull chunks. The migration lands on version
 -- two; only restore accepts version one, and anything else keeps the
 -- strict version failure below.
 ---@param data table<string, unknown> detached persisted bucket
@@ -973,6 +1033,29 @@ local function migrateHistoryV1(data, refs)
     end
   end
   data.phone.history = chunks
+  -- The version-one migration lands explicitly on version two; the
+  -- version-two migration below carries it to the current schema.
+  data.schema = PREVIOUS_SCHEMA
+  data.stateVersion = PREVIOUS_STATE_VERSION
+end
+
+-- Migrates a version-two bucket in place: the changed-area payload
+-- did not exist yet, so the record gains an empty list and its stale
+-- slot-six bit (a notification with no recoverable areas) clears;
+-- every other field survives untouched.
+---@param data table<string, unknown> detached persisted bucket
+local function migrateSafariArrangementV2(data)
+  if data.schema ~= PREVIOUS_SCHEMA or data.stateVersion ~= PREVIOUS_STATE_VERSION then
+    return
+  end
+  if type(data.phone) == "table" then
+    local phone = data.phone --[[@as table<string, unknown>]]
+    phone.safariAreas = {}
+    if type(phone.triggers) == "table" then
+      local triggers = phone.triggers --[[@as table<string, unknown>]]
+      triggers[SAFARI_ARRANGEMENT_TRIGGER] = nil
+    end
+  end
   data.schema = PokegearState.SCHEMA
   data.stateVersion = PokegearState.STATE_VERSION
 end
@@ -995,6 +1078,7 @@ function PokegearState.restore(bucket, refs)
   local data = detach(bucket)
   assert(type(data) == "table", "restoration validates a detached copy")
   migrateHistoryV1(data, refs --[[@as table<string, unknown>]])
+  migrateSafariArrangementV2(data)
   checkRestorable(data, contacts, locations)
   return build(data, contacts, locations)
 end
@@ -1026,6 +1110,7 @@ function PokegearState:readPhone()
     rematches = detach(phone.rematches),
     mom = detach(phone.mom),
     kenji = detach(phone.kenji),
+    safariAreas = detach(phone.safariAreas),
   }
 end
 
@@ -1382,6 +1467,15 @@ local function applySetTrigger(data, key, active)
   local phone = data.phone
   assert(type(phone) == "table" and type(phone.triggers) == "table", "trigger writes edit the trigger set")
   if active then
+    -- The changed-area trigger announces the stored area list: raising
+    -- it without a payload would write a record restore refuses, so
+    -- the generic switch never creates it (publication owns the pair).
+    if key == SAFARI_ARRANGEMENT_TRIGGER then
+      local areas = phone.safariAreas
+      if type(areas) ~= "table" or #areas == 0 then
+        fail("pokegear safari arrangement trigger requires its payload", { key = key })
+      end
+    end
     if phone.triggers[key] == true then
       return false
     end
@@ -1591,6 +1685,44 @@ end
 ---@return table<string, unknown>
 function PokegearState:setTrigger(key, active)
   return self:_commit(applySetTrigger(self._data, key, active))
+end
+
+-- Atomically replaces the changed-area payload and its trigger: a
+-- nonempty list raises the slot-six trigger and an empty list clears
+-- it, in the same single revision. Republishing the identical state
+-- changes nothing. Validation refuses before anything moves, and the
+-- generic trigger switch never deletes the payload (call launch
+-- clears only the bit).
+---@param areaIds integer[] ordered distinct native area type ids
+---@return table<string, unknown>
+function PokegearState:replaceSafariArrangement(areaIds)
+  local copy = checkSafariAreaList(areaIds)
+  assert(type(self._data) == "table" and type(self._data.phone) == "table", "arrangement writes read phone state")
+  local phone = self._data.phone --[[@as table<string, unknown>]]
+  local triggers = phone.triggers --[[@as table<string, unknown>]]
+  assert(type(triggers) == "table", "arrangement writes edit the trigger set")
+  local current = phone.safariAreas
+  assert(type(current) == "table", "arrangement writes read the stored payload")
+  local identical = #current == #copy
+  if identical then
+    for index = 1, #copy do
+      if current[index] ~= copy[index] then
+        identical = false
+      end
+    end
+  end
+  local wantTrigger = #copy > 0
+  local hasTrigger = triggers[SAFARI_ARRANGEMENT_TRIGGER] == true
+  if identical and wantTrigger == hasTrigger then
+    return detach(self._data)
+  end
+  phone.safariAreas = copy
+  if wantTrigger then
+    triggers[SAFARI_ARRANGEMENT_TRIGGER] = true
+  else
+    triggers[SAFARI_ARRANGEMENT_TRIGGER] = nil
+  end
+  return self:_commit(true)
 end
 
 -- Replaces the called-contact journal with a validated set. Recording an

@@ -20,7 +20,6 @@ local AREA_CELLS = 32
 local METHODS = { land = true, surf = true, oldRod = true, goodRod = true, superRod = true }
 local TIMES = { morning = true, day = true, night = true }
 local METHOD_ORDER = { "land", "surf", "oldRod", "goodRod", "superRod" }
-local TIME_ORDER = { "morning", "day", "night" }
 
 -- Per-object-type level boost steps over the area level (age divided by
 -- ten), in source order: the first step the area level still falls below
@@ -367,6 +366,26 @@ function SafariZone:_slotsForArea(set, area, method, time)
     return nil
   end
   assert(type(source) == "table")
+  -- The native loader publishes its fallback row for every water
+  -- method when the surf table carries no bonus slots at all
+  -- ((SafariZoneAreaSet_LoadAreaEncounters): the surf bonus count
+  -- gates the whole arc load), ignoring the compiled base tables.
+  -- Land keeps the compiled table; a missing bonus record carries no
+  -- count and keeps the compiled behaviour.
+  local compiledBonus = compiled.bonus
+  if
+    method ~= "land"
+    and type(compiledBonus) == "table"
+    and type(compiledBonus.surf) == "table"
+    and type(compiledBonus.surf.morning) == "table"
+    and #compiledBonus.surf.morning == 0
+  then
+    local fallback = {}
+    for index = 1, 10 do
+      fallback[index] = { species = "MAGIKARP", level = 5, minLevel = 5, maxLevel = 5 }
+    end
+    return fallback
+  end
   local result = {}
   for index, slot in ipairs(source) do
     if type(slot) ~= "table" then
@@ -383,7 +402,30 @@ function SafariZone:_slotsForArea(set, area, method, time)
       fail("SAFARI_ZONE_INVALID", "safari encounter slots carry a species and level", { areaType = areaType })
     end
     local fixed = level --[[@as integer]]
-    result[index] = { species = species, level = fixed, minLevel = fixed, maxLevel = fixed }
+    local minLevel = record.minLevel
+    if minLevel == nil then
+      minLevel = fixed
+    end
+    local maxLevel = record.maxLevel
+    if maxLevel == nil then
+      maxLevel = fixed
+    end
+    if
+      not isInteger(minLevel)
+      or minLevel < 0
+      or minLevel > 255
+      or not isInteger(maxLevel)
+      or maxLevel < 0
+      or maxLevel > 255
+    then
+      fail("SAFARI_ZONE_INVALID", "safari encounter slots carry bounded levels", { areaType = areaType })
+    end
+    result[index] = {
+      species = species,
+      level = fixed,
+      minLevel = minLevel --[[@as integer]],
+      maxLevel = maxLevel --[[@as integer]],
+    }
   end
   -- Summed object levels by native object type for this area.
   local ages = set.ages --[[@as table<integer, integer>]]
@@ -445,8 +487,31 @@ function SafariZone:_slotsForArea(set, area, method, time)
               fail("SAFARI_ZONE_INVALID", "safari bonus slots carry a species and level", {})
             end
             local fixed = level --[[@as integer]]
+            local bonusMin = record.minLevel
+            if bonusMin == nil then
+              bonusMin = fixed
+            end
+            local bonusMax = record.maxLevel
+            if bonusMax == nil then
+              bonusMax = fixed
+            end
+            if
+              not isInteger(bonusMin)
+              or bonusMin < 0
+              or bonusMin > 255
+              or not isInteger(bonusMax)
+              or bonusMax < 0
+              or bonusMax > 255
+            then
+              fail("SAFARI_ZONE_INVALID", "safari bonus slots carry bounded levels", {})
+            end
             placed = placed + 1
-            result[placed] = { species = species, level = fixed, minLevel = fixed, maxLevel = fixed }
+            result[placed] = {
+              species = species,
+              level = fixed,
+              minLevel = bonusMin --[[@as integer]],
+              maxLevel = bonusMax --[[@as integer]],
+            }
           end
         end
       end
@@ -488,22 +553,24 @@ function SafariZone:encounterSlots(areaIndex, method, time)
   return slots
 end
 
+-- The changed-area comparator reads the morning encounter records
+-- only (ordered species and both level bounds, every method), exactly
+-- like SaveData_SafariZone_CheckAreasWithUpdatedEncounters; day and
+-- night movements seat gameplay slots without raising the call.
 ---@param set table<string, unknown>
 ---@param area table<string, unknown>
 ---@return string?
-local function slotsSignature(self, set, area)
+local function morningSignature(self, set, area)
   local parts = {}
   local any = false
   for _, method in ipairs(METHOD_ORDER) do
-    for _, time in ipairs(TIME_ORDER) do
-      local slots = self:_slotsForArea(set, area, method, time)
-      if slots ~= nil then
-        any = true
-        for _, slot in ipairs(slots) do
-          parts[#parts + 1] = tostring(slot.species) .. ":" .. tostring(slot.level)
-        end
-        parts[#parts + 1] = "|"
+    local slots = self:_slotsForArea(set, area, method, "morning")
+    if slots ~= nil then
+      any = true
+      for _, slot in ipairs(slots) do
+        parts[#parts + 1] = tostring(slot.species) .. ":" .. tostring(slot.minLevel) .. ":" .. tostring(slot.maxLevel)
       end
+      parts[#parts + 1] = "|"
     end
   end
   if not any then
@@ -530,7 +597,7 @@ function SafariZone:_applyAging(days)
     if seen[areaType] ~= true then
       seen[areaType] = true
       order[#order + 1] = areaType
-      before[areaType] = slotsSignature(self, personal, area)
+      before[areaType] = morningSignature(self, personal, area)
     end
   end
   local ages = personal.ages --[[@as table<integer, integer>]]
@@ -546,11 +613,11 @@ function SafariZone:_applyAging(days)
         already = true
       end
     end
-    if not already and slotsSignature(self, personal, area) ~= before[areaType] then
+    if not already and morningSignature(self, personal, area) ~= before[areaType] then
       changed[#changed + 1] = areaType
     end
   end
-  return { changedAreas = changed, newPokemon = #changed > 0 }
+  return { eligibleScan = true, changedAreas = changed, newPokemon = #changed > 0 }
 end
 
 -- Advances area ages by whole eligible days. Before the object unlock the
@@ -565,12 +632,17 @@ function SafariZone:advanceDays(days)
   local saved = self._saved
   assert(type(saved) == "table")
   if saved.unlockLevel == 0 or days == 0 then
-    return { changedAreas = {}, newPokemon = false, deferredDays = saved.deferredDays }
+    return { eligibleScan = false, changedAreas = {}, newPokemon = false, deferredDays = saved.deferredDays }
   end
   if self._active then
+    -- The native deferred counter is the u8 zone level passed to
+    -- SafariZone_SetLevel(zoneLevel + daysElapsed): it truncates at
+    -- byte width instead of saturating like the per-area ages.
     local deferred = saved.deferredDays --[[@as integer]]
-    saved.deferredDays = math.min(MAX_AGE, deferred + days)
-    return { changedAreas = {}, newPokemon = false, deferredDays = saved.deferredDays }
+    saved.deferredDays = (
+      deferred + days --[[@as integer]]
+    ) % 256
+    return { eligibleScan = false, changedAreas = {}, newPokemon = false, deferredDays = saved.deferredDays }
   end
   local result = self:_applyAging(days --[[@as integer]])
   result.deferredDays = saved.deferredDays
@@ -595,7 +667,7 @@ function SafariZone:finish()
   self._active = false
   self._visitId = nil
   self._consumed = {}
-  local result = { changedAreas = {}, newPokemon = false }
+  local result = { eligibleScan = false, changedAreas = {}, newPokemon = false }
   if deferred > 0 and saved.unlockLevel ~= 0 then
     result = self:_applyAging(deferred)
   end

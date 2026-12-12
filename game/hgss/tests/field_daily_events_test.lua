@@ -128,10 +128,14 @@ local function harness(options)
   -- PhoneCallPersistentState_BlackBeltKenji_UpdateWaitDays: a covering wait only
   -- decrements, and an overdue one takes the source reroll draw.
   local calls = { advanced = {}, waitDays = options.waitDays or 0 }
-  calls.triggers = {}
-  function calls:setTrigger(key, accelerate)
+  calls.publications = {}
+  function calls:publishSafariArrangement(areaIds)
     order[#order + 1] = "safari-trigger"
-    self.triggers[#self.triggers + 1] = { key = key, accelerate = accelerate }
+    local copy = {}
+    for index, areaId in ipairs(areaIds) do
+      copy[index] = areaId
+    end
+    self.publications[#self.publications + 1] = copy
   end
   function calls:advanceDays(days)
     order[#order + 1] = "kenji"
@@ -476,7 +480,7 @@ function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
   local safari = {
     advanceDays = function(_, days)
       aged[#aged + 1] = days
-      return { changedAreas = { 0 }, newPokemon = true }
+      return { eligibleScan = true, changedAreas = { 0 }, newPokemon = true }
     end,
   }
   local rig = harness({
@@ -486,11 +490,7 @@ function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
   })
   applyDay(rig, 1)
   Assert.deepEqual(aged, { 1 }, "one elapsed day ages the safari areas once")
-  Assert.deepEqual(
-    rig.calls.triggers,
-    { { key = "gear.trigger.6", accelerate = false } },
-    "a real encounter change raises the new-encounter caller trigger"
-  )
+  Assert.deepEqual(rig.calls.publications, { { 0 } }, "a real encounter change publishes its changed-area list")
   Assert.deepEqual(
     rig.draws,
     { "daily-var4041", "daily-password-set" },
@@ -517,7 +517,7 @@ function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
   local quietSafari = {
     advanceDays = function(_, days)
       quietAged[#quietAged + 1] = days
-      return { changedAreas = {}, newPokemon = false }
+      return { eligibleScan = true, changedAreas = {}, newPokemon = false }
     end,
   }
   local quietRig = harness({
@@ -526,14 +526,18 @@ function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
     random = { values = { 4, 33 }, index = 0 },
   })
   applyDay(quietRig, 1)
-  Assert.deepEqual(quietRig.calls.triggers, {}, "an unchanged slot table raises no caller trigger")
+  Assert.deepEqual(
+    quietRig.calls.publications,
+    { {} },
+    "an unchanged eligible scan publishes the empty list, clearing any stale payload"
+  )
   Assert.deepEqual(quietAged, { 1 }, "unchanged areas still age")
 
   local penalizedAged = {}
   local penalizedSafari = {
     advanceDays = function(_, days)
       penalizedAged[#penalizedAged + 1] = days
-      return { changedAreas = { 0 }, newPokemon = true }
+      return { eligibleScan = true, changedAreas = { 0 }, newPokemon = true }
     end,
   }
   local penalizedRig = harness({
@@ -546,7 +550,7 @@ function T.tests.safari_aging_runs_in_daily_order_only_without_penalty()
   })
   applyDay(penalizedRig, 1)
   Assert.deepEqual(penalizedAged, {}, "a penalized clock ages no safari areas")
-  Assert.deepEqual(penalizedRig.calls.triggers, {}, "a penalized day raises no caller trigger")
+  Assert.deepEqual(penalizedRig.calls.publications, {}, "a penalized day publishes no arrangement")
 end
 
 return { tests = T.tests }

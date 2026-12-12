@@ -353,7 +353,7 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.equal(valid.pokedex.schema, "hgss-pokedex-v2", "every save captures the dex bucket")
   Assert.equal(valid.gameStats.schema, GameStatsSave.SCHEMA, "every save captures the stats bucket")
   Assert.equal(valid.daycare.schema, "hgss-daycare-v1", "every save captures the Day Care bucket")
-  Assert.equal(valid.pokegear.schema, "hgss-pokegear-v2", "every save captures the companion bucket")
+  Assert.equal(valid.pokegear.schema, "hgss-pokegear-v3", "every save captures the companion bucket")
   Assert.equal(valid.easyChat.schema, "hgss-easy-chat-v1", "every save captures the word bucket")
   Assert.equal(scriptCaptureCalls, 1)
   valid.easyChat.greetings = 0

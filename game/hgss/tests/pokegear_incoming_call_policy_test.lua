@@ -1216,4 +1216,31 @@ function T.tests.random_picks_follow_the_saved_phonebook_order()
   reordered.calls:dispose()
 end
 
+-- Publishing the changed-area payload raises trigger six through the
+-- same owner operation, and the launch boundary that clears the
+-- trigger flag when the call is taken leaves the payload itself
+-- stored for the dialogue that follows.
+function T.tests.publishing_the_safari_arrangement_survives_trigger_consumption()
+  local contacts =
+    { { key = TRAINER_KEY, name = "JACE", sortWeight = 20, family = "trainer", entryType = 0, randomCallGroup = 0 } }
+  local triggers = { { key = "gear.trigger.6", contact = TRAINER_KEY, forcePickUp = false, slot = 6 } }
+  local rig = freshRig(4242, contacts, triggers, {})
+  rig.calls:publishSafariArrangement({ 5, 2 })
+  Assert.deepEqual(rig.state:readPhone().safariAreas, { 5, 2 }, "the publication stores the changed areas")
+  Assert.equal(rig.state:readPhone().triggers["gear.trigger.6"], true, "the publication raises trigger six")
+
+  driveEligible(rig.calls)
+  rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.notNil(rig.calls:notification(), "the published trigger rings")
+  local request = rig.calls:takePendingCall()
+  assert(type(request) == "table", "the launch consumes the ringing caller")
+  Assert.isNil(rig.state:readPhone().triggers["gear.trigger.6"], "the launch clears the trigger flag")
+  Assert.deepEqual(
+    rig.state:readPhone().safariAreas,
+    { 5, 2 },
+    "the launch leaves the payload stored for the dialogue"
+  )
+  rig.calls:dispose()
+end
+
 return T

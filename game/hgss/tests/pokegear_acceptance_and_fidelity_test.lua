@@ -140,7 +140,7 @@ function T.tests.restore_migrates_v1_flat_history_into_chunks()
     { "custom.g0a", "custom.g0b", "custom.plain" },
     "group-zero and ungrouped callers land in chunk zero in stable order"
   )
-  Assert.equal(restored:capture().stateVersion, 2, "the migrated save reports version two")
+  Assert.equal(restored:capture().stateVersion, 3, "the migrated save chains to the current version")
 end
 
 -- The Kenji errand wait and activity commit exactly once with revision

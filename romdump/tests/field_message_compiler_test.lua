@@ -92,6 +92,10 @@ local function sourceReferenceBankIds()
   -- The field's type-name buffer reads this bank by native type identity;
   -- see FieldMessageCompiler's required bank set.
   ids[735] = true
+  -- BufferSafariZoneAreaName reads area names from this bank by native
+  -- area type identity; see FieldMessageCompiler's required bank set.
+  ids[428] = true
+  ids[430] = true
   -- Native trainer field speech resolves through the trainer message pair
   -- table, which names its message in this bank; see FieldMessageCompiler's
   -- required bank set.
