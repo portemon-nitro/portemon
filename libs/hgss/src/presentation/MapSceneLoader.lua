@@ -103,6 +103,7 @@ local WAIT = {}
 ---@field acquireSource (fun(reference: unknown): table<string, unknown>)?
 ---@field meshGroup table<string, unknown>? live physical-coverage mesh group forwarded to the pool; nil keeps isolated scene-owned meshes
 ---@field extraModelDescriptors table<string, table<string, unknown>>? runtime model descriptors keyed by model key (saved-object props), realized at build so live lane replacement never waits on the preparation queue
+---@field safariModelDescriptors table<string, table<string, unknown>>? immutable complete saved-object descriptor catalog keyed by model key; new lane models resolve here even when they were not placed (and so not realized) at build, never through the ordinary per-key map descriptor path
 ---@field safariProps { modelKey: string, transform: number[] }[]? initial saved-object placements for the runtime prop lane
 
 ---@class MapSceneLoader.BuildTask
@@ -513,7 +514,9 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     local cached = descriptorCache[modelKey]
     if not cached then
       local extra = opts.extraModelDescriptors
-      local desc = extra and extra[modelKey]
+      local catalog = opts.safariModelDescriptors
+      local desc = (extra and extra[modelKey])
+        or (catalog and catalog[modelKey])
         or assert(cacheFs:loadLua(MapAssetCache.modelPath(modelKey)), "missing model " .. modelKey)
       ---@cast desc MapSceneLoader.ModelDescriptor
       checkpoint()
@@ -801,18 +804,17 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   -- ---- saved-object (runtime) prop lane ----
   --
   -- Placed-object props are runtime-owned placements over the same
-  -- compiled model descriptors the preview uses. Every model the
-  -- lane may ever instance is realized at build (enrollment below),
-  -- so replacing the lane after load only assembles instances and
-  -- draw records from held pool resources -- never a worker wait or
-  -- a GPU upload on a field tick. Static placements ride the lane
-  -- as baked draw items; dynamic placements own one ModelInstance
-  -- each, advanced and re-evaluated by updateAnimated like the
-  -- building instances. The combined list publishes into
-  -- runtime.safariPropDraws in place, and coverage consumes it as a
-  -- dynamic lane, so placement and removal reconcile by membership
-  -- on the next tick (and immediately, under cover, when the
-  -- coverage refreshes).
+  -- compiled model descriptors the preview uses. Models placed at
+  -- build are realized inside the staged build (enrollment below);
+  -- a later candidate naming a model this cell never placed enrolls
+  -- it inside candidate preparation (liveDescriptorFor), before any
+  -- adoption. Static placements ride the lane as baked draw items;
+  -- dynamic placements own one ModelInstance each, advanced and
+  -- re-evaluated by updateAnimated like the building instances. The
+  -- combined list publishes into runtime.safariPropDraws in place,
+  -- and coverage consumes it as a dynamic lane, so placement and
+  -- removal reconcile by membership on the next tick (and
+  -- immediately, under cover, when the coverage refreshes).
   local safariInstances = {}
   local safariInstanceKeys = {}
   local safariStaticItems = {}
@@ -842,13 +844,184 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     end
   end
 
-  -- The already-realized descriptor entry for one lane model. A miss
-  -- is a programming/data failure: enrollment realized every lane
-  -- model at build, so live replacement never acquires.
+  -- The immutable saved-object catalog descriptor for one lane
+  -- model: the complete catalog the loader handed this cell wins,
+  -- then the build extras. A safari-enrolled cell (a catalog was
+  -- supplied) never falls back to the ordinary per-key map
+  -- descriptor path: safari descriptors live only in the manifest
+  -- catalog, so asking the map cache for one could never succeed.
+  ---@param modelKey string
+  ---@return table<string, unknown>?
+  local function safariCatalogDescriptor(modelKey)
+    local catalog = opts.safariModelDescriptors
+    if catalog ~= nil then
+      return catalog[modelKey]
+    end
+    local extra = opts.extraModelDescriptors
+    return extra and extra[modelKey] or nil
+  end
+
+  -- Enrolls one lane model on the live (non-staged) path: descriptor
+  -- from the saved-object catalog, meshes and textures through the
+  -- pool's blocking acquisitions. Only called from candidate
+  -- preparation, where a failure aborts the candidate before
+  -- adoption; already-enrolled models never re-enter here. The
+  -- cooperative publication path enrolls through
+  -- tryEnrollSafariModel first, so this blocking form is only the
+  -- direct-call fallback.
+  local function liveDescriptorFor(modelKey)
+    local cached = descriptorCache[modelKey]
+    if cached ~= nil then
+      return cached
+    end
+    local desc = safariCatalogDescriptor(modelKey)
+    if desc == nil and opts.safariModelDescriptors ~= nil then
+      error("safari object model is missing from the catalog: " .. modelKey, 0)
+    end
+    desc = desc or assert(cacheFs:loadLua(MapAssetCache.modelPath(modelKey)), "missing model " .. modelKey)
+    local function liveImage(path, wrapX, wrapY)
+      return pool:sharedImage(path, wrapX, wrapY)
+    end
+    local mats = materialsById(desc.materials, liveImage, function() end)
+    local wrapByMaterial = SceneDescriptor.wrapByMaterial(desc.materials)
+    local batches
+    if desc.kind == "static" then
+      batches = desc.batches
+    elseif desc.kind == "nitro-dynamic" then
+      batches = desc.dynamic.batches
+    else
+      Errors.raise(
+        FieldErrors.MAP_SCENE_UNKNOWN_MODEL_KIND,
+        "model descriptor " .. modelKey .. " has unknown kind " .. tostring(desc.kind),
+        { modelKey = modelKey, kind = desc.kind }
+      )
+    end
+    local meshBounds = {}
+    for _, batch in ipairs(assert(batches)) do
+      local entry = meshEntries[batch.geometry]
+      if entry == nil then
+        entry = pool:meshFor(batch.geometry)
+        meshEntries[batch.geometry] = entry
+      end
+      meshBounds[#meshBounds + 1] = entry.bounds
+    end
+    cached = {
+      descriptor = desc,
+      materials = mats,
+      wrapByMaterial = wrapByMaterial,
+      bounds = SceneDescriptor.bounds(meshBounds),
+    }
+    descriptorCache[modelKey] = cached
+    return cached
+  end
+
+  -- The descriptor entry for one lane model: build-enrolled during
+  -- the staged build, live-enrolled by candidate preparation after
+  -- load (a preparation failure, never a half-published lane).
   local function enrolledDescriptor(modelKey)
-    local entry = descriptorCache[modelKey]
-    assert(entry ~= nil, "safari prop model was not realized at scene build: " .. modelKey)
-    return entry
+    return descriptorCache[modelKey] or liveDescriptorFor(modelKey)
+  end
+
+  -- Cooperative enrollment of one catalog model for a pending
+  -- publication: textures and meshes poll through the pool's
+  -- nonblocking try* acquisitions, so readiness advances one call
+  -- per caller tick and nothing waits inside the field update.
+  -- The first poll snapshots the pool and the scene-local mesh
+  -- table; retiring the enrollment rolls both back exactly, while
+  -- committing it (a published placement) simply drops the
+  -- snapshot. Only catalog models enroll here -- a key absent from
+  -- the catalog is a loud failure, never an ordinary-path lookup.
+  local safariEnrollOrder = {}
+  local safariEnrollAttempts = {} ---@type table<string, { snap: table<string, unknown>, meshes: string[] }>
+
+  ---@param modelKey string
+  ---@return boolean ready true once the model is fully resident
+  local function tryEnrollSafariModel(modelKey)
+    if descriptorCache[modelKey] ~= nil then
+      return true
+    end
+    local desc =
+      assert(safariCatalogDescriptor(modelKey), "safari object model is missing from the catalog: " .. modelKey)
+    local attempt = safariEnrollAttempts[modelKey]
+    if attempt == nil then
+      attempt = { snap = pool:checkpoint(), meshes = {} }
+      safariEnrollAttempts[modelKey] = attempt
+      safariEnrollOrder[#safariEnrollOrder + 1] = modelKey
+    end
+    for _, record in pairs(SceneDescriptor.materials(desc.materials)) do
+      local wrap = SceneDescriptor.wrap(record)
+      if record.texture ~= nil and pool:trySharedImage(record.texture, wrap.x, wrap.y) == nil then
+        return false
+      end
+      for _, variant in ipairs(record.variants or {}) do
+        if pool:trySharedImage(variant.texture, wrap.x, wrap.y) == nil then
+          return false
+        end
+      end
+    end
+    local batches
+    if desc.kind == "static" then
+      batches = desc.batches
+    elseif desc.kind == "nitro-dynamic" then
+      batches = desc.dynamic.batches
+    else
+      Errors.raise(
+        FieldErrors.MAP_SCENE_UNKNOWN_MODEL_KIND,
+        "model descriptor " .. modelKey .. " has unknown kind " .. tostring(desc.kind),
+        { modelKey = modelKey, kind = desc.kind }
+      )
+    end
+    local meshBounds = {}
+    for _, batch in ipairs(assert(batches)) do
+      local entry = meshEntries[batch.geometry]
+      if entry == nil then
+        entry = pool:tryMeshFor(batch.geometry)
+        if entry == nil then
+          return false
+        end
+        meshEntries[batch.geometry] = entry
+        attempt.meshes[#attempt.meshes + 1] = batch.geometry
+      end
+      meshBounds[#meshBounds + 1] = entry.bounds
+    end
+    local mats = materialsById(desc.materials, function(path, wrapX, wrapY)
+      return pool:sharedImage(path, wrapX, wrapY)
+    end, function() end)
+    descriptorCache[modelKey] = {
+      descriptor = desc,
+      materials = mats,
+      wrapByMaterial = SceneDescriptor.wrapByMaterial(desc.materials),
+      bounds = SceneDescriptor.bounds(meshBounds),
+    }
+    return true
+  end
+
+  -- Retires every uncommitted enrollment newest-first: pool
+  -- resources roll back to each attempt's snapshot and the
+  -- scene-local descriptor/mesh/resource records the attempt added
+  -- are evicted, leaving the committed lane's resources whole.
+  local function retireSafariEnrollments()
+    for index = #safariEnrollOrder, 1, -1 do
+      local modelKey = safariEnrollOrder[index]
+      local attempt = safariEnrollAttempts[modelKey]
+      if attempt ~= nil then
+        pool:rollbackTo(attempt.snap)
+        descriptorCache[modelKey] = nil
+        safariResourceCache[modelKey] = nil
+        for _, geometry in ipairs(attempt.meshes) do
+          meshEntries[geometry] = nil
+        end
+        safariEnrollAttempts[modelKey] = nil
+      end
+    end
+    safariEnrollOrder = {}
+  end
+
+  -- Commits every enrollment: the published lane owns its models
+  -- now, so their snapshots simply lapse.
+  local function commitSafariEnrollments()
+    safariEnrollAttempts = {}
+    safariEnrollOrder = {}
   end
 
   local function safariResourceFor(modelKey, entry)
@@ -1102,40 +1275,164 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     runtime.membershipRevision = runtime.membershipRevision + 1
     runtime.renderRevision = runtime.renderRevision + 1
   end
-  -- Replaces the saved-object prop lane atomically: every new
-  -- instance and draw record assembles from build-realized pool
-  -- resources before the old lane is retired, so a failure keeps
-  -- the prior generation whole. An identical lane publishes no new
-  -- revision; an ordered change advances both scene revisions so
-  -- coverage reconciles membership under its existing cover.
-  function runtime:replaceSafariProps(placements)
+  -- Prepares a replacement lane without touching the committed
+  -- one: every candidate instance assembles and every fallible
+  -- pose/draw evaluation runs here, against candidate-owned lists.
+  -- The returned adopt closure only swaps table contents and bumps
+  -- revisions -- it cannot fail -- so a failed preparation (unknown
+  -- or unenrollable model, a faulty draw evaluation, a later cell
+  -- in the coverage transaction) leaves the prior generation's
+  -- instances, draw identities, and revisions exactly as they were.
+  -- An identical lane prepares to a no-op adoption and publishes no
+  -- new revision; an ordered change advances both scene revisions
+  -- so coverage reconciles membership under its existing cover.
+  local function adoptNothing() end
+
+  -- Ownership snapshot of everything a lane preparation may
+  -- enroll: pool acquisitions roll back and scene-local
+  -- descriptor/mesh/resource records added during preparation are
+  -- evicted, so a discarded candidate (preparation failure, or a
+  -- later cell refusing the coverage transaction) releases its
+  -- interests instead of stranding them in the live pool. The
+  -- snapshot predates nothing committed: enrollments the async
+  -- publication path already made sit inside it and survive a
+  -- candidate retirement (their own retire lives on the runtime).
+  local function snapshotSafariEnrollment()
+    local function keySet(map)
+      local keys = {}
+      for key in pairs(map) do
+        keys[key] = true
+      end
+      return keys
+    end
+    return {
+      poolSnap = pool:checkpoint(),
+      descriptors = keySet(descriptorCache),
+      meshes = keySet(meshEntries),
+      resources = keySet(safariResourceCache),
+    }
+  end
+
+  ---@param snap table<string, unknown>
+  local function restoreSafariEnrollment(snap)
+    pool:rollbackTo(snap.poolSnap)
+    local function evictAdded(map, known)
+      for key in pairs(map) do
+        if not known[key] then
+          map[key] = nil
+        end
+      end
+    end
+    evictAdded(descriptorCache, snap.descriptors)
+    evictAdded(meshEntries, snap.meshes)
+    evictAdded(safariResourceCache, snap.resources)
+  end
+
+  function runtime:prepareSafariProps(placements)
     assert(type(placements) == "table", "safari prop placements are required")
     local signature = safariSignature(placements)
     if signature == safariLaneSignature then
-      return
+      return { adopt = adoptNothing, retire = adoptNothing }
     end
+    local enrollmentSnap = snapshotSafariEnrollment()
     local nextInstances, nextKeys, nextStatic = {}, {}, {}
-    for _, placement in ipairs(placements) do
-      buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+    local ok, failure = pcall(function()
+      for _, placement in ipairs(placements) do
+        buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+      end
+    end)
+    if not ok then
+      restoreSafariEnrollment(enrollmentSnap)
+      error(failure, 0)
     end
-    for index = #safariInstances, 1, -1 do
-      safariInstances[index] = nil
-      safariInstanceKeys[index] = nil
+    local nextDraws = {}
+    for _, item in ipairs(nextStatic) do
+      nextDraws[#nextDraws + 1] = item
     end
-    for index, instance in ipairs(nextInstances) do
-      safariInstances[index] = instance
-      safariInstanceKeys[index] = nextKeys[index]
+    ok, failure = pcall(function()
+      for index, instance in ipairs(nextInstances) do
+        instance:evaluatePose()
+        local modelKey = nextKeys[index]
+        for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
+          if item.modelKey ~= modelKey then
+            item.modelKey = modelKey
+          end
+          nextDraws[#nextDraws + 1] = item
+        end
+      end
+    end)
+    if not ok then
+      restoreSafariEnrollment(enrollmentSnap)
+      error(failure, 0)
     end
-    for index = #safariStaticItems, 1, -1 do
-      safariStaticItems[index] = nil
+    local adopted = false
+    local function adoptCandidate()
+      if adopted then
+        return
+      end
+      adopted = true
+      for index = #safariInstances, 1, -1 do
+        safariInstances[index] = nil
+        safariInstanceKeys[index] = nil
+      end
+      for index, instance in ipairs(nextInstances) do
+        safariInstances[index] = instance
+        safariInstanceKeys[index] = nextKeys[index]
+      end
+      for index = #safariStaticItems, 1, -1 do
+        safariStaticItems[index] = nil
+      end
+      for index, item in ipairs(nextStatic) do
+        safariStaticItems[index] = item
+      end
+      for index = #safariLaneDraws, 1, -1 do
+        safariLaneDraws[index] = nil
+      end
+      for index, item in ipairs(nextDraws) do
+        safariLaneDraws[index] = item
+      end
+      safariLaneSignature = signature
+      runtime.membershipRevision = runtime.membershipRevision + 1
+      runtime.renderRevision = runtime.renderRevision + 1
     end
-    for index, item in ipairs(nextStatic) do
-      safariStaticItems[index] = item
+    local function retireCandidate()
+      if adopted then
+        return
+      end
+      adopted = true
+      restoreSafariEnrollment(enrollmentSnap)
     end
-    safariLaneSignature = signature
-    refreshSafariLane()
-    runtime.membershipRevision = runtime.membershipRevision + 1
-    runtime.renderRevision = runtime.renderRevision + 1
+    return { adopt = adoptCandidate, retire = retireCandidate }
+  end
+
+  -- Cooperative enrollment entry points for the publication path:
+  -- poll one catalog model per tick until resident, then commit
+  -- or retire the whole pending set exactly once.
+  ---@param modelKey string
+  ---@return boolean ready
+  function runtime:tryEnrollSafariModel(modelKey)
+    return tryEnrollSafariModel(modelKey)
+  end
+
+  function runtime:safariModelEnrolled(modelKey)
+    return descriptorCache[modelKey] ~= nil
+  end
+
+  function runtime:commitSafariEnrollments()
+    commitSafariEnrollments()
+  end
+
+  function runtime:retireSafariEnrollments()
+    retireSafariEnrollments()
+  end
+
+  -- Replaces the saved-object prop lane through one prepared
+  -- candidate: preparation is the only fallible step, adoption
+  -- cannot fail.
+  function runtime:replaceSafariProps(placements)
+    local candidate = self:prepareSafariProps(placements)
+    candidate.adopt()
+    commitSafariEnrollments()
   end
 
   -- Build the frame-0 animated items inside the load build: the scene
@@ -1161,10 +1458,11 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   runtime.fieldTimeSeconds = FieldLightProfile.DEFAULT_TIME_SECONDS
   runtime.timeBand = timeBand
   runtime.animatedInstances = animatedInstances
-  -- Saved-object models enroll whole at build: every extra
-  -- descriptor's meshes and materials realize inside this staged
-  -- build (sharing the coverage mesh group like buildings), so
-  -- live lane replacement only ever instances held resources.
+  -- Saved-object models enroll at build for every descriptor the
+  -- loader handed this cell (its placed models): their meshes and
+  -- materials realize inside this staged build (sharing the
+  -- coverage mesh group like buildings). A later candidate naming
+  -- another model enrolls it during candidate preparation.
   -- The initial placements then publish through the same lane
   -- replacement the coverage refresh uses after load.
   if opts.extraModelDescriptors ~= nil then

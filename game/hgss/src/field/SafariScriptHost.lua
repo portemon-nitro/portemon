@@ -61,12 +61,12 @@ end
 ---@param action integer source action byte, 0 enter or 1 exit
 ---@param areaSet integer local set selector for entry
 function SafariScriptHost:zoneAction(action, areaSet)
+  -- The native command's switch has no default fault: any action byte
+  -- other than enter/exit is a silent no-op.
   if action == 0 then
     self._runtime:beginSafariVisit(areaSet)
   elseif action == 1 then
     self._runtime:finishSafariVisit()
-  else
-    error("safari zone actions name enter or exit", 0)
   end
 end
 
@@ -125,11 +125,11 @@ function SafariScriptHost:updateIGT()
 end
 
 -- The facing cell's area-local coordinates (native facing-cell math):
--- the cell ahead of the player inside its 32-cell area. A facing cell
--- outside every area keeps its out-of-range local coordinates so the
--- placement owner refuses it; modulo-reducing it into a valid cell
--- would silently retarget the query at a different area (the native
--- placement routine rejects out-of-bounds cells outright).
+-- the faced cell's area is the linearized grid index, and its local
+-- coordinates are the faced cell modulo the 32-cell area, so a faced
+-- cell past the grid edge wraps into the clamped area exactly like
+-- the native query. Placement facts keep the global faced cell
+-- separately for terrain reads.
 ---@return integer areaIndex, integer x, integer z, integer facingX, integer facingZ
 function SafariScriptHost:_facingCell()
   local player = assert(self._runtime.player, "safari facing queries require the live player")
@@ -137,20 +137,8 @@ function SafariScriptHost:_facingCell()
   assert(delta ~= nil, "safari facing queries read a known facing direction")
   local facingX = player.fieldX + delta[1]
   local facingZ = player.fieldZ + delta[2]
-  local x = facingX - AREA_MIN
-  local z = facingZ - AREA_MIN
-  -- Same independent column/row validation as the zone's area index:
-  -- only the in-grid position reduces into the area; out-of-grid
-  -- locals stay unreduced (and refused downstream) rather than
-  -- wrapping into a neighbouring area.
-  local column = math.floor(x / AREA_SIZE)
-  local row = math.floor(z / AREA_SIZE)
   local areaIndex = self:_zone():areaIndexAt(facingX, facingZ)
-  if column >= 0 and column <= 2 and row >= 0 and row <= 1 then
-    x = x % AREA_SIZE
-    z = z % AREA_SIZE
-  end
-  return areaIndex, x, z, facingX, facingZ
+  return areaIndex, facingX % AREA_SIZE, facingZ % AREA_SIZE, facingX, facingZ
 end
 
 -- Surface height at one global cell from the compiled terrain, nil
@@ -196,15 +184,52 @@ function SafariScriptHost:_surfaceY(globalX, globalZ, referenceY)
   return best
 end
 
--- The BDHC height fact in native record units: the sampled surface
--- height quantized to the whole unit the source height grid carries.
+-- Native model units per field tile: runtime heights are normalized
+-- to one unit per tile, while the source height grid and the saved
+-- object record carry native fixed-point units (16 per tile). The
+-- runtime convention keeps the scale local (see FieldActorPlacement).
+local SOURCE_MODEL_UNITS_PER_TILE = 16
+
+-- FX32 scale of the native height grid (1.0 == 4096 in fx32):
+-- elevations compare in this fixed-point representation, exactly as
+-- the native standing/facing checks compare fx32 heights before the
+-- saved record truncates them. Two surfaces half a native unit
+-- apart (8.0 vs 8.5) stay distinct here even though both truncate
+-- to the same stored record height of 8.
+local SOURCE_HEIGHT_FIXED_SCALE = 4096
+
+-- The exact BDHC elevation in native fixed-point units (truncated
+-- toward zero at fx32 precision), for equality comparisons and the
+-- footprint spot queries. Never persisted: the saved record height
+-- truncates this to whole native units (see bdhcHeight).
 ---@param surfaceY number?
 ---@return integer?
-local function bdhcHeight(surfaceY)
+local function bdhcHeightFixed(surfaceY)
   if surfaceY == nil then
     return nil
   end
-  return math.floor(surfaceY + 0.5)
+  local fixed = surfaceY * SOURCE_MODEL_UNITS_PER_TILE * SOURCE_HEIGHT_FIXED_SCALE
+  if fixed >= 0 then
+    return math.floor(fixed)
+  end
+  return math.ceil(fixed)
+end
+
+-- The BDHC height fact in native record units: the integer part of
+-- the sampled surface height in native fixed-point units, exactly
+-- the source placement routine's saved-height extraction
+-- (args->height = (u8)(pos.y >> FX32_SHIFT)). Used only when a
+-- record is created (or sized), never for elevation equality.
+---@param surfaceY number?
+---@return integer?
+local function bdhcHeight(surfaceY)
+  local fixed = bdhcHeightFixed(surfaceY)
+  if fixed == nil then
+    return nil
+  end
+  -- The native extraction is an arithmetic fx32 shift, which floors
+  -- negative heights rather than truncating them toward zero.
+  return math.floor(fixed / SOURCE_HEIGHT_FIXED_SCALE)
 end
 
 -- Behavior and blocked state of one global cell through the live
@@ -249,9 +274,14 @@ function SafariScriptHost:placementFacts(objectId)
   local standingY = self:_surfaceY(player.fieldX, player.fieldZ, player.worldY)
   local facingY = self:_surfaceY(facingX, facingZ, standingY)
   local height = bdhcHeight(standingY)
+  local heightFixed = bdhcHeightFixed(standingY)
   local standingAreaIndex = zone:areaIndexAt(player.fieldX, player.fieldZ)
   local standingObjects = zone:personalSet().areas[standingAreaIndex + 1].objects
   local host = self
+  -- The native searches walk global cells from the standing cell
+  -- with no standing-area clip: a footprint crossing an area edge
+  -- resolves in the neighbouring cells and its record wraps by
+  -- modulo into the standing area at publish.
   local function canPlaceCell(globalX, globalZ)
     local behavior, blocked = cellFacts(runtime, map, globalX, globalZ)
     if behavior == nil then
@@ -263,13 +293,15 @@ function SafariScriptHost:placementFacts(objectId)
     return SafariPlacement.canPlaceOnLand(behavior, blocked)
   end
   local function heightAtCell(globalX, globalZ)
-    return bdhcHeight(host:_surfaceY(globalX, globalZ, standingY))
+    -- Footprint spots receive the untruncated source height, like
+    -- the native routines: only the saved record truncates.
+    return bdhcHeightFixed(host:_surfaceY(globalX, globalZ, standingY))
   end
   local spots = SafariPlacement.spots({
     x = player.fieldX,
     z = player.fieldZ,
     direction = player.facing,
-    height = height,
+    height = heightFixed,
     onWater = surfing,
     canPlace = canPlaceCell,
     heightAt = heightAtCell,
@@ -280,7 +312,7 @@ function SafariScriptHost:placementFacts(objectId)
     z = z,
     terrain = facingBehavior ~= nil and MetatileBehavior.isSurfableWater(facingBehavior) and "water" or "land",
     surfing = surfing,
-    elevationMatches = standingY ~= nil and facingY ~= nil and standingY == facingY,
+    elevationMatches = heightFixed ~= nil and bdhcHeightFixed(facingY) == heightFixed,
     height = height,
     standingAreaIndex = standingAreaIndex,
     capacityLeft = 30 - #standingObjects,
@@ -324,9 +356,14 @@ end
 function SafariScriptHost:bufferObjectName(slot, objectId)
   assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "object name buffers name their slot")
   assert(
-    type(objectId) == "number" and objectId % 1 == 0 and objectId >= 0 and objectId <= 23,
+    type(objectId) == "number" and objectId % 1 == 0 and objectId >= 0,
     "object name buffers name a source object"
   )
+  -- The native buffer clamps out-of-range ids to entry zero rather
+  -- than faulting the script.
+  if objectId > 23 then
+    objectId = 0
+  end
   local provider = assert(self._runtime.messageProvider, "object names read the localized message provider")
   -- The bank is borrowed only for this read: acquire, extract the
   -- display text, and release exactly once so no bank lease outlives
@@ -340,23 +377,41 @@ function SafariScriptHost:bufferObjectName(slot, objectId)
 end
 
 -- Field admission facts for the interaction resolver: placement
--- needs the full native gate (safari map, system flag beside a live
+-- needs the native gate (safari map, system flag beside a live
 -- personal visit, an object unlock, the faced cell inside the areas
 -- at the standing height); removal needs the system flag on the
--- safari map inside the areas. Unreadable facts refuse both.
+-- safari map inside the areas. The gate is cheap-first: ordinary
+-- maps and inactive visits refuse before any terrain sampling or
+-- spot resolution runs, and only the facing/standing elevation
+-- facts are read here (the expensive spot search belongs to the
+-- arrangement open, in placementFacts). Composition faults raise
+-- instead of being concealed as an ordinary refusal.
 ---@return { placeEligible: boolean, removeEligible: boolean }
 function SafariScriptHost:interactionEligibility()
-  local ok, facts = pcall(function()
-    return self:placementFacts()
-  end)
-  if not ok or type(facts) ~= "table" then
-    return { placeEligible = false, removeEligible = false }
+  local refused = { placeEligible = false, removeEligible = false }
+  local map = self:_map()
+  if map.mapId ~= SAFARI_ENTRANCE_EXTERIOR_MAP_ID then
+    return refused
   end
-  local inside = facts.facingInside == true and facts.onSafariMap == true
-  local unlocked = self:_zone():capture().unlockLevel > 0
+  local zone = self:_zone()
+  if not zone:isActive() or not self:_systemFlagActive() then
+    return refused
+  end
+  local _, _, _, facingX, facingZ = self:_facingCell()
+  local inside = facingX >= AREA_MIN and facingX < AREA_MIN + 96 and facingZ >= AREA_MIN and facingZ < AREA_MIN + 64
+  if not inside then
+    return refused
+  end
+  local player = assert(self._runtime.player, "safari placement facts require the live player")
+  local standingY = self:_surfaceY(player.fieldX, player.fieldZ, player.worldY)
+  local facingY = self:_surfaceY(facingX, facingZ, standingY)
+  local elevationMatches = standingY ~= nil
+    and facingY ~= nil
+    and bdhcHeightFixed(standingY) == bdhcHeightFixed(facingY)
+  local unlocked = zone:capture().unlockLevel > 0
   return {
-    placeEligible = inside and facts.systemActive == true and unlocked and facts.elevationMatches == true,
-    removeEligible = inside and facts.systemActive == true,
+    placeEligible = elevationMatches and unlocked,
+    removeEligible = true,
   }
 end
 
@@ -371,17 +426,29 @@ function SafariScriptHost:facingObject()
 end
 
 -- ScrCmd_RemoveSafariObject: remove the stored record the facing
--- query indexed through one candidate transaction: the zone
--- candidate stages against the live coverage, then record and
--- projection publish together under the script's cover.
+-- query indexed through one candidate transaction under the
+-- script's cover: the runtime publishes record and projection
+-- together or rolls the world back whole. Removal confirms the
+-- faced record first and carries only the common visit facts --
+-- the placement spot, unlock, and elevation facts never gate
+-- taking an object back.
 ---@param objectIndex integer zero-based stored index in the facing area
 function SafariScriptHost:removeFacingObject(objectIndex)
-  local facts = self:placementFacts()
-  local candidate = self:_zone():prepareRemoval(facts, objectIndex)
-  local apply =
-    assert(self._runtime.applySafariObjectCandidate, "safari removal stages through the field runtime candidate seam")
-  apply(self._runtime, candidate)
-  candidate:publish()
+  local zone = self:_zone()
+  local areaIndex, x, z = self:_facingCell()
+  local _, facedIndex = zone:facingObject(areaIndex, x, z)
+  assert(facedIndex == objectIndex, "safari removal names the faced object")
+  local facts = {
+    areaIndex = areaIndex,
+    onSafariMap = self:_map().mapId == SAFARI_ENTRANCE_EXTERIOR_MAP_ID,
+    systemActive = zone:isActive() and self:_systemFlagActive(),
+  }
+  local candidate = zone:prepareRemoval(facts, objectIndex)
+  local publish = assert(
+    self._runtime.publishSafariObjectCandidate,
+    "safari removal publishes through the field runtime candidate seam"
+  )
+  publish(self._runtime, candidate)
 end
 
 return SafariScriptHost

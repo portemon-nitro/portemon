@@ -15,9 +15,10 @@ local SafariPlacement = require("libs.hgss.src.field.SafariPlacement")
 ---@class SafariDecorationScriptHost
 ---@field private _runtime table<string, unknown> owning field runtime behind the editor factory
 ---@field private _nextId integer handle identity counter
----@field private _active { handle: table<string, unknown>, screen: table<string, unknown>, result: table<string, unknown>?, facts: table<string, unknown> }? live child
+---@field private _active { handle: table<string, unknown>, screen: table<string, unknown>, result: table<string, unknown>?, facts: table<string, unknown>, candidate: table<string, unknown>?, prep: table<string, unknown>? }? live child
 ---@field private _last { handle: table<string, unknown>, result: table<string, unknown>? }? retained terminal result behind the just-closed child
 ---@field private _cursorPos integer selection remembered across opens in this field session
+---@field private _inputMode string modality remembered across opens
 ---@field private _disposed boolean teardown flag
 local SafariDecorationScriptHost = {}
 SafariDecorationScriptHost.__index = SafariDecorationScriptHost
@@ -33,6 +34,7 @@ function SafariDecorationScriptHost.new(args)
     _active = nil,
     _last = nil,
     _cursorPos = 0,
+    _inputMode = "buttons",
     _disposed = false,
   }, SafariDecorationScriptHost)
 end
@@ -72,27 +74,28 @@ function SafariDecorationScriptHost:openRequest()
     spots = facts.spots,
     cursorPos = self._cursorPos,
     gender = gender,
-    inputMode = "buttons",
+    -- Entry modality seeds from the runtime-shared field menu input
+    -- state, like the native shared pointer every field app uses.
+    inputMode = runtime.menuInputMode == "touch" and "touch" or "buttons",
     _facts = facts,
   }
 end
 
--- Publishes one terminal result exactly once. Cancel (255) remembers
--- the cursor and stores nothing. A chosen object builds the zone
--- candidate at the standing area's resolved anchor and source
--- height, stages it against the live coverage through the runtime,
--- and publishes record and projection together.
----@param result table<string, unknown> terminal editor result { objectId, cursorPos }
----@return integer placed object identity, or 255 on cancel
-function SafariDecorationScriptHost:publishResult(result)
-  assert(type(result) == "table", "the decoration result carries its outcome")
-  assert(type(result.objectId) == "number", "the decoration result names its object")
-  assert(type(result.cursorPos) == "number", "the decoration result remembers its cursor")
-  self._cursorPos = result.cursorPos
-  if result.objectId == 255 then
-    return 255
-  end
-  local active = assert(self._active, "publishing requires the live decoration child")
+---@param handle table<string, unknown>
+---@return { handle: table<string, unknown>, screen: table<string, unknown>, result: table<string, unknown>?, facts: table<string, unknown>, candidate: table<string, unknown>?, prep: table<string, unknown>? } live child
+local function activeFor(self, handle)
+  local active = assert(self._active, "no decoration is open")
+  assert(handle == active.handle, "decoration handle is stale or foreign")
+  return active
+end
+
+-- Builds the detached zone candidate for one chosen object at
+-- the standing area's resolved anchor and source height. Pure
+-- preparation: the zone records stay untouched until publish.
+---@param active table<string, unknown> live child record
+---@param result table<string, unknown> terminal editor result { objectId }
+---@return table<string, unknown> candidate
+local function buildCandidate(self, active, result)
   local runtime = self._runtime
   local zone = assert(runtime.safariZone, "the decoration publishes through the safari zone owner")
   local facts = active.facts
@@ -100,12 +103,13 @@ function SafariDecorationScriptHost:publishResult(result)
   local spot = facts.spots[SafariPlacement.sizeClass(config.width, config.height)]
   assert(type(spot) == "table" and spot.valid == true, "the chosen object still fits its resolved spot")
   local standing = facts.standingAreaIndex
-  local originX = 32 + (standing % 3) * 32
-  local originZ = 32 + math.floor(standing / 3) * 32
-  local candidate = zone:preparePlacement({
+  -- The native record stores the global spot modulo the 32-cell
+  -- area: a footprint searched across an area edge wraps its anchor
+  -- into the standing area's opposite edge.
+  return zone:preparePlacement({
     areaIndex = standing,
-    x = spot.x - originX,
-    z = spot.z - originZ,
+    x = spot.x % 32,
+    z = spot.z % 32,
     y = facts.height,
     terrain = facts.terrain,
     surfing = facts.surfing == true,
@@ -115,10 +119,97 @@ function SafariDecorationScriptHost:publishResult(result)
     systemActive = facts.systemActive,
     trainerId = facts.trainerId,
   }, result.objectId)
-  local apply =
-    assert(runtime.applySafariObjectCandidate, "decoration placement stages through the field runtime candidate seam")
-  apply(runtime, candidate)
-  candidate:publish()
+end
+
+-- Begins cooperative preparation of a terminal placement: the
+-- zone candidate builds detached, then the runtime enrolls any
+-- model the standing cell has not realized through its
+-- nonblocking scene-lane path. Returns readiness after the first
+-- poll; the owning task advances the remaining polls per tick
+-- under the script's cover, before anything publishes. A cancel
+-- result needs no preparation and is ready immediately.
+---@param handle table<string, unknown> live child identity
+---@param result table<string, unknown> terminal editor result { objectId, cursorPos }
+---@return boolean ready true when publication may proceed now
+function SafariDecorationScriptHost:beginPublish(handle, result)
+  local active = activeFor(self, handle)
+  assert(type(result) == "table" and type(result.objectId) == "number", "beginning publication requires its result")
+  if result.objectId == 255 then
+    return true
+  end
+  assert(active.candidate == nil and active.prep == nil, "one publication preparation owns the live child")
+  local candidate = buildCandidate(self, active, result)
+  active.candidate = candidate
+  local begin = assert(
+    self._runtime.beginSafariObjectPreparation,
+    "decoration placement preparation binds through the field runtime"
+  )
+  local prep = begin(self._runtime, candidate)
+  active.prep = prep
+  return prep.advance() == true
+end
+
+-- Polls the begun preparation once. Returns readiness.
+---@param handle table<string, unknown> live child identity
+---@return boolean ready
+function SafariDecorationScriptHost:advancePublish(handle)
+  local active = activeFor(self, handle)
+  local prep = active.prep
+  if prep == nil then
+    return true
+  end
+  return prep.advance() == true
+end
+
+-- Retires a begun preparation without publishing: enrollments
+-- roll back out of the standing cell and the candidate is
+-- discarded. Idempotent.
+---@param handle table<string, unknown> live child identity
+function SafariDecorationScriptHost:retirePublish(handle)
+  local active = self._active
+  if active == nil or handle ~= active.handle then
+    return
+  end
+  if active.prep ~= nil then
+    active.prep.retire()
+    active.prep = nil
+  end
+  active.candidate = nil
+end
+
+-- Publishes one terminal result exactly once. Cancel (255) remembers
+-- the cursor and stores nothing. A chosen object stages its
+-- candidate against the live coverage through the runtime and
+-- publishes record and projection together; a preparation begun
+-- through beginPublish is consumed here (its enrollments commit
+-- with the publication).
+---@param result table<string, unknown> terminal editor result { objectId, cursorPos }
+---@return integer placed object identity, or 255 on cancel
+function SafariDecorationScriptHost:publishResult(result)
+  assert(type(result) == "table", "the decoration result carries its outcome")
+  assert(type(result.objectId) == "number", "the decoration result names its object")
+  assert(type(result.cursorPos) == "number", "the decoration result remembers its cursor")
+  self._cursorPos = result.cursorPos
+  if result.inputMode == "buttons" or result.inputMode == "touch" then
+    self._inputMode = result.inputMode
+    self._runtime.menuInputMode = result.inputMode
+  end
+  if result.objectId == 255 then
+    return 255
+  end
+  local active = assert(self._active, "publishing requires the live decoration child")
+  local runtime = self._runtime
+  local candidate = active.candidate
+  if candidate == nil then
+    candidate = buildCandidate(self, active, result)
+  end
+  local publish = assert(
+    runtime.publishSafariObjectCandidate,
+    "decoration placement publishes through the field runtime candidate seam"
+  )
+  publish(runtime, candidate)
+  active.candidate = nil
+  active.prep = nil
   return result.objectId
 end
 
@@ -150,14 +241,6 @@ function SafariDecorationScriptHost:activeHandle()
     return nil
   end
   return active.handle
-end
-
----@param handle table<string, unknown>
----@return { handle: table<string, unknown>, screen: table<string, unknown> } live child
-local function activeFor(self, handle)
-  local active = assert(self._active, "no decoration is open")
-  assert(handle == active.handle, "decoration handle is stale or foreign")
-  return active
 end
 
 -- Steps the live child once over the scheduler event batch. A stale
@@ -229,6 +312,11 @@ function SafariDecorationScriptHost:close(handle)
     return nil
   end
   assert(handle == active.handle, "decoration handle is stale or foreign")
+  if active.prep ~= nil then
+    active.prep.retire()
+    active.prep = nil
+  end
+  active.candidate = nil
   local screen = active.screen
   self._active = nil
   self._last = { handle = active.handle, result = active.result }

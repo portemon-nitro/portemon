@@ -15,6 +15,7 @@ local SafariAreaCustomizerComposition = require("game.hgss.src.safari.SafariArea
 ---@field private _nextId integer handle identity counter
 ---@field private _active { handle: table<string, unknown>, screen: table<string, unknown>, result: table<string, unknown>? }? live child
 ---@field private _last { handle: table<string, unknown>, result: table<string, unknown>? }? retained terminal result behind the just-closed child
+---@field private _inputMode string modality remembered across opens
 ---@field private _disposed boolean teardown flag
 local SafariAreaCustomizerScriptHost = {}
 SafariAreaCustomizerScriptHost.__index = SafariAreaCustomizerScriptHost
@@ -29,6 +30,7 @@ function SafariAreaCustomizerScriptHost.new(args)
     _nextId = 0,
     _active = nil,
     _last = nil,
+    _inputMode = "buttons",
     _disposed = false,
   }, SafariAreaCustomizerScriptHost)
 end
@@ -45,7 +47,9 @@ function SafariAreaCustomizerScriptHost:openRequest()
     set = zone:personalSet(),
     objectsUnlocked = captured.unlockLevel > 0,
     objectData = assert(runtime.safariObjectData, "the area customizer borrows the compiled object facts"),
-    inputMode = "buttons",
+    -- Entry modality seeds from the runtime-shared field menu input
+    -- state, like the native shared pointer every field app uses.
+    inputMode = runtime.menuInputMode == "touch" and "touch" or "buttons",
   }
 end
 
@@ -57,6 +61,10 @@ end
 function SafariAreaCustomizerScriptHost:publishResult(result)
   assert(type(result) == "table" and type(result.set) == "table", "the customizer result carries its detached set")
   assert(type(result.modified) == "boolean", "the customizer result carries its modified flag")
+  if result.inputMode == "buttons" or result.inputMode == "touch" then
+    self._inputMode = result.inputMode
+    self._runtime.menuInputMode = result.inputMode
+  end
   local runtime = self._runtime
   local zone = assert(runtime.safariZone, "the area customizer publishes through the safari zone owner")
   zone:commitPersonalSet(result.set)

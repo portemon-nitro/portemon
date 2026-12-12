@@ -46,6 +46,11 @@ SafariDecorationSources.archive = {
   },
 }
 
+-- Unmanaged sprite animation sequences: 0-1 list cursor (cell /
+-- back row), 2-4 back button states, 5-10 page arrows (enabled,
+-- scroll-pressed, disabled per direction).
+SafariDecorationSources.spriteSequences = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
+
 SafariDecorationSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },
   bank = 430,

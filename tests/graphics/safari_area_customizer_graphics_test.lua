@@ -379,7 +379,11 @@ end
 local function settle(rig)
   for _ = 1, 240 do
     local view = viewOf(rig)
-    if view.animating == false then
+    if
+      view.animating == false
+      and not (view.prompt ~= nil and view.prompt.pending == true)
+      and view.menuLatchedIndex == nil
+    then
       return view
     end
     rig.screen:updateFixed({})
@@ -393,6 +397,38 @@ end
 local function send(rig, event)
   rig.screen:updateFixed({ event })
   return settle(rig)
+end
+
+-- Steps fixed ticks until the published view satisfies the
+-- predicate, feeding no input: latched choices and animations
+-- advance on their own clocks into the captured transition.
+---@param rig table
+---@param label string
+---@param predicate fun(view: table): boolean
+---@return table view
+local function stepUntil(rig, label, predicate)
+  for _ = 1, 240 do
+    local view = viewOf(rig)
+    if predicate(view) then
+      return view
+    end
+    rig.screen:updateFixed({})
+  end
+  error("the customizer never reaches " .. label, 0)
+end
+
+-- One host pointer press on the dual-display rig: the interactive
+-- MAIN pane is the lower canvas half, so a logical MAIN point
+-- lands 192 host pixels below its logical y.
+---@param rig table
+---@param x integer logical MAIN x
+---@param y integer logical MAIN y
+---@param id string pointer identity
+---@return table view
+local function tapMain(rig, x, y, id)
+  rig.screen:updateFixed({ { type = "pointer_down", pointerId = id, x = x, y = y + 192 } })
+  rig.screen:updateFixed({ { type = "pointer_up", pointerId = id, x = x, y = y + 192 } })
+  return viewOf(rig)
 end
 
 ---@param scope table
@@ -467,6 +503,33 @@ local function diffPixels(a, b)
   return count
 end
 
+-- Differing pixels inside one canvas rectangle: the witness that
+-- a painted element appeared, moved, or (for opaque stationary
+-- chrome) provably did not survive a transition.
+---@param imageData table
+---@param other table
+---@param width integer canvas width
+---@param x integer canvas x
+---@param y integer canvas y
+---@param w integer rectangle width
+---@param h integer rectangle height
+---@return integer differing
+local function regionDiffPixels(imageData, other, width, x, y, w, h)
+  local a, b = imageData:getString(), other:getString()
+  local stride = width * 4
+  local count = 0
+  for row = y, y + h - 1 do
+    local base = row * stride + x * 4 + 1
+    for offset = 0, (w - 1) * 4, 4 do
+      local index = base + offset
+      if a:sub(index, index + 2) ~= b:sub(index, index + 2) then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
 ---@param fn fun()
 ---@return table<string, integer>
 local function countAllocationsDuring(fn)
@@ -521,7 +584,11 @@ end
 
 -- The slot overview and the second area page are distinct drawn
 -- states; drawing them allocates no graphics resources, and an idle
--- pointer cancel changes nothing.
+-- pointer cancel changes nothing. The same journey paints the cold
+-- native slot menu (frame, labels, latched row, dead border and
+-- separator taps), catches the outgoing and return scroll frames
+-- after each modal is destroyed, and witnesses both cursor roles
+-- in the picker and the move source marker.
 function T.editor_states_draw_distinctly_without_allocating(scope, context)
   for _, versionId in ipairs(readyVersionIds(context)) do
     local rig = openScreen(scope, versionId, "dual", true)
@@ -539,6 +606,188 @@ function T.editor_states_draw_distinctly_without_allocating(scope, context)
     rig.screen:cancelPointerCapture()
     rig.screen:updateFixed({})
     Assert.equal(viewOf(rig).stage, beforeStage, versionId .. " an idle cancel never activates")
+
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "slotMenu", versionId .. " confirming a slot opens its menu")
+
+    -- The cold first paint of the native list menu, counted around
+    -- that first draw rather than a warmed frame: the prepared
+    -- tile strip builds at admission and the finite Font4 label
+    -- glyph sets materialize through their font owner there, so
+    -- painting the open list acquires no graphics resource, and
+    -- the frame the shared renderer paints is really on screen.
+    local assets = assert(rig.screen:status().assets, versionId .. " the ready bundle commits")
+    local menuWidthTiles =
+      assert(assets.menuWidthTiles, versionId .. " the bundle carries the measured menu width")
+    local menuWidthPx = (menuWidthTiles + 2) * 8
+    local menuFrame = nil
+    local coldCounts = countAllocationsDuring(function()
+      menuFrame = renderFrame(scope, rig, canvas)
+    end)
+    for name, count in pairs(coldCounts) do
+      Assert.equal(count, 0, versionId .. " the cold slot-menu paint never calls love.graphics." .. name)
+    end
+    local menuFrameData = assert(menuFrame, versionId .. " the cold slot-menu paint publishes a frame")
+    Assert.isTrue(
+      regionDiffPixels(menuFrameData, slotsFrame, rig.width, 96, 192 + 16, menuWidthPx, 80) >= 200,
+      versionId .. " the slot menu paints its native frame and labels over the slot"
+    )
+
+    -- Touch samples the painted plan: the frame border and the
+    -- separator between rows are dead, the inner row latches.
+    local afterBorder = tapMain(rig, 100, 20, versionId .. ":menu-border")
+    Assert.equal(afterBorder.stage, "slotMenu", versionId .. " the menu stays open")
+    Assert.isNil(afterBorder.menuLatchedIndex, versionId .. " a frame-border tap activates nothing")
+    local afterSeparator = tapMain(rig, 108, 44, versionId .. ":menu-separator")
+    Assert.isNil(afterSeparator.menuLatchedIndex, versionId .. " a separator tap activates nothing")
+    local rowCenterX = 96 + 8 + math.floor(menuWidthTiles * 8 / 2)
+    local latchedView = tapMain(rig, rowCenterX, 32, versionId .. ":menu-row")
+    Assert.equal(latchedView.menuLatchedIndex, 0, versionId .. " an inner-row tap latches the replace row")
+    local latchedFrame = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(latchedFrame, menuFrameData, rig.width, 96 + 8, 192 + 24, menuWidthTiles * 8, 16) >= 100,
+      versionId .. " the latched row blinks on its selected palette"
+    )
+
+    -- The latch elapses into the outgoing scroll: the list menu is
+    -- destroyed at that boundary, so its opaque top border cannot
+    -- ride stationary over the first or middle scroll frames (a
+    -- surviving menu would leave the strip pixel-identical).
+    local scrollView = stepUntil(rig, "the outgoing page scroll", function(candidate)
+      return candidate.animating == true and candidate.animKind == "pageScroll"
+    end)
+    Assert.equal(scrollView.animTarget, "selectArea", versionId .. " the scroll lands on the area picker")
+    local firstScrollFrame = draw(scope, rig)
+    for _ = 1, 3 do
+      rig.screen:updateFixed({})
+    end
+    local midScrollFrame = draw(scope, rig)
+    for _, frame in ipairs({ firstScrollFrame, midScrollFrame }) do
+      Assert.isTrue(
+        regionDiffPixels(frame, menuFrameData, rig.width, 96, 192 + 16, menuWidthPx, 8) >= 40,
+        versionId .. " the destroyed list menu never rides the outgoing scroll"
+      )
+    end
+    settle(rig)
+    Assert.equal(viewOf(rig).stage, "selectArea", versionId .. " the scroll lands on the area stage")
+    -- The scroll arrived under touch modality, which rests the
+    -- cursors hidden; a button excursion out and back restores
+    -- button modality on the first cell for the cursor witness.
+    send(rig, { type = "navigate", direction = "right" })
+    send(rig, { type = "navigate", direction = "left" })
+    Assert.equal(viewOf(rig).cursorPos, 0, versionId .. " the excursion returns to the first cell")
+    local areasFrame0 = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(areasFrame0, menuFrameData, rig.width, 96, 192 + 16, menuWidthPx, 80) >= 200,
+      versionId .. " the settled picker carries no list menu"
+    )
+
+    -- Cursor roles in the picker: the MAIN candidate cursor moves
+    -- cell to cell while the SUB selected-slot marker stays pinned
+    -- to its slot. Both frames align to one cursor-animation phase
+    -- so only the roles themselves differ.
+    local cursorClip = assert(assets.manifest.cursors[1], versionId .. " cursor sequences publish")
+    local cursorTotal = cursorClip.totalTicks
+    if type(cursorTotal) ~= "number" or cursorTotal <= 0 then
+      cursorTotal = 0
+      for _, frame in ipairs(cursorClip.frames) do
+        cursorTotal = cursorTotal + (frame.ticks or 1)
+      end
+    end
+    local cursorPhase = viewOf(rig).tickCount % cursorTotal
+    send(rig, { type = "navigate", direction = "right" })
+    for _ = 1, cursorTotal do
+      if viewOf(rig).tickCount % cursorTotal == cursorPhase then
+        break
+      end
+      rig.screen:updateFixed({})
+    end
+    local areasFrame1 = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(areasFrame1, areasFrame0, rig.width, 16, 192 + 24, 64, 64) >= 24,
+      versionId .. " the candidate cursor leaves the first area cell"
+    )
+    Assert.isTrue(
+      regionDiffPixels(areasFrame1, areasFrame0, rig.width, 96, 192 + 24, 64, 64) >= 24,
+      versionId .. " the candidate cursor arrives at the second area cell"
+    )
+    Assert.equal(
+      regionDiffPixels(areasFrame1, areasFrame0, rig.width, 24, 24, 64, 64),
+      0,
+      versionId .. " the selected-slot marker stays pinned on the upper pane"
+    )
+
+    -- Confirming a different type opens the prompt; accepting it
+    -- clears the prompt, its strip, and its text before the return
+    -- scroll starts, so none of that opaque chrome rides the
+    -- first or middle return frames.
+    rig.screen:updateFixed({ { type = "confirm" } })
+    Assert.equal(viewOf(rig).stage, "confirmArea", versionId .. " choosing a new type opens the confirmation")
+    Assert.notNil(viewOf(rig).prompt, versionId .. " the confirmation prompt is live")
+    local confirmFrame = draw(scope, rig)
+    rig.screen:updateFixed({ { type = "confirm" } })
+    Assert.isTrue(
+      viewOf(rig).prompt ~= nil and viewOf(rig).prompt.pending == true,
+      versionId .. " the confirming press latches through its blink"
+    )
+    local returnView = stepUntil(rig, "the return scroll after yes", function(candidate)
+      return candidate.animating == true and candidate.animKind == "pageScroll"
+    end)
+    Assert.isNil(returnView.prompt, versionId .. " accepting disposes the prompt before the return scroll")
+    local firstReturnFrame = draw(scope, rig)
+    for _ = 1, 3 do
+      rig.screen:updateFixed({})
+    end
+    local midReturnFrame = draw(scope, rig)
+    for _, frame in ipairs({ firstReturnFrame, midReturnFrame }) do
+      Assert.isTrue(
+        regionDiffPixels(frame, confirmFrame, rig.width, 208, 192 + 128, 48, 64) >= 100,
+        versionId .. " no prompt buttons survive into the return scroll"
+      )
+      Assert.isTrue(
+        regionDiffPixels(frame, confirmFrame, rig.width, 0, 192 + 152, 192, 16) >= 100,
+        versionId .. " no confirmation strip or text survives into the return scroll"
+      )
+    end
+    settle(rig)
+    Assert.equal(viewOf(rig).areas[1].areaType, 1, versionId .. " the accepted replacement lands on the slot")
+    local slotsFrame2 = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(slotsFrame2, confirmFrame, rig.width, 0, 192 + 152, 192, 16) >= 100,
+      versionId .. " the settled slots carry no confirmation chrome"
+    )
+
+    -- Move mode: the MAIN source marker remains on the original
+    -- slot while the destination cursor leaves it, same row first
+    -- and then across rows. The reference frame has the same slot
+    -- picture with no marker at all, so any difference in the cell
+    -- is the marker itself.
+    send(rig, { type = "navigate", direction = "right" })
+    send(rig, { type = "navigate", direction = "right" })
+    Assert.equal(viewOf(rig).selectedSlot, 2, versionId .. " the third slot takes the cursor")
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "slotMenu", versionId .. " confirming the slot opens its menu again")
+    send(rig, { type = "navigate", direction = "down" })
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "moveArea", versionId .. " the move row opens move mode")
+    Assert.equal(viewOf(rig).cursorPos, 2, versionId .. " move mode starts on the source slot")
+    send(rig, { type = "navigate", direction = "right" })
+    Assert.equal(viewOf(rig).cursorPos, 0, versionId .. " the destination wraps within the source row")
+    local moveAwayFrame = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(moveAwayFrame, slotsFrame2, rig.width, 168, 192 + 24, 64, 64) >= 24,
+      versionId .. " the source marker remains on its slot within the row"
+    )
+    send(rig, { type = "navigate", direction = "down" })
+    Assert.equal(viewOf(rig).cursorPos, 3, versionId .. " the destination crosses to the other row")
+    local moveDownFrame = draw(scope, rig)
+    Assert.isTrue(
+      regionDiffPixels(moveDownFrame, slotsFrame2, rig.width, 168, 192 + 24, 64, 64) >= 24,
+      versionId .. " the source marker remains on its slot across rows"
+    )
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "selectSlot", versionId .. " the completed swap returns to the slots")
+    Assert.equal(viewOf(rig).selectedSlot, 3, versionId .. " the selection follows the swap destination")
 
     send(rig, { type = "confirm" })
     Assert.equal(viewOf(rig).stage, "slotMenu", versionId .. " confirming a slot opens its menu")
@@ -600,6 +849,65 @@ function T.failed_preparation_publishes_nothing_and_releases_once(scope, context
     rig.screen:dispose()
     Assert.equal(rig.releases(), 1, versionId .. " the failed screen releases its lease exactly once")
     Assert.equal(rig.poolLive(), 0, versionId .. " the failed candidate holds no pool borrow")
+    rig.closeBundles()
+  end
+end
+
+-- Input edges are fresh-only, diagonal axes both land in the slot
+-- and move stages, modality flips only on stepped batches, and
+-- both fades run the native six steps: held repeats never move the
+-- cursor, a tap during a page scroll changes neither cursor nor
+-- modality, and the exit fade dwells six ticks before publishing.
+function T.input_edges_and_fades_follow_the_native_timing(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", true)
+    waitReady(rig)
+    local faded = {}
+    for _ = 1, 8 do
+      rig.screen:updateFixed({})
+      faded[#faded + 1] = rig.screen:status().brightness
+    end
+    Assert.isTrue(type(faded[5]) == "number" and faded[5] > 0, versionId .. " the sixth entry-fade step still shows")
+    Assert.equal(faded[6], 0, versionId .. " the entry fade lands on the sixth step")
+    Assert.isNil(faded[7], versionId .. " the entry fade is done after six steps")
+    settle(rig)
+
+    rig.screen:updateFixed({ { type = "navigate", direction = "right" }, { type = "navigate", direction = "down" } })
+    Assert.equal(viewOf(rig).selectedSlot, 4, versionId .. " a diagonal edge moves both axes")
+    settle(rig)
+    send(rig, { type = "navigate", direction = "right" })
+    Assert.equal(viewOf(rig).selectedSlot, 5, versionId .. " a fresh edge moves the cursor")
+    for _ = 1, 3 do
+      rig.screen:updateFixed({ { type = "navigate", direction = "right", ["repeat"] = true } })
+    end
+    Assert.equal(viewOf(rig).selectedSlot, 5, versionId .. " held repeats never move the cursor")
+
+    send(rig, { type = "confirm" })
+    rig.screen:updateFixed({ { type = "confirm" } })
+    stepUntil(rig, "page scroll", function(view)
+      return view.animating == true and view.animKind == "pageScroll"
+    end)
+    tapMain(rig, 56, 56, "scroll-tap-" .. versionId)
+    local landed = settle(rig)
+    Assert.equal(landed.stage, "selectArea", versionId .. " the scroll lands on the area picker")
+    Assert.equal(landed.inputMode, "buttons", versionId .. " a tap during the scroll flips no modality")
+    send(rig, { type = "cancel" })
+    Assert.equal(viewOf(rig).stage, "selectSlot", versionId .. " cancel returns to the slots")
+
+    rig.screen:updateFixed({ { type = "cancel" } })
+    Assert.isTrue(viewOf(rig).exiting, versionId .. " the exit latches")
+    Assert.isNil(rig.screen:takeResult(), versionId .. " the result waits for the exit fade")
+    local exitBright = rig.screen:status().brightness
+    Assert.isTrue(type(exitBright) == "number" and exitBright > 0 and exitBright < 16, versionId .. " the exit fade is running")
+    for _ = 1, 4 do
+      rig.screen:updateFixed({})
+    end
+    Assert.isNil(rig.screen:takeResult(), versionId .. " the result still waits mid-fade")
+    for _ = 1, 3 do
+      rig.screen:updateFixed({})
+    end
+    Assert.notNil(rig.screen:takeResult(), versionId .. " the result publishes after the six-step fade")
+    rig.screen:dispose()
     rig.closeBundles()
   end
 end

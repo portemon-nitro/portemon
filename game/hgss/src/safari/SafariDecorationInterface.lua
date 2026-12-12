@@ -28,8 +28,11 @@ SafariDecorationInterface.INACTIVE_INPUT_KEY = "safari-decoration-inactive"
 local LAYER = "controls"
 
 -- Native touch hitboxes on the sub screen: six cells in two columns
--- of three rows, the back cell at the lower right, and the two page
--- cells along the bottom edge.
+-- of three rows (tile rows (row+1)*5 = pixels 40/80/120, 32px tall),
+-- the back cell at the lower right, and the two page cells along the
+-- bottom edge. These tables are the one geometry source for both
+-- paint and pointer admission: the renderer draws each row, cursor,
+-- and prompt from the same rectangles the plan hit-tests.
 local CELL_RECTS = {
   { x = 0, y = 40, width = 128, height = 32 },
   { x = 128, y = 40, width = 128, height = 32 },
@@ -41,30 +44,35 @@ local CELL_RECTS = {
 local BACK_RECT = { x = 192, y = 168, width = 64, height = 24 }
 local PAGE_PREV_RECT = { x = 9, y = 164, width = 46, height = 24 }
 local PAGE_NEXT_RECT = { x = 49, y = 164, width = 46, height = 24 }
-local YES_RECT = { x = 160, y = 56, width = 88, height = 32 }
-local NO_RECT = { x = 160, y = 96, width = 88, height = 32 }
+-- Retail Yes/No prompt placement: the source template carries BG
+-- tile coordinates (x=26, y=4) and the native hitbox code multiplies
+-- by eight, giving the native-pixel rows below on the sub screen.
+local YES_RECT = { x = 208, y = 32, width = 48, height = 32 }
+local NO_RECT = { x = 208, y = 64, width = 48, height = 32 }
 
+SafariDecorationInterface.CELL_RECTS = CELL_RECTS
+SafariDecorationInterface.BACK_RECT = BACK_RECT
+SafariDecorationInterface.PAGE_PREV_RECT = PAGE_PREV_RECT
+SafariDecorationInterface.PAGE_NEXT_RECT = PAGE_NEXT_RECT
+SafariDecorationInterface.YES_RECT = YES_RECT
+SafariDecorationInterface.NO_RECT = NO_RECT
+
+-- A control carries no stand-in paint rectangle: the renderer paints
+-- rows and the prompt from these same rects, so visible geometry and
+-- hit geometry cannot drift apart.
 ---@param id string
 ---@param rect table<string, integer>
 ---@param action table<string, unknown>
----@param cursorRect table<string, integer>?
 ---@return table<string, unknown> control node
-local function touchControl(id, rect, action, cursorRect)
-  local children = {}
-  if cursorRect ~= nil then
-    children[#children + 1] = MenuSurface.fill({
-      layer = LAYER,
-      rect = cursorRect,
-      color = { r = 255, g = 255, b = 255, a = 48 },
-    })
-  end
+local function touchControl(id, rect, action)
   return MenuSurface.control({
     id = id,
     layer = LAYER,
+    gesture = "activateOnDown",
     rect = rect,
     hitRect = rect,
     action = action,
-    children = MenuSurface.list(children),
+    children = MenuSurface.list({}),
   })
 end
 
@@ -95,16 +103,22 @@ function SafariDecorationInterface.buildSurface(view, commands)
   if stage == "selectObject" then
     for hit = 0, 5 do
       local rect = CELL_RECTS[hit + 1]
+      -- Stable semantic identity: the object itself (or the empty
+      -- slot on this page), never the page-local hit alone, so a
+      -- capture held across a page turn cannot release onto the
+      -- next page's same-rectangle object.
+      local entry = view.entries and view.entries[hit + 1] or nil
+      local objectId = entry and entry.objectId or nil
+      local id = objectId ~= nil and ("cell:" .. objectId) or ("cell-empty:" .. view.page .. ":" .. hit)
       controls[#controls + 1] =
-        touchControl("cell:" .. hit, rect, { kind = "cell", hit = hit }, view.cursorPos == hit and rect or nil)
+        touchControl(id, rect, { kind = "cell", hit = hit, objectId = objectId, page = view.page })
     end
-    controls[#controls + 1] =
-      touchControl("back", BACK_RECT, { kind = "back" }, view.cursorPos == 6 and BACK_RECT or nil)
+    controls[#controls + 1] = touchControl("back", BACK_RECT, { kind = "back" })
     controls[#controls + 1] = touchControl("pagePrev", PAGE_PREV_RECT, { kind = "pagePrev" })
     controls[#controls + 1] = touchControl("pageNext", PAGE_NEXT_RECT, { kind = "pageNext" })
   elseif stage == "confirmPlace" then
-    controls[#controls + 1] = touchControl("yes", YES_RECT, { kind = "yes" }, view.confirmYes and YES_RECT or nil)
-    controls[#controls + 1] = touchControl("no", NO_RECT, { kind = "no" }, view.confirmYes == false and NO_RECT or nil)
+    controls[#controls + 1] = touchControl("yes", YES_RECT, { kind = "yes" })
+    controls[#controls + 1] = touchControl("no", NO_RECT, { kind = "no" })
   elseif stage == "message" then
     controls[#controls + 1] = touchControl(
       "dismiss",

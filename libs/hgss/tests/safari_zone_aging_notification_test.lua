@@ -204,4 +204,49 @@ function T.deferred_days_truncate_at_the_native_width_and_ages_saturate()
   Assert.equal(result.eligibleScan, true, "the saturating pass was still an eligible scan")
 end
 
+-- Two slots may carry the same terrain type with different
+-- objects (native replacement clears only the chosen slot). Aging
+-- advances the shared type age exactly once, compares every slot
+-- against its own pre-aging signature, and deduplicates the
+-- changed-type notification: a plain second slot never false-flags
+-- against the first slot's boosted signature, and a crossing in
+-- either slot reports the type exactly once.
+function T.repeated_type_slots_age_once_and_compare_per_slot()
+  local data = encounterData({ [0] = { ["land.morning"] = { PLAINS_BONUS } } })
+
+  local crossingFirst = unlockedBucket()
+  crossingFirst.sets[1].areas[1].objects[1] = { id = 0, x = 0, y = 0, z = 10 }
+  crossingFirst.sets[1].areas[1].objects[2] = { id = 0, x = 1, y = 0, z = 10 }
+  crossingFirst.sets[1].areas[2].areaType = 0
+  crossingFirst.sets[1].ages[0] = 9
+  local firstZone = newZone(crossingFirst, data)
+  local first = firstZone:advanceDays(1)
+  Assert.deepEqual(first.changedAreas, { 0 }, "the crossing slot reports the repeated type exactly once")
+  Assert.equal(firstZone:capture().sets[1].ages[0], 10, "the repeated type ages exactly once, by the elapsed days")
+
+  local crossingSecond = unlockedBucket()
+  crossingSecond.sets[1].areas[2].areaType = 0
+  crossingSecond.sets[1].areas[2].objects[1] = { id = 0, x = 0, y = 0, z = 10 }
+  crossingSecond.sets[1].areas[2].objects[2] = { id = 0, x = 1, y = 0, z = 10 }
+  crossingSecond.sets[1].areas[1].objects[1] = { id = 0, x = 5, y = 0, z = 5 }
+  crossingSecond.sets[1].ages[0] = 9
+  local secondZone = newZone(crossingSecond, data)
+  local second = secondZone:advanceDays(1)
+  Assert.deepEqual(second.changedAreas, { 0 }, "a crossing only in the second slot still reports the type once")
+  Assert.equal(secondZone:capture().sets[1].ages[0], 10, "the repeated type still ages exactly once")
+
+  local neitherCrosses = unlockedBucket()
+  neitherCrosses.sets[1].areas[2].areaType = 0
+  neitherCrosses.sets[1].areas[1].objects[1] = { id = 0, x = 5, y = 0, z = 5 }
+  neitherCrosses.sets[1].ages[0] = 9
+  local calmZone = newZone(neitherCrosses, data)
+  local calm = calmZone:advanceDays(1)
+  Assert.deepEqual(
+    calm.changedAreas,
+    {},
+    "differing per-slot signatures never false-flag against the sibling slot"
+  )
+  Assert.equal(calm.newPokemon, false, "no crossing means no new-encounter fact for the repeated type")
+end
+
 return { tests = T }

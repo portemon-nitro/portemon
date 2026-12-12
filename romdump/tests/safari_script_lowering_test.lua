@@ -218,10 +218,12 @@ function T.lowered_safari_commands_drive_the_zone_service()
     "the compiled exit action continues in the same tick"
   )
   Assert.isFalse(zone:isActive(), "the compiled exit action finishes the visit through the real host")
-  local secondOk = pcall(function()
-    return Runtime.executeNode(lowered.items[5], exitRun)
-  end)
-  Assert.isFalse(secondOk, "a second compiled exit refuses: the visit finished exactly once")
+  Assert.equal(
+    Runtime.executeNode(lowered.items[5], exitRun),
+    Runtime.OUTCOME_CONTINUE,
+    "a second compiled exit re-applies the exit state like the native command"
+  )
+  Assert.isFalse(zone:isActive(), "a second compiled exit leaves no live visit")
 end
 
 -- The lowered PC empty-space query counts every box slot of the live
@@ -331,11 +333,13 @@ function T.compiled_entry_admits_once_and_guest_sets_refuse_before_effects()
   Assert.equal(zone:safariBalls(), 30, "entry counts thirty safari balls")
   Assert.equal(zone:visitSteps(), 0, "entry zeroes the visit step counter")
   local visitId = zone:admitBattle().sessionId
-  Assert.throws(function()
-    return Runtime.executeNode(lowered.items[1], run)
-  end)
+  Assert.equal(
+    Runtime.executeNode(lowered.items[1], run),
+    Runtime.OUTCOME_CONTINUE,
+    "a duplicate entry continues like the native entry command"
+  )
   Assert.isTrue(zone:isActive(), "a duplicate entry keeps the live visit")
-  Assert.equal(zone:safariBalls(), 30, "a duplicate entry spends no balls")
+  Assert.equal(zone:safariBalls(), 30, "a duplicate entry re-arms thirty balls")
   Assert.equal(zone:admitBattle().sessionId, visitId, "a duplicate entry keeps the same visit identity")
   Assert.equal(
     Runtime.executeNode(lowered.items[3], run),

@@ -223,10 +223,11 @@ function T.final_ball_catch_stores_the_mon_and_queues_balls_out()
     return zone:begin(0)
   end, "beginning a safari visit succeeds"))
   Assert.equal(zone:safariBalls(), 30, "a visit opens with thirty safari balls")
-  expectRefused(function()
+  local rebegunId = visitIdOf(callOk(function()
     return zone:begin(0)
-  end, "a second visit cannot begin over the live one")
-  Assert.equal(zone:safariBalls(), 30, "the refused begin spends no balls")
+  end, "a second begin re-arms the live visit like the native entry command"))
+  Assert.equal(rebegunId, visitId, "the re-armed visit keeps its identity")
+  Assert.equal(zone:safariBalls(), 30, "the re-armed begin restores thirty balls")
 
   local receipt = caughtReceipt(service, factory, "safari-launch-final", visitId, 0)
   Assert.equal(#receipt.placements, 1, "the safari capture receives a storage placement")
@@ -297,9 +298,10 @@ function T.final_ball_without_catch_warps_home()
     return zone:finish()
   end, "finishing after the warp succeeds")
   Assert.equal(zone:safariBalls(), 0, "finish leaves no balls behind")
-  expectRefused(function()
+  callOk(function()
     return zone:finish()
-  end, "a visit finishes exactly once")
+  end, "a second finish re-applies the exit state like the native exit command")
+  Assert.isFalse(zone:isActive(), "the second finish leaves no live visit")
 end
 
 -- Receipts naming another visit, another mode, or an already spent launch
@@ -494,6 +496,125 @@ function T.final_ball_miss_warps_before_queueing_the_entrance_script()
   Assert.equal(queuedScript, "common.safari_balls_out", "the queued composition is the balls-out script")
 end
 
+-- A scripted battle settling while its foreground environment still
+-- owns the field transfers the mandatory close into the runtime's
+-- deferred slot: the launch reads consumed (the coordinator drops it
+-- at publication), no new battle admits, and the close queues exactly
+-- once when the foreground frees and the update loop flushes it.
+function T.deferred_exit_queues_once_the_foreground_frees()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local foreground = "field-script"
+  local queued = {}
+  local scheduler = {
+    resolveComposition = function(_, scriptId)
+      return { scriptId = scriptId }
+    end,
+    foregroundEnvironmentId = function()
+      return foreground
+    end,
+    createForeground = function(_, composed)
+      queued[#queued + 1] = composed.scriptId
+    end,
+    createBackground = function(_, composed)
+      queued[#queued + 1] = composed.scriptId
+    end,
+  }
+  local runtime = setmetatable({
+    scripts = { scheduler = scheduler },
+    session = { tick = 3 },
+  }, FieldRuntime)
+  local launch = { specialDecision = { kind = "return", script = "safari_storage_out" } }
+  callOk(function()
+    return runtime:consumeSpecialCaptureDecision(launch)
+  end, "the blocked continuation defers into the owned slot")
+  Assert.isTrue(launch.specialDecisionConsumed == true, "the launch reads consumed once the slot owns the close")
+  Assert.equal(#queued, 0, "nothing queues behind the busy foreground")
+  Assert.isFalse(runtime:_flushPendingSafariExitScript(), "a flush during the busy foreground queues nothing")
+  local launchErr = Assert.throws(function()
+    return runtime:launchBattle({ kind = "wild", details = {} })
+  end)
+  Assert.isTrue(
+    tostring(launchErr):find("visit close is pending", 1, true) ~= nil,
+    "no new battle admits while the close is pending"
+  )
+  foreground = nil
+  Assert.isTrue(runtime:_flushPendingSafariExitScript(), "the freed foreground flushes the deferred close")
+  Assert.deepEqual(queued, { "common.safari_storage_out" }, "the storage-out close queues exactly once")
+  Assert.isFalse(runtime:_flushPendingSafariExitScript(), "a second flush queues nothing more")
+  callOk(function()
+    return runtime:consumeSpecialCaptureDecision(launch)
+  end, "a repeated consume is a no-op")
+  Assert.deepEqual(queued, { "common.safari_storage_out" }, "the consumed launch never re-queues its close")
+end
+
+-- The object-candidate transaction: a coverage failure rolls the
+-- loader binding back to the previous layout and never publishes
+-- the zone candidate; a clean run binds, refreshes, then publishes
+-- in that order.
+function T.safari_candidate_transaction_rolls_the_world_back_on_failure()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local function stagedWorld(refreshFails)
+    local order = {}
+    local previousLayout = { areas = {} }
+    local candidateSet = { areas = { { areaType = 1 } } }
+    local candidate = {
+      set = candidateSet,
+      isCurrent = function()
+        return true
+      end,
+      publish = function()
+        order[#order + 1] = "publish"
+        return { ok = true }
+      end,
+    }
+    local runtime = setmetatable({
+      safariZone = {
+        activeLayout = function()
+          return previousLayout
+        end,
+      },
+      safariObjectData = {},
+      playerData = { profile = { gender = 0 } },
+      mapLoader = {
+        bindSafariLayout = function(_, layout)
+          order[#order + 1] = layout == candidateSet and "bind-candidate" or "bind-previous"
+        end,
+      },
+      physicalCoverage = {
+        refreshSafariProjection = function()
+          order[#order + 1] = "refresh"
+          if refreshFails then
+            refreshFails = false
+            error("injected coverage failure", 0)
+          end
+        end,
+      },
+    }, FieldRuntime)
+    return runtime, candidate, order
+  end
+  local failingRuntime, failingCandidate, failingOrder = stagedWorld(true)
+  local failure = Assert.throws(function()
+    return failingRuntime:publishSafariObjectCandidate(failingCandidate)
+  end)
+  Assert.isTrue(
+    tostring(failure):find("injected coverage failure", 1, true) ~= nil,
+    "the primary coverage failure surfaces"
+  )
+  Assert.deepEqual(
+    failingOrder,
+    { "bind-candidate", "refresh", "bind-previous", "refresh" },
+    "the failed run rebinds the previous layout and refreshes it back; the candidate never publishes"
+  )
+  local cleanRuntime, cleanCandidate, cleanOrder = stagedWorld(false)
+  local result = cleanRuntime:publishSafariObjectCandidate(cleanCandidate)
+  Assert.equal(result.ok, true, "a clean transaction returns the publish result")
+  Assert.deepEqual(
+    cleanOrder,
+    { "bind-candidate", "refresh", "publish" },
+    "the candidate publishes only after the world staged cleanly"
+  )
+end
+
 -- The real finish boundary (FieldRuntime:finishSafariVisit through
 -- the compiled exit handler's runtime seam) clears the native
 -- safari system flag, applies deferred aging exactly once, and a
@@ -523,10 +644,10 @@ function T.finish_clears_the_system_flag_and_ages_exactly_once()
   Assert.isFalse(eventState:isFlagSet(flagId), "the native safari system flag clears on exit")
   Assert.equal(zone:capture().sets[1].ages[0], agesBefore + 1, "the deferred day ages the areas once on exit")
   Assert.equal(zone:capture().deferredDays, 0, "no deferred days remain after the exit aging")
-  expectRefused(function()
+  callOk(function()
     return runtime:finishSafariVisit()
-  end, "a second finish refuses")
-  Assert.equal(zone:capture().sets[1].ages[0], agesBefore + 1, "the refused finish ages nothing more")
+  end, "a second runtime finish re-applies the exit state")
+  Assert.equal(zone:capture().sets[1].ages[0], agesBefore + 1, "the second finish ages nothing more")
 end
 
 return { tests = T }

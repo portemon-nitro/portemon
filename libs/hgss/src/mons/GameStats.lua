@@ -43,6 +43,8 @@ local Errors = require("libs.errors.src.Errors")
 ---@field private _eggsHatched integer hatched eggs
 ---@field private _battlePointsReceived integer requested points the scripts granted
 ---@field private _battlePointsSpent integer requested points the scripts charged
+---@field private _caughtTotal integer stored catches (GAME_STAT_CAUGHT_MON)
+---@field private _wildFled integer wild foes that fled (GAME_STAT_WILD_MON_FLED)
 ---@field private _revision integer
 local GameStats = {}
 GameStats.__index = GameStats
@@ -91,6 +93,15 @@ GameStats.EGGS_HATCHED_CAP = 9999
 GameStats.BATTLE_POINTS_CAP = 999999999
 -- The requested amount is a source u16 script operand (ScriptGetVar).
 GameStats.BATTLE_POINTS_REQUEST_MAX = 0xFFFF
+
+-- GAME_STAT_CAUGHT_MON (10) is a non-extra-wide word statistic (cap
+-- 999999) and GAME_STAT_WILD_MON_FLED (100) a non-extra-wide halfword
+-- statistic (cap 9999): GameStats_GetMaxValue over sIsExtraWide
+-- (src/game_stats.c). Every stored catch increments the first
+-- (battle_command.c on store) and every wild-mon flight the second
+-- (subscript_0230_RunAwayWildMon) with no score attached.
+GameStats.CAUGHT_TOTAL_CAP = 999999
+GameStats.WILD_FLED_CAP = 9999
 
 -- The source's sScoreMods table (src/game_stats.c), indexed by the
 -- ScrCmd_AddSpecialGameStat operand. It stays private: the score an event
@@ -254,6 +265,8 @@ function GameStats.new(args)
     _eggsHatched = 0,
     _battlePointsReceived = 0,
     _battlePointsSpent = 0,
+    _caughtTotal = 0,
+    _wildFled = 0,
     _revision = 0,
   }, GameStats)
 end
@@ -283,6 +296,8 @@ function GameStats.restore(bucket, refs)
   stats._eggsHatched = valid.eggsHatched
   stats._battlePointsReceived = valid.battlePointsReceived
   stats._battlePointsSpent = valid.battlePointsSpent
+  stats._caughtTotal = valid.caughtTotal
+  stats._wildFled = valid.wildFled
   return stats
 end
 
@@ -381,6 +396,16 @@ end
 ---@return integer
 function GameStats:revision()
   return self._revision
+end
+
+---@return integer stored-catch total under its source ceiling
+function GameStats:caughtTotal()
+  return self._caughtTotal
+end
+
+---@return integer wild-fled total under its source ceiling
+function GameStats:wildFled()
+  return self._wildFled
 end
 
 -- Stages an ordered observation batch without touching live stats. Each
@@ -497,6 +522,18 @@ function GameStats:prepareChanges(changes)
         })
       end
       observations[index] = { kind = staged.kind, amount = amount }
+    elseif staged.kind == "caught_total" or staged.kind == "wild_fled" then
+      -- One stored catch (battle_command.c increments
+      -- GAME_STAT_CAUGHT_MON on store) or one wild flight
+      -- (subscript_0230 increments GAME_STAT_WILD_MON_FLED):
+      -- kind-only observations under their own ceilings, no score,
+      -- no species registration.
+      for key in pairs(staged) do
+        if key ~= "kind" then
+          fail("stats observations carry kind and payload records", { field = key })
+        end
+      end
+      observations[index] = { kind = staged.kind }
     elseif staged.kind == "league_win" then
       -- One completed League ending awards the source League-win statistic
       -- (src/game_clear.c::CallTask_GameClear). It earns no score and marks
@@ -535,6 +572,8 @@ function GameStats:prepareChanges(changes)
   local scratchEggsHatched = self._eggsHatched
   local scratchBattlePointsReceived = self._battlePointsReceived
   local scratchBattlePointsSpent = self._battlePointsSpent
+  local scratchCaughtTotal = self._caughtTotal
+  local scratchWildFled = self._wildFled
   local changed = false
   for _, observation in ipairs(observations) do
     if observation.kind == "unique_caught" then
@@ -583,6 +622,16 @@ function GameStats:prepareChanges(changes)
         scratchLeagueWins = scratchLeagueWins + 1
         changed = true
       end
+    elseif observation.kind == "caught_total" then
+      if scratchCaughtTotal < GameStats.CAUGHT_TOTAL_CAP then
+        scratchCaughtTotal = scratchCaughtTotal + 1
+        changed = true
+      end
+    elseif observation.kind == "wild_fled" then
+      if scratchWildFled < GameStats.WILD_FLED_CAP then
+        scratchWildFled = scratchWildFled + 1
+        changed = true
+      end
     elseif observation.kind == "script_score_event" then
       local total = cappedScore(scratchScore, observation.points)
       if total ~= scratchScore then
@@ -620,6 +669,8 @@ function GameStats:prepareChanges(changes)
     self._eggsHatched = scratchEggsHatched
     self._battlePointsReceived = scratchBattlePointsReceived
     self._battlePointsSpent = scratchBattlePointsSpent
+    self._caughtTotal = scratchCaughtTotal
+    self._wildFled = scratchWildFled
     if changed then
       self._revision = self._revision + 1
     end
@@ -674,6 +725,8 @@ function GameStats:bucket()
     eggsHatched = self._eggsHatched,
     battlePointsReceived = self._battlePointsReceived,
     battlePointsSpent = self._battlePointsSpent,
+    caughtTotal = self._caughtTotal,
+    wildFled = self._wildFled,
   }
 end
 

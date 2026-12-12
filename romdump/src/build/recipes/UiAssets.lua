@@ -269,6 +269,16 @@ local function normalizeDescriptor(input)
       outputs = { frames = copyFrameBinding(outputs.frames) },
       size = "normal",
     }
+  elseif operation == "nitro.g2d.tiles" then
+    assertExactKeys(parameters, keySet({}), keySet({}), "tiles parameters")
+    return {
+      name = name,
+      operation = operation,
+      sources = copySources(sources, { "character", "palette" }),
+      parameters = {},
+      outputs = { image = copyFileImage() },
+      size = "normal",
+    }
   elseif operation == "nitro.g2d.palette" then
     assertExactKeys(parameters, keySet({ "entries" }), keySet({ "entries" }), "palette parameters")
     assertExactKeys(outputs, keySet({}), keySet({}), "palette outputs")
@@ -356,6 +366,23 @@ function UiAssets.animation(name, sources, parameters, outputBinding)
     sources = sources,
     parameters = parameters,
     outputs = { frames = outputBinding },
+    size = "normal",
+  })
+end
+
+-- A linear NCGR tile strip (every tile in source order, one tile
+-- row): the shape the shared touchscreen list-menu frame tiles carry.
+---@param name string
+---@param sources table<string, unknown> { character, palette }
+---@param outputPath string normalized generated image path
+---@return table<string, unknown>
+function UiAssets.tiles(name, sources, outputPath)
+  return normalizeDescriptor({
+    name = name,
+    operation = "nitro.g2d.tiles",
+    sources = sources,
+    parameters = {},
+    outputs = { image = { kind = "file", path = outputPath } },
     size = "normal",
   })
 end

@@ -18,7 +18,7 @@
 ---@field _selected string
 ---@field _buttons table<string, { x: integer, y: integer, width: integer, height: integer }>|nil
 ---@field _result string?
----@field _pending string?
+---@field _pending string? latched choice awaiting its confirmation interval
 ---@field _confirmTimer integer
 ---@field _highlighted boolean
 local YesNoPromptController = {}
@@ -185,7 +185,7 @@ function YesNoPromptController:updateFixed(events)
   end
 end
 
----@return { active: boolean, selected: string?, selectionHighlighted: boolean?, buttons: { yes: { x: integer, y: integer, width: integer, height: integer }, no: { x: integer, y: integer, width: integer, height: integer } }? }
+---@return { active: boolean, selected: string?, selectionHighlighted: boolean?, pending: boolean?, buttons: { yes: { x: integer, y: integer, width: integer, height: integer }, no: { x: integer, y: integer, width: integer, height: integer } }? }
 function YesNoPromptController:status()
   if not self._active then
     return { active = false }
@@ -195,6 +195,7 @@ function YesNoPromptController:status()
     active = true,
     selected = self._selected,
     selectionHighlighted = self._highlighted,
+    pending = self._pending ~= nil,
     buttons = {
       yes = { x = buttons.yes.x, y = buttons.yes.y, width = buttons.yes.width, height = buttons.yes.height },
       no = { x = buttons.no.x, y = buttons.no.y, width = buttons.no.width, height = buttons.no.height },

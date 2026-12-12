@@ -1,14 +1,15 @@
--- Persisted game-stats bucket: strict v6 shape, canonical detached
+-- Persisted game-stats bucket: strict v7 shape, canonical detached
 -- output, and evidence-preserving migration from a missing bucket or an
--- exact earlier bucket. v6 keeps the sorted registration set (freshness
+-- exact earlier bucket. v7 keeps the sorted registration set (freshness
 -- authority), the blind unique-registration total (retail increments per
 -- evolution publish, even for re-registrations), the bounded trainer-card
 -- score, the bounded written-Mail total, the bounded steps-biked total
 -- (GAME_STAT_STEPS_BIKED 1, behind the Bike Shop call), the bounded
--- League-win counter, the two Day Care statistics, and the two Battle Point
--- statistics. Each counter group owns its own schema identity because the
--- saved envelope released them in separate steps: v5 is the Day Care shape a
--- v17 save carries, and v6 adds only the Battle Point counters of v18.
+-- League-win counter, the two Day Care statistics, the two Battle Point
+-- statistics, and the caught-mon and wild-fled totals. Each counter group
+-- owns its own schema identity because the saved envelope released them
+-- in separate steps: v5 is the Day Care shape a v17 save carries, v6 adds
+-- only the Battle Point counters of v18, and v7 adds the two catch totals.
 -- Migration never invents historical counts; each exact earlier bucket
 -- receives zeroes for statistics it did not track.
 -- Pure data owner: no live state, no love dependency.
@@ -28,8 +29,10 @@ local Errors = require("libs.errors.src.Errors")
 ---@class GameStatsSave
 local GameStatsSave = {}
 
-GameStatsSave.SCHEMA = "hgss-stats-v6"
-GameStatsSave.STATE_VERSION = 6
+GameStatsSave.SCHEMA = "hgss-stats-v7"
+GameStatsSave.STATE_VERSION = 7
+GameStatsSave.V6_SCHEMA = "hgss-stats-v6"
+GameStatsSave.V6_STATE_VERSION = 6
 GameStatsSave.V5_SCHEMA = "hgss-stats-v5"
 GameStatsSave.V5_STATE_VERSION = 5
 GameStatsSave.V4_SCHEMA = "hgss-stats-v4"
@@ -63,6 +66,13 @@ GameStatsSave.EGGS_HATCHED_CAP = 9999
 -- rather than the u16 GAME_STAT_MAX (src/game_stats.c).
 GameStatsSave.BATTLE_POINTS_CAP = 999999999
 
+-- GAME_STAT_CAUGHT_MON (10) is a non-extra-wide word statistic, so it
+-- caps at 999999; GAME_STAT_WILD_MON_FLED (100) is a non-extra-wide
+-- halfword statistic, so it caps at 9999 (src/game_stats.c
+-- GameStats_GetMaxValue over sIsExtraWide).
+GameStatsSave.CAUGHT_TOTAL_CAP = 999999
+GameStatsSave.WILD_FLED_CAP = 9999
+
 local TOP_FIELDS = {
   schema = true,
   stateVersion = true,
@@ -76,6 +86,8 @@ local TOP_FIELDS = {
   eggsHatched = true,
   battlePointsReceived = true,
   battlePointsSpent = true,
+  caughtTotal = true,
+  wildFled = true,
 }
 
 ---@param message string
@@ -225,6 +237,18 @@ local function checkEggsHatched(value)
 end
 
 ---@param value unknown
+---@param cap integer
+---@param what string
+---@param field string
+---@return integer validated bounded total
+local function checkBoundedTotal(value, cap, what, field)
+  if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > cap then
+    fail("stats bucket " .. what .. " must be an integer in 0.." .. tostring(cap), { [field] = value })
+  end
+  return value --[[@as integer]]
+end
+
+---@param value unknown
 ---@param what string
 ---@return integer validated Point total
 local function checkBattlePoints(value, what)
@@ -274,6 +298,8 @@ local function canonicalize(bucket, refs)
     eggsHatched = checkEggsHatched(bucket.eggsHatched),
     battlePointsReceived = checkBattlePoints(bucket.battlePointsReceived, "battle points received"),
     battlePointsSpent = checkBattlePoints(bucket.battlePointsSpent, "battle points spent"),
+    caughtTotal = checkBoundedTotal(bucket.caughtTotal, GameStatsSave.CAUGHT_TOTAL_CAP, "caught-mon total", "caughtTotal"),
+    wildFled = checkBoundedTotal(bucket.wildFled, GameStatsSave.WILD_FLED_CAP, "wild-fled total", "wildFled"),
   }
 end
 
@@ -342,7 +368,27 @@ function GameStatsSave.migrate(bucket, refs)
   local leagueWins = 0
   local daycareDeposits = 0
   local eggsHatched = 0
-  if bucket.schema == GameStatsSave.V5_SCHEMA and bucket.stateVersion == GameStatsSave.V5_STATE_VERSION then
+  local battlePointsReceived = 0
+  local battlePointsSpent = 0
+  if bucket.schema == GameStatsSave.V6_SCHEMA and bucket.stateVersion == GameStatsSave.V6_STATE_VERSION then
+    -- The Battle Point shape: every counter this step predates is real
+    -- and rides along; only the catch totals this step introduces are
+    -- initialized.
+    legacyFields.mailWritten = true
+    legacyFields.stepsBiked = true
+    legacyFields.leagueWins = true
+    legacyFields.daycareDeposits = true
+    legacyFields.eggsHatched = true
+    legacyFields.battlePointsReceived = true
+    legacyFields.battlePointsSpent = true
+    mailWritten = bucket.mailWritten
+    stepsBiked = bucket.stepsBiked
+    leagueWins = bucket.leagueWins
+    daycareDeposits = bucket.daycareDeposits
+    eggsHatched = bucket.eggsHatched
+    battlePointsReceived = bucket.battlePointsReceived
+    battlePointsSpent = bucket.battlePointsSpent
+  elseif bucket.schema == GameStatsSave.V5_SCHEMA and bucket.stateVersion == GameStatsSave.V5_STATE_VERSION then
     -- The Day Care shape a v17 save carries: its two counters are real and
     -- ride along; only the Battle Point counters this step introduces are
     -- initialized.
@@ -388,8 +434,10 @@ function GameStatsSave.migrate(bucket, refs)
     leagueWins = leagueWins,
     daycareDeposits = daycareDeposits,
     eggsHatched = eggsHatched,
-    battlePointsReceived = 0,
-    battlePointsSpent = 0,
+    battlePointsReceived = battlePointsReceived,
+    battlePointsSpent = battlePointsSpent,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs)
 end
 
@@ -408,6 +456,8 @@ function GameStatsSave.initial()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }
 end
 

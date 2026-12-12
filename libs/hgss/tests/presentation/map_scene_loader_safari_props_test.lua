@@ -187,12 +187,15 @@ local function placement(x, y, z)
   return { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 }
 end
 
-local function loadCellRuntime()
+---@param customize (fun(descriptors: table<string, unknown>, opts: table<string, unknown>))? adjusts load options
+local function loadCellRuntime(customize)
   local backend = FakeCache.new()
   local staticDesc = staticDescriptor("saf_test_static", "assets/generated/maps/geometry/saf-static.g4mesh")
   local dynamicDesc = dynamicDescriptor("saf_test_dyn", "assets/generated/maps/geometry/saf-dyn.g4mesh")
+  local newDesc = staticDescriptor("saf_test_new", "assets/generated/maps/geometry/saf-new.g4mesh")
   backend:write(staticDesc.batches[1].geometry, MeshWriter.encode(quad()))
   backend:write(dynamicDesc.dynamic.batches[1].geometry, MeshWriter.encode(quad()))
+  backend:write(newDesc.batches[1].geometry, MeshWriter.encode(quad()))
   local cells = {}
   for index = 1, 32 * 32 do
     cells[index] = { behavior = 0, terrainResponseId = 0, blocked = false }
@@ -246,7 +249,7 @@ local function loadCellRuntime()
     terrainAnimations = { textureSrt = false },
     collision = { file = "test/safari-cell.g4collision" },
   }
-  local runtime = MapSceneLoader.loadCell(cache, cell, {
+  local opts = {
     acquireSource = cache.acquireSource,
     assetPreparation = assetPreparation,
     decoded = decoded,
@@ -258,8 +261,78 @@ local function loadCellRuntime()
       { modelKey = "saf_test_static", transform = placement(-3, 1, 4) },
       { modelKey = "saf_test_dyn", transform = placement(5, 2, -2) },
     },
-  })
+  }
+  if customize ~= nil then
+    customize({ static = staticDesc, dyn = dynamicDesc, new = newDesc }, opts)
+  end
+  local runtime = MapSceneLoader.loadCell(cache, cell, opts)
   return runtime
+end
+
+-- First placement in an empty area: the cell realized nothing at
+-- build (no placed descriptors), yet a catalog model it never
+-- placed enrolls from the immutable manifest catalog -- never
+-- through the ordinary per-key map descriptor path, which has no
+-- file for a safari model. A key absent from the catalog fails
+-- loudly with the catalog named, and retiring an enrollment
+-- releases it whole so the model can enroll again.
+function T.catalog_only_model_enrolls_cooperatively_for_first_placement()
+  local runtime = loadCellRuntime(function(descriptors, opts)
+    opts.extraModelDescriptors = {}
+    opts.safariProps = {}
+    opts.safariModelDescriptors = {
+      saf_test_static = descriptors.static,
+      saf_test_dyn = descriptors.dyn,
+      saf_test_new = descriptors.new,
+    }
+  end)
+  Assert.equal(#runtime.safariPropDraws, 0, "the empty area starts with no props")
+  Assert.isFalse(runtime:safariModelEnrolled("saf_test_new"), "the never-placed model is not realized at build")
+  Assert.isTrue(runtime:tryEnrollSafariModel("saf_test_new"), "the catalog model enrolls when polled")
+  Assert.isTrue(runtime:safariModelEnrolled("saf_test_new"), "the enrolled model is resident after the poll")
+
+  runtime:replaceSafariProps({ { modelKey = "saf_test_new", transform = placement(1, 0, 1) } })
+  Assert.equal(#runtime.safariPropDraws, 1, "the first placement draws the catalog-only model")
+  Assert.equal(runtime.safariPropDraws[1].modelKey, "saf_test_new", "the draw carries the placed model key")
+
+  runtime:replaceSafariProps({})
+  Assert.equal(#runtime.safariPropDraws, 0, "removal clears the catalog-only model")
+  runtime:replaceSafariProps({ { modelKey = "saf_test_static", transform = placement(2, 0, 2) } })
+  Assert.equal(runtime.safariPropDraws[1].modelKey, "saf_test_static", "a second, different catalog model places too")
+  runtime:release()
+end
+
+function T.catalog_retirement_releases_enrollment_and_missing_keys_fail_loudly()
+  local runtime = loadCellRuntime(function(descriptors, opts)
+    opts.extraModelDescriptors = {}
+    opts.safariProps = {}
+    opts.safariModelDescriptors = { saf_test_new = descriptors.new }
+  end)
+  Assert.isTrue(runtime:tryEnrollSafariModel("saf_test_new"), "the catalog model enrolls")
+  runtime:retireSafariEnrollments()
+  Assert.isFalse(runtime:safariModelEnrolled("saf_test_new"), "retirement evicts the uncommitted enrollment")
+  Assert.isTrue(runtime:tryEnrollSafariModel("saf_test_new"), "a retired model re-enrolls on demand")
+  runtime:commitSafariEnrollments()
+
+  local err = Assert.throws(function()
+    return runtime:tryEnrollSafariModel("saf_not_in_catalog")
+  end)
+  Assert.isTrue(
+    tostring(err):find("missing from the catalog", 1, true) ~= nil,
+    "a key absent from the safari catalog fails naming the catalog, got: " .. tostring(err)
+  )
+  local prepareErr = Assert.throws(function()
+    return runtime:prepareSafariProps({ { modelKey = "saf_not_in_catalog", transform = placement(0, 0, 0) } })
+  end)
+  Assert.isTrue(
+    tostring(prepareErr):find("missing from the catalog", 1, true) ~= nil,
+    "lane preparation of an absent key fails naming the catalog, got: " .. tostring(prepareErr)
+  )
+  Assert.isTrue(
+    runtime:safariModelEnrolled("saf_test_new"),
+    "the committed enrollment survives a failed neighboring preparation"
+  )
+  runtime:release()
 end
 
 function T.placed_props_become_real_scene_instances_at_their_transform()
@@ -303,6 +376,68 @@ function T.prop_animation_advances_through_the_scene_tick()
   runtime:updateAnimated()
   Assert.isTrue(attachments[1].player.frameFx > before, "the scene tick advances the prop animation")
   Assert.equal(#runtime.safariPropDraws, 2, "the lane still draws both props after the tick")
+  runtime:release()
+end
+
+-- A candidate that fails preparation (here: an unenrollable model)
+-- leaves the committed lane byte-identical: same draw tables, same
+-- instances, same revisions. Adoption is the first mutation point.
+function T.failed_lane_preparation_keeps_the_committed_generation_whole()
+  local runtime = loadCellRuntime()
+  local drawsBefore = {}
+  for index, item in ipairs(runtime.safariPropDraws) do
+    drawsBefore[index] = item
+  end
+  local instanceBefore = runtime.safariInstances[1]
+  local membershipBefore = runtime.membershipRevision
+  local renderBefore = runtime.renderRevision
+  Assert.throws(function()
+    return runtime:prepareSafariProps({ { modelKey = "saf_missing_model", transform = placement(0, 0, 0) } })
+  end)
+  Assert.equal(#runtime.safariPropDraws, #drawsBefore, "the committed draws keep their count after a failed preparation")
+  for index, item in ipairs(runtime.safariPropDraws) do
+    Assert.equal(item, drawsBefore[index], "committed draw identities survive a failed preparation")
+  end
+  Assert.equal(runtime.safariInstances[1], instanceBefore, "the committed instance survives a failed preparation")
+  Assert.equal(runtime.membershipRevision, membershipBefore, "no membership revision publishes on failure")
+  Assert.equal(runtime.renderRevision, renderBefore, "no render revision publishes on failure")
+  runtime:release()
+end
+
+-- A failure during candidate draw evaluation (after instances are
+-- built) still leaves the committed generation whole: preparation
+-- evaluates candidate instances only, adoption swaps contents.
+function T.failed_candidate_evaluation_keeps_the_committed_lane()
+  local runtime = loadCellRuntime()
+  local drawsBefore = {}
+  for index, item in ipairs(runtime.safariPropDraws) do
+    drawsBefore[index] = item
+  end
+  local instanceBefore = runtime.safariInstances[1]
+  local membershipBefore = runtime.membershipRevision
+  -- Inject the evaluation failure at the instance seam: candidate
+  -- evaluation raises while the committed instance is never
+  -- evaluated (its pose sampling is not part of preparation).
+  local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
+  local originalEvaluate = ModelInstance.evaluatePose
+  ModelInstance.evaluatePose = function()
+    error("injected candidate pose failure", 0)
+  end
+  local preparedOk = pcall(function()
+    return runtime:prepareSafariProps({ { modelKey = "saf_test_dyn", transform = placement(1, 1, 1) } })
+  end)
+  ModelInstance.evaluatePose = originalEvaluate
+  Assert.isFalse(preparedOk, "the injected evaluation failure refuses preparation")
+  Assert.equal(runtime.safariInstances[1], instanceBefore, "the committed instance survives failed evaluation")
+  for index, item in ipairs(runtime.safariPropDraws) do
+    Assert.equal(item, drawsBefore[index], "committed draw identities survive failed evaluation")
+  end
+  Assert.equal(runtime.membershipRevision, membershipBefore, "no membership revision publishes on failed evaluation")
+  -- And a healthy candidate still prepares and adopts cleanly.
+  local candidate = runtime:prepareSafariProps({ { modelKey = "saf_test_static", transform = placement(2, 0, 2) } })
+  candidate.adopt()
+  Assert.equal(#runtime.safariPropDraws, 1, "adoption publishes exactly the candidate draws")
+  Assert.equal(runtime.safariPropDraws[1].modelKey, "saf_test_static")
   runtime:release()
 end
 

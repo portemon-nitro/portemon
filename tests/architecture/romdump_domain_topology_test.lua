@@ -82,6 +82,8 @@ local DOMAINS = {
   encounters = {
     "BugContestCompiler",
     "EncounterCatalogCompiler",
+    "SafariObjectModelCacheWriter",
+    "SafariObjectModelCompiler",
     "SafariZoneCompiler",
   },
   items = {
@@ -171,6 +173,11 @@ local DOMAINS = {
     "SummaryAssetCompiler",
     "SummaryCacheWriter",
     "SummaryPictureCompiler",
+    "LegacyUiAssets",
+    "SafariAreaCustomizerCacheWriter",
+    "SafariAreaCustomizerCompiler",
+    "SafariDecorationCacheWriter",
+    "SafariDecorationCompiler",
   },
   newgame = {
     "IntroAssetCacheWriter",

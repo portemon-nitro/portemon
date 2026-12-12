@@ -1156,17 +1156,21 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
       Errors.raise("ENCOUNTER_INVALID_INPUT", "safari encounter slots carry one fixed level", {})
     end
   end
+  -- Tile opportunity stages by encounter type, not by what caused
+  -- the encounter: a walked step rolls movement and rate, a cast
+  -- rolls its bite, and a forced Sweet Scent check reads only the
+  -- raw tile rate before generating (the native scripted check
+  -- refuses a zero rate and otherwise draws with no roll stage).
+  local stagedMethod = nil
   if context.movement == "step" then
-    local tileMethod = safari.tileMethod
-    if tileMethod ~= "surf" then
-      tileMethod = "grass"
-    end
-    local missReason = self:_stageTileOpportunity(context, stream, tileMethod)
-    if missReason ~= nil then
-      return self:_miss(context, attemptId, missReason)
-    end
+    stagedMethod = safari.tileMethod == "surf" and "surf" or "grass"
   elseif context.movement == "fish" then
-    local missReason = self:_stageTileOpportunity(context, stream, "fish")
+    stagedMethod = "fish"
+  elseif context.movement == "field_move" and modifiers.sweetScent == true then
+    stagedMethod = safari.tileMethod == "surf" and "surf" or "grass"
+  end
+  if stagedMethod ~= nil then
+    local missReason = self:_stageTileOpportunity(context, stream, stagedMethod)
     if missReason ~= nil then
       return self:_miss(context, attemptId, missReason)
     end
@@ -1174,18 +1178,25 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
   assert(type(stream.nextU16) == "function", "safari attempts consult the labeled stream")
   local draw = stream.nextU16
   local cause = { kind = "encounter", method = "safari" }
+  -- Egg leads carry no ability in the native generation state, so a
+  -- stated lead ability on an egg lead draws no ability stage here
+  -- either (the field adapter already strips it; this keeps the
+  -- service contract honest for direct callers).
   local leadAbility = modifiers.leadAbility
+  if context.lead ~= nil and context.lead.isEgg == true then
+    leadAbility = nil
+  end
   local slotIndex = self:_coercedSlot(slots, leadAbility, stream, cause)
   if slotIndex == nil then
     slotIndex = draw(stream, "slot", cause) % 10 + 1
   end
-  -- Land only, the native level effect reseats the chosen slot to the
-  -- highest same-species slot on an odd check
-  -- (ApplyAbilityEffectToSlotLevel in FieldSystem_GenerateSafariEncounter);
-  -- egg leads arrive with no ability, so no egg gate is owed here.
+  -- Land only -- the grass tile kind, however the encounter was
+  -- caused -- the native level effect reseats the chosen slot to
+  -- the highest same-species slot on an odd check
+  -- (ApplyAbilityEffectToSlotLevel in FieldSystem_GenerateSafariEncounter)
   if
-    context.movement == "step"
-    and safari.tileMethod ~= "surf"
+    safari.tileMethod ~= "surf"
+    and safari.tileMethod ~= "fish"
     and (leadAbility == "hustle" or leadAbility == "vital_spirit" or leadAbility == "pressure")
     and context.lead ~= nil
   then
@@ -1229,11 +1240,15 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
         end
       end
     end
-    local repelSteps = modifiers.repelSteps
-    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
-      local repelLead = context.firstAlive or context.lead
-      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
-        return self:_miss(context, attemptId, "repel")
+    -- Only the walked step check arms repel in the native state
+    -- init; fishing and field-move attempts are never suppressed.
+    if context.movement == "step" then
+      local repelSteps = modifiers.repelSteps
+      if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+        local repelLead = context.firstAlive or context.lead
+        if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+          return self:_miss(context, attemptId, "repel")
+        end
       end
     end
   end
@@ -1247,6 +1262,10 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
     options.leadAbility = "cute_charm"
     options.leadGender = modifiers.leadGender
   end
+  -- Native safari generation asks for the bounded perfect-IV
+  -- candidate retry on every method (generateWildNonShinyAndAddToParty
+  -- with forceOnePerfectIV TRUE).
+  options.forceOnePerfectIV = true
   local mon = self._factory:create(slot.species, level, stream, options)
   return self:_prepare(mon, context, attemptId, "triggered")
 end

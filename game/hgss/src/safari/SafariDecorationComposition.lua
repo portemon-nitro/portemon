@@ -21,12 +21,20 @@ function SafariDecorationComposition.open(runtime, request)
       runtime.audio:play(sequence)
     end
   end
+  local promptSection = assert(runtime.uiManifest, "the decoration screen requires the field UI manifest").yesNoPrompt
+  assert(type(promptSection) == "table", "the field UI manifest carries the compact prompt shape")
+  local promptShapes = promptSection.shapes
+  assert(type(promptShapes) == "table", "the field UI manifest carries the compact prompt shape")
+  local promptShape = assert(promptShapes.compact, "the field UI manifest carries the compact prompt shape")
+  --[[@as table<string, unknown>]]
   local controller = SafariDecorationController.new({
     objects = request.objects,
     slotsLeft = request.slotsLeft,
     surfing = request.surfing,
     spots = request.spots,
     cursorPos = request.cursorPos,
+    inputMode = request.inputMode,
+    promptShape = promptShape,
     effect = playSequence,
   })
   local binding = runtime._safariDecorationPreparation

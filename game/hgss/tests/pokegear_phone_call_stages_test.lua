@@ -436,6 +436,12 @@ function T.tests.native_selector_applies_baoba_trigger_scripts()
   local texts, _, writes = drive("custom.baoba", { predefinedScript = 142 }, incoming, 7, "incoming")
   seenOneOf(texts, { 142 }, "the trigger script prints statically")
   Assert.deepEqual(writes.baobaTriggers, { 142 }, "the selector stages the trigger side effect")
+  -- On Baoba's own map an incoming call still takes the incoming
+  -- branch (trigger side effects included); the same-map static
+  -- belongs to the outgoing path only.
+  local onMapTexts, _, onMapWrites = drive("custom.baoba", { predefinedScript = 143 }, { localMap = true }, 11, "incoming")
+  seenOneOf(onMapTexts, { 143 }, "an incoming call on the home map prints its trigger script")
+  Assert.deepEqual(onMapWrites.baobaTriggers, { 143 }, "the home-map incoming call stages its trigger")
   texts = (drive("custom.baoba", { predefinedScript = 155 }, incoming, 8, "incoming"))
   seenOneOf(texts, { 154 }, "an out-of-range trigger falls back to script 154")
   local arranged = drive("custom.baoba", {}, incoming, 9, "incoming", {

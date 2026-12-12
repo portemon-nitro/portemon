@@ -229,17 +229,22 @@ end
 -- one exists: the scene lane replacement rebuilds its instances
 -- and draws from build-realized resources, so a headless cell
 -- keeps descriptors only and a presented cell gains real props in
--- the same committed step as its permission overlay.
+-- the same committed step as its permission overlay. Enrollment is
+-- a build-time readiness fact (destination gating owns it), and a
+-- live placement against an unenrolled lane is an attributed
+-- failure instead of a silently missing prop. Clearing an empty
+-- lane is always safe.
 ---@param runtime table<string, unknown>
 ---@param props table<string, unknown>[]
 local function applySafariPresentation(runtime, props)
   local presentation = runtime.presentation
-  -- A cell built before the object-model closure published never
-  -- enrolled its descriptors; its lane stays empty until a rebuild
-  -- enrolls them, rather than failing the placement transaction.
-  -- Clearing an empty lane is always safe.
-  local enrolled = presentation ~= nil and (presentation.safariEnrolled == true or #props == 0)
-  if enrolled and type(presentation.replaceSafariProps) == "function" then
+  if presentation == nil then
+    return
+  end
+  if #props > 0 and (type(presentation.replaceSafariProps) ~= "function" or presentation.safariEnrolled ~= true) then
+    error("safari cell presentation is not enrolled for placed-object models", 0)
+  end
+  if type(presentation.replaceSafariProps) == "function" then
     local origin = assert(runtime.origin, "safari prop placement requires the cell origin")
     presentation:replaceSafariProps(safariPlacements(props, origin))
   end
@@ -371,7 +376,7 @@ local function releasePending(pending)
   end
 end
 
-local function publishPending(pending, presentation)
+local function publishPending(self, pending, presentation)
   local runtime = assert(pending.runtime)
   if presentation ~= nil then
     runtime = ownPresentation(runtime, presentation)
@@ -379,6 +384,16 @@ local function publishPending(pending, presentation)
     runtime = ownPresentation(runtime, nil)
   end
   pending.runtime = runtime
+  -- A safari object edit that landed while this cell staged bumped
+  -- the coverage generation: re-derive the projection onto the
+  -- finished runtime (collision overlay plus prop lane) so a
+  -- partially built cell can never publish the previous object
+  -- set. Cells normalized after the edit already carry the current
+  -- generation and skip the re-derivation.
+  if pending.safariGeneration ~= (self._safariGeneration or 0) then
+    applyCellProjection(self, pending.runtime, pending.descriptor or pending.runtime.descriptor)
+    pending.safariGeneration = self._safariGeneration or 0
+  end
   pending.complete = true
 end
 
@@ -390,8 +405,9 @@ local function advancePending(self, pending, maxWorkUnits)
       pending.runtime = runtime
       pending.runtime = normalizeRuntime(pending.runtime, pending.descriptor, self.mapPropsFactory)
       applyCellProjection(self, pending.runtime, pending.descriptor)
+      pending.safariGeneration = self._safariGeneration or 0
       if not self.presentationTaskFactory and not self.presentationLoader then
-        publishPending(pending, pending.runtime.presentation)
+        publishPending(self, pending, pending.runtime.presentation)
         pending.phase = "complete"
       else
         pending.phase = "presentation"
@@ -482,8 +498,9 @@ local function advancePending(self, pending, maxWorkUnits)
       }
       pending.runtime = normalizeRuntime(pending.runtime, pending.descriptor, self.mapPropsFactory)
       applyCellProjection(self, pending.runtime, pending.descriptor)
+      pending.safariGeneration = self._safariGeneration or 0
       if not self.presentationTaskFactory and not self.presentationLoader then
-        publishPending(pending, nil)
+        publishPending(self, pending, nil)
         pending.phase = "complete"
       else
         pending.phase = "presentation"
@@ -498,15 +515,15 @@ local function advancePending(self, pending, maxWorkUnits)
       elseif self.presentationLoader then
         pending.phase = "legacyPresentation"
       elseif runtime.presentation then
-        publishPending(pending, runtime.presentation)
+        publishPending(self, pending, runtime.presentation)
         pending.phase = "complete"
       else
-        publishPending(pending, nil)
+        publishPending(self, pending, nil)
         pending.phase = "complete"
       end
     elseif pending.phase == "legacyPresentation" then
       local runtime = assert(pending.runtime)
-      publishPending(pending, self.presentationLoader(runtime, runtime.descriptor or pending.descriptor))
+      publishPending(self, pending, self.presentationLoader(runtime, runtime.descriptor or pending.descriptor))
       pending.phase = "complete"
       consumed = consumed + 1
     elseif pending.phase == "presentationTask" then
@@ -524,7 +541,7 @@ local function advancePending(self, pending, maxWorkUnits)
         consumed = consumed + taskConsumed
       end
       if task:isReady() then
-        publishPending(pending, task:takeResult())
+        publishPending(self, pending, task:takeResult())
         pending.presentationTask = nil
         pending.phase = "complete"
       elseif taskConsumed == 0 then
@@ -580,7 +597,7 @@ local function finishPending(self, pending)
       end
     elseif pending.phase == "presentationTask" then
       local task = assert(pending.presentationTask)
-      publishPending(pending, task:finish())
+      publishPending(self, pending, task:finish())
       pending.presentationTask = nil
       pending.phase = "complete"
     else
@@ -3186,37 +3203,166 @@ function FieldCoverage:probe(fieldX, fieldZ, context)
   return result
 end
 
--- Re-derives every resident cell's runtime projection from the
+-- Re-derives every touched cell's runtime projection from the
 -- coverage's current projection facts and applies it in place: the
 -- sparse permission overlay and prop descriptors refresh without
 -- rebuilding cells, moving the player, or touching generated data.
 -- Cells the facts no longer project lose their overlay exactly.
+--
+-- The refresh is one transaction over resident, prefetched, and
+-- staged-pending runtimes: every projection, enrollment verdict,
+-- and fallible lane preparation (candidate instances and draw
+-- evaluation, inside each presentation's prepareSafariProps) runs
+-- before any cell mutates, and adoption itself only swaps prepared
+-- contents, overlays, and descriptor records -- it cannot fail, so
+-- a refusal at any cell leaves every touched cell's prior lane,
+-- overlay, and descriptors whole with no rollback rebuild. The
+-- caller pairs this with the zone candidate publish, so a refused
+-- transaction leaves saved set, loader binding, collision, and
+-- visible props describing the same previous object set. Pending
+-- cells whose presentation task already captured placements keep
+-- the stale generation and re-derive at publish (publishPending).
 function FieldCoverage:refreshSafariProjection()
   assert(not self.released, "coverage is released")
   if self.cellProjection == nil then
     return
   end
-  local function refresh(cell)
-    if type(cell) ~= "table" or cell.collision == nil then
+  local targets = {}
+  local seen = {}
+  local function addTarget(cell)
+    if type(cell) ~= "table" or cell.collision == nil or seen[cell] == true then
       return
     end
-    local projection = self.cellProjection({ x = cell.x, z = cell.z })
-    if projection ~= nil then
-      cell.collision:setPermissionOverrides(projection.permissions)
-      cell.safariProps = projection.props
-      applySafariPresentation(cell, projection.props)
-    else
-      cell.collision:setPermissionOverrides(nil)
-      cell.safariProps = nil
-      applySafariPresentation(cell, {})
+    seen[cell] = true
+    targets[#targets + 1] = cell
+  end
+  local function sortedCells(map)
+    local keys = {}
+    for cellKey in pairs(map) do
+      keys[#keys + 1] = cellKey
+    end
+    table.sort(keys)
+    local cells = {}
+    for _, cellKey in ipairs(keys) do
+      cells[#cells + 1] = map[cellKey]
+    end
+    return cells
+  end
+  for _, cell in ipairs(sortedCells(self.cells)) do
+    addTarget(cell)
+  end
+  for _, cell in ipairs(sortedCells(self.prefetched)) do
+    addTarget(cell)
+  end
+  local pendingTargets = {}
+  for _, pending in ipairs(self.pendingPrefetches) do
+    if pending.runtime ~= nil then
+      local before = #targets
+      addTarget(pending.runtime)
+      if #targets > before then
+        pendingTargets[#pendingTargets + 1] = pending
+      end
     end
   end
+  -- Prepare phase: derivation, enrollment verdicts, and every
+  -- fallible lane preparation. Nothing mutates in this phase: a
+  -- failure discards the prepared candidates and every cell keeps
+  -- its prior generation whole.
+  local prepared = {}
+  local prepareOk, prepareFailure = pcall(function()
+    for _, cell in ipairs(targets) do
+      local projection = self.cellProjection({ x = cell.x, z = cell.z })
+      local props = projection ~= nil and projection.props or nil
+      local permissions = projection ~= nil and projection.permissions or nil
+      assert(permissions == nil or type(permissions) == "table", "safari permission overlays arrive as a sparse table")
+      local presentation = cell.presentation
+      local candidate = nil
+      if presentation ~= nil then
+        if props ~= nil and #props > 0 and presentation.safariEnrolled ~= true then
+          error("safari cell presentation is not enrolled for placed-object models", 0)
+        end
+        if type(presentation.prepareSafariProps) == "function" then
+          local origin = assert(cell.origin, "safari prop placement requires the cell origin")
+          candidate = presentation:prepareSafariProps(safariPlacements(props or {}, origin))
+          assert(
+            type(candidate) == "table" and type(candidate.adopt) == "function",
+            "safari lane preparation returns an adoptable candidate"
+          )
+        elseif props ~= nil and #props > 0 then
+          error("safari cell presentation offers no staged prop preparation", 0)
+        end
+      end
+      prepared[#prepared + 1] = {
+        cell = cell,
+        props = props,
+        permissions = permissions,
+        candidate = candidate,
+      }
+    end
+  end)
+  if not prepareOk then
+    -- Retire every interest the discarded candidates enrolled, in
+    -- reverse preparation order, so a refused transaction strands
+    -- no meshes or textures in any live pool.
+    for index = #prepared, 1, -1 do
+      local candidate = prepared[index].candidate
+      if candidate ~= nil and type(candidate.retire) == "function" then
+        candidate.retire()
+      end
+    end
+    error(prepareFailure, 0)
+  end
+  -- Adopt phase: prepared swaps, overlay assignments, and descriptor
+  -- records only -- no fallible work remains on this side, so the
+  -- transaction cannot half-apply.
+  for _, entry in ipairs(prepared) do
+    if entry.candidate ~= nil then
+      entry.candidate.adopt()
+    end
+    entry.cell.collision:setPermissionOverrides(entry.permissions)
+    entry.cell.safariProps = entry.props
+  end
+  self._safariGeneration = (self._safariGeneration or 0) + 1
+  for _, pending in ipairs(pendingTargets) do
+    if pending.presentationTask == nil then
+      pending.safariGeneration = self._safariGeneration
+    end
+  end
+end
+
+-- The live presentation of one projected cell coordinate, across
+-- resident, prefetched, and staged runtimes: the cooperative
+-- safari publication path enrolls its new model into exactly the
+-- standing cell's presentation before any domain mutation.
+---@param cellX integer projected cell x
+---@param cellZ integer projected cell z
+---@return table<string, unknown>? presentation
+function FieldCoverage:safariPresentationAt(cellX, cellZ)
+  local function at(cell)
+    if cell ~= nil and cell.x == cellX and cell.z == cellZ then
+      return cell.presentation
+    end
+    return nil
+  end
   for _, cell in pairs(self.cells) do
-    refresh(cell)
+    local presentation = at(cell)
+    if presentation ~= nil then
+      return presentation
+    end
   end
   for _, cell in pairs(self.prefetched) do
-    refresh(cell)
+    local presentation = at(cell)
+    if presentation ~= nil then
+      return presentation
+    end
   end
+  for _, pending in ipairs(self.pendingPrefetches) do
+    local presentation = at(pending.runtime)
+    if presentation ~= nil then
+      return presentation
+    end
+  end
+  return nil
 end
 
 function FieldCoverage:release()

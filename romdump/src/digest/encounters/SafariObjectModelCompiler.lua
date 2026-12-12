@@ -109,36 +109,43 @@ local function compile(romFs, versionId)
 
     local infoBytes = readMember(infosNarc, memberId, infoArchiveName)
     local infoReader = BinaryReader.new(infoBytes, "safari model info")
+    -- Retail preview gate header: animated flag and info type. The
+    -- arrangement preview loads clips only for animated non-type-8
+    -- models; the field lane keeps the clips regardless.
+    local previewStatic = infoReader:u8(1) == 8 or infoReader:u8(0) == 0
     local clips = {}
     for slot = 0, 3 do
       local animId = infoReader:u32le(8 + slot * 4)
-      if animId ~= 0xFFFFFFFF then
-        local animBytes = readMember(animsNarc, animId, animArchiveName)
-        local decodedAnim, animErr = NitroAnimation.decode(animBytes, { alias = animArchiveName, memberId = animId })
-        if decodedAnim == nil or #decodedAnim.animations ~= 1 then
-          sourceError("animation companion has an unexpected Nitro format", {
-            modelKey = modelKey,
-            animId = animId,
-            error = tostring(animErr),
-          })
-        end
-        decodedAnim = assert(decodedAnim)
-        local animation = assert(decodedAnim.animations[1])
-        local clip = MapPropAnimCompiler.compileDecoded(decodedAnim, {
-          name = animation.name,
-          id = modelKey .. "." .. animId,
-          source = {
-            type = "nitro",
-            format = decodedAnim.format,
-            archive = animArchiveName,
-            memberId = animId,
-            sha1 = Hashing.sha1hex(animBytes),
-          },
-        })
-        clip.id = modelKey .. "." .. animId
-        clip.source = nil
-        clips[#clips + 1] = clip
+      -- The native preview stops at the first terminator slot; any
+      -- ids recorded after it are not companions.
+      if animId == 0xFFFFFFFF then
+        break
       end
+      local animBytes = readMember(animsNarc, animId, animArchiveName)
+      local decodedAnim, animErr = NitroAnimation.decode(animBytes, { alias = animArchiveName, memberId = animId })
+      if decodedAnim == nil or #decodedAnim.animations ~= 1 then
+        sourceError("animation companion has an unexpected Nitro format", {
+          modelKey = modelKey,
+          animId = animId,
+          error = tostring(animErr),
+        })
+      end
+      decodedAnim = assert(decodedAnim)
+      local animation = assert(decodedAnim.animations[1])
+      local clip = MapPropAnimCompiler.compileDecoded(decodedAnim, {
+        name = animation.name,
+        id = modelKey .. "." .. animId,
+        source = {
+          type = "nitro",
+          format = decodedAnim.format,
+          archive = animArchiveName,
+          memberId = animId,
+          sha1 = Hashing.sha1hex(animBytes),
+        },
+      })
+      clip.id = modelKey .. "." .. animId
+      clip.source = nil
+      clips[#clips + 1] = clip
     end
 
     local context = {
@@ -177,6 +184,9 @@ local function compile(romFs, versionId)
         batches = compiled.batches,
         materials = compiled.materials,
       }
+    end
+    if previewStatic then
+      descriptor.previewStatic = true
     end
     descriptor.key = modelKey
     retargetPaths(descriptor)

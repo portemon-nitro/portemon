@@ -160,7 +160,11 @@ function SafariZone:_layoutSet()
   if self._active then
     return sets[self._visitSet + 1]
   end
-  return sets[1]
+  -- Inactive resolution follows the saved selector (native
+  -- SafariZone_GetAreaSet through the active-set sentinel): exit
+  -- parks the selector on the second set, so the inactive layout
+  -- reads that set until the next entry selects another.
+  return sets[saved.activeSet + 1]
 end
 
 ---@return table<string, unknown> detached canonical bucket
@@ -188,7 +192,7 @@ end
 -- bucket through the save owner and returns the validated detached
 -- set. The second set, the active selector, and the unlock facts
 -- always survive from the current bucket; nothing installs here, so
--- a malformed candidate (repeated types, missing ages, unbounded
+-- a malformed candidate (unknown types, missing ages, unbounded
 -- objects) leaves every live record untouched.
 ---@param zone SafariZone
 ---@param set table<string, unknown>
@@ -247,7 +251,7 @@ function SafariZone:safariBalls()
   return self._balls
 end
 
----@return table<string, unknown> detached active layout: the visit set while a visit runs, otherwise the personal set
+---@return table<string, unknown> detached active layout: the visit set while a visit runs, otherwise the set the saved selector names
 function SafariZone:activeLayout()
   local set = self:_layoutSet()
   local saved = self._saved
@@ -262,23 +266,25 @@ end
 
 -- Starts one visit on the named local set: the selector becomes that set,
 -- thirty balls are counted, and any deferred days stay pending until exit.
--- A second start over the live visit refuses with state untouched.
+-- A second start over the live visit is an unconditional reset like the
+-- native entry command: the same visit re-arms its counters (receipts
+-- already consumed stay consumed, so the exactly-once layer never
+-- replays a settled battle).
 ---@param setId integer
 ---@return table<string, unknown>
 function SafariZone:begin(setId)
   if not isInteger(setId) or setId < 0 or setId > 1 then
     fail("SAFARI_ZONE_INVALID", "a safari visit starts on a local set", { setId = setId })
   end
-  if self._active then
-    fail("SAFARI_ZONE_INVALID", "a safari visit is already underway", { visitId = self._visitId })
+  if not self._active then
+    NEXT_VISIT_ID = NEXT_VISIT_ID + 1
+    self._visitId = "safari-visit#" .. NEXT_VISIT_ID
+    self._consumed = {}
   end
-  NEXT_VISIT_ID = NEXT_VISIT_ID + 1
-  self._visitId = "safari-visit#" .. NEXT_VISIT_ID
   self._visitSet = setId --[[@as integer]]
   self._saved.activeSet = setId
   self._balls = BALLS_AT_ENTRY
   self._steps = 0
-  self._consumed = {}
   self._active = true
   return {
     visitId = self._visitId,
@@ -302,7 +308,8 @@ function SafariZone:noteSteps(count)
   if not isInteger(count) or count < 0 then
     fail("SAFARI_ZONE_INVALID", "safari steps advance by a whole count", { count = count })
   end
-  self._steps = self._steps + count
+  -- The native counter is a u16 word: it wraps at width.
+  self._steps = (self._steps + count) % 65536
   return self._steps
 end
 
@@ -313,9 +320,10 @@ end
 
 -- The layout position whose area cell contains one world coordinate
 -- (native SafariZone_GetAreaIndexAt): 32-cell areas across a 3-by-2
--- grid offset from (32, 32). Column and row validate independently:
--- a coordinate outside the grid in either axis falls back to position
--- zero instead of linearizing into a valid neighbour position.
+-- grid offset from (32, 32). The native form linearizes truncating
+-- division over both axes and clamps only the linear result, so a
+-- coordinate past the east edge wraps into the next row and one just
+-- west of the origin truncates into column zero.
 ---@param x integer world column
 ---@param z integer world row
 ---@return integer zero-based layout position
@@ -323,12 +331,17 @@ function SafariZone:areaIndexAt(x, z)
   if not isInteger(x) or not isInteger(z) then
     fail("SAFARI_ZONE_INVALID", "safari areas resolve from whole world coordinates", { x = x, z = z })
   end
-  local column = math.floor((x - 32) / 32)
-  local row = math.floor((z - 32) / 32)
-  if column < 0 or column > 2 or row < 0 or row > 1 then
+  local function truncDiv32(value)
+    if value >= 0 then
+      return math.floor(value / 32)
+    end
+    return math.ceil(value / 32)
+  end
+  local area = truncDiv32(x - 32) + truncDiv32(z - 32) * 3
+  if area < 0 or area > 5 then
     return 0
   end
-  return column + row * 3
+  return area
 end
 
 -- Effective encounter slots for one area record: the ten base slots with
@@ -581,6 +594,10 @@ end
 
 -- Ages every type present in the personal set by the elapsed days, capped
 -- at the source bound, and reports the types whose effective slots moved.
+-- Ages advance once per represented type, but encounter signatures are
+-- per-slot facts: two slots may carry the same type with different
+-- objects, so each slot snapshots and compares against its own signature
+-- while the changed-type notification deduplicates in source order.
 ---@param days integer
 ---@return table<string, unknown>
 function SafariZone:_applyAging(days)
@@ -589,15 +606,15 @@ function SafariZone:_applyAging(days)
   local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
   local personal = sets[1]
   local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
-  local before = {}
+  local beforeBySlot = {}
   local order = {}
   local seen = {}
-  for _, area in ipairs(areas) do
+  for slotIndex, area in ipairs(areas) do
+    beforeBySlot[slotIndex] = morningSignature(self, personal, area)
     local areaType = area.areaType --[[@as integer]]
     if seen[areaType] ~= true then
       seen[areaType] = true
       order[#order + 1] = areaType
-      before[areaType] = morningSignature(self, personal, area)
     end
   end
   local ages = personal.ages --[[@as table<integer, integer>]]
@@ -605,15 +622,11 @@ function SafariZone:_applyAging(days)
     ages[areaType] = math.min(MAX_AGE, ages[areaType] + days)
   end
   local changed = {}
-  for _, area in ipairs(areas) do
+  local changedSeen = {}
+  for slotIndex, area in ipairs(areas) do
     local areaType = area.areaType --[[@as integer]]
-    local already = false
-    for _, entry in ipairs(changed) do
-      if entry == areaType then
-        already = true
-      end
-    end
-    if not already and morningSignature(self, personal, area) ~= before[areaType] then
+    if changedSeen[areaType] ~= true and morningSignature(self, personal, area) ~= beforeBySlot[slotIndex] then
+      changedSeen[areaType] = true
       changed[#changed + 1] = areaType
     end
   end
@@ -650,12 +663,12 @@ function SafariZone:advanceDays(days)
 end
 
 -- Ends the live visit: the counter clears, the inactive selector takes
--- over, and deferred days apply exactly once as the exit aging.
+-- over, and deferred days apply exactly once as the exit aging. A
+-- finish without a live visit re-applies the same exit state like the
+-- native exit command (deferred days cannot be pending while
+-- inactive, so the flush stays empty).
 ---@return table<string, unknown>
 function SafariZone:finish()
-  if not self._active then
-    fail("SAFARI_ZONE_INVALID", "a safari visit finishes exactly once", {})
-  end
   local saved = self._saved
   assert(type(saved) == "table")
   local deferred = saved.deferredDays --[[@as integer]]
@@ -677,53 +690,6 @@ function SafariZone:finish()
   result.ballsRemaining = 0
   result.deferredDays = 0
   return result
-end
-
--- Replaces the personal set position order wholesale. Types already in
--- the set move with their whole area record (objects included); a type
--- newly initialized into a slot (native SafariZone_InitAreaInSet)
--- starts with cleared objects. Ages stay keyed by type, and nothing
--- changes while a visit runs.
----@param order integer[] six area types in the proposed position order
----@return table<string, unknown> the new personal layout
-function SafariZone:replaceAreaOrder(order)
-  if self._active then
-    fail("SAFARI_ZONE_INVALID", "the safari layout cannot change during a visit", {})
-  end
-  if type(order) ~= "table" or #order ~= 6 then
-    fail("SAFARI_ZONE_INVALID", "a safari layout order names six area positions", {})
-  end
-  assert(type(order) == "table")
-  local saved = self._saved
-  assert(type(saved) == "table")
-  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
-  local personal = sets[1]
-  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
-  local byType = {}
-  for _, area in ipairs(areas) do
-    byType[area.areaType] = area
-  end
-  local seen = {}
-  local replacements = {}
-  for index, areaType in ipairs(order) do
-    if not isInteger(areaType) or areaType < 0 or areaType > 11 then
-      fail("SAFARI_ZONE_INVALID", "a safari layout order names known area types", { areaType = areaType })
-    end
-    if seen[areaType] == true then
-      fail("SAFARI_ZONE_INVALID", "a safari layout order repeats an area type", { areaType = areaType })
-    end
-    seen[areaType] = true
-    local existing = byType[areaType]
-    if type(existing) == "table" then
-      assert(type(existing) == "table")
-      replacements[index] = copyValue(existing)
-    else
-      replacements[index] = { areaType = areaType, objects = {} }
-    end
-  end
-  personal.areas = replacements
-  self._revision = self._revision + 1
-  return self:activeLayout()
 end
 
 -- Swaps two personal-set positions (native SwapAreasInSet): whole area
@@ -866,8 +832,8 @@ function SafariZone:placementDecision(context, objectId, set)
   if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 or not isInteger(x) or not isInteger(z) then
     fail("SAFARI_ZONE_INVALID", "safari placement names its area and cell", {})
   end
-  -- The native placement routine rejects anchors outside the area's
-  -- 32x32 cell bounds before any footprint math runs.
+  -- Stored anchors are area-local modulo cells (the native record
+  -- stores spot % 32), so an anchor outside 32x32 names no record.
   if x < 0 or x > AREA_CELLS - 1 or z < 0 or z > AREA_CELLS - 1 then
     return 3
   end
@@ -926,8 +892,14 @@ function SafariZone:placementDecision(context, objectId, set)
   local right = xInt + width - 1
   local bottom = zInt - height + 1
   local top = zInt
-  if left < 0 or bottom < 0 or right > AREA_CELLS - 1 or top > AREA_CELLS - 1 then
-    return 3
+  -- A wrapped edge anchor stores with its footprint spilling past
+  -- the area boundary, exactly like the native spot % 32 record: no
+  -- footprint-bounds ruling exists at the append seam. One-cell
+  -- objects stack freely (their spot is unconditional and the
+  -- append checks capacity only); larger footprints keep the
+  -- occupied-cell refusal the spot searches already enforced.
+  if width == 1 and height == 1 then
+    return 0
   end
   for _, object in ipairs(objects) do
     if not isInteger(object.x) or not isInteger(object.z) then
@@ -957,38 +929,49 @@ function SafariZone:placementDecision(context, objectId, set)
   return 0
 end
 
--- Native field placement prerequisites
--- (FieldSystem_CanPlaceSafariObject): the player stands on a safari
--- map with the safari system flag active, the personal (set zero)
--- layout is the active visit set, objects are unlocked, and the
--- facing cell is inside the areas at the player's elevation. Every
--- fact is explicit: an absent fact is never permission, and no live
--- personal-set visit means no decoration at all.
+-- Admission facts common to placing and removing: a live personal
+-- (set zero) visit on a safari map with the safari system flag
+-- active. Every fact is explicit: an absent fact is never
+-- permission, and no live personal-set visit means no decoration
+-- at all.
 ---@param context table<string, unknown> facing-cell facts from the field geometry owner
-local function checkPlacementAdmission(self, context)
-  local saved = self._saved
-  assert(type(saved) == "table")
+local function checkVisitAdmission(self, context)
+  assert(type(self._saved) == "table")
   if type(context) ~= "table" then
-    fail("SAFARI_ZONE_INVALID", "safari placement reads its facing-cell facts", {})
+    fail("SAFARI_ZONE_INVALID", "safari decoration reads its facing-cell facts", {})
   end
   assert(type(context) == "table")
   if not self._active or self._visitSet ~= 0 then
-    fail("SAFARI_ZONE_INVALID", "safari objects place only during a personal-set visit", {
+    fail("SAFARI_ZONE_INVALID", "safari objects decorate only during a personal-set visit", {
       active = self._active == true,
       setId = self._visitSet,
     })
-  end
-  if saved.unlockLevel == 0 then
-    fail("SAFARI_ZONE_INVALID", "safari objects place only after the object unlock", {})
   end
   local facts = context --[[@as table<string, unknown>]]
   if facts.onSafariMap ~= true or facts.systemActive ~= true then
     fail(
       "SAFARI_ZONE_INVALID",
-      "safari objects place only on a safari map with the system active",
+      "safari objects decorate only on a safari map with the system active",
       { onSafariMap = facts.onSafariMap, systemActive = facts.systemActive }
     )
   end
+end
+
+-- Native field placement prerequisites
+-- (FieldSystem_CanPlaceSafariObject): the common visit admission,
+-- objects unlocked, and the facing cell at the player's elevation.
+-- Removal never runs these two placement-only checks: its native
+-- branch admits on the system flag, the personal set, and the faced
+-- placed object alone.
+---@param context table<string, unknown> facing-cell facts from the field geometry owner
+local function checkPlacementAdmission(self, context)
+  checkVisitAdmission(self, context)
+  local saved = self._saved
+  assert(type(saved) == "table")
+  if saved.unlockLevel == 0 then
+    fail("SAFARI_ZONE_INVALID", "safari objects place only after the object unlock", {})
+  end
+  local facts = context --[[@as table<string, unknown>]]
   if facts.elevationMatches ~= true then
     fail("SAFARI_ZONE_INVALID", "safari placement needs the facing cell elevation fact", {})
   end
@@ -1157,13 +1140,14 @@ end
 -- Prepares one removal against a detached copy of the personal set:
 -- the named stored record leaves and the survivors compact in stored
 -- order, exactly as the source removal does. Removal runs under the
--- same field admission as placement.
+-- common visit admission only -- no unlock or elevation requirement
+-- attaches to taking an object back.
 ---@param context table<string, unknown> facing-cell facts naming areaIndex
 ---@param objectIndex integer zero-based stored position
 ---@return SafariZone.Candidate
 function SafariZone:prepareRemoval(context, objectIndex)
   assert(type(context) == "table", "safari removal reads its facing-cell facts")
-  checkPlacementAdmission(self, context)
+  checkVisitAdmission(self, context)
   local areaIndex = context.areaIndex
   if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 then
     fail("SAFARI_ZONE_INVALID", "safari removal names a layout position", { areaIndex = areaIndex })
@@ -1243,13 +1227,15 @@ end
 ---@param amount integer whole unlock steps to add
 ---@return integer the new unlock level
 function SafariZone:addUnlockLevel(amount)
-  if not isInteger(amount) or amount < 0 then
+  if not isInteger(amount) then
     fail("SAFARI_ZONE_INVALID", "the safari unlock level raises by a whole count", { amount = amount })
   end
   local saved = self._saved
   assert(type(saved) == "table")
   local unlockLevel = saved.unlockLevel --[[@as integer]]
-  unlockLevel = math.min(4, unlockLevel + amount)
+  -- The native increment casts through u8 before the cap applies, so
+  -- a negative amount wraps to a large byte and saturates at four.
+  unlockLevel = math.min(4, (unlockLevel + amount) % 256)
   saved.unlockLevel = unlockLevel
   return unlockLevel
 end

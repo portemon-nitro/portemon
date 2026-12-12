@@ -111,7 +111,6 @@ local function validateSet(set)
   assert(type(set) == "table", "safari sets read as records")
   local record = set --[[@as table<string, unknown>]]
   local areas = checkArray(record.areas, AREAS_PER_SET, "a safari area set")
-  local seen = {}
   local canonicalAreas = {}
   for index = 1, AREAS_PER_SET do
     local area = areas[index]
@@ -122,10 +121,6 @@ local function validateSet(set)
       invalid("a safari area names an unknown area type")
     end
     local areaType = areaRecord.areaType --[[@as integer]]
-    if seen[areaType] == true then
-      invalid("a safari area set repeats an area type")
-    end
-    seen[areaType] = true
     local objects = areaRecord.objects
     if type(objects) ~= "table" then
       invalid("a safari area carries its placed objects as an array")
@@ -177,9 +172,10 @@ local function validateSet(set)
   return { areas = canonicalAreas, ages = canonicalAges }
 end
 
--- The fresh bucket for one trainer seed: the personal set opens on the
--- source default layout the seed selects, the second set on the identity
--- layout, every age at zero, and no object unlocked yet.
+-- The fresh bucket for one trainer seed: both sets start zeroed and
+-- only the personal set takes the source default layout the seed
+-- selects (the native chunk init clears both sets; new game defaults
+-- set zero alone), every age at zero, and no object unlocked yet.
 ---@param trainerId integer
 ---@return table<string, unknown>
 function SafariZoneSave.initial(trainerId)
@@ -202,15 +198,15 @@ function SafariZoneSave.initial(trainerId)
     end
     return areas
   end
-  local identity = {}
-  for areaType = 0, AREAS_PER_SET - 1 do
-    identity[#identity + 1] = areaType
+  local zeroed = {}
+  for _ = 1, AREAS_PER_SET do
+    zeroed[#zeroed + 1] = 0
   end
   return {
     schema = SafariZoneSave.SCHEMA,
     sets = {
       { areas = areasFor(DEFAULT_SETS[seed % 10]), ages = blankAges() },
-      { areas = areasFor(identity), ages = blankAges() },
+      { areas = areasFor(zeroed), ages = blankAges() },
     },
     activeSet = 0,
     unlockLevel = 0,

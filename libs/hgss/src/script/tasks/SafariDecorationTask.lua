@@ -141,6 +141,7 @@ local function validShape(state)
       and key ~= "restored"
       and key ~= "completed"
       and key ~= "cancelled"
+      and key ~= "publishing"
       and key ~= "result"
     then
       return false
@@ -174,6 +175,42 @@ function SafariDecorationTask.poll(state, ctx)
   local result = host:result(handle)
   if result == nil then
     return { complete = false, state = state }
+  end
+  -- A chosen placement first prepares cooperatively: the host
+  -- builds its detached candidate and enrolls any model the
+  -- standing cell has not realized, one poll per tick under the
+  -- script's cover. Nothing publishes until preparation reports
+  -- ready; a preparation fault retires its enrollments, restores
+  -- the field, closes the child, and surfaces.
+  if state.publishing ~= true then
+    state.publishing = true
+    local beginOk, readyOrFailure = pcall(host.beginPublish, host, handle, result)
+    if not beginOk then
+      host:retirePublish(handle)
+      restoreOnce(state, ctx)
+      local closeFailure = host:close(handle)
+      if closeFailure ~= nil then
+        error(tostring(readyOrFailure) .. "; close: " .. tostring(closeFailure), 0)
+      end
+      error(readyOrFailure, 0)
+    end
+    if readyOrFailure ~= true then
+      return { complete = false, state = state }
+    end
+  else
+    local advanceOk, readyOrFailure = pcall(host.advancePublish, host, handle)
+    if not advanceOk then
+      host:retirePublish(handle)
+      restoreOnce(state, ctx)
+      local closeFailure = host:close(handle)
+      if closeFailure ~= nil then
+        error(tostring(readyOrFailure) .. "; close: " .. tostring(closeFailure), 0)
+      end
+      error(readyOrFailure, 0)
+    end
+    if readyOrFailure ~= true then
+      return { complete = false, state = state }
+    end
   end
   -- Terminal close publishes exactly once through the zone owner
   -- before the child closes; the field restores exactly once beneath

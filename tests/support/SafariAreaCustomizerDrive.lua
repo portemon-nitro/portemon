@@ -61,7 +61,11 @@ function Drive.bindHeadlessCustomizer(runtime)
         function port.draw()
           error("the headless area customizer never draws through its renderer port", 0)
         end
-        return { kind = "ready", assets = { renderer = port } }
+        -- menuWidthTiles mirrors the measured-width field the
+        -- production bundle commits with (the slot-menu plan admits
+        -- only against it); the trap never draws and the journeys
+        -- drive buttons, so no hit rect is ever tested against it.
+        return { kind = "ready", assets = { renderer = port, menuWidthTiles = 10 } }
       end,
       release = function()
         releases = releases + 1
@@ -234,13 +238,18 @@ function Drive.waitView(game, host, label, predicate, budget)
   )
 end
 
--- Steps until no page scroll, swap, or fade animation gates input.
+-- Steps until no page scroll, swap, or fade animation gates input
+-- and no latched prompt choice is still blinking toward publication:
+-- the customizer's own animating flag does not cover the shared
+-- prompt's confirmation interval, so both gates must read settled.
 ---@param game table
 ---@param host table
 ---@return table view
 function Drive.waitSettled(game, host)
   return Drive.waitView(game, host, "a settled customizer frame", function(view)
     return view.animating == false
+      and not (view.prompt ~= nil and view.prompt.pending == true)
+      and view.menuLatchedIndex == nil
   end)
 end
 
@@ -304,48 +313,103 @@ function Drive.chooseSlotMenu(game, host, index)
   Drive.send(game, { { type = "confirm" } })
 end
 
--- Moves the area cursor to one of the twelve area types. Right walks
--- the two-page grid linearly and wraps into the next page at the
--- sixth cell, exactly like the native button handler; page-change
--- animations settle between presses.
+-- Moves the area cursor to one of the twelve area types over the
+-- native button handler: horizontal edges cycle inside the two
+-- picture rows and turn the page only at the row-1 right / row-0
+-- left boundaries (the cursor never wraps from page 1), so reaching
+-- an earlier page walks back through that boundary. Every press
+-- settles (page-change animations and any prompt blink included)
+-- before the next direction is chosen from the published view.
 ---@param game table
 ---@param host table
 ---@param areaType integer 0..11
 ---@return table view
 function Drive.focusArea(game, host, areaType)
   local targetPage, targetCursor = math.floor(areaType / 6), areaType % 6
+  local targetColumn, targetRow = targetCursor % 3, math.floor(targetCursor / 3)
   local view = Drive.waitSettled(game, host)
   Assert.equal(view.stage, "selectArea", "area focus starts from the area stage")
-  for _ = 1, 24 do
+  for _ = 1, 64 do
     view = viewOf(host)
     if view.page == targetPage and view.cursorPos == targetCursor then
       return view
     end
-    navigate(game, host, "right")
+    local column, row = view.cursorPos % 3, math.floor(view.cursorPos / 3)
+    local direction
+    if view.page < targetPage then
+      -- Reach the row-1 right edge, whose right press turns the page.
+      if row == 2 then
+        direction = "up"
+      elseif row == 0 and column == 2 then
+        direction = "right"
+      elseif column < 2 then
+        direction = "right"
+      elseif row == 0 then
+        direction = "down"
+      else
+        direction = "right"
+      end
+    elseif view.page > targetPage then
+      -- Reach the row-0 left edge, whose left press turns back a page.
+      if row == 2 then
+        direction = "down"
+      elseif row == 1 and column == 0 then
+        direction = "up"
+      elseif column > 0 then
+        direction = "left"
+      else
+        direction = "left"
+      end
+    elseif row == 2 then
+      direction = "up"
+    elseif column < targetColumn then
+      direction = "right"
+    elseif column > targetColumn then
+      direction = "left"
+    elseif row < targetRow then
+      direction = "down"
+    else
+      direction = "up"
+    end
+    navigate(game, host, direction)
   end
   error("the area cursor never reaches area type " .. areaType, 0)
 end
 
--- Confirms the currently focused candidate. Returns the settled view:
--- after an accepted replacement the editor is back on the slots page;
--- a rejected or same-type candidate leaves it in the area stage.
+-- Confirms the currently focused candidate through the shared
+-- prompt's own vocabulary: vertical navigation toggles the choice
+-- (horizontal presses do nothing there) and the confirming press
+-- latches through its blink before the result publishes. Answering
+-- "yes" applies the replacement and scrolls back to the slots;
+-- answering "no" returns to the area stage with the slot record
+-- unchanged, which this helper asserts from the published draft.
 ---@param game table
 ---@param host table
 ---@param answer string "yes" or "no"
 ---@return table view
 function Drive.confirmCandidate(game, host, answer)
+  local before = Drive.waitSettled(game, host)
+  Assert.equal(before.stage, "selectArea", "confirmation starts from the area stage")
+  Assert.isTrue(answer == "yes" or answer == "no", "the confirmation answers yes or no")
+  local selectedBefore = before.areas[before.selectedSlot + 1]
   Drive.send(game, { { type = "confirm" } })
   local view = Drive.waitSettled(game, host)
-  if view.stage == "confirmArea" then
-    Assert.equal(answer == "yes" or answer == "no", true, "the confirmation answers yes or no")
-    if answer == "no" then
-      Drive.send(game, { { type = "navigate", direction = "right" } })
-      Drive.send(game, { { type = "confirm" } })
-      view = Drive.waitSettled(game, host)
-    else
-      Drive.send(game, { { type = "confirm" } })
-      view = Drive.waitSettled(game, host)
-    end
+  if view.stage ~= "confirmArea" then
+    -- Choosing the slot's current type opens no prompt; the draft
+    -- stands exactly as it was.
+    Assert.deepEqual(view.areas[view.selectedSlot + 1], selectedBefore, "a same-type choice changes nothing")
+    return view
+  end
+  if answer == "no" then
+    Drive.send(game, { { type = "navigate", direction = "down" } })
+  end
+  Drive.send(game, { { type = "confirm" } })
+  view = Drive.waitSettled(game, host)
+  if answer == "no" then
+    Assert.equal(view.stage, "selectArea", "declining returns to the area stage")
+    Assert.deepEqual(view.areas[view.selectedSlot + 1], selectedBefore, "declining leaves the slot record unchanged")
+  else
+    Assert.equal(view.stage, "selectSlot", "accepting scrolls back to the slots")
   end
   return view
 end

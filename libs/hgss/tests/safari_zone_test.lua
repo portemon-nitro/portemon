@@ -221,9 +221,10 @@ function T.initial_layout_is_the_source_default_for_the_trainer_seed()
   Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "mutating a captured bucket touches no live state")
 end
 
--- Reordering replaces the position order wholesale: objects travel with
--- their complete area record, ages stay keyed by type, malformed orders
--- publish nothing, and no order changes while a visit is underway.
+-- Reordering commits whole slot records through the detached
+-- personal set: objects travel with their complete area record,
+-- ages stay keyed by type, malformed candidates publish nothing,
+-- and no order changes while a visit is underway.
 function T.reorder_moves_objects_with_their_area_and_keeps_type_ages()
   local bucket = initialBucket(0)
   bucket.unlockLevel = 1
@@ -233,22 +234,25 @@ function T.reorder_moves_objects_with_their_area_and_keeps_type_ages()
   bucket.sets[1].areas[6].objects[1] = { id = 3, x = 10, y = 0, z = 11 }
   local zone = newZone(bucket)
 
+  local short = zone:personalSet()
+  short.areas[6] = nil
   expectRefused(function()
-    return zone:replaceAreaOrder({ 0, 0, 5, 1, 3, 6 })
-  end, "an order repeating an area type is refused")
+    return zone:commitPersonalSet(short)
+  end, "a candidate missing an area is refused")
+  local unknown = zone:personalSet()
+  unknown.areas[6].areaType = 99
   expectRefused(function()
-    return zone:replaceAreaOrder({ 0, 7, 5, 1, 3 })
-  end, "an order missing an area type is refused")
-  expectRefused(function()
-    return zone:replaceAreaOrder({ 0, 7, 5, 1, 3, 99 })
-  end, "an order naming an unknown area type is refused")
-  Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "refused orders publish no layout change")
+    return zone:commitPersonalSet(unknown)
+  end, "a candidate naming an unknown area type is refused")
+  Assert.deepEqual(layoutOf(zone).types, DEFAULT_SETS[0], "refused candidates publish no layout change")
 
+  local swapped = zone:personalSet()
+  swapped.areas[1], swapped.areas[6] = swapped.areas[6], swapped.areas[1]
   callOk(function()
-    return zone:replaceAreaOrder({ 6, 7, 5, 1, 3, 0 })
+    return zone:commitPersonalSet(swapped)
   end, "swapping the plains and forest positions succeeds")
   local layout = layoutOf(zone)
-  Assert.deepEqual(layout.types, { 6, 7, 5, 1, 3, 0 }, "the proposed order becomes the layout order")
+  Assert.deepEqual(layout.types, { 6, 7, 1, 5, 3, 0 }, "the proposed order becomes the layout order")
   Assert.deepEqual(
     layout.objects[6],
     { { id = 0, x = 5, z = 5 } },
@@ -262,9 +266,9 @@ function T.reorder_moves_objects_with_their_area_and_keeps_type_ages()
     return zone:begin(0)
   end, "beginning a visit on the personal set succeeds")
   expectRefused(function()
-    return zone:replaceAreaOrder(DEFAULT_SETS[0])
+    return zone:commitPersonalSet(zone:personalSet())
   end, "the layout cannot change while a visit is underway")
-  Assert.deepEqual(layoutOf(zone).types, { 6, 7, 5, 1, 3, 0 }, "the refused reorder keeps the live layout")
+  Assert.deepEqual(layoutOf(zone).types, { 6, 7, 1, 5, 3, 0 }, "the refused reorder keeps the live layout")
   callOk(function()
     return zone:finish()
   end, "finishing the visit succeeds")
@@ -315,9 +319,10 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
   callOk(function()
     return zone:place(placementContext({ areaIndex = 5, x = 10, z = 11 }), 3)
   end, "placing a two-by-two tree succeeds")
-  expectRefused(function()
+  callOk(function()
     return zone:place(placementContext({ areaIndex = 5, x = 11, z = 10 }), 0)
-  end, "a one-cell object inside the tree footprint is refused")
+  end, "a one-cell object stacks inside the tree footprint like the native append")
+  Assert.equal(#layoutOf(zone).objects[6], 2, "the stacked one-cell object stores beside the tree")
 
   expectRefused(function()
     return zone:place(placementContext({ x = 20, z = 20 }), 10)
@@ -417,9 +422,17 @@ function T.capture_round_trips_and_malformed_buckets_are_rejected()
   malformed(function(bad)
     bad.sets[1].areas[1].areaType = 99
   end, "an unknown area type is rejected")
-  malformed(function(bad)
-    bad.sets[1].areas[2].areaType = bad.sets[1].areas[1].areaType
-  end, "a set repeating an area type is rejected")
+  -- A repeated type is a legal arrangement (two slots of one
+  -- terrain with independent records): it validates and keeps
+  -- each slot's own objects.
+  local repeated = zone:capture()
+  repeated.sets[1].areas[2].areaType = repeated.sets[1].areas[1].areaType
+  local validatedRepeated = Save.validate(repeated)
+  Assert.equal(
+    validatedRepeated.sets[1].areas[2].areaType,
+    repeated.sets[1].areas[1].areaType,
+    "a set repeating an area type validates as two independent slots"
+  )
   malformed(function(bad)
     bad.sets[1].ages[0] = 256
   end, "an age past the source byte cap is rejected")
@@ -443,8 +456,10 @@ function T.replace_initializes_new_types_swap_preserves_and_visit_placement_is_l
   bucket.unlockLevel = 1
   bucket.sets[1].areas[6].objects[1] = { id = 3, x = 10, y = 0, z = 11 }
   local zone = newZone(bucket)
+  local replaced = zone:personalSet()
+  replaced.areas[1] = { areaType = 2, objects = {} }
   callOk(function()
-    return zone:replaceAreaOrder({ 2, 7, 1, 5, 3, 6 })
+    return zone:commitPersonalSet(replaced)
   end, "replacing in an absent area type succeeds")
   local layout = layoutOf(zone)
   Assert.deepEqual(layout.types, { 2, 7, 1, 5, 3, 6 }, "the initialized type takes the first position")
@@ -458,10 +473,14 @@ function T.replace_initializes_new_types_swap_preserves_and_visit_placement_is_l
   Assert.deepEqual(swapped.types, { 6, 7, 1, 5, 3, 2 }, "the swap exchanges whole area records")
   Assert.deepEqual(swapped.objects[1], { { id = 3, x = 10, z = 11 } }, "the decoration travels with the swapped record")
 
+  local restored = zone:personalSet()
+  restored.areas[6] = { areaType = 6, objects = {} }
+  -- The slot now holding type 2 still validates beside its peers;
+  -- re-initializing the swapped forest slot clears its objects.
   callOk(function()
-    return zone:replaceAreaOrder({ 0, 7, 1, 5, 3, 6 })
+    return zone:commitPersonalSet(restored)
   end, "replacing back succeeds")
-  Assert.deepEqual(layoutOf(zone).objects[1], {}, "a re-initialized area clears its stored objects again")
+  Assert.deepEqual(layoutOf(zone).objects[6], {}, "a re-initialized area clears its stored objects again")
 
   callOk(function()
     return zone:begin(0)
@@ -493,22 +512,48 @@ function T.replace_initializes_new_types_swap_preserves_and_visit_placement_is_l
   end, "finishing the linked visit succeeds")
 end
 
--- Area resolution validates column and row independently: a
--- coordinate past the east edge falls back to position zero instead
--- of linearizing into the next row's first position, and the unlock
--- level saturates at the native cap.
+-- Area resolution linearizes truncating division over the whole
+-- grid (native SafariZone_GetAreaIndexAt): a coordinate one cell past
+-- the east edge linearizes into the next row's first position, a
+-- coordinate just west of the origin truncates into column zero, and
+-- only a linear result outside 0..5 falls back to position zero. The
+-- unlock level saturates at the native cap, with negative amounts
+-- wrapping through u8 before the cap applies.
 function T.area_index_validates_axes_and_unlock_level_caps()
   local zone = newZone(initialBucket(0))
   Assert.equal(zone:areaIndexAt(32, 32), 0, "the origin cell resolves to position zero")
   Assert.equal(zone:areaIndexAt(64, 32), 1, "the second column resolves to position one")
   Assert.equal(zone:areaIndexAt(32, 64), 3, "the second row resolves to position three")
   Assert.equal(zone:areaIndexAt(127, 95), 5, "the far corner resolves to position five")
-  Assert.equal(zone:areaIndexAt(128, 32), 0, "past the east edge falls back instead of wrapping rows")
+  Assert.equal(zone:areaIndexAt(128, 32), 3, "past the east edge linearizes into the next row")
+  Assert.equal(zone:areaIndexAt(31, 64), 3, "just west of the grid truncates into column zero of the next row")
   Assert.equal(zone:areaIndexAt(32, 96), 0, "past the south edge falls back to position zero")
-  Assert.equal(zone:areaIndexAt(31, 32), 0, "before the west edge falls back to position zero")
   Assert.equal(zone:addUnlockLevel(1), 1, "the unlock level raises by one")
   Assert.equal(zone:addUnlockLevel(4), 4, "the unlock level saturates at the native cap")
   Assert.equal(zone:capture().unlockLevel, 4, "the capped unlock level persists")
+  local wrapping = newZone(initialBucket(0))
+  Assert.equal(wrapping:addUnlockLevel(-1), 4, "a negative unlock amount wraps through u8 into the cap")
+end
+
+-- Visit entry and exit are unconditional resets at the domain seam
+-- (native ScrCmd_SafariZoneAction): a duplicate begin re-arms the
+-- same visit, a finish without a live visit re-applies the exit
+-- state, and the step counter wraps at the native u16 width.
+function T.visit_actions_are_idempotent_resets()
+  local zone = newZone(initialBucket(0))
+  zone:begin(0)
+  local visitId = zone:admitBattle().sessionId
+  zone:noteSteps(5)
+  local rebegun = zone:begin(0)
+  Assert.equal(rebegun.visitId, visitId, "a duplicate begin keeps the live visit identity")
+  Assert.equal(zone:safariBalls(), 30, "a duplicate begin re-arms thirty balls")
+  Assert.equal(zone:visitSteps(), 0, "a duplicate begin zeroes the step counter")
+  Assert.equal(zone:noteSteps(65537), 1, "the step counter wraps at u16 width")
+  zone:finish()
+  local again = zone:finish()
+  Assert.equal(again.kind, "finished", "a second finish re-applies the exit state without faulting")
+  Assert.equal(zone:capture().activeSet, 1, "a second finish keeps the inactive selector")
+  Assert.equal(zone:safariBalls(), 0, "a second finish keeps zero balls")
 end
 
 -- The detached personal set is the editor transaction boundary: the
@@ -570,12 +615,34 @@ function T.personal_set_snapshot_and_commit_are_detached_and_atomic()
   )
 
   local before = zone:capture()
+  -- A repeated type commits as two independent slots (native
+  -- replacement initializes only the chosen slot); the untouched
+  -- sibling keeps its own record.
   local duplicate = zone:personalSet()
   duplicate.areas[2].areaType = duplicate.areas[1].areaType
-  expectRefused(function()
+  duplicate.areas[2].objects = {}
+  callOk(function()
     return zone:commitPersonalSet(duplicate)
-  end, "a commit repeating an area type is refused")
-  Assert.deepEqual(zone:capture(), before, "the refused duplicate commit publishes nothing")
+  end, "a commit repeating an area type succeeds as independent slots")
+  local afterDuplicate = zone:capture()
+  Assert.equal(
+    afterDuplicate.sets[1].areas[2].areaType,
+    afterDuplicate.sets[1].areas[1].areaType,
+    "both slots carry the repeated type after commit"
+  )
+  Assert.deepEqual(
+    afterDuplicate.sets[1].areas[1].objects,
+    before.sets[1].areas[1].objects,
+    "the sibling slot keeps its own objects through the repeated-type commit"
+  )
+  before = afterDuplicate
+
+  local unknownType = zone:personalSet()
+  unknownType.areas[2].areaType = 99
+  expectRefused(function()
+    return zone:commitPersonalSet(unknownType)
+  end, "a commit naming an unknown area type is refused")
+  Assert.deepEqual(zone:capture(), before, "the refused unknown-type commit publishes nothing")
 
   local incomplete = zone:personalSet()
   incomplete.ages = nil

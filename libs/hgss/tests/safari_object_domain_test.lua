@@ -203,6 +203,41 @@ function T.removal_candidates_remove_exactly_one_record_and_go_stale()
   zone:finish()
 end
 
+-- Removal admits on the common visit facts only (live personal-set
+-- visit on a safari map with the system flag): no object unlock and
+-- no elevation match, matching the native removal branch. Placement
+-- at the same cell still refuses on both counts, and a foreign visit
+-- or an invalid index still refuses removal with records intact.
+function T.removal_needs_no_unlock_or_elevation_but_placement_does()
+  local bucket = SafariZoneSave.initial(1000)
+  bucket.sets[1].areas[1].objects = { { id = 0, x = 5, y = 7, z = 5 } }
+  local zone = SafariZone.new({
+    saved = bucket,
+    encounterData = { areas = {} },
+    objectData = SafariZoneCompiler.objectData(),
+    trainerId = 1000,
+  })
+  zone:begin(0)
+  Assert.throws(function()
+    return zone:place(anchorFacts({ elevationMatches = false }), 1)
+  end, "placement at mismatched elevation stays refused")
+  Assert.throws(function()
+    return zone:place(anchorFacts({ x = 10, z = 10 }), 0)
+  end, "placement before the object unlock stays refused")
+  local removalFacts = { areaIndex = 0, onSafariMap = true, systemActive = true, elevationMatches = false }
+  local candidate = zone:prepareRemoval(removalFacts, 0)
+  Assert.equal(#objectsBySlot(zone)[1], 1, "preparing the removal changes nothing")
+  candidate:publish()
+  Assert.equal(#objectsBySlot(zone)[1], 0, "removal at mismatched elevation and zero unlock removes the record")
+  Assert.throws(function()
+    return zone:prepareRemoval(removalFacts, 0)
+  end, "removing an absent record stays refused")
+  Assert.throws(function()
+    return zone:prepareRemoval({ areaIndex = 0, onSafariMap = false, systemActive = true }, 0)
+  end, "removal off a safari map stays refused")
+  zone:finish()
+end
+
 function T.facing_lookup_finds_every_footprint_cell_and_absent_cells()
   local zone = newZone(4, 1000)
   local bucket = zone:capture()
@@ -231,6 +266,28 @@ function T.facing_lookup_finds_every_footprint_cell_and_absent_cells()
   Assert.isNil(missingIndex, "an uncovered cell carries no stored index")
   local edgeId = placed:facingObject(0, 22, 20)
   Assert.equal(edgeId, 255, "the cell past the footprint is uncovered")
+end
+
+-- The native record append checks only the area capacity: a one-cell
+-- object stacks onto an occupied cell, and a wrapped anchor at the
+-- area edge stores with its footprint spilling past the boundary
+-- (the source stores spot % 32 with no bounds or overlap ruling).
+function T.placement_stacks_one_cell_objects_and_spills_at_the_area_edge()
+  local zone = newZone(4, 1000)
+  zone:begin(0)
+  zone:place(anchorFacts({ x = 5, z = 5 }), 0)
+  zone:place(anchorFacts({ x = 5, z = 5 }), 0)
+  Assert.equal(#objectsBySlot(zone)[1], 2, "a one-cell object stacks on an occupied cell")
+  local tree = zone:objectConfig(3)
+  Assert.deepEqual({ tree.width, tree.height }, { 2, 2 }, "the tree spills two cells wide")
+  zone:place(anchorFacts({ x = 31, z = 5 }), 3)
+  Assert.equal(#objectsBySlot(zone)[1], 3, "an edge anchor stores with its footprint spilling into the next area")
+  Assert.deepEqual(
+    objectsBySlot(zone)[1][3],
+    { id = 3, x = 31, y = 7, z = 5 },
+    "the spilling record keeps its wrapped anchor"
+  )
+  zone:finish()
 end
 
 return { tests = T }

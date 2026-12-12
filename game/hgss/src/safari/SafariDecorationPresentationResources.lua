@@ -17,6 +17,7 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
+local SafariDecorationInterface = require("game.hgss.src.safari.SafariDecorationInterface")
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 local SafariObjectModels = require("libs.hgss.src.presentation.SafariObjectModels")
 
@@ -78,11 +79,14 @@ local function recordDims(record)
 end
 
 ---@class SafariDecorationPreview
----@field _set table<string, unknown> realized object-model set (pool owner)
+---@field _set table<string, unknown> object-model pool handle (demand-realized)
 ---@field _renderer table<string, unknown> shared scene renderer
 ---@field _canvas love.Canvas native-size model target, created at preparation
 ---@field _manifestCamera table<string, unknown> authored camera facts
----@field _realizations table<string, table<string, unknown>> per-model preview instances
+---@field _committedKey string? model key of the committed preview
+---@field _pendingKey string? model key being cooperatively prepared
+---@field _committed table<string, unknown>? committed realization (instance + items)
+---@field _committedItems table<string, unknown>? draw items sampled at the last fixed tick
 ---@field _released boolean
 local Preview = {}
 Preview.__index = Preview
@@ -91,6 +95,10 @@ Preview.__index = Preview
 ---@field _manifest table<string, unknown> borrowed semantic manifest
 ---@field _prepared table<string, table<string, unknown>> path-keyed prepared visuals
 ---@field _text0 table<string, unknown> borrowed Font0 renderer
+---@field _text4 table<string, unknown> borrowed Font4 renderer
+---@field _prompt table<string, unknown>? borrowed prompt renderer
+---@field _frameAvailable table<string, unknown>? prepared list-frame available visual
+---@field _frameUnavailable table<string, unknown>? prepared list-frame unavailable visual
 ---@field _preview SafariDecorationPreview?
 ---@field _manifestCamera table<string, unknown>?
 ---@field _released boolean
@@ -116,19 +124,52 @@ function Renderer:_drawImage(graphics, path, x, y)
   drawAt(graphics, self._prepared[path], x, y)
 end
 
+-- Samples one manifest clip frame at a fixed-tick count: loops
+-- over the clip total, walks per-frame durations. Pure paint-side
+-- arithmetic over the committed view tick; no clock advances here.
+---@param clip table<string, unknown>
+---@param tick integer
+---@return table<string, unknown>? frame record
+local function clipFrameAt(clip, tick)
+  local frames = clip.frames
+  if type(frames) ~= "table" or #frames == 0 then
+    return nil
+  end
+  local total = clip.totalTicks
+  if type(total) ~= "number" or total <= 0 then
+    total = 0
+    for _, frame in ipairs(frames) do
+      total = total + (frame.ticks or 1)
+    end
+  end
+  local elapsed = total > 0 and (tick % total) or 0
+  local walked = 0
+  for _, frame in ipairs(frames) do
+    walked = walked + (frame.ticks or 1)
+    if elapsed < walked then
+      return frame
+    end
+  end
+  return frames[#frames]
+end
+
+---@param self SafariDecorationRenderer
 ---@param graphics love.graphics
----@param prepared table<string, unknown>
----@param x number
----@param y number
----@param width number
----@param height number
-local function drawCursorAt(graphics, prepared, x, y, width, height)
-  if prepared == nil then
+---@param sequenceId integer zero-based sprite sequence
+---@param tick integer fixed-tick clock from the committed view
+---@param x number sprite anchor x (retail sprite position)
+---@param y number sprite anchor y
+function Renderer:_drawSprite(graphics, sequenceId, tick, x, y)
+  local sprites = self._manifest.sprites
+  local clip = type(sprites) == "table" and sprites[sequenceId + 1] or nil
+  if clip == nil then
     return
   end
-  graphics.setColor(1, 1, 1, 0.35)
-  graphics.rectangle("fill", x, y, width, height)
-  graphics.setColor(1, 1, 1, 1)
+  local frame = clipFrameAt(clip, tick)
+  if frame == nil then
+    return
+  end
+  drawAt(graphics, self._prepared[frame.image], x, y)
 end
 
 ---@param self SafariDecorationRenderer
@@ -150,26 +191,134 @@ function Renderer:_drawMessage(messageId, x, y)
   self:_drawTokens(self._manifest.messages[messageId], x, y)
 end
 
--- The selected object's name and description windows, its page
--- readout, and the back label, printed from the bank-430 tokens.
+-- Draws one message with its buffer substitutions expanded: each
+-- substitution token splices its replacement tokens (or plain
+-- string) at the running x, exactly the native BufferString /
+-- BufferInteger expansion the retail print routines perform.
+---@param self SafariDecorationRenderer
+---@param tokens table<string, unknown>[]
+---@param replacements table<number, table<string, unknown>[]|string> one-based by buffer index
+---@param x number
+---@param y number
+function Renderer:_drawExpanded(tokens, replacements, x, y)
+  local cursor = x
+  local run = {}
+  local function flush()
+    if #run == 0 then
+      return
+    end
+    self._text0:drawLine(run, cursor, y)
+    cursor = cursor + self._text0:lineWidth(run)
+    run = {}
+  end
+  for _, token in ipairs(tokens) do
+    if token.kind == "substitution" then
+      flush()
+      local args = token.args
+      local key = (type(args) == "table" and args[1] or 0) + 1
+      local replacement = assert(replacements[key], "expanded messages resolve every buffer")
+      if type(replacement) == "table" then
+        self._text0:drawLine(replacement, cursor, y)
+        cursor = cursor + self._text0:lineWidth(replacement)
+      else
+        self._text0:drawText(replacement, cursor, y)
+        cursor = cursor + self._text0:textWidth(replacement)
+      end
+    else
+      run[#run + 1] = token
+    end
+  end
+  flush()
+end
+
+-- The six current-page object names over their native list-frame
+-- cells: each occupied slot draws its available or unavailable
+-- frame (the controller's one placeability verdict, the same one
+-- choosing reads) and its Font4 name centered in the 14-character
+-- name window; empty slots stay blank. Retail window geometry:
+-- tile (1 + col*16, 6 + row*5), 14x2 characters.
+---@param self SafariDecorationRenderer
+---@param graphics love.graphics
+---@param view table<string, unknown> controller view
+function Renderer:_drawObjectList(graphics, view)
+  local entries = view.entries
+  if type(entries) ~= "table" then
+    return
+  end
+  for hit = 0, 5 do
+    local entry = entries[hit + 1]
+    if entry ~= nil and type(entry.objectId) == "number" then
+      local rect = SafariDecorationInterface.CELL_RECTS[hit + 1]
+      local cellX, cellY = rect.x, rect.y
+      local frame = entry.placeable == true and self._frameAvailable or self._frameUnavailable
+      if frame ~= nil then
+        drawAt(graphics, frame, cellX, cellY)
+      end
+      local tokens = self._manifest.messages[14 + entry.objectId]
+      if tokens ~= nil then
+        local width = self._text4:lineWidth(tokens)
+        local x = cellX + 8 + math.max(0, math.floor((112 - width) / 2))
+        self._text4:drawLine(tokens, x, cellY + 8)
+      end
+    end
+  end
+end
+
+-- The stage-owned sub-pane texts, printed from the bank-430 tokens
+-- exactly where the retail routines print them: the capacity line,
+-- description, page template, and back label belong to the list;
+-- the selected-name window belongs to confirmation (and clears the
+-- page readout there); the refusal line stands over the list in the
+-- message stage. No text is drawn over another stage's window.
 ---@param self SafariDecorationRenderer
 ---@param view table<string, unknown> controller view
 function Renderer:_drawSubTexts(view)
+  local stage = view.stage
   local selectedId = view.selectedObjectId
-  if type(selectedId) == "number" then
-    self:_drawMessage(14 + selectedId, 72, 52)
-    self:_drawMessage(38 + selectedId, 16, 150)
-  end
-  self:_drawMessage(8, 200, 174)
-  self._text0:drawText(tostring(view.page + 1) .. "/" .. tostring(view.numPages), 104, 172)
-  if view.stage == "message" and view.error ~= nil then
-    local messageId = ERROR_MESSAGES[view.error]
-    if messageId ~= nil then
-      self:_drawMessage(messageId, 16, 132)
+  -- The list windows (capacity, description, back label, page
+  -- readout) persist under the refusal message exactly like the
+  -- native window ownership: showing an error touches only its
+  -- own window.
+  if stage == "selectObject" or stage == "message" then
+    -- Remaining-capacity line: message 2 with the slots-left buffer,
+    -- or the full-area message 3 when nothing fits.
+    local slotsLeft = view.slotsLeft or 0
+    if slotsLeft == 0 then
+      self:_drawMessage(3, 16, 8)
+    else
+      self:_drawExpanded(self._manifest.messages[2], { string.format("%2d", slotsLeft) }, 16, 8)
     end
-  end
-  if view.stage == "confirmPlace" and type(selectedId) == "number" then
-    self:_drawMessage(0, 16, 12)
+    if type(selectedId) == "number" then
+      local description = self._manifest.messages[38 + selectedId]
+      if description ~= nil then
+        self._text4:drawLine(description, 16, 150)
+      end
+    end
+    self:_drawMessage(8, 200, 174)
+    -- The native page template (message 12) with the page and page
+    -- count buffers, never a hand-formatted readout.
+    local pageTemplate = self._manifest.messages[12]
+    if pageTemplate ~= nil then
+      self:_drawExpanded(pageTemplate, { tostring(view.page + 1), tostring(view.numPages) }, 104, 172)
+    end
+    if stage == "message" and view.error ~= nil then
+      local messageId = ERROR_MESSAGES[view.error]
+      if messageId ~= nil then
+        self:_drawMessage(messageId, 16, 132)
+      end
+    end
+  elseif stage == "confirmPlace" and type(selectedId) == "number" then
+    self:_drawMessage(8, 200, 174)
+    -- Message 0 buffered with the selected object's name, expanded
+    -- into the line exactly like the native print routine, plus the
+    -- selected-name window the retail prints on entering
+    -- confirmation.
+    self:_drawExpanded(self._manifest.messages[0], { self._manifest.messages[14 + selectedId] }, 16, 12)
+    local nameTokens = self._manifest.messages[14 + selectedId]
+    if nameTokens ~= nil then
+      local width = self._text4:lineWidth(nameTokens)
+      self._text4:drawLine(nameTokens, 72 + math.max(0, math.floor((112 - width) / 2)), 52)
+    end
   end
 end
 
@@ -190,12 +339,8 @@ function Renderer:drawPair(graphics, view, plan)
         self:_drawImage(graphics, backdrop.image, 0, 0)
         self:_drawImage(graphics, model.image, 0, 0)
         local preview = self._preview
-        if
-          preview ~= nil
-          and type(controllerView.previewModelKey) == "string"
-          and type(controllerView.previewCamera) == "table"
-        then
-          preview:draw(graphics, controllerView.previewModelKey, controllerView.previewCamera)
+        if preview ~= nil and type(controllerView.previewCamera) == "table" then
+          preview:draw(graphics, controllerView.previewCamera)
         end
       end)
     elseif pane.id == "sub" then
@@ -203,16 +348,38 @@ function Renderer:drawPair(graphics, view, plan)
       record = assert(record, "the manifest carries the sub screen variant")
       LogicalSurface.draw(graphics, pane.placement, function()
         self:_drawImage(graphics, record.image, 0, 0)
-        if stage == "selectObject" then
+        local tick = controllerView.tickCount or 0
+        if stage == "selectObject" or stage == "message" then
+          -- The populated list also stands beneath the modal error:
+          -- retail shows the refusal window over the list, never a
+          -- blank list background.
+          self:_drawObjectList(graphics, controllerView)
+          -- Retail cursor, back-button, and page-arrow sprites over
+          -- the list: cursor sequence follows the back-row state,
+          -- arrows show their enabled/disabled sequences by page.
           local cursor = controllerView.cursorPos
-          if cursor ~= nil and cursor >= 0 and cursor <= 5 then
-            local column, row = cursor % 2, math.floor(cursor / 2)
-            drawCursorAt(graphics, self._prepared[record.image], column * 128, 40 + row * 32, 128, 32)
-          elseif cursor == 6 then
-            drawCursorAt(graphics, self._prepared[record.image], 192, 168, 64, 24)
+          if cursor == 6 then
+            self:_drawSprite(graphics, 1, tick, 224, 180)
+          elseif type(cursor) == "number" and cursor >= 0 and cursor <= 5 then
+            local rect = SafariDecorationInterface.CELL_RECTS[cursor + 1]
+            self:_drawSprite(graphics, 0, tick, rect.x, rect.y)
           end
+          local page = controllerView.page or 0
+          local numPages = controllerView.numPages or 1
+          local pressDir = controllerView.pagePressDir
+          local prevSeq = pressDir == -1 and 6 or (page == 0 and 7 or 5)
+          local nextSeq = pressDir == 1 and 9 or (page >= numPages - 1 and 10 or 8)
+          self:_drawSprite(graphics, prevSeq, tick, 32, 176)
+          self:_drawSprite(graphics, nextSeq, tick, 72, 176)
         end
+        local backSeq = stage == "confirmPlace" and 4 or (controllerView.backPressed == true and 3 or 2)
+        self:_drawSprite(graphics, backSeq, tick, 224, 180)
         self:_drawSubTexts(controllerView)
+        if stage == "confirmPlace" and self._prompt ~= nil and controllerView.prompt ~= nil then
+          -- The shared compact prompt, drawn from the shared prompt
+          -- controller's own status at the retail placement.
+          self._prompt:draw(controllerView.prompt)
+        end
         local surface = type(plan.content) == "table" and plan.content.menuSurface or nil
         if surface ~= nil and MenuSurface.isPlan(surface) then
           MenuSurface.draw(surface, MenuPainter.new(graphics, {}))
@@ -222,19 +389,89 @@ function Renderer:drawPair(graphics, view, plan)
   end
 end
 
--- One prepared model realization per semantic key, built outside
--- paint; selection only picks among them and advances the picked
--- instance. The shared pool realizes meshes and textures once.
+-- Prepares one selection cooperatively on the screen's fixed tick,
+-- never in paint and never blocking: a new key enrolls its sources
+-- and polls its candidate generation once per tick through
+-- tryRealize(), so a cold selection advances the field without
+-- stalling it and any selection change -- a newer key, a return to
+-- the committed key, or Back -- retires the superseded candidate
+-- generation whole (only the latest pending key can commit). On
+-- commit the previous committed generation retires and the model
+-- instances fresh (retail unloads and reloads on every selection
+-- change, so revisiting a model restarts its animation).
+-- A nil key (Back row or an empty slot) is an explicit empty
+-- generation: the committed instance is discarded, so reselecting
+-- the same model later starts its animation over.
 ---@param self SafariDecorationPreview
----@param modelKey string
----@return table<string, unknown> realization
-function Preview:_realization(modelKey)
-  local realization = self._realizations[modelKey]
-  if realization == nil then
-    realization = SafariObjectModels.instantiate(self._set, modelKey)
-    self._realizations[modelKey] = realization
+---@param modelKey string?
+---@return string? committed model key after this attempt
+function Preview:prepareSelection(modelKey)
+  assert(not self._released, "a released decoration preview prepares nothing")
+  if modelKey == nil then
+    SafariObjectModels.discardCandidate(self._set)
+    self._committed = nil
+    self._committedKey = nil
+    self._committedItems = nil
+    self._pendingKey = nil
+    SafariObjectModels.retireCommitted(self._set)
+    return nil
   end
-  return realization
+  if self._committedKey == modelKey and self._committed ~= nil then
+    -- Returning to the committed model retires any candidate that
+    -- was staged in between; its borrows and tickets die with its
+    -- generation pool instead of lingering unnamed.
+    SafariObjectModels.discardCandidate(self._set)
+    self._pendingKey = nil
+    return modelKey
+  end
+  if self._pendingKey ~= modelKey then
+    self._pendingKey = modelKey
+    -- Staging a new candidate releases the superseded generation.
+    SafariObjectModels.prefetch(self._set, modelKey)
+  end
+  local entry = SafariObjectModels.tryRealize(self._set, modelKey)
+  if entry == nil then
+    return self._committedKey
+  end
+  local staged = SafariObjectModels.instantiate(self._set, modelKey)
+  self._committed = staged
+  self._committedKey = modelKey
+  self._pendingKey = nil
+  self._committedItems = staged.staticItems
+  if staged.instance ~= nil then
+    -- Stage the initial pose at frame zero without advancing the
+    -- animation clock: the key admits only once a complete
+    -- first frame can paint, on this same tick.
+    staged.instance:evaluatePose()
+    local items = staged.instance:drawItems(assert(staged.renderMeshesById))
+    for _, item in ipairs(items) do
+      item.modelKey = modelKey
+    end
+    self._committedItems = items
+  end
+  return modelKey
+end
+
+-- Advances the committed instance by one fixed tick and samples
+-- its draw items for the next paint. Drawing only blits the
+-- sampled items, so frames rendered without a tick keep the same
+-- animation state and ticks without renders still advance it.
+---@param self SafariDecorationPreview
+function Preview:updateFixed()
+  local committed = self._committed
+  if committed == nil then
+    return
+  end
+  local instance = committed.instance
+  if instance ~= nil then
+    instance:updateFixed()
+    instance:evaluatePose()
+    local items = instance:drawItems(assert(committed.renderMeshesById))
+    for _, item in ipairs(items) do
+      item.modelKey = self._committedKey
+    end
+    self._committedItems = items
+  end
 end
 
 -- The authored preview camera in runtime units: the manifest's
@@ -284,29 +521,19 @@ local function previewCamera(cameraFacts, entry)
   }
 end
 
--- Paints the selected prepared model into the preview target under
--- the authored camera and blits it over the backdrop. Animation
--- advances here exactly once per presented frame, mirroring the
--- retail model view; no GPU object is created during paint (the
--- canvas, renderer, meshes, and instances all pre-exist).
+-- Paints the committed prepared model under the authored camera
+-- and blits it over the backdrop. Read-only: no realization, no
+-- acquisition, and no animation advance happen here (the screen's
+-- fixed tick owns both); with nothing committed yet the preview
+-- pane simply stays blank over its backdrop.
 ---@param self SafariDecorationPreview
 ---@param graphics love.graphics
----@param modelKey string
 ---@param cameraEntry table<string, unknown>
-function Preview:draw(graphics, modelKey, cameraEntry)
+function Preview:draw(graphics, cameraEntry)
   assert(not self._released, "a released decoration preview draws nothing")
-  local realization = self:_realization(modelKey)
-  local items
-  local instance = realization.instance
-  if instance ~= nil then
-    instance:updateFixed()
-    instance:evaluatePose()
-    items = instance:drawItems(assert(realization.renderMeshesById))
-    for _, item in ipairs(items) do
-      item.modelKey = modelKey
-    end
-  else
-    items = assert(realization.staticItems)
+  local items = self._committedItems
+  if items == nil then
+    return
   end
   local cameraFacts = assert(self._manifestCamera, "the preview borrows its authored camera facts")
   graphics.push("all")
@@ -336,30 +563,74 @@ function Preview:release()
   self._released = true
   self._canvas:release()
   self._renderer:release()
-  self._set.pool:release()
+  SafariObjectModels.release(self._set)
 end
 
--- Realizes the whole compiled object closure on one pool and the
+-- Opens the preview pool (no model realized yet) and the
 -- native-size preview target; called during lease preparation,
--- never during paint. imageAssets is the borrowed session image owner.
+-- never during paint. Exception-safe: a failed construction
+-- releases the canvas and pool it already acquired.
+-- imageAssets is the borrowed session image owner.
 ---@param opts { cacheFs: table<string, unknown>, imageAssets: table<string, unknown>?, manifestCamera: table<string, unknown> }
 ---@return SafariDecorationPreview
 local function newPreview(opts)
   local cacheFs = assert(opts.cacheFs, "the decoration preview borrows the version cache")
   local imageAssets = assert(opts.imageAssets, "the decoration preview borrows the shared image owner")
   local manifest = SafariObjectModelCache.loadManifest(cacheFs)
-  local set = SafariObjectModels.buildSet(cacheFs, imageAssets, manifest)
+  local set = SafariObjectModels.newHandle(cacheFs, imageAssets, manifest)
   local graphics = love.graphics
-  local canvas = graphics.newCanvas(256, 192, { format = "rgba8", readable = true, dpiscale = 1 })
-  canvas:setFilter("nearest", "nearest")
-  return setmetatable({
-    _set = set,
-    _renderer = FieldRenderer.new({ clearColor = { 0, 0, 0, 0 }, graphics = graphics }),
-    _canvas = canvas,
-    _manifestCamera = assert(opts.manifestCamera, "the preview borrows its authored camera facts"),
-    _realizations = {},
-    _released = false,
-  }, Preview)
+  local canvas = nil
+  local ok, preview = pcall(function()
+    canvas = graphics.newCanvas(256, 192, { format = "rgba8", readable = true, dpiscale = 1 })
+    canvas:setFilter("nearest", "nearest")
+    return setmetatable({
+      _set = set,
+      _renderer = FieldRenderer.new({ clearColor = { 0, 0, 0, 0 }, graphics = graphics }),
+      _canvas = canvas,
+      _manifestCamera = assert(opts.manifestCamera, "the preview borrows its authored camera facts"),
+      _committedKey = nil,
+      _pendingKey = nil,
+      _committed = nil,
+      _committedItems = nil,
+      _released = false,
+    }, Preview)
+  end)
+  if not ok then
+    if canvas ~= nil then
+      canvas:release()
+    end
+    SafariObjectModels.release(set)
+    error(preview, 0)
+  end
+  return preview
+end
+
+-- Prepares the view's selected model on the fixed tick (the
+-- screen calls this before updateFixed; paint never realizes).
+-- Returns the committed model key after the attempt: the screen
+-- publishes the selected model and camera only when it equals the
+-- requested key, so a pending replacement never draws the previous
+-- model under the new selection's camera.
+---@param view table<string, unknown> enriched controller view
+---@return string? committedKey
+function Renderer:preparePreview(view)
+  local preview = self._preview
+  if preview == nil then
+    return nil
+  end
+  local modelKey = view.previewModelKey
+  if type(modelKey) ~= "string" then
+    modelKey = nil
+  end
+  return preview:prepareSelection(modelKey)
+end
+
+-- Advances the committed preview animation by one fixed tick.
+function Renderer:updateFixed()
+  local preview = self._preview
+  if preview ~= nil then
+    preview:updateFixed()
+  end
 end
 
 function Renderer:release()
@@ -381,6 +652,10 @@ local function newRenderer(opts)
     _manifest = assert(opts.manifest, "the renderer borrows its manifest"),
     _prepared = assert(opts.prepared, "the renderer borrows its prepared visuals"),
     _text0 = assert(opts.text0, "the renderer borrows its Font0 renderer"),
+    _text4 = assert(opts.text4, "the renderer borrows its Font4 renderer"),
+    _prompt = opts.prompt,
+    _frameAvailable = opts.frameAvailable,
+    _frameUnavailable = opts.frameUnavailable,
     _preview = opts.preview,
     _released = false,
   }, Renderer)
@@ -452,6 +727,43 @@ local function releaseOwned(lease, field)
   return nil
 end
 
+-- Resolves the finite prompt image set once: the compact Yes/No
+-- button visuals named by the field UI manifest (the same seam the
+-- area customizer prompt uses).
+---@param self SafariDecorationPresentationResources
+---@return string[] promptPaths
+---@return string? failure
+function SafariDecorationPresentationResources:_promptPathsFor()
+  local section = type(self._uiManifest) == "table" and self._uiManifest.yesNoPrompt or nil
+  local shapes = type(section) == "table" and section.shapes or nil
+  local compact = type(shapes) == "table" and shapes.compact or nil
+  if type(compact) ~= "table" then
+    return {}, "decoration prompt section is missing from the field UI manifest"
+  end
+  local seen, promptPaths = {}, {}
+  local assets = type(self._uiManifest.assets) == "table" and self._uiManifest.assets or {}
+  for _, row in ipairs({ "yes", "no" }) do
+    local states = compact[row]
+    if type(states) ~= "table" then
+      return {}, "decoration prompt section carries no " .. row .. " row"
+    end
+    for _, state in ipairs({ "normal", "selected" }) do
+      local visual = states[state]
+      local assetId = type(visual) == "table" and visual.asset or nil
+      local entry = type(assetId) == "string" and assets[assetId] or nil
+      local path = type(entry) == "table" and entry.image or nil
+      if type(path) ~= "string" or path == "" then
+        return {}, "decoration prompt visual carries no image: " .. row .. "." .. state
+      end
+      if seen[path] == nil then
+        seen[path] = true
+        promptPaths[#promptPaths + 1] = path
+      end
+    end
+  end
+  return promptPaths, nil
+end
+
 ---@param self SafariDecorationPresentationResources
 ---@param lease table<string, unknown>
 ---@return string? first cleanup failure
@@ -464,6 +776,8 @@ function SafariDecorationPresentationResources:_releaseLeaseInterests(lease)
   end
   track(releaseOwned(lease, "_renderer"))
   track(releaseOwned(lease, "_preview"))
+  track(releaseOwned(lease, "_prompt"))
+  lease._pending = nil
   local scope = lease._scope
   lease._scope = nil
   if scope ~= nil then
@@ -491,6 +805,8 @@ function SafariDecorationPresentationResources:_discardLeaseInterests(lease)
   end
   track(releaseOwned(lease, "_renderer"))
   track(releaseOwned(lease, "_preview"))
+  track(releaseOwned(lease, "_prompt"))
+  lease._pending = nil
   local scope = lease._scope
   if scope ~= nil then
     local ok, failure = pcall(scope.discard, scope)
@@ -543,6 +859,9 @@ local function prepareLease(owner, lease)
   if lease._committed ~= nil then
     return { kind = "ready", assets = lease._committed }
   end
+  if lease._pending ~= nil then
+    return { kind = "ready", assets = lease._pending.assets, commitment = lease }
+  end
   local derived = owner._derivedAssets
   local request =
     assert(derived.requestSafariDecoration, "decoration preparation requests through the semantic cache host")
@@ -568,6 +887,13 @@ local function prepareLease(owner, lease)
   if modelsReady ~= true then
     return { kind = "pending" }
   end
+  if lease._promptPaths == nil then
+    local promptPaths, promptFailure = owner:_promptPathsFor()
+    if promptFailure ~= nil then
+      return failCleanup(owner, lease, promptFailure)
+    end
+    lease._promptPaths = promptPaths
+  end
   if lease._manifest == nil then
     local ok, manifest = pcall(SafariDecorationCache.loadManifest, owner._cacheFs)
     if not ok or type(manifest) ~= "table" then
@@ -576,7 +902,17 @@ local function prepareLease(owner, lease)
     lease._manifest = manifest
   end
   local manifest = assert(lease._manifest, "prepared leases resolve their manifest before commit")
-  local paths = SafariDecorationCache.referencedPaths(manifest)
+  local paths, seenPaths = {}, {}
+  for _, path in ipairs(SafariDecorationCache.referencedPaths(manifest)) do
+    paths[#paths + 1] = path
+    seenPaths[path] = true
+  end
+  for _, path in ipairs(lease._promptPaths or {}) do
+    if not seenPaths[path] then
+      seenPaths[path] = true
+      paths[#paths + 1] = path
+    end
+  end
   local scope = assert(lease._scope, "a live decoration lease owns its image scope")
   local result = scope:prepare(paths, { remaining = 64 })
   if result.kind == "pending" then
@@ -624,6 +960,41 @@ local function prepareLease(owner, lease)
     prepared[path] = PreparedMenuVisual.prepare(images, visual)
   end
 
+  -- Native list-frame variants: the available frame region and
+  -- its unavailable twin from the list-frame screen (16 tiles
+  -- across each), prepared as region visuals over the borrowed
+  -- image. Headless compositions without graphics skip the quads.
+  local frameAvailable, frameUnavailable = nil, nil
+  local listFrame = manifest.screens.listFrame
+  if owner._graphics ~= nil and type(listFrame) == "table" and images[listFrame.image] ~= nil then
+    local function frameVisual(offsetX)
+      local visual = MenuVisual.visual({
+        image = listFrame.image,
+        width = 128,
+        height = 32,
+        offsetX = 0,
+        offsetY = 0,
+        region = { x = offsetX, y = 0, width = 128, height = 32 },
+      })
+      local leaseImage = images[listFrame.image]
+      local quad = owner._graphics.newQuad(offsetX, 0, 128, 32, leaseImage.width, leaseImage.height)
+      return PreparedMenuVisual.prepare(images, visual, quad)
+    end
+    frameAvailable = frameVisual(0)
+    frameUnavailable = frameVisual(128)
+  end
+
+  local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+  local okPrompt, prompt = pcall(YesNoPromptRenderer.newPrepared, {
+    manifest = owner._uiManifest,
+    graphics = owner._graphics,
+    images = images,
+  })
+  if not okPrompt then
+    return failCleanup(owner, lease, "decoration prompt failed: " .. tostring(prompt))
+  end
+  lease._prompt = prompt
+
   if lease._preview == nil then
     lease._preview = newPreview({
       cacheFs = owner._modelCacheFs,
@@ -631,12 +1002,16 @@ local function prepareLease(owner, lease)
       manifestCamera = manifest.camera,
     })
   end
-  local preview = assert(lease._preview, "prepared leases realize their model preview before commit")
+  local preview = assert(lease._preview, "prepared leases open their model preview before commit")
   lease._preview = nil
   lease._renderer = newRenderer({
     manifest = manifest,
     prepared = prepared,
     text0 = owner._text0,
+    text4 = owner._text4,
+    prompt = prompt,
+    frameAvailable = frameAvailable,
+    frameUnavailable = frameUnavailable,
     preview = preview,
   })
   local committed = {
@@ -646,15 +1021,15 @@ local function prepareLease(owner, lease)
     text1 = owner._text1,
     text4 = owner._text4,
     window = owner._window,
+    prompt = prompt,
     renderer = lease._renderer,
   }
-  local retire = scope:adopt(candidate)
-  lease._committed = committed
-  local retirementFailure = retire()
-  if retirementFailure ~= nil then
-    return { kind = "ready", assets = committed, retirementError = retirementFailure }
-  end
-  return { kind = "ready", assets = committed }
+  -- Prepared, not adopted: the screen validates the host plan and
+  -- menu token first, then commit() adopts this candidate and
+  -- retires the prior generation. A rejected plan discards the
+  -- candidate and keeps the previous generation whole.
+  lease._pending = { assets = committed, candidate = candidate }
+  return { kind = "ready", assets = committed, commitment = lease }
 end
 
 -- Acquires the one active per-open lease: preparation resolves the
@@ -671,10 +1046,31 @@ function SafariDecorationPresentationResources:acquire()
     _released = false,
     _scope = MenuImageScope.new(self._imagePool),
     _manifest = nil,
+    _promptPaths = nil,
+    _prompt = nil,
     _preview = nil,
     _renderer = nil,
     _committed = nil,
+    _pending = nil,
   }
+  -- Adopts the prepared candidate after the screen validated the
+  -- host plan: scope adoption marks the candidate committed and
+  -- the returned retirement drains prior-only borrows exactly once.
+  ---@return string? first retirement cleanup failure
+  function lease:commit()
+    if self._released then
+      return "decoration lease is released"
+    end
+    if self._committed ~= nil then
+      return nil
+    end
+    local pending = assert(self._pending, "a decoration commitment adopts its prepared candidate")
+    local scope = assert(self._scope, "a live decoration lease owns its image scope")
+    local retire = scope:adopt(pending.candidate)
+    self._committed = pending.assets
+    self._pending = nil
+    return retire()
+  end
   function lease:prepare()
     if self._released then
       return { kind = "failed", error = "decoration lease is released" }

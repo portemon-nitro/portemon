@@ -3146,6 +3146,9 @@ function BattleRuntime:_prepareCommit()
     for _, entry in ipairs(captures) do
       local record = entry --[[@as table<string, unknown>]]
       if record.success == true then
+        -- Every stored catch advances the caught-mon total,
+        -- whatever the dex already knew (battle_command.c store).
+        observations[#observations + 1] = { kind = "caught_total" }
         self:_noteStatsRegistration(
           record.mon --[[@as table<string, unknown>]],
           record.captureId --[[@as integer]] or -1,
@@ -3154,6 +3157,12 @@ function BattleRuntime:_prepareCommit()
           false
         )
       end
+    end
+    -- A foe flight advances the wild-fled total (the run-away script
+    -- increments it on every wild and safari foe flight); a player
+    -- flight never does.
+    if result == "flee" and self._outcome ~= nil and self._outcome.fledSide == "foe" then
+      observations[#observations + 1] = { kind = "wild_fled" }
     end
     if #observations > 0 then
       local stats = self._stats --[[@as table<string, unknown>]]

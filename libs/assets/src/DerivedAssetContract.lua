@@ -957,7 +957,7 @@ DerivedAssetContract.safariAreaCustomizer = {
 -- tokens, and the authored per-object preview camera table.
 DerivedAssetContract.safariDecoration = {
   cacheFormat = "safari-decoration-cache-v1",
-  schema = "g4-safari-decoration-v1",
+  schema = "g4-safari-decoration-v2",
 }
 
 -- The Safari object-model family compiles one native model descriptor
@@ -965,7 +965,7 @@ DerivedAssetContract.safariDecoration = {
 -- is gendered), shared by preview and field projection.
 DerivedAssetContract.safariObjectModels = {
   cacheFormat = "safari-object-models-cache-v1",
-  schema = "g4-safari-object-models-v1",
+  schema = "g4-safari-object-models-v2",
 }
 
 -- The summary class carries the source-independent native summary

@@ -11,7 +11,7 @@ local SafariAreaCustomizerScreenState = require("game.hgss.src.safari.SafariArea
 local SafariAreaCustomizerComposition = {}
 
 ---@param runtime table<string, unknown> the owning field runtime
----@param request table<string, unknown> validated open request { set, objectsUnlocked, objectData, inputMode }
+---@param request table<string, unknown> validated open request { set, objectsUnlocked, objectData, inputMode } (the runtime carries the field UI manifest behind the prompt shape)
 ---@return table<string, unknown> the complete usable customizer screen
 function SafariAreaCustomizerComposition.open(runtime, request)
   assert(type(runtime) == "table", "the customizer factory needs its owning runtime")
@@ -21,10 +21,17 @@ function SafariAreaCustomizerComposition.open(runtime, request)
       runtime.audio:play(sequence)
     end
   end
+  local promptSection = assert(runtime.uiManifest, "the customizer requires the field UI manifest").yesNoPrompt
+  assert(type(promptSection) == "table", "the field UI manifest carries the compact prompt shape")
+  local promptShapes = promptSection.shapes
+  assert(type(promptShapes) == "table", "the field UI manifest carries the compact prompt shape")
+  local promptShape = assert(promptShapes.compact, "the field UI manifest carries the compact prompt shape")
+  --[[@as table<string, unknown>]]
   local controller = SafariAreaCustomizerController.new({
     set = request.set,
     objectsUnlocked = request.objectsUnlocked,
     objectData = request.objectData,
+    promptShape = promptShape,
     inputMode = request.inputMode,
     effect = playSequence,
   })
@@ -47,20 +54,11 @@ function SafariAreaCustomizerComposition.open(runtime, request)
   if type(overrides) == "table" then
     customizerOverrides = overrides.safariAreaCustomizer
   end
-  local promptShape = nil
-  local uiManifest = runtime.uiManifest
-  if type(uiManifest) == "table" and type(uiManifest.yesNoPrompt) == "table" then
-    local shapes = uiManifest.yesNoPrompt.shapes
-    if type(shapes) == "table" then
-      promptShape = shapes.compact
-    end
-  end
   local okScreen, screen = pcall(SafariAreaCustomizerScreenState.new, {
     controller = controller,
     lease = lease,
     measureDisplay = measureDisplay,
     overrides = customizerOverrides,
-    promptShape = promptShape,
   })
   if not okScreen then
     local okRelease, releaseFailure = pcall(lease.release, lease)

@@ -939,4 +939,19 @@ function T.tests.the_ring_tone_task_retries_at_the_half_period_and_runs_while_mo
   calls:dispose()
 end
 
+-- The first minute report covering ten or more minutes is discarded
+-- whole (the source receivedFirstMinutes guard returns before the
+-- safari-call check too), and the report says so explicitly; the
+-- next report is live again.
+function T.tests.first_long_minute_report_is_marked_discarded()
+  local rig = freshCoordinator(777, {})
+  local calls = rig.calls
+  calls:onFieldClock(moment(0))
+  local first = calls:onFieldClock(moment(25))
+  Assert.isTrue(first.firstReportDiscarded == true, "a first report of ten-plus minutes is discarded")
+  local second = calls:onFieldClock(moment(26))
+  Assert.isFalse(second.firstReportDiscarded == true, "the next report is live")
+  calls:dispose()
+end
+
 return T

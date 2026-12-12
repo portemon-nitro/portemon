@@ -489,6 +489,31 @@ function FieldTextRenderer:drawLineWithPalette(tokens, x, y, palette)
   lg.setShader()
 end
 
+-- Materializes every glyph quad a draw of this line can need (the color-band
+-- quads of drawLine and the mask-atlas quads of the palette paths, stretched
+-- glyphs included) so a later paint of the same line allocates no geometry.
+-- Admission-time preparation for finite lines only: glyph quads otherwise
+-- stay lazy per glyph, and an out-of-range color index fails exactly as a
+-- direct draw would.
+---@param tokens MessageToken[]
+function FieldTextRenderer:prepareLineQuads(tokens)
+  assert(type(tokens) == "table", "prepareLineQuads requires a token line")
+  local atlas = assert(self._atlas)
+  local maskAtlas = assert(self._maskAtlas)
+  local strideY = self.fontDef.colorVariants.strideY
+  for _, token in ipairs(tokens) do
+    if token.kind == "glyph" then
+      local colorIndex = token.colorIndex or 0
+      self:_quad(colorIndex, token.code)
+      self:_maskQuad(token.code)
+      if token.stretched then
+        stretchQuads(self, atlas, "color" .. colorIndex, colorIndex * strideY, token.code)
+        stretchQuads(self, maskAtlas, "mask", 0, token.code)
+      end
+    end
+  end
+end
+
 -- Draws one prepared token line through the caller-supplied color variants:
 -- each glyph selects variants[colorIndex + 1] for its foreground/shadow pair
 -- while the background stays constant for the line. Geometry (mask-atlas

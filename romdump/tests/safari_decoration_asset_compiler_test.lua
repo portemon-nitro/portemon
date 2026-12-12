@@ -100,8 +100,15 @@ function T.compiled_decoration_manifest_carries_the_full_screen_closure(romFs, v
     )
   end
 
+  local sprites = assert(manifest.sprites, "the sprite sequences publish")
+  Assert.equal(#sprites, 11, "cursor, back-button, and arrow sequences publish")
+  for sequenceId = 0, 10 do
+    local clip = assert(sprites[sequenceId + 1], "sprite sequence " .. sequenceId .. " exists")
+    Assert.isTrue(#clip.frames > 0, "sprite sequence " .. sequenceId .. " carries frames")
+  end
+
   local paths = Cache.referencedPaths(manifest)
-  Assert.isTrue(#paths >= 5, "the closure references its screens beyond the manifest")
+  Assert.isTrue(#paths >= 16, "the closure references its screens and sprite frames beyond the manifest")
 end
 
 -- The shared object-model closure compiles one model per semantic

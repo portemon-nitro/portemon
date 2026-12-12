@@ -14,11 +14,22 @@ local SafariAreaCustomizerUiAssets = {}
 
 local SCREEN_FAMILIES = {
   main = "safari.main",
+  mainAlt = "safari.mainAlt",
   locked = "safari.subLocked",
   unlocked = "safari.subUnlocked",
+  subAlt = "safari.subAlt",
   page = "safari.page",
+  selectFrame = "safari.selectFrame",
 }
-local SCREEN_STEMS = { main = "main", locked = "sub-locked", unlocked = "sub-unlocked", page = "page" }
+local SCREEN_STEMS = {
+  main = "main",
+  mainAlt = "main-alt",
+  locked = "sub-locked",
+  unlocked = "sub-unlocked",
+  subAlt = "sub-alt",
+  page = "page",
+  selectFrame = "select-frame",
+}
 
 local function areaFamily(areaType)
   return "safari.area." .. areaType
@@ -29,6 +40,8 @@ local function cursorFamily(sequenceId)
 end
 
 local MESSAGES_FAMILY = "safari.messages"
+local LIST_MENU_TILES_FAMILY = "safari.listMenuTiles"
+local LIST_MENU_PALETTE_FAMILY = "safari.listMenuPalette"
 
 local function isInteger(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
@@ -63,9 +76,12 @@ function SafariAreaCustomizerUiAssets.declare(versionId)
   end
 
   screenFamily("main", members.mainChar, members.mainPalette, members.mainScreen)
+  screenFamily("mainAlt", members.mainChar, members.mainPalette, members.mainAltScreen)
   screenFamily("locked", members.subChar, members.subPalette, members.subLockedScreen)
   screenFamily("unlocked", members.subChar, members.subPalette, members.subUnlockedScreen)
+  screenFamily("subAlt", members.subChar, members.subPalette, members.subAltScreen)
   screenFamily("page", members.mainChar, members.mainPalette, members.pageScreen)
+  screenFamily("selectFrame", members.mainChar, members.mainPalette, members.selectFrameScreen)
 
   for areaType = 0, 11 do
     descriptors[#descriptors + 1] = UiAssets.cell(areaFamily(areaType), {
@@ -89,6 +105,19 @@ function SafariAreaCustomizerUiAssets.declare(versionId)
       minDigits = 0,
     })
   end
+
+  local listMenu = SafariAreaCustomizerSources.listMenu
+  descriptors[#descriptors + 1] = UiAssets.tiles(LIST_MENU_TILES_FAMILY, {
+    character = UiAssets.member(versionId, listMenu.archive.alias, listMenu.char),
+    palette = UiAssets.member(versionId, listMenu.archive.alias, listMenu.palette),
+  }, directory .. "/list-menu-tiles.g4im")
+  local listMenuPaletteEntries = {}
+  for index = 0, 15 do
+    listMenuPaletteEntries[#listMenuPaletteEntries + 1] = { bank = 0, index = index }
+  end
+  descriptors[#descriptors + 1] = UiAssets.palette(LIST_MENU_PALETTE_FAMILY, {
+    palette = UiAssets.member(versionId, listMenu.archive.alias, listMenu.palette),
+  }, { entries = listMenuPaletteEntries })
 
   descriptors[#descriptors + 1] = UiAssets.messages(MESSAGES_FAMILY, {
     bank = UiAssets.member(
@@ -175,7 +204,7 @@ function SafariAreaCustomizerUiAssets.assemble(results)
   local directory = SafariAreaCustomizerCache.assetDir()
 
   local screens = {}
-  for _, role in ipairs({ "main", "locked", "unlocked", "page" }) do
+  for _, role in ipairs({ "main", "mainAlt", "locked", "unlocked", "subAlt", "page", "selectFrame" }) do
     local family = SCREEN_FAMILIES[role]
     screens[role] =
       imageRecord(requireResult(results, family), family, directory .. "/" .. SCREEN_STEMS[role] .. ".g4im", false)
@@ -211,7 +240,45 @@ function SafariAreaCustomizerUiAssets.assemble(results)
     assert(messages[messageId] ~= nil, MESSAGES_FAMILY .. " projection is missing message " .. messageId)
   end
 
-  return { screens = screens, areas = areas, cursors = cursors, messages = messages }
+  local listMenuTiles = imageRecord(
+    requireResult(results, LIST_MENU_TILES_FAMILY),
+    LIST_MENU_TILES_FAMILY,
+    directory .. "/list-menu-tiles.g4im",
+    false
+  )
+  local paletteResult = requireResult(results, LIST_MENU_PALETTE_FAMILY)
+  assert(
+    type(paletteResult.entries) == "table" and #paletteResult.entries == 16,
+    "list-menu palette projection carries its bank"
+  )
+  local listMenuPalette = {}
+  for position, entry in ipairs(paletteResult.entries) do
+    assert(
+      type(entry) == "table" and entry.bank == 0 and entry.index == position - 1,
+      "list-menu palette entries keep bank order"
+    )
+    assert(
+      isInteger(entry.r)
+        and entry.r >= 0
+        and entry.r <= 255
+        and isInteger(entry.g)
+        and entry.g >= 0
+        and entry.g <= 255
+        and isInteger(entry.b)
+        and entry.b >= 0
+        and entry.b <= 255,
+      "list-menu palette entry carries its color"
+    )
+    listMenuPalette[position] = { r = entry.r, g = entry.g, b = entry.b }
+  end
+
+  return {
+    screens = screens,
+    areas = areas,
+    cursors = cursors,
+    messages = messages,
+    listMenu = { tiles = listMenuTiles, palette = listMenuPalette },
+  }
 end
 
 return SafariAreaCustomizerUiAssets

@@ -122,4 +122,33 @@ function T.select_index_projects_the_saved_types_onto_their_slots()
   Assert.isNil(FieldCellCache.find(selected, SAFARI_MATRIX, 0, 0).areaType, "canonical cells carry no variant type")
 end
 
+-- The published canonical index carries no cells at the inner slot
+-- coordinates (the compiler excludes the placeholder inner cells),
+-- so selection appends the six chosen variants instead of replacing
+-- canonical slots.
+function T.select_index_appends_variants_when_canonical_slots_are_absent()
+  local SafariCellLayout = require("libs.hgss.src.world.SafariCellLayout")
+  local index = indexWithVariants()
+  local matrix = index.matrices[1]
+  local perimeter = {}
+  for _, cell in ipairs(matrix.cells) do
+    local inner = cell.x >= 1 and cell.x <= 3 and cell.z >= 1 and cell.z <= 2
+    if not inner then
+      perimeter[#perimeter + 1] = cell
+    end
+  end
+  matrix.cells = perimeter
+  local selected = SafariCellLayout.selectIndex(index, layoutWith({ 6, 7, 1, 5, 3, 0 }))
+  Assert.isTrue(FieldCellCache.validateIndex(selected), "the appended view keeps unique coordinates")
+  local expectedLand = { 658, 659, 653, 657, 655, 652 }
+  for slot = 0, 5 do
+    local x = 1 + slot % 3
+    local z = 1 + math.floor(slot / 3)
+    local cell = assert(FieldCellCache.find(selected, SAFARI_MATRIX, x, z), "every slot resolves in the view")
+    Assert.equal(cell.landDataMemberId, expectedLand[slot + 1], "slot " .. slot .. " appends its saved area chunk")
+    Assert.equal(cell.areaType, expectedLand[slot + 1] - 652, "slot " .. slot .. " carries its semantic area type")
+  end
+  Assert.equal(#selected.matrices[1].cells, #perimeter + 6, "the view appends exactly the six slot variants")
+end
+
 return { tests = T }

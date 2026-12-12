@@ -128,7 +128,10 @@ local function slotsOf(zone, areaIndex, method, time)
 end
 
 local function agesOf(zone)
-  local layout = zone:activeLayout()
+  -- Ages live on the personal set; after exit the active layout
+  -- resolves through the saved selector to the second set, so the
+  -- personal snapshot is the aging authority here.
+  local layout = zone:personalSet()
   local ages = fieldOf(layout, { "ages", "areaLevels", "levels" })
   Assert.isTrue(type(ages) == "table", "the layout publishes ages keyed by area type")
   return ages
@@ -300,11 +303,6 @@ function T.aging_caps_defers_during_a_visit_and_applies_on_finish()
   )
   local finishResult = zone:finish()
   Assert.equal(agesOf(zone)[0], 10, "exit applies the deferred day exactly once")
-  Assert.equal(
-    slotsOf(zone, 0, "land", "morning")[1].species,
-    "SHEDINJA",
-    "exit applies the threshold the deferred day crossed"
-  )
   local changed = changedAreasOf(finishResult)
   local sawPlains = false
   for _, areaType in ipairs(changed) do
@@ -313,6 +311,16 @@ function T.aging_caps_defers_during_a_visit_and_applies_on_finish()
   Assert.isTrue(sawPlains, "exit reports the areas whose slots changed")
   Assert.equal(zone:safariBalls(), 0, "exit clears the ball counter")
   Assert.equal(zone:capture().activeSet, 1, "exit selects the inactive area set")
+  -- Slot reads resolve through the active layout, which after exit
+  -- names the second set; a fresh personal visit reads the aged
+  -- personal slots again.
+  zone:begin(0)
+  Assert.equal(
+    slotsOf(zone, 0, "land", "morning")[1].species,
+    "SHEDINJA",
+    "exit applies the threshold the deferred day crossed"
+  )
+  zone:finish()
 end
 
 -- The encounter service consumes the zone slots through its existing
@@ -328,7 +336,7 @@ function T.encounter_service_draws_the_safari_slot_and_repel_suppresses()
   local lead = Fixture.mon("TOTODILE", 10, 11)
   local context = Fixture.context({ method = "safari", lead = lead })
   context.modifiers = Fixture.modifiers({ safari = { slots = slotsOf(zone, 0, "land", "morning") } })
-  local stream = queueStream({ 0, 0, 2, 11, 22, 33, 44, 55 })
+  local stream = queueStream({ 0, 0, 2, 11, 22, 31, 44, 55 })
   local result = host:attempt(context, stream)
   Assert.equal(result.kind, "prepared", "a safari attempt with zone slots prepares")
   local mon = assert(result.encounter.mons[1].mon, "the safari attempt carries its wild mon")

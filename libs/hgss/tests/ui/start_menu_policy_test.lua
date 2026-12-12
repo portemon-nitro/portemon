@@ -258,4 +258,29 @@ function T.tests.safari_visit_masks_save_and_offers_retire_without_touching_othe
   Assert.isNil(actionById(outside, "vanilla.retire"), "Retire is absent outside a safari visit")
 end
 
+-- The safari inhibit mask hides only Save and the removed special
+-- entry: the unlock-gated actions stay present-but-disabled during
+-- a visit even before their unlocks, exactly like the source build
+-- (greyed icons), instead of vanishing from the list.
+function T.tests.safari_visit_keeps_locked_actions_present_but_disabled()
+  local inside = StartMenuPolicy.actions(facts({
+    safari = true,
+    hasPokedex = false,
+    hasStarter = false,
+    bagUnlocked = false,
+    hasPokegear = false,
+  }))
+  for _, id in ipairs({ "vanilla.pokedex", "vanilla.pokemon", "vanilla.bag", "vanilla.pokegear" }) do
+    local action = assert(actionById(inside, id), id .. " stays present during a locked safari visit")
+    Assert.isFalse(action.sourceEnabled, id .. " stays disabled while its unlock is missing")
+  end
+  local outside = StartMenuPolicy.actions(facts({
+    hasPokedex = false,
+    hasStarter = false,
+    bagUnlocked = false,
+    hasPokegear = false,
+  }))
+  Assert.isNil(actionById(outside, "vanilla.pokedex"), "outside a visit the normal mask still hides locked actions")
+end
+
 return T

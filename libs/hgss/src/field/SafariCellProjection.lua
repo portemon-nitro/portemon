@@ -68,16 +68,26 @@ function SafariCellProjection.project(input)
   return { props = props, permissions = permissions }
 end
 
+-- Native model units per field tile (the runtime's one-unit-per-tile
+-- convention; the same local scale other runtime leaves carry rather
+-- than importing producer-side conversion helpers).
+local SOURCE_MODEL_UNITS_PER_TILE = 16
+
 -- The cell-local placement transform of one projected prop: the
 -- native translation folds 16 units per tile into the cell-centred
--- frame, and the stored height becomes relative to the cell origin
--- height so the coverage translation lands it on its surface.
+-- frame, and the stored native height (16 units per tile, like the
+-- translations) becomes relative to the cell origin height so the
+-- coverage translation lands it on its surface.
 ---@param prop table<string, unknown> one projected prop descriptor
 ---@param originY number the cell origin height in tiles
 ---@return number[] column-major placement transform
 function SafariCellProjection.placementTransform(prop, originY)
   local translation = assert(prop.translation, "projected props carry their native translation")
-  return Matrix4.translate(translation.x / 16, assert(prop.y) - originY, translation.z / 16)
+  return Matrix4.translate(
+    translation.x / SOURCE_MODEL_UNITS_PER_TILE,
+    assert(prop.y) / SOURCE_MODEL_UNITS_PER_TILE - originY,
+    translation.z / SOURCE_MODEL_UNITS_PER_TILE
+  )
 end
 
 return SafariCellProjection

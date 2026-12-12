@@ -556,14 +556,15 @@ end
 -- The source bank commands name their mode (deposit/withdraw, bank/wallet) as
 -- a raw halfword, and the balance query compares a u32 word.
 -- The safari zone action bytes: enter/exit and the local set
--- selector are source bytes with exactly two legal values each.
+-- selector are source bytes; the native switch silently ignores
+-- action bytes other than 0 and 1, so the full byte range admits.
 ---@param context table<string, unknown>
 ---@param step table<string, unknown>
 ---@param path string
 ---@param name string
 local function checkSafariActionStep(context, step, path, name)
   local function checkByte(value, field)
-    if type(value) ~= "number" or value % 1 ~= 0 or (value ~= 0 and value ~= 1) then
+    if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 255 then
       fail(
         context,
         ScriptErrors.SCRIPT_SCHEMA_INVALID,

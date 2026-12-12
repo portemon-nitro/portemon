@@ -417,4 +417,39 @@ function T.retained_capture_keeps_the_exact_caught_record()
   Assert.deepEqual(party:partyMon(5), caught, "the appended mon keeps its exact caught identity")
 end
 
+-- When the active box is full the spill lands in a later box, and
+-- the native transfer switches the active box to the destination
+-- box before placing the mon.
+function T.spill_to_a_later_box_switches_the_active_box()
+  local Committer = requirePresent(COMMITTER_MODULE, "capture overflow staging")
+  local party = newPartyOwner(6)
+  local active = party:activeBox()
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0x66666666, catalog)
+  local updates = {}
+  for slot = 0, 29 do
+    updates[#updates + 1] = {
+      box = active,
+      slot = slot,
+      mon = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" })),
+    }
+  end
+  local filled = assert(party:preparePcChanges({
+    partyRevision = party:partyRevision(),
+    boxRevision = party:boxRevision(),
+  }, { boxUpdates = updates }))
+  filled.publish()
+  local caught = caughtMonOf("EEVEE", 0x12345678)
+  local prepared = Committer.prepare({
+    outcome = { id = "outcome-spill-switches-box", result = "capture" },
+    partyOwner = party,
+    captures = { { captureId = 61, ball = "POKE_BALL", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the spillover batch commits")
+  Assert.equal(receipt.placements[1].destination, "box", "the catch spills into storage")
+  Assert.equal(receipt.placements[1].box, active + 1, "the spill scans past the full active box")
+  Assert.equal(party:activeBox(), active + 1, "the transfer switches the active box to the destination")
+end
+
 return { tests = T }

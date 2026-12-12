@@ -631,4 +631,40 @@ function T.pooled_construction_skips_raw_raster_reads_and_defers_glyph_quads()
   cache.read = originalRead
 end
 
+-- prepareLineQuads materializes every glyph quad a draw of the line
+-- can need at admission: after preparation, neither the color-band
+-- draw nor the palette-mask draw creates further quad geometry, and
+-- preparing again is a no-op.
+function T.prepare_line_quads_materialize_glyph_geometry_before_paint()
+  local lg = fakeGraphics({ imageSizes = imageSizes() })
+  local quadCreations = 0
+  local originalNewQuad = lg.newQuad
+  lg.newQuad = function(...)
+    quadCreations = quadCreations + 1
+    return originalNewQuad(...)
+  end
+  local text = textRenderer(lg)
+  local tokens = {
+    glyphToken(1, 0),
+    glyphToken(2, 6),
+    glyphToken(1, 6),
+  }
+  local stretched = glyphToken(2, 0)
+  stretched.stretched = true
+  tokens[#tokens + 1] = stretched
+  text:prepareLineQuads(tokens)
+  Assert.isTrue(quadCreations > 0, "preparation materializes the line's glyph quads")
+  local prepared = quadCreations
+  text:prepareLineQuads(tokens)
+  Assert.equal(quadCreations, prepared, "preparing a prepared line creates nothing further")
+  text:drawLine(tokens, 10, 20)
+  text:drawLineWithPalette(tokens, 10, 20, {
+    foreground = { r = 255, g = 0, b = 0 },
+    shadow = { r = 0, g = 255, b = 0 },
+    background = { r = 0, g = 0, b = 255 },
+  })
+  Assert.equal(quadCreations, prepared, "painting a prepared line allocates no glyph geometry")
+  text:release()
+end
+
 return { tests = T }

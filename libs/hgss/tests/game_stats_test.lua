@@ -213,6 +213,8 @@ function T.score_accumulates_per_registration_and_caps_at_the_retail_ceiling()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   local clamped = nearCap:prepareChanges({ observations = registerObservations("CHIKORITA") })
   Assert.isTrue(clamped.changed, "a registration below the ceiling still reports a change")
@@ -231,6 +233,8 @@ function T.score_accumulates_per_registration_and_caps_at_the_retail_ceiling()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = { scoreObservation("CHIKORITA") } })
@@ -255,6 +259,8 @@ function T.restore_rebuilds_from_a_bucket_and_missing_starts_empty()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   Assert.isTrue(restored:isCounted("CHIKORITA"), "every saved registration survives restore")
   Assert.isTrue(restored:isCounted("TOTODILE"), "every saved registration survives restore")
@@ -303,6 +309,8 @@ function T.biked_steps_count_once_each_up_to_the_retail_ceiling()
     stepsBiked = GameStats.STEPS_BIKED_CAP,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   local cappedRevision = capped:revision()
   capped:countBikedStep()
@@ -335,6 +343,8 @@ function T.written_mail_caps_at_its_retail_ceiling_without_resetting_score()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   owner:prepareChanges({ observations = { { kind = "mail_written" } } }):publish()
   Assert.equal(owner:mailWrittenCount(), 999999, "writes stop at the retail count ceiling")
@@ -352,6 +362,8 @@ function T.written_mail_caps_at_its_retail_ceiling_without_resetting_score()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = registerObservations("CHIKORITA") })
@@ -462,6 +474,8 @@ function T.script_score_event_saturates_at_the_retail_ceiling()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   local revision = nearCap:revision()
   nearCap:awardScriptScoreEvent(21)
@@ -480,6 +494,8 @@ function T.script_score_event_saturates_at_the_retail_ceiling()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   revision = capped:revision()
   capped:awardScriptScoreEvent(21)
@@ -526,6 +542,8 @@ function T.league_win_counts_once_per_clear_and_caps_at_the_source_ceiling()
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }, refs())
   Assert.equal(capped:leagueWins(), GameStats.LEAGUE_WINS_CAP, "the saved total restores")
   local cappedRevision = capped:revision()
@@ -539,6 +557,56 @@ end
 -- completed deposit adds one under the shared u16 ceiling, marks no species,
 -- awards no score, and survives the bucket round trip. The hatch counter has no
 -- producer yet, so it stays at zero and round-trips unchanged.
+-- Every stored catch adds one to the caught-mon total and every
+-- foe flight one to the wild-fled total, under their source ceilings
+-- (999999 word stat 10, 9999 halfword stat 100), with no score and no
+-- species registration.
+function T.caught_and_wild_fled_totals_count_under_their_source_ceilings()
+  local owner = newOwner()
+  Assert.equal(owner:caughtTotal(), 0, "a fresh owner records no catch")
+  Assert.equal(owner:wildFled(), 0, "a fresh owner records no flight")
+  owner
+    :prepareChanges({
+      observations = { { kind = "caught_total" }, { kind = "caught_total" }, { kind = "wild_fled" } },
+    })
+    :publish()
+  Assert.equal(owner:caughtTotal(), 2, "each stored catch adds one")
+  Assert.equal(owner:wildFled(), 1, "each foe flight adds one")
+  Assert.equal(owner:score(), 0, "catch and flight totals earn no score")
+  Assert.equal(owner:uniqueCount(), 0, "catch totals register no species")
+  local bucket = owner:bucket()
+  Assert.equal(bucket.caughtTotal, 2, "the bucket carries the caught-mon total")
+  Assert.equal(bucket.wildFled, 1, "the bucket carries the wild-fled total")
+  Assert.deepEqual(GameStats.restore(bucket, refs()):bucket(), bucket, "the totals round-trip")
+
+  local capped = GameStats.restore({
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
+    uniqueCaught = {},
+    uniqueTotal = 0,
+    score = 0,
+    mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
+    caughtTotal = GameStats.CAUGHT_TOTAL_CAP,
+    wildFled = GameStats.WILD_FLED_CAP,
+  }, refs())
+  local revision = capped:revision()
+  capped:prepareChanges({ observations = { { kind = "caught_total" }, { kind = "wild_fled" } } }):publish()
+  Assert.equal(capped:caughtTotal(), GameStats.CAUGHT_TOTAL_CAP, "the caught-mon ceiling holds")
+  Assert.equal(capped:wildFled(), GameStats.WILD_FLED_CAP, "the wild-fled ceiling holds")
+  Assert.equal(capped:revision(), revision, "observations at both ceilings publish no change")
+  Assert.throws(function()
+    capped:prepareChanges({ observations = { { kind = "caught_total", species = "CHIKORITA" } } })
+  end, "a caught-total observation carries no payload")
+end
+
 function T.daycare_deposits_count_once_without_scoring()
   local owner = newOwner()
   local revision = owner:revision()

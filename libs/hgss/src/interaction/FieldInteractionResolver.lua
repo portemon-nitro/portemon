@@ -271,6 +271,9 @@ local function facingBehavior(targetMap, targetX, targetZ)
   return assert(collision:getLocal(localX, localZ).behavior, "facing collision behavior required")
 end
 
+-- Fail closed, through the same collision authority the safari host's
+-- cell facts use: missing collision or an out-of-coverage target
+-- blocks placement instead of silently offering it.
 ---@param targetMap RuntimeFieldMap
 ---@param targetX integer
 ---@param targetZ integer
@@ -278,17 +281,16 @@ end
 local function facingBlocked(targetMap, targetX, targetZ)
   local collision = targetMap.collision
   if collision == nil or type(collision.isBlockedLocal) ~= "function" then
-    return false
+    return true
   end
   local ok, localX, localZ = pcall(FieldCoordinates.fieldToLocal, targetMap, targetX, targetZ)
   if not ok then
-    return false
+    return true
   end
-  local okBlocked, blocked = pcall(collision.isBlockedLocal, collision, localX, localZ)
-  if not okBlocked then
-    return false
+  if type(collision.containsLocal) == "function" and not collision:containsLocal(localX, localZ) then
+    return true
   end
-  return blocked == true
+  return collision:isBlockedLocal(localX, localZ) == true
 end
 
 -- The metatile interaction scripts, in the source order of

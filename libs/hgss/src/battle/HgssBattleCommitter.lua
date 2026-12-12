@@ -381,10 +381,14 @@ function HgssBattleCommitter.prepare(args)
           mon = captures[position].mon,
         }
       end
+      -- Each native PC transfer switches the active box to its
+      -- destination before placing, so the staged batch ends on the
+      -- last spill destination's box.
+      local destinationBox = boxUpdates[#boxUpdates].box
       local pc, reason = owner:preparePcChanges({
         partyRevision = owner:partyRevision(),
         boxRevision = owner:boxRevision(),
-      }, { party = roster, partyAprijuice = rows, boxUpdates = boxUpdates })
+      }, { party = roster, partyAprijuice = rows, boxUpdates = boxUpdates, activeBox = destinationBox })
       if pc == nil then
         error("battle commit party and box staging went stale: " .. tostring(reason), 0)
       end

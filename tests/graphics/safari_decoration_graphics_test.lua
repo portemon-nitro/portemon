@@ -383,12 +383,31 @@ end
 local function settle(rig)
   for _ = 1, 240 do
     local view = viewOf(rig)
-    if view.animating == false then
+    if view.animating == false and not (view.prompt ~= nil and view.prompt.pending == true) then
       return view
     end
     rig.screen:updateFixed({})
   end
   error("the decoration animations never settle", 0)
+end
+
+-- Steps fixed ticks until the screen publishes the wanted model as
+-- its committed preview. Controller settle alone does not prove the
+-- preview generation committed (a cold model prepares over several
+-- ticks after the cursor settles), so preview readiness reads the
+-- published preview key the screen gates on.
+---@param rig table
+---@param modelKey string
+---@return table view
+local function waitPreview(rig, modelKey)
+  for _ = 1, 240 do
+    local view = viewOf(rig)
+    if view.previewModelKey == modelKey then
+      return view
+    end
+    rig.screen:updateFixed({})
+  end
+  error("the decoration preview never commits model " .. modelKey, 0)
 end
 
 ---@param rig table
@@ -521,8 +540,8 @@ function T.list_and_confirm_states_draw_distinctly_without_allocating(scope, con
     local rig = openScreen(scope, versionId, "dual")
     waitReady(rig)
     settle(rig)
-    local view = viewOf(rig)
     local first = assert(rig.manifest.objects[1], "the first catalog object publishes")
+    local view = waitPreview(rig, first.modelKey)
     Assert.equal(view.previewModelKey, first.modelKey, versionId .. " the preview names the selected model")
     local camera = assert(view.previewCamera, versionId .. " the preview names its camera")
     Assert.equal(camera.distance, 277, versionId .. " the shrubbery previews at its authored distance")
@@ -536,7 +555,7 @@ function T.list_and_confirm_states_draw_distinctly_without_allocating(scope, con
     local shrubberyCrop = mainPaneCrop(listFrame, rig.width, mainFrame)
     send(rig, { type = "navigate", direction = "right" })
     send(rig, { type = "navigate", direction = "down" })
-    local treeView = viewOf(rig)
+    local treeView = waitPreview(rig, "saf_to01")
     Assert.equal(treeView.selectedObjectId, 3, versionId .. " navigation selects the tree object")
     Assert.equal(treeView.previewModelKey, "saf_to01", versionId .. " the preview names the tree model")
     local treeFrame = draw(scope, rig)

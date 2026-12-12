@@ -119,9 +119,10 @@ function T.two_part_bonus_conditions_need_every_part()
   Assert.equal(zone:encounterSlots(5, "land", "morning")[2].species, "CHIKORITA", "only the leading slot is replaced")
 end
 
--- A visit started on the second local set reads that set's identity
--- layout, a counterless receipt is refused without spending a ball, and
--- locked days never defer behind a visit.
+-- A visit started on the second local set reads that set's zeroed
+-- layout (a fresh save clears both sets and defaults only the
+-- personal one), a counterless receipt is refused without spending a
+-- ball, and locked days never defer behind a visit.
 function T.second_set_visit_and_counterless_receipts()
   local zone = newZone(unlockedBucket())
   local begun = zone:begin(1)
@@ -132,7 +133,7 @@ function T.second_set_visit_and_counterless_receipts()
   for index, area in ipairs(layout.areas) do
     types[index] = area.areaType
   end
-  Assert.deepEqual(types, { 0, 1, 2, 3, 4, 5 }, "the second set opens on the identity layout")
+  Assert.deepEqual(types, { 0, 0, 0, 0, 0, 0 }, "the second set opens zeroed on a fresh save")
   Assert.throws(function()
     return zone:acceptBattleReceipt({
       outcomeId = "regression-launch",
@@ -145,6 +146,15 @@ function T.second_set_visit_and_counterless_receipts()
   Assert.equal(zone:safariBalls(), 30, "the refused counterless receipt spends no ball")
   zone:finish()
   Assert.equal(zone:capture().activeSet, 1, "exit selects the inactive set")
+  local inactiveTypes = {}
+  for index, area in ipairs(zone:activeLayout().areas) do
+    inactiveTypes[index] = area.areaType
+  end
+  Assert.deepEqual(
+    inactiveTypes,
+    { 0, 0, 0, 0, 0, 0 },
+    "the inactive layout resolves through the saved selector to the second set"
+  )
 
   local locked = SafariZone.new({
     saved = SafariZoneSave.initial(0),

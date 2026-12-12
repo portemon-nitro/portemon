@@ -571,4 +571,44 @@ function T.special_capture_confirmations_never_impersonate_other_kinds()
   Assert.isTrue(strikeAccepted, "the correctly typed contest strike binds: " .. tostring(strikeErr))
 end
 
+-- With the party and every PC box full, the native safari throw
+-- still binds: the counter decrements at selection, the no-room
+-- branch spends that ball with no shake draws, and the battle ends
+-- as player-fled instead of refusing the choice.
+function T.full_storage_safari_throw_spends_a_ball_and_ends_the_battle()
+  local party, bag, catalog = makeOwners()
+  local factory = CatalogFixture.makeFactory(0x51A17A09, catalog)
+  for _ = 2, 6 do
+    local extra = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 20 }))
+    Assert.isTrue(party:addMon(extra), "the full-storage fixture party fills")
+  end
+  Assert.equal(party:partyCount(), 6, "the fixture party is full")
+  local updates = {}
+  for box = 0, party:boxCount() - 1 do
+    for slot = 0, 29 do
+      updates[#updates + 1] = {
+        box = box,
+        slot = slot,
+        mon = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" })),
+      }
+    end
+  end
+  local filled = assert(party:preparePcChanges({
+    partyRevision = party:partyRevision(),
+    boxRevision = party:boxRevision(),
+  }, { boxUpdates = updates }))
+  filled.publish()
+  Assert.isFalse(party:boxHasSpace(), "the fixture storage is completely full")
+
+  local battle = startSafariBattle(party, bag, 3, "safari-full-storage")
+  local accepted, err = throwBall(battle, "SAFARI_BALL")
+  Assert.isTrue(accepted, "the full-storage safari throw binds: " .. tostring(err))
+  local settled = driveToSettled(battle, 400)
+  local receipt = assert(settled.outcomeReceipt, "the settled battle publishes its receipt")
+  Assert.equal(receipt.mode, "safari", "the receipt names the safari mode")
+  Assert.equal(receipt.ballsRemaining, 2, "the no-room throw spends exactly one safari ball")
+  Assert.equal(#receipt.placements, 0, "the no-room throw stores nothing")
+  Assert.equal(bag:quantity("POKE_BALL"), 5, "the no-room throw spends no ordinary stock")
+end
+
 return { tests = T }

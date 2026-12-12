@@ -1843,6 +1843,12 @@ function T.sweet_scent_inside_a_safari_visit_reads_the_visit_slots()
   Assert.equal(assert(result).kind, "miss", "the safari scent attempt reaches the encounter service")
   local context = assert(seen[1], "sweet scent attempts over the standing tile")
   Assert.equal(context.method, "safari", "the standing scent routes to the safari context inside a visit")
+  Assert.equal(context.movement, "field_move", "the scent rides the forced field-move route the service stages")
+  Assert.equal(
+    assert(context.modifiers.safari).tileMethod,
+    "grass",
+    "the scent names the standing land tile kind for the level reseat"
+  )
   Assert.equal(context.modifiers.sweetScent, true, "the scent exemption rides the safari attempt")
   Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside the visit")
   Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside the visit")

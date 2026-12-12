@@ -1370,7 +1370,8 @@ function T.tests.selectors_resolve_every_family_branch_in_source_order()
   check("bike", {}, "bike-offer", "no bicycle offers")
   check("friend", { subject = "swarm" }, "friend-topic", "a subject discusses")
   check("friend", {}, "friend-greeting", "no subject greets")
-  check("baoba", { safariTest = true }, "baoba-test", "the safari test reports")
+  check("baoba", { safariTest = 4 }, "baoba-test", "the safari test reports")
+  check("baoba", { safariTest = 0 }, "baoba-greeting", "stage zero is no test in progress")
   check("baoba", {}, "baoba-greeting", "no test greets locally")
 end
 

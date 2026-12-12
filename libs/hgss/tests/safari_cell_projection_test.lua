@@ -56,6 +56,19 @@ function T.projection_places_props_at_the_native_model_position()
   )
 end
 
+-- Stored heights are native units (16 per tile): a record at native
+-- height 8 over a cell origin at 0.25 tiles lands half a tile up,
+-- and a whole-tile native height (16) lands exactly one tile up.
+function T.placement_transform_converts_native_height_to_tiles()
+  local result = project("male")
+  local bench = result.props[1]
+  Assert.equal(bench.y, 7, "the bench record carries native height 7")
+  local transform = projection().placementTransform(bench, 0)
+  Assert.equal(transform[14], 7 / 16, "native height 7 renders at 7/16 of a tile")
+  local elevated = projection().placementTransform({ translation = bench.translation, y = 8 }, 0.25)
+  Assert.equal(elevated[14], 0.25, "native height 8 over a 0.25-tile origin lands at a quarter tile")
+end
+
 function T.projection_selects_the_gendered_model()
   local maleStatue = project("male").props[2]
   local femaleStatue = project("female").props[2]

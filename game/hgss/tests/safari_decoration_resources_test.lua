@@ -125,6 +125,18 @@ local function runtimeWithLease(lease)
       ),
     },
     presentationOverrides = {},
+    uiManifest = {
+      yesNoPrompt = {
+        shapes = {
+          compact = {
+            width = 48,
+            height = 32,
+            yes = { normal = {}, selected = {} },
+            no = { normal = {}, selected = {} },
+          },
+        },
+      },
+    },
     bindSafariDecorationPreparation = function(_, acquire)
       assert(type(acquire) == "function", "the preparation binding carries its acquisition")
       return 1
@@ -244,6 +256,72 @@ function T.tests.preview_model_follows_the_latest_selection()
   send(screen, { type = "navigate", direction = "left" })
   view = screen:status().view
   Assert.equal(view.previewModelKey, "model-18f", "the preview follows the settled selection only")
+  screen:dispose()
+end
+
+-- Retail touch activates on touch-new: the press itself chooses the
+-- pressed cell's object, and no later release (after keyboard input
+-- in the new stage) can retarget the activation onto another page's
+-- object under the same rectangle.
+function T.tests.held_touch_activates_on_press_and_release_never_retargets()
+  local objects = {}
+  for objectId = 0, 6 do
+    objects[#objects + 1] = entry(objectId)
+  end
+  local lease = countingLease(readyLease())
+  local screen = composition().open(runtimeWithLease(lease), openFacts({ objects = objects }))
+  waitReady(screen)
+  -- Pointer down on the first sub-pane cell (host coords: aux pane
+  -- at y192, cell rect y40..72): touch-new activates object 0 now.
+  screen:updateFixed({ { type = "pointer_down", x = 64, y = 248, pointerId = "mouse" } })
+  local view = screen:status().view
+  Assert.equal(view.stage, "confirmPlace", "the press itself opens the confirmation")
+  Assert.equal(view.selectedObjectId, 0, "the pressed cell's object is the subject")
+  send(screen, { type = "navigate", direction = "right" })
+  screen:updateFixed({ { type = "pointer_up", x = 64, y = 248, pointerId = "mouse" } })
+  for _ = 1, 10 do
+    screen:updateFixed({})
+  end
+  view = screen:status().view
+  Assert.equal(view.stage, "confirmPlace", "the stale release retargets nothing")
+  Assert.equal(view.selectedObjectId, 0, "the subject is still the pressed object")
+  Assert.isNil(screen:takeResult(), "the stale release publishes no result")
+  screen:dispose()
+end
+
+-- A prepared candidate's resources adopt only through the
+-- commitment the screen invokes after plan validation: a commit
+-- failure fails the screen (and releases the lease), while a clean
+-- commit happens exactly once at publication.
+function T.tests.commitment_adopts_after_validation_and_failure_fails_closed()
+  local commits = 0
+  local failing = {}
+  function failing:prepare()
+    local port = { headlessTrap = true }
+    function port.draw()
+      error("the headless decoration screen never draws through its renderer port", 0)
+    end
+    local commitment = {}
+    function commitment:commit()
+      commits = commits + 1
+      return "injected retirement failure"
+    end
+    return { kind = "ready", assets = { renderer = port }, commitment = commitment }
+  end
+  function failing:release()
+    commits = commits + 100
+  end
+  local screen = composition().open(runtimeWithLease(failing), openFacts())
+  local failed = false
+  for _ = 1, 240 do
+    if screen:status().preparationError ~= nil then
+      failed = true
+      break
+    end
+    screen:updateFixed({})
+  end
+  Assert.isTrue(failed, "a retirement failure at commit surfaces as a preparation error")
+  Assert.equal(commits, 101, "the commitment ran once and the lease released exactly once")
   screen:dispose()
 end
 

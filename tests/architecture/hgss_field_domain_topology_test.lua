@@ -46,6 +46,7 @@ local DOMAINS = {
     "MetatileBehavior",
     "ModelDoorMetadata",
     "SurfaceResolver",
+    "SafariCellLayout",
     "TerrainSurface",
   },
   interaction = {
@@ -92,6 +93,8 @@ local DOMAINS = {
 }
 
 local FIELD_COORDINATION = {
+  "AlphPuzzle",
+  "AlphRules",
   "AssetNeedsRegistry",
   "CameraHistory",
   "CivilDate",
@@ -146,6 +149,12 @@ local FIELD_COORDINATION = {
   -- The shared byte-counted idle lease kernel behind the audio and image
   -- pools: a field-coordination mechanism with no narrower domain owner.
   "ResidentAssetCache",
+  "BugContest",
+  "PokeathlonCourse",
+  "SafariCellProjection",
+  "SafariPlacement",
+  "SafariZone",
+  "VoltorbFlip",
 }
 
 -- The per-map gym mechanics mirror the source's src/field/gymmick directory and

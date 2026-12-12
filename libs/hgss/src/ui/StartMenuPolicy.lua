@@ -137,6 +137,12 @@ function StartMenuPolicy.actions(value)
   for _, definition in ipairs(ACTIONS) do
     local inhibitedBy = definition.inhibitedBy
     local present = inhibitedBy == nil or (inhibitedBy ~= true and value[inhibitedBy] == true)
+    if safari and type(inhibitedBy) == "string" then
+      -- The safari mask inhibits only Save and the removed special
+      -- entry outright; unlock-gated actions stay present (greyed
+      -- when locked) for the whole visit.
+      present = true
+    end
     if definition.id == "vanilla.retire" then
       present = safari
     elseif definition.id == "vanilla.save" then

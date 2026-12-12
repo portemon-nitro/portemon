@@ -168,6 +168,9 @@ end
 ---@return table view
 function Drive.waitView(game, host, label, predicate, budget)
   for _ = 1, budget or 240 do
+    if not host:isActive() then
+      error("the arrangement screen closed before reaching " .. label, 0)
+    end
     local view = Drive.viewOf(host)
     if predicate(view) then
       return view
@@ -182,7 +185,7 @@ end
 ---@return table view
 function Drive.waitSettled(game, host)
   return Drive.waitView(game, host, "a settled arrangement frame", function(view)
-    return view.animating == false
+    return view.animating == false and not (view.prompt ~= nil and view.prompt.pending == true)
   end)
 end
 
@@ -244,10 +247,33 @@ end
 function Drive.answerConfirmation(game, host, answer)
   local view = Drive.waitSettled(game, host)
   Assert.equal(view.stage, "confirmPlace", "the confirmation is showing")
+  Assert.isTrue(answer == "yes" or answer == "no", "the confirmation answers yes or no")
   if answer == "no" then
-    navigate(game, host, "right")
+    -- The shared prompt toggles on vertical navigation only.
+    navigate(game, host, "down")
+    view = Drive.waitSettled(game, host)
+    Assert.isTrue(
+      view.prompt ~= nil and view.prompt.selected == "no",
+      "the refusal is selected before confirming"
+    )
   end
   Drive.send(game, { { type = "confirm" } })
+  if answer == "yes" then
+    -- A confirmed placement is terminal: the script task consumes
+    -- the result and closes the host in the same poll that
+    -- observes it, so there is no settled modal view to wait for.
+    -- Wait on the host's own terminal lifetime instead; callers
+    -- still observe the restored field afterwards.
+    for _ = 1, 600 do
+      if not host:isActive() then
+        return
+      end
+      game:step()
+    end
+    error("the confirmed placement never closed the arrangement screen", 0)
+  end
+  view = Drive.waitSettled(game, host)
+  Assert.isTrue(view.stage ~= "confirmPlace", "declining closes the confirmation")
 end
 
 ---@param game table

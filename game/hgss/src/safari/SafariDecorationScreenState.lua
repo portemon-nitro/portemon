@@ -3,11 +3,13 @@
 -- state. It owns the committed bundle and the application
 -- presentation session; it never duplicates arrangement policy or
 -- resource acquisition. Each fixed update resolves fresh display
--- facts, maps input through the current plan, translates touch
--- activations into the controller's native touch choices through the
--- one bound command set, and steps the controller once. Preparation
--- failure lands in the published status instead of throwing here so
--- the script host owns the terminal fault.
+-- facts, maps input through the current plan, and steps the
+-- controller once per tick with that tick's direct semantic events:
+-- touch activations execute as identity-carrying controller events
+-- in the tick they release, never as queued relative walks that
+-- could land under a later page or stage. Preparation failure lands
+-- in the published status instead of throwing here so the script
+-- host owns the terminal fault.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
@@ -23,13 +25,16 @@ local SafariDecorationInterface = require("game.hgss.src.safari.SafariDecoration
 ---@field _session ApplicationPresentation owned presentation session
 ---@field _interaction MenuInteraction per-open capture and command owner
 ---@field _commands table<string, unknown> the one executable command binding
----@field _queue table[] pending semantic controller events
+---@field _pending table[] this tick's direct semantic events (cleared per tick)
+---@field _queuedEvents table[]? one batch held across the settle ticks, delivered whole when the controller steps again
+---@field _pendingCommitment table<string, unknown>? prepared resource commitment awaiting plan validation
 ---@field _assets table<string, unknown>? last committed whole ready bundle
 ---@field _phase string preparing, editor, done, or failed
 ---@field _preparationError string? nonempty cause behind the failed phase
 ---@field _published table<string, unknown>? latched terminal result, read once
 ---@field _consumed boolean true once the terminal result is taken
 ---@field _view table<string, unknown> latest detached projection
+---@field _previewKey string? committed preview model key the enriched view may publish (nil while pending or empty)
 ---@field _resolved boolean session plan resolved at least once
 ---@field _released boolean lease released
 ---@field _disposed boolean
@@ -75,12 +80,15 @@ function SafariDecorationScreenState.new(opts)
     _measureDisplay = opts.measureDisplay,
     _objects = opts.objects,
     _gender = opts.gender,
-    _queue = {},
+    _pending = {},
+    _queuedEvents = nil,
+    _pendingCommitment = nil,
     _assets = nil,
     _phase = "preparing",
     _preparationError = nil,
     _published = nil,
     _consumed = false,
+    _previewKey = nil,
     _view = controller:view(),
     _resolved = false,
     _released = false,
@@ -89,40 +97,35 @@ function SafariDecorationScreenState.new(opts)
   }, SafariDecorationScreenState)
 
   -- One executable command set shared by plan admission and the
-  -- interaction: every touch activation enqueues the native touch
-  -- choice the retail handlers make.
-  local function view()
-    return self._controller:view()
-  end
+  -- interaction: every touch activation becomes the direct semantic
+  -- event naming its subject, executed by the controller in the
+  -- same tick the release validated the capture.
+  -- Retail touch activates on touch-new (FindRectAtTouchNew), so the
+  -- bound gesture is activateOnDown: a press, not a same-target
+  -- release, is the activation edge under the published plan.
   local function command(validate, execute)
-    return { gestures = { sameTargetRelease = true }, validate = validate, execute = execute }
+    return { gestures = { activateOnDown = true }, validate = validate, execute = execute }
   end
   local commands = {
     cell = command(function(action)
       assert(type(action.hit) == "number", "cell commands name their hit")
     end, function(action)
-      self._queue[#self._queue + 1] = { type = "touch", hit = action.hit }
+      self._pending[#self._pending + 1] = { type = "activateCell", hit = action.hit, objectId = action.objectId }
     end),
     back = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "touch", hit = 6 }
+      self._pending[#self._pending + 1] = { type = "activateBack" }
     end),
     pagePrev = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "touch", hit = 7 }
+      self._pending[#self._pending + 1] = { type = "pageTurn", delta = -1 }
     end),
     pageNext = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "touch", hit = 8 }
+      self._pending[#self._pending + 1] = { type = "pageTurn", delta = 1 }
     end),
     yes = command(function() end, function()
-      if view().confirmYes == false then
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "left" }
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "confirmChoice", yes = true }
     end),
     no = command(function() end, function()
-      if view().confirmYes == true then
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "right" }
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "confirmChoice", yes = false }
     end),
   }
   self._commands = commands
@@ -174,8 +177,10 @@ function SafariDecorationScreenState:_failWith(cause)
 end
 
 -- Publishes one coherent candidate: the host plan and the menu token
--- validate before either adopts, so a rejected candidate leaves the
--- retained pair, capture, and feedback intact.
+-- validate before anything adopts, and the prepared resource
+-- commitment adopts only after both validations succeed, so a
+-- rejected candidate leaves the retained pair, capture, feedback,
+-- and image generation intact.
 function SafariDecorationScreenState:_publish()
   local measurement = self._measureDisplay()
   local status = self:_sessionStatus()
@@ -190,6 +195,14 @@ function SafariDecorationScreenState:_publish()
     adoptMenu()
   else
     adopt()
+  end
+  if self._pendingCommitment ~= nil then
+    local commitment = assert(self._pendingCommitment, "a pending commitment resolves before adoption")
+    local failure = commitment:commit()
+    self._pendingCommitment = nil
+    if failure ~= nil then
+      error(failure, 0)
+    end
   end
   self._resolved = true
   return candidate
@@ -216,12 +229,29 @@ function SafariDecorationScreenState:_stepPreparing()
       return
     end
     self._assets = assets
+    self._pendingCommitment = outcome.commitment
     if outcome.retirementError ~= nil then
       self:_failWith(outcome.retirementError)
       return
     end
-    self._phase = "editor"
     self._view = self._controller:view()
+    -- The initial selected generation prepares before the
+    -- interactive screen publishes: while its model is still in
+    -- flight the phase stays preparing (this tick retries the
+    -- cooperative attempt), so the first ready frame already
+    -- carries the selected model. A renderer without the preview
+    -- port (headless seams) has nothing to gate on.
+    local requested = self:_previewRequestKey()
+    if type(renderer.preparePreview) == "function" then
+      local committed = renderer:preparePreview({ previewModelKey = requested })
+      if committed ~= requested then
+        return
+      end
+      self._previewKey = committed
+    else
+      self._previewKey = requested
+    end
+    self._phase = "editor"
   end
 end
 
@@ -230,34 +260,93 @@ end
 function SafariDecorationScreenState:_stepEditor(events)
   local status = self:_sessionStatus()
   local mapped = self._session:mapInput(events, status)
+  -- This tick's direct events only: activations execute during the
+  -- pointer calls below and land in _pending for the one controller
+  -- step at the end of this tick. Input arriving during the settle
+  -- animation is held one batch and delivered whole when the
+  -- controller steps again, like the native next-frame handlers;
+  -- held-direction repeats are fresh-edge filtered instead.
+  self._pending = {}
+  local pending = self._pending
+  -- One semantic action per tick under the published plan: once a
+  -- touch activation or a physical edge has acted, later edges in
+  -- this batch (admitted under the same, now-superseded plan) are
+  -- dropped instead of crossing the stage/page change the first
+  -- action causes. Pointer lifecycle edges still forward so capture
+  -- state stays coherent; they simply execute nothing new.
+  local acted = false
   for _, event in ipairs(mapped) do
     if event.type == "pointer_cancel" then
       self._interaction:pointerCancel(event.pointerId)
     elseif event.type == "touch" then
+      if type(self._controller.noteInputMode) == "function" then
+        self._controller:noteInputMode("touch")
+      end
       local pointerType = event.phase == "down" and "down"
         or event.phase == "move" and "move"
         or event.phase == "up" and "up"
         or "cancel"
-      self._interaction:pointer({
-        type = pointerType,
-        pointerId = event.pointerId,
-        x = event.x,
-        y = event.y,
-      })
+      if not (acted and pointerType == "down") then
+        local before = #pending
+        self._interaction:pointer({
+          type = pointerType,
+          pointerId = event.pointerId,
+          x = event.x,
+          y = event.y,
+        })
+        if #pending > before then
+          acted = true
+        end
+      end
     elseif event.type == "confirm" or event.type == "cancel" or event.type == "navigate" or event.type == "button" then
-      self._queue[#self._queue + 1] = event
+      if event.type == "navigate" and event["repeat"] == true then
+        -- held repeats never reach the controller (newKeys semantics)
+      elseif not acted and not self._interaction:inputGated() then
+        if type(self._controller.noteInputMode) == "function" then
+          self._controller:noteInputMode("buttons")
+        end
+        pending[#pending + 1] = event
+        acted = true
+      end
     end
   end
-  -- One queued semantic edge per tick: native walks fed through the
-  -- same gate as buttons, so an animation starting mid-walk holds the
-  -- remaining steps instead of swallowing them.
   local controller = self._controller
-  if #self._queue > 0 and controller:view().animating == false then
-    controller:updateFixed({ table.remove(self._queue, 1) })
-  else
+  if controller:view().animating then
+    if #pending > 0 and self._queuedEvents == nil then
+      self._queuedEvents = pending
+    end
     controller:updateFixed({})
+  else
+    local deliver = {}
+    if self._queuedEvents ~= nil then
+      for _, queued in ipairs(self._queuedEvents) do
+        deliver[#deliver + 1] = queued
+      end
+      self._queuedEvents = nil
+    end
+    for _, fresh in ipairs(pending) do
+      deliver[#deliver + 1] = fresh
+    end
+    controller:updateFixed(deliver)
   end
+  self._pending = {}
   self._view = controller:view()
+  -- The selected model prepares cooperatively and advances on the
+  -- fixed tick, never in paint: poll the selection once, then step
+  -- the committed instance exactly once. The enriched view publishes
+  -- the model/camera only when the committed key after the attempt
+  -- is the requested selection.
+  local renderer = type(self._assets) == "table" and self._assets.renderer or nil
+  if type(renderer) == "table" then
+    if type(renderer.preparePreview) == "function" then
+      self._previewKey = renderer:preparePreview({ previewModelKey = self:_previewRequestKey() })
+    else
+      self._previewKey = self:_previewRequestKey()
+    end
+    if type(renderer.updateFixed) == "function" then
+      renderer:updateFixed()
+    end
+  end
   if self._view.exiting == true and self._published == nil then
     self._phase = "done"
     self._published = controller:takeResult()
@@ -289,15 +378,14 @@ function SafariDecorationScreenState:updateFixed(events)
   end
 end
 
--- The enriched view for one status read: the controller projection
--- plus the selected entry's gendered preview model and, once the
--- compiled closure is committed, its authored preview camera.
----@return table<string, unknown>
-function SafariDecorationScreenState:_enrichedView()
-  local view = {}
-  for key, value in pairs(self._view) do
-    view[key] = value
-  end
+-- The preview generation the current controller view requests: the
+-- entry named by the controller's selectedObjectId only (the back
+-- row and empty slots request nothing -- there is no index fallback
+-- resurrecting the previous model), gendered, with its authored
+-- camera entry. Pure read; never ticks or prepares.
+---@return string? modelKey, table<string, unknown>? cameraEntry
+function SafariDecorationScreenState:_previewRequest()
+  local view = self._view
   local entry = nil
   if view.selectedObjectId ~= nil then
     for _, candidate in ipairs(self._objects) do
@@ -307,20 +395,48 @@ function SafariDecorationScreenState:_enrichedView()
       end
     end
   end
-  if entry == nil and type(view.selectedIndex) == "number" then
-    entry = self._objects[view.selectedIndex + 1]
+  if entry == nil then
+    return nil, nil
   end
-  if type(entry) == "table" then
-    local modelKey = entry.modelKey
-    if self._gender == "female" and entry.femaleModelKey ~= nil then
-      modelKey = entry.femaleModelKey
-    end
+  local modelKey = entry.modelKey
+  if self._gender == "female" and entry.femaleModelKey ~= nil then
+    modelKey = entry.femaleModelKey
+  end
+  local manifest = type(self._assets) == "table" and self._assets.manifest or nil
+  local camera = type(manifest) == "table" and manifest.camera or nil
+  local cameraEntry = nil
+  if type(camera) == "table" and type(entry.objectId) == "number" then
+    cameraEntry = camera.objects[entry.objectId + 1]
+  end
+  return modelKey, cameraEntry
+end
+
+---@return string?
+function SafariDecorationScreenState:_previewRequestKey()
+  local modelKey = self:_previewRequest()
+  return modelKey
+end
+
+-- The enriched view for one status read: the controller projection
+-- plus the selected entry's gendered preview model and its authored
+-- preview camera, published only when the committed preview
+-- generation is exactly the requested selection. While a
+-- replacement is still preparing (or the selection is empty/back)
+-- both fields stay absent, so paint can never show the previous
+-- model under the new selection's camera.
+---@return table<string, unknown>
+function SafariDecorationScreenState:_enrichedView()
+  local view = {}
+  for key, value in pairs(self._view) do
+    view[key] = value
+  end
+  local modelKey, cameraEntry = self:_previewRequest()
+  if modelKey ~= nil and modelKey == self._previewKey then
     view.previewModelKey = modelKey
-    local manifest = type(self._assets) == "table" and self._assets.manifest or nil
-    local camera = type(manifest) == "table" and manifest.camera or nil
-    if type(camera) == "table" and type(entry.objectId) == "number" then
-      view.previewCamera = camera.objects[entry.objectId + 1]
-    end
+    view.previewCamera = cameraEntry
+  else
+    view.previewModelKey = nil
+    view.previewCamera = nil
   end
   return view
 end
@@ -413,7 +529,9 @@ function SafariDecorationScreenState:dispose()
   self._controller:dispose()
   local failure = self:_releaseLease()
   self._published = nil
-  self._queue = {}
+  self._pending = {}
+  self._queuedEvents = nil
+  self._pendingCommitment = nil
   return failure
 end
 

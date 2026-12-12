@@ -353,6 +353,15 @@ function T.declarations_detach_inputs_and_carry_typed_operations()
   Assert.equal(animation.operation, "nitro.g2d.animation")
   Assert.deepEqual(animation.outputs, { frames = binding })
 
+  local tiles = Ui.tiles(
+    "t.tiles",
+    { character = member(Ui, CHAR), palette = member(Ui, PALETTE) },
+    "assets/generated/recipe/tiles.g4im"
+  )
+  Assert.equal(tiles.operation, "nitro.g2d.tiles")
+  Assert.deepEqual(tiles.parameters, {}, "tiles selection is metadata-only")
+  Assert.deepEqual(tiles.outputs, { image = { kind = "file", path = "assets/generated/recipe/tiles.g4im" } })
+
   local paletteEntries = { { bank = 1, index = 3 }, { bank = 0, index = 0 } }
   local palette = Ui.palette("t.palette", { palette = member(Ui, PALETTE) }, { entries = paletteEntries })
   Assert.equal(palette.operation, "nitro.g2d.palette")

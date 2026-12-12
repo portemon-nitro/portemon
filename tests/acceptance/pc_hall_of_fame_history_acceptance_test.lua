@@ -550,6 +550,8 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     -- owned buckets belong to the earlier release.
     local legacy = deepCopy(captured)
     legacy.schema = LEGACY_GAME_SCHEMA
+    legacy.safari = nil
+    legacy.pokeathlon = nil
     legacy.sysInfo = { schema = LEGACY_SYS_INFO_SCHEMA, mysteryGiftActive = false }
     legacy.gameStats.schema = LEGACY_GAME_STATS_SCHEMA
     legacy.gameStats.stateVersion = LEGACY_GAME_STATS_STATE_VERSION
@@ -560,6 +562,8 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     legacy.gameStats.eggsHatched = nil
     legacy.gameStats.battlePointsReceived = nil
     legacy.gameStats.battlePointsSpent = nil
+    legacy.gameStats.caughtTotal = nil
+    legacy.gameStats.wildFled = nil
     legacy.hallOfFame = nil
     -- The saved coin balance arrives with the later envelope, so this
     -- predecessor carries no coin field.

@@ -673,26 +673,56 @@ function FieldMapLoader:selectedFieldCellIndex()
   return self._safariSelectedIndex
 end
 
+-- Whether two layout records select the same cell variants: the
+-- per-slot area types decide selection, so an object-only edit
+-- (same types, new objects) reuses the held selected index object
+-- instead of rebinding an equivalent fresh view.
+---@param a table<string, unknown>
+---@param b table<string, unknown>
+---@return boolean
+local function sameSafariSelection(a, b)
+  local areasA = type(a.areas) == "table" and a.areas or a
+  local areasB = type(b.areas) == "table" and b.areas or b
+  if type(areasA) ~= "table" or type(areasB) ~= "table" or #areasA ~= #areasB then
+    return false
+  end
+  for slot = 1, #areasA do
+    local recordA, recordB = areasA[slot], areasB[slot]
+    if type(recordA) ~= "table" or type(recordB) ~= "table" or recordA.areaType ~= recordB.areaType then
+      return false
+    end
+  end
+  return true
+end
+
 -- Binds one detached safari layout for the live visit: the canonical
 -- index loads and the selected view validates before the binding
 -- publishes, so a structurally unusable variant set refuses at
 -- admission time and leaves the loader untouched.
 ---@param layout table<string, unknown>
----@param projectionContext { objectData: table<integer, table<string, unknown>>, gender: string }? saved-object projection facts
+---@param projectionContext { objectData: table<integer, table<string, unknown>>, gender: string } saved-object projection facts (required: a layout binds only with its projection, never as terrain alone)
 function FieldMapLoader:bindSafariLayout(layout, projectionContext)
   assert(not self.released, "field map loader is released")
-  if projectionContext ~= nil then
-    assert(type(projectionContext.objectData) == "table", "safari projection requires the semantic catalog")
-    assert(
-      projectionContext.gender == "male" or projectionContext.gender == "female",
-      "safari projection names the trainer gender"
-    )
-  end
+  assert(type(projectionContext) == "table", "safari layout binding requires its projection context")
+  assert(type(projectionContext.objectData) == "table", "safari projection requires the semantic catalog")
+  assert(
+    projectionContext.gender == "male" or projectionContext.gender == "female",
+    "safari projection names the trainer gender"
+  )
   local canonical = self.fieldCellIndex
   if canonical == nil then
     canonical = loadFieldCellIndex(self.cacheFs)
   end
-  local selected = SafariCellLayout.selectIndex(canonical, layout)
+  local selected
+  if
+    self._safariLayout ~= nil
+    and self._safariSelectedIndex ~= nil
+    and sameSafariSelection(self._safariLayout, layout)
+  then
+    selected = self._safariSelectedIndex
+  else
+    selected = SafariCellLayout.selectIndex(canonical, layout)
+  end
   self.fieldCellIndex = canonical
   self._safariLayout = layout
   self._safariSelectedIndex = selected
@@ -700,16 +730,19 @@ function FieldMapLoader:bindSafariLayout(layout, projectionContext)
   -- Placed-object models prepare beside the visit: the demand is
   -- semantic and selector-free, and cell staging enrolls the
   -- compiled closure once it reads ready.
-  if projectionContext ~= nil and self.derivedAssets ~= nil and self.derivedAssets.requestSafariObjectModels ~= nil then
+  if self.derivedAssets ~= nil and self.derivedAssets.requestSafariObjectModels ~= nil then
     self.derivedAssets.requestSafariObjectModels("required")
   end
 end
 
 -- The compiled saved-object model descriptors, memoized per loader
--- (the generated closure is immutable for the session). Returns
--- nil while the closure has not published yet: presented cells
--- then stage without prop visuals (collision projection is
--- unaffected) and a later build enrolls them once ready.
+-- (the generated closure is immutable for the session). Nil means
+-- only "not published yet": destination readiness gates projected
+-- cells on this demand (requestLocation), and staging a projected
+-- cell without it fails loudly instead of publishing an unenrolled
+-- cell that can never show its props. A manifest that fails to load
+-- after readiness is an attributed preparation failure, never an
+-- empty presentation.
 ---@return table<string, table<string, unknown>>?
 function FieldMapLoader:_safariModelDescriptors()
   if self._safariModelDescriptorsCache ~= nil then
@@ -726,8 +759,9 @@ function FieldMapLoader:_safariModelDescriptors()
   end
   local ok, manifest = pcall(SafariObjectModelCache.loadManifest, self.cacheFs)
   if not ok then
-    return nil
+    error(manifest, 0)
   end
+  assert(type(manifest) == "table" and type(manifest.models) == "table", "safari object-model manifest has no models")
   self._safariModelDescriptorsCache = manifest.models
   return manifest.models
 end
@@ -2271,6 +2305,17 @@ function FieldMapLoader:requestLocation(idOrSymbol, fieldX, fieldZ, urgency, opt
       end
     end
   end
+  -- A bound safari visit publishes projected cells only once the
+  -- saved-object model closure is ready: projected destinations
+  -- wait here like every other required closure instead of
+  -- staging cells that never enrolled their prop lane.
+  if self._safariLayout ~= nil and self._safariProjectionContext ~= nil and host.requestSafariObjectModels ~= nil then
+    local modelsFailure = consume(host.requestSafariObjectModels(urgency))
+    if modelsFailure ~= nil then
+      snap()
+      return false, modelsFailure
+    end
+  end
   if pending then
     snap()
     return false
@@ -2464,9 +2509,35 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
     -- live lane replacement after load instances only from these
     -- realized resources.
     local safariProps = runtime.safariProps
-    if safariProps ~= nil and #safariProps > 0 then
+    if safariProps ~= nil then
+      -- A projected cell enrolls at build only the descriptors it
+      -- actually places: destination readiness already gated on the
+      -- closure, so a pending read here is an attributed failure,
+      -- never a silently unenrolled cell -- but realizing the whole
+      -- catalog into every cell (meshes, materials, borrows per
+      -- cell) bought nothing for cells that never show those models.
+      -- A later live candidate naming another model enrolls it
+      -- from the complete catalog (options.safariModelDescriptors):
+      -- cooperatively before publication on the script path, or
+      -- inside the same fallible prepare step adoption waits on
+      -- for direct callers.
       local descriptors = mapLoader:_safariModelDescriptors()
-      if descriptors ~= nil then
+      if descriptors == nil then
+        error("safari object models are not ready for a projected cell", 0)
+      end
+      local placedDescriptors = {}
+      for _, prop in ipairs(safariProps) do
+        local modelKey = assert(prop.modelKey, "projected safari props name their model")
+        placedDescriptors[modelKey] = assert(descriptors[modelKey], "safari object model is missing: " .. modelKey)
+      end
+      options.extraModelDescriptors = placedDescriptors
+      -- The immutable complete catalog rides alongside the placed
+      -- subset: initial realization stays limited to placed models,
+      -- but a later candidate naming any other catalog model
+      -- resolves its descriptor here, never through the ordinary
+      -- per-key map path the safari manifest never writes.
+      options.safariModelDescriptors = descriptors
+      if #safariProps > 0 then
         local origin = assert(runtime.origin, "safari prop placement requires the cell origin")
         local placements = {}
         for index, prop in ipairs(safariProps) do
@@ -2475,13 +2546,7 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
             transform = SafariCellProjection.placementTransform(prop, origin.y),
           }
         end
-        options.extraModelDescriptors = descriptors
         options.safariProps = placements
-      end
-    elseif safariProps ~= nil then
-      local descriptors = mapLoader:_safariModelDescriptors()
-      if descriptors ~= nil then
-        options.extraModelDescriptors = descriptors
       end
     end
     return options

@@ -3368,6 +3368,8 @@ function FieldRuntime:update(dt)
   -- A safari balls-out warp queues its entrance script only once
   -- the destination transition has committed (native sequencing).
   self:_flushPendingSafariWarpScript()
+  -- A deferred safari exit close queues once its foreground freed.
+  self:_flushPendingSafariExitScript()
   if completed and self.camera then
     -- The transition may finish on the same fixed tick that applies the
     -- destination stair/door arrival. Publish a settled camera pair with the
@@ -3439,7 +3441,12 @@ function FieldRuntime:_pumpIncomingClock()
   -- The minute handlers run after the day handlers in source order:
   -- a positive elapsed-minute report drives the Baoba safari-call
   -- detection over the live stage var, play time, and pending flags.
-  if report.minuteAdvance ~= nil and report.minuteAdvance > 0 and report.backward ~= true then
+  if
+    report.minuteAdvance ~= nil
+    and report.minuteAdvance > 0
+    and report.backward ~= true
+    and report.firstReportDiscarded ~= true
+  then
     self:_detectBaobaCalls()
   end
 end
@@ -3497,14 +3504,26 @@ function FieldRuntime:beginSafariVisit(setId)
   if setId ~= 0 then
     error("safari guest admission is unavailable without linked transport", 0)
   end
-  assert(not zone:isActive(), "a safari visit is already underway")
+  if zone:isActive() then
+    -- A duplicate entry re-arms the live visit like the native entry
+    -- command: the flag already stands and the layout is already
+    -- bound, so only the zone counters reset.
+    return zone:begin(setId)
+  end
+  assert(self._pendingSafariExitScript == nil, "a deferred safari exit close still owns the previous visit")
   local eventState = assert(self.eventState, "safari admission requires the event-state owner")
   local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
   assert(not eventState:isFlagSet(flagId), "the safari system flag already stands without a live visit")
   local loader = assert(self.mapLoader, "safari admission requires the field map loader")
   local gender = self.playerData.profile.gender == 1 and "female" or "male"
-  loader:bindSafariLayout(zone:activeLayout(), { objectData = self.safariObjectData, gender = gender })
   local facts = zone:begin(setId)
+  local bindOk, bindFailure = pcall(function()
+    loader:bindSafariLayout(zone:activeLayout(), { objectData = self.safariObjectData, gender = gender })
+  end)
+  if not bindOk then
+    zone:finish()
+    error(bindFailure, 0)
+  end
   eventState:setFlag(flagId)
   self._safariBallsOutQueued = false
   if self.preparedCoverage ~= nil then
@@ -3533,6 +3552,7 @@ function FieldRuntime:finishSafariVisit()
     self.mapLoader:clearSafariLayout()
   end
   self._safariBallsOutQueued = false
+  self._pendingSafariExitScript = nil
   if result.eligibleScan == true and self.incomingCalls ~= nil then
     self.incomingCalls:publishSafariArrangement(result.changedAreas)
   end
@@ -3724,21 +3744,157 @@ function FieldRuntime:unbindSafariDecorationPreparation(binding)
   end
 end
 
--- Stages one validated safari object candidate against the live
--- coverage: the candidate set binds as the visit layout and every
--- resident cell re-derives its projection from it. The caller then
--- publishes the zone candidate in the same no-yield edge, so record
--- and projection switch together.
+-- The standing-cell presentation and model keys a safari object
+-- candidate touches: the one area whose records differ from the
+-- live personal set, and every model that area's candidate records
+-- project. Pure derivation over the detached candidate.
 ---@param candidate table<string, unknown> zone candidate with a detached set
-function FieldRuntime:applySafariObjectCandidate(candidate)
+---@return table<string, unknown>? presentation, string[] modelKeys
+local function safariCandidatePresentation(self, candidate)
+  local coverage = self.physicalCoverage
+  if coverage == nil or type(coverage.safariPresentationAt) ~= "function" then
+    return nil, {}
+  end
+  local zone = assert(self.safariZone, "safari object preparation requires the safari zone owner")
+  local current = zone:personalSet()
+  local candidateAreas = candidate.set.areas --[[@as table[] ]]
+  local currentAreas = current.areas --[[@as table[] ]]
+  local gender = self.playerData.profile.gender == 1 and "female" or "male"
+  for slot = 1, 6 do
+    local candidateObjects = candidateAreas[slot].objects
+    local currentObjects = currentAreas[slot].objects
+    local differs = #candidateObjects ~= #currentObjects
+    if not differs then
+      for index, record in ipairs(candidateObjects) do
+        local live = currentObjects[index]
+        if record.id ~= live.id or record.x ~= live.x or record.y ~= live.y or record.z ~= live.z then
+          differs = true
+          break
+        end
+      end
+    end
+    if differs then
+      local modelKeys = {}
+      local seen = {}
+      for _, record in ipairs(candidateObjects) do
+        local config = zone:objectConfig(record.id)
+        local modelKey = config.modelKey
+        if gender == "female" and config.femaleModelKey ~= nil then
+          modelKey = config.femaleModelKey
+        end
+        if not seen[modelKey] then
+          seen[modelKey] = true
+          modelKeys[#modelKeys + 1] = modelKey
+        end
+      end
+      local presentation = coverage:safariPresentationAt(1 + (slot - 1) % 3, 1 + math.floor((slot - 1) / 3))
+      return presentation, modelKeys
+    end
+  end
+  return nil, {}
+end
+
+-- Begins cooperative preparation of one safari object candidate:
+-- the new models the touched cell has not realized enroll through
+-- the scene lane's nonblocking path, one poll per advance, under
+-- the caller's cover and before any world or domain mutation.
+-- Advancing returns readiness; retiring rolls every uncommitted
+-- enrollment back out of the standing cell's pool. A headless or
+-- already-enrolled candidate is ready immediately.
+---@param candidate table<string, unknown> zone candidate with a detached set
+---@return table<string, unknown> prep { advance: fun(): boolean, retire: fun() }
+function FieldRuntime:beginSafariObjectPreparation(candidate)
+  assert(type(candidate) == "table" and type(candidate.set) == "table", "safari preparation requires its candidate")
+  local presentation, modelKeys = safariCandidatePresentation(self, candidate)
+  if presentation == nil or type(presentation.tryEnrollSafariModel) ~= "function" then
+    local function readyNow()
+      return true
+    end
+    local function retireNothing() end
+    return { advance = readyNow, retire = retireNothing }
+  end
+  local retired = false
+  local function advanceEnrollments()
+    for _, modelKey in ipairs(modelKeys) do
+      if not presentation:tryEnrollSafariModel(modelKey) then
+        return false
+      end
+    end
+    return true
+  end
+  local function retireEnrollments()
+    if retired then
+      return
+    end
+    retired = true
+    if type(presentation.retireSafariEnrollments) == "function" then
+      presentation:retireSafariEnrollments()
+    end
+  end
+  return { advance = advanceEnrollments, retire = retireEnrollments }
+end
+
+-- Publishes one validated safari object candidate as one
+-- transaction across the zone record and the live world: the
+-- candidate layout binds and every touched cell re-derives its
+-- projection (the coverage refresh itself is atomic), and only
+-- then does the zone candidate publish. A failure at any point
+-- rolls the world back to the pre-edit layout under the same
+-- atomic refresh and preserves the primary error; the saved set,
+-- loader binding, collision, and visible props keep describing
+-- the previous object set together. Object-only edits keep the
+-- terrain layout index stable (the loader reuses the selected
+-- index when area types are unchanged).
+---@param candidate table<string, unknown> zone candidate with a detached set
+---@return table<string, unknown> the published operation result
+function FieldRuntime:publishSafariObjectCandidate(candidate)
   assert(type(candidate) == "table" and type(candidate.set) == "table", "safari object staging requires its candidate")
   assert(candidate:isCurrent(), "a stale safari object candidate cannot stage")
   local loader = assert(self.mapLoader, "safari object staging requires the field map loader")
+  local zone = assert(self.safariZone, "safari object staging requires the safari zone owner")
   local gender = self.playerData.profile.gender == 1 and "female" or "male"
-  loader:bindSafariLayout(candidate.set, { objectData = self.safariObjectData, gender = gender })
-  if self.physicalCoverage ~= nil then
-    self.physicalCoverage:refreshSafariProjection()
+  local context = { objectData = self.safariObjectData, gender = gender }
+  local previousLayout = zone:activeLayout()
+  local coverage = self.physicalCoverage
+  -- Resolved before the transaction: after a successful publish
+  -- the candidate no longer differs from the live set.
+  local touchedPresentation = safariCandidatePresentation(self, candidate)
+  local result = nil
+  local ok, failure = pcall(function()
+    loader:bindSafariLayout(candidate.set, context)
+    if coverage ~= nil then
+      coverage:refreshSafariProjection()
+    end
+    result = candidate:publish()
+  end)
+  if ok then
+    -- The published lane owns its enrollments now: their
+    -- retirement snapshots lapse with the transaction.
+    if touchedPresentation ~= nil and type(touchedPresentation.commitSafariEnrollments) == "function" then
+      touchedPresentation:commitSafariEnrollments()
+    end
+    return assert(result, "a published safari candidate returns its result")
   end
+  -- A refused candidate releases every uncommitted enrollment
+  -- before the world rolls back, so the pool keeps exactly the
+  -- resources the surviving generation owns.
+  if touchedPresentation ~= nil and type(touchedPresentation.retireSafariEnrollments) == "function" then
+    touchedPresentation:retireSafariEnrollments()
+  end
+  local rollbackFailure = nil
+  local rollbackOk, rollbackErr = pcall(function()
+    loader:bindSafariLayout(previousLayout, context)
+    if coverage ~= nil then
+      coverage:refreshSafariProjection()
+    end
+  end)
+  if not rollbackOk then
+    rollbackFailure = tostring(rollbackErr)
+  end
+  if rollbackFailure ~= nil then
+    error(tostring(failure) .. "; safari world rollback: " .. rollbackFailure, 0)
+  end
+  error(failure, 0)
 end
 
 -- Installs the care presentation factory for the presented lifetime: the
@@ -5726,15 +5882,45 @@ function FieldRuntime:consumeSpecialCaptureDecision(launch)
   if composed ~= nil then
     assert(scheduler ~= nil, "a special-capture continuation requires the script scheduler")
     if scheduler:foregroundEnvironmentId() ~= nil then
-      -- A foreground environment still owns the field: leave the
-      -- continuation unconsumed so the next poll queues it instead
-      -- of stranding the close behind the current owner.
+      -- A foreground environment (the scripted encounter's own
+      -- environment) still owns the field. Transfer the mandatory
+      -- close into the runtime's owned deferred slot and mark the
+      -- launch consumed: the coordinator drops its launch record at
+      -- publication, so an unconsumed-on-launch retry would strand
+      -- the visit forever. _flushPendingSafariExitScript queues the
+      -- close exactly once when the foreground frees.
+      assert(self._pendingSafariExitScript == nil, "a deferred safari exit continuation is already owned")
+      self._pendingSafariExitScript = composed
+      launch.specialDecisionConsumed = true
       return decision
     end
     scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
   end
   launch.specialDecisionConsumed = true
   return decision
+end
+
+-- Queues a deferred safari exit close (storage-full or final-ball
+-- return) once the foreground environment that owned the settled
+-- scripted battle has released the field. Exactly-once: the slot
+-- clears only after the foreground script queues, and battle
+-- admission stays closed while the slot is owned (launchBattle).
+---@return boolean flushed true when the pending close queued this call
+function FieldRuntime:_flushPendingSafariExitScript()
+  local composed = self._pendingSafariExitScript
+  if composed == nil then
+    return false
+  end
+  local scheduler = assert(
+    self.scripts ~= nil and self.scripts.scheduler or nil,
+    "a deferred safari exit close requires the script scheduler"
+  )
+  if scheduler:foregroundEnvironmentId() ~= nil then
+    return false
+  end
+  scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
+  self._pendingSafariExitScript = nil
+  return true
 end
 
 -- Queues the deferred entrance script once its warp transition has
@@ -5782,6 +5968,7 @@ end
 ---@param spec table<string, unknown>
 ---@return string launch identity
 function FieldRuntime:launchBattle(spec)
+  assert(self._pendingSafariExitScript == nil, "a safari visit close is pending: no new battle admits before it")
   local details = type(spec) == "table" and spec.details or nil
   -- A wild launch inside a live safari visit (the fishing-bite and
   -- scripted-encounter lanes) admits through the visit owner here,
@@ -6445,7 +6632,11 @@ function FieldRuntime:_consumeCommittedStep()
   if self.safariZone ~= nil and self.safariZone:isActive() then
     self.safariZone:noteSteps(1)
     if self.safariZone:safariBalls() == 0 then
-      if self._safariBallsOutQueued ~= true and self._pendingSafariWarpScript == nil then
+      if
+        self._safariBallsOutQueued ~= true
+        and self._pendingSafariWarpScript == nil
+        and self._pendingSafariExitScript == nil
+      then
         local scheduler = assert(
           self.scripts ~= nil and self.scripts.scheduler or nil,
           "the safari balls-out close requires the script scheduler"

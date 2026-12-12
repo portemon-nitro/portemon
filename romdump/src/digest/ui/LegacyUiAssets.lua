@@ -423,6 +423,30 @@ local function runAnimation(executor, descriptor)
   return { playMode = sequence.playMode, loopStartFrameIdx = sequence.loopStartFrameIdx, frames = frames }
 end
 
+local function runTiles(executor, descriptor)
+  local charData = getDecoded(executor, descriptor, descriptor.sources.character, "character")
+  local palette = getDecoded(executor, descriptor, descriptor.sources.palette, "palette")
+  local tiles = charData.tiles
+  assert(type(tiles) == "string", descriptor.name .. " tile source carries no tiles")
+  local tileBytes = charData.depth == 3 and 32 or 64
+  local tileIndices = {}
+  for index = 0, math.floor(#tiles / tileBytes) - 1 do
+    tileIndices[#tileIndices + 1] = index
+  end
+  assert(#tileIndices > 0, descriptor.name .. " tile source carries no complete tiles")
+  local path = descriptor.outputs.image.path
+  local rendered = rasterize(executor, descriptor, function()
+    return G2dRasterizer.renderTiles(
+      charData --[[@as G2dRasterizer.CharData]],
+      { colors = paletteColors(palette, descriptor) },
+      tileIndices,
+      { role = descriptor.name }
+    )
+  end)
+  writeImage(executor, descriptor, path, rendered.width, rendered.height, rendered.pixels)
+  return { image = { path = path, width = rendered.width, height = rendered.height, origin = { x = 0, y = 0 } } }
+end
+
 local function runPalette(executor, descriptor)
   local palette = getDecoded(executor, descriptor, descriptor.sources.palette, "palette")
   local colors = palette.colors
@@ -476,6 +500,7 @@ local RUNNERS = {
   ["nitro.g2d.screen"] = runScreen,
   ["nitro.g2d.cell"] = runCell,
   ["nitro.g2d.animation"] = runAnimation,
+  ["nitro.g2d.tiles"] = runTiles,
   ["nitro.g2d.palette"] = runPalette,
   ["hgss.message_entries"] = runMessages,
 }

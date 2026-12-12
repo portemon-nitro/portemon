@@ -2,8 +2,8 @@
 -- output, and evidence-preserving migration from a missing bucket or an
 -- exact earlier bucket. Each step adds bounded counters (v2 the written Mail
 -- total, v3 the steps-biked total, v4 the League-win total, v5 the Day Care
--- deposit and hatch totals, v6 the Battle Point totals); migration never
--- invents a historical count.
+-- deposit and hatch totals, v6 the Battle Point totals, v7 the caught-mon
+-- and wild-fled totals); migration never invents a historical count.
 -- Uses literal buckets plus small synthetic species sets; no ROM, GPU, or
 -- product cache is touched.
 
@@ -20,8 +20,8 @@ end
 
 local function validBucket()
   return {
-    schema = "hgss-stats-v6",
-    stateVersion = 6,
+    schema = "hgss-stats-v7",
+    stateVersion = 7,
     uniqueCaught = { "TOTODILE", "CHIKORITA" },
     uniqueTotal = 3,
     score = 40,
@@ -32,8 +32,36 @@ local function validBucket()
     eggsHatched = 1,
     battlePointsReceived = 96,
     battlePointsSpent = 64,
+    caughtTotal = 41,
+    wildFled = 17,
   }
 end
+
+local function v6Bucket()
+  local bucket = validBucket()
+  bucket.schema = "hgss-stats-v6"
+  bucket.stateVersion = 6
+  bucket.caughtTotal = nil
+  bucket.wildFled = nil
+  return bucket
+end
+-- The v7 step adds the caught-mon and wild-fled totals at zero and
+-- keeps every earlier statistic.
+function T.exact_v6_buckets_migrate_with_zero_catch_counters()
+  local migrated = GameStatsSave.migrate(v6Bucket(), refs())
+  Assert.equal(migrated.schema, GameStatsSave.SCHEMA, "migration publishes the current schema")
+  Assert.equal(migrated.stateVersion, GameStatsSave.STATE_VERSION, "migration publishes the current state version")
+  Assert.equal(migrated.caughtTotal, 0, "migration invents no caught-mon count")
+  Assert.equal(migrated.wildFled, 0, "migration invents no wild-fled count")
+  Assert.equal(migrated.battlePointsReceived, 96, "migration keeps the received-point total")
+  Assert.equal(migrated.battlePointsSpent, 64, "migration keeps the spent-point total")
+  Assert.equal(migrated.score, 40, "migration keeps the score")
+  local owner = GameStats.restore(v6Bucket(), refs())
+  Assert.equal(owner:caughtTotal(), 0, "a v6 bucket restores no caught-mon count")
+  Assert.equal(owner:wildFled(), 0, "a v6 bucket restores no wild-fled count")
+  Assert.deepEqual(GameStats.restore(migrated, refs()):bucket(), migrated, "v6 migration output round-trips")
+end
+
 -- The exact bucket a v17 save carries: the Day Care counters are real and the
 -- Battle Point counters do not exist yet.
 local function v5Bucket()
@@ -105,7 +133,7 @@ end
 
 function T.valid_buckets_canonicalize_deterministically()
   local canonical = GameStatsSave.validate(validBucket(), refs())
-  Assert.equal(canonical.schema, "hgss-stats-v6", "validation publishes the current schema")
+  Assert.equal(canonical.schema, "hgss-stats-v7", "validation publishes the current schema")
   Assert.equal(canonical.stateVersion, GameStatsSave.STATE_VERSION, "validation publishes the current state version")
   Assert.deepEqual(canonical.uniqueCaught, { "CHIKORITA", "TOTODILE" }, "validation sorts its registrations")
   Assert.equal(canonical.uniqueTotal, 3, "validation keeps the blind total")
@@ -117,6 +145,8 @@ function T.valid_buckets_canonicalize_deterministically()
   Assert.equal(canonical.eggsHatched, 1, "validation keeps the hatch total")
   Assert.equal(canonical.battlePointsReceived, 96, "validation keeps the received-point total")
   Assert.equal(canonical.battlePointsSpent, 64, "validation keeps the spent-point total")
+  Assert.equal(canonical.caughtTotal, 41, "validation keeps the caught-mon total")
+  Assert.equal(canonical.wildFled, 17, "validation keeps the wild-fled total")
   local again = GameStatsSave.validate(canonical, refs())
   Assert.deepEqual(again, canonical, "canonical buckets validate idempotently")
 end
@@ -427,6 +457,11 @@ function T.malformed_buckets_fail_with_attribution()
     bucket.battlePointsReceived = 1
     GameStatsSave.migrate(bucket, refs())
   end, "a v5 bucket carrying a point counter never migrates")
+  assertInvalid(function()
+    local bucket = v6Bucket()
+    bucket.caughtTotal = 1
+    GameStatsSave.migrate(bucket, refs())
+  end, "a v6 bucket carrying a caught-mon total never migrates")
   assertInvalid(function()
     local bucket = validBucket()
     bucket.uniqueCaught = { "MISSINGNO" }

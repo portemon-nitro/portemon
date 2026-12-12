@@ -201,6 +201,8 @@ local function publishedNativeJourney(lifecycles)
 
     local native = deepCopy(captured)
     native.schema = LEGACY_GAME_SCHEMA
+    native.safari = nil
+    native.pokeathlon = nil
     native.encounters = nativeEncounterBucket(captured.encounters, lifecycles)
     -- The envelope predates the Hall of Fame history, the Day Care, the
     -- Battle Point wallet, and the Game Corner coin balance, so its own copy
@@ -219,6 +221,8 @@ local function publishedNativeJourney(lifecycles)
     native.gameStats.eggsHatched = nil
     native.gameStats.battlePointsReceived = nil
     native.gameStats.battlePointsSpent = nil
+    native.gameStats.caughtTotal = nil
+    native.gameStats.wildFled = nil
     assert(
       love.filesystem.createDirectory(payloadDirectory(game)),
       "the acceptance save root holds its payload directory"

@@ -3720,4 +3720,29 @@ function T.physical_cell_tasks_share_one_mesh_group_per_coverage()
   loader:release()
 end
 
+-- Binding a safari layout without its projection context would
+-- silently disable every placed prop and permission while still
+-- swapping the terrain, so the binding refuses instead.
+function T.safari_layout_binding_requires_its_projection_context()
+  local cache, world = fixture(1)
+  local loader = newLoader(cache, world)
+  local okNoContext, errNoContext = pcall(function()
+    loader:bindSafariLayout({ areas = {} })
+  end)
+  Assert.isFalse(okNoContext, "binding without a projection context refuses")
+  Assert.isTrue(
+    tostring(errNoContext):find("projection context", 1, true) ~= nil,
+    "the refusal names the missing projection context"
+  )
+  local okNoCatalog, errNoCatalog = pcall(function()
+    loader:bindSafariLayout({ areas = {} }, { gender = "male" })
+  end)
+  Assert.isFalse(okNoCatalog, "binding without the object catalog refuses")
+  Assert.isTrue(
+    tostring(errNoCatalog):find("semantic catalog", 1, true) ~= nil,
+    "the refusal names the missing object catalog"
+  )
+  loader:release()
+end
+
 return { tests = T }

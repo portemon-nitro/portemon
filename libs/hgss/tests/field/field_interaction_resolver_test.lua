@@ -755,6 +755,24 @@ function T.safari_placed_object_tile_resolves_removal_after_the_chain()
   )
 end
 
+function T.safari_arrangement_refuses_when_facing_collision_is_unreadable()
+  local eligible = { safari = { placeEligible = true, removeEligible = true } }
+  local uncovered = map(nil, 0)
+  uncovered.collision.containsLocal = function(_, x, z)
+    return not (x == 4 and z == 13)
+  end
+  Assert.isNil(
+    metatileScript(0, { runtimeMap = uncovered, safari = eligible.safari }),
+    "a facing cell outside collision coverage never offers arrangement"
+  )
+  local noBlockedRead = map(nil, 0)
+  noBlockedRead.collision.isBlockedLocal = nil
+  Assert.isNil(
+    metatileScript(0, { runtimeMap = noBlockedRead, safari = eligible.safari }),
+    "a facing cell whose blocked state cannot be read never offers arrangement"
+  )
+end
+
 function T.safari_offer_never_beats_an_actor_ahead()
   local actors = {
     ["4:13"] = {

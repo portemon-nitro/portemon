@@ -68,17 +68,20 @@ end
 ---@field x integer standing cell column (global)
 ---@field z integer standing cell row (global)
 ---@field direction string player facing
----@field height integer? standing-height fact every footprint cell must match; absent when the standing cell carries no terrain height
+---@field height number? exact fixed-point standing height every footprint cell must match (the untruncated source height); absent when the standing cell carries no terrain height
 ---@field onWater boolean whether the player surfs
 ---@field canPlace fun(x: integer, z: integer): boolean terrain predicate per global cell
----@field heightAt fun(x: integer, z: integer): integer? BDHC height per global cell
+---@field heightAt fun(x: integer, z: integer): number? exact fixed-point BDHC height per global cell
 
 ---@param facts SafariPlacement.Facts
 ---@return fun(x: integer, z: integer): boolean ok one placeable same-height cell test
 local function cellTest(facts)
   local height = facts.height
   local function cellOk(x, z)
-    return facts.canPlace(x, z) == true and facts.heightAt(x, z) == height
+    -- A missing standing height (or a missing cell height) never
+    -- reads as an exact match: the native searches require BDHC
+    -- heights on both sides of the comparison.
+    return height ~= nil and facts.canPlace(x, z) == true and facts.heightAt(x, z) == height
   end
   return cellOk
 end
@@ -198,7 +201,10 @@ local FACING_DELTAS = {
 }
 
 -- Resolves one size class's spot from the standing cell. The
--- one-by-one spot is the faced cell itself.
+-- one-by-one spot is unconditional in the native args builder: with
+-- a BDHC standing height it is always the faced cell, whatever the
+-- faced tile's class, blocked state, or height (the field gate,
+-- not the spot search, owns the faced-cell elevation ruling).
 ---@param sizeClass integer 0..3
 ---@param facts SafariPlacement.Facts
 ---@return { valid: boolean, x: integer, z: integer } spot global anchor when valid
@@ -216,7 +222,7 @@ function SafariPlacement.findSpot(sizeClass, facts)
   if sizeClass == 0 then
     local delta = FACING_DELTAS[facts.direction]
     local facedX, facedZ = facts.x + delta[1], facts.z + delta[2]
-    if ok(facedX, facedZ) then
+    if facts.height ~= nil then
       return { valid = true, x = facedX, z = facedZ }
     end
     return invalidSpot(facts.x, facts.z)

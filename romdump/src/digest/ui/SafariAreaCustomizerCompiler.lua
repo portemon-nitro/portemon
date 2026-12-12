@@ -43,6 +43,7 @@ local function _compile(romFs, versionId)
     areas = fragments.areas,
     cursors = fragments.cursors,
     messages = fragments.messages,
+    listMenu = fragments.listMenu,
   }
 
   -- The closure is only complete whole: twelve distinct area pictures,

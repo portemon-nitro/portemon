@@ -96,7 +96,9 @@ function ServicePhonePrograms.selectName(family, facts)
     return "friend-greeting"
   end
   if family == "baoba" then
-    if facts.safariTest == true then
+    -- Production facts carry the numeric safari stage var: any
+    -- nonzero stage is a test in progress.
+    if type(facts.safariTest) == "number" and facts.safariTest ~= 0 then
       return "baoba-test"
     end
     return "baoba-greeting"

@@ -74,23 +74,33 @@ local function decoratedSet()
   }
 end
 
+local PROMPT_SHAPE = {
+  width = 48,
+  height = 32,
+  yes = { normal = {}, selected = {} },
+  no = { normal = {}, selected = {} },
+}
+
 local function openController(set, objectsUnlocked)
   local Controller = controllerModule()
   return Controller.new({
     set = set,
     objectsUnlocked = objectsUnlocked,
     objectData = OBJECT_DATA,
+    promptShape = PROMPT_SHAPE,
   })
 end
 
 local function send(controller, event)
   controller:updateFixed({ event })
+  return controller:view()
 end
 
 local function settle(controller)
   for _ = 1, 240 do
     local view = controller:view()
-    if view.animating == false then
+    local promptPending = view.prompt ~= nil and view.prompt.pending == true
+    if view.animating == false and not promptPending and view.menuLatchedIndex == nil then
       return view
     end
     controller:updateFixed({})
@@ -116,21 +126,23 @@ end
 local function focusSlot(controller, slot)
   local view = settle(controller)
   Assert.equal(view.stage, "selectSlot", "slot focus starts from the slot stage")
-  local targetColumn, targetRow = slot % 3, math.floor(slot / 3)
-  local column, row = view.selectedSlot % 3, math.floor(view.selectedSlot / 3)
-  while column < targetColumn do
-    view = navigate(controller, "right")
-    column = column + 1
+  for _ = 1, 24 do
+    if view.selectedSlot == slot then
+      return view
+    end
+    local column, row = view.selectedSlot % 3, math.floor(view.selectedSlot / 3)
+    local targetColumn, targetRow = slot % 3, math.floor(slot / 3)
+    if column < targetColumn then
+      view = navigate(controller, "right")
+    elseif column > targetColumn then
+      view = navigate(controller, "left")
+    elseif row < targetRow then
+      view = navigate(controller, "down")
+    else
+      view = navigate(controller, "up")
+    end
   end
-  while column > targetColumn do
-    view = navigate(controller, "left")
-    column = column - 1
-  end
-  if row ~= targetRow then
-    view = navigate(controller, "down")
-  end
-  Assert.equal(view.selectedSlot, slot, "the slot cursor reaches its slot")
-  return view
+  error("the slot cursor never reaches slot " .. slot)
 end
 
 local function openSlotMenu(controller, slot)
@@ -152,12 +164,28 @@ local function focusArea(controller, areaType)
   local targetPage, targetCursor = math.floor(areaType / 6), areaType % 6
   local view = settle(controller)
   Assert.equal(view.stage, "selectArea", "area focus starts from the area stage")
-  for _ = 1, 24 do
+  for _ = 1, 40 do
     view = controller:view()
     if view.page == targetPage and view.cursorPos == targetCursor then
       return view
     end
-    view = navigate(controller, "right")
+    if view.page < targetPage then
+      view = navigate(controller, "right")
+    elseif view.page > targetPage then
+      view = navigate(controller, "left")
+    else
+      local column, row = view.cursorPos % 3, math.floor(view.cursorPos / 3)
+      local targetColumn, targetRow = targetCursor % 3, math.floor(targetCursor / 3)
+      if column < targetColumn then
+        view = navigate(controller, "right")
+      elseif column > targetColumn then
+        view = navigate(controller, "left")
+      elseif row < targetRow then
+        view = navigate(controller, "down")
+      else
+        view = navigate(controller, "up")
+      end
+    end
   end
   error("the area cursor never reaches area type " .. areaType, 0)
 end
@@ -167,13 +195,18 @@ local function replaceArea(controller, slot, areaType, answer)
   local view = chooseSlotMenu(controller, 0)
   Assert.equal(view.stage, "selectArea", "the replace menu row opens the area stage")
   focusArea(controller, areaType)
-  view = confirm(controller)
+  -- Choose once (the shared prompt opens); answering works on the
+  -- prompt's own vertical vocabulary before the confirming press
+  -- latches and blinks, so settle through that interval here.
+  send(controller, { type = "confirm" })
+  view = controller:view()
   if view.stage == "confirmArea" then
     if answer == "no" then
-      send(controller, { type = "navigate", direction = "right" })
-      settle(controller)
+      send(controller, { type = "navigate", direction = "down" })
     end
     view = confirm(controller)
+  else
+    view = settle(controller)
   end
   return view
 end
@@ -182,18 +215,21 @@ local function moveArea(controller, fromSlot, toSlot)
   openSlotMenu(controller, fromSlot)
   local view = chooseSlotMenu(controller, 1)
   Assert.equal(view.stage, "moveArea", "the move menu row opens move mode")
-  local targetColumn, targetRow = toSlot % 3, math.floor(toSlot / 3)
-  local column, row = view.cursorPos % 3, math.floor(view.cursorPos / 3)
-  while column < targetColumn do
-    view = navigate(controller, "right")
-    column = column + 1
-  end
-  while column > targetColumn do
-    view = navigate(controller, "left")
-    column = column - 1
-  end
-  if row ~= targetRow then
-    view = navigate(controller, "down")
+  for _ = 1, 24 do
+    if view.cursorPos == toSlot then
+      break
+    end
+    local column, row = view.cursorPos % 3, math.floor(view.cursorPos / 3)
+    local targetColumn, targetRow = toSlot % 3, math.floor(toSlot / 3)
+    if column < targetColumn then
+      view = navigate(controller, "right")
+    elseif column > targetColumn then
+      view = navigate(controller, "left")
+    elseif row < targetRow then
+      view = navigate(controller, "down")
+    else
+      view = navigate(controller, "up")
+    end
   end
   view = confirm(controller)
   Assert.equal(view.stage, "selectSlot", "a completed swap returns to the slot stage")
@@ -206,6 +242,79 @@ local function draftTypes(controller)
     types[index] = area.areaType
   end
   return types
+end
+
+-- Direct activations name their subject (slot, area type, menu
+-- row, prompt choice) and land in the same tick; the view carries
+-- live animation progress and the current input modality.
+function T.tests.direct_activation_and_animation_progress()
+  local controller = openController(decoratedSet(), true)
+  local view = send(controller, { type = "activateSlot", slot = 1 })
+  view = settle(controller)
+  Assert.equal(view.stage, "slotMenu", "direct slot activation opens its menu")
+  Assert.equal(view.selectedSlot, 1, "the named slot is selected")
+  view = send(controller, { type = "activateMenu", index = 0 })
+  view = settle(controller)
+  Assert.equal(view.stage, "selectArea", "direct menu activation opens the picker")
+  view = send(controller, { type = "activateArea", areaType = 8 })
+  view = settle(controller)
+  Assert.equal(view.stage, "confirmArea", "direct area activation opens the confirmation")
+  Assert.equal(view.page, 1, "the named area type selects its page")
+  send(controller, { type = "confirmChoice", yes = true })
+  view = controller:view()
+  Assert.isTrue(
+    view.prompt ~= nil and view.prompt.pending == true,
+    "the prompt choice latches through its confirmation blink first"
+  )
+  -- The blink elapses on empty ticks, then the replacement scroll
+  -- starts: the view carries live animation progress throughout.
+  for _ = 1, 16 do
+    controller:updateFixed({})
+    view = controller:view()
+    if view.animating then
+      break
+    end
+  end
+  Assert.equal(view.animating, true, "the replacement scroll starts after the blink")
+  Assert.equal(view.animKind, "pageScroll", "the view names the running animation kind")
+  Assert.isTrue(view.animProgress >= 0 and view.animProgress < 1, "progress starts inside the animation")
+  view = settle(controller)
+  Assert.equal(view.stage, "selectSlot", "the scroll lands back on the slots")
+  Assert.equal(view.areas[2].areaType, 8, "the named area replaced the slot record")
+  controller:noteInputMode("touch")
+  Assert.equal(controller:view().inputMode, "touch", "the modality follows touch input")
+end
+
+-- A slot-menu confirm only latches the row: the choice rests
+-- through the eight-tick palette blink (input dropped) and applies
+-- afterwards, for both the button and touch activations.
+function T.tests.slot_menu_choice_latches_through_its_blink_before_applying()
+  local controller = openController(decoratedSet(), true)
+  local view = openSlotMenu(controller, 0)
+  Assert.isNil(view.menuLatchedIndex, "an open menu has latched nothing")
+  view = send(controller, { type = "navigate", direction = "down" })
+  view = send(controller, { type = "confirm" })
+  Assert.equal(view.stage, "slotMenu", "confirming latches instead of applying at once")
+  Assert.equal(view.menuLatchedIndex, 1, "the latched row is published to the renderer")
+  Assert.isTrue(view.menuBlinkSelected, "the blink starts on the selected palette")
+  view = send(controller, { type = "navigate", direction = "down" })
+  Assert.equal(view.menuIndex, 1, "input during the blink is dropped")
+  Assert.equal(view.stage, "slotMenu", "the choice has not applied yet")
+  for _ = 1, 7 do
+    view = send(controller, {})
+  end
+  Assert.equal(view.stage, "slotMenu", "the blink has not elapsed yet")
+  view = send(controller, {})
+  Assert.equal(view.stage, "moveArea", "the latched move row applies when the blink elapses")
+  Assert.isNil(view.menuLatchedIndex, "applying clears the latch")
+
+  local touch = openController(decoratedSet(), true)
+  openSlotMenu(touch, 0)
+  view = send(touch, { type = "activateMenu", index = 2 })
+  Assert.equal(view.menuLatchedIndex, 2, "a touch tap latches its row")
+  Assert.equal(view.stage, "slotMenu", "the tap rests through the blink too")
+  view = settle(touch)
+  Assert.equal(view.stage, "selectSlot", "the latched cancel row returns to the slots")
 end
 
 function T.tests.the_opening_view_counts_objects_by_category_only_once_unlocked()
@@ -282,7 +391,7 @@ function T.tests.a_locked_editor_replaces_immediately_without_confirmation()
   Assert.deepEqual(controller:view().areas[2].objects, {}, "the locked replacement clears decorations")
 end
 
-function T.tests.choosing_the_current_type_or_an_occupied_type_changes_nothing()
+function T.tests.choosing_the_current_type_changes_nothing_and_an_occupied_type_replaces_only_the_chosen_slot()
   local set = decoratedSet()
   local controller = openController(set, true)
   local view = replaceArea(controller, 0, 0, "yes")
@@ -292,14 +401,21 @@ function T.tests.choosing_the_current_type_or_an_occupied_type_changes_nothing()
   view = cancel(controller)
   Assert.equal(view.stage, "selectSlot", "backing out of the area stage returns to the slots")
 
-  -- Type 7 already occupies slot 1: the editor refuses the duplicate
-  -- instead of creating a second record for one type.
+  -- Type 7 already occupies slot 1: native replacement guards only
+  -- the chosen slot, so slot 0 initializes a fresh type-7 record
+  -- and slot 1 keeps its own decorated record untouched.
   view = replaceArea(controller, 0, 7, "yes")
-  Assert.isFalse(view.modified, "an occupied type never marks modified")
+  Assert.isTrue(view.modified, "replacing with an occupied type still marks modified")
   Assert.deepEqual(
     draftTypes(controller),
-    { 0, 7, 1, 5, 3, 6 },
-    "an occupied type creates no duplicate record"
+    { 7, 7, 1, 5, 3, 6 },
+    "the chosen slot initializes fresh beside the sibling's same type"
+  )
+  Assert.deepEqual(controller:view().areas[1].objects, {}, "the replaced slot starts with cleared objects")
+  Assert.deepEqual(
+    controller:view().areas[2],
+    set.areas[2],
+    "the sibling slot of the same type keeps its whole record"
   )
 end
 
@@ -334,6 +450,45 @@ function T.tests.moving_swaps_full_records_and_cancelled_moves_change_nothing()
   Assert.isFalse(afterSame.modified, "a same-slot move never marks modified")
 end
 
+-- The swap exchanges records at the animation midpoint (between
+-- the outgoing and returning halves), not at completion: halfway
+-- through, the draft already shows the exchanged areas while the
+-- selection still rests on the source slot until the finish.
+function T.tests.swap_exchanges_records_at_the_animation_midpoint()
+  local controller = openController(decoratedSet(), true)
+  openSlotMenu(controller, 0)
+  chooseSlotMenu(controller, 1)
+  navigate(controller, "right")
+  send(controller, { type = "confirm" })
+  local view = controller:view()
+  Assert.isTrue(view.animating, "the swap animation runs")
+  Assert.deepEqual(draftTypes(controller), { 0, 7, 1, 5, 3, 6 }, "records still sit in their slots at swap start")
+  for _ = 1, 9 do
+    controller:updateFixed({})
+  end
+  view = controller:view()
+  Assert.isTrue(view.animating, "the returning half still runs")
+  Assert.deepEqual(draftTypes(controller), { 7, 0, 1, 5, 3, 6 }, "records exchange at the midpoint")
+  Assert.equal(view.selectedSlot, 0, "the selection follows only at completion")
+  Assert.isTrue(view.modified, "the midpoint exchange marks the editor modified")
+  view = settle(controller)
+  Assert.equal(view.selectedSlot, 1, "completion moves the selection to the destination")
+  Assert.equal(view.stage, "selectSlot", "completion returns to the slots")
+end
+
+-- One action per published plan: a second confirm in the same tick
+-- batch as the slot-menu opening is dropped with the superseded
+-- plan instead of choosing a menu row against the new stage.
+function T.tests.a_stage_change_drops_the_rest_of_the_tick_batch()
+  local controller = openController(decoratedSet(), true)
+  controller:updateFixed({ { type = "confirm" }, { type = "confirm" } })
+  local view = controller:view()
+  Assert.equal(view.stage, "slotMenu", "the first confirm opens the menu")
+  Assert.isFalse(view.animating, "the batched second confirm never runs")
+  view = settle(controller)
+  Assert.equal(view.stage, "slotMenu", "the menu stays open for the next tick's input")
+end
+
 function T.tests.removing_and_readding_a_type_never_resurrects_its_decorations()
   local controller = openController(decoratedSet(), true)
   replaceArea(controller, 0, 8, "yes")
@@ -356,6 +511,89 @@ function T.tests.the_modified_flag_is_sticky_across_a_round_trip_to_the_initial_
   Assert.deepEqual(draftTypes(controller), { 0, 7, 1, 5, 3, 6 }, "the round trip restores the initial order")
   Assert.isTrue(view.modified, "modified is sticky, never recomputed from the final order")
   Assert.deepEqual(controller:view().areas[1].objects, set.areas[1].objects, "the round trip restores records whole")
+end
+
+-- Explicit page arrows (native HandleAreaTouch): Next opens the
+-- next page at cursor 0 and Previous opens the prior page at
+-- cursor 5; disabled arrows at the first/last page decline. This
+-- is a page command, never a one-cell directional step.
+function T.tests.page_arrows_are_explicit_page_commands()
+  local controller = openController(decoratedSet(), true)
+  openSlotMenu(controller, 0)
+  local view = chooseSlotMenu(controller, 0)
+  Assert.equal(view.page, 0, "the picker opens on the first page")
+  Assert.equal(view.cursorPos, 0, "the picker opens on the first cell")
+
+  view = send(controller, { type = "activatePageNext" })
+  Assert.equal(view.page, 1, "Next turns to the second page at once")
+  Assert.equal(view.cursorPos, 0, "Next lands the cursor on the first cell, not the next cell")
+  Assert.isTrue(view.animating, "the page change animates")
+  view = settle(controller)
+
+  view = send(controller, { type = "activatePageNext" })
+  Assert.equal(view.page, 1, "Next declines on the last page")
+  Assert.equal(view.cursorPos, 0, "a declined Next keeps the cursor")
+  Assert.isFalse(view.animating, "a declined Next starts no animation")
+
+  view = send(controller, { type = "activatePagePrev" })
+  Assert.equal(view.page, 0, "Previous turns back to the first page")
+  Assert.equal(view.cursorPos, 5, "Previous lands the cursor on the sixth cell")
+  view = settle(controller)
+
+  view = send(controller, { type = "activatePagePrev" })
+  Assert.equal(view.page, 0, "Previous declines on the first page")
+  Assert.equal(view.cursorPos, 5, "a declined Previous keeps the cursor")
+end
+
+-- The shared prompt owns the confirmation: choosing opens it on
+-- yes, horizontal edges never move it, the confirming press
+-- latches (no second action slips through the blink), and the
+-- replacement applies exactly once when the blink elapses. B
+-- selects No through the same latch.
+function T.tests.confirmation_latches_through_the_shared_prompt_blink()
+  local controller = openController(decoratedSet(), true)
+  openSlotMenu(controller, 0)
+  chooseSlotMenu(controller, 0)
+  focusArea(controller, 8)
+  local view = send(controller, { type = "confirm" })
+  Assert.equal(view.stage, "confirmArea", "choosing opens the confirmation")
+  Assert.isTrue(view.prompt ~= nil and view.prompt.active, "the shared prompt is active")
+  Assert.equal(view.prompt.selected, "yes", "the prompt opens on yes")
+  Assert.isFalse(view.prompt.pending, "nothing is latched before the confirming press")
+
+  send(controller, { type = "navigate", direction = "right" })
+  Assert.equal(controller:view().prompt.selected, "yes", "horizontal edges never move the vertical prompt")
+  send(controller, { type = "navigate", direction = "down" })
+  Assert.equal(controller:view().prompt.selected, "no", "a vertical edge toggles to no")
+  send(controller, { type = "navigate", direction = "up" })
+  Assert.equal(controller:view().prompt.selected, "yes", "either vertical edge toggles back")
+
+  send(controller, { type = "confirm" })
+  view = controller:view()
+  Assert.isTrue(view.prompt ~= nil and view.prompt.pending == true, "the confirming press latches")
+  Assert.equal(view.stage, "confirmArea", "the stage holds through the blink")
+  Assert.deepEqual(draftTypes(controller), { 0, 7, 1, 5, 3, 6 }, "nothing applies during the blink")
+  send(controller, { type = "navigate", direction = "down" })
+  send(controller, { type = "confirm" })
+  Assert.equal(controller:view().stage, "confirmArea", "no second action slips through the latched blink")
+
+  view = settle(controller)
+  Assert.equal(view.stage, "selectSlot", "the latched yes applies and scrolls home")
+  Assert.deepEqual(draftTypes(controller), { 8, 7, 1, 5, 3, 6 }, "the replacement applies exactly once")
+  Assert.isTrue(view.modified, "the latched yes marks modified")
+
+  -- B selects No through the same latch on a fresh editor.
+  local declined = openController(decoratedSet(), true)
+  openSlotMenu(declined, 0)
+  chooseSlotMenu(declined, 0)
+  focusArea(declined, 8)
+  send(declined, { type = "confirm" })
+  Assert.equal(declined:view().stage, "confirmArea", "choosing opens the confirmation again")
+  send(declined, { type = "cancel" })
+  local declinedView = settle(declined)
+  Assert.equal(declinedView.stage, "selectArea", "B selects no and returns to the picker")
+  Assert.deepEqual(draftTypes(declined), { 0, 7, 1, 5, 3, 6 }, "B preserves the draft record")
+  Assert.isFalse(declinedView.modified, "B never marks modified")
 end
 
 function T.tests.page_wrapping_and_animation_gating_follow_the_native_area_grid()
@@ -406,6 +644,63 @@ function T.tests.normal_exit_publishes_the_detached_set_and_modified_exactly_onc
   Assert.deepEqual(noop.set, decoratedSet(), "a no-edit exit returns the set unchanged")
 end
 
+-- Transition views publish the facts modal visibility derives
+-- from: applying the latched replace row clears the latch and
+-- starts the outgoing page scroll (the list is gone while the
+-- stage still names the slot menu), accepting a confirmation
+-- disposes the prompt before the return scroll (no prompt, no
+-- latched target, stage still naming the outgoing mode), and a
+-- page change carries the outgoing page and cursor until it lands.
+function T.tests.transition_views_publish_modal_lifetime_facts()
+  local controller = openController(decoratedSet(), true)
+  openSlotMenu(controller, 0)
+  local view = send(controller, { type = "confirm" })
+  Assert.equal(view.menuLatchedIndex, 0, "the replace row latches first")
+  for _ = 1, 16 do
+    controller:updateFixed({})
+    view = controller:view()
+    if view.animating then
+      break
+    end
+  end
+  Assert.equal(view.animKind, "pageScroll", "the latched replace row starts the outgoing scroll")
+  Assert.equal(view.animFromStage, "slotMenu", "the scroll leaves the slot-menu stage")
+  Assert.equal(view.animTarget, "selectArea", "the scroll lands on the area picker")
+  Assert.isNil(view.menuLatchedIndex, "applying the choice clears the latch: the list is destroyed")
+  view = settle(controller)
+  Assert.equal(view.stage, "selectArea", "the scroll lands on the picker")
+
+  focusArea(controller, 5)
+  send(controller, { type = "navigate", direction = "right" })
+  view = controller:view()
+  Assert.isTrue(view.animating, "crossing the page boundary starts the page change")
+  Assert.equal(view.animKind, "pageChange", "the view names the page change")
+  Assert.equal(view.animFromPage, 0, "the outgoing page rides the animation")
+  Assert.equal(view.animFromCursor, 5, "the outgoing cursor rides the animation")
+  Assert.equal(view.page, 1, "the logical page already names the incoming page")
+  view = settle(controller)
+  Assert.isNil(view.animFromPage, "landing clears the outgoing page")
+  Assert.isNil(view.animFromCursor, "landing clears the outgoing cursor")
+
+  view = send(controller, { type = "confirm" })
+  Assert.equal(view.stage, "confirmArea", "choosing a new type opens the confirmation")
+  Assert.isTrue(view.prompt ~= nil and view.prompt.active, "the prompt is live")
+  send(controller, { type = "confirm" })
+  for _ = 1, 16 do
+    controller:updateFixed({})
+    view = controller:view()
+    if view.animating then
+      break
+    end
+  end
+  Assert.equal(view.animKind, "pageScroll", "the accepted answer starts the return scroll")
+  Assert.equal(view.animTarget, "selectSlot", "the return scroll lands on the slots")
+  Assert.isNil(view.prompt, "the accepted answer disposes the prompt before the scroll")
+  Assert.equal(view.stage, "confirmArea", "the stage still names the outgoing mode during the scroll")
+  view = settle(controller)
+  Assert.equal(view.stage, "selectSlot", "the return scroll lands on the slots")
+end
+
 function T.tests.counts_follow_the_record_after_swap_and_replacement()
   local controller = openController(decoratedSet(), true)
   moveArea(controller, 0, 3)
@@ -417,6 +712,117 @@ function T.tests.counts_follow_the_record_after_swap_and_replacement()
   )
   replaceArea(controller, 3, 4, "yes")
   Assert.deepEqual(controller:view().counts, { 0, 0, 0, 0, 0 }, "a replaced slot counts zero decorations")
+end
+
+-- Sound sequences follow the native decision points exactly: a
+-- same-type confirm is silent, a valid choose plays SELECT alone, a
+-- valid swap plays the swap sound alone, leaving from the slot
+-- stage plays SELECT, and slot-menu cursor movement rides SELECT.
+local function openSoundController(set, unlocked)
+  local sounds = {}
+  local Controller = controllerModule()
+  local controller = Controller.new({
+    set = set,
+    objectsUnlocked = unlocked,
+    objectData = OBJECT_DATA,
+    promptShape = PROMPT_SHAPE,
+    effect = function(sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  })
+  return controller, sounds
+end
+
+---@param sounds string[]
+---@param mark integer
+---@return string[] since
+local function soundsSince(sounds, mark)
+  local out = {}
+  for index = mark + 1, #sounds do
+    out[#out + 1] = sounds[index]
+  end
+  return out
+end
+
+function T.tests.sound_sequences_follow_the_native_decision_points()
+  local same, sameSounds = openSoundController(decoratedSet(), false)
+  openSlotMenu(same, 0)
+  chooseSlotMenu(same, 0)
+  local sameMark = #sameSounds
+  confirm(same)
+  Assert.deepEqual(soundsSince(sameSounds, sameMark), {}, "confirming the current area type is silent")
+  Assert.isFalse(same:view().modified, "the silent confirm changes nothing")
+
+  local valid, validSounds = openSoundController(decoratedSet(), false)
+  openSlotMenu(valid, 0)
+  chooseSlotMenu(valid, 0)
+  navigate(valid, "right")
+  local validMark = #validSounds
+  confirm(valid)
+  Assert.deepEqual(
+    soundsSince(validSounds, validMark),
+    { "SEQ_SE_DP_SELECT" },
+    "a valid area choice plays SELECT alone"
+  )
+
+  local swap, swapSounds = openSoundController(decoratedSet(), true)
+  openSlotMenu(swap, 0)
+  chooseSlotMenu(swap, 1)
+  navigate(swap, "right")
+  local swapMark = #swapSounds
+  confirm(swap)
+  Assert.deepEqual(
+    soundsSince(swapSounds, swapMark),
+    { "SEQ_SE_DP_SYU02" },
+    "a valid swap plays the swap sound alone"
+  )
+
+  local leaving, leavingSounds = openSoundController(decoratedSet(), true)
+  cancel(leaving)
+  Assert.deepEqual(
+    soundsSince(leavingSounds, 0),
+    { "SEQ_SE_DP_SELECT" },
+    "leaving from the slot stage plays SELECT"
+  )
+
+  local menu, menuSounds = openSoundController(decoratedSet(), true)
+  openSlotMenu(menu, 0)
+  local menuMark = #menuSounds
+  send(menu, { type = "navigate", direction = "down" })
+  settle(menu)
+  Assert.deepEqual(
+    soundsSince(menuSounds, menuMark),
+    { "SEQ_SE_DP_SELECT" },
+    "slot-menu cursor movement plays SELECT"
+  )
+end
+
+-- The entry modality seeds from the runtime-shared field menu input
+-- state and publishes back to it on close, exactly like the native
+-- shared pointer.
+function T.tests.host_seeds_and_publishes_the_shared_runtime_input_mode()
+  local Host = require("game.hgss.src.safari.SafariAreaCustomizerScriptHost")
+  local runtime = {
+    menuInputMode = "touch",
+    safariObjectData = {},
+    safariZone = {
+      capture = function()
+        return { unlockLevel = 1 }
+      end,
+      personalSet = function()
+        return { areas = {}, ages = {} }
+      end,
+      commitPersonalSet = function() end,
+    },
+    eventState = {
+      setFlag = function() end,
+      clearFlag = function() end,
+    },
+  }
+  local host = Host.new({ runtime = runtime })
+  Assert.equal(host:openRequest().inputMode, "touch", "the editor opens in the shared field modality")
+  host:publishResult({ set = { areas = {}, ages = {} }, modified = false, inputMode = "buttons" })
+  Assert.equal(runtime.menuInputMode, "buttons", "the editor publishes its modality back to the shared state")
 end
 
 return T

@@ -8,6 +8,8 @@
 -- graphics namespace, the borrowed tile strip, and the text renderer all
 -- arrive as arguments.
 
+local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
+
 local ListMenuFrame = {}
 
 -- Frame tile groups in the shared strip: top row, entry sides, separator,
@@ -49,18 +51,19 @@ local function drawTile(graphics, tiles, tile, column, row)
   tiles:drawQuad(graphics, tileQuad(graphics, image, tile * 8, 0), column * 8, row * 8)
 end
 
----@param graphics love.graphics
----@param tiles table<string, unknown>
+---@alias ListMenuFrameTileDrawer fun(tile: integer, column: integer, row: integer)
+
+---@param drawTileAt ListMenuFrameTileDrawer
 ---@param base integer first tile of the group
 ---@param x integer left tile column
 ---@param row integer tile row
 ---@param width integer middle tiles
-local function drawRow(graphics, tiles, base, x, row, width)
-  drawTile(graphics, tiles, base, x, row)
+local function drawRow(drawTileAt, base, x, row, width)
+  drawTileAt(base, x, row)
   for column = 1, width do
-    drawTile(graphics, tiles, base + 1, x + column, row)
+    drawTileAt(base + 1, x + column, row)
   end
-  drawTile(graphics, tiles, base + 2, x + width + 1, row)
+  drawTileAt(base + 2, x + width + 1, row)
 end
 
 ---@param text table<string, unknown>
@@ -93,11 +96,11 @@ end
 -- option, the cursor entry framed (and optionally filled), labels centered
 -- over their entry rows.
 ---@param graphics love.graphics
----@param tiles table<string, unknown> borrowed tile strip behind the menu
+---@param drawTileAt ListMenuFrameTileDrawer
 ---@param colors table<integer, table<string, number>> sixteen source colors, one-based
 ---@param text table<string, unknown>? borrowed palette text primitives
 ---@param spec ListMenuFrameSpec tile geometry, labels, and zero-based cursor
-function ListMenuFrame.draw(graphics, tiles, colors, text, spec)
+local function drawFrame(graphics, drawTileAt, colors, text, spec)
   local x, y, width = spec.x, spec.y, spec.width
   local labels = assert(spec.labels, "framed list menus carry their labels")
   local selected = spec.cursor or 0
@@ -105,15 +108,15 @@ function ListMenuFrame.draw(graphics, tiles, colors, text, spec)
   assert(entries > 0, "framed list menus carry at least one option")
   local highlightFill = spec.highlightFill == true
   graphics.setColor(1, 1, 1, 1)
-  drawRow(graphics, tiles, TOP + (selected == 0 and HIGHLIGHT or 0), x, y, width)
+  drawRow(drawTileAt, TOP + (selected == 0 and HIGHLIGHT or 0), x, y, width)
   for index = 0, entries - 1 do
     local row = y + 3 * index
     local highlighted = selected == index
     local filled = highlighted and highlightFill
     local fill = colors[(filled and 6 or 3) + 1]
     for line = 1, 2 do
-      drawTile(graphics, tiles, SIDE + (highlighted and HIGHLIGHT or 0), x, row + line)
-      drawTile(graphics, tiles, SIDE + 2 + (highlighted and HIGHLIGHT or 0), x + width + 1, row + line)
+      drawTileAt(SIDE + (highlighted and HIGHLIGHT or 0), x, row + line)
+      drawTileAt(SIDE + 2 + (highlighted and HIGHLIGHT or 0), x + width + 1, row + line)
     end
     graphics.setColor(fill.r / 255, fill.g / 255, fill.b / 255, 1)
     graphics.rectangle("fill", (x + 1) * 8, (row + 1) * 8, width * 8, 16)
@@ -134,11 +137,40 @@ function ListMenuFrame.draw(graphics, tiles, colors, text, spec)
       elseif selected == index + 1 then
         separator = separator + SEPARATOR_BELOW
       end
-      drawRow(graphics, tiles, separator, x, row + 3, width)
+      drawRow(drawTileAt, separator, x, row + 3, width)
     end
   end
-  drawRow(graphics, tiles, BOTTOM + (selected == entries - 1 and HIGHLIGHT or 0), x, y + 3 * (entries - 1) + 3, width)
+  drawRow(drawTileAt, BOTTOM + (selected == entries - 1 and HIGHLIGHT or 0), x, y + 3 * (entries - 1) + 3, width)
   graphics.setColor(1, 1, 1, 1)
+end
+
+-- Draws one framed list menu through a borrowed tile strip whose
+-- lease quads own the tile drawing (the legacy path creates them
+-- lazily): prepared tiles paint with no paint-time allocation.
+---@param graphics love.graphics
+---@param tiles table<string, unknown> borrowed tile strip behind the menu
+---@param colors table<integer, table<string, number>> sixteen source colors, one-based
+---@param text table<string, unknown>? borrowed palette text primitives
+---@param spec ListMenuFrameSpec tile geometry, labels, and zero-based cursor
+function ListMenuFrame.draw(graphics, tiles, colors, text, spec)
+  drawFrame(graphics, function(tile, column, row)
+    drawTile(graphics, tiles, tile, column, row)
+  end, colors, text, spec)
+end
+
+-- Draws one framed list menu through per-tile prepared visuals
+-- (one prepared record per strip tile index): every quad was built
+-- at preparation, so paint allocates nothing.
+---@param graphics love.graphics
+---@param tiles table<integer, table<string, unknown>> prepared tile record per strip tile index, one-based
+---@param colors table<integer, table<string, number>> sixteen source colors, one-based
+---@param text table<string, unknown>? borrowed palette text primitives
+---@param spec ListMenuFrameSpec tile geometry, labels, and zero-based cursor
+function ListMenuFrame.drawPrepared(graphics, tiles, colors, text, spec)
+  drawFrame(graphics, function(tile, column, row)
+    local prepared = assert(tiles[tile + 1], "prepared list-menu tiles cover the frame")
+    PreparedMenuVisual.drawPrepared(graphics, prepared, { x = column * 8, y = row * 8 })
+  end, colors, text, spec)
 end
 
 return ListMenuFrame

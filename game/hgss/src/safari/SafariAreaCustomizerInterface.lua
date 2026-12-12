@@ -1,14 +1,16 @@
--- The pure two-pane Safari area customizer presentation: the main
--- (upper) engine shows the area pictures and cursors, the sub (lower)
--- engine repeats the slot grid and carries every touch control. True
--- dual surfaces use fullscreen main on world and sub on auxiliary;
--- wide single displays place main left and sub right; tall and
--- nativeLike stack the pair. Every pane keeps both full native
--- surfaces visible; only the below-1x leaf uses fractional scale.
--- Draw and pointer inverse share the identical plan. The retail
--- cursor is domain state owned by the controller, so plan controls
--- are touch targets only; keyboard navigation never routes through a
--- second focus mirror. Pure geometry: no love, no input capture.
+-- The pure two-pane Safari area customizer presentation. The retail
+-- application selects GX_DISP_SELECT_SUB_MAIN: engine MAIN is the
+-- lower touch screen and engine SUB is the upper screen. The plan
+-- preserves that engine-to-physical mapping (MAIN interactive on the
+-- auxiliary/lower pane, SUB non-interactive on the world/upper pane)
+-- while shared ApplicationLayout stays untouched. Wide single
+-- displays place SUB left and MAIN right; tall/nativeLike stack SUB
+-- above MAIN. Every pane keeps both full native surfaces visible;
+-- only the below-1x leaf uses fractional scale. Draw and pointer
+-- inverse share the identical plan, and the exported geometry tables
+-- below are the one source for both paint and hit rects. Keyboard
+-- navigation stays controller policy over the same semantic actions
+-- the plan binds. Pure geometry: no love, no input capture.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local MenuSurface = require("libs.ui.src.MenuSurface")
@@ -45,47 +47,103 @@ local AREA_CENTERS = {
   { 128, 128 },
   { 208, 128 },
 }
-local EXIT_RECT = { x = 192, y = 158, width = 56, height = 28 }
-local MENU_X, MENU_Y, MENU_WIDTH, MENU_ROW_HEIGHT = 48, 36, 160, 32
-local YES_RECT = { x = 144, y = 56, width = 96, height = 32 }
-local NO_RECT = { x = 144, y = 96, width = 96, height = 32 }
-local PAGE_PREV_RECT = { x = 8, y = 158, width = 48, height = 28 }
-local PAGE_NEXT_RECT = { x = 200, y = 158, width = 48, height = 28 }
+-- Native touch rectangles (gSafariAreaCustomizerSlotHitboxes /
+-- gSafariAreaCustomizerAreaHitboxes, top/bottom/left/right bytes):
+-- 64x64 picture rects, the cancel rect at the foot of the pane,
+-- and the page arrows along the top edge.
+local EXIT_RECT = { x = 192, y = 168, width = 64, height = 24 }
+local PAGE_PREV_RECT = { x = 64, y = 6, width = 32, height = 20 }
+local PAGE_NEXT_RECT = { x = 160, y = 6, width = 32, height = 20 }
 
----@param center integer[]
----@param halfWidth integer
----@param halfHeight integer
+---@param slot integer zero-based slot
 ---@return table<string, integer> rect
-local function centeredRect(center, halfWidth, halfHeight)
-  return {
-    x = math.max(0, center[1] - halfWidth),
-    y = math.max(0, center[2] - halfHeight),
-    width = math.min(256, center[1] + halfWidth) - math.max(0, center[1] - halfWidth),
-    height = math.min(192, center[2] + halfHeight) - math.max(0, center[2] - halfHeight),
-  }
+local function slotRect(slot)
+  return { x = 24 + 72 * (slot % 3), y = 24 + 72 * math.floor(slot / 3), width = 64, height = 64 }
 end
 
+---@param cursor integer zero-based cursor within the page
+---@return table<string, integer> rect
+local function areaRect(cursor)
+  return { x = 16 + 80 * (cursor % 3), y = 24 + 72 * math.floor(cursor / 3), width = 64, height = 64 }
+end
+-- The slot menu opens at the retail per-slot tile position
+-- (gSafariAreaCustomizerSlotMenuPositions: (12,2) (21,2) (10,2)
+-- (12,9) (21,9) (10,9) tiles), converted to native pixels here so
+-- paint and hit geometry share the one origin table.
+local MENU_POSITIONS = {
+  { x = 96, y = 16 },
+  { x = 168, y = 16 },
+  { x = 80, y = 16 },
+  { x = 96, y = 72 },
+  { x = 168, y = 72 },
+  { x = 80, y = 72 },
+}
+-- The slot menu is the shared touchscreen list menu
+-- (TouchscreenListMenu_Create with width 0): its middle width in
+-- tiles is the widest Font4 label measured at preparation (the
+-- margin is the template's zero xOffset, rounded up to tiles), so
+-- the width arrives with the committed assets instead of living
+-- here. Each option's touch row is the native inner window at
+-- (x+1, y+1+3i) tiles: 16px high on a 24px pitch, excluding the
+-- frame border and separators retail rejects.
+local MENU_ROW_PITCH = 24
+-- Retail Yes/No prompt placement: the source template carries BG
+-- tile coordinates (x=26, y=16) and the native hitbox code multiplies
+-- by eight, giving the native-pixel rows below on engine MAIN (the
+-- physical lower/touch screen).
+local YES_RECT = { x = 208, y = 128, width = 48, height = 32 }
+local NO_RECT = { x = 208, y = 160, width = 48, height = 32 }
+
+SafariAreaCustomizerInterface.SLOT_CENTERS = SLOT_CENTERS
+SafariAreaCustomizerInterface.AREA_CENTERS = AREA_CENTERS
+SafariAreaCustomizerInterface.MENU_POSITIONS = MENU_POSITIONS
+SafariAreaCustomizerInterface.MENU_ROW_PITCH = MENU_ROW_PITCH
+SafariAreaCustomizerInterface.YES_RECT = YES_RECT
+SafariAreaCustomizerInterface.NO_RECT = NO_RECT
+SafariAreaCustomizerInterface.EXIT_RECT = EXIT_RECT
+SafariAreaCustomizerInterface.PAGE_PREV_RECT = PAGE_PREV_RECT
+SafariAreaCustomizerInterface.PAGE_NEXT_RECT = PAGE_NEXT_RECT
+SafariAreaCustomizerInterface.slotRect = slotRect
+SafariAreaCustomizerInterface.areaRect = areaRect
+
+-- A control carries no stand-in paint rectangle: the renderer paints
+-- cursors, the slot menu, and the prompt from these same rects.
 ---@param id string
 ---@param rect table<string, integer>
 ---@param action table<string, unknown>
----@param cursorRect table<string, integer>?
 ---@return table<string, unknown> control node
-local function touchControl(id, rect, action, cursorRect)
-  local children = {}
-  if cursorRect ~= nil then
-    children[#children + 1] = MenuSurface.fill({
-      layer = LAYER,
-      rect = cursorRect,
-      color = { r = 255, g = 255, b = 255, a = 48 },
-    })
-  end
+local function touchControl(id, rect, action)
   return MenuSurface.control({
     id = id,
     layer = LAYER,
+    gesture = "activateOnDown",
     rect = rect,
     hitRect = rect,
     action = action,
-    children = MenuSurface.list(children),
+    children = MenuSurface.list({}),
+  })
+end
+
+-- The exit control carries the localized Cancel label (bank-429
+-- message 4, the native text object's string) centered over its own
+-- rect, so the visible label and the hit rect are one control.
+---@return table<string, unknown> control node
+local function exitControl()
+  return MenuSurface.control({
+    id = "exit",
+    layer = LAYER,
+    gesture = "activateOnDown",
+    rect = EXIT_RECT,
+    hitRect = EXIT_RECT,
+    action = { kind = "exit" },
+    children = MenuSurface.list({
+      MenuSurface.text({
+        layer = LAYER,
+        value = 4,
+        role = "cancelLabel",
+        placement = { mode = "point", at = { x = 224, y = 172 }, alignment = "center" },
+      }),
+    }),
   })
 end
 
@@ -107,61 +165,58 @@ function SafariAreaCustomizerInterface.stageKinds(view)
   error("customizer views carry a native stage: " .. tostring(stage), 0)
 end
 
--- Builds the sub-pane touch surface for one semantic view. Slot and
+-- Builds the MAIN-pane touch surface for one semantic view. Slot and
 -- area controls carry their semantic subject in the frozen action;
 -- the screen translates an activation into the native cursor walk
 -- plus confirm, exactly like the retail touch handlers.
 ---@param view table<string, unknown> controller view
 ---@param commands table<string, unknown> the screen's one executable command binding
+---@param menuWidthTiles integer? measured slot-menu middle width in tiles (required by the slotMenu stage)
 ---@return MenuSurface.Plan
-function SafariAreaCustomizerInterface.buildSurface(view, commands)
+function SafariAreaCustomizerInterface.buildSurface(view, commands, menuWidthTiles)
   local stage = view.stage
   local controls = {}
   if stage == "selectSlot" then
-    local cursorRect = centeredRect(SLOT_CENTERS[view.selectedSlot + 1], 36, 36)
     for slot = 0, 5 do
-      controls[#controls + 1] = touchControl(
-        "slot:" .. slot,
-        centeredRect(SLOT_CENTERS[slot + 1], 36, 36),
-        { kind = "slot", slot = slot },
-        slot == view.selectedSlot and cursorRect or nil
-      )
+      controls[#controls + 1] = touchControl("slot:" .. slot, slotRect(slot), { kind = "slot", slot = slot })
     end
-    controls[#controls + 1] = touchControl("exit", EXIT_RECT, { kind = "exit" })
+    controls[#controls + 1] = exitControl()
   elseif stage == "slotMenu" then
+    -- The controls are the native list menu's inner touch windows
+    -- only; the framed sbox art and Font4 labels paint from the
+    -- same origins and measured width in the renderer. Taps on
+    -- the outer frame or a separator hit no control, as retail.
+    assert(
+      type(menuWidthTiles) == "number" and menuWidthTiles % 1 == 0 and menuWidthTiles >= 1,
+      "slot-menu plans carry the measured menu width in tiles"
+    )
+    local menuOrigin = assert(MENU_POSITIONS[view.selectedSlot + 1], "slot menus open at their slot position")
     for index = 0, 2 do
-      local rect =
-        { x = MENU_X, y = MENU_Y + index * MENU_ROW_HEIGHT, width = MENU_WIDTH, height = MENU_ROW_HEIGHT - 4 }
-      controls[#controls + 1] =
-        touchControl("menu:" .. index, rect, { kind = "menu", index = index }, index == view.menuIndex and rect or nil)
+      local rect = {
+        x = menuOrigin.x + 8,
+        y = menuOrigin.y + 8 + index * MENU_ROW_PITCH,
+        width = menuWidthTiles * 8,
+        height = 16,
+      }
+      controls[#controls + 1] = touchControl("menu:" .. index, rect, { kind = "menu", index = index })
     end
   elseif stage == "selectArea" then
-    local candidate = view.page * 6 + view.cursorPos
     for cursor = 0, 5 do
       local areaType = view.page * 6 + cursor
-      controls[#controls + 1] = touchControl(
-        "area:" .. areaType,
-        centeredRect(AREA_CENTERS[cursor + 1], 40, 36),
-        { kind = "area", areaType = areaType },
-        areaType == candidate and centeredRect(AREA_CENTERS[cursor + 1], 40, 36) or nil
-      )
+      controls[#controls + 1] =
+        touchControl("area:" .. areaType, areaRect(cursor), { kind = "area", areaType = areaType })
     end
     controls[#controls + 1] = touchControl("pagePrev", PAGE_PREV_RECT, { kind = "pagePrev" })
     controls[#controls + 1] = touchControl("pageNext", PAGE_NEXT_RECT, { kind = "pageNext" })
-    controls[#controls + 1] = touchControl("exit", EXIT_RECT, { kind = "exit" })
+    controls[#controls + 1] = exitControl()
   elseif stage == "confirmArea" then
-    controls[#controls + 1] = touchControl("yes", YES_RECT, { kind = "yes" }, view.confirmYes and YES_RECT or nil)
-    controls[#controls + 1] = touchControl("no", NO_RECT, { kind = "no" }, view.confirmYes == false and NO_RECT or nil)
+    controls[#controls + 1] = touchControl("yes", YES_RECT, { kind = "yes" })
+    controls[#controls + 1] = touchControl("no", NO_RECT, { kind = "no" })
   elseif stage == "moveArea" then
     for slot = 0, 5 do
-      controls[#controls + 1] = touchControl(
-        "moveTo:" .. slot,
-        centeredRect(SLOT_CENTERS[slot + 1], 36, 36),
-        { kind = "moveTo", slot = slot },
-        slot == view.cursorPos and centeredRect(SLOT_CENTERS[slot + 1], 36, 36) or nil
-      )
+      controls[#controls + 1] = touchControl("moveTo:" .. slot, slotRect(slot), { kind = "moveTo", slot = slot })
     end
-    controls[#controls + 1] = touchControl("exit", EXIT_RECT, { kind = "exit" })
+    controls[#controls + 1] = exitControl()
   else
     error("customizer views carry a native stage: " .. tostring(stage), 0)
   end
@@ -203,13 +258,17 @@ local function pairPlan(geometry, inputKey, view, commands)
   local main = assert(geometry.placements[SafariAreaCustomizerInterface.MAIN_NATIVE.id], "a pair places main")
   local sub = assert(geometry.placements[SafariAreaCustomizerInterface.SUB_NATIVE.id], "a pair places sub")
   local controllerView = assert(view.view, "customizer plans resolve from the controller view")
+  local assets = view.assets
+  local menuWidthTiles = type(assets) == "table" and assets.menuWidthTiles or nil
   return {
     panes = {
-      { id = SafariAreaCustomizerInterface.MAIN_NATIVE.id, placement = main, interactive = false },
-      { id = SafariAreaCustomizerInterface.SUB_NATIVE.id, placement = sub, interactive = true },
+      { id = SafariAreaCustomizerInterface.MAIN_NATIVE.id, placement = main, interactive = true },
+      { id = SafariAreaCustomizerInterface.SUB_NATIVE.id, placement = sub, interactive = false },
     },
     frames = geometry.frames or {},
-    content = { menuSurface = SafariAreaCustomizerInterface.buildSurface(controllerView, commands) },
+    content = {
+      menuSurface = SafariAreaCustomizerInterface.buildSurface(controllerView, commands, menuWidthTiles),
+    },
     inputKey = inputKey,
     render = SafariAreaCustomizerInterface.render,
     mapInput = SafariAreaCustomizerInterface.mapInput,
@@ -248,12 +307,13 @@ local function fractionalPair(context, horizontal, inputKey, view, commands)
       logicalHeight = rect.height,
     }
   end
-  local mainRect = { x = 0, y = 0, width = 256, height = 192 }
-  local subRect
+  -- SUB is the physical upper/left pane; MAIN (touch) is lower/right.
+  local subRect = { x = 0, y = 0, width = 256, height = 192 }
+  local mainRect
   if horizontal then
-    subRect = { x = 256, y = 0, width = 256, height = 192 }
+    mainRect = { x = 256, y = 0, width = 256, height = 192 }
   else
-    subRect = { x = 0, y = 192, width = 256, height = 192 }
+    mainRect = { x = 0, y = 192, width = 256, height = 192 }
   end
   local plan = pairPlan({
     placements = {
@@ -284,10 +344,11 @@ function SafariAreaCustomizerInterface.defaults(commands)
   ---@return table<string, unknown>
   local function dualDisplay(context, view)
     local inputKey = inputKeyFor(view)
+    -- Upper argument is SUB, lower is MAIN (GX_DISP_SELECT_SUB_MAIN).
     local geometry = ApplicationLayout.nativeDual(
       context,
-      SafariAreaCustomizerInterface.MAIN_NATIVE,
-      SafariAreaCustomizerInterface.SUB_NATIVE
+      SafariAreaCustomizerInterface.SUB_NATIVE,
+      SafariAreaCustomizerInterface.MAIN_NATIVE
     )
     if
       geometry == nil
@@ -306,8 +367,8 @@ function SafariAreaCustomizerInterface.defaults(commands)
     local inputKey = inputKeyFor(view)
     local geometry = ApplicationLayout.sideBySide(
       context,
-      SafariAreaCustomizerInterface.MAIN_NATIVE,
-      SafariAreaCustomizerInterface.SUB_NATIVE
+      SafariAreaCustomizerInterface.SUB_NATIVE,
+      SafariAreaCustomizerInterface.MAIN_NATIVE
     )
     if
       geometry == nil
@@ -326,8 +387,8 @@ function SafariAreaCustomizerInterface.defaults(commands)
     local inputKey = inputKeyFor(view)
     local geometry = ApplicationLayout.stacked(
       context,
-      SafariAreaCustomizerInterface.MAIN_NATIVE,
-      SafariAreaCustomizerInterface.SUB_NATIVE
+      SafariAreaCustomizerInterface.SUB_NATIVE,
+      SafariAreaCustomizerInterface.MAIN_NATIVE
     )
     if
       geometry == nil
@@ -364,19 +425,19 @@ function SafariAreaCustomizerInterface.render(resources, view, plan)
   renderer:drawPair(graphics, view, plan)
 end
 
--- Maps one session-inverted pointer event into native sub-pane
+-- Maps one session-inverted pointer event into native MAIN-pane
 -- coordinates. The application session already selected the topmost
 -- interactive pane and inverted host units into native logical
 -- coordinates exactly once: this leaf only honors events the session
--- tagged with the sub pane identity and forwards their native
--- coordinates untouched.
+-- tagged with the main pane identity (the physical touch screen) and
+-- forwards their native coordinates untouched.
 ---@param event table<string, unknown> session-inverted logical input
 ---@return table<string, unknown>? logical touch event, or nil when consumed
 function SafariAreaCustomizerInterface.mapInput(event, _, _)
   if event.outside == true then
     return nil
   end
-  if event.paneId ~= SafariAreaCustomizerInterface.SUB_NATIVE.id then
+  if event.paneId ~= SafariAreaCustomizerInterface.MAIN_NATIVE.id then
     return nil
   end
   if type(event.x) ~= "number" or type(event.y) ~= "number" then
@@ -384,11 +445,11 @@ function SafariAreaCustomizerInterface.mapInput(event, _, _)
   end
   local x, y = event.x, event.y
   if event.type == "pointer_down" then
-    return { type = "touch", phase = "down", x = x, y = y, pane = "sub", pointerId = event.pointerId }
+    return { type = "touch", phase = "down", x = x, y = y, pane = "main", pointerId = event.pointerId }
   elseif event.type == "pointer_move" then
-    return { type = "touch", phase = "move", x = x, y = y, pane = "sub", pointerId = event.pointerId }
+    return { type = "touch", phase = "move", x = x, y = y, pane = "main", pointerId = event.pointerId }
   elseif event.type == "pointer_up" then
-    return { type = "touch", phase = "up", x = x, y = y, pane = "sub", pointerId = event.pointerId }
+    return { type = "touch", phase = "up", x = x, y = y, pane = "main", pointerId = event.pointerId }
   end
   return nil
 end

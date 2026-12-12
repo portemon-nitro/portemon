@@ -148,6 +148,17 @@ function T.compiled_manifest_carries_the_full_customizer_closure(romFs, versionI
   local unlocked = assert(manifest.screens.unlocked, "the unlocked sub-screen variant publishes")
   Assert.isFalse(locked.image == unlocked.image, "the unlock variants publish distinct screens")
 
+  local listMenu = assert(manifest.listMenu, "the slot-menu list-menu tiles publish")
+  Assert.isTrue(type(listMenu.tiles.image) == "string", "the list-menu tile strip names its image")
+  Assert.isTrue(listMenu.tiles.width >= 8 and listMenu.tiles.height == 8, "the list-menu strip is one tile row")
+  Assert.equal(#listMenu.palette, 16, "the list-menu palette carries its first bank")
+  for _, color in ipairs(listMenu.palette) do
+    Assert.isTrue(
+      type(color.r) == "number" and type(color.g) == "number" and type(color.b) == "number",
+      "list-menu colors carry rgb"
+    )
+  end
+
   for _, messageId in ipairs({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15 }) do
     Assert.notNil(manifest.messages[messageId], "message " .. messageId .. " publishes its tokens")
   end

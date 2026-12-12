@@ -645,7 +645,7 @@ end
 -- source runs its day handlers before the minute handlers, and the errand
 -- wait belongs to that ordered day work, never to this observation.
 ---@param sample table<string, integer>
----@return { dayAdvance: integer, minuteAdvance: integer, backward: boolean } report
+---@return { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? } report
 function IncomingCalls:onFieldClock(sample)
   self:_checkLive()
   local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): table<string, integer>]]
@@ -659,7 +659,12 @@ function IncomingCalls:onFieldClock(sample)
   if advance > 0 then
     local first = not self._receivedFirstMinutes
     self._receivedFirstMinutes = true
-    if not (first and advance >= IncomingCalls.FIRST_REPORT_DISCARD_MINUTES) then
+    if first and advance >= IncomingCalls.FIRST_REPORT_DISCARD_MINUTES then
+      -- The discarded first report reaches no minute handler in the
+      -- source (the guard returns before the safari-call check), so
+      -- the report marks it for callers that run those handlers.
+      report.firstReportDiscarded = true
+    else
       self._cooldown = self._cooldown + advance
     end
   end

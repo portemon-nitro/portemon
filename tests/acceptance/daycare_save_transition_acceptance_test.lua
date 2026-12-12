@@ -138,6 +138,8 @@ end
 local function earlierEnvelope(captured, schema)
   local legacy = deepCopy(captured)
   legacy.schema = schema
+  legacy.safari = nil
+  legacy.pokeathlon = nil
   legacy.daycare = nil
   -- The wallet arrives with v18 and the saved coin balance with v19; every
   -- earlier envelope predates both.
@@ -156,6 +158,8 @@ local function earlierEnvelope(captured, schema)
     legacy.gameStats.eggsHatched = nil
     legacy.gameStats.battlePointsReceived = nil
     legacy.gameStats.battlePointsSpent = nil
+    legacy.gameStats.caughtTotal = nil
+    legacy.gameStats.wildFled = nil
   else
     -- v15 predates the Hall of Fame history and the League-win counter, so its
     -- statistics release stops at the steps-biked total.
@@ -167,6 +171,8 @@ local function earlierEnvelope(captured, schema)
     legacy.gameStats.eggsHatched = nil
     legacy.gameStats.battlePointsReceived = nil
     legacy.gameStats.battlePointsSpent = nil
+    legacy.gameStats.caughtTotal = nil
+    legacy.gameStats.wildFled = nil
   end
   return legacy
 end

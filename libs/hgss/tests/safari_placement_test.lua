@@ -211,6 +211,10 @@ function T.two_by_two_searches_require_the_own_strip_then_probe_in_order()
   Assert.deepEqual({ west.valid, west.x, west.z }, { true, 48, 50 }, "west anchors left and ahead")
 end
 
+-- The one-by-one spot is unconditional in the native args builder:
+-- with a BDHC standing height it resolves to the faced cell whatever
+-- the faced tile class, blocked state, or height, on land or water;
+-- the tile-class predicates govern only the larger footprints.
 function T.spot_searches_respect_the_surfing_tile_class()
   local leaf = placement()
   local class = leaf.sizeClass(1, 1)
@@ -227,14 +231,52 @@ function T.spot_searches_respect_the_surfing_tile_class()
       return leaf.canPlaceOnWater(LAND, false)
     end,
   })
-  Assert.isFalse(landAsWater.valid, "plain ground refuses a water spot while surfing")
+  Assert.isTrue(landAsWater.valid, "the one-by-one spot stays unconditional while surfing")
   local landOnWater = spotFor(class, "north", nil, {
     onWater = false,
     canPlace = function(x, z)
       return leaf.canPlaceOnLand(RIVER_WATER, false)
     end,
   })
-  Assert.isFalse(landOnWater.valid, "river water refuses a land spot on foot")
+  Assert.isTrue(landOnWater.valid, "the one-by-one spot stays unconditional on foot")
+end
+
+function T.one_by_one_spot_ignores_the_faced_cell_but_needs_standing_height()
+  local leaf = placement()
+  local board = plane({
+    ["50,49"] = { behavior = TALL_GRASS, blocked = true, height = HEIGHT + 3 },
+  })
+  local facts = {
+    x = 50,
+    z = 50,
+    direction = "north",
+    height = HEIGHT,
+    onWater = false,
+    canPlace = board.canPlace,
+    heightAt = board.heightAt,
+  }
+  local spot = leaf.findSpot(leaf.sizeClass(1, 1), facts)
+  Assert.deepEqual(
+    { spot.valid, spot.x, spot.z },
+    { true, 50, 49 },
+    "a blocked tall-grass slope still takes the one-by-one spot"
+  )
+  local heightless = {
+    x = 50,
+    z = 50,
+    direction = "north",
+    onWater = false,
+    canPlace = board.canPlace,
+    heightAt = function(x, z)
+      return nil
+    end,
+  }
+  for sizeClass = 0, 3 do
+    Assert.isFalse(
+      leaf.findSpot(sizeClass, heightless).valid,
+      "without a standing BDHC height no spot resolves (class " .. sizeClass .. ")"
+    )
+  end
 end
 
 function T.spots_resolve_all_four_size_classes_with_the_faced_cell_for_one_by_one()

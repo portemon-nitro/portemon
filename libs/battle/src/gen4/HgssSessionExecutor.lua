@@ -7391,6 +7391,49 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       blocked.actionId = ordinal
       return
     end
+    -- Safari with a full party and no empty PC box: the native
+    -- selection already spent the ball before the script's
+    -- no-PC-space check, which prints and ends the battle as fled
+    -- with no shake draws and no capture attempt.
+    if state.mode == "safari" then
+      local actorCombatant = BattleState.combatant(state, actor.combatant --[[@as integer]])
+      local safariOwner = BattleState.participant(state, actorCombatant.participant --[[@as integer]])
+      local safariRoster = safariOwner.roster
+      if type(safariRoster) == "table" and #safariRoster >= 6 and state.boxHasSpace == false then
+        assert(type(state.safariBalls) == "number" and state.safariBalls >= 1, "a safari throw spends a counted ball")
+        state.safariBalls = state.safariBalls --[[@as number]] - 1
+        -- The spend ledgers like every executed throw (a zero-shake
+        -- miss): settlement reconciles the counter against the
+        -- ledger, and no capture attempt follows.
+        local sequence = state.captureSeq or 0
+        sequence = sequence + 1
+        state.captureSeq = sequence
+        local targetMon = BattleState.combatant(state, target.combatant --[[@as integer]]).mon
+        local ledger = state.captures
+        assert(type(ledger) == "table", "throws record their outcome")
+        ledger[#ledger + 1] = {
+          id = sequence,
+          target = target.combatant,
+          source = targetMon.origin,
+          ball = plan.item,
+          mon = targetMon,
+          shakes = 0,
+          success = false,
+        }
+        local noRoom = context:emit("throw", cause, {
+          ball = plan.item,
+          target = target.combatant,
+          noRoom = true,
+        })
+        noRoom.actionId = ordinal
+        endBattleEarly(state, {
+          kind = "escaped",
+          rounds = state.round,
+          fleeCombatant = actor.combatant,
+        })
+        return
+      end
+    end
     local planRecord = plan --[[@as table<string, unknown>]]
     local sessionTarget, sessionAttacker =
       executor:captureSessionFacts(state, actor.combatant --[[@as integer]], target.combatant --[[@as integer]])
@@ -10893,7 +10936,10 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
       -- Retail PARTY_SIZE is 6: a full party with no empty PC box refuses
       -- the throw (msg 45). Box fullness rides the scenario from the
       -- live storage owner; absent box facts keep historical behavior.
-      if type(roster) == "table" and #roster >= 6 and state.boxHasSpace == false then
+      -- Safari throws are exempt: the native selection decrements the
+      -- counter first and the throw script then ends the battle on
+      -- the no-room branch (see executeBall).
+      if state.mode ~= "safari" and type(roster) == "table" and #roster >= 6 and state.boxHasSpace == false then
         return BattleErrors.input("the battle item choice is refused", { reason = "no_room" })
       end
     else

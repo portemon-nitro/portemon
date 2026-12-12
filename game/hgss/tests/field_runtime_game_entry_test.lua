@@ -952,6 +952,8 @@ local function statsBucket(uniqueCaught, uniqueTotal, score)
     eggsHatched = 0,
     battlePointsReceived = 0,
     battlePointsSpent = 0,
+    caughtTotal = 0,
+    wildFled = 0,
   }
 end
 

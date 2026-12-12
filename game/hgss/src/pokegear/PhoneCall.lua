@@ -960,8 +960,6 @@ local function selectNativeScript(self, session, record)
   elseif session.family == "baoba" then
     if scripted == 2 then
       session.scriptId = 141
-    elseif nativeFacts.localMap then
-      session.scriptId = 140
     elseif session.direction == "incoming" then
       -- Source scriptType 15: an incoming call without a predefined
       -- script prints the safari arrangement dynamically. Numbered
@@ -980,6 +978,10 @@ local function selectNativeScript(self, session, record)
       else
         session.scriptId = 154
       end
+    elseif nativeFacts.localMap then
+      -- The same-map static belongs to the outgoing path only: an
+      -- incoming call on Baoba's own map still stages its trigger.
+      session.scriptId = 140
     else
       -- Retail always returns Var4057 plus the base script: a missing
       -- var reads as zero exactly like the source zero-init.

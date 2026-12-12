@@ -743,6 +743,126 @@ function T.lead_cute_charm_coerces_the_opposite_gender()
   Assert.equal(stray:calls(), before, "a lead gender without cute charm consumes no draws")
 end
 
+-- The bounded perfect-IV generation policy (the native safari and
+-- bug-contest TRUE variant): candidates redraw personality and IVs up
+-- to four times until one carries a 31, the fourth is kept even when
+-- none qualifies, and only the accepted candidate draws its held
+-- item. Ordinary creation keeps its single fixed trace.
+function T.perfect_iv_generation_keeps_the_first_qualifying_candidate()
+  local factory = wildFactory(Fixture.berryCatalogs())
+  local perfect = wildOptions({ forceOnePerfectIV = true })
+  local firstStream = queuedStream({ 1, 2, 31, 0, 50 })
+  local first = factory:create("EEVEE", 8, firstStream, perfect)
+  Assert.equal(first.personality, 131073, "a qualifying first candidate is kept as drawn")
+  Assert.equal(first.ivs.hp, 31, "the first candidate's perfect IV is retained")
+  Assert.equal(first.heldItem, "SITRUS_BERRY", "the accepted candidate receives the held-item decision")
+  Assert.deepEqual(
+    firstStream:labels(),
+    { "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+    "a qualifying first candidate draws no retry"
+  )
+
+  local thirdStream = queuedStream({ 1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 31744, 50 })
+  local third = factory:create("EEVEE", 8, thirdStream, perfect)
+  Assert.equal(third.personality, 393221, "rejected candidates leave no identity behind")
+  Assert.equal(third.ivs.specialDefense, 31, "the third candidate's perfect IV is retained")
+  Assert.equal(third.ivs.hp, 0)
+  Assert.equal(third.heldItem, "SITRUS_BERRY", "the held item rolls once, for the accepted candidate")
+  Assert.deepEqual(thirdStream:labels(), {
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "held_item",
+  }, "rejected candidates never draw a held item")
+
+  local fourthStream = queuedStream({ 1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0, 7, 8, 0, 0, 50 })
+  local fourth = factory:create("EEVEE", 8, fourthStream, perfect)
+  Assert.equal(fourth.personality, 524295, "the fourth candidate is kept even when none qualifies")
+  Assert.deepEqual(
+    fourth.ivs,
+    { hp = 0, attack = 0, defense = 0, speed = 0, specialAttack = 0, specialDefense = 0 },
+    "the all-failing fourth candidate keeps its drawn IVs"
+  )
+  Assert.equal(fourth.heldItem, "SITRUS_BERRY")
+  Assert.equal(#fourthStream:labels(), 17, "four failed candidates stop at the bound")
+
+  local plainStream = queuedStream({ 1, 2, 0, 0, 50, 9, 9, 9, 9 })
+  local plain = factory:create("EEVEE", 8, plainStream, wildOptions())
+  Assert.equal(plain.personality, 131073, "ordinary creation keeps its single candidate")
+  Assert.equal(plain.ivs.hp, 0, "ordinary creation never retries for a perfect IV")
+  Assert.deepEqual(
+    plainStream:labels(),
+    { "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+    "ordinary creation draws exactly one candidate"
+  )
+end
+
+-- A successful cute-charm check returns before the perfect-IV retry
+-- in the native generator, so its candidate is kept unqualified; a
+-- refused check falls through to the bounded retry. Synchronize
+-- checks again for every candidate, as the native per-candidate
+-- nature draw does.
+function T.perfect_iv_generation_bypasses_retry_on_cute_charm_success_only()
+  local factory = wildFactory(Fixture.berryCatalogs())
+  local charmed = wildOptions({ forceOnePerfectIV = true, leadAbility = "cute_charm", leadGender = "male" })
+  local successStream = queuedStream({ 1, 1, 2, 0, 0, 50 })
+  local success = factory:create("EEVEE", 8, successStream, charmed)
+  Assert.equal(success.personality, 131072, "the coerced candidate's low byte clears for a female")
+  Assert.equal(Personality.gender(31, success.personality), "female")
+  Assert.equal(success.ivs.hp, 0, "a successful charm check bypasses the perfect-IV retry")
+  Assert.deepEqual(
+    successStream:labels(),
+    { "cute_charm", "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+    "the bypassed candidate is the only candidate"
+  )
+
+  local refusalStream = queuedStream({ 0, 1, 2, 0, 0, 3, 4, 31, 0, 50 })
+  local refusal = factory:create("EEVEE", 8, refusalStream, charmed)
+  Assert.equal(refusal.personality, 262147, "a refused charm check retries like any other candidate")
+  Assert.equal(refusal.ivs.hp, 31, "the retry keeps the qualifying candidate")
+  Assert.deepEqual(refusalStream:labels(), {
+    "cute_charm",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "held_item",
+  }, "the charm check draws once, before the retry loop")
+
+  local syncedOptions = wildOptions({ forceOnePerfectIV = true, leadAbility = "synchronize", leadNature = 4 })
+  local syncedStream = queuedStream({ 1, 1, 2, 0, 0, 0, 3, 4, 0, 31744, 50 })
+  local synced = factory:create("EEVEE", 8, syncedStream, syncedOptions)
+  Assert.equal(synced.personality, 262129, "the accepted candidate carries the forced synchronize nature")
+  Assert.equal(Personality.nature(synced.personality), 4)
+  Assert.equal(synced.ivs.specialDefense, 31)
+  Assert.deepEqual(syncedStream:labels(), {
+    "synchronize",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "synchronize",
+    "personality_low",
+    "personality_high",
+    "iv_first",
+    "iv_second",
+    "held_item",
+  }, "synchronize checks once per candidate")
+end
+
 function T.compiled_catalog_lookup_preserves_native_order(context)
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")
@@ -762,35 +882,58 @@ function T.compiled_catalog_lookup_preserves_native_order(context)
   local EncounterCatalogCompiler = require("romdump.src.digest.encounters.EncounterCatalogCompiler")
   local BattleSources = require("romdump.src.config.BattleSources")
   local RomSourcePath = require("tests.rom.support.RomSourcePath")
+  -- A ready derived cache can exist without a reopenable source ROM
+  -- in this environment. That makes the version unavailable, not a
+  -- failure: run whichever versions open, and skip explicitly when
+  -- none do. A source that opens incorrectly remains a failure.
+  local unavailableCodes = { ROM_OPEN_FAILED = true, ROM_SOURCE_REQUIRED = true }
+  local opened = 0
+  local unavailable = {}
   for _, versionId in ipairs(ready) do
-    local romFs, romSource = assert(RomSourcePath.openReader(versionId))
-    local compiled = assert(EncounterCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
-    romFs:close()
-    romSource:release()
-    local catalog = Catalog.new(compiled)
-    local memberId = nil
-    for key in pairs(compiled.tables) do
-      memberId = key
-      break
+    local romFs, romSource = RomSourcePath.openReader(versionId)
+    if romFs == nil then
+      if type(romSource) ~= "table" or unavailableCodes[romSource.code] ~= true then
+        error("cannot open the source ROM for " .. versionId .. ": " .. tostring(romSource), 0)
+      end
+      unavailable[#unavailable + 1] = versionId .. ": " .. tostring(romSource)
+    else
+      opened = opened + 1
+      local compiled = assert(EncounterCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+      romFs:close()
+      romSource:release()
+      local catalog = Catalog.new(compiled)
+      local memberId = nil
+      for key in pairs(compiled.tables) do
+        memberId = key
+        break
+      end
+      Assert.notNil(memberId, versionId .. " must yield at least one encounter table")
+      assert(memberId ~= nil, "the dump carries encounter tables")
+      local resolved =
+        catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
+      Assert.equal(#resolved.land.day, 12, versionId .. " member " .. memberId .. " keeps twelve day slots")
+      local weights = {}
+      for _, entry in ipairs(resolved.land.day) do
+        Assert.isTrue(type(entry.species) == "string" and entry.species ~= "", "slots resolve semantic species")
+        weights[#weights + 1] = entry.weight
+      end
+      Assert.deepEqual(weights, BattleSources.slotWeights.land, "lookup preserves the ordered native intervals")
+      for name, replacement in pairs(resolved.replacements) do
+        Assert.equal(replacement.game, versionId, "replacement " .. name .. " names the supported game")
+      end
+      Assert.equal(catalog:specialTable(memberId, "safari").context, "safari")
+      local probe = catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
+      probe.land.day[1].species = "MUTATED"
+      local fresh = catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
+      Assert.isTrue(fresh.land.day[1].species ~= "MUTATED", "lookup returns detached tables")
     end
-    Assert.notNil(memberId, versionId .. " must yield at least one encounter table")
-    assert(memberId ~= nil, "the dump carries encounter tables")
-    local resolved = catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
-    Assert.equal(#resolved.land.day, 12, versionId .. " member " .. memberId .. " keeps twelve day slots")
-    local weights = {}
-    for _, entry in ipairs(resolved.land.day) do
-      Assert.isTrue(type(entry.species) == "string" and entry.species ~= "", "slots resolve semantic species")
-      weights[#weights + 1] = entry.weight
+  end
+  if opened == 0 then
+    local reason = "no openable source ROM: " .. table.concat(unavailable, "; ")
+    if context ~= nil and type(context.skip) == "function" then
+      context:skip(reason)
     end
-    Assert.deepEqual(weights, BattleSources.slotWeights.land, "lookup preserves the ordered native intervals")
-    for name, replacement in pairs(resolved.replacements) do
-      Assert.equal(replacement.game, versionId, "replacement " .. name .. " names the supported game")
-    end
-    Assert.equal(catalog:specialTable(memberId, "safari").context, "safari")
-    local probe = catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
-    probe.land.day[1].species = "MUTATED"
-    local fresh = catalog:tableFor(memberId, { timeOfDay = "day", swarm = false, radio = "none", game = versionId })
-    Assert.isTrue(fresh.land.day[1].species ~= "MUTATED", "lookup returns detached tables")
+    error(reason, 0)
   end
 end
 

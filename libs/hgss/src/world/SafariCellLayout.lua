@@ -38,7 +38,6 @@ local function layoutTypes(layout)
   end
   assert(type(areas) == "table" and #areas == 6, "safari cell selection requires six saved areas")
   local types = {}
-  local seen = {}
   for slot = 1, 6 do
     local area = areas[slot]
     assert(type(area) == "table", "safari cell selection reads six area records")
@@ -47,8 +46,6 @@ local function layoutTypes(layout)
       isInteger(areaType) and areaType >= 0 and areaType < AREA_TYPE_COUNT,
       "safari cell selection names a known area type per slot"
     )
-    assert(seen[areaType] ~= true, "safari cell selection repeats an area type")
-    seen[areaType] = true
     types[slot] = areaType --[[@as integer]]
   end
   return types

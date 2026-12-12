@@ -60,6 +60,7 @@ local function _compile(romFs, versionId)
   local manifest = {
     schema = SafariDecorationCache.SCHEMA,
     screens = fragments.screens,
+    sprites = fragments.sprites,
     messages = fragments.messages,
     camera = {
       distance = cameraSource.distance,
@@ -82,6 +83,11 @@ local function _compile(romFs, versionId)
       sourceError("decoration screens must never share one image", { screen = role })
     end
     seen[screen.image] = true
+  end
+  local sprites = assert(manifest.sprites, "the decoration manifest carries its sprite sequences")
+  for sequenceId = 0, 10 do
+    local clip = assert(sprites[sequenceId + 1], "sprite sequence " .. sequenceId .. " publishes")
+    assert(type(clip.frames) == "table" and #clip.frames > 0, "sprite sequence " .. sequenceId .. " carries frames")
   end
   for _, path in ipairs(SafariDecorationCache.referencedPaths(manifest)) do
     assert(type(assets[path]) == "string", "every referenced decoration image is staged: " .. path)

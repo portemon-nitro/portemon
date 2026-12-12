@@ -3,17 +3,18 @@
 -- state. It owns the committed bundle, the application presentation
 -- session, and the entry fade; it never duplicates editor policy or
 -- resource acquisition. Each fixed update resolves fresh display
--- facts, maps input through the current plan, translates touch
--- activations into the controller's native cursor walks through the
--- one bound command set, and steps the controller once. Preparation
--- failure lands in the published status instead of throwing here so
--- the script host owns the terminal fault.
+-- facts, maps input through the current plan, and steps the
+-- controller once per tick with that tick's direct semantic events:
+-- touch activations execute as identity-carrying controller events
+-- in the tick they release, never as queued cursor walks that could
+-- land under a later stage. Preparation failure lands in the
+-- published status instead of throwing here so the script host owns
+-- the terminal fault.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local SafariAreaCustomizerInterface = require("game.hgss.src.safari.SafariAreaCustomizerInterface")
-local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 
 ---@class SafariAreaCustomizerScreenState
 ---@field _controller table<string, unknown> borrowed editor policy owner
@@ -22,12 +23,12 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _session ApplicationPresentation owned presentation session
 ---@field _interaction MenuInteraction per-open capture and command owner
 ---@field _commands table<string, unknown> the one executable command binding
----@field _queue table[] pending semantic controller events
----@field _prompt table<string, unknown>? presentation-mirror prompt controller
----@field _promptShape table<string, unknown>? compact prompt shape for the mirror
+---@field _pending table[] this tick's direct semantic events (cleared per tick)
+---@field _pendingCommitment table<string, unknown>? prepared resource commitment awaiting plan validation
 ---@field _assets table<string, unknown>? last committed whole ready bundle
 ---@field _phase string preparing, editor, done, or failed
 ---@field _entryTick integer entry fade updates since commit
+---@field _exitTick integer? exit fade updates since the exit latched
 ---@field _preparationError string? nonempty cause behind the failed phase
 ---@field _published table<string, unknown>? latched terminal result, read once
 ---@field _consumed boolean true once the terminal result is taken
@@ -76,31 +77,6 @@ end
 ---@field lease table<string, unknown> acquired per-open preparation lease
 ---@field measureDisplay fun(): table<string, unknown> the current display facts
 ---@field overrides table<string, unknown>? existing presentation overrides
----@field promptShape table<string, unknown>? generated compact prompt shape
-
--- Cursor walk translations for touch activations: the native touch
--- handlers place the cursor on the hit cell, then confirm. The walk
--- uses the same row/column wrap the buttons apply, one queued edge at
--- a time so animation gates never swallow a step.
----@param queue table[]
----@param from integer zero-based grid position
----@param to integer zero-based grid position
-local function queueGridWalk(queue, from, to)
-  local column, row = from % 3, math.floor(from / 3)
-  local targetColumn, targetRow = to % 3, math.floor(to / 3)
-  while column ~= targetColumn do
-    if column < targetColumn then
-      queue[#queue + 1] = { type = "navigate", direction = "right" }
-      column = column + 1
-    else
-      queue[#queue + 1] = { type = "navigate", direction = "left" }
-      column = column - 1
-    end
-  end
-  if row ~= targetRow then
-    queue[#queue + 1] = { type = "navigate", direction = "down" }
-  end
-end
 
 ---@param opts SafariAreaCustomizerScreenState.Options
 ---@return SafariAreaCustomizerScreenState
@@ -116,18 +92,17 @@ function SafariAreaCustomizerScreenState.new(opts)
   assert(type(lease.release) == "function", "the preparation lease releases exactly once")
   assert(type(opts.measureDisplay) == "function", "the customizer screen requires the display facts")
   assert(opts.overrides == nil or type(opts.overrides) == "table", "the presentation overrides must be a record")
-  assert(opts.promptShape == nil or type(opts.promptShape) == "table", "the prompt shape must be a record")
 
   local self = setmetatable({
     _controller = controller,
     _lease = lease,
     _measureDisplay = opts.measureDisplay,
-    _queue = {},
-    _prompt = nil,
-    _promptShape = opts.promptShape,
+    _pending = {},
+    _pendingCommitment = nil,
     _assets = nil,
     _phase = "preparing",
     _entryTick = 0,
+    _exitTick = nil,
     _preparationError = nil,
     _published = nil,
     _consumed = false,
@@ -139,82 +114,54 @@ function SafariAreaCustomizerScreenState.new(opts)
   }, SafariAreaCustomizerScreenState)
 
   -- One executable command set shared by plan admission and the
-  -- interaction: every touch activation enqueues the same semantic
-  -- cursor walk the buttons drive, read against the live view.
-  local function view()
-    return self._controller:view()
-  end
-  local function enqueueGridTo(position)
-    local current = view()
-    local from = current.stage == "moveArea" and current.cursorPos or current.selectedSlot
-    queueGridWalk(self._queue, from, position)
-    self._queue[#self._queue + 1] = { type = "confirm" }
-  end
+  -- interaction: every touch activation becomes the direct semantic
+  -- event naming its subject, executed by the controller in the
+  -- same tick the release validated the capture.
+  -- Retail touch activates on touch-new (FindRectAtTouchNew), so the
+  -- bound gesture is activateOnDown: a press, not a same-target
+  -- release, is the activation edge under the published plan.
   local function command(validate, execute)
-    return { gestures = { sameTargetRelease = true }, validate = validate, execute = execute }
+    return { gestures = { activateOnDown = true }, validate = validate, execute = execute }
   end
   local commands = {
     slot = command(function(action)
       assert(type(action.slot) == "number", "slot commands name their slot")
     end, function(action)
-      enqueueGridTo(action.slot --[[@as integer]])
+      self._pending[#self._pending + 1] = { type = "activateSlot", slot = action.slot }
     end),
     moveTo = command(function(action)
       assert(type(action.slot) == "number", "move commands name their destination")
     end, function(action)
-      enqueueGridTo(action.slot --[[@as integer]])
+      self._pending[#self._pending + 1] = { type = "activateMoveTo", slot = action.slot }
     end),
     area = command(function(action)
       assert(type(action.areaType) == "number", "area commands name their type")
     end, function(action)
-      local current = view()
-      local have = current.page * 6 + current.cursorPos
-      local want = action.areaType --[[@as integer]]
-      local steps = (want - have) % 12
-      for _ = 1, steps do
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "right" }
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "activateArea", areaType = action.areaType }
     end),
     menu = command(function(action)
       assert(type(action.index) == "number", "menu commands name their row")
     end, function(action)
-      -- The walk reads the queued rows, not the frozen view: count the
-      -- already-queued downs from the live menu cursor.
-      local queued = view().menuIndex
-      for _, event in ipairs(self._queue) do
-        if event.type == "navigate" and event.direction == "down" then
-          queued = (queued + 1) % 3
-        elseif event.type == "navigate" and event.direction == "up" then
-          queued = (queued + 2) % 3
-        end
-      end
-      while queued ~= action.index do
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "down" }
-        queued = (queued + 1) % 3
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "activateMenu", index = action.index }
     end),
     yes = command(function() end, function()
-      if view().confirmYes == false then
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "left" }
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "confirmChoice", yes = true }
     end),
     no = command(function() end, function()
-      if view().confirmYes == true then
-        self._queue[#self._queue + 1] = { type = "navigate", direction = "right" }
-      end
-      self._queue[#self._queue + 1] = { type = "confirm" }
+      self._pending[#self._pending + 1] = { type = "confirmChoice", yes = false }
     end),
     exit = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "cancel" }
+      self._pending[#self._pending + 1] = { type = "activateExit" }
     end),
+    -- Page arrows are explicit page commands (native
+    -- HandleAreaTouch), never a synthesized directional cursor step:
+    -- the controller owns the disabled-boundary decline and the
+    -- entry cursor per direction.
     pagePrev = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "navigate", direction = "left" }
+      self._pending[#self._pending + 1] = { type = "activatePagePrev" }
     end),
     pageNext = command(function() end, function()
-      self._queue[#self._queue + 1] = { type = "navigate", direction = "right" }
+      self._pending[#self._pending + 1] = { type = "activatePageNext" }
     end),
   }
   self._commands = commands
@@ -266,8 +213,10 @@ function SafariAreaCustomizerScreenState:_failWith(cause)
 end
 
 -- Publishes one coherent candidate: the host plan and the menu token
--- validate before either adopts, so a rejected candidate leaves the
--- retained pair, capture, and feedback intact.
+-- validate before anything adopts, and the prepared resource
+-- commitment adopts only after both validations succeed, so a
+-- rejected candidate leaves the retained pair, capture, feedback,
+-- and image generation intact.
 function SafariAreaCustomizerScreenState:_publish()
   local measurement = self._measureDisplay()
   local status = self:status()
@@ -282,6 +231,14 @@ function SafariAreaCustomizerScreenState:_publish()
     adoptMenu()
   else
     adopt()
+  end
+  if self._pendingCommitment ~= nil then
+    local commitment = assert(self._pendingCommitment, "a pending commitment resolves before adoption")
+    local failure = commitment:commit()
+    self._pendingCommitment = nil
+    if failure ~= nil then
+      error(failure, 0)
+    end
   end
   self._resolved = true
   return candidate
@@ -308,6 +265,7 @@ function SafariAreaCustomizerScreenState:_stepPreparing()
       return
     end
     self._assets = assets
+    self._pendingCommitment = outcome.commitment
     if outcome.retirementError ~= nil then
       self:_failWith(outcome.retirementError)
       return
@@ -318,86 +276,96 @@ function SafariAreaCustomizerScreenState:_stepPreparing()
   end
 end
 
--- Keeps the presentation-mirror prompt aligned with the controller's
--- confirmation stage: opened on entry with the controller's cursor,
--- fed the same semantic edges, and disposed on exit. The controller
--- stays authoritative; the mirror only draws.
-function SafariAreaCustomizerScreenState:_syncPrompt(mapped)
-  if self._promptShape == nil then
-    return
-  end
-  local view = self._view
-  if view.stage == "confirmArea" then
-    if self._prompt == nil then
-      local prompt = YesNoPromptController.new(self._promptShape, nil)
-      prompt:open({
-        x = 160,
-        y = 56,
-        shape = "compact",
-        initialSelection = view.confirmYes and "yes" or "no",
-      })
-      self._prompt = prompt
-    end
-    local forwarded = {}
-    for _, event in ipairs(mapped) do
-      if event.type == "confirm" or event.type == "cancel" or event.type == "navigate" then
-        forwarded[#forwarded + 1] = event
-      elseif event.type == "touch" and event.phase == "down" then
-        forwarded[#forwarded + 1] = { type = "pointer_down", x = event.x, y = event.y, pointerId = event.pointerId }
-      end
-    end
-    if #forwarded > 0 then
-      self._prompt:updateFixed(forwarded)
-    end
-  elseif self._prompt ~= nil then
-    self._prompt:dispose()
-    self._prompt = nil
-  end
-end
-
 ---@param self SafariAreaCustomizerScreenState
 ---@param events table[]
 function SafariAreaCustomizerScreenState:_stepEditor(events)
   local status = self:status()
   local mapped = self._session:mapInput(events, status)
-  local promptEvents = {}
+  -- This tick's direct events only: activations execute during the
+  -- pointer calls below and land in _pending for the one controller
+  -- step at the end of this tick. Nothing survives into a later
+  -- tick or stage; input arriving during a source animation is
+  -- rejected with the batch (the controller drops it), never
+  -- replayed as a future relative walk. The confirmation prompt is
+  -- drawn from the controller view by the renderer, so no mirror
+  -- prompt state lives here.
+  self._pending = {}
+  local pending = self._pending
+  -- One semantic action per tick under the published plan: once a
+  -- touch activation or a physical edge has acted, later edges in
+  -- this batch (admitted under the same, now-superseded plan) are
+  -- dropped instead of crossing the stage change the first action
+  -- causes. Pointer lifecycle edges still forward so capture state
+  -- stays coherent; they simply execute nothing new.
+  local acted = false
+  -- Modality flips only on batches the controller will actually
+  -- step: during animations and the menu latch the native handlers
+  -- never evaluate the level-based switch, so a tap-and-release
+  -- there flips nothing.
+  local willStep = self._controller:view().animating == false and not self._interaction:inputGated()
+  local stage = self._view.stage
   for _, event in ipairs(mapped) do
     if event.type == "pointer_cancel" then
       self._interaction:pointerCancel(event.pointerId)
     elseif event.type == "touch" then
+      if willStep and type(self._controller.noteInputMode) == "function" then
+        self._controller:noteInputMode("touch")
+      end
       local pointerType = event.phase == "down" and "down"
         or event.phase == "move" and "move"
         or event.phase == "up" and "up"
         or "cancel"
-      self._interaction:pointer({
-        type = pointerType,
-        pointerId = event.pointerId,
-        x = event.x,
-        y = event.y,
-      })
-      promptEvents[#promptEvents + 1] = event
+      if not (acted and pointerType == "down") then
+        local before = #pending
+        self._interaction:pointer({
+          type = pointerType,
+          pointerId = event.pointerId,
+          x = event.x,
+          y = event.y,
+        })
+        if #pending > before then
+          acted = true
+        end
+      end
     elseif event.type == "confirm" or event.type == "cancel" or event.type == "navigate" or event.type == "button" then
-      self._queue[#self._queue + 1] = event
-      promptEvents[#promptEvents + 1] = event
+      -- Held-direction repeats never reach the controller: the
+      -- native handlers read fresh key edges only.
+      if event.type == "navigate" and event["repeat"] == true then
+        -- dropped
+      elseif not acted and not self._interaction:inputGated() then
+        if willStep and type(self._controller.noteInputMode) == "function" then
+          self._controller:noteInputMode("buttons")
+        end
+        pending[#pending + 1] = event
+        -- Diagonal edges land both axes in the slot and move
+        -- stages, whose native handlers apply horizontal then
+        -- vertical in the same frame; other stages keep the
+        -- one-action-per-tick rule.
+        if not (event.type == "navigate" and (stage == "selectSlot" or stage == "moveArea")) then
+          acted = true
+        end
+      end
     end
   end
-  self:_syncPrompt(promptEvents)
-  -- One queued semantic edge per tick: native walks fed through the
-  -- same gate as buttons, so an animation starting mid-walk holds the
-  -- remaining steps instead of swallowing them.
   local controller = self._controller
-  if #self._queue > 0 and controller:view().animating == false then
-    controller:updateFixed({ table.remove(self._queue, 1) })
+  if #pending > 0 and controller:view().animating == false then
+    controller:updateFixed(pending)
   else
     controller:updateFixed({})
   end
+  self._pending = {}
   if self._entryTick < 7 then
     self._entryTick = self._entryTick + 1
   end
   self._view = controller:view()
   if self._view.exiting == true and self._published == nil then
-    self._phase = "done"
-    self._published = controller:takeResult()
+    -- The native fade-out dwells six steps with the sprites drawn
+    -- before the terminal result publishes.
+    self._exitTick = (self._exitTick or 0) + 1
+    if self._exitTick >= 6 then
+      self._phase = "done"
+      self._published = controller:takeResult()
+    end
   end
 end
 
@@ -442,8 +410,10 @@ function SafariAreaCustomizerScreenState:status()
   end
   local preparing = self._phase == "preparing"
   local brightness = nil
-  if self._phase == "editor" and self._entryTick < 7 then
-    brightness = fadeBrightness(16, 0, 5, self._entryTick)
+  if self._phase == "editor" and self._view.exiting == true then
+    brightness = fadeBrightness(0, 16, 6, self._exitTick or 0)
+  elseif self._phase == "editor" and self._entryTick < 7 then
+    brightness = fadeBrightness(16, 0, 6, self._entryTick)
   elseif self._phase == "done" then
     brightness = 16
   end
@@ -459,9 +429,6 @@ function SafariAreaCustomizerScreenState:status()
   end
   if self._preparationError ~= nil then
     status.preparationError = self._preparationError
-  end
-  if self._prompt ~= nil then
-    status.prompt = self._prompt:status()
   end
   return status
 end
@@ -490,10 +457,6 @@ function SafariAreaCustomizerScreenState:cancelPointerCapture()
   end
   self._session:cancelPointers()
   self._interaction:invalidate()
-  if self._prompt ~= nil then
-    self._prompt:dispose()
-    self._prompt = nil
-  end
 end
 
 -- Idempotent release of the per-open lifetime: the interaction, the
@@ -509,14 +472,11 @@ function SafariAreaCustomizerScreenState:dispose()
   self._disposed = true
   self._interaction:publish(nil)
   self._session:dispose()
-  if self._prompt ~= nil then
-    self._prompt:dispose()
-    self._prompt = nil
-  end
   self._controller:dispose()
   local failure = self:_releaseLease()
   self._published = nil
-  self._queue = {}
+  self._pending = {}
+  self._pendingCommitment = nil
   return failure
 end
 

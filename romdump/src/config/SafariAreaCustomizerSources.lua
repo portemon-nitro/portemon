@@ -25,12 +25,15 @@ SafariAreaCustomizerSources.archive = {
     subChar = 1,
     mainChar = 6,
     -- BG screens: 2 is the sub screen with objects unlocked, 3 without;
-    -- 7 is the main screen, 8 the page strip, 9 the select frame.
+    -- 4 is the second SUB layer (SUB_2); 7 is the main screen, 8 the
+    -- page strip, 9 the select frame, 10 the second MAIN layer (MAIN_2).
     subUnlockedScreen = 2,
     subLockedScreen = 3,
+    subAltScreen = 4,
     mainScreen = 7,
     pageScreen = 8,
     selectFrameScreen = 9,
+    mainAltScreen = 10,
     -- Unmanaged cursor sprite companions (templates 0/2/4/5).
     cursorPalette = 11,
     cursorChar = 12,
@@ -48,6 +51,16 @@ SafariAreaCustomizerSources.archive = {
 -- The twelve cursor/page-arrow animation sequences of the unmanaged
 -- sprite bank (MoveCursor anims 0..3, page-arrow anims 4..7).
 SafariAreaCustomizerSources.cursorSequences = { 0, 1, 2, 3, 4, 5, 6, 7 }
+
+-- The shared touchscreen list-menu graphics behind the slot menu
+-- (TouchscreenListMenuSpawner over data/sbox_gra): palette member 0
+-- bank 0 and the frame-tile character member 1, the same pair the
+-- Mailbox and Pokegear menus draw with.
+SafariAreaCustomizerSources.listMenu = {
+  archive = { alias = "sbox_gra" },
+  palette = 0,
+  char = 1,
+}
 
 SafariAreaCustomizerSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },

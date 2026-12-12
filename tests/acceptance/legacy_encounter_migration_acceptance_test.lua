@@ -170,6 +170,8 @@ function T.tests.legacy_custom_roamer_survives_migration_without_invented_native
     -- and the encounter bucket belong to the earlier release.
     local legacy = deepCopy(captured)
     legacy.schema = LEGACY_GAME_SCHEMA
+    legacy.safari = nil
+    legacy.pokeathlon = nil
     legacy.encounters = legacyEncounterBucket(captured.encounters.steps)
     -- The envelope predates the Hall of Fame history, the Day Care, and the
     -- Battle Point wallet, and its statistics keep the release's own shape.
@@ -186,6 +188,8 @@ function T.tests.legacy_custom_roamer_survives_migration_without_invented_native
     legacy.gameStats.eggsHatched = nil
     legacy.gameStats.battlePointsReceived = nil
     legacy.gameStats.battlePointsSpent = nil
+    legacy.gameStats.caughtTotal = nil
+    legacy.gameStats.wildFled = nil
     assert(
       love.filesystem.createDirectory(payloadDirectory(first)),
       "the acceptance save root holds its payload directory"
