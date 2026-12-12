@@ -250,6 +250,11 @@ function FieldMessageCompiler.requiredBankIds()
   set[730] = true
   set[731] = true
   set[738] = true
+  -- BufferSafariZoneObjectName reads object names from bank 430 by
+  -- native object identity (src/message_format.c), reached by
+  -- ScrCmd_BufferSafariZoneObjectName, so the bank carries no map
+  -- header or script association.
+  set[430] = true
   local out = {}
   for bankId in pairs(set) do
     out[#out + 1] = bankId

@@ -849,6 +849,48 @@ function T.easy_chat_selector_dispatches_the_global_job()
   Assert.isTrue(worker.lifecycle ~= "failed", "a malformed selector never kills the controller")
 end
 
+-- The selector-free safari decoration and object-model demands dispatch
+-- their registered global jobs with urgency alone; extras fail their
+-- own request without killing the controller.
+function T.safari_selector_dispatches_the_global_jobs()
+  local calls = {}
+  local session = { pumps = 0 }
+  function session.update()
+    session.pumps = session.pumps + 1
+  end
+  function session.requestJob(_, kind, key, urgency)
+    calls[#calls + 1] = { kind = kind, key = key, urgency = urgency }
+    return true, nil
+  end
+  function session.hasRunnablePlanning()
+    return false
+  end
+  function session.nextPlanningWakeDelay()
+    return nil
+  end
+  local worker, replies, queued = pushWorker(session, 7)
+  queued[#queued + 1] =
+    { op = "request", epoch = 7, requestId = 53, requestKind = "safari-decoration", urgency = "required" }
+  queued[#queued + 1] =
+    { op = "request", epoch = 7, requestId = 54, requestKind = "safari-object-models", urgency = "near" }
+  queued[#queued + 1] =
+    { op = "request", epoch = 7, requestId = 55, requestKind = "safari-decoration", urgency = "required", mapId = 3 }
+  worker:step()
+  worker:step()
+  worker:step()
+  Assert.equal(calls[1].kind, "safari-decoration", "the decoration job keeps its kind")
+  Assert.equal(calls[1].key, "global", "the decoration job keys the global job")
+  Assert.equal(calls[2].kind, "safari-object-models", "the object-model job keeps its kind")
+  Assert.equal(calls[2].key, "global", "the object-model job keys the global job")
+  Assert.equal(calls[2].urgency, "near", "the object-model job carries its urgency")
+  local results = packetsOf(replies, "request-result")
+  Assert.equal(#results, 3, "all three requests settle")
+  Assert.equal(results[1].state, "ready", "a ready decoration completes through its terminal event")
+  Assert.equal(results[2].state, "ready", "ready object models complete through their terminal event")
+  Assert.equal(results[3].state, "failed", "a selector-carrying demand fails its own request")
+  Assert.isTrue(worker.lifecycle ~= "failed", "a malformed selector never kills the controller")
+end
+
 function T.audio_bank_selector_dispatches_the_bank_job()
   local calls = {}
   local session = { pumps = 0 }

@@ -8,6 +8,7 @@
 local Assert = require("tests.support.Assert")
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local MonSources = require("romdump.src.config.MonSources")
+local SafariObjectCatalog = require("libs.assets.src.SafariObjectCatalog")
 local SafariZoneCompiler = require("romdump.src.digest.encounters.SafariZoneCompiler")
 
 local T = {}
@@ -110,16 +111,110 @@ function T.decode_area_rejects_truncated_and_compile_record_rejects_missing_memb
   Assert.equal(reader:u8(0), 2, "the fixture header itself carries the land bonus count")
 end
 
+-- The full object table: every native id carries its footprint, its
+-- encounter affinity, the independent native placement bit (only the
+-- fountain needs surf; the puddle and water hole place on land), and
+-- its semantic model identity, with gendered variants only where the
+-- source has them.
+function T.object_facts_carry_the_placement_bit_and_models_for_all_ids()
+  local objects = SafariZoneCompiler.objectData()
+  local expected = {
+    [0] = { 1, 1, 1, false },
+    [1] = { 1, 1, 1, false },
+    [2] = { 1, 1, 1, false },
+    [3] = { 2, 2, 2, false },
+    [4] = { 2, 2, 2, false },
+    [5] = { 2, 2, 2, false },
+    [6] = { 1, 1, 3, false },
+    [7] = { 2, 2, 3, false },
+    [8] = { 2, 2, 3, false },
+    [9] = { 2, 2, 4, false },
+    [10] = { 2, 2, 4, true },
+    [11] = { 2, 2, 4, false },
+    [12] = { 2, 1, 0, false },
+    [13] = { 1, 1, 0, false },
+    [14] = { 1, 1, 0, false },
+    [15] = { 2, 1, 0, false },
+    [16] = { 1, 2, 0, false },
+    [17] = { 1, 1, 0, false },
+    [18] = { 1, 1, 0, false },
+    [19] = { 1, 1, 0, false },
+    [20] = { 1, 1, 0, false },
+    [21] = { 1, 1, 0, false },
+    [22] = { 1, 1, 0, false },
+    [23] = { 1, 1, 0, false },
+  }
+  local modelKeys = {}
+  for objectId = 0, 23 do
+    local record = assert(objects[objectId], "object " .. objectId .. " compiles")
+    local want = expected[objectId]
+    Assert.deepEqual(
+      { record.width, record.height, record.objectType, record.placementRequiresSurf },
+      want,
+      "object " .. objectId .. " carries its source footprint, affinity and placement bit"
+    )
+    Assert.isTrue(
+      type(record.modelKey) == "string" and #record.modelKey > 0,
+      "object " .. objectId .. " names its semantic model"
+    )
+    Assert.isNil(modelKeys[record.modelKey], "object " .. objectId .. " never shares another object's model")
+    modelKeys[record.modelKey] = objectId
+  end
+  Assert.isNil(objects[24], "no object fact exists past the source table")
+  for _, objectId in ipairs({ 18, 19 }) do
+    local record = assert(objects[objectId])
+    Assert.isTrue(
+      type(record.femaleModelKey) == "string" and record.femaleModelKey ~= record.modelKey,
+      "gendered object " .. objectId .. " carries a distinct female model"
+    )
+    Assert.isNil(modelKeys[record.femaleModelKey], "the female variant never aliases another model")
+    modelKeys[record.femaleModelKey] = objectId
+  end
+  Assert.isNil(objects[0].femaleModelKey, "ungendered objects carry no female variant")
+end
+
+-- The four cumulative object groups and the ten trainer-digit orders
+-- are the source tables verbatim: digits 0-3 open on group 0, 4-6 on
+-- group 1, 7-8 on group 2, and 9 on group 3, each walking the ring.
+function T.object_groups_and_trainer_digit_orders_match_the_source_tables()
+  Assert.deepEqual(
+    SafariObjectCatalog.OBJECT_GROUPS,
+    {
+      { 0, 1, 2, 19, 20, 12 },
+      { 3, 4, 5, 13, 14, 17 },
+      { 6, 7, 8, 21, 22, 23 },
+      { 9, 10, 11, 15, 16, 18 },
+    },
+    "the four source object groups publish in source order"
+  )
+  Assert.deepEqual(
+    SafariObjectCatalog.TRAINER_OBJECT_GROUPS,
+    {
+      [0] = { 0, 1, 2, 3 },
+      [1] = { 0, 1, 2, 3 },
+      [2] = { 0, 1, 2, 3 },
+      [3] = { 0, 1, 2, 3 },
+      [4] = { 1, 2, 3, 0 },
+      [5] = { 1, 2, 3, 0 },
+      [6] = { 1, 2, 3, 0 },
+      [7] = { 2, 3, 0, 1 },
+      [8] = { 2, 3, 0, 1 },
+      [9] = { 3, 0, 1, 2 },
+    },
+    "each trainer digit walks the groups in its source order"
+  )
+end
+
 function T.object_facts_carry_footprints_types_and_water()
   local objects = SafariZoneCompiler.objectData()
   Assert.deepEqual(
-    objects[10],
-    { width = 2, height = 2, objectType = 4, onWater = true },
-    "the fountain is a two-by-two water object"
+    { objects[10].width, objects[10].height, objects[10].objectType, objects[10].placementRequiresSurf },
+    { 2, 2, 4, true },
+    "the fountain is a two-by-two water object needing surf placement"
   )
   Assert.deepEqual(
-    objects[12],
-    { width = 2, height = 1, objectType = 0, onWater = false },
+    { objects[12].width, objects[12].height, objects[12].objectType, objects[12].placementRequiresSurf },
+    { 2, 1, 0, false },
     "the bench is a two-by-one neutral object"
   )
   Assert.equal(objects[3].objectType, 2, "the tree feeds the forest object level")

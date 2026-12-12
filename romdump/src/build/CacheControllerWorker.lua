@@ -101,6 +101,8 @@ local VALID_KINDS = {
   pokedex = true,
   ["easy-chat"] = true,
   ["safari-area-customizer"] = true,
+  ["safari-decoration"] = true,
+  ["safari-object-models"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -522,6 +524,15 @@ local function checkSafariAreaCustomizer(params)
 end
 
 ---@param params table<string, unknown>
+---@param kind string
+---@return string? selector error
+local function checkSafariSelectorFree(params, kind)
+  -- The selector-free safari demands carry no job, source, page, or
+  -- map identity: urgency alone rides the registered global job.
+  return rejectExtraSelectors(params, kind, NO_SELECTORS_12)
+end
+
+---@param params table<string, unknown>
 ---@return string? selector error
 local function checkPokedex(params)
   -- The selector-free pokedex demand carries no job, source, page, or
@@ -674,6 +685,8 @@ local SELECTOR_CHECKS = {
   pokedex = checkPokedex,
   ["easy-chat"] = checkEasyChat,
   ["safari-area-customizer"] = checkSafariAreaCustomizer,
+  ["safari-decoration"] = checkSafariSelectorFree,
+  ["safari-object-models"] = checkSafariSelectorFree,
   ["battle-effect"] = checkBattleEffect,
   ["battle-presentation"] = checkBattlePresentation,
   ["battle-trainer-picture"] = checkBattleTrainerPicture,
@@ -726,6 +739,10 @@ function Worker:_invoke(params)
     return session:requestJob("easy-chat", "global", urgency)
   elseif kind == "safari-area-customizer" then
     return session:requestJob("safari-area-customizer", "global", urgency)
+  elseif kind == "safari-decoration" then
+    return session:requestJob("safari-decoration", "global", urgency)
+  elseif kind == "safari-object-models" then
+    return session:requestJob("safari-object-models", "global", urgency)
   elseif kind == "battle-scene" then
     return session:requestJob("battle-scene", params.sceneKey, urgency)
   elseif kind == "battle-effect" then

@@ -10,6 +10,7 @@
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local SafariPlacement = require("libs.hgss.src.field.SafariPlacement")
 
 ---@class SafariScriptHost
 ---@field private _runtime table<string, unknown> borrowed live field runtime
@@ -195,12 +196,47 @@ function SafariScriptHost:_surfaceY(globalX, globalZ, referenceY)
   return best
 end
 
+-- The BDHC height fact in native record units: the sampled surface
+-- height quantized to the whole unit the source height grid carries.
+---@param surfaceY number?
+---@return integer?
+local function bdhcHeight(surfaceY)
+  if surfaceY == nil then
+    return nil
+  end
+  return math.floor(surfaceY + 0.5)
+end
+
+-- Behavior and blocked state of one global cell through the live
+-- collision owner, exactly as movement reads them.
+---@param runtime table<string, unknown>
+---@param map table<string, unknown>
+---@param globalX integer
+---@param globalZ integer
+---@return integer? behavior, boolean blocked
+local function cellFacts(runtime, map, globalX, globalZ)
+  local behavior = runtime:arrivalBehavior(map, { fieldX = globalX, fieldZ = globalZ })
+  if behavior == nil then
+    return nil, true
+  end
+  local blocked = true
+  local collision = map.collision
+  if type(collision) == "table" and type(collision.containsLocal) == "function" then
+    local ok, localX, localZ = pcall(FieldCoordinates.fieldToLocal, map, globalX, globalZ)
+    if ok and collision:containsLocal(localX, localZ) then
+      blocked = collision:isBlockedLocal(localX, localZ) == true
+    end
+  end
+  return behavior, blocked
+end
+
 -- Facing-cell placement facts read from the live collision and
 -- terrain owners: map identity, system state, surface equality with
--- the standing cell, and (for a named object) footprint fit over the
--- collision grid. Absent terrain leaves elevationMatches false, so
+-- the standing cell, the standing height, the remaining capacity of
+-- the standing area, and the four native spot resolutions from the
+-- standing cell. Absent terrain leaves elevationMatches false, so
 -- placement refuses rather than guessing.
----@param objectId integer? object whose footprint fit is asked
+---@param objectId integer? object whose footprint fit is asked (spot verdict for its size class)
 ---@return table<string, unknown> placement facts for the facing cell
 function SafariScriptHost:placementFacts(objectId)
   local runtime = self._runtime
@@ -212,6 +248,32 @@ function SafariScriptHost:placementFacts(objectId)
   local surfing = type(runtime._isSurfing) == "function" and runtime:_isSurfing() or false
   local standingY = self:_surfaceY(player.fieldX, player.fieldZ, player.worldY)
   local facingY = self:_surfaceY(facingX, facingZ, standingY)
+  local height = bdhcHeight(standingY)
+  local standingAreaIndex = zone:areaIndexAt(player.fieldX, player.fieldZ)
+  local standingObjects = zone:personalSet().areas[standingAreaIndex + 1].objects
+  local host = self
+  local function canPlaceCell(globalX, globalZ)
+    local behavior, blocked = cellFacts(runtime, map, globalX, globalZ)
+    if behavior == nil then
+      return false
+    end
+    if surfing then
+      return SafariPlacement.canPlaceOnWater(behavior, blocked)
+    end
+    return SafariPlacement.canPlaceOnLand(behavior, blocked)
+  end
+  local function heightAtCell(globalX, globalZ)
+    return bdhcHeight(host:_surfaceY(globalX, globalZ, standingY))
+  end
+  local spots = SafariPlacement.spots({
+    x = player.fieldX,
+    z = player.fieldZ,
+    direction = player.facing,
+    height = height,
+    onWater = surfing,
+    canPlace = canPlaceCell,
+    heightAt = heightAtCell,
+  })
   local facts = {
     areaIndex = areaIndex,
     x = x,
@@ -219,6 +281,11 @@ function SafariScriptHost:placementFacts(objectId)
     terrain = facingBehavior ~= nil and MetatileBehavior.isSurfableWater(facingBehavior) and "water" or "land",
     surfing = surfing,
     elevationMatches = standingY ~= nil and facingY ~= nil and standingY == facingY,
+    height = height,
+    standingAreaIndex = standingAreaIndex,
+    capacityLeft = 30 - #standingObjects,
+    spots = spots,
+    facingInside = facingX >= AREA_MIN and facingX < AREA_MIN + 96 and facingZ >= AREA_MIN and facingZ < AREA_MIN + 64,
     onSafariMap = map.mapId == SAFARI_ENTRANCE_EXTERIOR_MAP_ID,
     -- The native placement gate reads FLAG_SYS_SAFARI beside the live
     -- visit (FieldSystem_CanPlaceSafariObject): the system flag is
@@ -228,44 +295,69 @@ function SafariScriptHost:placementFacts(objectId)
     trainerId = runtime.playerData.profile.trainerId,
   }
   if objectId ~= nil then
-    facts.fits = self:_footprintFits(objectId, facingX, facingZ)
+    local config = zone:objectConfig(objectId)
+    facts.fits = spots[SafariPlacement.sizeClass(config.width, config.height)].valid == true
   end
   return facts
 end
 
--- Footprint fit over the live collision grid: every footprint cell
--- must be unblocked and match the object's land/water kind.
----@param objectId integer
----@param facingX integer
----@param facingZ integer
----@return boolean
-function SafariScriptHost:_footprintFits(objectId, facingX, facingZ)
-  local zone = self:_zone()
-  local config = zone:objectConfig(objectId)
-  local map = self:_map()
-  local collision = map.collision
-  if type(collision) ~= "table" then
-    return false
+-- ScrCmd_CheckSafariObjectPlacement: the native preflight code over
+-- the standing area's capacity, the surfing water unlock for this
+-- trainer digit, and the two-by-two spot.
+---@return integer preflight code 0..3
+function SafariScriptHost:checkObjectPlacement()
+  local facts = self:placementFacts()
+  return SafariPlacement.checkPlacement({
+    objectCount = 30 - facts.capacityLeft,
+    surfing = facts.surfing == true,
+    trainerId = facts.trainerId,
+    unlockLevel = self:_zone():capture().unlockLevel,
+    spot2x2Valid = facts.spots[3].valid == true,
+  })
+end
+
+-- ScrCmd_BufferSafariZoneObjectName: the localized object name from
+-- message bank 430 (name at 14 + objectId), buffered by the caller.
+---@param slot integer text buffer slot the name lands in
+---@param objectId integer native object identity 0..23
+---@return string nameText the localized display name
+function SafariScriptHost:bufferObjectName(slot, objectId)
+  assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "object name buffers name their slot")
+  assert(
+    type(objectId) == "number" and objectId % 1 == 0 and objectId >= 0 and objectId <= 23,
+    "object name buffers name a source object"
+  )
+  local provider = assert(self._runtime.messageProvider, "object names read the localized message provider")
+  -- The bank is borrowed only for this read: acquire, extract the
+  -- display text, and release exactly once so no bank lease outlives
+  -- the command.
+  local acquired, acquireErr = provider:acquireBank(430)
+  assert(acquired ~= nil, "the object name bank acquires: " .. tostring(acquireErr))
+  local template, templateErr = provider:get(430, 14 + objectId)
+  provider:releaseBank(430)
+  template = assert(template, "the object name message publishes: " .. tostring(templateErr))
+  return assert(template.text, "the object name message carries display text")
+end
+
+-- Field admission facts for the interaction resolver: placement
+-- needs the full native gate (safari map, system flag beside a live
+-- personal visit, an object unlock, the faced cell inside the areas
+-- at the standing height); removal needs the system flag on the
+-- safari map inside the areas. Unreadable facts refuse both.
+---@return { placeEligible: boolean, removeEligible: boolean }
+function SafariScriptHost:interactionEligibility()
+  local ok, facts = pcall(function()
+    return self:placementFacts()
+  end)
+  if not ok or type(facts) ~= "table" then
+    return { placeEligible = false, removeEligible = false }
   end
-  local onWater = config.onWater == true
-  for right = 0, config.width - 1 do
-    for back = 0, config.height - 1 do
-      local globalX = facingX + right
-      local globalZ = facingZ - back
-      if collision:isBlockedGlobal(globalX, globalZ) then
-        return false
-      end
-      local behavior = self._runtime:arrivalBehavior(map, { fieldX = globalX, fieldZ = globalZ })
-      local water = behavior ~= nil and MetatileBehavior.isSurfableWater(behavior)
-      if onWater and not water then
-        return false
-      end
-      if not onWater and water then
-        return false
-      end
-    end
-  end
-  return true
+  local inside = facts.facingInside == true and facts.onSafariMap == true
+  local unlocked = self:_zone():capture().unlockLevel > 0
+  return {
+    placeEligible = inside and facts.systemActive == true and unlocked and facts.elevationMatches == true,
+    removeEligible = inside and facts.systemActive == true,
+  }
 end
 
 -- ScrCmd_GetFacingSafariObject: the object id and stored index of
@@ -279,11 +371,17 @@ function SafariScriptHost:facingObject()
 end
 
 -- ScrCmd_RemoveSafariObject: remove the stored record the facing
--- query indexed, under the same facing-cell admission as placement.
+-- query indexed through one candidate transaction: the zone
+-- candidate stages against the live coverage, then record and
+-- projection publish together under the script's cover.
 ---@param objectIndex integer zero-based stored index in the facing area
 function SafariScriptHost:removeFacingObject(objectIndex)
   local facts = self:placementFacts()
-  self:_zone():remove(facts.areaIndex, objectIndex, facts)
+  local candidate = self:_zone():prepareRemoval(facts, objectIndex)
+  local apply =
+    assert(self._runtime.applySafariObjectCandidate, "safari removal stages through the field runtime candidate seam")
+  apply(self._runtime, candidate)
+  candidate:publish()
 end
 
 return SafariScriptHost

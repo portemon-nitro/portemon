@@ -4669,6 +4669,8 @@ end
 ---@field facingObject fun(self: ScriptSafariService): (integer, integer)
 ---@field removeFacingObject fun(self: ScriptSafariService, objectIndex: integer)
 ---@field isLinked fun(self: ScriptSafariService): boolean
+---@field checkObjectPlacement fun(self: ScriptSafariService): integer
+---@field bufferObjectName fun(self: ScriptSafariService, slot: integer, objectId: integer): string?
 
 ---@class ScriptBankService
 ---@field savingsBox table<string, unknown>
@@ -4730,6 +4732,30 @@ do
     requireForeground(run, node.op)
     requireService(run, "safariAreaCustomizerScriptHost")
     return blockOnTask(run, "safari_area_customizer", { node = node })
+  end
+  -- The arrangement launch blocks on its script-owned task; the task
+  -- publishes the placement (or nothing on cancel) and the scheduler
+  -- writes the object identity to the result variable.
+  function HANDLERS.safari_decoration(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "safariDecorationScriptHost")
+    return blockOnTask(run, "safari_decoration", { node = node }, node.result)
+  end
+  function HANDLERS.safari_placement_check(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local code = safari:checkObjectPlacement()
+    semanticsFor(run).writeRef(node.result, code, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.safari_object_name_buffer(node, run)
+    local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
+    local semantics = semanticsFor(run)
+    local objectId = semantics.evaluateValue(node.objectId, run)
+    local text = safari:bufferObjectName(node.buffer, objectId)
+    if type(text) == "string" then
+      run.instance.textArgs[node.buffer] = { text = "literal_text", value = text }
+    end
+    return Runtime.OUTCOME_CONTINUE
   end
   function HANDLERS.safari_igt_update(_, run)
     local safari = requireService(run, "safari") --[[@as ScriptSafariService]]

@@ -369,4 +369,83 @@ function T.area_customizer_launch_is_a_supported_blocking_task()
   Assert.equal(lowered.items[2].op, "stop", "the customizer launch is followed by the restored field script")
 end
 
+function T.decoration_launch_is_a_supported_blocking_task()
+  local entry = assert(ScriptCommands.byOpcode[717])
+  Assert.deepEqual(entry.widths, { 2 }, "opcode 717 consumes its result variable pointer")
+  Assert.equal(entry.feature, "safari", "opcode 717 belongs to the safari feature")
+  Assert.equal(entry.disposition, "supported", "opcode 717 has a closed semantic lowering")
+  Assert.equal(
+    entry.classification,
+    "yield_to_task",
+    "opcode 717 blocks the foreground script on the arrangement application"
+  )
+  local _, _, lowered = lower({
+    command(717, { 0x8011 }),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  Assert.equal(lowered.items[1].op, "safari_decoration", "717 lowers to the decoration task node")
+  Assert.deepEqual(
+    lowered.items[1].result,
+    { value = "var", id = 0x8011 },
+    "717 writes the placed object identity to its result variable"
+  )
+end
+
+function T.object_name_buffer_and_placement_check_lower_and_execute()
+  local nameEntry = assert(ScriptCommands.byOpcode[718])
+  Assert.deepEqual(nameEntry.widths, { 1, 2 }, "opcode 718 consumes its buffer slot byte and value pointer")
+  Assert.equal(nameEntry.feature, "safari", "opcode 718 belongs to the safari feature")
+  Assert.equal(nameEntry.disposition, "supported", "opcode 718 has a closed semantic lowering")
+  Assert.equal(nameEntry.classification, "continue_same_tick", "opcode 718 buffers in the same tick")
+  local checkEntry = assert(ScriptCommands.byOpcode[721])
+  Assert.deepEqual(checkEntry.widths, { 2 }, "opcode 721 consumes its result variable pointer")
+  Assert.equal(checkEntry.feature, "safari", "opcode 721 belongs to the safari feature")
+  Assert.equal(checkEntry.disposition, "supported", "opcode 721 has a closed semantic lowering")
+  Assert.equal(checkEntry.classification, "continue_same_tick", "opcode 721 answers in the same tick")
+
+  local script, member, lowered = lower({
+    command(721, { 0x8011 }),
+    command(718, { 0, 0x8012 }),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  local items = lowered.items
+  Assert.deepEqual(
+    { items[1].op, items[1].result },
+    { "safari_placement_check", { value = "var", id = 0x8011 } },
+    "721 lowers to the placement preflight node"
+  )
+  Assert.deepEqual(
+    { items[2].op, items[2].buffer, items[2].objectId },
+    { "safari_object_name_buffer", 0, { value = "var", id = 0x8012 } },
+    "718 lowers to the object-name buffer node reading its variable value"
+  )
+  local report = Verifier.verifyScript(items, script, member, lowered.omissions)
+  Assert.isTrue(report.ok, "the verifier accepts the 718 and 721 operands")
+
+  local calls = {}
+  local service = {
+    checkObjectPlacement = function(_)
+      calls[#calls + 1] = { "checkObjectPlacement" }
+      return 2
+    end,
+    bufferObjectName = function(_, slot, objectId)
+      calls[#calls + 1] = { "bufferObjectName", slot, objectId }
+    end,
+  }
+  local vars = { [0x8012] = 12 }
+  local run = {
+    instance = { scriptId = "field.safari-decoration", locals = {}, textArgs = {} },
+    services = { safari = service, world = worldWith(vars) },
+    semantics = RuntimeValues,
+  }
+  Assert.equal(Runtime.executeNode(items[1], run), Runtime.OUTCOME_CONTINUE, "721 continues in the same tick")
+  Assert.equal(vars[0x8011], 2, "721 writes the preflight code to its result variable")
+  Assert.equal(Runtime.executeNode(items[2], run), Runtime.OUTCOME_CONTINUE, "718 continues in the same tick")
+  Assert.deepEqual(
+    calls[2],
+    { "bufferObjectName", 0, 12 },
+    "718 buffers the name of the object its variable values"
+  )
+end
+
 return { tests = T }

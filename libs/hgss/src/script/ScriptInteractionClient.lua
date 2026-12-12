@@ -28,6 +28,8 @@ local STANDARD_INTERACTION_SCRIPTS = {
   ["common.field_surf"] = true,
   ["common.field_waterfall"] = true,
   ["common.field_whirlpool"] = true,
+  ["common.safari_place_object"] = true,
+  ["common.safari_remove_object"] = true,
 }
 
 -- The dynamic follower keeps raw script id zero on its synthetic actor event

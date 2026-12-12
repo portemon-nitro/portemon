@@ -45,9 +45,9 @@ end
 
 local function objectData()
   return {
-    [0] = { width = 1, height = 1, objectType = 1, onWater = false },
-    [3] = { width = 2, height = 2, objectType = 2, onWater = false },
-    [7] = { width = 2, height = 2, objectType = 3, onWater = false },
+    [0] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go01" },
+    [3] = { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to01" },
+    [7] = { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro02" },
   }
 end
 

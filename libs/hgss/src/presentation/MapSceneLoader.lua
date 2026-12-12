@@ -102,6 +102,8 @@ local WAIT = {}
 ---@field timeBand string?
 ---@field acquireSource (fun(reference: unknown): table<string, unknown>)?
 ---@field meshGroup table<string, unknown>? live physical-coverage mesh group forwarded to the pool; nil keeps isolated scene-owned meshes
+---@field extraModelDescriptors table<string, table<string, unknown>>? runtime model descriptors keyed by model key (saved-object props), realized at build so live lane replacement never waits on the preparation queue
+---@field safariProps { modelKey: string, transform: number[] }[]? initial saved-object placements for the runtime prop lane
 
 ---@class MapSceneLoader.BuildTask
 ---@field state "active"|"ready"|"transferred"|"released"|"failed"
@@ -510,7 +512,9 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local function descriptorFor(modelKey)
     local cached = descriptorCache[modelKey]
     if not cached then
-      local desc = assert(cacheFs:loadLua(MapAssetCache.modelPath(modelKey)), "missing model " .. modelKey)
+      local extra = opts.extraModelDescriptors
+      local desc = extra and extra[modelKey]
+        or assert(cacheFs:loadLua(MapAssetCache.modelPath(modelKey)), "missing model " .. modelKey)
       ---@cast desc MapSceneLoader.ModelDescriptor
       checkpoint()
       local mats = materialsById(desc.materials, acquireImage, checkpoint)
@@ -794,6 +798,138 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     end
   end
 
+  -- ---- saved-object (runtime) prop lane ----
+  --
+  -- Placed-object props are runtime-owned placements over the same
+  -- compiled model descriptors the preview uses. Every model the
+  -- lane may ever instance is realized at build (enrollment below),
+  -- so replacing the lane after load only assembles instances and
+  -- draw records from held pool resources -- never a worker wait or
+  -- a GPU upload on a field tick. Static placements ride the lane
+  -- as baked draw items; dynamic placements own one ModelInstance
+  -- each, advanced and re-evaluated by updateAnimated like the
+  -- building instances. The combined list publishes into
+  -- runtime.safariPropDraws in place, and coverage consumes it as a
+  -- dynamic lane, so placement and removal reconcile by membership
+  -- on the next tick (and immediately, under cover, when the
+  -- coverage refreshes).
+  local safariInstances = {}
+  local safariInstanceKeys = {}
+  local safariStaticItems = {}
+  local safariLaneDraws = {}
+  local safariResourceCache = {}
+  local safariLaneSignature = nil
+
+  local function refreshSafariLane()
+    local count = 0
+    for _, item in ipairs(safariStaticItems) do
+      count = count + 1
+      safariLaneDraws[count] = item
+    end
+    for index, instance in ipairs(safariInstances) do
+      instance:evaluatePose()
+      local modelKey = safariInstanceKeys[index]
+      for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
+        if item.modelKey ~= modelKey then
+          item.modelKey = modelKey
+        end
+        count = count + 1
+        safariLaneDraws[count] = item
+      end
+    end
+    for index = #safariLaneDraws, count + 1, -1 do
+      safariLaneDraws[index] = nil
+    end
+  end
+
+  -- The already-realized descriptor entry for one lane model. A miss
+  -- is a programming/data failure: enrollment realized every lane
+  -- model at build, so live replacement never acquires.
+  local function enrolledDescriptor(modelKey)
+    local entry = descriptorCache[modelKey]
+    assert(entry ~= nil, "safari prop model was not realized at scene build: " .. modelKey)
+    return entry
+  end
+
+  local function safariResourceFor(modelKey, entry)
+    local resource = safariResourceCache[modelKey]
+    if resource ~= nil then
+      return resource
+    end
+    local descriptor = entry.descriptor
+    if descriptor.kind == "nitro-dynamic" then
+      local definition = ModelDefinition.fromNitroDescriptor(descriptor, { key = modelKey })
+      local renderMeshesById = {}
+      for _, mesh in ipairs(definition.meshes) do
+        local meshEntry = assert(meshEntries[mesh.geometry], "safari prop geometry was not realized at scene build")
+        renderMeshesById[mesh.id] = meshEntry.mesh
+        mesh.center = meshEntry.center
+        mesh.sortBounds = meshEntry.bounds
+      end
+      resource = { definition = definition, renderMeshesById = renderMeshesById }
+    end
+    safariResourceCache[modelKey] = resource or false
+    return resource
+  end
+
+  -- Assembles one placement's lane records from held resources and
+  -- appends them to the candidate lists. Raises without touching
+  -- the published lane, so a failed replacement keeps the prior
+  -- generation whole.
+  local function buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+    local modelKey = assert(placement.modelKey, "safari prop placements name their model")
+    local transform = assert(placement.transform, "safari prop placements carry their transform")
+    local entry = enrolledDescriptor(modelKey)
+    local descriptor = entry.descriptor
+    if descriptor.kind == "static" then
+      for _, batch in ipairs(descriptor.batches) do
+        local item = drawItem(batch, entry.materials, transform, false)
+        item.modelKey = modelKey
+        nextStatic[#nextStatic + 1] = item
+      end
+    elseif descriptor.kind == "nitro-dynamic" then
+      local resource = assert(safariResourceFor(modelKey, entry), "safari prop model resource is missing")
+      local function resolveImage(key, materialId)
+        local wrap = assert(entry.wrapByMaterial[materialId], "missing wrap for safari prop texture " .. tostring(key))
+        return pool:heldImage(key, wrap.x, wrap.y)
+      end
+      local instance = ModelInstance.new(resource.definition, {
+        transform = transform,
+        resolveImage = resolveImage,
+      })
+      instance.renderMeshesById = resource.renderMeshesById
+      local bandPlan = TimeOfDayProps.plan(resource.definition)
+      instance.timeOfDayPlan = bandPlan
+      if bandPlan ~= nil then
+        local clip = bandPlan[timeBand]
+        if clip then
+          instance:play(clip.id, { loopMode = "loop" })
+        end
+      else
+        for _, clip in ipairs(resource.definition.animations) do
+          instance:play(clip.id, { loopMode = "loop" })
+        end
+      end
+      nextInstances[#nextInstances + 1] = instance
+      nextKeys[#nextKeys + 1] = modelKey
+    else
+      Errors.raise(
+        FieldErrors.MAP_SCENE_UNKNOWN_MODEL_KIND,
+        "safari prop descriptor " .. modelKey .. " has unknown kind " .. tostring(descriptor.kind),
+        { modelKey = modelKey, kind = descriptor.kind }
+      )
+    end
+  end
+
+  local function safariSignature(placements)
+    local parts = {}
+    for index, placement in ipairs(placements) do
+      local transform = placement.transform
+      parts[index] = placement.modelKey .. "@" .. table.concat(transform, ",")
+    end
+    return table.concat(parts, ";")
+  end
+
   -- Advance every animated instance by one fixed step, then refresh: the one
   -- authoritative animation-clock entry point of the scene. The terrain
   -- animator takes its one tick first (texture-swap step images and the
@@ -807,6 +943,10 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     for _, instance in ipairs(animatedInstances) do
       instance:updateFixed()
     end
+    for _, instance in ipairs(safariInstances) do
+      instance:updateFixed()
+    end
+    refreshSafariLane()
     refreshAnimatedItems(nil, terrainChanged)
   end
 
@@ -824,6 +964,11 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     local previous = runtime.timeBand
     runtime.timeBand = band
     for _, instance in ipairs(animatedInstances) do
+      if instance.timeOfDayPlan then
+        TimeOfDayProps.swap(instance, instance.timeOfDayPlan, previous, band)
+      end
+    end
+    for _, instance in ipairs(safariInstances) do
       if instance.timeOfDayPlan then
         TimeOfDayProps.swap(instance, instance.timeOfDayPlan, previous, band)
       end
@@ -880,6 +1025,9 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   runtime.runtimePropDraws = {}
   local runtimePropDrawsByOwner = {}
   runtime.runtimePropDrawsByOwner = runtimePropDrawsByOwner
+  runtime.safariPropDraws = safariLaneDraws
+  runtime.safariInstances = safariInstances
+  runtime.safariEnrolled = opts.extraModelDescriptors ~= nil
 
   local function refreshRuntimePropDraws()
     local draws = {}
@@ -954,6 +1102,42 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     runtime.membershipRevision = runtime.membershipRevision + 1
     runtime.renderRevision = runtime.renderRevision + 1
   end
+  -- Replaces the saved-object prop lane atomically: every new
+  -- instance and draw record assembles from build-realized pool
+  -- resources before the old lane is retired, so a failure keeps
+  -- the prior generation whole. An identical lane publishes no new
+  -- revision; an ordered change advances both scene revisions so
+  -- coverage reconciles membership under its existing cover.
+  function runtime:replaceSafariProps(placements)
+    assert(type(placements) == "table", "safari prop placements are required")
+    local signature = safariSignature(placements)
+    if signature == safariLaneSignature then
+      return
+    end
+    local nextInstances, nextKeys, nextStatic = {}, {}, {}
+    for _, placement in ipairs(placements) do
+      buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+    end
+    for index = #safariInstances, 1, -1 do
+      safariInstances[index] = nil
+      safariInstanceKeys[index] = nil
+    end
+    for index, instance in ipairs(nextInstances) do
+      safariInstances[index] = instance
+      safariInstanceKeys[index] = nextKeys[index]
+    end
+    for index = #safariStaticItems, 1, -1 do
+      safariStaticItems[index] = nil
+    end
+    for index, item in ipairs(nextStatic) do
+      safariStaticItems[index] = item
+    end
+    safariLaneSignature = signature
+    refreshSafariLane()
+    runtime.membershipRevision = runtime.membershipRevision + 1
+    runtime.renderRevision = runtime.renderRevision + 1
+  end
+
   -- Build the frame-0 animated items inside the load build: the scene
   -- is renderable immediately after load, and the animation clocks never
   -- advanced (the first tick's updateAnimated starts them). Frame zero is
@@ -977,6 +1161,21 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   runtime.fieldTimeSeconds = FieldLightProfile.DEFAULT_TIME_SECONDS
   runtime.timeBand = timeBand
   runtime.animatedInstances = animatedInstances
+  -- Saved-object models enroll whole at build: every extra
+  -- descriptor's meshes and materials realize inside this staged
+  -- build (sharing the coverage mesh group like buildings), so
+  -- live lane replacement only ever instances held resources.
+  -- The initial placements then publish through the same lane
+  -- replacement the coverage refresh uses after load.
+  if opts.extraModelDescriptors ~= nil then
+    for modelKey in pairs(opts.extraModelDescriptors) do
+      descriptorFor(modelKey)
+      checkpoint()
+    end
+  end
+  if opts.safariProps ~= nil and #opts.safariProps > 0 then
+    runtime:replaceSafariProps(opts.safariProps)
+  end
   runtime.updateAnimated = updateAnimated
   runtime.setTimeBand = setTimeBand
   -- The door lookup: a MapProps facade over this scene's placements and

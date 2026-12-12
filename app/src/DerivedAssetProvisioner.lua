@@ -203,6 +203,26 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Safari decoration presentation demand: the
+    -- arrangement lease requests presentation through this one
+    -- semantic method (dot call), never a job selector.
+    requestSafariDecoration = function(urgency)
+      local ready, failure = ask("safari-decoration", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
+    -- The single bounded Safari object-model demand: the decoration
+    -- closure's model selection requests through this one semantic
+    -- method (dot call), never a job selector.
+    requestSafariObjectModels = function(urgency)
+      local ready, failure = ask("safari-object-models", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestPokedex = function(urgency)
       local ready, failure = ask("pokedex", urgency)
       if ready then

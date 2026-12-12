@@ -1,0 +1,314 @@
+-- The native Safari object arrangement policy: the six-per-page
+-- two-column list with its back row, page turns at the row ends,
+-- placement-error precedence (full area, then land/water class, then
+-- space), the object confirmation, and the single terminal result
+-- (the chosen object, or the absent identity on cancel). Pure state
+-- over the resolved placement facts; the screen owns presentation
+-- and the script host owns the field transaction. No rendering, no
+-- field writes.
+
+---@class SafariDecorationController
+---@field private _objects table<string, unknown>[] unlocked entries ascending
+---@field private _slotsLeft integer objects the standing area still accepts
+---@field private _surfing boolean whether the player surfs
+---@field private _spots table<integer, { valid: boolean }> spot verdict per size class
+---@field private _page integer zero-based page
+---@field private _cell integer zero-based cell within the page, 0..5
+---@field private _backRow boolean cursor rests on the back row
+---@field private _stage string selectObject, confirmPlace, or message
+---@field private _error string? current refusal kind in the message stage
+---@field private _confirmYes boolean confirmation cursor
+---@field private _selectedObjectId integer? confirmed object identity
+---@field private _animTicks integer remaining settle ticks after an input
+---@field private _result table<string, unknown>? terminal result once taken
+---@field private _done boolean terminal result reached
+local SafariDecorationController = {}
+SafariDecorationController.__index = SafariDecorationController
+
+local OBJECTS_PER_PAGE = 6
+local BACK_ROW = 6
+local ABSENT = 255
+
+---@param opts { objects: table<string, unknown>[], slotsLeft: integer, surfing: boolean, spots: table<integer, { valid: boolean }>, cursorPos: integer? }
+---@return SafariDecorationController
+function SafariDecorationController.new(opts)
+  assert(type(opts) == "table", "the decoration controller requires its placement facts")
+  assert(type(opts.objects) == "table", "the decoration controller requires its object list")
+  assert(type(opts.slotsLeft) == "number", "the decoration controller requires its remaining capacity")
+  assert(type(opts.spots) == "table", "the decoration controller requires its spot verdicts")
+  local numPages = math.max(1, math.ceil(#opts.objects / OBJECTS_PER_PAGE))
+  local cursorPos = opts.cursorPos or 0
+  assert(
+    type(cursorPos) == "number" and cursorPos % 1 == 0 and cursorPos >= 0,
+    "the remembered cursor is a list position"
+  )
+  local page = math.floor(cursorPos / OBJECTS_PER_PAGE)
+  if page >= numPages then
+    page = 0
+  end
+  return setmetatable({
+    _objects = opts.objects,
+    _slotsLeft = opts.slotsLeft,
+    _surfing = opts.surfing == true,
+    _spots = opts.spots,
+    _page = page,
+    _cell = cursorPos % OBJECTS_PER_PAGE,
+    _backRow = false,
+    _stage = "selectObject",
+    _error = nil,
+    _confirmYes = true,
+    _selectedObjectId = nil,
+    _animTicks = 0,
+    _result = nil,
+    _done = false,
+  }, SafariDecorationController)
+end
+
+---@return integer numPages
+function SafariDecorationController:_numPages()
+  return math.max(1, math.ceil(#self._objects / OBJECTS_PER_PAGE))
+end
+
+---@return integer flatIndex zero-based selection index (page-local cell when on the back row)
+function SafariDecorationController:_flatIndex()
+  return self._page * OBJECTS_PER_PAGE + self._cell
+end
+
+---@return integer savedCursorPos the position remembered for the next open
+function SafariDecorationController:_savedCursorPos()
+  if self._backRow then
+    return math.min(self._page * OBJECTS_PER_PAGE + 5, math.max(0, #self._objects - 1))
+  end
+  return self:_flatIndex()
+end
+
+---@return table<string, unknown>? entry under the cursor, nil on empty cells and the back row
+function SafariDecorationController:_selectedEntry()
+  if self._backRow then
+    return nil
+  end
+  return self._objects[self:_flatIndex() + 1]
+end
+
+-- Publishes the terminal result (chosen object or the absent
+-- identity) once; the selection is remembered either way.
+---@param objectId integer
+function SafariDecorationController:_finish(objectId)
+  self._done = true
+  self._result = { objectId = objectId, cursorPos = self:_savedCursorPos() }
+end
+
+-- Chooses the object under the cursor: back row leaves, empty cells
+-- choose nothing, refusals follow the native precedence and wait as
+-- a message, a legal object opens its confirmation.
+function SafariDecorationController:_choose()
+  if self._backRow then
+    self:_finish(ABSENT)
+    return
+  end
+  local entry = self:_selectedEntry()
+  if entry == nil then
+    return
+  end
+  local errorKind = nil
+  if self._slotsLeft <= 0 then
+    errorKind = "areaFull"
+  elseif self._surfing ~= (entry.placementRequiresSurf == true) then
+    errorKind = self._surfing and "notByWater" or "notOnLand"
+  elseif self._spots[entry.sizeClass] == nil or self._spots[entry.sizeClass].valid ~= true then
+    errorKind = "noSpace"
+  end
+  if errorKind ~= nil then
+    self._error = errorKind
+    self._stage = "message"
+    return
+  end
+  self._selectedObjectId = entry.objectId
+  self._confirmYes = true
+  self._stage = "confirmPlace"
+end
+
+-- One list navigation edge (native cursor rules): horizontal moves
+-- turn pages at the row ends, vertical moves walk rows 0..3 with the
+-- back row as row three, wrapping at both ends.
+---@param direction string up, down, left, or right
+function SafariDecorationController:_navigateList(direction)
+  if direction == "left" or direction == "right" then
+    if self._backRow then
+      return
+    end
+    local column = self._cell % 2
+    if direction == "right" then
+      if column == 1 then
+        if self._page < self:_numPages() - 1 then
+          self._page = self._page + 1
+        end
+      else
+        self._cell = self._cell + 1
+      end
+    else
+      if column == 0 then
+        if self._page > 0 then
+          self._page = self._page - 1
+        end
+      else
+        self._cell = self._cell - 1
+      end
+    end
+    return
+  end
+  local row = self._backRow and 3 or math.floor(self._cell / 2)
+  local column = self._cell % 2
+  if direction == "down" then
+    row = (row + 1) % 4
+  elseif direction == "up" then
+    row = (row + 3) % 4
+  else
+    return
+  end
+  if row == 3 then
+    self._backRow = true
+  else
+    self._backRow = false
+    self._cell = row * 2 + column
+  end
+end
+
+-- One touch activation (native touch choices): cells move and choose
+-- at once, the back cell leaves, and the page cells turn pages when
+-- the neighbouring page exists.
+---@param hit integer 0..8
+function SafariDecorationController:_touch(hit)
+  if hit >= 0 and hit <= 5 then
+    self._backRow = false
+    self._cell = hit
+    self:_choose()
+  elseif hit == BACK_ROW then
+    self:_finish(ABSENT)
+  elseif hit == 7 then
+    if self._page > 0 then
+      self._page = self._page - 1
+    end
+  elseif hit == 8 then
+    if self._page < self:_numPages() - 1 then
+      self._page = self._page + 1
+    end
+  end
+end
+
+---@param event table<string, unknown>
+function SafariDecorationController:_handle(event)
+  if event.type == "navigate" then
+    if self._stage == "confirmPlace" then
+      if event.direction == "left" or event.direction == "up" then
+        self._confirmYes = true
+      elseif event.direction == "right" or event.direction == "down" then
+        self._confirmYes = false
+      end
+    elseif self._stage == "selectObject" then
+      self:_navigateList(event.direction)
+    end
+  elseif event.type == "confirm" then
+    if self._stage == "selectObject" then
+      self:_choose()
+    elseif self._stage == "message" then
+      self._error = nil
+      self._stage = "selectObject"
+    elseif self._stage == "confirmPlace" then
+      if self._confirmYes then
+        self:_finish(assert(self._selectedObjectId, "confirmations name their object"))
+      else
+        self._stage = "selectObject"
+        self._selectedObjectId = nil
+      end
+    end
+  elseif event.type == "cancel" then
+    if self._stage == "confirmPlace" then
+      self._stage = "selectObject"
+      self._selectedObjectId = nil
+    else
+      self:_finish(ABSENT)
+    end
+  elseif event.type == "touch" then
+    if self._stage == "selectObject" then
+      self:_touch(event.hit)
+    elseif self._stage == "message" then
+      self._error = nil
+      self._stage = "selectObject"
+    end
+  end
+end
+
+-- Steps the state machine once over one fixed tick's semantic
+-- events. Any handled input starts a short settle animation the
+-- caller waits out before the next edge lands.
+---@param events table<string, unknown>[]
+function SafariDecorationController:updateFixed(events)
+  assert(type(events) == "table", "decoration input must be an event list")
+  if self._done then
+    if #events == 0 and self._animTicks > 0 then
+      self._animTicks = self._animTicks - 1
+    end
+    return
+  end
+  if #events == 0 then
+    if self._animTicks > 0 then
+      self._animTicks = self._animTicks - 1
+    end
+    return
+  end
+  for _, event in ipairs(events) do
+    self:_handle(event)
+    if self._done then
+      break
+    end
+  end
+  -- A terminal finish settles immediately: the screen stops stepping
+  -- the controller once it exits, so no animation may outlive it.
+  self._animTicks = self._done and 0 or 2
+end
+
+-- The detached view the screen draws and interacts against.
+---@return table<string, unknown>
+function SafariDecorationController:view()
+  local entry = self:_selectedEntry()
+  local view = {
+    stage = self._stage,
+    page = self._page,
+    cursorPos = self._backRow and BACK_ROW or self._cell,
+    numPages = self:_numPages(),
+    numObjects = #self._objects,
+    selectedIndex = self:_flatIndex(),
+    slotsLeft = self._slotsLeft,
+    surfing = self._surfing,
+    error = self._stage == "message" and self._error or nil,
+    animating = self._animTicks > 0,
+    inputMode = "buttons",
+    savedCursorPos = self:_savedCursorPos(),
+    confirmYes = self._confirmYes,
+    exiting = self._done,
+  }
+  if entry ~= nil then
+    view.selectedObjectId = entry.objectId
+    view.previewModelKey = entry.modelKey
+    view.previewFemaleModelKey = entry.femaleModelKey
+  end
+  if self._stage == "confirmPlace" then
+    view.selectedObjectId = self._selectedObjectId
+  end
+  return view
+end
+
+-- The terminal result exactly once, or nil while the arrangement is
+-- still open.
+---@return table<string, unknown>? result { objectId, cursorPos }
+function SafariDecorationController:takeResult()
+  local result = self._result
+  self._result = nil
+  return result
+end
+
+-- Releases the controller lifetime; policy state owns no resources.
+function SafariDecorationController:dispose() end
+
+return SafariDecorationController

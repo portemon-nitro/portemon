@@ -573,6 +573,7 @@ end
 ---@field easyChatRandom table<string, unknown>? the labeled random stream behind trendy learning
 ---@field easyChatScriptHost table<string, unknown>? the script-owned word editor child host
 ---@field safariAreaCustomizerScriptHost table<string, unknown>? the script-owned area customizer child host
+---@field safariDecorationScriptHost table<string, unknown>? the script-owned decoration child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
 ---@field propAnimations table<string, unknown>|nil the map-scoped one-shot prop slot owner
 ---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1147,6 +1148,7 @@ function FieldScripts.new(opts)
       easyChatService = easyChatService,
       easyChatScriptHost = opts.easyChatScriptHost,
       safariAreaCustomizerScriptHost = opts.safariAreaCustomizerScriptHost,
+      safariDecorationScriptHost = opts.safariDecorationScriptHost,
       advanceAsync = advanceAsync,
     },
     taskRegistry = liveTaskRegistry,

@@ -5574,13 +5574,19 @@ return {
       widths = {},
     },
     [717] = {
+      classification = "yield_to_task",
       name = "ScrCmd_StartSafariDecoration",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [718] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BufferSafariZoneObjectName",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -5606,7 +5612,10 @@ return {
       },
     },
     [721] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CheckSafariObjectPlacement",
+      feature = "safari",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },

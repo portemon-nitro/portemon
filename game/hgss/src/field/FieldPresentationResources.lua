@@ -19,6 +19,7 @@ local SummaryRenderer = require("libs.hgss.src.ui.SummaryRenderer")
 local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
 local SafariAreaCustomizerPresentationResources =
   require("game.hgss.src.safari.SafariAreaCustomizerPresentationResources")
+local SafariDecorationPresentationResources = require("game.hgss.src.safari.SafariDecorationPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -71,6 +72,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias PokedexPreparationAcquire fun(options: table<string, unknown>): table<string, unknown>
 ---@alias EasyChatPreparationAcquire fun(): table<string, unknown>
 ---@alias SafariAreaCustomizerPreparationAcquire fun(): table<string, unknown>
+---@alias SafariDecorationPreparationAcquire fun(): table<string, unknown>
 
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
@@ -90,6 +92,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindEasyChatPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime editor preparation unbinding in presented composition
 ---@field bindSafariAreaCustomizerPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: SafariAreaCustomizerPreparationAcquire): integer runtime customizer preparation binding in presented composition
 ---@field unbindSafariAreaCustomizerPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime customizer preparation unbinding in presented composition
+---@field bindSafariDecorationPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: SafariDecorationPreparationAcquire): integer runtime decoration preparation binding in presented composition
+---@field unbindSafariDecorationPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime decoration preparation unbinding in presented composition
 ---@field bindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: fun(status: table<string, unknown>): boolean, string?): integer runtime Mail preparation binding in presented composition
 ---@field unbindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime Mail preparation unbinding in presented composition
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
@@ -161,9 +165,11 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field pokedexResources PokedexPresentationResources? the one lazily owned field pokedex preparation leaf
 ---@field _easyChatBinding integer? installed editor preparation binding identity
 ---@field _safariAreaCustomizerBinding integer? installed customizer preparation binding identity
+---@field _safariDecorationBinding integer? installed decoration preparation binding identity
 ---@field _mailBinding integer? installed Mail preparation binding identity
 ---@field easyChatResources EasyChatPresentationResources? the one lazily owned field editor preparation leaf
 ---@field safariAreaCustomizerResources SafariAreaCustomizerPresentationResources? the one lazily owned field customizer preparation leaf
+---@field safariDecorationResources SafariDecorationPresentationResources? the one lazily owned field decoration preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -524,6 +530,8 @@ local function buildPresenters(owner)
       owner:drawEasyChat(status)
     elseif inputKey == "safari-area-customizer" or inputKey == "safari-area-customizer-inactive" then
       owner:drawSafariAreaCustomizer(status)
+    elseif inputKey == "safari-decoration" or inputKey == "safari-decoration-inactive" then
+      owner:drawSafariDecoration(status)
     else
       error("the " .. applicationId .. " application cannot present plan " .. tostring(inputKey), 0)
     end
@@ -808,6 +816,13 @@ function FieldPresentationResources.new(runtime)
     )
     self._safariAreaCustomizerBinding = bindSafariAreaCustomizerPreparation(runtime, function()
       return self:safariAreaCustomizer():acquire()
+    end)
+    local bindSafariDecorationPreparation = assert(
+      runtime.bindSafariDecorationPreparation,
+      "presented decoration preparation requires the runtime preparation binding"
+    )
+    self._safariDecorationBinding = bindSafariDecorationPreparation(runtime, function()
+      return self:safariDecoration():acquire()
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3212,6 +3227,7 @@ function FieldPresentationResources:dispose()
   local pokedexBinding = self._pokedexBinding
   local easyChatBinding = self._easyChatBinding
   local safariAreaCustomizerBinding = self._safariAreaCustomizerBinding
+  local safariDecorationBinding = self._safariDecorationBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3220,6 +3236,7 @@ function FieldPresentationResources:dispose()
   self._pokedexBinding = nil
   self._easyChatBinding = nil
   self._safariAreaCustomizerBinding = nil
+  self._safariDecorationBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3258,6 +3275,13 @@ function FieldPresentationResources:dispose()
     )
     unbindSafariAreaCustomizer(presentationRuntime, safariAreaCustomizerBinding)
   end
+  if safariDecorationBinding ~= nil and presentationRuntime ~= nil then
+    local unbindSafariDecoration = assert(
+      presentationRuntime.unbindSafariDecorationPreparation,
+      "the installed decoration binding requires its runtime unbinding"
+    )
+    unbindSafariDecoration(presentationRuntime, safariDecorationBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3281,6 +3305,10 @@ function FieldPresentationResources:dispose()
   if self.safariAreaCustomizerResources then
     self.safariAreaCustomizerResources:release()
     self.safariAreaCustomizerResources = nil
+  end
+  if self.safariDecorationResources then
+    self.safariDecorationResources:release()
+    self.safariDecorationResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3582,6 +3610,33 @@ function FieldPresentationResources:safariAreaCustomizer()
   return created
 end
 
+-- The lazily owned decoration preparation leaf: one per-open lease
+-- over the generated decoration family, constructed against the
+-- presented runtime's cache and the shared image owner.
+---@return SafariDecorationPresentationResources
+function FieldPresentationResources:safariDecoration()
+  local owned = self.safariDecorationResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "decoration preparation borrows the presented runtime")
+  local created = SafariDecorationPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "decoration preparation borrows the shared image owner"),
+    modelImages = assert(self._imagePool, "decoration preview borrows the shared image owner"),
+    modelCacheFs = runtime.cacheFs,
+    derivedAssets = runtime.derivedAssets or {},
+    uiManifest = runtime.uiManifest,
+    text0 = assert(self.textRenderer, "decoration preparation borrows the Font0 renderer"),
+    text1 = assert(self.battleTextRenderers.narration, "decoration preparation borrows the Font1 renderer"),
+    text4 = assert(self.battleTextRenderers.menu, "decoration preparation borrows the Font4 renderer"),
+    window = assert(self.windowRenderer, "decoration preparation borrows the window renderer"),
+  })
+  self.safariDecorationResources = created
+  return created
+end
+
 -- The lazily owned hatch presentation leaf: one per-open lease over the
 -- generated hatch family, constructed against the presented runtime's cache
 -- and the shared image owner.
@@ -3698,6 +3753,35 @@ function FieldPresentationResources:drawSafariAreaCustomizer(status)
   if assets == nil then
     if status.preparationError ~= nil then
       error("safari area customizer preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    for _, pane in ipairs(plan.panes or {}) do
+      LogicalSurface.draw(hostGraphics, pane.placement, function()
+        hostGraphics.setColor(0, 0, 0, 1)
+        hostGraphics.rectangle("fill", 0, 0, 256, 192)
+        hostGraphics.setColor(1, 1, 1, 1)
+      end)
+    end
+    return
+  end
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    images = assets.images,
+  }, status, plan)
+end
+
+-- Draws the decoration child through its committed bundle: pending
+-- preparation draws black over the panes and the failed state
+-- surfaces its cause.
+---@param status table<string, unknown> committed decoration screen status
+function FieldPresentationResources:drawSafariDecoration(status)
+  assert(type(status) == "table", "the decoration application presents its status")
+  local plan = assert(status.presentation, "the decoration application presents its plan")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "decoration drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("safari decoration preparation failed: " .. tostring(status.preparationError), 0)
     end
     for _, pane in ipairs(plan.panes or {}) do
       LogicalSurface.draw(hostGraphics, pane.placement, function()

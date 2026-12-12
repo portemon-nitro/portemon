@@ -699,4 +699,72 @@ function T.cross_map_object_keeps_priority_and_forwards_stable_surface_identity(
   Assert.equal(intent.scriptId, 23)
 end
 
+-- Safari metatile branches: eligible land and surf-water tiles offer
+-- the arrangement script after the ordinary metatile chain, other
+-- ground offers nothing, ineligible visits offer nothing, and a
+-- placed-object tile offers removal after the whole chain.
+function T.safari_placeable_land_resolves_the_arrangement_script()
+  local eligible = { safari = { placeEligible = true, removeEligible = true } }
+  Assert.equal(metatileScript(0, eligible), "common.safari_place_object", "behavior-zero land offers arrangement")
+  Assert.equal(metatileScript(33, eligible), "common.safari_place_object", "sand offers arrangement")
+  Assert.equal(metatileScript(164, eligible), "common.safari_place_object", "mud offers arrangement")
+  Assert.isNil(metatileScript(2, eligible), "tall grass is not arrangement ground")
+  Assert.isNil(metatileScript(0, {}), "without safari eligibility plain land resolves nothing")
+  Assert.isNil(
+    metatileScript(0, { safari = { placeEligible = false, removeEligible = true } }),
+    "a locked or inactive visit never offers arrangement"
+  )
+  local _, intent = metatileScript(0, eligible)
+  Assert.equal(intent.kind, "standard", "arrangement is a standard metatile script")
+end
+
+function T.safari_water_and_ordinary_precedence_are_preserved()
+  local eligible = { safari = { placeEligible = true, removeEligible = true } }
+  Assert.equal(
+    metatileScript(16, { surfing = true, safari = eligible.safari }),
+    "common.safari_place_object",
+    "surfing on open water offers arrangement"
+  )
+  Assert.equal(
+    metatileScript(19, { surfing = true, safari = eligible.safari }),
+    "common.field_waterfall",
+    "waterfall keeps precedence over arrangement while surfing"
+  )
+  Assert.equal(
+    metatileScript(16, { surfAllowed = true, safari = eligible.safari }),
+    "common.field_surf",
+    "surfing onto water keeps precedence on foot"
+  )
+  Assert.equal(metatileScript(6, eligible), "common.field_headbutt", "headbutt keeps precedence over arrangement")
+  Assert.isNil(
+    metatileScript(16, { surfing = true }),
+    "a surfing player outside an eligible visit gets no arrangement offer"
+  )
+end
+
+function T.safari_placed_object_tile_resolves_removal_after_the_chain()
+  Assert.equal(
+    metatileScript(35, { safari = { placeEligible = true, removeEligible = true } }),
+    "common.safari_remove_object",
+    "a placed-object tile offers removal in an eligible visit"
+  )
+  Assert.isNil(metatileScript(35, {}), "without removal eligibility the placed tile resolves nothing")
+  Assert.isNil(
+    metatileScript(35, { safari = { placeEligible = true, removeEligible = false } }),
+    "removal eligibility is its own gate beside placement"
+  )
+end
+
+function T.safari_offer_never_beats_an_actor_ahead()
+  local actors = {
+    ["4:13"] = {
+      surfaceId = 0,
+      actor = actor("map:61:object:1", 1, 100, 4, 13, 23),
+    },
+  }
+  local snapshot = baseSnapshot({ safari = { placeEligible = true, removeEligible = true } }, 0)
+  local intent = resolver(actors):resolve(snapshot)
+  Assert.equal(intent.kind, "object", "the actor ahead still wins over the safari tile")
+end
+
 return { tests = T }

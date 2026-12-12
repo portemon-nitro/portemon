@@ -1626,6 +1626,63 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateSafariDecoration(check)
+  local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
+  return SafariDecorationCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesSafariDecoration(key)
+  assert(key == "global", "safari-decoration family only has the global job")
+  return sortedJobs({
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+    { kind = "safari-object-models", key = "global" },
+  }),
+    true
+end
+
+local function executeSafariDecoration(artifact, context)
+  local SafariDecorationCompiler = require("romdump.src.digest.ui.SafariDecorationCompiler")
+  local SafariDecorationCacheWriter = require("romdump.src.digest.ui.SafariDecorationCacheWriter")
+  local romFs = assert(context.romFs, "safari-decoration jobs require a source reader")
+  local versionId = assert(context.versionId, "safari-decoration jobs require a version")
+  local bundle, bundleErr = SafariDecorationCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return SafariDecorationCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validateSafariObjectModels(check)
+  local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
+  return SafariObjectModelCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesSafariObjectModels(key)
+  assert(key == "global", "safari-object-models family only has the global job")
+  return sortedJobs({}), true
+end
+
+local function executeSafariObjectModels(artifact, context)
+  local SafariObjectModelCompiler = require("romdump.src.digest.encounters.SafariObjectModelCompiler")
+  local SafariObjectModelCacheWriter = require("romdump.src.digest.encounters.SafariObjectModelCacheWriter")
+  local romFs = assert(context.romFs, "safari-object-models jobs require a source reader")
+  local versionId = assert(context.versionId, "safari-object-models jobs require a version")
+  local bundle, bundleErr = SafariObjectModelCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return SafariObjectModelCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validatePokedexData(check)
   local PokedexCache = require("libs.assets.src.PokedexCache")
   return PokedexCache.isDataReady(check.cacheFs, check.marker)
@@ -2288,6 +2345,24 @@ DESCRIPTORS = {
     execute = executeSafariAreaCustomizer,
     validate = validateSafariAreaCustomizer,
   },
+  -- The Safari object-model closure: one compiled descriptor per
+  -- semantic model key, shared by the arrangement preview and the
+  -- field projection.
+  ["safari-object-models"] = {
+    size = "normal",
+    dependencies = dependenciesSafariObjectModels,
+    execute = executeSafariObjectModels,
+    validate = validateSafariObjectModels,
+  },
+  -- The Safari decoration presentation scope: the complete overlay-108
+  -- arrangement closure behind the shared field UI/font families and
+  -- the object-model closure its preview selects from.
+  ["safari-decoration"] = {
+    size = "normal",
+    dependencies = dependenciesSafariDecoration,
+    execute = executeSafariDecoration,
+    validate = validateSafariDecoration,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2563,6 +2638,8 @@ local COMPLETE_STATIC_GLOBALS = {
   "easy-chat-data",
   "easy-chat",
   "safari-area-customizer",
+  "safari-object-models",
+  "safari-decoration",
   "mart",
   "summary",
   "spawns",

@@ -2196,6 +2196,11 @@ function FieldRuntime:_composeFieldServices(boot)
   -- child, its readiness, the zone commit, and the modified flag.
   local SafariAreaCustomizerScriptHost = require("game.hgss.src.safari.SafariAreaCustomizerScriptHost")
   self.safariAreaCustomizerScriptHost = SafariAreaCustomizerScriptHost.new({ runtime = self })
+  -- The one script-owned Safari decoration host beside it: the 717
+  -- task owns the source lifecycle, this host owns the single child,
+  -- its readiness, and the placement transaction.
+  local SafariDecorationScriptHost = require("game.hgss.src.safari.SafariDecorationScriptHost")
+  self.safariDecorationScriptHost = SafariDecorationScriptHost.new({ runtime = self })
   -- The one script-owned care child host: the hatch task owns the source
   -- lifecycle, this host owns the child, its presentation lease and its
   -- terminal result.
@@ -2772,6 +2777,13 @@ function FieldRuntime:_startFieldSession(boot)
   local function publishRoamerConnection(sourceMapId, destinationMapId)
     self:publishRoamerTransition("connection", sourceMapId, destinationMapId)
   end
+  local function safariInteractionFacts()
+    local host = self.safariScriptHost
+    if host == nil then
+      return nil
+    end
+    return host:interactionEligibility()
+  end
   self.session = FieldSession.new({
     versionId = self.versionId,
     currentMap = self.runtimeMap,
@@ -2820,6 +2832,8 @@ function FieldRuntime:_startFieldSession(boot)
     pokegearApplications = self.pokegear and self.pokegear.scriptHost or nil,
     easyChatScriptHost = self.easyChatScriptHost,
     safariAreaCustomizerScriptHost = self.safariAreaCustomizerScriptHost,
+    safariDecorationScriptHost = self.safariDecorationScriptHost,
+    safariInteractionFacts = safariInteractionFacts,
     pokemonCare = self.pokemonCareHost,
     enterMapActors = enterMapActors,
     autoAcknowledgePresentation = not self.presentation,
@@ -3253,6 +3267,16 @@ function FieldRuntime:update(dt)
         )
       end
     end
+    -- The decoration child reports preparation failure the same way.
+    local safariDecorationHost = self.safariDecorationScriptHost
+    if safariDecorationHost ~= nil and safariDecorationHost:isActive() then
+      local childStatus = safariDecorationHost:status()
+      if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+        self:failSafariDecorationPresentation(
+          "safari decoration preparation failed: " .. tostring(childStatus.preparationError)
+        )
+      end
+    end
     -- The care child's host records its terminal preparation failure
     -- instead of raising inside the task poll, where the scheduler would
     -- turn it into a quiet script fault.
@@ -3478,7 +3502,8 @@ function FieldRuntime:beginSafariVisit(setId)
   local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
   assert(not eventState:isFlagSet(flagId), "the safari system flag already stands without a live visit")
   local loader = assert(self.mapLoader, "safari admission requires the field map loader")
-  loader:bindSafariLayout(zone:activeLayout())
+  local gender = self.playerData.profile.gender == 1 and "female" or "male"
+  loader:bindSafariLayout(zone:activeLayout(), { objectData = self.safariObjectData, gender = gender })
   local facts = zone:begin(setId)
   eventState:setFlag(flagId)
   self._safariBallsOutQueued = false
@@ -3673,6 +3698,46 @@ function FieldRuntime:unbindSafariAreaCustomizerPreparation(binding)
   local current = self._safariAreaCustomizerPreparation
   if current ~= nil and current.id == binding then
     self._safariAreaCustomizerPreparation = nil
+  end
+end
+
+-- Installs the field Safari decoration preparation factory for the
+-- presented lifetime, mirroring the customizer binding.
+---@param acquire fun(): table<string, unknown> per-open decoration lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindSafariDecorationPreparation(acquire)
+  assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
+  assert(self._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+  self._safariDecorationBindingId = (self._safariDecorationBindingId or 0) + 1
+  self._safariDecorationPreparation = { id = self._safariDecorationBindingId, acquire = acquire }
+  return self._safariDecorationBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and decoration factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindSafariDecorationPreparation
+function FieldRuntime:unbindSafariDecorationPreparation(binding)
+  local current = self._safariDecorationPreparation
+  if current ~= nil and current.id == binding then
+    self._safariDecorationPreparation = nil
+  end
+end
+
+-- Stages one validated safari object candidate against the live
+-- coverage: the candidate set binds as the visit layout and every
+-- resident cell re-derives its projection from it. The caller then
+-- publishes the zone candidate in the same no-yield edge, so record
+-- and projection switch together.
+---@param candidate table<string, unknown> zone candidate with a detached set
+function FieldRuntime:applySafariObjectCandidate(candidate)
+  assert(type(candidate) == "table" and type(candidate.set) == "table", "safari object staging requires its candidate")
+  assert(candidate:isCurrent(), "a stale safari object candidate cannot stage")
+  local loader = assert(self.mapLoader, "safari object staging requires the field map loader")
+  local gender = self.playerData.profile.gender == 1 and "female" or "male"
+  loader:bindSafariLayout(candidate.set, { objectData = self.safariObjectData, gender = gender })
+  if self.physicalCoverage ~= nil then
+    self.physicalCoverage:refreshSafariProjection()
   end
 end
 
@@ -4051,7 +4116,7 @@ end
 -- application host itself when no environment does) before publishing the
 -- terminal error.
 ---@param reason string
----@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|nil
+---@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|SafariDecorationScriptHost|nil
 function FieldRuntime:_failApplicationPresentation(reason, host)
   assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
@@ -4077,6 +4142,11 @@ end
 ---@param reason string
 function FieldRuntime:failSafariAreaCustomizerPresentation(reason)
   self:_failApplicationPresentation(reason, self.safariAreaCustomizerScriptHost)
+end
+
+---@param reason string
+function FieldRuntime:failSafariDecorationPresentation(reason)
+  self:_failApplicationPresentation(reason, self.safariDecorationScriptHost)
 end
 
 function FieldRuntime:_captureManualSaveFromMenu()
@@ -8293,6 +8363,9 @@ function FieldRuntime:_releaseAll()
   if self.safariAreaCustomizerScriptHost ~= nil then
     self.safariAreaCustomizerScriptHost:dispose()
   end
+  if self.safariDecorationScriptHost ~= nil then
+    self.safariDecorationScriptHost:dispose()
+  end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
   end
@@ -8311,6 +8384,7 @@ function FieldRuntime:_releaseAll()
   self.pcApplicationHost, self.pcTerminal = nil, nil
   self.easyChatScriptHost = nil
   self.safariAreaCustomizerScriptHost = nil
+  self.safariDecorationScriptHost = nil
   self.martHost = nil
   self.kurtBoxHost = nil
   self.moneyBox = nil
@@ -8434,6 +8508,7 @@ function FieldRuntime:_releaseAll()
   self.easyChatCatalog, self.easyChatState = nil, nil
   self._easyChatPreparation, self._easyChatBindingId = nil, nil
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
+  self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
@@ -8500,7 +8575,12 @@ function FieldRuntime:dispose()
     self.safariAreaCustomizerScriptHost:dispose()
     self.safariAreaCustomizerScriptHost = nil
   end
+  if self.safariDecorationScriptHost ~= nil then
+    self.safariDecorationScriptHost:dispose()
+    self.safariDecorationScriptHost = nil
+  end
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
+  self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self.safariObjectData = nil
   if self.pcTerminal then
     self.pcTerminal:releaseEffect()

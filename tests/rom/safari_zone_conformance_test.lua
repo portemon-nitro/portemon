@@ -119,7 +119,8 @@ function T.compiled_safari_tables_match_the_dump_safari_archive(romFs, versionId
   Assert.isTrue(type(data.objects) == "table", versionId .. " yields the safari object facts")
   assert(type(data.objects) == "table")
   Assert.equal(data.objects[10].objectType, 4, "the fountain fact compiles as a water object")
-  Assert.equal(data.objects[10].onWater, true, "the fountain fact compiles as placeable on water")
+  Assert.equal(data.objects[10].placementRequiresSurf, true, "the fountain fact compiles as surf placement")
+  Assert.equal(data.objects[9].placementRequiresSurf, false, "the puddle fact compiles as land placement")
 end
 
 -- The dump's safari matrix carries seventy-two alternate physical

@@ -2021,6 +2021,10 @@ function FieldState:resize(width, height)
   if safariCustomizerHost ~= nil then
     safariCustomizerHost:cancelPointerCapture()
   end
+  local safariDecorationHost = self.runtime.safariDecorationScriptHost
+  if safariDecorationHost ~= nil then
+    safariDecorationHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3301,6 +3305,10 @@ function FieldState:draw()
     resources:drawSafariAreaCustomizer(
       assert(safariCustomizerHost:status(), "active area customizer host publishes its status")
     )
+  end
+  local safariDecorationHost = self.runtime.safariDecorationScriptHost
+  if safariDecorationHost ~= nil and safariDecorationHost:isActive() then
+    resources:drawSafariDecoration(assert(safariDecorationHost:status(), "active decoration host publishes its status"))
   end
   self:_drawEntryCoverIfNeeded(width, height)
   -- The hideout alarm's own red overlay paints over the world under every

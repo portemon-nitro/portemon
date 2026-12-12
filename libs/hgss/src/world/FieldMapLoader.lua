@@ -20,6 +20,8 @@ local FieldCoverage = require("libs.hgss.src.world.FieldCoverage")
 local FieldZoneIdentity = require("libs.hgss.src.world.FieldZoneIdentity")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local SafariCellLayout = require("libs.hgss.src.world.SafariCellLayout")
+local SafariCellProjection = require("libs.hgss.src.field.SafariCellProjection")
+local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 
 ---@class LogicalFieldMap
@@ -74,6 +76,7 @@ local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 ---@field fieldCellIndex table<string, unknown>?
 ---@field _safariLayout table<string, unknown>|nil detached safari layout bound for the live visit
 ---@field _safariSelectedIndex table<string, unknown>|nil selected index view for the bound layout
+---@field _safariProjectionContext { objectData: table<integer, table<string, unknown>>, gender: string }? saved-object projection facts for the bound visit
 ---@field entries table<integer, table<string, unknown>>
 ---@field protectedMaps table<integer, boolean>
 ---@field _nearDemandIds integer[]? demand membership resolved by the latest location request
@@ -675,8 +678,16 @@ end
 -- publishes, so a structurally unusable variant set refuses at
 -- admission time and leaves the loader untouched.
 ---@param layout table<string, unknown>
-function FieldMapLoader:bindSafariLayout(layout)
+---@param projectionContext { objectData: table<integer, table<string, unknown>>, gender: string }? saved-object projection facts
+function FieldMapLoader:bindSafariLayout(layout, projectionContext)
   assert(not self.released, "field map loader is released")
+  if projectionContext ~= nil then
+    assert(type(projectionContext.objectData) == "table", "safari projection requires the semantic catalog")
+    assert(
+      projectionContext.gender == "male" or projectionContext.gender == "female",
+      "safari projection names the trainer gender"
+    )
+  end
   local canonical = self.fieldCellIndex
   if canonical == nil then
     canonical = loadFieldCellIndex(self.cacheFs)
@@ -685,6 +696,40 @@ function FieldMapLoader:bindSafariLayout(layout)
   self.fieldCellIndex = canonical
   self._safariLayout = layout
   self._safariSelectedIndex = selected
+  self._safariProjectionContext = projectionContext
+  -- Placed-object models prepare beside the visit: the demand is
+  -- semantic and selector-free, and cell staging enrolls the
+  -- compiled closure once it reads ready.
+  if projectionContext ~= nil and self.derivedAssets ~= nil and self.derivedAssets.requestSafariObjectModels ~= nil then
+    self.derivedAssets.requestSafariObjectModels("required")
+  end
+end
+
+-- The compiled saved-object model descriptors, memoized per loader
+-- (the generated closure is immutable for the session). Returns
+-- nil while the closure has not published yet: presented cells
+-- then stage without prop visuals (collision projection is
+-- unaffected) and a later build enrolls them once ready.
+---@return table<string, table<string, unknown>>?
+function FieldMapLoader:_safariModelDescriptors()
+  if self._safariModelDescriptorsCache ~= nil then
+    return self._safariModelDescriptorsCache
+  end
+  if self.derivedAssets ~= nil and self.derivedAssets.requestSafariObjectModels ~= nil then
+    local ready, failure = self.derivedAssets.requestSafariObjectModels("required")
+    if failure ~= nil then
+      error(failure, 0)
+    end
+    if ready ~= true then
+      return nil
+    end
+  end
+  local ok, manifest = pcall(SafariObjectModelCache.loadManifest, self.cacheFs)
+  if not ok then
+    return nil
+  end
+  self._safariModelDescriptorsCache = manifest.models
+  return manifest.models
 end
 
 -- Drops the visit binding and its selected view; the canonical
@@ -692,6 +737,7 @@ end
 function FieldMapLoader:clearSafariLayout()
   self._safariLayout = nil
   self._safariSelectedIndex = nil
+  self._safariProjectionContext = nil
 end
 
 function FieldMapLoader:_touch(entry)
@@ -2413,6 +2459,31 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
     end
     options.mapProps = runtime.mapProps
     options.meshGroup = meshGroup
+    -- Saved-object props enroll with the cell build: descriptors
+    -- and initial placements ride the staged scene task, and the
+    -- live lane replacement after load instances only from these
+    -- realized resources.
+    local safariProps = runtime.safariProps
+    if safariProps ~= nil and #safariProps > 0 then
+      local descriptors = mapLoader:_safariModelDescriptors()
+      if descriptors ~= nil then
+        local origin = assert(runtime.origin, "safari prop placement requires the cell origin")
+        local placements = {}
+        for index, prop in ipairs(safariProps) do
+          placements[index] = {
+            modelKey = prop.modelKey,
+            transform = SafariCellProjection.placementTransform(prop, origin.y),
+          }
+        end
+        options.extraModelDescriptors = descriptors
+        options.safariProps = placements
+      end
+    elseif safariProps ~= nil then
+      local descriptors = mapLoader:_safariModelDescriptors()
+      if descriptors ~= nil then
+        options.extraModelDescriptors = descriptors
+      end
+    end
     return options
   end
   if loader.sceneLoader and loader.sceneLoader.beginCell then
@@ -2425,6 +2496,34 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
       return mapLoader.sceneLoader.loadCell(mapLoader.cacheFs, cell, cellOptions(runtime))
     end
     presentationLoader = loadCell
+  end
+  -- Saved-object projection for the bound safari visit: inner
+  -- matrix-212 slots derive props and permission overrides from
+  -- the bound layout's committed records; every other cell (and
+  -- every non-safari coverage) projects nothing.
+  local function cellProjection(descriptor)
+    local layout = mapLoader._safariLayout
+    local context = mapLoader._safariProjectionContext
+    if layout == nil or context == nil or matrixMemberId ~= 212 then
+      return nil
+    end
+    local cellX, cellZ = descriptor.x, descriptor.z
+    if type(cellX) ~= "number" or type(cellZ) ~= "number" then
+      return nil
+    end
+    if cellX < 1 or cellX > 3 or cellZ < 1 or cellZ > 2 then
+      return nil
+    end
+    local slot = (cellZ - 1) * 3 + (cellX - 1)
+    local area = layout.areas[slot + 1]
+    if area == nil then
+      return nil
+    end
+    return SafariCellProjection.project({
+      objects = area.objects,
+      gender = context.gender,
+      catalog = context.objectData,
+    })
   end
   return {
     cacheFs = loader.cacheFs,
@@ -2446,6 +2545,7 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
     anchorX = math.floor(position.fieldX / 32),
     anchorZ = math.floor(position.fieldZ / 32),
     mapPropsFactory = mapPropsFactory,
+    cellProjection = cellProjection,
     presentationLoader = presentationLoader,
     presentationTaskFactory = presentationTaskFactory,
     derivedAssets = loader.derivedAssets,
@@ -2606,7 +2706,7 @@ function FieldMapLoader:release()
   self.entries, self.protectedMaps = {}, {}
   self.semanticMemo, self.semanticMemoOrder = {}, {}
   self.doorMetaMemo, self.doorMetaMemoOrder = {}, {}
-  self._safariLayout, self._safariSelectedIndex = nil, nil
+  self._safariLayout, self._safariSelectedIndex, self._safariProjectionContext = nil, nil, nil
 end
 
 return FieldMapLoader

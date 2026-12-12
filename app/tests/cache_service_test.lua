@@ -740,6 +740,40 @@ function T.easy_chat_demands_reach_the_worker_without_selectors()
   service:shutdown()
 end
 
+-- The selector-free safari decoration and object-model demands travel
+-- the selected-game host into selector-free worker requests: urgency
+-- alone rides each registered global job.
+function T.safari_demands_reach_the_worker_without_selectors()
+  local Service = requireService()
+  local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")
+  local host = newChannelHost()
+  local service = assert(Service.new({ thread = host }))
+  local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
+  local gameHost = provisioner:gameHost()
+  local ready, failure = gameHost.requestSafariDecoration("required")
+  Assert.isNil(ready, "an unbuilt decoration observes no readiness")
+  Assert.isNil(failure, "an unbuilt decoration observes no failure")
+  ready, failure = gameHost.requestSafariObjectModels("required")
+  Assert.isNil(ready, "unbuilt object models observe no readiness")
+  Assert.isNil(failure, "unbuilt object models observe no failure")
+  service:update()
+  local found = {}
+  local command = service._command:pop()
+  while command ~= nil do
+    if command.op == "request" then
+      found[command.requestKind] = command
+    end
+    command = service._command:pop()
+  end
+  Assert.notNil(found["safari-decoration"], "the decoration demand reaches the worker channel")
+  Assert.equal(found["safari-decoration"].urgency, "required", "the decoration request carries its urgency")
+  Assert.isNil(found["safari-decoration"].pageId, "the decoration demand carries no page selector")
+  Assert.notNil(found["safari-object-models"], "the object-model demand reaches the worker channel")
+  Assert.equal(found["safari-object-models"].urgency, "required", "the object-model request carries its urgency")
+  Assert.isNil(found["safari-object-models"].pageId, "the object-model demand carries no page selector")
+  service:shutdown()
+end
+
 function T.audio_bank_demands_reach_the_worker_with_their_bank()
   local Service = requireService()
   local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")

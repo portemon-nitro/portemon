@@ -74,6 +74,7 @@ FieldInteractionResolver.__index = FieldInteractionResolver
 ---@field surfing boolean? the avatar currently surfs
 ---@field surfAllowed boolean? the Fog badge is held and a party mon knows Surf
 ---@field onBridge boolean? the avatar's on-bridge flag
+---@field safari { placeEligible: boolean, removeEligible: boolean }? safari visit admission facts for the faced tile
 
 ---@class FieldInteractionResolverOptions
 ---@field actorAt fun(mapId: integer, candidate: FieldOccupancyCandidate): table<string, unknown>|nil
@@ -270,6 +271,26 @@ local function facingBehavior(targetMap, targetX, targetZ)
   return assert(collision:getLocal(localX, localZ).behavior, "facing collision behavior required")
 end
 
+---@param targetMap RuntimeFieldMap
+---@param targetX integer
+---@param targetZ integer
+---@return boolean blocked whether the facing cell is collision-blocked
+local function facingBlocked(targetMap, targetX, targetZ)
+  local collision = targetMap.collision
+  if collision == nil or type(collision.isBlockedLocal) ~= "function" then
+    return false
+  end
+  local ok, localX, localZ = pcall(FieldCoordinates.fieldToLocal, targetMap, targetX, targetZ)
+  if not ok then
+    return false
+  end
+  local okBlocked, blocked = pcall(collision.isBlockedLocal, collision, localX, localZ)
+  if not okBlocked then
+    return false
+  end
+  return blocked == true
+end
+
 -- The metatile interaction scripts, in the source order of
 -- GetInteractedMetatileScript: the Pokemon Center PC (north only), the
 -- Headbutt tree, Rock
@@ -303,6 +324,26 @@ local function metatileScript(snapshot, map, targetMap, targetX, targetZ)
     return "common.field_waterfall"
   elseif behavior == BEHAVIOR.WHIRLPOOL then
     return "common.field_whirlpool"
+  end
+  -- Safari branches close the metatile chain, in source order: the
+  -- arrangement offer on eligible land (on foot) or surfable water
+  -- (surfing), then the placed-object removal offer. Ordinary
+  -- actions above keep their precedence in both modes.
+  local safari = snapshot.safari
+  if type(safari) == "table" then
+    if safari.placeEligible == true then
+      local blocked = facingBlocked(targetMap, targetX, targetZ)
+      if snapshot.surfing then
+        if MetatileBehavior.isSurfableWater(behavior) and not blocked then
+          return "common.safari_place_object"
+        end
+      elseif MetatileBehavior.canPlaceSafariObjectOnLand(behavior, blocked) then
+        return "common.safari_place_object"
+      end
+    end
+    if safari.removeEligible == true and MetatileBehavior.isSafariPlacedObject(behavior) then
+      return "common.safari_remove_object"
+    end
   end
   return nil
 end

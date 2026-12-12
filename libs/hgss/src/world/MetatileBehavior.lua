@@ -28,6 +28,9 @@ local WALKING_ENCOUNTER_BEHAVIORS = {
 -- TILE_BEHAVIOR_* values the field runtime names.
 MetatileBehavior.BEHAVIOR = {
   TALL_GRASS = 2,
+  SAND = 33,
+  SAFARI_PLACED_OBJECT = 35,
+  MUD = 164,
   VERY_TALL_GRASS = 3,
   HEADBUTT = 6,
   RIVER_WATER = 16,
@@ -163,7 +166,26 @@ function MetatileBehavior.isVeryTallGrass(behavior)
 end
 
 -- TILE_BEHAVIOR_MUD (MetatileBehavior_IsMud).
-local MUD = 164
+local MUD = MetatileBehavior.BEHAVIOR.MUD
+
+-- MetatileBehavior_CanPlaceSafariObjectOnLand: behavior 0, sand, or
+-- mud, and never a collision-blocked tile.
+---@param behavior integer?
+---@param blocked boolean?
+---@return boolean
+function MetatileBehavior.canPlaceSafariObjectOnLand(behavior, blocked)
+  if blocked == true then
+    return false
+  end
+  return behavior == 0 or behavior == MetatileBehavior.BEHAVIOR.SAND or behavior == MUD
+end
+
+-- The placed-object metatile the safari permission overlay writes.
+---@param behavior integer?
+---@return boolean
+function MetatileBehavior.isSafariPlacedObject(behavior)
+  return behavior == MetatileBehavior.BEHAVIOR.SAFARI_PLACED_OBJECT
+end
 
 -- MetatileBehavior_IsBridgeStart (112) and MetatileBehavior_IsBridge
 -- (113-115): standing on these means standing on the bridge deck.

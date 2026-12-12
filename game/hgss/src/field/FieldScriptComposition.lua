@@ -969,6 +969,10 @@ function FieldScriptComposition.compose(runtime, options)
       runtime.safariAreaCustomizerScriptHost,
       "safari scripts require the script-owned area customizer host"
     ),
+    safariDecorationScriptHost = assert(
+      runtime.safariDecorationScriptHost,
+      "safari scripts require the script-owned decoration host"
+    ),
     battle = options.battle,
     roamers = {
       create = createNativeRoamer,

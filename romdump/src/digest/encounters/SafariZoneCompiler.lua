@@ -24,33 +24,51 @@ local HEADER_SIZE = 8
 local TYPE_NAMES = { [0] = "land", [1] = "surf", [2] = "oldRod", [3] = "goodRod", [4] = "superRod" }
 local TIME_NAMES = { [0] = "morning", [1] = "day", [2] = "night" }
 
--- Source object facts by native identity: footprint width and height and
--- the native object type whose level a placed object feeds.
+-- Source object facts by native identity (safari_zone_encounters.c
+-- sObjects): footprint width and height, the encounter affinity type a
+-- placed object feeds, the independent native placement bit (the
+-- config boolean the arrangement screen compares against surfing;
+-- only the fountain sets it), and the semantic build-model identity
+-- with its female variant where the source layout is gendered.
 local OBJECTS = {
-  [0] = { width = 1, height = 1, objectType = 1 },
-  [1] = { width = 1, height = 1, objectType = 1 },
-  [2] = { width = 1, height = 1, objectType = 1 },
-  [3] = { width = 2, height = 2, objectType = 2 },
-  [4] = { width = 2, height = 2, objectType = 2 },
-  [5] = { width = 2, height = 2, objectType = 2 },
-  [6] = { width = 1, height = 1, objectType = 3 },
-  [7] = { width = 2, height = 2, objectType = 3 },
-  [8] = { width = 2, height = 2, objectType = 3 },
-  [9] = { width = 2, height = 2, objectType = 4 },
-  [10] = { width = 2, height = 2, objectType = 4 },
-  [11] = { width = 2, height = 2, objectType = 4 },
-  [12] = { width = 2, height = 1, objectType = 0 },
-  [13] = { width = 1, height = 1, objectType = 0 },
-  [14] = { width = 1, height = 1, objectType = 0 },
-  [15] = { width = 2, height = 1, objectType = 0 },
-  [16] = { width = 1, height = 2, objectType = 0 },
-  [17] = { width = 1, height = 1, objectType = 0 },
-  [18] = { width = 1, height = 1, objectType = 0 },
-  [19] = { width = 1, height = 1, objectType = 0 },
-  [20] = { width = 1, height = 1, objectType = 0 },
-  [21] = { width = 1, height = 1, objectType = 0 },
-  [22] = { width = 1, height = 1, objectType = 0 },
-  [23] = { width = 1, height = 1, objectType = 0 },
+  [0] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go01" },
+  [1] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go02" },
+  [2] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go03" },
+  [3] = { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to01" },
+  [4] = { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to02" },
+  [5] = { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to03" },
+  [6] = { width = 1, height = 1, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro01" },
+  [7] = { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro02" },
+  [8] = { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro03" },
+  [9] = { width = 2, height = 2, objectType = 4, placementRequiresSurf = false, modelKey = "saf_wo01" },
+  [10] = { width = 2, height = 2, objectType = 4, placementRequiresSurf = true, modelKey = "saf_wo02" },
+  [11] = { width = 2, height = 2, objectType = 4, placementRequiresSurf = false, modelKey = "saf_wo03" },
+  [12] = { width = 2, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo01" },
+  [13] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo02" },
+  [14] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo03" },
+  [15] = { width = 2, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo04" },
+  [16] = { width = 1, height = 2, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo05" },
+  [17] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo06" },
+  [18] = {
+    width = 1,
+    height = 1,
+    objectType = 0,
+    placementRequiresSurf = false,
+    modelKey = "saf_eo07m",
+    femaleModelKey = "saf_eo07f",
+  },
+  [19] = {
+    width = 1,
+    height = 1,
+    objectType = 0,
+    placementRequiresSurf = false,
+    modelKey = "saf_eo08m",
+    femaleModelKey = "saf_eo08f",
+  },
+  [20] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo09" },
+  [21] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo10" },
+  [22] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo11" },
+  [23] = { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo12" },
 }
 
 ---@param speciesId integer
@@ -185,7 +203,9 @@ function SafariZoneCompiler.objectData()
       width = facts.width,
       height = facts.height,
       objectType = facts.objectType,
-      onWater = facts.objectType == 4,
+      placementRequiresSurf = facts.placementRequiresSurf,
+      modelKey = facts.modelKey,
+      femaleModelKey = facts.femaleModelKey,
     }
   end
   return objects

@@ -60,7 +60,7 @@ end
 
 local function objectData()
   return {
-    [0] = { width = 1, height = 1, objectType = 1, onWater = false },
+    [0] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go01" },
   }
 end
 

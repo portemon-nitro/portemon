@@ -215,7 +215,13 @@ local function completeActivityRecords()
   end
   local objects = {}
   for objectId = 0, 23 do
-    objects[objectId] = { width = 1, height = 1, objectType = 0, onWater = false }
+    objects[objectId] = {
+      width = 1,
+      height = 1,
+      objectType = 0,
+      placementRequiresSurf = false,
+      modelKey = "saf_go01",
+    }
   end
   local teams = {}
   for member = 0, 99 do

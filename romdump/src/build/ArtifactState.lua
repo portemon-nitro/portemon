@@ -83,6 +83,10 @@ ArtifactState.KINDS = {
   ["easy-chat"] = true,
   -- The on-demand Safari area customizer presentation manifest.
   ["safari-area-customizer"] = true,
+  -- The on-demand Safari object-model closure and decoration
+  -- presentation manifest.
+  ["safari-object-models"] = true,
+  ["safari-decoration"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -186,6 +190,14 @@ local function checkKey(kind, key)
   end
   if kind == "safari-area-customizer" then
     assert(key == "global", "safari area customizer artifacts require the global key")
+    return
+  end
+  if kind == "safari-object-models" then
+    assert(key == "global", "safari object model artifacts require the global key")
+    return
+  end
+  if kind == "safari-decoration" then
+    assert(key == "global", "safari decoration artifacts require the global key")
     return
   end
   if kind == "ending" then

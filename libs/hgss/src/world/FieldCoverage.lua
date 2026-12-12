@@ -13,6 +13,7 @@ local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransfor
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
+local SafariCellProjection = require("libs.hgss.src.field.SafariCellProjection")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 
@@ -43,7 +44,8 @@ local TILES_PER_CELL = 32
 ---@field loadCell fun(descriptor: table<string, unknown>): table<string, unknown>
 ---@field acquireSource fun(reference: ResidentCache.BlobRef|CacheFs.PackageRef): AssetPreparationQueueSourceLease selected runtime's compact source acquirer
 ---@field sourceQueue table<string, unknown>? cooperative selected-source queue behind staged collision reads
----@field mapPropsFactory (fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?)?
+---@field mapPropsFactory (fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?)
+---@field cellProjection (fun(descriptor: table<string, unknown>): { props: table<string, unknown>[], permissions: table<string, integer> }?)? derived runtime projection per cell, applied over immutable base data?
 ---@field presentationLoader fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?
 ---@field presentationTaskFactory fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?
 ---@field derivedAssets table<string, function>?
@@ -204,6 +206,64 @@ local function acquireCellCollision(self, descriptor)
   return collision, releaseCollision
 end
 
+-- Converts projected prop descriptors to cell-local placement
+-- transforms: the native translation folds 16 units per tile into
+-- the cell-centred frame, and the stored height becomes relative
+-- to the cell origin height so the coverage translation lands it
+-- back on the sampled surface.
+---@param props table<string, unknown>[]
+---@param origin { x: number, y: number, z: number }
+---@return { modelKey: string, transform: number[] }[]
+local function safariPlacements(props, origin)
+  local placements = {}
+  for index, prop in ipairs(props) do
+    placements[index] = {
+      modelKey = prop.modelKey,
+      transform = SafariCellProjection.placementTransform(prop, origin.y),
+    }
+  end
+  return placements
+end
+
+-- Applies the projected prop lane to a live cell presentation when
+-- one exists: the scene lane replacement rebuilds its instances
+-- and draws from build-realized resources, so a headless cell
+-- keeps descriptors only and a presented cell gains real props in
+-- the same committed step as its permission overlay.
+---@param runtime table<string, unknown>
+---@param props table<string, unknown>[]
+local function applySafariPresentation(runtime, props)
+  local presentation = runtime.presentation
+  -- A cell built before the object-model closure published never
+  -- enrolled its descriptors; its lane stays empty until a rebuild
+  -- enrolls them, rather than failing the placement transaction.
+  -- Clearing an empty lane is always safe.
+  local enrolled = presentation ~= nil and (presentation.safariEnrolled == true or #props == 0)
+  if enrolled and type(presentation.replaceSafariProps) == "function" then
+    local origin = assert(runtime.origin, "safari prop placement requires the cell origin")
+    presentation:replaceSafariProps(safariPlacements(props, origin))
+  end
+end
+
+-- Applies the coverage's derived cell projection (sparse permission
+-- overrides plus prop descriptors) to one fresh runtime cell. The
+-- projection is runtime-only: base collision bytes never change, and
+-- a nil projection leaves the cell exactly as generated.
+---@param self FieldCoverage
+---@param runtime table<string, unknown>
+---@param descriptor table<string, unknown>
+local function applyCellProjection(self, runtime, descriptor)
+  if self.cellProjection == nil or runtime.collision == nil then
+    return
+  end
+  local projection = self.cellProjection(descriptor)
+  if projection ~= nil then
+    runtime.collision:setPermissionOverrides(projection.permissions)
+    runtime.safariProps = projection.props
+    applySafariPresentation(runtime, projection.props)
+  end
+end
+
 local function runtimeFromDescriptor(self, descriptor, acquirePresentation)
   local runtime
   if self.loadCell then
@@ -239,7 +299,9 @@ local function runtimeFromDescriptor(self, descriptor, acquirePresentation)
     else
       presentation = runtime.presentation
     end
-    return ownPresentation(runtime, presentation)
+    runtime = ownPresentation(runtime, presentation)
+    applyCellProjection(self, runtime, descriptor)
+    return runtime
   end)
   if not ok then
     if runtime.release then
@@ -327,6 +389,7 @@ local function advancePending(self, pending, maxWorkUnits)
       local runtime = self.loadCell(assert(pending.descriptor))
       pending.runtime = runtime
       pending.runtime = normalizeRuntime(pending.runtime, pending.descriptor, self.mapPropsFactory)
+      applyCellProjection(self, pending.runtime, pending.descriptor)
       if not self.presentationTaskFactory and not self.presentationLoader then
         publishPending(pending, pending.runtime.presentation)
         pending.phase = "complete"
@@ -418,6 +481,7 @@ local function advancePending(self, pending, maxWorkUnits)
         release = release,
       }
       pending.runtime = normalizeRuntime(pending.runtime, pending.descriptor, self.mapPropsFactory)
+      applyCellProjection(self, pending.runtime, pending.descriptor)
       if not self.presentationTaskFactory and not self.presentationLoader then
         publishPending(pending, nil)
         pending.phase = "complete"
@@ -582,7 +646,8 @@ local function presentationDraws(presentation, static)
     return static and {} or presentation.parts
   end
   local result = {}
-  local fields = static and { "mapDraws", "staticBuildingDraws" } or { "animatedBuildingDraws", "draws" }
+  local fields = static and { "mapDraws", "staticBuildingDraws" }
+    or { "animatedBuildingDraws", "safariPropDraws", "draws" }
   for _, field in ipairs(fields) do
     local draws = presentation[field]
     if type(draws) == "table" then
@@ -748,6 +813,12 @@ local function collectDynamicSourcesInto(presentation, out)
   end
   local count = #out
   local draws = presentation.animatedBuildingDraws
+  if type(draws) == "table" then
+    for _, part in ipairs(draws) do
+      out[#out + 1] = part
+    end
+  end
+  draws = presentation.safariPropDraws
   if type(draws) == "table" then
     for _, part in ipairs(draws) do
       out[#out + 1] = part
@@ -1510,6 +1581,7 @@ local function blankCoverage(options, index)
     acquireSource = options.acquireSource,
     sourceQueue = options.sourceQueue,
     mapPropsFactory = options.mapPropsFactory,
+    cellProjection = options.cellProjection,
     presentationLoader = options.presentationLoader,
     presentationTaskFactory = options.presentationTaskFactory,
     derivedAssets = options.derivedAssets,
@@ -3112,6 +3184,39 @@ function FieldCoverage:probe(fieldX, fieldZ, context)
     error(result, 0)
   end
   return result
+end
+
+-- Re-derives every resident cell's runtime projection from the
+-- coverage's current projection facts and applies it in place: the
+-- sparse permission overlay and prop descriptors refresh without
+-- rebuilding cells, moving the player, or touching generated data.
+-- Cells the facts no longer project lose their overlay exactly.
+function FieldCoverage:refreshSafariProjection()
+  assert(not self.released, "coverage is released")
+  if self.cellProjection == nil then
+    return
+  end
+  local function refresh(cell)
+    if type(cell) ~= "table" or cell.collision == nil then
+      return
+    end
+    local projection = self.cellProjection({ x = cell.x, z = cell.z })
+    if projection ~= nil then
+      cell.collision:setPermissionOverrides(projection.permissions)
+      cell.safariProps = projection.props
+      applySafariPresentation(cell, projection.props)
+    else
+      cell.collision:setPermissionOverrides(nil)
+      cell.safariProps = nil
+      applySafariPresentation(cell, {})
+    end
+  end
+  for _, cell in pairs(self.cells) do
+    refresh(cell)
+  end
+  for _, cell in pairs(self.prefetched) do
+    refresh(cell)
+  end
 end
 
 function FieldCoverage:release()

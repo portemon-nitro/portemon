@@ -26,6 +26,7 @@ CollisionGrid.__index = CollisionGrid
 ---@field isBlockedLocal fun(self: CollisionGrid, localX: number, localZ: number): boolean
 ---@field isBlockedGlobal fun(self: CollisionGrid, globalX: number, globalZ: number): boolean
 ---@field dispose fun(self: CollisionGrid)
+---@field permissionOverrides table<string, integer>? sparse runtime permission overlay keyed by local cell
 ---@field private _view CollisionGridAsset.View?
 ---@field private _sourceLease { value: unknown, release: fun(self: unknown) }?
 ---@field private _disposed boolean
@@ -39,7 +40,7 @@ local function finiteInteger(value)
 end
 
 ---@param collisionGrid { width: integer, height: integer, cells: table[] }|CollisionGridAsset.View compact view or decoded grid
----@param opts { worldOriginX?: integer, worldOriginZ?: integer, sourceLease?: { value: unknown, release: fun(self: unknown) } }|nil
+---@param opts { worldOriginX?: integer, worldOriginZ?: integer, sourceLease?: { value: unknown, release: fun(self: unknown) }, permissionOverrides?: table<string, integer> }|nil
 ---@return CollisionGrid
 function CollisionGrid.new(collisionGrid, opts)
   assert(
@@ -56,10 +57,15 @@ function CollisionGrid.new(collisionGrid, opts)
   else
     assert(sourceLease == nil, "a decoded collision grid borrows no resident source")
   end
+  assert(
+    opts.permissionOverrides == nil or type(opts.permissionOverrides) == "table",
+    "CollisionGrid permission overrides arrive as a sparse table"
+  )
   local instance = setmetatable({
     grid = collisionGrid,
     worldOriginX = opts.worldOriginX or 0,
     worldOriginZ = opts.worldOriginZ or 0,
+    permissionOverrides = opts.permissionOverrides,
     width = collisionGrid.width,
     height = collisionGrid.height,
     _view = compact and collisionGrid or nil,
@@ -105,19 +111,46 @@ function CollisionGrid:getLocal(localX, localZ)
   assert(self:containsLocal(localX, localZ), "local tile outside collision grid")
   local index = localZ * self.width + localX
   local view = self._view
+  local cell
   if view ~= nil then
-    return view:cell(index)
+    cell = view:cell(index)
+  else
+    local source = self.grid.cells[index + 1]
+    cell = {
+      behavior = source.behavior,
+      terrainResponseId = source.terrainResponseId,
+      blocked = source.blocked,
+    }
   end
-  local cell = self.grid.cells[index + 1]
-  return {
-    behavior = cell.behavior,
-    terrainResponseId = cell.terrainResponseId,
-    blocked = cell.blocked,
-  }
+  local overrides = self.permissionOverrides
+  if overrides ~= nil then
+    local permission = overrides[localX .. ":" .. localZ]
+    if permission ~= nil then
+      cell.behavior = permission % 256
+      cell.blocked = permission >= 0x8000
+    end
+  end
+  return cell
+end
+
+-- Replaces the runtime permission overlay wholesale: the sparse
+-- overrides answer on both read paths while the immutable base cells
+-- never change. Passing nil restores the base permissions exactly.
+---@param overrides table<string, integer>?
+function CollisionGrid:setPermissionOverrides(overrides)
+  assert(overrides == nil or type(overrides) == "table", "permission overrides arrive as a sparse table")
+  self.permissionOverrides = overrides
 end
 
 function CollisionGrid:isBlockedLocal(localX, localZ)
   assert(self:containsLocal(localX, localZ), "local tile outside collision grid")
+  local overrides = self.permissionOverrides
+  if overrides ~= nil then
+    local permission = overrides[localX .. ":" .. localZ]
+    if permission ~= nil then
+      return permission >= 0x8000
+    end
+  end
   local index = localZ * self.width + localX
   local view = self._view
   if view ~= nil then

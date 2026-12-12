@@ -34,19 +34,22 @@ local BOOST_THRESHOLDS = {
 
 local CHALLENGE_SPECIES = { [0] = "GEODUDE", [1] = "SANDSHREW" }
 
+local SafariObjectCatalog = require("libs.assets.src.SafariObjectCatalog")
+
 local NEXT_VISIT_ID = 0
 
 ---@class SafariZone
----@field private _saved table<string, unknown>
+---@field _saved table<string, unknown> read by the in-file candidate owner
 ---@field private _encounterData table<string, unknown>
 ---@field private _objectData table<integer, table<string, unknown>>
 ---@field private _trainerId integer
 ---@field private _active boolean
----@field private _visitId string?
+---@field _visitId string? read by the in-file candidate owner
 ---@field private _visitSet integer
 ---@field private _balls integer
 ---@field private _steps integer native visit step counter, no fictitious limit
 ---@field private _consumed table<string, boolean>
+---@field _revision integer personal-set mutation counter behind candidate currency; read by the in-file candidate owner
 local SafariZone = {}
 SafariZone.__index = SafariZone
 
@@ -145,6 +148,7 @@ function SafariZone.new(args)
     _visitSet = 0,
     _balls = 0,
     _steps = 0,
+    _revision = 0,
     _consumed = {},
   }, SafariZone)
 end
@@ -181,13 +185,40 @@ function SafariZone:personalSet()
   }
 end
 
+-- Validates one detached personal-set candidate against the live
+-- bucket through the save owner and returns the validated detached
+-- set. The second set, the active selector, and the unlock facts
+-- always survive from the current bucket; nothing installs here, so
+-- a malformed candidate (repeated types, missing ages, unbounded
+-- objects) leaves every live record untouched.
+---@param zone SafariZone
+---@param set table<string, unknown>
+---@return table<string, unknown> validated detached personal set
+local function validatePersonalSet(zone, set)
+  local candidate = SafariZoneSave.validate(zone._saved)
+  local candidateSets = candidate.sets --[[@as table<integer, table<string, unknown>>]]
+  candidateSets[1] = copyValue(set)
+  local validated = SafariZoneSave.validate(candidate)
+  local validatedSets = validated.sets --[[@as table<integer, table<string, unknown>>]]
+  return validatedSets[1]
+end
+
+-- Installs one validated personal set into the live bucket and moves
+-- the candidate revision exactly once.
+---@param zone SafariZone
+---@param validatedSet table<string, unknown>
+local function installPersonalSet(zone, validatedSet)
+  local saved = zone._saved
+  assert(type(saved) == "table")
+  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+  sets[1] = validatedSet
+  zone._revision = zone._revision + 1
+end
+
 -- Replaces the personal set wholesale with one validated detached
 -- candidate: the whole bucket is validated through the save owner
--- before anything publishes, so a malformed candidate (repeated
--- types, missing ages, unbounded objects) leaves every live record
--- untouched. The second set, the active selector, and the unlock
--- facts always survive from the current bucket, and no commit lands
--- while a visit runs.
+-- before anything publishes, so a malformed candidate leaves every
+-- live record untouched. No commit lands while a visit runs.
 ---@param set table<string, unknown>
 ---@return { areas: table<string, unknown>[], ages: table<integer, integer> } the committed detached set
 function SafariZone:commitPersonalSet(set)
@@ -197,21 +228,13 @@ function SafariZone:commitPersonalSet(set)
   if type(set) ~= "table" then
     fail("SAFARI_ZONE_INVALID", "a committed safari personal set arrives as a record", {})
   end
-  local candidate = SafariZoneSave.validate(self._saved)
-  local candidateSets = candidate.sets --[[@as table<integer, table<string, unknown>>]]
-  candidateSets[1] = set
-  local ok, validatedOrErr = pcall(SafariZoneSave.validate, candidate)
+  local ok, validatedOrErr = pcall(validatePersonalSet, self, set)
   if not ok then
     fail("SAFARI_ZONE_INVALID", "a committed safari personal set must validate", {
       cause = Errors.format(validatedOrErr),
     })
   end
-  local validated = validatedOrErr --[[@as table<string, unknown>]]
-  local validatedSets = validated.sets --[[@as table<integer, table<string, unknown>>]]
-  local saved = self._saved
-  assert(type(saved) == "table")
-  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
-  sets[1] = validatedSets[1]
+  installPersonalSet(self, validatedOrErr --[[@as table<string, unknown>]])
   return self:personalSet()
 end
 
@@ -627,6 +650,7 @@ function SafariZone:replaceAreaOrder(order)
     end
   end
   personal.areas = replacements
+  self._revision = self._revision + 1
   return self:activeLayout()
 end
 
@@ -649,6 +673,7 @@ function SafariZone:swapAreas(first, second)
   local personal = sets[1]
   local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
   areas[first + 1], areas[second + 1] = areas[second + 1], areas[first + 1]
+  self._revision = self._revision + 1
   return self:activeLayout()
 end
 
@@ -687,24 +712,77 @@ function SafariZone:_objectConfig(objectId)
   then
     fail("SAFARI_ZONE_INVALID", "safari objects carry their source footprint and type", { objectId = objectId })
   end
-  local onWater = record.onWater
-  if onWater == nil then
-    onWater = objectType == 4
+  local placementRequiresSurf = record.placementRequiresSurf
+  local modelKey = record.modelKey
+  local femaleModelKey = record.femaleModelKey
+  if
+    placementRequiresSurf ~= true and placementRequiresSurf ~= false
+    or type(modelKey) ~= "string"
+    or modelKey == ""
+    or (
+      femaleModelKey ~= nil and (type(femaleModelKey) ~= "string" or femaleModelKey == "" or femaleModelKey == modelKey)
+    )
+  then
+    fail("SAFARI_ZONE_INVALID", "safari objects carry their placement bit and model identity", { objectId = objectId })
   end
   return {
     width = width,
     height = height,
     objectType = objectType,
-    onWater = onWater == true,
+    placementRequiresSurf = placementRequiresSurf,
+    modelKey = modelKey,
+    femaleModelKey = femaleModelKey,
   }
+end
+
+-- The objects this trainer may arrange now: the union of the first
+-- unlock-level groups in the trainer digit's source order, enumerated
+-- ascending by native identity. Level zero offers nothing.
+---@return integer[] available object identities ascending
+function SafariZone:availableObjectIds()
+  local saved = self._saved
+  assert(type(saved) == "table")
+  local level = saved.unlockLevel
+  assert(isInteger(level) and level >= 0 and level <= 4, "safari object unlock level is a source step")
+  if level == 0 then
+    return {}
+  end
+  local order = SafariObjectCatalog.TRAINER_OBJECT_GROUPS[self._trainerId % 10]
+  assert(type(order) == "table", "every trainer digit names its group order")
+  local seen, available = {}, {}
+  for groupPosition = 1, level do
+    for _, objectId in ipairs(SafariObjectCatalog.OBJECT_GROUPS[order[groupPosition] + 1]) do
+      if not seen[objectId] then
+        seen[objectId] = true
+      end
+    end
+  end
+  for objectId = 0, 23 do
+    if seen[objectId] then
+      available[#available + 1] = objectId
+    end
+  end
+  return available
+end
+
+---@param objectId integer
+---@return boolean available whether the object is unlocked for this trainer now
+function SafariZone:_objectAvailable(objectId)
+  for _, availableId in ipairs(self:availableObjectIds()) do
+    if availableId == objectId then
+      return true
+    end
+  end
+  return false
 end
 
 -- Native placement result codes: 0 placeable, 1 the area is full, 2 water
 -- placement is not unlocked, 3 no room on the named cell.
 ---@param context { areaIndex: integer, x: integer, z: integer, terrain: string?, surfing: boolean?, elevationMatches: boolean?, fits: boolean?, trainerId: integer? }
 ---@param objectId integer
+---@param set table<string, unknown>? detached personal set to judge against instead of the live one
 ---@return integer
-function SafariZone:placementDecision(context, objectId)
+function SafariZone:placementDecision(context, objectId, set)
   if type(context) ~= "table" then
     fail("SAFARI_ZONE_INVALID", "safari placement reads its facing-cell facts", {})
   end
@@ -724,9 +802,14 @@ function SafariZone:placementDecision(context, objectId)
   local config = self:_objectConfig(objectId)
   local saved = self._saved
   assert(type(saved) == "table")
-  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
-  local personal = sets[1]
-  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  local areas
+  if set ~= nil then
+    areas = set.areas --[[@as table<integer, table<string, unknown>>]]
+  else
+    local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
+    local personal = sets[1]
+    areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  end
   local area = areas[areaIndex + 1]
   assert(type(area) == "table")
   local objects = area.objects --[[@as table<integer, table<string, unknown>>]]
@@ -744,11 +827,14 @@ function SafariZone:placementDecision(context, objectId)
   then
     return 2
   end
-  local onWater = config.onWater == true
-  if onWater and not (surfing and facts.terrain == "water") then
+  -- The native placement bit, independent of encounter affinity:
+  -- surf placement matches a surfing player on water, land placement
+  -- matches a player on foot.
+  local requiresSurf = config.placementRequiresSurf == true
+  if requiresSurf and not (surfing and facts.terrain == "water") then
     return 3
   end
-  if not onWater and surfing then
+  if not requiresSurf and surfing then
     return 3
   end
   if facts.elevationMatches == false then
@@ -836,37 +922,116 @@ local function checkPlacementAdmission(self, context)
   end
 end
 
--- Places one object on the personal set after every legality fact passes;
--- a refused placement stores nothing.
----@param context { areaIndex: integer, x: integer, z: integer, terrain: string?, surfing: boolean?, elevationMatches: boolean?, fits: boolean?, trainerId: integer? }
+-- One detached placement or removal candidate: a validated personal
+-- set snapshot plus the revision and visit it was judged against.
+-- Publishing is single-use and refuses once the live set or the visit
+-- has moved, so a staged world can never commit over newer records.
+---@class SafariZone.Candidate
+---@field set table<string, unknown> detached candidate personal set
+---@field private _zone SafariZone
+---@field private _revision integer
+---@field private _visitId string?
+---@field private _published boolean
+---@field private _result table<string, unknown>
+---@field private _snapshot table<string, unknown> private publish copy, immune to caller edits of set
+local SafariZoneCandidate = {}
+SafariZoneCandidate.__index = SafariZoneCandidate
+
+-- Whether this candidate still judges against the live records.
+---@return boolean
+function SafariZoneCandidate:isCurrent()
+  if self._published then
+    return false
+  end
+  local zone = self._zone
+  return zone._revision == self._revision and zone._visitId == self._visitId and zone:isActive()
+end
+
+-- Publishes the candidate set through the save owner exactly once.
+-- The whole bucket validates before anything installs, so a malformed
+-- candidate leaves every live record untouched.
+---@return table<string, unknown> the published operation result
+function SafariZoneCandidate:publish()
+  if self._published then
+    fail("SAFARI_ZONE_INVALID", "a safari object candidate publishes exactly once", {})
+  end
+  if not self:isCurrent() then
+    fail("SAFARI_ZONE_INVALID", "a stale safari object candidate cannot publish", {})
+  end
+  local zone = self._zone
+  installPersonalSet(zone, validatePersonalSet(zone, self._snapshot))
+  self._published = true
+  return copyValue(self._result)
+end
+
+---@param zone SafariZone
+---@param set table<string, unknown>
+---@param result table<string, unknown>
+---@return SafariZone.Candidate
+local function newCandidate(zone, set, result)
+  local snapshot = copyValue(set)
+  -- The candidate validates at preparation, before any caller stages
+  -- it against the live coverage: publication after staging then
+  -- revalidates the same snapshot and cannot strand a bound layout
+  -- over a refused record.
+  validatePersonalSet(zone, snapshot)
+  return setmetatable({
+    set = set,
+    _snapshot = snapshot,
+    _zone = zone,
+    _revision = zone._revision,
+    _visitId = zone._visitId,
+    _published = false,
+    _result = result,
+  }, SafariZoneCandidate)
+end
+
+-- Prepares one placement against a detached copy of the personal set:
+-- admission, availability, the exact source height, and the native
+-- decision all judge the candidate before anything publishes. A
+-- refused placement prepares nothing.
+---@param context { areaIndex: integer, x: integer, z: integer, y: integer, terrain: string?, surfing: boolean?, elevationMatches: boolean?, fits: boolean?, onSafariMap: boolean?, systemActive: boolean?, trainerId: integer? } resolved-anchor facts in the standing area
 ---@param objectId integer
----@return table<string, unknown>
-function SafariZone:place(context, objectId)
-  assert(type(context) == "table", "safari placement reads its facing-cell facts")
+---@return SafariZone.Candidate
+function SafariZone:preparePlacement(context, objectId)
+  assert(type(context) == "table", "safari placement reads its resolved-anchor facts")
   checkPlacementAdmission(self, context)
-  -- Unknown identities refuse before any ruling.
+  -- Unknown and unavailable identities refuse before any ruling.
   self:_objectConfig(objectId)
+  if not self:_objectAvailable(objectId) then
+    fail(
+      "SAFARI_ZONE_INVALID",
+      "safari placement refuses an object this trainer has not unlocked",
+      { objectId = objectId }
+    )
+  end
   local facts = context --[[@as table<string, unknown>]]
-  local decision = self:placementDecision(context, objectId)
+  local y = facts.y
+  if not isInteger(y) then
+    fail("SAFARI_ZONE_INVALID", "safari placement carries its exact source height", { objectId = objectId })
+  end
+  local set = self:personalSet()
+  local decision = self:placementDecision(context, objectId, set)
   if decision ~= 0 then
     fail("SAFARI_ZONE_INVALID", "safari placement is refused for this cell", { decision = decision })
   end
-  local saved = self._saved
-  assert(type(saved) == "table")
-  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
-  local personal = sets[1]
-  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  local areas = set.areas --[[@as table<integer, table<string, unknown>>]]
   local areaIndex = facts.areaIndex --[[@as integer]]
   local area = areas[areaIndex + 1]
   assert(type(area) == "table")
   local objects = area.objects --[[@as table<integer, table<string, unknown>>]]
-  local y = facts.y
-  if not isInteger(y) then
-    y = 0
-  end
-  local placed = { id = objectId, x = facts.x, y = y, z = facts.z }
-  objects[#objects + 1] = placed
-  return { ok = true, id = objectId, x = facts.x, z = facts.z }
+  objects[#objects + 1] = { id = objectId, x = facts.x, y = y, z = facts.z }
+  return newCandidate(self, set, { ok = true, id = objectId, x = facts.x, z = facts.z })
+end
+
+-- Places one object on the personal set after every legality fact passes;
+-- a refused placement stores nothing. Routes through the same
+-- candidate validation as a staged placement.
+---@param context { areaIndex: integer, x: integer, z: integer, y: integer, terrain: string?, surfing: boolean?, elevationMatches: boolean?, fits: boolean?, onSafariMap: boolean?, systemActive: boolean?, trainerId: integer? }
+---@param objectId integer
+---@return table<string, unknown>
+function SafariZone:place(context, objectId)
+  return self:preparePlacement(context, objectId):publish()
 end
 
 -- Finds the stored object covering one facing cell (native
@@ -917,32 +1082,46 @@ function SafariZone:facingObject(areaIndex, x, z)
   return 255, nil
 end
 
--- Removes one stored object, shifting the remaining records toward the
--- front exactly as the source removal does. Removal runs under the
--- same field admission as placement: a live personal-set visit on a
--- safari map with the system active at the facing cell's elevation.
----@param areaIndex integer zero-based layout position
+-- Prepares one removal against a detached copy of the personal set:
+-- the named stored record leaves and the survivors compact in stored
+-- order, exactly as the source removal does. Removal runs under the
+-- same field admission as placement.
+---@param context table<string, unknown> facing-cell facts naming areaIndex
 ---@param objectIndex integer zero-based stored position
----@param context table<string, unknown> facing-cell facts from the field geometry owner
----@return table<string, unknown>
-function SafariZone:remove(areaIndex, objectIndex, context)
+---@return SafariZone.Candidate
+function SafariZone:prepareRemoval(context, objectIndex)
+  assert(type(context) == "table", "safari removal reads its facing-cell facts")
   checkPlacementAdmission(self, context)
+  local areaIndex = context.areaIndex
   if not isInteger(areaIndex) or areaIndex < 0 or areaIndex > 5 then
     fail("SAFARI_ZONE_INVALID", "safari removal names a layout position", { areaIndex = areaIndex })
   end
-  local saved = self._saved
-  assert(type(saved) == "table")
-  local sets = saved.sets --[[@as table<integer, table<string, unknown>>]]
-  local personal = sets[1]
-  local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
+  local set = self:personalSet()
+  local areas = set.areas --[[@as table<integer, table<string, unknown>>]]
   local area = areas[areaIndex + 1]
   assert(type(area) == "table")
   local objects = area.objects --[[@as table<integer, table<string, unknown>>]]
   if not isInteger(objectIndex) or objectIndex < 0 or objectIndex >= #objects then
     fail("SAFARI_ZONE_INVALID", "safari removal names a stored object", { objectIndex = objectIndex })
   end
+  local removed = objects[objectIndex + 1]
   table.remove(objects, objectIndex + 1)
-  return { ok = true }
+  return newCandidate(self, set, { ok = true, id = removed.id })
+end
+
+-- Removes one stored object through the candidate path.
+---@param areaIndex integer zero-based layout position
+---@param objectIndex integer zero-based stored position
+---@param context table<string, unknown> facing-cell facts from the field geometry owner
+---@return table<string, unknown>
+function SafariZone:remove(areaIndex, objectIndex, context)
+  assert(type(context) == "table", "safari removal reads its facing-cell facts")
+  local facts = {}
+  for key, value in pairs(context) do
+    facts[key] = value
+  end
+  facts.areaIndex = areaIndex
+  return self:prepareRemoval(facts, objectIndex):publish()
 end
 
 -- The area challenge reads caught provenance from the party records: the

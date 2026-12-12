@@ -721,18 +721,32 @@ local function assertSafariRecord(record)
       fail("BATTLE_DATA_INVALID", field .. " is required", context)
     end
     assert(type(facts) == "table")
-    checkRecord(
-      facts,
-      { width = true, height = true, objectType = true, onWater = true },
-      context,
-      "BATTLE_DATA_INVALID",
-      field
-    )
+    checkRecord(facts, {
+      width = true,
+      height = true,
+      objectType = true,
+      placementRequiresSurf = true,
+      modelKey = true,
+      femaleModelKey = true,
+    }, context, "BATTLE_DATA_INVALID", field)
     checkInt(facts.width, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".width")
     checkInt(facts.height, 1, 32, context, "BATTLE_DATA_INVALID", field .. ".height")
     checkInt(facts.objectType, 0, 4, context, "BATTLE_DATA_INVALID", field .. ".objectType")
-    if facts.onWater ~= true and facts.onWater ~= false then
-      fail("BATTLE_DATA_INVALID", field .. ".onWater must be a boolean", context)
+    if facts.placementRequiresSurf ~= true and facts.placementRequiresSurf ~= false then
+      fail("BATTLE_DATA_INVALID", field .. ".placementRequiresSurf must be a boolean", context)
+    end
+    if type(facts.modelKey) ~= "string" or facts.modelKey == "" then
+      fail("BATTLE_DATA_INVALID", field .. ".modelKey must name its model", context)
+    end
+    if
+      facts.femaleModelKey ~= nil
+      and (
+        type(facts.femaleModelKey) ~= "string"
+        or facts.femaleModelKey == ""
+        or facts.femaleModelKey == facts.modelKey
+      )
+    then
+      fail("BATTLE_DATA_INVALID", field .. ".femaleModelKey must name a distinct model", context)
     end
   end
   return true

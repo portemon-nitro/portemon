@@ -71,6 +71,8 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host; absent sessions route no customizer lane
+---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host; absent sessions route no decoration lane
+---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
 ---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -162,6 +164,8 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host behind editor commands
+---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host behind arrangement commands
+---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
 ---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -529,6 +533,20 @@ function FieldSession.new(options)
       "field session area customizer host needs its active and input operations"
     )
   end
+  if options.safariDecorationScriptHost ~= nil then
+    assert(
+      type(options.safariDecorationScriptHost) == "table"
+        and type(options.safariDecorationScriptHost.isActive) == "function"
+        and type(options.safariDecorationScriptHost.activeHandle) == "function"
+        and type(options.safariDecorationScriptHost.activeUiInput) == "function"
+        and type(options.safariDecorationScriptHost.cancelPointerCapture) == "function",
+      "field session decoration host needs its active and input operations"
+    )
+  end
+  assert(
+    options.safariInteractionFacts == nil or type(options.safariInteractionFacts) == "function",
+    "field session safari interaction facts arrive as a callback"
+  )
   local session = setmetatable({
     versionId = options.versionId,
     currentMap = options.currentMap,
@@ -590,6 +608,8 @@ function FieldSession.new(options)
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
     safariAreaCustomizerScriptHost = options.safariAreaCustomizerScriptHost,
+    safariDecorationScriptHost = options.safariDecorationScriptHost,
+    safariInteractionFacts = options.safariInteractionFacts,
     pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
@@ -1020,6 +1040,7 @@ function FieldSession:_navigationResolveIntent(fieldX, fieldZ, surfaceId, worldY
     surfing = surfing,
     surfAllowed = surfAllowed,
     onBridge = onBridge,
+    safari = self.safariInteractionFacts ~= nil and self.safariInteractionFacts() or nil,
     tick = self.tick + 1,
   })
 end
@@ -1364,6 +1385,9 @@ function FieldSession:admitsTrainerSight()
   if self.safariAreaCustomizerScriptHost ~= nil and self.safariAreaCustomizerScriptHost:isActive() then
     return false
   end
+  if self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive() then
+    return false
+  end
   return true
 end
 
@@ -1482,6 +1506,10 @@ function FieldSession:_phoneClaimed()
   end
   local safariCustomizerHost = self.safariAreaCustomizerScriptHost
   if safariCustomizerHost ~= nil and hostModal(safariCustomizerHost) then
+    return true
+  end
+  local safariDecorationHost = self.safariDecorationScriptHost
+  if safariDecorationHost ~= nil and hostModal(safariDecorationHost) then
     return true
   end
   if isPlayerInputOwned(self.scriptScheduler) or isForegroundActive(self.scriptScheduler) then
@@ -2047,6 +2075,7 @@ end
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
 ---@field safariCustomizer boolean script-owned area customizer child
+---@field safariDecoration boolean script-owned decoration child
 ---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
@@ -2080,6 +2109,7 @@ local function snapshotModalStatus(self)
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
     safariCustomizer = self.safariAreaCustomizerScriptHost ~= nil and self.safariAreaCustomizerScriptHost:isActive()
       or false,
+    safariDecoration = self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive() or false,
     care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
@@ -2158,6 +2188,26 @@ local function snapshotModalStatus(self)
           or status.pokegear
           or status.easyChat
           or status.safariCustomizer
+          or status.safariDecoration
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.safariDecoration
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
+          or status.safariCustomizer
+          or status.care
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2199,6 +2249,9 @@ local function captureOwner(status)
   end
   if status.safariCustomizer then
     return "safariCustomizer"
+  end
+  if status.safariDecoration then
+    return "safariDecoration"
   end
   if status.care then
     return "care"
@@ -2247,6 +2300,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.pokegear
     or before.easyChat
     or before.safariCustomizer
+    or before.safariDecoration
     or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
@@ -2272,6 +2326,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.pokegear
     or before.easyChat
     or before.safariCustomizer
+    or before.safariDecoration
     or before.care
   then
     local uiEvents = nil
@@ -2280,6 +2335,8 @@ local function runScriptPhase(self, inputSnapshot)
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
     elseif before.safariCustomizer and self.safariAreaCustomizerScriptHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.safariAreaCustomizerScriptHost:activeUiInput())
+    elseif before.safariDecoration and self.safariDecorationScriptHost ~= nil then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, self.safariDecorationScriptHost:activeUiInput())
     elseif before.bank then
       uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
@@ -2325,6 +2382,7 @@ local function runScriptPhase(self, inputSnapshot)
         or before.pokegear
         or before.easyChat
         or before.safariCustomizer
+        or before.safariDecoration
       )
     if not careOnly then
       schedulerInput.pressedDirection = nil
@@ -2863,6 +2921,7 @@ function FieldSession:updateFixed(inputSnapshot)
       interactionSnapshot.worldY = self.player.worldY
       interactionSnapshot.facing = self.player.facing
       interactionSnapshot.surfing, interactionSnapshot.surfAllowed, interactionSnapshot.onBridge = surfFlags(self)
+      interactionSnapshot.safari = self.safariInteractionFacts ~= nil and self.safariInteractionFacts() or nil
       interactionSnapshot.tick = self.tick + 1
       local intent = self.interactions:resolve(interactionSnapshot)
       if intent and intent.kind == "object" then

@@ -1367,6 +1367,28 @@ Schema.OPERATIONS = {
   -- edited set and the sticky modified flag publish through the zone
   -- owner and the event flags at normal close.
   safari_area_customizer = { fields = {} },
+  -- The native object arrangement application: it blocks the
+  -- foreground script and writes the placed object identity (or the
+  -- absent identity on cancel) to its result variable.
+  safari_decoration = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The object-name buffer: one buffer-slot byte and the value operand
+  -- naming the object whose localized name buffers.
+  safari_object_name_buffer = {
+    fields = {
+      buffer = { type = "integer", required = true },
+      objectId = { type = "scalar_or_value", required = true },
+    },
+  },
+  -- The placement preflight: writes the native result code.
+  safari_placement_check = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
   safari_linked_check = {
     fields = {
       result = { type = "writable_value", required = true },

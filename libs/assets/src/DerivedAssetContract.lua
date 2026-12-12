@@ -709,9 +709,13 @@ DerivedAssetContract.battlePresentation = {
 -- readiness. v4 also publishes the compiled solo Pokeathlon opposing
 -- teams beside them, so a v3 catalog without those facts must fail
 -- readiness.
+-- v5 carries the full native Safari object facts: the independent
+-- placement bit and each object's semantic model identity (with
+-- gendered variants) beside footprint and affinity, so a v4 catalog
+-- without them must fail readiness.
 DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v4",
-  schema = "g4-encounter-catalog-v4",
+  cacheFormat = "encounter-catalog-cache-v5",
+  schema = "g4-encounter-catalog-v5",
 }
 
 -- The item class carries the source-independent item catalog (definitions,
@@ -945,6 +949,23 @@ DerivedAssetContract.easyChat = {
 DerivedAssetContract.safariAreaCustomizer = {
   cacheFormat = "safari-area-customizer-cache-v1",
   schema = "g4-safari-area-customizer-v1",
+}
+
+-- The Safari decoration family carries the overlay-108 arrangement
+-- screen closure: the model backdrop, second main layer, list and
+-- confirm sub-screens, the list-frame screen, the bank-430 message
+-- tokens, and the authored per-object preview camera table.
+DerivedAssetContract.safariDecoration = {
+  cacheFormat = "safari-decoration-cache-v1",
+  schema = "g4-safari-decoration-v1",
+}
+
+-- The Safari object-model family compiles one native model descriptor
+-- per semantic object model key (both genders where the source layout
+-- is gendered), shared by preview and field projection.
+DerivedAssetContract.safariObjectModels = {
+  cacheFormat = "safari-object-models-cache-v1",
+  schema = "g4-safari-object-models-v1",
 }
 
 -- The summary class carries the source-independent native summary

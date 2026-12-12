@@ -38,12 +38,12 @@ local DEFAULT_SETS = {
 
 local function objectData()
   return {
-    [0] = { width = 1, height = 1, objectType = 1, onWater = false },
-    [3] = { width = 2, height = 2, objectType = 2, onWater = false },
-    [7] = { width = 2, height = 2, objectType = 3, onWater = false },
-    [9] = { width = 2, height = 2, objectType = 4, onWater = false },
-    [10] = { width = 2, height = 2, objectType = 4, onWater = true },
-    [12] = { width = 2, height = 1, objectType = 0, onWater = false },
+    [0] = { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go01" },
+    [3] = { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to01" },
+    [7] = { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro02" },
+    [9] = { width = 2, height = 2, objectType = 4, placementRequiresSurf = false, modelKey = "saf_wo01" },
+    [10] = { width = 2, height = 2, objectType = 4, placementRequiresSurf = true, modelKey = "saf_wo02" },
+    [12] = { width = 2, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo01" },
   }
 end
 
@@ -143,6 +143,7 @@ local function placementContext(overrides)
     areaIndex = 0,
     x = 5,
     z = 5,
+    y = 7,
     terrain = "land",
     surfing = false,
     elevationMatches = true,
@@ -275,7 +276,7 @@ end
 -- thirty objects. Removal shifts the remaining records like the source.
 function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
   local bucket = initialBucket(0)
-  bucket.unlockLevel = 1
+  bucket.unlockLevel = 4
   local zone = newZone(bucket)
   expectRefused(function()
     return zone:place(placementContext(), 0)

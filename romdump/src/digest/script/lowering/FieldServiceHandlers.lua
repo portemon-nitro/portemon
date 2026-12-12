@@ -857,6 +857,35 @@ function FieldServiceHandlers.launchSafariAreaCustomizer()
   return { op = "safari_area_customizer" }
 end
 
+-- ScrCmd_StartSafariDecoration: the blocking arrangement application;
+-- its result pointer receives the placed object identity, or the
+-- absent identity on cancel.
+function FieldServiceHandlers.launchSafariDecoration(ins)
+  return {
+    op = "safari_decoration",
+    result = Operands.varRef(ins.operands[1]),
+  }
+end
+
+-- ScrCmd_BufferSafariZoneObjectName: one buffer-slot byte and the
+-- value operand naming the object whose localized name buffers.
+function FieldServiceHandlers.bufferSafariObjectName(ins)
+  return {
+    op = "safari_object_name_buffer",
+    buffer = Operands.operandValue(ins.operands[1]),
+    objectId = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_CheckSafariObjectPlacement: one result pointer receiving
+-- the native preflight code.
+function FieldServiceHandlers.checkSafariObjectPlacement(ins)
+  return {
+    op = "safari_placement_check",
+    result = Operands.varRef(ins.operands[1]),
+  }
+end
+
 function FieldServiceHandlers.countPCEmptySpace(ins)
   return {
     op = "pc_empty_space",
