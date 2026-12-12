@@ -193,6 +193,19 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Voltorb Flip presentation demand: the
+    -- application lease requests the artifact through this one semantic
+    -- method (dot call). It carries only the existing urgency
+    -- vocabulary, never a board, card, or arbitrary job selector. A
+    -- ready worker result reads true; anything else reads pending with
+    -- retained attribution.
+    requestVoltorbFlip = function(urgency)
+      local ready, failure = ask("voltorb-flip", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestPokedex = function(urgency)
       local ready, failure = ask("pokedex", urgency)
       if ready then

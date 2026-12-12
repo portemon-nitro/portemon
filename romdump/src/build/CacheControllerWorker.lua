@@ -100,6 +100,7 @@ local VALID_KINDS = {
   ["audio-bank"] = true,
   pokedex = true,
   ["easy-chat"] = true,
+  ["voltorb-flip"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -504,6 +505,24 @@ end
 
 ---@param params table<string, unknown>
 ---@return string? selector error
+local function checkVoltorbFlip(params)
+  -- The selector-free voltorb flip demand carries no job, source, page, or
+  -- map identity: urgency alone rides the registered global job.
+  return rejectExtraSelectors(params, "voltorb-flip", {
+    "name",
+    "mapId",
+    "matrixMemberId",
+    "index",
+    "pageId",
+    "sceneKey",
+    "bankId",
+    "trainerSelector",
+    "ballSelector",
+  })
+end
+
+---@param params table<string, unknown>
+---@return string? selector error
 local function checkPokedex(params)
   -- The selector-free pokedex demand carries no job, source, page, or
   -- map identity: urgency alone rides the registered global job.
@@ -654,6 +673,7 @@ local SELECTOR_CHECKS = {
   ["battle-scene"] = checkBattleScene,
   pokedex = checkPokedex,
   ["easy-chat"] = checkEasyChat,
+  ["voltorb-flip"] = checkVoltorbFlip,
   ["battle-effect"] = checkBattleEffect,
   ["battle-presentation"] = checkBattlePresentation,
   ["battle-trainer-picture"] = checkBattleTrainerPicture,
@@ -704,6 +724,8 @@ function Worker:_invoke(params)
     return session:requestJob("pokedex", "global", urgency)
   elseif kind == "easy-chat" then
     return session:requestJob("easy-chat", "global", urgency)
+  elseif kind == "voltorb-flip" then
+    return session:requestJob("voltorb-flip", "global", urgency)
   elseif kind == "battle-scene" then
     return session:requestJob("battle-scene", params.sceneKey, urgency)
   elseif kind == "battle-effect" then

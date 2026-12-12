@@ -939,6 +939,16 @@ DerivedAssetContract.easyChat = {
   schema = "hgss-easy-chat-ui-v3",
 }
 
+-- The Voltorb Flip presentation family carries the complete source-derived
+-- application artifact (screens, card/memo/hint/wallet tile fragments,
+-- sprite sequences with cursor palette variants, message bank 39 tokens,
+-- text palette roles, and the audio cue/scene closure) as one
+-- selector-free on-demand bundle, published apart from every other family.
+DerivedAssetContract.voltorbFlip = {
+  cacheFormat = "g4-voltorb-flip-cache-v1",
+  schema = "g4-voltorb-flip-v1",
+}
+
 -- The summary class carries the source-independent native summary
 -- presentation: the canonical panes, group background variants, semantic
 -- windows, background/stamp/picture visuals, lowered text, palette roles,

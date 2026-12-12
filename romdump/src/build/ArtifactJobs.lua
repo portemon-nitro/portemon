@@ -958,6 +958,57 @@ local function executeEasyChatPresentation(artifact, context)
   })
 end
 
+-- The Voltorb Flip presentation prepares its complete bounded closure
+-- on demand only: it waits for the shared field UI/font families the
+-- overlay window printing depends on, the audio catalog, and the exact
+-- effect banks the fixed flip cues resolve through. It is never part
+-- of a field boot roster.
+---@param key string
+---@param plans ArtifactJobs.Plans
+---@return { kind: string, key: string }[], boolean
+local function dependenciesVoltorbFlip(key, plans)
+  assert(key == "global", "voltorb-flip family only has the global job")
+  assert(type(plans) == "table", "dependency edges require the session plans")
+  local VoltorbFlipSources = require("romdump.src.config.VoltorbFlipSources")
+  local jobs = {
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+    { kind = "audio-catalog", key = "global" },
+  }
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return sortedJobs(jobs), false
+  end
+  local index = assert(audioPlan.index, "voltorb flip audio closure requires the adopted audio index")
+  local seen = {}
+  for _, reference in ipairs(VoltorbFlipSources.audio.sequences) do
+    local sequenceId = index.sequenceBySymbol[reference]
+    assert(sequenceId ~= nil, "voltorb flip audio reference has no adopted sequence: " .. reference)
+    local sequence = assert(index.sequences[sequenceId], "voltorb flip audio reference has no sequence record")
+    local bankId = assert(sequence.bankId, "voltorb flip audio sequence has no bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
+    end
+  end
+  return sortedJobs(jobs), true
+end
+
+local function executeVoltorbFlip(artifact, context)
+  local VoltorbFlipCompiler = require("romdump.src.digest.ui.VoltorbFlipCompiler")
+  local VoltorbFlipCacheWriter = require("romdump.src.digest.ui.VoltorbFlipCacheWriter")
+  local romFs = assert(context.romFs, "voltorb-flip jobs require a source reader")
+  local versionId = assert(context.versionId, "voltorb-flip jobs require a version")
+  local bundle, bundleErr = VoltorbFlipCompiler.compilePresentation(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  assert(type(bundle.marker) == "string" and bundle.marker ~= "", "voltorb-flip bundle carries no marker")
+  assert(type(bundle.manifest) == "table", "voltorb-flip bundle carries no manifest")
+  assert(type(bundle.assets) == "table", "voltorb-flip bundle carries no assets")
+  return VoltorbFlipCacheWriter.stagePresentation(artifact, bundle)
+end
+
 local function dependenciesPc(key)
   assert(key == "global", "PC family only has the global job")
   return sortedJobs({
@@ -1592,6 +1643,13 @@ end
 local function validateEasyChat(check)
   local EasyChatCache = require("libs.assets.src.EasyChatCache")
   return EasyChatCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validateVoltorbFlip(check)
+  local VoltorbFlipCache = require("libs.assets.src.VoltorbFlipCache")
+  return VoltorbFlipCache.isReady(check.cacheFs, check.marker)
 end
 
 ---@param check ArtifactJobs.ReadinessCheck
@@ -2241,6 +2299,14 @@ DESCRIPTORS = {
     execute = executeEasyChatPresentation,
     validate = validateEasyChat,
   },
+  -- The Voltorb Flip presentation: one on-demand global bundle apart
+  -- from every field boot roster.
+  ["voltorb-flip"] = {
+    size = "normal",
+    dependencies = dependenciesVoltorbFlip,
+    execute = executeVoltorbFlip,
+    validate = validateVoltorbFlip,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2515,6 +2581,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "pokedex",
   "easy-chat-data",
   "easy-chat",
+  "voltorb-flip",
   "mart",
   "summary",
   "spawns",
