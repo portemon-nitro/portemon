@@ -13,7 +13,12 @@
 -- message base). Both supported version ids resolve to the one shared
 -- entry below; those mappings are the SoulSilver-established set. Walker
 -- icon members index the retail icon NAIX minus seven, per the decomp
--- PokewalkerApp_GetSpeciesIconFile/GetBoxMonIconFile selections.
+-- PokewalkerApp_GetSpeciesIconFile/GetBoxMonIconFile selections. No
+-- HeartGold cartridge witness has yet confirmed the identical physical
+-- layout: HeartGold currently resolves to this SoulSilver-established
+-- entry, and the compiler's member-count/payload-size assertions are
+-- the loud failure if its layout diverges. Do not read the shared entry
+-- as proof that both layouts match.
 
 -- The entry shape is annotated as PokewalkerSourceEntry in the compiler
 -- that consumes it (romdump/src/build/PokewalkerAssets.lua); this config

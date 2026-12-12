@@ -64,7 +64,6 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
----@field pokewalkerStepSource table<string, unknown>? alias seam for the same step source
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
 ---@field preparedEntry table<string, unknown>? one-shot staged entry; the runtime claims its loader, queue, and the prepared coverage
@@ -175,7 +174,6 @@ function FieldState.new(game, options)
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
     stepSource = options.stepSource,
-    pokewalkerStepSource = options.pokewalkerStepSource,
     displayContext = displayContext,
     localClock = options.localClock,
     presentationOverrides = options.presentationOverrides,
@@ -2609,6 +2607,19 @@ function FieldState:_drawIncomingCallNotice(resources, hostStatus)
   local scriptHost = type(gearBundle) == "table" and gearBundle.scriptHost or nil
   if scriptHost ~= nil and scriptHost:isActive() then
     return
+  end
+  -- A refused warm companion shortcut publishes its transient notice
+  -- through the same bubble lane: visible feedback for the consumed
+  -- intent without interrupting whatever made the field busy.
+  if type(runtime.walkerRefusalNotice) == "function" then
+    local refusal = runtime:walkerRefusalNotice()
+    if type(refusal) == "table" and type(refusal.tick) == "number" then
+      local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+      local session = runtime.session
+      local tick = session ~= nil and type(session.tick) == "number" and session.tick - refusal.tick or 0
+      resources:callNoticeRenderer():draw({ name = "Companion unavailable" }, tick, viewport.referenceFrame)
+      return
+    end
   end
   ---@type { notification: fun(self: table<string, unknown>): unknown }?
   local coordinator = runtime.incomingCalls

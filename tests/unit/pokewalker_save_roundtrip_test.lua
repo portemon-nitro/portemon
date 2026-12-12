@@ -12,7 +12,7 @@ local T = {}
 
 local function depart(world)
   local session = world:openOffline()
-  local result = session:depart(0, 0, 0, session:view().revision)
+  local result = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "departure succeeds for the accounting scenario")
   session:close()
 end
@@ -50,7 +50,7 @@ function T.absent_bucket_and_legacy_save_load_as_empty_stroll()
   local legacySession = legacyWorld:openOffline()
   Assert.isNil(legacySession:view().active, "the migrated save has no companion away")
   Assert.isTrue(
-    legacySession:depart(0, 0, 0, legacySession:view().revision).ok,
+    legacySession:depart(0, 0, 0, legacySession:view().revision, { observation = legacyWorld.source:snapshot() }).ok,
     "a migrated legacy save can depart"
   )
   legacySession:close()
@@ -100,7 +100,7 @@ function T.settlement_caps_experience_friendship_and_unlocks_one_course()
 
   world.source.total = 5020
   local session = world:openOffline()
-  local result = session:recall(session:view().revision)
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "recall succeeds")
   local settled = result.result.returnedMon
   Assert.equal(result.result.levelBefore, 5, "the result reports the starting level")
@@ -126,7 +126,7 @@ function T.settlement_caps_experience_friendship_and_unlocks_one_course()
   session:close()
 
   local again = world:openOffline()
-  Assert.isFalse(again:recall(again:view().revision).ok, "settlement never repeats")
+  Assert.isFalse(again:recall(again:view().revision, { observation = world.source:snapshot() }).ok, "settlement never repeats")
   again:close()
   Assert.equal(world:reload().pokewalker.lifetimeSteps, 5020, "a refused recall counts nothing twice")
 end
@@ -136,7 +136,7 @@ function T.settlement_at_level_100_and_below_the_friendship_threshold()
   depart(world)
   world.source.total = 6000
   local session = world:openOffline()
-  local result = session:recall(session:view().revision)
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "recall succeeds at level 100")
   Assert.equal(result.result.levelBefore, 100, "the mon starts at the cap")
   Assert.equal(result.result.levelAfter, 100, "level 100 never changes")
@@ -158,7 +158,7 @@ function T.settlement_at_level_100_and_below_the_friendship_threshold()
   -- next-level experience boundary: nothing about the mon moves.
   short.source.total = 10
   local shortSession = short:openOffline()
-  local shortResult = shortSession:recall(shortSession:view().revision)
+  local shortResult = shortSession:recall(shortSession:view().revision, { observation = short.source:snapshot() })
   Assert.isTrue(shortResult.ok, "recall succeeds below the threshold")
   Assert.equal(shortResult.result.levelAfter, 5, "no level is crossed")
   Assert.equal(shortResult.result.returnedMon.friendship, short.boxedMon.friendship, "no friendship point below 5000 steps and no crossing")
@@ -176,7 +176,7 @@ function T.course_unlock_scope_depends_on_the_national_dex()
   world.store:save(record)
   world.source.total = 20
   local session = world:openOffline()
-  Assert.isTrue(session:recall(session:view().revision).ok, "recall succeeds")
+  Assert.isTrue(session:recall(session:view().revision, { observation = world.source:snapshot() }).ok, "recall succeeds")
   session:close()
   Assert.deepEqual(
     world:reload().pokewalker.unlockedCourses,
@@ -195,7 +195,7 @@ function T.course_unlock_scope_depends_on_the_national_dex()
   dexWorld.store:save(dexRecord)
   dexWorld.source.total = 20
   local dexSession = dexWorld:openOffline()
-  local result = dexSession:recall(dexSession:view().revision)
+  local result = dexSession:recall(dexSession:view().revision, { observation = dexWorld.source:snapshot() })
   Assert.isTrue(result.ok, "recall succeeds with the National Dex")
   Assert.equal(result.result.unlockedCourse, 8, "the first eligible course in scope unlocks")
   dexSession:close()

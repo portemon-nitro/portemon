@@ -110,6 +110,29 @@ function T.multichoice_builders_keep_source_geometry_and_immediate_item_values()
   Assert.equal(request.items[1].text.text, "Standard")
 end
 
+-- A literal product row rides the same list builder as retail rows:
+-- exactly one label source per item, resolved without a message bank.
+function T.list_builder_accepts_a_literal_text_item()
+  local h = host()
+  local builder = h:beginMenu({
+    messageSource = "standard",
+    initialCursor = 0,
+    cancellable = true,
+    result = "VAR_RESULT",
+  })
+  h:addItem(builder, { messageId = 0, vanillaMetadata = 255, value = 0 })
+  h:addItem(builder, { text = "Pokéwalker", vanillaMetadata = 255, value = 4 })
+  Assert.isTrue(Assert.throws(function()
+    h:addItem(builder, { text = "Both", messageId = 0, vanillaMetadata = 255, value = 5 })
+  end))
+  local request = h:execute(builder, {})
+  Assert.equal(#request.items, 2)
+  Assert.equal(request.items[2].text.text, "Pokéwalker")
+  Assert.equal(request.items[2].value, 4)
+  Assert.isNil(request.items[2].message, "a literal row fabricates no retail message identity")
+  Assert.equal(request.cancelValue, 4, "cancellation carries the last row value")
+end
+
 -- The two builder families are one-of-kind records: an item of the other
 -- family (missing its own required metadata or carrying the other one) must
 -- fail through the structured script/menu error path rather than publish a

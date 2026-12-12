@@ -591,7 +591,9 @@ end
 ---@field saveStatus string?
 ---@field returnToMainMenu (fun())? the host's own main-menu route the League ending hands back
 ---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
----@field pokewalkerStepSource table<string, unknown>? alias seam for the same step source
+---@field private _titleReturnError string? diagnostic of the last failed save-and-return
+---@field private _walkerLaunchRefusal string? diagnostic of the last refused warm shortcut launch
+---@field private _walkerRefusalNoticeTick integer? field tick when the last warm refusal was published as a notice
 ---@field private _pendingTitleReturn { save: boolean }? explicit Options return awaiting modal closure
 ---@field private _walkerAvailable fun(): boolean? live companion eligibility query owned beside the PC host
 ---@field endingPresentation table<string, unknown>? the ending's prepared presentation bundle owner
@@ -2212,7 +2214,7 @@ function FieldRuntime:_composeFieldServices(boot)
     return walkerCoursesCache
   end
   local function walkerStepSource()
-    return self.stepSource or self.pokewalkerStepSource
+    return self.stepSource
   end
   local function walkerStoryEligible()
     local scripts = self.scripts
@@ -2229,23 +2231,30 @@ function FieldRuntime:_composeFieldServices(boot)
     local profile = self.playerData ~= nil and self.playerData.profile or nil
     return profile ~= nil and profile.nationalDex == true
   end
-  local function walkerSourceStatus()
+  local function walkerSourceAdmits()
     local source = walkerStepSource()
     if source == nil or type(source.snapshot) ~= "function" then
-      return "unavailable"
+      return false
     end
     local ok, snapshot = pcall(function()
       return source:snapshot()
     end)
-    if not ok or type(snapshot) ~= "table" or type(snapshot.status) ~= "string" then
-      return "unavailable"
+    if not ok or type(snapshot) ~= "table" then
+      return false
     end
-    return snapshot.status
+    -- The shared entry predicate (same policy as the standalone
+    -- picker): recoverable permission/error states admit the PC entry
+    -- so the screen can offer its retry route; departure re-gates.
+    local PokewalkerStateModule = require("game.hgss.src.pokewalker.PokewalkerState")
+    return PokewalkerStateModule.sourceAdmitsEntry(snapshot)
   end
   local function walkerAvailable()
     local bucket = self.pokewalkerState ~= nil and self.pokewalkerState:capture() or nil
     if bucket ~= nil and bucket.active ~= nil then
-      return walkerCourses() ~= nil
+      -- Recovery stays reachable even when the derived course catalog
+      -- is unavailable: recall settles against an empty course table
+      -- rather than stranding the companion away.
+      return true
     end
     if not walkerStoryEligible() then
       return false
@@ -2253,25 +2262,44 @@ function FieldRuntime:_composeFieldServices(boot)
     if walkerCourses() == nil then
       return false
     end
-    local status = walkerSourceStatus()
-    return status == "ready" or status == "pending" or status == "permission_required"
+    return walkerSourceAdmits()
   end
   self._walkerAvailable = walkerAvailable
   local function createPokewalker()
     local courses = walkerCourses()
-    assert(courses ~= nil, "the bound companion child needs the walker course catalog")
+    local coursesReady = courses ~= nil
+    if courses == nil then
+      assert(
+        self.pokewalkerState ~= nil and self.pokewalkerState:active() ~= nil,
+        "the bound companion child needs the walker course catalog"
+      )
+      courses = {}
+    end
     local source = walkerStepSource()
     if source == nil then
+      -- The recovery-only source refuses departure through the same
+      -- boundary contract every other source speaks: its boundary is
+      -- the synchronous failed case, so recall alone may recover on
+      -- the last durable sample.
       local function walkerUnavailableSnapshot()
-        return { status = "unavailable" }
+        return { status = "unavailable", generation = 0 }
       end
-      source = { snapshot = walkerUnavailableSnapshot }
+      local function walkerUnavailableBoundary()
+        return { generation = 0, requestedAt = 0, failed = true, status = "unavailable" }
+      end
+      local function walkerBoundaryNoop() end
+      source = {
+        snapshot = walkerUnavailableSnapshot,
+        requestCommitBoundary = walkerUnavailableBoundary,
+        cancelCommitBoundary = walkerBoundaryNoop,
+      }
     end
     local session = PokewalkerSessionModule.openLive({
       monService = assert(self.monService, "the bound companion child borrows the live mon service"),
       pokewalkerState = assert(self.pokewalkerState, "the bound companion child borrows the live walker bucket"),
       stepSource = source,
       courses = courses,
+      coursesReady = coursesReady,
       saveId = assert(self.saveId, "the bound companion child names its save"),
       versionId = self.versionId,
       storyEligible = walkerStoryEligible,
@@ -2280,6 +2308,7 @@ function FieldRuntime:_composeFieldServices(boot)
     return PokewalkerCompositionModule.open({
       versionId = self.versionId,
       cacheFs = self.cacheFs,
+      derivedAssets = self.derivedAssets,
       session = session,
       stepSource = source,
       origin = "pc",
@@ -3032,8 +3061,7 @@ function FieldRuntime.new(game, options)
     saveStore = options.saveStore,
     savePublished = false,
     returnToMainMenu = options.returnToMainMenu,
-    stepSource = options.stepSource or options.pokewalkerStepSource,
-    pokewalkerStepSource = options.pokewalkerStepSource,
+    stepSource = options.stepSource,
     endingPresentation = nil,
     localClock = options.localClock or LocalClock.system(),
     weatherClock = options.weatherClock,
@@ -4437,46 +4465,73 @@ end
 -- and the intent is retired, never queued to steal later control.
 ---@return { ok: boolean, reason: string? }
 function FieldRuntime:requestPokewalkerLaunch()
+  local function refuse(reason)
+    self._walkerLaunchRefusal = reason
+    -- Player-visible feedback for the consumed warm intent: the field
+    -- draws a transient notice (see FieldState) instead of the refusal
+    -- dying as a bare diagnostic. The intent itself is not queued.
+    local session = self.session
+    if session ~= nil and type(session.tick) == "number" then
+      self._walkerRefusalNoticeTick = session.tick
+    end
+    return { ok = false, reason = reason }
+  end
   local available = self._walkerAvailable
   if type(available) ~= "function" or not available() then
-    return { ok = false, reason = "not_eligible" }
+    return refuse("not_eligible")
   end
   local pcHost = self.pcApplicationHost
   if pcHost ~= nil and pcHost:isActive() then
-    return { ok = false, reason = "busy" }
+    return refuse("busy")
   end
   local applicationHost = self.applicationHost
   if applicationHost ~= nil and applicationHost:isActive() then
-    return { ok = false, reason = "busy" }
+    return refuse("busy")
   end
-  local battle = self.battleCoordinator
-  if battle ~= nil and (battle:activeBattle() ~= nil or battle:hasLaunch()) then
-    return { ok = false, reason = "busy" }
-  end
+  -- Field stability has one authority: the session's roaming-free gate
+  -- (dialogue, signpost, script menus/choices, foreground or
+  -- input-owning scripts, pokegear, battle) plus an idle map transition.
   local session = self.session
-  if session ~= nil then
-    if session.transition ~= nil and session.transition.phase ~= "idle" then
-      return { ok = false, reason = "busy" }
-    end
-    if session.dialogue ~= nil and session.dialogue:isModal() then
-      return { ok = false, reason = "busy" }
-    end
-    if session.signpost ~= nil and session.signpost:isModal() then
-      return { ok = false, reason = "busy" }
-    end
+  if session == nil or type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
+    return refuse("busy")
+  end
+  if session.transition ~= nil and session.transition.phase ~= "idle" then
+    return refuse("busy")
   end
   local client = self.scripts ~= nil and self.scripts.client or nil
   if client == nil or type(client.startApplicationScript) ~= "function" then
-    return { ok = false, reason = "busy" }
+    return refuse("busy")
   end
   local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
   local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
-  assert(self.session ~= nil, "the bound companion launch needs the field session tick")
-  local started = client:startApplicationScript(BuiltinScripts.WALKER_ENTRY_SCRIPT, self.session.tick + 1)
+  local started = client:startApplicationScript(BuiltinScripts.WALKER_ENTRY_SCRIPT, session.tick + 1)
   if started == ScriptInteractionClient.RESULTS.blocked or started == nil then
-    return { ok = false, reason = "busy" }
+    return refuse("busy")
   end
+  self._walkerLaunchRefusal = nil
+  self._walkerRefusalNoticeTick = nil
   return { ok = true }
+end
+
+---@return string? diagnostic of the last refused warm shortcut launch
+function FieldRuntime:walkerLaunchRefusal()
+  return self._walkerLaunchRefusal
+end
+
+-- How long a warm-launch refusal stays visible as a field notice.
+local WALKER_REFUSAL_NOTICE_TICKS = 300
+
+---@return { tick: integer }? the live refusal notice, or nil once it lapses
+function FieldRuntime:walkerRefusalNotice()
+  local noticeTick = self._walkerRefusalNoticeTick
+  local session = self.session
+  if noticeTick == nil or session == nil or type(session.tick) ~= "number" then
+    return nil
+  end
+  if session.tick - noticeTick > WALKER_REFUSAL_NOTICE_TICKS then
+    return nil
+  end
+  return { tick = noticeTick }
 end
 
 -- Records the explicit Options return decision once the options modal
@@ -4510,17 +4565,30 @@ function FieldRuntime:_stepTitleReturn()
   end
   self._pendingTitleReturn = nil
   if pending.save then
-    local ok = pcall(function()
+    local ok, saveError = pcall(function()
       self:_saveCheckpoint()
     end)
     if not ok then
+      -- The ordinary save failure is preserved, never swallowed: the
+      -- game stays active with input intact, the diagnostic rides the
+      -- runtime's save-status surface, and retrying Options -> Return
+      -- to Title re-attempts the same ordinary save. Ordinary Save and
+      -- process quit are untouched.
+      self._titleReturnError = tostring(saveError)
+      self.saveStatus = "Save failed: " .. self._titleReturnError
       return
     end
   end
+  self._titleReturnError = nil
   local route = self.returnToMainMenu
   if route ~= nil then
     route()
   end
+end
+
+---@return string? diagnostic of the last failed save-and-return attempt
+function FieldRuntime:titleReturnError()
+  return self._titleReturnError
 end
 
 function FieldRuntime:_captureManualSaveFromMenu()

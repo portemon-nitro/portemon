@@ -172,7 +172,7 @@ function T.live_departure_and_recall_move_ownership_without_store_writes()
   local session = openLive(world, service, state)
   Assert.equal(session:view().mode, "live", "a live session reports its persistence mode")
 
-  local departed = session:depart(0, 0, 0, session:view().revision)
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(departed.ok, "live departure succeeds against borrowed owners")
   Assert.isNil(service:boxMon(0, 0), "the live box releases the departed mon immediately")
   Assert.equal(state:capture().active.mon.personality, world.boxedMon.personality, "the live bucket owns the mon")
@@ -186,7 +186,7 @@ function T.live_departure_and_recall_move_ownership_without_store_writes()
   Assert.equal(session:view().active.remainder, 1, "the remainder derives live")
   Assert.equal(world.wrappedStore.saves, 0, "live refresh still writes nothing")
 
-  local recalled = session:recall(session:view().revision)
+  local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(recalled.ok, "live recall succeeds")
   Assert.equal(recalled.result.steps, 21, "live recall settles the in-memory stroll")
   Assert.notNil(service:boxMon(0, 0), "the live box owns the returned mon again")
@@ -207,7 +207,7 @@ function T.live_stale_box_revision_refuses_without_touching_either_owner()
   ))
   preparation.publish()
 
-  local refused = session:depart(0, 0, 0, view.revision)
+  local refused = session:depart(0, 0, 0, view.revision, { observation = world.source:snapshot() })
   Assert.isFalse(refused.ok, "a box that moved under the picker refuses departure")
   Assert.equal(refused.reason, "stale", "the refusal names staleness")
   Assert.isNil(state:capture().active, "the walker bucket is unchanged")
@@ -234,7 +234,7 @@ function T.view_after_an_external_box_change_does_not_rebaseline_departure()
   Assert.equal(refreshed.boxRevision, service:boxRevision(), "the view reports the current box revision")
   Assert.equal(refreshed.revision, view.revision, "reading a view moves no session revision")
 
-  local refused = session:depart(0, 0, 0, view.revision)
+  local refused = session:depart(0, 0, 0, view.revision, { observation = world.source:snapshot() })
   Assert.isFalse(refused.ok, "a view after the external change does not clear staleness")
   Assert.equal(refused.reason, "stale", "the refusal names staleness")
   Assert.isNil(state:capture().active, "the walker bucket is unchanged")
@@ -246,7 +246,7 @@ end
 function T.view_after_an_external_box_change_does_not_rebaseline_recall()
   local world, service, state = liveWorld(0)
   local session = openLive(world, service, state)
-  local departed = session:depart(0, 0, 0, session:view().revision)
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(departed.ok, "live departure succeeds")
   local revision = departed.view.revision
 
@@ -258,7 +258,7 @@ function T.view_after_an_external_box_change_does_not_rebaseline_recall()
   preparation.publish()
 
   session:view()
-  local refused = session:recall(revision)
+  local refused = session:recall(revision, { observation = world.source:snapshot() })
   Assert.isFalse(refused.ok, "a view after the external change does not clear recall staleness")
   Assert.equal(refused.reason, "stale", "the refusal names staleness")
   Assert.equal(state:capture().active.mon.personality, world.boxedMon.personality, "the companion stays away")
@@ -286,7 +286,7 @@ function T.live_commit_validates_the_candidate_once_before_publishing()
     return original(bucket)
   end
   local ok, result = pcall(function()
-    return session:depart(0, 0, 0, view.revision)
+    return session:depart(0, 0, 0, view.revision, { observation = world.source:snapshot() })
   end)
   State.validateBucket = original
 
@@ -304,7 +304,7 @@ function T.ordinary_capture_publishes_the_live_stroll_and_discard_rolls_it_back(
   local runtime = liveRuntime(world, service, state)
 
   local session = openLive(world, service, state)
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision).ok, "live departure succeeds")
+  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "live departure succeeds")
   session:close()
 
   local record = captureRecord(runtime)
@@ -325,7 +325,7 @@ function T.ordinary_capture_publishes_the_live_stroll_and_discard_rolls_it_back(
   Assert.notNil(restoredService:boxMon(0, 0), "discard restores the boxed mon")
   world.source.total = 90
   local restored = openLive(world, restoredService, restoredState)
-  Assert.isTrue(restored:depart(0, 0, 0, restored:view().revision).ok, "the restored timeline can depart again")
+  Assert.isTrue(restored:depart(0, 0, 0, restored:view().revision, { observation = world.source:snapshot() }).ok, "the restored timeline can depart again")
   Assert.equal(restored:view().active.steps, 0, "steps observed before the new departure never credit")
   Assert.equal(restored:view().active.checkpoint.total, 90, "the new checkpoint freezes the current sample")
   restored:close()
@@ -345,7 +345,7 @@ function T.ordinary_save_failure_preserves_durable_and_live_owners()
   local world, service, state = liveWorld(0)
   local runtime = liveRuntime(world, service, state)
   local session = openLive(world, service, state)
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision).ok, "live departure succeeds")
+  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "live departure succeeds")
   session:close()
 
   local before = world:reload()
@@ -371,7 +371,7 @@ function T.unpublished_new_game_enters_the_walker_without_publishing()
   runtime.savePublished = false
 
   local session = openLive(world, service, state, { saveId = reservedId })
-  local departed = session:depart(0, 0, 0, session:view().revision)
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(departed.ok, "an unpublished eligible field can depart")
   session:close()
   Assert.equal(world.wrappedStore.saves, 0, "entering the walker publishes nothing")

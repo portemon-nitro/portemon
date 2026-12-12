@@ -36,7 +36,7 @@ end
 
 local function depart(world, box, slot)
   local session = world:openOffline()
-  local result = session:depart(box, slot, 0, session:view().revision)
+  local result = session:depart(box, slot, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "departure succeeds for the recall scenario")
   session:close()
   return session
@@ -68,7 +68,7 @@ function T.recall_on_an_unavailable_device_returns_the_exact_mon_once()
   world.store:save(filled)
 
   local session = world:openOffline()
-  local result = session:recall(session:view().revision)
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "recall needs no step source")
   Assert.equal(result.result.steps, 100, "the credited stroll settles without a source")
   Assert.equal(result.result.watts, 5, "Watts derive from settled steps")
@@ -83,7 +83,7 @@ function T.recall_on_an_unavailable_device_returns_the_exact_mon_once()
   Assert.equal(countPersonalities(after, grown.personality), 1, "no duplicate survives recall")
 
   local second = world:openOffline()
-  local refused = second:recall(second:view().revision)
+  local refused = second:recall(second:view().revision, { observation = world.source:snapshot() })
   Assert.isFalse(refused.ok, "a second recall is refused")
   Assert.equal(refused.reason, "no_active", "the refusal names the missing stroll")
   second:close()
@@ -101,7 +101,7 @@ function T.full_storage_blocks_recall_until_room_is_made_in_game()
 
   local session = world:openOffline()
   session:refresh()
-  local blocked = session:recall(session:view().revision)
+  local blocked = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isFalse(blocked.ok, "a full PC refuses recall")
   Assert.equal(blocked.reason, "storage_full", "the refusal names full storage")
   session:close()
@@ -116,7 +116,7 @@ function T.full_storage_blocks_recall_until_room_is_made_in_game()
   world.store:save(freed)
 
   local retry = world:openOffline()
-  local result = retry:recall(retry:view().revision)
+  local result = retry:recall(retry:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "recall succeeds once a slot is free")
   Assert.equal(result.result.destination.box, 0, "the freed original-box slot wins")
   Assert.equal(result.result.destination.slot, 0, "the freed slot is the destination")
@@ -132,7 +132,7 @@ function T.failed_recall_write_leaves_the_active_companion_intact()
 
   local session = world:openOffline()
   world.wrappedStore.failSave = true
-  local failed = session:recall(session:view().revision)
+  local failed = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isFalse(failed.ok, "a failed durable write refuses recall")
   Assert.equal(failed.reason, "save_error", "the refusal names the save failure")
   session:close()
@@ -140,7 +140,7 @@ function T.failed_recall_write_leaves_the_active_companion_intact()
 
   world.wrappedStore.failSave = false
   local retry = world:openOffline()
-  local result = retry:recall(retry:view().revision)
+  local result = retry:recall(retry:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "the retried recall succeeds")
   Assert.equal(result.result.steps, 40, "the retried recall settles the same progress")
   retry:close()
@@ -154,7 +154,7 @@ function T.recall_preserves_identity_fields_and_party()
   world.source.total = 25
 
   local session = world:openOffline()
-  local result = session:recall(session:view().revision)
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "recall succeeds")
   local returned = result.result.returnedMon
   Assert.equal(returned.species, world.boxedMon.species, "species is preserved")
@@ -166,6 +166,128 @@ function T.recall_preserves_identity_fields_and_party()
   Assert.deepEqual(returned.origin, world.boxedMon.origin, "origin memory is preserved")
   Assert.deepEqual(world:reload().mons.party.mons[1], world.partyMon, "the party is untouched by recall")
   session:close()
+end
+
+function T.recall_without_the_course_catalog_defers_the_earned_unlock()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  world.source.total = 2000
+  local healthy = world:openOffline()
+  healthy:refresh()
+  Assert.equal(healthy:view().active.steps, 2000, "the stroll credits before recall")
+  healthy:close()
+
+  -- 2000 steps earn 100 Watts, meeting course 2's threshold, but the
+  -- catalog is unavailable: recall still settles, and the earned
+  -- unlock is deferred instead of silently dropped.
+  local session = world:openOffline({ courses = {}, coursesReady = false })
+  Assert.isFalse(session:view().coursesReady, "the view reports the catalog is unavailable")
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(result.ok, "recall settles without the catalog")
+  Assert.isNil(result.result.unlockedCourse, "no unlock is named against a missing catalog")
+  session:close()
+  local deferred = world:reload()
+  Assert.isTrue(deferred.pokewalker.unlockEvaluationPending == true, "the earned unlock stays pending durably")
+  Assert.isTrue(deferred.pokewalker.pendingUnlockNationalDex == false, "the recall-time Dex scope stays pending too")
+  Assert.equal(deferred.pokewalker.lifetimeWatts, 100, "the recall Watts are banked")
+
+  -- Opening is read-only: merely viewing the reopened save adopts and
+  -- writes nothing. The first owning update publishes the deferred
+  -- unlock durably, with no new stroll and no further activity.
+  local peeked = world:openOffline()
+  Assert.isTrue(peeked:hasPendingUnlock(), "the pending unlock survives a read-only open")
+  peeked:close()
+  Assert.isTrue(
+    world:reload().pokewalker.unlockEvaluationPending == true,
+    "a read-only open neither adopts nor erases the pending unlock"
+  )
+
+  local reopened = world:openOffline()
+  local adopted = reopened:refresh()
+  Assert.isTrue(adopted.ok, "the first owning update adopts the deferred unlock")
+  Assert.isFalse(reopened:hasPendingUnlock(), "adoption clears the pending state")
+  local unlocked = reopened:view().unlockedCourses
+  Assert.isTrue(unlocked[#unlocked] == 2, "the deferred unlock is evaluated on the owning update")
+  reopened:close()
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.unlockEvaluationPending, "the pending flag clears on publication")
+  Assert.isNil(after.pokewalker.pendingUnlockNationalDex, "the retained scope clears with the flag")
+  local persisted = after.pokewalker.unlockedCourses
+  Assert.isTrue(persisted[#persisted] == 2, "the unlock persists with no further stroll")
+
+  -- A later reopen with nothing pending writes nothing to refresh an
+  -- unchanged completed record.
+  local savesBefore = world.wrappedStore.saves
+  local settled = world:openOffline()
+  Assert.isTrue(settled:refresh().ok, "an unchanged record refreshes cleanly")
+  settled:close()
+  Assert.equal(world.wrappedStore.saves, savesBefore, "no write refreshes an unchanged completed record")
+end
+
+function T.failed_deferred_adoption_retries_without_a_source_change()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  world.source.total = 2000
+  local healthy = world:openOffline()
+  healthy:refresh()
+  healthy:close()
+  local session = world:openOffline({ courses = {}, coursesReady = false })
+  Assert.isTrue(
+    session:recall(session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup settles the recall without a catalog"
+  )
+  session:close()
+
+  local reopened = world:openOffline()
+  world.wrappedStore.failSave = true
+  local failed = reopened:setCourses(world.courses)
+  Assert.notNil(failed, "the failed promise reports the refused adoption")
+  Assert.isFalse(failed.ok, "the refused adoption names its failure")
+  Assert.isTrue(reopened:hasPendingUnlock(), "the pending unlock survives the failed write")
+  Assert.isTrue(reopened:coursesReady(), "the catalog itself is ready despite the refused reward write")
+  -- The source never changes: the bounded catalog-lifecycle retry is
+  -- the session's adoption call, not another observation.
+  world.wrappedStore.failSave = false
+  local retried = reopened:adoptPendingUnlock()
+  Assert.isNil(retried, "the retry adopts with no new source observation")
+  reopened:close()
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.unlockEvaluationPending, "the retry publishes exactly once")
+  Assert.isTrue(after.pokewalker.unlockedCourses[#after.pokewalker.unlockedCourses] == 2, "the earned course lands")
+end
+
+function T.deferred_unlock_keeps_the_recall_time_dex_scope()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  world.source.total = 2000
+  local healthy = world:openOffline()
+  healthy:refresh()
+  healthy:close()
+  local session = world:openOffline({ courses = {}, coursesReady = false })
+  Assert.isTrue(
+    session:recall(session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup settles the recall without a catalog and without the National Dex"
+  )
+  session:close()
+
+  -- The player acquires the National Dex before the catalog arrives,
+  -- and every non-Dex course is already unlocked with enough Watts for
+  -- course 8. Deferred evaluation must reproduce the recall's own
+  -- eight-course scope, not award course 8 under the later scope.
+  local record = world:reload()
+  record.playerData.profile.nationalDex = true
+  record.pokewalker.unlockedCourses = { 0, 1, 2, 3, 4, 5, 6, 7 }
+  record.pokewalker.lifetimeWatts = 800
+  world.store:save(record)
+
+  local reopened = world:openOffline()
+  Assert.isTrue(reopened:refresh().ok, "the deferred evaluation publishes")
+  reopened:close()
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.unlockEvaluationPending, "the pending evaluation completes")
+  for _, courseId in ipairs(after.pokewalker.unlockedCourses) do
+    Assert.isTrue(courseId ~= 8, "the recall-time scope never awards a Dex-only course")
+  end
 end
 
 return { tests = T }

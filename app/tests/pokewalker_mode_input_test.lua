@@ -1,0 +1,749 @@
+-- Standalone companion route input and picker availability: real touch
+-- contacts and gamepad edges reach the composed screen through the same
+-- semantic actions as keyboard/mouse (App drops synthesized mouse events
+-- for touches, so touch callbacks are the only mobile path), the picker
+-- window follows focus over a long save list, and recovery-only devices
+-- offer exactly the away saves. Headless: in-memory stores and a
+-- recording screen stand in for the device and the GPU-backed leaf.
+
+local Assert = require("tests.support.Assert")
+local CacheFs = require("libs.storage.src.CacheFs")
+local FakeCache = require("tests.support.FakeCache")
+local Fixture = require("tests.support.PokewalkerFixture")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+
+local T = {}
+
+local function modeModule()
+  local ok, module = pcall(require, "app.src.pokewalker.PokewalkerMode")
+  Assert.isTrue(ok, "the standalone companion route must exist: " .. tostring(module))
+  return module
+end
+
+local function readySource()
+  local source = { status = "ready", total = 0, streamId = "stream-mode-test", simulated = true }
+  function source:snapshot()
+    return {
+      status = self.status,
+      streamId = self.streamId,
+      total = self.total,
+      sampledAt = 1704067200,
+      historyGap = false,
+      simulated = self.simulated,
+    }
+  end
+  function source:refresh()
+    return false
+  end
+  function source:requestPermission()
+    return self.status
+  end
+  return source
+end
+
+local function emptyStore()
+  local store = {}
+  function store:listMetadata()
+    return {}
+  end
+  function store:load()
+    return nil
+  end
+  function store:save()
+    return true
+  end
+  function store:publishFirst()
+    return true
+  end
+  function store:reserve()
+    return "save-unused"
+  end
+  return store
+end
+
+local function newMode(store, source)
+  return modeModule().new({
+    versionId = "heartgold",
+    cacheFs = CacheFs.forVersion("heartgold", FakeCache.new()),
+    store = store or emptyStore(),
+    stepSource = source or readySource(),
+    origin = "title",
+    width = 640,
+    height = 480,
+    onResult = function() end,
+  })
+end
+
+local function recordingScreen()
+  local screen = { events = {} }
+  function screen:applyEvents(events)
+    for _, event in ipairs(events) do
+      self.events[#self.events + 1] = event
+    end
+  end
+  function screen:updateFixed(events)
+    self:applyEvents(events)
+  end
+  function screen:cancelPointerCapture() end
+  function screen:resize() end
+  function screen:dispose() end
+  return screen
+end
+
+function T.touch_and_gamepad_edges_reach_the_open_screen()
+  local mode = newMode()
+  local screen = recordingScreen()
+  mode._screen = screen
+
+  mode:touchpressed(7, 100, 120)
+  mode:touchmoved(7, 110, 130)
+  mode:touchreleased(7, 110, 130)
+  mode:gamepadpressed(nil, "dpdown")
+  mode:gamepadpressed(nil, "a")
+  mode:gamepadpressed(nil, "b")
+
+  Assert.equal(#screen.events, 6, "every touch and gamepad edge reaches the screen")
+  Assert.equal(screen.events[1].type, "pointer_down", "touch press maps to pointer_down")
+  Assert.equal(screen.events[1].pointerId, "touch:7", "touch identity follows the Main Menu scheme")
+  Assert.equal(screen.events[2].type, "pointer_move", "touch drag maps to pointer_move")
+  Assert.equal(screen.events[3].type, "pointer_up", "touch release maps to pointer_up")
+  Assert.equal(screen.events[4].type, "navigate", "dpad maps to navigation")
+  Assert.equal(screen.events[4].direction, "down", "dpad down direction survives")
+  Assert.equal(screen.events[5].type, "confirm", "gamepad A confirms")
+  Assert.equal(screen.events[6].type, "cancel", "gamepad B cancels")
+  mode:dispose()
+end
+
+function T.picker_touch_selects_rows_and_explains_disabled_saves()
+  local mode = newMode()
+  mode._entries = {
+    {
+      saveId = "save-blocked",
+      versionId = "heartgold",
+      playerName = "BLOCKED",
+      actionable = false,
+      active = false,
+      error = "Not yet eligible for the companion",
+    },
+  }
+  mode._pickerFocus = "save-blocked"
+  mode:touchpressed(3, 100, 56 + 18)
+  Assert.equal(mode._pickerFocus, "save-blocked", "the touch presses the focused row")
+  Assert.equal(mode._error, "Not yet eligible for the companion", "a disabled save touch explains itself")
+  mode:dispose()
+end
+
+function T.picker_window_follows_focus_over_a_long_save_list()
+  local mode = newMode()
+  local entries = {}
+  for index = 1, 30 do
+    entries[index] = {
+      saveId = "save-" .. index,
+      versionId = "heartgold",
+      playerName = "TRAINER" .. index,
+      actionable = false,
+      active = false,
+      error = "Unavailable",
+    }
+  end
+  mode._entries = entries
+  mode._pickerFocus = "save-30"
+  local plan = mode:pickerPlan()
+  Assert.notNil(plan, "the picker publishes its plan")
+  Assert.isTrue(mode._pickerScroll > 0, "the window scrolled toward the focused tail save")
+  local target = MenuSurface.hitTest(plan, 100, 56 + 18)
+  Assert.notNil(target, "the first visible row is touchable")
+  Assert.equal(target.action.saveId, entries[mode._pickerScroll + 1].saveId, "hit rows follow the window, not file order")
+  -- The focused last save stays reachable inside the window.
+  local visibleAtFocus = false
+  for row = 0, 20 do
+    local hit = MenuSurface.hitTest(plan, 100, 56 + row * 40 + 18)
+    if hit ~= nil and hit.action ~= nil and hit.action.saveId == "save-30" then
+      visibleAtFocus = true
+    end
+  end
+  Assert.isTrue(visibleAtFocus, "the focused save remains inside the visible window")
+  mode:dispose()
+end
+
+function T.cross_version_save_refuses_without_its_matching_context()
+  local world = Fixture.newWorld({ total = 0 })
+  local saveId = world.store:reserve()
+  local record = Fixture.copy(world.record)
+  record.saveId = saveId
+  record.scripts = { environments = {}, instances = {}, tasks = {} }
+  world.store:publishFirst(record)
+
+  -- Origin is soulsilver while the only save is heartgold: selection
+  -- must record a one-shot version request for the App (never borrow
+  -- the origin cache, never execute the transition itself).
+  local mode = modeModule().new({
+    versionId = "soulsilver",
+    cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new()),
+    store = world.store,
+    stepSource = readySource(),
+    origin = "title",
+    width = 640,
+    height = 480,
+    onResult = function() end,
+  })
+  mode:select(saveId)
+  Assert.isNil(mode:selectedSaveId(), "no session opens on a foreign version context")
+  local request = mode:takePendingVersionRequest()
+  Assert.notNil(request, "the foreign selection records a version request")
+  Assert.equal(request.versionId, "heartgold", "the request names the save's version")
+  Assert.equal(request.saveId, saveId, "the request names the exact save")
+  Assert.isNil(mode:takePendingVersionRequest(), "the request is delivered exactly once")
+  Assert.isTrue(
+    type(mode._error) == "string" and mode._error:find("heartgold", 1, true) ~= nil,
+    "the refusal names the missing version"
+  )
+  Assert.notNil(mode:view().picker, "the picker stays after the refusal")
+  Assert.equal(world.wrappedStore.saves, 0, "the refusal writes nothing")
+  mode:dispose()
+end
+
+function T.explicit_initial_save_takes_precedence_over_picker_heuristics()
+  local world = Fixture.newWorld({ total = 0 })
+  local saveId = world.store:reserve()
+  local record = Fixture.copy(world.record)
+  record.saveId = saveId
+  record.scripts = { environments = {}, instances = {}, tasks = {} }
+  world.store:publishFirst(record)
+  -- A resumed intent names its exact save: a foreign initial save
+  -- records only its version request, and an unknown initial save
+  -- never falls back to the single-save auto-open.
+  local foreign = modeModule().new({
+    versionId = "soulsilver",
+    cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new()),
+    store = world.store,
+    stepSource = readySource(),
+    origin = "shortcut",
+    initialSaveId = saveId,
+    width = 640,
+    height = 480,
+    onResult = function() end,
+  })
+  Assert.isNil(foreign:selectedSaveId(), "no session opens during construction")
+  local request = foreign:takePendingVersionRequest()
+  Assert.notNil(request, "the foreign initial save records its request")
+  Assert.equal(request.saveId, saveId, "the exact requested save rides the request")
+  foreign:dispose()
+
+  local missing = modeModule().new({
+    versionId = "heartgold",
+    cacheFs = CacheFs.forVersion("heartgold", FakeCache.new()),
+    store = world.store,
+    stepSource = readySource(),
+    origin = "shortcut",
+    initialSaveId = "save-that-does-not-exist",
+    width = 640,
+    height = 480,
+    onResult = function() end,
+  })
+  Assert.isNil(missing:selectedSaveId(), "an unknown initial save is never substituted")
+  Assert.notNil(missing:view().picker, "the picker stays for an unknown initial save")
+  Assert.equal(world.wrappedStore.saves, 0, "the refusal writes nothing")
+  missing:dispose()
+end
+
+function T.recovery_only_source_offers_only_the_away_save()
+  local world = Fixture.newWorld({ total = 0 })
+  local store = world.store
+  local idleId = store:reserve()
+  local idleRecord = Fixture.copy(world.record)
+  idleRecord.saveId = idleId
+  idleRecord.scripts = { environments = {}, instances = {}, tasks = {} }
+  store:publishFirst(idleRecord)
+
+  -- The away variant carries a validated walker bucket over the same
+  -- record body, exactly as a saved stroll would persist.
+  local awayId = store:reserve()
+  local awayRecord = Fixture.copy(world.record)
+  local bucket = {
+    version = 1,
+    unlockedCourses = { 0, 1 },
+    lifetimeSteps = 5,
+    lifetimeWatts = 0,
+    active = {
+      mon = Fixture.copy(world.boxedMon),
+      originalBox = 0,
+      courseId = 0,
+      steps = 5,
+      checkpoint = { streamId = "stream-mode-test", total = 0 },
+      historyGap = false,
+    },
+  }
+  awayRecord.pokewalker = Fixture.stateModule().validateBucket(bucket)
+  awayRecord.pokewalker.active.checkpoint = { streamId = "stream-mode-test", total = 0 }
+  awayRecord.saveId = awayId
+  awayRecord.scripts = { environments = {}, instances = {}, tasks = {} }
+  store:publishFirst(awayRecord)
+
+  local unavailable = readySource()
+  unavailable.status = "unavailable"
+  unavailable.simulated = false
+  local mode = newMode(store, unavailable)
+  local view = mode:view()
+  Assert.notNil(view.picker, "the recovery-only device still shows its picker")
+  local awayEntry, idleEntry = nil, nil
+  for _, entry in ipairs(view.picker) do
+    if entry.saveId == awayId then
+      awayEntry = entry
+    elseif entry.saveId == idleId then
+      idleEntry = entry
+    end
+  end
+  Assert.notNil(awayEntry, "the away save enumerates")
+  Assert.isTrue(awayEntry.actionable, "the away save stays actionable for recovery")
+  Assert.notNil(idleEntry, "the idle save enumerates")
+  Assert.isFalse(idleEntry.actionable, "an idle save cannot depart without a source")
+  Assert.isTrue(
+    type(idleEntry.error) == "string" and idleEntry.error:find("unavailable", 1, true) ~= nil,
+    "the idle save carries the honest disabled reason"
+  )
+  mode:dispose()
+end
+
+-- Actual-App composition guards: the mode records a foreign-edition
+-- request during construction, the App publishes the mode first and
+-- only then consumes the request at its state-transition boundary -
+-- retiring the mode through setState before the epoch owner installs
+-- the new loading state, so the obsolete picker can never overwrite
+-- the new epoch (R01). A cold shortcut intent with no version yet
+-- survives the required game chooser, while a targeted intent dies
+-- there (R09).
+local APP_FIELDS = {
+  "state",
+  "_walkerMode",
+  "_pendingWalkerOpen",
+  "_importAttempt",
+  "importer",
+  "_pendingIconData",
+  "_nativeWalker",
+  "selectedVersionId",
+  "_selectVersion",
+  "_ensureAssetRuntime",
+  "_newGameSelectState",
+  "_ensureUpdater",
+  "_walkerLaunchRefusal",
+  "_walkerNoticeText",
+  "_walkerNoticeSeconds",
+  "_padGame",
+  "pendingQuiesce",
+  "epoch",
+  "provisioner",
+  "service",
+  "drawableWidth",
+  "drawableHeight",
+  "startupAudioSession",
+}
+
+local function withSavedApp(fn)
+  local App = require("app.src.App")
+  local saved = {}
+  for _, field in ipairs(APP_FIELDS) do
+    saved[field] = App[field]
+  end
+  local ok, err = xpcall(function()
+    fn(App)
+  end, debug.traceback)
+  if App.state ~= nil and App.state ~= saved.state then
+    App.setState(nil)
+  end
+  for _, field in ipairs(APP_FIELDS) do
+    App[field] = saved[field]
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.app_consumes_a_published_foreign_request_without_overwriting_the_new_epoch()
+  withSavedApp(function(App)
+    local world = Fixture.newWorld({ total = 0 })
+    local foreignId = world.store:reserve()
+    local record = Fixture.copy(world.record)
+    record.saveId = foreignId
+    record.versionId = "soulsilver"
+    record.scripts = { environments = {}, instances = {}, tasks = {} }
+    world.store:publishFirst(record)
+    local mode = modeModule().new({
+      versionId = "heartgold",
+      cacheFs = CacheFs.forVersion("heartgold", FakeCache.new()),
+      store = world.store,
+      stepSource = readySource(),
+      origin = "shortcut",
+      initialSaveId = foreignId,
+      width = 640,
+      height = 480,
+      onResult = function() end,
+    })
+    Assert.isNil(mode:selectedSaveId(), "construction opens no foreign session")
+
+    local selected = {}
+    local loadingDisposed = false
+    local fakeLoading = { dispose = function()
+      loadingDisposed = true
+    end }
+    App._selectVersion = function(versionId)
+      selected[#selected + 1] = versionId
+      App.selectedVersionId = versionId
+      App.setState(fakeLoading)
+    end
+    App.state = nil
+    App._walkerMode = nil
+    App._pendingWalkerOpen = nil
+    App._importAttempt = nil
+    App._nativeWalker = nil
+    App.selectedVersionId = "heartgold"
+    -- Publish first, exactly as openWalkerMode does; only now may the
+    -- recorded request take effect.
+    App._walkerMode = mode
+    App.setState(mode)
+    Assert.equal(App.state, mode, "the picker publishes before its request is consumed")
+    App._pollWalkerLaunch()
+    Assert.equal(#selected, 1, "the epoch owner runs exactly once")
+    Assert.equal(selected[1], "soulsilver", "the epoch owner receives the requested version")
+    Assert.isTrue(App.state == fakeLoading, "the new epoch state is never overwritten by the obsolete picker")
+    Assert.isFalse(loadingDisposed, "the new epoch state is never disposed by the retired picker")
+    Assert.isTrue(mode._closed, "the retired mode is disposed through setState")
+    Assert.isNil(App._walkerMode, "the retired mode is unpublished")
+    local pending = App._pendingWalkerOpen
+    Assert.notNil(pending, "the exact intent rides to the new epoch")
+    Assert.equal(pending.versionId, "soulsilver", "the intent names the foreign version")
+    Assert.equal(pending.saveId, foreignId, "the intent names the exact requested save")
+    Assert.equal(pending.originVersionId, "heartgold", "the intent names the original title version")
+    App._pollWalkerLaunch()
+    Assert.equal(#selected, 1, "the consumed request never replays")
+  end)
+end
+
+function T.unbound_cold_intent_survives_the_game_chooser_but_a_targeted_one_dies()
+  withSavedApp(function(App)
+    local function fakeState()
+      return { dispose = function() end }
+    end
+    App._newGameSelectState = fakeState
+    local updaterChecks = 0
+    App._ensureUpdater = function()
+      return {
+        check = function()
+          updaterChecks = updaterChecks + 1
+        end,
+      }
+    end
+    App.state = nil
+    App._walkerMode = nil
+    App._importAttempt = nil
+    App._nativeWalker = nil
+    App.selectedVersionId = nil
+    App.provisioner = nil
+    App.service = nil
+    App._pendingWalkerOpen = { origin = "shortcut" }
+    App._showGameSelection()
+    Assert.notNil(App._pendingWalkerOpen, "an unbound cold intent survives the required chooser")
+    Assert.equal(updaterChecks, 1, "the chooser still runs its ordinary update check")
+    App._pendingWalkerOpen = { versionId = "heartgold", saveId = "save-x", origin = "shortcut" }
+    App._showGameSelection("heartgold")
+    Assert.isNil(App._pendingWalkerOpen, "a targeted intent dies at an explicit chooser return")
+  end)
+end
+
+function T.staged_menu_poll_opens_the_exact_pending_save()
+  withSavedApp(function(App)
+    local MainMenuState = require("app.src.mainmenu.MainMenuState")
+    local ModeModule = modeModule()
+    local savedNew = ModeModule.new
+    local captured = nil
+    local fakeMode = { dispose = function() end }
+    function fakeMode:takePendingVersionRequest()
+      return nil
+    end
+    function fakeMode:selectedSaveId()
+      return nil
+    end
+    ModeModule.new = function(opts)
+      captured = opts
+      return fakeMode
+    end
+    local ok, err = xpcall(function()
+      App._ensureAssetRuntime = function()
+        return { cacheFs = CacheFs.forVersion("heartgold", FakeCache.new()) }
+      end
+      App.state = setmetatable({ dispose = function() end }, MainMenuState)
+      App._walkerMode = nil
+      App._importAttempt = nil
+      App._nativeWalker = nil
+      App.selectedVersionId = "heartgold"
+      App.provisioner = nil
+      App.epoch = 1
+      App.drawableWidth, App.drawableHeight = 640, 480
+      App._pendingWalkerOpen = { versionId = "heartgold", saveId = "save-exact", origin = "shortcut" }
+      App._pollWalkerLaunch()
+    end, debug.traceback)
+    ModeModule.new = savedNew
+    if not ok then
+      error(err, 0)
+    end
+    Assert.notNil(captured, "the staged menu admits the pending intent into the route")
+    Assert.equal(captured.versionId, "heartgold", "the route opens on the selected epoch")
+    Assert.equal(captured.initialSaveId, "save-exact", "the exact pending save takes precedence over every heuristic")
+    Assert.equal(captured.origin, "shortcut", "the pending origin rides the intent")
+    Assert.isTrue(App._walkerMode == fakeMode, "the opened route publishes as the walker mode")
+    Assert.isTrue(App.state == fakeMode, "the menu retires into the companion route")
+    Assert.isNil(App._pendingWalkerOpen, "the one-shot intent is consumed")
+  end)
+end
+
+function T.app_level_busy_refusal_publishes_a_visible_notice()
+  withSavedApp(function(App)
+    App.state = setmetatable({}, {})
+    App._walkerMode = nil
+    App._nativeWalker = nil
+    App._padGame = nil
+    App.selectedVersionId = "heartgold"
+    App._pendingWalkerOpen = nil
+    App._walkerNoticeText, App._walkerNoticeSeconds = nil, nil
+    App._routeWalkerLaunch()
+    Assert.equal(App._walkerLaunchRefusal, "busy", "the refusal reason is retained as a diagnostic")
+    Assert.isTrue(
+      type(App._walkerNoticeText) == "string" and App._walkerNoticeText:find("unavailable", 1, true) ~= nil,
+      "a state without a notice seam still shows the refusal reason"
+    )
+    Assert.isTrue(App._walkerNoticeSeconds ~= nil and App._walkerNoticeSeconds > 0, "the notice has a bounded lifetime")
+    Assert.isNil(App._pendingWalkerOpen, "a busy refusal is consumed immediately, never parked")
+    App.update(10)
+    Assert.isNil(App._walkerNoticeText, "the notice expires instead of lingering")
+  end)
+end
+
+function T.targeted_intent_survives_delayed_selection_and_restores_the_origin_version()
+  withSavedApp(function(App)
+    local MainMenuState = require("app.src.mainmenu.MainMenuState")
+    local ModeModule = modeModule()
+    local savedNew = ModeModule.new
+    local captured = nil
+    local openedMode = { dispose = function() end }
+    function openedMode:takePendingVersionRequest()
+      return nil
+    end
+    function openedMode:selectedSaveId()
+      return nil
+    end
+    ModeModule.new = function(opts)
+      captured = opts
+      return openedMode
+    end
+    local requestingMode = { dispose = function() end }
+    local requestDelivered = false
+    function requestingMode:takePendingVersionRequest()
+      if requestDelivered then
+        return nil
+      end
+      requestDelivered = true
+      return {
+        versionId = "soulsilver",
+        saveId = "save-exact",
+        origin = "shortcut",
+        originVersionId = "heartgold",
+      }
+    end
+    local selectedCalls = {}
+    local ok, err = xpcall(function()
+      App._ensureAssetRuntime = function()
+        return { cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new()) }
+      end
+      App._selectVersion = function(versionId)
+        selectedCalls[#selectedCalls + 1] = versionId
+        -- Delayed admission: the selection attempt is in flight (its
+        -- import outstanding), so the old edition stays selected and
+        -- no epoch has been admitted yet.
+        App._importAttempt = { expectedVersionId = versionId }
+        App.state = setmetatable({ dispose = function() end }, {})
+      end
+      App.state = requestingMode
+      App._walkerMode = requestingMode
+      App._pendingWalkerOpen = nil
+      App._importAttempt = nil
+      App.pendingQuiesce = nil
+      App._nativeWalker = nil
+      App.selectedVersionId = "heartgold"
+      App.epoch = 1
+      App.provisioner = nil
+      App.drawableWidth, App.drawableHeight = 640, 480
+      App._pollWalkerLaunch()
+      Assert.equal(#selectedCalls, 1, "the epoch owner runs once for the foreign request")
+      Assert.equal(selectedCalls[1], "soulsilver", "the owner receives the requested edition")
+      Assert.equal(App.selectedVersionId, "heartgold", "the old edition is still selected during the attempt")
+
+      -- The intent's own in-flight import is not a conflicting choice:
+      -- the one-shot intent survives it instead of dying on mismatch.
+      App._pollWalkerLaunch()
+      Assert.notNil(App._pendingWalkerOpen, "the targeted intent survives its delayed import")
+      Assert.equal(#selectedCalls, 1, "the consumed request never replays during the attempt")
+
+      -- Admission completes: the target epoch's menu stages and the
+      -- exact save opens on the target edition.
+      App._importAttempt = nil
+      App.selectedVersionId = "soulsilver"
+      App.epoch = 2
+      App.state = setmetatable({ dispose = function() end }, MainMenuState)
+      App._pollWalkerLaunch()
+      Assert.notNil(captured, "the admitted intent opens the route")
+      Assert.equal(captured.versionId, "soulsilver", "the route opens on the admitted edition")
+      Assert.equal(captured.initialSaveId, "save-exact", "the exact requested save rides the admission")
+      Assert.equal(captured.originVersionId, "heartgold", "the original title version rides the admission")
+      Assert.isNil(App._pendingWalkerOpen, "the one-shot intent is consumed at admission")
+
+      -- Returning to the title restores the origin edition through the
+      -- ordinary selection lifecycle, not the opened save's edition.
+      captured.onResult({ kind = "main_menu" })
+      Assert.equal(#selectedCalls, 2, "the return selects exactly one edition")
+      Assert.equal(selectedCalls[2], "heartgold", "the origin title version is restored on return")
+    end, debug.traceback)
+    ModeModule.new = savedNew
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
+function T.targeted_intent_dies_when_a_distinct_selection_stages_instead()
+  withSavedApp(function(App)
+    local MainMenuState = require("app.src.mainmenu.MainMenuState")
+    App.state = setmetatable({ dispose = function() end }, {})
+    App._walkerMode = nil
+    App._importAttempt = nil
+    App._nativeWalker = nil
+    App.selectedVersionId = "heartgold"
+    App.epoch = 1
+    App._pendingWalkerOpen = {
+      versionId = "soulsilver",
+      saveId = "save-x",
+      origin = "shortcut",
+      originVersionId = "heartgold",
+    }
+    -- Quiescence for the intent's own attempt still retains it.
+    App.pendingQuiesce = { epoch = 1, barrier = {} }
+    App._pollWalkerLaunch()
+    Assert.notNil(App._pendingWalkerOpen, "the intent survives its own quiescence")
+    -- A distinct selection admitted and staged instead supersedes it.
+    App.pendingQuiesce = nil
+    App.epoch = 2
+    App.state = setmetatable({ dispose = function() end }, MainMenuState)
+    App._pollWalkerLaunch()
+    Assert.isNil(App._pendingWalkerOpen, "a distinct staged selection supersedes the targeted intent")
+  end)
+end
+
+function T.matching_import_completion_resumes_the_targeted_intent()
+  withSavedApp(function(App)
+    local RomImporter = require("romdump.src.source.RomImporter")
+    local MainMenuState = require("app.src.mainmenu.MainMenuState")
+    local ModeModule = modeModule()
+    local savedNew = ModeModule.new
+    local captured = nil
+    local openedMode = { dispose = function() end }
+    function openedMode:takePendingVersionRequest()
+      return nil
+    end
+    function openedMode:selectedSaveId()
+      return nil
+    end
+    ModeModule.new = function(opts)
+      captured = opts
+      return openedMode
+    end
+    local ok, err = xpcall(function()
+      local released = false
+      local importer = {}
+      function importer:status()
+        return { state = RomImporter.STATES.COMPLETE }
+      end
+      function importer:takeVerifiedSource()
+        return {
+          release = function()
+            released = true
+          end,
+        }
+      end
+      local selected = {}
+      local chooserShown = false
+      App._selectVersion = function(versionId)
+        selected[#selected + 1] = versionId
+      end
+      App._newGameSelectState = function()
+        chooserShown = true
+        return { dispose = function() end }
+      end
+      App.state = nil
+      App._walkerMode = nil
+      App.selectedVersionId = "heartgold"
+      App._pendingIconData = nil
+      App.importer = importer
+      App._importAttempt = { expectedVersionId = "soulsilver" }
+      App._pendingWalkerOpen = {
+        versionId = "soulsilver",
+        saveId = "save-exact",
+        origin = "shortcut",
+        originVersionId = "heartgold",
+      }
+      -- The real completion transition owns the handoff: it consumes
+      -- the verified source, then resumes the targeted intent through
+      -- ordinary selection instead of discarding it at the chooser.
+      App._onImported("soulsilver", importer)
+      Assert.isTrue(released, "the verified source handoff is consumed")
+      Assert.isNil(App.importer, "the completed importer is retired")
+      Assert.equal(#selected, 1, "selection runs exactly once for the import")
+      Assert.equal(selected[1], "soulsilver", "selection resumes the imported edition")
+      Assert.isFalse(chooserShown, "the chooser never discards the targeted intent")
+      Assert.notNil(App._pendingWalkerOpen, "the exact intent survives its import")
+      Assert.equal(App._pendingWalkerOpen.saveId, "save-exact", "the exact save survives its import")
+      -- Admission stages the menu; the poll opens the exact save with
+      -- the original title version still attached.
+      App._ensureAssetRuntime = function()
+        return { cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new()) }
+      end
+      App.selectedVersionId = "soulsilver"
+      App.state = setmetatable({ dispose = function() end }, MainMenuState)
+      App._pollWalkerLaunch()
+      Assert.notNil(captured, "the admitted intent opens the route")
+      Assert.equal(captured.initialSaveId, "save-exact", "the exact save opens after the import admission")
+      Assert.equal(captured.originVersionId, "heartgold", "the original title version survives the import")
+    end, debug.traceback)
+    ModeModule.new = savedNew
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
+function T.second_foreign_hop_still_names_the_original_title_version()
+  local world = Fixture.newWorld({ total = 0 })
+  local foreignId = world.store:reserve()
+  local record = Fixture.copy(world.record)
+  record.saveId = foreignId
+  record.versionId = "heartgold"
+  record.scripts = { environments = {}, instances = {}, tasks = {} }
+  world.store:publishFirst(record)
+  local mode = modeModule().new({
+    versionId = "soulsilver",
+    originVersionId = "heartgold",
+    cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new()),
+    store = world.store,
+    stepSource = readySource(),
+    origin = "shortcut",
+    initialSaveId = foreignId,
+    width = 640,
+    height = 480,
+    onResult = function() end,
+  })
+  local request = mode:takePendingVersionRequest()
+  Assert.notNil(request, "the foreign save records its one-shot request")
+  Assert.equal(request.versionId, "heartgold", "the request targets the save's edition")
+  Assert.equal(request.originVersionId, "heartgold", "the hop keeps the original title, not the hopping edition")
+  mode:dispose()
+end
+
+return { tests = T }

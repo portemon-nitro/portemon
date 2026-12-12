@@ -46,6 +46,7 @@ local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 ---@field _leases table<integer, table<string, unknown>> adopted page leases by zero-based page id
 ---@field _handles table<integer, table<string, unknown>> sampling handles over the adopted leases
 ---@field _quads table<string, love.Quad>
+---@field _decodedPages table<integer, table<string, unknown>> decoded raster views by page id, read once per page
 ---@field _released boolean
 local MonIconAssetProvider = {}
 MonIconAssetProvider.__index = MonIconAssetProvider
@@ -137,6 +138,7 @@ function MonIconAssetProvider.new(cacheFs, opts)
     _leases = {},
     _handles = {},
     _quads = {},
+    _decodedPages = {},
     _released = false,
   }, MonIconAssetProvider)
 end
@@ -447,22 +449,39 @@ end
 function MonIconAssetProvider:decodedFrames(iconKey)
   assert(not self._released, "the icon provider is released")
   local entry = entryFor(self._manifest, iconKey)
-  local bytes = self._cacheFs:read(MonCache.iconPagePath(entry.pageId))
-  if type(bytes) ~= "string" then
-    return nil
-  end
-  local ok, raster = pcall(RasterImageFormat.view, bytes)
-  if not ok or type(raster) ~= "table" then
-    return nil
-  end
-  local function spanBytes(span)
-    if type(span) == "string" then
-      return span
+  -- One read+view per page for the provider's lifetime: selectors
+  -- sharing a page reuse the decoded raster instead of re-reading and
+  -- re-viewing the whole atlas page per selector.
+  -- One immutable CPU page representation per page: the raster view
+  -- and its materialized index/palette bytes are built once and
+  -- sliced per selector, never re-copied per demand.
+  local page = self._decodedPages[entry.pageId]
+  if page == nil then
+    local bytes = self._cacheFs:read(MonCache.iconPagePath(entry.pageId))
+    if type(bytes) ~= "string" then
+      return nil
     end
-    return string.sub(assert(span:toString()), 1)
+    local ok, viewed = pcall(RasterImageFormat.view, bytes)
+    if not ok or type(viewed) ~= "table" then
+      return nil
+    end
+    local function spanBytes(span)
+      if type(span) == "string" then
+        return span
+      end
+      return string.sub(assert(span:toString()), 1)
+    end
+    page = {
+      width = viewed.width,
+      representation = viewed.representation,
+      indexData = spanBytes(viewed.indexData),
+      paletteData = viewed.paletteData ~= nil and spanBytes(viewed.paletteData) or nil,
+    }
+    self._decodedPages[entry.pageId] = page
   end
-  local indexBytes = spanBytes(raster.indexData)
-  local paletteBytes = raster.paletteData ~= nil and spanBytes(raster.paletteData) or nil
+  local raster = page
+  local indexBytes = raster.indexData
+  local paletteBytes = raster.paletteData
   local pageWidth = raster.width
   local frames = {}
   for frameIndex, frame in ipairs(entry.frames) do
@@ -501,6 +520,7 @@ function MonIconAssetProvider:release()
   self._handles = {}
   self._quads = {}
   self._pages = {}
+  self._decodedPages = {}
   self._released = true
   for _, lease in pairs(leases) do
     pool:release(lease)

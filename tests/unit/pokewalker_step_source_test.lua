@@ -256,7 +256,8 @@ function T.errored_middle_range_publishes_later_ranges_and_retries_on_recovery()
   local afterError = source:snapshot()
   Assert.equal(afterError.status, "ready", "one provider error does not fault the whole refresh")
   Assert.equal(afterError.total, 200, "the errored range keeps its prior high-water while later ranges publish")
-  Assert.isTrue(afterError.historyGap == true, "the errored range is diagnosed as a gap")
+  Assert.isTrue(afterError.complete == false, "a partial batch is exposed as incomplete, never as a fresh complete sample")
+  Assert.isTrue(afterError.historyGap ~= true, "a recoverable read error is not permanent history loss")
 
   failingDays[dayTwo] = nil
   settle(source, walker)
@@ -265,6 +266,76 @@ function T.errored_middle_range_publishes_later_ranges_and_retries_on_recovery()
     220,
     "the next refresh retries the still-open range and credits only its new delta"
   )
+  Assert.isTrue(source:snapshot().complete == true, "the successful retry is a complete observation again")
+  Assert.isTrue(source:snapshot().historyGap ~= true, "retry recovery clears without leaving a permanent gap")
+  source:close()
+end
+
+function T.commit_boundary_needs_a_covering_complete_publication()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 100 }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 100, "setup credits the opening range")
+
+  -- A batch started before the confirm cannot satisfy its boundary:
+  -- the boundary schedules a follow-up covering its cutoff instead.
+  Assert.isTrue(source:refresh(), "setup starts a pre-confirm batch")
+  now = now + 3600
+  dayTotals[dayStart(0) / DAY_SECONDS] = 150
+  local boundary = source:requestCommitBoundary()
+  Assert.equal(boundary.failed, false, "the boundary opens while the older batch is in flight")
+  Assert.equal(boundary.requestedAt, now, "the boundary cutoff is the confirm instant")
+  settle(source, walker)
+  local settled = source:snapshot()
+  Assert.isTrue(settled.generation > boundary.generation, "a later publication lands after the boundary")
+  Assert.isTrue(settled.sampledAt >= boundary.requestedAt, "the satisfying publication covers the cutoff")
+  Assert.isTrue(settled.complete == true, "the satisfying publication is complete")
+  Assert.equal(settled.total, 150, "the follow-up credits the pre-confirm steps to the baseline, not the stroll")
+
+  -- A same-total fresh batch is perfectly valid when it provably
+  -- postdates the confirm.
+  now = now + 600
+  local sameTotal = source:requestCommitBoundary()
+  settle(source, walker)
+  local fresh = source:snapshot()
+  Assert.isTrue(fresh.generation > sameTotal.generation, "the same-total batch publishes a new generation")
+  Assert.isTrue(fresh.sampledAt >= sameTotal.requestedAt, "and covers its cutoff")
+  Assert.equal(fresh.total, 150, "with no new steps the total is unchanged")
+  source:close()
+end
+
+function T.commit_boundary_rejects_a_partial_publication()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayOne = dayStart(0) / DAY_SECONDS
+  local dayTwo = dayStart(1) / DAY_SECONDS
+  local failingDays = {}
+  local dayTotals = { [dayOne] = 100 }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS, failingDays)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  now = dayStart(1) + 12 * 3600
+  dayTotals[dayTwo] = 40
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 140, "setup credits two ranges")
+
+  now = dayStart(1) + 13 * 3600
+  failingDays[dayOne] = true
+  local boundary = source:requestCommitBoundary()
+  settle(source, walker)
+  local partial = source:snapshot()
+  Assert.isTrue(partial.generation > boundary.generation, "the partial batch still publishes its valid credit")
+  Assert.isTrue(partial.complete == false, "but it is incomplete, so it cannot satisfy the boundary")
+  Assert.isTrue(partial.historyGap ~= true, "the failed range stays recoverable, not a permanent gap")
   source:close()
 end
 
@@ -325,7 +396,7 @@ function T.simulated_stream_is_isolated_from_the_real_stream_and_survives_restar
   real:close()
 end
 
-function T.simulated_snapshot_exposes_identity_and_zero_before_first_credit()
+function T.simulated_zero_ledger_is_durable_before_first_credit()
   local function nowSeconds()
     return dayStart(0) + 12 * 3600
   end
@@ -333,21 +404,188 @@ function T.simulated_snapshot_exposes_identity_and_zero_before_first_credit()
   local simulated = openSource(backend, nil, nowSeconds, true)
   local initial = simulated:snapshot()
   Assert.equal(initial.status, "ready", "the simulated stream is ready from construction")
-  Assert.notNil(initial.streamId, "the simulated stream has an in-memory identity before any credit")
+  Assert.notNil(initial.streamId, "the simulated stream exposes its durable identity")
   Assert.equal(initial.total, 0, "the simulated stream exposes total zero before its first credit")
-  Assert.equal(simulated:snapshot().streamId, initial.streamId, "the in-memory identity is stable within the process")
-  Assert.isNil(next(backend.files), "no durable simulated ledger exists before the first credit")
-
-  simulated:addDebugStep()
-  local credited = simulated:snapshot()
-  Assert.equal(credited.total, 1, "the first credit advances the exposed total by one")
-  Assert.equal(credited.streamId, initial.streamId, "the first credit keeps the in-memory identity")
+  Assert.equal(simulated:snapshot().streamId, initial.streamId, "the identity is stable within the process")
+  Assert.isTrue(next(backend.files) ~= nil, "the zero ledger is published before ready is exposed")
   simulated:close()
 
+  -- Departing at zero and restarting before any Insert keeps one stream:
+  -- the first credit after relaunch lands on the same identity.
   local reopened = openSource(backend, nil, nowSeconds, true)
-  Assert.equal(reopened:snapshot().total, 1, "the first credit made the simulated stream durable")
-  Assert.equal(reopened:snapshot().streamId, initial.streamId, "the durable identity matches the in-memory one")
+  Assert.equal(reopened:snapshot().streamId, initial.streamId, "restart before any credit keeps the zero identity")
+  Assert.equal(reopened:snapshot().total, 0, "restart before any credit keeps total zero")
+  reopened:addDebugStep()
+  local credited = reopened:snapshot()
+  Assert.equal(credited.total, 1, "the first credit after restart advances the exposed total by one")
+  Assert.equal(credited.streamId, initial.streamId, "the first credit keeps the durable identity")
   reopened:close()
+end
+
+function T.async_permission_grant_initializes_once_ready_without_a_second_prompt()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local granted = false
+  local walker = {}
+  function walker:status()
+    return granted and "ready" or "pending"
+  end
+  function walker:requestPermission()
+    return granted and "ready" or "pending"
+  end
+  local pendingQuery = nil
+  function walker:beginQuery(requestId, startMs, endMs)
+    pendingQuery = { requestId = requestId, startMs = startMs, endMs = endMs, status = "ok", count = 0 }
+    return true
+  end
+  function walker:pollQuery()
+    local response = pendingQuery
+    pendingQuery = nil
+    return response
+  end
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  Assert.equal(source:snapshot().status, "pending", "an uninitialized authorized stream never advertises ready")
+  Assert.isNil(source:snapshot().streamId, "no identity is exposed before the durable publication")
+  Assert.equal(source:requestPermission(), "pending", "the request stays pending while authorization completes")
+  source:update()
+  Assert.equal(source:snapshot().status, "pending", "update before the grant publishes nothing")
+  granted = true
+  source:update()
+  source:update()
+  local ready = source:snapshot()
+  Assert.equal(ready.status, "ready", "the completed grant publishes the zero ledger and becomes ready")
+  Assert.notNil(ready.streamId, "the initialized stream carries its identity")
+  Assert.equal(ready.total, 0, "the initialized stream starts at zero")
+  source:close()
+end
+
+function T.revoked_query_completion_drains_before_a_new_batch_starts()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 10 }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 10, "setup credits the opening range")
+
+  -- Start a refresh, then revoke before its completion is polled: the
+  -- abandoned completion lands in the single native slot afterwards.
+  Assert.isTrue(source:refresh(), "a refresh batch starts")
+  local realStatus = walker.status
+  walker.status = function()
+    return "denied"
+  end
+  source:update()
+  walker.status = realStatus
+  dayTotals[dayStart(0) / DAY_SECONDS] = 25
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 25, "regranting publishes a fresh sample in the same process")
+  source:close()
+end
+
+function T.wholly_failed_batch_never_advances_freshness()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 10 }
+  local failingDays = { [dayStart(0) / DAY_SECONDS] = true }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS, failingDays)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  local failed = source:snapshot()
+  Assert.equal(failed.status, "error", "a wholly failed first read is diagnosed, never presented as a fresh ready sample")
+  Assert.isTrue(failed.historyGap ~= true, "a transient wholly failed read is not permanent history loss")
+  failingDays[dayStart(0) / DAY_SECONDS] = nil
+  settle(source, walker)
+  Assert.equal(source:snapshot().status, "ready", "the source recovers when a later read succeeds")
+  Assert.equal(source:snapshot().total, 10, "recovery credits the range exactly once")
+  source:close()
+end
+
+function T.authorized_source_without_a_ledger_reports_actionable_initialization()
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  local walker = fakeNativeWalker({}, nowSeconds, 10 * DAY_SECONDS)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  -- The OS grant survived a restart that lost the pending ledger
+  -- write: ready provider, no ledger, no in-process opt-in. That is
+  -- an actionable initialization state, never silent pending work.
+  local initial = source:snapshot()
+  Assert.equal(initial.status, "permission_required", "an authorized source with no opt-in reports the actionable state")
+  Assert.isTrue(initial.pending ~= true, "no initialization work is outstanding before the opt-in")
+  Assert.isNil(initial.streamId, "no identity exists before the initialization publishes")
+  local boundary = source:requestCommitBoundary()
+  Assert.isTrue(boundary.failed, "no observation can be scheduled without an opt-in")
+  Assert.equal(source:requestPermission(), "ready", "the explicit initialization action publishes the zero ledger")
+  settle(source, walker)
+  local ready = source:snapshot()
+  Assert.equal(ready.status, "ready", "initialization completes through the permission action")
+  Assert.notNil(ready.streamId, "one durable stream identity is issued")
+  Assert.equal(ready.total, 0, "the initialized stream starts at zero, crediting no pre-opt-in history")
+  source:close()
+end
+
+function T.failed_or_cancelled_boundary_never_retries_off_cadence()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 10 }
+  local failingDays = {}
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS, failingDays)
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 10, "setup credits the opening range")
+
+  -- A pre-confirm batch is in flight when the boundary is requested;
+  -- every follow-up range then fails. The scheduled cutoff must die
+  -- with the failed batch instead of re-querying every update.
+  Assert.isTrue(source:refresh(), "setup starts the pre-confirm batch")
+  now = now + 10
+  failingDays[dayStart(0) / DAY_SECONDS] = true
+  local boundary = source:requestCommitBoundary()
+  Assert.isFalse(boundary.failed, "the boundary opens while the older batch is in flight")
+  settle(source, walker)
+  local queriesAfterFailure = walker.calls.beginQuery
+  for _ = 1, 20 do
+    source:update()
+  end
+  Assert.equal(walker.calls.beginQuery, queriesAfterFailure, "a terminally failed boundary starts no off-cadence retry")
+  now = now + 50
+  source:update()
+  Assert.isTrue(walker.calls.beginQuery > queriesAfterFailure, "the ordinary cadence resumes the periodic owner")
+  settle(source, walker)
+
+  -- Cancelling a scheduled cutoff lets the in-flight batch publish
+  -- its credit but starts no follow-up for the dead request.
+  failingDays[dayStart(0) / DAY_SECONDS] = nil
+  dayTotals[dayStart(0) / DAY_SECONDS] = 25
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 25, "recovery credits the range exactly once")
+  dayTotals[dayStart(0) / DAY_SECONDS] = 40
+  Assert.isTrue(source:refresh(), "setup starts another pre-confirm batch")
+  local batchStart = now
+  now = now + 10
+  source:requestCommitBoundary()
+  source:cancelCommitBoundary()
+  settle(source, walker)
+  local queriesAfterCancel = walker.calls.beginQuery
+  for _ = 1, 20 do
+    source:update()
+  end
+  Assert.equal(walker.calls.beginQuery, queriesAfterCancel, "a cancelled boundary starts no follow-up batch")
+  Assert.equal(source:snapshot().sampledAt, batchStart, "the in-flight batch still publishes its own sample")
+  Assert.equal(source:snapshot().total, 40, "the in-flight batch credit is kept")
+  source:close()
 end
 
 function T.unavailable_provider_never_queries_or_initializes_a_stream()

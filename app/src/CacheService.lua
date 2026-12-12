@@ -48,6 +48,7 @@ local VALID_KINDS = {
   ["battle-ball"] = true,
   ["battle-evolution"] = true,
   ["startup-walker"] = true,
+  pokewalker = true,
   ["opening-scene"] = true,
   -- The League ending's one selector-free bundle.
   ending = true,
@@ -424,6 +425,24 @@ local function selectorKey(selector)
       assert(selector[field] == nil, "startup-walker request carries no " .. field .. " selector")
     end
     return "startup-walker"
+  elseif kind == "pokewalker" then
+    for _, field in ipairs({
+      "name",
+      "mapId",
+      "matrixMemberId",
+      "index",
+      "pageId",
+      "sceneKey",
+      "bankId",
+      "trainerSelector",
+      "ballSelector",
+      "pairIndex",
+      "effectKey",
+      "sceneNumber",
+    }) do
+      assert(selector[field] == nil, "pokewalker request carries no " .. field .. " selector")
+    end
+    return "pokewalker"
   elseif kind == "opening-scene" then
     assert(
       type(selector.sceneNumber) == "number"
@@ -571,6 +590,8 @@ function CacheService:request(epoch, selector)
     -- The selector-free evolution demand names its kind and urgency only.
   elseif selector.requestKind == "startup-walker" then
     -- The shared walker demand carries no pair identity.
+  elseif selector.requestKind == "pokewalker" then
+    -- The selector-free companion demand names its kind and urgency only.
   elseif selector.requestKind == "opening-scene" then
     command.sceneNumber = selector.sceneNumber
   else

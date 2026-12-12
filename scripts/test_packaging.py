@@ -1044,9 +1044,26 @@ class PokewalkerPackagingContractTest(unittest.TestCase):
             "ACTIVITY_RECOGNITION",
             "pokewalker",
             "onNewIntent",
+            # The documented Recording API surface (LocalRecordingClient):
+            # data-package LocalField, result-package read response, the
+            # FIELD_STEPS field, the minimum-version gate, and the
+            # generation-aware cancel export.
+            "com.google.android.gms.fitness.data.LocalField",
+            "com.google.android.gms.fitness.result.LocalDataReadResponse",
+            "LocalField.FIELD_STEPS",
+            "LOCAL_RECORDING_CLIENT_MIN_VERSION_CODE",
+            "getDataSet(LocalDataType.TYPE_STEP_COUNT_DELTA)",
+            "cancelQuery",
         ):
             with self.subTest(fragment=required):
                 self.assertIn(required, source)
+        for forbidden in (
+            "fitness.field.LocalField",
+            "fitness.request.LocalDataResult",
+            "LocalField.STEP_COUNT",
+        ):
+            with self.subTest(fragment=forbidden):
+                self.assertNotIn(forbidden, source)
         patch = REPO_ROOT / "scripts" / "packaging" / "android" / "pokewalker.patch"
         self.assertTrue(patch.is_file(), "the Android walker patch must wire the helper into the pinned shell")
         patch_text = patch.read_text(encoding="utf-8")
@@ -1055,6 +1072,7 @@ class PokewalkerPackagingContractTest(unittest.TestCase):
             "requestWalkerStepPermission",
             "beginWalkerStepQuery",
             "pollWalkerStepQuery",
+            "walkerCancelStepQuery",
             "takeWalkerLaunch",
             "canPinWalkerShortcut",
             "requestPinWalkerShortcut",
@@ -1072,6 +1090,10 @@ class PokewalkerPackagingContractTest(unittest.TestCase):
             'cp scripts/packaging/android/PokewalkerBridge.java "$shell/love/src/main/java/org/love2d/android/PokewalkerBridge.java"',
             builder,
         )
+        # The bridge compiles in the love library module, so the fitness
+        # dependency must land in that module's Gradle file.
+        self.assertIn('"$shell/love/build.gradle"', builder)
+        self.assertNotIn('"$shell/app/build.gradle"', builder)
 
     def test_ios_bridge_declares_coremotion_and_launch_routes(self) -> None:
         patch = REPO_ROOT / "scripts" / "packaging" / "ios" / "pokewalker.patch"

@@ -895,7 +895,10 @@ Schema.OPERATIONS = {
   },
   menu_add = {
     fields = {
-      messageId = { type = "scalar_or_value", required = true },
+      -- Exactly one label source per row: a retail message id, or a
+      -- literal product text for rows no retail message names.
+      messageId = { type = "scalar_or_value" },
+      text = { type = "scalar_or_value" },
       -- The list family's help-message selector; the foreground multichoice
       -- family has no item help metadata and leaves it absent.
       vanillaMetadata = { type = "scalar_or_value" },

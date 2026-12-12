@@ -267,6 +267,29 @@ function MonCache.iconSelector(speciesKey, form, isEgg)
   return speciesKey .. "/f" .. form
 end
 
+-- The canonical appearance discriminator over decoded icon frame pixels:
+-- a DJB2 content hash per frame, combined in frame order. The walker
+-- producer stamps the retail (original) ordinary icon with this hash so
+-- the runtime can compare the effective (possibly modded) icon's decoded
+-- frames against the same representation and decide whether the retail
+-- walker sprite still matches the appearance.
+---@param framePixels string[] decoded RGBA frame pixel strings in frame order
+---@return string
+function MonCache.iconAppearanceHash(framePixels)
+  local function contentHash(text)
+    local hash = 5381
+    for index = 1, #text do
+      hash = (hash * 33 + string.byte(text, index)) % 4294967296
+    end
+    return string.format("%08x:%d", hash, #text)
+  end
+  local parts = {}
+  for index, pixels in ipairs(framePixels) do
+    parts[index] = contentHash(assert(pixels))
+  end
+  return contentHash(table.concat(parts, "|"))
+end
+
 -- Canonical portrait selectors. The optional facing keeps the established
 -- front spelling as its default: "front" spells the same selector as no
 -- facing, while "back" appends the explicit facing mark so a back-facing

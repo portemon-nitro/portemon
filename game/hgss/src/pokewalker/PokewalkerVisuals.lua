@@ -39,11 +39,12 @@ local MenuVisual = require("libs.assets.src.MenuVisual")
 
 ---@class PokewalkerPreparedVisual
 ---@field sourceKind string "override"|"retail"|"converted"|"unavailable"
+---@field degradedRetry boolean? a higher-priority candidate or the optional scene failed and fell through; re-preparation on the fallback cadence may still adopt it
 ---@field diagnostics string[]
 ---@field courseId integer
 ---@field frames PokewalkerPreparedFrame[]
 ---@field clip MenuVisualPreparedClip
----@field images table<string, love.Image> every scope-prepared path (course scene included) to its lease image; pool-owned, released by the scope
+---@field images table<string, table<string, unknown>> every scope-prepared path (course scene included) to its pool lease (palette-exact draw surface); pool-owned, released by the scope
 ---@field frameImages (love.Image?)[] frame-aligned realized images for CPU frames; nil where a frame has no realized image
 
 ---@class PokewalkerVisualOutcome
@@ -65,6 +66,14 @@ local MenuVisual = require("libs.assets.src.MenuVisual")
 ---@class PokewalkerCpuResolution
 ---@field frames PokewalkerPreparedFrame[]
 ---@field frameImages (love.Image?)[] frame-aligned realized images; nil where a frame realized none
+---@field failed boolean a pixel frame could not be realized with the graphics backend
+
+---@class PokewalkerVisualPrepState sequential candidate preparation owned by one demand
+---@field key string demand identity (appearance, course, scene)
+---@field index integer current candidate position (1-based); advances only on terminal rejection
+---@field diagnostics string[] rejection causes accumulated by this attempt
+---@field omittedIndex integer candidate index currently retrying without the optional course scene (0 = none)
+---@field resourceFailed boolean a higher-priority candidate's resource preparation failed terminally in this attempt (validation failures are permanent for the demand and never set it); a later candidate's adoption is marked for the bounded re-preparation cadence
 
 ---@class PokewalkerVisuals
 ---@field _pool MenuImageScopePool
@@ -75,7 +84,9 @@ local MenuVisual = require("libs.assets.src.MenuVisual")
 ---@field _committed PokewalkerPreparedVisual?
 ---@field _committedFrameImages (love.Image?)[]
 ---@field _candidate PokewalkerVisualOutcome?
+---@field _prep PokewalkerVisualPrepState? in-flight sequential candidate preparation for the current demand
 ---@field _generation integer
+---@field _committedGeneration integer increments on every commit; the screen keys its published plan on it
 ---@field _cache table<string, PokewalkerCpuResolution>
 ---@field _cacheOrder string[]
 ---@field _releasedFrameImages table<love.Image, boolean> ephemeral images already released once, across supersede and close
@@ -526,15 +537,17 @@ local function realizeImage(graphics, width, height, pixels)
     end
   end
   local ok, image = pcall(graphics.newImage, data or pixels)
-  if ok and type(image) == "table" then
-    return image
+  -- Real LÖVE images are userdata; test doubles are tables. Both carry
+  -- the realized raster and both must be accepted and released.
+  if ok and (type(image) == "table" or type(image) == "userdata") then
+    return image --[[@as love.Image]]
   end
   return nil
 end
 
 ---@param image love.Image?
 local function releaseImage(image)
-  if type(image) == "table" and type(image.release) == "function" then
+  if (type(image) == "table" or type(image) == "userdata") and type(image.release) == "function" then
     pcall(image.release, image)
   end
 end
@@ -553,13 +566,23 @@ function PokewalkerVisuals.new(opts)
     _committed = nil,
     _committedFrameImages = {},
     _candidate = nil,
+    _prep = nil,
     _generation = 0,
+    _committedGeneration = 0,
     _cache = {},
     _cacheOrder = {},
     _releasedFrameImages = {},
     _ephemeralCounter = 0,
   }, PokewalkerVisuals)
   return self
+end
+
+-- Adopts a later-arriving course catalog (a recovery-only opening
+-- composed before the semantic catalog landed). Committed visuals are
+-- untouched; the next preparation resolves scenes from the new catalog.
+---@param catalog PokewalkerVisualCatalog?
+function PokewalkerVisuals:setCatalog(catalog)
+  self._catalog = catalog
 end
 
 ---@param self PokewalkerVisuals
@@ -585,14 +608,16 @@ end
 ---@param self PokewalkerVisuals
 ---@param cacheKey string
 ---@param frames PokewalkerVisualFrame[]
+---@param allowUnrealized boolean? the deliberate unavailable placeholder may paint without a realized image
 ---@return PokewalkerCpuResolution cached resolution
-local function resolveCpuFrames(self, cacheKey, frames)
+local function resolveCpuFrames(self, cacheKey, frames, allowUnrealized)
   local cached = self._cache[cacheKey]
   if cached ~= nil then
     return cached
   end
   local frameImages = {}
   local prepared = {}
+  local failed = false
   for index, frame in ipairs(frames) do
     self._ephemeralCounter = self._ephemeralCounter + 1
     local path = "assets/generated/pokewalker/converted-" .. self._ephemeralCounter .. ".g4im"
@@ -605,6 +630,13 @@ local function resolveCpuFrames(self, cacheKey, frames)
     })
     if frame.pixels ~= nil then
       frameImages[index] = realizeImage(self._graphics, frame.width, frame.height, frame.pixels)
+      if frameImages[index] == nil and allowUnrealized ~= true then
+        -- A CPU frame that cannot be realized with the actual graphics
+        -- backend is not a ready visual: mark the resolution failed so
+        -- the caller falls through instead of caching a imageless
+        -- "success" that paints the fallback plate.
+        failed = true
+      end
     end
     prepared[index] = {
       width = frame.width,
@@ -614,9 +646,23 @@ local function resolveCpuFrames(self, cacheKey, frames)
       visual = visual,
     }
   end
-  local resolution = { frames = prepared, frameImages = frameImages }
-  self._cache[cacheKey] = resolution
-  self._cacheOrder[#self._cacheOrder + 1] = cacheKey
+  local resolution = { frames = prepared, frameImages = frameImages, failed = failed }
+  if not failed then
+    self._cache[cacheKey] = resolution
+    self._cacheOrder[#self._cacheOrder + 1] = cacheKey
+  else
+    -- Partial realization owns nothing after rejection: release every
+    -- image this attempt created exactly once, here, instead of
+    -- abandoning them to garbage collection.
+    local released = {}
+    for _, image in pairs(frameImages) do
+      if image ~= nil and released[image] ~= true then
+        released[image] = true
+        self._releasedFrameImages[image] = true
+        releaseImage(image)
+      end
+    end
+  end
   return resolution
 end
 
@@ -642,6 +688,19 @@ local function pathFrames(frames)
   return prepared
 end
 
+-- Resolves the demand to an ordered candidate chain (authored override,
+-- compatible retail, converted effective icon) and prepares through the
+-- shared scope one candidate at a time. Preparation state is owned by
+-- this demand: a scope-pending candidate keeps its index (and its
+-- scope path set) across ticks until it readies, fails terminally, or
+-- the demand changes, so a pending fallback is never cancelled by
+-- restarting a failed higher-priority candidate. Alternatives realize
+-- lazily: conversion and GPU upload happen only once every
+-- higher-priority candidate has been rejected and this candidate's
+-- scope preparation is ready. A failed optional course scene degrades
+-- to a scene-free retry of the same sprite instead of defeating it.
+-- Only when no candidate prepares does the deliberate unavailable
+-- visual commit.
 ---@param demand PokewalkerVisualDemand
 ---@param allowance { remaining: integer }
 ---@return PokewalkerVisualOutcome
@@ -659,75 +718,220 @@ function PokewalkerVisuals:prepare(demand, allowance)
   local generation = self._generation
   self._candidate = nil
 
-  local diagnostics = {}
-  local sourceKind, frames, resolutionFrames, resolutionFrameImages
-
-  local overrideFrames, overrideReason = nil, nil
-  if appearance.override ~= nil then
-    overrideFrames, overrideReason = validateSource(appearance.override, "override")
+  local scene = scenePathFor(self, demand.courseId)
+  local key = tostring(appearance.identity)
+    .. "|"
+    .. tostring(appearance.fingerprint)
+    .. "|"
+    .. tostring(demand.courseId)
+    .. "|"
+    .. tostring(scene)
+  local state = self._prep
+  if state == nil or state.key ~= key then
+    state = { key = key, index = 1, diagnostics = {}, omittedIndex = 0, resourceFailed = false }
+    self._prep = state
   end
-  if overrideFrames ~= nil then
-    local allCpu = true
-    for _, frame in ipairs(overrideFrames) do
-      if frame.image ~= nil then
-        allCpu = false
-      end
+  local diagnostics = state.diagnostics
+
+  local budget = allowance
+  if type(budget) ~= "table" or not isInteger(budget.remaining) then
+    budget = { remaining = 64 }
+  end
+  local function copyDiagnostics()
+    local copy = {}
+    for i, message in ipairs(diagnostics) do
+      copy[i] = message
     end
-    sourceKind = "override"
-    if allCpu then
-      local resolution = resolveCpuFrames(
-        self,
-        "override|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint),
-        overrideFrames
-      )
-      frames, resolutionFrameImages = resolution.frames, resolution.frameImages
-    else
-      frames = pathFrames(overrideFrames)
+    return copy
+  end
+  local function diagnose(message)
+    diagnostics[#diagnostics + 1] = message
+  end
+
+  local kinds = {}
+  if appearance.override ~= nil then
+    kinds[#kinds + 1] = "override"
+  end
+  if appearance.originalAppearance == true and appearance.retail ~= nil then
+    kinds[#kinds + 1] = "retail"
+  end
+  if appearance.icon ~= nil then
+    kinds[#kinds + 1] = "converted"
+  end
+
+  local lastFailure = nil
+  local function advance()
+    if state.omittedIndex == state.index then
+      state.omittedIndex = 0
     end
-  else
-    if appearance.override ~= nil then
-      diagnostics[#diagnostics + 1] = "override rejected: " .. assert(overrideReason)
+    state.index = state.index + 1
+  end
+  local function finishReady(kind, frames, frameImages, scopeCandidate)
+    local clipFrames = {}
+    for index, frame in ipairs(frames) do
+      clipFrames[index] = { visual = frame.visual, durationTicks = frame.durationTicks }
     end
-    local retailFrames, retailReason = nil, nil
-    if appearance.originalAppearance == true and appearance.retail ~= nil then
-      retailFrames, retailReason = validateSource(appearance.retail, "retail")
+    -- The paint surface rides on the visual itself: every scope-prepared
+    -- path maps to its lease image, and CPU frames keep their realized
+    -- images frame-aligned. Lease images stay pool-owned through the
+    -- scope; only frameImages are owned here. The committed visual
+    -- carries the leases themselves: their palette-exact draw surface
+    -- is the paint contract, and the pool image behind an indexed
+    -- lease must never be drawn raw.
+    local leaseImages = {}
+    for path, lease in pairs(scopeCandidate.images) do
+      assert(type(lease) == "table", "scope lease for " .. path .. " is a pool lease")
+      leaseImages[path] = lease
     end
-    if retailFrames ~= nil then
-      local allCpu = true
-      for _, frame in ipairs(retailFrames) do
-        if frame.image ~= nil then
-          allCpu = false
-        end
-      end
-      sourceKind = "retail"
-      if allCpu then
-        local resolution = resolveCpuFrames(
-          self,
-          "retail|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint),
-          retailFrames
-        )
-        frames, resolutionFrameImages = resolution.frames, resolution.frameImages
-      else
-        frames = pathFrames(retailFrames)
-      end
-    else
-      if appearance.originalAppearance == true and appearance.retail ~= nil then
-        diagnostics[#diagnostics + 1] = "retail rejected: " .. assert(retailReason)
-      end
+    local visual = {
+      sourceKind = kind,
+      degradedRetry = (state.resourceFailed or state.omittedIndex == state.index) or nil,
+      diagnostics = copyDiagnostics(),
+      courseId = demand.courseId,
+      frames = frames,
+      clip = MenuVisual.prepareClip({
+        frames = clipFrames,
+        direction = "forward",
+        playback = "loop",
+        loopFrom = 1,
+      }),
+      images = leaseImages,
+      frameImages = frameImages or {},
+    }
+    local outcome = {
+      kind = "ready",
+      diagnostics = visual.diagnostics,
+      visual = visual,
+      _generation = generation,
+      _scopeCandidate = scopeCandidate,
+      _frameImages = frameImages or {},
+    }
+    self._candidate = outcome
+    -- A terminal outcome ends this attempt: the next attempt for the
+    -- same demand (the screen's bounded fallback cadence, never a
+    -- per-tick retry) starts again at the highest-priority candidate,
+    -- which is how a transiently unavailable higher-priority
+    -- candidate is re-adopted.
+    self._prep = nil
+    return outcome
+  end
+
+  while state.index <= #kinds do
+    local kind = kinds[state.index]
+    -- Resolve this candidate only: validation is pure metadata work,
+    -- and realization/conversion stays behind this candidate's turn.
+    local frames = nil
+    local frameImages = {}
+    local deferRealize = false
+    local rejected = false
+    local resourceRejected = false
+    if kind == "converted" then
       local iconFrames, iconReason = validateSource(appearance.icon, "icon")
-      if iconFrames ~= nil then
-        local allCpu = true
+      if iconFrames == nil then
+        diagnose("icon rejected: " .. assert(iconReason))
+        rejected = true
+      else
         for _, frame in ipairs(iconFrames) do
           if frame.pixels == nil then
+            diagnose("icon rejected: decoded pixels are required for conversion")
+            rejected = true
+            break
+          end
+        end
+        if not rejected then
+          frames = iconFrames
+          deferRealize = true
+        end
+      end
+    else
+      local declaredSource = kind == "override" and appearance.override or appearance.retail
+      local sourceFrames, sourceReason = validateSource(assert(declaredSource), kind)
+      if sourceFrames == nil then
+        diagnose(kind .. " rejected: " .. assert(sourceReason))
+        rejected = true
+      else
+        local allCpu = true
+        for _, frame in ipairs(sourceFrames) do
+          if frame.image ~= nil then
             allCpu = false
           end
         end
         if allCpu then
-          local cacheKey = "converted|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint)
-          local cached = self._cache[cacheKey]
-          if cached ~= nil then
-            frames, resolutionFrameImages = cached.frames, cached.frameImages
+          local resolution = resolveCpuFrames(
+            self,
+            kind .. "|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint),
+            sourceFrames
+          )
+          if resolution.failed then
+            diagnose(kind .. " rejected: frames could not be realized with the graphics backend")
+            rejected = true
+            resourceRejected = true
           else
+            frames = resolution.frames
+            frameImages = resolution.frameImages
+          end
+        else
+          frames = pathFrames(sourceFrames)
+        end
+      end
+    end
+
+    if rejected then
+      -- Only a resource preparation failure (frames that could not be
+      -- realized) is retryable; a validation rejection is permanent
+      -- for this demand and must not schedule re-preparation.
+      if resourceRejected and kind ~= "converted" then
+        state.resourceFailed = true
+      end
+      advance()
+    else
+      local paths = {}
+      local seen = {}
+      local function addPath(path)
+        if type(path) == "string" and path ~= "" and seen[path] ~= true then
+          seen[path] = true
+          paths[#paths + 1] = path
+        end
+      end
+      if state.omittedIndex ~= state.index then
+        addPath(scene)
+      end
+      for _, frame in ipairs(assert(frames)) do
+        if frame.pixels == nil then
+          addPath(frame.visual.image)
+        end
+      end
+      local scopeOutcome = self._scope:prepare(paths, budget)
+      if scopeOutcome.kind == "pending" then
+        return { kind = "pending", diagnostics = copyDiagnostics() }
+      end
+      if scopeOutcome.kind == "failed" then
+        lastFailure = scopeOutcome.error
+        if state.omittedIndex ~= state.index and type(scene) == "string" and scene ~= "" then
+          -- The optional scene alone must not defeat an otherwise
+          -- usable sprite: retry this same candidate without it.
+          -- The omission is this candidate's alone; the next
+          -- candidate tries the scene again.
+          state.omittedIndex = state.index
+          diagnose("optional companion scene unavailable: " .. tostring(lastFailure))
+        else
+          diagnose("optional companion art unavailable: " .. tostring(lastFailure))
+          -- Any higher-priority candidate whose resource scope failed
+          -- terminally (with and without the optional scene) marks a
+          -- later candidate's adoption for the bounded cadence, so
+          -- temporarily failed compatible art is re-adopted under the
+          -- same demand instead of being suppressed for the screen.
+          if kind ~= "converted" then
+            state.resourceFailed = true
+          end
+          advance()
+        end
+      else
+        if deferRealize then
+          local iconFrames = assert(frames)
+          local cacheKey = "converted|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint)
+          local resolution = self._cache[cacheKey]
+          if resolution == nil then
             local converted = convertFrames(iconFrames)
             local convertedFrames = {}
             for index, frame in ipairs(iconFrames) do
@@ -738,99 +942,66 @@ function PokewalkerVisuals:prepare(demand, allowance)
                 pixels = converted[index],
               }
             end
-            local resolution = resolveCpuFrames(self, cacheKey, convertedFrames)
-            frames, resolutionFrameImages = resolution.frames, resolution.frameImages
+            resolution = resolveCpuFrames(self, cacheKey, convertedFrames)
           end
-          sourceKind = "converted"
+          if resolution.failed then
+            diagnose("icon rejected: converted frames could not be realized with the graphics backend")
+            advance()
+          else
+            return finishReady(kind, resolution.frames, resolution.frameImages, assert(scopeOutcome.candidate))
+          end
         else
-          diagnostics[#diagnostics + 1] = "icon rejected: decoded pixels are required for conversion"
+          return finishReady(kind, assert(frames), frameImages, assert(scopeOutcome.candidate))
         end
-      elseif appearance.icon ~= nil then
-        diagnostics[#diagnostics + 1] = "icon rejected: " .. assert(iconReason)
       end
     end
   end
 
-  if sourceKind == nil then
-    diagnostics[#diagnostics + 1] = "no usable companion appearance; an unavailable visual is shown"
-    sourceKind = "unavailable"
-    local resolution = resolveCpuFrames(self, "unavailable", {
-      { width = 1, height = 1, durationTicks = 1, pixels = string.char(0, 0, 0, 0) },
-    })
-    frames, resolutionFrameImages = resolution.frames, resolution.frameImages
+  -- No candidate prepared: publish the deliberate unavailable visual
+  -- instead of stranding the session behind a failed leaf. Structural
+  -- failures (a closed owner) still fail below. This terminal outcome
+  -- also ends the attempt (see finishReady).
+  local note = "no usable companion appearance; an unavailable visual is shown"
+  if diagnostics[#diagnostics] ~= note then
+    diagnose(note)
   end
-  assert(frames ~= nil and sourceKind ~= nil)
-  resolutionFrames = frames
-
-  local paths = {}
-  local seen = {}
-  local function addPath(path)
-    if type(path) == "string" and path ~= "" and seen[path] ~= true then
-      seen[path] = true
-      paths[#paths + 1] = path
-    end
+  local resolution = resolveCpuFrames(self, "unavailable", {
+    { width = 1, height = 1, durationTicks = 1, pixels = string.char(0, 0, 0, 0) },
+  }, true)
+  local emptyOutcome = self._scope:prepare({}, budget)
+  if emptyOutcome.kind ~= "ready" then
+    self._prep = nil
+    return { kind = "failed", error = lastFailure, diagnostics = copyDiagnostics() }
   end
-  addPath(scenePathFor(self, demand.courseId))
-  for _, frame in ipairs(resolutionFrames) do
-    if frame.pixels == nil then
-      addPath(frame.visual.image)
-    end
+  local fallbackClipFrames = {}
+  for index, frame in ipairs(resolution.frames) do
+    fallbackClipFrames[index] = { visual = frame.visual, durationTicks = frame.durationTicks }
   end
-
-  local budget = allowance
-  if type(budget) ~= "table" or not isInteger(budget.remaining) then
-    budget = { remaining = 64 }
-  end
-  local scopeOutcome = self._scope:prepare(paths, budget)
-  local diagCopy = {}
-  for i, message in ipairs(diagnostics) do
-    diagCopy[i] = message
-  end
-  if scopeOutcome.kind == "pending" then
-    return { kind = "pending", diagnostics = diagCopy }
-  end
-  if scopeOutcome.kind == "failed" then
-    return { kind = "failed", error = scopeOutcome.error, diagnostics = diagCopy }
-  end
-
-  local clipFrames = {}
-  for index, frame in ipairs(resolutionFrames) do
-    clipFrames[index] = { visual = frame.visual, durationTicks = frame.durationTicks }
-  end
-  -- The paint surface rides on the visual itself: every scope-prepared
-  -- path (course scene included) maps to its lease image, and CPU frames
-  -- keep their realized images frame-aligned. Lease images stay
-  -- pool-owned through the scope; only frameImages are released here.
-  local leaseImages = {}
-  for path, lease in pairs(assert(scopeOutcome.candidate).images) do
-    local image = lease.image
-    assert(image ~= nil, "scope lease for " .. path .. " carries its image")
-    leaseImages[path] = image --[[@as love.Image]]
-  end
-  local visual = {
-    sourceKind = sourceKind,
-    diagnostics = diagCopy,
+  local fallbackVisual = {
+    sourceKind = "unavailable",
+    diagnostics = copyDiagnostics(),
     courseId = demand.courseId,
-    frames = resolutionFrames,
+    frames = resolution.frames,
     clip = MenuVisual.prepareClip({
-      frames = clipFrames,
+      frames = fallbackClipFrames,
       direction = "forward",
       playback = "loop",
       loopFrom = 1,
     }),
-    images = leaseImages,
-    frameImages = resolutionFrameImages or {},
+    images = {},
+    frameImages = resolution.frameImages or {},
   }
-  local outcome = {
+  local fallbackOutcome = {
     kind = "ready",
-    diagnostics = diagCopy,
-    visual = visual,
+    diagnostics = fallbackVisual.diagnostics,
+    visual = fallbackVisual,
     _generation = generation,
-    _scopeCandidate = scopeOutcome.candidate,
-    _frameImages = resolutionFrameImages or {},
+    _scopeCandidate = emptyOutcome.candidate,
+    _frameImages = resolution.frameImages or {},
   }
-  self._candidate = outcome
-  return outcome
+  self._candidate = fallbackOutcome
+  self._prep = nil
+  return fallbackOutcome
 end
 
 ---@param outcome PokewalkerVisualOutcome?
@@ -844,6 +1015,7 @@ function PokewalkerVisuals:commit(outcome)
   end
   local retire = self._scope:adopt(assert(outcome._scopeCandidate))
   local previousFrameImages = self._committedFrameImages
+  self._committedGeneration = self._committedGeneration + 1
   self._committed = outcome.visual
   self._committedFrameImages = outcome._frameImages or {}
   self._candidate = nil
@@ -890,12 +1062,18 @@ function PokewalkerVisuals:visual()
   return self._committed
 end
 
+---@return integer commit counter, incremented on every publication
+function PokewalkerVisuals:generation()
+  return self._committedGeneration
+end
+
 function PokewalkerVisuals:close()
   if self._closed then
     return
   end
   self._closed = true
   self._candidate = nil
+  self._prep = nil
   if type(self._scope) == "table" and type(self._scope.release) == "function" then
     pcall(function()
       self._scope:release()

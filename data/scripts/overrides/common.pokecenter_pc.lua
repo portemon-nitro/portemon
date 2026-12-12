@@ -50,28 +50,6 @@ local function concat(...)
   return steps
 end
 
--- The companion root entry: a semantic choice beside the retail entries,
--- built per Bill/Hall-of-Fame branch at declaration. Values stay stable
--- across branches (the companion is always 4) and cancellation names the
--- logoff row of the same branch.
-local function walkerRootChoice(billMessage, hallOfFame, logoffValue)
-  local items = {
-    S.choice(billMessage, 0, { metadata = 255 }),
-    S.choice("msg.hgss.0191.00063", 1, { metadata = 255 }),
-    S.choice("Pokéwalker", 4, { metadata = 255 }),
-  }
-  if hallOfFame then
-    items[#items + 1] = S.choice("msg.hgss.0191.00064", 2, { metadata = 255 })
-  end
-  items[#items + 1] = S.choice("msg.hgss.0191.00066", logoffValue, { metadata = 255 })
-  return S.choose({
-    items = items,
-    result = ROOT_MENU,
-    cancellable = true,
-    cancelValue = logoffValue,
-  })
-end
-
 local function terminalOn()
   return {
     S.pcTerminalEffect({ action = "start", prop = "pc_terminal" }),
@@ -94,43 +72,28 @@ return S.script({
     S.label({ name = "root" }),
   }, say("msg.hgss.0040.00034", true), {
     S.pcCount({ kind = "pokewalker", result = WALKER_COUNT }),
+    -- One logical root row list for every branch: retail rows keep their
+    -- message ids and values, and the companion row joins conditionally
+    -- when the bound child is available (value 4 never collides with a
+    -- retail result). Cancellation carries the logoff row's value.
+    menuBegin(ROOT_MENU),
+    S.if_({
+      condition = S.flag("FLAG_SYS_MET_BILL"),
+      yes = { menuAdd(62, 0, 255) },
+      no = { menuAdd(61, 0, 255) },
+    }),
+    menuAdd(63, 1, 255),
     S.if_({
       condition = S.eq(WALKER_COUNT, 1),
-      yes = {
-        S.if_({
-          condition = S.flag("FLAG_SYS_MET_BILL"),
-          yes = {
-            S.if_({
-              condition = S.flag("FLAG_GAME_CLEAR"),
-              yes = { walkerRootChoice("msg.hgss.0191.00062", true, 3) },
-              no = { walkerRootChoice("msg.hgss.0191.00062", false, 2) },
-            }),
-          },
-          no = {
-            S.if_({
-              condition = S.flag("FLAG_GAME_CLEAR"),
-              yes = { walkerRootChoice("msg.hgss.0191.00061", true, 3) },
-              no = { walkerRootChoice("msg.hgss.0191.00061", false, 2) },
-            }),
-          },
-        }),
-      },
-      no = {
-        menuBegin(ROOT_MENU),
-        S.if_({
-          condition = S.flag("FLAG_SYS_MET_BILL"),
-          yes = { menuAdd(62, 0, 255) },
-          no = { menuAdd(61, 0, 255) },
-        }),
-        menuAdd(63, 1, 255),
-        S.if_({
-          condition = S.flag("FLAG_GAME_CLEAR"),
-          yes = { menuAdd(64, 2, 255), menuAdd(66, 3, 255) },
-          no = { menuAdd(66, 2, 255) },
-        }),
-        S.menuExec(),
-      },
+      yes = { S.menuAdd({ text = "Pokéwalker", value = 4, vanillaMetadata = 255 }) },
+      no = {},
     }),
+    S.if_({
+      condition = S.flag("FLAG_GAME_CLEAR"),
+      yes = { menuAdd(64, 2, 255), menuAdd(66, 3, 255) },
+      no = { menuAdd(66, 2, 255) },
+    }),
+    S.menuExec(),
     S.copyVar({ destination = CHOICE, source = ROOT_MENU }),
     whenChoice(0, "storage"),
     whenChoice(1, "extras"),

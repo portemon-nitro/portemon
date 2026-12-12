@@ -1,6 +1,6 @@
 --- a/src/common/ios.h
 +++ b/src/common/ios.h
-@@ -68,6 +68,25 @@
+@@ -68,6 +68,26 @@
  bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
  bool pollRomPicker(RomPickerResult &result);
  
@@ -18,6 +18,7 @@
 +bool requestWalkerStepPermission(std::string &status, std::string &message);
 +bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs);
 +bool pollWalkerStepQuery(WalkerStepResult &result);
++bool walkerCancelStepQuery();
 +bool takeWalkerLaunch(std::string &kind);
 +bool canPinWalkerShortcut();
 +bool requestPinWalkerShortcut(std::string &status, std::string &message);
@@ -99,7 +100,7 @@
  - (void)sceneDidBecomeActive:(UIScene *)scene
  {
  	if ([scene isKindOfClass:[UIWindowScene class]])
-@@ -1348,5 +1407,211 @@
+@@ -1348,5 +1407,221 @@
  	return true;
  }
  
@@ -282,6 +283,16 @@
 +	return true;
 +}
 +
++bool walkerCancelStepQuery()
++{
++	WalkerState &state = walkerState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	state.hasQuery = false;
++	state.hasResult = false;
++	state.requestId.clear();
++	return true;
++}
++
 +bool takeWalkerLaunch(std::string &kind)
 +{
 +	if (!portemonTakeWalkerLaunch())
@@ -313,7 +324,7 @@
  } // love
 --- a/src/modules/system/wrap_System.cpp
 +++ b/src/modules/system/wrap_System.cpp
-@@ -277,6 +277,121 @@
+@@ -277,6 +277,129 @@
  	return 1;
  }
  #endif
@@ -431,11 +442,19 @@
 +	lua_pushboolean(L, accepted);
 +	return 1;
 +}
++
++int w_walkerCancelStepQuery(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::ios::walkerCancelStepQuery(); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
 +#endif
  
  static const luaL_Reg functions[] =
  {
-@@ -290,6 +407,14 @@
+@@ -290,6 +415,15 @@
  	{ "startUpdateDownload", w_startUpdateDownload },
  	{ "pollUpdateDownload", w_pollUpdateDownload },
  	{ "cancelUpdateDownload", w_cancelUpdateDownload },
@@ -443,6 +462,7 @@
 +	{ "requestWalkerStepPermission", w_requestWalkerStepPermission },
 +	{ "beginWalkerStepQuery", w_beginWalkerStepQuery },
 +	{ "pollWalkerStepQuery", w_pollWalkerStepQuery },
++	{ "walkerCancelStepQuery", w_walkerCancelStepQuery },
 +	{ "takeWalkerLaunch", w_takeWalkerLaunch },
 +	{ "canPinWalkerShortcut", w_canPinWalkerShortcut },
 +	{ "requestPinWalkerShortcut", w_requestPinWalkerShortcut },

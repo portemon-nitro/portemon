@@ -503,6 +503,51 @@ function T.missing_appearance_everywhere_is_an_explicit_unavailable_visual()
   owner:close()
 end
 
+function T.compatible_retail_realizes_no_converted_icon_work()
+  local graphics = stubGraphics()
+  local owner = newOwner(newPool(), graphics)
+  local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
+  local appearance = {
+    identity = "TESTMON/f0",
+    fingerprint = "synthetic-lazy",
+    originalAppearance = true,
+    retail = retail,
+    icon = syntheticIcon(),
+  }
+  local visual = commitReady(owner, prepareReady(owner, demandFor(appearance)))
+  Assert.equal(visual.sourceKind, "retail", "the compatible retail sprite serves")
+  Assert.equal(#graphics.images, 1, "only the retail frame is realized; the unused conversion never uploads")
+  owner:close()
+end
+
+function T.partially_realized_candidate_releases_its_images_on_rejection()
+  local graphics = stubGraphics()
+  local innerNewImage = graphics.newImage
+  local calls = 0
+  graphics.newImage = function(data)
+    calls = calls + 1
+    if calls == 2 then
+      return nil
+    end
+    return innerNewImage(data)
+  end
+  local owner = newOwner(newPool(), graphics)
+  local appearance = {
+    identity = "TESTMON/f0",
+    fingerprint = "synthetic-partial",
+    originalAppearance = false,
+    icon = syntheticIcon(),
+  }
+  local outcome = owner:prepare(demandFor(appearance), { remaining = 64 })
+  Assert.equal(outcome.kind, "ready", "the rejected conversion folds into the unavailable visual")
+  Assert.equal(outcome.visual.sourceKind, "unavailable", "no usable appearance publishes unavailable")
+  Assert.equal(#graphics.images, 2, "one frame realized before the failure, plus the unavailable frame")
+  local partial = graphics.images[1]
+  Assert.equal(partial.releaseCount, 1, "the partially realized image releases exactly once at rejection")
+  owner:close()
+  Assert.equal(partial.releaseCount, 1, "close never re-releases the rejected image")
+end
+
 function T.repeat_prepare_of_the_same_appearance_reuses_the_cached_conversion()
   local graphics = stubGraphics()
   local owner = newOwner(newPool(), graphics)

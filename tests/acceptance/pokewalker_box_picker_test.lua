@@ -2,12 +2,10 @@
 -- the storage grid across two boxes (no payload injection for selection),
 -- HOME paints the committed scene and the tick-sampled companion sprite,
 -- and the standalone picker keeps persistent focus while a cross-version
--- save opens on the available cache and a malformed-bucket save degrades.
+-- save refuses without its own version context and a malformed-bucket save degrades.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
-local CacheFs = require("libs.storage.src.CacheFs")
-local FakeCache = require("tests.support.FakeCache")
 local Journey = require("tests.support.PokewalkerJourney")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
@@ -153,6 +151,20 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     function graphics.draw(image, x, y)
       graphics.ops[#graphics.ops + 1] = { op = "draw", x = x, y = y, image = image }
     end
+    -- Pool leases draw through the shared exact sampler, which binds
+    -- one cached shader on the host graphics surface.
+    function graphics.newShader()
+      local shader = {}
+      function shader.send() end
+      function shader.hasUniform()
+        return false
+      end
+      return shader
+    end
+    function graphics.setShader() end
+    function graphics.getShader()
+      return nil
+    end
     local text = {}
     function text:drawText(value)
       graphics.ops[#graphics.ops + 1] = { op = "text", value = value }
@@ -163,8 +175,13 @@ function T.tests.box_picker_and_home_paint_over_real_input()
       if op.op == "rect" and op.x == 12 and op.y == 12 then
         sceneRectPainted = true
       end
+      if op.op == "draw" then
+        -- A committed scene lease paints through the sampler instead
+        -- of the fallback plate rectangle.
+        sceneRectPainted = true
+      end
     end
-    Assert.isTrue(sceneRectPainted, "HOME draw paints the scene rectangle through the published plan")
+    Assert.isTrue(sceneRectPainted, "HOME draw paints the scene through the published plan")
 
     Assert.isTrue(next(spriteSeen) ~= nil, "HOME emits a sprite paint op for the committed visual")
 
@@ -313,7 +330,7 @@ function T.tests.home_sprite_animates_from_committed_clip()
   end
 end
 
-local function openMode(store, firstId, opts)
+local function openMode(store, firstId)
   local versionId = AcceptanceHarness.defaultVersion()
   local cacheFs, assetRuntime, release = Journey.assetRuntime(versionId)
   local Mode = Journey.modeModule()
@@ -327,7 +344,6 @@ local function openMode(store, firstId, opts)
     lastSelectedSaveId = firstId,
     width = 640,
     height = 480,
-    provisionVersion = opts ~= nil and opts.provisionVersion or nil,
     onResult = function() end,
   })
   return mode, release
@@ -431,69 +447,43 @@ function T.tests.picker_focus_persists_and_pointer_selects()
   end
 end
 
-function T.tests.cross_version_save_opens_and_malformed_save_degrades()
+function T.tests.cross_version_save_refuses_without_context_and_malformed_save_degrades()
   local versionId = AcceptanceHarness.defaultVersion()
   local store = Journey.isolatedStore()
   local firstId = Journey.seedSave(store, Journey.templateRecord(versionId), "HOME")
   local foreignId = Journey.seedSave(store, Journey.templateRecord(versionId), "FOREIGN")
   local brokenId = Journey.seedSave(store, Journey.templateRecord(versionId), "BROKEN")
 
-  -- Foreign version: provisioning answers nil, so the save opens on
-  -- the available cache while keeping its own record version identity.
-  local provisionCalls = {}
+  -- Foreign version: selection records a one-shot version request
+  -- for the App instead of borrowing another version's cache. No
+  -- session opens, nothing is written, and the picker stays usable.
   local foreign = facadeStore(store, foreignId, function(record)
     record.versionId = "heartgold"
     return record
   end)
-  local mode, release = openMode(foreign, firstId, {
-    provisionVersion = function(targetVersionId)
-      provisionCalls[#provisionCalls + 1] = targetVersionId
-      return nil, nil
-    end,
-  })
+  local mode, release = openMode(foreign, firstId)
   local ok, err = xpcall(function()
     mode:select(foreignId)
     local view = mode:view()
-    Assert.deepEqual(provisionCalls, { "heartgold" }, "matching-version provisioning is asked first")
-    Assert.isNil(view.picker, "the cross-version save opens instead of staying in the picker")
-    Assert.equal(view.saveId, foreignId, "the opened session belongs to the foreign save")
-    Assert.equal(view.versionId, "heartgold", "the opened session keeps the save record version")
-    Assert.isNil(view.active, "the opened session reads the record companion state")
-    Assert.isNil(view.error, "the opened session carries no picker error")
+    local request = mode:takePendingVersionRequest()
+    Assert.notNil(request, "the foreign selection records a version request")
+    Assert.equal(request.versionId, "heartgold", "the request names the foreign version")
+    Assert.equal(request.saveId, foreignId, "the request names the exact save")
+    Assert.isNil(mode:takePendingVersionRequest(), "the request is delivered exactly once")
+    Assert.notNil(view.picker, "the cross-version save stays in the picker pending the App transition")
+    Assert.isNil(view.saveId, "no session opens on a foreign cache")
+    Assert.isTrue(
+      type(view.error) == "string" and view.error:find("heartgold", 1, true) ~= nil,
+      "the refusal explains the missing version context"
+    )
     mode:select(firstId)
-    Assert.equal(mode:view().saveId, firstId, "the ready save still opens after the foreign save")
+    Assert.equal(mode:view().saveId, firstId, "the ready save still opens after the foreign refusal")
     Assert.equal(mode:view().versionId, versionId, "returning to the ready save restores its version")
     mode:close()
   end, debug.traceback)
   release()
   if not ok then
     error(err, 0)
-  end
-
-  -- A provisioned cache that cannot serve the catalogs is still an
-  -- error the picker surfaces instead of opening a broken session.
-  local unprovisioned = facadeStore(store, foreignId, function(record)
-    record.versionId = "heartgold"
-    return record
-  end)
-  local modeBrokenCache, releaseBrokenCache = openMode(unprovisioned, firstId, {
-    provisionVersion = function()
-      return CacheFs.forVersion(versionId, FakeCache.new()), nil
-    end,
-  })
-  local okBrokenCache, errBrokenCache = xpcall(function()
-    modeBrokenCache:select(foreignId)
-    local view = modeBrokenCache:view()
-    Assert.notNil(view.picker, "an unusable provisioned cache stays in the picker")
-    Assert.isNil(view.saveId, "an unusable provisioned cache opens no session")
-    Assert.notNil(view.error, "an unusable provisioned cache explains itself in the picker")
-    modeBrokenCache:select(firstId)
-    Assert.equal(modeBrokenCache:view().saveId, firstId, "the ready save still opens on the available cache")
-    modeBrokenCache:close()
-  end, debug.traceback)
-  releaseBrokenCache()
-  if not okBrokenCache then
-    error(errBrokenCache, 0)
   end
 
   -- Malformed walker bucket: enumeration degrades to an unavailable

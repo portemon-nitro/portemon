@@ -648,11 +648,11 @@ end
 ---@return { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? } report
 function IncomingCalls:onFieldClock(sample)
   self:_checkLive()
-  local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): table<string, integer>]]
-  local report = observe(self._calendar, sample)
+  local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): { dayAdvance: integer, minuteAdvance: integer, backward: boolean }]]
+  local report = observe(self._calendar, sample) --[[@as { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? }]]
   assert(type(report) == "table", "calendar observations report their advance")
   if report.backward == true then
-    return report --[[@as { dayAdvance: integer, minuteAdvance: integer, backward: boolean }]]
+    return report
   end
   local advance = report.minuteAdvance
   assert(type(advance) == "number", "calendar observations report whole elapsed minutes")
@@ -687,7 +687,7 @@ function IncomingCalls:onFieldClock(sample)
       end
     end
   end
-  return report --[[@as { dayAdvance: integer, minuteAdvance: integer, backward: boolean }]]
+  return report
 end
 
 -- Advances the Kenji errand wait on a civil-day advance, mirroring

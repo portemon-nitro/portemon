@@ -355,10 +355,7 @@ end
 ---@return string nameText the localized display name
 function SafariScriptHost:bufferObjectName(slot, objectId)
   assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "object name buffers name their slot")
-  assert(
-    type(objectId) == "number" and objectId % 1 == 0 and objectId >= 0,
-    "object name buffers name a source object"
-  )
+  assert(type(objectId) == "number" and objectId % 1 == 0 and objectId >= 0, "object name buffers name a source object")
   -- The native buffer clamps out-of-range ids to entry zero rather
   -- than faulting the script.
   if objectId > 23 then

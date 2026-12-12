@@ -289,6 +289,17 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded companion demand (dot call): the standalone
+    -- route requests the global walker closure before constructing its
+    -- session, and the field child shares the same receipt. A ready
+    -- result reads true; anything else reads pending with attribution.
+    requestPokewalker = function(urgency)
+      local ready, failure = ask("pokewalker", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     -- One numbered opening-movie scene for the cinematic journey (dot
     -- call): the caller owns the 1..5 selection, the worker compiles
     -- exactly that scene's source members, and readiness observes only the

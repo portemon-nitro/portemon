@@ -14,6 +14,7 @@ local Lz10 = require("romdump.src.digest.Lz10")
 local Lz11 = require("romdump.src.digest.Lz11")
 local Narc = require("libs.nds.src.nitro.Narc")
 local MonCache = require("libs.assets.src.MonCache")
+local MonPresentationCompiler = require("romdump.src.digest.mons.MonPresentationCompiler")
 local MonSources = require("romdump.src.config.MonSources")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerRecipe = require("romdump.src.build.recipes.Pokewalker")
@@ -294,6 +295,7 @@ local function compileBundle(romFs)
   local tokensByMessageId = PokewalkerRecipe.assemble(results)
 
   local assetDir = PokewalkerCache.assetDir()
+  local routeScenePaths = {}
   local courses = {}
   local previousWatts = -1
   for courseId = 0, sources.ordinaryCourseCount - 1 do
@@ -314,9 +316,16 @@ local function compileBundle(romFs)
       sourceError("ordinary course thresholds decrease", { courseId = courseId })
     end
     previousWatts = row.wattsRequired
-    local scenePath = assetDir .. "/course-" .. courseId .. "-scene.g4im"
-    local scene = decodeRouteImage(assert(routePayloads[row.routeImageId]), sources, "route image " .. row.routeImageId)
-    assets[scenePath] = RasterEncoder.encode(scene.width, scene.height, scene.pixels)
+    -- Only eight motif payloads exist: compile each unique route image
+    -- once and bind every course naming it to the one scene path.
+    local scenePath = routeScenePaths[row.routeImageId]
+    if scenePath == nil then
+      local scene =
+        decodeRouteImage(assert(routePayloads[row.routeImageId]), sources, "route image " .. row.routeImageId)
+      scenePath = assetDir .. "/route-motif-" .. row.routeImageId .. "-scene.g4im"
+      assets[scenePath] = RasterEncoder.encode(scene.width, scene.height, scene.pixels)
+      routeScenePaths[row.routeImageId] = scenePath
+    end
     courses[courseId] = {
       id = courseId,
       name = name,
@@ -343,66 +352,95 @@ local function compileBundle(romFs)
   -- (every egg but Manaphy's, forms the retail icon does not separate)
   -- share that member's frame records and images.
   local WALKER_ICON_NAIX_OFFSET = 7
-  local frameRecordsByMember = {}
-  local function frameRecordsFor(memberId)
-    local cached = frameRecordsByMember[memberId]
-    if cached ~= nil then
-      return cached
+  -- Selector -> member resolution is pure catalog math, so the referenced
+  -- set is known before the single decode pass: every member is decoded
+  -- and size-validated once, and only referenced members encode again
+  -- (never re-read or re-decompressed a second time).
+  local selectorMembers = {}
+  local referencedMembers = {}
+  local function addSelectorMember(selector, memberId, naix, palette)
+    selectorMembers[#selectorMembers + 1] = { selector = selector, memberId = memberId, naix = naix, palette = palette }
+    referencedMembers[memberId] = true
+  end
+  for speciesId = 0, MonSources.MAX_SPECIES do
+    local speciesKey = assert(MonSources.speciesKeys[speciesId], "walker icons name every catalog species")
+    for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
+      addSelectorMember(
+        MonCache.iconSelector(speciesKey, form, false),
+        MonSources.iconNaix(speciesId, false, form) - WALKER_ICON_NAIX_OFFSET,
+        MonSources.iconNaix(speciesId, false, form),
+        MonSources.iconPalette(speciesId, form, false)
+      )
     end
+    if speciesId >= 1 then
+      addSelectorMember(
+        MonCache.iconSelector(speciesKey, 0, true),
+        MonSources.iconNaix(speciesId, true, 0) - WALKER_ICON_NAIX_OFFSET,
+        MonSources.iconNaix(speciesId, true, 0),
+        MonSources.iconPalette(speciesId, 0, true)
+      )
+    end
+  end
+  -- The retail baseline for mod-aware selection: the canonical hash of
+  -- the ORIGINAL ordinary icon (same raster the effective icon provider
+  -- decodes), keyed per selector. The runtime compares the effective
+  -- icon against it; a mismatch takes the converted-icon path.
+  local fingerprintSelections = {}
+  local fingerprintSeen = {}
+  for _, resolved in ipairs(selectorMembers) do
+    local key = resolved.naix .. ":" .. resolved.palette
+    if fingerprintSeen[key] ~= true then
+      fingerprintSeen[key] = true
+      fingerprintSelections[#fingerprintSelections + 1] = { naix = resolved.naix, palette = resolved.palette }
+    end
+  end
+  local iconFingerprints, fingerprintErr = MonPresentationCompiler.iconFingerprints(romFs, fingerprintSelections)
+  if iconFingerprints == nil then
+    sourceError(
+      "ordinary icon fingerprints are unreadable: "
+        .. tostring(fingerprintErr and fingerprintErr.message or fingerprintErr),
+      {}
+    )
+  end
+  local frameRecordsByMember = {}
+  for memberId = 0, sources.walkerIconMemberCount - 1 do
     local member, memberErr = iconArchive:readMember(memberId)
     if member == nil then
       sourceError("walker icon member is unreadable: " .. tostring(memberErr), { memberId = memberId })
     end
     local payload = decompressMember(assert(member), "icon member " .. memberId)
     local frames = decodeWalkerIcon(payload, sources, "walker icon member " .. memberId)
-    local frameRecords = {}
-    for frameIndex, frame in ipairs(frames) do
-      local path = assetDir .. "/walker-icon-" .. memberId .. "-" .. (frameIndex - 1) .. ".g4im"
-      assets[path] = RasterEncoder.encode(frame.width, frame.height, frame.pixels)
-      frameRecords[frameIndex] = {
-        image = path,
-        width = frame.width,
-        height = frame.height,
-        durationTicks = sources.walkerIconFrameTicks,
-      }
+    if referencedMembers[memberId] == true then
+      local frameRecords = {}
+      for frameIndex, frame in ipairs(frames) do
+        local path = assetDir .. "/walker-icon-" .. memberId .. "-" .. (frameIndex - 1) .. ".g4im"
+        assets[path] = RasterEncoder.encode(frame.width, frame.height, frame.pixels)
+        frameRecords[frameIndex] = {
+          image = path,
+          width = frame.width,
+          height = frame.height,
+          durationTicks = sources.walkerIconFrameTicks,
+        }
+      end
+      frameRecordsByMember[memberId] = frameRecords
     end
-    frameRecordsByMember[memberId] = frameRecords
-    return frameRecords
-  end
-  for memberId = 0, sources.walkerIconMemberCount - 1 do
-    -- A selector-free pass validates every payload; only members a
-    -- selector resolves to are encoded and published below.
-    local member, memberErr = iconArchive:readMember(memberId)
-    if member == nil then
-      sourceError("walker icon member is unreadable: " .. tostring(memberErr), { memberId = memberId })
-    end
-    local payload = decompressMember(assert(member), "icon member " .. memberId)
-    decodeWalkerIcon(payload, sources, "walker icon member " .. memberId)
   end
   local walkerIcons = {}
   local seenSelectors = {}
-  local function addWalkerIcon(selector, memberId)
+  for _, resolved in ipairs(selectorMembers) do
+    local selector, memberId = resolved.selector, resolved.memberId
     assert(seenSelectors[selector] ~= true, "walker icon selector repeats: " .. selector)
     seenSelectors[selector] = true
     if memberId < 0 or memberId >= sources.walkerIconMemberCount then
       sourceError("walker icon selector resolves outside the archive", { selector = selector, memberId = memberId })
     end
-    walkerIcons[#walkerIcons + 1] = { selector = selector, frames = frameRecordsFor(memberId) }
-  end
-  for speciesId = 0, MonSources.MAX_SPECIES do
-    local speciesKey = assert(MonSources.speciesKeys[speciesId], "walker icons name every catalog species")
-    for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
-      addWalkerIcon(
-        MonCache.iconSelector(speciesKey, form, false),
-        MonSources.iconNaix(speciesId, false, form) - WALKER_ICON_NAIX_OFFSET
-      )
-    end
-    if speciesId >= 1 then
-      addWalkerIcon(
-        MonCache.iconSelector(speciesKey, 0, true),
-        MonSources.iconNaix(speciesId, true, 0) - WALKER_ICON_NAIX_OFFSET
-      )
-    end
+    local fingerprintKey = resolved.naix .. ":" .. resolved.palette
+    local fingerprints = assert(iconFingerprints, "ordinary icon fingerprints are available")
+    walkerIcons[#walkerIcons + 1] = {
+      selector = selector,
+      iconFingerprint = assert(fingerprints[fingerprintKey], "ordinary icon fingerprint exists for " .. selector),
+      frames = assert(frameRecordsByMember[memberId]),
+    }
   end
   table.sort(walkerIcons, function(left, right)
     return left.selector < right.selector
@@ -433,6 +471,7 @@ local function compileBundle(romFs)
     courseTableAddress = sources.courseTableAddress,
     routeImageTableAddress = sources.routeImageTableAddress,
     walkerIconArchive = sources.walkerIconSymbol,
+    walkerIconBaseline = "ordinary-icon-raster-v1",
     walkerIconMemberCount = sources.walkerIconMemberCount,
     walkerIconFrameTicks = sources.walkerIconFrameTicks,
     pictureArchive = sources.pictureSymbol,

@@ -2171,6 +2171,18 @@ function InteractiveCacheBuild:requestStartupWalker(urgency)
   return self:_answer(self:_requestDirect("startup-loader", "global", urgency))
 end
 
+-- The selector-free companion demand: exactly the one global pokewalker
+-- job (courses, route scenes, retail walker icons), so the standalone
+-- route and the field PC child share one readiness boundary.
+---@param urgency string
+---@return boolean
+---@return string|nil
+function InteractiveCacheBuild:requestPokewalker(urgency)
+  assert(not self.retired, "generation session is retired")
+  ArtifactJobs.priorityFor(urgency)
+  return self:_answer(self:_requestDirect("pokewalker", "global", urgency))
+end
+
 -- One independently requestable opening-movie scene: exactly scenes 1..5
 -- route to the keyed opening-scene job with no source-inventory or audio
 -- prerequisite, so each scene compiles, reuses, and fails on its own.

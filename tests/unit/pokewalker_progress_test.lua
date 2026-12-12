@@ -15,7 +15,7 @@ local function departAt(world, total)
   world.source.status = "ready"
   world.source.streamId = "stream-a"
   local session = world:openOffline()
-  local result = session:depart(0, 0, 0, session:view().revision)
+  local result = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(result.ok, "departure succeeds at the frozen sample")
   session:close()
 end
@@ -84,7 +84,7 @@ end
 function T.a_new_stream_rebases_without_credit_then_credits_only_new_steps()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision).ok, "departure succeeds")
+  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
   world.source.total = 70
   session:refresh()
   Assert.equal(session:view().active.steps, 50, "the original stream credits its delta")
@@ -108,7 +108,7 @@ end
 function T.unusable_and_regressing_sources_never_fabricate_progress()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision).ok, "departure succeeds")
+  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
   world.source.total = 45
   session:refresh()
   Assert.equal(session:view().active.steps, 25, "the ready sample credits")
@@ -134,7 +134,7 @@ end
 function T.denied_source_still_consumes_its_last_durable_sample_once()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision).ok, "departure succeeds")
+  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
   session:close()
 
   world.source.total = 40

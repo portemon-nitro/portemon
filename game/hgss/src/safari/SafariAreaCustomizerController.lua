@@ -240,8 +240,11 @@ function SafariAreaCustomizerController:view()
     -- Motion progress runs over the 8 RUN frames: the START frame
     -- holds 0 and the settle frame holds the landed 1 (swap phases
     -- split at the exchange frame).
-    animProgress = self._animKind == "swap" and (animElapsed <= ANIM_RUN_FRAMES and animElapsed / ANIM_RUN_FRAMES
-      or math.min((animElapsed - ANIM_RUN_FRAMES) / ANIM_RUN_FRAMES, 1))
+    animProgress = self._animKind == "swap"
+        and (animElapsed <= ANIM_RUN_FRAMES and animElapsed / ANIM_RUN_FRAMES or math.min(
+          (animElapsed - ANIM_RUN_FRAMES) / ANIM_RUN_FRAMES,
+          1
+        ))
       or (self._animating and math.min(animElapsed, ANIM_RUN_FRAMES) / ANIM_RUN_FRAMES or 0),
     animPhase = self._animKind == "swap" and (animElapsed >= ANIM_RUN_FRAMES and 1 or 0) or 0,
     animDir = self._animDir,

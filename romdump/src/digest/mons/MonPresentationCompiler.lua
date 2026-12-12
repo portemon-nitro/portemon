@@ -613,6 +613,32 @@ local function rasterIconCombo(archive, colors, naix, palette)
   return rasterizeFrames(char.tiles, expansions, 4, 4, ICON_FRAMES, "icon " .. naix)
 end
 
+-- The appearance fingerprint of each requested ordinary icon visual:
+-- the canonical MonCache hash over its rasterized RGBA frames, keyed by
+-- "naix:palette". The walker producer stamps this baseline onto its
+-- retail icon records so the runtime can tell whether the effective
+-- (possibly mod-replaced) ordinary icon still matches the appearance
+-- the retail walker sprite was compiled beside.
+---@param romFs RomFs
+---@param selections { naix: integer, palette: integer }[]
+---@return table<string, string>|nil, Errors.Error|nil
+function MonPresentationCompiler.iconFingerprints(romFs, selections)
+  local archive, err = openArchive(romFs, "pokemon_icons")
+  if not archive then
+    return nil, err
+  end
+  local shared = must(decodeIconShared(archive))
+  local fingerprints = {}
+  for _, selection in ipairs(selections) do
+    local key = selection.naix .. ":" .. selection.palette
+    if fingerprints[key] == nil then
+      local frames = must(rasterIconCombo(archive, shared.colors, selection.naix, selection.palette))
+      fingerprints[key] = MonCache.iconAppearanceHash(frames)
+    end
+  end
+  return fingerprints
+end
+
 -- Decode one portrait visual's indexed surface: the character member
 -- unscanned plus the visual's 16 decoded palette colors, without
 -- rasterizing. Shared by the RGBA raster path and the producer-only

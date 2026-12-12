@@ -28,6 +28,8 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 
 ---@class PokewalkerWalkerIcon
 ---@field selector string?
+---@field iconFingerprint string?
+---@field override boolean? authored catalog record: frames take explicit precedence over the retail path
 ---@field frames PokewalkerVisualFrame[]
 
 ---@class PokewalkerScreenOptions
@@ -41,6 +43,7 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field onResult fun(result: table<string, unknown>)? standalone exit callback
 ---@field imagePool MenuImageScopePool? shared pool for visual preparation
 ---@field ownsImagePool boolean? release the pool with this screen
+---@field ownsTextRenderer boolean? release the text renderer with this screen
 ---@field iconProvider table<string, unknown>? decoded-frame icon source
 ---@field textRenderer table<string, unknown>? borrowed text painter
 ---@field walkerIcons PokewalkerWalkerIcon[]? catalog walker icon records keyed by selector
@@ -76,8 +79,21 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _resultSent boolean
 ---@field private _disposed boolean
 ---@field private _ownsImagePool boolean
+---@field private _walkerCatalogRevision integer bumped when the walker icon catalog is adopted late
+---@field private _iconAdoptedKey string? visible selector set last proved fully adopted by the icon provider
+---@field private _iconPreparedKey string? per-selector adopted signature for plan invalidation
+---@field private _recallRecoveryOffered boolean a fresh recall attempt failed and last-known recall is an explicit choice
+---@field private _recallLatchedLastGood boolean confirmation entry latched a last-known affirmative; a fresh prompt never follows later source observations
 ---@field private _demandKey string?
----@field private _lastSourceKey string?
+---@field private _fallbackDemandKey string? demand whose committed visual is the unavailable placeholder
+---@field private _fallbackRetryTick integer next tick the fallback demand may re-prepare
+---@field private _acknowledgedSourceKey string? last source observation the session durably adopted
+---@field private _attemptedSourceKey string? last source observation reconciliation was attempted for
+---@field private _refreshRetryTick integer next tick a failed reconciliation may retry
+---@field private _pendingCommit table<string, unknown>? confirmation awaiting a fresh source sample
+---@field private _iconCache table<string, { source: PokewalkerVisualSource?, hash: string }> decoded icon frames by selector
+---@field private _publishKey string? revision key of the currently published plan
+---@field private _ownsTextRenderer boolean
 ---@field private _tick integer fixed-tick clock for feedback
 ---@field private _animTick integer fixed-tick clock for the idle sprite clip
 ---@field private _interaction MenuInteraction per-open interaction over the admitted plan
@@ -87,8 +103,18 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _sessionTried boolean
 ---@field private _displayContext DisplayContext?
 ---@field private _publishedView table<string, unknown>?
+---@field private _preparationTick integer tick the current preparation allowance belongs to
+---@field private _preparationAllowance { remaining: integer } one shared preparation budget per tick
 local PokewalkerScreen = {}
 PokewalkerScreen.__index = PokewalkerScreen
+
+-- Bounded wait for a fresh source observation after confirmation:
+-- 600 fixed ticks (10s at the fixed cadence), then the boundary fails.
+local COMMIT_TIMEOUT_TICKS = 600
+-- Bounded re-preparation cadence for a demand committed as the
+-- unavailable fallback, so later-arriving art is adopted without
+-- polling failed paths every frame.
+local FALLBACK_RETRY_TICKS = 120
 
 local BUTTON_HEIGHT = 36
 local BUTTON_MARGIN = 8
@@ -105,11 +131,13 @@ local LAYERS = { "scene", "slots", "rows" }
 
 local ACTION_LABELS = {
   depart = "GO FOR A STROLL",
+  change_save = "CHANGE SAVE",
   select_mon = "SELECT",
   select_course = "SELECT",
   confirm_depart = "DEPART",
   recall = "RETURN",
   confirm_recall = "RECALL",
+  recall_last_good = "RECALL (LAST KNOWN)",
   records = "RECORDS",
   permission = "PERMISSION",
   pin_shortcut = "ADD SHORTCUT",
@@ -118,11 +146,13 @@ local ACTION_LABELS = {
 
 local ACTION_KINDS = {
   "depart",
+  "change_save",
   "select_mon",
   "select_course",
   "confirm_depart",
   "recall",
   "confirm_recall",
+  "recall_last_good",
   "records",
   "permission",
   "pin_shortcut",
@@ -214,8 +244,21 @@ function PokewalkerScreen.new(opts)
     _closed = false,
     _resultSent = false,
     _disposed = false,
+    _walkerCatalogRevision = 0,
+    _iconAdoptedKey = nil,
+    _iconPreparedKey = nil,
+    _recallRecoveryOffered = false,
+    _recallLatchedLastGood = false,
     _demandKey = nil,
-    _lastSourceKey = nil,
+    _fallbackDemandKey = nil,
+    _fallbackRetryTick = 0,
+    _acknowledgedSourceKey = nil,
+    _attemptedSourceKey = nil,
+    _refreshRetryTick = 0,
+    _pendingCommit = nil,
+    _iconCache = {},
+    _publishKey = nil,
+    _ownsTextRenderer = opts.ownsTextRenderer == true,
     _tick = 0,
     _animTick = 0,
     _interaction = nil,
@@ -225,6 +268,8 @@ function PokewalkerScreen.new(opts)
     _sessionTried = false,
     _displayContext = nil,
     _publishedView = nil,
+    _preparationTick = -1,
+    _preparationAllowance = { remaining = 64 },
   }, PokewalkerScreen)
   if type(opts.walkerIcons) == "table" then
     for _, entry in ipairs(opts.walkerIcons) do
@@ -292,6 +337,22 @@ function PokewalkerScreen:_actions(view)
   elseif phase == "confirm_depart" then
     return { "confirm_depart", "back" }
   elseif phase == "confirm_recall" then
+    if self._recallRecoveryOffered then
+      -- While a fresh retry is outstanding the last-known choice is
+      -- not offered: accepting it would race the held boundary.
+      if self._pendingCommit ~= nil then
+        return { "confirm_recall", "back" }
+      end
+      return { "confirm_recall", "recall_last_good", "back" }
+    end
+    -- The affirmative identity was latched when the confirmation was
+    -- entered (see the "recall" dispatch): a source that dies after
+    -- the prompt was drawn cannot retarget the drawn control, its
+    -- focus, or its hit rectangle onto the last-known choice. Only
+    -- the explicit failure transition above offers recovery.
+    if self._recallLatchedLastGood then
+      return { "recall_last_good", "back" }
+    end
     return { "confirm_recall", "back" }
   elseif phase == "records" or phase == "result" then
     return { "back" }
@@ -303,7 +364,14 @@ function PokewalkerScreen:_actions(view)
     actions[#actions + 1] = "depart"
   end
   actions[#actions + 1] = "records"
-  if view.sourceStatus == "permission_required" or view.sourceStatus == "denied" then
+  if view.mode ~= "live" then
+    actions[#actions + 1] = "change_save"
+  end
+  -- Recoverable permission/error states keep their retry route here:
+  -- denied and error are exactly the states whose next step is an
+  -- explicit request again. A still-pending authorization is progress,
+  -- not another button.
+  if view.sourceStatus == "permission_required" or view.sourceStatus == "denied" or view.sourceStatus == "error" then
     actions[#actions + 1] = "permission"
   end
   local native = self._nativeWalker
@@ -327,14 +395,42 @@ function PokewalkerScreen:_targets(actions)
   if count == 0 then
     return targets
   end
-  local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (count - 1)
-  local each = math.max(1, math.floor(totalWidth / count))
+  -- The recall confirmation reserves a fixed middle slot for the
+  -- last-known recovery choice from entry: the affirmative (fresh,
+  -- or latched last-known) always owns the first slot and Back the
+  -- last, so a boundary failure that offers recovery, or a retry
+  -- that withdraws it, never moves the drawn targets under an
+  -- incoming press. The reserved slot publishes no target while the
+  -- choice is not offered.
+  local slots = count
+  local slotOf = {}
+  if self._phase == "confirm_recall" then
+    slots = 3
+    local offersFresh = false
+    for _, id in ipairs(actions) do
+      if id == "confirm_recall" then
+        offersFresh = true
+      end
+    end
+    for _, id in ipairs(actions) do
+      if id == "back" then
+        slotOf[id] = 3
+      elseif id == "recall_last_good" then
+        slotOf[id] = offersFresh and 2 or 1
+      else
+        slotOf[id] = 1
+      end
+    end
+  end
+  local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (slots - 1)
+  local each = math.max(1, math.floor(totalWidth / slots))
   local y = self._height - BUTTON_MARGIN - BUTTON_HEIGHT
   for index, id in ipairs(actions) do
-    local width = index == count and (self._width - BUTTON_MARGIN - (BUTTON_MARGIN + (index - 1) * (each + BUTTON_GAP)))
+    local slot = slotOf[id] or index
+    local width = slot == slots and (self._width - BUTTON_MARGIN - (BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP)))
       or each
     targets[id] = {
-      x = BUTTON_MARGIN + (index - 1) * (each + BUTTON_GAP),
+      x = BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP),
       y = y,
       width = math.max(1, width),
       height = BUTTON_HEIGHT,
@@ -356,20 +452,53 @@ function PokewalkerScreen:_sourceKey()
     return nil
   end
   local shaped = snapshot --[[@as table<string, unknown>]]
-  return tostring(shaped.status) .. "|" .. tostring(shaped.streamId) .. "|" .. tostring(shaped.total)
+  -- The attempted/acknowledged identity covers diagnostics too: a
+  -- history-gap or freshness transition with no new steps is still a new
+  -- observation the session must adopt. Transport pending state is NOT
+  -- part of the identity: reconciling a published observation never
+  -- starts another batch, so pending transitions alone change nothing.
+  return table.concat({
+    tostring(shaped.status),
+    tostring(shaped.streamId),
+    tostring(shaped.total),
+    tostring(shaped.sampledAt),
+    tostring(shaped.historyGap),
+    tostring(shaped.generation),
+    tostring(shaped.complete),
+  }, "|")
 end
 
+-- Reconciles the newest source observation into the session. The
+-- acknowledged key advances only on a successful adoption: a failed
+-- write keeps the observation unacknowledged and retries it on a bounded
+-- tick cadence (never every frame) until the same sample lands exactly
+-- once, instead of being silently abandoned until the source changes.
 function PokewalkerScreen:_refreshSession()
   if self._disposed or self._closed then
     return
   end
   local key = self:_sourceKey()
-  if key ~= self._lastSourceKey then
-    self._lastSourceKey = key
-    pcall(function()
-      self._session:refresh()
-    end)
+  if key == nil or key == self._acknowledgedSourceKey then
+    return
   end
+  if key == self._attemptedSourceKey and self._tick < self._refreshRetryTick then
+    return
+  end
+  self._attemptedSourceKey = key
+  local ok, outcome = pcall(function()
+    return self._session:refresh()
+  end)
+  if ok and type(outcome) == "table" and outcome.ok ~= false then
+    self._acknowledgedSourceKey = key
+    self._attemptedSourceKey = nil
+    if type(self._error) == "string" and self._error:find("Could not save companion progress", 1, true) == 1 then
+      self._error = nil
+    end
+    return
+  end
+  self._refreshRetryTick = self._tick + 120
+  local reason = ok and type(outcome) == "table" and outcome.reason or tostring(outcome)
+  self._error = "Could not save companion progress: " .. tostring(reason)
 end
 
 ---@param view PokewalkerView
@@ -445,31 +574,53 @@ function PokewalkerScreen:_retailSource(selector)
   return { frames = frames }, contentHash(table.concat(parts, "|"))
 end
 
--- Decoded icon frames for one selector plus their content discriminator.
+-- Decoded icon frames for one selector plus their content discriminator,
+-- decoded at most once per selector for this screen's lifetime (only
+-- successful decodes are cached; a missing page retries next demand):
+-- demand runs inside preparation on every tick, and re-reading the icon
+-- page bytes per call would defeat the preparation budget entirely.
 ---@param selector string
 ---@return PokewalkerVisualSource? icon source
 ---@return string content discriminator over the decoded frame bytes
 function PokewalkerScreen:_iconSource(selector)
+  local cached = self._iconCache[selector]
+  if cached ~= nil then
+    return cached.source, cached.hash
+  end
+  local source, hash = nil, ""
   local provider = self._iconProvider
-  if provider == nil or type(provider.decodedFrames) ~= "function" then
-    return nil, ""
-  end
-  local ok, source = pcall(function()
-    return provider:decodedFrames(selector)
-  end)
-  if not ok or type(source) ~= "table" or type(source.frames) ~= "table" then
-    return nil, ""
-  end
-  local parts = {}
-  for _, frame in ipairs(source.frames) do
-    if type(frame) == "table" and type(frame.pixels) == "string" then
-      parts[#parts + 1] = contentHash(frame.pixels)
-    else
-      parts[#parts + 1] = "path:" .. tostring(type(frame) == "table" and frame.image or "?")
+  if provider ~= nil and type(provider.decodedFrames) == "function" then
+    local ok, decoded = pcall(function()
+      return provider:decodedFrames(selector)
+    end)
+    if ok and type(decoded) == "table" and type(decoded.frames) == "table" then
+      local parts = {}
+      local pixelFrames = {}
+      local allPixels = true
+      for _, frame in ipairs(decoded.frames) do
+        if type(frame) == "table" and type(frame.pixels) == "string" then
+          parts[#parts + 1] = contentHash(frame.pixels)
+          pixelFrames[#pixelFrames + 1] = frame.pixels
+        else
+          allPixels = false
+          parts[#parts + 1] = "path:" .. tostring(type(frame) == "table" and frame.image or "?")
+        end
+      end
+      source = decoded --[[@as PokewalkerVisualSource]]
+      -- Pixel frames hash through the canonical MonCache appearance
+      -- hash (the same representation the producer stamps as the
+      -- retail baseline), so effective and baseline compare directly.
+      hash = allPixels and MonCache.iconAppearanceHash(pixelFrames) or contentHash(table.concat(parts, "|"))
     end
   end
-  return source, --[[@as PokewalkerVisualSource]]
-    contentHash(table.concat(parts, "|"))
+  -- Only a successful decode is cached: a not-yet-arrived page (nil
+  -- source) stays pending and retries on the next demand, so the same
+  -- open screen renders the icon once its page publishes instead of
+  -- memoizing the miss for its whole lifetime.
+  if source ~= nil then
+    self._iconCache[selector] = { source = source, hash = hash }
+  end
+  return source, hash
 end
 
 ---@param view PokewalkerView
@@ -498,18 +649,182 @@ function PokewalkerScreen:_demand(view)
     local isEgg = mon.isEgg == true
     local identity = mon.species .. "/f" .. form .. (isEgg and "/egg" or "")
     local selector = MonCache.iconSelector(mon.species, form, isEgg)
-    -- Retail walker art is preferred whenever no authored override
-    -- exists (none is produced at baseline); the converted monochrome
-    -- icon remains the fallback for incompatible or missing retail.
+    -- Compatibility follows the effective icon's identity, not species
+    -- alone. The producer stamps each retail record with the
+    -- fingerprint of the original ordinary icon it was compiled beside
+    -- (same canonical hash the effective icon provider decodes to), and
+    -- the retail walker sprite may stand in only when the effective
+    -- icon still hashes to that baseline. Unknown compatibility is
+    -- conservative: without a baseline (or with the effective page not
+    -- yet arrived) retail is NOT assumed original, so a modded
+    -- appearance converts instead of silently taking the retail sprite.
+    -- A mismatch takes the converted-icon path, preserving the look.
+    local retailEntry = self._retailBySelector[selector]
+    -- An authored catalog record (override=true, the narrow typed
+    -- declaration a mod replacement of the walker catalog carries)
+    -- takes explicit precedence over every automatic path, including
+    -- a changed ordinary icon: its frames are this mon's monochrome
+    -- art by declaration, never a fingerprint-gated retail sprite.
+    if type(retailEntry) == "table" and retailEntry.override == true then
+      -- One lookup serves the declared record: prepared, it is the
+      -- override; unprepared (malformed frames), the raw record rides
+      -- along so the visuals owner retains the rejection diagnostic.
+      -- It is never also a separate retail candidate -- the same paths
+      -- are not an independent fallback. When it fails, the effective
+      -- icon conversion is the fallback.
+      local override, overrideHash = self:_retailSource(selector)
+      local icon, iconHash = self:_iconSource(selector)
+      appearance.identity = identity
+      appearance.fingerprint = selector .. "|override:" .. overrideHash .. "|icon:" .. iconHash
+      appearance.originalAppearance = false
+      appearance.override = (override ~= nil and override or retailEntry) --[[@as PokewalkerVisualSource?]]
+      appearance.icon = icon
+      return { courseId = courseId, appearance = appearance }
+    end
     local retail, retailHash = self:_retailSource(selector)
-    local icon, iconHash = self:_iconSource(selector)
+    local expectedFingerprint = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
+    local icon, iconHash = nil, ""
+    local original = false
+    if retail == nil or type(expectedFingerprint) ~= "string" or expectedFingerprint ~= "" then
+      icon, iconHash = self:_iconSource(selector)
+    end
+    if retail ~= nil and type(expectedFingerprint) == "string" and expectedFingerprint ~= "" then
+      original = icon ~= nil and iconHash == expectedFingerprint
+    end
     appearance.identity = identity
     appearance.fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash
-    appearance.originalAppearance = true
+    appearance.originalAppearance = original
     appearance.retail = retail ~= nil and retail --[[@as PokewalkerVisualSource]] or nil
     appearance.icon = icon
   end
   return { courseId = courseId, appearance = appearance }
+end
+
+-- The visible icon selector set for the current phase: every occupied
+-- slot of the selected box in the box phase, the selected occupant in
+-- the course phases, and the away companion whenever one is out.
+-- Recomputed from the view on every preparation pass so a box change
+-- with the same selected species still demands its own grid.
+---@param view PokewalkerView
+---@return string[] selectors
+function PokewalkerScreen:_visibleIconSelectors(view)
+  local selectors = {}
+  local seen = {}
+  local function demandSelector(species, form, isEgg)
+    if type(species) ~= "string" then
+      return
+    end
+    local selector = MonCache.iconSelector(species, nonnegativeInteger(form) or 0, isEgg == true)
+    if seen[selector] ~= true then
+      seen[selector] = true
+      selectors[#selectors + 1] = selector
+    end
+  end
+  if self._phase == "box" then
+    for slot = 0, SLOT_COUNT - 1 do
+      local occupant = self:_occupant(view, self._selectedBox, slot)
+      if occupant ~= nil then
+        demandSelector(occupant.species, occupant.form, occupant.isEgg)
+      end
+    end
+  elseif self._phase == "course" or self._phase == "confirm_depart" then
+    local occupant = self:_occupant(view, self._selectedBox, self._selectedSlot)
+    if occupant ~= nil then
+      demandSelector(occupant.species, occupant.form, occupant.isEgg)
+    end
+  end
+  if view.active ~= nil and type(view.active.mon) == "table" then
+    demandSelector(view.active.mon.species, view.active.mon.form, view.active.mon.isEgg)
+  end
+  return selectors
+end
+
+-- Advances the shared icon provider over the visible selector set.
+-- This readiness is independent of the walker scene/sprite demand:
+-- prepareKeys polls and adopts pending pages, so it must run on every
+-- pass until the provider itself reports this exact set adopted,
+-- even when the walker visual key already committed. Slot icons stay
+-- best-effort and never gate the companion's own readiness or recall.
+---@param view PokewalkerView
+function PokewalkerScreen:_prepareIconDemand(view)
+  local provider = self._iconProvider
+  if provider == nil or type(provider.prepareKeys) ~= "function" then
+    return
+  end
+  local selectors = self:_visibleIconSelectors(view)
+  if #selectors == 0 then
+    self._iconAdoptedKey = nil
+    self._iconPreparedKey = ""
+    return
+  end
+  local wantedKey = table.concat(selectors, ",")
+  local canProbe = type(provider.isPrepared) == "function"
+  local function probeAll()
+    for _, selector in ipairs(selectors) do
+      local okPrepared, prepared = pcall(function()
+        return provider:isPrepared(selector)
+      end)
+      if not okPrepared or prepared ~= true then
+        return false
+      end
+    end
+    return true
+  end
+  if canProbe and wantedKey == self._iconAdoptedKey and probeAll() then
+    return
+  end
+  pcall(function()
+    return provider:prepareKeys(selectors)
+  end)
+  -- Quads are realized here, in preparation, never during paint: a
+  -- prepared selector's quad is cached by the provider from now on.
+  if canProbe and type(provider.quadFor) == "function" then
+    for _, selector in ipairs(selectors) do
+      local okPrepared, prepared = pcall(function()
+        return provider:isPrepared(selector)
+      end)
+      if okPrepared and prepared == true then
+        pcall(function()
+          return provider:quadFor(selector)
+        end)
+      end
+    end
+  end
+  if canProbe then
+    local parts = {}
+    for _, selector in ipairs(selectors) do
+      local okPrepared, prepared = pcall(function()
+        return provider:isPrepared(selector)
+      end)
+      parts[#parts + 1] = selector .. "=" .. tostring(okPrepared and prepared == true)
+    end
+    self._iconPreparedKey = table.concat(parts, ",")
+    self._iconAdoptedKey = probeAll() and wantedKey or nil
+  else
+    self._iconPreparedKey = wantedKey
+    self._iconAdoptedKey = nil
+  end
+end
+
+-- Adopts walker icon records that arrived after this screen opened
+-- (a recovery-only opening composed before the catalog landed). One
+-- revision bump invalidates the walker demand exactly like a catalog
+-- change at open; effective decoded icons are unaffected and stay
+-- cached.
+---@param walkerIcons PokewalkerWalkerIcon[]
+function PokewalkerScreen:setWalkerIcons(walkerIcons)
+  assert(type(walkerIcons) == "table", "adopting walker icons requires the catalog records")
+  local bySelector = {}
+  for _, entry in ipairs(walkerIcons) do
+    if type(entry) == "table" and type(entry.selector) == "string" and entry.selector ~= "" then
+      bySelector[entry.selector] = entry
+    end
+  end
+  self._retailBySelector = bySelector
+  self._walkerCatalogRevision = self._walkerCatalogRevision + 1
+  self._demandKey = nil
+  self._fallbackDemandKey = nil
+  self._fallbackRetryTick = 0
 end
 
 ---@param resources table<string, unknown>? preparation resources (live field pool)
@@ -530,44 +845,39 @@ function PokewalkerScreen:_prepareVisuals(resources)
       self._graphics = resources.graphics
     end
   end
-  -- Slot icons ride the shared provider best-effort: their preparation
-  -- never gates the companion's own readiness or recall.
-  if self._iconProvider ~= nil and type(self._iconProvider.prepareKeys) == "function" then
-    local view = self:_view()
-    local selectors = {}
-    local seen = {}
-    local function demandSelector(species, form, isEgg)
-      if type(species) ~= "string" then
-        return
-      end
-      local selector = MonCache.iconSelector(species, nonnegativeInteger(form) or 0, isEgg == true)
-      if seen[selector] ~= true then
-        seen[selector] = true
-        selectors[#selectors + 1] = selector
-      end
+  local view = self:_view()
+  local demand = self:_demand(view)
+  -- Catalog identity rides the demand key as revisions, not rebuilt
+  -- strings: the session bumps its revision when the semantic course
+  -- catalog is adopted, and this screen bumps its own when walker
+  -- icon records arrive late. Either invalidates the walker demand
+  -- instead of serving the opening placeholder forever.
+  local key = demand.appearance.identity
+    .. "|"
+    .. demand.appearance.fingerprint
+    .. "|"
+    .. demand.courseId
+    .. "|"
+    .. tostring(view.catalogRevision)
+    .. "|"
+    .. tostring(self._walkerCatalogRevision)
+  -- Icon-page adoption advances independently of the walker visual
+  -- cache: a committed scene/sprite says nothing about box pages
+  -- still pending in the shared provider, so the grid demand runs
+  -- before any walker-key early return.
+  self:_prepareIconDemand(view)
+  if self._visuals ~= nil and self._visuals:visual() ~= nil then
+    if key == self._demandKey then
+      return true
     end
-    for slot = 0, SLOT_COUNT - 1 do
-      local occupant = self:_occupant(view, self._selectedBox, slot)
-      if occupant ~= nil then
-        demandSelector(occupant.species, occupant.form, occupant.isEgg)
-      end
-    end
-    if view.active ~= nil and type(view.active.mon) == "table" then
-      demandSelector(view.active.mon.species, view.active.mon.form, view.active.mon.isEgg)
-    end
-    if #selectors > 0 then
-      pcall(function()
-        return self._iconProvider:prepareKeys(selectors)
-      end)
+    -- A fallback commitment is not a successful demand: retain the
+    -- desired key as pending and re-prepare on a bounded cadence so
+    -- art that arrives later is adopted by this same screen.
+    if key == self._fallbackDemandKey and self._tick < self._fallbackRetryTick then
+      return true
     end
   end
   if self._imagePool == nil then
-    return true
-  end
-  local view = self:_view()
-  local demand = self:_demand(view)
-  local key = demand.appearance.identity .. "|" .. demand.appearance.fingerprint .. "|" .. demand.courseId
-  if self._visuals ~= nil and key == self._demandKey and self._visuals:visual() ~= nil then
     return true
   end
   if self._visuals == nil then
@@ -576,14 +886,39 @@ function PokewalkerScreen:_prepareVisuals(resources)
       graphics = self._graphics --[[@as PokewalkerGraphics?]],
       catalog = { courses = view.courses },
     })
+  else
+    self._visuals:setCatalog({ courses = view.courses })
   end
-  local outcome = self._visuals:prepare(demand, { remaining = 64 })
+  -- One preparation budget per tick, shared by every pass this tick:
+  -- a caller that prepares twice (update + publication) must not
+  -- receive a fresh allowance from each call.
+  local allowance = type(resources) == "table" and type(resources.allowance) == "table" and resources.allowance or nil
+  if allowance == nil then
+    if self._preparationTick ~= self._tick then
+      self._preparationTick = self._tick
+      self._preparationAllowance = { remaining = 64 }
+    end
+    allowance = self._preparationAllowance
+  end
+  local outcome = self._visuals:prepare(demand, allowance)
   if outcome.kind == "ready" then
     self._visuals:commit(outcome)
-    self._demandKey = key
+    local committed = self._visuals:visual()
+    if committed ~= nil and (committed.sourceKind == "unavailable" or committed.degradedRetry == true) then
+      self._demandKey = nil
+      self._fallbackDemandKey = key
+      self._fallbackRetryTick = self._tick + FALLBACK_RETRY_TICKS
+    else
+      self._demandKey = key
+      self._fallbackDemandKey = nil
+    end
     return true
   elseif outcome.kind == "pending" then
-    return false
+    -- Optional art still preparing never gates the essential shell:
+    -- present with the last committed visual (or none), retain the
+    -- desired demand unsettled, and adopt the finished result on a
+    -- later tick once its preparation completes.
+    return true
   end
   return false, outcome.error
 end
@@ -615,6 +950,10 @@ function PokewalkerScreen:_closeFromHome()
 end
 
 function PokewalkerScreen:_back()
+  self:_cancelSourceCommit()
+  self._pendingCommit = nil
+  self._recallRecoveryOffered = false
+  self._recallLatchedLastGood = false
   -- Back walks the flow stack one phase per press without mutation:
   -- confirmation returns to course selection, courses return to the
   -- same box/slot selection, and home closes the screen to its origin.
@@ -668,6 +1007,237 @@ function PokewalkerScreen:_switchToBox(view, box)
   end
 end
 
+-- Cancels the borrowed source's scheduled commit cutoff, if any: a
+-- confirmation that is backed out, timed out, or disposed must not
+-- leave the source retrying behind a dead request.
+function PokewalkerScreen:_cancelSourceCommit()
+  local source = self._stepSource
+  if source ~= nil and type(source.cancelCommitBoundary) == "function" then
+    pcall(function()
+      return source:cancelCommitBoundary()
+    end)
+  end
+end
+
+---@return table<string, unknown>? the borrowed source's latest snapshot
+function PokewalkerScreen:_screenSourceSnapshot()
+  local source = self._stepSource
+  if source == nil or type(source.snapshot) ~= "function" then
+    return nil
+  end
+  local ok, snapshot = pcall(function()
+    return source:snapshot()
+  end)
+  if not ok or type(snapshot) ~= "table" then
+    return nil
+  end
+  return snapshot
+end
+
+-- How a held confirmation stands against its boundary: "satisfied" with
+-- the frozen fresh snapshot, "failed" with the diagnosed status, or
+-- still "pending". The boundary is satisfied only by a later durable
+-- publication covering the requested cutoff with a complete read; a
+-- same-total sample counts when it is provably that fresh. A terminal
+-- source fault fails the boundary even when an older pre-cutoff
+-- publication already advanced the generation.
+---@param pending table<string, unknown>
+---@return string outcome "satisfied"|"failed"|"pending"
+---@return unknown snapshot or status
+function PokewalkerScreen:_commitBoundaryOutcome(pending)
+  local boundary = pending.boundary --[[@as table<string, unknown>?]]
+  assert(boundary ~= nil, "a held confirmation carries its source boundary")
+  local frozen = boundary.snapshot --[[@as table<string, unknown>?]]
+  if frozen ~= nil then
+    return "satisfied", frozen
+  end
+  local snapshot = self:_screenSourceSnapshot()
+  if snapshot == nil then
+    return "pending", nil
+  end
+  local generation = snapshot.generation
+  local boundaryGeneration = boundary.generation
+  if type(generation) ~= "number" or type(boundaryGeneration) ~= "number" then
+    return "pending", nil
+  end
+  if generation > boundaryGeneration then
+    local sampledAt = snapshot.sampledAt
+    local requestedAt = boundary.requestedAt
+    if type(sampledAt) == "number" and type(requestedAt) == "number" and sampledAt >= requestedAt then
+      if snapshot.complete == false then
+        return "failed", snapshot.status
+      end
+      if snapshot.status == "ready" then
+        return "satisfied", snapshot
+      end
+      return "failed", snapshot.status
+    end
+    -- An older in-flight batch published; its follow-up batch is the
+    -- one that can cover the cutoff. A terminal fault with nothing
+    -- outstanding ends the wait instead of holding for the timeout.
+    if snapshot.pending ~= true and snapshot.status ~= "ready" and snapshot.status ~= "pending" then
+      return "failed", snapshot.status
+    end
+    return "pending", nil
+  end
+  if boundary.failed == true then
+    return "failed", boundary.status or snapshot.status
+  end
+  if snapshot.pending ~= true and snapshot.status ~= "ready" and snapshot.status ~= "pending" then
+    return "failed", snapshot.status
+  end
+  return "pending", nil
+end
+
+-- Executes one confirmed transfer against the session's current revision
+-- after revalidating the selection the confirmation was made for. The
+-- observation is the frozen snapshot the boundary proved; the session
+-- commits against exactly it instead of re-reading the source.
+---@param kind string "depart" or "recall"
+---@param allowLastGood boolean recovery recall past a failed/pending source
+---@param observation table<string, unknown>? frozen fresh snapshot
+function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
+  local view = self:_view()
+  if kind == "depart" then
+    local courseId = self._selectedCourseId
+    if courseId == nil then
+      self._error = "No course selected"
+      return
+    end
+    local occupant = self:_occupant(view, self._selectedBox, self._selectedSlot)
+    if occupant == nil or occupant.isEgg == true then
+      self._error = "No companion can depart from that slot"
+      return
+    end
+    local outcome = self._session:depart(
+      self._selectedBox,
+      self._selectedSlot,
+      courseId,
+      view.revision,
+      observation ~= nil and { observation = observation } or nil
+    )
+    if outcome.ok then
+      self._phase = "home"
+      self._error = nil
+      self._message = "Departed!"
+      self:_startFeedback("departed")
+    else
+      self._error = outcome.reason or "Departure failed"
+    end
+    return
+  end
+  local outcome =
+    self._session:recall(view.revision, { allowLastGood = allowLastGood == true, observation = observation })
+  if outcome.ok then
+    self._recallRecoveryOffered = false
+    self._recallLatchedLastGood = false
+    self._recallResult = outcome.result
+    self._phase = outcome.result ~= nil and "result" or "home"
+    self._error = nil
+    self._message = allowLastGood and "Welcome home! (last known steps)" or "Welcome home!"
+    self:_startFeedback("reunited")
+  else
+    self._error = outcome.reason or "Recall failed"
+  end
+end
+
+-- Confirmation boundary: a fresh device observation must land before the
+-- transfer settles. The source owns the single boundary contract
+-- (requestCommitBoundary): one requested cutoff, satisfied only by a
+-- later complete durable publication covering it. A source without the
+-- contract, or one whose boundary call throws or answers malformed, is
+-- a diagnosed failed transfer -- never permission to consume an
+-- arbitrary stale snapshot. Exactly one commit runs against the
+-- revalidated session revision once satisfied. The dispatched action
+-- identity is authoritative: this fresh path never degrades into a
+-- last-known settlement, however the source changed since the prompt
+-- was drawn; last-known recall is only ever the explicit labeled
+-- recovery action.
+---@param kind string "depart" or "recall"
+function PokewalkerScreen:_beginCommit(kind)
+  if self._pendingCommit ~= nil then
+    self._message = "Checking steps..."
+    return
+  end
+  if kind == "depart" and self._selectedCourseId == nil then
+    self._error = "No course selected"
+    return
+  end
+  local source = self._stepSource
+  if source == nil or type(source.requestCommitBoundary) ~= "function" then
+    self:_settleFailedCommit(kind, "unavailable")
+    return
+  end
+  local ok, boundary = pcall(function()
+    return source:requestCommitBoundary()
+  end)
+  if not ok or type(boundary) ~= "table" then
+    self:_settleFailedCommit(kind, "error")
+    return
+  end
+  local pending = { kind = kind, boundary = boundary, startedTick = self._tick }
+  local outcome, value = self:_commitBoundaryOutcome(pending)
+  if outcome == "satisfied" then
+    self:_commitNow(kind, false, value --[[@as table<string, unknown>]])
+    return
+  end
+  if outcome == "failed" then
+    self:_settleFailedCommit(kind, value)
+    return
+  end
+  self._pendingCommit = pending
+  self._message = "Checking steps..."
+  self._error = nil
+end
+
+-- Settles a confirmation whose boundary diagnosed failure (or timed
+-- out): departure refuses and the player stays put. A failed fresh
+-- recall never settles on its own -- the stroll stays active and the
+-- confirmation offers retry, an explicitly chosen recall using the
+-- last known steps, and Back, so unobserved progress is discarded
+-- only by the player's own recovery choice.
+---@param kind string "depart" or "recall"
+---@param status unknown diagnosed source status
+function PokewalkerScreen:_settleFailedCommit(kind, status)
+  local detail = type(status) == "string" and status ~= "ready" and status or "no fresh sample"
+  if kind == "depart" then
+    self._error = "Steps are unavailable: " .. detail
+    self._message = nil
+    return
+  end
+  self._recallRecoveryOffered = true
+  self._error = "Steps are unavailable: "
+    .. detail
+    .. ". Your companion is still away: retry, or recall using last known steps."
+  self._message = nil
+end
+
+-- Settles a held confirmation once its fresh observation has published.
+-- Departure refuses on a terminal source failure; a failed fresh
+-- recall leaves the stroll active behind the explicit recovery choice
+-- (see _settleFailedCommit), never an automatic last-known settlement.
+function PokewalkerScreen:_settlePendingCommit()
+  local pending = self._pendingCommit
+  if pending == nil then
+    return
+  end
+  local outcome, value = self:_commitBoundaryOutcome(pending)
+  -- Bounded wait (COMMIT_TIMEOUT_TICKS): a boundary that never
+  -- publishes fails instead of holding forever.
+  local timedOut = self._tick - pending.startedTick > COMMIT_TIMEOUT_TICKS
+  if outcome == "pending" and not timedOut then
+    return
+  end
+  self._pendingCommit = nil
+  self:_cancelSourceCommit()
+  local kind = pending.kind --[[@as string]]
+  if outcome == "satisfied" and not timedOut then
+    self:_commitNow(kind, false, value --[[@as table<string, unknown>]])
+    return
+  end
+  self:_settleFailedCommit(kind, outcome == "failed" and value or nil)
+end
+
 ---@param actionId string
 ---@param action table<string, unknown>
 function PokewalkerScreen:_dispatch(actionId, action)
@@ -679,15 +1249,39 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self:_back()
     return
   end
+  if actionId == "change_save" then
+    -- Standalone route only (never offered live): hand the route back to
+    -- its picker without closing the whole mode to the title.
+    if self:_view().mode == "live" or self._onResult == nil then
+      self._error = "Changing save is unavailable here"
+      return
+    end
+    self:_cancelSourceCommit()
+    self._pendingCommit = nil
+    self._closed = true
+    self._resultSent = true
+    self._onResult({ kind = "picker" })
+    return
+  end
   if actionId == "permission" then
     local source = self._stepSource
     if source ~= nil and type(source.requestPermission) == "function" then
-      pcall(function()
+      local ok, result = pcall(function()
         return source:requestPermission()
       end)
-      self._lastSourceKey = nil
+      self._acknowledgedSourceKey = nil
+      self._attemptedSourceKey = nil
       self:_refreshSession()
-      self._message = "Permission requested"
+      local status = ok and type(result) == "string" and result or nil
+      if status == "denied" then
+        self._message = "Step permission denied: allow steps in system Settings, then retry"
+      elseif status == "error" then
+        self._message = "Step access unavailable: retry"
+      elseif status == "pending" then
+        self._message = "Step permission pending..."
+      else
+        self._message = "Permission requested"
+      end
     else
       self._error = "No step source can request permission"
     end
@@ -735,6 +1329,14 @@ function PokewalkerScreen:_dispatch(actionId, action)
       return
     end
     self._phase = "confirm_recall"
+    self._recallRecoveryOffered = false
+    -- Latch the prompt's affirmative meaning now, while the player
+    -- is about to see it: a source already known unavailable offers
+    -- the labeled last-known recall directly (one confirmation on
+    -- the labeled action); a ready or still-pending source offers
+    -- the fresh recall, and that identity stays authoritative until
+    -- the fresh boundary explicitly fails or the prompt is cancelled.
+    self._recallLatchedLastGood = view.sourceStatus ~= "ready" and view.sourceStatus ~= "pending"
     self._error = nil
     return
   elseif actionId == "select_mon" then
@@ -783,32 +1385,28 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self._error = nil
     return
   elseif actionId == "confirm_depart" then
-    local courseId = self._selectedCourseId
-    if courseId == nil then
-      self._error = "No course selected"
-      return
-    end
-    local outcome = self._session:depart(self._selectedBox, self._selectedSlot, courseId, view.revision)
-    if outcome.ok then
-      self._phase = "home"
-      self._error = nil
-      self._message = "Departed!"
-      self:_startFeedback("departed")
-    else
-      self._error = outcome.reason or "Departure failed"
-    end
+    self:_beginCommit("depart")
     return
   elseif actionId == "confirm_recall" then
-    local outcome = self._session:recall(view.revision)
-    if outcome.ok then
-      self._recallResult = outcome.result
-      self._phase = outcome.result ~= nil and "result" or "home"
-      self._error = nil
-      self._message = "Welcome home!"
-      self:_startFeedback("reunited")
-    else
-      self._error = outcome.reason or "Recall failed"
+    self:_beginCommit("recall")
+    return
+  elseif actionId == "recall_last_good" then
+    -- The labeled choice is on offer only when this confirmation was
+    -- latched last-known at entry or a fresh failure explicitly
+    -- offered recovery; a source that died after the fresh prompt
+    -- was drawn never makes it acceptable here.
+    if not self._recallRecoveryOffered and not self._recallLatchedLastGood then
+      self._error = "Recall using last known steps is not on offer"
+      return
     end
+    -- Accepting the explicit recovery choice atomically abandons any
+    -- held fresh boundary first: exactly one settlement may run, and
+    -- the abandoned cutoff can never settle afterwards.
+    if self._pendingCommit ~= nil then
+      self._pendingCommit = nil
+      self:_cancelSourceCommit()
+    end
+    self:_commitNow("recall", true, nil)
     return
   end
   self._error = "Unknown companion action: " .. tostring(actionId)
@@ -987,17 +1585,26 @@ function PokewalkerScreen:_applyEvent(event)
   end
 end
 
+-- Applies one input batch at the current tick without advancing time.
+-- Hosts that own their own fixed-timing loop (the standalone route)
+-- deliver input edges through here and advance time only through
+-- updateFixed, so animation and feedback never depend on input traffic
+-- or render rate.
 ---@param events table<string, unknown>[]
-function PokewalkerScreen:updateFixed(events)
+function PokewalkerScreen:applyEvents(events)
   assert(not self._disposed, "a disposed companion screen steps nothing")
   assert(type(events) == "table", "the companion screen consumes an event list")
   if self._closed then
     return
   end
-  self._tick = self._tick + 1
-  self._animTick = self._animTick + 1
+  self:_settlePendingCommit()
+  if self._closed then
+    return
+  end
   self:_refreshSession()
-  self._interaction:advanceFeedback(self._tick)
+  -- One owning preparation pass per update: visuals prepare once under
+  -- this tick's shared allowance, then the plan publishes around input.
+  -- Input may rebuild the cheap interaction plan without re-preparing.
   local _ = self:_prepareVisuals(nil)
   local view = self:_publish()
   local mapped = events
@@ -1011,9 +1618,21 @@ function PokewalkerScreen:updateFixed(events)
     if self._closed then
       return
     end
-    local _ = self:_prepareVisuals(nil)
-    self:_publish()
   end
+  self:_publish()
+end
+
+---@param events table<string, unknown>[]
+function PokewalkerScreen:updateFixed(events)
+  assert(not self._disposed, "a disposed companion screen steps nothing")
+  assert(type(events) == "table", "the companion screen consumes an event list")
+  if self._closed then
+    return
+  end
+  self._tick = self._tick + 1
+  self._animTick = self._animTick + 1
+  self._interaction:advanceFeedback(self._tick)
+  self:applyEvents(events)
 end
 
 ---@param width number
@@ -1023,6 +1642,8 @@ function PokewalkerScreen:resize(width, height)
   self._width = width
   self._height = height
   self._demandKey = nil
+  self._fallbackDemandKey = nil
+  self._fallbackRetryTick = 0
   if not self._disposed and not self._closed then
     self:_publish()
   end
@@ -1123,6 +1744,9 @@ function PokewalkerScreen:_domainStatus(view)
     closed = self._closed or nil,
     feedbackActive = feedback ~= nil or nil,
     feedbackPhase = feedback ~= nil and feedback.phase or nil,
+    pendingCommit = self._pendingCommit ~= nil or nil,
+    recallRecoveryOffered = self._recallRecoveryOffered or nil,
+    sourcePending = view.sourcePending == true or nil,
     width = self._width,
     height = self._height,
   }
@@ -1381,7 +2005,9 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       lines[#lines + 1] = species
       lines[#lines + 1] = "Steps: " .. tostring(active.steps or 0)
       lines[#lines + 1] = "Watts: " .. tostring(active.watts or 0)
-      if view.sourceStatus ~= "ready" then
+      if self._recallRecoveryOffered then
+        lines[#lines + 1] = "Fresh steps unavailable: retry, or recall using last known steps."
+      elseif self._recallLatchedLastGood then
         lines[#lines + 1] = "Recall uses last known steps (" .. tostring(view.sourceStatus) .. ")"
       end
     end
@@ -1592,6 +2218,62 @@ function PokewalkerScreen:_measure()
   return measurement --[[@as DisplayMeasurement]]
 end
 
+-- The revision identity of everything the published plan paints: when
+-- none of it changed, publication is a cache hit and neither the plan
+-- nor the host candidate is rebuilt.
+---@param view PokewalkerView
+---@return string
+function PokewalkerScreen:_planKey(view)
+  local committed, frameIndex = self:_visualSnapshot(view)
+  local active = view.active
+  -- The committed visual generation and feedback state are part of the
+  -- published snapshot: newly arrived art at an unchanged animation
+  -- frame, and a feedback sequence expiring on a static frame, must
+  -- both republish instead of leaving the cached plan stale.
+  local visualGeneration = 0
+  if self._visuals ~= nil and type(self._visuals.generation) == "function" then
+    visualGeneration = self._visuals:generation()
+  end
+  local feedback = self._interaction:sampleFeedback(self._tick)
+  local feedbackKey = feedback ~= nil and feedback.active == true and tostring(feedback.phase) or "none"
+  return table.concat({
+    tostring(view.revision),
+    tostring(view.boxRevision),
+    tostring(view.partyRevision),
+    self._phase,
+    tostring(self._selectedBox),
+    tostring(self._selectedSlot),
+    tostring(self._selectedCourseId),
+    tostring(self._courseCursor),
+    tostring(self._grid:kind()),
+    tostring(self._grid:index()),
+    tostring(self._focusIndex),
+    tostring(self._interaction:focusId()),
+    tostring(self._message),
+    tostring(self._error),
+    tostring(self._pendingCommit ~= nil),
+    tostring(view.sourceStatus),
+    tostring(view.sourcePending),
+    tostring(view.lifetimeSteps),
+    tostring(view.lifetimeWatts),
+    tostring(active ~= nil and active.steps or -1),
+    tostring(active ~= nil and active.courseId or -1),
+    tostring(frameIndex),
+    tostring(visualGeneration),
+    tostring(self._demandKey),
+    tostring(view.catalogRevision),
+    tostring(self._walkerCatalogRevision),
+    tostring(self._iconPreparedKey),
+    tostring(self._recallRecoveryOffered),
+    tostring(self._recallLatchedLastGood),
+    tostring(committed ~= nil and committed.sourceKind or nil),
+    feedbackKey,
+    tostring(self._width),
+    tostring(self._height),
+    tostring(self._recallResult ~= nil),
+  }, "|")
+end
+
 ---@return table<string, unknown>? the newly published view snapshot
 function PokewalkerScreen:_publish()
   if self._disposed then
@@ -1601,7 +2283,18 @@ function PokewalkerScreen:_publish()
     return self:_domainStatus(self:_view())
   end
   local view = self:_view()
+  local publishKey = self:_planKey(view)
+  if publishKey == self._publishKey and self._publishedView ~= nil then
+    return self._publishedView
+  end
   local status = self:_domainStatus(view)
+  -- Capture the committed visual this publication paints: the plan,
+  -- the draw, and the status all consume this one snapshot instead of
+  -- re-resolving whatever visual is current at paint time.
+  local committed, frameIndex, scenePath = self:_visualSnapshot(view)
+  status.visual = committed
+  status.visualFrameIndex = frameIndex
+  status.scenePath = scenePath
   local menuPlan = self:_buildMenuPlan(view, status)
   status.menuPlan = menuPlan
   status.walk = view
@@ -1642,6 +2335,7 @@ function PokewalkerScreen:_publish()
     end
   end
   self._publishedView = status
+  self._publishKey = publishKey
   return status
 end
 
@@ -1660,44 +2354,80 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
     return
   end
   local domainView = view.walk --[[@as PokewalkerView?]]
-  local committed, frameIndex, scenePath = nil, nil, nil
-  if domainView ~= nil then
+  -- Draw consumes the visual captured in the published snapshot; only
+  -- a status that never went through publication resolves one here.
+  local committed = type(view.visual) == "table" and view.visual or nil
+  local frameIndex = nonnegativeInteger(view.visualFrameIndex)
+  local scenePath = type(view.scenePath) == "string" and view.scenePath or nil
+  if committed == nil and domainView ~= nil then
     committed, frameIndex, scenePath = self:_visualSnapshot(domainView)
   end
   local textRenderer = (type(resources.textRenderer) == "table" and resources.textRenderer) or self._textRenderer
-  local function resolveImage(path)
+  -- Scope-prepared paths resolve to pool leases, not raw images: a lease
+  -- draws itself through the exact palette sampler, so indexed scene and
+  -- sprite art keeps its exact pixels. CPU-realized frames are raw
+  -- images (userdata under real LÖVE) and draw directly.
+  local function resolveLease(path)
     if committed ~= nil and type(committed.images) == "table" and type(path) == "string" then
-      local image = committed.images[path]
-      if type(image) == "table" then
-        return image
+      local lease = committed.images[path]
+      if type(lease) == "table" or type(lease) == "userdata" then
+        return lease
       end
     end
     return nil
   end
-  local function drawImageRect(image, rect)
-    local imageW, imageH = nil, nil
-    if type(image.getWidth) == "function" then
-      local okW, w = pcall(image.getWidth, image)
-      local okH, h = pcall(image.getHeight, image)
-      if okW then
-        imageW = w
-      end
-      if okH then
-        imageH = h
+  local function uniformScale(rect, imageW, imageH)
+    local scale = math.min(rect.width / imageW, rect.height / imageH)
+    if scale >= 1 then
+      scale = math.max(1, math.floor(scale))
+    end
+    return scale
+  end
+  local function paintPlate(rect)
+    graphics.setColor(0.35, 0.4, 0.38, 1)
+    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+    graphics.setColor(1, 1, 1, 1)
+  end
+  local function drawLease(lease, rect)
+    local imageW = type(lease.width) == "number" and lease.width or nil
+    local imageH = type(lease.height) == "number" and lease.height or nil
+    if (imageW == nil or imageH == nil) and type(lease.image) == "userdata" then
+      local image = lease.image
+      if type(image.getWidth) == "function" then
+        imageW = image:getWidth()
+        imageH = image:getHeight()
       end
     end
     if type(imageW) ~= "number" or type(imageH) ~= "number" or imageW <= 0 or imageH <= 0 then
-      graphics.setColor(0.35, 0.4, 0.38, 1)
-      graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-      graphics.setColor(1, 1, 1, 1)
+      paintPlate(rect)
       return
     end
-    local scaleX = math.max(1, math.floor(rect.width / imageW))
-    local scaleY = math.max(1, math.floor(rect.height / imageH))
+    local scale = uniformScale(rect, imageW, imageH)
+    local x = rect.x + math.floor((rect.width - imageW * scale) / 2)
+    local y = rect.y + math.floor((rect.height - imageH * scale) / 2)
     if type(graphics.setColor) == "function" then
       graphics.setColor(1, 1, 1, 1)
     end
-    pcall(graphics.draw, image, rect.x, rect.y, 0, scaleX, scaleY)
+    if type(lease.draw) == "function" then
+      lease:draw(graphics, x, y, 0, scale, scale)
+    elseif lease.image ~= nil then
+      graphics.draw(lease.image, x, y, 0, scale, scale)
+    else
+      graphics.draw(lease, x, y, 0, scale, scale)
+    end
+  end
+  local function drawImage(image, rect, imageW, imageH)
+    if type(imageW) ~= "number" or type(imageH) ~= "number" or imageW <= 0 or imageH <= 0 then
+      paintPlate(rect)
+      return
+    end
+    local scale = uniformScale(rect, imageW, imageH)
+    local x = rect.x + math.floor((rect.width - imageW * scale) / 2)
+    local y = rect.y + math.floor((rect.height - imageH * scale) / 2)
+    if type(graphics.setColor) == "function" then
+      graphics.setColor(1, 1, 1, 1)
+    end
+    graphics.draw(image, x, y, 0, scale, scale)
   end
   ---@param op table<string, unknown>
   local function customOp(op)
@@ -1708,59 +2438,65 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
     end
     if op.name == "walkerScene" then
       local path = type(value) == "table" and value.path or scenePath
-      local image = resolveImage(path)
-      if image ~= nil then
-        drawImageRect(image, rect)
+      local lease = resolveLease(path)
+      if lease ~= nil then
+        drawLease(lease, rect)
       else
-        graphics.setColor(0.35, 0.4, 0.38, 1)
-        graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-        graphics.setColor(1, 1, 1, 1)
+        paintPlate(rect)
       end
     elseif op.name == "walkerSprite" then
       local index = type(value) == "table" and nonnegativeInteger(value.frameIndex) or frameIndex
-      local image = nil
+      local drawn = false
       if index ~= nil and committed ~= nil then
+        local frame = type(committed.frames) == "table" and committed.frames[index] or nil
+        local frameW = type(frame) == "table" and frame.width or nil
+        local frameH = type(frame) == "table" and frame.height or nil
         if type(committed.frameImages) == "table" then
           local framed = committed.frameImages[index]
-          if type(framed) == "table" then
-            image = framed
+          if framed ~= nil and (type(framed) == "table" or type(framed) == "userdata") then
+            drawImage(framed, rect, frameW, frameH)
+            drawn = true
           end
         end
-        if image == nil and type(committed.frames) == "table" then
-          local frame = committed.frames[index]
-          local frameVisual = type(frame) == "table" and type(frame.visual) == "table" and frame.visual or nil
-          if frameVisual ~= nil then
-            image = resolveImage(frameVisual.image)
+        if not drawn and type(frame) == "table" and type(frame.visual) == "table" then
+          local lease = resolveLease(frame.visual.image)
+          if lease ~= nil then
+            drawLease(lease, rect)
+            drawn = true
           end
         end
       end
-      if image ~= nil then
-        drawImageRect(image, rect)
-      else
-        graphics.setColor(0.55, 0.6, 0.55, 1)
-        graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-        graphics.setColor(1, 1, 1, 1)
+      if not drawn then
+        paintPlate(rect)
       end
     elseif op.name == "slotIcon" then
+      -- Palette-exact lease draw through the provider's prepared handle
+      -- and quad (both realized in preparation); an unprepared page
+      -- paints the slot plate instead of allocating or failing in paint.
       local provider = self._iconProvider
       local selector = type(value) == "table" and value.selector or nil
       if provider ~= nil and type(selector) == "string" and type(provider.handleFor) == "function" then
-        pcall(function()
+        local prepared = type(provider.isPrepared) ~= "function" or provider:isPrepared(selector) == true
+        if prepared then
           local handle = provider:handleFor(selector)
           local quad = type(provider.quadFor) == "function" and provider:quadFor(selector) or nil
           local dimensions = type(provider.dimensions) == "function" and provider:dimensions(selector) or nil
-          if handle == nil or type(dimensions) ~= "table" then
-            return
+          if handle ~= nil and type(dimensions) == "table" then
+            local scale = uniformScale(rect, dimensions.width, dimensions.height)
+            local x = rect.x + math.floor((rect.width - dimensions.width * scale) / 2)
+            local y = rect.y + math.floor((rect.height - dimensions.height * scale) / 2)
+            if type(graphics.setColor) == "function" then
+              graphics.setColor(1, 1, 1, 1)
+            end
+            if quad ~= nil and type(handle.drawQuad) == "function" then
+              handle:drawQuad(graphics, quad, x, y, 0, scale, scale)
+            elseif type(handle.draw) == "function" then
+              handle:draw(graphics, x, y, 0, scale, scale)
+            elseif quad ~= nil then
+              graphics.draw(handle.image or handle, quad, x, y, 0, scale, scale)
+            end
           end
-          local scaleX = rect.width / dimensions.width
-          local scaleY = rect.height / dimensions.height
-          graphics.setColor(1, 1, 1, 1)
-          if quad ~= nil and type(graphics.draw) == "function" then
-            graphics.draw(handle.image or handle, quad, rect.x, rect.y, 0, scaleX, scaleY)
-          elseif type(graphics.draw) == "function" then
-            graphics.draw(handle.image or handle, rect.x, rect.y, 0, scaleX, scaleY)
-          end
-        end)
+        end
       end
     end
   end
@@ -1803,17 +2539,24 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
   end
 end
 
+-- Reads are observational: status and the presentation plan return the
+-- last published snapshot without preparing visuals or rebuilding plans.
+-- Publication happens only in update/preparation (updateFixed,
+-- applyEvents, preparePresentation, resize, and the first status read
+-- before any update has published).
 ---@return table<string, unknown> the published semantic status
 function PokewalkerScreen:status()
-  local view = self:_view()
   if self._disposed then
-    return self:_domainStatus(view)
+    return self:_domainStatus(self:_view())
+  end
+  if self._publishedView ~= nil then
+    return self._publishedView
   end
   local published = self:_publish()
   if published ~= nil then
     return published
   end
-  return self:_domainStatus(view)
+  return self:_domainStatus(self:_view())
 end
 
 ---@return ApplicationPlan?
@@ -1821,8 +2564,10 @@ function PokewalkerScreen:presentationPlan()
   if self._disposed or self._closed then
     return nil
   end
-  local _ = self:_prepareVisuals(nil)
-  local published = self:_publish()
+  local published = self._publishedView
+  if published == nil then
+    published = self:_publish()
+  end
   if published == nil then
     return nil
   end
@@ -1841,7 +2586,7 @@ function PokewalkerScreen:draw(resources, status)
   end
   local view = status
   if type(view) ~= "table" or view.menuPlan == nil then
-    view = self:_publish()
+    view = self._publishedView
   end
   if type(view) ~= "table" then
     return
@@ -1896,6 +2641,8 @@ function PokewalkerScreen:dispose()
     return
   end
   self._disposed = true
+  self:_cancelSourceCommit()
+  self._pendingCommit = nil
   self._interaction:publish(nil)
   if self._sessionPresentation ~= nil then
     self._sessionPresentation:dispose()
@@ -1912,6 +2659,12 @@ function PokewalkerScreen:dispose()
     end)
   end
   self._iconProvider = nil
+  if self._ownsTextRenderer and self._textRenderer ~= nil and type(self._textRenderer.release) == "function" then
+    pcall(function()
+      self._textRenderer:release()
+    end)
+  end
+  self._textRenderer = nil
   if self._ownsImagePool and self._imagePool ~= nil then
     local pool = self._imagePool --[[@as table<string, unknown>]]
     if type(pool.dispose) == "function" then

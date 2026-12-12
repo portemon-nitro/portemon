@@ -2,11 +2,16 @@
 -- identity per installation (the simulated development stream has its own
 -- identity and file namespace): the total is the sealed prefix plus the
 -- high-water counts of the still-open UTC-day ranges, published atomically
--- before any snapshot exposes it. Historical native queries run as bounded
--- sequential batches on the calling thread; a batch builds a candidate
--- ledger and only a successful durable write adopts it, so a failed write,
--- a revoked permission, or a malformed response can never move the
--- published count.
+-- before any snapshot exposes it. A snapshot is `ready` only with a
+-- durably published ledger behind it: a fresh stream is initialized by an
+-- explicit opt-in (permission request) and completes asynchronously as
+-- `pending` until its zero ledger is published, never implicitly on boot.
+-- Historical native queries run as bounded sequential batches on the
+-- calling thread; a batch builds a candidate ledger and only a successful
+-- durable write adopts it, so a failed write, a revoked permission, a
+-- wholly failed batch, or a malformed response can never move the
+-- published count or its freshness. Superseded in-flight queries drain
+-- (or cancel natively) before a new generation may start.
 
 local StepSource = {}
 StepSource.__index = StepSource
@@ -19,7 +24,6 @@ local REFRESH_INTERVAL_SECONDS = 45
 -- is sealed as-is and the gap is diagnosed. Errors on older finished ranges
 -- (past the shorter bound) take the same path when the provider refuses one.
 local MAX_QUERY_AGE_SECONDS = 10 * DAY_SECONDS
-local ERROR_SEAL_AGE_SECONDS = 7 * DAY_SECONDS
 
 local REAL_PATH = "pokewalker-device.lua"
 local REAL_PENDING_PATH = "pokewalker-device.pending.lua"
@@ -51,16 +55,25 @@ local KNOWN_STATUSES = {
 ---@field sampledAt integer?
 ---@field historyGap boolean
 ---@field simulated boolean
+---@field pending boolean a batch, drain, or initial publication is outstanding
+---@field generation integer durable publications completed in this process; each successful batch publish increments it
+---@field complete boolean the latest published batch read every planned range without a provider error
+
+---@class StepCommitBoundary
+---@field generation integer published generation when the boundary was requested
+---@field requestedAt integer cutoff instant (unix seconds) the fresh observation must cover
+---@field failed boolean a diagnosed failure prevents a satisfying observation (terminal for this boundary)
+---@field status string source status when the boundary was requested
+---@field snapshot StepSnapshot? the satisfying snapshot for a synchronous (simulated) source
 
 ---@class WalkerQueryResponse
 ---@field requestId string|number
----@field startMs number?
----@field endMs number?
----@field start number?
----@field finish number?
+---@field startMs number
+---@field endMs number
 ---@field status string ok|error
 ---@field count number?
 ---@field error string?
+---@field malformed boolean? the native envelope itself was invalid (not a provider read error)
 
 local streamCounter = 0
 
@@ -185,15 +198,6 @@ local function encodeLedger(ledger)
   }
 end
 
----@param value number
----@return integer milliseconds from seconds or milliseconds input
-local function toMillis(value)
-  if value < 100000000000 then
-    return math.floor(value * 1000)
-  end
-  return math.floor(value)
-end
-
 ---@class StepSourceRange
 ---@field day integer
 ---@field start integer
@@ -209,8 +213,13 @@ end
 ---@field plan StepSourceRange[]
 ---@field nextIndex integer
 ---@field awaiting StepSourceAwaiting?
+---@field okCount integer ranges answered ok in this batch
+---@field errorCount integer ranges refused by the provider in this batch
 
 ---@class StepSource
+---@field private _publishedGeneration integer
+---@field private _lastBatchComplete boolean
+---@field private _commitRequestedAt integer? cutoff a requested commit boundary still waits on
 ---@field private _storage table<string, unknown>
 ---@field private _walker table<string, unknown>?
 ---@field private _simulated boolean
@@ -221,14 +230,20 @@ end
 ---@field private _ledgerInvalid boolean
 ---@field private _status string
 ---@field private _fault string?
----@field private _diagnosticGap boolean
 ---@field private _closed boolean
 ---@field private _generation integer
 ---@field private _nextRequestId integer
 ---@field private _batch StepSourceBatch?
+---@field private _draining boolean a superseded native query must be consumed before a new batch starts
+---@field private _optIn boolean the user explicitly requested permission in this process
+---@field private _initializing boolean an opt-in stream initialization is outstanding
+---@field private _nextInitAttemptAt integer throttled retry instant for a failed initial publication
+---@field private _historyHorizonSeconds integer provider-retained history bound for query planning
 ---@field private _lastAttemptAt integer
 ---@field snapshot fun(self: StepSource): StepSnapshot
 ---@field requestPermission fun(self: StepSource): string
+---@field requestCommitBoundary fun(self: StepSource): StepCommitBoundary
+---@field cancelCommitBoundary fun(self: StepSource)
 ---@field refresh fun(self: StepSource): boolean
 ---@field update fun(self: StepSource)
 ---@field addDebugStep fun(self: StepSource): boolean
@@ -262,6 +277,7 @@ function StepSource:_publish(ledger)
   end
   self._ledger = ledger
   self._fault = nil
+  self._publishedGeneration = self._publishedGeneration + 1
   return true
 end
 
@@ -297,18 +313,62 @@ function StepSource:_freshLedger()
 end
 
 function StepSource:_invalidateBatch()
+  -- A superseded batch can never satisfy a scheduled cutoff: the
+  -- follow-up request dies with it instead of retrying forever.
+  self._commitRequestedAt = nil
   self._generation = self._generation + 1
-  if self._batch ~= nil then
-    self._batch = nil
-    -- Drain one superseded response so it can never be adopted by a later
-    -- batch; the generation bump alone already forbids applying it.
-    local walker = self._walker
-    if walker ~= nil and type(walker.pollQuery) == "function" then
-      pcall(function()
-        walker:pollQuery()
-      end)
+  local batch = self._batch
+  if batch == nil then
+    return
+  end
+  self._batch = nil
+  if batch.awaiting == nil then
+    return
+  end
+  -- The superseded query may still complete into the native single-result
+  -- slot, where it would refuse every later begin. Cancel it natively
+  -- when the bridge supports that; otherwise remain in the draining state
+  -- until its response is consumed here, so it can neither be adopted by
+  -- a later batch nor wedge the native queue.
+  self._draining = true
+  local walker = self._walker
+  if walker ~= nil and type(walker.cancelQuery) == "function" then
+    local ok, cancelled = pcall(function()
+      return walker:cancelQuery()
+    end)
+    if ok and cancelled == true then
+      self._draining = false
     end
   end
+end
+
+-- Consumes one superseded native response when present. Returns true once
+-- no abandoned query remains outstanding.
+---@return boolean drained
+function StepSource:_drainSuperseded()
+  if not self._draining then
+    return true
+  end
+  local walker = self._walker
+  if walker == nil or type(walker.pollQuery) ~= "function" then
+    self._draining = false
+    return true
+  end
+  local ok, response = pcall(function()
+    return walker:pollQuery()
+  end)
+  if ok and response ~= nil then
+    self._draining = false
+    return true
+  end
+  if not ok then
+    -- A throwing poll is a diagnosed native failure, not a drainable
+    -- response; the fault is already surfaced while a batch is active.
+    -- With no batch to adopt, abandoning the drain keeps the queue usable.
+    self._draining = false
+    return true
+  end
+  return false
 end
 
 ---@param status string freshly read mapped status
@@ -318,6 +378,11 @@ function StepSource:_adoptStatus(status)
   end
   self._status = status
   self._fault = nil
+  if status ~= "ready" and status ~= "pending" then
+    -- A terminal authorization state ends any scheduled cutoff; only
+    -- an explicit new confirmation may request a new observation.
+    self._commitRequestedAt = nil
+  end
   if status ~= "ready" and self._batch ~= nil then
     self:_invalidateBatch()
   end
@@ -325,11 +390,15 @@ end
 
 ---@param candidate StepLedger
 ---@param sampleTime integer
+---@param horizonSeconds integer provider-retained history bound
 ---@return StepSourceRange[] bounded whole-range query plan
-local function buildPlan(candidate, sampleTime)
+local function buildPlan(candidate, sampleTime, horizonSeconds)
   -- Ranges the provider can no longer hold are sealed without a query:
-  -- the credited high-water is kept and the loss is diagnosed.
-  while candidate.sealedBoundary + DAY_SECONDS <= sampleTime - MAX_QUERY_AGE_SECONDS do
+  -- the credited high-water is kept and the loss is diagnosed. A day
+  -- straddling the retention cutoff is sealed the same way: only part of
+  -- it could still be read, so its coverage cannot be assumed complete.
+  local cutoff = sampleTime - horizonSeconds
+  while candidate.sealedBoundary < cutoff do
     candidate.sealedTotal = candidate.sealedTotal + (candidate.ranges[candidate.sealedBoundary] or 0)
     candidate.ranges[candidate.sealedBoundary] = nil
     candidate.sealedBoundary = candidate.sealedBoundary + DAY_SECONDS
@@ -363,6 +432,7 @@ function StepSource:_beginNextRange()
   local walker = self._walker
   if walker == nil then
     self._fault = "step query could not start"
+    self._commitRequestedAt = nil
     self._batch = nil
     return false
   end
@@ -371,6 +441,7 @@ function StepSource:_beginNextRange()
   end)
   if not ok or accepted ~= true then
     self._fault = "step query could not start"
+    self._commitRequestedAt = nil
     self._batch = nil
     return false
   end
@@ -391,7 +462,9 @@ function StepSource:_startBatch()
   end
   local sampleTime = self._now()
   if sampleTime < ledger.sampledAt then
-    self._diagnosticGap = true
+    return false
+  end
+  if self._draining and not self:_drainSuperseded() then
     return false
   end
   local candidate = copyLedger(ledger)
@@ -399,9 +472,11 @@ function StepSource:_startBatch()
     generation = self._generation,
     sampleTime = sampleTime,
     candidate = candidate,
-    plan = buildPlan(candidate, sampleTime),
+    plan = buildPlan(candidate, sampleTime, self._historyHorizonSeconds),
     nextIndex = 1,
     awaiting = nil,
+    okCount = 0,
+    errorCount = 0,
   }
   self._batch = batch
   self._lastAttemptAt = sampleTime
@@ -417,15 +492,46 @@ function StepSource:_finishBatch()
   local batch = self._batch
   assert(batch ~= nil)
   self._batch = nil
+  -- A batch in which every read failed never becomes a fresh sample: the
+  -- candidate (and its sampledAt advance) is discarded, the last
+  -- published ledger stands, and the failure is diagnosed instead of
+  -- presented as ready history.
+  if batch.okCount == 0 and batch.errorCount > 0 then
+    self._fault = "step query failed"
+    self._lastBatchComplete = false
+    -- Terminal failure of the batch ends a scheduled cutoff with it:
+    -- the ordinary cadence owns any later retry, never an implicit
+    -- immediate re-query loop behind a dead confirmation.
+    self._commitRequestedAt = nil
+    return
+  end
   local candidate = batch.candidate
   candidate.sampledAt = math.max(candidate.sampledAt, batch.sampleTime)
   if self:_publish(candidate) then
-    self._diagnosticGap = false
+    -- A batch with any recoverable range error still credits its valid
+    -- ranges (passive reconciliation may use them), but it is not a
+    -- complete observation and must not satisfy a transfer boundary.
+    self._lastBatchComplete = batch.errorCount == 0
+    if self._commitRequestedAt ~= nil and candidate.sampledAt < self._commitRequestedAt then
+      -- The finished batch started before the boundary was requested:
+      -- its sample cannot cover the cutoff, so run the follow-up batch
+      -- the boundary scheduled instead of settling on stale credit. A
+      -- follow-up that cannot even start is terminal for the cutoff.
+      if not self:_startBatch() then
+        self._commitRequestedAt = nil
+      end
+    elseif self._commitRequestedAt ~= nil then
+      self._commitRequestedAt = nil
+    end
+  else
+    self._commitRequestedAt = nil
   end
 end
 
-function StepSource:_abortBatch()
-  self._fault = "step query failed"
+---@param fault string?
+function StepSource:_abortBatch(fault)
+  self._fault = fault or "step query failed"
+  self._commitRequestedAt = nil
   self._batch = nil
 end
 
@@ -439,40 +545,54 @@ function StepSource:_applyResponse(response)
     self:_abortBatch()
     return
   end
-  local startMs = response.startMs ~= nil and response.startMs or response.start
-  local endMs = response.endMs ~= nil and response.endMs or response.finish
+  -- The native adapter is the only unit/status authority: responses must
+  -- already be integer-millisecond envelopes. Alternate field names or
+  -- magnitude-guessed units are malformed input, not supported variants.
+  if response.malformed == true then
+    self:_abortBatch("malformed step query response")
+    return
+  end
+  local startMs = response.startMs
+  local endMs = response.endMs
   if type(startMs) ~= "number" or type(endMs) ~= "number" then
-    self:_abortBatch()
+    self:_abortBatch("malformed step query response")
     return
   end
   if tostring(response.requestId) ~= tostring(awaiting.requestId) then
     self:_abortBatch()
     return
   end
-  if toMillis(startMs) ~= awaiting.start * 1000 or toMillis(endMs) ~= awaiting.finish * 1000 then
-    self:_abortBatch()
+  if startMs ~= awaiting.start * 1000 or endMs ~= awaiting.finish * 1000 then
+    self:_abortBatch("malformed step query response")
     return
   end
   local candidate = batch.candidate
   if response.status == "error" then
+    batch.errorCount = batch.errorCount + 1
     -- A provider error on a well-formed envelope skips only this range:
-    -- flag the gap, keep its prior high-water untouched and unsealed, and
-    -- continue with the next range so the batch still publishes. The next
-    -- refresh retries the still-open range. (Malformed envelopes and bad
-    -- counts on an "ok" response abort above/in the ok branch instead.)
+    -- keep its prior high-water untouched and unsealed, and continue
+    -- with the next range so the batch still publishes the valid credit.
+    -- The next refresh retries the still-open range, so a recoverable
+    -- read failure is NOT permanent history loss: the durable gap bit
+    -- is set only when the range is known unrecoverable (aged out past
+    -- the provider horizon and sealed as-is). (Malformed envelopes and
+    -- bad counts on an "ok" response abort above/in the ok branch.)
     local dayEnd = awaiting.day + DAY_SECONDS
-    local agedOut = awaiting.finish == dayEnd and dayEnd <= batch.sampleTime - ERROR_SEAL_AGE_SECONDS
+    local agedOut = awaiting.finish == dayEnd and dayEnd <= batch.sampleTime - self._historyHorizonSeconds
     if agedOut and awaiting.day == candidate.sealedBoundary then
       candidate.sealedTotal = candidate.sealedTotal + (candidate.ranges[awaiting.day] or 0)
       candidate.ranges[awaiting.day] = nil
       candidate.sealedBoundary = dayEnd
+      candidate.historyGap = true
+    elseif agedOut then
+      candidate.historyGap = true
     end
-    candidate.historyGap = true
   elseif response.status == "ok" then
     if not isNonnegativeInteger(response.count) then
-      self:_abortBatch()
+      self:_abortBatch("malformed step query response")
       return
     end
+    batch.okCount = batch.okCount + 1
     local previous = candidate.ranges[awaiting.day] or 0
     candidate.ranges[awaiting.day] = math.max(previous, response.count)
     local dayEnd = awaiting.day + DAY_SECONDS
@@ -495,7 +615,7 @@ function StepSource:_applyResponse(response)
   end
 end
 
----@param opts { storage: table<string, unknown>, nativeWalker: table<string, unknown>?, simulated: boolean?, now: fun(): integer? }
+---@param opts { storage: table<string, unknown>, nativeWalker: table<string, unknown>?, simulated: boolean?, now: fun(): integer?, historyHorizonDays: integer? }
 ---@return StepSource
 function StepSource.new(opts)
   assert(type(opts) == "table", "StepSource requires its storage collaborator")
@@ -526,7 +646,22 @@ function StepSource.new(opts)
     )
   end
 
+  local horizonSeconds = MAX_QUERY_AGE_SECONDS
+  local requestedHorizonDays = rawget(opts, "historyHorizonDays")
+  if type(requestedHorizonDays) == "number" and requestedHorizonDays >= 1 then
+    horizonSeconds = math.floor(requestedHorizonDays) * DAY_SECONDS
+  elseif walker ~= nil and type(walker.historyHorizonDays) == "function" then
+    local okHorizon, days = pcall(function()
+      return walker:historyHorizonDays()
+    end)
+    if okHorizon and type(days) == "number" and days >= 1 then
+      horizonSeconds = math.floor(days) * DAY_SECONDS
+    end
+  end
   local self = setmetatable({
+    _publishedGeneration = 0,
+    _lastBatchComplete = true,
+    _commitRequestedAt = nil,
     _storage = storage,
     _walker = simulated and nil or walker,
     _simulated = simulated,
@@ -537,11 +672,15 @@ function StepSource.new(opts)
     _ledgerInvalid = false,
     _status = "unavailable",
     _fault = nil,
-    _diagnosticGap = false,
     _closed = false,
     _generation = 0,
     _nextRequestId = 0,
     _batch = nil,
+    _draining = false,
+    _optIn = false,
+    _initializing = false,
+    _nextInitAttemptAt = 0,
+    _historyHorizonSeconds = horizonSeconds,
     _lastAttemptAt = 0,
   }, StepSource)
 
@@ -561,13 +700,20 @@ function StepSource.new(opts)
   end
 
   if simulated then
-    self._status = "ready"
+    self._optIn = true
     if self._ledger == nil and not self._ledgerInvalid then
-      -- Intentional: the simulated stream is exposed in memory (identity,
-      -- total 0) before its first durable publish. The identity is stable
-      -- within the process and becomes durable on the first credit.
-      self._ledger = self:_freshLedger()
-      self._lastAttemptAt = self._ledger.sampledAt
+      -- The zero ledger publishes through the same atomic path as every
+      -- other sample before `ready` is exposed, so a departure at zero
+      -- survives a restart before the first credit with one identity.
+      local fresh = self:_freshLedger()
+      if self:_publish(fresh) then
+        self._status = "ready"
+        self._lastAttemptAt = fresh.sampledAt
+      else
+        self._status = "error"
+      end
+    elseif self._ledger ~= nil then
+      self._status = "ready"
     end
   elseif walker ~= nil then
     self._status = self:_walkerStatus()
@@ -575,28 +721,71 @@ function StepSource.new(opts)
   return self
 end
 
+-- Publishes the zero ledger for an opted-in stream with no durable
+-- identity yet. Throttled after a failed write so the ordinary update
+-- pump never spins on storage. Returns true when a ledger is published.
+---@return boolean initialized
+function StepSource:_tryInitialize()
+  if self._ledger ~= nil then
+    self._initializing = false
+    return true
+  end
+  if self._now() < self._nextInitAttemptAt then
+    return false
+  end
+  self._initializing = true
+  local fresh = self:_freshLedger()
+  if not self:_publish(fresh) then
+    self._nextInitAttemptAt = self._now() + 5
+    return false
+  end
+  self._ledgerInvalid = false
+  self._initializing = false
+  self._lastAttemptAt = fresh.sampledAt
+  return true
+end
+
 ---@return StepSnapshot detached snapshot of the last published ledger
 function StepSource:snapshot()
+  local ledger = self._ledger
   local status
   if self._simulated then
-    status = "ready"
-  elseif self._ledgerInvalid and self._ledger == nil then
+    status = ledger ~= nil and self._fault == nil and "ready" or "error"
+  elseif self._ledgerInvalid and ledger == nil then
     status = "error"
+  elseif ledger == nil then
+    -- No durable identity exists yet, so the stream can never advertise
+    -- ready. An authorized provider without a ledger and without an
+    -- in-process opt-in is an actionable initialization state (the OS
+    -- grant survived a restart that lost the pending write), never
+    -- silent pending work: only an accepted opt-in whose initialization
+    -- or retry is actually outstanding reports pending.
+    if self._status == "ready" then
+      status = self._optIn and "pending" or "permission_required"
+    else
+      status = self._status
+    end
   elseif self._status ~= "ready" then
     status = self._status
-  elseif self._fault ~= nil and self._batch == nil then
+  elseif self._fault ~= nil and self._batch == nil and not self._draining then
     status = "error"
   else
-    status = self._status
+    status = "ready"
   end
-  local ledger = self._ledger
   return {
     status = status,
     streamId = ledger ~= nil and ledger.streamId or nil,
     total = ledger ~= nil and totalOf(ledger) or nil,
     sampledAt = ledger ~= nil and ledger.sampledAt or nil,
-    historyGap = ledger ~= nil and ledger.historyGap == true or self._diagnosticGap == true,
+    -- Only irreversible ledger loss (ranges sealed unread past the
+    -- provider horizon) is a durable history gap. Transient read
+    -- failures and clock rollback surface through status/complete and
+    -- are never persisted as permanent loss.
+    historyGap = ledger ~= nil and ledger.historyGap == true or false,
     simulated = self._simulated,
+    pending = self._batch ~= nil or self._draining or self._initializing or status == "pending",
+    generation = self._publishedGeneration,
+    complete = self._lastBatchComplete,
   }
 end
 
@@ -606,14 +795,18 @@ function StepSource:requestPermission()
     return "error"
   end
   if self._simulated then
-    self._status = "ready"
-    return "ready"
+    self._optIn = true
+    if self._ledger == nil and self:_tryInitialize() then
+      self._status = "ready"
+    end
+    return self._ledger ~= nil and self._fault == nil and "ready" or "error"
   end
   local walker = self._walker
   if walker == nil then
     self._status = "unavailable"
     return "unavailable"
   end
+  self._optIn = true
   local ok, status = pcall(function()
     return walker:requestPermission()
   end)
@@ -621,25 +814,126 @@ function StepSource:requestPermission()
     status = "error"
   end
   self:_adoptStatus(status)
+  if status == "pending" then
+    -- Authorization/subscription completes asynchronously; update()
+    -- finishes the initialization when the provider reports ready.
+    self._initializing = self._ledger == nil
+    return "pending"
+  end
   if status ~= "ready" then
+    self._initializing = false
     return status
   end
   if self._ledger == nil then
     -- Explicit opt-in (or diagnosed reinitialization of an invalid stored
     -- ledger) issues the one durable stream identity. Nothing is adopted
-    -- until the fresh ledger is published.
-    local fresh = self:_freshLedger()
-    if not self:_publish(fresh) then
-      return "error"
+    -- until the fresh ledger is published; a failed write stays pending
+    -- for the throttled retry in update() instead of advertising ready.
+    self._nextInitAttemptAt = 0
+    if not self:_tryInitialize() then
+      return "pending"
     end
-    self._ledgerInvalid = false
-    self._diagnosticGap = false
-    self._lastAttemptAt = fresh.sampledAt
   end
   if self._batch == nil then
     self:_startBatch()
   end
-  return self._status
+  return self:snapshot().status
+end
+
+-- Requests the fresh-observation boundary a confirmed transfer settles
+-- against. The returned boundary names the published generation and the
+-- cutoff instant; the observation satisfies it only when a later durable
+-- publication covers the cutoff (sampledAt >= requestedAt) and that
+-- batch read every planned range (complete). A batch already in flight
+-- from before the cutoff cannot satisfy it: a follow-up batch is
+-- scheduled (started by _finishBatch, or by update() after a drain) so
+-- the boundary settles on a sample that provably postdates the confirm.
+-- A diagnosed terminal state fails the boundary immediately; the
+-- simulated source is synchronous and satisfies its boundary at once
+-- with the current frozen snapshot.
+---@return StepCommitBoundary boundary
+function StepSource:requestCommitBoundary()
+  local now = self._now()
+  if self._simulated then
+    local snapshot = self:snapshot()
+    return {
+      generation = self._publishedGeneration,
+      requestedAt = now,
+      failed = snapshot.status ~= "ready",
+      status = snapshot.status,
+      snapshot = snapshot.status == "ready" and snapshot or nil,
+    }
+  end
+  self:_adoptStatus(self:_walkerStatus())
+  local boundary = {
+    generation = self._publishedGeneration,
+    requestedAt = now,
+    failed = false,
+    status = self._status,
+  }
+  if self._closed then
+    boundary.failed = true
+    boundary.status = "error"
+    return boundary
+  end
+  if self._draining then
+    if not self:_drainSuperseded() then
+      -- A follow-up starts in update() once the drain completes.
+      self._commitRequestedAt = now
+      return boundary
+    end
+  end
+  if self._status == "pending" then
+    -- Authorization/subscription is completing asynchronously; the
+    -- boundary stays open and update() starts the satisfying batch
+    -- under the scheduled cutoff once the provider reports ready.
+    self._commitRequestedAt = now
+    return boundary
+  end
+  if self._status ~= "ready" then
+    boundary.failed = true
+    return boundary
+  end
+  if self._ledger == nil then
+    if self._optIn then
+      self:_tryInitialize()
+    end
+    if self._ledger == nil then
+      if self._optIn then
+        self._commitRequestedAt = now
+      else
+        -- No accepted opt-in in this process: no observation can be
+        -- scheduled, so the boundary fails now instead of waiting on
+        -- an initialization update() will never perform.
+        boundary.failed = true
+        boundary.status = self:snapshot().status
+      end
+      return boundary
+    end
+  end
+  local batch = self._batch
+  if batch ~= nil then
+    if batch.sampleTime < now then
+      self._commitRequestedAt = now
+    end
+    return boundary
+  end
+  if not self:_startBatch() then
+    -- Synchronous rejection (clock rollback, a refused query start): no
+    -- batch is running and none will cover this cutoff.
+    self._commitRequestedAt = nil
+    boundary.failed = true
+    boundary.status = self:snapshot().status
+  end
+  return boundary
+end
+
+-- Cancels a scheduled commit cutoff whose confirmation is gone
+-- (backed out, timed out, or closed). An in-flight batch still
+-- finishes and publishes its credit, but no follow-up batch is
+-- started for the dead request; the ordinary cadence resumes.
+function StepSource:cancelCommitBoundary()
+  self._commitRequestedAt = nil
 end
 
 ---@return boolean a refresh batch is in flight or was started
@@ -648,8 +942,16 @@ function StepSource:refresh()
     return false
   end
   self:_adoptStatus(self:_walkerStatus())
+  if self._draining then
+    if not self:_drainSuperseded() then
+      return true
+    end
+  end
+  if self._status == "ready" and self._ledger == nil and self._optIn then
+    self:_tryInitialize()
+  end
   if self._status ~= "ready" or self._ledger == nil then
-    return false
+    return self._initializing
   end
   if self._batch ~= nil then
     return true
@@ -662,6 +964,32 @@ function StepSource:update()
     return
   end
   self:_adoptStatus(self:_walkerStatus())
+  if self._draining then
+    -- A superseded completion must leave the native slot whatever the
+    -- current authorization state is, or regranting can never recover
+    -- in this process.
+    self:_drainSuperseded()
+    if self._draining then
+      return
+    end
+  end
+  if self._ledger == nil and self._optIn and self._status == "ready" then
+    -- The asynchronous completion of an earlier permission request:
+    -- publish the durable zero ledger, then take the first sample.
+    if self:_tryInitialize() and self._batch == nil then
+      self:_startBatch()
+    end
+    return
+  end
+  if self._commitRequestedAt ~= nil and self._status == "ready" and self._ledger ~= nil and self._batch == nil then
+    -- A commit boundary scheduled while draining or pending: start its
+    -- satisfying batch now regardless of the ordinary refresh cadence.
+    if self:_startBatch() then
+      return
+    end
+    self._commitRequestedAt = nil
+    return
+  end
   if self._status ~= "ready" then
     return
   end
@@ -691,7 +1019,6 @@ function StepSource:update()
   end
   local sampleTime = self._now()
   if sampleTime < ledger.sampledAt then
-    self._diagnosticGap = true
     return
   end
   if sampleTime - self._lastAttemptAt >= REFRESH_INTERVAL_SECONDS then
@@ -711,7 +1038,6 @@ function StepSource:addDebugStep()
     candidate = copyLedger(self._ledger)
   else
     candidate = self:_freshLedger()
-    self._ledgerInvalid = false
   end
   local sampledAt = self._now()
   candidate.sampledAt = math.max(candidate.sampledAt, sampledAt)
@@ -722,7 +1048,12 @@ function StepSource:addDebugStep()
     candidate.ranges[day] = (candidate.ranges[day] or 0) + 1
   end
   sealEligibleRanges(candidate, candidate.sampledAt)
-  return self:_publish(candidate)
+  local published = self:_publish(candidate)
+  if published then
+    self._ledgerInvalid = false
+    self._lastBatchComplete = true
+  end
+  return published
 end
 
 function StepSource:close()

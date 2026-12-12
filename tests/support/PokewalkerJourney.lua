@@ -248,11 +248,13 @@ end
 
 local ALLOWED_ACTIONS = {
   depart = true,
+  change_save = true,
   select_mon = true,
   select_course = true,
   confirm_depart = true,
   recall = true,
   confirm_recall = true,
+  recall_last_good = true,
   records = true,
   permission = true,
   pin_shortcut = true,
@@ -357,7 +359,7 @@ end
 
 function Journey.injectStepSource(game, source)
   game.runtime.stepSource = source
-  game.runtime.pokewalkerStepSource = source
+  game.runtime.stepSource = source
 end
 
 function Journey.makeLiveEligible(game)

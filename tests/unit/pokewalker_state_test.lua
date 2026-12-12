@@ -213,7 +213,7 @@ function T.closed_session_refuses_further_actions_and_close_is_idempotent()
   local session = world:openOffline()
   session:close()
   session:close()
-  local departed = session:depart(0, 0, 0, session:view().revision)
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
   Assert.isFalse(departed.ok, "a closed session departs nobody")
   Assert.isNil(world:reload().pokewalker, "a closed session writes nothing")
 end

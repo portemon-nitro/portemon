@@ -115,6 +115,20 @@ function PokewalkerCache.assertManifest(manifest)
     )
     assert(seenSelectors[selector] ~= true, "walker icon selector is unique: " .. selector)
     seenSelectors[selector] = true
+    if icon.iconFingerprint ~= nil then
+      assert(
+        type(icon.iconFingerprint) == "string" and icon.iconFingerprint ~= "",
+        "walker icon fingerprint is present: " .. selector
+      )
+    end
+    -- The narrow typed override declaration: a mod replacement of
+    -- this catalog marks deliberately authored monochrome records
+    -- with override=true, and the companion screen gives those
+    -- frames explicit precedence over the fingerprint-gated retail
+    -- path. Producer records never carry it.
+    if icon.override ~= nil then
+      assert(type(icon.override) == "boolean", "walker icon override flag must be boolean: " .. selector)
+    end
     assertNoSourceKeys(icon, "walker icon " .. selector)
     assert(type(icon.frames) == "table" and #icon.frames >= 1, "walker icon frames exist")
     for _, frame in ipairs(icon.frames) do
@@ -210,12 +224,16 @@ function PokewalkerCache.isReady(cacheFs, expectedMarker)
 end
 
 -- Trusted runtime load: the shipped catalog for the selected version.
+-- Publication already proved the staged bytes; normal runtime loading
+-- trusts the adopted artifact (schema identity only) instead of
+-- re-auditing every referenced record. Structural verification stays in
+-- assertManifest, exercised by isReady and producer/audit paths.
 ---@param cacheFs table<string, unknown>
 ---@return table<string, unknown> catalog manifest carrying courses and walker icon records
 function PokewalkerCache.loadCatalog(cacheFs)
   local manifest = cacheFs:loadLua(PokewalkerCache.manifestPath())
   assert(type(manifest) == "table" and manifest.schema == PokewalkerCache.SCHEMA, "walker catalog is unavailable")
-  PokewalkerCache.assertManifest(manifest)
+  assert(type(manifest.courses) == "table" and type(manifest.walkerIcons) == "table", "walker catalog is unavailable")
   return manifest
 end
 

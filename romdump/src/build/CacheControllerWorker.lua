@@ -109,6 +109,7 @@ local VALID_KINDS = {
   ["battle-ball"] = true,
   ["battle-evolution"] = true,
   ["startup-walker"] = true,
+  pokewalker = true,
   ["opening-scene"] = true,
   -- The League ending's one selector-free bundle.
   ending = true,
@@ -649,6 +650,13 @@ end
 
 ---@param params table<string, unknown>
 ---@return string? selector error
+local function checkPokewalker(params)
+  -- One global-keyed pokewalker job: urgency alone rides it.
+  return rejectExtraSelectors(params, "pokewalker", NO_SELECTORS_12)
+end
+
+---@param params table<string, unknown>
+---@return string? selector error
 local function checkOpeningScene(params)
   if
     type(params.sceneNumber) ~= "number"
@@ -694,6 +702,7 @@ local SELECTOR_CHECKS = {
   ["battle-evolution"] = checkBattleEvolution,
   ending = checkEnding,
   ["startup-walker"] = checkStartupWalker,
+  pokewalker = checkPokewalker,
   ["opening-scene"] = checkOpeningScene,
 }
 
@@ -768,6 +777,8 @@ function Worker:_invoke(params)
     return session:requestJob("ending", "global", urgency)
   elseif kind == "startup-walker" then
     return session:requestStartupWalker(urgency)
+  elseif kind == "pokewalker" then
+    return session:requestPokewalker(urgency)
   elseif kind == "opening-scene" then
     return session:requestOpeningScene(params.sceneNumber, urgency)
   end

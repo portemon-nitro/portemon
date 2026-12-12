@@ -21,13 +21,12 @@ import com.google.android.gms.fitness.LocalRecordingClient;
 import com.google.android.gms.fitness.data.LocalDataPoint;
 import com.google.android.gms.fitness.data.LocalDataSet;
 import com.google.android.gms.fitness.data.LocalDataType;
-import com.google.android.gms.fitness.field.LocalField;
+import com.google.android.gms.fitness.data.LocalField;
 import com.google.android.gms.fitness.request.LocalDataReadRequest;
-import com.google.android.gms.fitness.request.LocalDataResult;
+import com.google.android.gms.fitness.result.LocalDataReadResponse;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 
@@ -40,11 +39,18 @@ public final class PokewalkerBridge {
     private static final int PERMISSION_REQUEST_CODE = 0x5042;
     private static final Object LOCK = new Object();
     private static final String PREFS = "portemon_pokewalker";
-    private static final String KEY_SUBSCRIBED = "subscribed";
+    private static final String KEY_PERMISSION_REQUESTED = "permission_requested";
 
     private static boolean pendingLaunch;
     private static QueryRequest inFlight;
     private static QueryResult result;
+    // Subscription truth is process-verified, never a stored Boolean:
+    // permission loss drops the platform registration, and a restart
+    // re-proves it through the idempotent subscribe below.
+    private static boolean subscribing;
+    private static boolean subscribeVerified;
+    private static boolean subscribeAttempted;
+    private static String subscribeError;
 
     private static final class QueryRequest {
         final String requestId;
@@ -78,7 +84,9 @@ public final class PokewalkerBridge {
 
     private static boolean servicesAvailable(Context context) {
         return GoogleApiAvailability.getInstance()
-                .isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS;
+                .isGooglePlayServicesAvailable(
+                        context, LocalRecordingClient.LOCAL_RECORDING_CLIENT_MIN_VERSION_CODE)
+                == ConnectionResult.SUCCESS;
     }
 
     private static boolean permissionGranted(Activity activity) {
@@ -88,14 +96,57 @@ public final class PokewalkerBridge {
                         == PackageManager.PERMISSION_GRANTED;
     }
 
-    private static boolean isSubscribed(Context context) {
-        SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return preferences.getBoolean(KEY_SUBSCRIBED, false);
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    private static void markSubscribed(Context context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_SUBSCRIBED, true).apply();
+    private static void forgetSubscription() {
+        synchronized (LOCK) {
+            subscribing = false;
+            subscribeVerified = false;
+            subscribeAttempted = false;
+            subscribeError = null;
+        }
+    }
+
+    // Idempotent recording registration: subscribe() on an existing
+    // subscription succeeds without duplicating it, so re-establishing
+    // after reauthorization (and after process restart, when no attempt
+    // has verified yet) is always safe.
+    private static void ensureSubscription(Activity activity, boolean force) {
+        synchronized (LOCK) {
+            if (subscribeVerified || subscribing) {
+                return;
+            }
+            if (subscribeAttempted && !force) {
+                return;
+            }
+            subscribing = true;
+            subscribeAttempted = true;
+            subscribeError = null;
+        }
+        Context context = activity.getApplicationContext();
+        try {
+            LocalRecordingClient client = FitnessLocal.getLocalRecordingClient(context);
+            client.subscribe(LocalDataType.TYPE_STEP_COUNT_DELTA)
+                    .addOnCompleteListener(task -> {
+                        synchronized (LOCK) {
+                            subscribing = false;
+                            if (task.isSuccessful()) {
+                                subscribeVerified = true;
+                                subscribeError = null;
+                            } else {
+                                Exception error = task.getException();
+                                subscribeError = error == null ? "step recording subscription failed" : message(error);
+                            }
+                        }
+                    });
+        } catch (Exception error) {
+            synchronized (LOCK) {
+                subscribing = false;
+                subscribeError = message(error);
+            }
+        }
     }
 
     private static String[] statusOf(Activity activity) {
@@ -104,12 +155,22 @@ public final class PokewalkerBridge {
             return new String[] { "unavailable" };
         }
         if (!permissionGranted(activity)) {
-            return new String[] { isSubscribed(context) ? "denied" : "not_determined" };
+            // Permission loss removes the recording registration: forget
+            // any verified state so a later regrant re-subscribes.
+            forgetSubscription();
+            boolean requested = preferences(context).getBoolean(KEY_PERMISSION_REQUESTED, false);
+            return new String[] { requested ? "denied" : "not_determined" };
         }
-        if (!isSubscribed(context)) {
-            return new String[] { "not_determined" };
+        ensureSubscription(activity, false);
+        synchronized (LOCK) {
+            if (subscribeVerified) {
+                return new String[] { "authorized" };
+            }
+            if (subscribeError != null) {
+                return new String[] { "error", subscribeError };
+            }
+            return new String[] { "pending" };
         }
-        return new String[] { "authorized" };
     }
 
     @Keep
@@ -121,17 +182,6 @@ public final class PokewalkerBridge {
         }
     }
 
-    private static void subscribe(Activity activity) {
-        Context context = activity.getApplicationContext();
-        LocalRecordingClient client = FitnessLocal.getLocalRecordingClient(context);
-        client.subscribe(LocalDataType.TYPE_STEP_COUNT_DELTA)
-                .addOnCompleteListener(task -> {
-                    if (task.isSuccessful()) {
-                        markSubscribed(context);
-                    }
-                });
-    }
-
     @Keep
     public static String[] requestPermission(Activity activity) {
         try {
@@ -140,12 +190,17 @@ public final class PokewalkerBridge {
                 return new String[] { "unavailable" };
             }
             if (permissionGranted(activity)) {
-                if (!isSubscribed(context)) {
-                    subscribe(activity);
+                signalsSubscribeRetry();
+                ensureSubscription(activity, true);
+                synchronized (LOCK) {
+                    if (subscribeVerified) {
+                        return new String[] { "authorized" };
+                    }
+                    return new String[] { "pending" };
                 }
-                return new String[] { "authorized" };
             }
             if (Build.VERSION.SDK_INT >= 23) {
+                preferences(context).edit().putBoolean(KEY_PERMISSION_REQUESTED, true).apply();
                 activity.requestPermissions(
                         new String[] { Manifest.permission.ACTIVITY_RECOGNITION },
                         PERMISSION_REQUEST_CODE);
@@ -153,6 +208,15 @@ public final class PokewalkerBridge {
             return new String[] { "not_determined" };
         } catch (Exception error) {
             return new String[] { "error", message(error) };
+        }
+    }
+
+    private static void signalsSubscribeRetry() {
+        synchronized (LOCK) {
+            if (!subscribeVerified && !subscribing) {
+                subscribeAttempted = false;
+                subscribeError = null;
+            }
         }
     }
 
@@ -167,14 +231,9 @@ public final class PokewalkerBridge {
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 && permissionGranted(activity)) {
-            try {
-                Context context = activity.getApplicationContext();
-                if (!isSubscribed(context)) {
-                    subscribe(activity);
-                }
-            } catch (Exception ignored) {
-                // Status stays truthful without the subscription.
-            }
+            // The grant only arms re-subscription (idempotent); status
+            // stays pending until the subscription itself verifies.
+            ensureSubscription(activity, true);
         }
     }
 
@@ -198,7 +257,11 @@ public final class PokewalkerBridge {
         }
         try {
             Context context = activity.getApplicationContext();
-            if (!servicesAvailable(context) || !permissionGranted(activity) || !isSubscribed(context)) {
+            boolean verified;
+            synchronized (LOCK) {
+                verified = subscribeVerified;
+            }
+            if (!servicesAvailable(context) || !permissionGranted(activity) || !verified) {
                 publish(request, "error", "step recording is not available");
                 return true;
             }
@@ -214,14 +277,12 @@ public final class PokewalkerBridge {
                     return;
                 }
                 try {
-                    LocalDataResult readResult = task.getResult();
+                    LocalDataReadResponse readResult = task.getResult();
                     long total = 0;
-                    List<LocalDataSet> dataSets = readResult.getDataSets();
-                    if (dataSets != null) {
-                        for (LocalDataSet dataSet : dataSets) {
-                            for (LocalDataPoint point : dataSet.getDataPoints()) {
-                                total += point.getValue(LocalField.STEP_COUNT).asInt();
-                            }
+                    LocalDataSet dataSet = readResult.getDataSet(LocalDataType.TYPE_STEP_COUNT_DELTA);
+                    if (dataSet != null) {
+                        for (LocalDataPoint point : dataSet.getDataPoints()) {
+                            total += point.getValue(LocalField.FIELD_STEPS).asInt();
                         }
                     }
                     publish(request, "ok", Long.toString(total));
@@ -252,6 +313,19 @@ public final class PokewalkerBridge {
                 consumed.payload,
             };
         }
+    }
+
+    // Generation-aware abandonment: clearing the single in-flight slot
+    // makes the outstanding completion's publish a no-op (it no longer
+    // matches), so a superseded query can neither be adopted nor wedge
+    // later begins behind its unconsumed result.
+    @Keep
+    public static boolean cancelQuery() {
+        synchronized (LOCK) {
+            inFlight = null;
+            result = null;
+        }
+        return true;
     }
 
     @Keep

@@ -94,7 +94,10 @@ local BOOT_MAX_DURATION = 5
 ---@field stepSource StepSource?|nil process-owned installation step stream, retained across saves and versions
 ---@field _nativeWalker NativeWalker?|nil process-owned native companion bridge, retained across saves and versions
 ---@field _walkerMode PokewalkerMode?|nil the open standalone companion route, nil outside it
----@field _pendingWalkerLaunch boolean? a cold shortcut intent awaiting a staged menu
+---@field _pendingWalkerOpen { versionId: string?, saveId: string?, origin: string, originVersionId: string? }? a one-shot companion open awaiting the staged Main Menu of its version epoch; originVersionId is the original title version to restore on return, carried unchanged across every hop of the route
+---@field _walkerLaunchRefusal string? diagnostic of the last refused warm shortcut intent
+---@field _walkerNoticeText string? visible reason for the last App-level refused warm shortcut intent
+---@field _walkerNoticeSeconds number? seconds remaining for the App-level refusal notice
 ---@field _performanceOverlay table<string, function>?|nil process-owned host frame overlay, one instance for the App lifetime
 ---@field _perfArmed boolean worker telemetry settled an identity under the full preset
 ---@field _perfNextAt number? next eligible full-preset worker sample host time, nil when a sample is due at once
@@ -355,6 +358,8 @@ function App._cancelImport()
   end
   App.importer = nil
   App._importAttempt = nil
+  -- Cancelling the import the intent waited on cancels the intent.
+  App._pendingWalkerOpen = nil
   App._showGameSelection(attempt.expectedVersionId)
 end
 
@@ -691,7 +696,11 @@ local function persistWalkerSelection(saveId)
   end)
 end
 
----@return boolean whether the step source can depart (or is asking)
+-- Whether the companion route is worth offering at all: any answering
+-- source qualifies, including denied/error states, because an away
+-- companion must stay recallable on a device that can no longer depart.
+-- Only a wholly unavailable source hides the route.
+---@return boolean
 local function walkerSourceReachable()
   local source = App.stepSource
   if source == nil then
@@ -703,25 +712,62 @@ local function walkerSourceReachable()
   if not ok or type(snapshot) ~= "table" then
     return false
   end
-  return snapshot.status == "ready"
-    or snapshot.status == "pending"
-    or snapshot.status == "permission_required"
-    or snapshot.simulated == true
+  return snapshot.status ~= "unavailable"
+end
+
+-- Consumes a published mode's one-shot foreign-edition request at
+-- the App state-transition boundary: the mode is retired through
+-- setState before the epoch owner tears anything down, and the
+-- exact requested save rides the pending intent to the new epoch.
+---@return boolean consumed
+local function consumeWalkerVersionRequest()
+  local mode = App._walkerMode
+  if mode == nil or App._importAttempt ~= nil then
+    return false
+  end
+  local request = mode:takePendingVersionRequest()
+  if request == nil or request.versionId == App.selectedVersionId then
+    return false
+  end
+  App._walkerMode = nil
+  App._pendingWalkerOpen = {
+    versionId = request.versionId,
+    saveId = request.saveId,
+    origin = request.origin,
+    originVersionId = request.originVersionId or App.selectedVersionId,
+  }
+  App.setState(nil)
+  App._selectVersion(request.versionId)
+  return true
 end
 
 ---@param versionId string
 ---@param origin "title"|"shortcut"
-local function openWalkerMode(versionId, origin)
+---@param initialSaveId string? exact save a resumed intent named
+---@param originVersionId string? title version to restore on return when it differs from the opened save's version
+local function openWalkerMode(versionId, origin, initialSaveId, originVersionId)
   local runtime = assert(App._ensureAssetRuntime(App.epoch), "the companion route needs the selected CPU runtime")
+  local derivedAssets = nil
+  if App.provisioner ~= nil then
+    local okHost, host = pcall(function()
+      return App.provisioner:gameHost()
+    end)
+    if okHost then
+      derivedAssets = host
+    end
+  end
   local mode
   mode = PokewalkerMode.new({
     versionId = versionId,
     cacheFs = runtime.cacheFs,
     assetRuntime = runtime,
+    initialSaveId = initialSaveId,
+    derivedAssets = derivedAssets,
     store = GameSaveStore.new(SaveFs.global()) --[[@as PokewalkerModeStore]],
     stepSource = App.stepSource --[[@as PokewalkerStepSource?]],
     nativeWalker = App._nativeWalker,
     origin = origin,
+    originVersionId = originVersionId,
     audio = startupAudioBorrow(versionId, App.epoch),
     lastSelectedSaveId = walkerLastSelectedSaveId(),
     onSelection = persistWalkerSelection,
@@ -733,14 +779,58 @@ local function openWalkerMode(versionId, origin)
           persistWalkerSelection(assert(mode:selectedSaveId()))
         end
         App._walkerMode = nil
-        App._restoreMenuWithProvisioner(versionId)
+        if originVersionId ~= nil and originVersionId ~= versionId then
+          -- Browsing a foreign edition's companion must not permanently
+          -- move the title context: return through the ordinary
+          -- selection lifecycle to the version the player came from.
+          App.setState(nil)
+          App._selectVersion(originVersionId)
+        else
+          App._restoreMenuWithProvisioner(versionId)
+        end
       end
     end,
   })
   App._walkerMode = mode
   App.setState(mode)
+  -- Dynamic launcher shortcut registration for supported Android long-
+  -- press entry; pinning and iOS shortcuts are separate user actions.
+  local nativeWalker = App._nativeWalker
+  if nativeWalker ~= nil and type(nativeWalker.setWalkerShortcutEnabled) == "function" then
+    pcall(function()
+      return nativeWalker:setWalkerShortcutEnabled(true)
+    end)
+  end
+  -- The mode is published first; only now may a foreign-edition
+  -- request it recorded take effect, retiring it through setState.
+  consumeWalkerVersionRequest()
 end
 App._openWalkerMode = openWalkerMode
+
+-- Surfaces a consumed warm refusal with its reason visible: on the
+-- current state when it exposes a notice seam, otherwise as the App's
+-- own transient notice (drawn in App.draw, expired in App.update).
+-- The field-runtime refusal already draws its own transient notice, so
+-- that path passes ownerNoticed and never doubles it.
+---@param reason string
+---@param ownerNoticed boolean? the refusing owner already shows the reason
+local function noteWalkerRefusal(reason, ownerNoticed)
+  local text = "Companion shortcut unavailable: " .. tostring(reason)
+  local state = App.state
+  if state ~= nil and type(state.setNotice) == "function" then
+    local ok = pcall(function()
+      return state:setNotice(text)
+    end)
+    if ok then
+      return
+    end
+  end
+  if ownerNoticed == true then
+    return
+  end
+  App._walkerNoticeText = text
+  App._walkerNoticeSeconds = 4
+end
 
 -- Routes one consumed native shortcut intent: a live field takes the
 -- bound launch (busy fields refuse inside the runtime), an open
@@ -748,20 +838,56 @@ App._openWalkerMode = openWalkerMode
 -- holds the intent until the menu is staged, then opens the route
 -- directly without replaying the intro.
 function App._routeWalkerLaunch()
+  if App._walkerMode ~= nil then
+    return
+  end
   local game = App._padGame
   local fieldState = game ~= nil and game.state or nil
   local runtime = fieldState ~= nil and fieldState.runtime or nil
   if runtime ~= nil and type(runtime.requestPokewalkerLaunch) == "function" then
-    runtime:requestPokewalkerLaunch()
+    local ok, result = pcall(function()
+      return runtime:requestPokewalkerLaunch()
+    end)
+    if ok and type(result) == "table" and result.ok == true then
+      return
+    end
+    -- Busy/ineligible warm intents are consumed immediately with their
+    -- reason retained, never parked to steal a later menu.
+    App._walkerLaunchRefusal = (ok and type(result) == "table" and result.reason) or "busy"
+    -- The runtime draws its own refusal notice; the App seam above is
+    -- only a fallback for owners that expose one without drawing.
+    noteWalkerRefusal(App._walkerLaunchRefusal, true)
     return
   end
-  if App._walkerMode ~= nil then
+  local state = App.state
+  local stateMetatable = state ~= nil and getmetatable(state) or nil
+  if
+    App.selectedVersionId == nil
+    or state == nil
+    or stateMetatable == MainMenuState
+    or stateMetatable == StartupTitleState
+    or stateMetatable == CachePreparationState
+  then
+    -- Cold intent: held one-shot until the matching version's Main
+    -- Menu is staged by its normal owner (polling below), never
+    -- admitted mid-title or mid-cache-preparation.
+    if App._pendingWalkerOpen == nil then
+      App._pendingWalkerOpen = {
+        versionId = App.selectedVersionId,
+        origin = "shortcut",
+        originVersionId = App.selectedVersionId,
+      }
+    end
     return
   end
-  App._pendingWalkerLaunch = true
+  App._walkerLaunchRefusal = "busy"
+  noteWalkerRefusal(App._walkerLaunchRefusal)
 end
 
 function App._pollWalkerLaunch()
+  if consumeWalkerVersionRequest() then
+    return
+  end
   local native = App._nativeWalker
   if native ~= nil and type(native.takeWalkerLaunch) == "function" then
     local ok, intent = pcall(function()
@@ -771,12 +897,39 @@ function App._pollWalkerLaunch()
       App._routeWalkerLaunch()
     end
   end
-  if App._pendingWalkerLaunch == true and App._walkerMode == nil and App.selectedVersionId ~= nil then
-    if App.provisioner ~= nil and App.state ~= nil and getmetatable(App.state) == MainMenuState then
-      App._pendingWalkerLaunch = false
-      openWalkerMode(assert(App.selectedVersionId), "shortcut")
-    end
+  local pending = App._pendingWalkerOpen
+  if pending == nil or App._walkerMode ~= nil or App.selectedVersionId == nil then
+    return
   end
+  local state = App.state
+  local stateMetatable = state ~= nil and getmetatable(state) or nil
+  if pending.versionId ~= nil and pending.versionId ~= App.selectedVersionId then
+    -- A mismatch against the still-old selected edition is the normal
+    -- shape of the intent's own delayed selection (import chooser or
+    -- source-close quiescence before admission), never by itself a
+    -- conflicting user choice. The intent survives while its selection
+    -- attempt is in flight and dies only when a distinct selection has
+    -- actually been admitted and staged instead.
+    local importAttempt = App._importAttempt
+    local selectionInFlight = App.pendingQuiesce ~= nil
+      or stateMetatable == CachePreparationState
+      or (importAttempt ~= nil and importAttempt.expectedVersionId == pending.versionId)
+    if selectionInFlight then
+      return
+    end
+    App._pendingWalkerOpen = nil
+    return
+  end
+  if stateMetatable ~= MainMenuState then
+    return
+  end
+  -- The staged Main Menu proves the epoch's runtime and semantic host
+  -- are ready; retiring it through setState is the menu owner's axis.
+  App._pendingWalkerOpen = nil
+  -- The exact requested save is the constructor's initial selection:
+  -- it takes precedence over every picker heuristic and is never
+  -- silently substituted by another save the new epoch prefers.
+  openWalkerMode(App.selectedVersionId, pending.origin or "shortcut", pending.saveId, pending.originVersionId)
 end
 
 ---@param versionId string
@@ -1572,6 +1725,13 @@ function App._showGameSelection(focusGameId, failure)
   end
   if failure ~= nil then
     App._finishBootIntro(false)
+  end
+  -- An unbound cold shortcut intent survives the required initial
+  -- chooser: it names no version yet, and discarding it here would
+  -- strand the launch precisely where it must resume. A targeted
+  -- intent, or any intent at an error surface, dies explicitly.
+  if failure ~= nil or (App._pendingWalkerOpen ~= nil and App._pendingWalkerOpen.versionId ~= nil) then
+    App._pendingWalkerOpen = nil
   end
   App._retireSelection()
   App.selectedVersionId = nil
@@ -2476,6 +2636,21 @@ function App._onImported(versionId, originatingImporter)
   end
   App.importer = nil
   App._importAttempt = nil
+  local pending = App._pendingWalkerOpen
+  if pending ~= nil and pending.versionId == versionId then
+    -- The import that just completed is the one this targeted intent
+    -- was waiting on: resume it through the ordinary selection
+    -- lifecycle instead of returning to the chooser, where the
+    -- intent would be discarded. The staged-menu poll admits the
+    -- exact save once the new epoch presents.
+    App._selectVersion(versionId)
+    return
+  end
+  if pending ~= nil and pending.versionId ~= nil then
+    -- A targeted intent for a different edition is superseded by
+    -- this completed import explicitly, never carried silently.
+    App._pendingWalkerOpen = nil
+  end
   App._showGameSelection(versionId)
 end
 
@@ -2864,6 +3039,13 @@ function App._paintPerformanceOverlay()
 end
 
 function App.update(dt)
+  if App._walkerNoticeSeconds ~= nil then
+    App._walkerNoticeSeconds = App._walkerNoticeSeconds - (type(dt) == "number" and dt or 0)
+    if App._walkerNoticeSeconds <= 0 then
+      App._walkerNoticeSeconds = nil
+      App._walkerNoticeText = nil
+    end
+  end
   App._syncPerformanceOverlay()
   App._syncAssetRecording()
   App._syncDrawableSize()
@@ -3222,6 +3404,26 @@ function App.draw()
     love.graphics.print("portemon", 24, 24)
   end
   App._noteReceiptPaint()
+  -- The App-level refusal notice: drawn only while its short lifetime
+  -- runs, behind its own backdrop so the reason stays readable over
+  -- any state that refused the shortcut without one of its own.
+  local noticeText = App._walkerNoticeText
+  if noticeText ~= nil and type(love.graphics.print) == "function" then
+    local text = noticeText
+    local font = type(love.graphics.getFont) == "function" and love.graphics.getFont() or nil
+    local textWidth = font ~= nil and type(font.getWidth) == "function" and font:getWidth(text) or (#text * 8)
+    if type(love.graphics.setColor) == "function" and type(love.graphics.rectangle) == "function" then
+      love.graphics.setColor(0, 0, 0, 0.65)
+      love.graphics.rectangle("fill", 8, 8, textWidth + 16, 24)
+    end
+    if type(love.graphics.setColor) == "function" then
+      love.graphics.setColor(1, 1, 1, 1)
+    end
+    love.graphics.print(text, 16, 12)
+    if type(love.graphics.setColor) == "function" then
+      love.graphics.setColor(1, 1, 1, 1)
+    end
+  end
   if App._touchGamepad ~= nil then
     App._touchGamepad:draw()
   end

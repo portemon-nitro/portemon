@@ -298,7 +298,12 @@ local function canonicalize(bucket, refs)
     eggsHatched = checkEggsHatched(bucket.eggsHatched),
     battlePointsReceived = checkBattlePoints(bucket.battlePointsReceived, "battle points received"),
     battlePointsSpent = checkBattlePoints(bucket.battlePointsSpent, "battle points spent"),
-    caughtTotal = checkBoundedTotal(bucket.caughtTotal, GameStatsSave.CAUGHT_TOTAL_CAP, "caught-mon total", "caughtTotal"),
+    caughtTotal = checkBoundedTotal(
+      bucket.caughtTotal,
+      GameStatsSave.CAUGHT_TOTAL_CAP,
+      "caught-mon total",
+      "caughtTotal"
+    ),
     wildFled = checkBoundedTotal(bucket.wildFled, GameStatsSave.WILD_FLED_CAP, "wild-fled total", "wildFled"),
   }
 end

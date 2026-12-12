@@ -172,7 +172,10 @@ cp scripts/packaging/android/UpdateDownload.java "$shell/love/src/main/java/org/
 cp scripts/packaging/android/UpdateInstaller.java "$shell/love/src/main/java/org/love2d/android/UpdateInstaller.java"
 cp scripts/packaging/android/UpdateInstallReceiver.java "$shell/love/src/main/java/org/love2d/android/UpdateInstallReceiver.java"
 cp scripts/packaging/android/PokewalkerBridge.java "$shell/love/src/main/java/org/love2d/android/PokewalkerBridge.java"
-python3 - "$shell/app/build.gradle" <<'PY'
+# The bridge source compiles in the love library module, so the fitness
+# dependency belongs to that module's Gradle file; the app module only
+# links the library at runtime.
+python3 - "$shell/love/build.gradle" <<'PY'
 import sys
 from pathlib import Path
 
@@ -182,7 +185,7 @@ dependency = "com.google.android.gms:play-services-fitness:21.2.0"
 if dependency not in text:
     marker = "dependencies {"
     if marker not in text:
-        raise SystemExit("build_android: app module has no dependencies block for the fitness dependency")
+        raise SystemExit("build_android: love module has no dependencies block for the fitness dependency")
     text = text.replace(marker, marker + f"\n    implementation '{dependency}'", 1)
     gradle.write_text(text, encoding="utf-8")
 PY

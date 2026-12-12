@@ -28,6 +28,8 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 ---@field unlockedCourses integer[]
 ---@field lifetimeSteps integer
 ---@field lifetimeWatts integer
+---@field unlockEvaluationPending boolean? a recall settled while the course catalog was unavailable; the earned unlock is evaluated once the catalog is ready
+---@field pendingUnlockNationalDex boolean? National Dex scope held at that recall, retained so deferred evaluation reproduces the original entitlement; present exactly while unlockEvaluationPending is true
 ---@field active PokewalkerActiveStroll?
 
 ---@class PokewalkerState
@@ -153,6 +155,22 @@ function PokewalkerState.validateBucket(bucket)
   end
   if not isNonnegativeInteger(bucket.lifetimeWatts) then
     fail("walker lifetime Watts must be a nonnegative integer", { lifetimeWatts = tostring(bucket.lifetimeWatts) })
+  end
+  if bucket.unlockEvaluationPending ~= nil and type(bucket.unlockEvaluationPending) ~= "boolean" then
+    fail("walker pending-unlock flag must be boolean", { pending = tostring(bucket.unlockEvaluationPending) })
+  end
+  if bucket.unlockEvaluationPending == true then
+    if type(bucket.pendingUnlockNationalDex) ~= "boolean" then
+      fail(
+        "walker pending unlock must retain its National Dex scope",
+        { pending = tostring(bucket.unlockEvaluationPending) }
+      )
+    end
+  elseif bucket.pendingUnlockNationalDex ~= nil then
+    fail(
+      "walker pending-unlock scope requires a pending evaluation",
+      { pending = tostring(bucket.pendingUnlockNationalDex) }
+    )
   end
   local active = bucket.active
   if active ~= nil then
@@ -282,7 +300,7 @@ function PokewalkerState.nationalDexOf(record)
 end
 
 ---@param snapshot unknown
----@return { streamId: string, total: integer, historyGap: boolean }?
+---@return { streamId: string, total: integer, historyGap: boolean, complete: boolean }?
 function PokewalkerState.usableSnapshot(snapshot)
   if type(snapshot) ~= "table" then
     return nil
@@ -298,7 +316,34 @@ function PokewalkerState.usableSnapshot(snapshot)
     streamId = snapshot.streamId,
     total = snapshot.total,
     historyGap = snapshot.historyGap == true,
+    -- Completeness is proved, never assumed: an observation that does
+    -- not carry complete=true cannot satisfy a transfer boundary.
+    complete = snapshot.complete == true,
   }
+end
+
+-- The one entry predicate both entry surfaces (standalone picker and
+-- live PC terminal) derive from: a supported, recoverable source admits
+-- a story-eligible save even while its permission is undecided, denied,
+-- or faulted, because the screen itself owns the retry route back to a
+-- ready sample and actual departure stays gated on that ready sample.
+-- Only a wholly unavailable source (no pedometer on this host) closes
+-- idle entry; an away companion is admitted by the callers regardless.
+---@param snapshot unknown
+---@return boolean
+function PokewalkerState.sourceAdmitsEntry(snapshot)
+  if type(snapshot) ~= "table" then
+    return false
+  end
+  local status = snapshot.status
+  if type(status) ~= "string" or status == "unavailable" then
+    return false
+  end
+  return status == "ready"
+    or status == "pending"
+    or status == "permission_required"
+    or status == "denied"
+    or status == "error"
 end
 
 -- Folds one durable stream sample into a candidate bucket. A same-stream

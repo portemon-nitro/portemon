@@ -2514,7 +2514,8 @@ local function handleMenuAdd(node, run)
     vanillaMetadata = semanticsFor(run).evaluateValue(node.vanillaMetadata, run)
   end
   requireScriptMenu(run):addItem(run.instance.menuBuilder, {
-    messageId = semanticsFor(run).evaluateValue(node.messageId, run),
+    messageId = node.messageId ~= nil and semanticsFor(run).evaluateValue(node.messageId, run) or nil,
+    text = node.text ~= nil and semanticsFor(run).evaluateValue(node.text, run) or nil,
     vanillaMetadata = vanillaMetadata,
     value = semanticsFor(run).evaluateValue(node.value, run),
   })

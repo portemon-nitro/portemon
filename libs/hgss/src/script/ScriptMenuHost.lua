@@ -214,14 +214,21 @@ function ScriptMenuHost:setAnchorRight(builder, enabled)
 end
 
 ---@param builder table<string, unknown>|nil imported HGSS menu builder owned by a ScriptInstance
----@param item table<string, unknown> { messageId, vanillaMetadata?, value }
+---@param item table<string, unknown> { messageId?, text?, vanillaMetadata?, value } exactly one label source
 function ScriptMenuHost:addItem(builder, item)
   if builder == nil then
     Errors.raise(ScriptErrors.SCRIPT_MENU_NOT_INITIALIZED, "script menu item added without a menu builder")
   end
   ---@cast builder table<string, unknown>
   assert(type(item) == "table", "script menu item must be a table")
-  assertInteger(item.messageId, "script menu message id")
+  local hasMessageId = item.messageId ~= nil
+  local hasText = item.text ~= nil
+  assert(hasMessageId ~= hasText, "script menu item carries exactly one label source")
+  if hasMessageId then
+    assertInteger(item.messageId, "script menu message id")
+  else
+    assert(type(item.text) == "string" and item.text ~= "", "script menu literal item text is required")
+  end
   assert(item.value ~= nil, "script menu result value is required")
   local multichoice = builder.kind == "multichoice"
   if multichoice and item.vanillaMetadata ~= nil then
@@ -231,7 +238,8 @@ function ScriptMenuHost:addItem(builder, item)
     Errors.raise(ScriptErrors.SCRIPT_MENU_KIND_INVALID, "a list menu item requires its help metadata selector")
   end
   builder.items[#builder.items + 1] = {
-    text = { source = builder.messageSource, id = item.messageId },
+    text = hasText and { source = "literal", text = item.text }
+      or { source = builder.messageSource, id = item.messageId },
     vanillaMetadata = item.vanillaMetadata,
     value = item.value,
   }
@@ -253,12 +261,22 @@ function ScriptMenuHost:execute(builder, textArgs)
   end
   local items = {}
   for luaIndex, item in ipairs(builder.items) do
-    items[luaIndex] = {
-      text = resolveMessage(self, item.text.source, item.text.id, textArgs),
-      message = item.text,
-      vanillaMetadata = item.vanillaMetadata,
-      value = item.value,
-    }
+    if item.text.source == "literal" then
+      -- Product rows resolve exactly like semantic-choice literals; the
+      -- retail message fields stay absent rather than fabricated.
+      items[luaIndex] = {
+        text = { text = item.text.text },
+        vanillaMetadata = item.vanillaMetadata,
+        value = item.value,
+      }
+    else
+      items[luaIndex] = {
+        text = resolveMessage(self, item.text.source, item.text.id, textArgs),
+        message = item.text,
+        vanillaMetadata = item.vanillaMetadata,
+        value = item.value,
+      }
+    end
   end
   local request = {
     items = items,

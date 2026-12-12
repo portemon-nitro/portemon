@@ -15,6 +15,7 @@ NativeWalker.__index = NativeWalker
 
 local AUTHORIZATION_MAP = {
   authorized = "ready",
+  pending = "pending",
   not_determined = "permission_required",
   denied = "denied",
   unavailable = "unavailable",
@@ -73,6 +74,8 @@ end
 ---@field beginQuery fun(self: NativeWalker, requestId: string|number, startMs: number, endMs: number): boolean
 ---@field pollQuery fun(self: NativeWalker): table<string, unknown>?
 ---@field takeWalkerLaunch fun(self: NativeWalker): table<string, unknown>?
+---@field cancelQuery fun(self: NativeWalker): boolean
+---@field historyHorizonDays fun(self: NativeWalker): integer?
 ---@field canPinWalkerShortcut fun(self: NativeWalker): boolean
 ---@field requestPinWalkerShortcut fun(self: NativeWalker): WalkerPinResult
 ---@field setWalkerShortcutEnabled fun(self: NativeWalker, enabled: boolean): boolean
@@ -137,13 +140,13 @@ function NativeWalker:pollQuery()
   end
   local ok, raw = pcall(fn)
   if not ok then
-    return { status = "error", error = "native step query failed" }
+    return { status = "error", error = "native step query failed", malformed = true }
   end
   if raw == nil then
     return nil
   end
   local function diagnosed()
-    local result = { status = "error", error = "malformed native step query result" }
+    local result = { status = "error", error = "malformed native step query result", malformed = true }
     if type(raw) == "table" and (type(raw.requestId) == "string" or type(raw.requestId) == "number") then
       result.requestId = raw.requestId
       if type(raw.startMs) == "number" then
@@ -189,6 +192,35 @@ function NativeWalker:pollQuery()
     }
   end
   return diagnosed()
+end
+
+---@return boolean the native side discarded the outstanding query
+function NativeWalker:cancelQuery()
+  local fn = bridgeFunction("walkerCancelStepQuery")
+  if fn == nil then
+    return false
+  end
+  local ok, accepted = pcall(fn)
+  return ok and accepted == true
+end
+
+-- The provider's guaranteed retained-history horizon in days: the
+-- Recording API retains up to ten days of subscription data, while
+-- CMPedometer history reaches back seven days. Nil off mobile hosts,
+-- where no packaged provider exists.
+---@return integer?
+function NativeWalker:historyHorizonDays()
+  if love == nil or love.system == nil or type(love.system.getOS) ~= "function" then
+    return nil
+  end
+  local osName = love.system.getOS()
+  if osName == "Android" then
+    return 10
+  end
+  if osName == "iOS" then
+    return 7
+  end
+  return nil
 end
 
 ---@return table<string, unknown>? the one pending walker launch intent, if present

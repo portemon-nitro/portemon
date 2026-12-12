@@ -85,6 +85,10 @@ local function expectedPixels(width, height, shades, marks)
   return table.concat(out)
 end
 
+local function u16le(value)
+  return string.char(value % 256, math.floor(value / 256) % 256)
+end
+
 local function u32le(value)
   return string.char(
     value % 256,
@@ -92,6 +96,76 @@ local function u32le(value)
     math.floor(value / 65536) % 256,
     math.floor(value / 16777216) % 256
   )
+end
+
+-- Minimal G2D containers for the synthetic ordinary-icon archive the
+-- fingerprint baseline reads (palette bank, animation, cells, chars),
+-- mirroring the mon presentation compiler fixtures.
+local function g2dContainer(magic, blocks)
+  local body = {}
+  local size = 0x10
+  for _, blk in ipairs(blocks) do
+    body[#body + 1] = blk
+    size = size + #blk
+  end
+  return magic .. string.char(0xFF, 0xFE) .. u16le(0x0100) .. u32le(size) .. u16le(0x10) .. u16le(#blocks) .. table.concat(body)
+end
+
+local function g2dBlock(magic, payload)
+  return magic:reverse() .. u32le(8 + #payload) .. payload
+end
+
+local function syntheticIconArchive()
+  local paletteWords = { 0x0000 }
+  for _ = 2, 256 do
+    paletteWords[#paletteWords + 1] = 0x7FFF
+  end
+  local paletteBody = {}
+  for _, word in ipairs(paletteWords) do
+    paletteBody[#paletteBody + 1] = u16le(word)
+  end
+  local palette = g2dContainer(
+    "NCLR",
+    { g2dBlock("PLTT", string.char(3, 0) .. u16le(#paletteWords) .. u32le(0) .. u32le(12) .. table.concat(paletteBody)) }
+  )
+  local cellEntries = u16le(1) .. u16le(0) .. u32le(0) .. u16le(1) .. u16le(0) .. u32le(6)
+  local cellAttrs = (u16le(0) .. u16le(0) .. u16le(0)):rep(2)
+  local cells = g2dContainer(
+    "RECN",
+    { g2dBlock("CEBK", u16le(2) .. u16le(0) .. u32le(0x18) .. u32le(0) .. string.rep("\0", 12) .. cellEntries .. cellAttrs) }
+  )
+  local frames = { { duration = 6, cell = 0 }, { duration = 6, cell = 1 } }
+  local animHeader = u16le(1)
+    .. u16le(#frames)
+    .. u32le(0x18)
+    .. u32le(0x18 + 16)
+    .. u32le(0x18 + 16 + 8 * #frames)
+    .. string.rep("\0", 8)
+  local animEntry = u32le(#frames) .. u16le(0) .. u16le(1) .. u32le(1) .. u32le(0)
+  local frameBlocks, frameData = {}, {}
+  for i, frame in ipairs(frames) do
+    frameBlocks[#frameBlocks + 1] = u32le((i - 1) * 2) .. u16le(frame.duration) .. u16le(0)
+    frameData[#frameData + 1] = u16le(frame.cell)
+  end
+  local anim = g2dContainer("RNAN", { g2dBlock("ABNK", animHeader .. animEntry .. table.concat(frameBlocks) .. table.concat(frameData)) })
+  local tiles = string.rep(string.char(0x11), 1024)
+  local charPayload = u16le(8) .. u16le(0x20) .. u32le(3) .. u16le(0) .. u16le(0) .. u32le(0) .. u32le(#tiles) .. u32le(0x18) .. tiles
+  local char = g2dContainer("RGCN", { g2dBlock("CHAR", charPayload) })
+  return {
+    memberCount = function()
+      return 2048
+    end,
+    readMember = function(_, memberId)
+      if memberId == 0 then
+        return palette
+      elseif memberId == 1 then
+        return anim
+      elseif memberId == 2 then
+        return cells
+      end
+      return char
+    end,
+  }
 end
 
 -- Synthetic cartridge reader: overlay course table and route pointers at
@@ -183,9 +257,13 @@ local function fakeRomFs(opts)
     end
     return nil, "unexpected source path " .. tostring(path)
   end
+  local ordinaryIconArchive = syntheticIconArchive()
   function fs:openNarc(symbol)
     if symbol == sources.walkerIconSymbol then
       return iconArchive
+    end
+    if symbol == "pokemon_icons" then
+      return ordinaryIconArchive
     end
     return nil, "unexpected archive " .. tostring(symbol)
   end
@@ -256,6 +334,10 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
   Assert.equal(pikachu.frames[1].width, 32, "icon frames are 32 wide")
   Assert.equal(pikachu.frames[1].height, 24, "icon frames are 24 tall")
   Assert.equal(pikachu.frames[1].durationTicks, 8, "icon frames carry the compiled timing")
+  Assert.isTrue(
+    type(pikachu.iconFingerprint) == "string" and pikachu.iconFingerprint ~= "",
+    "the retail record carries the ordinary-icon fingerprint baseline"
+  )
   PokewalkerCache.assertManifest(manifest)
 end
 

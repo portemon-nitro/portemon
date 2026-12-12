@@ -30,7 +30,7 @@ local T = {
 }
 
 local function withPokecenter(source, fn)
-  local game = Journey.bootPokecenter({ stepSource = source, pokewalkerStepSource = source })
+  local game = Journey.bootPokecenter({ stepSource = source })
   Journey.injectStepSource(game, source)
   local ok, err = xpcall(function()
     Journey.makeLiveEligible(game)
@@ -162,7 +162,7 @@ function T.tests.discarded_live_changes_roll_back_with_the_whole_game()
     -- Discard: reboot a fresh runtime from the durable record alone, the
     -- same record a crash would leave behind.
     local restored = Journey.bootPokecenter(
-      { stepSource = source, pokewalkerStepSource = source },
+      { stepSource = source },
       Journey.copy(durableAway)
     )
     Journey.injectStepSource(restored, source)

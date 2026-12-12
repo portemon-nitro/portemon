@@ -25,6 +25,7 @@ local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 ---@field height number?
 ---@field onResult fun(result: table<string, unknown>)?
 ---@field imagePool MenuImageScopePool? precomposed shared pool (live field)
+---@field derivedAssets table<string, unknown>? semantic derived-asset host for icon-page demands
 ---@field graphics table<string, unknown>?
 ---@field walkerIcons PokewalkerWalkerIcon[]? catalog walker icon records (loaded from cacheFs when absent)
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback (standalone route)
@@ -39,6 +40,13 @@ local function openScreen(opts)
   assert(type(opts.session) == "table", "the companion composition requires a walker session")
   local pool = opts.imagePool
   local ownsPool = false
+  -- CPU-converted frames realize against the actual graphics backend:
+  -- default to the host namespace when the caller composed none (the
+  -- live field injects its own at preparation time).
+  local graphics = opts.graphics
+  if graphics == nil and type(_G.love) == "table" and type(_G.love.graphics) == "table" then
+    graphics = _G.love.graphics
+  end
   local iconProvider = nil
   local textRenderer = nil
   local cacheFs = opts.cacheFs
@@ -47,22 +55,28 @@ local function openScreen(opts)
     local queue = runtime.preparationQueue
     local decoded = runtime.decoded
     if type(queue) == "table" and type(decoded) == "table" then
-      local ok, created =
-        pcall(ImageAssetPool.new, cacheFs, { queue = queue, decoded = decoded, graphics = opts.graphics })
-      if ok then
-        pool = created --[[@as MenuImageScopePool]]
-        ownsPool = true
-      end
+      -- A runtime that cannot build its pool is broken readiness, not
+      -- absent optional art: fail the composition loudly instead of
+      -- degrading to a silently imageless screen.
+      local createdPool = ImageAssetPool.new(cacheFs, { queue = queue, decoded = decoded, graphics = graphics })
+      pool = createdPool --[[@as MenuImageScopePool]]
+      ownsPool = true
     end
   end
+  local ownsTextRenderer = false
   if cacheFs ~= nil and pool ~= nil then
-    local ok, provider = pcall(MonIconAssetProvider.new, cacheFs, { imagePool = pool, graphics = opts.graphics })
+    local ok, provider = pcall(MonIconAssetProvider.new, cacheFs, {
+      imagePool = pool,
+      graphics = graphics,
+      derivedAssets = opts.derivedAssets,
+    })
     if ok then
       iconProvider = provider
     end
     local textOk, text = pcall(FieldTextRenderer.new, { cacheFs = cacheFs, imagePool = pool })
     if textOk then
       textRenderer = text
+      ownsTextRenderer = true
     end
   end
   local walkerIcons = opts.walkerIcons
@@ -84,7 +98,8 @@ local function openScreen(opts)
     ownsImagePool = ownsPool,
     iconProvider = iconProvider,
     textRenderer = textRenderer,
-    graphics = opts.graphics,
+    ownsTextRenderer = ownsTextRenderer,
+    graphics = graphics,
     walkerIcons = walkerIcons,
     audio = opts.audio,
   })

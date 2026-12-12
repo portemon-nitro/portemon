@@ -80,6 +80,10 @@ function Fixture.fakeSource(total, streamId)
     sampledAt = 1704067200,
     historyGap = false,
     simulated = false,
+    generation = 0,
+    complete = true,
+    pending = false,
+    boundaryCancellations = 0,
   }
   function source:snapshot()
     return {
@@ -89,10 +93,44 @@ function Fixture.fakeSource(total, streamId)
       sampledAt = self.sampledAt,
       historyGap = self.historyGap,
       simulated = self.simulated,
+      generation = self.generation,
+      complete = self.complete,
+      pending = self.pending or nil,
     }
   end
   function source:refresh()
     return self.status == "ready"
+  end
+  -- The single commit-boundary contract: a settled ready source
+  -- satisfies synchronously with its frozen snapshot; a pending one
+  -- holds the boundary open until a later publication covers it.
+  function source:requestCommitBoundary()
+    if self.status ~= "ready" then
+      return {
+        generation = self.generation,
+        requestedAt = self.sampledAt,
+        failed = true,
+        status = self.status,
+      }
+    end
+    if self.pending then
+      return {
+        generation = self.generation,
+        requestedAt = self.sampledAt,
+        failed = false,
+        status = "ready",
+      }
+    end
+    return {
+      generation = self.generation,
+      requestedAt = self.sampledAt,
+      failed = false,
+      status = "ready",
+      snapshot = self:snapshot(),
+    }
+  end
+  function source:cancelCommitBoundary()
+    self.boundaryCancellations = self.boundaryCancellations + 1
   end
   function source:requestPermission()
     return self.status

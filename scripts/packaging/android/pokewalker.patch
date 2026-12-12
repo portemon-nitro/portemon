@@ -10,7 +10,7 @@
  
          // Set low-latency audio values
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
-@@ -300,5 +302,57 @@
+@@ -300,5 +302,62 @@
      }
  
 +    @Keep
@@ -31,6 +31,11 @@
 +    @Keep
 +    public String[] pollWalkerStepQuery() {
 +        return PokewalkerBridge.pollQuery();
++    }
++
++    @Keep
++    public boolean walkerCancelStepQuery() {
++        return PokewalkerBridge.cancelQuery();
 +    }
 +
 +    @Keep
@@ -87,7 +92,7 @@
  -keep class org.love2d.android.UpdateDownload { *; }
 --- a/love/src/jni/love/src/common/android.h
 +++ b/love/src/jni/love/src/common/android.h
-@@ -69,6 +69,24 @@
+@@ -69,6 +69,25 @@
  bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
  bool pollRomPicker(RomPickerResult &result);
  
@@ -104,6 +109,7 @@
 +bool requestWalkerStepPermission(std::string &status, std::string &message);
 +bool beginWalkerStepQuery(const char *requestId, long long startMs, long long endMs);
 +bool pollWalkerStepQuery(WalkerStepResult &result);
++bool walkerCancelStepQuery();
 +bool takeWalkerLaunch(std::string &kind);
 +bool canPinWalkerShortcut();
 +bool requestPinWalkerShortcut(std::string &status, std::string &message);
@@ -114,7 +120,7 @@
  	std::string token;
 --- a/love/src/jni/love/src/common/android.cpp
 +++ b/love/src/jni/love/src/common/android.cpp
-@@ -306,6 +306,175 @@
+@@ -306,6 +306,189 @@
  	return true;
  }
  
@@ -287,12 +293,26 @@
 +	return accepted == JNI_TRUE;
 +}
 +
++bool walkerCancelStepQuery()
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "walkerCancelStepQuery", "()Z");
++	checkJni(env);
++	jboolean cancelled = env->CallBooleanMethod(activity, method);
++	checkJni(env);
++	return cancelled == JNI_TRUE;
++}
++
  bool openURL(const std::string &url)
  {
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -460,6 +460,121 @@
+@@ -460,6 +460,129 @@
  	return 1;
  }
  #endif
@@ -410,11 +430,19 @@
 +	lua_pushboolean(L, accepted);
 +	return 1;
 +}
++
++int w_walkerCancelStepQuery(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::android::walkerCancelStepQuery(); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
 +#endif
  
  static const luaL_Reg functions[] =
  {
-@@ -475,8 +587,16 @@
+@@ -475,8 +595,17 @@
  	{ "startAndroidUpdate", w_startAndroidUpdate },
  	{ "pollAndroidUpdate", w_pollAndroidUpdate },
  	{ "continueAndroidUpdate", w_continueAndroidUpdate },
@@ -424,6 +452,7 @@
 +	{ "requestWalkerStepPermission", w_requestWalkerStepPermission },
 +	{ "beginWalkerStepQuery", w_beginWalkerStepQuery },
 +	{ "pollWalkerStepQuery", w_pollWalkerStepQuery },
++	{ "walkerCancelStepQuery", w_walkerCancelStepQuery },
 +	{ "takeWalkerLaunch", w_takeWalkerLaunch },
 +	{ "canPinWalkerShortcut", w_canPinWalkerShortcut },
 +	{ "requestPinWalkerShortcut", w_requestPinWalkerShortcut },

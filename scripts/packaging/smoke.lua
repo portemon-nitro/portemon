@@ -149,7 +149,17 @@ local function verifyWalkerBridge()
   local NativeWalker = require("app.src.pokewalker.NativeWalker")
   local walker = NativeWalker.new()
   local bridgePresent = type(love.system.walkerStepStatus) == "function"
+    and type(love.system.requestWalkerStepPermission) == "function"
+    and type(love.system.beginWalkerStepQuery) == "function"
+    and type(love.system.pollWalkerStepQuery) == "function"
     and type(love.system.takeWalkerLaunch) == "function"
+  local osName = love.system.getOS()
+  if osName == "Android" or osName == "iOS" then
+    -- A packaged mobile build must ship the bridge: absence here is a
+    -- packaging failure, not an unsupported device (that answers
+    -- unavailable through a present bridge).
+    assert(bridgePresent, "packaged mobile build is missing the walker bridge")
+  end
   local status = walker:status()
   assert(
     status == "ready"

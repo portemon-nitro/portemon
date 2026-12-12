@@ -300,6 +300,9 @@ function T.full_album_rejects_preparation_and_the_script_full_query_answers_only
         end,
       },
       photoAlbum = album,
+      walkerAvailable = function()
+        return false
+      end,
       sourcePolicy = {
         slots = {
           [0] = { role = "terminal.on", playMode = "forward" },

@@ -30,6 +30,8 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field playerName string?
 ---@field actionable boolean
 ---@field active boolean
+---@field companionSpecies string?
+---@field companionSteps integer?
 ---@field error string?
 
 ---@class PokewalkerModeStore
@@ -47,8 +49,10 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field stepSource PokewalkerStepSource? borrowed installation step source
 ---@field nativeWalker table<string, unknown>? borrowed native shortcut adapter
 ---@field origin string? "title"|"shortcut"
+---@field originVersionId string? original title version to restore on return; carried unchanged across every foreign-edition hop of one standalone route (defaults to this mode's version)
+---@field initialSaveId string? exact save a resumed intent named; never substituted by picker heuristics
 ---@field lastSelectedSaveId string?
----@field provisionVersion fun(versionId: string): (table<string, unknown>?, table<string, unknown>?)?
+---@field derivedAssets table<string, unknown>? semantic derived-asset host (walker readiness demand)?
 ---@field onSelection fun(saveId: string)?
 ---@field width number?
 ---@field height number?
@@ -64,7 +68,10 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _stepSource PokewalkerStepSource?
 ---@field private _nativeWalker table<string, unknown>?
 ---@field private _origin string
----@field private _provisionVersion fun(versionId: string): (table<string, unknown>?, table<string, unknown>?)?
+---@field private _originVersionId string original title version restored when the standalone route returns
+---@field private _pendingVersionRequest { versionId: string, saveId: string, origin: string, originVersionId: string }? one-shot foreign-edition intent for the App to consume after publication
+---@field private _coursesReady boolean
+---@field private _courseRetrySeconds number
 ---@field private _onSelection fun(saveId: string)?
 ---@field private _width number
 ---@field private _height number
@@ -80,9 +87,14 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _lastSelectedSaveId string?
 ---@field private _pickerFocus string?
 ---@field private _audio { playMenuCue: fun(kind: string) }?
+---@field private _derivedAssets table<string, unknown>?
 ---@field private _pickerPool table<string, unknown>?
 ---@field private _pickerText table<string, unknown>?
 ---@field private _pickerPlan MenuSurface.Plan?
+---@field private _pickerPlanKey string?
+---@field private _pickerScroll integer first visible picker entry index (zero-based)
+---@field private _tickAccumulator number standalone fixed-tick remainder in seconds
+---@field takePendingVersionRequest fun(self: PokewalkerMode): { versionId: string, saveId: string, origin: string, originVersionId: string }?
 local PokewalkerMode = {}
 PokewalkerMode.__index = PokewalkerMode
 
@@ -93,12 +105,17 @@ local function contextFor(cacheFs)
   local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
   local catalog = MonCatalog.new(monRoot, itemCatalog)
   return {
+    versionId = type(cacheFs.versionId) == "string" and cacheFs.versionId or nil,
     language = monRoot.version.language,
     charmap = FieldFontLoader.load(cacheFs).charmap,
     monCatalog = catalog,
     catalog = catalog,
   }
 end
+
+-- One fixed tick of companion feedback/animation time, matching the
+-- field's fixed-step cadence the screen's tick counters assume.
+local FIXED_STEP_SECONDS = 1 / 60
 
 ---@return PokewalkerModeSaveEntry[]
 function PokewalkerMode:_enumerate()
@@ -141,13 +158,24 @@ function PokewalkerMode:_enumerate()
           if not restoreOk or type(bucket) ~= "table" or type(bucket.active) ~= "function" then
             item.error = "Save data unavailable"
           else
-            item.active = bucket:active() ~= nil
+            local away = bucket:active()
+            item.active = away ~= nil
+            if away ~= nil and type(away.mon) == "table" then
+              item.companionSpecies = type(away.mon.species) == "string" and away.mon.species or nil
+              item.companionSteps = type(away.steps) == "number" and away.steps or nil
+            end
             if not ScriptSave.isQuiescent(shaped.scripts) then
               item.error = "Save at a stable point before using the companion"
-            elseif PokewalkerState.storyEligible(shaped) or item.active then
+            elseif not (PokewalkerState.storyEligible(shaped) or item.active) then
+              item.error = "Not yet eligible for the companion"
+            elseif item.active or self:_sourceAdmitsEntry() then
+              -- An away companion is always actionable for recovery, even
+              -- on a device whose step source cannot depart; idle saves
+              -- are admitted on every recoverable source state (the
+              -- screen owns permission retry; departure stays gated).
               item.actionable = true
             else
-              item.error = "Not yet eligible for the companion"
+              item.error = "Step counting unavailable on this device"
             end
           end
         end
@@ -156,6 +184,26 @@ function PokewalkerMode:_enumerate()
     end
   end
   return entries
+end
+
+-- Whether a story-eligible save may enter the companion route at all:
+-- the shared PokewalkerState entry predicate (the same one the live PC
+-- terminal derives from). Recoverable permission/error states admit
+-- entry so the screen can retry; only a wholly unavailable source
+-- closes idle entry. Actual departure re-checks for a ready sample.
+---@return boolean
+function PokewalkerMode:_sourceAdmitsEntry()
+  local source = self._stepSource
+  if source == nil or type(source.snapshot) ~= "function" then
+    return false
+  end
+  local ok, snapshot = pcall(function()
+    return source:snapshot()
+  end)
+  if not ok or type(snapshot) ~= "table" then
+    return false
+  end
+  return PokewalkerState.sourceAdmitsEntry(snapshot)
 end
 
 ---@return PokewalkerModeSaveEntry[]
@@ -184,23 +232,72 @@ end
 ---@return boolean opened
 function PokewalkerMode:_openEntry(entry)
   local versionId = assert(entry.versionId, "an actionable save names its version")
+  -- Version context is never substituted: the opened session must run
+  -- on the matching version's own generated data. A foreign save never
+  -- opens here and never triggers an App transition from inside
+  -- construction or input handling: the mode records a one-shot
+  -- version request and the App consumes it at its state-transition
+  -- boundary after this mode has been published (or retired).
   local cacheFs, assetRuntime = self._cacheFs, self._assetRuntime
-  if versionId ~= self._versionId and self._provisionVersion ~= nil then
-    local ok, providedCache, providedRuntime = pcall(self._provisionVersion, versionId)
-    if ok and providedCache ~= nil then
-      cacheFs, assetRuntime = providedCache, providedRuntime
+  if versionId ~= self._versionId then
+    self._pendingVersionRequest = {
+      versionId = versionId,
+      saveId = entry.saveId,
+      origin = self._origin,
+      -- The original title version for the whole route, unchanged
+      -- across hops: a hop's own version would restore the previous
+      -- foreign edition instead of the title the player came from.
+      originVersionId = self._originVersionId,
+    }
+    self._error = "This save belongs to " .. versionId .. "."
+    return false
+  elseif type(cacheFs.versionId) == "string" and cacheFs.versionId ~= versionId then
+    self._error = "This save's version data is not ready. Select " .. versionId .. " first."
+    return false
+  end
+  -- Declared walker readiness demand through the selected epoch's
+  -- provisioner before any session is constructed. The closure is
+  -- demanded for away sessions too, but optional artwork never gates
+  -- recovery: an away companion opens past a missing/pending catalog
+  -- (empty course table, fallback visuals) while a new departure
+  -- requires the real catalog.
+  if self._derivedAssets ~= nil and type(self._derivedAssets.requestPokewalker) == "function" then
+    local okReady, ready, failure = pcall(self._derivedAssets.requestPokewalker, "required")
+    if not entry.active then
+      if not okReady then
+        self._error = "Companion data is unavailable: " .. tostring(ready)
+        return false
+      end
+      if not ready then
+        self._error = type(failure) == "string" and ("Companion data is unavailable: " .. failure)
+          or "Companion data is still preparing"
+        return false
+      end
     end
   end
-  -- A matching provisioned cache wins when supplied; otherwise the
-  -- available cache serves the save, whose own version identity above
-  -- stays the routing identity for the opened session.
+  local courses = {}
+  local coursesReady = false
+  local catalogOk, catalog = pcall(PokewalkerCache.loadCatalog, cacheFs)
+  if catalogOk and type(catalog) == "table" and type(catalog.courses) == "table" then
+    courses = catalog.courses
+    coursesReady = true
+  elseif not entry.active then
+    self._error = "Companion data is not ready for this version"
+    return false
+  end
+  -- An away save opens past a missing catalog for recovery, but the
+  -- empty table is a placeholder, never an authoritative catalog:
+  -- update() adopts the real one when it lands.
+  self._coursesReady = coursesReady
+  self._courseRetrySeconds = 0
   local ok, sessionOrError = pcall(function()
     return PokewalkerSession.openOffline({
       store = self._store --[[@as PokewalkerSaveStore]],
       saveId = entry.saveId,
       context = contextFor(cacheFs),
       stepSource = assert(self._stepSource, "the standalone route requires the step source"),
-      courses = PokewalkerCache.loadCatalog(cacheFs).courses,
+      courses = courses,
+      coursesReady = coursesReady,
     })
   end)
   if not ok then
@@ -217,19 +314,33 @@ function PokewalkerMode:_openEntry(entry)
     versionId = versionId,
     cacheFs = cacheFs,
     assetRuntime = assetRuntime,
+    derivedAssets = self._derivedAssets,
     session = sessionOrError,
     stepSource = self._stepSource,
     nativeWalker = self._nativeWalker,
     origin = self._origin,
     width = self._width,
     height = self._height,
+    graphics = type(_G.love) == "table" and type(_G.love.graphics) == "table" and _G.love.graphics or nil,
     audio = self._audio,
     onResult = function(result)
       if result.kind == "main_menu" then
         self:close()
+      elseif result.kind == "picker" then
+        -- Change save: retire the open companion and re-enumerate the
+        -- picker in place, without leaving the standalone route.
+        self:_closeScreen()
+        self._saveId = nil
+        self._entries = self:_enumerate()
+        self._pickerFocus = self._lastSelectedSaveId
+        self._pickerScroll = 0
+        self._pickerPlan = nil
+        self._pickerPlanKey = nil
+        self._error = nil
       end
     end,
   })
+  self:_releasePickerText()
   if self._onSelection ~= nil then
     self._onSelection(entry.saveId)
   end
@@ -273,7 +384,11 @@ function PokewalkerMode.new(opts)
     _stepSource = opts.stepSource,
     _nativeWalker = opts.nativeWalker,
     _origin = opts.origin or "title",
-    _provisionVersion = opts.provisionVersion,
+    _originVersionId = opts.originVersionId or opts.versionId,
+    _pendingVersionRequest = nil,
+    _coursesReady = false,
+    _courseRetrySeconds = 0,
+    _derivedAssets = opts.derivedAssets,
     _onSelection = opts.onSelection,
     _width = opts.width or 640,
     _height = opts.height or 480,
@@ -282,6 +397,9 @@ function PokewalkerMode.new(opts)
     _pickerPool = nil,
     _pickerText = nil,
     _pickerPlan = nil,
+    _pickerPlanKey = nil,
+    _pickerScroll = 0,
+    _tickAccumulator = 0,
     _entries = {},
     _saveId = nil,
     _sessionStarted = false,
@@ -311,16 +429,39 @@ function PokewalkerMode.new(opts)
     end
     self._pickerFocus = focused
   end
-  local actionable = self:_actionable()
-  if #actionable == 1 then
-    self:_openEntry(actionable[1])
-  elseif #actionable > 1 and self._origin == "shortcut" and self._lastSelectedSaveId ~= nil then
-    local entry = self:_entryFor(self._lastSelectedSaveId)
+  -- Construction never executes App navigation: opening an entry may
+  -- only record a pending version request for the App to consume
+  -- after publication. An explicit initial save (a resumed intent)
+  -- takes precedence over every heuristic and is never substituted.
+  if opts.initialSaveId ~= nil then
+    local entry = self:_entryFor(opts.initialSaveId)
     if entry ~= nil then
       self:_openEntry(entry)
+    else
+      self._error = "The requested save cannot use the companion"
+    end
+  else
+    local actionable = self:_actionable()
+    if #actionable == 1 then
+      self:_openEntry(actionable[1])
+    elseif #actionable > 1 and self._origin == "shortcut" and self._lastSelectedSaveId ~= nil then
+      local entry = self:_entryFor(self._lastSelectedSaveId)
+      if entry ~= nil then
+        self:_openEntry(entry)
+      end
     end
   end
   return self
+end
+
+-- Consumes the one-shot foreign-edition request, if any. The App owns
+-- the version transition and calls this at its state-transition
+-- boundary; the request is delivered exactly once.
+---@return { versionId: string, saveId: string, origin: string, originVersionId: string }?
+function PokewalkerMode:takePendingVersionRequest()
+  local request = self._pendingVersionRequest
+  self._pendingVersionRequest = nil
+  return request
 end
 
 ---@return table<string, unknown> the published route view
@@ -342,6 +483,8 @@ function PokewalkerMode:view()
       playerName = entry.playerName,
       actionable = entry.actionable,
       active = entry.active,
+      companionSpecies = entry.companionSpecies,
+      companionSteps = entry.companionSteps,
       error = entry.error,
       focused = entry.saveId == (self._pickerFocus or self._lastSelectedSaveId) or nil,
     }
@@ -350,6 +493,7 @@ function PokewalkerMode:view()
     saveId = self._saveId,
     versionId = self._loadedVersionId,
     picker = picker,
+    pickerScroll = self._pickerScroll,
     error = self._error,
     lastSelectedSaveId = self._lastSelectedSaveId,
     origin = self._origin,
@@ -389,11 +533,60 @@ function PokewalkerMode:updateFixed(events)
   end
 end
 
+-- The App host clock: elapsed time accumulates into whole fixed ticks
+-- for the composed screen (never one tick per render frame, so feedback
+-- timing is render-rate independent), and picker resources prepare here
+-- in update rather than during paint.
 ---@param dt number?
 function PokewalkerMode:update(dt)
-  local _ = dt
+  if self._closed then
+    return
+  end
+  if self._session ~= nil then
+    local session = self._session --[[@as table<string, unknown>]]
+    local pendingUnlock = type(session.hasPendingUnlock) == "function" and session:hasPendingUnlock() == true
+    if not self._coursesReady or pendingUnlock then
+      -- A recovery-only opening adopted no catalog: retry the semantic
+      -- load on a bounded cadence and hand the complete catalog (courses
+      -- plus walker icon records) to its owners when it lands. A refused
+      -- deferred-reward write retries on the same cadence, independently
+      -- of source observations, until the session reports it adopted.
+      local elapsed = type(dt) == "number" and dt or 0
+      self._courseRetrySeconds = self._courseRetrySeconds + elapsed
+      if self._courseRetrySeconds >= 1 then
+        self._courseRetrySeconds = 0
+        if not self._coursesReady then
+          local catalogOk, catalog = pcall(PokewalkerCache.loadCatalog, self._cacheFs)
+          if catalogOk and type(catalog) == "table" and type(catalog.courses) == "table" then
+            if type(session.setCourses) == "function" then
+              local _ = session:setCourses(catalog.courses)
+            end
+            self._coursesReady = true
+            local screen = self._screen --[[@as table<string, unknown>?]]
+            if screen ~= nil and type(screen.setWalkerIcons) == "function" and type(catalog.walkerIcons) == "table" then
+              screen:setWalkerIcons(catalog.walkerIcons)
+            end
+          end
+        elseif pendingUnlock and type(session.adoptPendingUnlock) == "function" then
+          local _ = session:adoptPendingUnlock()
+        end
+      end
+    else
+      self._courseRetrySeconds = 0
+    end
+  end
   if self._screen ~= nil then
-    self._screen:updateFixed({})
+    local elapsed = type(dt) == "number" and dt or 0
+    self._tickAccumulator = math.min(self._tickAccumulator + elapsed, FIXED_STEP_SECONDS * 6)
+    while self._tickAccumulator >= FIXED_STEP_SECONDS do
+      self._tickAccumulator = self._tickAccumulator - FIXED_STEP_SECONDS
+      self._screen:updateFixed({})
+      if self._closed or self._screen == nil then
+        break
+      end
+    end
+  else
+    self:_ensurePickerText()
   end
 end
 
@@ -405,9 +598,44 @@ function PokewalkerMode:pickerPlan()
   if self._screen ~= nil or self._closed then
     return nil
   end
-  local children = {}
   local rowH = 36
+  local rowStep = rowH + 4
   local top = 56
+  local visibleRows = math.max(1, math.floor((self._height - top - 32) / rowStep))
+  -- The visible window follows the stored focus identity so a long save
+  -- list stays reachable at any window height; the published row rects
+  -- are the only hit targets, so off-window rows are simply not offered.
+  local focusIndex = 1
+  for index, entry in ipairs(self._entries) do
+    if entry.saveId == self._pickerFocus then
+      focusIndex = index
+      break
+    end
+  end
+  if focusIndex - 1 < self._pickerScroll then
+    self._pickerScroll = focusIndex - 1
+  elseif focusIndex - 1 >= self._pickerScroll + visibleRows then
+    self._pickerScroll = focusIndex - visibleRows
+  end
+  local maxScroll = math.max(0, #self._entries - visibleRows)
+  if self._pickerScroll > maxScroll then
+    self._pickerScroll = maxScroll
+  end
+  if self._pickerScroll < 0 then
+    self._pickerScroll = 0
+  end
+  local planKey = table.concat({
+    tostring(#self._entries),
+    tostring(self._pickerFocus),
+    tostring(self._pickerScroll),
+    tostring(self._width),
+    tostring(self._height),
+    tostring(self._error),
+  }, "|")
+  if planKey == self._pickerPlanKey and self._pickerPlan ~= nil then
+    return self._pickerPlan
+  end
+  local children = {}
   local fullRect = { x = 0, y = 0, width = self._width, height = self._height }
   children[#children + 1] = MenuSurface.fill({
     layer = "rows",
@@ -432,8 +660,16 @@ function PokewalkerMode:pickerPlan()
       alignment = "left",
     },
   })
-  for index, entry in ipairs(self._entries) do
-    local rect = { x = 16, y = top + (index - 1) * (rowH + 4), width = math.max(1, self._width - 32), height = rowH }
+  local firstVisible = self._pickerScroll + 1
+  local lastVisible = math.min(#self._entries, firstVisible + visibleRows - 1)
+  for index = firstVisible, lastVisible do
+    local entry = self._entries[index]
+    local rect = {
+      x = 16,
+      y = top + (index - firstVisible) * rowStep,
+      width = math.max(1, self._width - 32),
+      height = rowH,
+    }
     local focused = entry.saveId == (self._pickerFocus or self._lastSelectedSaveId)
     local face = focused and { r = 0.95, g = 0.9, b = 0.6, a = 1 } or { r = 0.92, g = 0.94, b = 0.9, a = 1 }
     local label = entry.playerName or entry.saveId
@@ -443,7 +679,14 @@ function PokewalkerMode:pickerPlan()
     if not entry.actionable then
       label = label .. " - " .. tostring(entry.error or "Unavailable")
     elseif entry.active then
-      label = label .. " - companion away"
+      label = label
+        .. " - companion away: "
+        .. tostring(entry.companionSpecies or "companion")
+        .. " ("
+        .. tostring(entry.companionSteps or 0)
+        .. " steps)"
+    else
+      label = label .. " - no companion away"
     end
     children[#children + 1] = MenuSurface.control({
       id = "save:" .. entry.saveId,
@@ -474,6 +717,28 @@ function PokewalkerMode:pickerPlan()
       },
     })
   end
+  local footerY = top + (lastVisible - firstVisible + 1) * rowStep + 4
+  if self._pickerScroll > 0 or lastVisible < #self._entries then
+    children[#children + 1] = MenuSurface.text({
+      layer = "rows",
+      value = "MORE SAVES - USE UP/DOWN",
+      role = "ui",
+      placement = {
+        mode = "box",
+        box = {
+          x = 16,
+          y = footerY,
+          width = self._width - 32,
+          height = 20,
+          alignment = "left",
+          textX = 0,
+          textY = 0,
+        },
+        alignment = "left",
+      },
+    })
+    footerY = footerY + 24
+  end
   if self._error ~= nil then
     children[#children + 1] = MenuSurface.text({
       layer = "rows",
@@ -483,7 +748,7 @@ function PokewalkerMode:pickerPlan()
         mode = "box",
         box = {
           x = 16,
-          y = top + #self._entries * (rowH + 4) + 4,
+          y = footerY,
           width = self._width - 32,
           height = 20,
           alignment = "left",
@@ -494,6 +759,7 @@ function PokewalkerMode:pickerPlan()
       },
     })
   end
+  self._pickerPlanKey = planKey
   self._pickerPlan = MenuSurface.build({ "rows" }, MenuSurface.group({ children = children }), {
     textRoles = { ui = true },
   })
@@ -501,22 +767,24 @@ function PokewalkerMode:pickerPlan()
 end
 
 function PokewalkerMode:_ensurePickerText()
-  if self._pickerText ~= nil or self._pickerPool ~= nil then
+  if self._pickerText ~= nil then
     return
   end
   local runtime = self._assetRuntime
   if runtime == nil or type(runtime.preparationQueue) ~= "table" or type(runtime.decoded) ~= "table" then
     return
   end
-  local okPool, pool = pcall(ImageAssetPool.new, self._cacheFs, {
-    queue = runtime.preparationQueue,
-    decoded = runtime.decoded,
-  })
-  if not okPool then
-    return
+  if self._pickerPool == nil then
+    local okPool, pool = pcall(ImageAssetPool.new, self._cacheFs, {
+      queue = runtime.preparationQueue,
+      decoded = runtime.decoded,
+    })
+    if not okPool then
+      return
+    end
+    self._pickerPool = pool
   end
-  self._pickerPool = pool
-  local okText, text = pcall(FieldTextRenderer.new, { cacheFs = self._cacheFs, imagePool = pool })
+  local okText, text = pcall(FieldTextRenderer.new, { cacheFs = self._cacheFs, imagePool = self._pickerPool })
   if okText then
     self._pickerText = text
   end
@@ -534,7 +802,6 @@ function PokewalkerMode:draw()
   if graphics == nil or type(graphics.rectangle) ~= "function" then
     return
   end
-  self:_ensurePickerText()
   local plan = self:pickerPlan()
   if plan == nil then
     return
@@ -563,75 +830,112 @@ function PokewalkerMode:draw()
   end
 end
 
+-- Semantic input edges shared by keyboard, touch, mouse, and gamepad.
+-- Screen-bound edges apply at the screen's current tick without
+-- advancing time; the App clock in update() owns tick advancement.
+
+function PokewalkerMode:_semanticCancel()
+  if self._closed then
+    return
+  end
+  if self._screen ~= nil then
+    self._screen:applyEvents({ { type = "cancel" } })
+  else
+    self:close()
+  end
+end
+
+---@param direction string
+function PokewalkerMode:_semanticNavigate(direction)
+  if self._closed then
+    return
+  end
+  if self._screen ~= nil then
+    self._screen:applyEvents({ { type = "navigate", direction = direction } })
+    return
+  end
+  if direction ~= "up" and direction ~= "down" then
+    return
+  end
+  if #self._entries > 0 then
+    local index = 1
+    for position, entry in ipairs(self._entries) do
+      if entry.saveId == self._pickerFocus then
+        index = position
+        break
+      end
+    end
+    if direction == "down" then
+      index = math.min(#self._entries, index + 1)
+    else
+      index = math.max(1, index - 1)
+    end
+    self._pickerFocus = self._entries[index].saveId
+    self._error = nil
+  end
+end
+
+function PokewalkerMode:_semanticConfirm()
+  if self._closed then
+    return
+  end
+  if self._screen ~= nil then
+    self._screen:applyEvents({ { type = "confirm" } })
+    return
+  end
+  local target = self._pickerFocus
+  if target ~= nil then
+    for _, entry in ipairs(self._entries) do
+      if entry.saveId == target then
+        if entry.actionable then
+          self:select(entry.saveId)
+        else
+          self._error = entry.error or "That save cannot use the companion"
+        end
+        return
+      end
+    end
+  end
+end
+
 ---@param key string
 function PokewalkerMode:keypressed(key)
   if self._closed then
     return
   end
   if HgssInputBindings.isCancelKey(key) then
-    if self._screen ~= nil then
-      self._screen:updateFixed({ { type = "cancel" } })
-    else
-      self:close()
-    end
-    return
-  end
-  if self._screen ~= nil then
-    if key == "up" or key == "down" or key == "left" or key == "right" then
-      self._screen:updateFixed({ { type = "navigate", direction = key } })
-    elseif HgssInputBindings.isActionKey(key) then
-      self._screen:updateFixed({ { type = "confirm" } })
-    end
-    return
-  end
-  -- Picker keyboard: up/down move the stored picker focus, confirm
-  -- selects the focused actionable entry or explains why not.
-  if key == "up" or key == "down" then
-    if #self._entries > 0 then
-      local index = 1
-      for position, entry in ipairs(self._entries) do
-        if entry.saveId == self._pickerFocus then
-          index = position
-          break
-        end
-      end
-      if key == "down" then
-        index = math.min(#self._entries, index + 1)
-      else
-        index = math.max(1, index - 1)
-      end
-      self._pickerFocus = self._entries[index].saveId
-      self._error = nil
-    end
+    self:_semanticCancel()
+  elseif key == "up" or key == "down" or key == "left" or key == "right" then
+    self:_semanticNavigate(key)
   elseif HgssInputBindings.isActionKey(key) then
-    local target = self._pickerFocus
-    if target ~= nil then
-      for _, entry in ipairs(self._entries) do
-        if entry.saveId == target then
-          if entry.actionable then
-            self:select(entry.saveId)
-          else
-            self._error = entry.error or "That save cannot use the companion"
-          end
-          return
-        end
-      end
-    end
+    self:_semanticConfirm()
   end
 end
 
+-- Gamepad tokens arrive normalized by the App host (a/b/dpad), the same
+-- vocabulary the Main Menu consumes.
+---@param button string
+function PokewalkerMode:gamepadpressed(_, button)
+  if self._closed then
+    return
+  end
+  local directions = { dpup = "up", dpdown = "down", dpleft = "left", dpright = "right" }
+  if button == "b" then
+    self:_semanticCancel()
+  elseif button == "a" then
+    self:_semanticConfirm()
+  elseif directions[button] ~= nil then
+    self:_semanticNavigate(directions[button])
+  end
+end
+
+function PokewalkerMode:gamepadreleased() end
+
+-- Picker pointer selection over the published plan's row rects.
 ---@param x number
 ---@param y number
----@param button number
-function PokewalkerMode:mousepressed(x, y, button)
-  if button ~= 1 then
-    return
-  end
-  if self._screen ~= nil then
-    self._screen:updateFixed({ { type = "pointer_down", pointerId = "mouse:1", x = x, y = y } })
-    return
-  end
-  if self._closed then
+function PokewalkerMode:_pickerPress(x, y)
+  if self._screen ~= nil or self._closed then
     return
   end
   local plan = self:pickerPlan()
@@ -658,24 +962,97 @@ function PokewalkerMode:mousepressed(x, y, button)
   end
 end
 
+---@param kind string
+---@param pointerId string
+---@param x number
+---@param y number
+function PokewalkerMode:_screenPointer(kind, pointerId, x, y)
+  if self._screen == nil or self._closed then
+    return
+  end
+  self._screen:applyEvents({ { type = kind, pointerId = pointerId, x = x, y = y } })
+end
+
+---@param x number
+---@param y number
+---@param button number
+function PokewalkerMode:mousepressed(x, y, button)
+  if button ~= 1 then
+    return
+  end
+  if self._screen ~= nil then
+    self:_screenPointer("pointer_down", "mouse:1", x, y)
+    return
+  end
+  self:_pickerPress(x, y)
+end
+
+---@param x number
+---@param y number
+function PokewalkerMode:mousemoved(x, y)
+  self:_screenPointer("pointer_move", "mouse:1", x, y)
+end
+
 -- The matching release ends the contact the published host plan
 -- captures on press; without it no later press can map.
 ---@param x number
 ---@param y number
 ---@param button number
 function PokewalkerMode:mousereleased(x, y, button)
-  if button ~= 1 or self._screen == nil then
+  if button ~= 1 then
     return
   end
-  self._screen:updateFixed({ { type = "pointer_up", pointerId = "mouse:1", x = x, y = y } })
+  self:_screenPointer("pointer_up", "mouse:1", x, y)
+end
+
+-- Real touch contacts arrive through the App's touch callbacks (the
+-- synthesized mouse events for touches are dropped App-side), under the
+-- same `touch:<id>` pointer identity MainMenuState uses.
+---@param id unknown
+---@param x number
+---@param y number
+function PokewalkerMode:touchpressed(id, x, y)
+  if self._screen ~= nil then
+    self:_screenPointer("pointer_down", "touch:" .. tostring(id), x, y)
+    return
+  end
+  self:_pickerPress(x, y)
+end
+
+---@param id unknown
+---@param x number
+---@param y number
+function PokewalkerMode:touchmoved(id, x, y)
+  self:_screenPointer("pointer_move", "touch:" .. tostring(id), x, y)
+end
+
+---@param id unknown
+---@param x number
+---@param y number
+function PokewalkerMode:touchreleased(id, x, y)
+  self:_screenPointer("pointer_up", "touch:" .. tostring(id), x, y)
+end
+
+---@param focused boolean
+function PokewalkerMode:focus(focused)
+  if not focused and self._screen ~= nil and type(self._screen.cancelPointerCapture) == "function" then
+    self._screen:cancelPointerCapture()
+  end
 end
 
 ---@param width number
 ---@param height number
 function PokewalkerMode:resize(width, height)
   self._width, self._height = width, height
-  if self._screen ~= nil and type(self._screen.resize) == "function" then
-    self._screen:resize(width, height)
+  self._pickerPlan = nil
+  self._pickerPlanKey = nil
+  if self._screen ~= nil then
+    if type(self._screen.cancelPointerCapture) == "function" then
+      self._screen:cancelPointerCapture()
+    end
+    if type(self._screen.resize) == "function" then
+      self._screen:resize(width, height)
+    end
   end
 end
 
