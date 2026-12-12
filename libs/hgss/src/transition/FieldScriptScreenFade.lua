@@ -140,6 +140,19 @@ function FieldScriptScreenFade:clearIfCurrent(lease)
   return true
 end
 
+-- The generation lease of the active or retained fade, or nil while
+-- idle. A caller that must later release a cover an earlier script
+-- step started (because its own continuation may never run) borrows
+-- this lease and releases it through clearIfCurrent, which refuses
+-- once a newer fade owns the generation.
+---@return integer? lease
+function FieldScriptScreenFade:currentLease()
+  if self._screenScope == nil then
+    return nil
+  end
+  return self._generation
+end
+
 -- True while idle: nothing has started, or the started fade fully completed.
 -- `WaitFade` normally follows a `FadeScreen`, so the idle state before any
 -- fade must not itself block a script.

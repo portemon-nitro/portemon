@@ -78,6 +78,7 @@ end
 ---@field fadeDone fun(self: FieldScriptScreenService): boolean
 ---@field isOpaque fun(self: FieldScriptScreenService): boolean
 ---@field clearIfCurrent fun(self: FieldScriptScreenService, lease: integer): boolean
+---@field currentLease fun(self: FieldScriptScreenService): integer?
 
 ---@param fade FieldScriptScreenFade the field script screen-fade owner
 ---@param companion PokegearScriptHost? the script-owned companion host
@@ -122,7 +123,18 @@ local function companionScreen(fade, companion, calls)
   local function clearIfCurrent(_, lease)
     return fade:clearIfCurrent(lease)
   end
-  return { startFade = startFade, fadeDone = fadeDone, isOpaque = isOpaque, clearIfCurrent = clearIfCurrent }
+  ---@param _ FieldScriptScreenService
+  ---@return integer? lease the retained fade generation when one exists
+  local function currentLease(_)
+    return fade:currentLease()
+  end
+  return {
+    startFade = startFade,
+    fadeDone = fadeDone,
+    isOpaque = isOpaque,
+    clearIfCurrent = clearIfCurrent,
+    currentLease = currentLease,
+  }
 end
 
 -- The generated dex height of one species in decimetres, the value

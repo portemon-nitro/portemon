@@ -46,8 +46,13 @@ local function validateBundle(bundle)
       {}
     )
   end
-  if bundle.manifest.schema ~= VoltorbFlipCache.SCHEMA then
-    Errors.raise(VoltorbFlipCacheWriter.ERROR.BUNDLE_INVALID, "voltorb flip manifest carries the wrong schema", {})
+  local complete, reason = VoltorbFlipCache.validateManifest(bundle.manifest)
+  if not complete then
+    Errors.raise(
+      VoltorbFlipCacheWriter.ERROR.BUNDLE_INVALID,
+      "voltorb flip manifest is incomplete: " .. tostring(reason),
+      {}
+    )
   end
   local references = VoltorbFlipCache.paths(bundle.manifest)
   local referenced = {}
@@ -89,8 +94,13 @@ local function stageBundle(stage, bundle)
   stage:writeLua(VoltorbFlipCache.provenancePath(), bundle.provenance)
 
   local manifest = stage:loadLua(VoltorbFlipCache.manifestPath())
-  if type(manifest) ~= "table" or manifest.schema ~= VoltorbFlipCache.SCHEMA then
-    Errors.raise(VoltorbFlipCacheWriter.ERROR.READBACK_FAILED, "voltorb flip manifest readback is invalid", {})
+  local complete, reason = VoltorbFlipCache.validateManifest(manifest)
+  if not complete then
+    Errors.raise(
+      VoltorbFlipCacheWriter.ERROR.READBACK_FAILED,
+      "voltorb flip manifest readback is incomplete: " .. tostring(reason),
+      {}
+    )
   end
   local provenance = stage:loadLua(VoltorbFlipCache.provenancePath())
   if type(provenance) ~= "table" or provenance.cacheFormat ~= VoltorbFlipCache.FORMAT then

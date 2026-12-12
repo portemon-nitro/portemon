@@ -34,13 +34,94 @@ local BOARDS = {
   [70] = { 1, 3, 0, 0, 3, 3, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 3, 3, 3, 3, 0, 0, 1, 1 },
 }
 
+-- {voltorbs, twos, threes} per board id, transcribed from sBoardConfigs.
+local CONFIGS = {
+  { 6, 3, 1 },
+  { 6, 0, 3 },
+  { 6, 5, 0 },
+  { 6, 2, 2 },
+  { 6, 4, 1 },
+  { 6, 3, 1 },
+  { 6, 0, 3 },
+  { 6, 5, 0 },
+  { 6, 2, 2 },
+  { 6, 4, 1 },
+  { 7, 1, 3 },
+  { 7, 6, 0 },
+  { 7, 3, 2 },
+  { 7, 0, 4 },
+  { 7, 5, 1 },
+  { 7, 1, 3 },
+  { 7, 6, 0 },
+  { 7, 3, 2 },
+  { 7, 0, 4 },
+  { 7, 5, 1 },
+  { 8, 2, 3 },
+  { 8, 7, 0 },
+  { 8, 4, 2 },
+  { 8, 1, 4 },
+  { 8, 6, 1 },
+  { 8, 2, 3 },
+  { 8, 7, 0 },
+  { 8, 4, 2 },
+  { 8, 1, 4 },
+  { 8, 6, 1 },
+  { 8, 3, 3 },
+  { 8, 0, 5 },
+  { 10, 8, 0 },
+  { 10, 5, 2 },
+  { 10, 2, 4 },
+  { 8, 3, 3 },
+  { 8, 0, 5 },
+  { 10, 8, 0 },
+  { 10, 5, 2 },
+  { 10, 2, 4 },
+  { 10, 7, 1 },
+  { 10, 4, 3 },
+  { 10, 1, 5 },
+  { 10, 9, 0 },
+  { 10, 6, 2 },
+  { 10, 7, 1 },
+  { 10, 4, 3 },
+  { 10, 1, 5 },
+  { 10, 9, 0 },
+  { 10, 6, 2 },
+  { 10, 3, 4 },
+  { 10, 0, 6 },
+  { 10, 8, 1 },
+  { 10, 5, 3 },
+  { 10, 2, 5 },
+  { 10, 3, 4 },
+  { 10, 0, 6 },
+  { 10, 8, 1 },
+  { 10, 5, 3 },
+  { 10, 2, 5 },
+  { 10, 7, 2 },
+  { 10, 4, 4 },
+  { 13, 1, 6 },
+  { 13, 9, 1 },
+  { 10, 6, 3 },
+  { 10, 7, 2 },
+  { 10, 4, 4 },
+  { 13, 1, 6 },
+  { 13, 9, 1 },
+  { 10, 6, 3 },
+  { 10, 0, 7 },
+  { 10, 8, 2 },
+  { 10, 5, 4 },
+  { 10, 2, 6 },
+  { 10, 7, 3 },
+  { 10, 0, 7 },
+  { 10, 8, 2 },
+  { 10, 5, 4 },
+  { 10, 2, 6 },
+  { 10, 7, 3 },
+}
+
 local MT_BOARD = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 1, 2, 1, 1, 2, 0, 1, 1, 1, 0, 3, 0, 1, 0, 0 }
 
 local function newSession(draw)
-  Assert.isTrue(
-    VoltorbFlip ~= nil,
-    "a Voltorb Flip session model exists to construct with an injected source draw"
-  )
+  Assert.isTrue(VoltorbFlip ~= nil, "a Voltorb Flip session model exists to construct with an injected source draw")
   return VoltorbFlip.new(draw)
 end
 
@@ -370,9 +451,11 @@ end
 
 local function playWin(session, roundId, board)
   local payout = 0
-  for _, cardId in ipairs(positionsWhere(board, function(value)
-    return value ~= 0 and value ~= 1
-  end)) do
+  for _, cardId in
+    ipairs(positionsWhere(board, function(value)
+      return value ~= 0 and value ~= 1
+    end))
+  do
     flipExpect(session, roundId, cardId, board)
     local value = board[cardId + 1]
     if payout == 0 then
@@ -760,9 +843,11 @@ local function playJourneyRound(session, stream, plan)
   else
     local payout = 0
     local flipped = 0
-    for _, cardId in ipairs(positionsWhere(board, function(value)
-      return value ~= 0
-    end)) do
+    for _, cardId in
+      ipairs(positionsWhere(board, function(value)
+        return value ~= 0
+      end))
+    do
       if flipped >= plan.safe then
         break
       end
@@ -836,6 +921,118 @@ function T.level_progression_covers_every_difficulty_branch()
   expectRefused(function()
     return session:newRound()
   end, "a closed session starts no further rounds")
+end
+
+-- Every board id at every level generates its configured card counts,
+-- and the selection boundaries (0/9/10/99) pick the first, first,
+-- second, and last boards of each level. Counts are the contract for
+-- boards without a fixed face fixture, with hints cross-checked
+-- against the revealed faces.
+function T.every_board_id_generates_its_configured_counts()
+  local function sessionAtLevel(level)
+    local stream = placementStream()
+    local session = newSession(drawOf(stream))
+    if level == 8 then
+      -- Level 8 is reached by the sustained branch: five non-lost
+      -- rounds of eight safe reveals from a level-5 board.
+      for climb = 1, 4 do
+        playJourneyRound(session, stream, { level = climb, boardId = (climb - 1) * 10, action = "win", selection = 0 })
+      end
+      for _ = 1, 5 do
+        playJourneyRound(session, stream, { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 })
+      end
+      return session, stream
+    end
+    for climb = 1, level - 1 do
+      playJourneyRound(session, stream, { level = climb, boardId = (climb - 1) * 10, action = "win", selection = 0 })
+    end
+    return session, stream
+  end
+  local function generateAndCount(session, stream, selection, level)
+    local roundId, view = startRound(session, stream, selection)
+    Assert.equal(view.level, level, "the round opens at level " .. level)
+    expectOk(function()
+      return session:quit(roundId, true)
+    end, "quitting the generated round settles its board")
+    local revealed = session:revealView(roundId)
+    Assert.isTrue(type(revealed) == "table", "the finished round reveals its faces")
+    local faces, counts = {}, { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
+    for cardId = 0, 24 do
+      local face = revealed.cards[cardId + 1].face
+      Assert.isTrue(type(face) == "number", "the reveal exposes every face")
+      faces[cardId + 1] = face
+      counts[face] = counts[face] + 1
+    end
+    assertHints(view, faces)
+    return counts
+  end
+
+  for level = 1, 8 do
+    local boundaryCases = {
+      { selection = 0, boardId = (level - 1) * 10 },
+      { selection = 9, boardId = (level - 1) * 10 },
+      { selection = 10, boardId = (level - 1) * 10 + 1 },
+      { selection = 99, boardId = level * 10 - 1 },
+    }
+    for _, case in ipairs(boundaryCases) do
+      local session, stream = sessionAtLevel(level)
+      local counts = generateAndCount(session, stream, case.selection, level)
+      local config = CONFIGS[case.boardId + 1]
+      Assert.equal(counts[0], config[1], "board " .. case.boardId .. " places its Voltorbs")
+      Assert.equal(counts[2], config[2], "board " .. case.boardId .. " places its twos")
+      Assert.equal(counts[3], config[3], "board " .. case.boardId .. " places its threes")
+    end
+    for position = 0, 9 do
+      local boardId = (level - 1) * 10 + position
+      local session, stream = sessionAtLevel(level)
+      local counts = generateAndCount(session, stream, position * 10 + 5, level)
+      local config = CONFIGS[boardId + 1]
+      Assert.equal(counts[0], config[1], "board " .. boardId .. " places its Voltorbs")
+      Assert.equal(counts[2], config[2], "board " .. boardId .. " places its twos")
+      Assert.equal(counts[3], config[3], "board " .. boardId .. " places its threes")
+      Assert.equal(
+        counts[1],
+        25 - config[1] - config[2] - config[3],
+        "board " .. boardId .. " fills the rest with ones"
+      )
+    end
+  end
+end
+
+-- The traced generation draws in source order: the selection first,
+-- then Voltorb placement, then two placement, then three placement,
+-- per generation attempt.
+function T.traced_generation_draws_in_source_label_order()
+  local labels = {}
+  local rng = PokegearRandom.new(987654321)
+  local session = newSession(function(label)
+    labels[#labels + 1] = label
+    return rng:mt(label)
+  end)
+  local _ = roundParts(session:newRound())
+  Assert.equal(labels[1], "voltorb_flip.board_selection", "selection draws first")
+  local stageOf = {
+    ["voltorb_flip.place_voltorb"] = 1,
+    ["voltorb_flip.place_two"] = 2,
+    ["voltorb_flip.place_three"] = 3,
+  }
+  local stage = 1
+  local counts = {}
+  for index = 2, #labels do
+    local label = labels[index]
+    counts[label] = (counts[label] or 0) + 1
+    local labelStage = assert(stageOf[label], "placement draws carry a placement label")
+    if labelStage < stage then
+      -- A new generation restarts at the Voltorb placement.
+      Assert.equal(labelStage, 1, "placement draws stay in Voltorb/two/three order within a generation")
+      stage = 1
+    else
+      stage = labelStage
+    end
+  end
+  Assert.isTrue((counts["voltorb_flip.place_voltorb"] or 0) >= 6, "the trace places Voltorbs")
+  Assert.isTrue((counts["voltorb_flip.place_two"] or 0) >= 3, "the trace places twos")
+  Assert.isTrue((counts["voltorb_flip.place_three"] or 0) >= 1, "the trace places threes")
 end
 
 local function wonBoard0Session()

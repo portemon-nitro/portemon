@@ -515,10 +515,9 @@ local RUNNERS = {
 -- collide here, before any source is read; bindings whose frame
 -- count only the source determines keep the signature check here and
 -- the final concrete collision at write time.
----@param executor LegacyUiAssets
 ---@param descriptors table<string, unknown>[]
 ---@return table<string, unknown>[] normalized admitted descriptors
-local function admitDescriptors(executor, descriptors)
+function LegacyUiAssets:_admitDescriptors(descriptors)
   assert(type(descriptors) == "table", "legacy execution requires a descriptor list")
   local count = 0
   for key in pairs(descriptors) do
@@ -530,11 +529,11 @@ local function admitDescriptors(executor, descriptors)
   local admitted, seenNames, seenPaths, seenBindings = {}, {}, {}, {}
   local function claimPath(descriptor, path)
     if seenPaths[path] ~= nil then
-      fail(executor, "declared output paths collide", { role = descriptor.name, path = path })
+      fail(self, "declared output paths collide", { role = descriptor.name, path = path })
     end
     seenPaths[path] = descriptor.name
-    if executor:hasAsset(path) then
-      fail(executor, "output path is already present in the job bundle", { role = descriptor.name, path = path })
+    if self._assets[path] ~= nil then
+      fail(self, "output path is already present in the job bundle", { role = descriptor.name, path = path })
     end
   end
   for index, descriptor in ipairs(descriptors) do
@@ -542,7 +541,7 @@ local function admitDescriptors(executor, descriptors)
     admitted[index] = valid
     local name = valid.name --[[@as string]]
     if seenNames[name] ~= nil then
-      fail(executor, "duplicate family name in one declaration list", { role = name })
+      fail(self, "duplicate family name in one declaration list", { role = name })
     end
     seenNames[name] = true
     local outputs = valid.outputs --[[@as table<string, unknown>]]
@@ -558,7 +557,7 @@ local function admitDescriptors(executor, descriptors)
       local minDigits = frames.minDigits --[[@as integer]]
       local bindingKey = directory .. "\n" .. prefix .. "\n" .. suffix .. "\n" .. minDigits
       if seenBindings[bindingKey] ~= nil then
-        fail(executor, "declared frame bindings collide", { role = name })
+        fail(self, "declared frame bindings collide", { role = name })
       end
       seenBindings[bindingKey] = name
       local parameters = valid.parameters --[[@as table<string, unknown>]]
@@ -595,15 +594,6 @@ function LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
   }, LegacyUiAssets)
 end
 
--- Reports whether the caller's job bundle already carries an output
--- at the path, so admission can reject declared collisions before any
--- source is read.
----@param path string output path in the job bundle
----@return boolean present
-function LegacyUiAssets:hasAsset(path)
-  return self._assets[path] ~= nil
-end
-
 -- Borrows one already-decoded source record from the enclosing compiler so
 -- the witness path keeps its current read and provenance order exactly.
 -- Transitional only: permanent recipes and new screens use the default
@@ -623,7 +613,7 @@ end
 ---@param descriptors table<string, unknown>[] dense frozen declaration list
 ---@return table<string, unknown> compact results keyed by family name
 function LegacyUiAssets:run(descriptors)
-  local admitted = admitDescriptors(self, descriptors)
+  local admitted = self:_admitDescriptors(descriptors)
   local results = {}
   for _, descriptor in ipairs(admitted) do
     local runner = RUNNERS[descriptor.operation]

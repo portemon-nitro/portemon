@@ -644,9 +644,9 @@ end
 ---@return integer repeat delay
 ---@return integer repeat interval
 ---@return boolean heldDirections
-local function normalizeUiProfile(profile)
+local function normalizeUiProfile(profile, defaultDelay, defaultInterval)
   if profile == nil then
-    return nil, {}, FieldInput.UI_REPEAT_DELAY_TICKS, FieldInput.UI_REPEAT_INTERVAL_TICKS, false
+    return nil, {}, defaultDelay, defaultInterval, false
   end
   assert(type(profile) == "table", "UI input profiles arrive as records")
   local buttons = {}
@@ -657,8 +657,8 @@ local function normalizeUiProfile(profile)
       buttons[button] = true
     end
   end
-  local delay = profile.repeatDelay or FieldInput.UI_REPEAT_DELAY_TICKS
-  local interval = profile.repeatInterval or FieldInput.UI_REPEAT_INTERVAL_TICKS
+  local delay = profile.repeatDelay or defaultDelay
+  local interval = profile.repeatInterval or defaultInterval
   requirePositiveInteger(delay, "UI repeat delay")
   requirePositiveInteger(interval, "UI repeat interval")
   local held = profile.heldDirections == true
@@ -714,7 +714,8 @@ end
 function FieldInput:uiSnapshot(tick, profile)
   requireNonNegativeInteger(tick, "UI tick")
   local events = {}
-  local signature, requested, repeatDelay, repeatInterval, heldDirections = normalizeUiProfile(profile)
+  local signature, requested, repeatDelay, repeatInterval, heldDirections =
+    normalizeUiProfile(profile, self.uiRepeatDelay, self.uiRepeatInterval)
   if signature ~= self.uiExtraSignature then
     -- An effective profile change resets admitted extra-button repeat
     -- state: shoulder repetition needs a fresh press actually delivered
@@ -767,6 +768,8 @@ function FieldInput:uiSnapshot(tick, profile)
           left = self.uiDirections.left ~= nil,
           right = self.uiDirections.right ~= nil,
         },
+        confirm = self.actionDown == true,
+        cancel = self.cancelDown == true,
       }
     end
   end
@@ -794,8 +797,8 @@ function FieldInput:uiSnapshot(tick, profile)
     elseif self.uiRepeatStartedAt == nil then
       self.uiRepeatStartedAt = tick
     elseif
-      tick - self.uiRepeatStartedAt >= self.uiRepeatDelay
-      and (self.uiRepeatLastAt == nil or tick - self.uiRepeatLastAt >= self.uiRepeatInterval)
+      tick - self.uiRepeatStartedAt >= repeatDelay
+      and (self.uiRepeatLastAt == nil or tick - self.uiRepeatLastAt >= repeatInterval)
     then
       -- Held-direction repeats carry their repeat edge so modal inputs
       -- with fresh-press-only shortcuts (the PC title arrows) can ignore

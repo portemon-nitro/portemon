@@ -75,6 +75,9 @@ local function releaseOwned(lease, field)
     return nil
   end
   lease[field] = nil
+  if type(owned.release) ~= "function" then
+    return nil
+  end
   local ok, err = pcall(function()
     owned:release()
   end)
@@ -255,17 +258,11 @@ local function prepareLease(owner, lease)
     return failCleanup(owner, lease, "card game prompt failed: " .. tostring(prompt))
   end
   lease._prompt = prompt
-  local function drawPair(_, graphics, view, plan)
-    VoltorbFlipInterface.paint(graphics, { manifest = manifest, images = images, prompt = prompt }, view, plan)
-  end
-  local function releaseRenderer()
-    return nil
-  end
-  local renderer = {
-    drawPair = drawPair,
-    release = releaseRenderer,
-  }
-  lease._renderer = renderer
+  -- The renderer paints through the one committed bundle itself: the
+  -- closure captures the bundle table built below and hands it to the
+  -- painter unchanged, so the mandatory font, window, and prompt
+  -- collaborators prepared here can never be dropped between lease
+  -- and paint.
   local committed = {
     manifest = manifest,
     images = images,
@@ -274,8 +271,12 @@ local function prepareLease(owner, lease)
     text4 = owner._text4,
     window = owner._window,
     prompt = prompt,
-    renderer = renderer,
   }
+  local function drawPair(_, graphics, view, plan)
+    VoltorbFlipInterface.paint(graphics, committed, view, plan)
+  end
+  committed.renderer = { drawPair = drawPair }
+  lease._renderer = committed.renderer
   local retire = scope:adopt(candidate)
   lease._committed = committed
   local retirementFailure = retire()

@@ -56,22 +56,54 @@ end
 
 ---@return table lifecycle, table record
 local function fakeLifecycle()
-  local record = { leaves = 0, restores = 0 }
+  local record = { leaves = 0, restores = 0, present = true }
   local lifecycle = {}
   function lifecycle:leave()
     record.leaves = record.leaves + 1
+    record.present = false
   end
   function lifecycle:restore()
     record.restores = record.restores + 1
+    record.present = true
+  end
+  function lifecycle:isPresent()
+    return record.present
   end
   return lifecycle, record
 end
 
+---@param opaque boolean
+---@return table screen, table record
+local function fakeScreen(opaque)
+  local record = { lease = 7, cleared = {} }
+  local screen = {}
+  function screen:isOpaque()
+    return opaque and record.lease ~= nil
+  end
+  function screen:currentLease()
+    return record.lease
+  end
+  function screen:clearIfCurrent(lease)
+    record.cleared[#record.cleared + 1] = lease
+    if lease == record.lease then
+      record.lease = nil
+      return true
+    end
+    return false
+  end
+  return screen, record
+end
+
 ---@param host table
 ---@param lifecycle table
+---@param screen table?
 ---@return table ctx
-local function context(host, lifecycle)
-  return { services = { voltorbFlip = host, overworld = lifecycle }, instance = {}, input = {} }
+local function context(host, lifecycle, screen)
+  return {
+    services = { voltorbFlip = host, overworld = lifecycle, screen = screen },
+    instance = {},
+    input = {},
+  }
 end
 
 function T.tests.create_validates_bytes_and_opens_once()
@@ -163,6 +195,75 @@ function T.tests.cancel_releases_child_and_restores()
   Assert.equal(lifeRecord.restores, 1, "cancellation restores the field the task left")
   Task.cancel(state, "owner cancellation", ctx)
   Assert.equal(hostRecord.cancels, 1, "a repeated cancellation stays released")
+end
+
+-- Abnormal termination releases the borrowed opening cover exactly
+-- once: step failure, explicit cancellation, and cancellation in
+-- the completed-but-unconsumed interval all leave a visible field.
+function T.tests.failure_and_cancellation_clear_the_borrowed_cover()
+  local host, hostRecord = fakeHost()
+  local lifecycle, lifeRecord = fakeLifecycle()
+  local screen, screenRecord = fakeScreen(true)
+  local ctx = context(host, lifecycle, screen)
+  local state = Task.create({ machine = 0, city = 0 }, ctx)
+  Assert.equal(state.fadeLease, 7, "creation borrows the opaque opening cover lease")
+  hostRecord.failStep = true
+  local ok = pcall(Task.poll, state, ctx)
+  Assert.isFalse(ok, "the step failure still propagates")
+  Assert.deepEqual(screenRecord.cleared, { 7 }, "the failure clears exactly the borrowed cover")
+  Assert.equal(lifeRecord.restores, 1, "the failure restores the field once")
+
+  local cancelHost = fakeHost()
+  local cancelLife, cancelLifeRecord = fakeLifecycle()
+  local cancelScreen, cancelScreenRecord = fakeScreen(true)
+  local cancelCtx = context(cancelHost, cancelLife, cancelScreen)
+  local cancelState = Task.create({ machine = 0, city = 0 }, cancelCtx)
+  Task.cancel(cancelState, "owner cancellation", cancelCtx)
+  Assert.deepEqual(cancelScreenRecord.cleared, { 7 }, "cancellation clears the borrowed cover")
+  Assert.equal(cancelLifeRecord.restores, 1, "cancellation restores the field once")
+  Task.cancel(cancelState, "owner cancellation", cancelCtx)
+  Assert.deepEqual(cancelScreenRecord.cleared, { 7 }, "a repeated cancellation clears nothing again")
+
+  -- Completion leaves restoration to the script, but cancellation
+  -- landing before the scheduler resumes that script owns it now.
+  local gapHost, gapHostRecord = fakeHost()
+  local gapLife, gapLifeRecord = fakeLifecycle()
+  local gapScreen, gapScreenRecord = fakeScreen(true)
+  local gapCtx = context(gapHost, gapLife, gapScreen)
+  local gapState = Task.create({ machine = 0, city = 0 }, gapCtx)
+  gapHostRecord.result = { kind = "closed" }
+  local done = Task.poll(gapState, gapCtx)
+  Assert.isTrue(done.complete, "the closed child completes the task")
+  Assert.equal(gapLifeRecord.restores, 0, "normal completion still leaves the restore to the script")
+  Assert.deepEqual(gapScreenRecord.cleared, {}, "normal completion clears no cover")
+  Task.cancel(gapState, "owner cancellation", gapCtx)
+  Assert.equal(gapLifeRecord.restores, 1, "gap cancellation restores the field the script never reached")
+  Assert.deepEqual(gapScreenRecord.cleared, { 7 }, "gap cancellation clears the borrowed cover")
+
+  -- A newer fade owns the generation once the script's own fade-in
+  -- starts: a late cancellation must not clear the unrelated cover.
+  local staleHost, staleHostRecord = fakeHost()
+  local staleLife, staleLifeRecord = fakeLifecycle()
+  local staleScreen, staleScreenRecord = fakeScreen(true)
+  local staleCtx = context(staleHost, staleLife, staleScreen)
+  local staleState = Task.create({ machine = 0, city = 0 }, staleCtx)
+  staleHostRecord.result = { kind = "closed" }
+  Task.poll(staleState, staleCtx)
+  staleLifeRecord.present = true
+  staleScreenRecord.lease = 8
+  Task.cancel(staleState, "owner cancellation", staleCtx)
+  Assert.equal(staleScreenRecord.lease, 8, "a stale lease never clears a newer fade")
+  Assert.equal(staleLifeRecord.restores, 0, "an already-present world is not restored again")
+
+  -- Without an opaque opening cover there is nothing to borrow.
+  local plainHost = fakeHost()
+  local plainLife = fakeLifecycle()
+  local plainScreen, plainScreenRecord = fakeScreen(false)
+  local plainCtx = context(plainHost, plainLife, plainScreen)
+  local plainState = Task.create({ machine = 0, city = 0 }, plainCtx)
+  Assert.isNil(plainState.fadeLease, "a non-opaque cover is never borrowed")
+  Task.cancel(plainState, "owner cancellation", plainCtx)
+  Assert.deepEqual(plainScreenRecord.cleared, {}, "nothing borrowed means nothing cleared")
 end
 
 function T.tests.open_failure_restores_and_propagates()

@@ -33,7 +33,14 @@ local function cursorFamily(bank, sequenceId)
 end
 
 local SUB_ANIMATION_FAMILY = "voltorbFlip.animation.sub.0"
-local PALETTE_FAMILY = "voltorbFlip.palette"
+local PALETTE_FAMILIES = {
+  main = "voltorbFlip.palette.main",
+  subLabel = "voltorbFlip.palette.subLabel",
+  title = "voltorbFlip.palette.title",
+  boardLabel = "voltorbFlip.palette.boardLabel",
+  listNormal = "voltorbFlip.palette.listNormal",
+  listSelected = "voltorbFlip.palette.listSelected",
+}
 local MESSAGES_FAMILY = "voltorbFlip.messages"
 
 local function isInteger(value)
@@ -71,7 +78,9 @@ function VoltorbFlipUiAssets.declare(versionId)
       character = member(charMember),
       palette = member(paletteMember),
       screen = member(members[screen.screen]),
-    }, { transparentZero = true, backdrop = false }, directory .. "/screen-" .. screen.role .. ".g4im")
+      -- Screens are the base BG layer: index-0 pixels show the
+      -- hardware backdrop color, never a hole.
+    }, { transparentZero = true, backdrop = true }, directory .. "/screen-" .. screen.role .. ".g4im")
   end
 
   local function declareAnimation(family, paletteMember, charMember, cellsMember, animationMember, parameters, prefix)
@@ -138,16 +147,18 @@ function VoltorbFlipUiAssets.declare(versionId)
     "sub-0-"
   )
 
-  local ink = VoltorbFlipSources.textInk
-  descriptors[#descriptors + 1] = UiAssets.palette(PALETTE_FAMILY, {
-    palette = member(members.mainPalette),
-  }, {
-    entries = {
-      { bank = 0, index = ink.foreground },
-      { bank = 0, index = ink.shadow },
-      { bank = 0, index = ink.background },
-    },
-  })
+  for role, family in pairs(PALETTE_FAMILIES) do
+    local ink = VoltorbFlipSources.textInk[role]
+    descriptors[#descriptors + 1] = UiAssets.palette(family, {
+      palette = UiAssets.member(versionId, ink.archive, ink.member),
+    }, {
+      entries = {
+        { bank = 0, index = ink.foreground },
+        { bank = 0, index = ink.shadow },
+        { bank = 0, index = ink.background },
+      },
+    })
+  end
 
   local messageIds = {}
   for messageId = VoltorbFlipSources.messages.firstId, VoltorbFlipSources.messages.lastId do
@@ -246,40 +257,40 @@ function VoltorbFlipUiAssets.assemble(results)
   local sub = {}
   sub[animations.subSequenceId] = sequenceRecord(requireResult(results, SUB_ANIMATION_FAMILY), SUB_ANIMATION_FAMILY)
 
-  local paletteResult = requireResult(results, PALETTE_FAMILY)
-  local ink = VoltorbFlipSources.textInk
-  local expectedEntries = {
-    { bank = 0, index = ink.foreground },
-    { bank = 0, index = ink.shadow },
-    { bank = 0, index = ink.background },
-  }
-  assert(
-    type(paletteResult.entries) == "table" and #paletteResult.entries == #expectedEntries,
-    PALETTE_FAMILY .. " projection entries do not match its declaration"
-  )
-  local colors = {}
-  for position, expected in ipairs(expectedEntries) do
-    local entry = paletteResult.entries[position]
-    assert(type(entry) == "table", PALETTE_FAMILY .. " projection entry is malformed")
+  local palette = {}
+  for role, family in pairs(PALETTE_FAMILIES) do
+    local paletteResult = requireResult(results, family)
+    local ink = VoltorbFlipSources.textInk[role]
+    local expectedEntries = {
+      { bank = 0, index = ink.foreground },
+      { bank = 0, index = ink.shadow },
+      { bank = 0, index = ink.background },
+    }
     assert(
-      entry.bank == expected.bank and entry.index == expected.index,
-      PALETTE_FAMILY .. " projection entry order changed"
+      type(paletteResult.entries) == "table" and #paletteResult.entries == #expectedEntries,
+      family .. " projection entries do not match its declaration"
     )
-    assert(
-      isInteger(entry.r)
-        and entry.r >= 0
-        and entry.r <= 255
-        and isInteger(entry.g)
-        and entry.g >= 0
-        and entry.g <= 255
-        and isInteger(entry.b)
-        and entry.b >= 0
-        and entry.b <= 255,
-      PALETTE_FAMILY .. " projection entry bytes are invalid"
-    )
-    colors[position] = { r = entry.r, g = entry.g, b = entry.b }
+    local colors = {}
+    for position, expected in ipairs(expectedEntries) do
+      local entry = paletteResult.entries[position]
+      assert(type(entry) == "table", family .. " projection entry is malformed")
+      assert(entry.bank == expected.bank and entry.index == expected.index, family .. " projection entry order changed")
+      assert(
+        isInteger(entry.r)
+          and entry.r >= 0
+          and entry.r <= 255
+          and isInteger(entry.g)
+          and entry.g >= 0
+          and entry.g <= 255
+          and isInteger(entry.b)
+          and entry.b >= 0
+          and entry.b <= 255,
+        family .. " projection entry bytes are invalid"
+      )
+      colors[position] = { r = entry.r, g = entry.g, b = entry.b }
+    end
+    palette[role] = { foreground = colors[1], shadow = colors[2], background = colors[3] }
   end
-  local palette = { foreground = colors[1], shadow = colors[2], background = colors[3] }
 
   local messagesResult = requireResult(results, MESSAGES_FAMILY)
   assert(

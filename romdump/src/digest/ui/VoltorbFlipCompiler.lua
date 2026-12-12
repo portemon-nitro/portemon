@@ -75,7 +75,11 @@ end
 -- Rasterizes one explicit tile block (row-major tile indices over the
 -- given column count) in palette bank zero, the bank every fragment
 -- role is drawn from. The rendered size is part of the role contract.
-local function fragmentImage(charData, paletteData, tiles, columns, label, assets, path)
+-- Same-layer fragments (cards write into the board BG itself, coin
+-- digits into the coins BG) rasterize over the hardware backdrop so
+-- tile-transparent pixels show palette color 0 exactly as the engine
+-- displays them; upper-layer fragments stay transparent.
+local function fragmentImage(charData, paletteData, tiles, columns, label, assets, path, backdrop)
   local rows = #tiles / columns
   assert(rows % 1 == 0, label .. " tile block is rectangular")
   local entries = {}
@@ -86,7 +90,7 @@ local function fragmentImage(charData, paletteData, tiles, columns, label, asset
     width = columns * 8,
     height = rows * 8,
     entries = entries,
-  }, { role = label })
+  }, { role = label }, { backdrop = backdrop == true })
   if assets[path] ~= nil then
     sourceError("fragment output collides with an earlier asset", { role = label, path = path })
   end
@@ -235,6 +239,44 @@ local function _compilePresentation(romFs, versionId)
   local subCells = decodeMember("decodeCell", members.subCells, "sub-cells")
   local subAnimation = decodeMember("decodeAnimation", members.subAnimation, "sub-animation")
 
+  -- The overlay's font palettes (LoadFontPal0/1 and graphic_font
+  -- member 9) decode from the font archive for the text ink roles.
+  local fontArchive, fontErr = romFs:openNarc("NARC_graphic_font")
+  if not fontArchive then
+    sourceError("font archive is unavailable", { cause = fontErr and fontErr.code })
+  end
+  local fontPalettes = {}
+  for _, memberId in ipairs({ 7, 8, 9 }) do
+    fontPalettes[memberId] = decode(
+      "decodePalette",
+      readMember(fontArchive, memberId, "font-palette-" .. memberId, "NARC_graphic_font", dependencies),
+      "font-palette-" .. memberId
+    )
+  end
+
+  -- The shared touchscreen list-menu strip (sbox_gra, resolved
+  -- through the archive catalog like every other source archive):
+  -- its first palette bank carries the list ink roles and its
+  -- character tiles carry the frame borders the list menu draws
+  -- around its rows.
+  local listSource = VoltorbFlipSources.listMenu
+  local listArchive, listErr = romFs:openNarc(listSource.archive)
+  if listArchive == nil then
+    sourceError("list-menu archive is unavailable", { cause = listErr and listErr.code })
+  end
+  listArchive = assert(listArchive, "list-menu archive is unavailable")
+  local listChar = decode(
+    "decodeChar",
+    readMember(listArchive, listSource.charMember, "list-menu-char", "sbox_gra", dependencies),
+    "list-menu-char"
+  )
+  local listPalette = decode(
+    "decodePalette",
+    readMember(listArchive, listSource.paletteMember, "list-menu-palette", "sbox_gra", dependencies),
+    "list-menu-palette"
+  )
+  fontPalettes[listSource.paletteMember] = listPalette
+
   local messageAlias = VoltorbFlipSources.messages.archive.alias
   local messageArchive, messageErr = romFs:openNarc(messageAlias)
   if not messageArchive then
@@ -332,7 +374,16 @@ local function _compilePresentation(romFs, versionId)
   bindRecord("voltorbFlip.animation.sub.0", "palette", "palette", subObjPalette, alias, members.subObjPalette)
   bindRecord("voltorbFlip.animation.sub.0", "cells", "cells", subCells, alias, members.subCells)
   bindRecord("voltorbFlip.animation.sub.0", "animation", "animation", subAnimation, alias, members.subAnimation)
-  bindRecord("voltorbFlip.palette", "palette", "palette", mainPalette, alias, members.mainPalette)
+  for role, ink in pairs(VoltorbFlipSources.textInk) do
+    bindRecord(
+      "voltorbFlip.palette." .. role,
+      "palette",
+      "palette",
+      assert(fontPalettes[ink.member], "font palette member decodes"),
+      ink.archive,
+      ink.member
+    )
+  end
   bindRecord("voltorbFlip.messages", "bank", "bank", messageBank, messageAlias, VoltorbFlipSources.messages.bank)
   local results = executor:run(descriptors)
   local fragments = VoltorbFlipUiAssets.assemble(results)
@@ -348,7 +399,8 @@ local function _compilePresentation(romFs, versionId)
       3,
       label,
       assets,
-      directory .. "/" .. stem .. ".g4im"
+      directory .. "/" .. stem .. ".g4im",
+      true
     )
     assert(record.width == 24 and record.height == 24, label .. " fragment is 24x24")
     return record
@@ -410,6 +462,13 @@ local function _compilePresentation(romFs, versionId)
     voltorbDigits[digit] = record
   end
 
+  local listTiles = {}
+  local listPaletteData = { colors = listPalette.colors }
+  for tileId = listSource.firstTile, listSource.lastTile do
+    listTiles[tileId] =
+      singleTile(listChar, listPaletteData, tileId, "list-tile-" .. tileId, "list tile " .. tileId, 8, 8)
+  end
+
   local coinDigits = {}
   for digit = 0, 9 do
     local tiles = {}
@@ -423,7 +482,8 @@ local function _compilePresentation(romFs, versionId)
       2,
       "coin digit " .. digit,
       assets,
-      directory .. "/coin-digit-" .. digit .. ".g4im"
+      directory .. "/coin-digit-" .. digit .. ".g4im",
+      true
     )
     assert(record.width == 16 and record.height == 32, "coin digit " .. digit .. " fragment is 16x32")
     coinDigits[digit] = record
@@ -441,12 +501,13 @@ local function _compilePresentation(romFs, versionId)
     screens = screens,
     cards = { shared = shared, faces = faces },
     memo = memo,
+    list = { tiles = listTiles },
     hint = { pointsDigits = pointsDigits, voltorbDigits = voltorbDigits },
     coinDigits = coinDigits,
     animations = fragments.animations,
     messages = fragments.messages,
     palette = fragments.palette,
-    audio = deepCopy(VoltorbFlipSources.audio),
+    audio = { sequences = deepCopy(VoltorbFlipSources.audio.sequences) },
   }
 
   local referenced = {}

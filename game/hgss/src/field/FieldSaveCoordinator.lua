@@ -156,11 +156,23 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     return nil, "Save deferred: a safari area customizer is active"
   end
   -- The script-owned card game owns the field from its leave through
-  -- the invoking script's restore: the live child alone gates the
-  -- whole transaction, so no checkpoint describes a transient board.
+  -- the invoking script's restore: the live child gates the game
+  -- itself, and world presence (below) gates the interval after the
+  -- child closes but before the scheduler resumes the script's
+  -- restore, so no checkpoint describes a transient board or an
+  -- absent overworld.
   local voltorbFlipHost = runtime.voltorbFlipScriptHost
   if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
     return nil, "Save deferred: a card game is active"
+  end
+  -- Authoritative world presence is part of admission, not inferred
+  -- from any transient modal handle: every script-owned leave
+  -- (editor, card game, legend handoff) stays uncapturable until its
+  -- restore lands, and a failed lifecycle refuses permanently
+  -- instead of describing a world that is not there.
+  local overworld = runtime.overworld
+  if overworld ~= nil and not overworld:isStableForSave() then
+    return nil, "Save deferred: the overworld is not present"
   end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and

@@ -96,13 +96,51 @@ VoltorbFlipSources.messages = {
   lastId = 43,
 }
 
--- Window text prints with MAKE_TEXT_COLOR(1, 2, 0): foreground,
--- shadow, and background palette indices within the text bank.
-VoltorbFlipSources.textInk = { foreground = 1, shadow = 2, background = 0 }
+-- Text ink roles follow VoltorbFlip_LoadBgGfx: the main framed and
+-- small windows ride palette slot 12 (LoadFontPal1, graphic_font
+-- member 8); their windows fill with pixel 15 and the parameterized
+-- printer's font entry is foreground 1, background 15, shadow 2, so
+-- the framed background role is palette index 15. The sub-screen labels ride
+-- slot 12 (LoadFontPal0, member 7), its title windows at
+-- MAKE_TEXT_COLOR(15, 1, 0); and the memo/quit button labels plus the
+-- tutorial button windows ride palette 13/14 (graphic_font member 9)
+-- at (1, 2, 0). The touchscreen list rows ride the shared list-menu
+-- palette (sbox_gra member 0) at palette offset 11: normal rows at
+-- MAKE_TEXT_COLOR(1, 2, 3) filled with pixel 3, the selected row at
+-- (4, 5, 6) filled with pixel 6 (touchscreen_list_menu.c). Entries
+-- name { foreground, shadow, background } slots in the role's font
+-- palette member.
+VoltorbFlipSources.textInk = {
+  main = { archive = "NARC_graphic_font", member = 8, foreground = 1, shadow = 2, background = 15 },
+  subLabel = { archive = "NARC_graphic_font", member = 7, foreground = 1, shadow = 2, background = 0 },
+  title = { archive = "NARC_graphic_font", member = 7, foreground = 15, shadow = 1, background = 0 },
+  boardLabel = { archive = "NARC_graphic_font", member = 9, foreground = 1, shadow = 2, background = 0 },
+  listNormal = { archive = "sbox_gra", member = 0, foreground = 1, shadow = 2, background = 3 },
+  listSelected = { archive = "sbox_gra", member = 0, foreground = 4, shadow = 5, background = 6 },
+}
+
+-- The shared touchscreen list-menu frame tiles (TouchscreenListMenu_
+-- DrawButtons over sbox_gra): the retail template's character offset
+-- 31 is a destination VRAM tile base -- the loader loads the whole
+-- source character data at that destination -- so the frame roles
+-- are source tiles 0..26 relative to it: groups of three consecutive
+-- tiles per frame role (top, side, separator, bottom) plus their
+-- highlighted variants twelve tiles later and the below-selection
+-- separator eighteen later. The runtime never sees the destination
+-- base.
+VoltorbFlipSources.listMenu = {
+  archive = "sbox_gra",
+  paletteMember = 0,
+  charMember = 1,
+  firstTile = 0,
+  lastTile = 26,
+}
 
 -- Every sound cue the overlay plays, by complete source sequence
--- symbol, plus the two sound scenes it loads: scene 64 resolves to
--- GROUP_SE_SLOT and scene 70 (0x46) to BANK_SE_COIN with its wave arc.
+-- symbol. Scenes 64 and 70 are sound-only secondary scenes (they load
+-- the slot/coin effect banks and play no music), so they carry no
+-- sequence of their own here; the named effect sequences below are
+-- the complete audible closure.
 VoltorbFlipSources.audio = {
   sequences = {
     "SEQ_SE_GS_SLOT01",
@@ -123,10 +161,7 @@ VoltorbFlipSources.audio = {
     "SEQ_SE_DP_BUTTON3",
     "SEQ_SE_DP_CARD2",
     "SEQ_SE_DP_BOX01",
-  },
-  scenes = {
-    { sceneId = 64, group = "GROUP_SE_SLOT" },
-    { sceneId = 70, group = "BANK_SE_COIN", waveArc = "WAVE_ARC_SE_COIN" },
+    "SEQ_SE_DP_BUTTON9",
   },
 }
 

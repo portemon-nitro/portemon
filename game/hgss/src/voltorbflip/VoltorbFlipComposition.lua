@@ -22,6 +22,13 @@ function VoltorbFlipComposition.open(runtime, request)
   local playerData = assert(runtime.playerData, "the card game factory borrows the live player data")
   local profile = assert(playerData.profile, "the card game factory borrows the live player profile")
   assert(type(profile.coins) == "number", "the live profile carries its coin balance")
+  -- The canonical record carries presentation options beside the
+  -- profile, never inside it: borrow that sibling record explicitly
+  -- and hand the controller its per-open snapshot. The live profile
+  -- stays the sole coin/name owner.
+  local options = assert(playerData.options, "the card game factory borrows the saved presentation options")
+  assert(type(options.textSpeed) == "string", "the saved options carry their text speed")
+  assert(type(options.textFrame) == "number", "the saved options carry their text frame")
   local gameStats = assert(runtime.gameStats, "the card game factory borrows its score owner")
   assert(type(gameStats.awardScriptScoreEvent) == "function", "the score owner awards script events")
   local random = assert(runtime.pokegearRandom, "the card game factory borrows the live source random")
@@ -33,46 +40,43 @@ function VoltorbFlipComposition.open(runtime, request)
   local yesNo = assert(uiManifest.yesNoPrompt, "the field UI manifest carries its prompt section")
   local shapes = assert(yesNo.shapes, "the prompt section carries its shapes")
   local compact = assert(shapes.compact, "the prompt section carries its compact shape")
+  local audio = assert(
+    runtime.audio or (runtime.scriptHosts ~= nil and runtime.scriptHosts.audio or nil),
+    "the card game factory borrows the live audio owner"
+  )
+  assert(type(audio.play) == "function", "the audio owner plays effect sequences")
+  assert(type(audio.playFanfare) == "function", "the audio owner plays fanfares")
+  assert(type(audio.isEffectPlaying) == "function", "the audio owner reports effect playback")
+  assert(type(audio.isFanfarePlaying) == "function", "the audio owner reports fanfare playback")
+  -- Scene ids 64/70 are the retail sound-only secondary scenes: they
+  -- load the slot/coin effect banks (already provisioned by the
+  -- artifact closure) and play no music, so they invent no BGM here
+  -- and leave the field music untouched. Fanfares route through the
+  -- fanfare owner so its completion query governs their waits;
+  -- every other cue is an effect sequence.
   local function playSequence(sequence)
-    local audio = runtime.audio
-    if audio == nil then
+    if sequence == "scene:64" or sequence == "scene:70" then
       return
     end
-    if sequence == "scene:70" then
-      if type(audio.playMusic) == "function" then
-        audio:playMusic("BANK_SE_COIN")
-      end
-    elseif sequence == "scene:64" then
-      if type(audio.playMusic) == "function" then
-        audio:playMusic("GROUP_SE_SLOT")
-      end
-    elseif sequence:sub(1, 8) == "SEQ_ME_" and type(audio.playFanfare) == "function" then
+    if sequence:sub(1, 7) == "SEQ_ME_" then
       audio:playFanfare(sequence)
-    elseif type(audio.play) == "function" then
+    else
       audio:play(sequence)
     end
   end
-  -- Completion queries behind the source fanfare and effect waits;
-  -- an audio owner without them reads as already finished.
+  -- Completion queries behind the source fanfare and effect waits.
   local function audioIsEffectPlaying(sequence)
-    local audio = runtime.audio
-    if type(audio) == "table" and type(audio.isEffectPlaying) == "function" then
-      return audio:isEffectPlaying(sequence) == true
-    end
-    return false
+    return audio:isEffectPlaying(sequence) == true
   end
   local function audioIsFanfarePlaying()
-    local audio = runtime.audio
-    if type(audio) == "table" and type(audio.isFanfarePlaying) == "function" then
-      return audio:isFanfarePlaying() == true
-    end
-    return false
+    return audio:isFanfarePlaying() == true
   end
   local model = VoltorbFlip.new(draw)
   local controller = VoltorbFlipController.new({
     model = model,
     draw = draw,
     profile = profile,
+    options = options,
     gameStats = gameStats,
     effect = playSequence,
     isEffectPlaying = audioIsEffectPlaying,

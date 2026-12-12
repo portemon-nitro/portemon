@@ -41,6 +41,7 @@ local AUDIO_SYMBOLS = {
   "SEQ_SE_DP_BUTTON3",
   "SEQ_SE_DP_CARD2",
   "SEQ_SE_DP_BOX01",
+  "SEQ_SE_DP_BUTTON9",
 }
 
 ---@param err unknown
@@ -360,18 +361,23 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   for _, role in ipairs(SCREEN_ROLES) do
     assertImageShape(bundle, screens[role], 256, 192, versionId .. " screen " .. role)
   end
-  local boardScreen = decodeMember(archive, 4, "decodeScreen", versionId .. " witness board screen")
-  local boardRendered = G2dRasterizer.renderScreen(mainChar, mainPalData, boardScreen, { role = "board witness" }, {
-    transparentZero = true,
-    backdrop = false,
-  })
-  assertScreenPixels(bundle, screens.board, boardRendered, versionId .. " board screen")
-  local coinScreen = decodeMember(archive, 6, "decodeScreen", versionId .. " witness coin screen")
-  local coinRendered = G2dRasterizer.renderScreen(subChar, subPalData, coinScreen, { role = "coin witness" }, {
-    transparentZero = true,
-    backdrop = false,
-  })
-  assertScreenPixels(bundle, screens.coins, coinRendered, versionId .. " coin screen")
+  -- Every screen witness rasterizes over the hardware backdrop:
+  -- compiled screens are opaque BG layers, so every visible pixel
+  -- (including index-0 backdrop pixels) must match the source.
+  local screenMembers = { board = 4, coins = 6, hint = 7, howToPlay = 8, memoTutorial = 9 }
+  for _, role in ipairs(SCREEN_ROLES) do
+    local isMain = role == "board"
+    local screenData =
+      decodeMember(archive, screenMembers[role], "decodeScreen", versionId .. " witness " .. role .. " screen")
+    local rendered = G2dRasterizer.renderScreen(
+      isMain and mainChar or subChar,
+      isMain and mainPalData or subPalData,
+      screenData,
+      { role = role .. " witness" },
+      { transparentZero = true, backdrop = true }
+    )
+    assertScreenPixels(bundle, screens[role], rendered, versionId .. " " .. role .. " screen")
+  end
 
   local cards = assert(manifest.cards, versionId .. " manifest carries its cards")
   local shared = assert(cards.shared, versionId .. " manifest carries the shared card fragments")
@@ -386,7 +392,7 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   end
   -- Explicit tile blocks are rasterized row-major over their column
   -- count in palette bank zero, the bank every fragment role uses.
-  local function tileWitness(charData, paletteData, tileIndices, columns, label)
+  local function tileWitness(charData, paletteData, tileIndices, columns, label, backdrop)
     local rows = #tileIndices / columns
     local entries = {}
     for index, tile in ipairs(tileIndices) do
@@ -396,7 +402,7 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
       width = columns * 8,
       height = rows * 8,
       entries = entries,
-    }, { role = label })
+    }, { role = label }, { backdrop = backdrop == true })
   end
   -- Card fragments are 3x3 SetTile blocks (base + row*32 + col) from
   -- the source face-up table, translated from the source card kinds to
@@ -409,7 +415,8 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
         tiles[#tiles + 1] = baseTile + row * 32 + column
       end
     end
-    return tileWitness(mainChar, mainPalData, tiles, 3, label)
+    -- Cards write into the board BG layer itself: witness over backdrop.
+    return tileWitness(mainChar, mainPalData, tiles, 3, label, true)
   end
   assertFragmentPixels(bundle, shared.back, cardWitness(23, "back witness"), versionId .. " card back")
   assertFragmentPixels(
@@ -418,24 +425,41 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
     cardWitness(119, "back angle witness"),
     versionId .. " card back angle"
   )
-  assertFragmentPixels(
-    bundle,
-    faces[0].front,
-    cardWitness(0x0B, "voltorb front witness"),
-    versionId .. " voltorb front"
-  )
-  assertFragmentPixels(bundle, faces[1].angle, cardWitness(0x74, "one angle witness"), versionId .. " one angle")
+  assertFragmentPixels(bundle, shared.edge, cardWitness(26, "edge witness"), versionId .. " card edge")
+  local faceBases = {
+    [0] = { angle = 0x6B, front = 0x0B },
+    [1] = { angle = 0x74, front = 0x14 },
+    [2] = { angle = 0x71, front = 0x11 },
+    [3] = { angle = 0x6E, front = 0x0E },
+  }
+  for face = 0, 3 do
+    assertFragmentPixels(
+      bundle,
+      faces[face].angle,
+      cardWitness(faceBases[face].angle, "face " .. face .. " angle witness"),
+      versionId .. " face " .. face .. " angle"
+    )
+    assertFragmentPixels(
+      bundle,
+      faces[face].front,
+      cardWitness(faceBases[face].front, "face " .. face .. " front witness"),
+      versionId .. " face " .. face .. " front"
+    )
+  end
 
   local memo = assert(manifest.memo, versionId .. " manifest carries its memo marks")
   for _, role in ipairs({ "voltorb", "one", "two", "three" }) do
     assertImageShape(bundle, memo[role], 8, 8, versionId .. " memo " .. role)
   end
-  assertFragmentPixels(
-    bundle,
-    memo.three,
-    G2dRasterizer.renderTileGrid(mainChar, mainPalData, 0x24, 1, 1, 0, { role = "memo witness" }),
-    versionId .. " memo three"
-  )
+  local memoTiles = { voltorb = 0x21, one = 0x22, two = 0x23, three = 0x24 }
+  for _, role in ipairs({ "voltorb", "one", "two", "three" }) do
+    assertFragmentPixels(
+      bundle,
+      memo[role],
+      G2dRasterizer.renderTileGrid(mainChar, mainPalData, memoTiles[role], 1, 1, 0, { role = "memo witness" }),
+      versionId .. " memo " .. role
+    )
+  end
 
   local hint = assert(manifest.hint, versionId .. " manifest carries its hint digits")
   local pointsDigits = assert(hint.pointsDigits, versionId .. " manifest carries the points digits")
@@ -446,33 +470,82 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   for digit = 0, 5 do
     assertImageShape(bundle, voltorbDigits[digit], 8, 16, versionId .. " voltorb digit " .. digit)
   end
+  for digit = 0, 9 do
+    assertFragmentPixels(
+      bundle,
+      pointsDigits[digit],
+      G2dRasterizer.renderTileGrid(mainChar, mainPalData, 1 + digit, 1, 1, 0, { role = "points digit witness" }),
+      versionId .. " points digit " .. digit
+    )
+  end
+  for digit = 0, 5 do
+    assertFragmentPixels(
+      bundle,
+      voltorbDigits[digit],
+      tileWitness(mainChar, mainPalData, { 203 + digit, 235 + digit }, 1, "voltorb digit witness"),
+      versionId .. " voltorb digit " .. digit
+    )
+  end
+
+  -- The shared touchscreen list strip (sbox_gra): the retail
+  -- template's character offset 31 is a destination VRAM base the
+  -- loader fills from source tile 0, so every frame role must be
+  -- the independently decoded relative source tile (top 0, side 3,
+  -- separator 6, bottom 9, highlighted +12, below-selection
+  -- separator +18), never the destination-shifted index.
+  local listArchive = assert(romFs:openNarc("sbox_gra"), versionId .. " list strip archive opens")
+  local listChar = decodeMember(listArchive, 1, "decodeChar", versionId .. " witness list char")
+  local listPal = decodeMember(listArchive, 0, "decodePalette", versionId .. " witness list palette")
+  local listPalData = { colors = listPal.colors }
+  local listTiles = assert(manifest.list and manifest.list.tiles, versionId .. " manifest carries its list tiles")
+  for tileId = 0, 26 do
+    assertImageShape(bundle, listTiles[tileId], 8, 8, versionId .. " list tile " .. tileId)
+  end
+  Assert.isNil(listTiles[31], versionId .. " list tiles never use the destination VRAM offset as a source index")
+  local function listWitness(tileId, label)
+    return tileWitness(listChar, listPalData, { tileId }, 1, label)
+  end
+  assertFragmentPixels(bundle, listTiles[0], listWitness(0, "list top witness"), versionId .. " list top normal")
+  assertFragmentPixels(bundle, listTiles[3], listWitness(3, "list side witness"), versionId .. " list side normal")
+  assertFragmentPixels(bundle, listTiles[6], listWitness(6, "list separator witness"), versionId .. " list separator")
+  assertFragmentPixels(bundle, listTiles[9], listWitness(9, "list bottom witness"), versionId .. " list bottom")
   assertFragmentPixels(
     bundle,
-    pointsDigits[3],
-    G2dRasterizer.renderTileGrid(mainChar, mainPalData, 4, 1, 1, 0, { role = "points digit witness" }),
-    versionId .. " points digit 3"
+    listTiles[12],
+    listWitness(12, "list highlighted top witness"),
+    versionId .. " list top highlighted"
   )
   assertFragmentPixels(
     bundle,
-    voltorbDigits[2],
-    tileWitness(mainChar, mainPalData, { 203 + 2, 235 + 2 }, 1, "voltorb digit witness"),
-    versionId .. " voltorb digit 2"
+    listTiles[15],
+    listWitness(15, "list highlighted side witness"),
+    versionId .. " list side highlighted"
+  )
+  assertFragmentPixels(
+    bundle,
+    listTiles[24],
+    listWitness(24, "list below-selection separator witness"),
+    versionId .. " list separator below selection"
   )
 
   local coinDigits = assert(manifest.coinDigits, versionId .. " manifest carries the wallet digits")
   for digit = 0, 9 do
     assertImageShape(bundle, coinDigits[digit], 16, 32, versionId .. " wallet digit " .. digit)
   end
-  local coinTiles = {}
-  for _, base in ipairs({ 0xA0, 0xA1, 0xC0, 0xC1, 0xE0, 0xE1, 0x100, 0x101 }) do
-    coinTiles[#coinTiles + 1] = base + 2 * 7
+  -- Wallet digits write into the coins BG layer itself: witness
+  -- every digit over the hardware backdrop.
+  for digit = 0, 9 do
+    local coinTiles = {}
+    for _, base in ipairs({ 0xA0, 0xA1, 0xC0, 0xC1, 0xE0, 0xE1, 0x100, 0x101 }) do
+      coinTiles[#coinTiles + 1] = base + digit * 2
+    end
+    assertFragmentPixels(
+      bundle,
+      coinDigits[digit],
+      tileWitness(subChar, subPalData, coinTiles, 2, "wallet digit witness", true),
+      versionId .. " wallet digit " .. digit
+    )
   end
-  assertFragmentPixels(
-    bundle,
-    coinDigits[7],
-    tileWitness(subChar, subPalData, coinTiles, 2, "wallet digit witness"),
-    versionId .. " wallet digit 7"
-  )
 
   local animations = assert(manifest.animations, versionId .. " manifest carries its animations")
   local mainSequences = assert(animations.main, versionId .. " manifest carries the main sequences")
@@ -526,22 +599,132 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
       versionId .. " message " .. messageId .. " carries a token program"
     )
   end
+  -- The workflow messages carry their source substitution fields and
+  -- breaks: controls 306/309/259 are the buffered integer/string
+  -- families (306 = level slot, 309 = payout slot, 259 = player name
+  -- slot) keyed by their first argument.
+  local function tokensOf(messageId)
+    local entry = assert(messagePrograms[messageId], versionId .. " message " .. messageId .. " resolves")
+    return type(entry) == "table" and entry.tokens or entry
+  end
+  local function substitutionCount(messageId, control, slot)
+    local found = 0
+    for _, token in ipairs(tokensOf(messageId)) do
+      if
+        token.kind == "substitution"
+        and token.control == control
+        and type(token.args) == "table"
+        and token.args[1] == slot
+      then
+        found = found + 1
+      end
+    end
+    return found
+  end
+  local function breakCount(messageId, kind)
+    local found = 0
+    for _, token in ipairs(tokensOf(messageId)) do
+      if token.kind == kind then
+        found = found + 1
+      end
+    end
+    return found
+  end
+  Assert.equal(substitutionCount(0, 306, 0), 1, versionId .. " level label substitutes the level slot")
+  Assert.equal(substitutionCount(4, 259, 0), 1, versionId .. " collected label substitutes the name slot")
+  Assert.isTrue(breakCount(14, "prompt_break") >= 1, versionId .. " wallet-full message waits at its prompt break")
+  Assert.isTrue(breakCount(14, "line_break") >= 1, versionId .. " wallet-full message breaks its lines")
+  Assert.equal(substitutionCount(15, 306, 0), 1, versionId .. " first main menu substitutes the level slot")
+  Assert.equal(substitutionCount(16, 306, 0), 1, versionId .. " returning main menu substitutes the level slot")
+  Assert.isTrue(breakCount(25, "page_break") >= 1, versionId .. " how-to-play pages scroll")
+  Assert.isTrue(breakCount(25, "prompt_break") >= 1, versionId .. " how-to-play waits at its breaks")
+  Assert.isTrue(breakCount(26, "page_break") >= 1, versionId .. " hint pages scroll")
+  Assert.isTrue(breakCount(27, "prompt_break") >= 1, versionId .. " memo tutorial waits at its breaks")
+  Assert.equal(
+    substitutionCount(29, 306, 0) + substitutionCount(29, 309, 0),
+    0,
+    versionId .. " suspense message substitutes nothing"
+  )
+  Assert.equal(substitutionCount(30, 306, 0), 2, versionId .. " first-flip message substitutes the face twice")
+  Assert.equal(substitutionCount(31, 306, 0), 1, versionId .. " multiplier message substitutes the face")
+  Assert.equal(substitutionCount(31, 309, 1), 1, versionId .. " multiplier message substitutes the payout slot")
+  Assert.equal(
+    substitutionCount(32, 306, 0) + substitutionCount(32, 309, 0),
+    0,
+    versionId .. " loss message substitutes nothing"
+  )
+  Assert.isTrue(breakCount(33, "prompt_break") >= 2, versionId .. " win message waits at its breaks")
+  Assert.equal(substitutionCount(34, 309, 0), 1, versionId .. " quit amount substitutes the payout slot")
+  Assert.isTrue(breakCount(34, "page_break") >= 1, versionId .. " quit amount pages")
+  Assert.isTrue(breakCount(37, "line_break") >= 1, versionId .. " empty quit breaks its lines")
+  Assert.equal(substitutionCount(40, 259, 1), 1, versionId .. " award message substitutes the player name")
+  Assert.equal(substitutionCount(40, 309, 0), 1, versionId .. " award message substitutes the earned payout")
+  Assert.isTrue(breakCount(40, "prompt_break") >= 1, versionId .. " award message waits at its break")
+  Assert.equal(substitutionCount(41, 306, 0), 1, versionId .. " level-up substitutes the new level")
+  Assert.isTrue(breakCount(41, "prompt_break") >= 1, versionId .. " level-up waits at its break")
+  Assert.isTrue(breakCount(42, "prompt_break") >= 1, versionId .. " first-advance waits at its break")
+  Assert.equal(substitutionCount(43, 306, 0), 1, versionId .. " level-down substitutes the new level")
 
   Assert.isTrue(
     type(manifest.palette) == "table" and treeHasColor(manifest.palette, {}),
     versionId .. " manifest carries its resolved text palette colors"
   )
+  -- The framed main window's ink is the source font entry itself:
+  -- graphic_font member 8 foreground 1, background 15 (the pixel
+  -- the framed windows fill with), shadow 2.
+  local fontArchive = assert(romFs:openNarc("NARC_graphic_font"), versionId .. " font archive opens")
+  local fontPal8 = decodeMember(fontArchive, 8, "decodePalette", versionId .. " witness font palette 8")
+  local mainInk = assert(manifest.palette.main, versionId .. " manifest carries the main palette role")
+  local function assertSameColor(actual, expected, label)
+    Assert.equal(actual.r, expected.r, label .. " red")
+    Assert.equal(actual.g, expected.g, label .. " green")
+    Assert.equal(actual.b, expected.b, label .. " blue")
+  end
+  assertSameColor(mainInk.foreground, fontPal8.colors[2], versionId .. " main ink foreground is font index 1")
+  assertSameColor(mainInk.shadow, fontPal8.colors[3], versionId .. " main ink shadow is font index 2")
+  assertSameColor(mainInk.background, fontPal8.colors[16], versionId .. " framed main background is font index 15")
+  -- Every other ink role resolves to its own font member and slots:
+  -- sub labels and titles ride member 7, board labels member 9, and
+  -- the list rows ride the sbox palette offsets.
+  local inkRoles = {
+    subLabel = { member = 7, foreground = 1, shadow = 2, background = 0 },
+    title = { member = 7, foreground = 15, shadow = 1, background = 0 },
+    boardLabel = { member = 9, foreground = 1, shadow = 2, background = 0 },
+  }
+  local decodedInk = {}
+  for role, spec in pairs(inkRoles) do
+    local paletteData = decodedInk[spec.member]
+    if paletteData == nil then
+      paletteData =
+        decodeMember(fontArchive, spec.member, "decodePalette", versionId .. " witness font palette " .. spec.member)
+      decodedInk[spec.member] = paletteData
+    end
+    local ink = assert(manifest.palette[role], versionId .. " manifest carries the " .. role .. " palette role")
+    assertSameColor(ink.foreground, paletteData.colors[spec.foreground + 1], versionId .. " " .. role .. " foreground")
+    assertSameColor(ink.shadow, paletteData.colors[spec.shadow + 1], versionId .. " " .. role .. " shadow")
+    assertSameColor(ink.background, paletteData.colors[spec.background + 1], versionId .. " " .. role .. " background")
+  end
+  local listInkRoles = {
+    listNormal = { foreground = 1, shadow = 2, background = 3 },
+    listSelected = { foreground = 4, shadow = 5, background = 6 },
+  }
+  for role, spec in pairs(listInkRoles) do
+    local ink = assert(manifest.palette[role], versionId .. " manifest carries the " .. role .. " palette role")
+    assertSameColor(ink.foreground, listPal.colors[spec.foreground + 1], versionId .. " " .. role .. " foreground")
+    assertSameColor(ink.shadow, listPal.colors[spec.shadow + 1], versionId .. " " .. role .. " shadow")
+    assertSameColor(ink.background, listPal.colors[spec.background + 1], versionId .. " " .. role .. " background")
+  end
   local audio = assert(manifest.audio, versionId .. " manifest carries its audio closure")
   for _, symbol in ipairs(AUDIO_SYMBOLS) do
     Assert.isTrue(treeContains(audio, symbol), versionId .. " audio closure carries " .. symbol)
   end
   Assert.isTrue(
-    treeContains(audio, 64) or treeContains(audio, "GROUP_SE_SLOT"),
-    versionId .. " audio closure resolves the first flip sound scene"
+    not treeContains(audio, 64) and not treeContains(audio, "GROUP_SE_SLOT"),
+    versionId .. " audio closure carries no bank or group masquerading as a sequence"
   )
   Assert.isTrue(
-    treeContains(audio, 70) or treeContains(audio, "BANK_SE_COIN"),
-    versionId .. " audio closure resolves the second flip sound scene"
+    not treeContains(audio, 70) and not treeContains(audio, "BANK_SE_COIN"),
+    versionId .. " audio closure carries no second sound-only scene identity"
   )
 
   local Cache = requireFeature(

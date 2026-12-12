@@ -50,6 +50,16 @@ function FieldOverworldLifecycle:isPresent()
   return self.state == FieldOverworldLifecycle.PHASES.PRESENT
 end
 
+-- Save admission reads this owner directly: a snapshot is stable only
+-- while the world the record describes is actually present. The
+-- leaving/restoring transients and the failed phase all refuse, so a
+-- capture can never serialize an absent overworld the loader would
+-- resurrect from the wrong lifecycle state.
+---@return boolean
+function FieldOverworldLifecycle:isStableForSave()
+  return self:isPresent()
+end
+
 -- One fixed boundary is the semantic equivalent of the retail task-owned
 -- overlay handoff. The operation is deliberately independent of screen fades.
 function FieldOverworldLifecycle:updateFixed()

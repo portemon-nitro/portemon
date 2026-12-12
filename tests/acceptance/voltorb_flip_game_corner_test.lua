@@ -20,6 +20,14 @@ local T = {
       "map-data:536",
       "message-bank:603",
       "script-member:910",
+      "script-member:906",
+      "message-bank:599",
+      "map:183",
+      "map-data:183",
+      "script-member:906",
+      "message-bank:599",
+      "map:183",
+      "map-data:183",
       "map:537",
       "map-data:537",
       "message-bank:511",
@@ -41,6 +49,14 @@ local GAME_TILE = { fieldX = 7, fieldZ = 8, facing = "north" }
 -- The items clerk stands behind the east counter; the walkable tile
 -- facing him from the south is (13, 6).
 local GOLDENROD_PRIZE_TILE = { fieldX = 13, fieldZ = 6, facing = "north" }
+-- The slot room (MAP_T25R1101) holds the retail slot machines; the
+-- first machine's BG stands at (4, 7), faced from the west at (3, 7).
+local GOLDENROD_SLOT_MAP = "MAP_GOLDENROD_GAME_CORNER_JP"
+local GOLDENROD_SLOT_SCRIPT = "vanilla.hgss.scr_seq.0906.script_010"
+local GOLDENROD_SLOT_TILE = { fieldX = 3, fieldZ = 7, facing = "east" }
+-- The slot room (MAP_T25R1101) holds the retail slot machines; the
+-- first machine's front BG stands at (4, 8) in the west wall row,
+-- faced from the south at (4, 9).
 
 -- ---------------------------------------------------------------------------
 -- Synthetic presentation bundle for the headless preparation seam, in the
@@ -101,9 +117,82 @@ local function syntheticManifest()
     end
     cursor[bank] = bySequence
   end
+  -- Source-shaped token programs for the messages whose breaks
+  -- and substitutions drive workflow waits (bank 39 shapes): the
+  -- quit receipt ends in a prompt break and the confirmation
+  -- crosses a page break, so journeys must acknowledge them.
+  local function glyphs(text)
+    local tokens = {}
+    for index = 1, #text do
+      tokens[#tokens + 1] = { kind = "glyph", code = text:byte(index), text = text:sub(index, index) }
+    end
+    return tokens
+  end
+  local function substitution(field, slot)
+    return { kind = "substitution", control = 0x0100 + field, args = { slot, 0 } }
+  end
+  local function cat(...)
+    local tokens = {}
+    for _, part in ipairs({ ... }) do
+      for _, token in ipairs(part) do
+        tokens[#tokens + 1] = token
+      end
+    end
+    tokens[#tokens + 1] = { kind = "eos" }
+    return tokens
+  end
+  local promptBreak = { { kind = "prompt_break" } }
+  local pageBreak = { { kind = "page_break" } }
+  local lineBreak = { { kind = "line_break" } }
   local messages = {}
   for messageId = 0, 43 do
-    messages[messageId] = { { kind = "glyph", code = 65, text = "A" } }
+    messages[messageId] = { { kind = "glyph", code = 65, text = "A" }, { kind = "eos" } }
+  end
+  messages[0] = cat(glyphs("VOLTORB Flip Lv. "), { substitution(50, 0) })
+  messages[4] = cat({ substitution(3, 0) }, glyphs("'s"), lineBreak, glyphs("Collected Coins"))
+  messages[14] = cat(glyphs("You've gathered 50,000 Coins. You cannot gather any more."), promptBreak)
+  messages[15] = cat(glyphs("Play VOLTORB Flip Lv. "), { substitution(50, 0) }, glyphs("?"))
+  messages[16] = messages[15]
+  messages[25] = cat(
+    glyphs("VOLTORB Flip is a game in which you flip over cards."),
+    pageBreak,
+    glyphs("The first number you flip gives you that many Coins."),
+    promptBreak,
+    glyphs("But if you flip over a VOLTORB, it is game over."),
+    promptBreak
+  )
+  messages[26] = cat(
+    glyphs("The numbers at the side of the board give you a clue."),
+    pageBreak,
+    glyphs("Consider the hidden totals carefully as you flip."),
+    promptBreak
+  )
+  messages[27] = cat(
+    glyphs("Select Open Memo to mark the cards."),
+    promptBreak,
+    glyphs("Touch the mark again and it will disappear."),
+    promptBreak
+  )
+  messages[33] = cat(glyphs("Game clear!"), promptBreak, glyphs("You've found all the hidden cards."), promptBreak)
+  messages[34] = cat(
+    glyphs("If you quit now, you will receive "),
+    { substitution(53, 0) },
+    glyphs(" Coin(s)."),
+    pageBreak,
+    glyphs("Will you quit?")
+  )
+  messages[40] = cat(
+    { substitution(3, 1) },
+    lineBreak,
+    glyphs("received "),
+    { substitution(53, 0) },
+    glyphs(" Coin(s)!"),
+    promptBreak
+  )
+  messages[41] = cat(glyphs("Advanced to Game Lv. "), { substitution(50, 0) }, glyphs("!"), promptBreak)
+  local listTiles = {}
+  for tileId = 0, 26 do
+    listTiles[tileId] = imageRecord(2, 8, 8)
   end
   local ink = { r = 1, g = 2, b = 3 }
   return {
@@ -114,14 +203,22 @@ local function syntheticManifest()
       faces = faces,
     },
     memo = memo,
+    list = { tiles = listTiles },
     hint = { pointsDigits = pointsDigits, voltorbDigits = voltorbDigits },
     coinDigits = coinDigits,
     animations = { main = main, cursor = cursor, sub = { [0] = sequenceRecord(3) } },
     messages = messages,
     palette = {
-      foreground = ink,
-      shadow = { r = 4, g = 5, b = 6 },
-      background = { r = 7, g = 8, b = 9, a = 1 },
+      main = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      subLabel = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      title = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      boardLabel = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      listNormal = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9 } },
+      listSelected = {
+        foreground = { r = 10, g = 11, b = 12 },
+        shadow = { r = 13, g = 14, b = 15 },
+        background = { r = 16, g = 17, b = 18 },
+      },
     },
     audio = {
       sequences = {
@@ -143,10 +240,7 @@ local function syntheticManifest()
         "SEQ_SE_DP_BUTTON3",
         "SEQ_SE_DP_CARD2",
         "SEQ_SE_DP_BOX01",
-      },
-      scenes = {
-        { sceneId = 64, sequences = { "GROUP_SE_SLOT" } },
-        { sceneId = 70, sequences = { "BANK_SE_COIN" } },
+        "SEQ_SE_DP_BUTTON9",
       },
     },
   }
@@ -311,7 +405,7 @@ local function bindLease(runtime, steps)
               manifest = manifest,
               images = {},
               renderer = port,
-              prompt = { release = function() end },
+              prompt = { draw = function() end, release = function() end },
               text0 = {},
               text1 = {},
               text4 = {},
@@ -627,7 +721,12 @@ local function enterBoard(game, host, label)
   game:advanceUntil(label .. ": the main menu opens", function()
     local view = viewOf(host)
     local options = optionsOf(view)
-    return #options == 3 and options[1] == 17 and options[2] == 18 and options[3] == 19
+    local brightness = statusOf(host).brightness
+    return #options == 3
+      and options[1] == 17
+      and options[2] == 18
+      and options[3] == 19
+      and (brightness == nil or brightness == 0)
   end, 4800)
   confirmPress(game)
   game:advanceUntil(label .. ": play opens the board", function()
@@ -773,11 +872,20 @@ end
 ---@param label string
 local function quitRound(game, host, label)
   cancelPress(game)
-  game:advanceUntil(label .. ": the quit confirmation opens", function()
+  -- The confirmation message crosses a page break before the
+  -- prompt opens: acknowledge printer waits, then accept Yes.
+  for tick = 1, 9600 do
     local view = viewOf(host)
-    local message = messageOf(view)
-    return message == 34 or message == 37 or promptActive(view)
-  end, 960)
+    if promptActive(view) then
+      break
+    end
+    if tick % 24 == 0 then
+      confirmPress(game)
+    else
+      game:step()
+    end
+  end
+  Assert.isTrue(promptActive(viewOf(host)), label .. ": the quit confirmation opens")
   confirmPress(game)
   settleBoard(game, host, label .. ": the awarded round settles")
   game:advanceUntil(label .. ": the cleared board reaches the menu", function()
@@ -793,6 +901,29 @@ end
 ---@param scriptId string
 ---@param label string
 local function closeFromMenu(game, host, scriptId, label)
+  -- The wait acknowledges printer prompt breaks on the way: the
+  -- full-wallet refusal ends in one, and the gate exits only after
+  -- the player acknowledges it (as the retail printer requires).
+  local visible = false
+  for _ = 1, 4800 do
+    local status = host:status()
+    if status == nil then
+      visible = true
+      break
+    end
+    local view = viewOf(host)
+    local brightness = status.brightness
+    if #optionsOf(view) > 0 and (brightness == nil or brightness == 0) then
+      visible = true
+      break
+    end
+    if view.printerWaiting == true then
+      confirmPress(game)
+    else
+      game:step()
+    end
+  end
+  Assert.isTrue(visible, label .. ": the menu is fully visible")
   cancelPress(game)
   driveScriptToEnd(game, scriptId, label)
   Assert.isFalse(hostActive(host), label .. ": the host released its child at close")
@@ -1214,6 +1345,54 @@ function T.tests.preparation_gates_input_failure_and_cancellation_release_cleanl
     Assert.equal(coins(game), 100, "a cancelled pending open settles nothing")
     Assert.equal(#scriptFaults(game, GOLDENROD_GAME_SCRIPT), 0, "an owner cancellation is not a script fault")
     Assert.notNil(game.runtime:captureGameSave(), "the cancelled child hands the save owner back")
+    lease.unbind()
+  end)
+end
+
+-- Drives a slot script to its end: the refusal message waits on an
+-- explicit button press after its printer break, so the driver
+-- keeps pressing action while the field stays locked.
+---@param game table
+---@param label string
+local function driveSlotScript(game, label)
+  local ended = #game:recordsForScript(GOLDENROD_SLOT_SCRIPT, "script.ended")
+  for tick = 1, 9000 do
+    if #game:recordsForScript(GOLDENROD_SLOT_SCRIPT, "script.ended") > ended then
+      return
+    end
+    local snapshot = game:snapshot()
+    if snapshot.dialogue.modal or (snapshot.fieldLocked and tick % 3 == 0) then
+      game:pressAction()
+    else
+      game:step()
+    end
+  end
+  error("the slot script never finished: " .. label, 0)
+end
+
+-- The slot machines gate stricter than the suit machine: the shared
+-- slot check requires the Coin Case and at least three coins before
+-- the application launches. Two coins refuse with no open and no
+-- score; three coins open exactly like the suit machine.
+function T.tests.slot_machine_requires_three_coins()
+  withCorner({ coins = 2, coinCase = true }, GOLDENROD_SLOT_MAP, GOLDENROD_SLOT_TILE, function(game)
+    interactWithMachine(game, GOLDENROD_SLOT_SCRIPT, GOLDENROD_SLOT_TILE)
+    driveSlotScript(game, "the two-coin slot refuses")
+    Assert.equal(score(game), 0, "no score is awarded at the two-coin slot")
+    Assert.equal(coins(game), 2, "the refusal moves no coins")
+    local host = rawHost(game)
+    Assert.isTrue(host == nil or not hostActive(host), "no application opens at the two-coin slot")
+  end)
+
+  withCorner({ coins = 3, coinCase = true }, GOLDENROD_SLOT_MAP, GOLDENROD_SLOT_TILE, function(game)
+    local lease = bindLease(game.runtime, { "ready" })
+    interactWithMachine(game, GOLDENROD_SLOT_SCRIPT, GOLDENROD_SLOT_TILE)
+    local host = openCardGame(game, GOLDENROD_SLOT_SCRIPT, "the three-coin slot opens the card game")
+    waitReady(game, host, "the slot card game becomes ready")
+    Assert.equal(score(game), 1, "the slot open awards its score exactly once")
+    closeFromMenu(game, host, GOLDENROD_SLOT_SCRIPT, "the slot main-menu quit")
+    Assert.equal(coins(game), 3, "quitting before play settles nothing")
+    Assert.equal(lease.releases(), 1, "the slot lease releases exactly once")
     lease.unbind()
   end)
 end

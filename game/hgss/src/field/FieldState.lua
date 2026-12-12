@@ -3348,14 +3348,6 @@ function FieldState:draw()
   if safariDecorationHost ~= nil and safariDecorationHost:isActive() then
     resources:drawSafariDecoration(assert(safariDecorationHost:status(), "active decoration host publishes its status"))
   end
-  -- The scheduler-owned card game child draws through the shared
-  -- resources the same way: the inspected child status rides the
-  -- scheduler update, and the pending cover paints before the game is
-  -- ready. This site never prepares or steps the child.
-  local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
-  if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
-    resources:drawVoltorbFlip(assert(voltorbFlipHost:status(), "active card game host publishes its status"))
-  end
   self:_drawEntryCoverIfNeeded(width, height)
   -- The hideout alarm's own red overlay paints over the world under every
   -- modal surface and under the script's own screen covers, exactly where the
@@ -3367,6 +3359,15 @@ function FieldState:draw()
   self:_drawLegendMontage(resources)
   if not legendCinematic then
     self:_drawScriptScreenFadeIfNeeded()
+  end
+  -- The scheduler-owned card game is a faded-field takeover like the
+  -- party picker below: the inviting script fades the field to black
+  -- and retains that opaque cover until the game returns, so the game
+  -- (and its pending preparation cover) paints after the script fade.
+  -- This site never prepares or steps the child.
+  local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
+  if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
+    resources:drawVoltorbFlip(assert(voltorbFlipHost:status(), "active card game host publishes its status"))
   end
   -- The script-owned party selection draws over the faded field: the source
   -- opens it after fading the overworld to black, so it paints after the

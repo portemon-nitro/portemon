@@ -127,14 +127,18 @@ local function liveProfile(coins)
     runningShoes = false,
     runningShoesLock = false,
     unionAvatar = 0,
-    options = {
-      textFrame = 0,
-      textSpeed = "mid",
-      battleStyle = "shift",
-      battleScene = true,
-      soundMode = "stereo",
-      battleSpeed = 1,
-    },
+  }
+end
+
+---@return table options the saved presentation options record, a sibling of the profile
+local function savedOptions()
+  return {
+    textFrame = 0,
+    textSpeed = "mid",
+    battleStyle = "shift",
+    battleScene = true,
+    soundMode = "stereo",
+    battleSpeed = 1,
   }
 end
 
@@ -229,9 +233,93 @@ local function syntheticManifest()
     end
     cursor[bank] = bySequence
   end
+  -- Source-shaped token programs for the messages whose breaks,
+  -- substitutions, and lengths drive workflow waits (bank 39
+  -- shapes): a one-glyph receipt cannot witness the award
+  -- acknowledgment, the quit page break, or the tutorial pages.
+  local function glyphs(text)
+    local tokens = {}
+    for index = 1, #text do
+      tokens[#tokens + 1] = { kind = "glyph", code = text:byte(index), text = text:sub(index, index) }
+    end
+    return tokens
+  end
+  local function substitution(field, slot)
+    return { kind = "substitution", control = 0x0100 + field, args = { slot, 0 } }
+  end
+  local function cat(...)
+    local tokens = {}
+    for _, part in ipairs({ ... }) do
+      for _, token in ipairs(part) do
+        tokens[#tokens + 1] = token
+      end
+    end
+    tokens[#tokens + 1] = { kind = "eos" }
+    return tokens
+  end
+  local promptBreak = { { kind = "prompt_break" } }
+  local pageBreak = { { kind = "page_break" } }
+  local lineBreak = { { kind = "line_break" } }
   local messages = {}
   for messageId = 0, 43 do
-    messages[messageId] = { { kind = "glyph", code = 65, text = "A" } }
+    messages[messageId] = { { kind = "glyph", code = 65, text = "A" }, { kind = "eos" } }
+  end
+  messages[0] = cat(glyphs("VOLTORB Flip Lv. "), { substitution(50, 0) })
+  messages[4] = cat({ substitution(3, 0) }, glyphs("'s"), lineBreak, glyphs("Collected Coins"))
+  messages[14] = cat(glyphs("You've gathered 50,000 Coins. You cannot gather any more."), promptBreak)
+  messages[15] = cat(glyphs("Play VOLTORB Flip Lv. "), { substitution(50, 0) }, glyphs("?"))
+  messages[16] = messages[15]
+  messages[20] = cat(glyphs("Which set of info?"))
+  messages[25] = cat(
+    glyphs("VOLTORB Flip is a game in which you flip over cards."),
+    pageBreak,
+    glyphs("The first number you flip gives you that many Coins."),
+    promptBreak,
+    glyphs("From then on, the next number multiplies your total."),
+    pageBreak,
+    glyphs("But if you flip over a VOLTORB, it is game over."),
+    promptBreak
+  )
+  messages[26] = cat(
+    glyphs("The numbers at the side of the board give you a clue."),
+    pageBreak,
+    glyphs("Consider the hidden totals carefully as you flip."),
+    promptBreak
+  )
+  messages[27] = cat(
+    glyphs("Select Open Memo to mark the cards."),
+    promptBreak,
+    glyphs("Touch the mark again and it will disappear."),
+    promptBreak
+  )
+  messages[33] = cat(
+    glyphs("Game clear!"),
+    promptBreak,
+    glyphs("You've found all the hidden cards."),
+    promptBreak,
+    glyphs("The game is now over."),
+    promptBreak
+  )
+  messages[34] = cat(
+    glyphs("If you quit now, you will receive "),
+    { substitution(53, 0) },
+    glyphs(" Coin(s)."),
+    pageBreak,
+    glyphs("Will you quit?")
+  )
+  messages[37] = cat(glyphs("You haven't found any Coins!"), lineBreak, glyphs("Are you sure you want to quit?"))
+  messages[40] = cat(
+    { substitution(3, 1) },
+    lineBreak,
+    glyphs("received "),
+    { substitution(53, 0) },
+    glyphs(" Coin(s)!"),
+    promptBreak
+  )
+  messages[41] = cat(glyphs("Advanced to Game Lv. "), { substitution(50, 0) }, glyphs("!"), promptBreak)
+  local listTiles = {}
+  for tileId = 0, 26 do
+    listTiles[tileId] = imageRecord(2, 8, 8)
   end
   local ink = { r = 1, g = 2, b = 3 }
   return {
@@ -242,14 +330,22 @@ local function syntheticManifest()
       faces = faces,
     },
     memo = memo,
+    list = { tiles = listTiles },
     hint = { pointsDigits = pointsDigits, voltorbDigits = voltorbDigits },
     coinDigits = coinDigits,
     animations = { main = main, cursor = cursor, sub = { [0] = sequenceRecord(3) } },
     messages = messages,
     palette = {
-      foreground = ink,
-      shadow = { r = 4, g = 5, b = 6 },
-      background = { r = 7, g = 8, b = 9, a = 1 },
+      main = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      subLabel = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      title = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      boardLabel = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9, a = 1 } },
+      listNormal = { foreground = ink, shadow = { r = 4, g = 5, b = 6 }, background = { r = 7, g = 8, b = 9 } },
+      listSelected = {
+        foreground = { r = 10, g = 11, b = 12 },
+        shadow = { r = 13, g = 14, b = 15 },
+        background = { r = 16, g = 17, b = 18 },
+      },
     },
     audio = {
       sequences = {
@@ -271,10 +367,7 @@ local function syntheticManifest()
         "SEQ_SE_DP_BUTTON3",
         "SEQ_SE_DP_CARD2",
         "SEQ_SE_DP_BOX01",
-      },
-      scenes = {
-        { sceneId = 64, sequences = { "GROUP_SE_SLOT" } },
-        { sceneId = 70, sequences = { "BANK_SE_COIN" } },
+        "SEQ_SE_DP_BUTTON9",
       },
     },
   }
@@ -389,7 +482,7 @@ local function scriptedLease(script, harness)
             manifest = harness.manifest,
             images = {},
             renderer = { drawPair = function() end },
-            prompt = { release = function() end },
+            prompt = { draw = function() end, release = function() end },
             text0 = {},
             text1 = {},
             text4 = {},
@@ -880,6 +973,9 @@ local function boardReady(root)
   if memoFocusedOf(root) then
     return false
   end
+  if root.promptPending == true then
+    return false
+  end
   local message = currentMessageId(root)
   if message == 29 or message == 30 or message == 31 or message == 32 then
     return false
@@ -932,6 +1028,7 @@ local function openHarness(opts)
   harness.stream = stream
   stream.beginRound(opts.selection or 0)
   harness.profile = liveProfile(opts.coins or 100)
+  harness.options = opts.options or savedOptions()
 
   local function recordCue(name)
     harness.cues[#harness.cues + 1] = { tick = harness.tick, name = name }
@@ -988,26 +1085,35 @@ local function openHarness(opts)
   harness.draw = draw
   harness.model = VoltorbFlip.new(draw)
 
-  local messages = {}
-  for messageId = 0, 43 do
-    messages[messageId] = { { kind = "glyph", code = 65, text = "A" } }
-  end
+  local messages = harness.manifest.messages
 
   local Controller = controllerModule()
+  -- The audio playing gates are required collaborators: the fake
+  -- answers idle unless the scenario blocks a sequence/fanfare for
+  -- a tick window (opts.blockEffect / opts.blockEffectUntil /
+  -- opts.blockFanfareUntil).
+  local function isEffectPlaying(sequence)
+    if opts.blockEffect ~= nil and sequence == opts.blockEffect and harness.tick < (opts.blockEffectUntil or 0) then
+      return true
+    end
+    return false
+  end
+  local function isFanfarePlaying()
+    return harness.tick < (opts.blockFanfareUntil or 0)
+  end
   harness.controller = Controller.new({
     model = harness.model,
     draw = draw,
     profile = harness.profile,
     gameStats = stats,
     effect = cueEffect,
+    isEffectPlaying = isEffectPlaying,
+    isFanfarePlaying = isFanfarePlaying,
     messages = messages,
     promptShape = promptShape(),
     uiManifest = promptUiManifest(),
     text = textFake,
-    options = harness.profile.options,
-    observe = function()
-      return nil
-    end,
+    options = harness.options,
   })
 
   if opts.realResources == true then
@@ -1016,20 +1122,52 @@ local function openHarness(opts)
     local derived = {
       requestVoltorbFlip = function()
         harness.derivedRequests = (harness.derivedRequests or 0) + 1
+        if opts.derivedFailure ~= nil then
+          return nil, opts.derivedFailure
+        end
         return true
       end,
     }
     harness.derived = derived
+    harness.paintCalls = {}
+    local function recordingText(name)
+      local renderer = { fontDef = { charmap = {} } }
+      function renderer:lineWidth(tokens)
+        local width = 0
+        for _, token in ipairs(tokens) do
+          if token.kind == "glyph" then
+            width = width + 8
+          end
+        end
+        return width
+      end
+      function renderer:drawLineWithPalette(tokens, x, y, palette)
+        harness.paintCalls[#harness.paintCalls + 1] = { kind = "text", font = name, x = x, y = y, palette = palette }
+      end
+      return renderer
+    end
+    harness.text0 = recordingText("text0")
+    harness.text1 = recordingText("text1")
+    harness.text4 = recordingText("text4")
+    harness.windowRenderer = {
+      drawWindow = function(_, box)
+        harness.paintCalls[#harness.paintCalls + 1] = { kind = "window", box = box }
+      end,
+    }
+    local manifestForFs = harness.manifest
+    if opts.incompleteManifest == true then
+      manifestForFs = { schema = harness.manifest.schema }
+    end
     local owner = Resources.new({
-      cacheFs = manifestCacheFs(harness.manifest),
+      cacheFs = manifestCacheFs(manifestForFs),
       graphics = love and love.graphics or nil,
       imagePool = harness.pool,
       derivedAssets = derived,
       uiManifest = promptUiManifest(),
-      text0 = {},
-      text1 = {},
-      text4 = {},
-      window = {},
+      text0 = harness.text0,
+      text1 = harness.text1,
+      text4 = harness.text4,
+      window = harness.windowRenderer,
       promptShape = promptShape(),
       effect = cueEffect,
       audio = audio,
@@ -1050,7 +1188,7 @@ local function openHarness(opts)
     lease = harness.lease,
     measureDisplay = measureDisplay,
     effect = cueEffect,
-    overrides = {},
+    overrides = opts.overrides or {},
   })
   return harness
 end
@@ -1058,6 +1196,28 @@ end
 ---@param harness table
 ---@param events table[]?
 local function step(harness, events)
+  -- Input is admitted only on a fully visible, settled plan: while
+  -- the entry fade or a memo panel animation runs, idle ticks pass
+  -- first (the production screen drops input in those windows).
+  if events ~= nil and #events > 0 then
+    for _ = 1, 40 do
+      local status = harness.screen:status()
+      local view = status.view
+      local panel = type(view) == "table" and type(view.sprites) == "table" and view.sprites.panel or nil
+      local busy = type(status.brightness) == "number" and status.brightness > 0
+      if type(view) == "table" and view.memoPending == true then
+        busy = true
+      end
+      if type(panel) == "table" and (panel.seq == 20 or panel.seq == 21) and (panel.ticks or 0) < 8 then
+        busy = true
+      end
+      if not busy then
+        break
+      end
+      harness.tick = harness.tick + 1
+      harness.screen:updateFixed({})
+    end
+  end
   harness.tick = harness.tick + 1
   harness.screen:updateFixed(events or {})
   local message = currentMessageId(harness:view())
@@ -1248,6 +1408,54 @@ local function waitMessage(harness, messageId, label)
   end, 4000, label)
 end
 
+-- Waits for a message id, acknowledging prompt/page printer waits
+-- along the way (the win and award receipts wait at each break).
+---@param harness table
+---@param messageId integer
+---@param label string
+---@return table view
+local function waitMessageThroughPrompts(harness, messageId, label)
+  attach(harness)
+  for _ = 1, 6000 do
+    local view = harness:view()
+    if currentMessageId(view) == messageId then
+      return view
+    end
+    if view.printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  Assert.isTrue(false, label .. " (last: " .. viewSummary(harness:view()) .. ")")
+  return harness:view()
+end
+
+-- Waits until the shared quit prompt itself is open (its message
+-- finished printing), the first moment prompt input is admitted.
+-- A page break inside the message waits for acknowledgment first:
+-- press confirm only while the printer is actually waiting, never
+-- once the prompt itself owns the press.
+---@param harness table
+---@param label string
+local function waitPrompt(harness, label)
+  attach(harness)
+  for _ = 1, 4000 do
+    local view = harness:view()
+    if promptSelectedOf(view) ~= nil and type(view.prompt) == "table" and view.prompt.active == true then
+      return view
+    end
+    if view.printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  local view = harness:view()
+  Assert.isTrue(promptSelectedOf(view) ~= nil, label .. " (last: " .. viewSummary(view) .. ")")
+  return view
+end
+
 ---@param harness table
 ---@param ids integer[]
 ---@param label string
@@ -1345,7 +1553,11 @@ local function takeClosedResult(harness, label)
       Assert.isNil(harness.screen:takeResult(), label .. ": the closed result publishes exactly once")
       return result
     end
-    step(harness, {})
+    if harness:view().printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
   end
   Assert.isTrue(false, label .. ": the exit fade publishes the closed result")
   return {} --[[@as table]]
@@ -1374,7 +1586,7 @@ end
 local function allFacesShown(root)
   for cardId = 0, 24 do
     local card = cardOf(root, cardId)
-    if card == nil or (card.face == nil and cardArtOf(card) ~= "front") then
+    if card == nil or cardArtOf(card) ~= "front" then
       return false
     end
   end
@@ -1387,7 +1599,21 @@ end
 ---@param label string
 ---@return table view
 local function revealAndClear(harness, label)
-  waitFor(harness, allFacesShown, 2000, label .. ": every hidden face is revealed at the terminal")
+  -- The award receipt's trailing prompt waits for acknowledgment
+  -- before the reveal can start: press only while waiting.
+  attach(harness)
+  for _ = 1, 4000 do
+    local view = harness:view()
+    if allFacesShown(view) then
+      break
+    end
+    if view.printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  Assert.isTrue(allFacesShown(harness:view()), label .. ": every hidden face is revealed at the terminal")
   for cardId = 0, 24 do
     Assert.deepEqual(
       memoFlagsOf(cardOf(harness:view(), cardId)),
@@ -1396,13 +1622,20 @@ local function revealAndClear(harness, label)
     )
   end
   confirmPress(harness)
-  return waitFor(harness, function(view)
+  for _ = 1, 6000 do
+    local view = harness:view()
     local message = currentMessageId(view)
-    if message == 14 or message == 15 or message == 16 then
-      return true
+    if message == 14 or message == 15 or message == 16 or #menuOptionsOf(view) > 0 then
+      return view
     end
-    return #menuOptionsOf(view) > 0
-  end, 4000, label .. ": the cleared board reaches the next gate")
+    if view.printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  Assert.isTrue(false, label .. ": the cleared board reaches the next gate")
+  return harness:view()
 end
 
 -- Entry, menus, tutorials, and the full-wallet gate: one board is
@@ -1420,10 +1653,8 @@ function T.tests.main_menu_tutorials_and_full_wallet_gate_the_first_board()
     "board generation starts with its selection draw"
   )
   Assert.deepEqual(harness.statsEvents, { 6 }, "successful initialization awards the flip score event once")
-  Assert.isTrue(
-    cueCount(harness, "70") + cueCount(harness, "0x46") + cueCount(harness, "BANK_SE_COIN") >= 1,
-    "entry begins the coin scene music"
-  )
+  Assert.equal(cueCount(harness, "scene:70"), 1, "entry loads the coin sound scene exactly once")
+  Assert.equal(cueCount(harness, "BANK_SE_COIN"), 0, "the sound-only scene never plays a bank as music")
   Assert.equal(harness.profile.coins, 100, "entry moves no coins")
 
   -- Game Info and its three tutorials, each returning to Game Info.
@@ -1517,8 +1748,7 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
 
   local function expectFocusAfter(direction, want, label)
     navigatePress(harness, direction)
-    local view = harness:view()
-    Assert.equal(focusOf(view), want, label)
+    Assert.equal(focusOf(harness:view()), want, label)
   end
 
   -- The authored graph: rows wrap in their column and the side controls
@@ -1551,7 +1781,8 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
   expectFocusAfter("left", 14, "left from Open Memo restores the remembered third row at its last column")
   expectFocusAfter("right", "memo", "right returns focus to Open Memo")
   xPress(harness)
-  Assert.equal(focusOf(harness:view()), 0, "X from a side control resets focus to the first card")
+  Assert.equal(focusOf(harness:view()), 0, "X from a side control resets the grid cursor to the first card")
+  Assert.isTrue(memoFocusedOf(harness:view()), "X from a side control enters the flag selector on the same press")
 
   -- Dead touches activate nothing in gaps, in the hint strip, or on
   -- the information pane. Touching a card flips it in plain board
@@ -1574,12 +1805,23 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
   local infoX, infoY = LayoutGeometry.logicalToHost(infoPlacement, 128, 96)
   pointerDown(harness, infoX, infoY)
   Assert.equal(focusOf(harness:view()), 0, "touching the information pane activates nothing on the board")
+  touchCard(harness, 5)
+  Assert.equal(focusOf(harness:view()), 0, "touching a card in the selector changes no selection")
   Assert.equal(harness.stream.count, drawsBefore, "dead touches draw nothing")
 
   -- Touch memo mode: flag touches toggle independently on the selected
-  -- card, and touching another card only moves the selection.
+  -- card, and touching another card only moves the selection. The
+  -- selector X opened above closes on the memo control touch, and a
+  -- second touch reopens the panel in touch play.
   touchNative(harness, 224, 40)
-  Assert.isTrue(memoOpenOf(harness:view()) == true, "touching Open Memo opens the panel")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 60, "touching Open Memo in selector play closes the panel")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 60, "touching Open Memo opens the panel")
+  Assert.isFalse(memoFocusedOf(harness:view()), "touching Open Memo opens touch memo play, not the selector")
   touchCard(harness, 7)
   Assert.equal(focusOf(harness:view()), 7, "touching a card in memo mode selects it")
   Assert.isNil(cardOf(harness:view(), 7).face, "touching a card in memo mode flips nothing")
@@ -1622,33 +1864,56 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
   Assert.equal(memoSelectorOf(harness:view()), 4, "down from the two flag reaches the selector exit")
   navigatePress(harness, "up")
   Assert.equal(memoSelectorOf(harness:view()), 2, "up from the exit restores the remembered lower flag")
+  navigatePress(harness, "right")
+  Assert.equal(memoSelectorOf(harness:view()), 3, "right reaches the three flag")
+  navigatePress(harness, "down")
+  Assert.equal(memoSelectorOf(harness:view()), 4, "down from the three flag reaches the selector exit")
+  navigatePress(harness, "up")
+  Assert.equal(
+    memoSelectorOf(harness:view()),
+    3,
+    "up from the exit restores the three flag when it was the predecessor"
+  )
+  navigatePress(harness, "left")
+  Assert.equal(memoSelectorOf(harness:view()), 2, "left steps back to the two flag")
   navigatePress(harness, "left")
   Assert.equal(memoSelectorOf(harness:view()), 1, "left steps to the one flag")
   confirmPress(harness)
   Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 9)).one, "confirming a flag in the selector toggles it")
-  Assert.isTrue(memoFocusedOf(harness:view()), "toggling from the selector stays in the selector")
+  -- A successful toggle stays in selector play on the same flag:
+  -- the source memo-buttons loop leaves only via exit/B/X/quit.
+  Assert.isTrue(memoFocusedOf(harness:view()), "a successful selector toggle stays in selector play")
+  Assert.equal(memoSelectorOf(harness:view()), 1, "the selector stays on the toggled flag")
+  Assert.isTrue(memoOpenOf(harness:view()) == true, "the toggled selector keeps the panel open")
+  confirmPress(harness)
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 9)).one, "confirming again toggles the same flag back on")
+  Assert.isTrue(memoFocusedOf(harness:view()), "the second toggle also stays in the selector")
   cancelPress(harness)
   Assert.isFalse(memoFocusedOf(harness:view()), "B leaves the flag selector")
   Assert.isTrue(memoOpenOf(harness:view()) == true, "B from the selector keeps the memo panel open")
   Assert.equal(focusOf(harness:view()), 9, "leaving the selector returns to the selected card")
   touchNative(harness, 224, 176)
   waitMessage(harness, 37, "touching Quit in memo play opens the empty-payout confirmation")
+  waitPrompt(harness, "the quit prompt opens after its message")
   cancelPress(harness)
-  settleBoard(harness, "answering No in memo play restores the panel")
-  Assert.isTrue(memoOpenOf(harness:view()) == true, "answering No from memo play returns to the open panel")
+  settleBoard(harness, "answering No in memo play restores the closed board")
+  Assert.isTrue(memoOpenOf(harness:view()) == false, "answering No from memo play returns to the closed board")
   Assert.equal(focusOf(harness:view()), 9, "answering No from memo play keeps the selected card")
-  xPress(harness)
-  Assert.isTrue(memoOpenOf(harness:view()) == false, "X closes the memo panel")
   Assert.equal(harness.stream.count, drawsBefore, "memo work draws nothing")
 
   -- B from open memo touch play closes the panel; B from plain board
   -- play opens the quit confirmation and its No restores play.
   touchNative(harness, 224, 40)
-  Assert.isTrue(memoOpenOf(harness:view()) == true, "the panel reopens by touch")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 60, "the panel reopens by touch")
   cancelPress(harness)
-  Assert.isTrue(memoOpenOf(harness:view()) == false, "B from open memo play closes the panel")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 60, "B from open memo play closes the panel")
   cancelPress(harness)
   waitMessage(harness, 37, "B from board play opens the empty-payout quit confirmation")
+  waitPrompt(harness, "the quit prompt opens after its message")
   cancelPress(harness)
   settleBoard(harness, "declining the quit restores board play")
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 7)).two, "board play resumes with its marks intact")
@@ -1689,7 +1954,9 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   touchNative(harness, 236, 92)
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 6)).one, "setup marks the card to flip")
   touchNative(harness, 224, 40)
-  Assert.isTrue(memoOpenOf(harness:view()) == false, "setup closes the panel before play")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 60, "setup closes the panel before play")
 
   -- Flip stages advance on the source frame pattern: stages appear in
   -- order, one idle tick sits between the edge and the first face, and
@@ -1726,7 +1993,11 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   Assert.equal(stageTicks[2] - stageTicks[1], 2, "one idle frame sits between edge and the first face")
   Assert.equal(stageTicks[3] - stageTicks[2], 1, "face-front follows face-angle on the next tick")
   Assert.equal(flippedTick, stageTicks[2], "the flip commits in the face-angle tick, not before")
-  Assert.equal(cueCount(harness, "SEQ_SE_GS_PANERU_MEKURU", flipAt), 1, "the flip plays its source turn cue once")
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_GS_PANERU_MEKURU", flipAt),
+    2,
+    "the flip plays its source turn cue at anim begin and first step"
+  )
   Assert.equal(harness.stream.count, drawsBefore, "this card faces no suspense draw")
   settleBoard(harness, "the first safe flip settles to board play")
   Assert.equal(cardOf(harness:view(), 6).face, 1, "the first card shows its one face")
@@ -1895,7 +2166,7 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   flipByTouch(win, 21, "winning flip four")
   waitMessage(win, 33, "the win prints its clear message")
   Assert.isTrue(cueCount(win, "SEQ_ME_MUSHITORI3", winAt) >= 1, "the win plays its fanfare")
-  waitMessage(win, 40, "the award prints its earned message")
+  waitMessageThroughPrompts(win, 40, "the award prints its earned message")
   for _ = 1, 3 do
     step(win, {})
   end
@@ -1925,6 +2196,8 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   end
   Assert.equal(lastPayout, 0, "award counting reaches zero displayed payout")
   Assert.equal(lastTotal, 124, "award counting reaches the settled balance")
+  -- The final cue plays on the tick after the display reaches zero.
+  step(win, {})
   for index = awardAt + 1, #win.cues do
     if win.cues[index].name:find("SEQ_SE_GS_COIN_PAYOUT_ONE", 1, true) ~= nil then
       oneTicks[#oneTicks + 1] = win.cues[index].tick
@@ -2055,6 +2328,7 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   local function openQuit(label)
     cancelPress(harness)
     waitMessage(harness, 34, label .. ": quitting with a payout prints its amount message")
+    waitPrompt(harness, label .. ": the prompt opens after its message prints")
     Assert.equal(promptSelectedOf(harness:view()), "yes", label .. ": the quit prompt starts on Yes")
   end
 
@@ -2080,8 +2354,17 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   Assert.equal(focusOf(harness:view()), "quit", "setup focuses the Quit control")
   confirmPress(harness)
   waitMessage(harness, 34, "the Quit control opens the amount confirmation")
+  waitPrompt(harness, "the control-opened prompt opens after its message")
   Assert.equal(promptSelectedOf(harness:view()), "yes", "the control-opened prompt starts on Yes")
   cancelPress(harness)
+  -- Declining preserves the quit-plate cursor (source behavior);
+  -- step back onto the grid before settling so the helper's
+  -- periodic confirm cannot reopen the quit prompt.
+  advanceUntil(harness, function(view)
+    return view.boardActive == true
+  end, 120, "the second decline returns to board play")
+  Assert.equal(focusOf(harness:view()), "quit", "declining keeps the cursor on the Quit control")
+  navigatePress(harness, "left")
   settleBoard(harness, "the second decline: B answers No in the prompt")
   Assert.equal(harness.profile.coins, 49990, "answering No moves no coins")
 
@@ -2100,6 +2383,7 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   enterBoard(harness, "the zero-payout quit journey")
   cancelPress(harness)
   waitMessage(harness, 37, "quitting with no payout prints its empty message")
+  waitPrompt(harness, "the empty-quit prompt opens after its message")
   confirmPress(harness)
   local awardlessAt = #harness.messagesLog
   harness.stream.beginRound(0)
@@ -2115,19 +2399,144 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   flipByTouch(harness, 7, "cap journey flip two")
   flipByTouch(harness, 10, "cap journey flip three")
   flipByTouch(harness, 21, "cap journey flip four")
-  waitMessage(harness, 40, "the capped win prints its earned message")
+  waitMessageThroughPrompts(harness, 40, "the capped win prints its earned message")
   for _ = 1, 3 do
     step(harness, {})
   end
   Assert.equal(harness.profile.coins, 50000, "the capped award settles only the fitting part")
   local drawsAtCap = harness.stream.count
-  waitFor(harness, allFacesShown, 3000, "the capped board still reveals every face")
-  confirmPress(harness)
+  revealAndClear(harness, "the capped board reveals and clears")
   waitMessage(harness, 14, "a wallet filled by the award prints the full message after clearing")
   Assert.equal(harness.stream.count, drawsAtCap, "the filled wallet generates no next board")
-  Assert.equal(totalDisplayOf(harness:view()) or 50000, 50000, "the capped display stops at the wallet cap")
+  Assert.equal(totalDisplayOf(harness:view()), 50000, "the capped display stops at the wallet cap")
   takeClosedResult(harness, "the capped session exits after the reveal")
   Assert.equal(harness.profile.coins, 50000, "the capped balance is preserved")
+  harness.screen:dispose()
+end
+
+-- A wallet one award below the cap: the displayed total fills on
+-- its own tick, the next tick finishes the count, and no skip press
+-- is involved. Exactly one final payout cue plays and the settled
+-- balance never moves again.
+function T.tests.capped_award_count_ends_on_the_tick_after_the_wallet_fills()
+  local harness = openHarness({ coins = 49993 })
+  attach(harness)
+  enterBoard(harness, "capped award entry")
+  flipByTouch(harness, 2, "capped award flip one")
+  flipByTouch(harness, 7, "capped award flip two")
+  flipByTouch(harness, 10, "capped award flip three")
+  flipByTouch(harness, 21, "capped award flip four")
+  waitMessageThroughPrompts(harness, 40, "the capped award prints its earned message")
+  Assert.equal(harness.profile.coins, 50000, "the capped award settles atomically at award start")
+  local earned = harness:view().earnedDisplay
+  Assert.isTrue(type(earned) == "number" and earned > 7, "the capped journey earns more than the fitting part")
+  local totals = {}
+  local steps = 0
+  while cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST") == 0 and steps < 30 do
+    step(harness, {})
+    steps = steps + 1
+    totals[#totals + 1] = totalDisplayOf(harness:view())
+  end
+  Assert.equal(totals[1], 49994, "the first award tick shows the one fitting coin")
+  Assert.isTrue(steps <= 8, "the count ends the tick after the displayed wallet fills, took " .. steps)
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST"), 1, "the final payout cue plays exactly once")
+  Assert.isTrue(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE") <= 3, "no long invisible count plays tick cues")
+  Assert.equal(totalDisplayOf(harness:view()), 50000, "the displayed wallet stays at the cap")
+  Assert.equal(harness.profile.coins, 50000, "no duplicate credit follows the capped count")
+  harness.screen:dispose()
+end
+
+-- Display loss mid-round: when the resolver returns the valid
+-- inactive plan (empty panes), painting draws nothing instead of
+-- asserting a missing token, direct commands and prompt input
+-- mutate nothing, and restoring a usable layout resumes the round.
+function T.tests.inactive_layout_paints_nothing_and_mutates_nothing()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "inactive layout entry")
+  flipByTouch(harness, 0, "inactive layout setup flip")
+  local focusBefore = focusOf(harness:view())
+  local faceBefore = cardOf(harness:view(), 0).face
+  local blockedTopology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 512, height = 192 },
+    role = "world",
+    touch = true,
+    occupiedRegions = { { x = 0, y = 0, width = 512, height = 192 } },
+  })
+  local blocked = {
+    width = 512,
+    height = 192,
+    topology = blockedTopology,
+    pixelRatio = 1,
+    signature = "voltorb-test-blocked",
+  }
+  harness.measurement = blocked
+  step(harness, {})
+  local plan = getPlan(harness)
+  Assert.notNil(plan, "the blocked layout still publishes a plan")
+  Assert.equal(#plan.panes, 0, "the blocked layout publishes the inactive empty plan")
+  local status = harness:status()
+  local paintOk, paintErr = pcall(Interface.paint, {}, status.assets, status, plan)
+  Assert.isTrue(paintOk, "the inactive plan paints nothing instead of throwing: " .. tostring(paintErr))
+  cancelPress(harness)
+  xPress(harness)
+  confirmPress(harness)
+  navigatePress(harness, "right")
+  local view = harness:view()
+  Assert.equal(focusOf(view), focusBefore, "no direct command moves focus under an inactive plan")
+  Assert.equal(cardOf(view, 0).face, faceBefore, "no direct command flips under an inactive plan")
+  Assert.isNil(promptSelectedOf(view), "cancel under an inactive plan opens no quit prompt")
+  harness.measurement = dualMeasurement("voltorb-test-dual-restored")
+  step(harness, {})
+  Assert.isTrue(#getPlan(harness).panes > 0, "restoring the layout republishes panes")
+  Assert.equal(cardOf(harness:view(), 0).face, faceBefore, "the same round resumes after restoration")
+  cancelPress(harness)
+  waitPrompt(harness, "the restored layout opens the quit prompt")
+  harness.measurement = blocked
+  step(harness, {})
+  confirmPress(harness)
+  Assert.equal(promptSelectedOf(harness:view()), "yes", "prompt input under an inactive plan accepts nothing")
+  Assert.isNil(harness.screen:takeResult(), "the unaccepted prompt exits nothing")
+  harness.measurement = dualMeasurement("voltorb-test-dual-restored-again")
+  step(harness, {})
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  settleBoard(harness, "declining the prompt after restoration")
+  Assert.isNil(promptSelectedOf(harness:view()), "the prompt declines normally once presentation is active")
+  harness.screen:dispose()
+end
+
+-- A ready plan with panes but no genuine menu token is malformed:
+-- publication rejects it before adoption instead of adopting a
+-- board the painter and interaction cannot agree on.
+function T.tests.ready_plan_without_token_is_rejected_before_adoption()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local harness = openHarness({
+    coins = 100,
+    overrides = {
+      dualDisplay = function(context, view)
+        local plan = Interface.dualDisplay(context, view)
+        if view.preparing ~= true then
+          plan.content = {}
+        end
+        return plan
+      end,
+    },
+  })
+  attach(harness)
+  Assert.throws(function()
+    step(harness, {})
+  end, "a ready tokenless plan is rejected at publication")
+  Assert.deepEqual(harness.statsEvents, {}, "the rejected plan never initializes the workflow")
+  Assert.equal(harness.lease._releases(), 0, "the rejected publication releases nothing")
   harness.screen:dispose()
 end
 
@@ -2181,7 +2590,9 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   -- Memo touch play turns card touches into selections, so the layout
   -- walk moves focus without flipping under every topology.
   touchNative(layoutHarness, 224, 40)
-  Assert.isTrue(memoOpenOf(layoutHarness:view()) == true, "layout journey opens memo touch play")
+  advanceUntil(layoutHarness, function(view)
+    return memoOpenOf(view) == true
+  end, 60, "layout journey opens memo touch play")
   local layouts = {
     { measurement = singleMeasurement("voltorb-test-stacked", 256, 384, 0, 0), label = "stacked" },
     { measurement = singleMeasurement("voltorb-test-wide", 512, 192, 0, 0), label = "wide" },
@@ -2222,7 +2633,9 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   -- Resize during a pointer capture cancels the stale release: the
   -- press on the way down flips once and the release adds nothing.
   xPress(layoutHarness)
-  Assert.isTrue(memoOpenOf(layoutHarness:view()) == false, "layout journey returns to plain board play")
+  advanceUntil(layoutHarness, function(view)
+    return memoOpenOf(view) == false
+  end, 60, "layout journey returns to plain board play")
   local captureX, captureY = hostPoint(layoutHarness, 84, 20)
   pointerDown(layoutHarness, captureX, captureY, 9)
   layoutHarness.measurement = singleMeasurement("voltorb-test-resized", 512, 192, 100, 50)
@@ -2247,6 +2660,7 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   flipByTouch(teardown, 0, "teardown journey flip")
   cancelPress(teardown)
   waitMessage(teardown, 34, "teardown journey quit message")
+  waitPrompt(teardown, "teardown journey prompt opens")
   confirmPress(teardown)
   waitMessage(teardown, 40, "teardown journey award message")
   Assert.equal(teardown.profile.coins, 101, "the award is already settled when teardown strikes")
@@ -2308,6 +2722,104 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   failing.owner:release()
 end
 
+-- The production draw path: the real scoped lease's committed bundle
+-- reaches the painter unchanged, so its fonts, window, and prompt
+-- actually draw — including the quit prompt's full shared status
+-- inside the board pane transform at a nonzero origin.
+function T.tests.production_lease_draws_through_the_committed_bundle()
+  local harness = openHarness({ coins = 100, realResources = true })
+  attach(harness)
+  enterBoard(harness, "production draw board entry")
+  local status = harness:status()
+  local assets = assert(status.assets, "the ready screen commits its bundle")
+  Assert.isTrue(assets.text0 == harness.text0, "the committed bundle carries the prepared Font0 unchanged")
+  Assert.isTrue(assets.text4 == harness.text4, "the committed bundle carries the prepared Font4 unchanged")
+  Assert.isTrue(assets.window == harness.windowRenderer, "the committed bundle carries the window renderer unchanged")
+  local plan = assert(status.presentation, "the ready screen publishes its plan")
+  local boardFrame = nil
+  for _, pane in ipairs(plan.panes) do
+    if pane.id == "controls" then
+      boardFrame = pane.placement.frame
+    end
+  end
+  assert(boardFrame ~= nil, "the plan carries the board pane")
+  local transforms = {}
+  local graphics = {
+    draw = function() end,
+    setColor = function() end,
+    rectangle = function() end,
+    push = function()
+      transforms[#transforms + 1] = { kind = "push" }
+    end,
+    pop = function()
+      transforms[#transforms + 1] = { kind = "pop" }
+    end,
+    origin = function()
+      transforms[#transforms + 1] = { kind = "origin" }
+    end,
+    intersectScissor = function()
+      transforms[#transforms + 1] = { kind = "scissor" }
+    end,
+    translate = function(x, y)
+      transforms[#transforms + 1] = { kind = "translate", x = x, y = y }
+    end,
+    scale = function(x, y)
+      transforms[#transforms + 1] = { kind = "scale", x = x, y = y }
+    end,
+  }
+  assets.renderer:drawPair(graphics, status, plan)
+  local sawBoardLabel, sawFrame = false, false
+  for _, call in ipairs(harness.paintCalls) do
+    if call.kind == "text" and call.font == "text4" then
+      sawBoardLabel = true
+    end
+    if call.kind == "window" then
+      sawFrame = true
+    end
+  end
+  Assert.isTrue(sawBoardLabel, "production paint draws the board memo/quit labels through Font4")
+  -- Open the quit prompt and prove its full status paints inside the
+  -- board transform at the board pane's origin.
+  cancelPress(harness)
+  waitMessage(harness, 37, "production draw quit message")
+  waitPrompt(harness, "production draw prompt opens")
+  local promptDraw = nil
+  assets.prompt.draw = function(_, promptStatus)
+    promptDraw = { status = promptStatus, transforms = #transforms }
+  end
+  harness.paintCalls = {}
+  transforms = {}
+  assets.renderer:drawPair(graphics, harness:status(), harness:status().presentation)
+  Assert.notNil(promptDraw, "production paint draws the active quit prompt")
+  assert(promptDraw ~= nil, "prompt draw recorded above")
+  Assert.isTrue(promptDraw.status.active == true, "the painted prompt status is active")
+  Assert.isTrue(
+    type(promptDraw.status.selectionHighlighted) == "boolean",
+    "the painted prompt carries its highlight phase"
+  )
+  Assert.notNil(promptDraw.status.buttons, "the painted prompt carries its button rows")
+  local sawQuitFrame = false
+  for _, call in ipairs(harness.paintCalls) do
+    if call.kind == "window" then
+      sawQuitFrame = true
+    end
+  end
+  Assert.isTrue(sawQuitFrame, "production paint draws the framed quit message window")
+  local promptTransform = nil
+  for index = promptDraw.transforms - 1, 1, -1 do
+    if transforms[index].kind == "translate" then
+      promptTransform = transforms[index]
+      break
+    end
+  end
+  Assert.notNil(promptTransform, "the prompt draws inside a transform")
+  assert(promptTransform ~= nil, "prompt transform recorded above")
+  Assert.equal(promptTransform.x, boardFrame.x, "the prompt paints at the board pane origin")
+  Assert.equal(promptTransform.y, boardFrame.y, "the prompt paints at the board pane origin")
+  harness.screen:dispose()
+  harness.owner:release()
+end
+
 -- Paint witnesses the dynamic digits over both screens: the wallet and
 -- payout counts as five zero-padded coin digits on the information
 -- pane, and the row/column hint totals at their source tile anchors on
@@ -2317,11 +2829,23 @@ function T.tests.paint_draws_wallet_payout_and_hint_digits()
     "game.hgss.src.voltorbflip.VoltorbFlipInterface",
     "the card game interface paints the committed preparation"
   )
+  local MenuSurfaceLeaf = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipMenuSurface",
+    "the card game menu surface composes the admitted plan"
+  )
   local drawn = {}
   local graphics = {
     draw = function(image, x, y)
       drawn[#drawn + 1] = { image = image, x = x, y = y }
     end,
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
+    setColor = function() end,
+    rectangle = function() end,
   }
   local function record(path)
     return { path = path, width = 8, height = 8, origin = { x = 0, y = 0 } }
@@ -2370,6 +2894,7 @@ function T.tests.paint_draws_wallet_payout_and_hint_digits()
       { id = "information", placement = { frame = { x = 0, y = 0, width = 256, height = 192 } } },
       { id = "controls", placement = { frame = { x = 256, y = 0, width = 256, height = 192 } } },
     },
+    content = { menuSurface = MenuSurfaceLeaf.build(inner) },
   }
   Interface.paint(graphics, { manifest = manifest, images = images }, { view = inner }, plan)
   local function hasDraw(image, x, y)
@@ -2389,14 +2914,14 @@ function T.tests.paint_draws_wallet_payout_and_hint_digits()
   Assert.isTrue(hasDraw("coin-0", 168, 152), "the payout count zero-pads at tile row 19")
   Assert.isTrue(hasDraw("coin-5", 232, 152), "the payout count draws its ones digit")
   -- Row zero hints: points 12 at tiles (22,1), voltorb count 2 at (23,2),
-  -- offset by the board pane frame at x=256.
-  Assert.isTrue(hasDraw("points-1", 256 + 176, 8), "the row points draw their tens digit")
-  Assert.isTrue(hasDraw("points-2", 256 + 184, 8), "the row points draw their ones digit")
-  Assert.isTrue(hasDraw("volt-2", 256 + 184, 16), "the row voltorb count draws below its points")
+  -- in native board coordinates inside the pane's logical surface.
+  Assert.isTrue(hasDraw("points-1", 176, 8), "the row points draw their tens digit")
+  Assert.isTrue(hasDraw("points-2", 184, 8), "the row points draw their ones digit")
+  Assert.isTrue(hasDraw("volt-2", 184, 16), "the row voltorb count draws below its points")
   -- Column two hints: points 07 at tiles (10,21), voltorb count 1 at (11,22).
-  Assert.isTrue(hasDraw("points-0", 256 + 80, 168), "the column points zero-pad at tile row 21")
-  Assert.isTrue(hasDraw("points-7", 256 + 88, 168), "the column points draw their ones digit")
-  Assert.isTrue(hasDraw("volt-1", 256 + 88, 176), "the column voltorb count draws below its points")
+  Assert.isTrue(hasDraw("points-0", 80, 168), "the column points zero-pad at tile row 21")
+  Assert.isTrue(hasDraw("points-7", 88, 168), "the column points draw their ones digit")
+  Assert.isTrue(hasDraw("volt-1", 88, 176), "the column voltorb count draws below its points")
 end
 
 -- Paint fixture helpers: one recording graphics namespace, recording
@@ -2476,8 +3001,27 @@ local function paintFixture()
   local sub = { [0] = sequenceFrames("sub-0") }
   recordPath("sub-0-0", images)
   recordPath("sub-0-1", images)
-  local function strvar(selector)
-    return { kind = "substitution", control = 0x0100 + selector, args = {} }
+  recordPath("card-back", images)
+  recordPath("card-edge", images)
+  recordPath("card-back-angle", images)
+  local listTiles = {}
+  for tileId = 0, 26 do
+    listTiles[tileId] = frameRecord("list-tile-" .. tileId)
+    recordPath("list-tile-" .. tileId, images)
+  end
+  local hintPoints, hintVoltorb, coinDigitRecords = {}, {}, {}
+  for digit = 0, 9 do
+    hintPoints[digit] = frameRecord("hint-points-" .. digit)
+    recordPath("hint-points-" .. digit, images)
+    coinDigitRecords[digit] = frameRecord("coin-digit-" .. digit)
+    recordPath("coin-digit-" .. digit, images)
+  end
+  for digit = 0, 5 do
+    hintVoltorb[digit] = frameRecord("hint-voltorb-" .. digit)
+    recordPath("hint-voltorb-" .. digit, images)
+  end
+  local function strvar(field, slot)
+    return { kind = "substitution", control = 0x0100 + field, args = { slot, 0 } }
   end
   local function cat(...)
     local out = {}
@@ -2493,7 +3037,7 @@ local function paintFixture()
   local function plain(messageId, text)
     messages[messageId] = glyphTokens(text)
   end
-  messages[0] = cat({ alignCenter }, glyphTokens("Lv."), { strvar(0) })
+  messages[0] = cat({ alignCenter }, glyphTokens("Lv."), { strvar(50, 0) })
   plain(1, "Flip the Cards!")
   plain(2, "Win!")
   plain(3, "Game Over!")
@@ -2520,27 +3064,74 @@ local function paintFixture()
   plain(25, "Tutorial long")
   plain(29, "Expecting?")
   plain(30, "Got coins")
-  messages[31] = cat({ strvar(0) }, glyphTokens("x"), { strvar(1) })
+  messages[31] = cat(
+    glyphTokens("x"),
+    { strvar(50, 0) },
+    glyphTokens("! Received "),
+    { strvar(53, 1) },
+    glyphTokens(" Coins!")
+  )
   plain(32, "Oh no!")
   plain(33, "Game clear!")
-  messages[34] = cat(glyphTokens("receive "), { strvar(0) })
+  messages[34] = cat(glyphTokens("receive "), { strvar(53, 0) })
   plain(37, "Sure quit?")
-  messages[40] = cat({ strvar(0) }, glyphTokens(" coins, "), { { kind = "substitution", control = 0xF100, args = {} } })
+  messages[40] = cat(
+    { strvar(3, 1) },
+    { { kind = "line_break" } },
+    glyphTokens("received "),
+    { strvar(53, 0) },
+    glyphTokens(" Coin(s)!")
+  )
   plain(41, "Advanced!")
   plain(42, "Congrats!")
   plain(43, "Dropped.")
   local manifest = {
     screens = screens,
-    cards = { shared = {}, faces = {} },
+    cards = {
+      shared = {
+        back = frameRecord("card-back"),
+        edge = frameRecord("card-edge"),
+        backAngle = frameRecord("card-back-angle"),
+      },
+      faces = {},
+    },
     memo = {},
-    hint = { pointsDigits = {}, voltorbDigits = {} },
-    coinDigits = {},
+    list = { tiles = listTiles },
+    hint = { pointsDigits = hintPoints, voltorbDigits = hintVoltorb },
+    coinDigits = coinDigitRecords,
     animations = { main = main, cursor = cursor, sub = sub },
     messages = messages,
     palette = {
-      foreground = { r = 255, g = 255, b = 255 },
-      shadow = { r = 80, g = 80, b = 80 },
-      background = { r = 10, g = 20, b = 30, a = 1 },
+      main = {
+        foreground = { r = 255, g = 255, b = 255 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = { r = 10, g = 20, b = 30, a = 1 },
+      },
+      subLabel = {
+        foreground = { r = 255, g = 255, b = 255 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = { r = 10, g = 20, b = 30, a = 1 },
+      },
+      title = {
+        foreground = { r = 255, g = 255, b = 255 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = { r = 10, g = 20, b = 30, a = 1 },
+      },
+      boardLabel = {
+        foreground = { r = 255, g = 255, b = 255 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = { r = 10, g = 20, b = 30, a = 1 },
+      },
+      listNormal = {
+        foreground = { r = 255, g = 255, b = 255 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = { r = 10, g = 20, b = 30 },
+      },
+      listSelected = {
+        foreground = { r = 1, g = 2, b = 3 },
+        shadow = { r = 4, g = 5, b = 6 },
+        background = { r = 7, g = 8, b = 9 },
+      },
     },
   }
   local function fakeText(name)
@@ -2573,6 +3164,12 @@ local function paintFixture()
     rectangle = function(_, x, y, w, h)
       calls[#calls + 1] = { kind = "rect", x = x, y = y, w = w, h = h }
     end,
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
   }
   local assets = {
     manifest = manifest,
@@ -2589,6 +3186,17 @@ local function paintFixture()
     },
   }
   return { manifest = manifest, images = images, assets = assets, calls = calls, graphics = graphics, plan = plan }
+end
+
+-- A direct paint plan carrying the genuine admitted token composed
+-- from the same inner view the painter consumes, exactly as the
+-- host publishes it.
+---@param fixture table paint fixture
+---@param inner table inner view projection
+---@return table plan
+local function planFor(fixture, inner)
+  local MenuSurfaceLeaf = require("game.hgss.src.voltorbflip.VoltorbFlipMenuSurface")
+  return { panes = fixture.plan.panes, content = { menuSurface = MenuSurfaceLeaf.build(inner) } }
 end
 
 ---@param calls table[]
@@ -2670,20 +3278,21 @@ function T.tests.paint_draws_bank_text_windows_lists_and_substitutions()
     frameIndex = 0,
     playerName = "GOLD",
   }
-  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, fixture.plan)
+  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, planFor(fixture, inner))
   local calls = fixture.calls
   -- Wide window at tile (2,19) on the board pane; two glyphs revealed.
   Assert.isTrue(
-    drewWindowBox(calls, { x = 256 + 16, y = 152, width = 216, height = 32 }),
+    drewWindowBox(calls, { x = 16, y = 152, width = 216, height = 32 }),
     "the main message prints in the wide source window"
   )
-  local sliced = textAt(calls, "text1", 256 + 16, 152)
+  local sliced = textAt(calls, "text1", 16, 152)
   Assert.notNil(sliced, "the printer draws through the first font")
   Assert.equal(joinedGlyphText(sliced.tokens), "Pl", "the printer slice reveals exactly the counted glyphs")
-  -- Level label on the information pane expands the level display.
-  Assert.isTrue(
+  -- Level label on the information pane expands the level display
+  -- as transparent text: label windows carry no drawn frame.
+  Assert.isFalse(
     drewWindowBox(calls, { x = 8, y = 8, width = 240, height = 16 }),
-    "the level label rides the first information window"
+    "the level label window draws no frame chrome"
   )
   local levelText = nil
   for _, call in ipairs(calls) do
@@ -2694,12 +3303,13 @@ function T.tests.paint_draws_bank_text_windows_lists_and_substitutions()
   Assert.equal(levelText, "Lv.7", "the level label substitutes the display level")
   -- Option rows at the template rectangles: tile x18 width13, rows at
   -- y72/96/120 for three options, labels centered through font four.
-  local play = textAt(calls, "text4", 256 + 144 + 36, 72)
+  local play = textAt(calls, "text4", 144 + 36, 72)
   Assert.notNil(play, "the first option centers in its template row")
   Assert.equal(joinedGlyphText(play.tokens), "Play", "the first option prints its message")
-  Assert.notNil(textAt(calls, "text4", 256 + 144 + 16, 96), "the second option centers in its row")
-  Assert.notNil(textAt(calls, "text4", 256 + 144 + 36, 120), "the third option centers in its row")
-  -- Award message: earned value and player name substitutions splice.
+  Assert.notNil(textAt(calls, "text4", 144 + 16, 96), "the second option centers in its row")
+  Assert.notNil(textAt(calls, "text4", 144 + 36, 120), "the third option centers in its row")
+  -- Award message: the name (field 3, slot 1) and earned amount
+  -- (field 53, slot 0) substitutions splice by buffer slot.
   local award = paintFixture()
   local awardInner = {
     screenRole = "coins",
@@ -2709,14 +3319,74 @@ function T.tests.paint_draws_bank_text_windows_lists_and_substitutions()
     playerName = "GOLD",
     levelDisplay = 6,
   }
-  Interface.paint(award.graphics, award.assets, { view = awardInner }, award.plan)
-  local awardText = nil
+  Interface.paint(award.graphics, award.assets, { view = awardInner }, planFor(award, awardInner))
+  local awardName = textAt(award.calls, "text1", 16, 152)
+  Assert.notNil(awardName, "the award message prints through the first font")
+  Assert.equal(joinedGlyphText(awardName.tokens), "GOLD", "the award name substitution splices the player name")
+  local awardLine = textAt(award.calls, "text1", 16, 168)
+  Assert.notNil(awardLine, "the award amount line prints")
+  Assert.equal(
+    joinedGlyphText(awardLine.tokens),
+    "received 124 Coin(s)!",
+    "the award amount substitution splices the earned coins by slot"
+  )
+  -- The persistent level heading still binds the round level, never
+  -- the award message's slot 0 (124): it must not read Lv.124.
+  local awardLevelText = nil
   for _, call in ipairs(award.calls) do
-    if call.kind == "text" and call.font == "text1" and call.y == 152 then
-      awardText = joinedGlyphText(call.tokens)
+    if call.kind == "text" and call.font == "text0" and call.y == 8 then
+      awardLevelText = joinedGlyphText(call.tokens)
     end
   end
-  Assert.equal(awardText, "124 coins, GOLD", "the award message substitutes the earned amount and player name")
+  Assert.equal(awardLevelText, "Lv.6", "the level heading keeps the round level during the award message")
+  -- List chrome: source frame tiles at the admitted row geometry
+  -- (top row, side tiles, below-selection separator) and the
+  -- selected row's fill in its own palette role.
+  Assert.isTrue(drewImageAt(calls, "list-tile-0", 136, 64), "the list top frame draws its normal tiles")
+  Assert.isTrue(drewImageAt(calls, "list-tile-24", 136, 88), "the separator below the cursor entry highlights")
+  local sawSelectedFill = false
+  for index, call in ipairs(calls) do
+    local before = calls[index - 1]
+    if
+      call.kind == "rect"
+      and call.x == 144
+      and call.y == 96
+      and before ~= nil
+      and before.kind == "color"
+      and math.abs(before.r - 7 / 255) < 0.001
+    then
+      sawSelectedFill = true
+    end
+  end
+  Assert.isTrue(sawSelectedFill, "the selected row fills with the selected list palette")
+  -- During the press-feedback blink-off half, the clicked row
+  -- fills and prints in the normal palette instead.
+  local blink = paintFixture()
+  local blinkInner = {
+    screenRole = "coins",
+    cards = blankPaintCards(),
+    options = { 17, 18, 19 },
+    menuCursor = 1,
+    listFeedback = { index = 1, selected = false },
+    levelDisplay = 3,
+    playerName = "GOLD",
+  }
+  Interface.paint(blink.graphics, blink.assets, { view = blinkInner }, planFor(blink, blinkInner))
+  local sawBlinkFill = false
+  for index, call in ipairs(blink.calls) do
+    local before = blink.calls[index - 1]
+    if
+      call.kind == "rect"
+      and call.x == 144
+      and call.y == 96
+      and before ~= nil
+      and before.kind == "color"
+      and math.abs(before.r - 10 / 255) < 0.001
+    then
+      sawBlinkFill = true
+    end
+  end
+  Assert.isTrue(sawBlinkFill, "the blinking row falls back to the normal list palette")
   -- Small window prints instantly regardless of the printer count.
   local small = paintFixture()
   local smallInner = {
@@ -2727,41 +3397,44 @@ function T.tests.paint_draws_bank_text_windows_lists_and_substitutions()
     substitution1 = 42,
     printerRevealed = 0,
   }
-  Interface.paint(small.graphics, small.assets, { view = smallInner }, small.plan)
+  Interface.paint(small.graphics, small.assets, { view = smallInner }, planFor(small, smallInner))
   Assert.isTrue(
-    drewWindowBox(small.calls, { x = 256 + 16, y = 168, width = 216, height = 16 }),
+    drewWindowBox(small.calls, { x = 16, y = 168, width = 216, height = 16 }),
     "the payout popup prints in the small source window"
   )
-  local smallText = textAt(small.calls, "text1", 256 + 16, 168)
+  local smallText = textAt(small.calls, "text1", 16, 168)
   Assert.notNil(smallText, "the small window draws through the first font")
-  Assert.equal(joinedGlyphText(smallText.tokens), "3x42", "the small window substitutes face and payout instantly")
+  Assert.equal(
+    joinedGlyphText(smallText.tokens),
+    "x3! Received 42 Coins!",
+    "the small window substitutes face by slot 0 and payout by slot 1 instantly"
+  )
   -- Each tutorial screen paints its own information label set.
   local how = paintFixture()
-  Interface.paint(
-    how.graphics,
-    how.assets,
-    { view = { screenRole = "howToPlay", cards = blankPaintCards() } },
-    how.plan
-  )
-  Assert.isTrue(
+  local howInner = { screenRole = "howToPlay", cards = blankPaintCards() }
+  Interface.paint(how.graphics, how.assets, { view = howInner }, planFor(how, howInner))
+  Assert.isFalse(
     drewWindowBox(how.calls, { x = 8, y = 120, width = 56, height = 16 }),
-    "the how-to-play screen paints its quit label window"
+    "the how-to-play quit label draws no frame chrome"
   )
-  Assert.isTrue(
+  Assert.notNil(textAt(how.calls, "text4", 8, 120), "the how-to-play screen paints its quit label text")
+  Assert.isFalse(
     drewWindowBox(how.calls, { x = 8, y = 40, width = 240, height = 48 }),
-    "the how-to-play screen paints its first lesson window"
+    "the how-to-play lesson draws no frame chrome"
   )
+  Assert.notNil(textAt(how.calls, "text0", 8, 40), "the how-to-play screen paints its first lesson text")
   local memo = paintFixture()
   local memoInner = {
     screenRole = "memoTutorial",
     cards = blankPaintCards(),
     sprites = { subSprites = { { x = 72, y = 56, ticks = 0 }, { x = 136, y = 40, ticks = 32 } } },
   }
-  Interface.paint(memo.graphics, memo.assets, { view = memoInner }, memo.plan)
-  Assert.isTrue(
+  Interface.paint(memo.graphics, memo.assets, { view = memoInner }, planFor(memo, memoInner))
+  Assert.isFalse(
     drewWindowBox(memo.calls, { x = 16, y = 56, width = 48, height = 48 }),
-    "the memo tutorial paints its open-memo label window"
+    "the memo tutorial label draws no frame chrome"
   )
+  Assert.notNil(textAt(memo.calls, "text4", 16, 56), "the memo tutorial paints its open-memo label text")
   Assert.isTrue(drewImageAt(memo.calls, "sub-0-0", 72, 56), "the first tutorial sprite draws at its anchor")
   Assert.isTrue(drewImageAt(memo.calls, "sub-0-0", 136, 40), "the offset tutorial sprite draws its phase frame")
 end
@@ -2777,73 +3450,92 @@ function T.tests.paint_draws_manifest_sprites_in_their_phases()
   )
   local function paintWith(sprites, extra)
     local fixture = paintFixture()
-    local inner = { screenRole = "coins", cards = blankPaintCards(), sprites = sprites }
+    local inner = {
+      screenRole = "coins",
+      boardVisible = true,
+      cards = blankPaintCards(),
+      sprites = sprites,
+      levelDisplay = 7,
+      playerName = "GOLD",
+    }
     if type(extra) == "table" then
       for key, value in pairs(extra) do
         inner[key] = value
       end
     end
-    Interface.paint(fixture.graphics, fixture.assets, { view = inner }, fixture.plan)
+    Interface.paint(fixture.graphics, fixture.assets, { view = inner }, planFor(fixture, inner))
     return fixture.calls
   end
   -- Normal board cursor, bank two, advancing frames.
-  local calls = paintWith({ cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 0 } })
-  Assert.isTrue(drewImageAt(calls, "cursor-2-18-0", 256 + 8, 8), "the normal cursor draws bank two sequence 18")
-  calls = paintWith({ cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 2 } })
-  Assert.isTrue(drewImageAt(calls, "cursor-2-18-1", 256 + 8, 8), "the cursor clock advances its frame")
+  local calls = paintWith({ cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 0, target = "card:0" } })
+  Assert.isTrue(drewImageAt(calls, "cursor-2-18-0", 8, 8), "the normal cursor draws bank two sequence 18")
+  calls = paintWith({ cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 2, target = "card:0" } })
+  Assert.isTrue(drewImageAt(calls, "cursor-2-18-1", 8, 8), "the cursor clock advances its frame")
   -- Pencil cursor in the open panel, bank four.
-  calls = paintWith({ cursor = { seq = 23, bank = 4, x = 40, y = 40, ticks = 0 } }, { memoOpen = true })
-  Assert.isTrue(drewImageAt(calls, "cursor-4-23-0", 256 + 40, 40), "the pencil cursor draws bank four sequence 23")
+  calls = paintWith(
+    { cursor = { seq = 23, bank = 4, x = 40, y = 40, ticks = 0, target = "card:6" } },
+    { memoOpen = true }
+  )
+  Assert.isTrue(drewImageAt(calls, "cursor-4-23-0", 40, 40), "the pencil cursor draws bank four sequence 23")
   -- Side cursors and side icons.
   calls = paintWith({
-    cursor = { seq = 7, bank = 2, x = 224, y = 40, ticks = 0 },
-    memoIcon = { seq = 5, x = 224, y = 40, ticks = 0 },
-    quitIcon = { seq = 2, x = 224, y = 176, ticks = 0 },
+    cursor = { seq = 7, bank = 2, x = 224, y = 40, ticks = 0, target = "memoSide" },
+    memoIcon = { seq = 5, x = 224, y = 40, ticks = 0, target = "memoSide" },
+    quitIcon = { seq = 2, x = 224, y = 176, ticks = 0, target = "quitSide" },
   })
-  Assert.isTrue(drewImageAt(calls, "cursor-2-7-0", 256 + 224, 40), "the memo side cursor draws sequence 7")
-  Assert.isTrue(drewImageAt(calls, "main-5-0", 256 + 224, 40), "the memo side icon draws its rest sequence")
-  Assert.isTrue(drewImageAt(calls, "main-2-0", 256 + 224, 176), "the quit side icon draws its rest sequence")
+  Assert.isTrue(drewImageAt(calls, "cursor-2-7-0", 224, 40), "the memo side cursor draws sequence 7")
+  Assert.isTrue(drewImageAt(calls, "main-5-0", 224, 40), "the memo side icon draws its rest sequence")
+  Assert.isTrue(drewImageAt(calls, "main-2-0", 224, 176), "the quit side icon draws its rest sequence")
   calls = paintWith({
-    cursor = { seq = 4, bank = 4, x = 224, y = 176, ticks = 0 },
-    memoIcon = { seq = 6, x = 224, y = 40, ticks = 0 },
-    quitIcon = { seq = 3, x = 224, y = 176, ticks = 0 },
+    cursor = { seq = 4, bank = 4, x = 224, y = 176, ticks = 0, target = "quitSide" },
+    memoIcon = { seq = 6, x = 224, y = 40, ticks = 0, target = "memoSide" },
+    quitIcon = { seq = 3, x = 224, y = 176, ticks = 0, target = "quitSide" },
   })
-  Assert.isTrue(drewImageAt(calls, "cursor-4-4-0", 256 + 224, 176), "the quit side cursor draws sequence 4")
-  Assert.isTrue(drewImageAt(calls, "main-6-0", 256 + 224, 40), "the memo icon draws its press sequence")
-  Assert.isTrue(drewImageAt(calls, "main-3-0", 256 + 224, 176), "the quit icon draws its press sequence")
+  Assert.isTrue(drewImageAt(calls, "cursor-4-4-0", 224, 176), "the quit side cursor draws sequence 4")
+  Assert.isTrue(drewImageAt(calls, "main-6-0", 224, 40), "the memo icon draws its press sequence")
+  Assert.isTrue(drewImageAt(calls, "main-3-0", 224, 176), "the quit icon draws its press sequence")
+  -- While the panel is still opening, its flag faces do not stand.
+  local opening = paintWith({
+    panel = { seq = 20, x = 128, y = 96, ticks = 0 },
+    flags = { { seq = 8, x = 200, y = 80, ticks = 0, target = "flag:0" } },
+  }, { memoOpen = true, memoFocused = true })
+  Assert.isFalse(drewImageAt(opening, "main-8-0", 200, 80), "flag faces wait for the panel to settle")
   -- Selector: disabled pencil, selector cursor, exit sprite, flags.
   calls = paintWith({
-    cursor = { seq = 24, bank = 4, x = 8, y = 8, ticks = 0 },
-    memoCursor = { seq = 18, bank = 4, x = 224, y = 128, ticks = 0 },
-    exitSprite = { seq = 16, x = 224, y = 128, ticks = 0 },
-    panel = { seq = 20, x = 128, y = 96, ticks = 0 },
+    cursor = { seq = 24, bank = 4, x = 8, y = 8, ticks = 0, target = "card:0" },
+    memoCursor = { seq = 18, bank = 4, x = 224, y = 128, ticks = 0, target = "memoExit" },
+    exitSprite = { seq = 16, x = 224, y = 128, ticks = 0, target = "memoExit" },
+    panel = { seq = 20, x = 128, y = 96, ticks = 4 },
     flags = {
-      { seq = 8, x = 200, y = 80, ticks = 0 },
-      { seq = 15, x = 224, y = 80, ticks = 0 },
-      { seq = 10, x = 200, y = 104, ticks = 0 },
-      { seq = 13, x = 224, y = 104, ticks = 0 },
+      { seq = 8, x = 200, y = 80, ticks = 0, target = "flag:0" },
+      { seq = 15, x = 224, y = 80, ticks = 0, target = "flag:1" },
+      { seq = 10, x = 200, y = 104, ticks = 0, target = "flag:2" },
+      { seq = 13, x = 224, y = 104, ticks = 0, target = "flag:3" },
     },
-  }, { memoOpen = true, memoFocused = true })
-  Assert.isTrue(drewImageAt(calls, "cursor-4-24-0", 256 + 8, 8), "the disabled pencil draws in the selector")
-  Assert.isTrue(drewImageAt(calls, "cursor-4-18-0", 256 + 224, 128), "the selector cursor draws bank four at the exit")
-  Assert.isTrue(drewImageAt(calls, "main-16-0", 256 + 224, 128), "the exit sprite draws sequence 16")
-  Assert.isTrue(drewImageAt(calls, "main-20-0", 256 + 128, 96), "the panel draws its open sequence")
-  Assert.isTrue(drewImageAt(calls, "main-8-0", 256 + 200, 80), "the voltorb flag draws its on sequence")
-  Assert.isTrue(drewImageAt(calls, "main-15-0", 256 + 224, 80), "the one flag draws its off sequence")
-  Assert.isTrue(drewImageAt(calls, "main-10-0", 256 + 200, 104), "the two flag draws its on sequence")
-  Assert.isTrue(drewImageAt(calls, "main-13-0", 256 + 224, 104), "the three flag draws its off sequence")
+  }, { memoOpen = true, memoFocused = true, memoIndex = 4 })
+  Assert.isTrue(drewImageAt(calls, "cursor-4-24-0", 8, 8), "the disabled pencil draws in the selector")
+  Assert.isTrue(drewImageAt(calls, "cursor-4-18-0", 224, 128), "the selector cursor draws bank four at the exit")
+  Assert.isTrue(drewImageAt(calls, "main-16-0", 224, 128), "the exit sprite draws sequence 16")
+  Assert.isTrue(drewImageAt(calls, "main-20-0", 128, 96), "the panel draws its open sequence")
+  Assert.isTrue(drewImageAt(calls, "main-8-0", 200, 80), "the voltorb flag draws its on sequence")
+  Assert.isTrue(drewImageAt(calls, "main-15-0", 224, 80), "the one flag draws its off sequence")
+  Assert.isTrue(drewImageAt(calls, "main-10-0", 200, 104), "the two flag draws its on sequence")
+  Assert.isTrue(drewImageAt(calls, "main-13-0", 224, 104), "the three flag draws its off sequence")
   -- Exit feedback and the closing panel.
-  calls = paintWith({ exitSprite = { seq = 17, x = 224, y = 128, ticks = 0 } })
-  Assert.isTrue(drewImageAt(calls, "main-17-0", 256 + 224, 128), "the exit feedback draws sequence 17")
+  calls = paintWith(
+    { exitSprite = { seq = 17, x = 224, y = 128, ticks = 0, target = "memoExit" } },
+    { memoOpen = true }
+  )
+  Assert.isTrue(drewImageAt(calls, "main-17-0", 224, 128), "the exit feedback draws sequence 17")
   calls = paintWith({ panel = { seq = 21, x = 128, y = 96, ticks = 0 } })
-  Assert.isTrue(drewImageAt(calls, "main-21-0", 256 + 128, 96), "the panel draws its close sequence")
+  Assert.isTrue(drewImageAt(calls, "main-21-0", 128, 96), "the panel draws its close sequence")
   calls = paintWith({ panel = { seq = 21, x = 128, y = 96, ticks = 99 } })
-  Assert.isFalse(drewImageAt(calls, "main-21-1", 256 + 128, 96), "the finished close sequence hides the panel")
+  Assert.isFalse(drewImageAt(calls, "main-21-1", 128, 96), "the finished close sequence hides the panel")
   -- Flip effects at the card center: safe sequence 0, bomb sequence 1.
-  calls = paintWith({ flipEffect = { seq = 0, x = 84, y = 52, ticks = 0 } })
-  Assert.isTrue(drewImageAt(calls, "main-0-0", 256 + 84, 52), "the safe flip effect draws sequence 0 at the center")
-  calls = paintWith({ flipEffect = { seq = 1, x = 84, y = 52, ticks = 0 } })
-  Assert.isTrue(drewImageAt(calls, "main-1-0", 256 + 84, 52), "the bomb flip effect draws sequence 1 at the center")
+  calls = paintWith({ flipEffect = { seq = 0, x = 84, y = 52, ticks = 0, target = "card:7" } })
+  Assert.isTrue(drewImageAt(calls, "main-0-0", 84, 52), "the safe flip effect draws sequence 0 at the center")
+  calls = paintWith({ flipEffect = { seq = 1, x = 84, y = 52, ticks = 0, target = "card:7" } })
+  Assert.isTrue(drewImageAt(calls, "main-1-0", 84, 52), "the bomb flip effect draws sequence 1 at the center")
 end
 
 -- Paint witnesses the source brightness layers: the selector dim
@@ -2858,14 +3550,17 @@ function T.tests.paint_dims_board_layers_behind_the_message()
   local fixture = paintFixture()
   local inner = {
     screenRole = "coins",
+    boardVisible = true,
     cards = blankPaintCards(),
     messageId = 15,
     printerRevealed = 99,
     dimBG0 = -6,
     dimMain = -8,
-    sprites = { cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 0 } },
+    levelDisplay = 7,
+    playerName = "GOLD",
+    sprites = { cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 0, target = "card:0" } },
   }
-  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, fixture.plan)
+  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, planFor(fixture, inner))
   local function firstIndex(predicate)
     for index, call in ipairs(fixture.calls) do
       if predicate(call) then
@@ -2876,7 +3571,7 @@ function T.tests.paint_dims_board_layers_behind_the_message()
   end
   local function dimRectAt(alpha)
     for index, call in ipairs(fixture.calls) do
-      if call.kind == "rect" and call.x == 256 and call.y == 0 then
+      if call.kind == "rect" and call.x == 0 and call.y == 0 then
         local before = fixture.calls[index - 1]
         if before ~= nil and before.kind == "color" and before.a == alpha then
           return index
@@ -2891,7 +3586,7 @@ function T.tests.paint_dims_board_layers_behind_the_message()
     return call.kind == "draw" and call.image == "cursor-2-18-0"
   end)
   local windowAt = firstIndex(function(call)
-    return call.kind == "window" and call.box.y == 152 and call.box.x == 256 + 16
+    return call.kind == "window" and call.box.y == 152 and call.box.x == 16
   end)
   Assert.notNil(dimBG0Index, "the selector dim covers the board pane")
   Assert.notNil(dimMainIndex, "the menu dim covers the board pane")
@@ -2901,10 +3596,1051 @@ function T.tests.paint_dims_board_layers_behind_the_message()
   Assert.isTrue(cursorAt < dimMainIndex, "the menu dim covers the sprites")
   Assert.isTrue(dimMainIndex < windowAt, "the message window stays lit over the menu dim")
   local lit = paintFixture()
-  Interface.paint(lit.graphics, lit.assets, { view = { screenRole = "coins", cards = blankPaintCards() } }, lit.plan)
+  local litInner = { screenRole = "coins", cards = blankPaintCards(), levelDisplay = 7, playerName = "GOLD" }
+  Interface.paint(lit.graphics, lit.assets, { view = litInner }, planFor(lit, litInner))
   for _, call in ipairs(lit.calls) do
-    Assert.isFalse(call.kind == "rect" and call.x == 256 and call.y == 0, "an undimmed board draws no dim cover")
+    Assert.isFalse(call.kind == "rect" and call.x == 0 and call.y == 0, "an undimmed board draws no dim cover")
   end
+end
+
+-- A positive cashout whose receipt carries the source trailing
+-- prompt: the count finishes (or is skipped) long before the
+-- receipt prints, and the game must wait in that acknowledgment
+-- state for exactly one fresh press instead of deadlocking.
+function T.tests.award_receipt_prompt_releases_on_one_fresh_press()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "award prompt journey entry")
+  flipByTouch(harness, 0, "earning a single coin")
+  cancelPress(harness)
+  waitPrompt(harness, "the quit prompt opens after its amount message")
+  confirmPress(harness)
+  waitMessage(harness, 40, "the award prints its earned receipt")
+  Assert.equal(harness.profile.coins, 101, "the award settles exactly once at award start")
+  confirmPress(harness)
+  Assert.equal(payoutDisplayOf(harness:view()), 0, "an early press skips the payout count")
+  for _ = 1, 2000 do
+    local view = harness:view()
+    if view.printerWaiting == true then
+      break
+    end
+    step(harness, {})
+  end
+  local waiting = harness:view()
+  Assert.isTrue(waiting.printerWaiting == true, "the finished count waits at the receipt prompt")
+  Assert.isFalse(allFacesShown(waiting), "the reveal has not started before acknowledgment")
+  confirmPress(harness)
+  revealAndClear(harness, "the acknowledged award reveals and clears")
+  enterMainMenu(harness, "the awarded quit returns to the main menu")
+  Assert.equal(harness.profile.coins, 101, "the wallet still changed exactly once")
+  harness.screen:dispose()
+end
+
+-- List choices admit only after the menu message fully prints:
+-- a confirm during the typewriter opens nothing.
+function T.tests.list_choices_wait_for_the_menu_message()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  for _ = 1, 200 do
+    if currentMessageId(harness:view()) == 15 then
+      break
+    end
+    step(harness, {})
+  end
+  Assert.equal(currentMessageId(harness:view()), 15, "setup reaches the printing main menu")
+  Assert.isTrue(harness:view().printerComplete == false, "setup catches the menu message still printing")
+  Assert.equal(#menuOptionsOf(harness:view()), 0, "no list rows project while the message prints")
+  confirmPress(harness)
+  Assert.equal(currentMessageId(harness:view()), 15, "an early confirm admits no list choice")
+  enterMainMenu(harness, "the list appears once the message finishes")
+  harness.screen:dispose()
+end
+
+-- One fixed-tick batch retires its stage at the first mutating
+-- edge: X opens the selector and a confirm in the same batch must
+-- not toggle a flag through the ended board stage. Malformed list
+-- rows reject at the command boundary instead of closing the game.
+function T.tests.fixed_tick_batch_retires_the_ended_stage()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterMainMenu(harness, "batch journey entry")
+  local MenuSurfaceModule = require("libs.ui.src.MenuSurface")
+  Assert.isFalse(
+    pcall(function()
+      harness.controller:menuCommand({ kind = "menuChoose", index = 7 }, "focused")
+    end),
+    "an out-of-range menu row is rejected"
+  )
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "the batch journey reaches Game Info")
+  Assert.isFalse(
+    pcall(function()
+      harness.controller:menuCommand({ kind = "infoChoose", index = 9 }, "focused")
+    end),
+    "an out-of-range info row is rejected"
+  )
+  cancelPress(harness)
+  enterMainMenu(harness, "the batch journey returns to the main menu")
+  confirmPress(harness)
+  waitFor(harness, function(view)
+    return focusOf(view) == 0 and cardOf(view, 0) ~= nil
+  end, 2000, "the batch journey opens the board")
+  step(harness, { { type = "button", button = "x" }, { type = "confirm" } })
+  local view = harness:view()
+  Assert.isTrue(memoFocusedOf(view), "X in the batch opens the selector")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm does not toggle through the ended stage")
+  Assert.isTrue(MenuSurfaceModule.isPlan(getPlan(harness).content.menuSurface), "the published token is genuine")
+  harness.screen:dispose()
+end
+
+-- Paint and hit admission read one admitted token: a relocated
+-- card paints at its admitted rectangle and is hit there (and
+-- nowhere else), and the inert panel-busy build paints while
+-- admitting no input.
+function T.tests.moved_control_paints_and_hits_where_admitted()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local MenuSurfaceModule = require("libs.ui.src.MenuSurface")
+  local MenuSurfaceLeaf = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipMenuSurface",
+    "the card game menu surface composes the admitted plan"
+  )
+  local fixture = paintFixture()
+  local movedRect = { x = 100, y = 100, width = 24, height = 24 }
+  local token = MenuSurfaceModule.build(
+    { "board", "list" },
+    MenuSurfaceModule.group({
+      children = {
+        MenuSurfaceModule.control({
+          id = "card:0",
+          layer = "board",
+          rect = movedRect,
+          hitRect = movedRect,
+          gesture = "activateOnDown",
+          action = { kind = "cardPress", cardId = 0 },
+          children = {
+            MenuSurfaceModule.custom({
+              layer = "board",
+              name = "card",
+              rect = movedRect,
+              value = { cardId = 0 },
+            }),
+          },
+        }),
+      },
+    }),
+    { customOps = { card = true } }
+  )
+  local hit = MenuSurfaceModule.hitTest(token, 112, 112)
+  Assert.notNil(hit, "the relocated card is hit at its admitted rect")
+  assert(hit ~= nil, "hit asserted above")
+  Assert.equal(hit.id, "card:0", "the relocated hit names the moved card")
+  Assert.isNil(MenuSurfaceModule.hitTest(token, 20, 20), "the card's original spot admits nothing")
+  local inner = { screenRole = "coins", cards = blankPaintCards(), levelDisplay = 1, playerName = "GOLD" }
+  local plan = { panes = fixture.plan.panes, content = { menuSurface = token } }
+  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, plan)
+  Assert.isTrue(drewImageAt(fixture.calls, "card-back", 100, 100), "the card paints at its admitted rect")
+  local inert = MenuSurfaceLeaf.build({ boardActive = true, lastRow = 0, memoOpen = true }, nil, { inert = true })
+  Assert.isNil(MenuSurfaceModule.hitTest(inert, 20, 20), "the inert build admits no press")
+  Assert.equal(#MenuSurfaceModule.targets(inert), 0, "the inert build carries no activatable targets")
+end
+
+-- The production screen plan paints the card layer through every
+-- animated and terminal stage: flip angles, the counting advance,
+-- the award wait, the full terminal reveal, and the column clear.
+-- Painting reads the screen's published token each tick, so a
+-- builder that composes cards only while the board accepts input
+-- fails here even though controller projections look right.
+function T.tests.production_plan_paints_cards_through_flip_award_reveal_and_clear()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "production paint journey entry")
+  local fixture = paintFixture()
+  for face = 0, 3 do
+    for _, kind in ipairs({ "angle", "front" }) do
+      local path = "card-face-" .. face .. "-" .. kind
+      fixture.images[path] = { image = path }
+    end
+    fixture.manifest.cards.faces[face] = {
+      angle = { path = "card-face-" .. face .. "-angle", width = 24, height = 24, origin = { x = 0, y = 0 } },
+      front = { path = "card-face-" .. face .. "-front", width = 24, height = 24, origin = { x = 0, y = 0 } },
+    }
+  end
+  fixture.assets.prompt = { draw = function() end }
+  local function paintNow()
+    for index = #fixture.calls, 1, -1 do
+      fixture.calls[index] = nil
+    end
+    local status = harness:status()
+    Interface.paint(fixture.graphics, fixture.assets, status, assert(status.presentation, "a plan publishes"))
+    local snapshot = {}
+    for index, call in ipairs(fixture.calls) do
+      snapshot[index] = call
+    end
+    return snapshot
+  end
+  local function drew(calls, image, x, y)
+    return drewImageAt(calls, image, x, y)
+  end
+  touchCard(harness, 0)
+  local sawBackAngle, sawEdge, sawFront = false, false, false
+  local face = nil
+  for _ = 1, 600 do
+    step(harness, {})
+    local view = harness:view()
+    local calls = paintNow()
+    sawBackAngle = sawBackAngle or drew(calls, "card-back-angle", 8, 8)
+    sawEdge = sawEdge or drew(calls, "card-edge", 8, 8)
+    local card = cardOf(view, 0)
+    if card ~= nil and type(card.face) == "number" then
+      face = card.face
+      if view.advanceActive == true then
+        sawFront = sawFront or drew(calls, "card-face-" .. face .. "-front", 8, 8)
+      end
+    end
+    if boardReady(view) and face ~= nil then
+      break
+    end
+  end
+  Assert.isTrue(sawBackAngle, "the flip paints the back angle through the production plan")
+  Assert.isTrue(sawEdge, "the flip paints the edge through the production plan")
+  Assert.isTrue(sawFront, "the revealed face paints during the counting advance")
+  settleBoard(harness, "production paint journey settles the flip")
+  -- Quit for the small award, then sample the reveal and clear.
+  cancelPress(harness)
+  waitPrompt(harness, "the production paint quit prompt opens")
+  confirmPress(harness)
+  local allFrontsAt, clearedAt = nil, nil
+  for tick = 1, 3000 do
+    local view = harness:view()
+    if view.printerWaiting == true or (allFrontsAt ~= nil and view.advanceActive == true) then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+    local calls = paintNow()
+    local settled = harness:view()
+    if allFrontsAt == nil then
+      local every = true
+      for cardId = 0, 24 do
+        local entry = cardOf(settled, cardId)
+        local fx = 8 + 32 * (cardId % 5)
+        local fy = 8 + 32 * math.floor(cardId / 5)
+        if
+          entry == nil
+          or type(entry.face) ~= "number"
+          or not drew(calls, "card-face-" .. entry.face .. "-front", fx, fy)
+        then
+          every = false
+          break
+        end
+      end
+      if every then
+        allFrontsAt = tick
+      end
+    elseif clearedAt == nil and drew(calls, "card-back", 8, 8) then
+      clearedAt = tick
+    end
+    if clearedAt ~= nil and (type(settled.options) == "table" or currentMessageId(settled) == 16) then
+      break
+    end
+  end
+  Assert.notNil(allFrontsAt, "the terminal reveal paints every hidden face through the production plan")
+  Assert.notNil(clearedAt, "the column clear paints cleared cards back through the production plan")
+  harness.screen:dispose()
+end
+
+-- An override group offset and clip move every control-associated
+-- visual: the card art, its cursor and flip effect, the relocated
+-- memo plate icon and its multi-line label (relocation by a full
+-- line keeps every line); the label draws under the plate clip
+-- exactly like its sprite; an omitted quit plate hides its icon
+-- and label, and a plan omitting every board control hides all
+-- side labels. Paint and hits stop at the clip boundary.
+function T.tests.override_group_moves_sprites_and_labels_and_clips_paint()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local MenuSurfaceModule = require("libs.ui.src.MenuSurface")
+  local fixture = paintFixture()
+  local scissors = {}
+  fixture.graphics.intersectScissor = function(x, y, width, height)
+    scissors[#scissors + 1] = { x = x, y = y, width = width, height = height }
+    fixture.calls[#fixture.calls + 1] = { kind = "scissor", x = x, y = y, width = width, height = height }
+  end
+  fixture.graphics.transformPoint = function(x, y)
+    return x, y
+  end
+  local cardRect = { x = 100, y = 100, width = 24, height = 24 }
+  local memoRect = { x = 192, y = 8, width = 64, height = 64 }
+  local function control(id, rect, action, paintName, paintValue)
+    return MenuSurfaceModule.control({
+      id = id,
+      layer = "board",
+      rect = rect,
+      hitRect = rect,
+      gesture = "activateOnDown",
+      action = action,
+      children = {
+        MenuSurfaceModule.custom({ layer = "board", name = paintName, rect = rect, value = paintValue }),
+      },
+    })
+  end
+  local token = MenuSurfaceModule.build(
+    { "board", "list" },
+    MenuSurfaceModule.group({
+      children = {
+        MenuSurfaceModule.group({
+          offset = { x = 10, y = 6 },
+          clip = { x = 0, y = 0, width = 115, height = 140 },
+          children = {
+            control("card:0", cardRect, { kind = "cardPress", cardId = 0 }, "card", { cardId = 0 }),
+          },
+        }),
+        MenuSurfaceModule.group({
+          offset = { x = 10, y = 22 },
+          clip = { x = 180, y = 0, width = 76, height = 110 },
+          children = {
+            control("memoSide", memoRect, { kind = "memoSide" }, "sprite", { role = "memoSide" }),
+          },
+        }),
+      },
+    }),
+    { customOps = { card = true, sprite = true } }
+  )
+  Assert.isTrue(MenuSurfaceModule.hitTest(token, 115, 110) ~= nil, "the relocated card hits inside the clip")
+  Assert.isNil(MenuSurfaceModule.hitTest(token, 130, 110), "the clip cuts hit admission past its edge")
+  Assert.isNil(MenuSurfaceModule.hitTest(token, 20, 20), "the card's native spot admits nothing after the move")
+  local inner = {
+    screenRole = "coins",
+    boardVisible = true,
+    cards = blankPaintCards(),
+    memoOpen = false,
+    focus = 0,
+    levelDisplay = 1,
+    playerName = "GOLD",
+    sprites = {
+      cursor = { seq = 18, bank = 2, ticks = 0, target = "card:0" },
+      memoIcon = { seq = 5, ticks = 0, target = "memoSide" },
+      quitIcon = { seq = 2, ticks = 0, target = "quitSide" },
+      flipEffect = { seq = 0, ticks = 0, target = "card:0" },
+    },
+  }
+  local memoLabel = {}
+  for _, part in ipairs({
+    glyphTokens("Open"),
+    { { kind = "line_break" } },
+    glyphTokens("Memo"),
+    { { kind = "line_break" } },
+    glyphTokens("Quit"),
+  }) do
+    for _, token in ipairs(part) do
+      memoLabel[#memoLabel + 1] = token
+    end
+  end
+  fixture.manifest.messages[6] = memoLabel
+  local plan = { panes = fixture.plan.panes, content = { menuSurface = token } }
+  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, plan)
+  local calls = fixture.calls
+  Assert.isTrue(drewImageAt(calls, "card-back", 110, 106), "the card paints at its offset admitted rect")
+  Assert.isTrue(drewImageAt(calls, "cursor-2-18-0", 110, 106), "the cursor follows the relocated card")
+  Assert.isTrue(drewImageAt(calls, "main-0-0", 122, 118), "the flip effect follows the relocated card")
+  Assert.isTrue(drewImageAt(calls, "main-5-0", 234, 62), "the memo icon centers on the relocated plate")
+  for _, call in ipairs(calls) do
+    Assert.isFalse(call.kind == "draw" and call.image == "main-2-0", "the omitted quit plate hides its icon")
+  end
+  -- The memo label relocates a full line and more (22px) with its
+  -- plate: all three lines keep their source pitch below the
+  -- relocated origin instead of the tail being cut to capacity.
+  local firstLine = textAt(calls, "text4", 210, 54)
+  Assert.notNil(firstLine, "the memo label rides the relocated plate")
+  assert(firstLine ~= nil, "first line asserted above")
+  Assert.equal(joinedGlyphText(firstLine.tokens), "Open", "the first memo label line rides the plate")
+  local secondLine = textAt(calls, "text4", 210, 70)
+  Assert.notNil(secondLine, "the second memo label line survives relocation")
+  assert(secondLine ~= nil, "second line asserted above")
+  Assert.equal(joinedGlyphText(secondLine.tokens), "Memo", "the second memo label line keeps its pitch")
+  local thirdLine = textAt(calls, "text4", 210, 86)
+  Assert.notNil(thirdLine, "the third memo label line survives relocation")
+  assert(thirdLine ~= nil, "third line asserted above")
+  Assert.equal(joinedGlyphText(thirdLine.tokens), "Quit", "the third memo label line keeps its pitch")
+  Assert.isNil(textAt(calls, "text4", 200, 168), "the omitted quit plate hides its label")
+  -- The label draws immediately inside its plate's clip, the same
+  -- scissor its sprite draws inside.
+  local firstLineIndex = nil
+  for index, call in ipairs(calls) do
+    if call == firstLine then
+      firstLineIndex = index
+      break
+    end
+  end
+  Assert.notNil(firstLineIndex, "the relocated memo label is located in the paint stream")
+  assert(firstLineIndex ~= nil, "first line index asserted above")
+  local clipBefore = calls[firstLineIndex - 1]
+  Assert.isTrue(
+    clipBefore ~= nil
+      and clipBefore.kind == "scissor"
+      and clipBefore.x == 190
+      and clipBefore.y == 22
+      and clipBefore.width == 76
+      and clipBefore.height == 110,
+    "the memo label draws under its plate clip"
+  )
+  -- A plan omitting every board visual control hides every side
+  -- label and icon: an absent plate is never inferred from an
+  -- operation count.
+  local omitted = paintFixture()
+  local emptyToken = MenuSurfaceModule.build(
+    { "board", "list" },
+    MenuSurfaceModule.group({ children = {} }),
+    { customOps = { card = true, listRow = true, sprite = true } }
+  )
+  Interface.paint(
+    omitted.graphics,
+    omitted.assets,
+    { view = inner },
+    { panes = omitted.plan.panes, content = { menuSurface = emptyToken } }
+  )
+  Assert.isNil(textAt(omitted.calls, "text4", 200, 32), "an omitted memo plate hides its label")
+  Assert.isNil(textAt(omitted.calls, "text4", 200, 160), "an omitted quit plate hides its label")
+  for _, call in ipairs(omitted.calls) do
+    Assert.isFalse(
+      call.kind == "draw"
+        and (
+          call.image == "main-5-0"
+          or call.image == "main-5-1"
+          or call.image == "main-2-0"
+          or call.image == "main-2-1"
+        ),
+      "omitted side plates hide their icons"
+    )
+  end
+  local sawClip = false
+  for _, scissor in ipairs(scissors) do
+    if scissor.x == 10 and scissor.y == 6 and scissor.width == 115 and scissor.height == 140 then
+      sawClip = true
+    end
+  end
+  Assert.isTrue(sawClip, "card paint runs under the admitted group clip")
+end
+
+-- Persistent side art and clue totals follow their own lifecycles
+-- across the workflow: the memo/quit icons stand (without
+-- interactive side targets) through the main menu, Game Info, and
+-- the tutorial; clue digits read reset zeroes before Play renders
+-- the board, the round's actual totals on the board, and reset
+-- zeroes again at the next main menu after the clear.
+function T.tests.side_icons_persist_and_clues_follow_the_render_boundaries()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local MenuSurfaceModule = require("libs.ui.src.MenuSurface")
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  local fixture = paintFixture()
+  fixture.assets.prompt = { draw = function() end }
+  local function paintNow()
+    for index = #fixture.calls, 1, -1 do
+      fixture.calls[index] = nil
+    end
+    local status = harness:status()
+    Interface.paint(fixture.graphics, fixture.assets, status, assert(status.presentation, "a plan publishes"))
+    local snapshot = {}
+    for index, call in ipairs(fixture.calls) do
+      snapshot[index] = call
+    end
+    return snapshot, status
+  end
+  local function assertSideIcons(calls, label)
+    Assert.isTrue(
+      drewImageAt(calls, "main-5-0", 224, 40) or drewImageAt(calls, "main-5-1", 224, 40),
+      label .. ": the memo icon persists"
+    )
+    Assert.isTrue(
+      drewImageAt(calls, "main-2-0", 224, 176)
+        or drewImageAt(calls, "main-2-1", 224, 176)
+        or drewImageAt(calls, "main-3-0", 224, 176)
+        or drewImageAt(calls, "main-3-1", 224, 176),
+      label .. ": the quit icon persists"
+    )
+  end
+  local function assertSideTargets(status, interactive, label)
+    local token = status.presentation.content.menuSurface
+    Assert.notNil(token, label .. ": the published plan carries its token")
+    assert(token ~= nil, "token asserted above")
+    local memo = MenuSurfaceModule.targetById(token, "memoSide")
+    local quit = MenuSurfaceModule.targetById(token, "quitSide")
+    if interactive then
+      Assert.isTrue(memo ~= nil and memo.touchable == true, label .. ": the memo side admits input on the board")
+      Assert.isTrue(quit ~= nil and quit.touchable == true, label .. ": the quit side admits input on the board")
+    else
+      Assert.isTrue(memo == nil or memo.touchable ~= true, label .. ": the memo side admits no input off the board")
+      Assert.isTrue(quit == nil or quit.touchable ~= true, label .. ": the quit side admits no input off the board")
+    end
+  end
+  local function assertZeroClues(calls, label)
+    Assert.isTrue(drewImageAt(calls, "hint-points-0", 176, 8), label .. ": row clue points read reset zero")
+    Assert.isTrue(drewImageAt(calls, "hint-voltorb-0", 184, 16), label .. ": row clue voltorbs read reset zero")
+    Assert.isTrue(drewImageAt(calls, "hint-points-0", 16, 168), label .. ": column clue points read reset zero")
+  end
+  enterMainMenu(harness, "side art journey opens the main menu")
+  local calls, status = paintNow()
+  assertSideIcons(calls, "initial main menu")
+  assertSideTargets(status, false, "initial main menu")
+  assertZeroClues(calls, "initial main menu")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "side art journey reaches Game Info")
+  calls, status = paintNow()
+  assertSideIcons(calls, "Game Info")
+  assertSideTargets(status, false, "Game Info")
+  assertZeroClues(calls, "Game Info")
+  confirmPress(harness)
+  waitFor(harness, function(view)
+    return view.screenRole == "howToPlay"
+  end, 2000, "side art journey reaches the tutorial screen")
+  calls, status = paintNow()
+  assertSideIcons(calls, "tutorial")
+  assertSideTargets(status, false, "tutorial")
+  -- The tutorial message waits at its break for acknowledgment
+  -- before returning to Game Info.
+  for tick = 1, 6000 do
+    if #menuOptionsOf(harness:view()) == 4 then
+      break
+    end
+    if tick % 40 == 0 then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  waitMenu(harness, { 21, 22, 23, 24 }, "side art journey returns from the tutorial")
+  cancelPress(harness)
+  enterMainMenu(harness, "side art journey returns to the main menu")
+  confirmPress(harness)
+  waitFor(harness, function(view)
+    return focusOf(view) == 0 and cardOf(view, 0) ~= nil
+  end, 2000, "side art journey renders the first board")
+  calls, status = paintNow()
+  assertSideIcons(calls, "first board")
+  assertSideTargets(status, true, "first board")
+  local firstRow = harness:view().rows[1]
+  Assert.isTrue(
+    drewImageAt(calls, "hint-points-" .. math.floor(firstRow.points / 10), 176, 8),
+    "the rendered board paints its actual row points tens"
+  )
+  Assert.isTrue(
+    drewImageAt(calls, "hint-points-" .. (firstRow.points % 10), 184, 8),
+    "the rendered board paints its actual row points ones"
+  )
+  Assert.isTrue(
+    drewImageAt(calls, "hint-voltorb-" .. firstRow.voltorbs, 184, 16),
+    "the rendered board paints its actual row voltorbs"
+  )
+  touchCard(harness, 0)
+  settleBoard(harness, "side art journey settles the flip")
+  cancelPress(harness)
+  waitPrompt(harness, "side art journey opens the quit prompt")
+  confirmPress(harness)
+  revealAndClear(harness, "side art journey clears the round")
+  calls, status = paintNow()
+  assertSideIcons(calls, "next main menu")
+  assertSideTargets(status, false, "next main menu")
+  assertZeroClues(calls, "next main menu")
+  harness.screen:dispose()
+end
+
+-- While the memo panel animates, the screen marks the candidate
+-- inert before resolution: a press delivered on the actual busy
+-- tick (bypassing the helper's idle drain) toggles nothing and
+-- leaks nothing after the animation, the published token is the
+-- override's own token with no targets, and the identical press
+-- after the animation toggles the flag.
+function T.tests.panel_busy_candidate_is_inert_before_resolution()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local MenuSurfaceModule = require("libs.ui.src.MenuSurface")
+  local sawInert, sawActive = false, false
+  local returnedToken = nil
+  local harness = openHarness({
+    coins = 100,
+    overrides = {
+      dualDisplay = function(context, view)
+        local plan = Interface.dualDisplay(context, view)
+        if view.menuInert == true then
+          sawInert = true
+        else
+          sawActive = true
+        end
+        if type(plan.content) == "table" then
+          returnedToken = plan.content.menuSurface
+        end
+        return plan
+      end,
+    },
+  })
+  attach(harness)
+  enterBoard(harness, "panel busy inert board entry")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    local panel = type(view.sprites) == "table" and view.sprites.panel or nil
+    return panel ~= nil and panel.seq == 20
+  end, 60, "setup opens the memo panel")
+  Assert.isTrue(memoOpenOf(harness:view()), "setup opens the memo panel")
+  Assert.isTrue(sawInert, "the override observes the inert status during the panel animation")
+  local busyToken = getPlan(harness).content.menuSurface
+  Assert.equal(busyToken, returnedToken, "the published busy token is the token the override returned")
+  Assert.equal(#MenuSurfaceModule.targets(busyToken), 0, "the busy token carries no activatable targets")
+  Assert.isNil(MenuSurfaceModule.hitTest(busyToken, 212, 92), "the busy token admits no press on the memo flag")
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "setup leaves the voltorb flag off")
+  -- Deliver the press on the busy tick itself, mapped through the
+  -- current published placement: accepted, it would toggle the
+  -- voltorb flag on the selected card.
+  local hostX, hostY = hostPoint(harness, 212, 92)
+  harness.tick = harness.tick + 1
+  harness.screen:updateFixed({ { type = "pointer_down", x = hostX, y = hostY, pointerId = 7 } })
+  Assert.isFalse(
+    memoFlagsOf(cardOf(harness:view(), 0)).voltorb,
+    "the press delivered during the panel animation toggles nothing"
+  )
+  Assert.isTrue(memoOpenOf(harness:view()), "the busy press leaves the memo panel open")
+  for _ = 1, 40 do
+    step(harness, {})
+  end
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "no busy command leaks after the animation")
+  touchNative(harness, 212, 92)
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the same press after the animation toggles the flag")
+  Assert.isTrue(sawActive, "ordinary stages resolve without the inert mark")
+  local activeToken = getPlan(harness).content.menuSurface
+  Assert.equal(activeToken, returnedToken, "the published active token is the token the override returned")
+  local flagTarget = MenuSurfaceModule.targetById(activeToken, "flag:0")
+  Assert.isTrue(flagTarget ~= nil and flagTarget.touchable == true, "the settled token admits the memo flag again")
+  harness.screen:dispose()
+end
+
+-- Cancel during a list message's typewriter is no list cancellation
+-- in either list, exactly like an early confirm; once the printer
+-- finishes, cancel exits and returns as the source routes do.
+function T.tests.cancel_waits_for_the_list_message_in_main_menu_and_game_info()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  for _ = 1, 200 do
+    if currentMessageId(harness:view()) == 15 and harness:view().printerComplete == false then
+      break
+    end
+    step(harness, {})
+  end
+  Assert.equal(currentMessageId(harness:view()), 15, "setup catches the main menu still printing")
+  cancelPress(harness)
+  Assert.equal(currentMessageId(harness:view()), 15, "an early cancel does not exit the main menu")
+  enterMainMenu(harness, "the main list appears once the message finishes")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  for _ = 1, 200 do
+    if currentMessageId(harness:view()) == 20 and harness:view().printerComplete == false then
+      break
+    end
+    step(harness, {})
+  end
+  Assert.equal(currentMessageId(harness:view()), 20, "setup catches Game Info still printing")
+  cancelPress(harness)
+  Assert.equal(currentMessageId(harness:view()), 20, "an early cancel does not leave Game Info")
+  waitMenu(harness, { 21, 22, 23, 24 }, "the info list appears once its message finishes")
+  cancelPress(harness)
+  enterMainMenu(harness, "a finished info message cancels back to the main menu")
+  harness.screen:dispose()
+end
+
+-- A focused memo-side activation resets the grid cursor to the first
+-- card before the selector opens (retail SetGridCursor0), while a
+-- touch activation keeps the selected card.
+function T.tests.focused_memo_side_resets_to_first_card_and_touch_side_keeps_selection()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "memo side reset board entry")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 7, "setup focuses a nonzero card")
+  local cuesBefore = cueMark(harness)
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 60, "a touch on the memo side opens touch memo play")
+  Assert.isFalse(memoFocusedOf(harness:view()), "the touch route stays out of the selector")
+  Assert.equal(focusOf(harness:view()), 7, "the touch route retains the selected card")
+  Assert.isTrue(cueCount(harness, "SEQ_SE_DP_SELECT", cuesBefore) >= 1, "opening the memo plays select")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 60, "the memo side closes the panel again")
+  touchNative(harness, 224, 40)
+  touchNative(harness, 212, 92)
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 7)).voltorb, "setup marks the retained card")
+  -- Close the panel, focus the memo side from card 7's row, and open
+  -- it with the button: the selector must land on card zero.
+  touchNative(harness, 224, 40)
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), "memo", "setup focuses the memo side")
+  local openMark = cueMark(harness)
+  confirmPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "the focused route opens the flag selector")
+  Assert.equal(focusOf(harness:view()), 0, "the focused route resets the cursor to the first card")
+  Assert.isTrue(cueCount(harness, "SEQ_SE_DP_SELECT", openMark) >= 1, "the focused open plays select")
+  confirmPress(harness)
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the selector toggles the first card")
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 7)).voltorb, "the retained card keeps its earlier mark")
+  harness.screen:dispose()
+end
+
+-- Quitting from either memo submode closes the panel first with the
+-- decide cue; declining returns to the closed board with marks and
+-- selection intact.
+function T.tests.quit_from_either_memo_submode_closes_the_panel_and_declining_restores_the_closed_board()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "memo quit board entry")
+  touchNative(harness, 224, 40)
+  touchNative(harness, 212, 92)
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "setup marks a card in Case touch memo")
+  local touchMark = cueMark(harness)
+  touchNative(harness, 224, 176)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 90, "quitting from touch memo closes the panel")
+  Assert.isTrue(cueCount(harness, "SEQ_SE_DP_DECIDE", touchMark) >= 1, "the quit route plays decide")
+  waitPrompt(harness, "the touch-memo quit prompt opens")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  settleBoard(harness, "declining the touch-memo quit restores play")
+  Assert.isFalse(memoOpenOf(harness:view()), "the declined quit stays on the closed board")
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the marks survive the declined quit")
+  -- Now the selector submode: X opens it, then the quit side closes
+  -- everything before the confirmation.
+  xPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup opens the selector")
+  local selectorMark = cueMark(harness)
+  touchNative(harness, 224, 176)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 90, "quitting from the selector closes the panel")
+  Assert.isFalse(memoFocusedOf(harness:view()), "quitting from the selector closes the selector")
+  Assert.isTrue(cueCount(harness, "SEQ_SE_DP_DECIDE", selectorMark) >= 1, "the selector quit plays decide")
+  waitPrompt(harness, "the selector quit prompt opens")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  settleBoard(harness, "declining the selector quit restores play")
+  Assert.isFalse(memoOpenOf(harness:view()), "the second decline also stays closed")
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the marks survive both declines")
+  harness.screen:dispose()
+end
+
+-- One real FieldInput snapshot per fixed tick: X plus confirm in a
+-- single batch opens the selector and retires the confirm; later a
+-- navigate-plus-confirm snapshot moves to the selector exit and
+-- activates it in the same batch.
+function T.tests.field_input_snapshot_batch_navigates_then_confirms_the_selector_exit()
+  local FieldInput = require("libs.hgss.src.field.FieldInput")
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "field input batch board entry")
+  local input = FieldInput.new()
+  input:beginUi(harness.tick)
+  input:pressUiButton("x", "key:x")
+  input:pressAction("key:z")
+  local snapshot = input:uiSnapshot(harness.tick, harness.screen.uiInput)
+  input:releaseAction("key:z")
+  harness.tick = harness.tick + 1
+  harness.screen:updateFixed(snapshot)
+  local view = harness:view()
+  Assert.isTrue(memoFocusedOf(view), "the snapshot X opens the selector")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm does not toggle through the ended stage")
+  for _ = 1, 40 do
+    if not (type(view.sprites) == "table" and type(view.sprites.panel) == "table" and view.sprites.panel.ticks < 8) then
+      break
+    end
+    step(harness, {})
+    view = harness:view()
+  end
+  navigatePress(harness, "down")
+  Assert.equal(memoSelectorOf(harness:view()), 2, "setup puts the selector on the two flag")
+  input:beginUi(harness.tick)
+  input:pressDirection("south", "key:s")
+  input:pressAction("key:z")
+  local exitSnapshot = input:uiSnapshot(harness.tick, harness.screen.uiInput)
+  harness.tick = harness.tick + 1
+  harness.screen:updateFixed(exitSnapshot)
+  view = harness:view()
+  Assert.isFalse(memoFocusedOf(view), "the same-batch navigate-to-exit plus confirm leaves the selector")
+  Assert.isTrue(memoOpenOf(view), "leaving the selector returns to touch memo play")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the exit activation toggles no flag")
+  harness.screen:dispose()
+end
+
+-- The turn-effect playing gate holds the flip outcome branch: while
+-- the turn cue still plays, the committed face stands but counting
+-- (and its message) does not start; once it ends, counting begins.
+function T.tests.audio_playing_gate_holds_the_flip_outcome()
+  local opts = { coins = 100, blockEffect = "SEQ_SE_GS_PANERU_MEKURU", blockEffectUntil = 1000000000 }
+  local harness = openHarness(opts)
+  attach(harness)
+  enterBoard(harness, "audio gate board entry")
+  touchCard(harness, 2)
+  confirmPress(harness)
+  for _ = 1, 24 do
+    step(harness, {})
+  end
+  local held = harness:view()
+  Assert.isTrue(cardOf(held, 2).face ~= nil, "the flip commits its face while the turn cue gate holds")
+  Assert.isFalse(messageSeenSince(harness, 30, 1), "counting does not start while the turn cue plays")
+  Assert.equal(payoutDisplayOf(held) or 0, 0, "the payout display holds during the gate")
+  opts.blockEffectUntil = harness.tick
+  settleBoard(harness, "the flip outcome proceeds once the turn cue ends")
+  Assert.isTrue(messageSeenSince(harness, 30, 1), "counting starts after the gate releases")
+  harness.screen:dispose()
+end
+
+-- The fanfare playing gate holds the win announcement before the
+-- award: while the win fanfare plays, no award settles; once it
+-- ends, the award proceeds.
+function T.tests.fanfare_playing_gate_holds_the_win_award()
+  local opts = { coins = 100, blockFanfareUntil = 1000000000 }
+  local harness = openHarness(opts)
+  attach(harness)
+  enterBoard(harness, "fanfare gate board entry")
+  flipByTouch(harness, 2, "fanfare gate flip one")
+  flipByTouch(harness, 7, "fanfare gate flip two")
+  flipByTouch(harness, 10, "fanfare gate flip three")
+  flipByTouch(harness, 21, "fanfare gate winning flip")
+  waitMessage(harness, 33, "the win message prints under the held fanfare")
+  for _ = 1, 24 do
+    step(harness, {})
+  end
+  Assert.isFalse(messageSeenSince(harness, 40, 1), "the award does not start while the win fanfare plays")
+  Assert.equal(harness.profile.coins, 100, "no settlement lands during the fanfare gate")
+  opts.blockFanfareUntil = harness.tick
+  waitMessageThroughPrompts(harness, 40, "the award prints once the fanfare ends")
+  Assert.equal(harness.profile.coins, 124, "the award settles after the fanfare gate releases")
+  harness.screen:dispose()
+end
+
+-- Any fresh key advances the source waits: B snaps the payout count,
+-- Y snaps the award count, and held-direction repeats never cycle a
+-- list menu.
+function T.tests.any_key_waits_and_list_repeat_rules()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterMainMenu(harness, "any-key menu opens")
+  advanceUntil(harness, function(view)
+    return view.options ~= nil
+  end, 3000, "the main menu lists its choices")
+  for _ = 1, 3 do
+    send(harness, { { type = "navigate", direction = "down", ["repeat"] = true } })
+  end
+  Assert.equal(harness:view().menuCursor, 0, "held-direction repeats never cycle the list")
+  navigatePress(harness, "down")
+  Assert.equal(harness:view().menuCursor, 1, "a fresh navigate still moves the list")
+  navigatePress(harness, "up")
+  confirmPress(harness)
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 3000, "Play opens the board")
+  touchCard(harness, 2)
+  confirmPress(harness)
+  advanceUntil(harness, function(view)
+    return (payoutDisplayOf(view) or 0) >= 1
+  end, 400, "counting starts")
+  local before = payoutDisplayOf(harness:view())
+  cancelPress(harness)
+  Assert.equal(payoutDisplayOf(harness:view()), 3, "B snaps the counting display to its target")
+  Assert.isTrue(before < 3, "the count was still climbing before B")
+  confirmPress(harness)
+  settleBoard(harness, "the acknowledged flip returns to board play")
+  harness.screen:dispose()
+
+  local win = openHarness({ coins = 100 })
+  attach(win)
+  enterBoard(win, "any-key award entry")
+  flipByTouch(win, 2, "any-key flip one")
+  flipByTouch(win, 7, "any-key flip two")
+  flipByTouch(win, 10, "any-key flip three")
+  flipByTouch(win, 21, "any-key winning flip")
+  waitMessageThroughPrompts(win, 40, "the award prints its earned message")
+  advanceUntil(win, function(view)
+    return (payoutDisplayOf(view) or 0) < 24
+  end, 400, "the award count is running")
+  send(win, { { type = "button", button = "y" } })
+  Assert.equal(payoutDisplayOf(win:view()) or 0, 0, "Y snaps the award count to its end")
+  Assert.equal(win.profile.coins, 124, "the snapped award keeps its settled balance")
+  win.screen:dispose()
+end
+
+-- The quit prompt stands at the source template position: Yes at
+-- tile y=10 (80 px), No directly below it.
+function T.tests.quit_prompt_stands_at_the_source_position()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "prompt position board entry")
+  cancelPress(harness)
+  local view = waitPrompt(harness, "the quit prompt opens")
+  Assert.isTrue(
+    type(view.prompt) == "table" and type(view.prompt.buttons) == "table",
+    "the prompt projects its buttons"
+  )
+  Assert.equal(view.prompt.buttons.yes.y, 80, "Yes stands at tile row 10")
+  Assert.equal(view.prompt.buttons.no.y, 112, "No stands directly below Yes")
+  cancelPress(harness)
+  settleBoard(harness, "declining restores board play")
+  harness.screen:dispose()
+end
+
+-- A fresh confirm while a slow page prints latches the AB speed-up:
+-- the current glyph lands at once and held confirm prints one glyph
+-- per tick afterwards.
+function T.tests.fresh_and_held_confirm_speed_up_slow_printing()
+  local harness = openHarness({
+    coins = 100,
+    options = { textSpeed = "slow", textFrame = 0 },
+  })
+  attach(harness)
+  advanceUntil(harness, function(view)
+    return view.messageId == 15
+  end, 400, "the slow main menu message starts")
+  step(harness, {})
+  local revealed = harness:view().printerRevealed or 0
+  Assert.isTrue(revealed <= 1, "slow printing starts at the retail cadence")
+  confirmPress(harness)
+  local sped = harness:view().printerRevealed or 0
+  Assert.isTrue(sped > revealed, "a fresh confirm lands the current glyph at once")
+  for _ = 1, 3 do
+    send(harness, { { type = "held", confirm = true, directions = {} } })
+  end
+  local held = harness:view().printerRevealed or 0
+  Assert.isTrue(held >= sped + 3, "held confirm prints one glyph per tick after the latch")
+  harness.screen:dispose()
+end
+
+-- The real source MT stream drives the controller across rounds:
+-- flipping the suspense-checked Voltorb consumes the same discarded
+-- draw at controller level as at model level, so the next board's
+-- hints match a model-only replay of the same stream.
+function T.tests.real_mt_stream_matches_model_across_rounds()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local rng = PokegearRandom.new(987654321)
+  local labels = {}
+  harness.stream.beginRound = function() end
+  harness.stream.draw = function(label)
+    labels[#labels + 1] = label
+    return rng:mt(label)
+  end
+  enterBoard(harness, "real MT board entry")
+  touchCard(harness, 9)
+  confirmPress(harness)
+  waitFor(harness, allFacesShown, 3000, "the MT Voltorb ends the round into the reveal")
+  revealAndClear(harness, "the MT round clears")
+  enterMainMenu(harness, "the MT session returns to the menu")
+  enterBoard(harness, "the MT second board opens")
+  local controllerHints = harness:view().rows
+
+  local VoltorbFlip = require("libs.hgss.src.field.VoltorbFlip")
+  local modelRng = PokegearRandom.new(987654321)
+  local modelLabels = {}
+  local function modelDraw(label)
+    modelLabels[#modelLabels + 1] = label
+    return modelRng:mt(label)
+  end
+  local model = VoltorbFlip.new(modelDraw)
+  local roundId = model:newRound()
+  Assert.isTrue(type(roundId) == "number", "the model round starts")
+  Assert.equal(modelDraw("voltorb_flip.suspense") ~= nil, true, "the replay consumes the suspense draw")
+  local flipped = model:flip(roundId, 9)
+  Assert.isTrue(type(flipped) == "table", "the model Voltorb flip lands")
+  local receipt = model:settle(roundId, { coins = 100, name = "GOLD" })
+  Assert.isTrue(type(receipt) == "table", "the model round settles")
+  local secondRoundId, secondView = model:newRound()
+  Assert.isTrue(type(secondRoundId) == "number", "the model second round starts")
+  for axis = 1, 5 do
+    Assert.equal(
+      controllerHints[axis].points,
+      secondView.rows[axis].points,
+      "row " .. axis .. " hints match across layers"
+    )
+    Assert.equal(
+      controllerHints[axis].voltorbs,
+      secondView.rows[axis].voltorbs,
+      "row " .. axis .. " Voltorb hints match"
+    )
+    Assert.equal(harness:view().cols[axis].points, secondView.cols[axis].points, "column " .. axis .. " hints match")
+    Assert.equal(
+      harness:view().cols[axis].voltorbs,
+      secondView.cols[axis].voltorbs,
+      "column " .. axis .. " Voltorb hints match"
+    )
+  end
+  Assert.equal(#labels, #modelLabels, "both layers consume the same draw count")
+  for index = 1, #labels do
+    Assert.equal(labels[index], modelLabels[index], "draw " .. index .. " carries the same label in both layers")
+  end
+  harness.screen:dispose()
+end
+
+-- Real-lease failure branches: a refused derived-asset demand and
+-- an incomplete published manifest both fail preparation and hand
+-- every image borrow back, never committing a partial bundle.
+function T.tests.real_lease_failures_release_every_borrow()
+  local derivedFail =
+    openHarness({ coins = 100, realResources = true, derivedFailure = "fixture derived demand refused" })
+  local derivedOutcome = nil
+  for _ = 1, 20 do
+    derivedOutcome = derivedFail.lease:prepare()
+    if derivedOutcome.kind ~= "pending" then
+      break
+    end
+  end
+  assert(derivedOutcome ~= nil, "derived failure outcome asserted above")
+  Assert.equal(derivedOutcome.kind, "failed", "a refused derived demand fails preparation")
+  Assert.isTrue(
+    tostring(derivedOutcome.error):find("fixture derived demand refused", 1, true) ~= nil,
+    "the derived failure names its cause"
+  )
+  derivedFail.lease:release()
+  Assert.equal(derivedFail.pool._live(), 0, "the derived failure borrows nothing")
+  derivedFail.screen:dispose()
+  derivedFail.owner:release()
+
+  local manifestFail = openHarness({ coins = 100, realResources = true, incompleteManifest = true })
+  local manifestOutcome = nil
+  for _ = 1, 20 do
+    manifestOutcome = manifestFail.lease:prepare()
+    if manifestOutcome.kind ~= "pending" then
+      break
+    end
+  end
+  assert(manifestOutcome ~= nil, "manifest failure outcome asserted above")
+  Assert.equal(manifestOutcome.kind, "failed", "an incomplete manifest fails preparation")
+  Assert.isTrue(
+    tostring(manifestOutcome.error):find("manifest is unavailable", 1, true) ~= nil,
+    "the manifest failure names its cause"
+  )
+  manifestFail.lease:release()
+  Assert.equal(manifestFail.pool._live(), 0, "the manifest failure borrows nothing")
+  manifestFail.screen:dispose()
+  manifestFail.owner:release()
 end
 
 return T

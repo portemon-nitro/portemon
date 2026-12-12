@@ -46,7 +46,25 @@ local function scriptedLease(kind)
     if kind == "pending" then
       return { kind = "pending" }
     end
-    return { kind = "ready", assets = { renderer = { drawPair = function() end } } }
+    local glyph = { kind = "glyph", code = 65, text = "A" }
+    local menuMessage = {}
+    for _ = 1, 9 do
+      menuMessage[#menuMessage + 1] = glyph
+    end
+    menuMessage[#menuMessage + 1] = { kind = "eos" }
+    return {
+      kind = "ready",
+      assets = {
+        manifest = { messages = { [15] = menuMessage } },
+        images = {},
+        renderer = { drawPair = function() end },
+        prompt = { draw = function() end },
+        text0 = {},
+        text1 = {},
+        text4 = {},
+        window = {},
+      },
+    }
   end
   function lease:release()
     record.releases = record.releases + 1
@@ -56,8 +74,9 @@ local function scriptedLease(kind)
 end
 
 ---@param kind string
+---@param options table? saved presentation options beside the profile
 ---@return table runtime, table record, table stream
-local function fakeRuntime(kind)
+local function fakeRuntime(kind, options)
   local lease, leaseRecord = scriptedLease(kind)
   local stream = drawStream()
   local stats = { events = {} }
@@ -72,9 +91,19 @@ local function fakeRuntime(kind)
     return { asset = "voltorb-host-test-prompt", rect = { x = 0, y = 0, width = 48, height = 32 } }
   end
   local runtime = {
+    audio = {
+      play = function() end,
+      playFanfare = function() end,
+      isEffectPlaying = function()
+        return false
+      end,
+      isFanfarePlaying = function()
+        return false
+      end,
+    },
     playerData = {
-      profile = { coins = 100 },
-      options = {},
+      profile = { coins = 100, name = "GOLD" },
+      options = options or { textSpeed = "mid", textFrame = 0 },
     },
     gameStats = stats,
     pokegearRandom = {
@@ -147,8 +176,15 @@ function T.tests.ready_child_initializes_once_and_close_releases_once()
   host:step(handle, {})
   local status = host:status()
   Assert.isTrue(status.preparing == false, "the ready lease commits preparation")
-  host:step(handle, {})
+  -- The entry wedge wipes in before the workflow's first tick.
   local view = host:status().view
+  for _ = 1, 12 do
+    if view.messageId == 15 then
+      break
+    end
+    host:step(handle, {})
+    view = host:status().view
+  end
   Assert.equal(view.messageId, 15, "the first editor step reaches the main menu")
   Assert.deepEqual(runtime.gameStats.events, { 6 }, "initialization awards the score event exactly once")
   local drawsAtMenu = stream.count
@@ -177,6 +213,53 @@ function T.tests.failed_preparation_propagates_and_releases()
   Assert.isFalse(host:isActive(), "the failed child is released")
   Assert.equal(leaseRecord.releases, 1, "the failed open releases its lease exactly once")
   Assert.deepEqual(runtime.gameStats.events, {}, "a failed open awards no score")
+end
+
+-- The real composition borrows the canonical playerData.options
+-- sibling (never a profile field): its frame reaches the view and
+-- its speed retimes the printer -- slow reveals one glyph every
+-- three ticks, fastest two glyphs per tick.
+function T.tests.composition_applies_saved_text_options()
+  local slowRuntime = fakeRuntime("ready", { textSpeed = "slow", textFrame = 3 })
+  local slowHost = Host.new({ runtime = slowRuntime })
+  local slowHandle = slowHost:open({ machine = 0, city = 0 })
+  slowHost:step(slowHandle, {})
+  slowHost:step(slowHandle, {})
+  local slowView = slowHost:status().view
+  Assert.equal(slowView.frameIndex, 3, "the saved text frame reaches the composed view")
+  Assert.equal(slowView.printerRevealed, 0, "the initializing tick prints nothing yet")
+  -- Retail slow cadence is eight ticks per glyph: the entry wedge
+  -- finishes and the controller initializes before printing starts.
+  for _ = 1, 12 do
+    if slowHost:status().view.messageId == 15 then
+      break
+    end
+    slowHost:step(slowHandle, {})
+  end
+  Assert.equal(slowHost:status().view.messageId, 15, "slow composition reaches the main menu")
+  for _ = 1, 7 do
+    slowHost:step(slowHandle, {})
+    Assert.equal(slowHost:status().view.printerRevealed, 0, "slow speed holds the first glyph for eight ticks")
+  end
+  slowHost:step(slowHandle, {})
+  Assert.equal(slowHost:status().view.printerRevealed, 1, "slow speed reveals one glyph on the eighth tick")
+  slowHost:dispose()
+
+  local fastRuntime = fakeRuntime("ready", { textSpeed = "fastest", textFrame = 1 })
+  local fastHost = Host.new({ runtime = fastRuntime })
+  local fastHandle = fastHost:open({ machine = 0, city = 0 })
+  fastHost:step(fastHandle, {})
+  fastHost:step(fastHandle, {})
+  Assert.equal(fastHost:status().view.frameIndex, 1, "the fastest record carries its own frame")
+  for _ = 1, 12 do
+    if fastHost:status().view.messageId == 15 then
+      break
+    end
+    fastHost:step(fastHandle, {})
+  end
+  fastHost:step(fastHandle, {})
+  Assert.equal(fastHost:status().view.printerRevealed, 2, "fastest speed reveals two glyphs per tick")
+  fastHost:dispose()
 end
 
 function T.tests.dispose_is_idempotent_and_refuses_reopen()

@@ -6,6 +6,7 @@
 -- projection. It never reads hidden faces during play, writes coins,
 -- or draws outside board generation and the source suspense check.
 
+local PlayerData = require("libs.hgss.src.save.PlayerData")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
@@ -13,14 +14,26 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _model table<string, unknown> borrowed session rules owner
 ---@field _draw fun(label: string): integer live source draw stream
 ---@field _profile table<string, unknown> live player profile (wallet owner)
+---@field _options { textSpeed: string, textFrame: integer } per-open snapshot of the saved presentation options
 ---@field _gameStats table<string, unknown> borrowed score owner
----@field _effect fun(sequence: string)? borrowed audio cue sink
+---@field _effect fun(sequence: string) borrowed audio cue sink
 ---@field _messages table<integer, table<string, unknown>>? compiled message tokens by id
----@field _isEffectPlaying (fun(sequence: string): boolean)? borrowed effect completion query
----@field _isFanfarePlaying (fun(): boolean)? borrowed fanfare completion query
----@field _printerTotal integer glyphs in the printed message after substitution
----@field _printerRevealed integer glyphs revealed so far
+---@field _isEffectPlaying fun(sequence: string): boolean borrowed effect completion query
+---@field _isFanfarePlaying fun(): boolean borrowed fanfare completion query
+---@field _pages table<integer, { glyphs: integer, breakAfter: boolean }>? printer pages split at prompt/page breaks
+---@field _pageIndex integer current printer page (1-based)
+---@field _printerRevealed integer glyphs revealed on the current page
+---@field _printerWaiting boolean true while a page break awaits acknowledgment
+---@field _printerDone boolean true once the message fully printed and acknowledged
 ---@field _printerTick integer ticks toward the next revealed glyph
+---@field _printerSpedUp boolean AB print speed-up latched for the current message
+---@field _printerHeldConfirm boolean confirm/cancel held on the current tick
+---@field _pageTicks integer ticks since the current printer page was acknowledged
+---@field _pendingPanelToggle boolean memo panel toggle awaiting the icon press
+---@field _pendingPanelTicks integer ticks spent in the pending panel toggle
+---@field _pendingPanelOpen boolean target panel state of the pending toggle
+---@field _pendingQuitStage integer staged quit entry stage (0 none, 1 icon press, 2 panel close)
+---@field _pendingQuitTicks integer ticks spent in the current quit stage
 ---@field _substitution0 integer? first buffered substitution value for the message
 ---@field _substitution1 integer? second buffered substitution value for the message
 ---@field _dimMain integer main-screen brightness offset 0..-8
@@ -47,6 +60,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _subTicks integer information sprite clock (second sprite leads by 32)
 ---@field _promptShape table<string, unknown> generated compact prompt shape
 ---@field _prompt YesNoPromptController shared two-row prompt controller
+---@field _promptOpened boolean true once the quit prompt itself opened after its message finished
 ---@field _phase string private workflow phase
 ---@field _phaseTicks integer ticks spent in the current phase
 ---@field _initialized boolean true after the one-time entry sequence
@@ -86,6 +100,13 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _clearColumn integer column currently clearing 0..4
 ---@field _clearStage integer? rendered clear stage for the current column
 ---@field _screenRole string? tutorial information screen role
+---@field _screenFade integer sub-screen brightness 0..16 during a tutorial transition
+---@field _pendingRole string? screen role the running transition swaps to
+---@field _pendingMessageId integer? message the running transition swaps to
+---@field _pendingPhase string? phase entered once the running transition completes
+---@field _listPending table<string, unknown>? clicked list action awaiting its press feedback
+---@field _listFeedbackTicks integer ticks spent in the list press feedback
+---@field _menuCuePlayed boolean true once the current list played its creation cue
 ---@field _levelFrom integer level before the regenerated round
 ---@field _levelStep integer level-message sequence step
 local VoltorbFlipController = {}
@@ -98,74 +119,16 @@ local ERROR_CUE = "SEQ_SE_DP_BOX03"
 local MARK_CUE = "SEQ_SE_DP_BOX01"
 local TURN_CUE = "SEQ_SE_GS_PANERU_MEKURU"
 
--- Native board geometry (256x192): cards on a 32-pixel pitch from
--- (8, 8) at 24x24, the memo and quit side controls, and the four memo
--- flag plates inside the open panel.
-local function cardAt(x, y)
-  if type(x) ~= "number" or type(y) ~= "number" then
-    return nil
-  end
-  local col = math.floor((x - 8) / 32)
-  local row = math.floor((y - 8) / 32)
-  if col < 0 or col > 4 or row < 0 or row > 4 then
-    return nil
-  end
-  if x >= 8 + 32 * col and x < 8 + 32 * col + 24 and y >= 8 + 32 * row and y < 8 + 32 * row + 24 then
-    return row * 5 + col
-  end
-  return nil
-end
-
----@param x number
----@param y number
----@param rx number
----@param ry number
----@param w number
----@param h number
----@return boolean
-local function inRect(x, y, rx, ry, w, h)
-  return type(x) == "number" and type(y) == "number" and x >= rx and x < rx + w and y >= ry and y < ry + h
-end
-
--- The first event of one kind in the batch, or nil.
----@param events table[]
----@param kind string
----@return table<string, unknown>?
-local function firstOfKind(events, kind)
-  for _, event in ipairs(events) do
-    if event.type == kind then
-      return event
-    end
-  end
-  return nil
-end
-
----@param events table[]
----@return table<string, unknown>? the first touch-down event
-local function touchDownOf(events)
-  for _, event in ipairs(events) do
-    if event.type == "touch" and event.phase == "down" then
-      return event
-    end
-  end
-  return nil
-end
-
----@param events table[]
----@return boolean fresh confirm or touch press this tick
-local function hasFreshPress(events)
-  return firstOfKind(events, "confirm") ~= nil or touchDownOf(events) ~= nil
-end
-
 ---@class VoltorbFlipController.Options
 ---@field model table<string, unknown> session rules owner
 ---@field draw fun(label: string): integer live source draw stream
 ---@field profile table<string, unknown> live player profile
+---@field options { textSpeed: string, textFrame: integer } saved presentation options snapshot
 ---@field gameStats table<string, unknown> borrowed score owner
----@field effect fun(sequence: string)? borrowed audio cue sink
+---@field effect fun(sequence: string) borrowed audio cue sink
 ---@field messages table<integer, table<string, unknown>>? compiled message tokens by id
----@field isEffectPlaying (fun(sequence: string): boolean)? borrowed effect completion query
----@field isFanfarePlaying (fun(): boolean)? borrowed fanfare completion query
+---@field isEffectPlaying fun(sequence: string): boolean borrowed effect completion query
+---@field isFanfarePlaying fun(): boolean borrowed fanfare completion query
 ---@field promptShape table<string, unknown> generated compact prompt shape
 
 ---@param opts VoltorbFlipController.Options
@@ -179,33 +142,56 @@ function VoltorbFlipController.new(opts)
   local profile = assert(opts.profile, "the card game borrows the live player profile")
   assert(type(profile) == "table", "the card game borrows the live player profile")
   assert(type(profile.coins) == "number", "the live profile carries its coin balance")
+  -- Presentation preferences are a sibling of the profile in the
+  -- canonical player record, never a profile field: the factory
+  -- passes the saved options record here and this controller keeps a
+  -- per-open snapshot, so a mid-game options change cannot retime
+  -- the open session.
+  local options = assert(opts.options, "the card game requires its saved presentation options")
+  assert(type(options) == "table", "the card game presentation options are a record")
+  assert(PlayerData.TEXT_SPEEDS[options.textSpeed] ~= nil, "the card game text speed is a saved option value")
+  assert(
+    type(options.textFrame) == "number" and options.textFrame % 1 == 0 and options.textFrame >= 0,
+    "the card game text frame is a saved option value"
+  )
   local gameStats = assert(opts.gameStats, "the card game borrows its score owner")
   assert(type(gameStats) == "table", "the card game borrows its score owner")
   assert(type(gameStats.awardScriptScoreEvent) == "function", "the score owner awards script events")
   local promptShape = assert(opts.promptShape, "the card game requires its compact prompt shape")
-  local effect = opts.effect
-  assert(effect == nil or type(effect) == "function", "the card game cue sink must be a function")
+  local effect = assert(opts.effect, "the card game requires its audio cue sink")
+  assert(type(effect) == "function", "the card game cue sink must be a function")
   assert(opts.messages == nil or type(opts.messages) == "table", "the card game messages must be a token table")
-  assert(
-    opts.isEffectPlaying == nil or type(opts.isEffectPlaying) == "function",
-    "the card game effect query must be a function"
-  )
-  assert(
-    opts.isFanfarePlaying == nil or type(opts.isFanfarePlaying) == "function",
-    "the card game fanfare query must be a function"
-  )
+  local isEffectPlaying = assert(opts.isEffectPlaying, "the card game requires its effect completion query")
+  assert(type(isEffectPlaying) == "function", "the card game effect query must be a function")
+  local isFanfarePlaying = assert(opts.isFanfarePlaying, "the card game requires its fanfare completion query")
+  assert(type(isFanfarePlaying) == "function", "the card game fanfare query must be a function")
   local self = setmetatable({
     _model = model,
     _draw = draw,
     _profile = profile,
+    _options = {
+      textSpeed = options.textSpeed --[[@as string]],
+      textFrame = options.textFrame --[[@as integer]],
+    },
     _gameStats = gameStats,
     _effect = effect,
     _messages = opts.messages,
-    _isEffectPlaying = opts.isEffectPlaying,
-    _isFanfarePlaying = opts.isFanfarePlaying,
-    _printerTotal = 0,
+    _isEffectPlaying = isEffectPlaying,
+    _isFanfarePlaying = isFanfarePlaying,
+    _pages = nil,
+    _pageIndex = 1,
     _printerRevealed = 0,
+    _printerWaiting = false,
+    _printerDone = false,
     _printerTick = 0,
+    _printerSpedUp = false,
+    _printerHeldConfirm = false,
+    _pageTicks = 0,
+    _pendingPanelToggle = false,
+    _pendingPanelTicks = 0,
+    _pendingPanelOpen = false,
+    _pendingQuitStage = 0,
+    _pendingQuitTicks = 0,
     _substitution0 = nil,
     _substitution1 = nil,
     _dimMain = 0,
@@ -232,6 +218,7 @@ function VoltorbFlipController.new(opts)
     _subTicks = 0,
     _promptShape = promptShape,
     _prompt = nil,
+    _promptOpened = false,
     _phase = "beforeInit",
     _phaseTicks = 0,
     _initialized = false,
@@ -270,6 +257,13 @@ function VoltorbFlipController.new(opts)
     _clearFrame = 0,
     _clearColumn = 0,
     _clearStage = nil,
+    _screenFade = 0,
+    _pendingRole = nil,
+    _pendingMessageId = nil,
+    _pendingPhase = nil,
+    _listPending = nil,
+    _listFeedbackTicks = 0,
+    _menuCuePlayed = false,
     _levelFrom = 1,
     _levelStep = 0,
   }, VoltorbFlipController)
@@ -278,9 +272,7 @@ end
 
 ---@param sequence string
 function VoltorbFlipController:_play(sequence)
-  if self._effect ~= nil then
-    self._effect(sequence)
-  end
+  self._effect(sequence)
 end
 
 ---@param phase string
@@ -289,15 +281,20 @@ function VoltorbFlipController:_enter(phase)
   self._phaseTicks = 0
 end
 
--- The configured fixed ticks per revealed glyph behind the source
--- frame-delay printer (Options_GetTextFrameDelay); the saved text
--- speed owner carries the cadence, defaulting to mid.
+-- The retail frame-delay printer cadence (Options_GetTextFrameDelay:
+-- slow 8, mid 4, fast 1). The project-only fastest speed keeps one tick
+-- per glyph with a two-glyph budget in _advancePrinter; it has no
+-- retail equivalent and never slows a retail speed down.
 ---@return integer
 function VoltorbFlipController:_ticksPerGlyph()
-  local options = self._profile.options
-  local speed = type(options) == "table" and type(options.textSpeed) == "string" and options.textSpeed or "mid"
-  local PlayerData = require("libs.hgss.src.save.PlayerData")
-  return PlayerData.ticksPerGlyph(speed)
+  local speed = self._options.textSpeed
+  if speed == "slow" then
+    return 8
+  end
+  if speed == "mid" then
+    return 4
+  end
+  return 1
 end
 
 ---@param value string?
@@ -313,41 +310,42 @@ local function glyphCountOf(value)
   return count
 end
 
--- The substitution text one control splices into the printed message:
--- the player-name controls carry the profile name, the first variable
--- family carries the buffered values by selector, and anything else
--- expands to nothing.
----@param control integer?
----@return string?
-function VoltorbFlipController:_substitutionText(control)
-  if type(control) ~= "number" then
-    return nil
-  end
+-- The substitution text one token splices into the printed message,
+-- following the retail buffer semantics the field dialogue uses: the
+-- buffer slot is the marker's first argument, never the control low
+-- byte, and the low byte names the buffered value's kind (3 is the
+-- string buffer, which in this leaf always holds the player name;
+-- 50 and 53 are the integer buffers by slot). Unsupported controls
+-- fail loudly instead of silently dropping printed content.
+---@param token table<string, unknown>
+---@return string
+function VoltorbFlipController:_substitutionText(token)
+  local control = token.control
+  assert(type(control) == "number", "a substitution token carries its control")
+  local name = self._profile.name
+  assert(type(name) == "string", "the player profile carries its name")
   if control == 0xF100 then
-    local name = self._profile.name
-    return type(name) == "string" and name or nil
+    return name
   end
   local family = math.floor(control / 256) * 256
-  if family == 0x0300 then
-    local name = self._profile.name
-    return type(name) == "string" and name or nil
+  assert(family == 0x0100, "unsupported substitution control in a card game message")
+  local field = control % 256
+  if field == 3 then
+    return name
   end
-  if family == 0x0100 then
-    local selector = control % 256
-    if selector == 0 and self._substitution0 ~= nil then
-      return tostring(self._substitution0)
-    end
-    if selector == 1 and self._substitution1 ~= nil then
-      return tostring(self._substitution1)
-    end
-  end
-  return nil
+  assert(field == 50 or field == 53, "unsupported substitution field in a card game message")
+  local args = token.args
+  local slot = type(args) == "table" and args[1] or nil
+  local value = slot == 0 and self._substitution0 or slot == 1 and self._substitution1 or nil
+  assert(value ~= nil, "a card game substitution names a buffered value")
+  return tostring(math.floor(value --[[@as number]]))
 end
 
--- Recomputes the printed glyph total for the current message after
--- substitution expansion, matching the paint-side expansion.
-function VoltorbFlipController:_refreshPrinterTotal()
-  local total = 0
+-- Splits the current message into printer pages at its prompt/page
+-- breaks, counting glyphs after substitution expansion so the reveal
+-- cadence and the painter slice agree on one stream.
+function VoltorbFlipController:_refreshPrinterPages()
+  local pages = { { glyphs = 0, breakAfter = false } }
   local messages = self._messages
   local messageId = self._messageId
   local tokens = messages ~= nil and type(messageId) == "number" and messages[messageId] or nil
@@ -356,15 +354,25 @@ function VoltorbFlipController:_refreshPrinterTotal()
       if token.kind == "eos" then
         break
       elseif token.kind == "glyph" then
-        total = total + 1
+        pages[#pages].glyphs = pages[#pages].glyphs + 1
       elseif token.kind == "substitution" then
-        total = total + glyphCountOf(self:_substitutionText(token.control))
+        pages[#pages].glyphs = pages[#pages].glyphs + glyphCountOf(self:_substitutionText(token))
+      elseif token.kind == "prompt_break" or token.kind == "page_break" then
+        pages[#pages].breakAfter = true
+        pages[#pages + 1] = { glyphs = 0, breakAfter = false }
       end
     end
   end
-  self._printerTotal = total
-  if self._printerRevealed > total then
-    self._printerRevealed = total
+  if #pages > 1 and pages[#pages].glyphs == 0 and pages[#pages].breakAfter == false then
+    pages[#pages] = nil
+  end
+  self._pages = pages
+  if self._pageIndex > #pages then
+    self._pageIndex = #pages
+  end
+  local current = pages[self._pageIndex]
+  if current ~= nil and self._printerRevealed > current.glyphs then
+    self._printerRevealed = current.glyphs
   end
 end
 
@@ -372,60 +380,156 @@ end
 ---@param substitution0 integer?
 ---@param substitution1 integer?
 function VoltorbFlipController:_setMessage(messageId, substitution0, substitution1)
+  self._menuCuePlayed = false
   self._messageId = messageId
   self._substitution0 = substitution0
   self._substitution1 = substitution1
+  self._pages = nil
+  self._pageIndex = 1
   self._printerRevealed = 0
+  self._printerWaiting = false
+  self._printerDone = false
   self._printerTick = 0
-  self:_refreshPrinterTotal()
+  self._printerSpedUp = false
+  self._pageTicks = 0
+  self:_refreshPrinterPages()
 end
 
 function VoltorbFlipController:_clearMessage()
   self._messageId = nil
   self._substitution0 = nil
   self._substitution1 = nil
-  self._printerTotal = 0
+  self._pages = nil
+  self._pageIndex = 1
   self._printerRevealed = 0
+  self._printerWaiting = false
+  self._printerDone = false
   self._printerTick = 0
+  self._printerSpedUp = false
+  self._pageTicks = 0
 end
 
----@return boolean printer finished revealing the whole message
+---@return { glyphs: integer, breakAfter: boolean }? the current printer page
+function VoltorbFlipController:_currentPage()
+  local pages = self._pages
+  if pages == nil then
+    return nil
+  end
+  return pages[self._pageIndex]
+end
+
+---@return boolean printer finished the whole message, acknowledgments included
 function VoltorbFlipController:_printerComplete()
-  return self._printerRevealed >= self._printerTotal
+  return self._printerDone == true
 end
 
--- Advances the typewriter one fixed tick at the configured cadence.
+-- Acknowledges a prompt/page break: the next page starts revealing.
+-- Returns true when a waiting break consumed the acknowledgment.
+---@return boolean
+function VoltorbFlipController:_acknowledgePrinter()
+  if not self._printerWaiting then
+    return false
+  end
+  -- Continuing past a break plays the source continue cue.
+  self:_play("SEQ_SE_DP_SELECT")
+  self._printerWaiting = false
+  self._printerTick = 0
+  self._printerRevealed = 0
+  self._pageTicks = 0
+  self._pageIndex = self._pageIndex + 1
+  if self._pages == nil or self._pageIndex > #self._pages then
+    self._printerDone = true
+  end
+  return true
+end
+
+-- Reveals glyphs up to the current page total, latching the break or
+-- completion state when the page fills.
+---@param budget integer glyphs to reveal this step
+function VoltorbFlipController:_revealGlyphs(budget)
+  local page = self:_currentPage()
+  if page == nil then
+    self._printerDone = true
+    return
+  end
+  self._printerRevealed = math.min(page.glyphs, self._printerRevealed + budget)
+  if self._printerRevealed >= page.glyphs then
+    if page.breakAfter then
+      self._printerWaiting = true
+    else
+      self._printerDone = true
+    end
+  end
+end
+
+-- The AB print speed-up latch (render_text.c): a fresh A/B press
+-- while a page prints zeroes the current glyph delay and latches
+-- held-button speed-up for the rest of this message.
+function VoltorbFlipController:_speedUpPrinter()
+  if self._printerDone or self._printerWaiting then
+    return
+  end
+  if self:_currentPage() == nil or self._printerRevealed >= self:_currentPage().glyphs then
+    return
+  end
+  self._printerSpedUp = true
+  self:_revealGlyphs(self._options.textSpeed == "fastest" and 2 or 1)
+end
+
+-- Advances the typewriter one fixed tick at the configured cadence:
+-- a page that fully reveals either waits at its break for player
+-- acknowledgment or completes the message.
 function VoltorbFlipController:_advancePrinter()
-  if self:_printerComplete() then
+  self._pageTicks = self._pageTicks + 1
+  if self._printerDone or self._printerWaiting then
+    return
+  end
+  local page = self:_currentPage()
+  if page == nil then
+    self._printerDone = true
+    return
+  end
+  if self._printerRevealed >= page.glyphs then
+    if page.breakAfter then
+      self._printerWaiting = true
+    else
+      self._printerDone = true
+    end
+    return
+  end
+  -- Held A/B after the speed-up latch prints one glyph per tick
+  -- regardless of the configured delay.
+  if self._printerSpedUp and self._printerHeldConfirm then
+    self._printerTick = 0
+    self:_revealGlyphs(1)
     return
   end
   self._printerTick = self._printerTick + 1
   if self._printerTick >= self:_ticksPerGlyph() then
     self._printerTick = 0
-    local options = self._profile.options
-    local budget = type(options) == "table" and options.textSpeed == "fastest" and 2 or 1
-    self._printerRevealed = math.min(self._printerTotal, self._printerRevealed + budget)
+    local budget = self._options.textSpeed == "fastest" and 2 or 1
+    self:_revealGlyphs(budget)
   end
 end
 
 ---@return boolean a fanfare is still playing when the audio owner answers
 function VoltorbFlipController:_fanfarePlaying()
-  return self._isFanfarePlaying ~= nil and self._isFanfarePlaying() == true
+  return self._isFanfarePlaying() == true
 end
 
 ---@param sequence string
 ---@return boolean the effect is still playing when the audio owner answers
 function VoltorbFlipController:_effectPlaying(sequence)
-  return self._isEffectPlaying ~= nil and self._isEffectPlaying(sequence) == true
+  return self._isEffectPlaying(sequence) == true
 end
 
--- The level value the messages print: the source displays 8 minus the
--- game level.
+-- The level value the messages print: the model's public level is
+-- already the display level (1..8), so it prints verbatim.
 ---@return integer
 function VoltorbFlipController:_levelDisplay()
   local level = self:_modelView().level
   assert(type(level) == "number", "the session model projects its level")
-  return 8 - level --[[@as integer]]
+  return level --[[@as integer]]
 end
 
 -- Supplies the compiled message tokens once the presentation bundle
@@ -434,12 +538,15 @@ end
 function VoltorbFlipController:setMessages(messages)
   assert(type(messages) == "table", "the card game messages must be a token table")
   self._messages = messages
-  self:_refreshPrinterTotal()
+  self:_refreshPrinterPages()
 end
 
 local MAIN_DIM_PHASES = {
   mainMenu = true,
   gameInfo = true,
+  listFeedback = true,
+  screenFadeOut = true,
+  screenFadeIn = true,
   tutorial = true,
   levelMsg = true,
   winMsg = true,
@@ -459,6 +566,41 @@ local BOARD_CURSOR_PHASES = {
   award = true,
   awardDone = true,
   quitPrompt = true,
+  -- The board cursor draw flag stays set from RenderBoard until
+  -- RevealBoard_End: it stands through the loss fanfare, the
+  -- reveal, and the clear.
+  lossEffect = true,
+  loss = true,
+  preReveal = true,
+  reveal = true,
+  revealWait = true,
+  clear = true,
+  clearDone = true,
+}
+
+-- Phases whose board pane carries the card layer: play, its
+-- animations and acknowledgments, the quit confirmation, and the
+-- terminal reveal/clear. Menu and tutorial phases show the bare
+-- board screen, so cards paint only inside this span even though
+-- boardActive (interactive board play) is the narrower board phase.
+local BOARD_VISIBLE_PHASES = {
+  board = true,
+  suspense = true,
+  flip = true,
+  flipDone = true,
+  counting = true,
+  countWait = true,
+  winMsg = true,
+  award = true,
+  awardDone = true,
+  quitPrompt = true,
+  lossEffect = true,
+  loss = true,
+  preReveal = true,
+  reveal = true,
+  revealWait = true,
+  clear = true,
+  clearDone = true,
 }
 
 -- The board cursor sprite the source input handler projects: the
@@ -475,10 +617,10 @@ function VoltorbFlipController:_cursorProjection()
   end
   local bank = self._memoOpen and 4 or 2
   if focus == SIDE_MEMO then
-    return { seq = 7, bank = bank, x = 224, y = 40 }
+    return { seq = 7, bank = bank, x = 224, y = 40, target = "memoSide" }
   end
   if focus == SIDE_QUIT then
-    return { seq = 4, bank = bank, x = 224, y = 176 }
+    return { seq = 4, bank = bank, x = 224, y = 176, target = "quitSide" }
   end
   assert(type(focus) == "number", "the board cursor resolves its focus")
   local cardId = focus --[[@as integer]]
@@ -488,7 +630,13 @@ function VoltorbFlipController:_cursorProjection()
   elseif self._memoOpen then
     sequence = 23
   end
-  return { seq = sequence, bank = bank, x = 8 + 32 * (cardId % 5), y = 8 + 32 * math.floor(cardId / 5) }
+  return {
+    seq = sequence,
+    bank = bank,
+    x = 8 + 32 * (cardId % 5),
+    y = 8 + 32 * math.floor(cardId / 5),
+    target = "card:" .. cardId,
+  }
 end
 
 -- Selector cursor anchors inside the memo panel: four flags and the exit.
@@ -517,13 +665,9 @@ function VoltorbFlipController:_advanceSprites()
   end
   local cursor = self:_cursorProjection()
   if cursor ~= nil then
-    local key = tostring(cursor.seq)
-      .. ":"
-      .. tostring(cursor.bank)
-      .. ":"
-      .. tostring(cursor.x)
-      .. ":"
-      .. tostring(cursor.y)
+    -- Focus changes set the cursor animation without restarting it
+    -- (SetAnimNoRestart): only a sequence or bank change relaunches.
+    local key = tostring(cursor.seq) .. ":" .. tostring(cursor.bank)
     if key ~= self._cursorKey then
       self._cursorKey = key
       self._cursorTicks = 0
@@ -541,8 +685,22 @@ function VoltorbFlipController:_advanceSprites()
   end
 end
 
--- Relatches the memo icon and panel sequences when a board press
--- opened or closed the panel this tick.
+-- The memo side-icon press sequence (seq 6) runs its full eight
+-- ticks (NANR durations 4+4) before the panel animation starts:
+-- the source BoardInteraction tidy waits the cursor animations
+-- out, and only then does the memo workflow setup open the panel.
+local MEMO_ICON_PRESS_TICKS = 8
+
+-- The quit icon press sequence (seq 3) runs its full sixteen ticks
+-- (NANR durations 4x4) before the quit workflow begins, followed
+-- by the panel close sequence (seq 21, nine ticks) when the memo
+-- was open: the source tidy chain orders icon, panel, then prompt.
+local QUIT_ICON_PRESS_TICKS = 16
+local PANEL_CLOSE_TICKS = 9
+
+-- Relatches the memo panel sequence when the panel state flips.
+-- The icon sequence relatches at the press instead (see
+-- _requestPanelToggle), so the panel opening never restarts it.
 function VoltorbFlipController:_noteMemoTransition()
   local terminal = self._snapshot ~= nil
   if terminal or not BOARD_CURSOR_PHASES[self._phase] then
@@ -552,8 +710,7 @@ function VoltorbFlipController:_noteMemoTransition()
     return
   end
   self._lastMemoOpen = self._memoOpen
-  self._memoIconSeq = 6
-  self._memoIconTicks = 0
+  self:_play("SEQ_SE_DP_CARD2")
   self._panelSeq = self._memoOpen and 20 or 21
   self._panelTicks = 0
   self._panelVisible = true
@@ -561,6 +718,35 @@ function VoltorbFlipController:_noteMemoTransition()
   if not self._memoOpen then
     self._exitSeq = 16
     self._exitTicks = 0
+  end
+end
+
+-- Requests the memo panel open/close transition: the side icon
+-- press animates first, and the panel state flips (starting its
+-- animation) only once that press sequence has finished.
+---@param open boolean target panel state
+function VoltorbFlipController:_requestPanelToggle(open)
+  if self._pendingPanelToggle then
+    return
+  end
+  self._pendingPanelToggle = true
+  self._pendingPanelTicks = 0
+  self._pendingPanelOpen = open
+  self._memoIconSeq = 6
+  self._memoIconTicks = 0
+end
+
+-- Advances a pending panel toggle one tick; flips the panel state
+-- when the side-icon press sequence completes.
+function VoltorbFlipController:_advancePendingPanelToggle()
+  if not self._pendingPanelToggle then
+    return
+  end
+  self._pendingPanelTicks = self._pendingPanelTicks + 1
+  if self._pendingPanelTicks >= MEMO_ICON_PRESS_TICKS then
+    self._pendingPanelToggle = false
+    self._pendingPanelTicks = 0
+    self._memoOpen = self._pendingPanelOpen == true
   end
 end
 
@@ -601,7 +787,7 @@ function VoltorbFlipController:_initialize()
   self._initialized = true
   self._gameStats:awardScriptScoreEvent(6)
   self:_play("scene:70")
-  if self._profile.coins >= 50000 then
+  if self._profile.coins >= PlayerData.MAX_COINS then
     self:_setMessage(14)
     self:_enter("walletFull")
     return
@@ -623,75 +809,30 @@ function VoltorbFlipController:_enterMainMenu(messageId)
   self:_enter("mainMenu")
 end
 
--- Moves the card focus one step along the source graph: rows wrap in
--- their column, and the side edges reach the memo control on rows
--- 0..2 and the quit control on rows 3..4.
----@param direction string
-function VoltorbFlipController:_moveFocus(direction)
-  local focus = self._focus
-  if focus == SIDE_MEMO or focus == SIDE_QUIT then
-    if direction == "left" then
-      self._focus = self._lastRow * 5 + 4
-    elseif direction == "right" then
-      self._focus = self._lastRow * 5
-    elseif direction == "down" and focus == SIDE_MEMO then
-      self._focus = SIDE_QUIT
-    elseif direction == "up" and focus == SIDE_QUIT then
-      self._focus = SIDE_MEMO
-    else
-      return
-    end
-  else
-    local cardId = focus --[[@as integer]]
-    local row = math.floor(cardId / 5)
-    local col = cardId % 5
-    if direction == "up" then
-      row = (row + 4) % 5
-    elseif direction == "down" then
-      row = (row + 1) % 5
-    elseif direction == "left" then
-      if col == 0 then
-        self._lastRow = row
-        self._focus = row <= 2 and SIDE_MEMO or SIDE_QUIT
-        return
-      end
-      col = col - 1
-    elseif direction == "right" then
-      if col == 4 then
-        self._lastRow = row
-        self._focus = row <= 2 and SIDE_MEMO or SIDE_QUIT
-        return
-      end
-      col = col + 1
-    else
-      return
-    end
-    self._focus = row * 5 + col
-  end
-  local movedFocus = self._focus
-  if type(movedFocus) == "number" then
-    self._selectedCard = movedFocus --[[@as integer]]
-    self._lastRow = math.floor(movedFocus / 5)
-  end
-end
-
 ---@param cardId integer
-function VoltorbFlipController:_selectCard(cardId)
+---@param navigate boolean? true only for D-pad focus moves: the
+-- source selectedRow updates on key moves alone, never on touch
+-- selects or workflow cursor resets.
+function VoltorbFlipController:_selectCard(cardId, navigate)
   self._focus = cardId
   self._selectedCard = cardId
-  self._lastRow = math.floor(cardId / 5)
+  if navigate == true then
+    self._lastRow = math.floor(cardId / 5)
+  end
 end
 
 -- Toggles one memo flag on the selected card through the model; a
 -- refusal (a revealed card) plays the source error cue.
 ---@param flag string
+---@return boolean toggled
 function VoltorbFlipController:_toggleSelectedFlag(flag)
   local result = self._model:toggleMemo(self._roundId, self._selectedCard, flag)
   if result == false then
     self:_play(ERROR_CUE)
-    return
+    return false
   end
   self:_play(MARK_CUE)
+  return true
 end
 
 -- Starts the turn animation for one unflipped card. The suspense setup
@@ -755,6 +896,8 @@ end
 ---@param cardId integer
 ---@param payout integer payout before the flip
 function VoltorbFlipController:_beginFlipAnim(cardId, payout)
+  -- The turn cue plays at anim begin and again at its first step.
+  self:_play(TURN_CUE)
   self._flipCard = cardId
   self._flipFrame = 0
   self._flipStage = nil
@@ -764,41 +907,36 @@ function VoltorbFlipController:_beginFlipAnim(cardId, payout)
   self:_enter("flip")
 end
 
--- Branches once the turn animation has shown the face: a loss settles
--- zero and ends the round, a win waits for its award, and a safe card
--- counts its payout when the source prints a popup.
+-- Branches once the turn animation has shown the face, in retail
+-- order: a Voltorb plays its hazard effect alone first (the fanfare
+-- and loss message follow once it finishes); every safe flip runs
+-- its ordinary popup/count/acknowledgment before any win branch;
+-- the popupless safe one after a payout exists returns straight to
+-- the board with the updated counter.
 function VoltorbFlipController:_afterFlip()
   local view = self:_modelView()
   self._flipCard = nil
   self._flipStage = nil
   if view.state == "lost" then
     self:_play("SEQ_SE_GS_COIN_HAZURE")
-    self:_play("SEQ_ME_CARDGAME2")
-    self:_setMessage(32)
     local receipt = self._model:settle(self._roundId, self._profile)
     assert(type(receipt) == "table", "the lost round settles its zero payout exactly once")
     self._receipt = receipt
-    self._payoutDisplay = 0
-    self._totalDisplay = self._profile.coins
-    self:_enter("loss")
-    return
-  end
-  if view.state == "won" then
-    self:_play("SEQ_ME_MUSHITORI3")
-    self._effectCard = nil
-    self:_setMessage(33)
-    self:_enter("winMsg")
+    self:_enter("lossEffect")
     return
   end
   local face = assert(self._flipFace, "a safe flip commits its face")
-  local flippedCount = 0
-  for _, entry in ipairs(view.cards) do
-    if entry.flipped == true then
-      flippedCount = flippedCount + 1
-    end
+  if self._oldPayout == 0 then
+    -- First acquisition: the received amount is the face itself.
+    self:_setMessage(30, face, view.payout)
+    self._countFrom = self._oldPayout
+    self._countTo = view.payout
+    self._payoutDisplay = self._oldPayout
+    self:_enter("counting")
+    return
   end
-  if face >= 2 or flippedCount == 1 then
-    self:_setMessage(face == 1 and 30 or 31, face, view.payout)
+  if face >= 2 then
+    self:_setMessage(31, face, view.payout)
     self._countFrom = self._oldPayout
     self._countTo = view.payout
     self._payoutDisplay = self._oldPayout
@@ -806,9 +944,16 @@ function VoltorbFlipController:_afterFlip()
     return
   end
   self:_clearMessage()
-  self._effectCard = nil
   self._payoutDisplay = view.payout
   self:_enter("board")
+end
+
+-- The win announcement starts only after the final flip's counting
+-- acknowledgment: fanfare and clear message, then the award.
+function VoltorbFlipController:_startWinMsg()
+  self:_play("SEQ_ME_MUSHITORI3")
+  self:_setMessage(33)
+  self:_enter("winMsg")
 end
 
 -- Settles the finished round exactly once at award start and presents
@@ -824,26 +969,33 @@ function VoltorbFlipController:_startAward()
   self._totalDisplay = self._awardPre
   self:_setMessage(40, receipt.earned)
   self:_play("scene:64")
+  -- The award workflow plays its first count cue unconditionally
+  -- before the first deduction.
+  self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
   self:_enter("award")
 end
 
 function VoltorbFlipController:_finishAward()
   self:_play("SEQ_SE_GS_COIN_PAYOUT_LAST")
+  self:_play("scene:70")
   self._payoutDisplay = 0
   self._totalDisplay = self._profile.coins
   self:_enter("awardDone")
 end
 
 -- Requests the model's terminal snapshot and starts the simultaneous
--- reveal; memo paint clears for the whole board.
+-- reveal; the standing message layer clears first and memo paint
+-- clears for the whole board.
 function VoltorbFlipController:_startReveal()
   local snapshot = self._model:revealView(self._roundId)
   assert(type(snapshot) == "table", "the terminal reveal requests its finished board")
+  self:_clearMessage()
   self._snapshot = snapshot
-  self._effectCard = nil
   self._panelVisible = false
   self._memoOpen = false
+  self._lastMemoOpen = false
   self._memoSelector = false
+  self:_play(TURN_CUE)
   self._revealFrame = 0
   self._revealStage = nil
   self:_enter("reveal")
@@ -865,7 +1017,7 @@ function VoltorbFlipController:_afterClear()
   self._revealStage = nil
   self._clearStage = nil
   self._flipStage = nil
-  if self._profile.coins >= 50000 then
+  if self._profile.coins >= PlayerData.MAX_COINS then
     self:_setMessage(14)
     self._payoutDisplay = 0
     self._totalDisplay = self._profile.coins
@@ -888,13 +1040,13 @@ function VoltorbFlipController:_afterClear()
   if fresh.level > levelFrom then
     self._levelFrom = levelFrom
     self._levelStep = 0
-    self:_setMessage(41, 8 - fresh.level)
+    self:_setMessage(41, fresh.level)
     self:_play("SEQ_SE_GS_SLOT01")
     self:_enter("levelMsg")
   elseif fresh.level < levelFrom then
     self._levelFrom = levelFrom
     self._levelStep = 0
-    self:_setMessage(43, 8 - fresh.level)
+    self:_setMessage(43, fresh.level)
     self:_play("SEQ_SE_GS_SLOT03")
     self:_enter("levelMsg")
   else
@@ -903,17 +1055,70 @@ function VoltorbFlipController:_afterClear()
 end
 
 function VoltorbFlipController:_openQuitPrompt()
-  local view = self:_modelView()
-  self:_setMessage(view.payout > 0 and 34 or 37, view.payout)
+  -- The quit press plays decide and starts the quit icon press
+  -- sequence; the quit workflow (message, dim, prompt) begins only
+  -- after the source tidy chain: icon press, then the memo panel
+  -- close when the memo was open. Declining therefore returns to
+  -- the closed board with the memo marks preserved in the model.
+  if self._pendingQuitStage ~= 0 or self._pendingPanelToggle then
+    return
+  end
+  self:_play("SEQ_SE_DP_DECIDE")
   self._quitIconSeq = 3
   self._quitIconTicks = 0
+  self._pendingQuitStage = 1
+  self._pendingQuitTicks = 0
+end
+
+-- Opens the quit confirmation itself: the message prints first and
+-- the shared prompt presents once printing completes.
+function VoltorbFlipController:_openQuitPromptNow()
+  local view = self:_modelView()
+  self._memoOpen = false
+  self._memoSelector = false
+  self:_setMessage(view.payout > 0 and 34 or 37, view.payout)
+  self._promptOpened = false
+  self:_enter("quitPrompt")
+end
+
+-- Advances the staged quit entry one tick: the quit icon press
+-- sequence finishes, the memo panel closes and settles, and only
+-- then does the quit confirmation open.
+function VoltorbFlipController:_advancePendingQuit()
+  if self._pendingQuitStage == 0 then
+    return
+  end
+  self._pendingQuitTicks = self._pendingQuitTicks + 1
+  if self._pendingQuitStage == 1 and self._pendingQuitTicks >= QUIT_ICON_PRESS_TICKS then
+    self._pendingQuitTicks = 0
+    if self._memoOpen then
+      -- The panel close animation starts now and settles before
+      -- the quit message prints and dims the board.
+      self._memoOpen = false
+      self._memoSelector = false
+      self._pendingQuitStage = 2
+    else
+      self._pendingQuitStage = 0
+      self:_openQuitPromptNow()
+    end
+  elseif self._pendingQuitStage == 2 and self._pendingQuitTicks >= PANEL_CLOSE_TICKS then
+    self._pendingQuitStage = 0
+    self._pendingQuitTicks = 0
+    self:_openQuitPromptNow()
+  end
+end
+
+-- Opens the shared prompt itself once its confirmation message has
+-- fully printed (acknowledgments included), as the retail quit
+-- workflow waits for the printer before presenting the prompt.
+function VoltorbFlipController:_openPromptNow()
   if self._prompt == nil then
     self._prompt = YesNoPromptController.new(self._promptShape, function(sequence)
       self:_play(sequence)
     end)
   end
-  self._prompt:open({ x = 200, y = 96, shape = "compact", initialSelection = "yes" })
-  self:_enter("quitPrompt")
+  self._prompt:open({ x = 200, y = 80, shape = "compact", initialSelection = "yes" })
+  self._promptOpened = true
 end
 
 -- Applies the confirmed quit once: a positive payout goes through the
@@ -951,234 +1156,32 @@ function VoltorbFlipController:_tickQuitPrompt(events)
   end
   prompt:dispose()
   self._prompt = nil
+  self._promptOpened = false
   if verdict == "no" then
     self:_clearMessage()
-    self._focus = self._selectedCard
-    self._lastRow = math.floor(self._selectedCard / 5)
+    -- Declining preserves the cursor where the quit entry left it
+    -- (the quit plate on the button path); the source performs no
+    -- cursor reset on the NO branch.
     self:_enter("board")
     return
   end
   self:_confirmQuit()
 end
 
--- Selector movement: down jumps two flags, up jumps back (the exit
--- restores the remembered flag), and both clamp at the exit.
----@param direction string
-function VoltorbFlipController:_moveSelector(direction)
-  local index = self._memoIndex
-  local nextIndex = index
-  if direction == "down" then
-    nextIndex = math.min(index + 2, 4)
-  elseif direction == "right" then
-    nextIndex = math.min(index + 1, 4)
-  elseif direction == "left" then
-    nextIndex = math.max(index - 1, 0)
-  elseif direction == "up" then
-    if index == 4 and (self._memoLast == 2 or self._memoLast == 3) then
-      nextIndex = self._memoLast
-    else
-      nextIndex = math.max(index - 2, 0)
-    end
-  end
-  if nextIndex ~= index then
-    self._memoLast = index
-    self._memoIndex = nextIndex
-  end
-end
-
--- Routes one memo-mode touch (panel open, selector or not): flag
--- plates toggle the selected card, the exit leaves the selector, card
--- touches only select, and the side controls keep their roles.
----@param x number
----@param y number
-function VoltorbFlipController:_memoTouch(x, y)
-  if inRect(x, y, 192, 8, 64, 64) then
-    self._memoOpen = false
-    self._memoSelector = false
-    if type(self._focus) ~= "number" then
-      self._focus = self._selectedCard
-    end
-    return
-  end
-  if inRect(x, y, 192, 160, 64, 32) then
-    self:_openQuitPrompt()
-    return
-  end
-  if inRect(x, y, 224, 128, 24, 24) then
-    if self._memoSelector then
-      self._memoSelector = false
-      self._focus = self._selectedCard
-    else
-      self._memoOpen = false
-    end
-    return
-  end
-  local flagIndex = nil
-  if inRect(x, y, 200, 80, 24, 24) then
-    flagIndex = 0
-  elseif inRect(x, y, 224, 80, 24, 24) then
-    flagIndex = 1
-  elseif inRect(x, y, 200, 104, 24, 24) then
-    flagIndex = 2
-  elseif inRect(x, y, 224, 104, 24, 24) then
-    flagIndex = 3
-  end
-  if flagIndex ~= nil then
-    self:_toggleSelectedFlag(MEMO_FLAGS[flagIndex + 1])
-    return
-  end
-  local cardId = cardAt(x, y)
-  if cardId ~= nil then
-    self:_selectCard(cardId)
-  end
-end
-
----@param events table[]
-function VoltorbFlipController:_tickBoard(events)
-  local navigate = firstOfKind(events, "navigate")
-  local confirm = firstOfKind(events, "confirm") ~= nil
-  local cancel = firstOfKind(events, "cancel") ~= nil
-  local xButton = false
-  for _, event in ipairs(events) do
-    if event.type == "button" and event.button == "x" then
-      xButton = true
-      break
-    end
-  end
-  local touch = touchDownOf(events)
-
-  if self._memoSelector then
-    if navigate ~= nil and type(navigate.direction) == "string" then
-      self:_moveSelector(navigate.direction)
-      return
-    end
-    if xButton then
-      self._memoOpen = false
-      self._memoSelector = false
-      self._focus = self._selectedCard
-      return
-    end
-    if cancel then
-      self._memoSelector = false
-      self._exitSeq = 17
-      self._exitTicks = 0
-      self._focus = self._selectedCard
-      return
-    end
-    if confirm then
-      if self._memoIndex == 4 then
-        self._memoSelector = false
-        self._focus = self._selectedCard
-      else
-        self:_toggleSelectedFlag(MEMO_FLAGS[self._memoIndex + 1])
-      end
-      return
-    end
-    if touch ~= nil then
-      self:_memoTouch(touch.x, touch.y)
-    end
-    return
-  end
-
-  if navigate ~= nil and type(navigate.direction) == "string" then
-    self:_moveFocus(navigate.direction)
-    return
-  end
-
-  if xButton then
-    if self._memoOpen then
-      self._memoOpen = false
-      self._focus = self._selectedCard
-    elseif type(self._focus) ~= "number" then
-      self:_selectCard(0)
-    else
-      self._memoOpen = true
-    end
-    return
-  end
-
-  if cancel then
-    if self._memoOpen then
-      self._memoOpen = false
-      self._focus = self._selectedCard
-    else
-      self:_openQuitPrompt()
-    end
-    return
-  end
-
-  if touch ~= nil then
-    local x, y = touch.x, touch.y
-    if self._memoOpen then
-      self:_memoTouch(x, y)
-      return
-    end
-    if inRect(x, y, 192, 8, 64, 64) then
-      self._memoOpen = true
-      if type(self._focus) ~= "number" then
-        self._focus = self._selectedCard
-      end
-      return
-    end
-    if inRect(x, y, 192, 160, 64, 32) then
-      self:_openQuitPrompt()
-      return
-    end
-    local cardId = cardAt(x, y)
-    if cardId ~= nil then
-      self:_startFlip(cardId)
-    end
-    return
-  end
-
-  if confirm then
-    local focus = self._focus
-    if focus == SIDE_MEMO then
-      -- Button-open memo entry goes straight to the flag selector.
-      self._memoOpen = true
-      self._memoSelector = true
-      self._memoIndex = 0
-      self._memoLast = 0
-      self._focus = self._selectedCard
-      return
-    end
-    if focus == SIDE_QUIT then
-      self:_openQuitPrompt()
-      return
-    end
-    if self._memoOpen then
-      self._memoSelector = true
-      self._memoIndex = 0
-      self._memoLast = 0
-      return
-    end
-    assert(type(focus) == "number", "board activation resolves a card once the side controls are handled")
-    self:_startFlip(focus --[[@as integer]])
-  end
-end
-
----@param events table[]
-function VoltorbFlipController:_tickMainMenu(events)
-  local navigate = firstOfKind(events, "navigate")
-  if navigate ~= nil and (navigate.direction == "down" or navigate.direction == "up") then
-    local delta = navigate.direction == "down" and 1 or -1
-    self._menuCursor = (self._menuCursor + delta) % 3
-    return
-  end
-  if firstOfKind(events, "cancel") ~= nil then
-    self:_startExit()
-    return
-  end
-  if firstOfKind(events, "confirm") == nil then
-    return
-  end
-  if self._menuCursor == 0 then
+-- Activates one main-menu row; pointer and focused-confirm routes
+-- execute this same command. The row has already survived its
+-- press-feedback blink; anything outside the three rows is a
+-- malformed frozen action, never a silent exit.
+---@param index integer zero-based row
+function VoltorbFlipController:_activateMenuRow(index)
+  assert(index == 0 or index == 1 or index == 2, "a main-menu choice names one of its three rows")
+  if index == 0 then
     self:_clearMessage()
     self._memoOpen = false
     self._memoSelector = false
     self:_selectCard(0)
     self:_enter("board")
-  elseif self._menuCursor == 1 then
+  elseif index == 1 then
     self:_setMessage(20)
     self._menuCursor = 0
     self:_enter("gameInfo")
@@ -1187,34 +1190,397 @@ function VoltorbFlipController:_tickMainMenu(events)
   end
 end
 
----@param events table[]
-function VoltorbFlipController:_tickGameInfo(events)
-  local navigate = firstOfKind(events, "navigate")
-  if navigate ~= nil and (navigate.direction == "down" or navigate.direction == "up") then
-    local delta = navigate.direction == "down" and 1 or -1
-    self._menuCursor = (self._menuCursor + delta) % 4
-    return
-  end
-  if firstOfKind(events, "cancel") ~= nil then
-    self:_enterMainMenu(self._playedRound and 16 or 15)
-    return
-  end
-  if firstOfKind(events, "confirm") == nil then
-    return
-  end
+-- Activates one game-info row.
+---@param index integer zero-based row
+function VoltorbFlipController:_activateInfoRow(index)
+  assert(index == 0 or index == 1 or index == 2 or index == 3, "an info choice names one of its four rows")
   local tutorials = {
     { messageId = 25, screen = "howToPlay" },
     { messageId = 26, screen = "hint" },
     { messageId = 27, screen = "memoTutorial" },
   }
-  local tutorial = tutorials[self._menuCursor + 1]
+  local tutorial = tutorials[index + 1]
   if tutorial == nil then
     self:_enterMainMenu(self._playedRound and 16 or 15)
     return
   end
-  self:_setMessage(tutorial.messageId)
-  self._screenRole = tutorial.screen
-  self:_enter("tutorial")
+  self:_startScreenFade(tutorial.screen, tutorial.messageId, "tutorial")
+end
+
+-- Starts a sub-screen transition (retail TutorialScreenTransition):
+-- the information pane fades to black over four ticks, the screen
+-- and message swap at black, then it fades back in. Only the
+-- information pane darkens; the board and its message stay lit.
+---@param role string
+---@param messageId integer
+---@param phase string
+function VoltorbFlipController:_startScreenFade(role, messageId, phase)
+  self._pendingRole = role
+  self._pendingMessageId = messageId
+  self._pendingPhase = phase
+  self._screenFade = 0
+  self:_enter("screenFadeOut")
+end
+
+-- One board card press: flips in plain play, only selects while the
+-- memo panel is open, and a focused (button) press in touch memo play
+-- enters the flag selector on that card.
+---@param cardId integer
+---@param origin string
+function VoltorbFlipController:_pressCard(cardId, origin)
+  if self._phase ~= "board" then
+    return
+  end
+  if self._memoSelector then
+    -- Selector play reads only the memo hitboxes: a board press
+    -- never changes the selected card there.
+    return
+  end
+  -- A touch press that moves the grid cursor plays the source
+  -- touch focus-change cue before the press's own cue.
+  if origin ~= "focused" and self._focus ~= cardId then
+    self:_play("SEQ_SE_DP_SELECT")
+  end
+  if self._memoOpen then
+    if origin == "focused" then
+      -- A button press in touch memo play enters the flag selector
+      -- (retail MemoTouch case 1 without touch) with its select cue.
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_selectCard(cardId)
+      self._memoSelector = true
+      self._memoIndex = 0
+      self._memoLast = 0
+    else
+      self:_selectCard(cardId)
+    end
+    return
+  end
+  self:_startFlip(cardId)
+end
+
+-- The memo side control: opens the panel (a focused press goes
+-- straight to the flag selector, a touch press to touch memo play)
+-- and closes it again while open.
+---@param origin string
+function VoltorbFlipController:_pressMemoSide(origin)
+  if self._phase ~= "board" then
+    return
+  end
+  -- Opening and closing the memo both play the source select cue.
+  self:_play("SEQ_SE_DP_SELECT")
+  if self._memoOpen then
+    self._memoSelector = false
+    self:_requestPanelToggle(false)
+    self._focus = self._selectedCard
+    return
+  end
+  self:_requestPanelToggle(true)
+  if origin == "focused" then
+    -- A button (non-touch) activation resets the grid cursor to the
+    -- first card before entering the selector, as the retail
+    -- no-memo handler does; a touch activation keeps the selection.
+    self:_selectCard(0)
+    self._memoSelector = true
+    self._memoIndex = 0
+    self._memoLast = 0
+  else
+    self._focus = self._selectedCard
+  end
+end
+
+-- Toggles one memo flag on the selected card. In the selector a
+-- successful toggle stays in selector play (the source memo-buttons
+-- main loop only leaves the selector on the exit plate, B, X, or
+-- quit); a pointer flag press also moves the selector cursor to
+-- that flag without touching the remembered predecessor.
+---@param index integer zero-based flag index
+---@param origin string input origin
+function VoltorbFlipController:_pressMemoFlag(index, origin)
+  if self._phase ~= "board" or not self._memoOpen then
+    return
+  end
+  -- Touch flag plates are read only while the grid cursor is on a
+  -- card; a side-focused cursor ignores them (selector play is
+  -- inherently grid-focused).
+  if not self._memoSelector and type(self._focus) ~= "number" then
+    return
+  end
+  if origin ~= "focused" and self._memoSelector then
+    self._memoIndex = index
+  end
+  self:_toggleSelectedFlag(MEMO_FLAGS[index + 1])
+end
+
+-- The memo exit plate: leaves the selector, or closes touch memo play.
+---@param _ string
+function VoltorbFlipController:_pressMemoExit(_)
+  if self._phase ~= "board" then
+    return
+  end
+  if self._memoSelector then
+    -- Leaving the selector for touch memo play plays button3 and
+    -- restarts the exit feedback sequence (retail MemoButtons case 3).
+    self:_play("SEQ_SE_DP_BUTTON3")
+    self._memoSelector = false
+    self._memoIndex = 0
+    self._memoLast = 0
+    self._exitSeq = 17
+    self._exitTicks = 0
+    self._focus = self._selectedCard
+  end
+  -- In touch memo play the exit plate falls through the source
+  -- touch handler unread: only the selector reads it.
+end
+
+-- Acknowledges the current text/page boundary or the standing
+-- press-to-continue wait (counting, its acknowledgment, the award
+-- skip, and the reveal wait), in that priority order. The source
+-- waits accept any fresh key; only A/B/touch-class input (the
+-- default) also speeds up a page still printing.
+---@param kind string? "any" for non-A/B keys, which never speed print
+function VoltorbFlipController:acknowledgeText(kind)
+  if self:_acknowledgePrinter() then
+    return
+  end
+  local phase = self._phase
+  if phase == "counting" then
+    self._payoutDisplay = self._countTo
+    self:_enter("countWait")
+  elseif phase == "countWait" then
+    self:_clearMessage()
+    local view = self:_modelView()
+    self._payoutDisplay = view.payout
+    if view.state == "won" then
+      self:_startWinMsg()
+    else
+      self:_enter("board")
+    end
+  elseif phase == "award" then
+    if self._payoutDisplay > 0 then
+      self._awardStep = self._awardEarned
+      self:_finishAward()
+    end
+  elseif phase == "revealWait" then
+    self:_startClear()
+  elseif kind ~= "any" then
+    self:_speedUpPrinter()
+  end
+end
+
+-- Executes one admitted menu command. The screen's menu interaction
+-- is the only caller in production: pointer, focused, and semantic
+-- routes all land here with their origin, so behavior cannot diverge
+-- between modalities beyond the explicit origin differences above.
+---@param action table<string, unknown>
+---@param origin string
+function VoltorbFlipController:menuCommand(action, origin)
+  assert(type(action) == "table", "a menu command carries its action")
+  local kind = action.kind
+  if kind == "menuChoose" then
+    -- List choices are admitted only once the menu's message has
+    -- fully printed (retail PrintAndAwaitMessage precedes list
+    -- creation); the press then blinks the row for eight ticks
+    -- before the choice commits. A press during printing is the
+    -- source AB print speed-up, never a choice.
+    if self._phase == "mainMenu" and not self:_printerComplete() then
+      self:_speedUpPrinter()
+    end
+    if self._phase == "mainMenu" and self:_printerComplete() then
+      local index = assert(action.index, "a menu choice names its row") --[[@as integer]]
+      assert(index == 0 or index == 1 or index == 2, "a menu choice names one of its three rows")
+      self._menuCursor = index
+      self._listPending = { kind = "menu", index = index }
+      self._listFeedbackTicks = 0
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_enter("listFeedback")
+    end
+  elseif kind == "infoChoose" then
+    if self._phase == "gameInfo" and not self:_printerComplete() then
+      self:_speedUpPrinter()
+    end
+    if self._phase == "gameInfo" and self:_printerComplete() then
+      local index = assert(action.index, "an info choice names its row") --[[@as integer]]
+      assert(index == 0 or index == 1 or index == 2 or index == 3, "an info choice names one of its four rows")
+      self._menuCursor = index
+      self._listPending = { kind = "info", index = index }
+      self._listFeedbackTicks = 0
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_enter("listFeedback")
+    end
+  elseif kind == "cardPress" then
+    self:_pressCard(assert(action.cardId, "a card press names its card") --[[@as integer]], origin)
+  elseif kind == "memoSide" then
+    self:_pressMemoSide(origin)
+  elseif kind == "quitSide" then
+    if self._phase == "board" then
+      -- A touch quit that moves focus onto the quit plate plays the
+      -- touch focus-change cue ahead of the decide cue.
+      if origin ~= "focused" and self._focus ~= SIDE_QUIT then
+        self:_play("SEQ_SE_DP_SELECT")
+      end
+      self:_openQuitPrompt()
+    end
+  elseif kind == "memoFlag" then
+    self:_pressMemoFlag(assert(action.index, "a memo flag press names its flag") --[[@as integer]], origin)
+  elseif kind == "memoExit" then
+    self:_pressMemoExit(origin)
+  elseif kind == "advanceText" then
+    self:acknowledgeText()
+  else
+    assert(false, "an unknown card game menu command: " .. tostring(kind))
+  end
+end
+
+-- Adopts the menu interaction's focused target as the workflow
+-- cursor: list rows, board cards and side controls, and the memo
+-- selector positions are one focus graph with one cursor authority.
+---@param id string?
+function VoltorbFlipController:syncMenuFocus(id)
+  if id == nil then
+    return
+  end
+  -- Focus movement plays the source select cue whenever the workflow
+  -- cursor actually changes target (list rows, cards, sides, flags).
+  local before = nil
+  if self._phase == "mainMenu" then
+    before = "menu:" .. self._menuCursor
+  elseif self._phase == "gameInfo" then
+    before = "info:" .. self._menuCursor
+  elseif self._phase == "board" then
+    if self._memoSelector then
+      before = self._memoIndex == 4 and "memoExit" or "flag:" .. self._memoIndex
+    elseif self._focus == SIDE_MEMO then
+      before = "memoSide"
+    elseif self._focus == SIDE_QUIT then
+      before = "quitSide"
+    elseif type(self._focus) == "number" then
+      before = "card:" .. self._focus
+    end
+  end
+  if id:sub(1, 5) == "menu:" or id:sub(1, 5) == "info:" then
+    local index = assert(tonumber(id:sub(6))) --[[@as integer]]
+    if index ~= self._menuCursor then
+      self._menuCursor = index
+    end
+  elseif id:sub(1, 5) == "card:" then
+    self:_selectCard(tonumber(id:sub(6)) --[[@as integer]], true)
+  elseif id == "memoSide" then
+    self._focus = SIDE_MEMO
+    self._lastRow = math.floor(self._selectedCard / 5)
+  elseif id == "quitSide" then
+    self._focus = SIDE_QUIT
+    self._lastRow = math.floor(self._selectedCard / 5)
+  elseif id:sub(1, 5) == "flag:" then
+    local index = tonumber(id:sub(6)) --[[@as integer]]
+    if index ~= self._memoIndex then
+      self._memoLast = self._memoIndex
+      self._memoIndex = index
+    end
+  elseif id == "memoExit" then
+    if self._memoIndex ~= 4 then
+      self._memoLast = self._memoIndex
+      self._memoIndex = 4
+    end
+  end
+  if before ~= nil and before ~= id then
+    self:_play("SEQ_SE_DP_SELECT")
+  end
+end
+
+-- The cancel route per phase: leave the menu, close memo play step
+-- by step, or open the quit confirmation from the plain board.
+function VoltorbFlipController:menuCancel()
+  -- Any-key waits and printer breaks consume B before any phase
+  -- route: at a break B acks it, during printing B speeds print up.
+  if self._phase ~= "board" then
+    if self:_acknowledgePrinter() then
+      return
+    end
+    local phase = self._phase
+    if phase == "counting" or phase == "countWait" or phase == "award" or phase == "revealWait" then
+      self:acknowledgeText("any")
+      return
+    end
+    if not self:_printerComplete() then
+      self:_speedUpPrinter()
+      return
+    end
+  end
+  local phase = self._phase
+  if phase == "mainMenu" then
+    -- List cancellation waits for the menu message like list choices:
+    -- retail creates the list only once its printer finishes, and B
+    -- before that acts as no list cancellation at all.
+    if self:_printerComplete() then
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_startExit()
+    end
+  elseif phase == "gameInfo" then
+    if self:_printerComplete() then
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_enterMainMenu(self._playedRound and 16 or 15)
+    end
+  elseif phase == "board" then
+    if self._memoSelector then
+      self:_play("SEQ_SE_DP_BUTTON3")
+      self._memoSelector = false
+      self._exitSeq = 17
+      self._exitTicks = 0
+      self._focus = self._selectedCard
+    elseif self._memoOpen then
+      self:_play("SEQ_SE_DP_SELECT")
+      self:_requestPanelToggle(false)
+      self._focus = self._selectedCard
+    else
+      self:_openQuitPrompt()
+    end
+  end
+end
+
+-- The X button route: in selector play it closes the panel; in touch
+-- memo play it closes the panel; otherwise it opens the panel
+-- straight into the flag selector on the same press, from a card or
+-- a side control alike.
+function VoltorbFlipController:menuX()
+  if self._phase ~= "board" then
+    -- X is a fresh key at the source any-key waits (and ack at a
+    -- printer break), but it never speeds up printing or acts as a
+    -- phase command outside board play.
+    if
+      self._phase == "counting"
+      or self._phase == "countWait"
+      or self._phase == "award"
+      or self._phase == "revealWait"
+    then
+      self:acknowledgeText("any")
+    elseif self._printerWaiting then
+      self:_acknowledgePrinter()
+    end
+    return
+  end
+  if self._memoSelector then
+    self:_play("SEQ_SE_DP_SELECT")
+    self._memoSelector = false
+    self:_requestPanelToggle(false)
+    self._focus = self._selectedCard
+  elseif self._memoOpen then
+    self:_play("SEQ_SE_DP_SELECT")
+    self:_requestPanelToggle(false)
+    self._focus = self._selectedCard
+  else
+    self:_play("SEQ_SE_DP_SELECT")
+    self:_requestPanelToggle(true)
+    self._memoSelector = true
+    self._memoIndex = 0
+    self._memoLast = 0
+    if type(self._focus) == "number" then
+      self._focus = self._selectedCard
+    else
+      -- X from a side control resets the grid cursor to the first
+      -- card, as the retail no-memo handler does.
+      self:_selectCard(0)
+    end
+  end
 end
 
 ---@param events table[]
@@ -1228,23 +1594,62 @@ function VoltorbFlipController:updateFixed(events)
     return
   end
   self._phaseTicks = self._phaseTicks + 1
+  -- The held A/B fact drives the latched printer speed-up.
+  self._printerHeldConfirm = false
+  for _, event in ipairs(events) do
+    if event.type == "held" and (event.confirm == true or event.cancel == true) then
+      self._printerHeldConfirm = true
+    end
+  end
   self:_advancePrinter()
   self:_advanceSprites()
+  self:_advancePendingPanelToggle()
+  self:_advancePendingQuit()
   self:_noteMemoTransition()
   local phase = self._phase
-  if phase == "mainMenu" then
-    self:_tickMainMenu(events)
-  elseif phase == "gameInfo" then
-    self:_tickGameInfo(events)
-  elseif phase == "tutorial" then
-    if self:_printerComplete() and (firstOfKind(events, "confirm") ~= nil or touchDownOf(events) ~= nil) then
-      self._screenRole = nil
-      self:_setMessage(20)
-      self._menuCursor = 0
-      self:_enter("gameInfo")
+  if (phase == "mainMenu" or phase == "gameInfo") and self:_printerComplete() and not self._menuCuePlayed then
+    -- The list is created (and voiced) once its message finishes.
+    self._menuCuePlayed = true
+    self:_play("SEQ_SE_DP_SELECT")
+  end
+  if phase == "listFeedback" then
+    self._listFeedbackTicks = self._listFeedbackTicks + 1
+    if self._listFeedbackTicks >= 8 then
+      local pending = assert(self._listPending, "the list feedback holds its clicked row")
+      self._listPending = nil
+      self._listFeedbackTicks = 0
+      local index = pending.index --[[@as integer]]
+      if pending.kind == "menu" then
+        self:_activateMenuRow(index)
+      else
+        self:_activateInfoRow(index)
+      end
     end
-  elseif phase == "board" then
-    self:_tickBoard(events)
+  elseif phase == "screenFadeOut" then
+    self._screenFade = math.min(16, self._phaseTicks * 4)
+    if self._phaseTicks >= 4 then
+      self._screenFade = 16
+      self._screenRole = self._pendingRole
+      if self._pendingMessageId ~= nil then
+        self:_setMessage(self._pendingMessageId)
+      end
+      self:_enter("screenFadeIn")
+    end
+  elseif phase == "screenFadeIn" then
+    self._screenFade = math.max(0, 16 - self._phaseTicks * 4)
+    if self._phaseTicks >= 4 then
+      self._screenFade = 0
+      local target = assert(self._pendingPhase, "the screen transition holds its destination phase")
+      self._pendingRole = nil
+      self._pendingMessageId = nil
+      self._pendingPhase = nil
+      self:_enter(target)
+    end
+  elseif phase == "tutorial" then
+    if self:_printerComplete() then
+      self._menuCursor = 0
+      self:_startScreenFade("coins", 20, "gameInfo")
+    end
   elseif phase == "suspense" then
     if not self:_fanfarePlaying() then
       local cardId = assert(self._pendingFlipCard, "the suspense flip holds its card")
@@ -1252,7 +1657,13 @@ function VoltorbFlipController:updateFixed(events)
       self:_beginFlipAnim(cardId, self._pendingFlipPayout)
     end
   elseif phase == "quitPrompt" then
-    self:_tickQuitPrompt(events)
+    if not self._promptOpened then
+      if self:_printerComplete() then
+        self:_openPromptNow()
+      end
+    else
+      self:_tickQuitPrompt(events)
+    end
   elseif phase == "flip" then
     local frame = self._flipFrame
     if frame % 3 ~= 0 then
@@ -1267,12 +1678,15 @@ function VoltorbFlipController:updateFixed(events)
         local card = view.cards[cardId + 1]
         assert(type(card) == "table" and type(card.face) == "number", "the flip commits the shown face")
         self._flipFace = card.face
-        self._effectSeq = card.face == 0 and 1 or 0
-        self._effectTicks = 0
-        self._effectCard = cardId
       end
       self._flipStage = stage
       if stage == 3 then
+        -- The flip effect sprite appears only once the flip
+        -- animation has finished, at the card just turned.
+        local cardId = assert(self._flipCard, "the flip animates its card")
+        self._effectSeq = self._flipFace == 0 and 1 or 0
+        self._effectTicks = 0
+        self._effectCard = cardId
         self:_enter("flipDone")
         self._flipFrame = frame + 1
         return
@@ -1280,52 +1694,65 @@ function VoltorbFlipController:updateFixed(events)
     end
     self._flipFrame = frame + 1
   elseif phase == "flipDone" then
-    self:_afterFlip()
+    -- The source waits until no effect is playing before the
+    -- outcome branch (counting, hazard, or board return) starts.
+    if not self:_effectPlaying(TURN_CUE) then
+      self:_afterFlip()
+    end
   elseif phase == "counting" then
-    if hasFreshPress(events) then
-      self._payoutDisplay = self._countTo
-      self:_enter("countWait")
-    else
-      self._payoutDisplay = math.min(self._payoutDisplay + 1, self._countTo)
-      if self._payoutDisplay % 4 == 0 and self._payoutDisplay > self._countFrom then
+    -- The count cue tests the pre-increment display, and a final
+    -- cue plays on the tick after the display reaches the payout.
+    if self._payoutDisplay < self._countTo then
+      if self._payoutDisplay % 4 == 0 then
         self:_play("SEQ_SE_GS_OKOZUKAI")
       end
-      if self._payoutDisplay >= self._countTo then
-        self:_enter("countWait")
-      end
-    end
-  elseif phase == "countWait" then
-    if hasFreshPress(events) then
-      self:_clearMessage()
-      self._effectCard = nil
-      self._payoutDisplay = self:_modelView().payout
-      self:_enter("board")
+      self._payoutDisplay = math.min(self._payoutDisplay + 1, self._countTo)
+    else
+      self:_play("SEQ_SE_GS_OKOZUKAI")
+      self:_enter("countWait")
     end
   elseif phase == "winMsg" then
     if self:_printerComplete() and not self:_fanfarePlaying() then
       self:_startAward()
     end
   elseif phase == "award" then
-    if hasFreshPress(events) and self._payoutDisplay > 0 then
-      self._awardStep = self._awardEarned
+    -- The displayed wallet reached the cap on a previous tick (or
+    -- started there): the retail helper ends the count on this tick
+    -- instead of decrementing the invisible remainder. The trigger
+    -- is the displayed total, never the already-settled live wallet,
+    -- so the visible credit that filled the wallet still shows for
+    -- its tick and plays its cue before the finish.
+    if self._totalDisplay >= PlayerData.MAX_COINS and self._payoutDisplay > 0 then
+      self:_finishAward()
+    elseif self._awardStep >= self._awardEarned then
+      -- The displayed payout reached zero on the previous tick;
+      -- the final cue plays on this tick, as the source deducts
+      -- from zero and reports completion.
       self:_finishAward()
     else
+      -- The count cue tests the pre-deduction payout display.
+      local preDeduction = self._awardEarned - self._awardStep
       self._awardStep = self._awardStep + 1
       self._payoutDisplay = self._awardEarned - self._awardStep
       self._totalDisplay = math.min(self._awardPre + self._awardStep, self._profile.coins)
-      if self._payoutDisplay > 0 and self._payoutDisplay % 4 == 0 then
+      if preDeduction % 4 == 0 then
         self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
-      end
-      if self._awardStep >= self._awardEarned then
-        self:_finishAward()
       end
     end
   elseif phase == "awardDone" then
     if self:_printerComplete() and not self:_effectPlaying("SEQ_SE_GS_COIN_PAYOUT_LAST") then
       self:_startReveal()
     end
+  elseif phase == "lossEffect" then
+    if not self:_effectPlaying("SEQ_SE_GS_COIN_HAZURE") then
+      self:_play("SEQ_ME_CARDGAME2")
+      self:_setMessage(32)
+      self._payoutDisplay = 0
+      self._totalDisplay = self._profile.coins
+      self:_enter("loss")
+    end
   elseif phase == "loss" then
-    if not self:_effectPlaying("SEQ_SE_GS_COIN_HAZURE") and not self:_fanfarePlaying() then
+    if not self:_fanfarePlaying() then
       self:_startReveal()
     end
   elseif phase == "preReveal" then
@@ -1356,9 +1783,7 @@ function VoltorbFlipController:updateFixed(events)
     end
     self._revealFrame = frame + 1
   elseif phase == "revealWait" then
-    if hasFreshPress(events) then
-      self:_startClear()
-    end
+    -- Acknowledgment arrives through acknowledgeText.
   elseif phase == "clear" then
     local frame = self._clearFrame
     if frame % 3 ~= 0 then
@@ -1387,7 +1812,6 @@ function VoltorbFlipController:updateFixed(events)
         if not self._firstAdvanceShown then
           self._firstAdvanceShown = true
           self:_setMessage(42)
-          self:_play("SEQ_SE_GS_SLOT02")
           self:_enter("levelMsg")
         else
           self:_enterMainMenu(16)
@@ -1427,7 +1851,7 @@ function VoltorbFlipController:_terminalCardArt(cardId)
       if stage == nil then
         return "front", entry.face
       elseif stage == 0 then
-        return "faceAngle", nil
+        return "faceAngle", entry.face
       elseif stage == 1 then
         return "edge", nil
       elseif stage == 2 then
@@ -1448,7 +1872,7 @@ function VoltorbFlipController:_terminalCardArt(cardId)
   elseif stage == 1 then
     return "edge", nil
   elseif stage == 2 then
-    return "faceAngle", nil
+    return "faceAngle", entry.face
   end
   return "front", entry.face
 end
@@ -1477,8 +1901,10 @@ function VoltorbFlipController:view()
     }
     -- The terminal reveal clears memo paint for the whole board: the
     -- snapshot keeps gameplay flags as history, but no mark draws over
-    -- a revealed face.
-    if not terminal and type(entry.memo) == "table" then
+    -- a revealed face. The single flip animation likewise clears the
+    -- flipping card's marks at its start boundary.
+    local flippingCard = (phase == "flip" or phase == "flipDone") and cardId == self._flipCard
+    if not terminal and not flippingCard and type(entry.memo) == "table" then
       for _, flag in ipairs(MEMO_FLAGS) do
         card.memo[flag] = entry.memo[flag] == true
       end
@@ -1520,13 +1946,28 @@ function VoltorbFlipController:view()
     end
     cards[cardId + 1] = card
   end
+  -- Clue totals follow the retail render boundary, not board
+  -- generation: RenderBoard_Main prints the current round's totals
+  -- when Play is selected and they stand through the terminal
+  -- reveal; RevealBoard_End then resets the clue state to zero
+  -- before the next round generates, so list, tutorial, and
+  -- level-message stages paint the reset values, never the next
+  -- board's totals ahead of their render step.
+  local clueRows, clueCols = base.rows, base.cols
+  if BOARD_VISIBLE_PHASES[phase] ~= true then
+    clueRows, clueCols = {}, {}
+    for axis = 1, 5 do
+      clueRows[axis] = { points = 0, voltorbs = 0 }
+      clueCols[axis] = { points = 0, voltorbs = 0 }
+    end
+  end
   local view = {
     level = base.level,
     roundId = base.roundId,
     state = base.state,
     payout = base.payout,
-    rows = base.rows,
-    cols = base.cols,
+    rows = clueRows,
+    cols = clueCols,
     cards = cards,
     messageId = self._messageId,
     payoutDisplay = self._payoutDisplay,
@@ -1536,12 +1977,26 @@ function VoltorbFlipController:view()
     exiting = phase == "exiting",
   }
   view.screenRole = self._screenRole or "coins"
-  if phase == "mainMenu" then
+  view.subBrightness = self._screenFade
+  -- List rows are projected only once the menu message has fully
+  -- printed (and stay projected through the press-feedback blink,
+  -- which the surface admits as paint-only).
+  if phase == "mainMenu" and self:_printerComplete() then
     view.options = { 17, 18, 19 }
     view.menuCursor = self._menuCursor
-  elseif phase == "gameInfo" then
+  elseif phase == "gameInfo" and self:_printerComplete() then
     view.options = { 21, 22, 23, 24 }
     view.menuCursor = self._menuCursor
+  elseif phase == "listFeedback" and self._listPending ~= nil then
+    local pending = assert(self._listPending, "the list feedback holds its clicked row")
+    local pendingIndex = assert(pending.index, "the list feedback holds its clicked row") --[[@as integer]]
+    view.options = pending.kind == "menu" and { 17, 18, 19 } or { 21, 22, 23, 24 }
+    view.menuCursor = pendingIndex
+    local ticks = self._listFeedbackTicks
+    view.listFeedback = {
+      index = pendingIndex,
+      selected = math.floor((8 - ticks) / 2) % 2 == 0,
+    }
   end
   local boardPhase = phase == "board"
     or phase == "suspense"
@@ -1561,6 +2016,7 @@ function VoltorbFlipController:view()
     end
     if self._memoSelector and not terminal then
       view.memoIndex = self._memoIndex
+      view.memoLast = self._memoLast
     end
   end
   if phase == "flip" or phase == "flipDone" then
@@ -1571,16 +2027,32 @@ function VoltorbFlipController:view()
   view.substitution0 = self._substitution0
   view.substitution1 = self._substitution1
   view.printerRevealed = self._printerRevealed
+  view.printerPage = self._pageIndex - 1
+  view.printerPageTicks = self._pageTicks
+  view.printerWaiting = self._printerWaiting
+  view.memoPending = self._pendingPanelToggle or self._pendingQuitStage ~= 0
   view.printerComplete = self:_printerComplete()
+  view.boardActive = phase == "board"
+  view.boardVisible = BOARD_VISIBLE_PHASES[phase] == true
+  view.advanceActive = phase == "counting"
+    or phase == "countWait"
+    or phase == "award"
+    or phase == "awardDone"
+    or phase == "revealWait"
+    or phase == "tutorial"
+    or phase == "winMsg"
+    or phase == "levelMsg"
+    or phase == "walletFull"
+    or (phase == "quitPrompt" and not self._promptOpened)
+  view.promptPending = phase == "quitPrompt" and not self._promptOpened
+  view.lastRow = self._lastRow
   view.dimMain = self._dimMain
   view.dimBG0 = self._dimBG0
   local profileName = self._profile.name
   view.playerName = type(profileName) == "string" and profileName or nil
-  local options = self._profile.options
-  local textFrame = type(options) == "table" and options.textFrame or nil
-  view.frameIndex = type(textFrame) == "number" and textFrame or 0
+  view.frameIndex = self._options.textFrame
   if type(base.level) == "number" then
-    view.levelDisplay = 8 - base.level
+    view.levelDisplay = base.level
   end
   view.earnedDisplay = (phase == "award" or phase == "awardDone") and self._awardEarned or base.payout
   if self._initialized and phase ~= "beforeInit" then
@@ -1590,10 +2062,10 @@ function VoltorbFlipController:view()
       cursor.ticks = self._cursorTicks
       sprites.cursor = cursor
     end
-    if phase ~= "exiting" then
-      sprites.memoIcon = { seq = self._memoIconSeq, x = 224, y = 40, ticks = self._memoIconTicks }
-      sprites.quitIcon = { seq = self._quitIconSeq, x = 224, y = 176, ticks = self._quitIconTicks }
-    end
+    -- The side icons stand until the overlay is freed, including
+    -- through the exit fade.
+    sprites.memoIcon = { seq = self._memoIconSeq, x = 224, y = 40, ticks = self._memoIconTicks, target = "memoSide" }
+    sprites.quitIcon = { seq = self._quitIconSeq, x = 224, y = 176, ticks = self._quitIconTicks, target = "quitSide" }
     if self._panelVisible and not terminal then
       sprites.panel = { seq = self._panelSeq, x = 128, y = 96, ticks = self._panelTicks }
     end
@@ -1604,6 +2076,7 @@ function VoltorbFlipController:view()
         x = 20 + 32 * (effectCard % 5),
         y = 20 + 32 * math.floor(effectCard / 5),
         ticks = self._effectTicks,
+        target = "card:" .. effectCard,
       }
     end
     if view.memoOpen and type(self._focus) == "number" then
@@ -1612,10 +2085,10 @@ function VoltorbFlipController:view()
       -- Flag sprite sequences pair off/on per flag: voltorb 12/8, one
       -- 15/11, two 14/10, three 13/9.
       sprites.flags = {
-        { seq = memo.voltorb == true and 8 or 12, x = 200, y = 80 },
-        { seq = memo.one == true and 11 or 15, x = 224, y = 80 },
-        { seq = memo.two == true and 10 or 14, x = 200, y = 104 },
-        { seq = memo.three == true and 9 or 13, x = 224, y = 104 },
+        { seq = memo.voltorb == true and 8 or 12, x = 200, y = 80, target = "flag:0" },
+        { seq = memo.one == true and 11 or 15, x = 224, y = 80, target = "flag:1" },
+        { seq = memo.two == true and 10 or 14, x = 200, y = 104, target = "flag:2" },
+        { seq = memo.three == true and 9 or 13, x = 224, y = 104, target = "flag:3" },
       }
       for _, flag in ipairs(sprites.flags) do
         flag.ticks = self._flagTicks
@@ -1629,10 +2102,11 @@ function VoltorbFlipController:view()
         x = position[1],
         y = position[2],
         ticks = self._selectorTicks,
+        target = self._memoIndex == 4 and "memoExit" or "flag:" .. self._memoIndex,
       }
-      sprites.exitSprite = { seq = 16, x = 224, y = 128, ticks = self._exitTicks }
+      sprites.exitSprite = { seq = 16, x = 224, y = 128, ticks = self._exitTicks, target = "memoExit" }
     elseif self._exitSeq == 17 and self._exitTicks < 16 and not terminal then
-      sprites.exitSprite = { seq = 17, x = 224, y = 128, ticks = self._exitTicks }
+      sprites.exitSprite = { seq = 17, x = 224, y = 128, ticks = self._exitTicks, target = "memoExit" }
     end
     if self._screenRole == "memoTutorial" then
       sprites.subSprites = {
@@ -1642,13 +2116,10 @@ function VoltorbFlipController:view()
     end
     view.sprites = sprites
   end
-  if phase == "quitPrompt" and self._prompt ~= nil then
-    local status = self._prompt:status()
-    view.prompt = {
-      active = true,
-      selected = status.selected,
-      buttons = status.buttons,
-    }
+  if phase == "quitPrompt" and self._promptOpened and self._prompt ~= nil then
+    -- The prompt rides its full authoritative shared status
+    -- (selection highlight included), never a partial projection.
+    view.prompt = self._prompt:status()
   end
   return view
 end

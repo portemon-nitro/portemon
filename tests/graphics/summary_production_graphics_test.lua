@@ -1281,5 +1281,6 @@ suite.metadata.derivedAssets = {
   "mon-summary:global",
   "field-font:global",
   "party:global",
+  "easy-chat-data:global",
 }
 return suite

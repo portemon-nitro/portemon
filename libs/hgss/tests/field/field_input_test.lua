@@ -427,6 +427,52 @@ function T.ui_snapshot_normalizes_navigation_buttons_and_key_repeat()
   )
 end
 
+-- A UI profile's declared repeat delay/interval governs direction
+-- repeat while that profile is active; profiles without declarations
+-- keep the constructor cadence.
+function T.ui_profile_repeat_delay_governs_direction_repeat()
+  local input = FieldInput.new({ uiRepeatDelay = 18, uiRepeatInterval = 4 })
+  local profile = { buttons = { x = true }, repeatDelay = 8, repeatInterval = 4, heldDirections = true }
+  input:beginUi(0)
+  input:pressDirection("south", "key:down")
+  local first = input:uiSnapshot(0, profile)
+  Assert.isTrue(
+    first[#first].type == "navigate" and first[#first].direction == "down",
+    "the fresh press navigates under the profile"
+  )
+  for tick = 1, 7 do
+    for _, event in ipairs(input:uiSnapshot(tick, profile)) do
+      Assert.isFalse(
+        event.type == "navigate" and event["repeat"] == true,
+        "no direction repeat before the profile delay"
+      )
+    end
+  end
+  local repeated = {}
+  for _, event in ipairs(input:uiSnapshot(8, profile)) do
+    if event.type == "navigate" then
+      repeated[#repeated + 1] = event
+    end
+  end
+  Assert.deepEqual(
+    repeated,
+    { { type = "navigate", direction = "down", ["repeat"] = true } },
+    "direction repeat fires at the profile delay"
+  )
+  -- The held fact carries the confirm/cancel held state.
+  input:pressAction("key:z")
+  local heldFacts = {}
+  for _, event in ipairs(input:uiSnapshot(9, profile)) do
+    if event.type == "held" then
+      heldFacts[#heldFacts + 1] = event
+    end
+  end
+  Assert.equal(#heldFacts, 1, "the profile snapshot carries one held fact")
+  Assert.isTrue(heldFacts[1].confirm == true, "the held fact reports the held confirm")
+  Assert.isFalse(heldFacts[1].cancel == true, "the held fact reports cancel up")
+  input:clearUi()
+end
+
 function T.ui_ticks_must_be_non_negative_integers()
   local input = FieldInput.new()
   local beginErr = Assert.throws(function()
@@ -782,11 +828,14 @@ function T.last_navigation_sample_reports_held_controls_without_consuming_edges(
   input:pressDirection("north", "key:w")
   input:uiSnapshot(0)
   Assert.equal(lastSample(input).buttonsHeld, true, "a held direction counts as a held control")
-  Assert.deepEqual(
-    input:uiSnapshot(1, { heldDirections = true }),
-    { { type = "held", directions = { up = true, down = false, left = false, right = false } } },
-    "the observation never alters the sibling event stream"
-  )
+  Assert.deepEqual(input:uiSnapshot(1, { heldDirections = true }), {
+    {
+      type = "held",
+      directions = { up = true, down = false, left = false, right = false },
+      confirm = false,
+      cancel = false,
+    },
+  }, "the observation never alters the sibling event stream")
   input:releaseDirection("key:w")
   input:pressAction("key:return")
   input:uiSnapshot(2)
