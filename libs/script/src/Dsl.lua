@@ -378,6 +378,11 @@ function M.pcOpen(spec)
   return op("pc_open", spec)
 end
 
+function M.voltorbFlip(spec)
+  assert(type(spec) == "table", "card game spec must be a table")
+  return op("voltorb_flip", spec)
+end
+
 function M.pcCount(spec)
   assert(type(spec) == "table", "PC count spec must be a table")
   return op("pc_count", spec)

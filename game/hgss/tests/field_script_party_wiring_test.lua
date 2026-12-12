@@ -92,6 +92,7 @@ local function stubRuntime()
     easyChatState = {},
     pokegearRandom = {},
     easyChatScriptHost = {},
+    voltorbFlipScriptHost = {},
   }
 end
 

@@ -20,6 +20,7 @@ local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPr
 local SafariAreaCustomizerPresentationResources =
   require("game.hgss.src.safari.SafariAreaCustomizerPresentationResources")
 local SafariDecorationPresentationResources = require("game.hgss.src.safari.SafariDecorationPresentationResources")
+local VoltorbFlipPresentationResources = require("game.hgss.src.voltorbflip.VoltorbFlipPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -73,6 +74,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias EasyChatPreparationAcquire fun(): table<string, unknown>
 ---@alias SafariAreaCustomizerPreparationAcquire fun(): table<string, unknown>
 ---@alias SafariDecorationPreparationAcquire fun(): table<string, unknown>
+---@alias VoltorbFlipPreparationAcquire fun(): table<string, unknown>
 
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
@@ -94,6 +96,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindSafariAreaCustomizerPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime customizer preparation unbinding in presented composition
 ---@field bindSafariDecorationPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: SafariDecorationPreparationAcquire): integer runtime decoration preparation binding in presented composition
 ---@field unbindSafariDecorationPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime decoration preparation unbinding in presented composition
+---@field bindVoltorbFlipPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: VoltorbFlipPreparationAcquire): integer runtime card game preparation binding in presented composition
+---@field unbindVoltorbFlipPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime card game preparation unbinding in presented composition
 ---@field bindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: fun(status: table<string, unknown>): boolean, string?): integer runtime Mail preparation binding in presented composition
 ---@field unbindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime Mail preparation unbinding in presented composition
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
@@ -166,10 +170,12 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _easyChatBinding integer? installed editor preparation binding identity
 ---@field _safariAreaCustomizerBinding integer? installed customizer preparation binding identity
 ---@field _safariDecorationBinding integer? installed decoration preparation binding identity
+---@field _voltorbFlipBinding integer? installed card game preparation binding identity
 ---@field _mailBinding integer? installed Mail preparation binding identity
 ---@field easyChatResources EasyChatPresentationResources? the one lazily owned field editor preparation leaf
 ---@field safariAreaCustomizerResources SafariAreaCustomizerPresentationResources? the one lazily owned field customizer preparation leaf
 ---@field safariDecorationResources SafariDecorationPresentationResources? the one lazily owned field decoration preparation leaf
+---@field voltorbFlipResources VoltorbFlipPresentationResources? the one lazily owned field card game preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -823,6 +829,17 @@ function FieldPresentationResources.new(runtime)
     )
     self._safariDecorationBinding = bindSafariDecorationPreparation(runtime, function()
       return self:safariDecoration():acquire()
+    end)
+    -- The card game acquisition binding stays late-bound through the
+    -- runtime because the preparation owner itself is lazy: the factory
+    -- resolves per card game open, when a screen is actually constructed.
+    -- Installing the binding acquires no images and loads no graphics.
+    local bindVoltorbFlipPreparation = assert(
+      runtime.bindVoltorbFlipPreparation,
+      "presented card game preparation requires the runtime preparation binding"
+    )
+    self._voltorbFlipBinding = bindVoltorbFlipPreparation(runtime, function()
+      return self:voltorbFlip():acquire()
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3229,6 +3246,7 @@ function FieldPresentationResources:dispose()
   local easyChatBinding = self._easyChatBinding
   local safariAreaCustomizerBinding = self._safariAreaCustomizerBinding
   local safariDecorationBinding = self._safariDecorationBinding
+  local voltorbFlipBinding = self._voltorbFlipBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3238,6 +3256,7 @@ function FieldPresentationResources:dispose()
   self._easyChatBinding = nil
   self._safariAreaCustomizerBinding = nil
   self._safariDecorationBinding = nil
+  self._voltorbFlipBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3283,6 +3302,13 @@ function FieldPresentationResources:dispose()
     )
     unbindSafariDecoration(presentationRuntime, safariDecorationBinding)
   end
+  if voltorbFlipBinding ~= nil and presentationRuntime ~= nil then
+    local unbindVoltorbFlip = assert(
+      presentationRuntime.unbindVoltorbFlipPreparation,
+      "the installed card game binding requires its runtime unbinding"
+    )
+    unbindVoltorbFlip(presentationRuntime, voltorbFlipBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3310,6 +3336,10 @@ function FieldPresentationResources:dispose()
   if self.safariDecorationResources then
     self.safariDecorationResources:release()
     self.safariDecorationResources = nil
+  end
+  if self.voltorbFlipResources then
+    self.voltorbFlipResources:release()
+    self.voltorbFlipResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3638,6 +3668,32 @@ function FieldPresentationResources:safariDecoration()
   return created
 end
 
+-- The lazily owned card game preparation leaf: one per-open lease over
+-- the generated card game family, constructed against the presented
+-- runtime's cache and the shared image owner only when a corner script
+-- actually opens the game.
+---@return VoltorbFlipPresentationResources
+function FieldPresentationResources:voltorbFlip()
+  local owned = self.voltorbFlipResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "card game preparation borrows the presented runtime")
+  local created = VoltorbFlipPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "card game preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    uiManifest = runtime.uiManifest,
+    text0 = assert(self.textRenderer, "card game preparation borrows the Font0 renderer"),
+    text1 = assert(self.battleTextRenderers.narration, "card game preparation borrows the Font1 renderer"),
+    text4 = assert(self.battleTextRenderers.menu, "card game preparation borrows the Font4 renderer"),
+    window = assert(self.windowRenderer, "card game preparation borrows the window renderer"),
+  })
+  self.voltorbFlipResources = created
+  return created
+end
+
 -- The lazily owned hatch presentation leaf: one per-open lease over the
 -- generated hatch family, constructed against the presented runtime's cache
 -- and the shared image owner.
@@ -3783,6 +3839,36 @@ function FieldPresentationResources:drawSafariDecoration(status)
   if assets == nil then
     if status.preparationError ~= nil then
       error("safari decoration preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    for _, pane in ipairs(plan.panes or {}) do
+      LogicalSurface.draw(hostGraphics, pane.placement, function()
+        hostGraphics.setColor(0, 0, 0, 1)
+        hostGraphics.rectangle("fill", 0, 0, 256, 192)
+        hostGraphics.setColor(1, 1, 1, 1)
+      end)
+    end
+    return
+  end
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    images = assets.images,
+  }, status, plan)
+end
+
+-- Draws the committed card game bundle through the supplied application
+-- plan: pending preparation draws black over the game panes and the
+-- failed state surfaces its cause. Drawing never prepares, acquires, or
+-- paints a generic outer frame.
+---@param status table<string, unknown> committed card game screen status
+function FieldPresentationResources:drawVoltorbFlip(status)
+  assert(type(status) == "table", "the card game application presents its status")
+  local plan = assert(status.presentation, "the card game application presents its plan")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "card game drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("card game preparation failed: " .. tostring(status.preparationError), 0)
     end
     for _, pane in ipairs(plan.panes or {}) do
       LogicalSurface.draw(hostGraphics, pane.placement, function()
