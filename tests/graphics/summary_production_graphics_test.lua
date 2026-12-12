@@ -694,6 +694,18 @@ local function fprRuntime(versionId)
       runtime._easyChatPreparation = nil
     end
   end
+  runtime.bindVoltorbFlipPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
+    assert(runtime._voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")
+    runtime._voltorbFlipPreparation = { id = 1, acquire = acquire }
+    return runtime._voltorbFlipPreparation.id
+  end
+  runtime.unbindVoltorbFlipPreparation = function(_, binding)
+    local current = runtime._voltorbFlipPreparation
+    if current ~= nil and current.id == binding then
+      runtime._voltorbFlipPreparation = nil
+    end
+  end
   -- The recording Mail seam mirrors the production runtime binding:
   -- one live acquire callback with an identity, removed only by its own
   -- identity so a stale unbind can never drop a replacement owner.

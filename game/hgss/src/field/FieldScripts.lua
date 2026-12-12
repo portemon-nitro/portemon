@@ -571,6 +571,7 @@ end
 ---@field easyChatState table<string, unknown>? the authoritative saved word state
 ---@field easyChatRandom table<string, unknown>? the labeled random stream behind trendy learning
 ---@field easyChatScriptHost table<string, unknown>? the script-owned word editor child host
+---@field voltorbFlip table<string, unknown>? the script-owned card game child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
 ---@field propAnimations table<string, unknown>|nil the map-scoped one-shot prop slot owner
 ---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1143,6 +1144,7 @@ function FieldScripts.new(opts)
       sysInfo = opts.sysInfo,
       easyChatService = easyChatService,
       easyChatScriptHost = opts.easyChatScriptHost,
+      voltorbFlip = opts.voltorbFlip,
       advanceAsync = advanceAsync,
     },
     taskRegistry = liveTaskRegistry,

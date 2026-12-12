@@ -2075,6 +2075,7 @@ local FieldHandlers = {
   [768] = FieldServiceHandlers.legendCutsceneLugiaArrivesEnd,
   [769] = FieldServiceHandlers.legendCutsceneLugiaArrivesCameraPan,
   [773] = FieldServiceHandlers.legendCinematic,
+  [780] = FieldServiceHandlers.voltorbFlip,
   [805] = FieldServiceHandlers.loadEventSoundEffects,
   [608] = followerTransition,
   [621] = placeStarterBalls,

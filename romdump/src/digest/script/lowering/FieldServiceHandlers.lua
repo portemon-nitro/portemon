@@ -513,6 +513,20 @@ function FieldServiceHandlers.processSoundplate()
   return { op = "process_soundplate" }
 end
 
+-- ScrCmd_CasinoGame launches the card game natively: the source reads a
+-- machine byte and a city byte (0 is one corner, 1 the other) and waits
+-- for the launched application with no result. Both bytes cross into the
+-- semantic node literally; a city the source never sends is unsupported,
+-- never a distinct game mode.
+function FieldServiceHandlers.voltorbFlip(ins)
+  local machine = Operands.operandValue(ins.operands[1])
+  local city = Operands.operandValue(ins.operands[2])
+  if type(machine) ~= "number" or machine % 1 ~= 0 or machine < 0 or machine > 255 or (city ~= 0 and city ~= 1) then
+    return unsupportedNode(ins, "ScrCmd_CasinoGame needs a literal machine byte and a city byte of 0 or 1")
+  end
+  return { op = "voltorb_flip", machine = machine, city = city }
+end
+
 function FieldServiceHandlers.overworldLeave(_)
   return { op = "overworld_leave" }
 end

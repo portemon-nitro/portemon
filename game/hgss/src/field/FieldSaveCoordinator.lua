@@ -149,6 +149,13 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if easyChatHost ~= nil and easyChatHost:isActive() then
     return nil, "Save deferred: a word editor is active"
   end
+  -- The script-owned card game owns the field from its leave through
+  -- the invoking script's restore: the live child alone gates the
+  -- whole transaction, so no checkpoint describes a transient board.
+  local voltorbFlipHost = runtime.voltorbFlipScriptHost
+  if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
+    return nil, "Save deferred: a card game is active"
+  end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and
   -- the unfinished memo must never compose a record that describes neither

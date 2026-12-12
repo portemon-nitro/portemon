@@ -419,6 +419,15 @@ Schema.OPERATIONS = {
       mode = { type = "scalar_or_value" },
     },
   },
+  -- ScrCmd_CasinoGame launches the card game natively and waits with no
+  -- result: the source machine and city bytes cross literally (city is
+  -- 0 or 1) and select no game mode.
+  voltorb_flip = {
+    fields = {
+      machine = { type = "integer", required = true },
+      city = { type = "integer", required = true },
+    },
+  },
   pc_count = {
     fields = {
       kind = { type = "enum:pc_count_kind", required = true },
@@ -2930,6 +2939,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.pcOpen(spec)",
         canonical = "op=pc_open",
         notes = "spec={app,mode}; app is storage, mailbox, or photoAlbum. Mode carries the source storage selector.",
+      },
+      {
+        signature = "S.voltorbFlip(spec)",
+        canonical = "op=voltorb_flip",
+        notes = "spec={machine,city}; blocks on the card game application and publishes no result.",
       },
       {
         signature = "S.pcCount(spec)",

@@ -6032,6 +6032,8 @@ return {
       },
     },
     [780] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_CasinoGame",
       widths = {
         [1] = 1,

@@ -2189,6 +2189,11 @@ function FieldRuntime:_composeFieldServices(boot)
   -- single child, its readiness, and its result lease.
   local EasyChatScriptHost = require("game.hgss.src.easychat.EasyChatScriptHost")
   self.easyChatScriptHost = EasyChatScriptHost.new({ runtime = self })
+  -- The one script-owned card game child host, composed beside the word
+  -- editor host: the task owns the source lifecycle, this host owns only
+  -- the single child, its readiness, and its result lease.
+  local VoltorbFlipScriptHost = require("game.hgss.src.voltorbflip.VoltorbFlipScriptHost")
+  self.voltorbFlipScriptHost = VoltorbFlipScriptHost.new({ runtime = self })
   -- The one script-owned care child host: the hatch task owns the source
   -- lifecycle, this host owns the child, its presentation lease and its
   -- terminal result.
@@ -2812,6 +2817,7 @@ function FieldRuntime:_startFieldSession(boot)
     incomingCalls = assert(self.incomingCalls, "the field session routes the ambient phone opportunity"),
     pokegearApplications = self.pokegear and self.pokegear.scriptHost or nil,
     easyChatScriptHost = self.easyChatScriptHost,
+    voltorbFlipScriptHost = self.voltorbFlipScriptHost,
     pokemonCare = self.pokemonCareHost,
     enterMapActors = enterMapActors,
     autoAcknowledgePresentation = not self.presentation,
@@ -3234,6 +3240,16 @@ function FieldRuntime:update(dt)
         self:failEasyChatPresentation("word editor preparation failed: " .. tostring(childStatus.preparationError))
       end
     end
+    -- The scheduler-owned card game child reports its preparation failure
+    -- through its inspected status the same way: only cancel the owning
+    -- foreground and rethrow the original error.
+    local voltorbFlipHost = self.voltorbFlipScriptHost
+    if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
+      local childStatus = voltorbFlipHost:status()
+      if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+        self:failVoltorbFlipPresentation("card game preparation failed: " .. tostring(childStatus.preparationError))
+      end
+    end
     -- The care child's host records its terminal preparation failure
     -- instead of raising inside the task poll, where the scheduler would
     -- turn it into a quiet script fault.
@@ -3590,6 +3606,31 @@ function FieldRuntime:unbindEasyChatPreparation(binding)
   local current = self._easyChatPreparation
   if current ~= nil and current.id == binding then
     self._easyChatPreparation = nil
+  end
+end
+
+-- Installs the field card game preparation factory for the presented
+-- lifetime: the card game factory resolves it per open because
+-- presentation resources postdate the menu factories. The runtime owns
+-- no graphics here, only the acquire callback plus its binding identity.
+---@param acquire fun(): table<string, unknown> per-open card game lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindVoltorbFlipPreparation(acquire)
+  assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
+  assert(self._voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")
+  self._voltorbFlipBindingId = (self._voltorbFlipBindingId or 0) + 1
+  self._voltorbFlipPreparation = { id = self._voltorbFlipBindingId, acquire = acquire }
+  return self._voltorbFlipBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and card game factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindVoltorbFlipPreparation
+function FieldRuntime:unbindVoltorbFlipPreparation(binding)
+  local current = self._voltorbFlipPreparation
+  if current ~= nil and current.id == binding then
+    self._voltorbFlipPreparation = nil
   end
 end
 
@@ -3968,7 +4009,7 @@ end
 -- application host itself when no environment does) before publishing the
 -- terminal error.
 ---@param reason string
----@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|nil
+---@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|VoltorbFlipScriptHost|nil
 function FieldRuntime:_failApplicationPresentation(reason, host)
   assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
@@ -3989,6 +4030,11 @@ end
 ---@param reason string
 function FieldRuntime:failEasyChatPresentation(reason)
   self:_failApplicationPresentation(reason, self.easyChatScriptHost)
+end
+
+---@param reason string
+function FieldRuntime:failVoltorbFlipPresentation(reason)
+  self:_failApplicationPresentation(reason, self.voltorbFlipScriptHost)
 end
 
 function FieldRuntime:_captureManualSaveFromMenu()
@@ -8144,6 +8190,9 @@ function FieldRuntime:_releaseAll()
   if self.easyChatScriptHost ~= nil then
     self.easyChatScriptHost:dispose()
   end
+  if self.voltorbFlipScriptHost ~= nil then
+    self.voltorbFlipScriptHost:dispose()
+  end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
   end
@@ -8161,6 +8210,7 @@ function FieldRuntime:_releaseAll()
   end
   self.pcApplicationHost, self.pcTerminal = nil, nil
   self.easyChatScriptHost = nil
+  self.voltorbFlipScriptHost = nil
   self.martHost = nil
   self.kurtBoxHost = nil
   self.moneyBox = nil
@@ -8283,6 +8333,7 @@ function FieldRuntime:_releaseAll()
   self.legendEventScene = nil
   self.easyChatCatalog, self.easyChatState = nil, nil
   self._easyChatPreparation, self._easyChatBindingId = nil, nil
+  self._voltorbFlipPreparation, self._voltorbFlipBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
@@ -8343,6 +8394,10 @@ function FieldRuntime:dispose()
   if self.easyChatScriptHost ~= nil then
     self.easyChatScriptHost:dispose()
     self.easyChatScriptHost = nil
+  end
+  if self.voltorbFlipScriptHost ~= nil then
+    self.voltorbFlipScriptHost:dispose()
+    self.voltorbFlipScriptHost = nil
   end
   if self.pcTerminal then
     self.pcTerminal:releaseEffect()

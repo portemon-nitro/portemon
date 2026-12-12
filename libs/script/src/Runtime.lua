@@ -2878,6 +2878,11 @@ function HANDLERS.pc_open(node, run)
   end
   return blockOnTask(run, "pc_application", { kind = "application", app = node.app, mode = mode })
 end
+function HANDLERS.voltorb_flip(node, run)
+  requireForeground(run, "voltorb_flip")
+  requireService(run, "voltorbFlip")
+  return blockOnTask(run, "voltorb_flip", { machine = node.machine, city = node.city }, nil)
+end
 function HANDLERS.pc_count(node, run)
   local count = requireService(run, "pcTerminal"):count(node.kind)
   semanticsFor(run).writeRef(node.result, count, run)

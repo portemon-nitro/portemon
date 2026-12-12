@@ -2017,6 +2017,10 @@ function FieldState:resize(width, height)
   if easyChatHost ~= nil then
     easyChatHost:cancelPointerCapture()
   end
+  local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
+  if voltorbFlipHost ~= nil then
+    voltorbFlipHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3289,6 +3293,14 @@ function FieldState:draw()
   if easyChatHost ~= nil and easyChatHost:isActive() then
     resources:drawEasyChat(assert(easyChatHost:status(), "active word editor host publishes its status"))
   end
+  -- The scheduler-owned card game child draws through the shared
+  -- resources the same way: the inspected child status rides the
+  -- scheduler update, and the pending cover paints before the game is
+  -- ready. This site never prepares or steps the child.
+  local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
+  if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
+    resources:drawVoltorbFlip(assert(voltorbFlipHost:status(), "active card game host publishes its status"))
+  end
   self:_drawEntryCoverIfNeeded(width, height)
   -- The hideout alarm's own red overlay paints over the world under every
   -- modal surface and under the script's own screen covers, exactly where the
@@ -3835,6 +3847,10 @@ function FieldState:focus(focused)
     if pcHost ~= nil then
       pcHost:cancelPointerCapture()
     end
+    local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
+    if voltorbFlipHost ~= nil then
+      voltorbFlipHost:cancelPointerCapture()
+    end
     local martHost = self.runtime.martHost
     if martHost ~= nil and martHost:isActive() then
       martHost:cancelPointerCapture()
@@ -4183,6 +4199,7 @@ function FieldState:_hudOverlayOpen()
     runtime.pcApplicationHost,
     runtime.martHost,
     runtime.kurtBoxHost,
+    runtime.voltorbFlipScriptHost,
   }
   for _, host in ipairs(overlayHosts) do
     if host ~= nil and type(host.isActive) == "function" and host:isActive() then
@@ -5030,6 +5047,7 @@ function FieldState:_dialogueOwnsTap(forTouch)
     runtime.pcApplicationHost,
     runtime.martHost,
     runtime.kurtBoxHost,
+    runtime.voltorbFlipScriptHost,
   }
   for _, host in ipairs(overlayHosts) do
     if host ~= nil and type(host.isActive) == "function" then

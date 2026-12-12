@@ -70,6 +70,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
+---@field voltorbFlipScriptHost FieldSession.VoltorbFlipHost? script-owned card game host; absent sessions route no card game lane
 ---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -128,6 +129,12 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field activeUiInput fun(self: FieldSession.EasyChatHost): unknown
 ---@field cancelPointerCapture fun(self: FieldSession.EasyChatHost)
 
+---@class FieldSession.VoltorbFlipHost
+---@field isActive fun(self: FieldSession.VoltorbFlipHost): boolean
+---@field activeHandle fun(self: FieldSession.VoltorbFlipHost): table<string, unknown>?
+---@field activeUiInput fun(self: FieldSession.VoltorbFlipHost): unknown
+---@field cancelPointerCapture fun(self: FieldSession.VoltorbFlipHost)
+
 ---@class FieldSession
 ---@field private _stepSounds FieldStepSounds the player's footstep toggle and terrain-sound policy
 ---@field versionId string
@@ -160,6 +167,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
+---@field voltorbFlipScriptHost FieldSession.VoltorbFlipHost? script-owned card game host behind the casino command
 ---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
@@ -517,6 +525,16 @@ function FieldSession.new(options)
       "field session word editor host needs its active and input operations"
     )
   end
+  if options.voltorbFlipScriptHost ~= nil then
+    assert(
+      type(options.voltorbFlipScriptHost) == "table"
+        and type(options.voltorbFlipScriptHost.isActive) == "function"
+        and type(options.voltorbFlipScriptHost.activeHandle) == "function"
+        and type(options.voltorbFlipScriptHost.activeUiInput) == "function"
+        and type(options.voltorbFlipScriptHost.cancelPointerCapture) == "function",
+      "field session card game host needs its active and input operations"
+    )
+  end
   local session = setmetatable({
     versionId = options.versionId,
     currentMap = options.currentMap,
@@ -577,6 +595,7 @@ function FieldSession.new(options)
     incomingCalls = options.incomingCalls,
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
+    voltorbFlipScriptHost = options.voltorbFlipScriptHost,
     pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
@@ -1348,6 +1367,9 @@ function FieldSession:admitsTrainerSight()
   if self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() then
     return false
   end
+  if self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() then
+    return false
+  end
   return true
 end
 
@@ -1462,6 +1484,10 @@ function FieldSession:_phoneClaimed()
   end
   local easyChatHost = self.easyChatScriptHost
   if easyChatHost ~= nil and hostModal(easyChatHost) then
+    return true
+  end
+  local voltorbFlipHost = self.voltorbFlipScriptHost
+  if voltorbFlipHost ~= nil and hostModal(voltorbFlipHost) then
     return true
   end
   if isPlayerInputOwned(self.scriptScheduler) or isForegroundActive(self.scriptScheduler) then
@@ -2026,6 +2052,7 @@ end
 ---@field pc boolean
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
+---@field voltorbFlip boolean script-owned card game child
 ---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
@@ -2057,6 +2084,7 @@ local function snapshotModalStatus(self)
     pc = self.pcApplications:isActive(),
     pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
+    voltorbFlip = self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() or false,
     care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
@@ -2099,6 +2127,25 @@ local function snapshotModalStatus(self)
           or status.pc
           or status.pokegear
           or status.care
+          or status.voltorbFlip
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.voltorbFlip
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
+          or status.care
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2116,6 +2163,7 @@ local function snapshotModalStatus(self)
           or status.pc
           or status.pokegear
           or status.easyChat
+          or status.voltorbFlip
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2154,6 +2202,9 @@ local function captureOwner(status)
   end
   if status.easyChat then
     return "easyChat"
+  end
+  if status.voltorbFlip then
+    return "voltorbFlip"
   end
   if status.care then
     return "care"
@@ -2201,6 +2252,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.naming
     or before.pokegear
     or before.easyChat
+    or before.voltorbFlip
     or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
@@ -2225,11 +2277,15 @@ local function runScriptPhase(self, inputSnapshot)
     or before.yesNo
     or before.pokegear
     or before.easyChat
+    or before.voltorbFlip
     or before.care
   then
     local uiEvents = nil
     local easyChatHost = self.easyChatScriptHost
-    if before.easyChat and easyChatHost ~= nil then
+    local voltorbFlipHost = self.voltorbFlipScriptHost
+    if before.voltorbFlip and voltorbFlipHost ~= nil then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, voltorbFlipHost:activeUiInput())
+    elseif before.easyChat and easyChatHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
     elseif before.bank then
       uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
@@ -2275,6 +2331,7 @@ local function runScriptPhase(self, inputSnapshot)
         or before.yesNo
         or before.pokegear
         or before.easyChat
+        or before.voltorbFlip
       )
     if not careOnly then
       schedulerInput.pressedDirection = nil

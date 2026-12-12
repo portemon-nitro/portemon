@@ -344,6 +344,7 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
       easyChatState = {},
       pokegearRandom = {},
       easyChatScriptHost = {},
+      voltorbFlipScriptHost = {},
       dexKnowledge = {
         isNationalDexComplete = function()
           return true
@@ -555,11 +556,7 @@ function T.tests.script_battle_point_slice_saturates_floors_and_records_the_requ
   Assert.equal(stats:battlePointsReceived(), 48, "the grant records the requested amount")
   Assert.equal(stats:battlePointsSpent(), 48, "the charge records the requested amount")
   Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4002), 9951, "the read answers the settled balance")
-  Assert.equal(
-    platform.worldState:getVar(variables.VAR_TEMP_x4003),
-    0,
-    "one point past the balance is not affordable"
-  )
+  Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4003), 0, "one point past the balance is not affordable")
 
   -- The source floors an unaffordable charge at zero and still records it.
   local floored = BattlePointsState.restore({ schema = "hgss-battle-points-v1", balance = 10 })

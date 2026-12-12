@@ -5,8 +5,8 @@
 -- counters are independent per game and unrelated to ROM validation or the
 -- generated-format schema.
 local DerivedCacheVersions = {
-  heartgold = 10,
-  soulsilver = 10,
+  heartgold = 11,
+  soulsilver = 11,
 }
 
 return DerivedCacheVersions

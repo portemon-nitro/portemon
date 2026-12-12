@@ -221,7 +221,15 @@ local function buildDoubles(sink, calls)
         function pool:prefetchGeometry(_) end
         function pool:prefetchShared(_, _, _) end
         function pool:checkpoint()
-          return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+          return {
+            meshes = 0,
+            triangles = 0,
+            leases = 0,
+            meshKeys = {},
+            pooledKeys = {},
+            imageTokens = {},
+            prefetch = {},
+          }
         end
         function pool:rollbackTo(_) end
         return pool
@@ -412,6 +420,18 @@ local function compositionRuntime()
     local current = runtime.easyChatPreparation
     if current ~= nil and current.id == binding then
       runtime.easyChatPreparation = nil
+    end
+  end
+  runtime.bindVoltorbFlipPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
+    assert(runtime.voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")
+    runtime.voltorbFlipPreparation = { id = 1, acquire = acquire }
+    return runtime.voltorbFlipPreparation.id
+  end
+  runtime.unbindVoltorbFlipPreparation = function(_, binding)
+    local current = runtime.voltorbFlipPreparation
+    if current ~= nil and current.id == binding then
+      runtime.voltorbFlipPreparation = nil
     end
   end
   runtime.bindMailPreparation = function(_, prepare)
