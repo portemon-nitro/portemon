@@ -103,6 +103,7 @@ local VALID_KINDS = {
   ["safari-area-customizer"] = true,
   ["safari-decoration"] = true,
   ["safari-object-models"] = true,
+  ["voltorb-flip"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -525,6 +526,24 @@ local function checkSafariAreaCustomizer(params)
 end
 
 ---@param params table<string, unknown>
+---@return string? selector error
+local function checkVoltorbFlip(params)
+  -- The selector-free voltorb flip demand carries no job, source, page, or
+  -- map identity: urgency alone rides the registered global job.
+  return rejectExtraSelectors(params, "voltorb-flip", {
+    "name",
+    "mapId",
+    "matrixMemberId",
+    "index",
+    "pageId",
+    "sceneKey",
+    "bankId",
+    "trainerSelector",
+    "ballSelector",
+  })
+end
+
+---@param params table<string, unknown>
 ---@param kind string
 ---@return string? selector error
 local function checkSafariSelectorFree(params, kind)
@@ -695,6 +714,7 @@ local SELECTOR_CHECKS = {
   ["safari-area-customizer"] = checkSafariAreaCustomizer,
   ["safari-decoration"] = checkSafariSelectorFree,
   ["safari-object-models"] = checkSafariSelectorFree,
+  ["voltorb-flip"] = checkVoltorbFlip,
   ["battle-effect"] = checkBattleEffect,
   ["battle-presentation"] = checkBattlePresentation,
   ["battle-trainer-picture"] = checkBattleTrainerPicture,
@@ -752,6 +772,8 @@ function Worker:_invoke(params)
     return session:requestJob("safari-decoration", "global", urgency)
   elseif kind == "safari-object-models" then
     return session:requestJob("safari-object-models", "global", urgency)
+  elseif kind == "voltorb-flip" then
+    return session:requestJob("voltorb-flip", "global", urgency)
   elseif kind == "battle-scene" then
     return session:requestJob("battle-scene", params.sceneKey, urgency)
   elseif kind == "battle-effect" then

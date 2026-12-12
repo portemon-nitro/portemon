@@ -90,6 +90,10 @@ ArtifactState.KINDS = {
   -- presentation manifest.
   ["safari-object-models"] = true,
   ["safari-decoration"] = true,
+  -- The Voltorb Flip presentation: one selector-free on-demand bundle
+  -- carrying the complete application artifact, never demanded by
+  -- field boot.
+  ["voltorb-flip"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -201,6 +205,10 @@ local function checkKey(kind, key)
   end
   if kind == "safari-decoration" then
     assert(key == "global", "safari decoration artifacts require the global key")
+    return
+  end
+  if kind == "voltorb-flip" then
+    assert(key == "global", "voltorb flip artifacts require the global key")
     return
   end
   if kind == "ending" then
