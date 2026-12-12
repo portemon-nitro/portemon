@@ -77,7 +77,7 @@ Schema.ENUMS = {
   -- The source points window and the Battle Point wallet actions.
   points_box_action = { "show", "update", "hide" },
   battle_points_action = { "give", "take" },
-  pc_application = { "storage", "mailbox", "photoAlbum", "hallOfFame" },
+  pc_application = { "storage", "mailbox", "photoAlbum", "hallOfFame", "pokewalker" },
   -- The three boxed ribbon bit fields retail stores (GBA contest, DS1, DS2).
   ribbon_field = { "gba", "ds1", "ds2" },
   -- The foreground phone call direction across the shared menu/script
@@ -110,7 +110,7 @@ Schema.ENUMS = {
   -- including valid silence. A missing audio service fails; silence
   -- compares like any other effect.
   radio_music_effect = { "march", "lullaby", "hoenn", "sinnoh", "unown", "pokeflute", "none" },
-  pc_count_kind = { "mailbox", "photos", "seals" },
+  pc_count_kind = { "mailbox", "photos", "seals", "pokewalker" },
   -- The closed party-screen selection policies: the ordinary occupied-slot
   -- pick and the Day Care store/Summary context the source opens for a
   -- deposit.

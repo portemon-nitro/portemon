@@ -37,6 +37,7 @@ local function host(calls)
     createMailbox = factory,
     createPhotoAlbum = factory,
     createHallOfFame = factory,
+    createPokewalker = factory,
   })
 end
 
@@ -82,6 +83,25 @@ function T.presentation_readiness_suppresses_child_input_until_prepared()
   owner:cancel("test")
 end
 
+function T.pokewalker_child_opens_modeless_and_closes_once()
+  local state = calls()
+  local owner = host(state)
+  Assert.throws(function()
+    owner:open({ app = "pokewalker", mode = 0 })
+  end)
+  Assert.isNil(state.request, "a mode on the walker is rejected before the factory runs")
+  local handle = owner:open({ app = "pokewalker" })
+  Assert.equal(state.request.app, "pokewalker")
+  Assert.isNil(state.request.mode, "the walker factory receives no mode")
+  owner:setPresentationReady(handle, true)
+  state.complete = true
+  owner:step(handle, {})
+  Assert.deepEqual(owner:result(handle), { kind = "closed" }, "the walker child returns only the closed result")
+  Assert.isNil(owner:result(handle), "the closed result is consumed exactly once")
+  owner:close(handle)
+  Assert.isFalse(owner:isActive())
+end
+
 function T.unavailable_storage_mode_is_rejected_before_child_creation()
   local state = calls()
   local owner = host(state)
@@ -125,6 +145,9 @@ function T.invalid_child_factory_result_is_cleaned_up()
     createPhotoAlbum = function()
       return {}
     end,
+    createPokewalker = function()
+      return {}
+    end,
   })
   Assert.throws(function()
     owner:open({ app = "storage", mode = 0 })
@@ -156,6 +179,7 @@ local function gatedHost(calls, activeChild)
     createMailbox = factory,
     createPhotoAlbum = factory,
     createHallOfFame = factory,
+    createPokewalker = factory,
   })
 end
 

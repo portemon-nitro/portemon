@@ -16,7 +16,7 @@ local Slider = require("libs.ui.src.Slider")
 local OptionsInterface = {}
 
 OptionsInterface.ROW_IDS = OptionsRows.ROW_IDS
-OptionsInterface.FOOTER_IDS = { "confirm", "quit" }
+OptionsInterface.FOOTER_IDS = { "return_to_title", "confirm", "quit" }
 OptionsInterface.ROW_HEIGHT = 24
 OptionsInterface.HEADER_HEIGHT = 24
 OptionsInterface.FOOTER_HEIGHT = 24
@@ -92,8 +92,10 @@ local KNOB_EXTENT = 16
 ---@field height number
 ---@field confirmRect OptionsInterface.Rect touch region alias of confirm.hitRect
 ---@field quitRect OptionsInterface.Rect touch region alias of quit.hitRect
+---@field returnToTitleRect OptionsInterface.Rect touch region alias of returnToTitle.hitRect
 ---@field confirm OptionsInterface.FooterAction
 ---@field quit OptionsInterface.FooterAction
+---@field returnToTitle OptionsInterface.FooterAction
 ---@class OptionsInterface.ContentGeometry
 ---@field rows OptionsInterface.RowLayout[]
 ---@field listViewport OptionsInterface.Rect
@@ -102,7 +104,7 @@ local KNOB_EXTENT = 16
 ---@field scrollMax number
 ---@field footer OptionsInterface.FooterLayout
 ---@class OptionsInterface.Hit
----@field target string rowId, "confirm", or "quit"
+---@field target string rowId, "confirm", "quit", or "return_to_title"
 ---@field control "value"|"left"|"right"|"thumb"|"footer"
 ---@field index integer?
 
@@ -120,8 +122,10 @@ do
   end
   FOCUS_DOWN.confirm = ids[1]
   FOCUS_DOWN.quit = ids[1]
+  FOCUS_DOWN.return_to_title = ids[1]
   FOCUS_UP.confirm = ids[#ids]
   FOCUS_UP.quit = ids[#ids]
+  FOCUS_UP.return_to_title = ids[#ids]
 end
 
 ---@param currentId string
@@ -135,10 +139,14 @@ function OptionsInterface.focusNext(currentId, direction)
   elseif direction == "left" then
     if currentId == "quit" then
       return "confirm"
+    elseif currentId == "confirm" then
+      return "return_to_title"
     end
     return currentId
   elseif direction == "right" then
-    if currentId == "confirm" then
+    if currentId == "return_to_title" then
+      return "confirm"
+    elseif currentId == "confirm" then
       return "quit"
     end
     return currentId
@@ -375,6 +383,7 @@ local function buildContent(listY, listHeight, footerY, view)
   for _, row in ipairs(rows) do
     row.clipped = not (row.rect.y < viewportEnd and row.rect.y + row.rect.height > scrollOffset)
   end
+  local returnToTitleHit = { x = 4, y = footerY + 4, width = 120, height = 20 }
   local confirmHit = { x = 128, y = footerY + 4, width = 53, height = 20 }
   local quitHit = { x = 183, y = footerY + 4, width = 73, height = 20 }
   return {
@@ -390,6 +399,12 @@ local function buildContent(listY, listHeight, footerY, view)
       height = OptionsInterface.FOOTER_HEIGHT,
       confirmRect = confirmHit,
       quitRect = quitHit,
+      returnToTitleRect = returnToTitleHit,
+      returnToTitle = {
+        hitRect = returnToTitleHit,
+        chromeAnchor = { x = 8, y = footerY + 2 },
+        labelWindow = { x = 12, y = footerY, width = 112, height = 24 },
+      },
       confirm = {
         hitRect = confirmHit,
         chromeAnchor = { x = 116, y = footerY + 2 },
@@ -407,13 +422,17 @@ end
 ---@param content OptionsInterface.ContentGeometry resolved options content
 ---@param x number logical x
 ---@param y number logical y
----@return OptionsInterface.Hit? { target = rowId|"confirm"|"quit", control = "value"|"left"|"right"|"thumb"|"footer", index = integer? }
+---@return OptionsInterface.Hit? { target = rowId|"confirm"|"quit"|"return_to_title", control = "value"|"left"|"right"|"thumb"|"footer", index = integer? }
 function OptionsInterface.hitTest(content, x, y)
   if type(x) ~= "number" or type(y) ~= "number" then
     return nil
   end
   local footer = assert(content.footer, "options content carries its footer")
   if y >= footer.y and y < footer.y + footer.height then
+    local returnToTitle = footer.returnToTitleRect
+    if returnToTitle ~= nil and x >= returnToTitle.x and x < returnToTitle.x + returnToTitle.width then
+      return { target = "return_to_title", control = "footer" }
+    end
     local confirm = footer.confirmRect
     if x >= confirm.x and x < confirm.x + confirm.width then
       return { target = "confirm", control = "footer" }
@@ -610,9 +629,16 @@ local function assistHit(content, x, y, scale)
   local candidates = {} ---@type { hit: OptionsInterface.Hit, distance: number }[]
   local footer = content.footer
   if footer ~= nil and y >= footer.y and y < footer.y + footer.height then
-    for _, id in ipairs({ "confirm", "quit" }) do
-      local rect = id == "confirm" and footer.confirmRect or footer.quitRect
-      candidates[#candidates + 1] = { hit = { target = id, control = "footer" }, distance = gapDistance(rect, x, y) }
+    local footerRects = {
+      return_to_title = footer.returnToTitleRect,
+      confirm = footer.confirmRect,
+      quit = footer.quitRect,
+    }
+    for _, id in ipairs({ "return_to_title", "confirm", "quit" }) do
+      local rect = footerRects[id]
+      if rect ~= nil then
+        candidates[#candidates + 1] = { hit = { target = id, control = "footer" }, distance = gapDistance(rect, x, y) }
+      end
     end
   else
     local viewport = content.listViewport

@@ -262,6 +262,8 @@ function MainMenuRenderer:draw(view, plan)
             rect.x + math.floor((rect.width - RETURN_ICON_SIZE) / 2),
             rect.y + math.floor((rect.height - RETURN_ICON_SIZE) / 2)
           )
+        elseif action.id == "pokewalker" then
+          drawSkinText("normal", displayUpper("Pokewalker"), rect.x + CARD_INSET, rect.y + (rect.height - 16) / 2)
         else
           drawSkinText("normal", displayUpper("New Game"), rect.x + CARD_INSET, rect.y + (rect.height - 16) / 2)
         end

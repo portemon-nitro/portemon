@@ -122,6 +122,11 @@ local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 ---@field private _context table<string, unknown>?
 ---@field private _storyEligible (fun(): boolean)?
 ---@field private _nationalDex (fun(): boolean)?
+---@field view fun(self: PokewalkerSession): PokewalkerView
+---@field refresh fun(self: PokewalkerSession): PokewalkerOutcome
+---@field depart fun(self: PokewalkerSession, box: unknown, slot: unknown, courseId: unknown, expectedRevision: integer): PokewalkerOutcome
+---@field recall fun(self: PokewalkerSession, expectedRevision: integer): PokewalkerOutcome
+---@field close fun(self: PokewalkerSession)
 
 local PokewalkerSession = {}
 PokewalkerSession.__index = PokewalkerSession

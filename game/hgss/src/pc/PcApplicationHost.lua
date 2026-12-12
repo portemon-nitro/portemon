@@ -14,6 +14,7 @@ local CHILD_FACTORIES = {
   mailbox = "createMailbox",
   photoAlbum = "createPhotoAlbum",
   hallOfFame = "createHallOfFame",
+  pokewalker = "createPokewalker",
 }
 
 function PcApplicationHost.new(opts)
@@ -27,6 +28,7 @@ function PcApplicationHost.new(opts)
       mailbox = opts.createMailbox,
       photoAlbum = opts.createPhotoAlbum,
       hallOfFame = opts.createHallOfFame,
+      pokewalker = opts.createPokewalker,
     },
     _nextId = 0,
     _active = nil,

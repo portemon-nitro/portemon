@@ -82,23 +82,34 @@ local function globalActionRects(actions, x, bottom, width, heightAvailable)
   if #actions == 1 then
     rects[assert(actions[1]).id] = { x = x, y = y, width = width, height = height }
   else
-    assert(#actions == 2, "the Main Menu owns exactly two footer actions")
-    local newGame, gameSelection
+    assert(#actions == 2 or #actions == 3, "the Main Menu owns at most three footer actions")
+    local newGame, gameSelection, pokewalker
     for _, action in ipairs(actions) do
       if action.id == "new-game" then
         newGame = action
       elseif action.id == "game-selection" then
         gameSelection = action
+      elseif action.id == "pokewalker" then
+        pokewalker = action
       end
     end
-    assert(newGame ~= nil and gameSelection ~= nil, "the Main Menu footer needs its two known actions")
-    rects[gameSelection.id] = { x = x, y = y, width = height, height = height }
-    rects[newGame.id] = {
-      x = x + height + BASE_REGION_GAP,
-      y = y,
-      width = math.max(1, width - height - BASE_REGION_GAP),
-      height = height,
-    }
+    assert(newGame ~= nil, "the Main Menu footer needs its New Game action")
+    local cursor = x
+    if gameSelection ~= nil then
+      rects[gameSelection.id] = { x = cursor, y = y, width = height, height = height }
+      cursor = cursor + height + BASE_REGION_GAP
+    end
+    local remaining = math.max(1, width - (cursor - x))
+    if pokewalker ~= nil then
+      -- The companion entry sits beside New Game: it takes a minority
+      -- share of the remaining footer so both stay reachable on screen
+      -- at small widths without overlapping.
+      local walkerWidth = math.max(1, math.floor((remaining - BASE_REGION_GAP) * 0.45))
+      rects[pokewalker.id] = { x = cursor, y = y, width = walkerWidth, height = height }
+      cursor = cursor + walkerWidth + BASE_REGION_GAP
+      remaining = math.max(1, width - (cursor - x))
+    end
+    rects[newGame.id] = { x = cursor, y = y, width = remaining, height = height }
   end
   for _, rect in pairs(rects) do
     rect.button = ProductMenuSkin.resolveCard(rect)

@@ -1,0 +1,106 @@
+-- Composes one companion screen over a walker session and its scoped
+-- visual preparation, in either publication context. Standalone opening
+-- borrows the selected epoch's CPU runtime behind its own GPU pool (the
+-- Main Menu pattern: the pool lifetime never overlaps a field's); the
+-- live field child borrows the field's shared pool at preparation time
+-- instead. The session itself is composed by the caller (offline in the
+-- standalone route, live-borrowed in the field) and is never closed here:
+-- its owner closes it.
+
+local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
+local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
+
+---@class PokewalkerCompositionOptions
+---@field versionId string?
+---@field cacheFs table<string, unknown>? selected epoch's installed generated view
+---@field assetRuntime table<string, unknown>? borrowed selected CPU runtime
+---@field session PokewalkerSession the composed walker session
+---@field stepSource PokewalkerStepSource? borrowed installation step source
+---@field nativeWalker table<string, unknown>? borrowed native shortcut adapter
+---@field origin string? "title"|"shortcut"|"pc"|"field"
+---@field width number?
+---@field height number?
+---@field onResult fun(result: table<string, unknown>)?
+---@field imagePool MenuImageScopePool? precomposed shared pool (live field)
+---@field graphics table<string, unknown>?
+---@field walkerIcons PokewalkerWalkerIcon[]? catalog walker icon records (loaded from cacheFs when absent)
+---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback (standalone route)
+
+---@class PokewalkerComposition
+local PokewalkerComposition = {}
+
+---@param opts PokewalkerCompositionOptions
+---@return PokewalkerScreen
+local function openScreen(opts)
+  assert(type(opts) == "table", "the companion composition requires options")
+  assert(type(opts.session) == "table", "the companion composition requires a walker session")
+  local pool = opts.imagePool
+  local ownsPool = false
+  local iconProvider = nil
+  local textRenderer = nil
+  local cacheFs = opts.cacheFs
+  local runtime = opts.assetRuntime
+  if pool == nil and cacheFs ~= nil and type(runtime) == "table" then
+    local queue = runtime.preparationQueue
+    local decoded = runtime.decoded
+    if type(queue) == "table" and type(decoded) == "table" then
+      local ok, created =
+        pcall(ImageAssetPool.new, cacheFs, { queue = queue, decoded = decoded, graphics = opts.graphics })
+      if ok then
+        pool = created --[[@as MenuImageScopePool]]
+        ownsPool = true
+      end
+    end
+  end
+  if cacheFs ~= nil and pool ~= nil then
+    local ok, provider = pcall(MonIconAssetProvider.new, cacheFs, { imagePool = pool, graphics = opts.graphics })
+    if ok then
+      iconProvider = provider
+    end
+    local textOk, text = pcall(FieldTextRenderer.new, { cacheFs = cacheFs, imagePool = pool })
+    if textOk then
+      textRenderer = text
+    end
+  end
+  local walkerIcons = opts.walkerIcons
+  if walkerIcons == nil and cacheFs ~= nil then
+    local ok, catalog = pcall(PokewalkerCache.loadCatalog, cacheFs)
+    if ok and type(catalog) == "table" and type(catalog.walkerIcons) == "table" then
+      walkerIcons = catalog.walkerIcons --[[@as PokewalkerWalkerIcon[] ]]
+    end
+  end
+  return PokewalkerScreen.new({
+    session = opts.session,
+    stepSource = opts.stepSource,
+    nativeWalker = opts.nativeWalker,
+    origin = opts.origin,
+    width = opts.width,
+    height = opts.height,
+    onResult = opts.onResult,
+    imagePool = pool,
+    ownsImagePool = ownsPool,
+    iconProvider = iconProvider,
+    textRenderer = textRenderer,
+    graphics = opts.graphics,
+    walkerIcons = walkerIcons,
+    audio = opts.audio,
+  })
+end
+
+---@param opts PokewalkerCompositionOptions
+---@return PokewalkerScreen
+function PokewalkerComposition.open(opts)
+  return openScreen(opts)
+end
+
+---@param screen PokewalkerScreen
+function PokewalkerComposition.close(screen)
+  if type(screen) == "table" and type(screen.dispose) == "function" then
+    screen:dispose()
+  end
+end
+
+return PokewalkerComposition

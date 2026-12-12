@@ -590,6 +590,10 @@ end
 ---@field fieldPixelScale FieldPixelScale
 ---@field saveStatus string?
 ---@field returnToMainMenu (fun())? the host's own main-menu route the League ending hands back
+---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
+---@field pokewalkerStepSource table<string, unknown>? alias seam for the same step source
+---@field private _pendingTitleReturn { save: boolean }? explicit Options return awaiting modal closure
+---@field private _walkerAvailable fun(): boolean? live companion eligibility query owned beside the PC host
 ---@field endingPresentation table<string, unknown>? the ending's prepared presentation bundle owner
 ---@field gameClear table<string, unknown>? the League ending coordinator (nil before composition / after teardown)
 ---@field private _endingUi boolean? whether the League ending owns the field's modal input lane
@@ -2184,11 +2188,111 @@ function FieldRuntime:_composeFieldServices(boot)
       presentation = presentation,
     })
   end
+  -- The bound companion child: one live session over this runtime's own
+  -- mon service and walker bucket, composed through the shared walker
+  -- composition. The step source is read at open time so the injected
+  -- process source (or a test double swapped onto the runtime) is the
+  -- one the session borrows; without one the child is recovery-only.
+  local PokewalkerCacheModule = require("libs.assets.src.PokewalkerCache")
+  local PokewalkerSessionModule = require("game.hgss.src.pokewalker.PokewalkerSession")
+  local PokewalkerCompositionModule = require("game.hgss.src.pokewalker.PokewalkerComposition")
+  local walkerCoursesCache = nil
+  local function walkerCourses()
+    if walkerCoursesCache == nil then
+      local cacheFs = self.cacheFs
+      if cacheFs == nil then
+        return nil
+      end
+      local ok, catalog = pcall(PokewalkerCacheModule.loadCatalog, cacheFs)
+      if not ok or type(catalog) ~= "table" or type(catalog.courses) ~= "table" then
+        return nil
+      end
+      walkerCoursesCache = catalog.courses
+    end
+    return walkerCoursesCache
+  end
+  local function walkerStepSource()
+    return self.stepSource or self.pokewalkerStepSource
+  end
+  local function walkerStoryEligible()
+    local scripts = self.scripts
+    local world = scripts ~= nil and scripts.worldState or nil
+    if world == nil then
+      return false
+    end
+    local scene = world:getVar(FieldScriptSymbols.variablesByName.VAR_SCENE_ELMS_LAB)
+    return world:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_GOT_POKEDEX) == true
+      and type(scene) == "number"
+      and scene >= 4
+  end
+  local function walkerNationalDex()
+    local profile = self.playerData ~= nil and self.playerData.profile or nil
+    return profile ~= nil and profile.nationalDex == true
+  end
+  local function walkerSourceStatus()
+    local source = walkerStepSource()
+    if source == nil or type(source.snapshot) ~= "function" then
+      return "unavailable"
+    end
+    local ok, snapshot = pcall(function()
+      return source:snapshot()
+    end)
+    if not ok or type(snapshot) ~= "table" or type(snapshot.status) ~= "string" then
+      return "unavailable"
+    end
+    return snapshot.status
+  end
+  local function walkerAvailable()
+    local bucket = self.pokewalkerState ~= nil and self.pokewalkerState:capture() or nil
+    if bucket ~= nil and bucket.active ~= nil then
+      return walkerCourses() ~= nil
+    end
+    if not walkerStoryEligible() then
+      return false
+    end
+    if walkerCourses() == nil then
+      return false
+    end
+    local status = walkerSourceStatus()
+    return status == "ready" or status == "pending" or status == "permission_required"
+  end
+  self._walkerAvailable = walkerAvailable
+  local function createPokewalker()
+    local courses = walkerCourses()
+    assert(courses ~= nil, "the bound companion child needs the walker course catalog")
+    local source = walkerStepSource()
+    if source == nil then
+      local function walkerUnavailableSnapshot()
+        return { status = "unavailable" }
+      end
+      source = { snapshot = walkerUnavailableSnapshot }
+    end
+    local session = PokewalkerSessionModule.openLive({
+      monService = assert(self.monService, "the bound companion child borrows the live mon service"),
+      pokewalkerState = assert(self.pokewalkerState, "the bound companion child borrows the live walker bucket"),
+      stepSource = source,
+      courses = courses,
+      saveId = assert(self.saveId, "the bound companion child names its save"),
+      versionId = self.versionId,
+      storyEligible = walkerStoryEligible,
+      nationalDex = walkerNationalDex,
+    })
+    return PokewalkerCompositionModule.open({
+      versionId = self.versionId,
+      cacheFs = self.cacheFs,
+      session = session,
+      stepSource = source,
+      origin = "pc",
+      width = 256,
+      height = 192,
+    })
+  end
   self.pcApplicationHost = PcApplicationHost.new({
     createStorage = createStorage,
     createMailbox = createMailbox,
     createPhotoAlbum = createPhotoAlbum,
     createHallOfFame = createHallOfFame,
+    createPokewalker = createPokewalker,
   })
   local PcTerminal = require("game.hgss.src.pc.PcTerminal")
   local function resolveTerminalProp(propRef)
@@ -2198,6 +2302,7 @@ function FieldRuntime:_composeFieldServices(boot)
     mailbox = self.mailbox,
     photoAlbum = self.photoAlbum,
     hallOfFame = assert(self.hallOfFame, "the PC terminal needs the saved Hall of Fame history"),
+    walkerAvailable = walkerAvailable,
     sourcePolicy = self.partyMenu.pcManifest.terminal,
     resolveTerminalProp = resolveTerminalProp,
   })
@@ -2927,6 +3032,8 @@ function FieldRuntime.new(game, options)
     saveStore = options.saveStore,
     savePublished = false,
     returnToMainMenu = options.returnToMainMenu,
+    stepSource = options.stepSource or options.pokewalkerStepSource,
+    pokewalkerStepSource = options.pokewalkerStepSource,
     endingPresentation = nil,
     localClock = options.localClock or LocalClock.system(),
     weatherClock = options.weatherClock,
@@ -3147,6 +3254,7 @@ function FieldRuntime:update(dt)
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
+    self:_stepTitleReturn()
     self:_stepSaveFeedback()
     self:_advanceFlashDarkness(self.runtimeMap)
     if self.scripts and self.scripts.fieldMoveCue then
@@ -4319,6 +4427,100 @@ end
 ---@param reason string
 function FieldRuntime:failSafariDecorationPresentation(reason)
   self:_failApplicationPresentation(reason, self.safariDecorationScriptHost)
+end
+
+-- The warm native-shortcut launch bound to this live field: admitted only
+-- at a settled idle field (no foreground script, modal application,
+-- battle, or transition) through the ordinary application-script route,
+-- so the child opens exactly like the PC-originated one and returns to
+-- the same field. A busy or ineligible field refuses without mutation
+-- and the intent is retired, never queued to steal later control.
+---@return { ok: boolean, reason: string? }
+function FieldRuntime:requestPokewalkerLaunch()
+  local available = self._walkerAvailable
+  if type(available) ~= "function" or not available() then
+    return { ok = false, reason = "not_eligible" }
+  end
+  local pcHost = self.pcApplicationHost
+  if pcHost ~= nil and pcHost:isActive() then
+    return { ok = false, reason = "busy" }
+  end
+  local applicationHost = self.applicationHost
+  if applicationHost ~= nil and applicationHost:isActive() then
+    return { ok = false, reason = "busy" }
+  end
+  local battle = self.battleCoordinator
+  if battle ~= nil and (battle:activeBattle() ~= nil or battle:hasLaunch()) then
+    return { ok = false, reason = "busy" }
+  end
+  local session = self.session
+  if session ~= nil then
+    if session.transition ~= nil and session.transition.phase ~= "idle" then
+      return { ok = false, reason = "busy" }
+    end
+    if session.dialogue ~= nil and session.dialogue:isModal() then
+      return { ok = false, reason = "busy" }
+    end
+    if session.signpost ~= nil and session.signpost:isModal() then
+      return { ok = false, reason = "busy" }
+    end
+  end
+  local client = self.scripts ~= nil and self.scripts.client or nil
+  if client == nil or type(client.startApplicationScript) ~= "function" then
+    return { ok = false, reason = "busy" }
+  end
+  local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+  local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
+  assert(self.session ~= nil, "the bound companion launch needs the field session tick")
+  local started = client:startApplicationScript(BuiltinScripts.WALKER_ENTRY_SCRIPT, self.session.tick + 1)
+  if started == ScriptInteractionClient.RESULTS.blocked or started == nil then
+    return { ok = false, reason = "busy" }
+  end
+  return { ok = true }
+end
+
+-- Records the explicit Options return decision once the options modal
+-- has closed; the per-tick stepper below publishes it through the
+-- ordinary save path (or discards) and only then takes the title route.
+---@param request { save: boolean }
+function FieldRuntime:_requestTitleReturn(request)
+  assert(type(request) == "table" and type(request.save) == "boolean", "a title return names its save decision")
+  assert(self._pendingTitleReturn == nil, "one title return is pending at a time")
+  self._pendingTitleReturn = { save = request.save }
+end
+
+-- The pending title return, admitted only once the options modal (and
+-- every other application modal) has closed. A failed ordinary save
+-- stays in the game with the menu rebuilt; nothing routes to the title.
+function FieldRuntime:_stepTitleReturn()
+  local pending = self._pendingTitleReturn
+  if pending == nil then
+    return
+  end
+  local applicationHost = self.applicationHost
+  if applicationHost ~= nil and applicationHost:isActive() then
+    local status = applicationHost:status()
+    if status.phase == "application" then
+      return
+    end
+  end
+  local pcHost = self.pcApplicationHost
+  if pcHost ~= nil and pcHost:isActive() then
+    return
+  end
+  self._pendingTitleReturn = nil
+  if pending.save then
+    local ok = pcall(function()
+      self:_saveCheckpoint()
+    end)
+    if not ok then
+      return
+    end
+  end
+  local route = self.returnToMainMenu
+  if route ~= nil then
+    route()
+  end
 end
 
 function FieldRuntime:_captureManualSaveFromMenu()

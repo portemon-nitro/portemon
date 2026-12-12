@@ -320,6 +320,9 @@ local GOVERNED_TARGET_PREFIXES = { "libs.", "app.", "game.", "romdump." }
 local APP_HGSS_IMPORTS = {
   ["game.hgss.src.HgssGame"] = true,
   ["game.hgss.src.audio.GameAudio"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerComposition"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerSession"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerState"] = true,
 }
 local APP_ROMDUMP_IMPORTS = {
   ["romdump.src.source.GameVersion"] = true,
@@ -345,6 +348,24 @@ local ROOT_FILE_PACKAGES = {
 local ROOT_FILE_ALLOWED = {
   app = { app = true, game = true, game_hgss = true, romdump = true, errors = true },
   romdump = PACKAGE_RULES.romdump.allowed,
+}
+
+-- The companion route subtree composes the shared walker session and
+-- catalog context directly, like the save editor subtree: it may read the
+-- semantic catalog packages while the game_hgss seam list above still
+-- gates every concrete game import.
+local POKEWALKER_ALLOWED = {
+  app = true,
+  errors = true,
+  hgss = true,
+  ui = true,
+  storage = true,
+  assets = true,
+  mons = true,
+  items = true,
+  script = true,
+  game_hgss = true,
+  romdump = true,
 }
 
 local SAVEEDITOR_ALLOWED = {
@@ -414,6 +435,8 @@ local function packageViolationsFor(files, packageName)
       local allowed = ROOT_FILE_ALLOWED[ROOT_FILE_PACKAGES[file]] or rule.allowed
       if packageName == "app" and file:sub(1, #"app/src/saveeditor/") == "app/src/saveeditor/" then
         allowed = SAVEEDITOR_ALLOWED
+      elseif packageName == "app" and file:sub(1, #"app/src/pokewalker/") == "app/src/pokewalker/" then
+        allowed = POKEWALKER_ALLOWED
       end
       for _, module in ipairs(files[file]) do
         local targetPackage, reason = targetPackageFor(module)
@@ -619,6 +642,35 @@ function T.saveeditor_imports_stay_inside_the_declared_neutral_boundary()
     end
   end
   Assert.isTrue(#mismatches == 0, violationMessage("saveeditor import policy mismatches:\n", mismatches))
+end
+
+function T.pokewalker_imports_stay_inside_the_declared_boundary()
+  local fixtures = {
+    { module = "game.hgss.src.pokewalker.PokewalkerSession", allowed = true },
+    { module = "game.hgss.src.pokewalker.PokewalkerComposition", allowed = true },
+    { module = "game.hgss.src.pokewalker.PokewalkerState", allowed = true },
+    { module = "game.hgss.src.field.FieldRuntime", allowed = false },
+    { module = "libs.assets.src.PokewalkerCache", allowed = true },
+    { module = "libs.assets.src.MonCache", allowed = true },
+    { module = "libs.mons.src.MonCatalog", allowed = true },
+    { module = "libs.items.src.ItemCatalog", allowed = true },
+    { module = "libs.script.src.ScriptSave", allowed = true },
+    { module = "romdump.src.source.GameVersion", allowed = true },
+    { module = "app.src.App", allowed = true },
+    { module = "libs.nds.src.gx.DsPolygonAttr", allowed = false },
+    { module = "libs.codec.src.BinaryReader", allowed = false },
+  }
+  local mismatches = {}
+  for _, fixture in ipairs(fixtures) do
+    local violations = packageViolationsFor({
+      ["app/src/pokewalker/Fixture.lua"] = { fixture.module },
+    }, "app")
+    local actualAllowed = #violations == 0
+    if actualAllowed ~= fixture.allowed then
+      mismatches[#mismatches + 1] = fixture.module .. " expected allowed=" .. tostring(fixture.allowed)
+    end
+  end
+  Assert.isTrue(#mismatches == 0, violationMessage("pokewalker import policy mismatches:\n", mismatches))
 end
 
 function T.neutral_modules_resolve_without_loading_retail_code()

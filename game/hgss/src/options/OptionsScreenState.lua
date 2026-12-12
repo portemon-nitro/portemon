@@ -78,9 +78,10 @@ end
 ---@field _phase string "open"|"closed" menu lifetime
 ---@field _preparing boolean whether the per-open presentation still prepares
 ---@field _committed boolean whether Confirm published exactly once
----@field _result { kind: string }? the exactly-once host result
+---@field _result { kind: string, save: boolean? }? the exactly-once host result
 ---@field _error string? the last recoverable confirmation failure
----@field _focusId string the focused row or footer action
+---@field _focusId string the focused row, footer action, or prompt action
+---@field _titleReturn { stage: string, discardDraft: boolean }? the open return-to-title decision, nil when unprompted
 ---@field _scrollOffset number the revealed list offset in logical pixels
 ---@field _capture table<string, unknown>? the one held pointer press
 ---@field _previewOpen boolean whether the menu-local sample prints
@@ -260,6 +261,7 @@ function OptionsScreenState.new(opts)
     _result = nil,
     _error = nil,
     _focusId = "textSpeed",
+    _titleReturn = nil,
     _scrollOffset = 0,
     _capture = nil,
     _pressVisual = nil,
@@ -470,9 +472,30 @@ function OptionsScreenState:_view()
         label = (labels ~= nil and labels.quit ~= nil and labels.quit.text) or "QUIT",
         sourceLabel = quitSource,
       },
+      returnToTitle = {
+        label = "RETURN TO TITLE",
+      },
     },
+    titleReturnPrompt = self:_titleReturnPromptView(),
     error = self._error,
     pressVisual = self:_pressSnapshot(),
+  }
+end
+
+-- The open return decision as a status snapshot: the draft stage comes
+-- first only for a dirty draft, then the save decision. Nil when no
+-- decision is pending.
+---@return { stage: string, dirty: boolean, actions: string[] }?
+function OptionsScreenState:_titleReturnPromptView()
+  local pending = self._titleReturn
+  if pending == nil then
+    return nil
+  end
+  return {
+    stage = pending.stage,
+    dirty = self:_draftDirty(),
+    actions = pending.stage == "draft" and { "discard_draft", "cancel" }
+      or { "save_and_return", "return_without_saving", "cancel" },
   }
 end
 
@@ -833,9 +856,90 @@ end
 
 ---@param direction string
 function OptionsScreenState:_moveFocus(direction)
+  local prompt = self:_titleReturnPromptView()
+  if prompt ~= nil then
+    local actions = prompt.actions
+    local index = 1
+    for position, id in ipairs(actions) do
+      if id == self._focusId then
+        index = position
+        break
+      end
+    end
+    if direction == "down" or direction == "right" then
+      index = index >= #actions and 1 or index + 1
+    elseif direction == "up" or direction == "left" then
+      index = index <= 1 and #actions or index - 1
+    end
+    self._focusId = actions[index]
+    self._effect(SELECT_SOUND)
+    return
+  end
   self._focusId = OptionsInterface.focusNext(self._focusId, direction)
   self:_ensureVisible()
   self._effect(SELECT_SOUND)
+end
+
+-- Opens the return decision: a dirty draft is resolved first through an
+-- explicit discard-or-cancel choice, then the save decision. Opening
+-- changes nothing durable and never applies the draft.
+function OptionsScreenState:_openTitleReturn()
+  if self._titleReturn ~= nil then
+    return
+  end
+  local dirty = self:_draftDirty()
+  self._titleReturn = { stage = dirty and "draft" or "save", discardDraft = false }
+  self._focusId = dirty and "discard_draft" or "save_and_return"
+  self._effect(SELECT_SOUND)
+end
+
+-- Leaves the return decision exactly as it was found: the draft (dirty
+-- or not), its previews, and the open screen all stay.
+function OptionsScreenState:_cancelTitleReturn()
+  self._titleReturn = nil
+  self._focusId = "return_to_title"
+end
+
+-- Completes the return with the typed result: the draft is discarded
+-- (never applied on this path), committed device/channel state returns
+-- to the baseline, and the host owns the save-or-discard route after
+-- the modal closes.
+---@param save boolean whether the host saves before leaving
+function OptionsScreenState:_completeTitleReturn(save)
+  self._capture = nil
+  self._pressVisual = nil
+  self._pendingFooterAction = nil
+  self._titleReturn = nil
+  self._device.restore()
+  self._applyChannelMode(self._baselineChannel)
+  self._effect(CANCEL_SOUND)
+  self._phase = "closed"
+  self._result = { kind = "return_to_title", save = save }
+  if self._previewOpen and self._previewPrinter ~= nil then
+    self._previewPrinter:close()
+    self._previewOpen = false
+  end
+end
+
+-- One prompt activation by semantic id.
+---@param id string
+function OptionsScreenState:_activateTitleReturn(id)
+  local pending = self._titleReturn
+  if pending == nil then
+    return
+  end
+  if id == "cancel" then
+    self:_cancelTitleReturn()
+  elseif id == "discard_draft" and pending.stage == "draft" then
+    pending.discardDraft = true
+    pending.stage = "save"
+    self._focusId = "save_and_return"
+    self._effect(SELECT_SOUND)
+  elseif id == "save_and_return" and pending.stage == "save" then
+    self:_completeTitleReturn(true)
+  elseif id == "return_without_saving" and pending.stage == "save" then
+    self:_completeTitleReturn(false)
+  end
 end
 
 -- The fixed confirmation order: prepare the reversible six-field
@@ -979,20 +1083,32 @@ function OptionsScreenState:_applyEvent(event)
     return
   end
   if kind == "confirm" then
-    if self._focusId == "confirm" then
+    if self._titleReturn ~= nil then
+      self:_activateTitleReturn(self._focusId)
+    elseif self._focusId == "confirm" then
       self:_armFooter("confirm")
     elseif self._focusId == "quit" then
       self:_armFooter("quit")
+    elseif self._focusId == "return_to_title" then
+      self:_openTitleReturn()
     end
     return
   end
   if kind == "cancel" or kind == "menu" or kind == "dismiss" then
-    self:_quit()
+    if self._titleReturn ~= nil then
+      self:_cancelTitleReturn()
+    else
+      self:_quit()
+    end
     return
   end
   if kind == "activate" then
     local id = assert(event.id, "activate events carry an id")
-    if id == "confirm" or id == "quit" then
+    if id == "return_to_title" then
+      self:_openTitleReturn()
+    elseif self._titleReturn ~= nil then
+      self:_activateTitleReturn(id)
+    elseif id == "confirm" or id == "quit" then
       self:_armFooter(id)
     end
     return
@@ -1053,7 +1169,7 @@ end
 -- presented art no visual arms and activation stays instant.
 ---@param hit table<string, unknown> resolved footer hit
 function OptionsScreenState:_beginFooterVisual(hit)
-  if hit.target ~= "confirm" and hit.target ~= "quit" then
+  if hit.target ~= "confirm" and hit.target ~= "quit" and hit.target ~= "return_to_title" then
     return
   end
   if self:_animationSection() == nil then
@@ -1107,7 +1223,10 @@ function OptionsScreenState:_pointerEvent(kind, event)
     -- preview, while blank-list drags and outside dismissals stay
     -- focus-neutral. The list never reflows while the press is held.
     assert(
-      OptionsInterface.isRow(hit.target) or hit.target == "confirm" or hit.target == "quit",
+      OptionsInterface.isRow(hit.target)
+        or hit.target == "confirm"
+        or hit.target == "quit"
+        or hit.target == "return_to_title",
       "pointer focus needs a known row or footer action"
     )
     self._focusId = hit.target
@@ -1121,7 +1240,7 @@ function OptionsScreenState:_pointerEvent(kind, event)
       self:_applyEvent({ type = "slider-set", row = hit.target, index = hit.index })
     elseif hit.control == "left" or hit.control == "right" then
       self:_beginArrowVisual(hit)
-    elseif hit.target == "confirm" or hit.target == "quit" then
+    elseif hit.target == "confirm" or hit.target == "quit" or hit.target == "return_to_title" then
       self:_beginFooterVisual(hit)
     end
     return
@@ -1202,7 +1321,10 @@ function OptionsScreenState:_pointerEvent(kind, event)
     end
     return
   end
-  if hit.target == "confirm" or hit.target == "quit" then
+  if hit.target == "return_to_title" then
+    self._pressVisual = nil
+    self:_applyEvent({ type = "activate", id = "return_to_title" })
+  elseif hit.target == "confirm" or hit.target == "quit" then
     if self:_animationSection() ~= nil then
       self:_armFooter(hit.target)
     else

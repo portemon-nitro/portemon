@@ -2385,4 +2385,51 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   Assert.equal(applied(), 1, "the pressed footer applies its transaction exactly once")
 end
 
+function T.tests.return_to_title_is_distinct_from_quit_and_needs_an_explicit_save_decision()
+  local opened = openMenu()
+  local state = opened.state
+  local status = state:status()
+  Assert.notNil(status.footer.returnToTitle, "the footer carries Return to Title beside Confirm and Quit")
+  Assert.equal(status.footer.returnToTitle.label, "RETURN TO TITLE", "the authored footer label is published")
+  state:updateFixed({ { type = "activate", id = "return_to_title" } })
+  Assert.isNil(state:takeResult(), "choosing Return to Title alone decides nothing")
+  Assert.isTrue(state:status().open, "the screen stays open at the decision prompt")
+  Assert.notNil(state:status().titleReturnPrompt, "the save decision is prompted in the screen status")
+  state:updateFixed({ { type = "activate", id = "cancel" } })
+  Assert.isNil(state:takeResult(), "cancelling the return emits no result")
+  Assert.isTrue(state:status().open, "cancelling keeps the player in options")
+  state:updateFixed({ { type = "activate", id = "return_to_title" } })
+  state:updateFixed({ { type = "activate", id = "return_without_saving" } })
+  Assert.deepEqual(
+    state:takeResult(),
+    { kind = "return_to_title", save = false },
+    "discarding emits the typed return result exactly once"
+  )
+  Assert.isNil(state:takeResult(), "the return result never repeats")
+  Assert.equal(opened.applied(), 0, "returning without saving applies no draft")
+  Assert.equal(opened.port:read(), 80, "returning without saving commits no device record")
+end
+
+function T.tests.return_to_title_resolves_a_dirty_draft_before_the_save_decision()
+  local opened = openMenu()
+  local state = opened.state
+  state:updateFixed({ { type = "direct-select", row = "soundMode", index = 2 } })
+  Assert.isTrue(state:status().dirty, "the edited draft is dirty")
+  state:updateFixed({ { type = "activate", id = "return_to_title" } })
+  Assert.notNil(state:status().titleReturnPrompt, "a dirty draft is resolved before any exit")
+  state:updateFixed({ { type = "activate", id = "cancel" } })
+  Assert.isNil(state:takeResult(), "cancelling the draft decision emits nothing")
+  Assert.isTrue(state:status().dirty, "cancelling keeps the draft exactly as edited")
+  state:updateFixed({ { type = "activate", id = "return_to_title" } })
+  state:updateFixed({ { type = "activate", id = "discard_draft" } })
+  Assert.isNil(state:takeResult(), "discarding the draft still needs the save decision")
+  state:updateFixed({ { type = "activate", id = "save_and_return" } })
+  Assert.deepEqual(
+    state:takeResult(),
+    { kind = "return_to_title", save = true },
+    "Save and return emits the typed result after the draft decision"
+  )
+  Assert.equal(opened.applied(), 0, "discarding the draft applies nothing on the way out")
+end
+
 return T

@@ -28,7 +28,7 @@ local function harness()
   }
   function services.pcTerminal:count(kind)
     calls[#calls + 1] = { "count", kind }
-    return ({ mailbox = 4, photos = 2, seals = 0 })[kind]
+    return ({ mailbox = 4, photos = 2, seals = 0, pokewalker = 1 })[kind]
   end
   function services.pcTerminal:openCapsules()
     calls[#calls + 1] = { "capsules" }
@@ -87,6 +87,23 @@ function T.tests.count_and_status_nodes_write_the_source_results()
     { "photoFull" },
     { "photoFull" },
   })
+end
+
+function T.tests.walker_count_and_open_use_the_existing_typed_pc_operations()
+  local h = harness()
+  Assert.equal(
+    Runtime.executeNode({ op = "pc_count", kind = "pokewalker", result = { id = "walker" } }, h.run),
+    "continue"
+  )
+  Assert.equal(h.writes.walker, 1, "the walker availability count writes its result like every PC count")
+  Assert.equal(
+    Runtime.executeNode({ op = "pc_open", app = "pokewalker" }, h.run),
+    Runtime.OUTCOME_BLOCK
+  )
+  Assert.deepEqual(h.tasks[#h.tasks], {
+    type = "pc_application",
+    spec = { kind = "application", app = "pokewalker" },
+  }, "the walker opens as a modeless PC application through the existing task")
 end
 
 function T.tests.open_and_terminal_wait_use_the_registered_blocking_task()

@@ -422,4 +422,51 @@ function T.close_releases_every_borrow_once_and_nothing_prepares_afterwards()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "refused preparation after close borrows nothing")
 end
 
+function T.screen_dispose_releases_only_a_provider_it_owns()
+  local Screen = require("game.hgss.src.pokewalker.PokewalkerScreen")
+  local session = {
+    view = function()
+      return {
+        mode = "live",
+        eligible = false,
+        active = nil,
+        lifetimeSteps = 0,
+        lifetimeWatts = 0,
+        revision = 0,
+        sourceStatus = "unavailable",
+        courses = {},
+        unlockedCourses = {},
+        boxRevision = 0,
+        partyRevision = 0,
+        boxes = {},
+      }
+    end,
+  }
+  local function countingProvider()
+    local provider = { releases = 0 }
+    function provider:prepareKeys()
+      return true
+    end
+    function provider:release()
+      self.releases = self.releases + 1
+    end
+    return provider
+  end
+
+  -- Live preparation borrows the field's shared icon provider through
+  -- the preparation resources; closing the child must never release it.
+  local borrowed = countingProvider()
+  local liveScreen = Screen.new({ session = session })
+  liveScreen:preparePresentation({ monIconProvider = borrowed })
+  liveScreen:dispose()
+  Assert.equal(borrowed.releases, 0, "a borrowed field icon provider survives companion close")
+
+  -- A provider composed for one screen is released exactly once by it.
+  local owned = countingProvider()
+  local ownedScreen = Screen.new({ session = session, iconProvider = owned })
+  ownedScreen:dispose()
+  ownedScreen:dispose()
+  Assert.equal(owned.releases, 1, "a screen-owned icon provider is released exactly once")
+end
+
 return { tests = T }

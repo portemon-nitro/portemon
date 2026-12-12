@@ -912,8 +912,8 @@ function OptionsRenderer:_drawLegacyNote(view)
 end
 
 -- Paints the fixed footer: one source action frame per button with the
--- Confirm/Quit glyphs centered in their own label windows. One palette
--- pass per label; the two windows never share an x anchor.
+-- authored glyphs centered in their own label windows. One palette
+-- pass per label; the windows never share an x anchor.
 ---@param graphics love.graphics
 ---@param chrome ImageAssetPoolLease
 ---@param quadFor fun(frame: OptionsWidgets.SequenceFrame): love.Quad prepared viewport per immutable compiled frame
@@ -926,6 +926,7 @@ function OptionsRenderer:_drawFooter(graphics, chrome, quadFor, section, content
   local focusId = view.focusId
   local footerView = view.footer or {}
   local buttons = {
+    { id = "return_to_title", geometry = footer.returnToTitle, shown = footerView.returnToTitle },
     { id = "confirm", geometry = footer.confirm, shown = footerView.confirm },
     { id = "quit", geometry = footer.quit, shown = footerView.quit },
   }
@@ -959,7 +960,7 @@ function OptionsRenderer:_drawFooter(graphics, chrome, quadFor, section, content
     else
       local fallback = shown.label
       if fallback == nil then
-        fallback = button.id == "confirm" and "CONFIRM" or "QUIT"
+        fallback = button.id == "confirm" and "CONFIRM" or button.id == "quit" and "QUIT" or "RETURN TO TITLE"
       end
       self:_drawPlainLabel(fallback, box, window, centerX, "normal")
     end

@@ -68,6 +68,14 @@ local function integerMs(value)
 end
 
 ---@class NativeWalker
+---@field status fun(self: NativeWalker): string
+---@field requestPermission fun(self: NativeWalker): string
+---@field beginQuery fun(self: NativeWalker, requestId: string|number, startMs: number, endMs: number): boolean
+---@field pollQuery fun(self: NativeWalker): table<string, unknown>?
+---@field takeWalkerLaunch fun(self: NativeWalker): table<string, unknown>?
+---@field canPinWalkerShortcut fun(self: NativeWalker): boolean
+---@field requestPinWalkerShortcut fun(self: NativeWalker): WalkerPinResult
+---@field setWalkerShortcutEnabled fun(self: NativeWalker, enabled: boolean): boolean
 
 ---@return NativeWalker
 function NativeWalker.new()

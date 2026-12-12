@@ -1653,6 +1653,7 @@ function FieldPresentationResources:pcApplicationResources(runtime)
     mailViewGeometry = MailViewInterface.TEXT,
     cacheFs = runtime.cacheFs,
     versionId = runtime.versionId,
+    imagePool = self._imagePool,
     messageProvider = runtime.messageProvider,
     icons = assert(self.monIconProvider, "PC applications borrow the shared mon icon provider"),
     itemIcons = assert(self.itemIconProvider, "Storage borrows the shared item icon provider"),

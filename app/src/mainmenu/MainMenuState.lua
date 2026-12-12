@@ -54,11 +54,17 @@ local function errorSummary(value)
   return tostring(value)
 end
 
-local function globalActions()
-  return {
-    { id = NEW_GAME_ID, kind = "new_game" },
-    { id = GAME_SELECTION_ID, kind = "game_selection" },
-  }
+local POKEWALKER_ID = "pokewalker"
+
+---@param pokewalkerAvailable boolean?
+---@return table[]
+local function globalActions(pokewalkerAvailable)
+  local actions = { { id = NEW_GAME_ID, kind = "new_game" } }
+  if pokewalkerAvailable == true then
+    actions[#actions + 1] = { id = POKEWALKER_ID, kind = "pokewalker" }
+  end
+  actions[#actions + 1] = { id = GAME_SELECTION_ID, kind = "game_selection" }
+  return actions
 end
 
 -- The real badge count for the save card, read from the durable
@@ -239,7 +245,7 @@ function MainMenuState.new(options)
     width = width,
     height = height,
     renderer = options.renderer,
-    globalActions = globalActions(),
+    globalActions = globalActions(options.pokewalkerAvailable == true),
     saves = {},
     catalogError = nil,
     scrollOffset = 0,
@@ -451,7 +457,7 @@ function MainMenuState:_activate()
     end
     return
   end
-  local accepted = intent.kind == "new_game" or intent.kind == "game_selection"
+  local accepted = intent.kind == "new_game" or intent.kind == "game_selection" or intent.kind == "pokewalker"
   if intent.kind == "continue" or intent.kind == "edit" or intent.kind == "delete" then
     for _, save in ipairs(self.saves) do
       if save.saveId == intent.saveId then
@@ -467,6 +473,8 @@ function MainMenuState:_activate()
   end
   if intent.kind == "new_game" then
     self:_emit({ kind = "new_game" })
+  elseif intent.kind == "pokewalker" then
+    self:_emit({ kind = "pokewalker" })
   elseif intent.kind == "game_selection" then
     self:_emit({ kind = "game_selection" })
   elseif intent.kind == "continue" then

@@ -804,8 +804,8 @@ function FieldScripts.new(opts)
     screen = opts.screen,
     travel = opts.travel,
   })
-  local function resolveText(message)
-    return dialogueHost:resolveMessage(message, {}, {})
+  local function resolveText(message, textArgs)
+    return dialogueHost:resolveMessage(message, {}, textArgs or {})
   end
   local function substitutionResolvers(template, textArgs)
     return dialogueHost:substitutionResolvers(template, {}, textArgs)

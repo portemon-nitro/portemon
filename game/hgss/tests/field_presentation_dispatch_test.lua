@@ -2583,6 +2583,9 @@ local function hostForTransitionChild(child)
     createHallOfFame = function()
       error("Hall of Fame is unused", 0)
     end,
+    createPokewalker = function()
+      error("companion is unused", 0)
+    end,
   })
 end
 

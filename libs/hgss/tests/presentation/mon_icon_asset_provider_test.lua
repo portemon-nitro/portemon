@@ -11,6 +11,7 @@ local Errors = require("libs.errors.src.Errors")
 local FakeCache = require("tests.support.FakeCache")
 local MonCache = require("libs.assets.src.MonCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {}
@@ -629,6 +630,42 @@ function T.visited_pages_stay_bounded_by_current_demand_across_close_open_cycles
   Assert.equal(trimmed, 2, "the final trim reclaims the two live pages")
   Assert.equal(liveZero.releaseCount, 1, "every page image frees exactly once")
   Assert.equal(liveOne.releaseCount, 1, "every page image frees exactly once")
+end
+
+function T.decoded_frames_read_page_regions_without_lease_demand()
+  local width, height = DEFAULT_PAGE_WIDTH, DEFAULT_PAGE_HEIGHT
+  local pixels = {}
+  for index = 1, width * height do
+    pixels[#pixels + 1] = string.char(0, 0, 0, 0)
+  end
+  local function setPixel(x, y, r, g, b, a)
+    pixels[y * width + x + 1] = string.char(r, g, b, a)
+  end
+  setPixel(0, 0, 255, 0, 0, 255)
+  setPixel(1, 0, 0, 255, 0, 255)
+  setPixel(32, 0, 0, 0, 255, 255)
+  local pageBytes = RasterImageFormat.encode(width, height, table.concat(pixels))
+  local pool = iconPool()
+  local provider = MonIconAssetProvider.new(seed(nil, pageBytes), { imagePool = pool, graphics = stubGraphics() })
+  local decoded = assert(provider:decodedFrames("CHIKORITA/f0"), "the compiled page decodes to CPU frames")
+  Assert.equal(#decoded.frames, 2, "every manifest frame decodes")
+  Assert.equal(decoded.frames[1].width, 32)
+  Assert.equal(decoded.frames[1].height, 32)
+  Assert.equal(#decoded.frames[1].pixels, 32 * 32 * 4, "frame one carries dense RGBA")
+  Assert.equal(string.byte(decoded.frames[1].pixels, 1, 4), 255, "frame one's first pixel is the page origin")
+  Assert.equal(string.byte(decoded.frames[1].pixels, 5), 0)
+  Assert.equal(string.byte(decoded.frames[1].pixels, 6), 255, "frame one's second pixel keeps its channel")
+  Assert.equal(
+    string.byte(decoded.frames[2].pixels, 1),
+    0,
+    "frame two starts at its own page offset"
+  )
+  Assert.equal(string.byte(decoded.frames[2].pixels, 3), 255, "frame two's first pixel keeps its channel")
+  provider:release()
+
+  local missing = MonIconAssetProvider.new(seed(), { imagePool = iconPool(), graphics = stubGraphics() })
+  Assert.isNil(missing:decodedFrames("CHIKORITA/f0"), "an undecodable page answers nil, never invented pixels")
+  missing:release()
 end
 
 return { tests = T }

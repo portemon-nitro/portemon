@@ -203,8 +203,24 @@ local function buildFocusGraph(globalActions, saves, rememberedSaveId, remembere
   local newGameIndex = assert(indexOf(globalActions, "new-game"), "the Main Menu needs its New Game action")
   local firstGlobal = globalNode(newGameIndex)
   local returnIndex = indexOf(globalActions, "game-selection")
-  if returnIndex ~= nil then
-    local returnNode = globalNode(returnIndex)
+  local returnNode = returnIndex ~= nil and globalNode(returnIndex) or nil
+  local walkerIndex = indexOf(globalActions, "pokewalker")
+  if walkerIndex ~= nil then
+    -- The companion entry sits between game selection and New Game in
+    -- both the layout and the focus chain, so left/right walks the
+    -- footer in visual order while New Game keeps its save routes.
+    local walkerNode = globalNode(walkerIndex)
+    graph[firstGlobal].left = { walkerNode }
+    graph[walkerNode] = {
+      up = {},
+      down = {},
+      left = returnNode ~= nil and { returnNode } or {},
+      right = { firstGlobal },
+    }
+    if returnNode ~= nil then
+      graph[returnNode].right = { walkerNode }
+    end
+  elseif returnNode ~= nil then
     graph[firstGlobal].left = { returnNode }
     graph[returnNode].right = { firstGlobal }
   end
@@ -214,6 +230,11 @@ local function buildFocusGraph(globalActions, saves, rememberedSaveId, remembere
   end
   graph[firstGlobal].up = { bodyNode(count) }
   graph[firstGlobal].down = { bodyNode(1) }
+  if walkerIndex ~= nil then
+    local walkerNode = globalNode(walkerIndex)
+    graph[walkerNode].up = { bodyNode(count) }
+    graph[walkerNode].down = { bodyNode(1) }
+  end
   local rememberedIndex = rememberedSaveId and indexOf(saves, rememberedSaveId) or nil
   if rememberedIndex ~= nil then
     local remembered = assert(saves[rememberedIndex])
@@ -375,7 +396,10 @@ function MainMenuController:activate()
   end
   if self.focus.region == "global" then
     local action = assert(self:focusedItem(), "global focus names a known action")
-    assert(action.kind == "new_game" or action.kind == "game_selection", "unknown Main Menu global action")
+    assert(
+      action.kind == "new_game" or action.kind == "game_selection" or action.kind == "pokewalker",
+      "unknown Main Menu global action"
+    )
     return { kind = action.kind }
   end
   if self.focus.lane == "overflow" then

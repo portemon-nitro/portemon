@@ -46,6 +46,9 @@ function T.tests.terminal_effects_use_manifest_roles_and_release_once()
         return 3
       end,
     },
+    walkerAvailable = function()
+      return false
+    end,
     sourcePolicy = sourcePolicy(),
     resolveTerminalProp = function(propRef)
       Assert.equal(propRef, "pc_terminal", "the typed source prop reference is preserved")
@@ -87,6 +90,9 @@ function T.tests.counts_and_capsule_defer_read_canonical_owners_without_mutation
         return 6
       end,
     },
+    walkerAvailable = function()
+      return false
+    end,
     sourcePolicy = sourcePolicy(),
     resolveTerminalProp = function()
       error("counting does not resolve a prop")
@@ -141,6 +147,9 @@ function T.tests.photo_album_full_answers_only_at_capacity()
       end,
     },
     photoAlbum = album,
+    walkerAvailable = function()
+      return false
+    end,
     sourcePolicy = sourcePolicy(),
     resolveTerminalProp = function()
       error("the full query does not resolve a prop")
@@ -149,6 +158,40 @@ function T.tests.photo_album_full_answers_only_at_capacity()
   Assert.isFalse(terminal:photoAlbumFull(), "thirty-five seeded photos do not fill the album")
   assert(album:prepareChanges(album:revision(), { { slot = 35, value = seededPhoto(35) } })).publish()
   Assert.isTrue(terminal:photoAlbumFull(), "thirty-six seeded photos fill the album")
+end
+
+function T.tests.walker_count_reads_the_live_availability_callback()
+  local available = true
+  local terminal = PcTerminal.new({
+    mailbox = {
+      usedCount = function()
+        return 0
+      end,
+    },
+    hallOfFame = {
+      isAvailable = function()
+        return false
+      end,
+      total = function()
+        return 0
+      end,
+    },
+    photoAlbum = {
+      usedCount = function()
+        return 0
+      end,
+    },
+    walkerAvailable = function()
+      return available
+    end,
+    sourcePolicy = sourcePolicy(),
+    resolveTerminalProp = function()
+      error("counting does not resolve a prop")
+    end,
+  })
+  Assert.equal(terminal:count("pokewalker"), 1, "an eligible live save offers the walker at the root")
+  available = false
+  Assert.equal(terminal:count("pokewalker"), 0, "an ineligible live save hides the walker count")
 end
 
 return T

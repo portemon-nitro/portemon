@@ -291,7 +291,44 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
       releaseOwned(port, previewPrinter)
       error(buildErr, 0)
     end
-    return screen
+    -- The return-to-title result crosses the application host as an
+    -- ordinary close; this coordinator records the explicit decision
+    -- on the runtime, whose stepper publishes it (save or discard)
+    -- only after this modal has closed. Every other result and every
+    -- other screen surface forwards untouched.
+    local inner = assert(screen, "the options screen builds before wrapping")
+    local wrapped = {}
+    wrapped.wrapInner = inner
+    function wrapped:updateFixed(events)
+      return inner:updateFixed(events)
+    end
+    function wrapped:status()
+      return inner:status()
+    end
+    function wrapped:takeResult()
+      local result = inner:takeResult()
+      if result ~= nil and result.kind == "return_to_title" then
+        assert(type(runtime._requestTitleReturn) == "function", "the runtime owns the title-return route")
+        runtime:_requestTitleReturn({ save = result.save == true })
+        return { kind = "close" }
+      end
+      return result
+    end
+    function wrapped:dispose()
+      return inner:dispose()
+    end
+    function wrapped:cancelPointerCapture()
+      if type(inner.cancelPointerCapture) == "function" then
+        return inner:cancelPointerCapture()
+      end
+    end
+    function wrapped:acceptsText()
+      if type(inner.acceptsText) == "function" then
+        return inner:acceptsText()
+      end
+      return false
+    end
+    return wrapped
   end
   local function pokedexFactory()
     -- The pokedex factory delegates immediately to the leaf composition:

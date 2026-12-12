@@ -7,6 +7,7 @@ local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local MainMenuRenderer = require("app.src.mainmenu.MainMenuRenderer")
 local MainMenuState = require("app.src.mainmenu.MainMenuState")
+local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 
 ---@class MainMenuCompositionOptions
 ---@field versionId string
@@ -15,6 +16,7 @@ local MainMenuState = require("app.src.mainmenu.MainMenuState")
 ---@field onResult fun(result: table<string, unknown>)
 ---@field width number?
 ---@field height number?
+---@field pokewalkerAvailable boolean? caller-owned source reachability for the companion entry
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed App-owned cue callback
 
 local MainMenuComposition = {}
@@ -30,6 +32,34 @@ function MainMenuComposition.new(options)
 
   local displayContext = DisplayContext.new({})
   local saveStore = GameSaveStore.new(SaveFs.global())
+  -- The companion entry is shown only against a real catalog: a caller
+  -- source signal admits story-eligible saves, and a recoverable away
+  -- companion admits the entry even when the source cannot depart.
+  local pokewalkerAvailable = false
+  do
+    local ok, entries = pcall(function()
+      return saveStore:listMetadata()
+    end)
+    if ok and type(entries) == "table" then
+      for _, entry in ipairs(entries) do
+        if entry.error == nil and type(entry.saveId) == "string" then
+          local loadOk, record = pcall(function()
+            return saveStore:load(entry.saveId)
+          end)
+          if loadOk and type(record) == "table" then
+            -- A malformed walker bucket degrades this save's companion
+            -- entry; it must never fault menu construction.
+            local restoreOk, bucket = pcall(PokewalkerState.restore, record.pokewalker)
+            local hasActive = restoreOk and type(bucket) == "table" and bucket:active() ~= nil or false
+            if hasActive or (options.pokewalkerAvailable == true and PokewalkerState.storyEligible(record)) then
+              pokewalkerAvailable = true
+              break
+            end
+          end
+        end
+      end
+    end
+  end
   -- The menu stages its own standalone GPU image owner over the shared CPU
   -- runtime: the menu lifetime never overlaps field ownership, so no GPU pool
   -- is shared or handed off, while the decoded residency stays selected-owned.
@@ -62,6 +92,7 @@ function MainMenuComposition.new(options)
     height = options.height,
     renderer = renderer,
     onResult = options.onResult,
+    pokewalkerAvailable = pokewalkerAvailable,
     audio = options.audio,
     displayContext = displayContext,
   })

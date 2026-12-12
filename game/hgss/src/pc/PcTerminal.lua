@@ -4,6 +4,7 @@
 ---@field _mailbox table<string, unknown>
 ---@field _photoAlbum table<string, unknown>
 ---@field _hallOfFame table<string, unknown> the saved Hall of Fame history this terminal queries
+---@field _walkerAvailable fun(): boolean current-owner companion eligibility query
 ---@field _sourcePolicy table<string, unknown>
 ---@field _resolveTerminalProp fun(propRef: string): table<string, unknown>
 ---@field _activeProp table<string, unknown>?
@@ -20,7 +21,15 @@ local function validatePolicy(policy)
   end
 end
 
----@param options { mailbox: table<string, unknown>, photoAlbum: table<string, unknown>, hallOfFame: table<string, unknown>, sourcePolicy: table<string, unknown>, resolveTerminalProp: fun(propRef: string): table<string, unknown> }
+---@class PcTerminalOptions
+---@field mailbox table<string, unknown>
+---@field photoAlbum table<string, unknown>
+---@field hallOfFame table<string, unknown>
+---@field walkerAvailable fun(): boolean
+---@field sourcePolicy table<string, unknown>
+---@field resolveTerminalProp fun(propRef: string): table<string, unknown>
+
+---@param options PcTerminalOptions
 ---@return PcTerminal
 function PcTerminal.new(options)
   assert(type(options) == "table", "PC terminal requires its source owners")
@@ -36,12 +45,14 @@ function PcTerminal.new(options)
     type(options.hallOfFame) == "table" and type(options.hallOfFame.isAvailable) == "function",
     "PC terminal borrows the saved Hall of Fame history"
   )
+  assert(type(options.walkerAvailable) == "function", "PC terminal borrows the current owner's companion eligibility")
   validatePolicy(options.sourcePolicy)
   assert(type(options.resolveTerminalProp) == "function", "PC terminal needs canonical prop resolution")
   return setmetatable({
     _mailbox = options.mailbox,
     _photoAlbum = options.photoAlbum,
     _hallOfFame = options.hallOfFame,
+    _walkerAvailable = options.walkerAvailable,
     _sourcePolicy = options.sourcePolicy,
     _resolveTerminalProp = options.resolveTerminalProp,
     _activeProp = nil,
@@ -49,7 +60,7 @@ function PcTerminal.new(options)
   }, PcTerminal)
 end
 
----@param kind "mailbox"|"photos"|"seals"
+---@param kind "mailbox"|"photos"|"seals"|"pokewalker"
 ---@return integer
 function PcTerminal:count(kind)
   if kind == "mailbox" then
@@ -58,6 +69,8 @@ function PcTerminal:count(kind)
     return self._photoAlbum:usedCount()
   elseif kind == "seals" then
     return 0
+  elseif kind == "pokewalker" then
+    return self._walkerAvailable() == true and 1 or 0
   end
   error("unsupported PC count kind: " .. tostring(kind), 0)
 end

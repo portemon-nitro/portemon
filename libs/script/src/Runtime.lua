@@ -2481,6 +2481,7 @@ local function handleChoose(node, run)
     cancelValue = cancelValue,
     initialCursor = node.initialCursor,
     result = node.result,
+    textArgs = run.instance.textArgs or {},
   })
   assert(type(request) == "table" and type(request.items) == "table", "script menu host returned an invalid request")
   return blockOnTask(run, "menu", { menu = request }, request.result)

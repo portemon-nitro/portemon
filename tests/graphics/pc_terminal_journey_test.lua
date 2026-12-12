@@ -307,6 +307,9 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
     createHallOfFame = function()
       error("Hall of Fame is unused", 0)
     end,
+    createPokewalker = function()
+      error("companion is unused", 0)
+    end,
   })
   local handle = host:open({ app = "storage", mode = 1 })
   local preparation = setmetatable({

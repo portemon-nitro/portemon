@@ -15,6 +15,16 @@ local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local MonCache = require("libs.assets.src.MonCache")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+
+---@class MonIconDecodedFrame
+---@field width integer
+---@field height integer
+---@field durationTicks integer
+---@field pixels string row-major RGBA8 bytes for the frame region
+
+---@class MonIconDecodedSource
+---@field frames MonIconDecodedFrame[]
 
 ---@class MonIconSamplingHandle
 ---@field image table<string, unknown> adopted page image behind the selector
@@ -424,6 +434,58 @@ function MonIconAssetProvider:isPrepared(iconKey)
   assert(not self._released, "the icon provider is released")
   local entry = entryFor(self._manifest, iconKey)
   return self._handles[entry.pageId] ~= nil
+end
+
+-- Decoded CPU frames for one icon selector, read from the compiled page
+-- bytes through the canonical raster framing: no GPU image is realized and
+-- no lease is enrolled, so preparation owners that convert art on the CPU
+-- (the companion monochrome conversion) can consume the effective icon
+-- without readback. A missing or malformed page answers nil; an unknown
+-- selector is a loud error exactly like the other getters.
+---@param iconKey string
+---@return MonIconDecodedSource? decoded frames, or nil when the page is unavailable
+function MonIconAssetProvider:decodedFrames(iconKey)
+  assert(not self._released, "the icon provider is released")
+  local entry = entryFor(self._manifest, iconKey)
+  local bytes = self._cacheFs:read(MonCache.iconPagePath(entry.pageId))
+  if type(bytes) ~= "string" then
+    return nil
+  end
+  local ok, raster = pcall(RasterImageFormat.view, bytes)
+  if not ok or type(raster) ~= "table" then
+    return nil
+  end
+  local function spanBytes(span)
+    if type(span) == "string" then
+      return span
+    end
+    return string.sub(assert(span:toString()), 1)
+  end
+  local indexBytes = spanBytes(raster.indexData)
+  local paletteBytes = raster.paletteData ~= nil and spanBytes(raster.paletteData) or nil
+  local pageWidth = raster.width
+  local frames = {}
+  for frameIndex, frame in ipairs(entry.frames) do
+    local out = {}
+    for row = 0, frame.height - 1 do
+      for col = 0, frame.width - 1 do
+        local pixel = (frame.y + row) * pageWidth + (frame.x + col)
+        if raster.representation == "rgba8" then
+          out[#out + 1] = string.sub(indexBytes, pixel * 4 + 1, pixel * 4 + 4)
+        else
+          local slot = string.byte(indexBytes, pixel + 1)
+          out[#out + 1] = string.sub(assert(paletteBytes), slot * 4 + 1, slot * 4 + 4)
+        end
+      end
+    end
+    frames[frameIndex] = {
+      width = frame.width,
+      height = frame.height,
+      durationTicks = type(frame.durationTicks) == "number" and frame.durationTicks or 8,
+      pixels = table.concat(out),
+    }
+  end
+  return { frames = frames }
 end
 
 -- Returns every adopted page lease exactly once; quads and sampling

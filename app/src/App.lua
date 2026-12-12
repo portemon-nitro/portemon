@@ -11,6 +11,7 @@ local DevicePreferences = require("app.src.DevicePreferences")
 local PerformanceOverlay = require("app.src.PerformanceOverlay")
 local HgssGame = require("game.hgss.src.HgssGame")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
+local MainMenuState = require("app.src.mainmenu.MainMenuState")
 local SaveEditorState = require("app.src.saveeditor.SaveEditorState")
 local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")
 local ModPackages = require("app.src.ModPackages")
@@ -29,6 +30,7 @@ local InputProfile = require("app.src.input.InputProfile")
 local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
 local StepSource = require("app.src.pokewalker.StepSource")
 local NativeWalker = require("app.src.pokewalker.NativeWalker")
+local PokewalkerMode = require("app.src.pokewalker.PokewalkerMode")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local Errors = require("libs.errors.src.Errors")
 local StartupTitleState = require("app.src.launcher.StartupTitleState")
@@ -90,6 +92,9 @@ local BOOT_MAX_DURATION = 5
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
 ---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
 ---@field stepSource StepSource?|nil process-owned installation step stream, retained across saves and versions
+---@field _nativeWalker NativeWalker?|nil process-owned native companion bridge, retained across saves and versions
+---@field _walkerMode PokewalkerMode?|nil the open standalone companion route, nil outside it
+---@field _pendingWalkerLaunch boolean? a cold shortcut intent awaiting a staged menu
 ---@field _performanceOverlay table<string, function>?|nil process-owned host frame overlay, one instance for the App lifetime
 ---@field _perfArmed boolean worker telemetry settled an identity under the full preset
 ---@field _perfNextAt number? next eligible full-preset worker sample host time, nil when a sample is due at once
@@ -666,6 +671,114 @@ local function selectedPairIndex()
   return pairIndex --[[@as integer]]
 end
 
+local WALKER_PREFERENCE_PATH = "preferences/pokewalker.lua"
+
+---@return string? the last companion-selected save identity
+local function walkerLastSelectedSaveId()
+  local ok, record = pcall(function()
+    return SaveFs.global():loadLua(WALKER_PREFERENCE_PATH)
+  end)
+  if ok and type(record) == "table" and type(record.saveId) == "string" and record.saveId ~= "" then
+    return record.saveId
+  end
+  return nil
+end
+
+---@param saveId string
+local function persistWalkerSelection(saveId)
+  pcall(function()
+    SaveFs.global():writeLua(WALKER_PREFERENCE_PATH, { saveId = saveId })
+  end)
+end
+
+---@return boolean whether the step source can depart (or is asking)
+local function walkerSourceReachable()
+  local source = App.stepSource
+  if source == nil then
+    return false
+  end
+  local ok, snapshot = pcall(function()
+    return source:snapshot()
+  end)
+  if not ok or type(snapshot) ~= "table" then
+    return false
+  end
+  return snapshot.status == "ready"
+    or snapshot.status == "pending"
+    or snapshot.status == "permission_required"
+    or snapshot.simulated == true
+end
+
+---@param versionId string
+---@param origin "title"|"shortcut"
+local function openWalkerMode(versionId, origin)
+  local runtime = assert(App._ensureAssetRuntime(App.epoch), "the companion route needs the selected CPU runtime")
+  local mode
+  mode = PokewalkerMode.new({
+    versionId = versionId,
+    cacheFs = runtime.cacheFs,
+    assetRuntime = runtime,
+    store = GameSaveStore.new(SaveFs.global()) --[[@as PokewalkerModeStore]],
+    stepSource = App.stepSource --[[@as PokewalkerStepSource?]],
+    nativeWalker = App._nativeWalker,
+    origin = origin,
+    audio = startupAudioBorrow(versionId, App.epoch),
+    lastSelectedSaveId = walkerLastSelectedSaveId(),
+    onSelection = persistWalkerSelection,
+    width = App.drawableWidth,
+    height = App.drawableHeight,
+    onResult = function(result)
+      if result.kind == "main_menu" then
+        if mode ~= nil and mode:selectedSaveId() ~= nil then
+          persistWalkerSelection(assert(mode:selectedSaveId()))
+        end
+        App._walkerMode = nil
+        App._restoreMenuWithProvisioner(versionId)
+      end
+    end,
+  })
+  App._walkerMode = mode
+  App.setState(mode)
+end
+App._openWalkerMode = openWalkerMode
+
+-- Routes one consumed native shortcut intent: a live field takes the
+-- bound launch (busy fields refuse inside the runtime), an open
+-- standalone route absorbs the repeat activation, and anything else
+-- holds the intent until the menu is staged, then opens the route
+-- directly without replaying the intro.
+function App._routeWalkerLaunch()
+  local game = App._padGame
+  local fieldState = game ~= nil and game.state or nil
+  local runtime = fieldState ~= nil and fieldState.runtime or nil
+  if runtime ~= nil and type(runtime.requestPokewalkerLaunch) == "function" then
+    runtime:requestPokewalkerLaunch()
+    return
+  end
+  if App._walkerMode ~= nil then
+    return
+  end
+  App._pendingWalkerLaunch = true
+end
+
+function App._pollWalkerLaunch()
+  local native = App._nativeWalker
+  if native ~= nil and type(native.takeWalkerLaunch) == "function" then
+    local ok, intent = pcall(function()
+      return native:takeWalkerLaunch()
+    end)
+    if ok and intent ~= nil then
+      App._routeWalkerLaunch()
+    end
+  end
+  if App._pendingWalkerLaunch == true and App._walkerMode == nil and App.selectedVersionId ~= nil then
+    if App.provisioner ~= nil and App.state ~= nil and getmetatable(App.state) == MainMenuState then
+      App._pendingWalkerLaunch = false
+      openWalkerMode(assert(App.selectedVersionId), "shortcut")
+    end
+  end
+end
+
 ---@param versionId string
 ---@return table<string, unknown> staged MainMenuState
 local function stageMenu(versionId)
@@ -677,9 +790,12 @@ local function stageMenu(versionId)
     assetRuntime = runtime,
     width = App.drawableWidth,
     height = App.drawableHeight,
+    pokewalkerAvailable = walkerSourceReachable(),
     audio = audio,
     onResult = function(result)
-      if result.kind == "new_game" then
+      if result.kind == "pokewalker" then
+        openWalkerMode(versionId, "title")
+      elseif result.kind == "new_game" then
         App._launchGameWithProvisioner(versionId, { kind = "new_game" })
       elseif result.kind == "continue" then
         App._launchGameWithProvisioner(versionId, { kind = "continue", saveId = result.saveId })
@@ -929,6 +1045,7 @@ function App._launchGameWithProvisioner(versionId, entry)
       end,
     },
     hapticFeedback = App._hapticFeedbackFn(),
+    stepSource = App.stepSource,
     onExit = function(result)
       if result and result.kind == "main_menu" then
         App._restoreMenuWithProvisioner(versionId)
@@ -1944,11 +2061,17 @@ function App.load(opts)
   end
   local desktopDev = App.opts.dev == true
     and (updateOsName() == "linux" or updateOsName() == "windows" or updateOsName() == "macos")
+  App._nativeWalker = NativeWalker.new()
   App.stepSource = StepSource.new({
     storage = SaveFs.global(),
-    nativeWalker = desktopDev and nil or NativeWalker.new(),
+    nativeWalker = desktopDev and nil or App._nativeWalker,
     simulated = desktopDev,
   })
+  -- The native shortcut route exists from first boot; registering it is
+  -- capability-gated by the bridge itself and never prompts.
+  pcall(function()
+    App._nativeWalker:setWalkerShortcutEnabled(true)
+  end)
   -- One process-owned frame overlay for the App lifetime: created beside
   -- the device port so the committed preset applies before the first boot
   -- paint. Reinitialization releases the prior instance first.
@@ -2755,6 +2878,7 @@ function App.update(dt)
   if App.stepSource ~= nil then
     App.stepSource:update()
   end
+  App._pollWalkerLaunch()
   App._pollIconRecovery()
   App._pollUpdater(dt)
   if App._importAttempt ~= nil then

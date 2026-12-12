@@ -8,7 +8,7 @@ local MenuProtocol = require("libs.assets.src.MenuProtocol")
 
 ---@class ScriptMenuHost
 ---@field _provider FieldMessageProvider
----@field _resolveText fun(message: unknown): table<string, unknown>|nil
+---@field _resolveText fun(message: unknown, textArgs: table<string, unknown>?): table<string, unknown>|nil
 ---@field _substitutionResolvers fun(template: table<string, unknown>, textArgs: table<string, unknown>): table<string, function>
 local ScriptMenuHost = {}
 ScriptMenuHost.__index = ScriptMenuHost
@@ -78,7 +78,11 @@ local function resolveMessage(self, source, messageId, textArgs)
   return formatted
 end
 
-local function resolveSemanticText(self, message)
+---@param self ScriptMenuHost
+---@param message unknown
+---@param textArgs unknown the instance's buffered text descriptors
+---@return table<string, unknown>
+local function resolveSemanticText(self, message, textArgs)
   if type(message) == "table" or (type(message) == "string" and message:match("^msg%.hgss%.%d+%.%d+$")) then
     local resolveText = self._resolveText
     if resolveText == nil then
@@ -90,8 +94,9 @@ local function resolveSemanticText(self, message)
         context
       )
     end
-    ---@cast resolveText fun(message: unknown): table<string, unknown>|nil
-    local text = resolveText(message)
+    ---@cast resolveText fun(message: unknown, textArgs: table<string, unknown>?): table<string, unknown>|nil
+    ---@cast textArgs table<string, unknown>?
+    local text = resolveText(message, textArgs)
     if type(text) ~= "table" or type(text.text) ~= "string" then
       local context = { message = message }
       ---@cast context Errors.Context
@@ -101,12 +106,13 @@ local function resolveSemanticText(self, message)
         context
       )
     end
+    ---@cast text table<string, unknown>
     return text
   end
   return { text = message }
 end
 
----@param opts table<string, unknown> { provider, substitutionResolvers, resolveText?: fun(message: unknown): table<string, unknown> }
+---@param opts table<string, unknown> { provider, substitutionResolvers, resolveText?: fun(message: unknown, textArgs: table<string, unknown>?): table<string, unknown> }
 ---@return ScriptMenuHost
 function ScriptMenuHost.new(opts)
   assert(type(opts) == "table" and opts.provider, "script menu host requires a message provider")
@@ -131,7 +137,7 @@ function ScriptMenuHost:choose(spec)
   assert(type(spec) == "table" and type(spec.items) == "table", "semantic menu specification is invalid")
   local items = {}
   for luaIndex, item in ipairs(spec.items) do
-    local text = resolveSemanticText(self, item.text)
+    local text = resolveSemanticText(self, item.text, spec.textArgs)
     assert(type(text) == "table", "semantic menu text resolver returned an invalid message")
     items[luaIndex] = {
       text = text,

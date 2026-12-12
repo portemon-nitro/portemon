@@ -232,7 +232,21 @@ function T.tests.footer_left_right_and_row_left_right_keep_their_existing_behavi
   local _, Interface = modules()
   Assert.equal(Interface.focusNext("confirm", "right"), "quit", "confirm reaches quit going right")
   Assert.equal(Interface.focusNext("quit", "left"), "confirm", "quit returns going left")
-  Assert.equal(Interface.focusNext("confirm", "left"), "confirm", "confirm clamps going left")
+  Assert.equal(
+    Interface.focusNext("confirm", "left"),
+    "return_to_title",
+    "confirm reaches the return action going left"
+  )
+  Assert.equal(
+    Interface.focusNext("return_to_title", "left"),
+    "return_to_title",
+    "the return action clamps going left"
+  )
+  Assert.equal(
+    Interface.focusNext("return_to_title", "right"),
+    "confirm",
+    "the return action returns to confirm going right"
+  )
   Assert.equal(Interface.focusNext("quit", "right"), "quit", "quit clamps going right")
   Assert.equal(Interface.focusNext("touchMode", "left"), "touchMode", "device rows never move focus sideways")
   Assert.equal(Interface.focusNext("gamepadLayout", "right"), "gamepadLayout", "device rows never move focus sideways")

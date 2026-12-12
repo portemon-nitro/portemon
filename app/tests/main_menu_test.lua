@@ -3072,4 +3072,41 @@ function T.a_wrong_size_icon_is_released_and_not_cached()
   Assert.equal(graphics.images[1].releaseCount, 1, "the rejected icon must not be released again")
 end
 
+function T.state_publishes_the_pokewalker_global_action_only_when_reachable()
+  local results = {}
+  local menu = state({
+    pokewalkerAvailable = true,
+    width = 320,
+    height = 180,
+    onResult = function(result)
+      results[#results + 1] = result
+    end,
+  })
+  local view = menu:view()
+  local walker
+  for _, action in ipairs(view.globalActions) do
+    if action.id == "pokewalker" then
+      walker = action
+    end
+  end
+  Assert.notNil(walker, "a reachable companion adds its footer action")
+  Assert.equal(walker.kind, "pokewalker", "the footer action carries the pokewalker result kind")
+  local layout = view.layout.global.actions
+  local walkerRect = assert(layout.pokewalker, "the companion action needs reachable geometry at small widths")
+  local newGameRect = assert(layout["new-game"])
+  local overlaps = walkerRect.x < newGameRect.x + newGameRect.width
+    and newGameRect.x < walkerRect.x + walkerRect.width
+    and walkerRect.y < newGameRect.y + newGameRect.height
+    and newGameRect.y < walkerRect.y + walkerRect.height
+  Assert.isFalse(overlaps, "the companion action never overlaps New Game")
+  menu.controller:focusGlobal("pokewalker")
+  menu:keypressed("return")
+  Assert.deepEqual(results, { { kind = "pokewalker" } }, "activating the footer action emits the pokewalker result")
+
+  local hidden = state({})
+  for _, action in ipairs(hidden:view().globalActions) do
+    Assert.isTrue(action.id ~= "pokewalker", "an unreachable companion hides the footer action entirely")
+  end
+end
+
 return { tests = T }

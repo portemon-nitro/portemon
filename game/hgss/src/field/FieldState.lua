@@ -63,6 +63,8 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
+---@field pokewalkerStepSource table<string, unknown>? alias seam for the same step source
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
 ---@field preparedEntry table<string, unknown>? one-shot staged entry; the runtime claims its loader, queue, and the prepared coverage
@@ -172,6 +174,8 @@ function FieldState.new(game, options)
     inputProfile = options.inputProfile,
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
+    stepSource = options.stepSource,
+    pokewalkerStepSource = options.pokewalkerStepSource,
     displayContext = displayContext,
     localClock = options.localClock,
     presentationOverrides = options.presentationOverrides,
@@ -601,6 +605,8 @@ function FieldState:update(dt)
     local ready, failure
     if hostStatus.app == "hallOfFame" then
       ready, failure = self:_prepareHallOfFameShowcase()
+    elseif hostStatus.app == "pokewalker" then
+      ready, failure = self:_preparePokewalkerChild()
     else
       ready, failure = resources:preparePcApplication(hostStatus, self.runtime)
     end
@@ -857,6 +863,23 @@ function FieldState:toggleDeveloperDiagnostics()
     return
   end
   self._developmentOverlayVisible = not self._developmentOverlayVisible
+end
+
+-- Prepares the bound companion child through its own preparation seam:
+-- the child borrows this presentation's shared image pool and mon icon
+-- provider, prepares its scoped visuals outside draw, and reports
+-- pending/ready/failed through the same gate as every other PC child.
+-- Optional-art failure inside the child resolves to its unavailable
+-- visual without blocking recall; only a pool failure surfaces here.
+---@return boolean ready
+---@return string? failure
+function FieldState:_preparePokewalkerChild()
+  local runtime = assert(self.runtime, "companion preparation needs its runtime")
+  local pcHost = assert(runtime.pcApplicationHost, "companion preparation needs its PC host")
+  local child = assert(pcHost:activeChild(), "active PC host publishes its companion child")
+  assert(type(child.preparePresentation) == "function", "the companion child prepares its own presentation")
+  local resources = assert(self.presentationResources, "companion preparation needs its resources")
+  return child:preparePresentation(resources:pcApplicationResources(runtime))
 end
 
 -- Prepares the open Hall of Fame showcase through its own child: the

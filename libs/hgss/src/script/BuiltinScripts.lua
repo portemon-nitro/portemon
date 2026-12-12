@@ -15,6 +15,21 @@ local BuiltinScripts = {}
 -- scripts and no temporary global variables.
 BuiltinScripts.FIELD_MOVE_ENTRY_SCRIPT = "runtime.field_move_entry"
 
+-- The runtime-owned companion entry script: the warm shortcut opens the
+-- bound companion child through the ordinary PC application route with no
+-- terminal-prop effects, then hands the field straight back.
+BuiltinScripts.WALKER_ENTRY_SCRIPT = "runtime.pokewalker_entry"
+
+local function walkerEntrySteps()
+  return {
+    S.lockAll({}),
+    S.pcOpen({ app = "pokewalker" }),
+    S.restoreOverworld(),
+    S.releaseAll({}),
+    S.stop(),
+  }
+end
+
 -- The runtime-owned Sweet Scent script (a field task in the source, with no
 -- script of its own): the scent task, then a wild battle for a prepared
 -- encounter or the faded-weather / nothing-happened standard message.
@@ -195,6 +210,11 @@ function BuiltinScripts.all()
       api = 1,
       id = BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT,
       steps = { S.iceBlockPush({}) },
+    }),
+    [BuiltinScripts.WALKER_ENTRY_SCRIPT] = S.script({
+      api = 1,
+      id = BuiltinScripts.WALKER_ENTRY_SCRIPT,
+      steps = walkerEntrySteps(),
     }),
   }
   for rod, id in pairs(BuiltinScripts.FISHING_SCRIPTS) do

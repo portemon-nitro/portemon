@@ -91,8 +91,29 @@ function T.tests.application_lifecycle_opens_steps_and_closes_child()
   Assert.equal(h.host.closes, 1)
 end
 
+function T.tests.walker_application_lifecycle_opens_steps_and_closes_child()
+  local h = harness()
+  local instanceId = start(h, "test.pc_walker_application", {
+    S.pcOpen({ app = "pokewalker" }),
+    S.stop(),
+  })
+  h.scheduler:step(100, {})
+  Assert.deepEqual(h.host.opens, { { app = "pokewalker" } }, "the walker opens modeless through the PC task")
+  local task = assert(h.scheduler:tasks()[1])
+  Assert.isNil(PcApplicationTask.validate(task.state), "the walker task state serializes in the closed shape")
+  h.host.closed = true
+  h.scheduler:step(101, { uiEvents = { { type = "confirm" } } })
+  Assert.equal(h.host.closes, 1, "the walker child closes exactly once")
+  local _ = instanceId
+end
+
 function T.tests.task_state_validation_rejects_unknown_or_open_shapes()
   Assert.notNil(PcApplicationTask.validate({ kind = "application", app = "unknown", completed = false }))
+  Assert.notNil(
+    PcApplicationTask.validate({ kind = "application", app = "pokewalker", mode = 0, completed = false }),
+    "only Storage carries a mode"
+  )
+  Assert.isNil(PcApplicationTask.validate({ kind = "application", app = "pokewalker", completed = false }))
   Assert.notNil(PcApplicationTask.validate({ kind = "application", app = "storage", mode = 4, completed = false }))
   Assert.notNil(PcApplicationTask.validate({ kind = "terminal_wait", completed = false, handle = {} }))
   Assert.isNil(PcApplicationTask.validate({ kind = "terminal_wait", completed = false }))
