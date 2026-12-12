@@ -341,6 +341,7 @@ local FIELD_RUNTIME_JOBS = {
   "apricorn-box:global",
   "party:global",
   "pc:global",
+  "pokewalker:global",
   "pokegear:global",
   "pokedex-data:global",
   "easy-chat-data:global",
@@ -787,6 +788,15 @@ local function executeParty(artifact, context)
     return PartyAssetCompiler.compile(romFs)
   end, "party")
   return PartyCacheWriter.stage(artifact, bundle)
+end
+
+local function executePokewalker(artifact, context)
+  local PokewalkerAssets = require("romdump.src.build.PokewalkerAssets")
+  local romFs = assert(context.romFs, "walker jobs require a source reader")
+  local bundle = compileOrRaise(function()
+    return PokewalkerAssets.compile(romFs)
+  end, "pokewalker")
+  return PokewalkerAssets.stage(artifact, bundle)
 end
 
 local function executePc(artifact, context)
@@ -1571,6 +1581,13 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validatePokewalker(check)
+  local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+  return PokewalkerCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validatePc(check)
   local PcCache = require("libs.assets.src.PcCache")
   return PcCache.isReady(check.cacheFs, check.marker)
@@ -2310,6 +2327,11 @@ DESCRIPTORS = {
     execute = executeParty,
     validate = validateParty,
   },
+  pokewalker = {
+    size = "normal",
+    execute = executePokewalker,
+    validate = validatePokewalker,
+  },
   pc = {
     size = "normal",
     dependencies = dependenciesPc,
@@ -2632,6 +2654,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "ending",
   "party",
   "pc",
+  "pokewalker",
   "pokegear",
   "pokedex-data",
   "pokedex",

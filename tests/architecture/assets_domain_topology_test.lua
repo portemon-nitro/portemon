@@ -109,6 +109,7 @@ local SHARED = {
   "PokegearCache",
   "PokemonCareAssetSchema",
   "PokemonCareCache",
+  "PokewalkerCache",
   "EasyChatAssetSchema",
   "EasyChatCache",
   "PokedexAssetSchema",

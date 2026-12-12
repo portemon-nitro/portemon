@@ -873,6 +873,18 @@ DerivedAssetContract.pc = {
   schema = "g4-pc-v8",
 }
 
+-- The walker family carries the source-independent ordinary course catalog
+-- (stable course ids in source order with names, descriptions, watt
+-- thresholds, and compiled scene references), the compiled course motif
+-- scenes, and the retail monochrome walker icon frames keyed by canonical
+-- icon selector (species form selectors and egg selectors), never by
+-- physical member position. v2 keys walker icons by selector instead of
+-- member order; a stale v1 catalog without selectors must fail readiness.
+DerivedAssetContract.pokewalker = {
+  cacheFormat = "pokewalker-cache-v1",
+  schema = "g4-pokewalker-assets-v2",
+}
+
 -- The Pokegear family carries the source-independent shell, Configure,
 -- Phone, map, standalone Fly, and Radio presentation records plus the
 -- immutable contact/map/radio semantic catalogs (including the region-map

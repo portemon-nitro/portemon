@@ -72,6 +72,9 @@ ArtifactState.KINDS = {
   ["move-icons"] = true,
   ["apricorn-box"] = true,
   party = true,
+  -- The walker bundle: the ordinary course catalog with compiled scenes
+  -- and retail monochrome icon frames keyed by canonical icon selector.
+  pokewalker = true,
   pc = true,
   pokegear = true,
   -- Two independently published Easy Chat scopes: the semantic data
