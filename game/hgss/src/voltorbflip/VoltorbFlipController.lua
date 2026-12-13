@@ -109,6 +109,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _menuCuePlayed boolean true once the current list played its creation cue
 ---@field _levelFrom integer level before the regenerated round
 ---@field _levelStep integer level-message sequence step
+---@field _levelLabel integer level painted on the coins pane, distinct from the model's actual level
 local VoltorbFlipController = {}
 VoltorbFlipController.__index = VoltorbFlipController
 
@@ -266,6 +267,7 @@ function VoltorbFlipController.new(opts)
     _menuCuePlayed = false,
     _levelFrom = 1,
     _levelStep = 0,
+    _levelLabel = 1,
   }, VoltorbFlipController)
   return self
 end
@@ -1037,6 +1039,7 @@ function VoltorbFlipController:_afterClear()
   self._memoOpen = false
   self._memoSelector = false
   local fresh = self:_accepted(view, nil, "the next round view")
+  self._levelLabel = fresh.level --[[@as integer]]
   if fresh.level > levelFrom then
     self._levelFrom = levelFrom
     self._levelStep = 0
@@ -1337,7 +1340,7 @@ end
 -- skip, and the reveal wait), in that priority order. The source
 -- waits accept any fresh key; only A/B/touch-class input (the
 -- default) also speeds up a page still printing.
----@param kind string? "any" for non-A/B keys, which never speed print
+---@param kind string? sentinel for non-A/B keys, which never speed print
 function VoltorbFlipController:acknowledgeText(kind)
   if self:_acknowledgePrinter() then
     return
@@ -1630,6 +1633,9 @@ function VoltorbFlipController:updateFixed(events)
     if self._phaseTicks >= 4 then
       self._screenFade = 16
       self._screenRole = self._pendingRole
+      if self._pendingRole == "coins" then
+        self._levelLabel = 1
+      end
       if self._pendingMessageId ~= nil then
         self:_setMessage(self._pendingMessageId)
       end
@@ -2052,7 +2058,7 @@ function VoltorbFlipController:view()
   view.playerName = type(profileName) == "string" and profileName or nil
   view.frameIndex = self._options.textFrame
   if type(base.level) == "number" then
-    view.levelDisplay = base.level
+    view.levelDisplay = self._levelLabel
   end
   view.earnedDisplay = (phase == "award" or phase == "awardDone") and self._awardEarned or base.payout
   if self._initialized and phase ~= "beforeInit" then

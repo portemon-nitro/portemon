@@ -2311,6 +2311,180 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   win.screen:dispose()
 end
 
+-- A won board advances the game to its second level with the title
+-- matching it. Returning from a tutorial repaints the title as the
+-- first level exactly at the black swap, while the actual level, the
+-- printed messages, the draw stream, the wallet, and the score stay
+-- put; the next generated round repaints the actual level again,
+-- even when the level itself did not change.
+function T.tests.tutorial_return_repaints_the_level_label_without_changing_the_game()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "tutorial label journey entry")
+  flipByTouch(harness, 2, "winning flip one")
+  flipByTouch(harness, 7, "winning flip two")
+  flipByTouch(harness, 10, "winning flip three")
+  flipByTouch(harness, 21, "winning flip four")
+  waitMessage(harness, 33, "the win prints its clear message")
+  waitMessageThroughPrompts(harness, 40, "the award prints its earned message")
+  local awardShown = false
+  for _ = 1, 300 do
+    step(harness, {})
+    local view = harness:view()
+    if payoutDisplayOf(view) == 0 and totalDisplayOf(view) == 124 then
+      awardShown = true
+      break
+    end
+  end
+  Assert.isTrue(awardShown, "the award count reaches the settled wallet")
+  Assert.equal(harness.profile.coins, 124, "the won board pays its award once")
+  harness.stream.beginRound(0)
+  revealAndClear(harness, "the won board reveals and clears")
+  enterMainMenu(harness, "the advanced session returns to the main menu")
+  local advanced = harness:view()
+  Assert.isTrue(advanced.level >= 2, "the won board advances the actual level")
+  Assert.equal(advanced.levelDisplay, advanced.level, "the level label matches the actual level before any tutorial")
+  Assert.equal(advanced.substitution0, advanced.level, "the main menu message prints the actual level")
+
+  local drawsBefore = harness.stream.count
+  local statsBefore = #harness.statsEvents
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "Game Info lists its four choices")
+  Assert.equal(
+    harness:view().levelDisplay,
+    harness:view().level,
+    "the level label still matches the actual level in Game Info"
+  )
+
+  -- The first tutorial, watched tick by tick through both fades: the
+  -- label holds through entry and through the partial return fade,
+  -- then repaints as the first level at the black swap alone.
+  confirmPress(harness)
+  waitFor(harness, function(view)
+    return view.screenRole == "howToPlay" and view.subBrightness == 0
+  end, 2000, "the first tutorial fades in")
+  Assert.equal(harness:view().levelDisplay, harness:view().level, "entering a tutorial does not repaint the level label")
+  waitMessage(harness, 25, "the first tutorial prints its message")
+  local sawReturnFade = false
+  for _ = 1, 6000 do
+    local view = harness:view()
+    if view.screenRole == "howToPlay" and type(view.subBrightness) == "number" and view.subBrightness > 0 then
+      sawReturnFade = true
+      break
+    end
+    if view.printerWaiting == true then
+      confirmPress(harness)
+    else
+      step(harness, {})
+    end
+  end
+  Assert.isTrue(sawReturnFade, "completing the tutorial starts the return fade")
+  Assert.equal(
+    harness:view().levelDisplay,
+    harness:view().level,
+    "a partial return fade does not repaint the level label"
+  )
+  waitFor(harness, function(view)
+    return view.screenRole == "coins"
+  end, 200, "the return fade reaches the black swap")
+  local atBlack = harness:view()
+  Assert.equal(atBlack.subBrightness, 16, "the screen role swaps at black")
+  Assert.equal(atBlack.levelDisplay, 1, "returning from a tutorial repaints the level label as the first level at black")
+  Assert.isTrue(atBlack.level >= 2, "the tutorial return leaves the actual level unchanged")
+  waitMenu(harness, { 21, 22, 23, 24 }, "the return reaches Game Info")
+  for _ = 1, 5 do
+    local repeated = harness:view()
+    Assert.equal(repeated.levelDisplay, 1, "repeated projection keeps the repainted level label")
+    Assert.isTrue(repeated.level >= 2, "repeated projection leaves the actual level alone")
+  end
+  Assert.equal(harness.stream.count, drawsBefore, "the tutorial draws nothing")
+  Assert.equal(harness.profile.coins, 124, "the tutorial moves no coins")
+  Assert.equal(#harness.statsEvents, statsBefore, "the tutorial awards no score")
+
+  -- Every remaining tutorial returns to Game Info the same way, with
+  -- the repainted label and the actual game state untouched.
+  local function acknowledgeUntilCoinsMessage(label)
+    for _ = 1, 6000 do
+      if currentMessageId(harness:view()) == 20 then
+        return
+      end
+      if _ % 40 == 0 then
+        confirmPress(harness)
+      else
+        step(harness, {})
+      end
+    end
+    Assert.isTrue(false, label .. " (last: " .. viewSummary(harness:view()) .. ")")
+  end
+  local function visitTutorial(downs, messageId, label)
+    for _ = 1, downs do
+      navigatePress(harness, "down")
+    end
+    confirmPress(harness)
+    waitMessage(harness, messageId, label .. " prints its message")
+    acknowledgeUntilCoinsMessage(label .. " returns to Game Info")
+    waitMenu(harness, { 21, 22, 23, 24 }, label .. " returns to Game Info")
+    Assert.equal(harness:view().levelDisplay, 1, label .. " keeps the repainted first-level label")
+    Assert.isTrue(harness:view().level >= 2, label .. " leaves the actual level unchanged")
+    Assert.equal(harness.stream.count, drawsBefore, label .. " draws nothing")
+    Assert.equal(harness.profile.coins, 124, label .. " moves no coins")
+    Assert.equal(#harness.statsEvents, statsBefore, label .. " awards no score")
+  end
+  visitTutorial(1, 26, "Hint")
+  visitTutorial(2, 27, "About Memos")
+
+  -- The repainted label stands through the main menu and the board,
+  -- while the printed menu message still carries the actual level.
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  enterMainMenu(harness, "Return from Game Info reaches the main menu")
+  local menuView = harness:view()
+  Assert.equal(menuView.levelDisplay, 1, "the repainted label stands at the main menu")
+  Assert.isTrue(menuView.level >= 2, "the actual level stands at the main menu")
+  Assert.equal(menuView.substitution0, menuView.level, "the main menu message still prints the actual level")
+  enterBoard(harness, "the board opens after the tutorials")
+  Assert.equal(harness:view().levelDisplay, 1, "the repainted label stands on the board")
+  Assert.isTrue(harness:view().level >= 2, "the actual level stands on the board")
+
+  -- Losing this board after safe reveals holds the level; generating
+  -- the next round repaints the label with that unchanged level.
+  flipByTouch(harness, 2, "holding flip one")
+  flipByTouch(harness, 17, "holding flip two")
+  touchCard(harness, 12)
+  waitMessage(harness, 32, "the Voltorb prints the zero-coins message")
+  harness.stream.beginRound(0)
+  revealAndClear(harness, "the held board reveals and clears")
+  enterMainMenu(harness, "the held level returns to the main menu")
+  local held = harness:view()
+  Assert.isTrue(held.level >= 2, "the lost board holds its level")
+  Assert.equal(
+    held.levelDisplay,
+    held.level,
+    "the next generated round repaints the actual level even when it is unchanged"
+  )
+  Assert.equal(held.substitution0, held.level, "the returning main menu message prints the actual level")
+  Assert.equal(harness.profile.coins, 124, "the lost board deposits nothing")
+
+  -- A second tutorial return repaints the label again.
+  local drawsBeforeSecond = harness.stream.count
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "Game Info lists its four choices again")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMessage(harness, 26, "Hint prints its message again")
+  acknowledgeUntilCoinsMessage("Hint returns to Game Info again")
+  waitMenu(harness, { 21, 22, 23, 24 }, "Hint returns to Game Info again")
+  Assert.equal(harness:view().levelDisplay, 1, "a repeated tutorial return repaints the first-level label again")
+  Assert.isTrue(harness:view().level >= 2, "the repeated tutorial leaves the actual level unchanged")
+  Assert.equal(harness.stream.count, drawsBeforeSecond, "the repeated tutorial draws nothing")
+  Assert.equal(harness.profile.coins, 124, "the repeated tutorial moves no coins")
+  harness.screen:dispose()
+end
+
 -- Quit confirmation both ways, the earned-message award, a zero quit,
 -- and the wallet cap ending the session after the reveal.
 function T.tests.quit_confirmation_award_and_wallet_cap()
