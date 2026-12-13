@@ -170,4 +170,49 @@ function T.nil_profile_keeps_default_direction_cadence_and_no_held_facts()
   input:clearUi()
 end
 
+-- Repeat-generated shoulder edges are marked repeat = true so
+-- fresh-only consumers can refuse them, and the held fact carries
+-- the live touch state for printer speed-up owners.
+function T.repeat_edges_are_marked_for_fresh_only_consumers()
+  local input = freshInput()
+  input:beginUi(0)
+  input:pressUiButton("l", "keyboard")
+  local profile = pokedexProfile()
+  local fresh, repeats = 0, 0
+  for tick = 0, 12 do
+    for _, event in ipairs(snapshotWith(input, tick, profile)) do
+      if event.type == "button" and event.button == "l" then
+        if event["repeat"] == true then
+          repeats = repeats + 1
+        else
+          fresh = fresh + 1
+        end
+      end
+    end
+  end
+  Assert.equal(fresh, 1, "only the admitted press is fresh")
+  Assert.isTrue(repeats >= 1, "repeat-generated shoulder edges carry repeat = true")
+  input:releaseUiButton("l", "keyboard")
+  input:clearUi()
+
+  local touching = freshInput()
+  touching:beginUi(0)
+  touching:pointerDown("touch:1", 10, 10)
+  local heldTouch = nil
+  for _, event in ipairs(snapshotWith(touching, 0, pokedexProfile())) do
+    if event.type == "held" then
+      heldTouch = event.touch
+    end
+  end
+  Assert.isTrue(heldTouch == true, "the held fact reports a live pointer as touch held")
+  touching:pointerUp("touch:1", 10, 10)
+  for _, event in ipairs(snapshotWith(touching, 1, pokedexProfile())) do
+    if event.type == "held" then
+      heldTouch = event.touch
+    end
+  end
+  Assert.isFalse(heldTouch == true, "the held fact clears touch once the pointer lifts")
+  touching:clearUi()
+end
+
 return { tests = T }

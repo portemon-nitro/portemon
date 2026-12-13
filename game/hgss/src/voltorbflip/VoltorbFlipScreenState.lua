@@ -38,10 +38,11 @@ VoltorbFlipScreenState.__index = VoltorbFlipScreenState
 
 -- The finite modal input profile the screen advertises: X (the memo
 -- workflow button) plus the remaining buttons, which the source
--- any-key waits consume, with the source 8-tick initial delay and
--- 4-tick repeat, plus held facts for the printer speed-up. Only
--- this opt-in profile receives extra or held events; default
--- siblings keep their exact previous behavior.
+-- any-key waits consume as fresh keys only (repeated shoulder edges
+-- arrive labeled and this screen refuses them, so a held shoulder
+-- never skips a later wait), plus held facts for the printer
+-- speed-up. Only this opt-in profile receives extra or held events;
+-- default siblings keep their exact previous behavior.
 local UI_INPUT_PROFILE = {
   buttons = { x = true, y = true, start = true, select = true, l = true, r = true },
   repeatDelay = 8,
@@ -135,7 +136,8 @@ function VoltorbFlipScreenState.new(opts)
   assert(type(controller.syncMenuFocus) == "function", "the card game controller adopts menu focus")
   assert(type(controller.menuCancel) == "function", "the card game controller routes cancel")
   assert(type(controller.menuX) == "function", "the card game controller routes the X button")
-  assert(type(controller.acknowledgeText) == "function", "the card game controller acknowledges text waits")
+  assert(type(controller.printerInput) == "function", "the card game controller reads printer edges")
+  assert(type(controller.anyKeyInput) == "function", "the card game controller reads fresh any-key edges")
   local lease = assert(opts.lease, "the card game screen requires its preparation lease")
   assert(type(lease.prepare) == "function", "the preparation lease prepares per fixed tick")
   assert(type(lease.release) == "function", "the preparation lease releases exactly once")
@@ -153,7 +155,11 @@ function VoltorbFlipScreenState.new(opts)
   end
   local commands = VoltorbFlipMenuSurface.commandSpecs(executeCommand)
   local session = ApplicationPresentation.new(VoltorbFlipInterface.defaults(commands), opts.overrides)
-  local interaction = MenuInteraction.new({ commands = commands })
+  local okInteraction, interaction = pcall(MenuInteraction.new, { commands = commands })
+  if not okInteraction then
+    pcall(session.dispose, session)
+    error(interaction, 0)
+  end
   local self = setmetatable({
     _controller = controller,
     _lease = lease,
@@ -204,16 +210,26 @@ end
 ---@return string combined diagnostic carrying cleanup detail
 function VoltorbFlipScreenState:_failWith(cause, disposeController)
   local releaseFailure = self:_releaseLease()
+  local disposeFailure = nil
+  local controller = self._controller
+  if disposeController == true and controller ~= nil then
+    self._controller = nil
+    local ok, failure = pcall(controller.dispose, controller)
+    if not ok then
+      disposeFailure = tostring(failure)
+    elseif failure ~= nil then
+      disposeFailure = tostring(failure)
+    end
+  end
   self._phase = "failed"
   local combined = tostring(cause)
   if releaseFailure ~= nil then
     combined = combined .. "; release: " .. tostring(releaseFailure)
   end
-  self._preparationError = combined
-  if disposeController == true and self._controller ~= nil then
-    pcall(self._controller.dispose, self._controller)
-    self._controller = nil
+  if disposeFailure ~= nil then
+    combined = combined .. "; dispose: " .. tostring(disposeFailure)
   end
+  self._preparationError = combined
   return combined
 end
 
@@ -231,7 +247,7 @@ function VoltorbFlipScreenState:_commitBundle(assets)
     type(renderer) == "table" and type(renderer.drawPair) == "function",
     "the ready bundle carries no renderer port: status.assets.renderer must draw the native pair"
   )
-  for _, field in ipairs({ "manifest", "images", "text0", "text1", "text4", "window", "prompt" }) do
+  for _, field in ipairs({ "manifest", "images", "text0", "text1", "text4", "window", "prompt", "continuationCursor" }) do
     assert(type(assets[field]) == "table", "the ready bundle is missing its mandatory collaborator: " .. field)
   end
   assert(type(assets.prompt.draw) == "function", "the ready bundle prompt must draw")
@@ -299,8 +315,9 @@ function VoltorbFlipScreenState:_sequenceTotal(sequenceId)
   return total
 end
 
--- True while the memo panel is running its open or close sequence:
--- the source admits no board input until that animation boundary.
+-- True while the memo panel is running its open or close sequence
+-- or the selector is running its exit feedback: the source admits
+-- no board input until those animation boundaries complete.
 ---@param self VoltorbFlipScreenState
 ---@param view table<string, unknown>
 ---@return boolean
@@ -311,7 +328,19 @@ function VoltorbFlipScreenState:_panelBusy(view)
     return true
   end
   local sprites = type(view.sprites) == "table" and view.sprites or nil
-  local panel = sprites ~= nil and sprites.panel or nil
+  if type(sprites) ~= "table" then
+    return false
+  end
+  -- The selector exit tidy: the exit plate feedback (seq 17) must
+  -- finish before touch memo play admits input again.
+  local exitSprite = sprites.exitSprite
+  if type(exitSprite) == "table" and exitSprite.seq == 17 then
+    local exitTotal = self:_sequenceTotal(17)
+    if exitTotal ~= nil and (exitSprite.ticks or 0) < exitTotal then
+      return true
+    end
+  end
+  local panel = sprites.panel
   if type(panel) ~= "table" or (panel.seq ~= 20 and panel.seq ~= 21) then
     return false
   end
@@ -488,124 +517,226 @@ function VoltorbFlipScreenState:_routeEvents(mapped, view)
   end
   local interactive = self:_interactive(view)
   local heldForward = {}
-  -- The source any-key waits (counting, award, reveal, printer
-  -- breaks) accept any fresh key and consume the batch's edge.
+  -- Interpret the sampled batch once, by the active source workflow,
+  -- instead of replaying callback order: each stage decides from the
+  -- whole snapshot in the source handler's order, using admitted
+  -- hit, neighbor, and activation results rather than the mere
+  -- presence of an input. Held facts always flow to the controller
+  -- update; pointer cancellation always invalidates capture.
+  local touchDown = nil
+  local navigateEvent = nil
+  local hasConfirm, hasCancel, hasX, hasFreshExtra = false, false, false, false
+  local pointerEdges = {}
+  for _, event in ipairs(mapped) do
+    if event.type == "held" then
+      heldForward[#heldForward + 1] = event
+    elseif event.type == "pointer_cancel" then
+      self._interaction:invalidate()
+    elseif event.type == "touch" and event.phase == "down" then
+      if touchDown == nil then
+        touchDown = event
+      end
+    elseif event.type == "touch" and (event.phase == "move" or event.phase == "up") then
+      pointerEdges[#pointerEdges + 1] = event
+    elseif event.type == "navigate" and type(event.direction) == "string" then
+      if navigateEvent == nil then
+        navigateEvent = event
+      end
+    elseif event.type == "confirm" then
+      hasConfirm = true
+    elseif event.type == "cancel" then
+      hasCancel = true
+    elseif event.type == "button" and event.button == "x" and event["repeat"] ~= true then
+      hasX = true
+    elseif event.type == "button" and event["repeat"] ~= true then
+      hasFreshExtra = true
+    end
+  end
+  if not interactive then
+    return heldForward
+  end
+  local function forwardPointerEdges()
+    for _, event in ipairs(pointerEdges) do
+      self._interaction:pointer({
+        type = event.phase,
+        pointerId = event.pointerId ~= nil and tostring(event.pointerId) or "default",
+        x = event.x,
+        y = event.y,
+      })
+    end
+  end
+  local function routeTouchDown()
+    local down = assert(touchDown, "touch routing resolves its press")
+    return self._interaction:pointer({
+      type = "down",
+      pointerId = down.pointerId ~= nil and tostring(down.pointerId) or "default",
+      x = down.x,
+      y = down.y,
+    })
+  end
+  -- The admitted target a touch-down would hit, peeked without
+  -- executing it, so board arbitration can tell a grid hit from a
+  -- memo flag plate or a blank miss before deciding precedence.
+  local function touchTarget()
+    local down = assert(touchDown, "touch peeking resolves its press")
+    local plan = self._interaction:plan()
+    if plan == nil then
+      return nil
+    end
+    return MenuSurface.hitTest(plan, down.x --[[@as number]], down.y --[[@as number]])
+  end
+  -- True when the current focus resolves in the focus graph: the
+  -- source grid handler returns its direction result whenever the
+  -- neighbor lookup yields an entry (moved or blocked on itself
+  -- alike; this application's boxes never yield the 0xFF
+  -- fall-through). That negative result falls through the outer
+  -- handler: A is preempted by the direction, but X, B, and memo
+  -- flag touches still read in the same tick.
+  local function directionConsumed()
+    local plan = self._interaction:plan()
+    local focusId = self._interaction:focusId()
+    if plan == nil or focusId == nil then
+      return false
+    end
+    return MenuSurface.focusGraph(plan)[focusId] ~= nil
+  end
+  local function moveFocus(direction)
+    if self._interaction:plan() == nil then
+      return
+    end
+    local change = self._interaction:focusChange(direction)
+    if change.moved then
+      controller:syncMenuFocus(change.id)
+    end
+  end
+  -- The source any-key waits (counting, award, reveal) accept any
+  -- fresh key; printer breaks are a separate A/B/touch decision the
+  -- controller owns. A page still printing speeds up on A/B/touch.
   local anyKeyWait = view.advanceActive == true or view.promptPending == true or view.printerWaiting == true
-  -- A/B/touch speed up a page still printing outside board play
-  -- and list stages (the source AB/touch print speed-up); board
-  -- confirms keep activating the focused control.
   local printing = view.printerComplete == false
     and view.printerWaiting ~= true
     and view.boardActive ~= true
     and view.options == nil
-  -- In the memo selector a fresh button in the same sampled tick
-  -- wins over direction, in X, then cancel, then confirm order
-  -- through the existing routes exactly once; held facts and
-  -- pointer cancellation still flow to the controller update.
-  if interactive and view.memoFocused == true then
-    local hasX, hasCancel, hasConfirm = false, false, false
-    for _, event in ipairs(mapped) do
-      if event.type == "button" and event.button == "x" then
-        hasX = true
-      elseif event.type == "cancel" then
-        hasCancel = true
-      elseif event.type == "confirm" then
-        hasConfirm = true
+  -- Memo selector (HandleInput_Memo): X, then B, then A; absent
+  -- those, the direction pad moves and a valid memo touch is then
+  -- processed independently in the same sampled tick.
+  if view.memoFocused == true then
+    if hasX then
+      controller:menuX()
+    elseif hasCancel then
+      controller:menuCancel()
+    elseif hasConfirm then
+      self._interaction:activateFocused()
+    else
+      if navigateEvent ~= nil then
+        moveFocus(chosenDirection(navigateEvent, view))
+      end
+      if touchDown ~= nil then
+        routeTouchDown()
+      elseif navigateEvent == nil then
+        forwardPointerEdges()
       end
     end
-    if hasX or hasCancel or hasConfirm then
-      if hasX then
-        controller:menuX()
-      elseif hasCancel then
+    return heldForward
+  end
+  -- List menus (TouchscreenListMenu): a valid row touch first;
+  -- a blank touch falls through to B, then A, then the independent
+  -- Up and Down checks in that order (both may apply in one tick;
+  -- fresh keys only, no auto-repeat).
+  if view.options ~= nil then
+    local touched = touchDown ~= nil and routeTouchDown() ~= nil
+    if not touched then
+      if hasCancel then
         controller:menuCancel()
-      elseif printing then
-        controller:acknowledgeText()
-      else
+      elseif hasConfirm then
         self._interaction:activateFocused()
-      end
-      for _, event in ipairs(mapped) do
-        if event.type == "held" then
-          heldForward[#heldForward + 1] = event
-        elseif event.type == "pointer_cancel" then
-          self._interaction:invalidate()
+      elseif navigateEvent ~= nil and navigateEvent["repeat"] ~= true then
+        local directions = navigateEvent.directions
+        if type(directions) == "table" then
+          if directions.up == true then
+            moveFocus("up")
+          end
+          if directions.down == true then
+            moveFocus("down")
+          end
+        else
+          moveFocus(navigateEvent.direction --[[@as string]])
         end
+      else
+        forwardPointerEdges()
       end
+    end
+    return heldForward
+  end
+  -- Board play in the source order (grid handler, then the outer
+  -- X/B tests, then the memo flag hitboxes): an admitted grid touch
+  -- (card or side plate) activates first; a blank or flag touch
+  -- does not; a direction with a graph neighbor moves (or blocks)
+  -- and then falls through to X, B, and a memo flag touch in the
+  -- same tick, while A selects the focused element only when no
+  -- direction moved. There is no touch-to-button mode-switch lag
+  -- in this application: the first fresh button or direction after
+  -- touch play acts immediately. Inert extra buttons consume
+  -- nothing.
+  if view.boardActive == true then
+    local target = touchDown ~= nil and touchTarget() or nil
+    local action = target ~= nil and target.action or nil
+    local kind = type(action) == "table" and action.kind or nil
+    if kind == "cardPress" or kind == "memoSide" or kind == "quitSide" then
+      routeTouchDown()
       return heldForward
     end
-  end
-  for _, event in ipairs(mapped) do
-    -- One mutating edge per tick: a press, confirm, cancel, or X
-    -- may change the stage or start exclusive feedback, so the
-    -- rest of this fixed-tick batch is retired instead of being
-    -- reinterpreted against the stage that just ended. Navigation
-    -- repeats and pointer move/up/cancel edges carry no activation
-    -- and keep flowing within the batch.
-    if event.type == "touch" and event.phase == "down" then
-      if interactive and printing then
-        controller:acknowledgeText()
-      elseif interactive then
-        self._interaction:pointer({
-          type = "down",
-          pointerId = event.pointerId ~= nil and tostring(event.pointerId) or "default",
-          x = event.x,
-          y = event.y,
-        })
-      end
-      break
-    elseif event.type == "touch" and (event.phase == "move" or event.phase == "up") then
-      if interactive then
-        self._interaction:pointer({
-          type = event.phase,
-          pointerId = event.pointerId ~= nil and tostring(event.pointerId) or "default",
-          x = event.x,
-          y = event.y,
-        })
-      end
-    elseif event.type == "held" then
-      heldForward[#heldForward + 1] = event
-    elseif event.type == "navigate" and type(event.direction) == "string" then
-      if interactive and anyKeyWait then
-        -- Any-key waits read fresh keys only (no auto-repeat).
-        if event["repeat"] ~= true then
-          controller:acknowledgeText("any")
-          break
-        end
-      elseif interactive and event["repeat"] == true and view.options ~= nil then
-        -- List menus read fresh keys only (no auto-repeat).
-      elseif interactive and self._interaction:plan() ~= nil then
-        local change = self._interaction:focusChange(chosenDirection(event, view))
-        if change.moved then
-          controller:syncMenuFocus(change.id)
-        end
-      end
-    elseif event.type == "confirm" then
-      if interactive and printing then
-        controller:acknowledgeText()
-      elseif interactive then
-        self._interaction:activateFocused()
-      end
-      break
-    elseif event.type == "cancel" then
-      if interactive then
-        controller:menuCancel()
-      end
-      break
-    elseif event.type == "button" and event.button == "x" then
-      if interactive then
-        controller:menuX()
-      end
-      break
-    elseif event.type == "button" then
-      -- The remaining admitted buttons are inert outside the
-      -- source any-key waits, which consume them.
-      if interactive and anyKeyWait then
-        controller:acknowledgeText("any")
-      end
-      break
-    elseif event.type == "pointer_cancel" then
-      self._interaction:invalidate()
+    local directed = false
+    if navigateEvent ~= nil and directionConsumed() then
+      moveFocus(chosenDirection(navigateEvent, view))
+      directed = true
     end
+    if hasConfirm and not directed then
+      self._interaction:activateFocused()
+    elseif hasX then
+      controller:menuX()
+    elseif hasCancel then
+      controller:menuCancel()
+    elseif touchDown ~= nil then
+      routeTouchDown()
+    else
+      forwardPointerEdges()
+    end
+    return heldForward
   end
+  -- Every other stage: A/B/new touch read as both a printer edge
+  -- and a fresh any-key edge (the controller decides each once,
+  -- independently); X, directions, and extra buttons are any-key
+  -- edges only, never printer keys. Repeats and inert buttons
+  -- retire without consuming anything.
+  if touchDown ~= nil then
+    if anyKeyWait or printing then
+      controller:printerInput()
+      controller:anyKeyInput()
+    end
+    return heldForward
+  end
+  if hasCancel then
+    if anyKeyWait or printing then
+      controller:printerInput()
+      controller:anyKeyInput()
+    end
+    return heldForward
+  end
+  if hasConfirm then
+    if anyKeyWait or printing then
+      controller:printerInput()
+      controller:anyKeyInput()
+    end
+    return heldForward
+  end
+  if hasX or hasFreshExtra or (navigateEvent ~= nil and navigateEvent["repeat"] ~= true) then
+    if anyKeyWait then
+      controller:anyKeyInput()
+    end
+    return heldForward
+  end
+  forwardPointerEdges()
   return heldForward
 end
 
@@ -761,22 +892,35 @@ end
 
 -- Idempotent release of the per-open lifetime: the session, controller,
 -- and lease release exactly once in every phase; a pending result is
--- discarded and no result is reported after disposal. Returns the first
--- lease cleanup failure so an ordinary close surfaces instead of
--- latching a clean release.
----@return string? first lease cleanup failure
+-- discarded and no result is reported after disposal. Every owned
+-- cleanup is attempted even when an earlier one faults, and the first
+-- failure returns so an ordinary close surfaces instead of latching a
+-- clean release.
+---@return string? first cleanup failure
 function VoltorbFlipScreenState:dispose()
   if self._disposed then
     return nil
   end
   self._disposed = true
-  self._interaction:publish(nil)
-  self._session:dispose()
-  if self._controller ~= nil then
-    self._controller:dispose()
-    self._controller = nil
+  local failure = nil
+  local function track(ok, err)
+    if not ok and failure == nil then
+      failure = tostring(err)
+    elseif ok and err ~= nil and failure == nil then
+      failure = tostring(err)
+    end
   end
-  local failure = self:_releaseLease()
+  track(pcall(self._interaction.publish, self._interaction, nil))
+  track(pcall(self._session.dispose, self._session))
+  local controller = self._controller
+  self._controller = nil
+  if controller ~= nil then
+    track(pcall(controller.dispose, controller))
+  end
+  local leaseFailure = self:_releaseLease()
+  if leaseFailure ~= nil and failure == nil then
+    failure = leaseFailure
+  end
   self._published = nil
   return failure
 end

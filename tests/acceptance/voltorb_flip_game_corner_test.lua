@@ -406,6 +406,7 @@ local function bindLease(runtime, steps)
               images = {},
               renderer = port,
               prompt = { draw = function() end, release = function() end },
+              continuationCursor = { path = "cursor", cycle = { 0 }, framePrinterTicks = 1, placement = { x = 0, y = 0 }, quads = {} },
               text0 = {},
               text1 = {},
               text4 = {},

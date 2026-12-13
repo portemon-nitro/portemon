@@ -59,6 +59,7 @@ local function scriptedLease(kind)
         images = {},
         renderer = { drawPair = function() end },
         prompt = { draw = function() end },
+        continuationCursor = { path = "cursor", cycle = { 0 }, framePrinterTicks = 1, placement = { x = 0, y = 0 }, quads = {} },
         text0 = {},
         text1 = {},
         text4 = {},
@@ -95,6 +96,9 @@ local function fakeRuntime(kind, options)
       play = function() end,
       playFanfare = function() end,
       isEffectPlaying = function()
+        return false
+      end,
+      isAnyEffectPlaying = function()
         return false
       end,
       isFanfarePlaying = function()
@@ -310,6 +314,32 @@ function T.tests.dispose_is_idempotent_and_refuses_reopen()
   Assert.throws(function()
     host:step(handle, {})
   end, "a disposed host has no live handle to step")
+end
+
+-- A retained terminal result never survives host disposal or a
+-- failed reopen: one stale read after either must fault, not
+-- answer with the previous child's publication.
+function T.tests.retained_result_dies_with_disposal_and_failed_reopen()
+  local runtime = fakeRuntime("ready")
+  local host = Host.new({ runtime = runtime })
+  local handle = host:open({ machine = 0, city = 0 })
+  Assert.isNil(host:close(handle), "the close is clean")
+  host:dispose()
+  Assert.throws(function()
+    host:result(handle)
+  end, "disposal clears the retained terminal result")
+
+  local reopenRuntime = fakeRuntime("ready")
+  local reopenHost = Host.new({ runtime = reopenRuntime })
+  local first = reopenHost:open({ machine = 0, city = 0 })
+  Assert.isNil(reopenHost:close(first), "the first close is clean")
+  reopenRuntime._voltorbFlipPreparation = nil
+  Assert.throws(function()
+    reopenHost:open({ machine = 0, city = 0 })
+  end, "the reopen fails without its preparation binding")
+  Assert.throws(function()
+    reopenHost:result(first)
+  end, "a failed reopen clears the retained terminal result")
 end
 
 return T

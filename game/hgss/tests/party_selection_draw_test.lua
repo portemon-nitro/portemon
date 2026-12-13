@@ -422,6 +422,30 @@ local function compositionRuntime()
       runtime.easyChatPreparation = nil
     end
   end
+  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
+    assert(runtime.safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
+    runtime.safariAreaCustomizerPreparation = { id = 1, acquire = acquire }
+    return runtime.safariAreaCustomizerPreparation.id
+  end
+  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
+    local current = runtime.safariAreaCustomizerPreparation
+    if current ~= nil and current.id == binding then
+      runtime.safariAreaCustomizerPreparation = nil
+    end
+  end
+  runtime.bindSafariDecorationPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
+    assert(runtime.safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+    runtime.safariDecorationPreparation = { id = 1, acquire = acquire }
+    return runtime.safariDecorationPreparation.id
+  end
+  runtime.unbindSafariDecorationPreparation = function(_, binding)
+    local current = runtime.safariDecorationPreparation
+    if current ~= nil and current.id == binding then
+      runtime.safariDecorationPreparation = nil
+    end
+  end
   runtime.bindVoltorbFlipPreparation = function(_, acquire)
     assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
     assert(runtime.voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")

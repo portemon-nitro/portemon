@@ -537,6 +537,20 @@ function T.effect_waits_follow_the_sequence_player_state()
   Assert.isFalse(sound:isEffectPlaying(3))
 end
 
+-- GF_IsAnySEPlaying: any of the four SE players (3..6) busy blocks;
+-- the BGM and fanfare players never do.
+function T.any_effect_playing_covers_se_players_but_not_the_bgm()
+  local sound, player = newGameSound()
+  Assert.isFalse(sound:isAnyEffectPlaying(), "an idle sound board reports no SE playing")
+  sound:playMusic("SEQ_TEST_BGM")
+  Assert.isFalse(sound:isAnyEffectPlaying(), "the BGM alone never blocks an all-SE wait")
+  sound:play("SEQ_TEST_FANFARE")
+  Assert.isTrue(sound:isAnyEffectPlaying(), "a running sequence on an SE player (3) blocks the all-SE wait")
+  player:render(2000)
+  Assert.isFalse(sound:isAnyEffectPlaying(), "the wait clears once the effect sequence ends")
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_BGM"), "the BGM outlives the effect")
+end
+
 function T.stop_effect_is_sequence_scoped_but_wait_is_player_scoped()
   local retirements = {}
   local sound, player = newGameSound(nil, {

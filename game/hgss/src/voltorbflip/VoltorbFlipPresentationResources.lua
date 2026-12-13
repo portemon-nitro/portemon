@@ -206,12 +206,18 @@ end
 ---@return VoltorbFlipPresentationResources.ContinuationSpec? spec
 ---@return string? failure
 function VoltorbFlipPresentationResources:_continuationSpecFor()
+  -- The field UI manifest arrives producer-validated (FieldUiAssetCache
+  -- owns the cursor cycle, timing, placement, and style geometry at
+  -- publish): preparation only resolves the exact atlas path the
+  -- cursor names and carries the validated facts into the quad build.
+  -- A missing cursor section or atlas is a named preparation failure;
+  -- malformed geometry fails live at quad construction below.
   local frames = type(self._uiManifest) == "table" and self._uiManifest.dialogueFrames or nil
   local cursor = type(frames) == "table" and frames.continueCursor or nil
   if type(cursor) ~= "table" then
     return nil, "card game continuation cursor is missing from the field UI manifest"
   end
-  local assets = type(self._uiManifest.assets) == "table" and self._uiManifest.assets or {}
+  local assets = type(self._uiManifest) == "table" and self._uiManifest.assets or {}
   local entry = type(cursor.asset) == "string" and assets[cursor.asset] or nil
   local path = type(entry) == "table" and entry.image or nil
   local atlasWidth = type(entry) == "table" and entry.width or nil
@@ -226,86 +232,25 @@ function VoltorbFlipPresentationResources:_continuationSpecFor()
   then
     return nil, "card game continuation cursor asset is missing from the field UI manifest"
   end
-  local cycle = cursor.cycle
-  if type(cycle) ~= "table" or #cycle == 0 then
-    return nil, "card game continuation cursor carries no phase cycle"
-  end
-  local cycleCopy = {}
-  for index = 1, #cycle do
-    local phase = cycle[index]
-    if type(phase) ~= "number" or phase % 1 ~= 0 or phase < 0 or phase > 2 then
-      return nil, "card game continuation cursor cycle names an unknown phase"
-    end
-    cycleCopy[index] = phase
-  end
-  local framePrinterTicks = cursor.framePrinterTicks
-  if type(framePrinterTicks) ~= "number" or framePrinterTicks % 1 ~= 0 or framePrinterTicks <= 0 then
-    return nil, "card game continuation cursor carries no phase timing"
-  end
-  local placement = cursor.placement
-  if
-    type(placement) ~= "table"
-    or type(placement.x) ~= "number"
-    or type(placement.y) ~= "number"
-    or type(placement.width) ~= "number"
-    or type(placement.height) ~= "number"
-    or placement.width <= 0
-    or placement.height <= 0
-  then
-    return nil, "card game continuation cursor carries no placement"
-  end
-  local styles = cursor.styles
-  if type(styles) ~= "table" then
+  if type(cursor.styles) ~= "table" then
     return nil, "card game continuation cursor carries no frame styles"
   end
   local styleCount = 0
-  for style in pairs(styles) do
-    if type(style) ~= "number" or style % 1 ~= 0 or style < 0 then
-      return nil, "card game continuation cursor carries an unknown frame style"
-    end
+  for _ in pairs(cursor.styles) do
     styleCount = styleCount + 1
   end
   if styleCount == 0 then
     return nil, "card game continuation cursor carries no frame styles"
   end
-  local stylesCopy = {}
-  for style = 0, styleCount - 1 do
-    local styleEntry = styles[style]
-    local phases = type(styleEntry) == "table" and styleEntry.phases or nil
-    if type(phases) ~= "table" then
-      return nil, "card game continuation cursor style " .. style .. " is missing"
-    end
-    local phasesCopy = {}
-    for phase = 0, 2 do
-      local rect = phases[phase]
-      if
-        type(rect) ~= "table"
-        or type(rect.x) ~= "number"
-        or type(rect.y) ~= "number"
-        or type(rect.width) ~= "number"
-        or type(rect.height) ~= "number"
-        or rect.x < 0
-        or rect.y < 0
-        or rect.width <= 0
-        or rect.height <= 0
-        or rect.x + rect.width > atlasWidth
-        or rect.y + rect.height > atlasHeight
-      then
-        return nil, "card game continuation cursor style " .. style .. " phase " .. phase .. " is invalid"
-      end
-      phasesCopy[phase] = { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
-    end
-    stylesCopy[style] = { phases = phasesCopy }
-  end
   return {
     path = path,
-    cycle = cycleCopy,
-    framePrinterTicks = framePrinterTicks,
-    placement = { x = placement.x, y = placement.y, width = placement.width, height = placement.height },
+    cycle = cursor.cycle,
+    framePrinterTicks = cursor.framePrinterTicks,
+    placement = cursor.placement,
     atlasWidth = atlasWidth,
     atlasHeight = atlasHeight,
     styleCount = styleCount,
-    styles = stylesCopy,
+    styles = cursor.styles,
   },
     nil
 end

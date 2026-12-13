@@ -555,7 +555,18 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   local animations = assert(manifest.animations, versionId .. " manifest carries its animations")
   local mainSequences = assert(animations.main, versionId .. " manifest carries the main sequences")
   local mainAnim = decodeMember(archive, 13, "decodeAnimation", versionId .. " witness main animation")
-  local function assertSequence(sequence, sourceSequence, label)
+  local mainObjChar = decodeMember(archive, 11, "decodeChar", versionId .. " witness main object char")
+  local mainObjPal = decodeMember(archive, 10, "decodePalette", versionId .. " witness main object palette")
+  local mainCells = decodeMember(archive, 12, "decodeCell", versionId .. " witness main cells")
+  local subObjChar = decodeMember(archive, 15, "decodeChar", versionId .. " witness sub object char")
+  local subObjPal = decodeMember(archive, 14, "decodePalette", versionId .. " witness sub object palette")
+  local subCells = decodeMember(archive, 16, "decodeCell", versionId .. " witness sub cells")
+  -- Every frame pixel-witnesses against an independent rasterization
+  -- of its source cell bank under the sequence's palette bank
+  -- (mapping zero), so a wrong cell, char, or palette mapping in the
+  -- recipe declaration cannot pass on shape alone. Empty cells
+  -- witness as the executor's single transparent pixel.
+  local function assertSequence(sequence, sourceSequence, label, charData, paletteData, cellData, paletteOverride)
     Assert.isTrue(type(sequence) == "table", label .. " resolves")
     assert(type(sequence) == "table", label .. " asserted above")
     local frames = assert(sequence.frames, label .. " carries frames")
@@ -569,25 +580,60 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
       )
       Assert.isTrue(frame.width > 0 and frame.height > 0, label .. " frame dimensions")
       Assert.notNil(bundle.assets[frame.path], label .. " frame pixels resolve")
+      local sourceFrame = sourceSequence.frames[index]
+      local cell = cellData.cells[sourceFrame.cell + 1]
+      local rendered
+      if type(cell.objs) ~= "table" or #cell.objs == 0 then
+        rendered = { width = 1, height = 1, pixels = string.char(0, 0, 0, 0) }
+      else
+        rendered = G2dRasterizer.renderAnimationFrame(
+          charData,
+          paletteData,
+          cellData,
+          sourceSequence,
+          index,
+          { role = label },
+          paletteOverride,
+          0
+        )
+      end
+      assertFragmentPixels(bundle, frame, rendered, label .. " frame " .. (index - 1))
     end
   end
+  local mainObjPalData = { colors = mainObjPal.colors }
+  local subObjPalData = { colors = subObjPal.colors }
   for sequenceId = 0, 24 do
     assertSequence(
       mainSequences[sequenceId],
       mainAnim.anims[sequenceId + 1],
-      versionId .. " main sequence " .. sequenceId
+      versionId .. " main sequence " .. sequenceId,
+      mainObjChar,
+      mainObjPalData,
+      mainCells
     )
   end
   local subSequences = assert(animations.sub, versionId .. " manifest carries the sub sequence")
   local subAnim = decodeMember(archive, 17, "decodeAnimation", versionId .. " witness sub animation")
-  assertSequence(subSequences[0], subAnim.anims[1], versionId .. " sub sequence 0")
+  assertSequence(subSequences[0], subAnim.anims[1], versionId .. " sub sequence 0", subObjChar, subObjPalData, subCells)
 
+  -- No bank-inequality assertion: sequence 24 uses only palette
+  -- indices whose bank-2 and bank-4 colors coincide, so its two
+  -- variants are pixel-identical. The per-bank witnesses above are
+  -- the proof each override was applied.
   local cursor = assert(animations.cursor, versionId .. " manifest carries the cursor palette variants")
   for _, bank in ipairs({ 2, 4 }) do
     local byBank = assert(cursor[bank], versionId .. " cursor bank " .. bank .. " resolves")
     for _, sequenceId in ipairs({ 4, 7, 18, 23, 24 }) do
       local variant = byBank[sequenceId]
-      assertSequence(variant, mainAnim.anims[sequenceId + 1], versionId .. " cursor sequence " .. sequenceId)
+      assertSequence(
+        variant,
+        mainAnim.anims[sequenceId + 1],
+        versionId .. " cursor sequence " .. sequenceId,
+        mainObjChar,
+        mainObjPalData,
+        mainCells,
+        bank
+      )
       Assert.isFalse(
         variant.frames[1].path == mainSequences[sequenceId].frames[1].path,
         versionId .. " cursor bank " .. bank .. " sequence " .. sequenceId .. " renders its own palette image"
@@ -760,6 +806,18 @@ end
 -- a planned bank, and the flip dependency graph carries exactly
 -- those banks beside the shared families and catalog: no scene
 -- identity resolves as a sequence and no unrelated bank joins.
+-- An unknown edition is a structured source error at the compiler
+-- boundary, never a raw catalog assertion from deep inside digest.
+function T.unknown_version_is_a_structured_compiler_error(romFs, versionId)
+  local Compiler = require("romdump.src.digest.ui.VoltorbFlipCompiler")
+  local bundle, err = Compiler.compilePresentation(romFs, "bogus-version")
+  Assert.isNil(bundle, versionId .. " an unknown version compiles nothing")
+  Assert.isTrue(
+    type(err) == "table" and err.code == "VOLTORB_FLIP_SOURCE_INVALID",
+    versionId .. " an unknown version reports the structured source error: " .. errText(err)
+  )
+end
+
 function T.audio_cues_resolve_to_exact_bank_dependencies(romFs, versionId)
   local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
   local ArtifactJobs = require("romdump.src.build.ArtifactJobs")

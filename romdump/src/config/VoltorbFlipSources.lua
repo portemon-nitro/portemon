@@ -87,8 +87,11 @@ VoltorbFlipSources.tiles = {
   coinDigitBases = { 0xA0, 0xA1, 0xC0, 0xC1, 0xE0, 0xE1, 0x100, 0x101 },
 }
 
--- Bank 39 of the message archive carries the flip text; the overlay
--- compiles ids 0..43 as token programs.
+-- Bank 39 of the message archive carries the flip text; ids 0..43
+-- compile as token programs. Ids 28, 35, 36, 38, and 39 are referenced
+-- by no traced overlay path: compiling the whole bank is deliberate
+-- over-inclusion for a fixed retail bank, never a license to invent
+-- uses for them.
 VoltorbFlipSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },
   bank = 39,
@@ -137,10 +140,12 @@ VoltorbFlipSources.listMenu = {
 }
 
 -- Every sound cue the overlay plays, by complete source sequence
--- symbol. Scenes 64 and 70 are sound-only secondary scenes (they load
--- the slot/coin effect banks and play no music), so they carry no
--- sequence of their own here; the named effect sequences below are
--- the complete audible closure.
+-- symbol, plus the two check-only identities the overlay merely
+-- polls for playback (SLOT02, PANERU_MEKURUMAE) and the YesNoPrompt
+-- decision cue (BUTTON9) its confirmations play. Scenes 64 and 70
+-- are sound-only secondary scenes (they load the slot/coin effect
+-- banks and play no music), so they carry no sequence of their own
+-- here; the named effect sequences below are the audible closure.
 VoltorbFlipSources.audio = {
   sequences = {
     "SEQ_SE_GS_SLOT01",

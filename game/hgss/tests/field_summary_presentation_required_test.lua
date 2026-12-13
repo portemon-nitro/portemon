@@ -255,6 +255,38 @@ local function compositionRuntime(versionId, helper)
       runtime._easyChatPreparation = nil
     end
   end
+  runtime.safariAreaCustomizerBindCalls = 0
+  runtime.safariAreaCustomizerUnbindCalls = {}
+  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
+    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
+    runtime.safariAreaCustomizerBindCalls = runtime.safariAreaCustomizerBindCalls + 1
+    runtime._safariAreaCustomizerPreparation = { id = runtime.safariAreaCustomizerBindCalls, acquire = acquire }
+    return runtime._safariAreaCustomizerPreparation.id
+  end
+  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
+    runtime.safariAreaCustomizerUnbindCalls[#runtime.safariAreaCustomizerUnbindCalls + 1] = binding
+    local current = runtime._safariAreaCustomizerPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariAreaCustomizerPreparation = nil
+    end
+  end
+  runtime.safariDecorationBindCalls = 0
+  runtime.safariDecorationUnbindCalls = {}
+  runtime.bindSafariDecorationPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
+    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+    runtime.safariDecorationBindCalls = runtime.safariDecorationBindCalls + 1
+    runtime._safariDecorationPreparation = { id = runtime.safariDecorationBindCalls, acquire = acquire }
+    return runtime._safariDecorationPreparation.id
+  end
+  runtime.unbindSafariDecorationPreparation = function(_, binding)
+    runtime.safariDecorationUnbindCalls[#runtime.safariDecorationUnbindCalls + 1] = binding
+    local current = runtime._safariDecorationPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariDecorationPreparation = nil
+    end
+  end
   runtime.voltorbFlipBindCalls = 0
   runtime.voltorbFlipUnbindCalls = {}
   runtime.bindVoltorbFlipPreparation = function(_, acquire)

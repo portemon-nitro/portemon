@@ -47,17 +47,16 @@ local function readMember(archive, memberId, role, archiveName, dependencies)
     sha1 = Hashing.sha1hex(bytes),
   }
   local marker = string.byte(bytes, 1)
-  if marker == 0x10 then
-    local plain, decodeError = Lz10.decode(bytes)
+  if marker == 0x10 or marker == 0x11 then
+    local decode = marker == 0x10 and Lz10.decode or Lz11.decode
+    local plain, decodeError = decode(bytes)
     if not plain then
-      error(decodeError, 0)
-    end
-    return plain
-  end
-  if marker == 0x11 then
-    local plain, decodeError = Lz11.decode(bytes)
-    if not plain then
-      error(decodeError, 0)
+      sourceError("member does not decompress: " .. role, {
+        archive = archiveName,
+        memberId = memberId,
+        role = role,
+        cause = tostring(decodeError),
+      })
     end
     return plain
   end
@@ -121,8 +120,7 @@ local function clipScreen(record, assets, role)
   if bytes == nil then
     sourceError("screen asset is missing after execution", { role = role, path = record.path })
   end
-  assert(bytes ~= nil, "screen asset is missing after execution: " .. role)
-  local raster = RasterImageFormat.view(bytes, function()
+  local raster = RasterImageFormat.view(assert(bytes), function()
     return "voltorb-flip-screen"
   end)
   local visibleHeight = VoltorbFlipSources.archive.visibleHeight
@@ -190,6 +188,9 @@ local function _compilePresentation(romFs, versionId)
   )
   local activeVersion = versionId or romFs:version()
   assert(type(activeVersion) == "string" and #activeVersion > 0, "voltorb flip compilation requires a version")
+  if not VoltorbFlipSources.versions[activeVersion] then
+    sourceError("unknown version: " .. activeVersion, { versionId = activeVersion })
+  end
 
   local dependencies = {
     { name = "assetContract", sha1 = VoltorbFlipCache.FORMAT .. ":" .. VoltorbFlipCache.SCHEMA },

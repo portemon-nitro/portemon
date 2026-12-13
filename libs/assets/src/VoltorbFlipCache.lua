@@ -130,7 +130,19 @@ local function isRecord(value)
     and isPositiveInteger(record.height)
     and type(origin) == "table"
     and type((origin --[[@as table<string, unknown>]]).x) == "number"
+    and (origin --[[@as table<string, unknown>]]).x % 1 == 0
     and type((origin --[[@as table<string, unknown>]]).y) == "number"
+    and (origin --[[@as table<string, unknown>]]).y % 1 == 0
+end
+
+-- The canonical compiler path for one image role: roles are closed,
+-- so a record naming another role's path (a same-size swap) fails
+-- validation instead of silently mis-rendering.
+---@param record table<string, unknown>
+---@param stem string
+---@return boolean
+local function hasCanonicalPath(record, stem)
+  return record.path == ASSET_DIR .. "/" .. stem .. ".g4im"
 end
 
 ---@param sequence unknown
@@ -189,6 +201,27 @@ function VoltorbFlipCache.validateManifest(manifest)
   if root.schema ~= VoltorbFlipCache.SCHEMA then
     return false, "voltorb flip manifest carries the wrong schema"
   end
+  for key in pairs(root) do
+    if
+      key ~= "schema"
+      and key ~= "versionId"
+      and key ~= "screens"
+      and key ~= "cards"
+      and key ~= "memo"
+      and key ~= "list"
+      and key ~= "hint"
+      and key ~= "coinDigits"
+      and key ~= "animations"
+      and key ~= "messages"
+      and key ~= "palette"
+      and key ~= "audio"
+    then
+      return false, "voltorb flip manifest carries an unknown role: " .. tostring(key)
+    end
+  end
+  if root.versionId ~= "heartgold" and root.versionId ~= "soulsilver" then
+    return false, "voltorb flip manifest carries no known version"
+  end
   local screens = root.screens
   if type(screens) ~= "table" then
     return false, "voltorb flip manifest carries no screens"
@@ -201,6 +234,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     local typed = record --[[@as table<string, unknown>]]
     if typed.width ~= 256 or typed.height ~= 192 then
       return false, "voltorb flip screen role is not the visible 256x192: " .. role
+    end
+    if not hasCanonicalPath(typed, "screen-" .. role) then
+      return false, "voltorb flip screen role carries the wrong path: " .. role
     end
   end
   local cards = root.cards
@@ -218,6 +254,10 @@ function VoltorbFlipCache.validateManifest(manifest)
     local typed = shared[role] --[[@as table<string, unknown>]]
     if typed.width ~= 24 or typed.height ~= 24 then
       return false, "voltorb flip shared card role is not 24x24: " .. role
+    end
+    local stem = role == "backAngle" and "card-back-angle" or "card-" .. role
+    if not hasCanonicalPath(typed, stem) then
+      return false, "voltorb flip shared card role carries the wrong path: " .. role
     end
   end
   local faces = cards.faces
@@ -238,6 +278,12 @@ function VoltorbFlipCache.validateManifest(manifest)
     if angle.width ~= 24 or angle.height ~= 24 or front.width ~= 24 or front.height ~= 24 then
       return false, "voltorb flip card face art is not 24x24: " .. face
     end
+    if
+      not hasCanonicalPath(angle, "card-face-" .. face .. "-angle")
+      or not hasCanonicalPath(front, "card-face-" .. face .. "-front")
+    then
+      return false, "voltorb flip card face art carries the wrong path: " .. face
+    end
   end
   local memo = root.memo
   if type(memo) ~= "table" then
@@ -250,6 +296,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     local typed = memo[flag] --[[@as table<string, unknown>]]
     if typed.width ~= 8 or typed.height ~= 8 then
       return false, "voltorb flip memo mark is not 8x8: " .. flag
+    end
+    if not hasCanonicalPath(typed, "memo-" .. flag) then
+      return false, "voltorb flip memo mark carries the wrong path: " .. flag
     end
   end
   local hint = root.hint
@@ -264,6 +313,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     if typed.width ~= 8 or typed.height ~= 8 then
       return false, "voltorb flip hint points digit is not 8x8: " .. digit
     end
+    if not hasCanonicalPath(typed, "hint-points-" .. digit) then
+      return false, "voltorb flip hint points digit carries the wrong path: " .. digit
+    end
   end
   for digit = 0, 5 do
     if not isRecord(hint.voltorbDigits[digit]) then
@@ -272,6 +324,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     local typed = hint.voltorbDigits[digit] --[[@as table<string, unknown>]]
     if typed.width ~= 8 or typed.height ~= 16 then
       return false, "voltorb flip hint voltorb digit is not 8x16: " .. digit
+    end
+    if not hasCanonicalPath(typed, "hint-voltorb-" .. digit) then
+      return false, "voltorb flip hint voltorb digit carries the wrong path: " .. digit
     end
   end
   local list = root.list
@@ -287,6 +342,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     if typed.width ~= 8 or typed.height ~= 8 then
       return false, "voltorb flip list-menu tile is not 8x8: " .. tileId
     end
+    if not hasCanonicalPath(typed, "list-tile-" .. tileId) then
+      return false, "voltorb flip list-menu tile carries the wrong path: " .. tileId
+    end
   end
   local coinDigits = root.coinDigits
   if type(coinDigits) ~= "table" then
@@ -299,6 +357,9 @@ function VoltorbFlipCache.validateManifest(manifest)
     local typed = coinDigits[digit] --[[@as table<string, unknown>]]
     if typed.width ~= 16 or typed.height ~= 32 then
       return false, "voltorb flip coin digit is not 16x32: " .. digit
+    end
+    if not hasCanonicalPath(typed, "coin-digit-" .. digit) then
+      return false, "voltorb flip coin digit carries the wrong path: " .. digit
     end
   end
   local animations = root.animations

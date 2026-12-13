@@ -344,6 +344,8 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
       easyChatState = {},
       pokegearRandom = {},
       easyChatScriptHost = {},
+      safariAreaCustomizerScriptHost = {},
+      safariDecorationScriptHost = {},
       voltorbFlipScriptHost = {},
       dexKnowledge = {
         isNationalDexComplete = function()

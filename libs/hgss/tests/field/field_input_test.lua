@@ -834,6 +834,7 @@ function T.last_navigation_sample_reports_held_controls_without_consuming_edges(
       directions = { up = true, down = false, left = false, right = false },
       confirm = false,
       cancel = false,
+      touch = false,
     },
   }, "the observation never alters the sibling event stream")
   input:releaseDirection("key:w")

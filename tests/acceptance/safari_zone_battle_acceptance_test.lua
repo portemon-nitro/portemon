@@ -148,6 +148,17 @@ local function huntEncounter(game)
     game:step()
   end
   local prepared = nil
+  do
+    local okS, slotsOrErr = pcall(function()
+      return zone:encounterSlots(zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ), "land", rt:_encounterTimeOfDay())
+    end)
+    print("DEBUG pos", rt.player.fieldX, rt.player.fieldZ, "area", zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ),
+      "time", rt:_encounterTimeOfDay(), "slotsOk", okS, okS and #slotsOrErr or tostring(slotsOrErr))
+    print("DEBUG mapSymbol", rt.session.currentMap.mapSymbol, "mapId", rt.session.currentMap.mapId,
+      "memberId", rt.session.currentMap.fieldData and rt.session.currentMap.fieldData.wildEncounterMemberId)
+  end
+  local debugCounts = {}
+  local debugErr = nil
   for attempt = 1, 4000 do
     if attempt % 100 == 0 then
       game:step()
@@ -194,12 +205,21 @@ local function huntEncounter(game)
         playerProfile = rt.playerData.profile,
       })
     end)
+    if not okAttempt then
+      debugErr = debugErr or tostring(result)
+    elseif type(result) == "table" then
+      local key = tostring(result.kind) .. "/" .. tostring(result.reason)
+      debugCounts[key] = (debugCounts[key] or 0) + 1
+    end
     if okAttempt and type(result) == "table" and result.kind == "prepared" then
       prepared = result
       break
     end
   end
   if not prepared then
+    local parts = {}
+    for k, v in pairs(debugCounts) do parts[#parts + 1] = k .. "=" .. v end
+    print("DEBUG counts", table.concat(parts, " "), "firstErr", debugErr)
     error("setup: no safari encounter prepared through the runtime attempt entry", 0)
   end
   local details = rt:wildLaunchDetails(prepared.encounter)

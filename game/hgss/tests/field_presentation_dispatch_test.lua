@@ -594,6 +594,24 @@ local function compositionRuntime()
       runtime._safariAreaCustomizerPreparation = nil
     end
   end
+  -- The decoration preparation binding follows the same late-bound
+  -- shape the presented field installs for the customizer.
+  runtime.safariDecorationBindCalls = {}
+  runtime.safariDecorationUnbindCalls = {}
+  runtime.bindSafariDecorationPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
+    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+    runtime.safariDecorationBindCalls[#runtime.safariDecorationBindCalls + 1] = acquire
+    runtime._safariDecorationPreparation = { id = #runtime.safariDecorationBindCalls, acquire = acquire }
+    return runtime._safariDecorationPreparation.id
+  end
+  runtime.unbindSafariDecorationPreparation = function(_, binding)
+    runtime.safariDecorationUnbindCalls[#runtime.safariDecorationUnbindCalls + 1] = binding
+    local current = runtime._safariDecorationPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariDecorationPreparation = nil
+    end
+  end
   runtime.voltorbFlipBindCalls = {}
   runtime.voltorbFlipUnbindCalls = {}
   runtime.bindVoltorbFlipPreparation = function(_, acquire)

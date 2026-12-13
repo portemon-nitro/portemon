@@ -3144,7 +3144,10 @@ function FieldRuntime:_load(loadOptions)
   -- far exactly once, then the original failure propagates to the caller.
   -- There is no half-constructed runtime; boot failures always propagate.
   if not ok then
-    self:_releaseAll()
+    local teardownFailure = self:_releaseAll()
+    if teardownFailure ~= nil then
+      error(tostring(err) .. "; card game teardown: " .. tostring(teardownFailure), 0)
+    end
     error(err, 0)
   end
 end
@@ -4470,12 +4473,16 @@ function FieldRuntime:_failApplicationPresentation(reason, host)
   assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
   local environmentId = scheduler:foregroundEnvironmentId()
+  local combined = reason
   if environmentId ~= nil then
     scheduler:cancelEnvironment(environmentId, reason)
   elseif host ~= nil then
-    host:cancel(reason)
+    local cleanupFailure = host:cancel(reason)
+    if cleanupFailure ~= nil then
+      combined = reason .. "; close: " .. tostring(cleanupFailure)
+    end
   end
-  error(reason, 0)
+  error(combined, 0)
 end
 
 ---@param reason string
@@ -8842,6 +8849,7 @@ function FieldRuntime:bootTimings()
 end
 
 function FieldRuntime:_releaseAll()
+  local voltorbFlipFailure = nil
   if self.assetNeeds then
     self.assetNeeds:dispose()
   end
@@ -8909,7 +8917,11 @@ function FieldRuntime:_releaseAll()
     self.safariDecorationScriptHost:dispose()
   end
   if self.voltorbFlipScriptHost ~= nil then
-    self.voltorbFlipScriptHost:dispose()
+    -- The host returns its child's first cleanup failure instead of
+    -- raising: capture it here and return it after every other
+    -- independent disposal below has run, so the caller surfaces it
+    -- (appended to any primary boot failure) rather than losing it.
+    voltorbFlipFailure = self.voltorbFlipScriptHost:dispose()
   end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
@@ -9087,6 +9099,7 @@ function FieldRuntime:_releaseAll()
   self.starterProvider, self.starterChoice, self.monNaming = nil, nil, nil
   self.partySelection = nil
   self.partyMenu, self.menuLaneWarps = nil, nil
+  return voltorbFlipFailure
 end
 
 -- End the state's lifetime: persist the field session if one is live, then
@@ -9130,8 +9143,9 @@ function FieldRuntime:dispose()
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self.safariObjectData = nil
+  local voltorbFlipFailure = nil
   if self.voltorbFlipScriptHost ~= nil then
-    self.voltorbFlipScriptHost:dispose()
+    voltorbFlipFailure = self.voltorbFlipScriptHost:dispose()
     self.voltorbFlipScriptHost = nil
   end
   if self.pcTerminal then
@@ -9157,7 +9171,11 @@ function FieldRuntime:dispose()
   if self.monNaming then
     self.monNaming:dispose()
   end
-  self:_releaseAll()
+  local teardownFailure = self:_releaseAll()
+  local failure = voltorbFlipFailure or teardownFailure
+  if failure ~= nil then
+    error(failure, 0)
+  end
 end
 
 return FieldRuntime

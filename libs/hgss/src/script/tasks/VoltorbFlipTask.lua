@@ -227,6 +227,17 @@ function VoltorbFlipTask.create(spec, ctx)
   return state
 end
 
+-- Abnormal poll termination cancels the child before the field
+-- restores, so correctness never depends on the host closing itself
+-- inside its own failure paths. The cancel is best-effort: the
+-- original cause always propagates, never a cleanup failure.
+---@param host table<string, unknown>
+local function cancelChild(host)
+  if type(host.cancel) == "function" then
+    pcall(host.cancel, host, "card game task failure")
+  end
+end
+
 ---@param state table<string, unknown>
 ---@param ctx table<string, unknown>
 ---@return table<string, unknown>
@@ -238,6 +249,7 @@ function VoltorbFlipTask.poll(state, ctx)
   local host = hostFor(ctx)
   local okHandle, handle = pcall(liveHandle, state, ctx)
   if not okHandle then
+    cancelChild(host)
     restoreField(state, ctx)
     error(handle, 0)
   end
@@ -246,6 +258,7 @@ function VoltorbFlipTask.poll(state, ctx)
   assert(type(events) == "table", "card game consumes scheduler UI events")
   local ok, stepErr = pcall(host.step, host, handle, events)
   if not ok then
+    cancelChild(host)
     restoreField(state, ctx)
     error(stepErr, 0)
   end
@@ -253,6 +266,7 @@ function VoltorbFlipTask.poll(state, ctx)
     return host:result(handle)
   end)
   if not okResult then
+    cancelChild(host)
     restoreField(state, ctx)
     error(result, 0)
   end
@@ -289,8 +303,23 @@ function VoltorbFlipTask.cancel(state, reason, ctx)
     return
   end
   local services = ctx.services or {}
+  -- Collect the child's cleanup failure first, but finish every
+  -- owned restoration (world and cover) and finalize the cancelled
+  -- state before surfacing it: the scheduler contains a cancel
+  -- raise and faults the owner with it, so a cleanup fault raised
+  -- here is attributed instead of lost, and a repeated cancel stays
+  -- a no-op rather than repeating grants or cleanup.
+  local cleanupFailure = nil
   if type(services.voltorbFlip) == "table" then
-    (services.voltorbFlip --[[@as table]]):cancel(reason)
+    local host = services.voltorbFlip --[[@as table]]
+    local ok, failure = pcall(function()
+      return host:cancel(reason)
+    end)
+    if not ok then
+      cleanupFailure = tostring(failure)
+    elseif failure ~= nil then
+      cleanupFailure = tostring(failure)
+    end
   end
   if state.leftWorld == true and state.restored ~= true and type(services.overworld) == "table" then
     restoreOnce(state, ctx)
@@ -298,6 +327,9 @@ function VoltorbFlipTask.cancel(state, reason, ctx)
   clearCoverOnce(state, ctx)
   state.cancelled = reason
   state.completed = true
+  if cleanupFailure ~= nil then
+    error(cleanupFailure, 0)
+  end
 end
 
 ---@param state table<string, unknown>

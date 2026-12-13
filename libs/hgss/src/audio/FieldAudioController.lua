@@ -51,6 +51,7 @@ local AudioBank = require("libs.assets.src.audio.AudioBank")
 ---@field _prewarmMemo table<string, integer[]>
 ---@field _prewarmMemoOrder string[]
 ---@field isEffectPlaying fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
+---@field isAnyEffectPlaying fun(self: FieldAudioController): boolean
 ---@field isEffectWaitComplete fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
 ---@field beginSurfMusic fun(self: FieldAudioController)
 ---@field cancelSurfMusic fun(self: FieldAudioController)
@@ -977,6 +978,11 @@ end
 
 function FieldAudioController:isEffectPlaying(idOrSymbol)
   return self._sound:isEffectPlaying(idOrSymbol)
+end
+
+---@return boolean true while an SE player is still playing a sequence
+function FieldAudioController:isAnyEffectPlaying()
+  return self._sound:isAnyEffectPlaying()
 end
 
 function FieldAudioController:isEffectWaitComplete(idOrSymbol)

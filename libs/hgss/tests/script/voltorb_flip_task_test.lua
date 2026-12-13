@@ -39,6 +39,9 @@ local function fakeHost()
   end
   function host:result(handle)
     Assert.equal(handle, record.active, "the task reads only its live child")
+    if record.failResult then
+      error("injected card game result failure", 0)
+    end
     return record.result
   end
   function host:close(handle)
@@ -50,6 +53,10 @@ local function fakeHost()
   function host:cancel(_reason)
     record.cancels = record.cancels + 1
     record.active = nil
+    if record.failCancel then
+      return "injected card game cleanup failure"
+    end
+    return nil
   end
   return host, record
 end
@@ -183,6 +190,39 @@ function T.tests.step_failure_restores_and_propagates()
   Assert.isFalse(ok, "a failed step propagates out of the poll")
   Assert.isTrue(tostring(err):find("injected card game step failure", 1, true) ~= nil, "the original cause survives")
   Assert.equal(lifeRecord.restores, 1, "the failure restores the field the task left")
+  Assert.equal(hostRecord.cancels, 1, "the failure cancels the child instead of relying on host self-close")
+  Assert.isNil(hostRecord.active, "the cancelled child is no longer live after the failure")
+end
+
+-- A lost live handle likewise cancels the child before restoring:
+-- the missing-handle fault must not strand a still-open child.
+function T.tests.missing_handle_failure_cancels_the_child_and_restores()
+  local host, hostRecord = fakeHost()
+  local lifecycle, lifeRecord = fakeLifecycle()
+  local ctx = context(host, lifecycle)
+  local state = Task.create({ machine = 0, city = 0 }, ctx)
+  hostRecord.active = nil
+  local ok, err = pcall(Task.poll, state, ctx)
+  Assert.isFalse(ok, "a missing handle propagates out of the poll")
+  Assert.isTrue(tostring(err):find("missing after acquisition", 1, true) ~= nil, "the original cause survives")
+  Assert.equal(hostRecord.cancels, 1, "the missing-handle failure cancels the child")
+  Assert.equal(lifeRecord.restores, 1, "the failure restores the field the task left")
+end
+
+-- A result-read failure likewise cancels the child before the field
+-- restores: the task never leaves a live child behind a fault.
+function T.tests.result_failure_cancels_the_child_and_restores()
+  local host, hostRecord = fakeHost()
+  local lifecycle, lifeRecord = fakeLifecycle()
+  local ctx = context(host, lifecycle)
+  local state = Task.create({ machine = 0, city = 0 }, ctx)
+  hostRecord.failResult = true
+  local ok, err = pcall(Task.poll, state, ctx)
+  Assert.isFalse(ok, "a failed result read propagates out of the poll")
+  Assert.isTrue(tostring(err):find("injected card game result failure", 1, true) ~= nil, "the original cause survives")
+  Assert.equal(hostRecord.cancels, 1, "the result failure cancels the child")
+  Assert.isNil(hostRecord.active, "the cancelled child is no longer live after the failure")
+  Assert.equal(lifeRecord.restores, 1, "the failure restores the field the task left")
 end
 
 function T.tests.cancel_releases_child_and_restores()
@@ -195,6 +235,33 @@ function T.tests.cancel_releases_child_and_restores()
   Assert.equal(lifeRecord.restores, 1, "cancellation restores the field the task left")
   Task.cancel(state, "owner cancellation", ctx)
   Assert.equal(hostRecord.cancels, 1, "a repeated cancellation stays released")
+end
+
+-- A child cleanup failure returned by the host surfaces through the
+-- cancel boundary (the scheduler contains the raise and faults the
+-- owner with it) only after the borrowed cover is cleared and the
+-- field restored; the cancelled state is finalized first, so a
+-- repeated cancellation neither repeats cleanup nor raises again.
+function T.tests.cancel_surfaces_cleanup_failure_after_restoring()
+  local host, hostRecord = fakeHost()
+  local lifecycle, lifeRecord = fakeLifecycle()
+  local screen, screenRecord = fakeScreen(true)
+  local ctx = context(host, lifecycle, screen)
+  local state = Task.create({ machine = 0, city = 0 }, ctx)
+  hostRecord.failCancel = true
+  local ok, err = pcall(Task.cancel, state, "owner cancellation", ctx)
+  Assert.isFalse(ok, "the cleanup failure surfaces out of the cancel")
+  Assert.isTrue(
+    tostring(err):find("injected card game cleanup failure", 1, true) ~= nil,
+    "the host cleanup cause survives: " .. tostring(err)
+  )
+  Assert.equal(lifeRecord.restores, 1, "the field is restored before the failure surfaces")
+  Assert.deepEqual(screenRecord.cleared, { 7 }, "the borrowed cover is cleared before the failure surfaces")
+  Assert.equal(state.cancelled, "owner cancellation", "the cancelled state is finalized before the raise")
+  Assert.isTrue(state.completed == true, "the completed state is finalized before the raise")
+  Task.cancel(state, "owner cancellation", ctx)
+  Assert.equal(hostRecord.cancels, 1, "a repeated cancellation repeats no cleanup")
+  Assert.equal(lifeRecord.restores, 1, "a repeated cancellation restores nothing again")
 end
 
 -- Abnormal termination releases the borrowed opening cover exactly

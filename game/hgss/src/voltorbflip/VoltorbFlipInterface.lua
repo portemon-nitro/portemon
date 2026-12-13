@@ -516,6 +516,7 @@ end
 ---@param xOffset integer? native pixel inset at the left inside the window
 ---@param translateX integer? whole-window native translation (relocation; capacity unchanged)
 ---@param translateY integer? whole-window native translation (relocation; capacity unchanged)
+---@param graphics table<string, unknown>? borrowed graphics namespace, required only to clip a scrolling window
 local function drawWindowText(
   assets,
   inner,
@@ -527,7 +528,8 @@ local function drawWindowText(
   bindings,
   xOffset,
   translateX,
-  translateY
+  translateY,
+  graphics
 )
   if type(tokens) ~= "table" or #tokens == 0 then
     return
@@ -561,43 +563,51 @@ local function drawWindowText(
   local boxY = template.y * 8 + (yOffset or 0) + (translateY or 0)
   local boxW, boxH = template.w * 8, template.h * 8 - (yOffset or 0)
   local expanded = expandTokens(tokens, inner, renderer, bindings)
-  local lines
-  local retainedInserted = false
-  if revealed ~= nil then
-    local pageIndex = (type(inner.printerPage) == "number" and inner.printerPage or 0) + 1
-    local pages, breaks = splitPages(expanded)
-    lines = sliceLines(splitLines(pages[pageIndex] or {}), revealed)
+  local maxLines = math.max(1, math.floor(boxH / LINE_HEIGHT))
+  -- The visible lines of one printer page at a glyph budget: a page
+  -- reached by a page break keeps the previous page's last line
+  -- retained above its own first lines (the tail cap scrolls it
+  -- away as the page fills); a prompt break clears instead.
+  local function pageLines(pages, breaks, pageIndex, glyphs)
+    local pageVisible = sliceLines(splitLines(pages[pageIndex] or {}), glyphs)
     if pageIndex > 1 and breaks[pageIndex - 1] == "page_break" and pages[pageIndex - 1] ~= nil then
-      -- Page continuation scrolls: the previous page's last line
-      -- stays retained above the new page's first lines (the tail
-      -- cap below scrolls it away as the new page fills).
       local retained = splitLines(pages[pageIndex - 1])
       local lastRetained = retained[#retained]
       if lastRetained ~= nil and #lastRetained.tokens > 0 then
-        table.insert(lines, 1, lastRetained)
-        retainedInserted = true
+        table.insert(pageVisible, 1, lastRetained)
       end
+    end
+    if #pageVisible > maxLines then
+      local tail = {}
+      for index = #pageVisible - maxLines + 1, #pageVisible do
+        tail[#tail + 1] = pageVisible[index]
+      end
+      pageVisible = tail
+    end
+    return pageVisible
+  end
+  local lines
+  local scrollTraveled = 0
+  local scrolling = false
+  if revealed ~= nil then
+    local pageIndex = (type(inner.printerPage) == "number" and inner.printerPage or 0) + 1
+    local pages, breaks = splitPages(expanded)
+    if inner.printerScrolling == true and pageIndex > 1 then
+      -- Mid-scroll the whole outgoing window stands: the previous
+      -- page's complete visible lines (with any line that page
+      -- itself retained) translated up by the traveled pixels and
+      -- clipped to the window, exactly as the source scrolls its
+      -- window buffer. No new-page glyph is admitted yet.
+      scrolling = true
+      lines = pageLines(pages, breaks, pageIndex - 1, nil)
+      if type(inner.printerScrollOffset) == "number" then
+        scrollTraveled = inner.printerScrollOffset --[[@as integer]]
+      end
+    else
+      lines = pageLines(pages, breaks, pageIndex, revealed)
     end
   else
     lines = splitLines(expanded)
-  end
-  -- The retained page scrolls up four pixels per tick after the
-  -- acknowledgment: lines start one line low and settle over
-  -- four ticks.
-  local scrollOffset = 0
-  if retainedInserted then
-    local pageTicks = type(inner.printerPageTicks) == "number" and inner.printerPageTicks or 4
-    if pageTicks < 4 then
-      scrollOffset = (4 - pageTicks) * 4
-    end
-  end
-  local maxLines = math.max(1, math.floor(boxH / LINE_HEIGHT))
-  if #lines > maxLines then
-    local tail = {}
-    for index = #lines - maxLines + 1, #lines do
-      tail[#tail + 1] = lines[index]
-    end
-    lines = tail
   end
   -- Label windows print transparent in the source (pixel index 0):
   -- only framed windows paint the role's background color, through
@@ -622,18 +632,26 @@ local function drawWindowText(
       { (bg.r or 0) / 255, (bg.g or 0) / 255, (bg.b or 0) / 255, 1 }
     )
   end
-  for index, line in ipairs(lines) do
-    local width = 0
-    if type(renderer.lineWidth) == "function" then
-      width = renderer:lineWidth(line.tokens)
+  local function drawLines()
+    for index, line in ipairs(lines) do
+      local width = 0
+      if type(renderer.lineWidth) == "function" then
+        width = renderer:lineWidth(line.tokens)
+      end
+      local x = boxX
+      if line.align == "center" then
+        x = boxX + math.floor((boxW - width) / 2)
+      elseif line.align == "right" then
+        x = boxX + boxW - width
+      end
+      renderer:drawLineWithPalette(line.tokens, x, boxY + (index - 1) * LINE_HEIGHT - scrollTraveled, textPalette)
     end
-    local x = boxX
-    if line.align == "center" then
-      x = boxX + math.floor((boxW - width) / 2)
-    elseif line.align == "right" then
-      x = boxX + boxW - width
-    end
-    renderer:drawLineWithPalette(line.tokens, x, boxY + (index - 1) * LINE_HEIGHT + scrollOffset, textPalette)
+  end
+  if scrolling then
+    assert(type(graphics) == "table", "scrolling window paint requires its graphics namespace")
+    LogicalSurface.clip(graphics, { x = boxX, y = boxY, width = boxW, height = boxH }, drawLines)
+  else
+    drawLines()
   end
 end
 
@@ -1095,7 +1113,11 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
           label[3],
           nil,
           label[4],
-          labelBindings
+          labelBindings,
+          nil,
+          nil,
+          nil,
+          graphics
         )
       end
       if role == "memoTutorial" and type(inner.sprites) == "table" and type(inner.sprites.subSprites) == "table" then
@@ -1230,7 +1252,8 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
             nil,
             0,
             rect.x - nativeX,
-            rect.y - nativeY
+            rect.y - nativeY,
+            graphics
           )
         end)
       end
@@ -1238,11 +1261,13 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
       sideLabel(WINDOW_TEMPLATES[3], 8, "quitSide", 192, 160)
       -- The hint totals ride the board screen outside the card grid: two
       -- points digits and one voltorb digit per row and column, at the
-      -- source tile anchors. They draw only while a round exists to hint at.
+      -- source tile anchors. They draw whenever the view carries hint
+      -- totals, including the zeroed totals printed at creation (the
+      -- entry wallet-full gate shows them before any round exists).
       local hint = type(manifest.hint) == "table" and manifest.hint or {}
       local pointsDigits = type(hint.pointsDigits) == "table" and hint.pointsDigits or {}
       local voltorbDigits = type(hint.voltorbDigits) == "table" and hint.voltorbDigits or {}
-      if inner.state ~= nil and inner.state ~= "idle" then
+      if type(inner.rows) == "table" or type(inner.cols) == "table" then
         local function drawPoints(value, tileX, tileY)
           if type(value) ~= "number" then
             return
@@ -1354,15 +1379,23 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
       end
       if type(sprites.flipEffect) == "table" then
         local effect = sprites.flipEffect
-        drawAnchoredSprite(effect, mainSequence(manifest, effect.seq), false, 12, 12, false)
+        local effectSequence = mainSequence(manifest, effect.seq)
+        if spriteAnchor(effect, false, 12, 12) ~= nil then
+          drawAnchoredSprite(effect, effectSequence, false, 12, 12, false)
+        elseif type(effect.x) == "number" and type(effect.y) == "number" then
+          -- The effect sprite is never cleared by the source, so it
+          -- outlives the board controls that anchor it (reveal,
+          -- clear, and menu phases): fall back to its native anchor.
+          drawSprite(graphics, images, effectSequence, effect.ticks or 0, frame, scale, effect.x, effect.y, false)
+        end
       end
       if type(sprites.cursor) == "table" then
         local cursor = sprites.cursor
         local centered = cursor.target == "memoSide" or cursor.target == "quitSide"
         drawAnchoredSprite(cursor, cursorSequence(manifest, cursor.bank, cursor.seq), centered, 0, 0, false)
       end
-      -- The selector cursor appears with selector focus, even while
-      -- the panel is still opening (its draw flag sets at setup).
+      -- The selector cursor appears once the selector is effective
+      -- (its draw flag sets at the memo-buttons setup, not the press).
       if type(sprites.memoCursor) == "table" then
         local memoCursor = sprites.memoCursor
         drawAnchoredSprite(memoCursor, cursorSequence(manifest, memoCursor.bank, memoCursor.seq), false, 0, 0, false)
@@ -1373,9 +1406,35 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
       local messageId = inner.messageId
       if type(messageId) == "number" and messages[messageId] ~= nil then
         if messageId >= 29 and messageId <= 32 then
-          drawWindowText(assets, inner, WINDOW_TEMPLATES[1], messages[messageId], "text1", nil, 0)
+          drawWindowText(
+            assets,
+            inner,
+            WINDOW_TEMPLATES[1],
+            messages[messageId],
+            "text1",
+            nil,
+            0,
+            nil,
+            nil,
+            nil,
+            nil,
+            graphics
+          )
         elseif messageId >= 14 then
-          drawWindowText(assets, inner, WINDOW_TEMPLATES[0], messages[messageId], "text1", inner.printerRevealed, 0)
+          drawWindowText(
+            assets,
+            inner,
+            WINDOW_TEMPLATES[0],
+            messages[messageId],
+            "text1",
+            inner.printerRevealed,
+            0,
+            nil,
+            nil,
+            nil,
+            nil,
+            graphics
+          )
           drawContinuationCursor(graphics, assets, inner)
         end
       end

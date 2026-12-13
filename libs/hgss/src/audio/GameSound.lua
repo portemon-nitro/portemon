@@ -71,6 +71,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field playPitched fun(self: GameSound, idOrSymbol: integer|string, pitch: integer, tempoRatio: integer?): boolean
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectPlaying fun(self: GameSound, idOrSymbol: integer|string): boolean
+---@field isAnyEffectPlaying fun(self: GameSound): boolean
 ---@field isEffectWaitComplete fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field playMusic fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field stopMusic fun(self: GameSound): boolean
@@ -455,6 +456,20 @@ end
 function GameSound:isEffectPlaying(idOrSymbol)
   local sequence = self._provider:sequence(idOrSymbol)
   return self._player:isPlayerPlaying(sequence.player.id)
+end
+
+-- True while any of the four SE players (3..6, the same set setEffectPan
+-- addresses) has a running sequence: the source GF_IsAnySEPlaying query
+-- behind the card game's flip and award waits. BGM and fanfare players
+-- never block it.
+---@return boolean
+function GameSound:isAnyEffectPlaying()
+  for playerId = 3, 6 do
+    if self._player:isPlayerPlaying(playerId) then
+      return true
+    end
+  end
+  return false
 end
 
 -- True when a script wait on the effect may resume. A sinkless composition

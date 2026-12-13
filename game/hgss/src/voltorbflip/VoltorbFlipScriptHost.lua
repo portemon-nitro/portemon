@@ -40,6 +40,9 @@ function VoltorbFlipScriptHost:open(request)
   assert(not self._disposed, "disposed card game host cannot open a child")
   assert(self._active == nil, "a card game already owns the script modal")
   assert(type(request) == "table", "card game requests are records")
+  -- A new open attempt retires any retained terminal result up
+  -- front, so a failed reopen can never answer for the old child.
+  self._last = nil
   local ok, screen = pcall(VoltorbFlipComposition.open, self._runtime, request)
   if not ok then
     error(screen, 0)
@@ -186,26 +189,36 @@ function VoltorbFlipScriptHost:cancelPointerCapture()
 end
 
 -- Releases the owned child once for the given reason. Idempotent: a
--- cancelled or already-closed host stays released.
+-- cancelled or already-closed host stays released. The child's cleanup
+-- failure returns to the caller instead of being dropped; the child is
+-- detached and released either way, so field restoration proceeds.
 ---@param reason string
+---@return string? first child cleanup failure
 function VoltorbFlipScriptHost:cancel(reason)
   assert(type(reason) == "string" and reason ~= "", "card game cancellation requires a reason")
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    return self:close(active.handle)
   end
+  return nil
 end
 
 -- Idempotent teardown: releases the child and refuses further opens.
+-- Returns the child's first cleanup failure, if any.
+---@return string? first child cleanup failure
 function VoltorbFlipScriptHost:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    local failure = self:close(active.handle)
+    self._last = nil
+    return failure
   end
+  self._last = nil
+  return nil
 end
 
 return VoltorbFlipScriptHost

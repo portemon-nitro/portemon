@@ -33,6 +33,11 @@ function VoltorbFlipComposition.open(runtime, request)
   assert(type(gameStats.awardScriptScoreEvent) == "function", "the score owner awards script events")
   local random = assert(runtime.pokegearRandom, "the card game factory borrows the live source random")
   assert(type(random.mt) == "function", "the source random answers labelled draws")
+  -- Draws come from the runtime's persisted pokegear MT stream, not
+  -- retail's boot-seeded single global MT: in-session draw order and
+  -- count match the source exactly, but the starting state (and so
+  -- the exact board sequence for a given save) follows this
+  -- project's persisted-stream contract instead.
   local function draw(label)
     return random:mt(label)
   end
@@ -47,6 +52,7 @@ function VoltorbFlipComposition.open(runtime, request)
   assert(type(audio.play) == "function", "the audio owner plays effect sequences")
   assert(type(audio.playFanfare) == "function", "the audio owner plays fanfares")
   assert(type(audio.isEffectPlaying) == "function", "the audio owner reports effect playback")
+  assert(type(audio.isAnyEffectPlaying) == "function", "the audio owner reports all-SE playback")
   assert(type(audio.isFanfarePlaying) == "function", "the audio owner reports fanfare playback")
   -- Fanfares route through the fanfare owner so its completion
   -- query governs their waits; every other cue is an effect
@@ -62,18 +68,21 @@ function VoltorbFlipComposition.open(runtime, request)
   local function audioIsEffectPlaying(sequence)
     return audio:isEffectPlaying(sequence) == true
   end
+  local function audioIsAnyEffectPlaying()
+    return audio:isAnyEffectPlaying() == true
+  end
   local function audioIsFanfarePlaying()
     return audio:isFanfarePlaying() == true
   end
   local model = VoltorbFlip.new(draw)
   local controller = VoltorbFlipController.new({
     model = model,
-    draw = draw,
     profile = profile,
     options = options,
     gameStats = gameStats,
     effect = playSequence,
     isEffectPlaying = audioIsEffectPlaying,
+    isAnyEffectPlaying = audioIsAnyEffectPlaying,
     isFanfarePlaying = audioIsFanfarePlaying,
     promptShape = compact,
   })
@@ -87,7 +96,10 @@ function VoltorbFlipComposition.open(runtime, request)
     controller:dispose()
     error(lease, 0)
   end
-  assert(type(lease) == "table", "the preparation binding acquires a per-open lease")
+  if type(lease) ~= "table" then
+    controller:dispose()
+    error("the preparation binding acquires a per-open lease", 0)
+  end
   local function measureDisplay()
     return assert(runtime.presentationDisplay, "the card game screen measures its display")
   end

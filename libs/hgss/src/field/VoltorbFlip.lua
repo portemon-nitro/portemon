@@ -2,8 +2,11 @@
 -- cumulative selection, bounded board generation and free-multiplier
 -- retry, the five-round history behind level progression, memo and reveal
 -- play, and exactly-once coin settlement through the live player profile.
--- The caller supplies the source-width draw stream; reads, memo work and
--- play never draw, and no board state is persisted (src/voltorb_flip/
+-- The caller supplies the source-width draw stream; reads, memo work
+-- and settlement never draw, but a flip whose row and column both
+-- hold a Voltorb burns the one source suspense draw inside flip
+-- itself, so direct model consumers reproduce the retail draw
+-- stream. No board state is persisted (src/voltorb_flip/
 -- voltorb_flip_game.c VoltorbFlipGameState_*; the memo flags are
 -- MEMO_VOLTORB/MEMO_ONE/MEMO_TWO/MEMO_THREE from src/voltorb_flip/
 -- voltorb_flip.c). Pure domain module: no love dependency.
@@ -28,7 +31,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field private _closed boolean
 ---@field private _roundCounter integer
 ---@field private _round VoltorbFlipRound?
----@field private _history { outcome: string, cardsFlipped: integer, boardId: integer }[]
+---@field private _history { outcome: string, cardsFlipped: integer, boardId: integer, level: integer }[]
 ---@field private _historyHead integer zero-based index of the next history slot
 local VoltorbFlip = {}
 VoltorbFlip.__index = VoltorbFlip
@@ -150,7 +153,7 @@ function VoltorbFlip.new(draw)
   assert(type(draw) == "function", "a Voltorb Flip session starts from the caller's source draw")
   local history = {}
   for index = 1, 5 do
-    history[index] = { outcome = "none", cardsFlipped = 0, boardId = 0 }
+    history[index] = { outcome = "none", cardsFlipped = 0, boardId = 0, level = 1 }
   end
   return setmetatable({
     _draw = draw,
@@ -174,7 +177,7 @@ function VoltorbFlip:_drawValue(label)
 end
 
 -- The most recent history entry, mirroring the ring's head-minus-one read.
----@return { outcome: string, cardsFlipped: integer, boardId: integer }
+---@return { outcome: string, cardsFlipped: integer, boardId: integer, level: integer }
 function VoltorbFlip:_historyTop()
   local topIndex = self._historyHead == 0 and 5 or self._historyHead
   return self._history[topIndex]
@@ -348,7 +351,13 @@ function VoltorbFlip:view()
     cols[axis] = { points = 0, voltorbs = 0 }
   end
   local cards = {}
+  -- A closed session is retired, not mid-round: it projects the idle
+  -- zero view and never the abandoned round (close is host teardown,
+  -- not the retail reset, which also pushes history).
   local round = self._round
+  if self._closed then
+    round = nil
+  end
   if round ~= nil then
     for offset = 0, CARD_COUNT - 1 do
       local face = round.faces[offset + 1]
@@ -417,6 +426,8 @@ end
 
 -- Starts the next round once the previous one is settled (or closed by a
 -- fresh session): one selection draw and the bounded board generation.
+-- The full-wallet launch gate lives in the caller, which owns the
+-- profile; the model itself never refuses a round on balance.
 ---@return integer|boolean roundId, table<string, unknown>|string view
 function VoltorbFlip:newRound()
   if self._closed then
@@ -472,6 +483,24 @@ function VoltorbFlip:flip(roundId, cardId)
   local index = cardId + 1
   if round.flipped[index] then
     return refuse("the card is already revealed")
+  end
+  -- The suspense burn: one source draw when the card's row and column
+  -- both hold at least one Voltorb, consumed before the reveal (the
+  -- presentation decides its fanfare from the same hints).
+  local row, col = math.floor(cardId / BOARD_SIDE), cardId % BOARD_SIDE
+  local rowVoltorbs, colVoltorbs = 0, 0
+  for offset = 1, CARD_COUNT do
+    if round.faces[offset] == 0 then
+      if math.floor((offset - 1) / BOARD_SIDE) == row then
+        rowVoltorbs = rowVoltorbs + 1
+      end
+      if (offset - 1) % BOARD_SIDE == col then
+        colVoltorbs = colVoltorbs + 1
+      end
+    end
+  end
+  if rowVoltorbs >= 1 and colVoltorbs >= 1 then
+    self:_drawValue("voltorb_flip.suspense")
   end
   round.flipped[index] = true
   round.memoBits[index] = 0
@@ -627,6 +656,11 @@ function VoltorbFlip:settle(roundId, profile, mode)
       done = false,
     }
   end
+  -- Deliberate deviation from the retail bulk path: Coins_Add wraps
+  -- its u16 sum before capping, but the fitting grant here caps at
+  -- the wallet maximum. Reachable retail sums stay below the wrap
+  -- (balances below 50000 plus board payouts of at most 3456), so
+  -- only the unwrapped cap is observable in ordinary play.
   local fitting = math.min(remaining, PlayerData.MAX_COINS - balance)
   if fitting > 0 and not PlayerData.giveCoins(profile, fitting) then
     return refuse("the coin grant was refused")
@@ -637,6 +671,7 @@ function VoltorbFlip:settle(roundId, profile, mode)
     outcome = outcome,
     cardsFlipped = round.cardsFlipped,
     boardId = round.boardId,
+    level = round.level,
   }
   self._historyHead = (self._historyHead + 1) % 5
   round.state = "settled"
@@ -653,7 +688,9 @@ function VoltorbFlip:settle(roundId, profile, mode)
 end
 
 -- Retires the session without creating an award; a closed session takes
--- no further actions.
+-- no further actions. Closing mid-award abandons the unpaid remainder:
+-- finishing an in-flight award before close is the host's teardown
+-- duty, not the model's (retail has no mid-award exit at all).
 ---@return boolean
 function VoltorbFlip:close()
   self._closed = true

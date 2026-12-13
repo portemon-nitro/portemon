@@ -92,6 +92,8 @@ local function stubRuntime()
     easyChatState = {},
     pokegearRandom = {},
     easyChatScriptHost = {},
+    safariAreaCustomizerScriptHost = {},
+    safariDecorationScriptHost = {},
     voltorbFlipScriptHost = {},
   }
 end

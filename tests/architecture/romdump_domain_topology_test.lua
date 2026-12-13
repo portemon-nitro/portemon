@@ -178,6 +178,8 @@ local DOMAINS = {
     "SafariAreaCustomizerCompiler",
     "SafariDecorationCacheWriter",
     "SafariDecorationCompiler",
+    "VoltorbFlipCacheWriter",
+    "VoltorbFlipCompiler",
   },
   newgame = {
     "IntroAssetCacheWriter",

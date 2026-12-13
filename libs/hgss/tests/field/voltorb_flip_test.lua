@@ -118,6 +118,19 @@ local CONFIGS = {
   { 10, 7, 3 },
 }
 
+-- {maxFreePerRowCol, maxFreeTotal} per board id, transcribed from
+-- sBoardConfigs alongside CONFIGS above.
+local BOUNDS = {
+  { 3, 3 }, { 2, 2 }, { 3, 4 }, { 3, 3 }, { 3, 4 }, { 3, 3 }, { 2, 2 }, { 3, 4 }, { 3, 3 }, { 3, 4 },
+  { 2, 3 }, { 3, 4 }, { 2, 3 }, { 2, 3 }, { 3, 4 }, { 2, 2 }, { 3, 3 }, { 2, 2 }, { 2, 2 }, { 3, 3 },
+  { 2, 3 }, { 3, 4 }, { 3, 4 }, { 2, 3 }, { 4, 3 }, { 2, 2 }, { 3, 3 }, { 3, 3 }, { 2, 2 }, { 3, 3 },
+  { 4, 3 }, { 2, 3 }, { 4, 5 }, { 3, 4 }, { 3, 4 }, { 3, 3 }, { 2, 2 }, { 4, 4 }, { 3, 3 }, { 3, 3 },
+  { 4, 5 }, { 3, 4 }, { 3, 4 }, { 4, 5 }, { 4, 5 }, { 4, 4 }, { 3, 3 }, { 3, 3 }, { 4, 4 }, { 4, 4 },
+  { 3, 4 }, { 3, 4 }, { 4, 5 }, { 4, 5 }, { 3, 4 }, { 3, 3 }, { 3, 3 }, { 4, 4 }, { 4, 4 }, { 3, 3 },
+  { 4, 5 }, { 4, 5 }, { 3, 4 }, { 5, 6 }, { 4, 5 }, { 4, 4 }, { 4, 4 }, { 3, 3 }, { 5, 5 }, { 4, 4 },
+  { 3, 4 }, { 5, 6 }, { 4, 5 }, { 4, 5 }, { 5, 6 }, { 3, 3 }, { 5, 5 }, { 4, 4 }, { 4, 4 }, { 5, 5 },
+}
+
 local MT_BOARD = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 1, 2, 1, 1, 2, 0, 1, 1, 1, 0, 3, 0, 1, 0, 0 }
 
 local function newSession(draw)
@@ -151,6 +164,7 @@ local function placementStream()
   function stream.beginRound(selection)
     stream.selection = selection
     stream.place = 1
+    stream.overdrawn = false
   end
   function stream.draw(label)
     checkLabel(label)
@@ -576,13 +590,13 @@ function T.board_from_the_source_mt_trace_matches_the_source_generation()
 
   local payout = playWin(session, roundId, MT_BOARD)
   Assert.equal(payout, 24, "the traced board maximum is 24")
-  Assert.equal(calls, 22, "revealing cards draws nothing")
+  Assert.equal(calls, 24, "revealing the multipliers burns only their two suspense draws")
 
   local second = tracedSession()
   local secondRound = roundParts(second:newRound())
   flipExpect(second, secondRound, 9, MT_BOARD)
   Assert.equal(stateOf(getView(second)), "lost", "the same trace places a Voltorb at card 9")
-  Assert.equal(calls, 44, "the replayed trace consumes the same draws")
+  Assert.equal(calls, 47, "the replayed trace consumes the same draws plus the Voltorb flip's suspense draw")
 end
 
 -- Board selection walks the cumulative distribution in source order: the
@@ -616,6 +630,8 @@ function T.a_board_at_the_free_multiplier_threshold_is_regenerated()
   for index = 1, 10 do
     values[#values + 1] = PLACEMENT[index]
   end
+  -- One further value for the flip's suspense draw below.
+  values[#values + 1] = 0
   local stream = queueStream(values)
   local session = newSession(drawOf(stream))
   local roundId, view = roundParts(session:newRound())
@@ -731,7 +747,7 @@ function T.memo_reveal_and_payout_follow_the_round_rules()
     return session:newRound()
   end, "a new round cannot start during play")
   Assert.deepEqual(snapshot(getView(session)), afterReveal, "duplicate actions leave the round unchanged")
-  Assert.equal(stream.count, 11, "duplicate actions draw nothing")
+  Assert.equal(stream.count, 12, "duplicate actions draw nothing beyond the first flip's suspense draw")
 
   flipExpect(session, roundId, 2, BOARDS[0])
   Assert.equal(payoutOf(getView(session)), 3, "a multiplier multiplies the payout")
@@ -742,7 +758,7 @@ function T.memo_reveal_and_payout_follow_the_round_rules()
   Assert.equal(stateOf(won), "won", "the last multiplier wins the round")
   Assert.equal(payoutOf(won), 24, "the winning payout is the board maximum")
   Assert.isFalse(cardAt(won, 1).flipped, "the win does not require revealing every safe card")
-  Assert.equal(stream.count, 11, "winning draws nothing beyond the round opening")
+  Assert.equal(stream.count, 15, "winning draws only the flips' suspense draws beyond the round opening")
 end
 
 -- A declined quit leaves the round fully in play; a confirmed quit carries
@@ -822,6 +838,25 @@ function T.the_bomb_flip_is_not_counted_in_the_round_history()
   Assert.equal(thirdView.level, 1, "one safe reveal plus the bomb does not hold level 2")
 end
 
+-- The suspense draws a flip sequence burns: one per flipped card
+-- whose row and column both hold a Voltorb on the known board.
+local function suspenseDraws(board, cardIds)
+  local voltorbRows, voltorbCols = {}, {}
+  for cardId = 0, 24 do
+    if board[cardId + 1] == 0 then
+      voltorbRows[math.floor(cardId / 5)] = true
+      voltorbCols[cardId % 5] = true
+    end
+  end
+  local draws = 0
+  for _, cardId in ipairs(cardIds) do
+    if voltorbRows[math.floor(cardId / 5)] and voltorbCols[cardId % 5] then
+      draws = draws + 1
+    end
+  end
+  return draws
+end
+
 local function playJourneyRound(session, stream, plan)
   local board = BOARDS[plan.boardId]
   local before = stream.count
@@ -838,7 +873,11 @@ local function playJourneyRound(session, stream, plan)
   Assert.isFalse(stream.overdrawn, "the journey boards need no regeneration")
 
   local earned
+  local flippedCards = {}
   if plan.action == "win" then
+    flippedCards = positionsWhere(board, function(value)
+      return value ~= 0 and value ~= 1
+    end)
     earned = playWin(session, roundId, board)
   else
     local payout = 0
@@ -851,6 +890,7 @@ local function playJourneyRound(session, stream, plan)
       if flipped >= plan.safe then
         break
       end
+      flippedCards[#flippedCards + 1] = cardId
       flipExpect(session, roundId, cardId, board)
       local value = board[cardId + 1]
       if payout == 0 then
@@ -869,7 +909,11 @@ local function playJourneyRound(session, stream, plan)
     Assert.equal(stateOf(getView(session)), "quit", "the planned round ends as quit")
   end
 
-  Assert.equal(stream.count - before, placements + 1, "play and settlement draw nothing")
+  Assert.equal(
+    stream.count - before,
+    placements + 1 + suspenseDraws(board, flippedCards),
+    "play draws only the flips' suspense draws"
+  )
   local prof = profile(0)
   local receipt = settleExpect(session, roundId, prof, plan.action == "win" and "won" or "quit", earned)
   Assert.equal(receipt.credited, earned, "an empty wallet credits the full earned payout")
@@ -1224,7 +1268,7 @@ function T.terminal_reveal_exposes_every_face_without_changing_play_history()
   local playingSnap = snapshot(getView(session))
   revealRefusedExpect(session, roundId, "revealing the board during play is refused")
   Assert.deepEqual(snapshot(getView(session)), playingSnap, "a refused reveal during play leaves the round unchanged")
-  Assert.equal(stream.count, 11, "a refused reveal during play draws nothing")
+  Assert.equal(stream.count, 13, "a refused reveal during play draws nothing beyond the flips' suspense draws")
 
   expectOk(function()
     return session:quit(roundId, true)
@@ -1245,7 +1289,7 @@ function T.terminal_reveal_exposes_every_face_without_changing_play_history()
   Assert.isTrue(cardAt(first, 0) ~= cardAt(second, 0), "repeated terminal reveals publish independent cards")
   assertRevealMatchesBoard(second, BOARDS[0], getView(session))
   Assert.deepEqual(snapshot(getView(session)), quitSnap, "mutating a terminal reveal does not reach the session")
-  Assert.equal(stream.count, 11, "terminal reveals draw nothing")
+  Assert.equal(stream.count, 13, "terminal reveals draw nothing beyond the flips' suspense draws")
 
   local prof = profile(10)
   local receipt = settleExpect(session, roundId, prof, "quit", 3)
@@ -1253,7 +1297,7 @@ function T.terminal_reveal_exposes_every_face_without_changing_play_history()
   Assert.equal(prof.coins, 13, "the quit payout reaches the profile exactly once")
   local settled = revealViewExpect(session, roundId, "a settled round remains revealable")
   assertRevealMatchesBoard(settled, BOARDS[0], getView(session))
-  Assert.equal(stream.count, 11, "revealing a settled round draws nothing")
+  Assert.equal(stream.count, 13, "revealing a settled round draws nothing beyond the flips' suspense draws")
 
   local loseStream = placementStream()
   local loseSession = newSession(drawOf(loseStream))
@@ -1272,7 +1316,7 @@ function T.terminal_reveal_exposes_every_face_without_changing_play_history()
   Assert.equal(loseProf.coins, 40, "a revealed loss leaves the wallet alone")
   local lostSettled = revealViewExpect(loseSession, loseRound, "a settled loss remains revealable")
   assertRevealMatchesBoard(lostSettled, BOARDS[0], getView(loseSession))
-  Assert.equal(loseStream.count, 11, "loss reveals and settlement draw nothing")
+  Assert.equal(loseStream.count, 13, "loss reveals and settlement draw nothing beyond the flips' suspense draws")
 
   local winStream = placementStream()
   local winSession = newSession(drawOf(winStream))
@@ -1288,7 +1332,7 @@ function T.terminal_reveal_exposes_every_face_without_changing_play_history()
   Assert.equal(fullProf.coins, 50000, "a full wallet stays at the cap after the won round")
   local wonSettled = revealViewExpect(winSession, winRound, "a settled win remains revealable")
   assertRevealMatchesBoard(wonSettled, BOARDS[0], getView(winSession))
-  Assert.equal(winStream.count, 11, "win reveals and settlement draw nothing")
+  Assert.equal(winStream.count, 14, "win reveals and settlement draw nothing beyond the flips' suspense draws")
 
   local emptyStream = placementStream()
   local emptySession = newSession(drawOf(emptyStream))
@@ -1331,11 +1375,11 @@ function T.terminal_reveal_refuses_idle_stale_invalid_and_closed_rounds()
   assertRevealMatchesBoard(terminal, BOARDS[0], getView(session))
   local prof = profile(0)
   settleExpect(session, roundId, prof, "quit", 3)
-  Assert.equal(stream.count, 11, "the terminal reveal and settlement draw nothing")
+  Assert.equal(stream.count, 13, "the terminal reveal and settlement draw nothing beyond the flips' suspense draws")
 
   local nextRoundId = startRound(session, stream, 0)
   Assert.isTrue(nextRoundId ~= roundId, "the next round takes a new identity")
-  Assert.equal(stream.count, 22, "the next round draws its selection and placements once")
+  Assert.equal(stream.count, 24, "the next round draws its selection and placements once")
   local nextSnap = snapshot(getView(session))
   revealRefusedExpect(session, roundId, "revealing a superseded round by its stale identity is refused")
   revealRefusedExpect(session, nextRoundId, "revealing the next round during play is refused")
@@ -1343,15 +1387,16 @@ function T.terminal_reveal_refuses_idle_stale_invalid_and_closed_rounds()
   revealRefusedExpect(session, nil, "revealing under a missing identity is refused")
   revealRefusedExpect(session, nextRoundId + 0.5, "revealing under a fractional identity is refused")
   Assert.deepEqual(snapshot(getView(session)), nextSnap, "refused reveals leave the current round unchanged")
-  Assert.equal(stream.count, 22, "refused reveals draw nothing")
+  Assert.equal(stream.count, 24, "refused reveals draw nothing")
 
   expectOk(function()
     return session:close()
   end, "closing the session is accepted")
+  Assert.equal(stateOf(getView(session)), "idle", "a closed session projects the idle view, not the abandoned round")
   revealRefusedExpect(session, nextRoundId, "revealing after close is refused")
   revealRefusedExpect(session, roundId, "revealing a stale round after close is refused")
-  Assert.deepEqual(snapshot(getView(session)), nextSnap, "closed-session reveal refusals leave the round unchanged")
-  Assert.equal(stream.count, 22, "closed-session reveal refusals draw nothing")
+  Assert.equal(stateOf(getView(session)), "idle", "closed-session reveal refusals leave the idle view unchanged")
+  Assert.equal(stream.count, 24, "closed-session reveal refusals draw nothing")
 end
 
 ---@param session table
@@ -1526,6 +1571,247 @@ function T.a_refused_step_after_partial_grants_changes_no_settlement_state()
     return closedSession:settle(closedRound, closedProf, "step")
   end, "a closed session steps no pending award")
   Assert.equal(closedProf.coins, 101, "closing grants none of the remaining award")
+end
+
+-- The suspense draw belongs to the flip itself: revealing a card whose
+-- row and column both hold a Voltorb consumes exactly one draw under
+-- the suspense label before the reveal, and a flip whose row or
+-- column is Voltorb-free draws nothing. A direct model consumer must
+-- reproduce the retail draw stream without the presentation layer.
+function T.flip_consumes_the_suspense_draw_when_both_axes_hold_voltorbs()
+  local stream = placementStream()
+  local labels = {}
+  local session = newSession(function(label)
+    labels[#labels + 1] = label
+    return stream.draw(label)
+  end)
+  local roundId = startRound(session, stream, 0)
+  local before = stream.count
+  local labelCount = #labels
+  flipExpect(session, roundId, 0, BOARDS[0])
+  Assert.equal(stream.count - before, 1, "board 0 card 0 sits in a Voltorb row and column: one suspense draw")
+  Assert.equal(labels[labelCount + 1], "voltorb_flip.suspense", "the flip draw carries the suspense label")
+  before = stream.count
+  flipExpect(session, roundId, 7, BOARDS[0])
+  Assert.equal(stream.count - before, 0, "board 0 card 7 sits in a Voltorb-free row: no suspense draw")
+end
+
+-- A closed session projects the idle zero view, never the abandoned
+-- round: teardown is not a retail reset, but nothing playable may
+-- remain visible through a dead session.
+function T.closed_session_projects_the_idle_view()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  flipExpect(session, roundId, 0, BOARDS[0])
+  expectOk(function()
+    return session:close()
+  end, "closing a live session is accepted")
+  local view = getView(session)
+  Assert.equal(stateOf(view), "idle", "a closed session reads idle, not the abandoned round")
+  Assert.equal(payoutOf(view), 0, "a closed session carries no pending payout")
+  Assert.equal(#view.cards, 0, "a closed session exposes no cards")
+  Assert.equal(rowsOf(view)[1].points, 0, "a closed session zeroes the row hints")
+end
+
+-- History entries carry the level the round was played at, matching
+-- the source RoundSummary fields the level-gain calculation reads.
+function T.history_entries_carry_the_round_level()
+  local session, roundId = wonBoard0Session()
+  local prof = profile(0)
+  settleExpect(session, roundId, prof, "won", 24)
+  local found = nil
+  for _, entry in ipairs(session._history) do
+    if type(entry) == "table" and entry.outcome == "won" then
+      found = entry
+    end
+  end
+  Assert.isTrue(found ~= nil, "the settled round lands in history")
+  Assert.equal(found.level, 1, "the history entry records the level the round was played at")
+  Assert.equal(found.boardId, 0, "the history entry records the board")
+  Assert.equal(found.cardsFlipped, 4, "the history entry records the safe reveal count")
+end
+
+-- Every board id rejects a generation whose free-multiplier counts
+-- reach its configured bounds and accepts the boundary generation
+-- just below them: both bound fields of sBoardConfigs are pinned
+-- behaviorally for all eighty ids, not only the counts.
+function T.every_board_id_enforces_its_free_multiplier_bounds()
+  local function placementsFor(config, bounds, kind)
+    local voltorbs, twos, threes = config[1], config[2], config[3]
+    local perRowCol, total = bounds[1], bounds[2]
+    -- Voltorb cells cover every column inside the Voltorb rows
+    -- first, so every Voltorb row and column holds a Voltorb:
+    -- multipliers placed in those rows are never free, and only
+    -- the free-row placements count. Boards whose remaining
+    -- multipliers cannot all hide in three Voltorb rows leave only
+    -- row 0 free; the rest leave rows 0 and 1 free.
+    local firstVoltorbRow = (voltorbs > 10 or (twos + threes) - (total - 1) > 15 - voltorbs) and 1 or 2
+    local voltorbCells = {}
+    for col = 0, 4 do
+      voltorbCells[#voltorbCells + 1] = (firstVoltorbRow + col % (5 - firstVoltorbRow)) * 5 + col
+    end
+    for row = firstVoltorbRow, 4 do
+      for col = 0, 4 do
+        local cardId = row * 5 + col
+        local seen = false
+        for _, existing in ipairs(voltorbCells) do
+          seen = seen or existing == cardId
+        end
+        if not seen then
+          voltorbCells[#voltorbCells + 1] = cardId
+        end
+      end
+    end
+    local voltorbPositions = {}
+    for index = 1, voltorbs do
+      voltorbPositions[index] = voltorbCells[index]
+    end
+    local used = {}
+    for _, cardId in ipairs(voltorbPositions) do
+      used[cardId] = true
+    end
+    local freePositions = {}
+    if firstVoltorbRow == 1 then
+      -- One free row: the free count is also the per-row count, so
+      -- the boundary generation sits just below both bounds and
+      -- the rejected generation reaches the per-row bound.
+      local count = kind == "accept" and math.min(perRowCol, total) - 1 or perRowCol
+      for col = 0, count - 1 do
+        freePositions[#freePositions + 1] = col
+      end
+    elseif kind == "accept" then
+      local row0 = math.min(perRowCol, total) - 1
+      local row1 = (total - 1) - row0
+      for col = 0, row0 - 1 do
+        freePositions[#freePositions + 1] = col
+      end
+      for col = row0, row0 + row1 - 1 do
+        freePositions[#freePositions + 1] = 5 + col
+      end
+    else
+      for col = 0, perRowCol - 1 do
+        freePositions[#freePositions + 1] = col
+      end
+      for col = 0, math.max(0, total - perRowCol) - 1 do
+        freePositions[#freePositions + 1] = 5 + col
+      end
+    end
+    local restPositions = {}
+    for row = firstVoltorbRow, 4 do
+      for col = 0, 4 do
+        local cardId = row * 5 + col
+        if not used[cardId] then
+          restPositions[#restPositions + 1] = cardId
+        end
+      end
+    end
+    local multiplierPositions = {}
+    for _, cardId in ipairs(freePositions) do
+      multiplierPositions[#multiplierPositions + 1] = cardId
+      used[cardId] = true
+    end
+    for _, cardId in ipairs(restPositions) do
+      if #multiplierPositions >= twos + threes then
+        break
+      end
+      multiplierPositions[#multiplierPositions + 1] = cardId
+    end
+    Assert.equal(#multiplierPositions, twos + threes, "the crafted generation places every multiplier")
+    local faces = {}
+    for cardId = 0, 24 do
+      faces[cardId + 1] = 1
+    end
+    for _, cardId in ipairs(voltorbPositions) do
+      faces[cardId + 1] = 0
+    end
+    local twoPositions, threePositions = {}, {}
+    for index, cardId in ipairs(multiplierPositions) do
+      if index <= twos then
+        twoPositions[#twoPositions + 1] = cardId
+        faces[cardId + 1] = 2
+      else
+        threePositions[#threePositions + 1] = cardId
+        faces[cardId + 1] = 3
+      end
+    end
+    return voltorbPositions, twoPositions, threePositions, faces
+  end
+  local function queueFor(selection, placements)
+    local queue = { selection }
+    for _, group in ipairs(placements) do
+      for _, cardId in ipairs(group) do
+        queue[#queue + 1] = cardId
+      end
+    end
+    return queue
+  end
+  local function sessionAtLevel(level)
+    local inner = placementStream()
+    local stream = { count = 0, queue = nil, overdrawn = false }
+    function stream.draw(label)
+      checkLabel(label)
+      stream.count = stream.count + 1
+      if stream.queue ~= nil then
+        local value = stream.queue[1]
+        Assert.isTrue(value ~= nil, "the bounds generation queue is not exhausted early")
+        table.remove(stream.queue, 1)
+        return value
+      end
+      return inner.draw(label)
+    end
+    function stream.beginRound(selection)
+      inner.beginRound(selection)
+    end
+    local session = newSession(drawOf(stream))
+    if level == 8 then
+      for climb = 1, 4 do
+        playJourneyRound(session, stream, { level = climb, boardId = (climb - 1) * 10, action = "win", selection = 0 })
+      end
+      for _ = 1, 5 do
+        playJourneyRound(session, stream, { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 })
+      end
+      return session, stream
+    end
+    for climb = 1, level - 1 do
+      playJourneyRound(session, stream, { level = climb, boardId = (climb - 1) * 10, action = "win", selection = 0 })
+    end
+    return session, stream
+  end
+  for level = 1, 8 do
+    for position = 0, 9 do
+      local boardId = (level - 1) * 10 + position
+      local config = CONFIGS[boardId + 1]
+      local bounds = BOUNDS[boardId + 1]
+      Assert.isTrue(type(config) == "table" and type(bounds) == "table", "board " .. boardId .. " carries its fixture")
+      local acceptV, acceptT, acceptS, acceptFaces = placementsFor(config, bounds, "accept")
+      local rejectV, rejectT, rejectS = placementsFor(config, bounds, "reject")
+      local selection = position * 10 + 5
+      local placements = config[1] + config[2] + config[3]
+      local session, stream = sessionAtLevel(level)
+      stream.queue = queueFor(selection, { acceptV, acceptT, acceptS })
+      local before = stream.count
+      local _, view = roundParts(session:newRound())
+      Assert.equal(stream.count - before, placements + 1, "board " .. boardId .. " accepts the boundary generation")
+      Assert.equal(#stream.queue, 0, "board " .. boardId .. " consumes exactly the boundary generation")
+      assertHints(view, acceptFaces)
+      expectOk(function()
+        return session:quit(view.roundId, true)
+      end, "the boundary round settles for the next case")
+      settleExpect(session, view.roundId, profile(0), "quit", 0)
+      local rejectedSession, rejectedStream = sessionAtLevel(level)
+      rejectedStream.queue = queueFor(selection, { rejectV, rejectT, rejectS, acceptV, acceptT, acceptS })
+      before = rejectedStream.count
+      local _, rejectedView = roundParts(rejectedSession:newRound())
+      Assert.equal(
+        rejectedStream.count - before,
+        2 * placements + 1,
+        "board " .. boardId .. " regenerates past its free-multiplier bounds"
+      )
+      Assert.equal(#rejectedStream.queue, 0, "board " .. boardId .. " consumes the rejected and boundary generations")
+      assertHints(rejectedView, acceptFaces)
+    end
+  end
 end
 
 return { tests = T }

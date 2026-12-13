@@ -64,7 +64,8 @@ local UI_TO_FIELD_DIRECTION = { up = "north", down = "south", left = "west", rig
 
 -- The finite extra-button vocabulary a modal child may request: only the
 -- requesting profile receives these edges, and only shoulder buttons
--- repeat after their admitted fresh press.
+-- repeat after their admitted fresh press. Repeat-generated edges carry
+-- repeat = true so fresh-only consumers can refuse them.
 local UI_EXTRA_BUTTONS = { y = true, x = true, l = true, r = true, start = true, select = true, inspect = true }
 local UI_EXTRA_REPEATERS = { l = true, r = true }
 
@@ -773,7 +774,8 @@ function FieldInput:uiSnapshot(tick, profile)
         -- Continuous shoulder repetition is a pure cadence of the
         -- admitted tick: the initial delay then every interval while
         -- held, with no consumption, so a repeat gap never releases.
-        events[#events + 1] = { type = "button", button = button }
+        -- Repeat edges are marked so fresh-only consumers can refuse them.
+        events[#events + 1] = { type = "button", button = button, ["repeat"] = true }
       end
     end
     if heldDirections then
@@ -787,6 +789,7 @@ function FieldInput:uiSnapshot(tick, profile)
         },
         confirm = self.actionDown == true,
         cancel = self.cancelDown == true,
+        touch = next(self.uiPointers) ~= nil,
       }
     end
   end

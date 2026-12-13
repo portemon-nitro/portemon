@@ -59,14 +59,30 @@ end
 
 ---@param scope table
 ---@param versionId string
----@param missing boolean start with the generated artifact unavailable
+---@param missing boolean start with the demand injected as failing
+---@param hideArtifact boolean start with the generated artifact genuinely absent from the read-only cache view
 ---@return PresentedBoot
-local function bootPresented(scope, versionId, missing)
+local function bootPresented(scope, versionId, missing, hideArtifact)
   local audioOutput = FakeAudioOutput.new()
-  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local realCacheFs = GeneratedCacheFixture.reader(versionId)
+  local gate = { missing = missing, hideArtifact = hideArtifact == true, demands = 0, urgencies = {} }
+  -- A read-only view of the prepared cache whose marker read reports
+  -- the artifact absent while gate.hideArtifact stands; every other
+  -- read forwards untouched, and the shared cache is never mutated.
+  local cacheFs = realCacheFs
+  if hideArtifact == true then
+    local markerPath = VoltorbFlipCache.markerPath()
+    cacheFs = setmetatable({
+      read = function(_, path)
+        if path == markerPath and gate.hideArtifact then
+          return nil
+        end
+        return realCacheFs:read(path)
+      end,
+    }, { __index = realCacheFs })
+  end
   local assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
   local baseHost = FieldStatePresentationFixture.iconHost()
-  local gate = { missing = missing, demands = 0, urgencies = {} }
   local derivedAssets = {}
   for key, value in pairs(baseHost.derivedAssets) do
     derivedAssets[key] = value
@@ -75,11 +91,13 @@ local function bootPresented(scope, versionId, missing)
     gate.demands = gate.demands + 1
     gate.urgencies[#gate.urgencies + 1] = urgency
     if gate.missing then
-      return nil, "voltorb flip generated artifact is unavailable: prepared receipt is missing"
+      gate.lastFailure = "voltorb flip generated artifact is unavailable: prepared receipt is missing"
+      return nil, gate.lastFailure
     end
     local marker = cacheFs:read(VoltorbFlipCache.markerPath())
     if marker == nil or not VoltorbFlipCache.isReady(cacheFs, marker) then
-      return nil, "voltorb flip generated artifact is unavailable: prepared receipt does not validate"
+      gate.lastFailure = "voltorb flip generated artifact is unavailable: prepared receipt does not validate"
+      return nil, gate.lastFailure
     end
     return true
   end
@@ -237,6 +255,43 @@ end
 local function pinnedBytes(state)
   local pool = assert(state.runtime.imageAssets, "the presented runtime owns the shared image owner")
   return pool:stats().pinnedBytes
+end
+
+-- Per-path outstanding lease counts over the shared image pool: a
+-- leaked borrow on a shared path (the dialogue cursor atlas is the
+-- standing example) changes its path count even when the pooled byte
+-- total cannot move. Legitimate field pins land once and then hold
+-- steady across identical open/close cycles at the same field state;
+-- a per-open leak grows the count on every cycle.
+---@param state table
+---@return table<string, integer> leases outstanding lease count by pool key
+local function leaseSnapshot(state)
+  local pool = assert(state.runtime.imageAssets, "the presented runtime owns the shared image owner")
+  local byKey = assert(pool._images and pool._images._byKey, "the image pool exposes its resident entries")
+  local snapshot = {}
+  for key, entry in pairs(byKey) do
+    if entry.leases > 0 then
+      snapshot[key] = entry.leases
+    end
+  end
+  return snapshot
+end
+
+---@param a table<string, integer>
+---@param b table<string, integer>
+---@return boolean equal
+local function snapshotsEqual(a, b)
+  for key, count in pairs(a) do
+    if b[key] ~= count then
+      return false
+    end
+  end
+  for key in pairs(b) do
+    if a[key] == nil then
+      return false
+    end
+  end
+  return true
 end
 
 local function waitForFieldEntry(state)
@@ -860,7 +915,10 @@ local function verifyJourney(scope, versionId)
     cancelPress(state)
     advanceUntil(state, "leaving the selector returns to the card", function()
       local view = viewOf(state)
-      return view.memoFocused ~= true and type(view.focus) == "number"
+      local exitSprite = type(view.sprites) == "table" and view.sprites.exitSprite or nil
+      return view.memoFocused ~= true
+        and type(view.focus) == "number"
+        and not (type(exitSprite) == "table" and exitSprite.seq == 17)
     end, 4800)
     cancelPress(state)
     advanceUntil(state, "the memo panel closes", function()
@@ -1034,6 +1092,12 @@ local function verifyJourney(scope, versionId)
     local pinnedAtMenu = pinnedBytes(state)
     closeFromMenu(state, "the presented quit returns to the field")
     Assert.isTrue(pinnedBytes(state) < pinnedAtMenu, "closing releases the per-open image interest")
+    -- The stable field baseline: the same machine tile after the
+    -- script dialogue has presented once, so legitimate field-owned
+    -- pins (the dialogue cursor) are already counted here. Lease
+    -- counts per path, not byte totals: a shared-path leak moves a
+    -- count without moving the pooled bytes.
+    local stableBaseline = leaseSnapshot(state)
     local voltorbResources = assert(state.presentationResources.voltorbFlipResources, "the field owns the card game preparation leaf")
     Assert.isNil(voltorbResources._lease, "the per-open lease is released at close")
     Assert.isFalse(hostActive(state), "the host released its child at close")
@@ -1050,9 +1114,11 @@ local function verifyJourney(scope, versionId)
       "the reopened application paints generated pixels"
     )
     waitMainMenu(state, "the reopened main menu opens")
-    local pinnedAtReopenMenu = pinnedBytes(state)
     closeFromMenu(state, "the reopened application returns")
-    Assert.isTrue(pinnedBytes(state) < pinnedAtReopenMenu, "the reopened lease releases its interest at close")
+    Assert.isTrue(
+      snapshotsEqual(leaseSnapshot(state), stableBaseline),
+      "the reopened lease returns every path lease count to its stable field baseline"
+    )
     Assert.isNil(voltorbResources._lease, "the reopened per-open lease is released at close")
     Assert.equal(scoreOf(state), 2, "the reopen awards its score once more")
     Assert.deepEqual(
@@ -1072,12 +1138,19 @@ local function verifyJourney(scope, versionId)
   Assert.equal(rig.cacheReads, 0, "steady draws read no generated files")
 end
 
--- A prepared state whose generated card-game artifact does not validate
--- must never publish a ready bundle: the open surfaces the named failure,
--- releases its interest, and the same boot reopens cleanly once the
--- artifact validates.
-local function verifyMissingArtifact(scope, versionId)
-  local boot = bootPresented(scope, versionId, true)
+-- A failing card-game demand (injected, or the generated artifact
+-- genuinely absent from the cache view) must never publish a ready
+-- bundle: the open surfaces the named failure at the host/runtime
+-- boundary, releases its interest back to the exact pre-open pool
+-- baseline, returns cleanly to the field, and the same boot reopens
+-- cleanly once preparation validates. Fake audio output substitutes
+-- the playback boundary in this suite, so cue timing is proven by
+-- the component suites, not here.
+local function verifyMissingArtifact(scope, versionId, mode)
+  -- mode "injected": the derived demand itself reports failure.
+  -- mode "absent": the demand validates against a cache view where
+  -- the generated artifact is genuinely missing.
+  local boot = bootPresented(scope, versionId, mode == "injected", mode == "absent")
   local state = boot.state
   local runtime = boot.runtime
   waitForFieldEntry(state)
@@ -1085,61 +1158,54 @@ local function verifyMissingArtifact(scope, versionId)
     runtime.bagService:add("COIN_CASE", 1),
     "the scenario seeds the Coin Case through the Bag service"
   )
-  local baselinePinned = pinnedBytes(state)
   confirmPress(state)
   advanceUntil(state, "the corner script answers the failing open", function()
     return foregroundScript(state) == GAME_SCRIPT
   end, 480)
-  local seenFailure = nil
+  local baselinePinned = pinnedBytes(state)
+  -- Observe only the owning boundaries: the host status while the
+  -- child lives, then the faulted return itself -- the host closes
+  -- the child inside the faulting tick, the task restores the field,
+  -- and the corner script ends faulted with the field unlocked. The
+  -- named cause is proven at the screen boundary by the component
+  -- suites; here the demand gate's own returned failure is asserted.
   local sawReadyAssets = false
+  local returnedToField = false
   for _ = 1, 9600 do
     if hostActive(state) then
-      -- Observe the screen's own failure publication: the host closes
-      -- the child inside the same tick that raises, so the named cause
-      -- is only visible at the moment it is published. The wrapper
-      -- always calls the original and only records the cause text.
-      local active = hostOf(state)._active
-      local screen = active ~= nil and active.screen or nil
-      if screen ~= nil and screen._failureCapture == nil and type(screen._failWith) == "function" then
-        local originalFailWith = screen._failWith
-        screen._failWith = function(self, cause, ...)
-          seenFailure = tostring(cause)
-          return originalFailWith(self, cause, ...)
-        end
-        screen._failureCapture = true
-      end
       local status = hostOf(state):status()
-      if status ~= nil then
-        if status.preparationError ~= nil then
-          seenFailure = tostring(status.preparationError)
-        end
-        if type(status.assets) == "table" then
-          sawReadyAssets = true
-        end
+      if status ~= nil and type(status.assets) == "table" then
+        sawReadyAssets = true
       end
     end
     if
-      seenFailure ~= nil
+      boot.gate.demands >= 1
       and not hostActive(state)
       and foregroundScript(state) ~= GAME_SCRIPT
       and not fieldLocked(state)
     then
+      returnedToField = true
       break
     end
     if dialogueModal(state) then
       confirmPress(state)
-    elseif hostActive(state) then
-      step(state)
     else
       step(state)
     end
   end
-  Assert.notNil(seenFailure, "the missing artifact surfaces as a named preparation failure")
   Assert.isTrue(
-    tostring(seenFailure):find("voltorb flip generated artifact is unavailable", 1, true) ~= nil,
-    "the failure names the missing generated artifact: " .. tostring(seenFailure)
+    returnedToField,
+    "the failing open faults out and returns cleanly to the field: " .. diagnostics(state)
   )
-  Assert.isFalse(sawReadyAssets, "no ready bundle is ever published for the missing artifact")
+  local expectedFailure = mode == "injected"
+      and "voltorb flip generated artifact is unavailable: prepared receipt is missing"
+    or "voltorb flip generated artifact is unavailable: prepared receipt does not validate"
+  Assert.equal(
+    boot.gate.lastFailure,
+    expectedFailure,
+    "the " .. mode .. " demand returned its named preparation failure"
+  )
+  Assert.isFalse(sawReadyAssets, "no ready bundle is ever published for the failing open")
   Assert.isTrue(boot.gate.demands >= 1, "the failing open demanded preparation")
   Assert.equal(coinsOf(state), START_COINS, "the failed open moves no coins")
   Assert.equal(scoreOf(state), 0, "the failed open awards no score")
@@ -1149,15 +1215,40 @@ local function verifyMissingArtifact(scope, versionId)
     "the failed open releases its lease"
   )
 
-  boot.gate.missing = false
+  if mode == "injected" then
+    boot.gate.missing = false
+  else
+    boot.gate.hideArtifact = false
+  end
   openCardGame(state, "the machine reopens once the artifact validates")
   waitReady(state, "the recovered card game becomes ready")
   Assert.isTrue(pinnedBytes(state) > baselinePinned, "the recovered open pins its prepared images")
   waitMainMenu(state, "the recovered main menu opens")
   local pinnedAtRecoveredMenu = pinnedBytes(state)
+  Assert.isTrue(pinnedAtRecoveredMenu > baselinePinned, "the recovered open holds its interest at the menu")
   closeFromMenu(state, "the recovered application returns")
-  Assert.isTrue(pinnedBytes(state) < pinnedAtRecoveredMenu, "the recovered lease releases at close")
   Assert.equal(scoreOf(state), 1, "the recovered open awards its score once")
+  -- Repeat the recovered cycle at the same stable field state until
+  -- per-path lease counts stop moving between closes: legitimate
+  -- field pins land once (the first cycles warm them), while a
+  -- per-open leak on any path keeps growing its count every cycle
+  -- and never stabilizes.
+  local recoveredOpens = 1
+  local stable = false
+  for _ = 1, 3 do
+    local before = leaseSnapshot(state)
+    openCardGame(state, "the machine reopens for lease stability")
+    waitReady(state, "the stability card game becomes ready")
+    waitMainMenu(state, "the stability main menu opens")
+    closeFromMenu(state, "the stability application returns")
+    recoveredOpens = recoveredOpens + 1
+    if snapshotsEqual(leaseSnapshot(state), before) then
+      stable = true
+      break
+    end
+  end
+  Assert.isTrue(stable, "repeated recovered cycles return every path lease count to a stable baseline")
+  Assert.equal(scoreOf(state), recoveredOpens, "each recovered open awards its score once")
 end
 
 function T.presented_field_opens_plays_and_reopens_the_card_game(scope)
@@ -1166,9 +1257,15 @@ function T.presented_field_opens_plays_and_reopens_the_card_game(scope)
   end
 end
 
-function T.missing_generated_artifact_never_publishes_a_ready_bundle(scope)
+function T.injected_demand_failure_never_publishes_a_ready_bundle(scope)
   for _, versionId in ipairs(readyVersions()) do
-    verifyMissingArtifact(scope, versionId)
+    verifyMissingArtifact(scope, versionId, "injected")
+  end
+end
+
+function T.absent_generated_artifact_never_publishes_a_ready_bundle(scope)
+  for _, versionId in ipairs(readyVersions()) do
+    verifyMissingArtifact(scope, versionId, "absent")
   end
 end
 

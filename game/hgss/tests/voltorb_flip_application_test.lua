@@ -398,8 +398,9 @@ local function syntheticManifest()
     listTiles[tileId] = imageRecord(2, 8, 8)
   end
   local ink = { r = 1, g = 2, b = 3 }
-  return {
+  local manifest = {
     schema = "g4-voltorb-flip-v1",
+    versionId = "heartgold",
     screens = screens,
     cards = {
       shared = { back = imageRecord(2, 24, 24), edge = imageRecord(2, 24, 24), backAngle = imageRecord(2, 24, 24) },
@@ -447,6 +448,39 @@ local function syntheticManifest()
       },
     },
   }
+  -- The fixture satisfies the closed manifest contract (known
+  -- version, canonical per-role paths) so real-lease tests load it
+  -- through the same validation as a compiled bundle. Animation
+  -- frames keep the shared test image: the contract does not
+  -- canonicalize frame paths.
+  local dir = "assets/generated/voltorb-flip"
+  local function setPath(record, stem)
+    record.path = dir .. "/" .. stem .. ".g4im"
+  end
+  for role, record in pairs(manifest.screens) do
+    setPath(record, "screen-" .. role)
+  end
+  setPath(manifest.cards.shared.back, "card-back")
+  setPath(manifest.cards.shared.edge, "card-edge")
+  setPath(manifest.cards.shared.backAngle, "card-back-angle")
+  for face = 0, 3 do
+    setPath(manifest.cards.faces[face].angle, "card-face-" .. face .. "-angle")
+    setPath(manifest.cards.faces[face].front, "card-face-" .. face .. "-front")
+  end
+  for flag, record in pairs(manifest.memo) do
+    setPath(record, "memo-" .. flag)
+  end
+  for digit = 0, 9 do
+    setPath(manifest.hint.pointsDigits[digit], "hint-points-" .. digit)
+    setPath(manifest.coinDigits[digit], "coin-digit-" .. digit)
+  end
+  for digit = 0, 5 do
+    setPath(manifest.hint.voltorbDigits[digit], "hint-voltorb-" .. digit)
+  end
+  for tileId, record in pairs(manifest.list.tiles) do
+    setPath(record, "list-tile-" .. tileId)
+  end
+  return manifest
 end
 
 -- A recording image pool at the host boundary: borrows stay live until
@@ -559,20 +593,21 @@ local function scriptedLease(script, harness)
         return { kind = "failed", error = "fixture image pool failure" }
       end
       if stepName == "ready" then
-        return {
-          kind = "ready",
-          assets = {
-            manifest = harness.manifest,
-            images = { [CURSOR_PATH] = recordingLease({}, "continue-cursor-image") },
-            continuationCursor = continuationCursorRecord(),
-            renderer = { drawPair = function() end },
-            prompt = { draw = function() end, release = function() end },
-            text0 = {},
-            text1 = {},
-            text4 = {},
-            window = {},
-          },
+        local assets = {
+          manifest = harness.manifest,
+          images = { [CURSOR_PATH] = recordingLease({}, "continue-cursor-image") },
+          continuationCursor = continuationCursorRecord(),
+          renderer = { drawPair = function() end },
+          prompt = { draw = function() end, release = function() end },
+          text0 = {},
+          text1 = {},
+          text4 = {},
+          window = {},
         }
+        if harness.omitCursor == true then
+          assets.continuationCursor = nil
+        end
+        return { kind = "ready", assets = assets }
       end
       return { kind = "pending" }
     end,
@@ -1107,6 +1142,7 @@ local function openHarness(opts)
     messagesLog = {},
     manifest = syntheticManifest(),
     measurement = dualMeasurement("voltorb-test-dual"),
+    omitCursor = opts.omitCursor == true,
   }
   local stream = drawStream()
   harness.stream = stream
@@ -1185,6 +1221,11 @@ local function openHarness(opts)
   local function isFanfarePlaying()
     return harness.tick < (opts.blockFanfareUntil or 0)
   end
+  -- The all-SE query behind the flip-outcome and award waits: blocked
+  -- independently of any named sequence via opts.blockAnyEffectUntil.
+  local function isAnyEffectPlaying()
+    return harness.tick < (opts.blockAnyEffectUntil or 0)
+  end
   harness.controller = Controller.new({
     model = harness.model,
     draw = draw,
@@ -1192,6 +1233,7 @@ local function openHarness(opts)
     gameStats = stats,
     effect = cueEffect,
     isEffectPlaying = isEffectPlaying,
+    isAnyEffectPlaying = isAnyEffectPlaying,
     isFanfarePlaying = isFanfarePlaying,
     messages = messages,
     promptShape = promptShape(),
@@ -2009,7 +2051,9 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
 
   -- The dedicated flag selector: movement clamps and remembers, a flag
   -- confirm toggles in place, and B leaves the selector without
-  -- closing the panel.
+  -- closing the panel. Touch memo play carries no mode-switch lag
+  -- in the source (the grid handler's lag flag is never enabled), so
+  -- the first A edge after touch play opens the selector at once.
   confirmPress(harness)
   Assert.isTrue(memoFocusedOf(harness:view()), "confirm in memo mode opens the flag selector")
   Assert.equal(memoSelectorOf(harness:view()), 0, "the flag selector starts on the voltorb flag")
@@ -2055,13 +2099,20 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
   Assert.isFalse(memoFocusedOf(harness:view()), "B leaves the flag selector")
   Assert.isTrue(memoOpenOf(harness:view()) == true, "B from the selector keeps the memo panel open")
   Assert.equal(focusOf(harness:view()), 9, "leaving the selector returns to the selected card")
+  -- Wait out the selector exit tidy before touching Quit: input
+  -- during the exit feedback is dropped by the source handler.
+  for _ = 1, 12 do
+    step(harness, {})
+  end
   touchNative(harness, 224, 176)
   waitMessage(harness, 37, "touching Quit in memo play opens the empty-payout confirmation")
   waitPrompt(harness, "the quit prompt opens after its message")
   cancelPress(harness)
-  settleBoard(harness, "answering No in memo play restores the closed board")
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 300, "answering No in memo play restores the closed board")
   Assert.isTrue(memoOpenOf(harness:view()) == false, "answering No from memo play returns to the closed board")
-  Assert.equal(focusOf(harness:view()), 9, "answering No from memo play keeps the selected card")
+  Assert.equal(focusOf(harness:view()), "quit", "answering No from memo play keeps the quit plate focus the touch set")
   Assert.equal(harness.stream.count, drawsBefore, "memo work draws nothing")
 
   -- B from open memo touch play closes the panel; B from plain board
@@ -2078,7 +2129,9 @@ function T.tests.board_focus_touch_and_memo_controls_follow_the_source_graph()
   waitMessage(harness, 37, "B from board play opens the empty-payout quit confirmation")
   waitPrompt(harness, "the quit prompt opens after its message")
   cancelPress(harness)
-  settleBoard(harness, "declining the quit restores board play")
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 300, "declining the quit restores board play")
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 7)).two, "board play resumes with its marks intact")
 
   -- A revealed card refuses flips and marks with the error cue.
@@ -2123,7 +2176,9 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
 
   -- Flip stages advance on the source frame pattern: stages appear in
   -- order, one idle tick sits between the edge and the first face, and
-  -- the model flip commits exactly at that first face stage.
+  -- the model flip commits exactly at that first face stage. The memo
+  -- touches above carry no mode-switch lag, so this first A edge
+  -- starts the flip.
   local flipAt = cueMark(harness)
   local drawsBefore = harness.stream.count
   confirmPress(harness)
@@ -3051,7 +3106,7 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   end
   Assert.isTrue(borrowed >= 4, "the committed set borrows its distinct manifest and prompt images")
   enterMainMenu(realHarness, "the real lease reaches the main menu")
-  local targetIndex = MANIFEST_PATHS[1]
+  local targetIndex = "assets/generated/voltorb-flip/screen-board.g4im"
   Assert.isTrue(realHarness.pool._byPath()[targetIndex] == 1, "each distinct manifest path borrows exactly once")
   realHarness.screen:dispose()
   Assert.equal(realHarness.pool._live(), 0, "disposal returns every borrowed image")
@@ -3062,7 +3117,7 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
 
   -- A pool failure discards the candidate: the lease reports the
   -- failure and hands every borrow back.
-  local failing = openHarness({ coins = 100, realResources = true, failPath = MANIFEST_PATHS[1] })
+  local failing = openHarness({ coins = 100, realResources = true, failPath = "assets/generated/voltorb-flip/screen-board.g4im" })
   local failingLease = failing.lease
   local failingOutcome = nil
   for _ = 1, 200 do
@@ -3520,7 +3575,12 @@ local function paintFixture()
     push = function() end,
     pop = function() end,
     origin = function() end,
-    intersectScissor = function() end,
+    intersectScissor = function(x, y, w, h)
+      calls[#calls + 1] = { kind = "scissor", x = x, y = y, w = w, h = h }
+    end,
+    transformPoint = function(x, y)
+      return x, y
+    end,
     translate = function() end,
     scale = function() end,
     newQuad = function()
@@ -3800,6 +3860,119 @@ function T.tests.paint_draws_bank_text_windows_lists_and_substitutions()
   Assert.isTrue(drewImageAt(memo.calls, "sub-0-0", 136, 40), "the offset tutorial sprite draws its phase frame")
 end
 
+-- Page-scroll paint: during a page-break scroll the whole outgoing
+-- two-line window (both distinctive lines) stands translated by the
+-- traveled pixels and clipped to the window; the acknowledgment tick
+-- shows it unmoved, the settled tick keeps only the retained last
+-- line, a consecutive scroll carries that page's own visible window,
+-- and a prompt break retains nothing.
+function T.tests.page_scroll_paints_the_outgoing_window_translated_and_clipped()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local fixture = paintFixture()
+  local function join(parts)
+    local out = {}
+    for _, part in ipairs(parts) do
+      for _, token in ipairs(part) do
+        out[#out + 1] = token
+      end
+    end
+    return out
+  end
+  fixture.assets.manifest.messages[25] = join({
+    glyphTokens("AAAA"),
+    { { kind = "line_break" } },
+    glyphTokens("BBBB"),
+    { { kind = "page_break" } },
+    glyphTokens("CCCC"),
+    { { kind = "line_break" } },
+    glyphTokens("DDDD"),
+    { { kind = "page_break" } },
+    glyphTokens("EEEE"),
+    { { kind = "prompt_break" } },
+    glyphTokens("FFFF"),
+  })
+  local function renderWith(extra)
+    local inner = {
+      screenRole = "coins",
+      cards = blankPaintCards(),
+      messageId = 25,
+      frameIndex = 0,
+      playerName = "GOLD",
+      levelDisplay = 1,
+      printerPage = 0,
+      printerRevealed = 8,
+    }
+    for key, value in pairs(extra) do
+      inner[key] = value
+    end
+    for index = #fixture.calls, 1, -1 do
+      fixture.calls[index] = nil
+    end
+    Interface.paint(fixture.graphics, fixture.assets, { view = inner }, planFor(fixture, inner))
+    return fixture.calls
+  end
+  local function textAtLine(calls, text, x, y)
+    for _, call in ipairs(calls) do
+      if
+        call.kind == "text"
+        and call.font == "text1"
+        and call.x == x
+        and call.y == y
+        and joinedGlyphText(call.tokens) == text
+      then
+        return true
+      end
+    end
+    return false
+  end
+  local function anyText(calls, text)
+    for _, call in ipairs(calls) do
+      if call.kind == "text" and call.font == "text1" and joinedGlyphText(call.tokens) == text then
+        return true
+      end
+    end
+    return false
+  end
+  -- Acknowledgment tick: the outgoing window stands unmoved.
+  local ackCalls = renderWith({ printerPage = 1, printerRevealed = 0, printerScrolling = true, printerScrollOffset = 0 })
+  Assert.isTrue(textAtLine(ackCalls, "AAAA", 16, 152), "the acknowledgment tick keeps the outgoing upper line")
+  Assert.isTrue(textAtLine(ackCalls, "BBBB", 16, 168), "the acknowledgment tick keeps the outgoing lower line")
+  Assert.isFalse(anyText(ackCalls, "CCCC"), "no new-page glyph admits on the acknowledgment tick")
+  -- First scroll step: both outgoing lines travel together, clipped
+  -- to the window content rect (16,152,216,32).
+  local stepCalls = renderWith({ printerPage = 1, printerRevealed = 0, printerScrolling = true, printerScrollOffset = 4 })
+  Assert.isTrue(textAtLine(stepCalls, "AAAA", 16, 148), "the upper outgoing line travels up four pixels")
+  Assert.isTrue(textAtLine(stepCalls, "BBBB", 16, 164), "the lower outgoing line travels up four pixels")
+  Assert.isFalse(anyText(stepCalls, "CCCC"), "no new-page glyph admits mid-scroll")
+  local sawWindowClip = false
+  for _, call in ipairs(stepCalls) do
+    if call.kind == "scissor" and call.x == 16 and call.y == 152 and call.w == 216 and call.h == 32 then
+      sawWindowClip = true
+    end
+  end
+  Assert.isTrue(sawWindowClip, "scrolling lines paint under the window clip")
+  -- Settled: only the retained last line stands at the top.
+  local settledCalls = renderWith({ printerPage = 1, printerRevealed = 0 })
+  Assert.isTrue(textAtLine(settledCalls, "BBBB", 16, 152), "the retained line settles at the window top")
+  Assert.isFalse(anyText(settledCalls, "AAAA"), "the scrolled-away line is gone once settled")
+  Assert.isFalse(anyText(settledCalls, "CCCC"), "no new glyph shows before the resume reveal")
+  -- Consecutive page break: the second page's own visible window
+  -- (its two lines, retained predecessor already scrolled away)
+  -- is the outgoing window of the next scroll.
+  local secondScroll = renderWith({ printerPage = 2, printerRevealed = 0, printerScrolling = true, printerScrollOffset = 8 })
+  Assert.isTrue(textAtLine(secondScroll, "CCCC", 16, 144), "the consecutive scroll carries the second page upper line")
+  Assert.isTrue(textAtLine(secondScroll, "DDDD", 16, 160), "the consecutive scroll carries the second page lower line")
+  Assert.isFalse(anyText(secondScroll, "BBBB"), "the first retained line has scrolled away by the second page")
+  Assert.isFalse(anyText(secondScroll, "EEEE"), "no third-page glyph admits during the second scroll")
+  -- Prompt break: the next page clears, retaining nothing.
+  local clearCalls = renderWith({ printerPage = 3, printerRevealed = 2 })
+  Assert.isTrue(textAtLine(clearCalls, "FF", 16, 152), "the page after a prompt break reveals at the top")
+  Assert.isFalse(anyText(clearCalls, "EEEE"), "a prompt break retains no line")
+end
+
 -- Paint witnesses every manifest sprite role in its phase: board and
 -- side cursors in both palette banks, the pencil variants, the flip
 -- effect safe and bomb sequences, the memo panel open and close,
@@ -3990,7 +4163,16 @@ function T.tests.award_receipt_prompt_releases_on_one_fresh_press()
   local waiting = harness:view()
   Assert.isTrue(waiting.printerWaiting == true, "the finished count waits at the receipt prompt")
   Assert.isFalse(allFacesShown(waiting), "the reveal has not started before acknowledgment")
-  confirmPress(harness)
+  -- The wallet is already settled (the count finished and granted);
+  -- B still acknowledges the waiting receipt exactly like A.
+  local receiptAckMark = cueMark(harness)
+  cancelPress(harness)
+  Assert.isFalse(harness:view().printerWaiting == true, "B acknowledges the settled award receipt")
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_DP_SELECT", receiptAckMark),
+    1,
+    "the receipt B acknowledgment plays the continuation cue once"
+  )
   revealAndClear(harness, "the acknowledged award reveals and clears")
   enterMainMenu(harness, "the awarded quit returns to the main menu")
   Assert.equal(harness.profile.coins, 101, "the wallet still changed exactly once")
@@ -4048,9 +4230,15 @@ function T.tests.fixed_tick_batch_retires_the_ended_stage()
     return focusOf(view) == 0 and cardOf(view, 0) ~= nil
   end, 2000, "the batch journey opens the board")
   step(harness, { { type = "button", button = "x" }, { type = "confirm" } })
+  step(harness, {})
+  step(harness, {})
   local view = harness:view()
-  Assert.isTrue(memoFocusedOf(view), "X in the batch opens the selector")
-  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm does not toggle through the ended stage")
+  -- Retail order: the grid returns the focused card on A before the
+  -- outer X test is read, so the batch flips card 0 and the X never
+  -- opens the selector (one activation per tick, never two).
+  Assert.isTrue(flipStageOf(view, 0) ~= nil, "confirm plus X flips the focused card before X is read")
+  Assert.isFalse(memoFocusedOf(view), "the same-batch X stays unread after the flip")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm toggles nothing")
   Assert.isTrue(MenuSurfaceModule.isPlan(getPlan(harness).content.menuSurface), "the published token is genuine")
   harness.screen:dispose()
 end
@@ -4650,7 +4838,8 @@ function T.tests.focused_memo_side_resets_to_first_card_and_touch_side_keeps_sel
   touchNative(harness, 212, 92)
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 7)).voltorb, "setup marks the retained card")
   -- Close the panel, focus the memo side from card 7's row, and open
-  -- it with the button: the selector must land on card zero.
+  -- it with the button: the selector must land on card zero. The
+  -- touches carry no mode-switch lag, so navigation acts at once.
   touchNative(harness, 224, 40)
   navigatePress(harness, "right")
   navigatePress(harness, "right")
@@ -4686,7 +4875,9 @@ function T.tests.quit_from_either_memo_submode_closes_the_panel_and_declining_re
   waitPrompt(harness, "the touch-memo quit prompt opens")
   navigatePress(harness, "down")
   confirmPress(harness)
-  settleBoard(harness, "declining the touch-memo quit restores play")
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 300, "declining the touch-memo quit restores play")
   Assert.isFalse(memoOpenOf(harness:view()), "the declined quit stays on the closed board")
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the marks survive the declined quit")
   -- Now the selector submode: X opens it, then the quit side closes
@@ -4703,14 +4894,18 @@ function T.tests.quit_from_either_memo_submode_closes_the_panel_and_declining_re
   waitPrompt(harness, "the selector quit prompt opens")
   navigatePress(harness, "down")
   confirmPress(harness)
-  settleBoard(harness, "declining the selector quit restores play")
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 300, "declining the selector quit restores play")
   Assert.isFalse(memoOpenOf(harness:view()), "the second decline also stays closed")
   Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the marks survive both declines")
   harness.screen:dispose()
 end
 
 -- One real FieldInput snapshot per fixed tick: X plus confirm in a
--- single batch opens the selector and retires the confirm; later a
+-- single batch flips the focused card (the grid returns the
+-- selection on A before the outer X test) and retires the X; X on
+-- its own tick then opens the selector, and a later
 -- navigate-plus-confirm snapshot confirms the flag it started on,
 -- because in the memo selector the button route wins over direction.
 -- Navigating to the exit and confirming it on separate ticks still
@@ -4728,9 +4923,18 @@ function T.tests.field_input_snapshot_batch_confirms_before_memo_navigation()
   input:releaseAction("key:z")
   harness.tick = harness.tick + 1
   harness.screen:updateFixed(snapshot)
+  step(harness, {})
+  step(harness, {})
   local view = harness:view()
-  Assert.isTrue(memoFocusedOf(view), "the snapshot X opens the selector")
-  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm does not toggle through the ended stage")
+  Assert.isTrue(flipStageOf(view, 0) ~= nil, "the snapshot confirm flips the focused card before X is read")
+  Assert.isFalse(memoFocusedOf(view), "the same-batch X does not open the selector after the flip")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm toggles through no ended stage")
+  settleBoard(harness, "the snapshot-flipped card settles")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 5, "setup focuses covered card 5 for the selector segment")
+  xPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "X on its own tick opens the selector")
+  view = harness:view()
   for _ = 1, 40 do
     if not (type(view.sprites) == "table" and type(view.sprites.panel) == "table" and view.sprites.panel.ticks < 8) then
       break
@@ -4749,15 +4953,15 @@ function T.tests.field_input_snapshot_batch_confirms_before_memo_navigation()
   view = harness:view()
   Assert.isTrue(memoFocusedOf(view), "the same-batch confirm stays in the selector")
   Assert.equal(memoSelectorOf(view), 2, "the same-batch confirm beats the memo direction")
-  Assert.isTrue(memoFlagsOf(cardOf(view, 0)).two, "the same-batch confirm toggles the flag it started on")
-  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm toggles no other flag")
+  Assert.isTrue(memoFlagsOf(cardOf(view, 5)).two, "the same-batch confirm toggles the flag it started on")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 5)).voltorb, "the same-batch confirm toggles no other flag")
   navigatePress(harness, "down")
   Assert.equal(memoSelectorOf(harness:view()), 4, "a separate navigate reaches the selector exit")
   confirmPress(harness)
   view = harness:view()
   Assert.isFalse(memoFocusedOf(view), "confirming the exit on its own tick leaves the selector")
   Assert.isTrue(memoOpenOf(view), "leaving the selector returns to touch memo play")
-  Assert.isTrue(memoFlagsOf(cardOf(view, 0)).two, "the exit activation toggles no flag")
+  Assert.isTrue(memoFlagsOf(cardOf(view, 5)).two, "the exit activation toggles no flag")
   harness.screen:dispose()
 end
 
@@ -4912,6 +5116,10 @@ function T.tests.memo_buttons_precede_direction_in_the_same_snapshot()
     { voltorb = false, one = false, two = true, three = false },
     "cancel plus direction toggles nothing"
   )
+  -- Wait out the selector exit tidy before reopening the selector.
+  for _ = 1, 12 do
+    step(harness, {})
+  end
   confirmPress(harness)
   Assert.isTrue(memoFocusedOf(harness:view()), "setup reopens the selector for the X chord")
   navigatePress(harness, "down")
@@ -4961,16 +5169,18 @@ function T.tests.repeated_direction_does_not_acknowledge_a_counting_wait()
   harness.screen:dispose()
 end
 
--- Outside the board and memo selector the latest direction still
--- rules list movement, and a chord sampled while the panel animates
--- or the plan is inactive moves nothing and replays nothing later.
-function T.tests.direction_chords_keep_latest_direction_in_lists_and_stay_inert_while_busy_or_inactive()
+-- Outside the board and memo selector a list chord applies the
+-- source's independent Up then Down checks in that order (not the
+-- board priority and not latest-press wins), and a chord sampled
+-- while the panel animates or the plan is inactive moves nothing
+-- and replays nothing later.
+function T.tests.direction_chords_apply_up_then_down_in_lists_and_stay_inert_while_busy_or_inactive()
   local menu = openHarness({ coins = 100 })
   attach(menu)
   enterMainMenu(menu, "list chord menu entry")
   Assert.equal(menu:view().menuCursor, 0, "setup starts the list on its first row")
   sendDirectionChord(menu, { "up", "down" })
-  Assert.equal(menu:view().menuCursor, 1, "a list chord keeps the latest direction")
+  Assert.equal(menu:view().menuCursor, 0, "a list chord applies Up then Down in source order, netting the start row")
   menu.screen:dispose()
 
   local harness = openHarness({ coins = 100 })
@@ -5023,7 +5233,12 @@ end
 -- the turn cue still plays, the committed face stands but counting
 -- (and its message) does not start; once it ends, counting begins.
 function T.tests.audio_playing_gate_holds_the_flip_outcome()
-  local opts = { coins = 100, blockEffect = "SEQ_SE_GS_PANERU_MEKURU", blockEffectUntil = 1000000000 }
+  -- The flip outcome waits for ALL SE players (GF_IsAnySEPlaying),
+  -- not the turn cue's own player: block the all-SE query while the
+  -- named turn cue reports idle, and the count still cannot start.
+  -- The earned popup, however, already dispatched with the effect
+  -- sprite at flip completion, ahead of the wait.
+  local opts = { coins = 100, blockAnyEffectUntil = 1000000000 }
   local harness = openHarness(opts)
   attach(harness)
   enterBoard(harness, "audio gate board entry")
@@ -5033,11 +5248,11 @@ function T.tests.audio_playing_gate_holds_the_flip_outcome()
     step(harness, {})
   end
   local held = harness:view()
-  Assert.isTrue(cardOf(held, 2).face ~= nil, "the flip commits its face while the turn cue gate holds")
-  Assert.isFalse(messageSeenSince(harness, 30, 1), "counting does not start while the turn cue plays")
-  Assert.equal(payoutDisplayOf(held) or 0, 0, "the payout display holds during the gate")
-  opts.blockEffectUntil = harness.tick
-  settleBoard(harness, "the flip outcome proceeds once the turn cue ends")
+  Assert.isTrue(cardOf(held, 2).face ~= nil, "the flip commits its face while the all-SE gate holds")
+  Assert.isTrue(messageSeenSince(harness, 30, 1), "the earned popup dispatches at flip completion, ahead of the SE wait")
+  Assert.equal(payoutDisplayOf(held) or 0, 0, "the payout display holds during the gate: counting has not started")
+  opts.blockAnyEffectUntil = harness.tick
+  settleBoard(harness, "the flip outcome proceeds once no SE plays")
   Assert.isTrue(messageSeenSince(harness, 30, 1), "counting starts after the gate releases")
   harness.screen:dispose()
 end
@@ -5046,7 +5261,10 @@ end
 -- award: while the win fanfare plays, no award settles; once it
 -- ends, the award proceeds.
 function T.tests.fanfare_playing_gate_holds_the_win_award()
-  local opts = { coins = 100, blockFanfareUntil = 1000000000 }
+  -- The fanfare gate is armed only once the win message is up: every
+  -- flip's suspense setup also waits fanfare-idle, so blocking the
+  -- fanfare from the start would hold the flips themselves.
+  local opts = { coins = 100 }
   local harness = openHarness(opts)
   attach(harness)
   enterBoard(harness, "fanfare gate board entry")
@@ -5055,6 +5273,7 @@ function T.tests.fanfare_playing_gate_holds_the_win_award()
   flipByTouch(harness, 10, "fanfare gate flip three")
   flipByTouch(harness, 21, "fanfare gate winning flip")
   waitMessage(harness, 33, "the win message prints under the held fanfare")
+  opts.blockFanfareUntil = 1000000000
   for _ = 1, 24 do
     step(harness, {})
   end
@@ -5197,7 +5416,8 @@ function T.tests.real_mt_stream_matches_model_across_rounds()
   local model = VoltorbFlip.new(modelDraw)
   local roundId = model:newRound()
   Assert.isTrue(type(roundId) == "number", "the model round starts")
-  Assert.equal(modelDraw("voltorb_flip.suspense") ~= nil, true, "the replay consumes the suspense draw")
+  -- The model's flip itself burns the suspense draw, exactly as the
+  -- controller's flip sequence does: no replay-side draw is needed.
   local flipped = model:flip(roundId, 9)
   Assert.isTrue(type(flipped) == "table", "the model Voltorb flip lands")
   local receipt = model:settle(roundId, { coins = 100, name = "GOLD" })
@@ -5912,6 +6132,789 @@ function T.tests.a_refused_award_grant_keeps_the_first_coin_and_dispose_pays_no_
   Assert.equal(harness.profile.coins, 101, "disposal grants none of the remaining award")
   step(harness, {})
   Assert.equal(harness.profile.coins, 101, "ticks after disposal replay no part of the faulted award")
+end
+
+-- Printer eligibility is A/B/new-touch only: X, directions, and extra
+-- buttons never ack a waiting break (the arrow survives), while the
+-- same fresh edges still snap any-key waits. B acks exactly like A
+-- (and touch acks the prompt break). A page break then scrolls
+-- before the next page reveals a single glyph; a prompt break clears
+-- immediately.
+function T.tests.printer_eligibility_and_page_scroll_follow_the_source()
+  local harness = openHarness({ coins = 100, options = { textSpeed = "fastest", textFrame = 0 } })
+  attach(harness)
+  enterMainMenu(harness, "eligibility menu entry")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "eligibility reaches Game Info")
+  confirmPress(harness)
+  waitMessage(harness, 25, "eligibility tutorial message prints")
+  waitFor(harness, function(view)
+    return view.printerWaiting == true and view.printerPage == 0
+  end, 4000, "the first tutorial page waits at its page break")
+
+  -- Ineligible fresh edges keep the wait (and arrow) alive.
+  xPress(harness)
+  Assert.isTrue(harness:view().printerWaiting == true, "X never acknowledges the printer")
+  send(harness, { { type = "button", button = "l" } })
+  Assert.isTrue(harness:view().printerWaiting == true, "a fresh shoulder never acknowledges the printer")
+  send(harness, { { type = "button", button = "y" } })
+  Assert.isTrue(harness:view().printerWaiting == true, "Y never acknowledges the printer")
+  navigatePress(harness, "down")
+  Assert.isTrue(harness:view().printerWaiting == true, "a fresh direction never acknowledges the printer")
+  Assert.equal(harness:view().printerPage, 0, "ineligible edges never advance the page")
+
+  -- B acks the page break exactly like A (one SELECT continuation
+  -- cue) into the scroll state: the acknowledgment tick displays
+  -- the outgoing window unmoved, then four pixels travel per tick
+  -- with no glyph revealed and no second continuation consumed.
+  local ackMark = cueMark(harness)
+  cancelPress(harness)
+  local scrolling = harness:view()
+  Assert.isFalse(scrolling.printerWaiting == true, "B acknowledges the waiting page break")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", ackMark), 1, "the B acknowledgment plays the continuation cue once")
+  Assert.equal(scrolling.printerScrollOffset, 0, "the acknowledgment tick scrolls nothing yet")
+  Assert.equal(scrolling.printerRevealed or 0, 0, "no glyph reveals on the acknowledgment tick")
+  step(harness, {})
+  Assert.equal(harness:view().printerScrollOffset, 4, "the first scroll step travels four pixels")
+  confirmPress(harness)
+  Assert.equal(harness:view().printerScrollOffset, 8, "a press during the scroll advances only the scroll")
+  Assert.equal(harness:view().printerRevealed or 0, 0, "a press during the scroll advances no glyph and skips nothing")
+  step(harness, {})
+  step(harness, {})
+  Assert.equal(harness:view().printerScrollOffset, 16, "the scroll completes one line")
+  Assert.isTrue(harness:view().printerScrolling == true, "the completed distance still owns its resume tick")
+  Assert.equal(harness:view().printerRevealed or 0, 0, "no glyph reveals on the final scroll step")
+  step(harness, {})
+  Assert.isNil(harness:view().printerScrollOffset, "the zero-distance tick leaves the scroll state")
+  Assert.equal(harness:view().printerRevealed or 0, 0, "the resume tick itself reveals nothing")
+  waitFor(harness, function(view)
+    return view.printerScrollOffset == nil and (view.printerRevealed or 0) > 0
+  end, 400, "the second page reveals only after the scroll settles")
+  Assert.equal(harness:view().printerPage, 1, "the scrolled-to page is the tutorial second page")
+
+  -- The next break is a prompt (clear) break: a new touch acks it
+  -- and reveals the following page immediately, with no scroll.
+  waitFor(harness, function(view)
+    return view.printerWaiting == true and view.printerPage == 1
+  end, 4000, "the second tutorial page waits at its prompt break")
+  local touchAckMark = cueMark(harness)
+  touchNative(harness, 128, 96)
+  Assert.isFalse(harness:view().printerWaiting == true, "a new touch acknowledges the prompt break")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", touchAckMark), 1, "the touch acknowledgment plays the cue")
+  Assert.isNil(harness:view().printerScrollOffset, "a prompt break clears without scrolling")
+  step(harness, {})
+  Assert.isTrue((harness:view().printerRevealed or 0) > 0, "the page after a prompt break reveals at once")
+  harness.screen:dispose()
+end
+
+-- A nonzero quit payout page waits at its page break: X keeps the
+-- break alive (it is not a printer key), B advances it like A.
+function T.tests.quit_payout_page_awaits_only_printer_keys()
+  local harness = openHarness({ coins = 100, options = { textSpeed = "fastest", textFrame = 0 } })
+  attach(harness)
+  enterBoard(harness, "quit payout page entry")
+  flipByTouch(harness, 2, "quit payout setup flip")
+  settleBoard(harness, "quit payout setup settles")
+  cancelPress(harness)
+  waitMessage(harness, 34, "the nonzero quit message prints")
+  waitFor(harness, function(view)
+    return view.printerWaiting == true
+  end, 4000, "the quit payout page waits at its break")
+  xPress(harness)
+  Assert.isTrue(harness:view().printerWaiting == true, "X keeps the quit payout break waiting")
+  local quitAckMark = cueMark(harness)
+  cancelPress(harness)
+  Assert.isFalse(harness:view().printerWaiting == true, "B advances the quit payout break")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", quitAckMark), 1, "the B acknowledgment plays the continuation cue once")
+  harness.screen:dispose()
+end
+
+-- Held touch speeds printing on its own (the source enables touch
+-- print speed-up for this game), one glyph per tick at slow speed.
+function T.tests.held_touch_speeds_slow_printing()
+  local harness = openHarness({
+    coins = 100,
+    options = { textSpeed = "slow", textFrame = 0 },
+  })
+  attach(harness)
+  advanceUntil(harness, function(view)
+    return view.messageId == 15
+  end, 400, "the slow main menu message starts for held touch")
+  step(harness, {})
+  local revealed = harness:view().printerRevealed or 0
+  for _ = 1, 3 do
+    send(harness, { { type = "held", touch = true, directions = {} } })
+  end
+  local held = harness:view().printerRevealed or 0
+  Assert.isTrue(held >= revealed + 3, "held touch prints one glyph per tick without any latch")
+  harness.screen:dispose()
+end
+
+-- Same-tick board arbitration follows the source handler order: a
+-- grid touch hit or a direction with a neighbor consumes the tick
+-- (A never flips the destination or the old focus). Touch play
+-- carries no mode-switch lag: the first fresh direction and the
+-- first A after a touch flip act immediately.
+function T.tests.board_same_tick_priority_never_activates_twice()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "same-tick board entry")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 5, "setup focuses card 5")
+  sendDirectionChord(harness, { "down" }, { confirm = true })
+  Assert.equal(focusOf(harness:view()), 10, "direction plus A in one snapshot moves the cursor only")
+  Assert.isNil(cardOf(harness:view(), 10).face, "the destination card is not flipped by the same-tick A")
+  Assert.isTrue(boardReady(harness:view()), "the board stays in play after the ignored A")
+
+  -- Touch plus A in one batch: the touch hitbox wins and flips its
+  -- own card (11); the A never flips the previously focused card (10).
+  local cx, cy = cardCenter(11)
+  local hostX, hostY = hostPoint(harness, cx, cy)
+  send(harness, {
+    { type = "confirm" },
+    { type = "pointer_down", x = hostX, y = hostY, pointerId = 7 },
+  })
+  settleBoard(harness, "the touched card settles after touch plus A")
+  Assert.equal(cardOf(harness:view(), 11).face, 1, "the touched card flips")
+  Assert.isNil(cardOf(harness:view(), 10).face, "the previously focused card is not flipped by the same-tick A")
+
+  -- No touch-to-button lag: the first fresh direction after the
+  -- touch flip moves the cursor at once, and the first A starts
+  -- the flip of the newly focused card (12) on that single press.
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 12, "the first fresh direction after touch play moves at once")
+  confirmPress(harness)
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    flipStageOf(harness:view(), 12) ~= nil or cardOf(harness:view(), 12).face ~= nil,
+    "the first A after touch play flips its card"
+  )
+  harness.screen:dispose()
+end
+
+-- Board chords in the source handler order (grid handler, then the
+-- outer X/B tests, then the memo flag hitboxes): an inert shoulder
+-- never swallows a confirm; A on a covered card beats same-tick B
+-- and X (neither quit nor memo play opens); a touch in a gap
+-- between cards hits no grid hitbox, so a same-tick A still flips;
+-- and in touch memo play B/X beat a memo flag touch, which toggles
+-- nothing. The scripted board's cards 10 and 11 are safe flips;
+-- card 12 is a Voltorb, so its chord proves the flip starts and
+-- the loss then deals a fresh round at card 0.
+function T.tests.board_chords_follow_the_source_handler_order()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "same-tick chord board entry")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 10, "setup focuses covered card 10")
+
+  -- An inert shoulder in the same batch never retires a confirm.
+  send(harness, { { type = "button", button = "l" }, { type = "confirm" } })
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    flipStageOf(harness:view(), 10) ~= nil or cardOf(harness:view(), 10).face ~= nil,
+    "shoulder plus confirm flips the focused card"
+  )
+  settleBoard(harness, "card 10 settles after the shoulder chord")
+  Assert.isTrue(cardOf(harness:view(), 10).face ~= nil, "the shoulder chord flip lands on card 10")
+
+  -- A plus B on covered card 11: the grid selection wins, the quit
+  -- prompt never opens.
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 11, "setup focuses covered card 11 for the A plus B chord")
+  send(harness, { { type = "confirm" }, { type = "cancel" } })
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    flipStageOf(harness:view(), 11) ~= nil or cardOf(harness:view(), 11).face ~= nil,
+    "A plus B flips the selected card instead of opening quit"
+  )
+  Assert.isFalse(harness:view().promptPending == true, "A plus B never opens the quit prompt")
+  settleBoard(harness, "card 11 settles after the A plus B chord")
+  Assert.equal(cardOf(harness:view(), 11).face, 1, "the A plus B flip lands on card 11")
+
+  -- A plus X on covered card 12: the grid selection wins, memo
+  -- play never opens. Card 12 is a Voltorb, so the started flip
+  -- ends the round and a fresh board deals at card 0.
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 12, "setup focuses covered card 12 for the A plus X chord")
+  send(harness, { { type = "confirm" }, { type = "button", button = "x" } })
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    flipStageOf(harness:view(), 12) ~= nil or cardOf(harness:view(), 12).face ~= nil,
+    "A plus X flips the selected card instead of opening memo play"
+  )
+  Assert.isFalse(memoOpenOf(harness:view()) == true, "A plus X never opens the memo panel")
+  settleBoard(harness, "the Voltorb flip ends the round and a fresh board settles")
+  Assert.equal(focusOf(harness:view()), 0, "the fresh round starts focused on card 0")
+
+  -- A touch-down in a gap between hitboxes hits nothing, so the
+  -- same-tick A still flips the focused card (10 in the new round).
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 10, "setup focuses covered card 10 for the gap-touch chord")
+  local gapX, gapY = hostPoint(harness, 36, 116)
+  send(harness, {
+    { type = "confirm" },
+    { type = "pointer_down", x = gapX, y = gapY, pointerId = 7 },
+  })
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    flipStageOf(harness:view(), 10) ~= nil or cardOf(harness:view(), 10).face ~= nil,
+    "A after a gap touch flips the focused card"
+  )
+  settleBoard(harness, "card 10 settles after the gap-touch chord")
+  Assert.isTrue(cardOf(harness:view(), 10).face ~= nil, "the gap-touch A flip lands on card 10")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 11, "setup focuses covered card 11 for the flag chords")
+
+  -- Memo flag touches read after the outer X/B tests in touch memo
+  -- play: B closes the panel, X closes it too, and neither toggles
+  -- the touched flag.
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touch memo play opens for the flag chords")
+  Assert.isFalse(memoFocusedOf(harness:view()), "the touch route opens touch memo play, not the selector")
+  local flagX, flagY = hostPoint(harness, 212, 92)
+  send(harness, {
+    { type = "pointer_down", x = flagX, y = flagY, pointerId = 7 },
+    { type = "cancel" },
+  })
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 120, "B beats the memo flag touch and closes the panel")
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 11)).voltorb, "B plus a flag touch toggles no flag")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touch memo play reopens for the flag plus X chord")
+  send(harness, {
+    { type = "pointer_down", x = flagX, y = flagY, pointerId = 7 },
+    { type = "button", button = "x" },
+  })
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 120, "X beats the memo flag touch and closes the panel")
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 11)).voltorb, "X plus a flag touch toggles no flag")
+
+  -- In the memo selector, direction and a valid memo touch are
+  -- independent decisions in one sampled tick: the pad moves first,
+  -- then the touch toggles its flag and lands the selector on it.
+  xPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup opens the flag selector")
+  Assert.equal(memoSelectorOf(harness:view()), 0, "setup starts the selector on the voltorb flag")
+  local oneX, oneY = hostPoint(harness, 236, 92)
+  send(harness, {
+    { type = "navigate", direction = "down" },
+    { type = "pointer_down", x = oneX, y = oneY, pointerId = 7 },
+  })
+  Assert.isTrue(memoFlagsOf(cardOf(harness:view(), 11)).one, "the same-tick flag touch toggles its flag")
+  Assert.equal(memoSelectorOf(harness:view()), 1, "the same-tick touch lands the selector on its flag")
+  Assert.isTrue(memoFocusedOf(harness:view()), "direction plus touch stays in the selector")
+  harness.screen:dispose()
+end
+
+-- Snapping the potential-payout count is latched inside counting:
+-- the snap tick sets the display only, the completion tick after it
+-- plays the final cue exactly once, and only then does a fresh press
+-- acknowledge. A second snap press in between is consumed as a snap.
+function T.tests.counting_snap_latches_and_the_final_cue_waits()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "count snap entry")
+  flipByTouch(harness, 7, "count snap first flip")
+  touchCard(harness, 2)
+  advanceUntil(harness, function(view)
+    local shown = payoutDisplayOf(view)
+    return shown ~= nil and shown > 2 and shown < 6
+  end, 400, "the second flip counts toward its target")
+  local cueAtSnap = cueMark(harness)
+  xPress(harness)
+  Assert.equal(payoutDisplayOf(harness:view()), 6, "the snap sets the display to the payout target")
+  Assert.isFalse(boardReady(harness:view()), "the snap edge itself never acknowledges the result")
+  -- A second fresh edge while still counting is another snap, not
+  -- the acknowledgment.
+  xPress(harness)
+  Assert.equal(payoutDisplayOf(harness:view()), 6, "a consecutive snap keeps the target display")
+  Assert.isFalse(boardReady(harness:view()), "a consecutive snap still waits inside counting")
+  local cuesBeforeFinal = cueCount(harness, "SEQ_SE_GS_OKOZUKAI", cueAtSnap)
+  step(harness, {})
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_GS_OKOZUKAI", cueAtSnap),
+    cuesBeforeFinal + 1,
+    "the idle completion tick plays the final count cue exactly once"
+  )
+  step(harness, {})
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_GS_OKOZUKAI", cueAtSnap),
+    cuesBeforeFinal + 1,
+    "no second final cue follows the completion tick"
+  )
+  confirmPress(harness)
+  settleBoard(harness, "the distinct press after completion acknowledges the count")
+  Assert.equal(harness.profile.coins, 100, "the display-only snap credits no wallet coins")
+  harness.screen:dispose()
+end
+
+-- The suspense setup wait gates every flip, decided suspense or not:
+-- while a fanfare plays, a plain flip never starts.
+function T.tests.suspense_setup_waits_out_a_fanfare_for_every_flip()
+  local opts = { coins = 100, blockFanfareUntil = 1000000000 }
+  local harness = openHarness(opts)
+  attach(harness)
+  enterBoard(harness, "suspense wait entry")
+  touchCard(harness, 2)
+  for _ = 1, 24 do
+    step(harness, {})
+  end
+  Assert.isNil(cardOf(harness:view(), 2).face, "no flip begins while the setup fanfare gate holds")
+  opts.blockFanfareUntil = harness.tick
+  settleBoard(harness, "the flip proceeds once the fanfare ends")
+  Assert.equal(cardOf(harness:view(), 2).face, 3, "the held flip shows its face after the gate releases")
+  harness.screen:dispose()
+end
+
+-- A ready bundle without the mandatory continuation cursor fails at
+-- commit, before any interaction, and releases its lease.
+function T.tests.ready_bundle_without_the_continuation_cursor_never_commits()
+  local harness = openHarness({ coins = 100, omitCursor = true })
+  attach(harness)
+  local ok, err = pcall(function()
+    for _ = 1, 10 do
+      step(harness, {})
+    end
+  end)
+  Assert.isFalse(ok, "a cursor-less ready bundle fails instead of publishing")
+  Assert.isTrue(
+    tostring(err):find("continuationCursor", 1, true) ~= nil,
+    "the failure names the missing continuation cursor: " .. tostring(err)
+  )
+  Assert.equal(harness.lease._releases(), 1, "the failed commit releases the lease exactly once")
+  harness.screen:dispose()
+end
+
+-- Board direction chords fall through in the source handler: the
+-- grid move applies first, then X, B, and memo flag touches still
+-- read in the same tick (only A is preempted by a direction move).
+function T.tests.board_direction_chord_opens_the_selector_on_the_moved_card()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "direction plus X chord entry")
+  send(harness, { { type = "navigate", direction = "right" }, { type = "button", button = "x" } })
+  Assert.isTrue(memoFocusedOf(harness:view()), "direction plus X still opens the flag selector")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "the selector panel opens after the chord")
+  confirmPress(harness)
+  Assert.isTrue(
+    memoFlagsOf(cardOf(harness:view(), 1)).voltorb,
+    "the selector toggles on the post-move card 1, not the pre-move card 0"
+  )
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the pre-move card keeps no memo mark")
+  harness.screen:dispose()
+end
+
+function T.tests.board_direction_chord_opens_the_quit_confirmation()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "direction plus B chord entry")
+  send(harness, { { type = "navigate", direction = "right" }, { type = "cancel" } })
+  waitMessage(harness, 37, "direction plus B still opens the empty-payout quit confirmation")
+  harness.screen:dispose()
+end
+
+function T.tests.board_direction_chord_toggles_the_flag_on_the_moved_card()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "direction plus flag chord entry")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touch memo play opens for the direction flag chord")
+  local flagX, flagY = hostPoint(harness, 212, 92)
+  send(harness, {
+    { type = "navigate", direction = "down" },
+    { type = "pointer_down", x = flagX, y = flagY, pointerId = 7 },
+  })
+  Assert.isTrue(
+    memoFlagsOf(cardOf(harness:view(), 5)).voltorb,
+    "the flag touch toggles on the post-move card 5"
+  )
+  Assert.isFalse(memoFlagsOf(cardOf(harness:view(), 0)).voltorb, "the pre-move card keeps no memo mark")
+  harness.screen:dispose()
+end
+
+-- A touch on an already flipped card still moves the grid cursor
+-- there (the source plays only the error cue for the flip itself):
+-- later memo work must name the touched card, not the stale one.
+function T.tests.touch_on_a_flipped_card_moves_the_cursor()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "flipped touch entry")
+  flipByTouch(harness, 2, "card 2 flips by touch")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 3, "setup moves the cursor off the flipped card")
+  touchCard(harness, 2)
+  Assert.equal(focusOf(harness:view()), 2, "touching the flipped card moves the cursor onto it")
+  harness.screen:dispose()
+end
+
+-- Touching Quit moves the grid focus onto the quit plate, and
+-- answering No to the confirmation leaves it there: the source
+-- performs no cursor reset on the NO branch.
+function T.tests.touch_quit_keeps_focus_on_the_quit_plate_after_no()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "touch quit focus entry")
+  touchNative(harness, 224, 176)
+  waitMessage(harness, 37, "touching Quit opens the empty-payout confirmation")
+  waitPrompt(harness, "the quit prompt opens after its message")
+  cancelPress(harness)
+  waitFor(harness, function(view)
+    return view.boardActive == true
+  end, 300, "answering No restores board play")
+  Assert.equal(focusOf(harness:view()), "quit", "the cursor stays on the quit plate after No")
+  harness.screen:dispose()
+end
+
+-- Touch memo side presses never move the grid cursor: opening or
+-- closing by touch preserves a side focus, while X from a side
+-- focus resets the grid cursor to the first card as the source
+-- no-memo handler does.
+function T.tests.touch_memo_side_preserves_side_focus_and_x_resets_it()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "side focus memo entry")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  navigatePress(harness, "left")
+  Assert.equal(focusOf(harness:view()), "quit", "setup focuses the quit plate")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touching the memo plate opens touch memo play")
+  Assert.equal(focusOf(harness:view()), "quit", "touch memo open preserves the side focus")
+  xPress(harness)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 120, "X closes touch memo play")
+  Assert.equal(focusOf(harness:view()), 0, "X from a side focus resets the grid cursor to card 0")
+  harness.screen:dispose()
+end
+
+-- selectedRow is key-move memory only: touch selection and side
+-- excursions never rewrite it, and it survives the round change.
+-- Key-navigating row 0, touching card 20, stepping out to Quit and
+-- back must land on card 0; after a lost round the remembered row
+-- is still the last key-navigated one.
+function T.tests.selected_row_is_key_move_memory_across_touch_and_rounds()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "selected row entry")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touch memo play opens for the touch select")
+  touchCard(harness, 20)
+  Assert.equal(focusOf(harness:view()), 20, "touch selects card 20 in memo play")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 120, "touching the memo plate closes memo play")
+  navigatePress(harness, "left")
+  Assert.equal(focusOf(harness:view()), "quit", "left from card 20 reaches the quit plate")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 0, "right from Quit returns to the key-navigated row 0, not the touch row")
+  -- Lose the round on card 12 from row 2, then prove the row memory
+  -- survives into the next round.
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 12, "setup focuses the Voltorb card")
+  confirmPress(harness)
+  revealAndClear(harness, "the lost round reveals and clears")
+  enterBoard(harness, "the next round opens")
+  navigatePress(harness, "left")
+  navigatePress(harness, "right")
+  Assert.equal(focusOf(harness:view()), 10, "the remembered row 2 survives the round change")
+  harness.screen:dispose()
+end
+
+-- The memo selector's effective state latches at the source setup
+-- and tidy boundaries: BG0 dims only once the panel setup runs (not
+-- during the icon press), stays dimmed with the selector cursor
+-- parked on the exit while the exit feedback animates, and input
+-- during that tidy is dropped.
+function T.tests.selector_dim_and_exit_tidy_follow_the_source_boundaries()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "selector latch entry")
+  xPress(harness)
+  Assert.equal(harness:view().dimBG0, 0, "the board is not dimmed during the memo icon press")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "the memo panel opens")
+  advanceUntil(harness, function(view)
+    return view.dimBG0 == -6
+  end, 120, "BG0 dims once the selector setup runs")
+  cancelPress(harness)
+  Assert.isFalse(memoFocusedOf(harness:view()), "B leaves selector play")
+  Assert.equal(harness:view().dimBG0, -6, "BG0 stays dimmed while the exit feedback runs")
+  local memoCursor = harness:view().sprites ~= nil and harness:view().sprites.memoCursor or nil
+  Assert.isTrue(type(memoCursor) == "table", "the memo cursor stays drawn during the exit tidy")
+  Assert.equal(memoCursor.x, 224, "the memo cursor parks on the exit plate during the tidy")
+  Assert.equal(memoCursor.y, 128, "the memo cursor parks on the exit plate row during the tidy")
+  xPress(harness)
+  for _ = 1, 12 do
+    step(harness, {})
+  end
+  Assert.isTrue(memoOpenOf(harness:view()) == true, "input during the exit tidy is dropped, never closing the panel")
+  Assert.equal(harness:view().dimBG0, 0, "BG0 undims once the exit tidy completes")
+  harness.screen:dispose()
+end
+
+-- A touch card press in touch memo play plays the case-1 select cue
+-- in addition to any focus-change cue.
+function T.tests.touch_card_in_touch_memo_plays_the_select_cue()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "touch memo select cue entry")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "touch memo play opens")
+  local mark = cueMark(harness)
+  touchCard(harness, 7)
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_DP_SELECT", mark),
+    2,
+    "a focus-changing touch card press plays the focus cue and the case-1 select cue"
+  )
+  local markAgain = cueMark(harness)
+  touchCard(harness, 7)
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_DP_SELECT", markAgain),
+    1,
+    "a same-card touch press plays only the case-1 select cue"
+  )
+  harness.screen:dispose()
+end
+
+-- The list press feedback blinks selected, selected, unselected,
+-- unselected from the press tick (the source timer returns the
+-- selection only when it reaches zero, eight ticks later).
+function T.tests.list_press_feedback_blinks_from_the_press_tick()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterMainMenu(harness, "list feedback entry")
+  confirmPress(harness)
+  local function feedbackSelected()
+    local feedback = harness:view().listFeedback
+    if type(feedback) ~= "table" then
+      return nil
+    end
+    return feedback.selected
+  end
+  Assert.equal(feedbackSelected(), true, "the pressed row paints selected on the press tick")
+  local expected = { true, true, false, false, true, true, false, false }
+  for tick, selected in ipairs(expected) do
+    step(harness, {})
+    Assert.equal(feedbackSelected(), selected, "feedback tick " .. tick .. " paints the source timer phase")
+  end
+  step(harness, {})
+  Assert.isNil(feedbackSelected(), "the choice commits when the feedback timer reaches zero")
+  Assert.equal(focusOf(harness:view()), 0, "the committed Play choice opens the board")
+  harness.screen:dispose()
+end
+
+-- Selector and board cursor clocks never restart on movement: the
+-- memo cursor free-runs across flag moves, and each flag face runs
+-- its own clock from its on/off sequence change.
+function T.tests.sprite_clocks_do_not_restart_on_movement()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "sprite clock entry")
+  xPress(harness)
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == true
+  end, 120, "the selector panel opens")
+  for _ = 1, 10 do
+    step(harness, {})
+  end
+  local function memoCursorTicks()
+    local sprites = harness:view().sprites
+    local cursor = type(sprites) == "table" and sprites.memoCursor or nil
+    return type(cursor) == "table" and cursor.ticks or nil
+  end
+  local before = memoCursorTicks()
+  Assert.isTrue(type(before) == "number" and before >= 8, "the selector cursor clock has been running")
+  navigatePress(harness, "right")
+  local after = memoCursorTicks()
+  Assert.isTrue(type(after) == "number" and after > before, "moving the selector does not restart its clock")
+  local flags = harness:view().sprites.flags
+  Assert.isTrue(type(flags) == "table" and #flags == 4, "the memo panel paints four flag faces")
+  confirmPress(harness)
+  local toggled = harness:view().sprites.flags
+  Assert.isTrue(
+    toggled[2].ticks < toggled[1].ticks,
+    "the toggled flag face restarts its own clock while untouched faces keep theirs"
+  )
+  harness.screen:dispose()
+end
+
+-- The flip effect sprite persists after its flip: through the
+-- terminal reveal and clear the source never clears its draw flag.
+function T.tests.flip_effect_sprite_persists_through_the_reveal()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "flip effect persistence entry")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  confirmPress(harness)
+  advanceUntil(harness, function(view)
+    return allFacesShown(view) == true
+  end, 3000, "the lost round reveals every face")
+  local sprites = harness:view().sprites
+  Assert.isTrue(
+    type(sprites) == "table" and type(sprites.flipEffect) == "table",
+    "the flip effect sprite stays drawn through the reveal"
+  )
+  harness.screen:dispose()
+end
+
+-- The standing message survives the exit latch: the source clears
+-- nothing until the overlay is freed after the six-tick fade.
+function T.tests.exit_message_survives_the_exit_fade()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterMainMenu(harness, "exit message entry")
+  cancelPress(harness)
+  step(harness, {})
+  step(harness, {})
+  Assert.equal(currentMessageId(harness:view()), 15, "the menu message stays printed through the exit fade")
+  harness.screen:dispose()
+end
+
+-- Disposing mid-award finishes the payout instead of stranding the
+-- stepped remainder: cancellation reads like the source press-skip,
+-- which bulk-finishes the award before anything else happens.
+function T.tests.dispose_mid_award_finishes_the_payout()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "mid-award dispose entry")
+  flipByTouch(harness, 2, "card 2 earns its face")
+  cancelPress(harness)
+  waitMessage(harness, 34, "the quit confirmation carries the earned payout")
+  waitPrompt(harness, "the quit prompt opens after its message")
+  confirmPress(harness)
+  advanceUntil(harness, function()
+    return harness.profile.coins > 100
+  end, 200, "the award starts paying into the live wallet")
+  Assert.isTrue(harness.profile.coins < 103, "the award is still paying when disposal lands")
+  harness.screen:dispose()
+  Assert.equal(harness.profile.coins, 103, "disposal finishes the in-flight award exactly once")
+  Assert.equal(harness.lease._releases(), 1, "the lease still releases exactly once")
+end
+
+-- The manifest contract is closed: a known version id, canonical
+-- per-role paths, integer origins, and no unknown top-level roles.
+-- A same-size role swap (board/coins screens) must fail validation
+-- instead of silently mis-rendering.
+function T.tests.manifest_validation_is_closed()
+  local VoltorbFlipCache = require("libs.assets.src.VoltorbFlipCache")
+  local dir = VoltorbFlipCache.assetDir()
+  local manifest = syntheticManifest()
+  manifest.versionId = "heartgold"
+  for messageId = 0, 43 do
+    local tokens = manifest.messages[messageId]
+    if type(tokens) ~= "table" then
+      tokens = {}
+      manifest.messages[messageId] = tokens
+    end
+    if type(tokens[#tokens]) ~= "table" or tokens[#tokens].kind ~= "eos" then
+      tokens[#tokens + 1] = { kind = "eos" }
+    end
+  end
+  local function setPath(record, stem)
+    record.path = dir .. "/" .. stem .. ".g4im"
+  end
+  for role, record in pairs(manifest.screens) do
+    setPath(record, "screen-" .. role)
+  end
+  setPath(manifest.cards.shared.back, "card-back")
+  setPath(manifest.cards.shared.edge, "card-edge")
+  setPath(manifest.cards.shared.backAngle, "card-back-angle")
+  for face = 0, 3 do
+    setPath(manifest.cards.faces[face].angle, "card-face-" .. face .. "-angle")
+    setPath(manifest.cards.faces[face].front, "card-face-" .. face .. "-front")
+  end
+  for flag, record in pairs(manifest.memo) do
+    setPath(record, "memo-" .. flag)
+  end
+  for digit = 0, 9 do
+    setPath(manifest.hint.pointsDigits[digit], "hint-points-" .. digit)
+  end
+  for digit = 0, 5 do
+    setPath(manifest.hint.voltorbDigits[digit], "hint-voltorb-" .. digit)
+  end
+  for tileId, record in pairs(manifest.list.tiles) do
+    setPath(record, "list-tile-" .. tileId)
+  end
+  for digit = 0, 9 do
+    setPath(manifest.coinDigits[digit], "coin-digit-" .. digit)
+  end
+  local ok, reason = VoltorbFlipCache.validateManifest(manifest)
+  Assert.isTrue(ok, "the canonical manifest validates: " .. tostring(reason))
+  manifest.versionId = nil
+  Assert.isFalse(VoltorbFlipCache.validateManifest(manifest), "a manifest without a version id is refused")
+  manifest.versionId = "emerald"
+  Assert.isFalse(VoltorbFlipCache.validateManifest(manifest), "an unknown version id is refused")
+  manifest.versionId = "soulsilver"
+  Assert.isTrue(VoltorbFlipCache.validateManifest(manifest), "the other edition validates")
+  local boardPath = manifest.screens.board.path
+  manifest.screens.board.path = manifest.screens.coins.path
+  manifest.screens.coins.path = boardPath
+  Assert.isFalse(VoltorbFlipCache.validateManifest(manifest), "swapped same-size screen paths are refused")
+  manifest.screens.coins.path = manifest.screens.board.path
+  manifest.screens.board.path = boardPath
+  manifest.screens.board.origin.x = 0.5
+  Assert.isFalse(VoltorbFlipCache.validateManifest(manifest), "a fractional origin is refused")
+  manifest.screens.board.origin.x = 0
+  manifest.bogusRole = {}
+  Assert.isFalse(VoltorbFlipCache.validateManifest(manifest), "an unknown top-level role is refused")
+  manifest.bogusRole = nil
+  Assert.isTrue(VoltorbFlipCache.validateManifest(manifest), "the restored manifest validates again")
+end
+
+-- Disposal attempts every owned cleanup even when the controller
+-- faults: the lease still releases exactly once and the failure
+-- returns instead of latching a clean close.
+function T.tests.dispose_releases_the_lease_even_when_controller_disposal_faults()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterMainMenu(harness, "dispose fault menu entry")
+  harness.controller.dispose = function()
+    error("injected controller disposal failure", 0)
+  end
+  local failure = harness.screen:dispose()
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("injected controller disposal failure", 1, true) ~= nil,
+    "the disposal failure surfaces instead of a clean release"
+  )
+  Assert.equal(harness.lease._releases(), 1, "the lease released exactly once despite the fault")
+  Assert.isNil(harness.screen:dispose(), "a second disposal is a no-op")
+  Assert.equal(harness.lease._releases(), 1, "the lease is not released twice")
 end
 
 return T

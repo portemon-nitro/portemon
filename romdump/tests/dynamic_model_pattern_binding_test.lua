@@ -169,4 +169,19 @@ function T.zero_binding_joint_clip_is_omitted_and_a_valid_joint_clip_is_retained
   Assert.equal(descriptor.animations[1].id, "fixture:bound-joint")
 end
 
+-- A zero-binding clip carrying a semantic role or a time band is
+-- addressed by role at runtime and is never silently dropped: it
+-- stays in the descriptor to fail loudly at play as the malformed
+-- association it is.
+function T.zero_binding_roled_clips_are_retained_for_loud_failure()
+  local semantic = colorClip("fixture:unbound-semantic", { "not-a-model-material" })
+  semantic.semanticNames = { "prop.fixture" }
+  local banded = colorClip("fixture:unbound-banded", { "not-a-model-material" })
+  banded.timeBand = "night"
+  local descriptor = compileClips({ semantic, banded })
+  Assert.equal(#descriptor.animations, 2, "roled zero-binding clips are retained, not omitted")
+  Assert.equal(descriptor.animations[1], semantic, "the semantic-roled clip is emitted verbatim")
+  Assert.equal(descriptor.animations[2], banded, "the time-banded clip is emitted verbatim")
+end
+
 return { tests = T }

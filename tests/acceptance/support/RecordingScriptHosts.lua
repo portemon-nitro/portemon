@@ -44,6 +44,10 @@ function RecordingScriptHosts.new(options)
     return false
   end
 
+  function audio:isAnyEffectPlaying()
+    return false
+  end
+
   function audio:isEffectWaitComplete()
     return true
   end

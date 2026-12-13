@@ -20,7 +20,17 @@ local DynamicModelCompiler = {}
 -- track target naming a model material, a joint clip a track target naming a
 -- valid node index. Partially-binding clips keep every track (per-target
 -- omission is the runtime's, as in Nitro name-binding); pattern clips keep
--- their existing handling in patternVariants.
+-- their existing handling in patternVariants. Witness: the presented
+-- Goldenrod Game Corner boot (tests/graphics/
+-- voltorb_flip_production_graphics_test.lua) faults on a building prop
+-- whose record carries a clip binding zero elements of its model: the
+-- runtime zero-binding attach guard raises where Nitro's permissive
+-- binding leaves the clip inert. A fully unbound clip can apply no
+-- track, so omitting it changes no pixels; but a clip carrying a
+-- semantic role (door.open/close and kin) or a time band is addressed
+-- by role at runtime, so those are never silently dropped: a
+-- zero-binding roled clip is a malformed association and stays to fail
+-- loudly at play.
 local function bindableClips(clips, materials, nodes)
   local materialNames = {}
   for _, material in ipairs(materials) do
@@ -28,8 +38,13 @@ local function bindableClips(clips, materials, nodes)
   end
   local retained = {}
   for _, clip in ipairs(clips) do
+    local roled = (type(clip.semanticNames) == "table" and #clip.semanticNames > 0) or clip.timeBand ~= nil
     local bindable = true
-    if clip.kind ~= AnimationClip.KINDS.PATTERN and clip.category == AnimationClip.CATEGORIES.material then
+    if
+      not roled
+      and clip.kind ~= AnimationClip.KINDS.PATTERN
+      and clip.category == AnimationClip.CATEGORIES.material
+    then
       bindable = false
       for _, track in ipairs(clip.tracks or {}) do
         if materialNames[track.target] then
@@ -37,7 +52,11 @@ local function bindableClips(clips, materials, nodes)
           break
         end
       end
-    elseif clip.kind ~= AnimationClip.KINDS.PATTERN and clip.category == AnimationClip.CATEGORIES.joint then
+    elseif
+      not roled
+      and clip.kind ~= AnimationClip.KINDS.PATTERN
+      and clip.category == AnimationClip.CATEGORIES.joint
+    then
       bindable = false
       for _, track in ipairs(clip.tracks or {}) do
         local target = track.target
