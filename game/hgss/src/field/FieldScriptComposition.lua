@@ -990,6 +990,10 @@ function FieldScriptComposition.compose(runtime, options)
       runtime.alphInscriptionHost,
       "alph scripts require the script-owned inscription host"
     ),
+    alphPuzzleHost = assert(
+      runtime.alphPuzzleHost,
+      "alph scripts require the script-owned picture-puzzle host"
+    ),
     battle = options.battle,
     roamers = {
       create = createNativeRoamer,

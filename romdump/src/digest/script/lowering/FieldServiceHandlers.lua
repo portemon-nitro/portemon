@@ -881,6 +881,21 @@ function FieldServiceHandlers.openAlphHiddenRoom(ins)
   }
 end
 
+-- ScrCmd_AlphPuzzle (src/field/scrcmd_pokemon_misc.c): the blocking
+-- picture-puzzle application; its one operand byte is the authored
+-- puzzle ID, carried as a numeric immediate (never a variable
+-- reference). Only the four authored boards lower: the retail table
+-- has no entry past them, so an unauthored byte refuses here instead
+-- of indexing past the board set at runtime.
+function FieldServiceHandlers.launchAlphPuzzle(ins)
+  local puzzleId = Operands.operandValue(ins.operands[1])
+  assert(
+    type(puzzleId) == "number" and puzzleId % 1 == 0 and puzzleId >= 0 and puzzleId <= 3,
+    "alph puzzle lowers only its four authored boards"
+  )
+  return { op = "alph_puzzle", puzzleId = puzzleId }
+end
+
 -- ScrCmd_StartSafariDecoration: the blocking arrangement application;
 -- its result pointer receives the placed object identity, or the
 -- absent identity on cancel.

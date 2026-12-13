@@ -1391,6 +1391,15 @@ Schema.OPERATIONS = {
       clueId = { type = "integer", required = true },
     },
   },
+  -- The chamber picture puzzle: it blocks the foreground on the native
+  -- puzzle application; only a solved close publishes the board's flag,
+  -- and the resumed source script owns every fall, visit count, and
+  -- reward after the wait.
+  alph_puzzle = {
+    fields = {
+      puzzleId = { type = "integer", required = true },
+    },
+  },
   -- The native object arrangement application: it blocks the
   -- foreground script and writes the placed object identity (or the
   -- absent identity on cancel) to its result variable.

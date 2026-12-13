@@ -2054,6 +2054,10 @@ function FieldState:resize(width, height)
   if alphInscriptionHost ~= nil then
     alphInscriptionHost:cancelPointerCapture()
   end
+  local alphPuzzleHost = self.runtime.alphPuzzleHost
+  if alphPuzzleHost ~= nil then
+    alphPuzzleHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3390,6 +3394,15 @@ function FieldState:draw()
   local voltorbFlipHost = self.runtime.voltorbFlipScriptHost
   if voltorbFlipHost ~= nil and voltorbFlipHost:isActive() then
     resources:drawVoltorbFlip(assert(voltorbFlipHost:status(), "active card game host publishes its status"))
+  end
+  -- The picture puzzle is a faded-field takeover like the party
+  -- selection: the chamber script fades the field out before launch,
+  -- so the puzzle paints after the screen fade over the black field.
+  local alphPuzzleHost = self.runtime.alphPuzzleHost
+  if alphPuzzleHost ~= nil and alphPuzzleHost:isActive() then
+    resources:drawAlphPuzzle(
+      assert(alphPuzzleHost:status(), "active puzzle host publishes its status")
+    )
   end
   -- The script-owned party selection draws over the faded field: the source
   -- opens it after fading the overworld to black, so it paints after the

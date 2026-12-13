@@ -73,6 +73,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host; absent sessions route no customizer lane
 ---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host; absent sessions route no decoration lane
 ---@field alphInscriptionHost FieldSession.EasyChatHost? script-owned inscription host; absent sessions route no inscription lane
+---@field alphPuzzleHost FieldSession.EasyChatHost? script-owned picture-puzzle host; absent sessions route no puzzle lane
 ---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
 ---@field voltorbFlipScriptHost FieldSession.VoltorbFlipHost? script-owned card game host; absent sessions route no card game lane
 ---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
@@ -174,6 +175,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host behind editor commands
 ---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host behind arrangement commands
 ---@field alphInscriptionHost FieldSession.EasyChatHost? script-owned inscription host behind inscription commands
+---@field alphPuzzleHost FieldSession.EasyChatHost? script-owned picture-puzzle host behind puzzle commands
 ---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
 ---@field voltorbFlipScriptHost FieldSession.VoltorbFlipHost? script-owned card game host behind the casino command
 ---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
@@ -563,6 +565,16 @@ function FieldSession.new(options)
       "field session inscription host needs its active and input operations"
     )
   end
+  if options.alphPuzzleHost ~= nil then
+    assert(
+      type(options.alphPuzzleHost) == "table"
+        and type(options.alphPuzzleHost.isActive) == "function"
+        and type(options.alphPuzzleHost.activeHandle) == "function"
+        and type(options.alphPuzzleHost.activeUiInput) == "function"
+        and type(options.alphPuzzleHost.cancelPointerCapture) == "function",
+      "field session picture-puzzle host needs its active and input operations"
+    )
+  end
   assert(
     options.safariInteractionFacts == nil or type(options.safariInteractionFacts) == "function",
     "field session safari interaction facts arrive as a callback"
@@ -640,6 +652,7 @@ function FieldSession.new(options)
     safariAreaCustomizerScriptHost = options.safariAreaCustomizerScriptHost,
     safariDecorationScriptHost = options.safariDecorationScriptHost,
     alphInscriptionHost = options.alphInscriptionHost,
+    alphPuzzleHost = options.alphPuzzleHost,
     safariInteractionFacts = options.safariInteractionFacts,
     voltorbFlipScriptHost = options.voltorbFlipScriptHost,
     pokemonCareApplications = options.pokemonCare,
@@ -1426,6 +1439,9 @@ function FieldSession:admitsTrainerSight()
   if self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() then
     return false
   end
+  if self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() then
+    return false
+  end
   return true
 end
 
@@ -1556,6 +1572,10 @@ function FieldSession:_phoneClaimed()
   end
   local alphInscriptionHost = self.alphInscriptionHost
   if alphInscriptionHost ~= nil and hostModal(alphInscriptionHost) then
+    return true
+  end
+  local alphPuzzleHost = self.alphPuzzleHost
+  if alphPuzzleHost ~= nil and hostModal(alphPuzzleHost) then
     return true
   end
   if isPlayerInputOwned(self.scriptScheduler) or isForegroundActive(self.scriptScheduler) then
@@ -2159,6 +2179,7 @@ local function snapshotModalStatus(self)
     safariDecoration = self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive() or false,
     voltorbFlip = self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() or false,
     alphInscription = self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() or false,
+    alphPuzzle = self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() or false,
     care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
@@ -2223,6 +2244,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.care
           or status.alphInscription
+          or status.alphPuzzle
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2244,6 +2266,7 @@ local function snapshotModalStatus(self)
           or status.care
           or status.voltorbFlip
           or status.alphInscription
+          or status.alphPuzzle
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2265,6 +2288,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.voltorbFlip
           or status.alphInscription
+          or status.alphPuzzle
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2286,6 +2310,7 @@ local function snapshotModalStatus(self)
           or status.care
           or status.voltorbFlip
           or status.alphInscription
+          or status.alphPuzzle
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2307,6 +2332,28 @@ local function snapshotModalStatus(self)
           or status.safariCustomizer
           or status.safariDecoration
           or status.care
+          or status.alphPuzzle
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.alphPuzzle
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
+          or status.safariCustomizer
+          or status.safariDecoration
+          or status.care
+          or status.alphInscription
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -2358,6 +2405,9 @@ local function captureOwner(status)
   if status.alphInscription then
     return "alphInscription"
   end
+  if status.alphPuzzle then
+    return "alphPuzzle"
+  end
   if status.care then
     return "care"
   end
@@ -2408,6 +2458,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.safariDecoration
     or before.voltorbFlip
     or before.alphInscription
+    or before.alphPuzzle
     or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
@@ -2436,6 +2487,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.safariDecoration
     or before.voltorbFlip
     or before.alphInscription
+    or before.alphPuzzle
     or before.care
   then
     local uiEvents = nil
@@ -2451,6 +2503,8 @@ local function runScriptPhase(self, inputSnapshot)
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.safariDecorationScriptHost:activeUiInput())
     elseif before.alphInscription and self.alphInscriptionHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.alphInscriptionHost:activeUiInput())
+    elseif before.alphPuzzle and self.alphPuzzleHost ~= nil then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, self.alphPuzzleHost:activeUiInput())
     elseif before.bank then
       uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
@@ -2499,6 +2553,7 @@ local function runScriptPhase(self, inputSnapshot)
         or before.safariDecoration
         or before.voltorbFlip
         or before.alphInscription
+        or before.alphPuzzle
       )
     if not careOnly then
       schedulerInput.pressedDirection = nil

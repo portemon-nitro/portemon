@@ -981,6 +981,15 @@ DerivedAssetContract.alphInscription = {
   schema = "g4-alph-inscription-v1",
 }
 
+-- The Ruins of Alph picture-puzzle family carries the overlay-110
+-- puzzle closure: both native panes, the hover patches, the four
+-- boards' sixteen tile visuals each, the cursor clips, the
+-- bank-2 texts, and the clear-pulse palette subset.
+DerivedAssetContract.alphPuzzle = {
+  cacheFormat = "alph-puzzle-cache-v2",
+  schema = "g4-alph-puzzle-v2",
+}
+
 -- The Safari area customizer family carries the overlay-108 BG screens
 -- (both unlock variants), the twelve area pictures, the cursor sprite
 -- sequences, and the bank-429 message tokens as one on-demand scope.

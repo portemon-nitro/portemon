@@ -1,11 +1,10 @@
 -- ROM conformance census for the Ruins of Alph script banks: every
 -- compiled script in the outside, lab, chamber, hidden-room, hall,
 -- hall-entrance, and second-room banks lowers and verifies cleanly,
--- apart from the picture-puzzle application command whose owning app is
--- not part of this census and the photo-button scripts, which are
--- intentionally unsupported pending a dedicated photo implementation.
--- The four inscription commands appear exactly once each, in their
--- chamber opening scripts.
+-- apart from the photo-button scripts, which are intentionally
+-- unsupported pending a dedicated photo implementation. The four
+-- inscription commands and the four picture-puzzle launches appear
+-- exactly once each, in their chamber scripts.
 
 local Assert = require("tests.support.Assert")
 local FieldScripts = require("tests.rom.support.FieldScripts")
@@ -47,7 +46,7 @@ local INSCRIPTION_SITES = {
   ["45:1"] = true,
 }
 
-function T.alph_banks_lower_cleanly_apart_from_the_puzzle_and_photo_commands(romFs)
+function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
   local archive, memberIrs = FieldScripts.decodeMembers(romFs, MEMBERS)
   local problems = {}
   local inscriptionSites = {}
@@ -77,9 +76,8 @@ function T.alph_banks_lower_cleanly_apart_from_the_puzzle_and_photo_commands(rom
       end
     end
     for _, node in ipairs(lowered.unsupported or {}) do
-      local allowedPuzzle = node.command == PUZZLE_COMMAND and PUZZLE_SITES[label] == true
       local allowedPhoto = node.command == PHOTO_COMMAND and PHOTO_SITES[label] == true
-      if not (allowedPuzzle or allowedPhoto) then
+      if not allowedPhoto then
         problems[#problems + 1] = label
           .. " unsupported command "
           .. tostring(node.command)
@@ -93,7 +91,7 @@ function T.alph_banks_lower_cleanly_apart_from_the_puzzle_and_photo_commands(rom
   Assert.deepEqual(
     problems,
     {},
-    "reachable Alph scripts must lower and verify cleanly apart from the puzzle and photo-button commands: "
+    "reachable Alph scripts must lower and verify cleanly apart from the photo-button commands: "
       .. table.concat(problems, " | ")
   )
   for label in pairs(INSCRIPTION_SITES) do

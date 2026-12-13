@@ -186,6 +186,18 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
       return nil, "Save deferred: an alph inscription is active"
     end
   end
+  -- The picture puzzle owns the field the same way while it blocks:
+  -- no save may capture mid-puzzle, nor during the owning script's
+  -- post-puzzle tail before its foreground releases.
+  local alphPuzzleHost = runtime.alphPuzzleHost
+  if alphPuzzleHost ~= nil then
+    local scheduler = runtime.session and runtime.session.scriptScheduler or nil
+    local blocked = type(alphPuzzleHost.blocksSave) == "function" and alphPuzzleHost:blocksSave(scheduler)
+      or alphPuzzleHost:isActive()
+    if blocked then
+      return nil, "Save deferred: an alph picture puzzle is active"
+    end
+  end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and
   -- the unfinished memo must never compose a record that describes neither

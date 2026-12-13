@@ -1761,6 +1761,35 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateAlphPuzzle(check)
+  local AlphPuzzleCache = require("libs.assets.src.AlphPuzzleCache")
+  return AlphPuzzleCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesAlphPuzzle(key)
+  assert(key == "global", "alph-puzzle family only has the global job")
+  return sortedJobs({
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+  }), true
+end
+
+local function executeAlphPuzzle(artifact, context)
+  local AlphPuzzleCompiler = require("romdump.src.digest.ui.AlphPuzzleCompiler")
+  local AlphPuzzleCacheWriter = require("romdump.src.digest.ui.AlphPuzzleCacheWriter")
+  local romFs = assert(context.romFs, "alph-puzzle jobs require a source reader")
+  local versionId = assert(context.versionId, "alph-puzzle jobs require a version")
+  local bundle, bundleErr = AlphPuzzleCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return AlphPuzzleCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validateSafariDecoration(check)
   local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
   return SafariDecorationCache.isReady(check.cacheFs, check.marker)
@@ -2534,6 +2563,15 @@ DESCRIPTORS = {
     dependencies = dependenciesAlphInscription,
     execute = executeAlphInscription,
     validate = validateAlphInscription,
+  },
+  -- The Alph picture-puzzle presentation scope: the bounded
+  -- overlay-110 puzzle closure behind the shared field UI/font
+  -- families its prompt and text borrow.
+  ["alph-puzzle"] = {
+    size = "normal",
+    dependencies = dependenciesAlphPuzzle,
+    execute = executeAlphPuzzle,
+    validate = validateAlphPuzzle,
   },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker

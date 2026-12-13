@@ -576,6 +576,7 @@ end
 ---@field safariDecorationScriptHost table<string, unknown>? the script-owned decoration child host
 ---@field voltorbFlip table<string, unknown>? the script-owned card game child host
 ---@field alphInscriptionHost table<string, unknown>? the script-owned inscription overlay host
+---@field alphPuzzleHost table<string, unknown>? the script-owned picture-puzzle child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
 ---@field propAnimations table<string, unknown>|nil the map-scoped one-shot prop slot owner
 ---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1153,6 +1154,7 @@ function FieldScripts.new(opts)
       safariDecorationScriptHost = opts.safariDecorationScriptHost,
       voltorbFlip = opts.voltorbFlip,
       alphInscriptionHost = opts.alphInscriptionHost,
+      alphPuzzleScriptHost = opts.alphPuzzleHost,
       advanceAsync = advanceAsync,
     },
     taskRegistry = liveTaskRegistry,

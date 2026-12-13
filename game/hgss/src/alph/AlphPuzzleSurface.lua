@@ -1,0 +1,578 @@
+-- The Ruins of Alph picture-puzzle surface: the two-pane presentation
+-- plan over the touch board, its MenuSurface controls, and the native
+-- renderer. The retail application selects GX_DISP_SELECT_SUB_MAIN:
+-- engine MAIN is the lower touch screen carrying the board, engine
+-- SUB is the upper screen carrying the hint window. Every pane keeps
+-- its full native 256x192 surface; wide single displays place SUB
+-- left and MAIN right, tall/nativeLike stack SUB above MAIN. Draw
+-- and pointer inverse share the identical plan, and the geometry
+-- tables here are the one source for both paint and hit rects.
+-- Renderer draws only already-prepared borrows: no acquisition or
+-- allocation happens in paint.
+
+local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
+
+---@class AlphPuzzleSurface
+local AlphPuzzleSurface = {}
+
+AlphPuzzleSurface.MAIN_NATIVE = { id = "main", width = 256, height = 192 }
+AlphPuzzleSurface.SUB_NATIVE = { id = "sub", width = 256, height = 192 }
+AlphPuzzleSurface.INPUT_KEY = "alph-puzzle"
+AlphPuzzleSurface.INACTIVE_INPUT_KEY = "alph-puzzle-inactive"
+
+local LAYER = "controls"
+
+-- Native geometry from the retail task: the board covers x 32..223
+-- at 32px cells (tile centers x*32+48, z*32+16), the Quit hitbox is
+-- x 209..254, y 169..190, and the shared prompt opens at tile
+-- (25,10) on the touch pane.
+AlphPuzzleSurface.QUIT_RECT = { x = 209, y = 169, width = 46, height = 22 }
+AlphPuzzleSurface.YES_RECT = { x = 200, y = 80, width = 48, height = 16 }
+AlphPuzzleSurface.NO_RECT = { x = 200, y = 96, width = 48, height = 16 }
+AlphPuzzleSurface.CONFIRM_BOX = { x = 16, y = 152, width = 216, height = 32 }
+AlphPuzzleSurface.ROTATION_OFFSETS = {
+  [0] = { 0, 0 },
+  [1] = { -1, 0 },
+  [2] = { -1, -1 },
+  [3] = { 0, -1 },
+}
+
+---@param tileX integer zero-based board column
+---@param tileZ integer zero-based board row
+---@return table<string, integer> rect
+function AlphPuzzleSurface.tileRect(tileX, tileZ)
+  return { x = 32 + tileX * 32, y = tileZ * 32, width = 32, height = 32 }
+end
+
+---@param view table<string, unknown> puzzle view
+---@return table<string, string[]> stage kind allowlist
+function AlphPuzzleSurface.stageKinds(view)
+  local phase = assert(view.phase, "puzzle views carry their phase")
+  if phase == "prompt" then
+    return { "yes", "no" }
+  elseif phase == "idle" or phase == "pickup" or phase == "holding" then
+    return { "tile", "quit" }
+  end
+  return {}
+end
+
+-- Builds the touch-pane control surface for one view: Quit declares
+-- first so it wins hit priority over every tile, movable tiles carry
+-- drag controls keyed by their stable tile identity, and the prompt
+-- stage admits only the shared prompt rows. Animation phases admit
+-- no controls at all.
+---@param view table<string, unknown> puzzle view
+---@param commands table<string, unknown> the screen's one executable command binding
+---@return MenuSurface.Plan
+function AlphPuzzleSurface.buildSurface(view, commands)
+  local phase = assert(view.phase, "puzzle views carry their phase")
+  local controls = {}
+  if phase == "idle" or phase == "pickup" or phase == "holding" then
+    controls[#controls + 1] = MenuSurface.control({
+      id = "quit",
+      layer = LAYER,
+      gesture = "activateOnDown",
+      rect = AlphPuzzleSurface.QUIT_RECT,
+      hitRect = AlphPuzzleSurface.QUIT_RECT,
+      action = { kind = "quit" },
+      children = MenuSurface.list({}),
+    })
+    for _, tile in ipairs(assert(view.tiles, "puzzle surfaces read the published board")) do
+      if not tile.immovable then
+        local rect = AlphPuzzleSurface.tileRect(tile.x, tile.z)
+        controls[#controls + 1] = MenuSurface.control({
+          id = "tile:" .. tile.id,
+          identity = "tile:" .. tile.id,
+          layer = LAYER,
+          gesture = "drag",
+          rect = rect,
+          hitRect = rect,
+          action = { kind = "tile", tileId = tile.id },
+          children = MenuSurface.list({}),
+        })
+      end
+    end
+  elseif phase == "prompt" then
+    controls[#controls + 1] = MenuSurface.control({
+      id = "promptYes",
+      layer = LAYER,
+      gesture = "activateOnDown",
+      rect = AlphPuzzleSurface.YES_RECT,
+      hitRect = AlphPuzzleSurface.YES_RECT,
+      action = { kind = "yes" },
+      children = MenuSurface.list({}),
+    })
+    controls[#controls + 1] = MenuSurface.control({
+      id = "promptNo",
+      layer = LAYER,
+      gesture = "activateOnDown",
+      rect = AlphPuzzleSurface.NO_RECT,
+      hitRect = AlphPuzzleSurface.NO_RECT,
+      action = { kind = "no" },
+      children = MenuSurface.list({}),
+    })
+  end
+  local subset = {}
+  for _, kind in ipairs(AlphPuzzleSurface.stageKinds(view)) do
+    subset[kind] = assert(commands[kind], "puzzle command binding needs its " .. kind .. " definition")
+  end
+  return MenuSurface.build({ LAYER }, MenuSurface.group({ children = MenuSurface.list(controls) }), {
+    commands = subset,
+  })
+end
+
+---@param inputKey string
+---@return table<string, unknown> inactive plan: no panes, dismissal still deliverable
+local function inactivePlan(inputKey)
+  return {
+    panes = {},
+    frames = {},
+    content = {},
+    inputKey = inputKey,
+    render = AlphPuzzleSurface.render,
+    mapInput = AlphPuzzleSurface.mapInput,
+  }
+end
+
+---@param geometry table<string, unknown>
+---@param inputKey string
+---@param view table<string, unknown> committed screen status
+---@param commands table<string, unknown> the screen's one executable command binding
+---@return table<string, unknown>
+local function pairPlan(geometry, inputKey, view, commands)
+  local main = assert(geometry.placements[AlphPuzzleSurface.MAIN_NATIVE.id], "a pair places main")
+  local sub = assert(geometry.placements[AlphPuzzleSurface.SUB_NATIVE.id], "a pair places sub")
+  local puzzleView = assert(view.view, "puzzle plans resolve from the puzzle view")
+  return {
+    panes = {
+      { id = AlphPuzzleSurface.MAIN_NATIVE.id, placement = main, interactive = true },
+      { id = AlphPuzzleSurface.SUB_NATIVE.id, placement = sub, interactive = false },
+    },
+    frames = geometry.frames or {},
+    content = { menuSurface = AlphPuzzleSurface.buildSurface(puzzleView, commands) },
+    inputKey = inputKey,
+    render = AlphPuzzleSurface.render,
+    mapInput = AlphPuzzleSurface.mapInput,
+  }
+end
+
+---@param context table<string, unknown>
+---@param horizontal boolean
+---@param inputKey string
+---@param view table<string, unknown> committed screen status
+---@param commands table<string, unknown> the screen's one executable command binding
+---@return table<string, unknown>
+local function fractionalPair(context, horizontal, inputKey, view, commands)
+  local primary = assert(context.primary, "fractional pair resolution requires its primary surface")
+  local usable = ApplicationLayout.usableBounds(primary.surface)
+  if usable == nil then
+    return inactivePlan(inputKey)
+  end
+  local envelopeWidth = horizontal and 512 or 256
+  local envelopeHeight = horizontal and 192 or 384
+  local scale = math.min(usable.width / envelopeWidth, usable.height / envelopeHeight)
+  assert(scale > 0, "fractional pair resolution requires drawable space")
+  local originX = usable.x + (usable.width - envelopeWidth * scale) / 2
+  local originY = usable.y + (usable.height - envelopeHeight * scale) / 2
+  local function placement(rect)
+    return {
+      frame = {
+        x = originX + rect.x * scale,
+        y = originY + rect.y * scale,
+        width = rect.width * scale,
+        height = rect.height * scale,
+      },
+      origin = { x = originX + rect.x * scale, y = originY + rect.y * scale },
+      scale = scale,
+      logicalWidth = rect.width,
+      logicalHeight = rect.height,
+    }
+  end
+  local subRect = { x = 0, y = 0, width = 256, height = 192 }
+  local mainRect
+  if horizontal then
+    mainRect = { x = 256, y = 0, width = 256, height = 192 }
+  else
+    mainRect = { x = 0, y = 192, width = 256, height = 192 }
+  end
+  return pairPlan({
+    placements = {
+      [AlphPuzzleSurface.MAIN_NATIVE.id] = placement(mainRect),
+      [AlphPuzzleSurface.SUB_NATIVE.id] = placement(subRect),
+    },
+    frames = {},
+  }, inputKey, view, commands)
+end
+
+---@param view table<string, unknown> committed screen status
+---@return string input key
+local function inputKeyFor(view)
+  if view.preparing == true then
+    return AlphPuzzleSurface.INACTIVE_INPUT_KEY
+  end
+  return AlphPuzzleSurface.INPUT_KEY
+end
+
+---@param commands table<string, unknown> the screen's one executable command binding
+---@return table<string, fun(context: table<string, unknown>, view: table<string, unknown>): table<string, unknown>>
+function AlphPuzzleSurface.defaults(commands)
+  assert(type(commands) == "table", "the puzzle interface binds its command set")
+
+  local function dualDisplay(context, view)
+    local geometry = ApplicationLayout.nativeDual(context, AlphPuzzleSurface.SUB_NATIVE, AlphPuzzleSurface.MAIN_NATIVE)
+    if
+      geometry == nil
+      or geometry.placements == nil
+      or geometry.placements[AlphPuzzleSurface.MAIN_NATIVE.id] == nil
+    then
+      return inactivePlan(inputKeyFor(view))
+    end
+    return pairPlan(geometry, inputKeyFor(view), view, commands)
+  end
+
+  local function wide(context, view)
+    local geometry = ApplicationLayout.sideBySide(context, AlphPuzzleSurface.SUB_NATIVE, AlphPuzzleSurface.MAIN_NATIVE)
+    if
+      geometry == nil
+      or geometry.placements == nil
+      or geometry.placements[AlphPuzzleSurface.MAIN_NATIVE.id] == nil
+    then
+      return fractionalPair(context, true, inputKeyFor(view), view, commands)
+    end
+    return pairPlan(geometry, inputKeyFor(view), view, commands)
+  end
+
+  local function tall(context, view)
+    local geometry = ApplicationLayout.stacked(context, AlphPuzzleSurface.SUB_NATIVE, AlphPuzzleSurface.MAIN_NATIVE)
+    if
+      geometry == nil
+      or geometry.placements == nil
+      or geometry.placements[AlphPuzzleSurface.MAIN_NATIVE.id] == nil
+    then
+      return fractionalPair(context, false, inputKeyFor(view), view, commands)
+    end
+    return pairPlan(geometry, inputKeyFor(view), view, commands)
+  end
+
+  return { dualDisplay = dualDisplay, nativeLike = tall, wide = wide, tall = tall }
+end
+
+-- Draws the committed whole bundle through the identical placements
+-- the pointer inverse uses.
+---@param resources table<string, unknown> host graphics plus prepared images
+---@param view table<string, unknown> committed screen status
+---@param plan table<string, unknown> published application plan
+function AlphPuzzleSurface.render(resources, view, plan)
+  local graphics = assert(resources.graphics, "puzzle rendering requires its host graphics namespace")
+  local assets = view.assets
+  local renderer = type(assets) == "table" and assets.renderer or nil
+  assert(
+    type(renderer) == "table" and type(renderer.drawPair) == "function",
+    "puzzle rendering requires its committed renderer port"
+  )
+  renderer:drawPair(graphics, view, plan)
+end
+
+-- Maps one session-inverted pointer event into native MAIN-pane
+-- coordinates; the session already selected the interactive pane and
+-- inverted host units exactly once.
+---@param event table<string, unknown> session-inverted logical input
+---@return table<string, unknown>? logical touch event, or nil when consumed
+function AlphPuzzleSurface.mapInput(event, _, _)
+  if event.outside == true then
+    return nil
+  end
+  if event.paneId ~= AlphPuzzleSurface.MAIN_NATIVE.id then
+    return nil
+  end
+  if type(event.x) ~= "number" or type(event.y) ~= "number" then
+    return nil
+  end
+  local x, y = event.x, event.y
+  if event.type == "pointer_down" then
+    return { type = "touch", phase = "down", x = x, y = y, pane = "main", pointerId = event.pointerId }
+  elseif event.type == "pointer_move" then
+    return { type = "touch", phase = "move", x = x, y = y, pane = "main", pointerId = event.pointerId }
+  elseif event.type == "pointer_up" then
+    return { type = "touch", phase = "up", x = x, y = y, pane = "main", pointerId = event.pointerId }
+  end
+  return nil
+end
+
+---@class AlphPuzzleSurface.Renderer
+---@field private _manifest table<string, unknown> borrowed semantic manifest
+---@field private _prepared table<string, unknown> prepared records by image path
+---@field private _patches table<integer, unknown> prepared hover-patch records by role
+---@field private _leases table<string, unknown> borrowed leases by image path
+---@field private _pulseLeases table<string, unknown> borrowed clear-pulse mask leases by pulse image path
+---@field private _text1 table<string, unknown> borrowed Font1 renderer
+---@field private _text4 table<string, unknown> borrowed Font4 renderer
+---@field private _window table<string, unknown> borrowed window renderer
+---@field private _prompt table<string, unknown>? borrowed shared prompt renderer
+---@field private _released boolean
+local Renderer = {}
+Renderer.__index = Renderer
+
+---@param opts table<string, unknown> { manifest, prepared, patches, leases, pulseLeases, text1, text4, window, prompt }
+---@return AlphPuzzleSurface.Renderer
+local function newRenderer(opts)
+  assert(type(opts) == "table", "puzzle renderer requires its options")
+  assert(type(opts.manifest) == "table", "puzzle renderer borrows its manifest")
+  assert(type(opts.prepared) == "table", "puzzle renderer borrows its prepared records")
+  assert(type(opts.patches) == "table", "puzzle renderer borrows its prepared hover patches")
+  assert(type(opts.leases) == "table", "puzzle renderer borrows its image leases")
+  assert(type(opts.pulseLeases) == "table", "puzzle renderer borrows its clear-pulse mask leases")
+  assert(type(opts.text1) == "table", "puzzle renderer borrows its Font1 renderer")
+  assert(type(opts.text4) == "table", "puzzle renderer borrows its Font4 renderer")
+  assert(type(opts.window) == "table", "puzzle renderer borrows its window renderer")
+  return setmetatable({
+    _manifest = opts.manifest,
+    _prepared = opts.prepared,
+    _patches = opts.patches,
+    _leases = opts.leases,
+    _pulseLeases = opts.pulseLeases,
+    _text1 = opts.text1,
+    _text4 = opts.text4,
+    _window = opts.window,
+    _prompt = opts.prompt,
+    _released = false,
+  }, Renderer)
+end
+
+---@param clip table<string, unknown>
+---@param tick integer
+---@return table<string, unknown>? frame due at the tick
+local function clipFrameAt(clip, tick)
+  local frames = assert(clip.frames, "cursor clips carry their frames")
+  local total = assert(clip.totalTicks, "cursor clips carry their total duration")
+  local at = tick % total
+  local elapsed = 0
+  for _, frame in ipairs(frames) do
+    local duration = assert(frame.ticks, "cursor frames carry their duration")
+    if at < elapsed + duration then
+      return frame
+    end
+    elapsed = elapsed + duration
+  end
+  return frames[#frames]
+end
+
+---@param self AlphPuzzleSurface.Renderer
+---@param graphics love.graphics
+---@param record table<string, unknown> prepared background record
+---@param x number
+---@param y number
+function Renderer:_drawPrepared(graphics, record, x, y)
+  local prepared = assert(self._prepared[record.image], "the renderer prepared every manifest image")
+  PreparedMenuVisual.drawPrepared(graphics, prepared, { x = x, y = y })
+end
+
+-- Draws one tile sprite affine-rotated about its cell anchor over
+-- its borrowed pooled lease (nearest sampler from the image scope).
+---@param self AlphPuzzleSurface.Renderer
+---@param graphics love.graphics
+---@param record table<string, unknown> tile visual record
+---@param anchorX number
+---@param anchorY number
+---@param angleRad number
+function Renderer:_drawTile(graphics, record, anchorX, anchorY, angleRad)
+  local lease = assert(self._leases[record.image], "the renderer borrowed every tile lease")
+  graphics.draw(
+    lease.image,
+    anchorX,
+    anchorY,
+    angleRad,
+    1,
+    1,
+    assert(record.width, "tile visuals carry their width") / 2,
+    assert(record.height, "tile visuals carry their height") / 2
+  )
+end
+
+---@param self AlphPuzzleSurface.Renderer
+---@param graphics love.graphics
+---@param sequence integer cursor sequence
+---@param x number
+---@param y number
+---@param tick integer
+function Renderer:_drawCursor(graphics, sequence, x, y, tick)
+  local clip = assert(self._manifest.clips.cursor[sequence], "cursor clips publish every sequence")
+  local frame = clipFrameAt(clip, tick)
+  if frame == nil then
+    return
+  end
+  local prepared = self._prepared[frame.image]
+  assert(prepared ~= nil, "the renderer prepared every cursor frame")
+  PreparedMenuVisual.drawPrepared(graphics, prepared, {
+    x = x - assert(frame.width, "cursor frames carry their width") / 2,
+    y = y - assert(frame.height, "cursor frames carry their height") / 2,
+  })
+end
+
+---@param self AlphPuzzleSurface.Renderer
+---@param graphics love.graphics
+---@param status table<string, unknown> committed screen status
+---@param plan table<string, unknown> published application plan
+function Renderer:drawPair(graphics, status, plan)
+  assert(not self._released, "a released puzzle renderer draws nothing")
+  local view = assert(status.view, "the puzzle renderer reads the puzzle view")
+  local manifest = self._manifest
+  local backgrounds = assert(manifest.backgrounds, "the puzzle manifest carries its panes")
+  local tick = assert(view.tickCount, "the puzzle view carries its tick count")
+  for _, pane in ipairs(assert(plan.panes, "the puzzle plan carries its panes")) do
+    if pane.id == "sub" then
+      LogicalSurface.draw(graphics, pane.placement, function()
+        self:_drawPrepared(graphics, assert(backgrounds.sub, "the sub pane publishes"), 0, 0)
+        if backgrounds.subOverlay ~= nil then
+          self:_drawPrepared(graphics, backgrounds.subOverlay, 0, 0)
+        end
+        local hint = assert(
+          manifest.texts.hints[assert(view.puzzleId, "the puzzle view names its board")],
+          "hints publish per board"
+        )
+        self._text4:drawLine(hint, 32, 124)
+        local brightness = view.brightness or 0
+        if brightness > 0 then
+          graphics.setColor(0, 0, 0, brightness / 16)
+          graphics.rectangle("fill", 0, 0, 256, 192)
+          graphics.setColor(1, 1, 1, 1)
+        end
+      end)
+    elseif pane.id == "main" then
+      LogicalSurface.draw(graphics, pane.placement, function()
+        self:_drawPrepared(graphics, assert(backgrounds.main, "the main pane publishes"), 0, 0)
+        local puzzle = assert(
+          manifest.puzzles[assert(view.puzzleId, "the puzzle view names its board")],
+          "boards publish per puzzle"
+        )
+        -- Hover and origin marks ride the background layer under the
+        -- sprites, in the retail roles: the origin mark stays where
+        -- the lifted tile left, the hover mark sits on its cell.
+        local hover = view.hover
+        if hover ~= nil and hover.role ~= nil then
+          local patch = assert(self._patches[hover.role], "hover patches prepare every role")
+          local markX, markZ = hover.x, hover.z
+          if hover.role == 2 then
+            markX, markZ =
+              assert(view.selectedOrigin.x, "origin marks name their cell"),
+              assert(view.selectedOrigin.z, "origin marks name their cell")
+          end
+          PreparedMenuVisual.drawPrepared(graphics, patch, { x = 32 + markX * 32, y = markZ * 32 })
+        end
+        local selectedId = view.selectedTileId
+        local selected = nil
+        for _, tile in ipairs(assert(view.tiles, "the puzzle view publishes its tiles")) do
+          local record = assert(puzzle.tiles[tile.id], "tile art publishes per tile")
+          local offset = AlphPuzzleSurface.ROTATION_OFFSETS[tile.rotation]
+          local anchorX = tile.x * 32 + 48 + offset[1]
+          local anchorY = tile.z * 32 + 16 + offset[2]
+          if tile.id == selectedId then
+            selected = { record = record, tile = tile }
+          else
+            self:_drawTile(graphics, record, anchorX, anchorY, tile.rotation * (math.pi / 2))
+          end
+        end
+        if selected ~= nil then
+          local tile = selected.tile
+          if view.phase == "holding" and view.dragPoint ~= nil then
+            local originCursor = assert(view.selectedOrigin, "a held tile names its origin")
+            graphics.setColor(1, 1, 1, 0.5)
+            self:_drawCursor(graphics, 3, originCursor.x * 32 + 48, originCursor.z * 32 + 16, tick)
+            graphics.setColor(1, 1, 1, 1)
+          end
+          local followX, followY
+          if view.phase == "holding" and view.dragPoint ~= nil then
+            followX, followY = view.dragPoint.x - 2, view.dragPoint.y - 2
+          elseif view.phase == "pickup" then
+            followX, followY = tile.x * 32 + 48 - 2, tile.z * 32 + 16 - 2
+          else
+            followX, followY = tile.x * 32 + 48, tile.z * 32 + 16
+          end
+          local angle = tile.rotation * (math.pi / 2)
+          if view.phase == "rotate" and view.rotateTileId == tile.id and view.rotateAngleRad ~= nil then
+            angle = view.rotateAngleRad
+          end
+          self:_drawTile(graphics, selected.record, followX, followY, angle)
+        end
+        if view.phase == "clear" then
+          -- The pulse blends only the tile pixels whose source palette
+          -- entry sits in the clear-pulse subset: the prepared mask
+          -- image is white exactly there and transparent elsewhere, so
+          -- drawing it at the tile's own anchor and rotation with the
+          -- blend as alpha moves those palette entries toward white
+          -- and leaves every other pixel, the background, and the UI
+          -- untouched.
+          local blend = math.min(1, math.max(0, view.clearBlend or 0))
+          if blend > 0 then
+            graphics.setColor(1, 1, 1, blend)
+            for _, tile in ipairs(assert(view.tiles, "the puzzle view publishes its tiles")) do
+              local record = assert(puzzle.tiles[tile.id], "tile art publishes per tile")
+              local pulseRecord = assert(record.pulse, "tile visuals carry their clear-pulse mask")
+              local pulseLease = assert(self._pulseLeases[pulseRecord.image], "clear-pulse masks lease per tile")
+              local offset = AlphPuzzleSurface.ROTATION_OFFSETS[tile.rotation]
+              graphics.draw(
+                pulseLease.image,
+                tile.x * 32 + 48 + offset[1],
+                tile.z * 32 + 16 + offset[2],
+                tile.rotation * (math.pi / 2),
+                1,
+                1,
+                assert(record.width, "tile visuals carry their width") / 2,
+                assert(record.height, "tile visuals carry their height") / 2
+              )
+            end
+            graphics.setColor(1, 1, 1, 1)
+          end
+        end
+        -- The Quit label and its drop cursor share the native
+        -- bottom-right window: idle voices sequence 0, a held tile
+        -- the disabled sequence 2, the quit press sequence 1.
+        local quitTokens = assert(manifest.texts.quit, "the Quit label publishes")
+        local quitWidth = self._text4:lineWidth(quitTokens)
+        self._text4:drawLine(quitTokens, 208 + math.max(0, math.floor((48 - quitWidth) / 2)), 174)
+        local cursorSequence = 0
+        if selectedId ~= nil then
+          cursorSequence = 2
+        elseif view.phase == "quitAnim" or view.phase == "prompt" then
+          cursorSequence = 1
+        end
+        self:_drawCursor(graphics, cursorSequence, 232, 180, tick)
+        local prompt = view.prompt
+        if prompt ~= nil and prompt.visible == true and view.phase == "prompt" then
+          local box = AlphPuzzleSurface.CONFIRM_BOX
+          self._window:drawWindow(box, nil, { 0, 0, 0, 1 })
+          self._text1:drawLine(
+            assert(manifest.texts.confirmQuit, "the quit confirmation publishes"),
+            box.x + 8,
+            box.y + 8
+          )
+          if self._prompt ~= nil then
+            self._prompt:draw({
+              active = true,
+              selected = prompt.cursorIndex == 0 and "yes" or "no",
+              selectionHighlighted = true,
+              buttons = { yes = AlphPuzzleSurface.YES_RECT, no = AlphPuzzleSurface.NO_RECT },
+            })
+          end
+        end
+        local brightness = view.brightness or 0
+        if brightness > 0 then
+          graphics.setColor(0, 0, 0, brightness / 16)
+          graphics.rectangle("fill", 0, 0, 256, 192)
+          graphics.setColor(1, 1, 1, 1)
+        end
+      end)
+    end
+  end
+end
+
+function Renderer:release()
+  self._released = true
+end
+
+AlphPuzzleSurface.newRenderer = newRenderer
+
+return AlphPuzzleSurface

@@ -2251,6 +2251,7 @@ local FieldHandlers = {
   [447] = FieldServiceHandlers.safariZoneAction,
   [507] = FieldServiceHandlers.countPCEmptySpace,
   [824] = FieldServiceHandlers.safariLinkedCheck,
+  [713] = FieldServiceHandlers.launchAlphPuzzle,
   [714] = FieldServiceHandlers.openAlphHiddenRoom,
   [716] = FieldServiceHandlers.launchSafariAreaCustomizer,
   [717] = FieldServiceHandlers.launchSafariDecoration,

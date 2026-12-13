@@ -102,6 +102,12 @@ local LAYOUTS = {
 ---@field private _puzzleId integer source puzzle index 0..3
 ---@field private _tiles AlphPuzzle.Tile[] tiles in id order
 ---@field private _retired boolean terminal boards refuse every action
+---@field snapshot fun(self: AlphPuzzle): AlphPuzzle.Tile[] detached tile records in id order
+---@field move fun(self: AlphPuzzle, tileId: integer, x: integer, z: integer): boolean carry one movable tile to a board cell
+---@field rotate fun(self: AlphPuzzle, tileId: integer): boolean turn one movable tile one source step
+---@field isSolved fun(self: AlphPuzzle): boolean every tile home at rotation zero
+---@field finish fun(self: AlphPuzzle): { puzzleId: integer, solved: boolean }? solved result only after the exact solution
+---@field quit fun(self: AlphPuzzle): { puzzleId: integer, solved: boolean }? retire the board unsolved
 
 ---@param puzzleId integer source puzzle index 0..3
 ---@return AlphPuzzle

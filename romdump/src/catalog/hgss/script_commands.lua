@@ -5549,7 +5549,10 @@ return {
       },
     },
     [713] = {
+      classification = "yield_to_task",
       name = "ScrCmd_AlphPuzzle",
+      feature = "alph",
+      disposition = "supported",
       widths = {
         [1] = 1,
       },

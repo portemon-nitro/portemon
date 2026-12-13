@@ -4747,6 +4747,14 @@ do
     requireService(run, "alphInscriptionHost")
     return blockOnTask(run, "alph_inscription", { node = node })
   end
+  -- The picture puzzle blocks on its field-leaving task; the task owns
+  -- the world suspension and the host publishes the solved flag only
+  -- after a solved close, never a scalar result.
+  function HANDLERS.alph_puzzle(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "alphPuzzleScriptHost")
+    return blockOnTask(run, "alph_puzzle", { node = node })
+  end
   -- The arrangement launch blocks on its script-owned task; the task
   -- publishes the placement (or nothing on cancel) and the scheduler
   -- writes the object identity to the result variable.

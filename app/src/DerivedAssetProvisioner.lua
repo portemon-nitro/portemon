@@ -206,6 +206,16 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Alph picture-puzzle presentation demand: the
+    -- puzzle lease requests presentation through this one semantic
+    -- method (dot call), never a job selector.
+    requestAlphPuzzle = function(urgency)
+      local ready, failure = ask("alph-puzzle", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestSafariAreaCustomizer = function(urgency)
       local ready, failure = ask("safari-area-customizer", urgency)
       if ready then
