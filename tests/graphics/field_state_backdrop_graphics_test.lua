@@ -271,6 +271,36 @@ function T.maps_paint_host_area_black_while_world_still_renders(scope)
   end
 end
 
+-- The visual-hold cover paints black over a not-yet-presentable world,
+-- but the cover must not leak its tint into the caller's graphics
+-- state: later paints in the same process inherit the caller's color,
+-- and a leaked black would multiply every later texel to opaque black.
+function T.visual_hold_cover_restores_the_caller_tint(scope)
+  local windowWidth, windowHeight = love.graphics.getDimensions()
+  local worldViewport = { x = 0, y = 0, width = windowWidth, height = windowHeight }
+  local state = drawableState("outdoors", worldViewport, windowWidth, windowHeight)
+  state._actorDesiredReady = false
+  local canvas = scope:own(love.graphics.newCanvas(windowWidth, windowHeight))
+  love.graphics.setCanvas(canvas)
+  love.graphics.setColor(0.25, 0.5, 0.75, 0.875)
+  love.graphics.clear(1, 1, 1, 1)
+  local ok, err = pcall(function()
+    state:draw()
+  end)
+  local red, green, blue, alpha = love.graphics.getColor()
+  love.graphics.setCanvas()
+  Assert.isTrue(ok, "FieldState draw must not throw: " .. tostring(err))
+  Assert.equal(red, 0.25, "the visual-hold cover restores the caller tint red")
+  Assert.equal(green, 0.5, "the visual-hold cover restores the caller tint green")
+  Assert.equal(blue, 0.75, "the visual-hold cover restores the caller tint blue")
+  Assert.equal(alpha, 0.875, "the visual-hold cover restores the caller tint alpha")
+  local image = scope:own(canvas:newImageData())
+  local coverR, coverG, coverB = image:getPixel(2, 2)
+  Assert.equal(quantize(coverR), 0, "the visual-hold cover still paints black red")
+  Assert.equal(quantize(coverG), 0, "the visual-hold cover still paints black green")
+  Assert.equal(quantize(coverB), 0, "the visual-hold cover still paints black blue")
+end
+
 local suite = GraphicsSmoke.suite(T)
 suite.metadata.capabilities = { "graphics" }
 return suite

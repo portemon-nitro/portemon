@@ -3089,8 +3089,10 @@ function FieldState:draw()
   end
   if overworldPresent then
     if visualHold then
+      local prevR, prevG, prevB, prevA = lg.getColor()
       lg.setColor(0, 0, 0, 1)
       lg.rectangle("fill", 0, 0, width, height)
+      lg.setColor(prevR, prevG, prevB, prevA)
     else
       local scene = self.runtime.celebiTimeTravelScene
       local status = scene and scene:status() or nil
@@ -3157,8 +3159,10 @@ function FieldState:draw()
     local transitionOverlay = transition:presentationStatus().overlay
     if transitionOverlay then
       local rectangle = self.runtime.viewport.worldViewport
+      local prevR, prevG, prevB, prevA = lg.getColor()
       lg.setColor(transitionOverlay.r, transitionOverlay.g, transitionOverlay.b, transitionOverlay.a)
       lg.rectangle("fill", rectangle.x, rectangle.y, rectangle.width, rectangle.height)
+      lg.setColor(prevR, prevG, prevB, prevA)
     end
   end
   -- The time-aware area preview sits over the held black backdrop (the
@@ -3437,8 +3441,10 @@ function FieldState:draw()
   end
   if blackoutStatus ~= nil and blackoutStatus.coverAlpha ~= nil and blackoutStatus.coverAlpha > 0 then
     local color = blackoutStatus.coverColor == "white" and 1 or 0
+    local prevR, prevG, prevB, prevA = lg.getColor()
     lg.setColor(color, color, color, blackoutStatus.coverAlpha)
     lg.rectangle("fill", 0, 0, width, height)
+    lg.setColor(prevR, prevG, prevB, prevA)
   end
   self:_drawBattleEnvelopeIfNeeded(width, height)
   if self.development and self._developmentOverlayVisible then
@@ -3615,8 +3621,10 @@ function FieldState:_drawBackdrop(width, height)
   local world = viewport and viewport.worldViewport
   if type(world) ~= "table" or type(world.x) ~= "number" or type(world.width) ~= "number" then
     local lgFallback = love.graphics
+    local prevR, prevG, prevB, prevA = lgFallback.getColor()
     lgFallback.setColor(0, 0, 0, 1)
     lgFallback.rectangle("fill", 0, 0, width, height)
+    lgFallback.setColor(prevR, prevG, prevB, prevA)
     return
   end
   local lg = love.graphics
@@ -3629,6 +3637,7 @@ function FieldState:_drawBackdrop(width, height)
   if not (hasTop or hasBottom or hasLeft or hasRight) then
     return
   end
+  local prevR, prevG, prevB, prevA = lg.getColor()
   lg.setColor(0, 0, 0, 1)
   if hasTop then
     lg.rectangle("fill", 0, 0, width, world.y)
@@ -3642,6 +3651,7 @@ function FieldState:_drawBackdrop(width, height)
   if hasRight then
     lg.rectangle("fill", rightX, world.y, width - rightX, world.height)
   end
+  lg.setColor(prevR, prevG, prevB, prevA)
 end
 
 -- The one-shot covered-entry overlay: full current presentation surface at
@@ -3660,8 +3670,10 @@ function FieldState:_drawEntryCoverIfNeeded(width, height)
     return
   end
   local lg = love.graphics
+  local prevR, prevG, prevB, prevA = lg.getColor()
   lg.setColor(0, 0, 0, coefficient / 16)
   lg.rectangle("fill", 0, 0, width, height)
+  lg.setColor(prevR, prevG, prevB, prevA)
 end
 
 -- The developer overlay: map identity, the player's field state, the
@@ -3687,12 +3699,14 @@ function FieldState:_drawHud()
   for _, failure in ipairs(self.runtime.assetNeeds:failures()) do
     lines[#lines + 1] = string.format("asset need failed: %s: %s", failure.key, failure.message)
   end
+  local prevR, prevG, prevB, prevA = lg.getColor()
   lg.setColor(0, 0, 0, 0.55)
   lg.rectangle("fill", 12, 12, 900, 20 * #lines + 12)
   lg.setColor(0.9, 0.95, 1)
   for index, line in ipairs(lines) do
     lg.print(line, 20, 12 + (index - 1) * 20)
   end
+  lg.setColor(prevR, prevG, prevB, prevA)
 end
 
 -- Routes one semantic batch to the presented battle while it owns the
