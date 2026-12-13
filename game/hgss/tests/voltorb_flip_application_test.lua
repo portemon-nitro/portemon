@@ -144,14 +144,89 @@ end
 
 local PROMPT_ASSET = "voltorb-test-prompt-atlas"
 local PROMPT_PATH = "assets/generated/voltorb-flip/prompt-test.g4im"
+local CURSOR_ASSET = "voltorb-test-continue-cursor-atlas"
+local CURSOR_PATH = "assets/generated/voltorb-flip/continue-cursor-test.g4im"
+local CURSOR_STYLE_COUNT = 20
+
+-- The prepared continuation-cursor record in its published bundle shape:
+-- one pooled atlas path with the source cycle, timing, and placement,
+-- and one distinct quad per frame style and cycle phase.
+---@return table continuationCursor
+local function continuationCursorRecord()
+  local quads = {}
+  for style = 0, CURSOR_STYLE_COUNT - 1 do
+    local phases = {}
+    for phase = 0, 2 do
+      local quad = { style = style, phase = phase, x = phase * 16, y = style * 16, width = 16, height = 16 }
+      function quad:getViewport()
+        return self.x, self.y, self.width, self.height
+      end
+      function quad:getTextureDimensions()
+        return 48, CURSOR_STYLE_COUNT * 16
+      end
+      quad.releases = 0
+      function quad:release()
+        self.releases = self.releases + 1
+      end
+      phases[phase] = quad
+    end
+    quads[style] = phases
+  end
+  return {
+    path = CURSOR_PATH,
+    cycle = { 0, 1, 2, 1 },
+    framePrinterTicks = 9,
+    placement = { x = 240, y = 168, width = 16, height = 16 },
+    quads = quads,
+  }
+end
+
+-- One recording pool-lease double: draws record through the lease draw
+-- surface (draw / drawQuad) into the caller's recorder, in the same
+-- shape the old graphics.draw recorder captured, so paint assertions
+-- keep their meaning while the seam follows production leases.
+---@param calls table[] recorder sink for draw calls
+---@param image unknown artwork identity recorded as the drawn image
+---@return table lease pool-lease-shaped recording double
+local function recordingLease(calls, image)
+  local lease = { image = image }
+  function lease:draw(_, x, y, ...)
+    calls[#calls + 1] = { kind = "draw", image = image, x = x, y = y, args = { ... } }
+  end
+  function lease:drawQuad(_, quad, x, y, ...)
+    calls[#calls + 1] = { kind = "draw", image = image, quad = quad, x = x, y = y, args = { quad, x, y, ... } }
+  end
+  return lease
+end
 
 ---@return table uiManifest
 local function promptUiManifest()
   local function visual()
     return { asset = PROMPT_ASSET, rect = { x = 0, y = 0, width = 48, height = 32 } }
   end
+  local styles = {}
+  for style = 0, CURSOR_STYLE_COUNT - 1 do
+    local phases = {}
+    for phase = 0, 2 do
+      phases[phase] = { x = phase * 16, y = style * 16, width = 16, height = 16 }
+    end
+    styles[style] = { phases = phases }
+  end
   return {
-    assets = { [PROMPT_ASSET] = { image = PROMPT_PATH, width = 48, height = 32 } },
+    assets = {
+      [PROMPT_ASSET] = { image = PROMPT_PATH, width = 48, height = 32 },
+      [CURSOR_ASSET] = { image = CURSOR_PATH, width = 48, height = CURSOR_STYLE_COUNT * 16 },
+    },
+    dialogueFrames = {
+      count = CURSOR_STYLE_COUNT,
+      continueCursor = {
+        asset = CURSOR_ASSET,
+        cycle = { 0, 1, 2, 1 },
+        framePrinterTicks = 9,
+        placement = { x = 240, y = 168, width = 16, height = 16 },
+        styles = styles,
+      },
+    },
     yesNoPrompt = {
       shapes = {
         compact = {
@@ -410,7 +485,14 @@ local function recordingPool(failPath)
         return 32
       end,
     }
-    return { _pool = pool, _released = false, path = record.path, image = image, width = 48, height = 32 }
+    local lease = { _pool = pool, _released = false, path = record.path, image = image, width = 48, height = 32 }
+    function lease:draw(graphics, x, y, ...)
+      graphics.draw(self.image, x, y, ...)
+    end
+    function lease:drawQuad(graphics, quad, x, y, ...)
+      graphics.draw(self.image, quad, x, y, ...)
+    end
+    return lease
   end
   function pool:release(lease)
     assert(lease ~= nil and lease._pool == pool, "image lease belongs to another pool")
@@ -480,7 +562,8 @@ local function scriptedLease(script, harness)
           kind = "ready",
           assets = {
             manifest = harness.manifest,
-            images = {},
+            images = { [CURSOR_PATH] = recordingLease({}, "continue-cursor-image") },
+            continuationCursor = continuationCursorRecord(),
             renderer = { drawPair = function() end },
             prompt = { draw = function() end, release = function() end },
             text0 = {},
@@ -1111,7 +1194,7 @@ local function openHarness(opts)
     isFanfarePlaying = isFanfarePlaying,
     messages = messages,
     promptShape = promptShape(),
-    uiManifest = promptUiManifest(),
+    uiManifest = opts.uiManifest or promptUiManifest(),
     text = textFake,
     options = harness.options,
   })
@@ -1160,10 +1243,10 @@ local function openHarness(opts)
     end
     local owner = Resources.new({
       cacheFs = manifestCacheFs(manifestForFs),
-      graphics = love and love.graphics or nil,
+      graphics = opts.graphics or (love and love.graphics or nil),
       imagePool = harness.pool,
       derivedAssets = derived,
-      uiManifest = promptUiManifest(),
+      uiManifest = opts.uiManifest or promptUiManifest(),
       text0 = harness.text0,
       text1 = harness.text1,
       text4 = harness.text4,
@@ -3009,9 +3092,6 @@ function T.tests.paint_draws_wallet_payout_and_hint_digits()
   )
   local drawn = {}
   local graphics = {
-    draw = function(image, x, y)
-      drawn[#drawn + 1] = { image = image, x = x, y = y }
-    end,
     push = function() end,
     pop = function() end,
     origin = function() end,
@@ -3041,7 +3121,7 @@ function T.tests.paint_draws_wallet_payout_and_hint_digits()
   }
   local images = {}
   local function borrow(path)
-    images[path] = { image = path }
+    images[path] = recordingLease(drawn, path)
   end
   for _, path in ipairs({ "board-screen", "coins-screen" }) do
     borrow(path)
@@ -3127,7 +3207,7 @@ end
 local function paintFixture()
   local calls = {}
   local function recordPath(path, images)
-    images[path] = { image = path }
+    images[path] = recordingLease(calls, path)
   end
   local function frameRecord(path)
     return { path = path, width = 8, height = 8, origin = { x = 0, y = 0 } }
@@ -3329,9 +3409,6 @@ local function paintFixture()
     calls[#calls + 1] = { kind = "window", box = box }
   end
   local graphics = {
-    draw = function(image, x, y)
-      calls[#calls + 1] = { kind = "draw", image = image, x = x, y = y }
-    end,
     setColor = function(r, g, b, a)
       calls[#calls + 1] = { kind = "color", r = r, g = g, b = b, a = a }
     end,
@@ -3344,10 +3421,18 @@ local function paintFixture()
     intersectScissor = function() end,
     translate = function() end,
     scale = function() end,
+    newQuad = function()
+      error("paint must not create quads", 0)
+    end,
+    newImage = function()
+      error("paint must not create images", 0)
+    end,
   }
+  recordPath(CURSOR_PATH, images)
   local assets = {
     manifest = manifest,
     images = images,
+    continuationCursor = continuationCursorRecord(),
     text0 = fakeText("text0"),
     text1 = fakeText("text1"),
     text4 = fakeText("text4"),
@@ -3940,7 +4025,7 @@ function T.tests.production_plan_paints_cards_through_flip_award_reveal_and_clea
   for face = 0, 3 do
     for _, kind in ipairs({ "angle", "front" }) do
       local path = "card-face-" .. face .. "-" .. kind
-      fixture.images[path] = { image = path }
+      fixture.images[path] = recordingLease(fixture.calls, path)
     end
     fixture.manifest.cards.faces[face] = {
       angle = { path = "card-face-" .. face .. "-angle", width = 24, height = 24, origin = { x = 0, y = 0 } },
@@ -4815,6 +4900,421 @@ function T.tests.real_lease_failures_release_every_borrow()
   Assert.equal(manifestFail.pool._live(), 0, "the manifest failure borrows nothing")
   manifestFail.screen:dispose()
   manifestFail.owner:release()
+end
+
+-- Paint-side recording graphics over the host namespace: every draw,
+-- color reset, and pane transform is captured, and any quad or image
+-- construction during paint is counted so draw-time allocation shows.
+---@return table recorder { graphics, calls, translates, counts }
+local function recordingPaintGraphics()
+  local calls, translates = {}, {}
+  local counts = { newQuad = 0, newImage = 0 }
+  local graphics = {
+    draw = function(image, ...)
+      calls[#calls + 1] = { kind = "draw", image = image, args = { ... } }
+    end,
+    setColor = function(r, g, b, a)
+      calls[#calls + 1] = { kind = "color", r = r, g = g, b = b, a = a }
+    end,
+    rectangle = function(...)
+      calls[#calls + 1] = { kind = "rect", args = { ... } }
+    end,
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function(x, y)
+      translates[#translates + 1] = { x = x, y = y }
+    end,
+    scale = function() end,
+    transformPoint = function(x, y)
+      return x, y
+    end,
+    newQuad = function(...)
+      counts.newQuad = counts.newQuad + 1
+      local real = love and love.graphics or nil
+      assert(real ~= nil and real.newQuad ~= nil, "the host graphics namespace constructs quads")
+      return real.newQuad(...)
+    end,
+    newImage = function(...)
+      counts.newImage = counts.newImage + 1
+      local real = love and love.graphics or nil
+      assert(real ~= nil and real.newImage ~= nil, "the host graphics namespace constructs images")
+      return real.newImage(...)
+    end,
+  }
+  if love and love.graphics then
+    setmetatable(graphics, { __index = love.graphics })
+  end
+  return { graphics = graphics, calls = calls, translates = translates, counts = counts }
+end
+
+-- The continuation draws in one recorded paint: draws of the borrowed
+-- cursor atlas that carry a quad rather than bare image coordinates.
+---@param recorder table
+---@param cursorImage unknown
+---@return table[] draws { index, quad, x, y }
+local function cursorDrawsIn(recorder, cursorImage)
+  local draws = {}
+  for index, call in ipairs(recorder.calls) do
+    if call.kind == "draw" and call.image == cursorImage and type(call.args[1]) ~= "number" then
+      draws[#draws + 1] = { index = index, quad = call.args[1], x = call.args[2], y = call.args[3] }
+    end
+  end
+  return draws
+end
+
+-- A waiting page publishes its wait age from zero, advances one tick per
+-- fixed step at the source nine-tick phase cadence, draws the selected
+-- style's phase quad at the right frame edge, and clears on
+-- acknowledgment so the next wait restarts at phase zero.
+function T.tests.waiting_message_page_shows_the_animated_continuation_arrow()
+  local options = savedOptions()
+  options.textFrame = 3
+  local harness = openHarness({ coins = 100, realResources = true, options = options })
+  attach(harness)
+  enterMainMenu(harness, "continuation journey entry")
+  navigatePress(harness, "down")
+  confirmPress(harness)
+  waitMenu(harness, { 21, 22, 23, 24 }, "continuation journey reaches Game Info")
+  confirmPress(harness)
+  waitMessage(harness, 25, "continuation journey long message prints")
+
+  local function paintOnce(planOverride, viewOverride)
+    local status = harness:status()
+    local assets = assert(status.assets, "the ready screen commits its bundle")
+    local recorder = recordingPaintGraphics()
+    assets.renderer:drawPair(recorder.graphics, viewOverride or status, planOverride or status.presentation)
+    Assert.equal(recorder.counts.newQuad, 0, "painting creates no quads")
+    Assert.equal(recorder.counts.newImage, 0, "painting creates no images")
+    local cursorImage = assets.images[CURSOR_PATH] and assets.images[CURSOR_PATH].image or nil
+    return recorder, cursorDrawsIn(recorder, cursorImage), status
+  end
+
+  local function assertCursorDrawn(recorder, draws, status, expectedPhase, label)
+    local assets = assert(status.assets, "the ready screen commits its bundle")
+    local cursor = assert(assets.continuationCursor, "the ready bundle carries the prepared continuation cursor")
+    Assert.equal(#draws, 1, label .. ": exactly one continuation quad draws")
+    local drawn = draws[1]
+    Assert.isTrue(
+      drawn.quad == cursor.quads[3][expectedPhase],
+      label .. ": the drawn quad is frame style 3 phase " .. expectedPhase
+    )
+    Assert.equal(drawn.x, 240, label .. ": the arrow anchors at the right frame edge")
+    Assert.equal(drawn.y, 168, label .. ": the arrow anchors at the main window bottom")
+    if type(drawn.quad.getViewport) == "function" then
+      local vx, vy, vw, vh = drawn.quad:getViewport()
+      Assert.equal(vx, expectedPhase * 16, label .. ": the phase column matches the cycle")
+      Assert.equal(vy, 48, label .. ": the style row matches the selected frame")
+      Assert.equal(vw, 16, label .. ": the arrow is one tile wide")
+      Assert.equal(vh, 16, label .. ": the arrow is one tile tall")
+    end
+    local white = false
+    for index = 1, drawn.index - 1 do
+      local call = recorder.calls[index]
+      if call.kind == "color" then
+        white = call.r == 1 and call.g == 1 and call.b == 1 and call.a == 1
+      end
+    end
+    Assert.isTrue(white, label .. ": the arrow draws at the reset white color")
+  end
+
+  -- No arrow stands while the page is still printing.
+  local _, printingDraws = paintOnce()
+  Assert.equal(#printingDraws, 0, "no continuation arrow draws while the page prints")
+  Assert.isTrue(harness:view().printerWaiting ~= true, "the tutorial page is still printing")
+
+  waitFor(harness, function(view)
+    return view.printerWaiting == true
+  end, 4000, "the tutorial page reaches its break")
+
+  -- Sample the wait at the source cadence boundaries: phase changes land
+  -- only on whole nine-tick framePrinterTicks multiples.
+  local samples = { { 0, 0 }, { 8, 0 }, { 9, 1 }, { 17, 1 }, { 18, 2 }, { 26, 2 }, { 27, 1 }, { 35, 1 }, { 36, 0 } }
+  local current = 0
+  for _, sample in ipairs(samples) do
+    local target, expectedPhase = sample[1], sample[2]
+    for _ = current + 1, target do
+      step(harness, {})
+    end
+    current = target
+    local view = harness:view()
+    Assert.isTrue(view.printerWaiting == true, "the page still waits at tick " .. target)
+    Assert.equal(view.printerWaitTicks, target, "the published wait age at tick " .. target)
+    local firstRecorder, firstDraws, status = paintOnce()
+    assertCursorDrawn(firstRecorder, firstDraws, status, expectedPhase, "wait tick " .. target)
+    -- A repeated draw of the same fixed snapshot is identical and
+    -- mutates neither the snapshot nor the wait clock.
+    local _, secondDraws = paintOnce()
+    Assert.equal(#secondDraws, 1, "wait tick " .. target .. ": the redraw draws the arrow once")
+    Assert.isTrue(secondDraws[1].quad == firstDraws[1].quad, "wait tick " .. target .. ": the redraw reuses the quad")
+    Assert.equal(secondDraws[1].x, firstDraws[1].x, "wait tick " .. target .. ": the redraw keeps the anchor")
+    Assert.equal(secondDraws[1].y, firstDraws[1].y, "wait tick " .. target .. ": the redraw keeps the anchor")
+    Assert.equal(harness:view().printerWaitTicks, target, "painting advances no wait age")
+  end
+
+  -- The same snapshot paints under a relocated board pane with the
+  -- anchor still in native coordinates: the pane transform applies
+  -- once, never twice.
+  local status = harness:status()
+  local plan = assert(status.presentation, "the ready screen publishes its plan")
+  local shiftedPanes = {}
+  local shiftedOrigin = nil
+  for _, pane in ipairs(plan.panes) do
+    if pane.id == "controls" then
+      local placement = {}
+      for key, value in pairs(pane.placement) do
+        placement[key] = value
+      end
+      local function shiftedRect(rect)
+        return { x = rect.x + 300, y = rect.y + 40, width = rect.width, height = rect.height }
+      end
+      placement.frame = shiftedRect(pane.placement.frame)
+      if type(pane.placement.origin) == "table" then
+        placement.origin = shiftedRect(pane.placement.origin)
+      end
+      if type(pane.placement.clipRect) == "table" then
+        placement.clipRect = shiftedRect(pane.placement.clipRect)
+      end
+      local origin = placement.origin or placement.frame
+      shiftedOrigin = { x = origin.x, y = origin.y }
+      shiftedPanes[#shiftedPanes + 1] = { id = pane.id, placement = placement, interactive = pane.interactive }
+    else
+      shiftedPanes[#shiftedPanes + 1] = pane
+    end
+  end
+  local shiftedRecorder, shiftedDraws, shiftedStatus = paintOnce({ panes = shiftedPanes, content = plan.content })
+  assertCursorDrawn(shiftedRecorder, shiftedDraws, shiftedStatus, 0, "relocated board pane")
+  local sawShiftedOrigin = false
+  for _, translate in ipairs(shiftedRecorder.translates) do
+    if translate.x == shiftedOrigin.x and translate.y == shiftedOrigin.y then
+      sawShiftedOrigin = true
+    end
+  end
+  Assert.isTrue(sawShiftedOrigin, "the relocated pane transform reaches the painter")
+
+  -- The small instant window never carries the arrow, even on a waiting
+  -- snapshot: only the main message window owns the decoration.
+  local smallView = {}
+  for key, value in pairs(harness:view()) do
+    smallView[key] = value
+  end
+  smallView.messageId = 30
+  smallView.printerWaiting = true
+  smallView.printerWaitTicks = 0
+  local _, smallDraws = paintOnce(nil, { view = smallView })
+  Assert.equal(#smallDraws, 0, "the small instant window never carries the continuation arrow")
+
+  -- Acknowledgment hides the arrow and clears the wait age; the next
+  -- page break starts a fresh wait at phase zero.
+  confirmPress(harness)
+  local afterAck = harness:view()
+  Assert.isTrue(afterAck.printerWaiting ~= true, "acknowledgement ends the wait")
+  Assert.isTrue(
+    afterAck.printerWaitTicks == nil or afterAck.printerWaitTicks == 0,
+    "acknowledgement clears the wait age"
+  )
+  local _, ackDraws = paintOnce()
+  Assert.equal(#ackDraws, 0, "no continuation arrow draws after acknowledgement")
+  waitFor(harness, function(view)
+    return view.printerWaiting == true
+  end, 4000, "the next tutorial page reaches its break")
+  local nextWait = harness:view()
+  Assert.equal(nextWait.printerWaitTicks, 0, "the next wait starts at age zero")
+  local restartRecorder, restartDraws, restartStatus = paintOnce()
+  assertCursorDrawn(restartRecorder, restartDraws, restartStatus, 0, "the next wait")
+  harness.screen:dispose()
+  harness.owner:release()
+  Assert.equal(harness.pool._live(), 0, "the waiting journey returns every borrow")
+end
+
+-- Preparation-side recording graphics: quads are plain records carrying
+-- their atlas rect, so construction counts, cursor failures, and
+-- exactly-once releases stay observable per quad.
+---@param failCursorAfter integer? fail the cursor quad after this many successes
+---@return table graphics
+local function recordingQuadGraphics(failCursorAfter)
+  local created = {}
+  local cursorCreated = 0
+  local graphics = { created = created }
+  function graphics.newQuad(x, y, width, height, textureWidth, textureHeight)
+    if width == 16 and height == 16 then
+      cursorCreated = cursorCreated + 1
+      if failCursorAfter ~= nil and cursorCreated > failCursorAfter then
+        error("injected continuation quad failure", 0)
+      end
+    end
+    local quad = {
+      x = x,
+      y = y,
+      width = width,
+      height = height,
+      textureWidth = textureWidth,
+      textureHeight = textureHeight,
+      releases = 0,
+    }
+    function quad:getViewport()
+      return self.x, self.y, self.width, self.height
+    end
+    function quad:getTextureDimensions()
+      return self.textureWidth, self.textureHeight
+    end
+    function quad:release()
+      self.releases = self.releases + 1
+    end
+    created[#created + 1] = quad
+    return quad
+  end
+  function graphics.newImage()
+    error("preparation borrows images through the pool", 0)
+  end
+  graphics._cursorCreated = function()
+    return cursorCreated
+  end
+  if love and love.graphics then
+    setmetatable(graphics, { __index = love.graphics })
+  end
+  return graphics
+end
+
+---@param harness table
+---@return table outcome
+local function prepareRealLease(harness)
+  local outcome = nil
+  for _ = 1, 200 do
+    outcome = harness.lease:prepare()
+    if outcome.kind ~= "pending" then
+      break
+    end
+  end
+  assert(outcome ~= nil, "the real lease settles its preparation")
+  return outcome
+end
+
+-- The continuation cursor is part of the one ready bundle: its path
+-- borrows exactly once beside the prompt set, every style and phase
+-- quad is prepared before commit at the nonzero selected style, paint
+-- allocates nothing, and close or reopen returns each quad and borrow
+-- once. A missing cursor asset or a partial quad failure fails
+-- preparation by name and unwinds every construction.
+function T.tests.card_game_preparation_owns_the_continuation_cursor()
+  local options = savedOptions()
+  options.textFrame = 3
+
+  local graphics = recordingQuadGraphics()
+  local harness = openHarness({ coins = 100, realResources = true, options = options, graphics = graphics })
+  attach(harness)
+  local outcome = prepareRealLease(harness)
+  Assert.equal(outcome.kind, "ready", "the real lease prepares the synthetic closure")
+  local assets = assert(outcome.assets, "a ready preparation commits its bundle")
+  Assert.equal(harness.pool._byPath()[CURSOR_PATH], 1, "the continuation cursor path borrows exactly once")
+  local cursor = assert(assets.continuationCursor, "the ready bundle carries the prepared continuation cursor")
+  Assert.equal(cursor.path, CURSOR_PATH, "the cursor record names its pooled atlas path")
+  Assert.deepEqual(cursor.cycle, { 0, 1, 2, 1 }, "the cursor record carries the source cycle")
+  Assert.equal(cursor.framePrinterTicks, 9, "the cursor record carries the source phase timing")
+  Assert.deepEqual(cursor.placement, { x = 240, y = 168, width = 16, height = 16 }, "the cursor record placement")
+  for style = 0, CURSOR_STYLE_COUNT - 1 do
+    local phases = assert(cursor.quads[style], "every frame style prepares cursor quads")
+    for phase = 0, 2 do
+      local quad = assert(phases[phase], "every phase prepares a cursor quad")
+      local vx, vy, vw, vh = quad:getViewport()
+      Assert.equal(vx, phase * 16, "style " .. style .. " phase " .. phase .. " column")
+      Assert.equal(vy, style * 16, "style " .. style .. " phase " .. phase .. " row")
+      Assert.equal(vw, 16, "style " .. style .. " phase " .. phase .. " width")
+      Assert.equal(vh, 16, "style " .. style .. " phase " .. phase .. " height")
+    end
+  end
+  Assert.equal(graphics._cursorCreated(), CURSOR_STYLE_COUNT * 3, "all styles and phases prepare before commit")
+  local createdBeforePaint = #graphics.created
+  enterMainMenu(harness, "preparation journey entry")
+  local status = harness:status()
+  local recorder = recordingPaintGraphics()
+  assert(status.assets, "the ready screen commits its bundle")
+  status.assets.renderer:drawPair(recorder.graphics, status, status.presentation)
+  Assert.equal(recorder.counts.newQuad, 0, "painting creates no quads")
+  Assert.equal(recorder.counts.newImage, 0, "painting creates no images")
+  Assert.equal(#graphics.created, createdBeforePaint, "painting prepares no geometry")
+  harness.screen:dispose()
+  Assert.equal(harness.pool._live(), 0, "close returns every borrow")
+  for _, quad in ipairs(graphics.created) do
+    Assert.equal(quad.releases, 1, "every prepared quad releases exactly once on close")
+  end
+  Assert.isNil(harness.owner:release(), "owner release after close is clean")
+  Assert.equal(harness.pool._live(), 0, "owner release leaks no image")
+
+  -- Reopen prepares the same complete cursor set again.
+  local reopened = openHarness({
+    coins = 100,
+    realResources = true,
+    options = options,
+    graphics = recordingQuadGraphics(),
+  })
+  local reopenedOutcome = prepareRealLease(reopened)
+  Assert.equal(reopenedOutcome.kind, "ready", "reopen prepares the closure again")
+  Assert.equal(reopened.pool._byPath()[CURSOR_PATH], 1, "reopen borrows the cursor exactly once")
+  reopened.lease:release()
+  Assert.equal(reopened.pool._live(), 0, "reopen close returns every borrow")
+  reopened.screen:dispose()
+  reopened.owner:release()
+
+  -- A missing cursor asset fails preparation by name: no ready bundle
+  -- silently omits the arrow, and every borrow already taken returns.
+  local missingManifest = promptUiManifest()
+  missingManifest.assets[CURSOR_ASSET] = nil
+  local missing = openHarness({
+    coins = 100,
+    realResources = true,
+    options = options,
+    uiManifest = missingManifest,
+    graphics = recordingQuadGraphics(),
+  })
+  local missingOutcome = prepareRealLease(missing)
+  Assert.equal(missingOutcome.kind, "failed", "a missing cursor asset fails preparation")
+  local missingError = tostring(missingOutcome.error):lower()
+  Assert.isTrue(
+    missingError:find("cursor", 1, true) ~= nil or missingError:find("continuation", 1, true) ~= nil,
+    "the missing-cursor failure names the cursor: " .. tostring(missingOutcome.error)
+  )
+  Assert.isNil(missingOutcome.assets, "a failed preparation commits no bundle")
+  Assert.isTrue(
+    (missing.pool._byPath()[CURSOR_PATH] or 0) == 0,
+    "the missing cursor never borrows"
+  )
+  missing.lease:release()
+  Assert.equal(missing.pool._live(), 0, "the missing-cursor failure returns every borrow")
+  missing.screen:dispose()
+  missing.owner:release()
+
+  -- A quad failure mid-construction unwinds the partial set: the
+  -- primary cause survives, no bundle commits, and every quad and
+  -- borrow constructed so far releases exactly once.
+  local failingGraphics = recordingQuadGraphics(5)
+  local failing = openHarness({
+    coins = 100,
+    realResources = true,
+    options = options,
+    graphics = failingGraphics,
+  })
+  local failingOutcome = prepareRealLease(failing)
+  Assert.equal(failingOutcome.kind, "failed", "partial quad construction fails preparation")
+  Assert.isTrue(
+    tostring(failingOutcome.error):find("injected continuation quad failure", 1, true) ~= nil,
+    "the primary quad failure survives cleanup: " .. tostring(failingOutcome.error)
+  )
+  Assert.isNil(failingOutcome.assets, "a failed preparation commits no bundle")
+  Assert.equal(failing.pool._byPath()[CURSOR_PATH], 1, "the cursor path entered the demand set")
+  for _, quad in ipairs(failingGraphics.created) do
+    Assert.equal(quad.releases, 1, "every quad built before the failure releases exactly once")
+  end
+  local borrowedTotal = 0
+  for _, count in pairs(failing.pool._byPath()) do
+    borrowedTotal = borrowedTotal + count
+  end
+  failing.lease:release()
+  Assert.equal(failing.pool._live(), 0, "the quad failure returns every borrow")
+  Assert.equal(failing.pool._released(), borrowedTotal, "every borrow releases exactly once after the fault")
+  failing.screen:dispose()
+  failing.owner:release()
 end
 
 return T

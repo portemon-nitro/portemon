@@ -305,11 +305,13 @@ end
 local function drawRecord(graphics, images, record, frame, scale, nativeX, nativeY)
   assert(type(record) == "table" and type(record.path) == "string", "a card game paint record resolves")
   local lease = images[record.path]
-  local image = type(lease) == "table" and lease.image or nil
-  assert(image ~= nil, "a card game paint record carries its borrowed image")
+  assert(
+    type(lease) == "table" and type(lease.draw) == "function",
+    "a card game paint record carries its borrowed lease"
+  )
   local origin = type(record.origin) == "table" and record.origin or { x = 0, y = 0 }
-  graphics.draw(
-    image,
+  lease:draw(
+    graphics,
     frame.x + (nativeX - (origin.x or 0)) * scale,
     frame.y + (nativeY - (origin.y or 0)) * scale,
     0,
@@ -931,6 +933,49 @@ local function drawDim(graphics, frame, brightness)
   graphics.setColor(1, 1, 1, 1)
 end
 
+-- Draws the prepared continuation cursor on a waiting main message
+-- window: the phase follows the wait age the controller publishes
+-- at the cursor's own tick cadence, in the player's selected frame
+-- style, at the manifest placement. Preparation owns the quads and
+-- the pooled atlas borrow; paint only reads them.
+---@param graphics table<string, unknown>
+---@param assets table<string, unknown>
+---@param inner table<string, unknown>
+local function drawContinuationCursor(graphics, assets, inner)
+  if inner.printerWaiting ~= true then
+    return
+  end
+  local waitTicks = inner.printerWaitTicks
+  assert(type(waitTicks) == "number" and waitTicks >= 0, "a waiting card game page carries its wait age")
+  local cursor = assets.continuationCursor
+  assert(type(cursor) == "table", "card game paint requires its prepared continuation cursor")
+  local cycle = cursor.cycle
+  local ticksPerPhase = cursor.framePrinterTicks
+  assert(
+    type(cycle) == "table" and #cycle > 0 and type(ticksPerPhase) == "number" and ticksPerPhase > 0,
+    "card game paint requires the continuation cursor cycle and timing"
+  )
+  local style = type(inner.frameIndex) == "number" and inner.frameIndex or 0
+  local phase = cycle[math.floor(waitTicks / ticksPerPhase) % #cycle + 1]
+  local byStyle = cursor.quads
+  local phases = type(byStyle) == "table" and byStyle[style] or nil
+  local quad = type(phases) == "table" and phase ~= nil and phases[phase] or nil
+  assert(quad ~= nil, "card game paint requires its continuation cursor quad")
+  local placement = cursor.placement
+  assert(
+    type(placement) == "table" and type(placement.x) == "number" and type(placement.y) == "number",
+    "card game paint requires the continuation cursor placement"
+  )
+  local images = assets.images
+  local lease = type(images) == "table" and type(cursor.path) == "string" and images[cursor.path] or nil
+  assert(
+    type(lease) == "table" and type(lease.drawQuad) == "function",
+    "card game paint requires its borrowed continuation cursor lease"
+  )
+  graphics.setColor(1, 1, 1, 1)
+  lease:drawQuad(graphics, quad, placement.x, placement.y)
+end
+
 -- Paints the committed manifest over both native panes: the
 -- information screen on the information pane, and the board screen,
 -- card faces, memo marks, focus, and prompt on the board pane. Text and
@@ -1331,6 +1376,7 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
           drawWindowText(assets, inner, WINDOW_TEMPLATES[1], messages[messageId], "text1", nil, 0)
         elseif messageId >= 14 then
           drawWindowText(assets, inner, WINDOW_TEMPLATES[0], messages[messageId], "text1", inner.printerRevealed, 0)
+          drawContinuationCursor(graphics, assets, inner)
         end
       end
       ---@param op table<string, unknown>

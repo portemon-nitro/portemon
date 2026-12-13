@@ -24,6 +24,8 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _pageIndex integer current printer page (1-based)
 ---@field _printerRevealed integer glyphs revealed on the current page
 ---@field _printerWaiting boolean true while a page break awaits acknowledgment
+---@field _printerWaitTicks integer fixed ticks elapsed in the current printer wait
+---@field _printerWaitFresh boolean true in the tick that entered the current printer wait
 ---@field _printerDone boolean true once the message fully printed and acknowledged
 ---@field _printerTick integer ticks toward the next revealed glyph
 ---@field _printerSpedUp boolean AB print speed-up latched for the current message
@@ -183,6 +185,8 @@ function VoltorbFlipController.new(opts)
     _pageIndex = 1,
     _printerRevealed = 0,
     _printerWaiting = false,
+    _printerWaitTicks = 0,
+    _printerWaitFresh = false,
     _printerDone = false,
     _printerTick = 0,
     _printerSpedUp = false,
@@ -390,6 +394,8 @@ function VoltorbFlipController:_setMessage(messageId, substitution0, substitutio
   self._pageIndex = 1
   self._printerRevealed = 0
   self._printerWaiting = false
+  self._printerWaitTicks = 0
+  self._printerWaitFresh = false
   self._printerDone = false
   self._printerTick = 0
   self._printerSpedUp = false
@@ -405,6 +411,8 @@ function VoltorbFlipController:_clearMessage()
   self._pageIndex = 1
   self._printerRevealed = 0
   self._printerWaiting = false
+  self._printerWaitTicks = 0
+  self._printerWaitFresh = false
   self._printerDone = false
   self._printerTick = 0
   self._printerSpedUp = false
@@ -435,6 +443,8 @@ function VoltorbFlipController:_acknowledgePrinter()
   -- Continuing past a break plays the source continue cue.
   self:_play("SEQ_SE_DP_SELECT")
   self._printerWaiting = false
+  self._printerWaitTicks = 0
+  self._printerWaitFresh = false
   self._printerTick = 0
   self._printerRevealed = 0
   self._pageTicks = 0
@@ -443,6 +453,18 @@ function VoltorbFlipController:_acknowledgePrinter()
     self._printerDone = true
   end
   return true
+end
+
+-- Enters a page-break wait at age zero: the tick that establishes
+-- the wait never advances it, even when input routing reaches the
+-- break before the fixed update runs.
+function VoltorbFlipController:_enterPrinterWait()
+  if self._printerWaiting then
+    return
+  end
+  self._printerWaiting = true
+  self._printerWaitTicks = 0
+  self._printerWaitFresh = true
 end
 
 -- Reveals glyphs up to the current page total, latching the break or
@@ -457,7 +479,7 @@ function VoltorbFlipController:_revealGlyphs(budget)
   self._printerRevealed = math.min(page.glyphs, self._printerRevealed + budget)
   if self._printerRevealed >= page.glyphs then
     if page.breakAfter then
-      self._printerWaiting = true
+      self:_enterPrinterWait()
     else
       self._printerDone = true
     end
@@ -478,12 +500,28 @@ function VoltorbFlipController:_speedUpPrinter()
   self:_revealGlyphs(self._options.textSpeed == "fastest" and 2 or 1)
 end
 
+-- Settles a wait entered by the advance currently running: that
+-- advance is the entry tick, so the next advance ages the wait.
+function VoltorbFlipController:_settlePrinterWaitEntry()
+  if self._printerWaiting then
+    self._printerWaitFresh = false
+  end
+end
+
 -- Advances the typewriter one fixed tick at the configured cadence:
 -- a page that fully reveals either waits at its break for player
 -- acknowledgment or completes the message.
 function VoltorbFlipController:_advancePrinter()
   self._pageTicks = self._pageTicks + 1
-  if self._printerDone or self._printerWaiting then
+  if self._printerDone then
+    return
+  end
+  if self._printerWaiting then
+    if self._printerWaitFresh then
+      self._printerWaitFresh = false
+    else
+      self._printerWaitTicks = self._printerWaitTicks + 1
+    end
     return
   end
   local page = self:_currentPage()
@@ -493,7 +531,8 @@ function VoltorbFlipController:_advancePrinter()
   end
   if self._printerRevealed >= page.glyphs then
     if page.breakAfter then
-      self._printerWaiting = true
+      self:_enterPrinterWait()
+      self:_settlePrinterWaitEntry()
     else
       self._printerDone = true
     end
@@ -504,6 +543,7 @@ function VoltorbFlipController:_advancePrinter()
   if self._printerSpedUp and self._printerHeldConfirm then
     self._printerTick = 0
     self:_revealGlyphs(1)
+    self:_settlePrinterWaitEntry()
     return
   end
   self._printerTick = self._printerTick + 1
@@ -511,6 +551,7 @@ function VoltorbFlipController:_advancePrinter()
     self._printerTick = 0
     local budget = self._options.textSpeed == "fastest" and 2 or 1
     self:_revealGlyphs(budget)
+    self:_settlePrinterWaitEntry()
   end
 end
 
@@ -2036,6 +2077,9 @@ function VoltorbFlipController:view()
   view.printerPage = self._pageIndex - 1
   view.printerPageTicks = self._pageTicks
   view.printerWaiting = self._printerWaiting
+  if self._printerWaiting then
+    view.printerWaitTicks = self._printerWaitTicks
+  end
   view.memoPending = self._pendingPanelToggle or self._pendingQuitStage ~= 0
   view.printerComplete = self:_printerComplete()
   view.boardActive = phase == "board"

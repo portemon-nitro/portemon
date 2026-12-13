@@ -103,6 +103,7 @@ function VoltorbFlipPresentationResources:_releaseLeaseInterests(lease)
     end
   end
   track(releaseOwned(lease, "_renderer"))
+  track(releaseOwned(lease, "_continuationCursor"))
   track(releaseOwned(lease, "_prompt"))
   local scope = lease._scope
   lease._scope = nil
@@ -117,6 +118,7 @@ function VoltorbFlipPresentationResources:_releaseLeaseInterests(lease)
   lease._manifest = nil
   lease._committed = nil
   lease._promptPaths = nil
+  lease._cursorSpec = nil
   return firstFailure
 end
 
@@ -135,6 +137,7 @@ function VoltorbFlipPresentationResources:_discardLeaseInterests(lease)
     end
   end
   track(releaseOwned(lease, "_renderer"))
+  track(releaseOwned(lease, "_continuationCursor"))
   track(releaseOwned(lease, "_prompt"))
   local scope = lease._scope
   if scope ~= nil then
@@ -185,6 +188,200 @@ function VoltorbFlipPresentationResources:_promptPathsFor()
   return promptPaths, nil
 end
 
+-- Resolves the shared continuation-cursor atlas from the field UI
+-- manifest: its pooled path, source cycle and timing, native
+-- placement, and every frame style's three phase rects. A missing or
+-- malformed cursor is a named preparation failure, never a ready
+-- bundle without the arrow.
+---@class VoltorbFlipPresentationResources.ContinuationSpec
+---@field path string pooled cursor atlas path
+---@field cycle integer[] source phase cycle
+---@field framePrinterTicks integer fixed ticks per cursor phase
+---@field placement { x: number, y: number, width: number, height: number } native placement
+---@field atlasWidth number cursor atlas width
+---@field atlasHeight number cursor atlas height
+---@field styleCount integer frame styles carried by the manifest
+---@field styles table<integer, { phases: table<integer, { x: number, y: number, width: number, height: number }> }> phase rects by zero-based style
+---@param self VoltorbFlipPresentationResources
+---@return VoltorbFlipPresentationResources.ContinuationSpec? spec
+---@return string? failure
+function VoltorbFlipPresentationResources:_continuationSpecFor()
+  local frames = type(self._uiManifest) == "table" and self._uiManifest.dialogueFrames or nil
+  local cursor = type(frames) == "table" and frames.continueCursor or nil
+  if type(cursor) ~= "table" then
+    return nil, "card game continuation cursor is missing from the field UI manifest"
+  end
+  local assets = type(self._uiManifest.assets) == "table" and self._uiManifest.assets or {}
+  local entry = type(cursor.asset) == "string" and assets[cursor.asset] or nil
+  local path = type(entry) == "table" and entry.image or nil
+  local atlasWidth = type(entry) == "table" and entry.width or nil
+  local atlasHeight = type(entry) == "table" and entry.height or nil
+  if
+    type(path) ~= "string"
+    or path == ""
+    or type(atlasWidth) ~= "number"
+    or type(atlasHeight) ~= "number"
+    or atlasWidth <= 0
+    or atlasHeight <= 0
+  then
+    return nil, "card game continuation cursor asset is missing from the field UI manifest"
+  end
+  local cycle = cursor.cycle
+  if type(cycle) ~= "table" or #cycle == 0 then
+    return nil, "card game continuation cursor carries no phase cycle"
+  end
+  local cycleCopy = {}
+  for index = 1, #cycle do
+    local phase = cycle[index]
+    if type(phase) ~= "number" or phase % 1 ~= 0 or phase < 0 or phase > 2 then
+      return nil, "card game continuation cursor cycle names an unknown phase"
+    end
+    cycleCopy[index] = phase
+  end
+  local framePrinterTicks = cursor.framePrinterTicks
+  if type(framePrinterTicks) ~= "number" or framePrinterTicks % 1 ~= 0 or framePrinterTicks <= 0 then
+    return nil, "card game continuation cursor carries no phase timing"
+  end
+  local placement = cursor.placement
+  if
+    type(placement) ~= "table"
+    or type(placement.x) ~= "number"
+    or type(placement.y) ~= "number"
+    or type(placement.width) ~= "number"
+    or type(placement.height) ~= "number"
+    or placement.width <= 0
+    or placement.height <= 0
+  then
+    return nil, "card game continuation cursor carries no placement"
+  end
+  local styles = cursor.styles
+  if type(styles) ~= "table" then
+    return nil, "card game continuation cursor carries no frame styles"
+  end
+  local styleCount = 0
+  for style in pairs(styles) do
+    if type(style) ~= "number" or style % 1 ~= 0 or style < 0 then
+      return nil, "card game continuation cursor carries an unknown frame style"
+    end
+    styleCount = styleCount + 1
+  end
+  if styleCount == 0 then
+    return nil, "card game continuation cursor carries no frame styles"
+  end
+  local stylesCopy = {}
+  for style = 0, styleCount - 1 do
+    local styleEntry = styles[style]
+    local phases = type(styleEntry) == "table" and styleEntry.phases or nil
+    if type(phases) ~= "table" then
+      return nil, "card game continuation cursor style " .. style .. " is missing"
+    end
+    local phasesCopy = {}
+    for phase = 0, 2 do
+      local rect = phases[phase]
+      if
+        type(rect) ~= "table"
+        or type(rect.x) ~= "number"
+        or type(rect.y) ~= "number"
+        or type(rect.width) ~= "number"
+        or type(rect.height) ~= "number"
+        or rect.x < 0
+        or rect.y < 0
+        or rect.width <= 0
+        or rect.height <= 0
+        or rect.x + rect.width > atlasWidth
+        or rect.y + rect.height > atlasHeight
+      then
+        return nil, "card game continuation cursor style " .. style .. " phase " .. phase .. " is invalid"
+      end
+      phasesCopy[phase] = { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
+    end
+    stylesCopy[style] = { phases = phasesCopy }
+  end
+  return {
+    path = path,
+    cycle = cycleCopy,
+    framePrinterTicks = framePrinterTicks,
+    placement = { x = placement.x, y = placement.y, width = placement.width, height = placement.height },
+    atlasWidth = atlasWidth,
+    atlasHeight = atlasHeight,
+    styleCount = styleCount,
+    styles = stylesCopy,
+  },
+    nil
+end
+
+-- The prepared continuation cursor over its pooled atlas borrow: one
+-- record carries the source cycle, timing, and placement plus every
+-- style/phase quad built before commit. Releasing drains the quads
+-- exactly once and never touches the borrowed image.
+---@param spec VoltorbFlipPresentationResources.ContinuationSpec
+---@return table<string, unknown> cursor record
+local function newContinuationCursor(spec)
+  local cursor = {
+    path = spec.path,
+    cycle = spec.cycle,
+    framePrinterTicks = spec.framePrinterTicks,
+    placement = spec.placement,
+    quads = {},
+  }
+  ---@param self table<string, unknown>
+  function cursor:release()
+    local byStyle = self.quads --[[@as table<integer, table<integer, unknown>>]]
+    local built = {}
+    for _, phases in pairs(byStyle) do
+      for phase, quad in pairs(phases) do
+        phases[phase] = nil
+        built[#built + 1] = quad
+      end
+    end
+    self.quads = {}
+    local firstFailure = nil
+    for _, quad in ipairs(built) do
+      local release = type(quad) == "table" and quad.release or nil
+      if release == nil and type(quad) == "userdata" then
+        local ok, value = pcall(function()
+          local hostQuad = quad --[[@as love.Quad]]
+          return hostQuad.release
+        end)
+        if ok then
+          release = value
+        end
+      end
+      if type(release) == "function" then
+        local ok, failure = pcall(function()
+          quad:release()
+        end)
+        if not ok and firstFailure == nil then
+          firstFailure = tostring(failure)
+        end
+      end
+    end
+    if firstFailure ~= nil then
+      error(firstFailure, 0)
+    end
+  end
+  return cursor
+end
+
+-- Builds every style/phase quad over the borrowed cursor atlas. The
+-- record joins the lease before construction starts, so a failure
+-- after N quads unwinds exactly those N through lease cleanup.
+---@param graphics table<string, unknown>?
+---@param spec VoltorbFlipPresentationResources.ContinuationSpec
+---@param cursor table<string, unknown>
+local function buildContinuationCursorQuads(graphics, spec, cursor)
+  assert(graphics ~= nil and type(graphics.newQuad) == "function", "the continuation cursor requires host graphics")
+  local byStyle = cursor.quads --[[@as table<integer, table<integer, unknown>>]]
+  for style = 0, spec.styleCount - 1 do
+    local phases = {}
+    byStyle[style] = phases
+    for phase = 0, 2 do
+      local rect = spec.styles[style].phases[phase]
+      phases[phase] = graphics.newQuad(rect.x, rect.y, rect.width, rect.height, spec.atlasWidth, spec.atlasHeight)
+    end
+  end
+end
+
 ---@param owner VoltorbFlipPresentationResources
 ---@param lease table<string, unknown>
 ---@param primary string preparation failure that triggered cleanup
@@ -223,6 +420,13 @@ local function prepareLease(owner, lease)
     end
     lease._promptPaths = promptPaths
   end
+  if lease._cursorSpec == nil then
+    local cursorSpec, cursorFailure = owner:_continuationSpecFor()
+    if cursorFailure ~= nil or cursorSpec == nil then
+      return failCleanup(owner, lease, assert(cursorFailure, "a missing continuation cursor names its cause"))
+    end
+    lease._cursorSpec = cursorSpec
+  end
   if lease._manifest == nil then
     local ok, manifest = pcall(VoltorbFlipCache.loadManifest, owner._cacheFs)
     if not ok or type(manifest) ~= "table" then
@@ -238,6 +442,8 @@ local function prepareLease(owner, lease)
   for _, path in ipairs(lease._promptPaths or {}) do
     paths[#paths + 1] = path
   end
+  local cursorSpec = assert(lease._cursorSpec, "prepared leases resolve their continuation cursor before commit")
+  paths[#paths + 1] = cursorSpec.path
   local scope = assert(lease._scope, "a live card game lease owns its image scope")
   local result = scope:prepare(paths, { remaining = 64 })
   if result.kind == "pending" then
@@ -258,6 +464,16 @@ local function prepareLease(owner, lease)
     return failCleanup(owner, lease, "card game prompt failed: " .. tostring(prompt))
   end
   lease._prompt = prompt
+  -- The continuation cursor quads join the lease before construction
+  -- so a partial build unwinds through the same cleanup, and only a
+  -- complete quad set reaches the committed bundle below.
+  local continuationCursor = newContinuationCursor(cursorSpec)
+  lease._continuationCursor = continuationCursor
+  local okCursor, cursorConstruction =
+    pcall(buildContinuationCursorQuads, owner._graphics, cursorSpec, continuationCursor)
+  if not okCursor then
+    return failCleanup(owner, lease, "card game continuation cursor failed: " .. tostring(cursorConstruction))
+  end
   -- The renderer paints through the one committed bundle itself: the
   -- closure captures the bundle table built below and hands it to the
   -- painter unchanged, so the mandatory font, window, and prompt
@@ -271,6 +487,7 @@ local function prepareLease(owner, lease)
     text4 = owner._text4,
     window = owner._window,
     prompt = prompt,
+    continuationCursor = continuationCursor,
   }
   local function drawPair(_, graphics, view, plan)
     VoltorbFlipInterface.paint(graphics, committed, view, plan)
@@ -302,6 +519,8 @@ function VoltorbFlipPresentationResources:acquire()
     _scope = MenuImageScope.new(self._imagePool),
     _manifest = nil,
     _promptPaths = nil,
+    _cursorSpec = nil,
+    _continuationCursor = nil,
     _prompt = nil,
     _renderer = nil,
     _committed = nil,
