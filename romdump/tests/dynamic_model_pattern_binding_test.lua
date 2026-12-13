@@ -1,4 +1,5 @@
 -- PAT0 target names bind to model material names; unmatched targets are inert.
+-- Clips binding zero elements of their model are omitted from the descriptor.
 
 local Assert = require("tests.support.Assert")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
@@ -9,11 +10,27 @@ local Tex0Fixture = require("tests.support.Tex0Fixture")
 
 local T = {}
 
-local function compilePattern(targetName, textureName)
+local function compileClips(clips)
   local decoded = assert(Nsbmd.decode(NsbmdFixture.build({
     untextured = true,
     embeddedTex0 = Tex0Fixture.block({ textures = { "base" } }),
   })))
+  local meshes, textures = {}, {}
+  local descriptor, unresolved = DynamicModelCompiler.compile(
+    decoded.models[1],
+    decoded,
+    decoded.embeddedTextures,
+    { clips = clips },
+    { role = "test", modelArchive = "fixture", modelMemberId = 1 },
+    1,
+    textures,
+    meshes
+  )
+  ModelAsset.validate(descriptor)
+  return descriptor, unresolved
+end
+
+local function compilePattern(targetName, textureName)
   local clip = {
     id = "fixture:pattern",
     name = "pattern",
@@ -35,19 +52,83 @@ local function compilePattern(targetName, textureName)
       },
     },
   }
-  local meshes, textures = {}, {}
-  local descriptor, unresolved = DynamicModelCompiler.compile(
-    decoded.models[1],
-    decoded,
-    decoded.embeddedTextures,
-    { clips = { clip } },
-    { role = "test", modelArchive = "fixture", modelMemberId = 1 },
-    1,
-    textures,
-    meshes
-  )
-  ModelAsset.validate(descriptor)
-  return descriptor, unresolved
+  return compileClips({ clip })
+end
+
+-- A compiled NSBMA payload: every register as an explicit constant, one
+-- compiled target per named track target.
+local function colorClip(id, targetNames)
+  local tracks, targets = {}, {}
+  for i, targetName in ipairs(targetNames) do
+    tracks[i] = { target = targetName, targetIndex = i - 1 }
+    targets[i] = {
+      index = i - 1,
+      name = targetName,
+      channels = {
+        diffuse = { source = "constant", value = 0x7FFF },
+        ambient = { source = "constant", value = 0x4210 },
+        specular = { source = "constant", value = 0 },
+        emission = { source = "constant", value = 0x001F },
+        alpha = { source = "constant", value = 31 },
+      },
+    }
+  end
+  return {
+    id = id,
+    name = "color",
+    category = "material",
+    kind = "color",
+    frameCount = 4,
+    tracks = tracks,
+    semanticNames = {},
+    compiled = { targets = targets },
+  }
+end
+
+-- A compiled NSBCA payload whose rotation curve spans all eight frames and
+-- references pivot entry 0, one compiled target per node-index track.
+local function trsClip(id, nodeIndices)
+  local tracks, targets = {}, {}
+  for i, nodeIndex in ipairs(nodeIndices) do
+    tracks[i] = { target = nodeIndex, targetIndex = i - 1 }
+    targets[i] = {
+      nodeIndex = nodeIndex,
+      channels = {
+        trans = {
+          x = { source = "model" },
+          y = { source = "model" },
+          z = { source = "model" },
+        },
+        rot = {
+          source = "curve",
+          rate = 1,
+          limit = 8,
+          storage = "fx16",
+          keys = { 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000 },
+        },
+        scale = {
+          x = { source = "model" },
+          y = { source = "model" },
+          z = { source = "model" },
+        },
+      },
+    }
+  end
+  return {
+    id = id,
+    name = "trs",
+    category = "joint",
+    kind = "trs",
+    frameCount = 8,
+    tracks = tracks,
+    semanticNames = {},
+    compiled = {
+      anmFlags = 0,
+      rotData = { { control = 0x0024, a = 4096, b = 0 } },
+      pivotData = { { 4096, 0, 0, 0, 0 } },
+      targets = targets,
+    },
+  }
 end
 
 function T.unmatched_pattern_target_is_retained_but_does_not_resolve_resources()
@@ -63,6 +144,29 @@ function T.mapped_pattern_target_keeps_missing_texture_failure_strict()
   Assert.equal(unresolved[1].kind, "texture")
   Assert.equal(unresolved[1].name, "missing-texture")
   Assert.equal(#descriptor.materials[1].variants, 1)
+end
+
+function T.zero_binding_material_clip_is_omitted_from_the_descriptor()
+  local descriptor = compileClips({ colorClip("fixture:unbound-color", { "not-a-model-material" }) })
+  Assert.equal(#descriptor.animations, 0, "a material clip naming no model material is unplayable and omitted")
+end
+
+function T.partially_binding_material_clip_keeps_all_tracks()
+  local clip = colorClip("fixture:partial-color", { "mat0", "not-a-model-material" })
+  local descriptor = compileClips({ clip })
+  Assert.equal(#descriptor.animations, 1, "one bound track keeps the clip")
+  Assert.equal(descriptor.animations[1], clip, "the retained clip is emitted verbatim")
+  Assert.equal(#descriptor.animations[1].tracks, 2, "the unbound track rides along for per-target runtime omission")
+  Assert.equal(descriptor.animations[1].tracks[2].target, "not-a-model-material")
+end
+
+function T.zero_binding_joint_clip_is_omitted_and_a_valid_joint_clip_is_retained()
+  local descriptor = compileClips({
+    trsClip("fixture:unbound-joint", { 7 }),
+    trsClip("fixture:bound-joint", { 0 }),
+  })
+  Assert.equal(#descriptor.animations, 1, "the fixture model has one node (index 0)")
+  Assert.equal(descriptor.animations[1].id, "fixture:bound-joint")
 end
 
 return { tests = T }

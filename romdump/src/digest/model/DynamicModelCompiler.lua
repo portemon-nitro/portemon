@@ -16,6 +16,44 @@ local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local DynamicModelCompiler = {}
 
+-- Omit clips that bind zero elements of this model: a material clip needs a
+-- track target naming a model material, a joint clip a track target naming a
+-- valid node index. Partially-binding clips keep every track (per-target
+-- omission is the runtime's, as in Nitro name-binding); pattern clips keep
+-- their existing handling in patternVariants.
+local function bindableClips(clips, materials, nodes)
+  local materialNames = {}
+  for _, material in ipairs(materials) do
+    materialNames[material.name] = true
+  end
+  local retained = {}
+  for _, clip in ipairs(clips) do
+    local bindable = true
+    if clip.kind ~= AnimationClip.KINDS.PATTERN and clip.category == AnimationClip.CATEGORIES.material then
+      bindable = false
+      for _, track in ipairs(clip.tracks or {}) do
+        if materialNames[track.target] then
+          bindable = true
+          break
+        end
+      end
+    elseif clip.kind ~= AnimationClip.KINDS.PATTERN and clip.category == AnimationClip.CATEGORIES.joint then
+      bindable = false
+      for _, track in ipairs(clip.tracks or {}) do
+        local target = track.target
+        if type(target) == "number" and target % 1 == 0 and target >= 0 and target < #nodes then
+          bindable = true
+          break
+        end
+      end
+    end
+    if bindable then
+      retained[#retained + 1] = clip
+    end
+  end
+  return retained
+end
+
 local function patternVariants(clips, materials)
   local modelMaterials, byMaterial = {}, {}
   for _, material in ipairs(materials) do
@@ -230,7 +268,8 @@ function DynamicModelCompiler.compile(
   local unresolved = {}
   local variantsByName = {}
   local embeddedTex = buildingNsbmd.embeddedTextures
-  local variants = patternVariants(animResult.clips, buildingModel.materials)
+  local clips = bindableClips(animResult.clips, buildingModel.materials, buildingModel.nodes)
+  local variants = patternVariants(clips, buildingModel.materials)
   if embeddedTex then
     variantsByName =
       resolvePatternVariants(embeddedTex, variants, textures, unresolved, context, texturePairs, textureScratch)
@@ -267,7 +306,7 @@ function DynamicModelCompiler.compile(
       batches = dynamicBatches(dynamicModel, buildingModel, meshes),
     },
     materials = dynamicMaterials(dynamicModel, base, variantsByName),
-    animations = animResult.clips,
+    animations = clips,
     doorSoundType = animResult.doorSoundType,
   },
     wrapped
