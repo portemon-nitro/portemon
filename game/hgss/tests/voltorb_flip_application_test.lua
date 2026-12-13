@@ -1668,6 +1668,28 @@ local function cueMark(harness)
   return #harness.cues
 end
 
+-- Every cue that reaches the audio dispatcher is a real catalog
+-- sequence: synthetic scene tokens and bank/group identities never
+-- cross the effect sink, and no music replaces a resource-only load.
+---@param harness table
+---@param label string
+local function assertEffectCuesAreRealSequences(harness, label)
+  local real = {}
+  for _, symbol in ipairs(harness.manifest.audio.sequences) do
+    real[symbol] = true
+  end
+  Assert.equal(cueCount(harness, "effect:scene:"), 0, label .. ": no synthetic scene cue reaches the dispatcher")
+  for _, cue in ipairs(harness.cues) do
+    if cue.name:sub(1, 7) == "effect:" then
+      local sequence = cue.name:sub(8)
+      Assert.isTrue(
+        real[sequence] == true,
+        label .. ": dispatched cue is a real sequence, not a scene or bank identity: " .. sequence
+      )
+    end
+  end
+end
+
 ---@param harness table
 ---@param messageId integer
 ---@param since integer
@@ -1793,8 +1815,9 @@ function T.tests.main_menu_tutorials_and_full_wallet_gate_the_first_board()
     "board generation starts with its selection draw"
   )
   Assert.deepEqual(harness.statsEvents, { 6 }, "successful initialization awards the flip score event once")
-  Assert.equal(cueCount(harness, "scene:70"), 1, "entry loads the coin sound scene exactly once")
+  Assert.equal(cueCount(harness, "effect:scene:"), 0, "entry emits no synthetic scene cue to the audio dispatcher")
   Assert.equal(cueCount(harness, "BANK_SE_COIN"), 0, "the sound-only scene never plays a bank as music")
+  assertEffectCuesAreRealSequences(harness, "entry")
   Assert.equal(harness.profile.coins, 100, "entry moves no coins")
 
   -- Game Info and its three tutorials, each returning to Game Info.
@@ -2292,6 +2315,7 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   Assert.equal(currentMessageId(harness:view()), 16, "later main menus print their returning message")
   Assert.equal(harness.stream.count, drawsAtLoss + 11, "exactly one new board follows the settled loss")
   Assert.equal(harness.profile.coins, 100, "the new round carries no settlement")
+  assertEffectCuesAreRealSequences(harness, "loss journey")
   harness.screen:dispose()
 
   -- A win: fanfare and message, then the award paying the live wallet
@@ -2349,7 +2373,24 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
     Assert.equal(oneTicks[index] - oneTicks[index - 1], 4, "award tick cues space every four ticks")
   end
   Assert.equal(cueCount(win, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardAt), 1, "award counting ends with its final cue once")
-  Assert.isTrue(cueCount(win, "64") >= 1, "the award runs under the paused slot scene")
+  Assert.equal(cueCount(win, "effect:scene:", winAt), 0, "the award emits no synthetic scene cue to the dispatcher")
+  local firstPayoutOne, payoutLast = nil, nil
+  for index = winAt + 1, #win.cues do
+    local name = win.cues[index].name
+    if firstPayoutOne == nil and name:find("SEQ_SE_GS_COIN_PAYOUT_ONE", 1, true) ~= nil then
+      firstPayoutOne = index
+    end
+    if name:find("SEQ_SE_GS_COIN_PAYOUT_LAST", 1, true) ~= nil then
+      payoutLast = index
+    end
+  end
+  Assert.notNil(firstPayoutOne, "award counting starts with its first payout cue")
+  Assert.notNil(payoutLast, "award counting ends with its final payout cue")
+  assert(firstPayoutOne ~= nil and payoutLast ~= nil, "payout cue order asserted above")
+  Assert.isTrue(
+    firstPayoutOne < payoutLast,
+    "the first payout cue precedes the final payout cue in the award sequence"
+  )
   win.stream.beginRound(0)
   local messagesBeforeAdvance = #win.messagesLog
   revealAndClear(win, "the won board reveals and clears")
@@ -2449,6 +2490,7 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   Assert.isFalse(messageSeenSince(win, 42, dropMark), "the first-advance message prints only once per launch")
   Assert.isTrue(cueCount(win, "SEQ_SE_GS_SLOT03") >= 1, "the level drop plays its source cue")
   enterMainMenu(win, "the dropped session returns to the main menu")
+  assertEffectCuesAreRealSequences(win, "win, level advance, and level drop journey")
   win.screen:dispose()
 end
 
@@ -2759,6 +2801,7 @@ function T.tests.capped_award_count_ends_on_the_tick_after_the_wallet_fills()
   Assert.isTrue(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE") <= 3, "no long invisible count plays tick cues")
   Assert.equal(totalDisplayOf(harness:view()), 50000, "the displayed wallet stays at the cap")
   Assert.equal(harness.profile.coins, 50000, "no duplicate credit follows the capped count")
+  assertEffectCuesAreRealSequences(harness, "capped award")
   harness.screen:dispose()
 end
 

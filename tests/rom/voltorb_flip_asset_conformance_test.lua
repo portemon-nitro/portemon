@@ -8,8 +8,13 @@
 -- copied dump payloads.
 
 local Assert = require("tests.support.Assert")
+local AudioCache = require("libs.assets.src.audio.AudioCache")
 local CacheFs = require("libs.storage.src.CacheFs")
+local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local FakeCache = require("tests.support.FakeCache")
+local GameAudio = require("game.hgss.src.audio.GameAudio")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
@@ -751,6 +756,158 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   Assert.isTrue(enumerated[shared.back.path] == true, versionId .. " closure carries the card fragments")
 end
 
+-- Every real flip cue resolves through the adopted audio index to
+-- a planned bank, and the flip dependency graph carries exactly
+-- those banks beside the shared families and catalog: no scene
+-- identity resolves as a sequence and no unrelated bank joins.
+function T.audio_cues_resolve_to_exact_bank_dependencies(romFs, versionId)
+  local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
+  local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
+  local plan = assert(
+    AudioCompiler.plan(romFs),
+    versionId .. " audio catalog plan resolves from the source sound archive"
+  )
+  local plannedBanks = {}
+  for _, bankPlan in ipairs(plan.bankPlans) do
+    plannedBanks[bankPlan.bankId] = true
+  end
+  local requiredBanks = {}
+  for _, symbol in ipairs(AUDIO_SYMBOLS) do
+    local sequenceId = plan.index.sequenceBySymbol[symbol]
+    Assert.notNil(sequenceId, versionId .. " audio index resolves real flip cue " .. symbol)
+    assert(sequenceId ~= nil, "sequence resolution asserted above")
+    local sequence = plan.index.sequences[sequenceId]
+    Assert.notNil(sequence, versionId .. " audio index carries the record for " .. symbol)
+    assert(sequence ~= nil, "sequence record asserted above")
+    Assert.isTrue(type(sequence.bankId) == "number", versionId .. " cue " .. symbol .. " names its bank")
+    requiredBanks[sequence.bankId] = true
+    Assert.isTrue(
+      plannedBanks[sequence.bankId] == true,
+      versionId .. " planned bank closure covers the bank behind " .. symbol
+    )
+  end
+  local dependencies, complete =
+    ArtifactJobs.dependencies("voltorb-flip", "global", { audioPlan = plan })
+  Assert.isTrue(complete, versionId .. " flip dependencies are complete against the adopted audio index")
+  local seen = {}
+  for _, job in ipairs(assert(dependencies, "flip dependencies asserted above")) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isNil(seen[jobKey], versionId .. " flip dependencies carry no duplicate: " .. jobKey)
+    seen[jobKey] = true
+  end
+  Assert.isTrue(seen["field-ui:global"] == true, versionId .. " flip dependencies carry the field UI family")
+  Assert.isTrue(seen["field-font:global"] == true, versionId .. " flip dependencies carry the field font family")
+  Assert.isTrue(
+    seen["audio-catalog:global"] == true,
+    versionId .. " flip dependencies carry the shared audio catalog"
+  )
+  Assert.isNil(
+    seen["audio-summary:global"],
+    versionId .. " flip dependencies never enroll the full audio summary"
+  )
+  local requiredCount = 0
+  for bankId in pairs(requiredBanks) do
+    requiredCount = requiredCount + 1
+    Assert.isTrue(
+      seen["audio-bank:" .. tostring(bankId)] == true,
+      versionId .. " flip dependencies carry the resolved bank " .. tostring(bankId)
+    )
+  end
+  local dependencyCount = 0
+  for _ in pairs(seen) do
+    dependencyCount = dependencyCount + 1
+  end
+  Assert.equal(
+    dependencyCount,
+    requiredCount + 3,
+    versionId .. " flip dependencies carry no bank beyond the resolved real cue banks"
+  )
+end
+
+-- A coin payout cue and a slot cue start through the real sound owner
+-- over the prepared audio index: each resolves to the bank its index
+-- record names, the bank at that path carries that identity, the effect
+-- reaches the output host as audible samples, and starting the effect
+-- never installs it as the current music.
+function T.flip_coin_and_slot_cues_play_from_their_resolved_banks(_, versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local index = assert(cacheFs:loadLua(AudioCache.indexPath()), versionId .. " prepared audio index loads")
+  local output = FakeAudioOutput.new()
+  local runtime, releaseRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
+  local core
+  local ok, err = xpcall(function()
+    core = GameAudio.compose({
+      cacheFs = cacheFs,
+      outputRate = 32768,
+      outputHost = { audio = output.audio, sound = output.sound },
+      acquireSource = SelectedAssetRuntimeFixture.acquireSource(runtime),
+    })
+    local sound = core.sound
+    Assert.isNil(sound:currentMusic(), versionId .. " no music is current before the flip cues")
+    for _, symbol in ipairs({ "SEQ_SE_GS_COIN_PAYOUT_ONE", "SEQ_SE_GS_SLOT01" }) do
+      local sequenceId = assert(
+        index.sequenceBySymbol[symbol],
+        versionId .. " prepared audio index resolves " .. symbol
+      )
+      local sequence = assert(index.sequences[sequenceId], versionId .. " prepared index carries " .. symbol)
+      Assert.equal(sequence.symbol, symbol, versionId .. " prepared index names " .. symbol)
+      local bankRecord = assert(
+        index.banks[sequence.bankId],
+        versionId .. " prepared index carries the bank for " .. symbol
+      )
+      local bank = assert(
+        cacheFs:loadLua(AudioCache.bankPath(bankRecord.id)),
+        versionId .. " prepared bank for " .. symbol .. " loads at " .. AudioCache.bankPath(bankRecord.id)
+      )
+      Assert.equal(bank.id, bankRecord.id, versionId .. " bank behind " .. symbol .. " carries its index identity")
+      Assert.equal(
+        bank.symbol,
+        bankRecord.symbol,
+        versionId .. " bank behind " .. symbol .. " carries its index symbol"
+      )
+
+      local firstChunk = #output.chunks + 1
+      Assert.isTrue(sound:play(symbol), versionId .. " " .. symbol .. " starts through the sound owner")
+      Assert.isTrue(sound:isEffectPlaying(symbol), versionId .. " " .. symbol .. " is playing on its player")
+      Assert.isNil(
+        sound:currentMusic(),
+        versionId .. " " .. symbol .. " does not replace the current music"
+      )
+      local function audibleSinceFirstChunk()
+        for chunkIndex = firstChunk, #output.chunks do
+          if output.chunks[chunkIndex].nonZero then
+            return true
+          end
+        end
+        return false
+      end
+      for _ = 1, 240 do
+        sound:updateSoundFrame()
+        local sink = assert(core.sink, versionId .. " audio composition carries its output sink")
+        sink:update()
+        if audibleSinceFirstChunk() then
+          break
+        end
+      end
+      local audible = audibleSinceFirstChunk()
+      Assert.isTrue(
+        audible,
+        versionId .. " " .. symbol .. " reaches the output host as audible samples from its resolved bank"
+      )
+      Assert.isNil(sound:currentMusic(), versionId .. " " .. symbol .. " leaves the current music untouched")
+      Assert.isFalse(sound:isMusicFadeActive(), versionId .. " " .. symbol .. " starts no music fade")
+      sound:stop(symbol)
+    end
+  end, debug.traceback)
+  if core ~= nil then
+    pcall(core.dispose, core)
+  end
+  releaseRuntime()
+  if not ok then
+    error(versionId .. ": " .. tostring(err), 0)
+  end
+end
+
 -- Publication is atomic and readiness is exact: a cold cache never
 -- reads ready, the staged bundle publishes under its marker with every
 -- referenced image present, removing one image revokes readiness, and
@@ -796,4 +953,8 @@ end
 
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }
+-- The flip presentation closure carries the audio catalog and the exact
+-- banks its cues resolve through, so the prepared snapshot the playback
+-- proof reads is the same closure the dependency proof enumerates.
+suite.metadata.derivedAssets = { "voltorb-flip:global" }
 return suite

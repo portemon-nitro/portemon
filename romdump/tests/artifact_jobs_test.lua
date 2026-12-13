@@ -912,6 +912,77 @@ function T.new_game_intro_names_its_missing_audio_reference()
   )
 end
 
+-- The flip presentation waits for the shared field families and
+-- the audio catalog plus exactly the deduplicated banks behind its
+-- real cue catalog: every catalog entry is a named sequence (never
+-- a scene or bank identity), no unrelated bank joins, an absent
+-- audio plan is incomplete, and a missing real cue fails by name.
+function T.voltorb_flip_dependencies_resolve_exact_deduplicated_real_cue_banks()
+  local VoltorbFlipSources = require("romdump.src.config.VoltorbFlipSources")
+  local sequences, sequenceBySymbol = {}, {}
+  for position, symbol in ipairs(VoltorbFlipSources.audio.sequences) do
+    Assert.isTrue(
+      symbol:sub(1, 4) == "SEQ_",
+      "every flip cue catalog entry is a real sequence symbol: " .. tostring(symbol)
+    )
+    local sequenceId = 1000 + position
+    sequences[sequenceId] = { id = sequenceId, symbol = symbol, bankId = 10 + (position % 3) }
+    sequenceBySymbol[symbol] = sequenceId
+  end
+  local plan = { index = { sequences = sequences, sequenceBySymbol = sequenceBySymbol } }
+  local dependencies, complete = ArtifactJobs.dependencies("voltorb-flip", "global", { audioPlan = plan })
+  Assert.isTrue(complete, "the flip audio closure is final once every real cue resolves")
+  local seen, bankEdges = {}, 0
+  for _, job in ipairs(assert(dependencies, "flip dependencies asserted above")) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isNil(seen[jobKey], "flip dependencies carry no duplicate: " .. jobKey)
+    seen[jobKey] = true
+    if job.kind == "audio-bank" then
+      bankEdges = bankEdges + 1
+    end
+  end
+  for _, expected in ipairs({
+    "field-ui:global",
+    "field-font:global",
+    "audio-catalog:global",
+    "audio-bank:10",
+    "audio-bank:11",
+    "audio-bank:12",
+  }) do
+    Assert.isTrue(seen[expected] == true, "flip dependencies carry exactly " .. expected)
+  end
+  Assert.equal(bankEdges, 3, "flip cues deduplicate onto their three distinct banks with no unrelated bank")
+  Assert.isNil(seen["audio-summary:global"], "flip dependencies never enroll the full audio summary")
+  for _, bankId in ipairs({ 10, 11, 12 }) do
+    local bankDependencies, bankComplete =
+      ArtifactJobs.dependencies("audio-bank", tostring(bankId), {})
+    Assert.isTrue(bankComplete, "each required flip bank settles through the source plan")
+    Assert.deepEqual(
+      bankDependencies,
+      { { kind = "source-plan", key = "global" } },
+      "each required flip bank carries only its source-plan dependency"
+    )
+  end
+
+  local absent, absentComplete = ArtifactJobs.dependencies("voltorb-flip", "global", {})
+  Assert.isFalse(absentComplete, "without the adopted audio index the flip closure cannot read ready")
+  for _, job in ipairs(absent) do
+    Assert.isTrue(job.kind ~= "audio-bank", "an unresolved flip closure demands no bank before adoption")
+  end
+
+  local missingPlan = { index = { sequences = sequences, sequenceBySymbol = {} } }
+  for symbol, sequenceId in pairs(sequenceBySymbol) do
+    missingPlan.index.sequenceBySymbol[symbol] = sequenceId
+  end
+  missingPlan.index.sequenceBySymbol.SEQ_SE_GS_COIN_PAYOUT_LAST = nil
+  local ok, err = pcall(ArtifactJobs.dependencies, "voltorb-flip", "global", { audioPlan = missingPlan })
+  Assert.isFalse(ok, "a missing real payout cue fails the flip closure instead of reading ready")
+  Assert.isTrue(
+    tostring(err):find("SEQ_SE_GS_COIN_PAYOUT_LAST", 1, true) ~= nil,
+    "the failure names the missing real cue: " .. tostring(err)
+  )
+end
+
 -- A one-bank synthetic archive with real decodable payloads: one used
 -- sequence on bank zero backed by one wave archive member.
 local function leafSourceBytes()

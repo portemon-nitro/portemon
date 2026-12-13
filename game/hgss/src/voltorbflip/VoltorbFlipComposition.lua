@@ -48,16 +48,10 @@ function VoltorbFlipComposition.open(runtime, request)
   assert(type(audio.playFanfare) == "function", "the audio owner plays fanfares")
   assert(type(audio.isEffectPlaying) == "function", "the audio owner reports effect playback")
   assert(type(audio.isFanfarePlaying) == "function", "the audio owner reports fanfare playback")
-  -- Scene ids 64/70 are the retail sound-only secondary scenes: they
-  -- load the slot/coin effect banks (already provisioned by the
-  -- artifact closure) and play no music, so they invent no BGM here
-  -- and leave the field music untouched. Fanfares route through the
-  -- fanfare owner so its completion query governs their waits;
-  -- every other cue is an effect sequence.
+  -- Fanfares route through the fanfare owner so its completion
+  -- query governs their waits; every other cue is an effect
+  -- sequence.
   local function playSequence(sequence)
-    if sequence == "scene:64" or sequence == "scene:70" then
-      return
-    end
     if sequence:sub(1, 7) == "SEQ_ME_" then
       audio:playFanfare(sequence)
     else

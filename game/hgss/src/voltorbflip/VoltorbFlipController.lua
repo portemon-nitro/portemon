@@ -820,12 +820,11 @@ function VoltorbFlipController:_startExit()
 end
 
 -- One-time entry after the resource bundle commits: the score event
--- and coin-scene music start here, then the wallet gate or the single
--- pre-menu board generation.
+-- starts here, then the wallet gate or the single pre-menu board
+-- generation.
 function VoltorbFlipController:_initialize()
   self._initialized = true
   self._gameStats:awardScriptScoreEvent(6)
-  self:_play("scene:70")
   if self._profile.coins >= PlayerData.MAX_COINS then
     self:_setMessage(14)
     self:_enter("walletFull")
@@ -1034,7 +1033,6 @@ function VoltorbFlipController:_startAward()
   self._payoutDisplay = earned --[[@as integer]]
   self._totalDisplay = self._profile.coins
   self:_setMessage(40, earned)
-  self:_play("scene:64")
   -- The award workflow plays its first count cue unconditionally
   -- before the first deduction.
   self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
@@ -1044,7 +1042,6 @@ end
 
 function VoltorbFlipController:_finishAward()
   self:_play("SEQ_SE_GS_COIN_PAYOUT_LAST")
-  self:_play("scene:70")
   self._payoutDisplay = 0
   self._totalDisplay = self._profile.coins
   self:_enter("awardDone")

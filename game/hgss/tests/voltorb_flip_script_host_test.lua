@@ -262,6 +262,40 @@ function T.tests.composition_applies_saved_text_options()
   fastHost:dispose()
 end
 
+-- Entry through the real composition reaches the audio owner only
+-- with real cues: the resource-only entry load starts no music,
+-- replaces no playing music, and never hands a scene token to the
+-- effect or fanfare lanes.
+function T.tests.entry_through_composition_plays_no_scene_or_music()
+  local runtime = fakeRuntime("ready")
+  local heard = {}
+  local function recorder(lane)
+    return function(_, sequence)
+      heard[#heard + 1] = lane .. ":" .. tostring(sequence)
+    end
+  end
+  runtime.audio.play = recorder("effect")
+  runtime.audio.playFanfare = recorder("fanfare")
+  runtime.audio.playMusic = recorder("music")
+  runtime.audio.startMusic = recorder("music-start")
+  runtime.audio.stopMusic = recorder("music-stop")
+  local host = Host.new({ runtime = runtime })
+  local handle = host:open({ machine = 0, city = 0 })
+  host:step(handle, {})
+  local view = host:status().view
+  for _ = 1, 12 do
+    if view.messageId == 15 then
+      break
+    end
+    host:step(handle, {})
+    view = host:status().view
+  end
+  Assert.equal(view.messageId, 15, "entry initializes to the main menu through composition")
+  Assert.deepEqual(runtime.gameStats.events, { 6 }, "entry initialization ran before the audio boundary is judged")
+  Assert.deepEqual(heard, {}, "entry plays no effect, fanfare, or music through the audio owner")
+  host:dispose()
+end
+
 function T.tests.dispose_is_idempotent_and_refuses_reopen()
   local runtime, leaseRecord = fakeRuntime("ready")
   local host = Host.new({ runtime = runtime })
