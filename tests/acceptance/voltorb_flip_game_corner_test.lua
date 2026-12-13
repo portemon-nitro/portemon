@@ -1397,4 +1397,127 @@ function T.tests.slot_machine_requires_three_coins()
   end)
 end
 
+---@param root table
+---@return integer?
+local function payoutDisplayOf(root)
+  local value = findKey(root, { payoutDisplay = true })
+  if type(value) == "number" then
+    return value
+  end
+  return nil
+end
+
+---@param root table
+---@return integer?
+local function totalDisplayOf(root)
+  local value = findKey(root, { totalDisplay = true })
+  if type(value) == "number" then
+    return value
+  end
+  return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- A quit award through the production field pays the live wallet one
+-- coin per tick: while the count runs, no save captures and the
+-- displayed wallet is the live wallet; the completed balance is the
+-- one an ordinary save and continue keeps. Lost retry rounds before
+-- the observed quit credit nothing.
+-- ---------------------------------------------------------------------------
+
+function T.tests.a_quit_award_pays_the_live_wallet_and_saves_only_when_complete()
+  withCorner({ coins = 100, coinCase = true }, GOLDENROD_CORNER, GAME_TILE, function(game)
+    local lease = bindLease(game.runtime, { "ready" })
+    interactWithMachine(game, GOLDENROD_GAME_SCRIPT, GAME_TILE)
+    local host = openCardGame(game, GOLDENROD_GAME_SCRIPT, "the live award opens the card game")
+    waitReady(game, host, "the live award application becomes ready")
+    -- Bank a quit payout of at least four coins, retrying lost rounds
+    -- whose losses credit nothing.
+    local payout = 0
+    local attempts = 0
+    while payout < 4 and attempts < 8 do
+      enterBoard(game, host, "the live award board")
+      local state = { focus = 0 }
+      payout = 0
+      local cardId = 0
+      local lost = false
+      while payout < 4 and not lost and cardId < 25 do
+        local outcome = flipCard(game, host, state, cardId)
+        cardId = cardId + 1
+        if outcome.lost then
+          lost = true
+        else
+          payout = outcome.payout == 0 and outcome.face or outcome.payout * outcome.face
+        end
+      end
+      if lost then
+        attempts = attempts + 1
+        Assert.equal(coins(game), 100, "a lost retry round credits nothing")
+        settleBoard(game, host, "the lost retry round settles")
+        game:advanceUntil("the lost retry reaches the menu", function()
+          return #optionsOf(viewOf(host)) > 0
+        end, 9600)
+      end
+    end
+    Assert.isTrue(payout >= 4, "a retry round banks at least four coins to observe")
+    -- Confirm the quit, then watch the award tick by tick with no input.
+    cancelPress(game)
+    for tick = 1, 9600 do
+      if promptActive(viewOf(host)) then
+        break
+      end
+      if tick % 24 == 0 then
+        confirmPress(game)
+      else
+        game:step()
+      end
+    end
+    Assert.isTrue(promptActive(viewOf(host)), "the live award quit confirmation opens")
+    confirmPress(game)
+    local fullBalance = 100 + payout
+    local previousCoins = coins(game)
+    Assert.isTrue(previousCoins <= 101, "the award moves at most the first coin before its counting ticks")
+    local sawPartial = false
+    local finished = false
+    for _ = 1, 400 do
+      game:step()
+      local view = viewOf(host)
+      local now = coins(game)
+      Assert.isTrue(now >= previousCoins and now - previousCoins <= 1, "each field award tick grants at most one coin")
+      local shownPayout = payoutDisplayOf(view)
+      if messageOf(view) == 40 then
+        Assert.isNil(game.runtime:captureGameSave(), "no save captures while the award count runs")
+        Assert.equal(totalDisplayOf(view), now, "the displayed wallet is the live wallet during the field award")
+        if shownPayout ~= nil then
+          Assert.equal(now + shownPayout, fullBalance, "live wallet plus displayed remainder is the quit payout")
+        end
+      end
+      if now > 100 and now < fullBalance then
+        sawPartial = true
+      end
+      previousCoins = now
+      if now == fullBalance and shownPayout == 0 then
+        finished = true
+        break
+      end
+    end
+    Assert.isTrue(finished, "the field award count reaches the full quit payout")
+    Assert.isTrue(sawPartial, "the field award is observed mid-payment, not only at its endpoints")
+    settleBoard(game, host, "the completed award settles the round")
+    game:advanceUntil("the completed award reaches the menu", function()
+      return #optionsOf(viewOf(host)) > 0 or messageOf(viewOf(host)) == 14
+    end, 9600)
+    Assert.equal(coins(game), fullBalance, "the completed quit award credits exactly the flipped payout")
+    Assert.isNil(game.runtime:captureGameSave(), "no save captures while the application still owns the field")
+    closeFromMenu(game, host, GOLDENROD_GAME_SCRIPT, "the live award returns to the field")
+    Assert.equal(lease.releases(), 1, "the live award lease releases exactly once")
+    lease.unbind()
+    Assert.notNil(game.runtime:captureGameSave(), "ordinary saves resume after the completed award")
+    game:save()
+    game:restart()
+    game:waitForFieldEntry()
+    Assert.equal(coins(game), fullBalance, "the completed award balance survives an ordinary save and continue")
+  end)
+end
+
 return T

@@ -17,7 +17,8 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field faces integer[] 25 card values 0..3 in row-major order (0 is a Voltorb)
 ---@field flipped boolean[]
 ---@field memoBits integer[]
----@field payout integer
+---@field payout integer the unpaid remainder once an award is paying out
+---@field award { earned: integer, credited: integer, profile: table<string, unknown> }? partial settlement progress
 ---@field maxPayout integer
 ---@field cardsFlipped integer safe reveals only; the Voltorb that ends a round is not counted
 ---@field state string playing|won|lost|quit|settled
@@ -574,14 +575,18 @@ function VoltorbFlip:revealView(roundId)
   return revealed
 end
 
--- Settles a terminal round exactly once: credits the fitting part of the
--- earned payout through the profile coin owner (a loss earns nothing),
--- retires the pending award, and records the history entry that the next
--- round's level derives from.
+-- Settles a terminal round exactly once. The default finish mode credits
+-- the fitting remainder in one call (a loss earns nothing); step mode pays
+-- one coin per call into the live wallet, leaves the unpaid remainder in
+-- the round payout, and finalizes on a later call that grants nothing.
+-- Either way the fitting part goes through the profile coin owner, the
+-- history entry lands once on finalization, and the receipt reports the
+-- cumulative credit, the live balance, and the remaining payout.
 ---@param roundId integer
 ---@param profile table<string, unknown>
----@return { outcome: string, earned: integer, credited: integer, balance: integer }|boolean, string? reason
-function VoltorbFlip:settle(roundId, profile)
+---@param mode string? nil or "finish" for one-call settlement, "step" for one coin
+---@return { outcome: string, earned: integer, credited: integer, balance: integer, remaining: integer, done: boolean }|boolean, string? reason
+function VoltorbFlip:settle(roundId, profile, mode)
   local refusal = self:_liveRoundRefusal(roundId)
   if refusal ~= nil then
     return false, refusal
@@ -591,15 +596,42 @@ function VoltorbFlip:settle(roundId, profile)
   if round.state ~= "won" and round.state ~= "lost" and round.state ~= "quit" then
     return refuse("only a finished round settles")
   end
+  if mode ~= nil and mode ~= "finish" and mode ~= "step" then
+    return refuse("unknown settlement mode")
+  end
+  local award = round.award
+  if award ~= nil and award.profile ~= profile then
+    return refuse("the award is bound to a different profile")
+  end
   local balanceOk, balance = pcall(PlayerData.validateCoinBalance, profile)
   if not balanceOk then
     return refuse("the profile carries no valid coin balance")
   end
-  local earned = round.state == "lost" and 0 or round.payout
-  local credited = math.min(earned, PlayerData.MAX_COINS - balance)
-  if credited > 0 and not PlayerData.giveCoins(profile, credited) then
+  local earned = award ~= nil and award.earned or (round.state == "lost" and 0 or round.payout)
+  local credited = award ~= nil and award.credited or 0
+  local remaining = round.payout
+  if mode == "step" and remaining > 0 and balance < PlayerData.MAX_COINS then
+    if not PlayerData.giveCoins(profile, 1) then
+      return refuse("the coin grant was refused")
+    end
+    credited = credited + 1
+    remaining = remaining - 1
+    round.payout = remaining
+    round.award = { earned = earned, credited = credited, profile = profile }
+    return {
+      outcome = round.state,
+      earned = earned,
+      credited = credited,
+      balance = PlayerData.coinBalance(profile),
+      remaining = remaining,
+      done = false,
+    }
+  end
+  local fitting = math.min(remaining, PlayerData.MAX_COINS - balance)
+  if fitting > 0 and not PlayerData.giveCoins(profile, fitting) then
     return refuse("the coin grant was refused")
   end
+  credited = credited + fitting
   local outcome = round.state
   self._history[self._historyHead + 1] = {
     outcome = outcome,
@@ -609,11 +641,14 @@ function VoltorbFlip:settle(roundId, profile)
   self._historyHead = (self._historyHead + 1) % 5
   round.state = "settled"
   round.payout = 0
+  round.award = nil
   return {
     outcome = outcome,
     earned = earned,
     credited = credited,
     balance = PlayerData.coinBalance(profile),
+    remaining = 0,
+    done = true,
   }
 end
 
@@ -622,6 +657,9 @@ end
 ---@return boolean
 function VoltorbFlip:close()
   self._closed = true
+  if self._round ~= nil then
+    self._round.award = nil
+  end
   return true
 end
 

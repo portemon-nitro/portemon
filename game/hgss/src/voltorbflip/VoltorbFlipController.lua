@@ -91,10 +91,8 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _countTo integer counting target display
 ---@field _payoutDisplay integer presented payout count
 ---@field _totalDisplay integer presented wallet count
----@field _receipt table<string, unknown>? settled award receipt
 ---@field _awardEarned integer earned amount captured at award start
----@field _awardPre integer wallet balance before the atomic settlement
----@field _awardStep integer award count steps shown so far
+---@field _awardSkipPending boolean a fresh key latched an award skip for the next award step
 ---@field _snapshot table<string, unknown>? terminal reveal snapshot
 ---@field _revealFrame integer terminal reveal frame counter
 ---@field _revealStage integer? rendered reveal stage 0..3
@@ -252,10 +250,8 @@ function VoltorbFlipController.new(opts)
     _countTo = 0,
     _payoutDisplay = 0,
     _totalDisplay = profile.coins,
-    _receipt = nil,
     _awardEarned = 0,
-    _awardPre = 0,
-    _awardStep = 0,
+    _awardSkipPending = false,
     _snapshot = nil,
     _revealFrame = 0,
     _revealStage = nil,
@@ -964,7 +960,6 @@ function VoltorbFlipController:_afterFlip()
     self:_play("SEQ_SE_GS_COIN_HAZURE")
     local receipt = self._model:settle(self._roundId, self._profile)
     assert(type(receipt) == "table", "the lost round settles its zero payout exactly once")
-    self._receipt = receipt
     self:_enter("lossEffect")
     return
   end
@@ -999,23 +994,52 @@ function VoltorbFlipController:_startWinMsg()
   self:_enter("winMsg")
 end
 
--- Settles the finished round exactly once at award start and presents
--- the count afterwards; the wallet never moves during the count.
+-- Runs one model settlement step and projects its actual receipt: the
+-- displayed wallet is the live wallet and the displayed payout is the
+-- unpaid remainder. A step that grants a coin plays the count cue when
+-- the pre-step remainder divides by four; a finishing step plays the
+-- final cue once through _finishAward. A refused receipt fails the tick
+-- before any display moves.
+---@param mode string "step" or "finish"
+function VoltorbFlipController:_runAwardStep(mode)
+  assert(self._phase == "award", "an award step runs inside the award")
+  local preRemaining = self._payoutDisplay
+  local receipt = self._model:settle(self._roundId, self._profile, mode)
+  assert(type(receipt) == "table", "the award step settles exactly once")
+  assert(
+    type(receipt.balance) == "number" and type(receipt.remaining) == "number" and type(receipt.done) == "boolean",
+    "the award step reports its balance, remainder, and completion"
+  )
+  self._totalDisplay = receipt.balance --[[@as integer]]
+  self._payoutDisplay = receipt.remaining --[[@as integer]]
+  if receipt.done == true then
+    self:_finishAward()
+    return
+  end
+  if mode == "step" and preRemaining % 4 == 0 then
+    self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
+  end
+end
+
+-- Opens the award on the model's terminal payout without granting any
+-- of it upfront: the earned amount is captured for the message, the
+-- displays start at the live wallet and the full remainder, and the
+-- first settlement step lands on this entry tick.
 function VoltorbFlipController:_startAward()
-  local receipt = self._model:settle(self._roundId, self._profile)
-  assert(type(receipt) == "table", "the award settles exactly once")
-  self._receipt = receipt
-  self._awardEarned = receipt.earned
-  self._awardPre = receipt.balance - receipt.credited
-  self._awardStep = 0
-  self._payoutDisplay = receipt.earned
-  self._totalDisplay = self._awardPre
-  self:_setMessage(40, receipt.earned)
+  local view = self:_modelView()
+  local earned = view.payout
+  assert(type(earned) == "number" and earned > 0, "the award carries its earned payout")
+  self._awardEarned = earned --[[@as integer]]
+  self._awardSkipPending = false
+  self._payoutDisplay = earned --[[@as integer]]
+  self._totalDisplay = self._profile.coins
+  self:_setMessage(40, earned)
   self:_play("scene:64")
   -- The award workflow plays its first count cue unconditionally
   -- before the first deduction.
   self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
   self:_enter("award")
+  self:_runAwardStep("step")
 end
 
 function VoltorbFlipController:_finishAward()
@@ -1176,7 +1200,6 @@ function VoltorbFlipController:_confirmQuit()
   end
   local receipt = self._model:settle(self._roundId, self._profile)
   assert(type(receipt) == "table", "the empty quit settles its zero payout exactly once")
-  self._receipt = receipt
   self._payoutDisplay = 0
   self._totalDisplay = self._profile.coins
   self:_enter("preReveal")
@@ -1383,7 +1406,16 @@ end
 -- default) also speeds up a page still printing.
 ---@param kind string? sentinel for non-A/B keys, which never speed print
 function VoltorbFlipController:acknowledgeText(kind)
-  if self:_acknowledgePrinter() then
+  local acknowledgedPrinter = self:_acknowledgePrinter()
+  if self._phase == "award" then
+    -- A fresh key during the award latches the skip for the one
+    -- award-step boundary in the next fixed step, even when the
+    -- same edge also acknowledges a waiting printer break; the
+    -- step, never this acknowledgment, grants the remainder.
+    self._awardSkipPending = true
+    return
+  end
+  if acknowledgedPrinter then
     return
   end
   local phase = self._phase
@@ -1398,11 +1430,6 @@ function VoltorbFlipController:acknowledgeText(kind)
       self:_startWinMsg()
     else
       self:_enter("board")
-    end
-  elseif phase == "award" then
-    if self._payoutDisplay > 0 then
-      self._awardStep = self._awardEarned
-      self:_finishAward()
     end
   elseif phase == "revealWait" then
     self:_startClear()
@@ -1538,6 +1565,9 @@ function VoltorbFlipController:menuCancel()
   -- route: at a break B acks it, during printing B speeds print up.
   if self._phase ~= "board" then
     if self:_acknowledgePrinter() then
+      if self._phase == "award" then
+        self._awardSkipPending = true
+      end
       return
     end
     local phase = self._phase
@@ -1763,28 +1793,15 @@ function VoltorbFlipController:updateFixed(events)
       self:_startAward()
     end
   elseif phase == "award" then
-    -- The displayed wallet reached the cap on a previous tick (or
-    -- started there): the retail helper ends the count on this tick
-    -- instead of decrementing the invisible remainder. The trigger
-    -- is the displayed total, never the already-settled live wallet,
-    -- so the visible credit that filled the wallet still shows for
-    -- its tick and plays its cue before the finish.
-    if self._totalDisplay >= PlayerData.MAX_COINS and self._payoutDisplay > 0 then
-      self:_finishAward()
-    elseif self._awardStep >= self._awardEarned then
-      -- The displayed payout reached zero on the previous tick;
-      -- the final cue plays on this tick, as the source deducts
-      -- from zero and reports completion.
-      self:_finishAward()
+    -- One model settlement per award tick: a latched skip finishes
+    -- the fitting remainder in this tick's single step, otherwise
+    -- the step pays one coin, and the tick after the last coin (or
+    -- at the cap) finalizes with no grant.
+    if self._awardSkipPending then
+      self._awardSkipPending = false
+      self:_runAwardStep("finish")
     else
-      -- The count cue tests the pre-deduction payout display.
-      local preDeduction = self._awardEarned - self._awardStep
-      self._awardStep = self._awardStep + 1
-      self._payoutDisplay = self._awardEarned - self._awardStep
-      self._totalDisplay = math.min(self._awardPre + self._awardStep, self._profile.coins)
-      if preDeduction % 4 == 0 then
-        self:_play("SEQ_SE_GS_COIN_PAYOUT_ONE")
-      end
+      self:_runAwardStep("step")
     end
   elseif phase == "awardDone" then
     if self:_printerComplete() and not self:_effectPlaying("SEQ_SE_GS_COIN_PAYOUT_LAST") then

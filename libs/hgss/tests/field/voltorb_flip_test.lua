@@ -1354,4 +1354,178 @@ function T.terminal_reveal_refuses_idle_stale_invalid_and_closed_rounds()
   Assert.equal(stream.count, 22, "closed-session reveal refusals draw nothing")
 end
 
+---@param session table
+---@param roundId integer
+---@param prof table
+---@param mode string?
+---@return table receipt
+local function settleStepExpect(session, roundId, prof, mode)
+  local receipt = expectOk(function()
+    return session:settle(roundId, prof, mode)
+  end, "settling one award step is accepted")
+  Assert.isTrue(type(receipt) == "table", "an award step publishes a receipt")
+  return receipt
+end
+
+-- Incremental settlement grants one coin per step into the live wallet:
+-- the receipt's cumulative credit, balance and remainder move together,
+-- the round stays unsettled (and unrestartable) until one further step
+-- finalizes it with no grant, history lands once, and no step draws.
+function T.step_settlement_grants_one_coin_per_tick_and_finalizes_on_the_following_tick()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  playWin(session, roundId, BOARDS[0])
+  local prof = profile(100)
+  local draws = stream.count
+  for tick = 1, 24 do
+    local receipt = settleStepExpect(session, roundId, prof, "step")
+    Assert.equal(receipt.outcome, "won", "an award step carries the round outcome")
+    Assert.equal(receipt.earned, 24, "an award step preserves the full earned payout")
+    Assert.equal(receipt.credited, tick, "an award step reports cumulative credit")
+    Assert.equal(receipt.balance, 100 + tick, "an award step balance is the live wallet")
+    Assert.equal(receipt.remaining, 24 - tick, "an award step reports the unpaid remainder")
+    Assert.isFalse(receipt.done, "granting a coin never finalizes the award on the same tick")
+    Assert.equal(prof.coins, 100 + tick, "each award step lands in the live wallet")
+    Assert.equal(payoutOf(getView(session)), 24 - tick, "the pending payout is the live remainder")
+    Assert.equal(stateOf(getView(session)), "won", "a pending award has not settled")
+    if tick == 1 then
+      expectRefused(function()
+        return session:newRound()
+      end, "no new round starts while an award is pending")
+    end
+  end
+  Assert.equal(stream.count, draws, "award steps draw nothing")
+  local final = settleStepExpect(session, roundId, prof, "step")
+  Assert.isTrue(final.done, "the tick after the last coin finalizes the award")
+  Assert.equal(final.credited, 24, "finalization credits nothing further")
+  Assert.equal(final.balance, 124, "finalization leaves the live wallet alone")
+  Assert.equal(final.remaining, 0, "finalization clears the remainder")
+  Assert.equal(final.earned, 24, "finalization preserves the earned payout")
+  Assert.equal(stateOf(getView(session)), "settled", "finalization settles the round")
+  Assert.equal(payoutOf(getView(session)), 0, "settlement retires the pending payout")
+  expectRefused(function()
+    return session:settle(roundId, prof, "step")
+  end, "a finalized award cannot step again")
+  expectRefused(function()
+    return session:settle(roundId, prof, "finish")
+  end, "a finalized award cannot finish again")
+  Assert.equal(prof.coins, 124, "the finalized award pays exactly once")
+  local _, nextView = startRound(session, stream, 0)
+  Assert.equal(nextView.level, 2, "the single history entry advances the next round one level")
+
+  local cappedSession, cappedRound = wonBoard0Session()
+  local capped = profile(49998)
+  local first = settleStepExpect(cappedSession, cappedRound, capped, "step")
+  Assert.equal(first.balance, 49999, "the first capped step lands one fitting coin")
+  Assert.equal(first.remaining, 23, "the first capped step leaves the rest unpaid")
+  Assert.equal(first.credited, 1, "the first capped step credits one coin")
+  Assert.isFalse(first.done, "the first capped step does not finalize")
+  local second = settleStepExpect(cappedSession, cappedRound, capped, "step")
+  Assert.equal(second.balance, 50000, "the second capped step fills the wallet")
+  Assert.equal(second.remaining, 22, "the second capped step leaves the overflow unpaid")
+  Assert.equal(second.credited, 2, "the second capped step credits two coins in total")
+  Assert.isFalse(second.done, "reaching the cap does not finalize on the granting tick")
+  local cappedFinal = settleStepExpect(cappedSession, cappedRound, capped, "step")
+  Assert.isTrue(cappedFinal.done, "the tick after the wallet fills finalizes the capped award")
+  Assert.equal(cappedFinal.credited, 2, "capped finalization credits nothing beyond the cap")
+  Assert.equal(cappedFinal.earned, 24, "capped finalization preserves the earned payout")
+  Assert.equal(cappedFinal.remaining, 0, "capped finalization discards the overflow remainder")
+  Assert.equal(capped.coins, 50000, "the capped wallet stops at the cap")
+  expectRefused(function()
+    return cappedSession:settle(cappedRound, capped, "step")
+  end, "a finalized capped award cannot step again")
+  Assert.equal(capped.coins, 50000, "the finalized capped award pays nothing more")
+end
+
+-- Finishing after one step (the skip path) grants the whole fitting
+-- remainder at once, including remainders wider than one byte: a payout
+-- of 384 credits 384 in total, never a narrowed residue.
+function T.finish_after_a_step_grants_the_whole_fitting_remainder()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local climb = {
+    { level = 1, boardId = 0 },
+    { level = 2, boardId = 10 },
+    { level = 3, boardId = 20 },
+    { level = 4, boardId = 30 },
+  }
+  for _, plan in ipairs(climb) do
+    playJourneyRound(session, stream, { level = plan.level, boardId = plan.boardId, action = "win", selection = 0 })
+  end
+  local roundId, view = startRound(session, stream, 0)
+  Assert.equal(view.level, 5, "the wide payout round opens at level five")
+  playWin(session, roundId, BOARDS[40])
+  Assert.equal(payoutOf(getView(session)), 384, "the level-five board earns more than 255 coins")
+  local prof = profile(100)
+  local first = settleStepExpect(session, roundId, prof, "step")
+  Assert.equal(first.credited, 1, "the first step credits one coin of the wide payout")
+  Assert.equal(first.balance, 101, "the first step lands in the live wallet")
+  Assert.equal(first.remaining, 383, "the first step leaves the wide remainder pending")
+  Assert.isFalse(first.done, "the first step of the wide payout does not finalize")
+  local finished = settleStepExpect(session, roundId, prof, "finish")
+  Assert.isTrue(finished.done, "finishing a stepped award finalizes it")
+  Assert.equal(finished.earned, 384, "finishing preserves the full earned payout")
+  Assert.equal(finished.credited, 384, "finishing credits the full fitting remainder without narrowing")
+  Assert.equal(finished.balance, 484, "finishing lands the whole payout in the live wallet")
+  Assert.equal(finished.remaining, 0, "finishing clears the wide remainder")
+  Assert.equal(prof.coins, 484, "the wallet holds the whole wide payout")
+  expectRefused(function()
+    return session:settle(roundId, prof, "finish")
+  end, "a finished wide award cannot settle again")
+  Assert.equal(prof.coins, 484, "the finished wide award pays exactly once")
+end
+
+-- A step refused after partial grants (wrong or invalid profile, unknown
+-- mode, stale identity) changes nothing: the granted coins stay live,
+-- the remainder stays pending, and a later finish still lands exactly
+-- once. Closing after a partial grant likewise never completes it.
+function T.a_refused_step_after_partial_grants_changes_no_settlement_state()
+  local session, roundId = wonBoard0Session()
+  local prof = profile(100)
+  local other = profile(0)
+  local first = settleStepExpect(session, roundId, prof, "step")
+  Assert.equal(first.balance, 101, "the first grant lands before the refusals")
+  expectRefused(function()
+    return session:settle(roundId, other, "step")
+  end, "a step bound to a different profile is refused")
+  expectRefused(function()
+    return session:settle(roundId, {}, "step")
+  end, "a step against an invalid profile is refused")
+  expectRefused(function()
+    return session:settle(roundId, prof, "bogus")
+  end, "an unknown settlement mode is refused")
+  expectRefused(function()
+    return session:settle(roundId + 999, prof, "step")
+  end, "a step under a stale identity is refused")
+  Assert.equal(prof.coins, 101, "refused steps grant no further coins")
+  Assert.equal(other.coins, 0, "refused steps pay no other profile")
+  Assert.equal(payoutOf(getView(session)), 23, "refused steps leave the remainder pending")
+  Assert.equal(stateOf(getView(session)), "won", "refused steps do not settle the round")
+  local finished = settleStepExpect(session, roundId, prof, "finish")
+  Assert.isTrue(finished.done, "a finish after refused steps still finalizes")
+  Assert.equal(finished.credited, 24, "the finish credits the earned payout exactly once")
+  Assert.equal(finished.balance, 124, "the finish lands in the original wallet")
+  Assert.equal(prof.coins, 124, "the refused steps consumed no part of the award")
+  expectRefused(function()
+    return session:settle(roundId, prof, "finish")
+  end, "the finished award cannot settle again after refused steps")
+  Assert.equal(prof.coins, 124, "nothing more is paid after the finish")
+
+  local closedSession, closedRound = wonBoard0Session()
+  local closedProf = profile(100)
+  settleStepExpect(closedSession, closedRound, closedProf, "step")
+  Assert.equal(closedProf.coins, 101, "the closed session keeps its first grant")
+  expectOk(function()
+    return closedSession:close()
+  end, "closing a session mid-award is accepted")
+  expectRefused(function()
+    return closedSession:settle(closedRound, closedProf, "finish")
+  end, "a closed session finishes no pending award")
+  expectRefused(function()
+    return closedSession:settle(closedRound, closedProf, "step")
+  end, "a closed session steps no pending award")
+  Assert.equal(closedProf.coins, 101, "closing grants none of the remaining award")
+end
+
 return { tests = T }

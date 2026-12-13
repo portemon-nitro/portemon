@@ -1,6 +1,6 @@
 -- The retail card game application: entry gates, menus and tutorials,
 -- the board focus graph and memo panel, flip/win/loss/quit timing at the
--- fixed tick, atomic award display, terminal reveal and column clear,
+-- fixed tick, live-wallet award payout, terminal reveal and column clear,
 -- and the per-open preparation, layout, and disposal lifetime. The real
 -- session model, live profile, screen owner, and controller compose
 -- behind a synthetic presentation manifest; only the image pool, cue
@@ -8,6 +8,7 @@
 -- boundary. No ROM data; paint is witnessed through a recording fake.
 
 local Assert = require("tests.support.Assert")
+local FieldSaveCoordinator = require("game.hgss.src.field.FieldSaveCoordinator")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local VoltorbFlip = require("libs.hgss.src.field.VoltorbFlip")
@@ -2081,7 +2082,7 @@ end
 
 -- Flip timing and suspense draws, payout counting with its skip and
 -- acknowledge, a loss with zero settlement, the terminal reveal and
--- column clear, and a win with its atomic award and level advance.
+-- column clear, and a win with its live award payout and level advance.
 function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   local harness = openHarness({ coins = 100 })
   attach(harness)
@@ -2293,8 +2294,8 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   Assert.equal(harness.profile.coins, 100, "the new round carries no settlement")
   harness.screen:dispose()
 
-  -- A win: fanfare and message, one atomic settlement at award start
-  -- with the count presented afterwards, then the level advance.
+  -- A win: fanfare and message, then the award paying the live wallet
+  -- one coin per tick under its count, then the level advance.
   local win = openHarness({ coins = 100 })
   attach(win)
   enterBoard(win, "win journey entry")
@@ -2309,7 +2310,8 @@ function T.tests.flip_counts_loss_and_win_follow_the_source_timing()
   for _ = 1, 3 do
     step(win, {})
   end
-  Assert.equal(win.profile.coins, 124, "the award settles atomically at award start, before counting completes")
+  Assert.isTrue(win.profile.coins > 100 and win.profile.coins < 124, "the award is still paying the live wallet before counting completes")
+  Assert.equal(totalDisplayOf(win:view()), win.profile.coins, "the displayed wallet is the live wallet mid-count")
   local awardAt = cueMark(win)
   local lastPayout, lastTotal, oneTicks = nil, nil, {}
   for _ = 1, 200 do
@@ -2687,7 +2689,7 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   for _ = 1, 3 do
     step(harness, {})
   end
-  Assert.equal(harness.profile.coins, 49993, "a confirmed quit settles its earned payout atomically")
+  Assert.equal(harness.profile.coins, 49993, "a confirmed quit credits its earned payout into the live wallet")
   harness.stream.beginRound(0)
   revealAndClear(harness, "the quit board reveals and clears")
   enterMainMenu(harness, "the quit returns to the main menu")
@@ -2716,7 +2718,8 @@ function T.tests.quit_confirmation_award_and_wallet_cap()
   for _ = 1, 3 do
     step(harness, {})
   end
-  Assert.equal(harness.profile.coins, 50000, "the capped award settles only the fitting part")
+  Assert.isTrue(harness.profile.coins < 50000, "the capped award is still paying the live wallet")
+  Assert.equal(totalDisplayOf(harness:view()), harness.profile.coins, "the capped display is the live wallet mid-count")
   local drawsAtCap = harness.stream.count
   revealAndClear(harness, "the capped board reveals and clears")
   waitMessage(harness, 14, "a wallet filled by the award prints the full message after clearing")
@@ -2740,7 +2743,7 @@ function T.tests.capped_award_count_ends_on_the_tick_after_the_wallet_fills()
   flipByTouch(harness, 10, "capped award flip three")
   flipByTouch(harness, 21, "capped award flip four")
   waitMessageThroughPrompts(harness, 40, "the capped award prints its earned message")
-  Assert.equal(harness.profile.coins, 50000, "the capped award settles atomically at award start")
+  Assert.equal(harness.profile.coins, 49994, "the first award coin is live at award start, not the whole capped payout")
   local earned = harness:view().earnedDisplay
   Assert.isTrue(type(earned) == "number" and earned > 7, "the capped journey earns more than the fitting part")
   local totals = {}
@@ -2750,7 +2753,7 @@ function T.tests.capped_award_count_ends_on_the_tick_after_the_wallet_fills()
     steps = steps + 1
     totals[#totals + 1] = totalDisplayOf(harness:view())
   end
-  Assert.equal(totals[1], 49994, "the first award tick shows the one fitting coin")
+  Assert.equal(totals[1], 49995, "the first award tick after entry shows the next fitting coin")
   Assert.isTrue(steps <= 8, "the count ends the tick after the displayed wallet fills, took " .. steps)
   Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST"), 1, "the final payout cue plays exactly once")
   Assert.isTrue(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE") <= 3, "no long invisible count plays tick cues")
@@ -2965,7 +2968,7 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   Assert.isNil(layoutHarness.screen:takeResult(), "a disposed screen publishes nothing")
   layoutHarness.screen:dispose()
 
-  -- Forced teardown during an award keeps the settled balance and
+  -- Forced teardown during an award keeps the credited coin and
   -- releases the open cleanly.
   local teardown = openHarness({ coins = 100 })
   attach(teardown)
@@ -2976,7 +2979,7 @@ function T.tests.preparation_layouts_disposal_and_resource_lease()
   waitPrompt(teardown, "teardown journey prompt opens")
   confirmPress(teardown)
   waitMessage(teardown, 40, "teardown journey award message")
-  Assert.equal(teardown.profile.coins, 101, "the award is already settled when teardown strikes")
+  Assert.equal(teardown.profile.coins, 101, "the award's first coin is live when teardown strikes")
   teardown.screen:dispose()
   Assert.equal(teardown.lease._releases(), 1, "teardown during award releases its lease")
   Assert.equal(teardown.profile.coins, 101, "teardown during award manufactures no further payout")
@@ -3931,7 +3934,7 @@ function T.tests.award_receipt_prompt_releases_on_one_fresh_press()
   waitPrompt(harness, "the quit prompt opens after its amount message")
   confirmPress(harness)
   waitMessage(harness, 40, "the award prints its earned receipt")
-  Assert.equal(harness.profile.coins, 101, "the award settles exactly once at award start")
+  Assert.equal(harness.profile.coins, 101, "the award's single coin is live at award start")
   confirmPress(harness)
   Assert.equal(payoutDisplayOf(harness:view()), 0, "an early press skips the payout count")
   for _ = 1, 2000 do
@@ -5016,7 +5019,8 @@ function T.tests.fanfare_playing_gate_holds_the_win_award()
   Assert.equal(harness.profile.coins, 100, "no settlement lands during the fanfare gate")
   opts.blockFanfareUntil = harness.tick
   waitMessageThroughPrompts(harness, 40, "the award prints once the fanfare ends")
-  Assert.equal(harness.profile.coins, 124, "the award settles after the fanfare gate releases")
+  Assert.equal(harness.profile.coins, 101, "the first award coin lands after the fanfare gate releases, not the whole payout")
+  Assert.equal(totalDisplayOf(harness:view()), 101, "the displayed wallet is the live wallet after the gate releases")
   harness.screen:dispose()
 end
 
@@ -5639,6 +5643,232 @@ function T.tests.card_game_preparation_owns_the_continuation_cursor()
   Assert.equal(failing.pool._released(), borrowedTotal, "every borrow releases exactly once after the fault")
   failing.screen:dispose()
   failing.owner:release()
+end
+
+-- The award count is the wallet itself: paying four coins into a wallet
+-- of one hundred moves the live balance one coin per award tick, the
+-- displayed total always equals the live balance, the displayed
+-- remainder mirrors the unpaid coins, and the final cue lands on the
+-- tick after the last coin with no further grant.
+function T.tests.award_ticks_credit_the_live_wallet_one_coin_at_a_time()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "live award entry")
+  flipByTouch(harness, 7, "live award first flip")
+  flipByTouch(harness, 10, "live award second flip")
+  local awardCueAt = cueMark(harness)
+  cancelPress(harness)
+  waitPrompt(harness, "live award quit prompt opens")
+  confirmPress(harness)
+  waitMessage(harness, 40, "live award prints its earned message")
+  Assert.isTrue(harness.profile.coins <= 101, "the award moves at most the first coin before any counting tick")
+  local previousCoins = harness.profile.coins
+  local previousPayout = payoutDisplayOf(harness:view())
+  local reachedFullAtTick = nil
+  for tick = 1, 12 do
+    if cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt) > 0 then
+      break
+    end
+    step(harness, {})
+    local view = harness:view()
+    local coinsNow = harness.profile.coins
+    Assert.isTrue(
+      coinsNow >= previousCoins and coinsNow - previousCoins <= 1,
+      "an award tick grants at most one coin"
+    )
+    Assert.equal(totalDisplayOf(view), coinsNow, "the displayed wallet is the live wallet after every award tick")
+    local payoutNow = payoutDisplayOf(view)
+    if payoutNow ~= nil and previousPayout ~= nil then
+      Assert.isTrue(payoutNow <= previousPayout, "the displayed remainder never grows during the award")
+    end
+    if payoutNow ~= nil then
+      Assert.equal(coinsNow + payoutNow, 104, "live wallet plus displayed remainder stays the full payout")
+    end
+    previousCoins, previousPayout = coinsNow, payoutNow
+    if coinsNow == 104 and payoutNow == 0 then
+      reachedFullAtTick = tick
+    end
+  end
+  Assert.equal(harness.profile.coins, 104, "the award credits every earned coin into the live wallet")
+  Assert.equal(payoutDisplayOf(harness:view()), 0, "the completed award displays no remainder")
+  Assert.isTrue(reachedFullAtTick ~= nil, "the wallet fills before the finalizing tick")
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt),
+    1,
+    "the final payout cue plays exactly once"
+  )
+  Assert.equal(
+    cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE", awardCueAt),
+    2,
+    "the initial cue and the pre-remainder-four cue play once each"
+  )
+  local drawsAtDone = harness.stream.count
+  harness.stream.beginRound(0)
+  revealAndClear(harness, "the live-credited award reveals and clears")
+  enterMainMenu(harness, "the live-credited award returns to the main menu")
+  Assert.equal(harness.stream.count, drawsAtDone + 11, "exactly one new board follows the completed award")
+  Assert.equal(harness.profile.coins, 104, "the completed award pays exactly once")
+  harness.screen:dispose()
+end
+
+-- Skipping the count grants the fitting remainder in the one model call:
+-- mid-count, and again while the receipt printer itself is waiting, one
+-- fresh press lands every remaining fitting coin, plays the final cue
+-- once, acknowledges the printer, and no later tick pays or cues again.
+function T.tests.skipping_an_award_grants_the_fitting_remainder_once()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "skip award entry")
+  flipByTouch(harness, 2, "skip award flip one")
+  flipByTouch(harness, 7, "skip award flip two")
+  flipByTouch(harness, 10, "skip award flip three")
+  local awardCueAt = cueMark(harness)
+  cancelPress(harness)
+  waitPrompt(harness, "skip award quit prompt opens")
+  confirmPress(harness)
+  waitMessage(harness, 40, "skip award prints its earned message")
+  step(harness, {})
+  step(harness, {})
+  Assert.isTrue(
+    harness.profile.coins > 100 and harness.profile.coins < 112,
+    "the count is still paying the live wallet before the skip"
+  )
+  Assert.equal(totalDisplayOf(harness:view()), harness.profile.coins, "the displayed wallet matches the live wallet mid-count")
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt), 0, "no final cue plays before the skip")
+  confirmPress(harness)
+  Assert.equal(harness.profile.coins, 112, "the skip grants the fitting remainder in one tick")
+  Assert.equal(payoutDisplayOf(harness:view()), 0, "the skip clears the displayed remainder")
+  Assert.equal(totalDisplayOf(harness:view()), 112, "the skip displays the granted wallet")
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt), 1, "the skip plays the final cue once")
+  local oneCuesAtSkip = cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE", awardCueAt)
+  for _ = 1, 3 do
+    step(harness, {})
+  end
+  Assert.equal(harness.profile.coins, 112, "no tick after the skip pays again")
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt), 1, "no tick after the skip repeats the final cue")
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_ONE", awardCueAt), oneCuesAtSkip, "no tick after the skip repeats a count cue")
+  harness.stream.beginRound(0)
+  revealAndClear(harness, "the skipped award reveals and clears")
+  enterMainMenu(harness, "the skipped award returns to the main menu")
+  Assert.equal(harness.profile.coins, 112, "the skipped award lands exactly once")
+  harness.screen:dispose()
+
+  -- The same skip under a waiting receipt printer, on the advanced
+  -- board whose longer count outlives the fast printer: one press must
+  -- acknowledge the printer and grant the remainder, never re-route.
+  local options = savedOptions()
+  options.textSpeed = "fast"
+  local waiting = openHarness({ coins = 100, options = options })
+  attach(waiting)
+  enterBoard(waiting, "printer-wait skip entry")
+  flipByTouch(waiting, 2, "printer-wait skip flip one")
+  flipByTouch(waiting, 7, "printer-wait skip flip two")
+  flipByTouch(waiting, 10, "printer-wait skip flip three")
+  flipByTouch(waiting, 21, "printer-wait skip winning flip")
+  waitMessageThroughPrompts(waiting, 40, "printer-wait skip first award prints")
+  confirmPress(waiting)
+  Assert.equal(waiting.profile.coins, 124, "skipping the first award grants its payout")
+  Assert.equal(payoutDisplayOf(waiting:view()), 0, "skipping the first award clears its remainder")
+  local advanceMark = #waiting.messagesLog
+  waiting.stream.beginRound(0)
+  revealAndClear(waiting, "the first skipped award reveals and clears")
+  waitFor(waiting, function()
+    return messageSeenSince(waiting, 41, advanceMark) and messageSeenSince(waiting, 42, advanceMark)
+  end, 4000, "the level advances after the first skipped award")
+  enterMainMenu(waiting, "the advanced session returns to the main menu")
+  enterBoard(waiting, "the advanced board opens for the printer-wait skip")
+  flipByTouch(waiting, 2, "advanced award flip one")
+  flipByTouch(waiting, 10, "advanced award flip two")
+  flipByTouch(waiting, 18, "advanced award flip three")
+  flipByTouch(waiting, 21, "advanced award winning flip")
+  local awardMark = cueMark(waiting)
+  waitMessageThroughPrompts(waiting, 40, "the advanced award prints its earned message")
+  advanceUntil(waiting, function(view)
+    return view.printerWaiting == true and (payoutDisplayOf(view) or 0) > 0
+  end, 300, "the advanced award count runs under the waiting receipt printer")
+  local waitingView = waiting:view()
+  Assert.isTrue(waiting.profile.coins < 178, "the advanced count is still paying the live wallet while the printer waits")
+  Assert.equal(
+    waiting.profile.coins + (payoutDisplayOf(waitingView) or 0),
+    178,
+    "live wallet plus displayed remainder is the full advanced payout"
+  )
+  Assert.equal(cueCount(waiting, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardMark), 0, "no final cue plays while the printer waits")
+  confirmPress(waiting)
+  Assert.equal(waiting.profile.coins, 178, "one press under the waiting printer grants the fitting remainder")
+  Assert.equal(payoutDisplayOf(waiting:view()), 0, "the printer-wait skip clears the displayed remainder")
+  Assert.equal(totalDisplayOf(waiting:view()), 178, "the printer-wait skip displays the granted wallet")
+  Assert.isFalse(waiting:view().printerWaiting, "the skipping press also acknowledges the waiting printer")
+  Assert.equal(cueCount(waiting, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardMark), 1, "the printer-wait skip plays the final cue once")
+  step(waiting, {})
+  step(waiting, {})
+  Assert.equal(waiting.profile.coins, 178, "no tick after the printer-wait skip pays again")
+  Assert.equal(cueCount(waiting, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardMark), 1, "no tick after the printer-wait skip repeats the final cue")
+  waiting.screen:dispose()
+end
+
+-- A grant refused after the first award coin propagates out of the tick
+-- and changes nothing: the live coin stays, the remainder is never
+-- granted by disposal or later ticks, and no save captures under the
+-- live card game while the partial award stands.
+function T.tests.a_refused_award_grant_keeps_the_first_coin_and_dispose_pays_no_more()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "refused award entry")
+  flipByTouch(harness, 7, "refused award first flip")
+  flipByTouch(harness, 10, "refused award second flip")
+  local awardCueAt = cueMark(harness)
+  cancelPress(harness)
+  waitPrompt(harness, "refused award quit prompt opens")
+  confirmPress(harness)
+  waitMessage(harness, 40, "refused award prints its earned message")
+  local guard = 0
+  while harness.profile.coins < 101 and guard < 5 do
+    step(harness, {})
+    guard = guard + 1
+  end
+  Assert.equal(harness.profile.coins, 101, "the first award grant is live before the refusal")
+  Assert.equal(payoutDisplayOf(harness:view()), 3, "one coin of the remainder is retired")
+  Assert.equal(totalDisplayOf(harness:view()), 101, "the displayed wallet is the live wallet after the first grant")
+  local awardActive = true
+  local coordinator = FieldSaveCoordinator.new({
+    voltorbFlipScriptHost = {
+      isActive = function()
+        return awardActive
+      end,
+    },
+    overworld = {
+      isStableForSave = function()
+        return true
+      end,
+    },
+    battleCoordinator = {
+      activeBattle = function()
+        return nil
+      end,
+      hasLaunch = function()
+        return false
+      end,
+    },
+  })
+  local snapshot, reason = coordinator:capture(false)
+  Assert.isNil(snapshot, "no save is captured while the partial award is live")
+  Assert.equal(reason, "Save deferred: a card game is active", "the save refusal names the live card game")
+  harness.model.settle = function()
+    return false, "injected grant refusal"
+  end
+  Assert.throws(function()
+    step(harness, {})
+  end, "a refused award grant propagates out of the award tick")
+  Assert.equal(harness.profile.coins, 101, "the refused grant changes no coins")
+  Assert.equal(cueCount(harness, "SEQ_SE_GS_COIN_PAYOUT_LAST", awardCueAt), 0, "the refused grant plays no final cue")
+  harness.model.settle = nil
+  awardActive = false
+  harness.screen:dispose()
+  Assert.equal(harness.lease._releases(), 1, "disposal after the fault releases the lease once")
+  Assert.equal(harness.profile.coins, 101, "disposal grants none of the remaining award")
+  step(harness, {})
+  Assert.equal(harness.profile.coins, 101, "ticks after disposal replay no part of the faulted award")
 end
 
 return T
