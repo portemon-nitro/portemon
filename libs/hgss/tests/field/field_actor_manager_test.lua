@@ -4564,6 +4564,23 @@ function T.staged_object_event_defaults_apply_when_the_entry_creates_the_object(
   mgr:dispose()
 end
 
+-- A continuity script resumed across its own warp names a destination
+-- object before the entry's actors stage publishes it (the destination
+-- on-transition lifecycle still waits for that foreground): addressing a
+-- declared destination index admits the announced entry on first use,
+-- while undeclared indexes admit nothing.
+function T.addressing_an_entering_map_object_admits_its_entry_on_first_use()
+  local mgr = manager({ object({ objectEventId = 0 }) })
+  local entering = runtimeMap({ object({ objectEventId = 0 }), object({ objectEventId = 1, x = 4, z = 5 }) }, 62)
+  mgr:beginEntry(entering)
+  Assert.isNil(mgr:actorIdForMapIndex(9), "an undeclared entering index resolves nowhere")
+  Assert.equal(mgr.currentMapId, 61, "an undeclared index admits no entry")
+  Assert.equal(mgr:actorIdForMapIndex(1), "map:62:object:1", "the declared entering object resolves")
+  Assert.equal(mgr.currentMapId, 62, "first addressed use publishes the entering entry")
+  Assert.notNil(mgr:getById("map:62:object:1"), "the admitted entry owns the addressed actor")
+  mgr:dispose()
+end
+
 -- The live-object path stays exactly as it was: a live actor's movement and
 -- facing change at once and stage nothing.
 function T.live_object_writes_stage_no_defaults()

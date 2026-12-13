@@ -1848,6 +1848,18 @@ end
 
 -- ScrCmd_PhotoAlbumIsFull: reads whether the saved photo album is at
 -- capacity into the output variable in the same tick.
+-- ScrCmd_MsgFont3 (src/field/scrcmd_message.c): the blocking message
+-- print in the Unown glyph font (font ID 3), the same print wait as
+-- NPCMsg with the font the dialogue pipeline selects for this node.
+function FieldWindowLowering.msgFont3(ins)
+  return {
+    op = "message",
+    message = messageRef(Operands.operandValue(ins.operands[1])),
+    waitForPrint = true,
+    font = 3,
+  }
+end
+
 function FieldWindowLowering.pcPhotoFull(ins)
   return { op = "pc_photo_full", result = Operands.varRef(ins.operands[1]) }
 end
@@ -1857,6 +1869,7 @@ local FieldHandlers = {
   [45] = npcMessage,
   [46] = nonNpcMessageVar,
   [47] = npcMessageVar,
+  [527] = FieldWindowLowering.msgFont3,
   [49] = waitInput,
   [50] = waitInputTurn,
   [51] = waitInputNoTurn,
@@ -2238,6 +2251,7 @@ local FieldHandlers = {
   [447] = FieldServiceHandlers.safariZoneAction,
   [507] = FieldServiceHandlers.countPCEmptySpace,
   [824] = FieldServiceHandlers.safariLinkedCheck,
+  [714] = FieldServiceHandlers.openAlphHiddenRoom,
   [716] = FieldServiceHandlers.launchSafariAreaCustomizer,
   [717] = FieldServiceHandlers.launchSafariDecoration,
   [718] = FieldServiceHandlers.bufferSafariObjectName,

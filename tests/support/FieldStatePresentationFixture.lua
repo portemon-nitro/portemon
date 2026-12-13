@@ -631,6 +631,10 @@ function FieldStatePresentationFixture.iconHost()
       note("ending", urgency)
       return true
     end,
+    requestAlphInscription = function(urgency)
+      note("alph-inscription", urgency)
+      return true
+    end,
     status = function()
       return { bootstrap = "ready" }
     end,

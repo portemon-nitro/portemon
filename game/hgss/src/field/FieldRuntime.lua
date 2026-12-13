@@ -2356,6 +2356,11 @@ function FieldRuntime:_composeFieldServices(boot)
   -- the single child, its readiness, and its result lease.
   local VoltorbFlipScriptHost = require("game.hgss.src.voltorbflip.VoltorbFlipScriptHost")
   self.voltorbFlipScriptHost = VoltorbFlipScriptHost.new({ runtime = self })
+  -- The one script-owned Alph inscription host beside it: the 714 task
+  -- owns the source lifecycle, this host owns the single overlay child
+  -- over the live field (no world leave or restore).
+  local AlphInscriptionHost = require("game.hgss.src.alph.AlphInscriptionHost")
+  self.alphInscriptionHost = AlphInscriptionHost.new({ runtime = self })
   -- The one script-owned care child host: the hatch task owns the source
   -- lifecycle, this host owns the child, its presentation lease and its
   -- terminal result.
@@ -2988,6 +2993,7 @@ function FieldRuntime:_startFieldSession(boot)
     easyChatScriptHost = self.easyChatScriptHost,
     safariAreaCustomizerScriptHost = self.safariAreaCustomizerScriptHost,
     safariDecorationScriptHost = self.safariDecorationScriptHost,
+    alphInscriptionHost = self.alphInscriptionHost,
     safariInteractionFacts = safariInteractionFacts,
     voltorbFlipScriptHost = self.voltorbFlipScriptHost,
     pokemonCare = self.pokemonCareHost,
@@ -3425,6 +3431,16 @@ function FieldRuntime:update(dt)
       if type(childStatus) == "table" and childStatus.preparationError ~= nil then
         self:failSafariAreaCustomizerPresentation(
           "safari area customizer preparation failed: " .. tostring(childStatus.preparationError)
+        )
+      end
+    end
+    -- The inscription child reports preparation failure the same way.
+    local alphInscriptionHost = self.alphInscriptionHost
+    if alphInscriptionHost ~= nil and alphInscriptionHost:isActive() then
+      local childStatus = alphInscriptionHost:status()
+      if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+        self:failAlphInscriptionPresentation(
+          "alph inscription preparation failed: " .. tostring(childStatus.preparationError)
         )
       end
     end
@@ -3917,6 +3933,29 @@ function FieldRuntime:unbindSafariDecorationPreparation(binding)
   local current = self._safariDecorationPreparation
   if current ~= nil and current.id == binding then
     self._safariDecorationPreparation = nil
+  end
+end
+
+-- Installs the field Alph inscription preparation factory for the
+-- presented lifetime, mirroring the customizer binding.
+---@param acquire fun(): table<string, unknown> per-open inscription lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindAlphInscriptionPreparation(acquire)
+  assert(type(acquire) == "function", "inscription preparation binding requires its acquire function")
+  assert(self._alphInscriptionPreparation == nil, "one inscription preparation binding owns the presented lifetime")
+  self._alphInscriptionBindingId = (self._alphInscriptionBindingId or 0) + 1
+  self._alphInscriptionPreparation = { id = self._alphInscriptionBindingId, acquire = acquire }
+  return self._alphInscriptionBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and inscription factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindAlphInscriptionPreparation
+function FieldRuntime:unbindAlphInscriptionPreparation(binding)
+  local current = self._alphInscriptionPreparation
+  if current ~= nil and current.id == binding then
+    self._alphInscriptionPreparation = nil
   end
 end
 
@@ -4506,6 +4545,11 @@ function FieldRuntime:failSafariAreaCustomizerPresentation(reason)
 end
 
 ---@param reason string
+---@param reason string
+function FieldRuntime:failAlphInscriptionPresentation(reason)
+  self:_failApplicationPresentation(reason, self.alphInscriptionHost)
+end
+
 function FieldRuntime:failSafariDecorationPresentation(reason)
   self:_failApplicationPresentation(reason, self.safariDecorationScriptHost)
 end
@@ -8928,6 +8972,9 @@ function FieldRuntime:_releaseAll()
     -- (appended to any primary boot failure) rather than losing it.
     voltorbFlipFailure = self.voltorbFlipScriptHost:dispose()
   end
+  if self.alphInscriptionHost ~= nil then
+    self.alphInscriptionHost:dispose()
+  end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
   end
@@ -8948,6 +8995,7 @@ function FieldRuntime:_releaseAll()
   self.safariAreaCustomizerScriptHost = nil
   self.safariDecorationScriptHost = nil
   self.voltorbFlipScriptHost = nil
+  self.alphInscriptionHost = nil
   self.martHost = nil
   self.kurtBoxHost = nil
   self.moneyBox = nil
@@ -9074,6 +9122,7 @@ function FieldRuntime:_releaseAll()
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self._voltorbFlipPreparation, self._voltorbFlipBindingId = nil, nil
+  self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
@@ -9145,8 +9194,13 @@ function FieldRuntime:dispose()
     self.safariDecorationScriptHost:dispose()
     self.safariDecorationScriptHost = nil
   end
+  if self.alphInscriptionHost ~= nil then
+    self.alphInscriptionHost:dispose()
+    self.alphInscriptionHost = nil
+  end
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
+  self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
   self.safariObjectData = nil
   local voltorbFlipFailure = nil
   if self.voltorbFlipScriptHost ~= nil then

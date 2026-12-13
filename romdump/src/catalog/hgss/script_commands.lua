@@ -4091,6 +4091,7 @@ return {
       },
     },
     [527] = {
+      classification = "native_wait",
       name = "ScrCmd_MsgFont3",
       widths = {
         [1] = 2,
@@ -5554,7 +5555,10 @@ return {
       },
     },
     [714] = {
+      classification = "yield_to_task",
       name = "ScrCmd_OpenAlphHiddenRoom",
+      feature = "alph",
+      disposition = "supported",
       widths = {
         [1] = 1,
       },

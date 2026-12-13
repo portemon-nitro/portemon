@@ -38,6 +38,7 @@ local MESSAGE_OPERANDS = {
   [44] = { 1 }, -- NonNPCMsg
   [45] = { 1 }, -- NPCMsg
   [132] = { 1, 2 }, -- GenderMsgBox
+  [527] = { 1 }, -- MsgFont3
 }
 
 -- Message-or-variable operands: ScrCmd_NonNPCMsgVar/NPCMsgVar read the

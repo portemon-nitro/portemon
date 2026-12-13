@@ -174,6 +174,18 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if overworld ~= nil and not overworld:isStableForSave() then
     return nil, "Save deferred: the overworld is not present"
   end
+  -- The inscription overlay owns the field the same way while it blocks:
+  -- no save may capture mid-overlay, nor during the owning script's
+  -- post-overlay tail before its foreground releases.
+  local alphInscriptionHost = runtime.alphInscriptionHost
+  if alphInscriptionHost ~= nil then
+    local scheduler = runtime.session and runtime.session.scriptScheduler or nil
+    local blocked = type(alphInscriptionHost.blocksSave) == "function" and alphInscriptionHost:blocksSave(scheduler)
+      or alphInscriptionHost:isActive()
+    if blocked then
+      return nil, "Save deferred: an alph inscription is active"
+    end
+  end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and
   -- the unfinished memo must never compose a record that describes neither

@@ -459,7 +459,11 @@ function T.flash_illuminates_through_weather_and_persists()
   manager:dispose()
 end
 
-function T.flash_in_the_alph_chamber_dispatches_its_reaction()
+-- Production admission routes the chamber spot to its source reaction
+-- script before any field-move task exists, so a chamber plan reaching
+-- generic Flash application is an invariant violation: the task faults
+-- before any write and no reaction/weather/flag stands in for the script.
+function T.flash_in_the_alph_chamber_is_rejected_before_any_write()
   local objects = fieldObjects()
   local map = runtimeMap(objects, 61)
   local eventState = FieldEventState.new()
@@ -468,10 +472,11 @@ function T.flash_in_the_alph_chamber_dispatches_its_reaction()
   local runtime = openRuntime(manager, eventState, map, worldPorts)
   local chamber = context()
   chamber.alphFlashSpot = true
-  local result = runTask(runtime, { move = "flash", slot = 3, partyRevision = 4, context = chamber })
-  Assert.equal(result.kind, "field_move_done", "chamber flash must run to done")
-  Assert.deepEqual(worldPorts.reactionsFired, { "alph_flash" }, "the chamber dispatches its source reaction")
-  Assert.equal(#worldPorts.weatherChanged, 0, "the chamber reaction replaces brightening, not both")
+  Assert.throws(function()
+    runTask(runtime, { move = "flash", slot = 3, partyRevision = 4, context = chamber })
+  end, "generic Flash application rejects the chamber plan")
+  Assert.deepEqual(worldPorts.reactionsFired, {}, "no fake reaction dispatch stands in for the chamber script")
+  Assert.equal(#worldPorts.weatherChanged, 0, "the rejected chamber plan brightens nothing")
   manager:dispose()
 end
 

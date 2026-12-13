@@ -3878,7 +3878,28 @@ function FieldActorManager:actorIdForMapIndex(index)
     return CAMERA_FOCUS_ACTOR_ID
   end
   local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
-  return entry and entry.store:getActorByIndex(index) or nil
+  local actorId = entry and entry.store:getActorByIndex(index) or nil
+  if actorId ~= nil then
+    return actorId
+  end
+  -- A continuity script legitimately resumes across its own warp before the
+  -- destination entry's actors stage publishes (an on-transition lifecycle
+  -- there still waits for the foreground to clear). The announced entering
+  -- view is already the live map, so admitting its entry on first addressed
+  -- use publishes the destination actors exactly when the resumed script
+  -- first names one; the entry stage later re-enters the same view.
+  local entering = self.entryMap
+  if
+    entering ~= nil
+    and entering.mapId ~= self.currentMapId
+    and self.eventState ~= nil
+    and viewDeclaresObject(entering, index)
+  then
+    self:enterMap(entering, self.eventState, nil)
+    local admitted = self.maps[entering.mapId]
+    actorId = admitted and admitted.store:getActorByIndex(index) or nil
+  end
+  return actorId
 end
 
 -- The field camera target: the live script focus while one is pinned, else

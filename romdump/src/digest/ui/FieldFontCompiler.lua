@@ -1,6 +1,6 @@
--- Compiles the HGSS field fonts (font IDs 0 and 4) into a private glyph
+-- Compiles the HGSS field fonts (font IDs 0, 1, 3, and 4) into a private glyph
 -- atlas, a semantic glyph mask atlas, a focus-indicator mask, and the
--- g4-field-font-v5 definition. The three images leave the source phase as
+-- g4-field-font-v6 definition. The three images leave the source phase as
 -- finished RGBA rows; the owning compiler worker's cache writer encodes them
 -- as canonical G4IM rasters. The mask atlas repeats the composited atlas's
 -- base-band glyph geometry once, encoding each glyph pixel's raw 0..3 class
@@ -490,7 +490,7 @@ function FieldFontCompiler.compile(romFs, sha1hex, hashLua)
   error(result)
 end
 
--- The compiled font class: the g4-field-font-v5 definition, the glyph atlas
+-- The compiled font class: the g4-field-font-v6 definition, the glyph atlas
 -- RGBA rows, the semantic glyph mask atlas rows, the focus-indicator rows, and
 -- the cache marker derived from every source dependency. The owning compiler
 -- worker's writer encodes these images as canonical G4IM rasters.

@@ -33,6 +33,7 @@ local function descriptorIdentity(descriptor)
     landDataMemberId = descriptor.landDataMemberId,
     areaDataMemberId = descriptor.areaDataMemberId,
     areaType = descriptor.areaType,
+    headerless = descriptor.headerless,
   }
 end
 
@@ -47,16 +48,37 @@ local function expectedMarker(romSha1, descriptor, producerFingerprint)
   return FieldCellCache.cellMarker(romSha1, descriptor.matrixMemberId, descriptor.index, dependency), dependency
 end
 
+local sharedMatrixOwnerCounts = nil
+local function matrixOwnerCount(matrixMemberId)
+  if sharedMatrixOwnerCounts == nil then
+    sharedMatrixOwnerCounts = {}
+    for record in MapCatalog.all() do
+      sharedMatrixOwnerCounts[record.matrixMemberId] = (sharedMatrixOwnerCounts[record.matrixMemberId] or 0) + 1
+    end
+  end
+  return sharedMatrixOwnerCounts[matrixMemberId] or 0
+end
+
 local function descriptorFor(matrixMemberId, matrix, x, z, source)
   local index = matrix:index(x, z)
   local header = MapCatalog.areaForMapHeader(source.mapHeaderId)
   assert(header and source.landDataMemberId ~= 0xFFFF, "cell is not a valid physical field cell")
+  -- A headerless matrix shared by several logical maps (the four Alph
+  -- first rooms share one matrix) carries no intrinsic logical map: the
+  -- loading map owns the cell while it is active, so the descriptor
+  -- publishes headerless identity instead of whichever map the index
+  -- builder happened to decode the matrix with; the runtime resolves such
+  -- a cell to its active logical map. A headerless matrix owned by one
+  -- map keeps that map as the cell's intrinsic identity. The decoded
+  -- source header still selects the area identity the cell compiles
+  -- against.
   return {
     matrixMemberId = matrixMemberId,
     index = index,
     x = x,
     z = z,
     mapHeaderId = source.mapHeaderId,
+    headerless = (not matrix.hasHeaders and matrixOwnerCount(matrixMemberId) > 1) or nil,
     altitude = source.altitude,
     landDataMemberId = source.landDataMemberId,
     areaDataMemberId = header.areaDataMemberId,
@@ -197,6 +219,7 @@ local function compileCell(romFs, descriptor, scratch, producerFingerprint)
       x = descriptor.x,
       z = descriptor.z,
       mapHeaderId = descriptor.mapHeaderId,
+      headerless = descriptor.headerless,
       origin = { x = descriptor.x * 32, y = MapUnits.altitudeDeltaToTiles(source.altitude), z = descriptor.z * 32 },
       altitude = descriptor.altitude,
       landDataMemberId = descriptor.landDataMemberId,

@@ -13,6 +13,7 @@ local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransfor
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
+local FieldZoneIdentity = require("libs.hgss.src.world.FieldZoneIdentity")
 local SafariCellProjection = require("libs.hgss.src.field.SafariCellProjection")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
@@ -2802,9 +2803,18 @@ function FieldCoverage:mapHeaderAt(fieldX, fieldZ)
   local cellX, cellZ = math.floor(fieldX / 32), math.floor(fieldZ / 32)
   local cell = self.cells[key(cellX, cellZ)]
   if cell then
+    -- A headerless cell carries no intrinsic logical map (several logical
+    -- maps share its matrix); it answers as physical-only terrain so zone
+    -- identity inherits the active logical map.
+    if cell.headerless == true or (cell.descriptor and cell.descriptor.headerless == true) then
+      return FieldZoneIdentity.EVERYWHERE_MAP_HEADER
+    end
     return cell.mapHeaderId or (cell.descriptor and cell.descriptor.mapHeaderId)
   end
   local descriptor = FieldCellCache.find(self.index, self.matrixMemberId, cellX, cellZ)
+  if descriptor ~= nil and descriptor.headerless == true then
+    return FieldZoneIdentity.EVERYWHERE_MAP_HEADER
+  end
   return descriptor and descriptor.mapHeaderId or nil
 end
 

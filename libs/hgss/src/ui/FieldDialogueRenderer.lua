@@ -30,6 +30,8 @@ local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 ---@field _theme FieldDialogueTheme
 ---@field _graphics love.graphics
 ---@field _text FieldDialogueRenderer.TextRenderer the shared glyph atlas/line drawing collaborator
+---@field _fontFor fun(fontId: integer): FieldDialogueRenderer.TextRenderer? borrowed per-font renderer factory for source font-selected prints
+---@field _fonts table<integer, FieldDialogueRenderer.TextRenderer> resolved borrowed font renderers by font ID
 ---@field _manifest table<string, unknown> the generated field-UI manifest
 ---@field _focusIndicatorEnabled boolean whether the source focus indicator is composed
 ---@field _window FieldWindowRenderer? shared user-frame image/quads plus content fill
@@ -93,7 +95,7 @@ local function acquireReady(pool, token, path, what)
   end
 end
 
----@param opts { cacheFs: CacheFs, manifest: table<string, unknown>, text: unknown, theme?: FieldDialogueTheme, graphics?: unknown, drawFocusIndicator?: boolean, windowRenderer?: FieldWindowRenderer, imagePool?: table<string, unknown> }
+---@param opts { cacheFs: CacheFs, manifest: table<string, unknown>, text: unknown, theme?: FieldDialogueTheme, graphics?: unknown, drawFocusIndicator?: boolean, windowRenderer?: FieldWindowRenderer, imagePool?: table<string, unknown>, fontFor?: fun(fontId: integer): FieldDialogueRenderer.TextRenderer? }
 ---@return FieldDialogueRenderer
 function FieldDialogueRenderer.new(opts)
   assert(
@@ -134,10 +136,14 @@ function FieldDialogueRenderer.new(opts)
       "FieldDialogueRenderer requires a borrowed window renderer with the shared frame interface"
     )
   end
+  local fontFor = opts.fontFor
+  assert(fontFor == nil or type(fontFor) == "function", "FieldDialogueRenderer font factory must be a function")
   local self = setmetatable({
     _theme = theme,
     _graphics = graphics,
     _text = text,
+    _fontFor = fontFor,
+    _fonts = {},
     _manifest = manifest,
     _focusIndicatorEnabled = opts.drawFocusIndicator ~= false,
     _window = nil,
@@ -211,17 +217,42 @@ function FieldDialogueRenderer.new(opts)
   return self
 end
 
+-- The glyph renderer for this print's source font: the shared font for
+-- ordinary prints, the borrowed factory renderer (resolved once) for a
+-- font-selected print such as the Unown-font message. A selected font the
+-- factory cannot supply fails loudly rather than drawing in the wrong font.
+---@param status FieldDialogueController.Status
+---@return FieldDialogueRenderer.TextRenderer
+function FieldDialogueRenderer:_textFor(status)
+  local fontId = status.fontId
+  if fontId == nil then
+    return self._text
+  end
+  local resolved = self._fonts[fontId]
+  if resolved ~= nil then
+    return resolved
+  end
+  assert(self._fontFor ~= nil, "dialogue print selects font " .. tostring(fontId) .. " but no font factory is composed")
+  local supplied = self._fontFor(fontId)
+  assert(
+    type(supplied) == "table" and type(supplied.drawLine) == "function",
+    "dialogue font factory must return a text renderer for font " .. tostring(fontId)
+  )
+  resolved = supplied --[[@as FieldDialogueRenderer.TextRenderer]]
+  self._fonts[fontId] = resolved
+  return resolved
+end
+
 -- Draws the player's selected HGSS user-frame through the shared window
 -- primitive: the content-background fill plus the strip row named by the
 -- manifest rect for the status frame index, composed by the audited
 -- DrawFrameAndWindow2 tilemap around the content box. A status without a
 -- frame index (a host that carries no player options) draws the fill with no
 -- frame tiles rather than inventing one.
-
 ---@param status FieldDialogueController.Status
 ---@param layout FieldDialogueRenderer.Layout
 function FieldDialogueRenderer:_drawFrame(status, layout)
-  local background = self._text:windowBackgroundColor()
+  local background = self:_textFor(status):windowBackgroundColor()
   assert(self._window, "dialogue renderer owns no window primitive"):drawWindow(
     layout.box,
     status.frameIndex,
@@ -277,7 +308,7 @@ function FieldDialogueRenderer:_drawFocusIndicator(status, layout)
   local field = FieldTextRenderer.lastVisibleFocusField(tokensByLine)
   if field ~= nil then
     local frameIndex = assert(status.frameIndex, "focus indicator dialogue has no frame index")
-    self._text:drawFocusIndicator(
+    self:_textFor(status):drawFocusIndicator(
       field,
       layout.box.x + layout.box.width - FieldFontCache.FOCUS_FRAME_WIDTH,
       layout.box.y,
@@ -329,7 +360,7 @@ function FieldDialogueRenderer:draw(controller, presentation)
       local lineY = layout.text.y - scrollOffset
       for _, line in ipairs(lines) do
         local tokens = line.tokens or line
-        self._text:drawLine(tokens, layout.text.x, lineY)
+        self:_textFor(status):drawLine(tokens, layout.text.x, lineY)
         lineY = lineY + status.lineHeight + status.lineSpacing
       end
     end)

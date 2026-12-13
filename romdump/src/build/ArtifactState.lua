@@ -94,6 +94,8 @@ ArtifactState.KINDS = {
   -- carrying the complete application artifact, never demanded by
   -- field boot.
   ["voltorb-flip"] = true,
+  -- The on-demand Alph inscription presentation manifest.
+  ["alph-inscription"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -209,6 +211,10 @@ local function checkKey(kind, key)
   end
   if kind == "voltorb-flip" then
     assert(key == "global", "voltorb flip artifacts require the global key")
+    return
+  end
+  if kind == "alph-inscription" then
+    assert(key == "global", "alph inscription artifacts require the global key")
     return
   end
   if kind == "ending" then

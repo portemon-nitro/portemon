@@ -986,6 +986,10 @@ function FieldScriptComposition.compose(runtime, options)
       "safari scripts require the script-owned decoration host"
     ),
     voltorbFlip = assert(runtime.voltorbFlipScriptHost, "card game scripts require the script-owned card game host"),
+    alphInscriptionHost = assert(
+      runtime.alphInscriptionHost,
+      "alph scripts require the script-owned inscription host"
+    ),
     battle = options.battle,
     roamers = {
       create = createNativeRoamer,

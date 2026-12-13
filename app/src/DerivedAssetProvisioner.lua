@@ -196,6 +196,16 @@ function DerivedAssetProvisioner.new(options)
     -- The single bounded Safari area customizer presentation demand:
     -- the editor lease requests presentation through this one semantic
     -- method (dot call), never a job selector.
+    -- The single bounded Alph inscription presentation demand: the
+    -- inscription lease requests presentation through this one semantic
+    -- method (dot call), never a job selector.
+    requestAlphInscription = function(urgency)
+      local ready, failure = ask("alph-inscription", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestSafariAreaCustomizer = function(urgency)
       local ready, failure = ask("safari-area-customizer", urgency)
       if ready then

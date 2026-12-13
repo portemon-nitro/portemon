@@ -77,6 +77,7 @@ local function validCell(record, matrix)
     and record.x < matrix.width
     and record.z < matrix.height
     and validId(record.mapHeaderId)
+    and (record.headerless == nil or record.headerless == true)
     and validId(record.altitude)
     and validId(record.landDataMemberId)
     and validId(record.areaDataMemberId)
@@ -261,6 +262,9 @@ local function validateCellIdentity(cell)
     if not validId(cell[key]) then
       return false
     end
+  end
+  if cell.headerless ~= nil and cell.headerless ~= true then
+    return false
   end
   return true
 end

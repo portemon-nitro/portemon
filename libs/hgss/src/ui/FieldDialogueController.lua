@@ -328,6 +328,7 @@ function FieldDialogueController:status()
     bankId = self._request and self._request.message and self._request.message.bankId or nil,
     messageId = self._request and self._request.message and self._request.message.messageId or nil,
     frameIndex = self._request and self._request.frameIndex or nil,
+    fontId = self._request and self._request.metadata and self._request.metadata.fontId or nil,
     pageIndex = self._pageIndex,
     pageCount = self._pages and #self._pages or 0,
     revealedGlyphs = self._revealed,
@@ -944,6 +945,7 @@ end
 ---@field bankId integer?
 ---@field messageId integer?
 ---@field frameIndex integer?
+---@field fontId integer? source font selected by the print; absent for ordinary prints
 ---@field pageIndex integer
 ---@field pageCount integer
 ---@field revealedGlyphs integer

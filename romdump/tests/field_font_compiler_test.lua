@@ -20,26 +20,31 @@ local fixture = FieldFontSourceFixture.build
 local buildFontMember = FieldFontSourceFixture.buildFontMember
 local glyph64 = FieldFontSourceFixture.glyph64
 
-function T.compiles_font_zero_one_and_four_as_one_deterministic_class()
+function T.compiles_font_zero_one_three_and_four_as_one_deterministic_class()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldFontCompiler.compile(romFs, sha1, hashLua)) --[[@as table]]
-  Assert.deepEqual(FieldFontCache.REQUIRED_FONT_IDS, { 0, 1, 4 })
+  Assert.deepEqual(FieldFontCache.REQUIRED_FONT_IDS, { 0, 1, 3, 4 })
   Assert.notNil(bundle.fonts, "the compiler must return the complete field-font class")
   Assert.equal(bundle.fonts[0].font.fontId, 0)
   Assert.equal(bundle.fonts[1].font.fontId, 1)
+  Assert.equal(bundle.fonts[3].font.fontId, 3)
   Assert.equal(bundle.fonts[4].font.fontId, 4)
   Assert.equal(bundle.fonts[0].font.atlasPath, FieldFontCache.atlasPath(0))
   Assert.equal(bundle.fonts[1].font.atlasPath, FieldFontCache.atlasPath(1))
+  Assert.equal(bundle.fonts[3].font.atlasPath, FieldFontCache.atlasPath(3))
   Assert.equal(bundle.fonts[4].font.atlasPath, FieldFontCache.atlasPath(4))
   Assert.equal(bundle.fonts[0].font.focusIndicators.imagePath, FieldFontCache.focusIndicatorsPath(0))
   Assert.equal(bundle.fonts[1].font.focusIndicators.imagePath, FieldFontCache.focusIndicatorsPath(1))
+  Assert.equal(bundle.fonts[3].font.focusIndicators.imagePath, FieldFontCache.focusIndicatorsPath(3))
   Assert.equal(bundle.fonts[4].font.focusIndicators.imagePath, FieldFontCache.focusIndicatorsPath(4))
   Assert.equal(bundle.dependencies.glyphMembers[1].memberId, 0)
   Assert.equal(bundle.dependencies.glyphMembers[2].memberId, 1)
   Assert.equal(bundle.dependencies.glyphMembers[2].sha1, "font1-member-sha")
-  Assert.equal(bundle.dependencies.glyphMembers[3].memberId, 4)
-  Assert.equal(bundle.dependencies.glyphMembers[3].sha1, "font4-member-sha")
-  Assert.equal(bundle.marker, "field-font-cache-v6:rom-sha:dependency-sha")
+  Assert.equal(bundle.dependencies.glyphMembers[3].memberId, 3)
+  Assert.equal(bundle.dependencies.glyphMembers[3].sha1, "font3-member-sha")
+  Assert.equal(bundle.dependencies.glyphMembers[4].memberId, 4)
+  Assert.equal(bundle.dependencies.glyphMembers[4].sha1, "font4-member-sha")
+  Assert.equal(bundle.marker, "field-font-cache-v7:rom-sha:dependency-sha")
 end
 
 function T.changing_font_four_source_bytes_changes_the_class_marker()
@@ -79,7 +84,7 @@ function T.compiles_font_def_and_atlas()
   Assert.equal(bundle.dependencies.paletteMemberSha1, "palette-member-sha")
   Assert.equal(bundle.dependencies.glyphMembers[1].memberId, 0)
   Assert.equal(bundle.dependencies.paletteMemberId, 7)
-  Assert.equal(bundle.marker, "field-font-cache-v6:rom-sha:dependency-sha")
+  Assert.equal(bundle.marker, "field-font-cache-v7:rom-sha:dependency-sha")
 
   -- The 8x8 sub-tile is repeated for all four quadrants: each row is
   -- (right=0xAA shadow, left=0x55 fg), so every quadrant's left half is
@@ -405,7 +410,7 @@ end
 function T.v4_definition_names_the_mask_atlas_and_the_bundle_carries_its_image()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldFontCompiler.compile(romFs, sha1, hashLua)) --[[@as table]]
-  Assert.equal(bundle.fonts[0].font.schema, "g4-field-font-v5")
+  Assert.equal(bundle.fonts[0].font.schema, "g4-field-font-v6")
   Assert.equal(bundle.fonts[0].font.maskAtlasPath, FieldFontCache.maskAtlasPath(0))
   local mask = bundle.fonts[0].maskAtlas
   Assert.isTrue(type(mask) == "table", "the mask atlas leaves the source phase as an image record")

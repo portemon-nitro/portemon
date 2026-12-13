@@ -871,6 +871,16 @@ function FieldServiceHandlers.launchSafariAreaCustomizer()
   return { op = "safari_area_customizer" }
 end
 
+-- ScrCmd_OpenAlphHiddenRoom (src/field/scrcmd_pokemon_misc.c): the blocking
+-- hidden-room inscription display; its one operand byte is the authored
+-- clue ID, carried as a numeric immediate (never a variable reference).
+function FieldServiceHandlers.openAlphHiddenRoom(ins)
+  return {
+    op = "alph_inscription",
+    clueId = Operands.operandValue(ins.operands[1]),
+  }
+end
+
 -- ScrCmd_StartSafariDecoration: the blocking arrangement application;
 -- its result pointer receives the placed object identity, or the
 -- absent identity on cancel.

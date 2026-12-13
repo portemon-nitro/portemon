@@ -799,6 +799,7 @@ function InteractiveCacheBuild:_payload(kind, key)
     payload.x = descriptor.x
     payload.z = descriptor.z
     payload.mapHeaderId = descriptor.mapHeaderId
+    payload.headerless = descriptor.headerless
     payload.altitude = descriptor.altitude
     payload.landDataMemberId = descriptor.landDataMemberId
     payload.areaDataMemberId = descriptor.areaDataMemberId

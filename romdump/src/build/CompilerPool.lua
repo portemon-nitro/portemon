@@ -1808,6 +1808,7 @@ function CompilerPool:_dispatch()
       x = record.payload.x,
       z = record.payload.z,
       mapHeaderId = record.payload.mapHeaderId,
+      headerless = record.payload.headerless,
       altitude = record.payload.altitude,
       landDataMemberId = record.payload.landDataMemberId,
       areaDataMemberId = record.payload.areaDataMemberId,

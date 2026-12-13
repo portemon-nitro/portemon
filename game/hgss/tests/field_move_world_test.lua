@@ -276,7 +276,7 @@ end
 
 function T.construction_fails_without_complete_ports()
   local filled = setup()
-  for _, missing in ipairs({ "actors", "events", "maps", "player", "profile", "weather", "reactions" }) do
+  for _, missing in ipairs({ "actors", "events", "maps", "player", "profile", "weather" }) do
     local incomplete = {}
     for key, value in pairs(filled.worldPorts) do
       if key ~= missing and key ~= "weatherChanged" and key ~= "reactionsFired" then
@@ -706,12 +706,19 @@ function T.apply_flash_uses_weather_and_sets_the_flag()
   filled.manager:dispose()
 end
 
-function T.apply_flash_in_the_chamber_dispatches_the_reaction()
+-- The chamber spot reaches its source reaction script through field
+-- admission, never through generic Flash application: applying a chamber
+-- plan here is an invariant violation rejected before any write, so no
+-- reaction dispatch, weather change, or illumination flag can stand in
+-- for the room-open flag.
+function T.apply_flash_in_the_chamber_is_rejected_before_any_write()
   local filled = setup()
-  filled.world:applyFlash({ kind = "flash", mapId = 61, alphChamber = true })
-  Assert.deepEqual(filled.worldPorts.reactionsFired, { "alph_flash" }, "chamber dispatches its reaction")
-  Assert.equal(#filled.worldPorts.weatherChanged, 0, "chamber skips brightening")
-  Assert.isFalse(filled.eventState:isFlagSet(FLASH_FLAG), "chamber sets no illumination flag")
+  Assert.throws(function()
+    filled.world:applyFlash({ kind = "flash", mapId = 61, alphChamber = true })
+  end, "generic Flash application rejects the chamber plan")
+  Assert.deepEqual(filled.worldPorts.reactionsFired, {}, "the rejected chamber plan dispatches no reaction")
+  Assert.equal(#filled.worldPorts.weatherChanged, 0, "the rejected chamber plan brightens nothing")
+  Assert.isFalse(filled.eventState:isFlagSet(FLASH_FLAG), "the rejected chamber plan sets no illumination flag")
   filled.manager:dispose()
 end
 

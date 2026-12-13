@@ -820,6 +820,7 @@ function ScriptDialogueHost:startPrint(message, bindings, textArgs)
     metadata = {
       scriptOwned = true,
       message = message,
+      fontId = node.font,
     },
   })
 end

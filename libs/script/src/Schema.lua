@@ -845,6 +845,10 @@ Schema.OPERATIONS = {
       message = { type = "message", required = true },
       waitForPrint = { type = "boolean", default = true },
       instant = { type = "boolean", default = false },
+      -- Source font ID for the print (1 is the ordinary field font; the
+      -- MsgFont3 command selects the Unown glyph font, 3). Absent is the
+      -- ordinary font.
+      font = { type = "integer" },
       bindings = { type = "bindings", default = {} },
     },
   },
@@ -1379,6 +1383,14 @@ Schema.OPERATIONS = {
   -- edited set and the sticky modified flag publish through the zone
   -- owner and the event flags at normal close.
   safari_area_customizer = { fields = {} },
+  -- The hidden-room inscription display: it blocks the foreground on the
+  -- field-overlay clue window and returns no scalar; the resumed source
+  -- script owns every progression effect after the wait.
+  alph_inscription = {
+    fields = {
+      clueId = { type = "integer", required = true },
+    },
+  },
   -- The native object arrangement application: it blocks the
   -- foreground script and writes the placed object identity (or the
   -- absent identity on cancel) to its result variable.
@@ -3632,7 +3644,7 @@ Schema.CONSTRUCTORS = {
       {
         signature = "S.caughtUnownCount(spec)",
         canonical = "op=caught_unown_count",
-        notes = "spec={result}; counts caught alphabet letters only.",
+        notes = "spec={result}; counts every caught Unown form, including the punctuation forms.",
       },
       {
         signature = "S.caughtAllUnownLetters(spec)",

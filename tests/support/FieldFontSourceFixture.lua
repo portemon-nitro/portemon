@@ -158,6 +158,7 @@ function FieldFontSourceFixture.build(opts)
   local tile = string.char(0xBB, 0x55) .. string.rep(string.char(0xAA, 0x55), 7)
   local glyphMember = buildFontMember(1, glyph64(tile), { 6 })
   local font1Member = buildFontMember(1, glyph64(string.rep(string.char(0x55), 16)), { 8 })
+  local font3Member = buildFontMember(1, glyph64(string.rep(string.char(0xAA), 16)), { 9 })
   local font4Member = buildFontMember(1, glyph64(tile), { 7 })
   -- Font palette slots mirroring the ROM font palette
   -- (fgColor=1, shadowColor=2, bgColor=0xF): slot 0 = unused
@@ -207,6 +208,9 @@ function FieldFontSourceFixture.build(opts)
           if memberId == 1 then
             return font1Member
           end
+          if memberId == 3 then
+            return opts.font3Member or font3Member
+          end
           if memberId == 4 then
             return opts.font4Member or font4Member
           end
@@ -233,6 +237,9 @@ function FieldFontSourceFixture.build(opts)
     end
     if bytes == font1Member then
       return "font1-member-sha"
+    end
+    if bytes == font3Member then
+      return "font3-member-sha"
     end
     if bytes == font4Member then
       return "font4-member-sha"

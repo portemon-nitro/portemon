@@ -91,6 +91,7 @@ local BLOCKING_OPS = {
   easy_chat_edit = true,
   easy_chat_greeting = true,
   safari_area_customizer = true,
+  alph_inscription = true,
   safari_decoration = true,
   frontier_intro_message = true,
   trainer_house_intro_message = true,

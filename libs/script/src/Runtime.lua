@@ -4740,6 +4740,13 @@ do
     requireService(run, "safariAreaCustomizerScriptHost")
     return blockOnTask(run, "safari_area_customizer", { node = node })
   end
+  -- The inscription display blocks on its field-overlay task; the task
+  -- owns the clue wait and never a scalar result.
+  function HANDLERS.alph_inscription(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "alphInscriptionHost")
+    return blockOnTask(run, "alph_inscription", { node = node })
+  end
   -- The arrangement launch blocks on its script-owned task; the task
   -- publishes the placement (or nothing on cancel) and the scheduler
   -- writes the object identity to the result variable.

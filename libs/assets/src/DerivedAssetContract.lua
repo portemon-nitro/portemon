@@ -467,14 +467,16 @@ DerivedAssetContract.messages = {
 -- each carrying its palette slot and rect, instead of separate slot keys.
 -- v5/v4: focus indicators use four white alpha masks per frame, keyed by
 -- source palette slots, instead of a precolored single image.
+-- v7: the font class also requires FontID 3 (the Unown glyph font) in the
+-- same atomic publication;
 -- v4: the font class requires font IDs 0, 1, and 4 in one atomic publication;
 -- v3: the font class gains a required semantic glyph mask atlas (categorical
 -- foreground/shadow/background classes, distinct from the composited RGB
 -- atlas) so palette-driven presentation can recolor glyphs against an
 -- arbitrary runtime palette instead of the font's own baked color bands.
 DerivedAssetContract.font = {
-  cacheFormat = "field-font-cache-v6",
-  schema = "g4-field-font-v5",
+  cacheFormat = "field-font-cache-v7",
+  schema = "g4-field-font-v6",
 }
 
 DerivedAssetContract.scripts = {
@@ -968,6 +970,15 @@ DerivedAssetContract.easyChat = {
   cacheFormat = "hgss-easy-chat-v1",
   catalogSchema = "hgss-easy-chat-catalog-v1",
   schema = "hgss-easy-chat-ui-v3",
+}
+
+-- The Ruins of Alph inscription family carries the legend screen closure
+-- the hidden-room clue overlay draws over the live field: the demo-legend
+-- screen image and palette, the bank-198 clue messages, and the native
+-- window geometry.
+DerivedAssetContract.alphInscription = {
+  cacheFormat = "alph-inscription-cache-v1",
+  schema = "g4-alph-inscription-v1",
 }
 
 -- The Safari area customizer family carries the overlay-108 BG screens

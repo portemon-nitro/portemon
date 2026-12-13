@@ -2050,6 +2050,10 @@ function FieldState:resize(width, height)
   if voltorbFlipHost ~= nil then
     voltorbFlipHost:cancelPointerCapture()
   end
+  local alphInscriptionHost = self.runtime.alphInscriptionHost
+  if alphInscriptionHost ~= nil then
+    alphInscriptionHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3351,6 +3355,20 @@ function FieldState:draw()
   local safariDecorationHost = self.runtime.safariDecorationScriptHost
   if safariDecorationHost ~= nil and safariDecorationHost:isActive() then
     resources:drawSafariDecoration(assert(safariDecorationHost:status(), "active decoration host publishes its status"))
+  end
+  -- The inscription overlay draws over the live field at the same array
+  -- of script-owned surfaces: pending preparation draws nothing (the
+  -- field stays visible and locked underneath), and the committed
+  -- legend screen and clue window paint inside the native field pane.
+  local alphInscriptionHost = self.runtime.alphInscriptionHost
+  if alphInscriptionHost ~= nil and alphInscriptionHost:isActive() then
+    resources:drawAlphInscription(
+      assert(alphInscriptionHost:status(), "active inscription host publishes its status"),
+      assert(
+        self.runtime:fieldUiPlacement(self.runtime.viewport.referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+        "the inscription overlay needs its resolved field placement"
+      )
+    )
   end
   self:_drawEntryCoverIfNeeded(width, height)
   -- The hideout alarm's own red overlay paints over the world under every

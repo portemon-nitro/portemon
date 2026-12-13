@@ -21,6 +21,7 @@ local SafariAreaCustomizerPresentationResources =
   require("game.hgss.src.safari.SafariAreaCustomizerPresentationResources")
 local SafariDecorationPresentationResources = require("game.hgss.src.safari.SafariDecorationPresentationResources")
 local VoltorbFlipPresentationResources = require("game.hgss.src.voltorbflip.VoltorbFlipPresentationResources")
+local AlphInscriptionPresentationResources = require("game.hgss.src.alph.AlphInscriptionPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -176,6 +177,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field safariAreaCustomizerResources SafariAreaCustomizerPresentationResources? the one lazily owned field customizer preparation leaf
 ---@field safariDecorationResources SafariDecorationPresentationResources? the one lazily owned field decoration preparation leaf
 ---@field voltorbFlipResources VoltorbFlipPresentationResources? the one lazily owned field card game preparation leaf
+---@field _alphInscriptionBinding integer? installed inscription preparation binding identity
+---@field alphInscriptionResources AlphInscriptionPresentationResources? the one lazily owned field inscription preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -193,6 +196,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field followingMonTransitionRenderer FollowingMonTransitionRenderer? transient follower-transition presentation (nil without the generated definition)
 ---@field pokemonCenterHealRenderer PokemonCenterHealRenderer? transient healing-ball presentation
 ---@field textRenderer FieldTextRenderer?
+---@field inscriptionTextRenderer FieldTextRenderer? lazily owned Unown-font (font 3) renderer for font-selected prints and the chamber inscription
 ---@field phoneNameTextRenderer FieldTextRenderer? the borrowed phone-list name renderer (the battle menu renderer at source font 4)
 ---@field fieldEntryManifest FieldEntryAssetCache.Manifest? the compiled map-name banner source for the skin lease
 ---@field bannerRenderer FieldMapNameRenderer? the borrowed map-name banner renderer
@@ -711,6 +715,9 @@ function FieldPresentationResources.new(runtime)
       cacheFs = runtime.cacheFs,
       manifest = runtime.uiManifest,
       text = textRenderer,
+      fontFor = function(fontId)
+        return self:fontRenderer(fontId)
+      end,
       windowRenderer = self.windowRenderer,
       imagePool = sharedImages,
     })
@@ -840,6 +847,15 @@ function FieldPresentationResources.new(runtime)
     )
     self._voltorbFlipBinding = bindVoltorbFlipPreparation(runtime, function()
       return self:voltorbFlip():acquire()
+    end)
+    -- The inscription acquisition binding stays late-bound the same way:
+    -- installing it acquires no images and loads no graphics.
+    local bindAlphInscriptionPreparation = assert(
+      runtime.bindAlphInscriptionPreparation,
+      "presented inscription preparation requires the runtime preparation binding"
+    )
+    self._alphInscriptionBinding = bindAlphInscriptionPreparation(runtime, function()
+      return self:alphInscription():acquire()
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3247,6 +3263,7 @@ function FieldPresentationResources:dispose()
   local safariAreaCustomizerBinding = self._safariAreaCustomizerBinding
   local safariDecorationBinding = self._safariDecorationBinding
   local voltorbFlipBinding = self._voltorbFlipBinding
+  local alphInscriptionBinding = self._alphInscriptionBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3257,6 +3274,7 @@ function FieldPresentationResources:dispose()
   self._safariAreaCustomizerBinding = nil
   self._safariDecorationBinding = nil
   self._voltorbFlipBinding = nil
+  self._alphInscriptionBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3309,6 +3327,13 @@ function FieldPresentationResources:dispose()
     )
     unbindVoltorbFlip(presentationRuntime, voltorbFlipBinding)
   end
+  if alphInscriptionBinding ~= nil and presentationRuntime ~= nil then
+    local unbindAlphInscription = assert(
+      presentationRuntime.unbindAlphInscriptionPreparation,
+      "the installed inscription binding requires its runtime unbinding"
+    )
+    unbindAlphInscription(presentationRuntime, alphInscriptionBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3340,6 +3365,10 @@ function FieldPresentationResources:dispose()
   if self.voltorbFlipResources then
     self.voltorbFlipResources:release()
     self.voltorbFlipResources = nil
+  end
+  if self.alphInscriptionResources then
+    self.alphInscriptionResources:release()
+    self.alphInscriptionResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3409,6 +3438,10 @@ function FieldPresentationResources:dispose()
   if self.pcMessageTextRenderer then
     self.pcMessageTextRenderer:release()
     self.pcMessageTextRenderer = nil
+  end
+  if self.inscriptionTextRenderer then
+    self.inscriptionTextRenderer:release()
+    self.inscriptionTextRenderer = nil
   end
   if self.textRenderer then
     self.textRenderer:release()
@@ -3620,6 +3653,33 @@ function FieldPresentationResources:easyChat()
   return created
 end
 
+-- The pooled text renderer for a source font-selected dialogue print.
+-- Font 3 (the Unown glyph font) is owned lazily for the presentation
+-- lifetime; the ordinary field font answers font 0/absent, and any other
+-- font has no composed renderer and fails loudly at selection.
+---@param fontId integer source font ID
+---@return FieldTextRenderer
+function FieldPresentationResources:fontRenderer(fontId)
+  if fontId == 0 then
+    return assert(self.textRenderer, "font-selected prints borrow the pooled font-0 renderer")
+  end
+  if fontId == 3 then
+    local owned = self.inscriptionTextRenderer
+    if owned ~= nil then
+      return owned
+    end
+    local runtime = assert(self._presentationRuntime, "font-3 preparation borrows the presented runtime")
+    local created = FieldTextRenderer.new({
+      cacheFs = runtime.cacheFs,
+      imagePool = assert(self._imagePool, "font-3 preparation borrows the shared image owner"),
+      fontId = 3,
+    })
+    self.inscriptionTextRenderer = created
+    return created
+  end
+  error("no composed text renderer for source font " .. tostring(fontId), 0)
+end
+
 function FieldPresentationResources:safariAreaCustomizer()
   local owned = self.safariAreaCustomizerResources
   if owned ~= nil then
@@ -3691,6 +3751,28 @@ function FieldPresentationResources:voltorbFlip()
     window = assert(self.windowRenderer, "card game preparation borrows the window renderer"),
   })
   self.voltorbFlipResources = created
+  return created
+end
+
+-- The lazily owned inscription preparation leaf: one per-open lease
+-- over the generated inscription family, constructed against the
+-- presented runtime's cache, the shared image owner, and the pooled
+-- Font3 renderer.
+---@return AlphInscriptionPresentationResources
+function FieldPresentationResources:alphInscription()
+  local owned = self.alphInscriptionResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "inscription preparation borrows the presented runtime")
+  local created = AlphInscriptionPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "inscription preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    text3 = self:fontRenderer(3),
+  })
+  self.alphInscriptionResources = created
   return created
 end
 
@@ -3883,6 +3965,31 @@ function FieldPresentationResources:drawVoltorbFlip(status)
     graphics = hostGraphics,
     images = assets.images,
   }, status, plan)
+end
+
+-- Draws the inscription overlay inside the native field pane placement:
+-- pending preparation draws nothing (the live field stays visible and
+-- locked underneath), a failed preparation surfaces its cause, and the
+-- committed bundle paints the legend screen and clue window over the
+-- field pixels already presented in this frame.
+---@param status table<string, unknown> committed inscription screen status
+---@param placement table<string, unknown> resolved native field placement
+function FieldPresentationResources:drawAlphInscription(status, placement)
+  assert(type(status) == "table", "the inscription application presents its status")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "inscription drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("alph inscription preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    return
+  end
+  local renderer = assert(assets.renderer, "the committed inscription bundle carries its renderer")
+  local clueId = assert(status.clueId, "the inscription status carries its clue")
+  LogicalSurface.draw(hostGraphics, placement, function()
+    renderer:draw(hostGraphics, clueId)
+  end)
 end
 
 -- Adapts the shared field text owners to the Options source token

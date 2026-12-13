@@ -89,7 +89,6 @@ local DIRECTION_RAW = { north = 0, south = 1, west = 2, east = 3 }
 ---@field private _player table<string, unknown>
 ---@field private _profile table<string, unknown>
 ---@field private _weather table<string, unknown>
----@field private _reactions table<string, unknown>
 ---@field private _warps table<string, unknown>? borrowed maps service for return warps
 ---@field private _spawns table<string, unknown>? cited landing destinations for teleport returns
 ---@field private _party table<string, unknown>? borrowed party move lookup for unannounced field moves
@@ -149,7 +148,6 @@ function FieldMoveWorld.new(ports)
     }),
     _profile = requirePort(ports, "profile", {}),
     _weather = requirePort(ports, "weather", { "change" }),
-    _reactions = requirePort(ports, "reactions", { "dispatch" }),
     -- The return-warp service is optional at construction so existing
     -- environmental/traversal owners keep their exact port set; return
     -- execution asserts it before starting anything. The teleport
@@ -1099,10 +1097,14 @@ end
 ---@param plan table<string, unknown>
 function FieldMoveWorld:applyFlash(plan)
   assert(type(plan) == "table", "flash requires a plan")
-  if plan.alphChamber then
-    self._reactions:dispatch("alph_flash")
-    return
-  end
+  -- A chamber plan is admitted to its source reaction script by field
+  -- admission before generic Flash ever applies; reaching this owner with
+  -- one is an invariant violation, rejected before any write so no
+  -- illumination flag can stand in for the room-open flag.
+  assert(
+    not plan.alphChamber,
+    "generic Flash application rejects the chamber plan; admission routes the reaction script"
+  )
   self._events:setFlag(FLASH_FLAG_ID)
   self._weather:change(FLASH_LIT_WEATHER_ID)
 end

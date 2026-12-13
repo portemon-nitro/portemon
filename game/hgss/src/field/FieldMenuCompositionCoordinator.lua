@@ -688,14 +688,6 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function changeLiveWeather(_, weatherId)
     runtime:_setLiveWeather(assert(runtime.runtimeMap, "flash needs the active map"), weatherId)
   end
-  local function dispatchFlashReaction(_, kind)
-    assert(kind == "alph_flash", "unknown field reaction " .. tostring(kind))
-    -- Chamber illumination state for the compiled map content:
-    -- the flash flag is the only illumination owner available.
-    assert(runtime.eventState, "field reactions require the event state"):setFlag(
-      FieldScriptSymbols.flagsByName.FLAG_SYS_FLASH
-    )
-  end
   local function readCurrentMap()
     local map = assert(runtime.runtimeMap, "field context needs the active map")
     return { symbol = map.mapSymbol, id = map.mapId, fieldUse = map.fieldData.fieldUse }
@@ -721,9 +713,6 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     ),
     weather = {
       change = changeLiveWeather,
-    },
-    reactions = {
-      dispatch = dispatchFlashReaction,
     },
     warps = warps,
     -- The swap replaces the camera, so warp zooms read the live one.

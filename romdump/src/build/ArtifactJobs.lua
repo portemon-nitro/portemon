@@ -1289,6 +1289,7 @@ local function executeFieldCell(artifact, context, payload, producer)
     x = assert(payload.x, "field-cell jobs require x"),
     z = assert(payload.z, "field-cell jobs require z"),
     mapHeaderId = assert(payload.mapHeaderId, "field-cell jobs require mapHeaderId"),
+    headerless = payload.headerless,
     altitude = assert(payload.altitude, "field-cell jobs require altitude"),
     landDataMemberId = assert(payload.landDataMemberId, "field-cell jobs require landDataMemberId"),
     areaDataMemberId = assert(payload.areaDataMemberId, "field-cell jobs require areaDataMemberId"),
@@ -1727,6 +1728,35 @@ local function executeSafariAreaCustomizer(artifact, context)
     error(bundleErr, 0)
   end
   return SafariAreaCustomizerCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validateAlphInscription(check)
+  local AlphInscriptionCache = require("libs.assets.src.AlphInscriptionCache")
+  return AlphInscriptionCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesAlphInscription(key)
+  assert(key == "global", "alph-inscription family only has the global job")
+  return sortedJobs({
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+  }), true
+end
+
+local function executeAlphInscription(artifact, context)
+  local AlphInscriptionCompiler = require("romdump.src.digest.ui.AlphInscriptionCompiler")
+  local AlphInscriptionCacheWriter = require("romdump.src.digest.ui.AlphInscriptionCacheWriter")
+  local romFs = assert(context.romFs, "alph-inscription jobs require a source reader")
+  local versionId = assert(context.versionId, "alph-inscription jobs require a version")
+  local bundle, bundleErr = AlphInscriptionCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return AlphInscriptionCacheWriter.stage(artifact, bundle)
 end
 
 ---@param check ArtifactJobs.ReadinessCheck
@@ -2497,6 +2527,14 @@ DESCRIPTORS = {
     execute = executeVoltorbFlip,
     validate = validateVoltorbFlip,
   },
+  -- The Alph inscription presentation scope: the bounded legend-screen
+  -- clue closure behind the shared field UI/font families.
+  ["alph-inscription"] = {
+    size = "normal",
+    dependencies = dependenciesAlphInscription,
+    execute = executeAlphInscription,
+    validate = validateAlphInscription,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2776,6 +2814,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "safari-object-models",
   "safari-decoration",
   "voltorb-flip",
+  "alph-inscription",
   "mart",
   "summary",
   "spawns",
