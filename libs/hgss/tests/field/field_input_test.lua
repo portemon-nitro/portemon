@@ -947,4 +947,236 @@ function T.returned_samples_are_copies()
   Assert.deepEqual(lastSample(input), expected, "mutating a sample never leaks back")
 end
 
+-- An opted-in profile carries every direction that went fresh inside one
+-- sampled tick on the single navigate event, whatever order the physical
+-- sources arrived in. The primary direction stays the latest fresh edge,
+-- and a direction tapped and released before the snapshot still counts.
+local CHORD_PROFILE = { allDirections = true, heldDirections = true, repeatDelay = 8, repeatInterval = 4 }
+local CHORD_SOURCES = {
+  up = { "north", "key:w" },
+  down = { "south", "key:s" },
+  left = { "west", "key:a" },
+  right = { "east", "key:d" },
+}
+
+---@param events table[]
+---@return table[]
+local function navigateEvents(events)
+  local navigates = {}
+  for _, event in ipairs(events) do
+    if event.type == "navigate" then
+      navigates[#navigates + 1] = event
+    end
+  end
+  return navigates
+end
+
+---@param input FieldInput
+---@param direction string
+local function pressUiDirection(input, direction)
+  local mapping = CHORD_SOURCES[direction]
+  assert(mapping ~= nil, "chord helper direction is known")
+  input:pressDirection(mapping[1], mapping[2])
+end
+
+function T.simultaneous_fresh_directions_survive_regardless_of_press_order()
+  local pairs = {
+    { "up", "down" },
+    { "up", "left" },
+    { "up", "right" },
+    { "down", "left" },
+    { "down", "right" },
+    { "left", "right" },
+  }
+  for _, pair in ipairs(pairs) do
+    for _, order in ipairs({ pair, { pair[2], pair[1] } }) do
+      local input = FieldInput.new()
+      input:beginUi(0)
+      pressUiDirection(input, order[1])
+      pressUiDirection(input, order[2])
+      Assert.deepEqual(
+        navigateEvents(input:uiSnapshot(0, CHORD_PROFILE)),
+        { { type = "navigate", direction = order[2], directions = { [order[1]] = true, [order[2]] = true } } },
+        "both fresh directions survive in press order " .. order[1] .. " then " .. order[2]
+      )
+      Assert.deepEqual(
+        navigateEvents(input:uiSnapshot(1, CHORD_PROFILE)),
+        {},
+        "the fresh chord never replays on the next tick"
+      )
+    end
+  end
+
+  -- A short tap released before the snapshot is still a fresh candidate,
+  -- and extra physical sources for a held direction add no new candidate.
+  local tap = FieldInput.new()
+  tap:beginUi(0)
+  pressUiDirection(tap, "up")
+  tap:releaseDirection("key:w")
+  pressUiDirection(tap, "down")
+  Assert.deepEqual(
+    navigateEvents(tap:uiSnapshot(0, CHORD_PROFILE)),
+    { { type = "navigate", direction = "down", directions = { up = true, down = true } } },
+    "a tap released before the snapshot still survives as a fresh candidate"
+  )
+  tap:pressDirection("south", "gamepad:7:dpdown")
+  Assert.deepEqual(
+    navigateEvents(tap:uiSnapshot(1, CHORD_PROFILE)),
+    {},
+    "a second source for an already held direction is not a fresh candidate"
+  )
+end
+
+function T.simultaneous_directions_repeat_from_the_held_set()
+  local input = FieldInput.new()
+  input:beginUi(0)
+  pressUiDirection(input, "up")
+  pressUiDirection(input, "right")
+  Assert.deepEqual(
+    navigateEvents(input:uiSnapshot(0, CHORD_PROFILE)),
+    { { type = "navigate", direction = "right", directions = { up = true, right = true } } },
+    "the fresh chord carries both candidates"
+  )
+  input:pressDirection("north", "gamepad:7:dpup")
+  for tick = 1, 7 do
+    Assert.deepEqual(
+      navigateEvents(input:uiSnapshot(tick, CHORD_PROFILE)),
+      {},
+      "no repeat before the delay at tick " .. tick
+    )
+  end
+  Assert.deepEqual(
+    navigateEvents(input:uiSnapshot(8, CHORD_PROFILE)),
+    { { type = "navigate", direction = "right", ["repeat"] = true, directions = { up = true, right = true } } },
+    "the due repeat carries every held direction once"
+  )
+  input:releaseDirection("key:d")
+  for tick = 9, 11 do
+    Assert.deepEqual(navigateEvents(input:uiSnapshot(tick, CHORD_PROFILE)), {}, "no repeat between intervals")
+  end
+  Assert.deepEqual(
+    navigateEvents(input:uiSnapshot(12, CHORD_PROFILE)),
+    { { type = "navigate", direction = "up", ["repeat"] = true, directions = { up = true } } },
+    "a released direction leaves the repeat set"
+  )
+
+  -- A fresh press landing on a repeat-due tick is a fresh event carrying
+  -- only its own candidate, never a repeat of the older hold.
+  local fresh = FieldInput.new()
+  fresh:beginUi(0)
+  pressUiDirection(fresh, "up")
+  navigateEvents(fresh:uiSnapshot(0, CHORD_PROFILE))
+  pressUiDirection(fresh, "down")
+  Assert.deepEqual(
+    navigateEvents(fresh:uiSnapshot(8, CHORD_PROFILE)),
+    { { type = "navigate", direction = "down", directions = { down = true } } },
+    "a fresh press on the repeat-due tick stays a fresh candidate"
+  )
+end
+
+function T.simultaneous_direction_candidates_clear_at_modal_boundaries()
+  local opened = FieldInput.new()
+  pressUiDirection(opened, "up")
+  pressUiDirection(opened, "down")
+  opened:beginUi(0)
+  Assert.deepEqual(
+    navigateEvents(opened:uiSnapshot(0, CHORD_PROFILE)),
+    {},
+    "beginning a modal lifetime flushes queued fresh candidates"
+  )
+
+  local suspended = FieldInput.new()
+  suspended:beginUi(0)
+  suspended:clearUi()
+  pressUiDirection(suspended, "left")
+  pressUiDirection(suspended, "right")
+  Assert.deepEqual(
+    navigateEvents(suspended:uiSnapshot(1, CHORD_PROFILE)),
+    {},
+    "a suspended snapshot discards hidden fresh candidates"
+  )
+  suspended:beginUi(2)
+  Assert.deepEqual(
+    navigateEvents(suspended:uiSnapshot(2, CHORD_PROFILE)),
+    {},
+    "discarded candidates never replay into the next lifetime"
+  )
+
+  local cleared = FieldInput.new()
+  cleared:beginUi(0)
+  pressUiDirection(cleared, "up")
+  navigateEvents(cleared:uiSnapshot(0, CHORD_PROFILE))
+  pressUiDirection(cleared, "down")
+  cleared:clearAll()
+  Assert.deepEqual(
+    navigateEvents(cleared:uiSnapshot(1, CHORD_PROFILE)),
+    {},
+    "focus clearing drops a queued fresh candidate"
+  )
+  pressUiDirection(cleared, "down")
+  Assert.deepEqual(
+    navigateEvents(cleared:uiSnapshot(2, CHORD_PROFILE)),
+    { { type = "navigate", direction = "down", directions = { down = true } } },
+    "a fresh press after the clear is a new candidate"
+  )
+end
+
+function T.direction_candidate_sets_are_opt_in_detached_and_validated()
+  local legacy = FieldInput.new()
+  legacy:beginUi(0)
+  pressUiDirection(legacy, "up")
+  pressUiDirection(legacy, "down")
+  Assert.deepEqual(
+    legacy:uiSnapshot(0),
+    { { type = "navigate", direction = "down" } },
+    "the default profile keeps the exact legacy navigate event"
+  )
+
+  local heldOnly = FieldInput.new()
+  heldOnly:beginUi(0)
+  pressUiDirection(heldOnly, "up")
+  pressUiDirection(heldOnly, "down")
+  local heldProfile = { heldDirections = true, repeatDelay = 8, repeatInterval = 4 }
+  Assert.deepEqual(
+    navigateEvents(heldOnly:uiSnapshot(0, heldProfile)),
+    { { type = "navigate", direction = "down" } },
+    "a held-directions profile without the opt-in carries no candidate set"
+  )
+  Assert.deepEqual(
+    navigateEvents(heldOnly:uiSnapshot(8, heldProfile)),
+    { { type = "navigate", direction = "down", ["repeat"] = true } },
+    "the held-only repeat also carries no candidate set"
+  )
+
+  local detached = FieldInput.new()
+  detached:beginUi(0)
+  pressUiDirection(detached, "up")
+  pressUiDirection(detached, "down")
+  local first = navigateEvents(detached:uiSnapshot(0, CHORD_PROFILE))[1]
+  Assert.notNil(first, "the opted-in fresh chord emits a navigate event")
+  assert(first ~= nil, "navigate event asserted above")
+  local firstDirections = first.directions
+  Assert.notNil(firstDirections, "the opted-in fresh chord carries its candidate set")
+  assert(firstDirections ~= nil, "candidate set asserted above")
+  firstDirections.up = nil
+  firstDirections.left = true
+  Assert.deepEqual(
+    navigateEvents(detached:uiSnapshot(8, CHORD_PROFILE)),
+    { { type = "navigate", direction = "down", ["repeat"] = true, directions = { up = true, down = true } } },
+    "mutating a delivered candidate set never leaks into later events"
+  )
+  detached:releaseDirection("key:w")
+  detached:releaseDirection("key:s")
+  pressUiDirection(detached, "right")
+  Assert.deepEqual(
+    navigateEvents(detached:uiSnapshot(9, CHORD_PROFILE)),
+    { { type = "navigate", direction = "right", directions = { right = true } } },
+    "mutating a delivered candidate set never leaks into the next fresh chord"
+  )
+
+  Assert.throws(function()
+    detached:uiSnapshot(10, { allDirections = "yes" })
+  end, "the candidate opt-in must be a boolean when present")
+end
+
 return { tests = T }

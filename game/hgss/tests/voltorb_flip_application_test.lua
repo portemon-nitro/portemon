@@ -1388,6 +1388,62 @@ local function navigatePress(harness, direction)
   send(harness, { { type = "navigate", direction = direction } })
 end
 
+-- Sends one sampled tick built by a real field input: UI directions are
+-- pressed in the given callback order (with any fresh buttons), snapped
+-- through the screen's own input profile, and delivered that same tick.
+local CHORD_FIELD_DIRECTIONS = {
+  up = { "north", "key:w" },
+  down = { "south", "key:s" },
+  left = { "west", "key:a" },
+  right = { "east", "key:d" },
+}
+
+---@param harness table
+---@param snapshot table[]
+local function deliverSnapshot(harness, snapshot)
+  harness.tick = harness.tick + 1
+  harness.screen:updateFixed(snapshot)
+end
+
+---@param harness table
+---@param directions string[] UI directions in physical press order
+---@param extras table<string, boolean>? fresh confirm, cancel, and X presses in the same tick
+---@return table input the field input that sampled the chord, still holding its sources
+local function sendDirectionChord(harness, directions, extras)
+  local FieldInput = require("libs.hgss.src.field.FieldInput")
+  local input = FieldInput.new()
+  input:beginUi(harness.tick)
+  for _, direction in ipairs(directions) do
+    local mapping = CHORD_FIELD_DIRECTIONS[direction]
+    Assert.notNil(mapping, "chord directions are known")
+    assert(mapping ~= nil, "chord direction asserted above")
+    input:pressDirection(mapping[1], mapping[2])
+  end
+  if extras ~= nil and extras.confirm == true then
+    input:pressAction("key:z")
+  end
+  if extras ~= nil and extras.cancel == true then
+    input:pressCancel("key:backspace")
+  end
+  if extras ~= nil and extras.x == true then
+    input:pressUiButton("x", "key:x")
+  end
+  local snapshot = input:uiSnapshot(harness.tick, harness.screen.uiInput)
+  deliverSnapshot(harness, snapshot)
+  return input
+end
+
+-- Delivers one held snapshot per tick so a chord's repeat cadence lands
+-- on the screen exactly as the host would sample it.
+---@param harness table
+---@param input table
+---@param ticks integer
+local function advanceHeldChord(harness, input, ticks)
+  for _ = 1, ticks do
+    deliverSnapshot(harness, input:uiSnapshot(harness.tick, harness.screen.uiInput))
+  end
+end
+
 ---@param harness table
 ---@return table? plan
 local function getPlan(harness)
@@ -4609,9 +4665,11 @@ end
 
 -- One real FieldInput snapshot per fixed tick: X plus confirm in a
 -- single batch opens the selector and retires the confirm; later a
--- navigate-plus-confirm snapshot moves to the selector exit and
--- activates it in the same batch.
-function T.tests.field_input_snapshot_batch_navigates_then_confirms_the_selector_exit()
+-- navigate-plus-confirm snapshot confirms the flag it started on,
+-- because in the memo selector the button route wins over direction.
+-- Navigating to the exit and confirming it on separate ticks still
+-- leaves the selector.
+function T.tests.field_input_snapshot_batch_confirms_before_memo_navigation()
   local FieldInput = require("libs.hgss.src.field.FieldInput")
   local harness = openHarness({ coins = 100 })
   attach(harness)
@@ -4639,13 +4697,279 @@ function T.tests.field_input_snapshot_batch_navigates_then_confirms_the_selector
   input:beginUi(harness.tick)
   input:pressDirection("south", "key:s")
   input:pressAction("key:z")
-  local exitSnapshot = input:uiSnapshot(harness.tick, harness.screen.uiInput)
+  local confirmSnapshot = input:uiSnapshot(harness.tick, harness.screen.uiInput)
   harness.tick = harness.tick + 1
-  harness.screen:updateFixed(exitSnapshot)
+  harness.screen:updateFixed(confirmSnapshot)
   view = harness:view()
-  Assert.isFalse(memoFocusedOf(view), "the same-batch navigate-to-exit plus confirm leaves the selector")
+  Assert.isTrue(memoFocusedOf(view), "the same-batch confirm stays in the selector")
+  Assert.equal(memoSelectorOf(view), 2, "the same-batch confirm beats the memo direction")
+  Assert.isTrue(memoFlagsOf(cardOf(view, 0)).two, "the same-batch confirm toggles the flag it started on")
+  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the same-batch confirm toggles no other flag")
+  navigatePress(harness, "down")
+  Assert.equal(memoSelectorOf(harness:view()), 4, "a separate navigate reaches the selector exit")
+  confirmPress(harness)
+  view = harness:view()
+  Assert.isFalse(memoFocusedOf(view), "confirming the exit on its own tick leaves the selector")
   Assert.isTrue(memoOpenOf(view), "leaving the selector returns to touch memo play")
-  Assert.isFalse(memoFlagsOf(cardOf(view, 0)).voltorb, "the exit activation toggles no flag")
+  Assert.isTrue(memoFlagsOf(cardOf(view, 0)).two, "the exit activation toggles no flag")
+  harness.screen:dispose()
+end
+
+-- A same-tick board chord moves the grid cursor once, to the neighbor
+-- the retail board priority names, whichever physical source lands
+-- first. The centre card's four neighbors are all distinct, so each
+-- pair proves its winner; a held chord repeats the same choice.
+function T.tests.board_direction_chords_choose_retail_priority_once()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "board chord entry")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 12, "setup centres the grid cursor")
+  local inverse = { [7] = "down", [17] = "up", [11] = "right", [13] = "left" }
+  local cases = {
+    { first = "up", second = "down", want = 7 },
+    { first = "up", second = "left", want = 7 },
+    { first = "up", second = "right", want = 7 },
+    { first = "down", second = "left", want = 17 },
+    { first = "down", second = "right", want = 17 },
+    { first = "left", second = "right", want = 11 },
+  }
+  for _, case in ipairs(cases) do
+    for _, order in ipairs({ { case.first, case.second }, { case.second, case.first } }) do
+      sendDirectionChord(harness, order)
+      Assert.equal(
+        focusOf(harness:view()),
+        case.want,
+        "board chord " .. order[1] .. " plus " .. order[2] .. " moves once to the priority neighbor"
+      )
+      navigatePress(harness, inverse[case.want])
+      Assert.equal(focusOf(harness:view()), 12, "setup recentres the grid cursor")
+    end
+  end
+  local held = sendDirectionChord(harness, { "left", "down" })
+  Assert.equal(focusOf(harness:view()), 17, "the fresh held chord picks down over left")
+  advanceHeldChord(harness, held, 7)
+  Assert.equal(focusOf(harness:view()), 17, "no repeat lands before its delay")
+  deliverSnapshot(harness, held:uiSnapshot(harness.tick, harness.screen.uiInput))
+  Assert.equal(focusOf(harness:view()), 22, "the held repeat chord picks down over left exactly once")
+  harness.screen:dispose()
+end
+
+-- The memo selector reads the same chord through its own priority:
+-- down, then left, then up, then right. The two flag's four neighbors
+-- are all distinct, and a held chord repeats the same choice.
+function T.tests.memo_direction_chords_choose_the_memo_priority_once()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "memo chord entry")
+  xPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup opens the flag selector")
+  navigatePress(harness, "down")
+  Assert.equal(memoSelectorOf(harness:view()), 2, "setup centres the selector on the two flag")
+  local function recentreSelector()
+    local current = memoSelectorOf(harness:view())
+    if current == 4 then
+      navigatePress(harness, "up")
+    elseif current == 1 then
+      navigatePress(harness, "right")
+    elseif current == 0 then
+      navigatePress(harness, "right")
+      navigatePress(harness, "right")
+    elseif current == 3 then
+      navigatePress(harness, "left")
+    end
+    Assert.equal(memoSelectorOf(harness:view()), 2, "setup recentres the selector")
+  end
+  local cases = {
+    { first = "down", second = "left", want = 4 },
+    { first = "down", second = "up", want = 4 },
+    { first = "down", second = "right", want = 4 },
+    { first = "left", second = "up", want = 1 },
+    { first = "left", second = "right", want = 1 },
+    { first = "up", second = "right", want = 0 },
+  }
+  for _, case in ipairs(cases) do
+    for _, order in ipairs({ { case.first, case.second }, { case.second, case.first } }) do
+      sendDirectionChord(harness, order)
+      Assert.equal(
+        memoSelectorOf(harness:view()),
+        case.want,
+        "memo chord " .. order[1] .. " plus " .. order[2] .. " moves once to the memo priority neighbor"
+      )
+      recentreSelector()
+    end
+  end
+  local held = sendDirectionChord(harness, { "up", "left" })
+  Assert.equal(memoSelectorOf(harness:view()), 1, "the fresh held chord picks left over up in the selector")
+  advanceHeldChord(harness, held, 7)
+  Assert.equal(memoSelectorOf(harness:view()), 1, "no selector repeat lands before its delay")
+  deliverSnapshot(harness, held:uiSnapshot(harness.tick, harness.screen.uiInput))
+  Assert.equal(memoSelectorOf(harness:view()), 0, "the held repeat chord picks left over up exactly once")
+  harness.screen:dispose()
+end
+
+-- When the priority winner's edge is blocked, the cursor stays put:
+-- the chord never falls back to its other candidate and never plays
+-- the cursor cue for a move that did not happen.
+function T.tests.blocked_direction_chords_do_not_fall_back_or_cue()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "blocked chord entry")
+  navigatePress(harness, "left")
+  Assert.equal(focusOf(harness:view()), "memo", "setup focuses the memo side above the board")
+  local boardMark = cueMark(harness)
+  sendDirectionChord(harness, { "up", "right" })
+  Assert.equal(focusOf(harness:view()), "memo", "the blocked board winner leaves focus on the memo side")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", boardMark), 0, "the blocked board chord plays no cursor cue")
+  confirmPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup opens the flag selector")
+  Assert.equal(memoSelectorOf(harness:view()), 0, "setup starts the selector on the voltorb flag")
+  navigatePress(harness, "right")
+  navigatePress(harness, "left")
+  Assert.equal(memoSelectorOf(harness:view()), 0, "setup returns the selector to its blocked edge")
+  local memoMark = cueMark(harness)
+  sendDirectionChord(harness, { "left", "right" })
+  Assert.equal(memoSelectorOf(harness:view()), 0, "the blocked memo winner leaves the selector in place")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", memoMark), 0, "the blocked memo chord plays no cursor cue")
+  harness.screen:dispose()
+end
+
+-- In the memo selector a fresh button in the same sampled tick wins
+-- over direction, in X, then B, then A order, through the existing
+-- routes exactly once: A toggles the flag it started on, B leaves the
+-- selector with the panel open, and X closes the panel.
+function T.tests.memo_buttons_precede_direction_in_the_same_snapshot()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "memo button chord entry")
+  xPress(harness)
+  navigatePress(harness, "down")
+  Assert.equal(memoSelectorOf(harness:view()), 2, "setup centres the selector on the two flag")
+  sendDirectionChord(harness, { "down" }, { confirm = true })
+  Assert.isTrue(memoFocusedOf(harness:view()), "confirm plus direction stays in the selector")
+  Assert.equal(memoSelectorOf(harness:view()), 2, "confirm plus direction does not move the selector")
+  Assert.deepEqual(
+    memoFlagsOf(cardOf(harness:view(), 0)),
+    { voltorb = false, one = false, two = true, three = false },
+    "confirm plus direction toggles only the flag it started on"
+  )
+  local cancelMark = cueMark(harness)
+  sendDirectionChord(harness, { "up" }, { cancel = true })
+  Assert.isFalse(memoFocusedOf(harness:view()), "cancel plus direction leaves the selector")
+  Assert.isTrue(memoOpenOf(harness:view()), "cancel plus direction keeps the panel open")
+  Assert.equal(cueCount(harness, "SEQ_SE_DP_SELECT", cancelMark), 0, "cancel plus direction plays no cursor cue")
+  Assert.deepEqual(
+    memoFlagsOf(cardOf(harness:view(), 0)),
+    { voltorb = false, one = false, two = true, three = false },
+    "cancel plus direction toggles nothing"
+  )
+  confirmPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup reopens the selector for the X chord")
+  navigatePress(harness, "down")
+  sendDirectionChord(harness, { "right" }, { x = true })
+  Assert.isFalse(memoFocusedOf(harness:view()), "X plus direction leaves the selector")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 90, "X plus direction closes the panel")
+  Assert.deepEqual(
+    memoFlagsOf(cardOf(harness:view(), 0)),
+    { voltorb = false, one = false, two = true, three = false },
+    "X plus direction toggles nothing"
+  )
+  xPress(harness)
+  Assert.isTrue(memoFocusedOf(harness:view()), "setup reopens the selector for the combined chord")
+  navigatePress(harness, "down")
+  sendDirectionChord(harness, { "down" }, { x = true, confirm = true, cancel = true })
+  Assert.isFalse(memoFocusedOf(harness:view()), "the combined button chord leaves the selector")
+  advanceUntil(harness, function(view)
+    return memoOpenOf(view) == false
+  end, 90, "the combined chord closes the panel through X, not B or A")
+  Assert.deepEqual(
+    memoFlagsOf(cardOf(harness:view(), 0)),
+    { voltorb = false, one = false, two = true, three = false },
+    "the combined chord toggles nothing"
+  )
+  harness.screen:dispose()
+end
+
+-- Any-key waits read fresh keys only: a repeated direction chord
+-- during payout counting neither snaps nor acknowledges the count.
+function T.tests.repeated_direction_does_not_acknowledge_a_counting_wait()
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "repeated wait entry")
+  touchCard(harness, 2)
+  confirmPress(harness)
+  advanceUntil(harness, function(view)
+    return (payoutDisplayOf(view) or 0) >= 1
+  end, 400, "counting starts")
+  Assert.equal(payoutDisplayOf(harness:view()), 1, "setup catches the count at its first step")
+  send(harness, { { type = "navigate", direction = "down", ["repeat"] = true, directions = { down = true, left = true } } })
+  Assert.isTrue(
+    (payoutDisplayOf(harness:view()) or 0) < 3,
+    "a repeated direction does not snap the counting display to its target"
+  )
+  harness.screen:dispose()
+end
+
+-- Outside the board and memo selector the latest direction still
+-- rules list movement, and a chord sampled while the panel animates
+-- or the plan is inactive moves nothing and replays nothing later.
+function T.tests.direction_chords_keep_latest_direction_in_lists_and_stay_inert_while_busy_or_inactive()
+  local menu = openHarness({ coins = 100 })
+  attach(menu)
+  enterMainMenu(menu, "list chord menu entry")
+  Assert.equal(menu:view().menuCursor, 0, "setup starts the list on its first row")
+  sendDirectionChord(menu, { "up", "down" })
+  Assert.equal(menu:view().menuCursor, 1, "a list chord keeps the latest direction")
+  menu.screen:dispose()
+
+  local harness = openHarness({ coins = 100 })
+  attach(harness)
+  enterBoard(harness, "inert chord entry")
+  navigatePress(harness, "right")
+  navigatePress(harness, "right")
+  navigatePress(harness, "down")
+  navigatePress(harness, "down")
+  Assert.equal(focusOf(harness:view()), 12, "setup centres the grid cursor")
+  local blockedTopology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 512, height = 192 },
+    role = "world",
+    touch = true,
+    occupiedRegions = { { x = 0, y = 0, width = 512, height = 192 } },
+  })
+  harness.measurement = {
+    width = 512,
+    height = 192,
+    topology = blockedTopology,
+    pixelRatio = 1,
+    signature = "voltorb-test-blocked-chord",
+  }
+  step(harness, {})
+  Assert.equal(#getPlan(harness).panes, 0, "setup publishes the inactive empty plan")
+  sendDirectionChord(harness, { "down", "right" })
+  Assert.equal(focusOf(harness:view()), 12, "a chord under the inactive plan moves nothing")
+  harness.measurement = dualMeasurement("voltorb-test-dual-restored-chord")
+  step(harness, {})
+  Assert.isTrue(#getPlan(harness).panes > 0, "restoring the layout republishes panes")
+  Assert.equal(focusOf(harness:view()), 12, "the inactive chord never replays after restoration")
+  touchNative(harness, 224, 40)
+  advanceUntil(harness, function(view)
+    local panel = type(view.sprites) == "table" and view.sprites.panel or nil
+    return panel ~= nil and panel.seq == 20
+  end, 60, "setup starts the memo panel animation")
+  Assert.isTrue(memoOpenOf(harness:view()), "setup opens the memo panel by touch")
+  sendDirectionChord(harness, { "down", "left" })
+  Assert.equal(focusOf(harness:view()), 12, "a chord during the panel animation moves nothing")
+  for _ = 1, 40 do
+    step(harness, {})
+  end
+  Assert.equal(focusOf(harness:view()), 12, "the busy chord never replays after the panel settles")
+  Assert.isTrue(memoOpenOf(harness:view()), "the busy chord leaves the settled panel open")
   harness.screen:dispose()
 end
 

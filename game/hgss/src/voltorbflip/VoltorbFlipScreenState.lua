@@ -47,7 +47,42 @@ local UI_INPUT_PROFILE = {
   repeatDelay = 8,
   repeatInterval = 4,
   heldDirections = true,
+  allDirections = true,
 }
+
+-- Direction arbitration for simultaneous presses: the board grid
+-- reads up, down, left, right in that order, while the memo flag
+-- selector reads down, left, up, right. Every other stage keeps
+-- the latest direction the sampled event names.
+local BOARD_DIRECTION_PRIORITY = { "up", "down", "left", "right" }
+local MEMO_DIRECTION_PRIORITY = { "down", "left", "up", "right" }
+
+---@param event table<string, unknown>
+---@param view table<string, unknown>
+---@return string direction the one direction this tick moves by
+local function chosenDirection(event, view)
+  local latest = event.direction --[[@as string]]
+  local directions = event.directions
+  if type(directions) ~= "table" then
+    return latest
+  end
+  ---@type string[]?
+  local priority = nil
+  if view.memoFocused == true then
+    priority = MEMO_DIRECTION_PRIORITY
+  elseif view.boardActive == true then
+    priority = BOARD_DIRECTION_PRIORITY
+  end
+  if priority == nil then
+    return latest
+  end
+  for _, direction in ipairs(priority) do
+    if directions[direction] == true then
+      return direction
+    end
+  end
+  return latest
+end
 
 -- The entry wedge wipe runs six steps before the workflow's first
 -- tick (decomp Init fade); the exit wedge runs six steps after the
@@ -463,6 +498,41 @@ function VoltorbFlipScreenState:_routeEvents(mapped, view)
     and view.printerWaiting ~= true
     and view.boardActive ~= true
     and view.options == nil
+  -- In the memo selector a fresh button in the same sampled tick
+  -- wins over direction, in X, then cancel, then confirm order
+  -- through the existing routes exactly once; held facts and
+  -- pointer cancellation still flow to the controller update.
+  if interactive and view.memoFocused == true then
+    local hasX, hasCancel, hasConfirm = false, false, false
+    for _, event in ipairs(mapped) do
+      if event.type == "button" and event.button == "x" then
+        hasX = true
+      elseif event.type == "cancel" then
+        hasCancel = true
+      elseif event.type == "confirm" then
+        hasConfirm = true
+      end
+    end
+    if hasX or hasCancel or hasConfirm then
+      if hasX then
+        controller:menuX()
+      elseif hasCancel then
+        controller:menuCancel()
+      elseif printing then
+        controller:acknowledgeText()
+      else
+        self._interaction:activateFocused()
+      end
+      for _, event in ipairs(mapped) do
+        if event.type == "held" then
+          heldForward[#heldForward + 1] = event
+        elseif event.type == "pointer_cancel" then
+          self._interaction:invalidate()
+        end
+      end
+      return heldForward
+    end
+  end
   for _, event in ipairs(mapped) do
     -- One mutating edge per tick: a press, confirm, cancel, or X
     -- may change the stage or start exclusive feedback, so the
@@ -495,12 +565,15 @@ function VoltorbFlipScreenState:_routeEvents(mapped, view)
       heldForward[#heldForward + 1] = event
     elseif event.type == "navigate" and type(event.direction) == "string" then
       if interactive and anyKeyWait then
-        controller:acknowledgeText("any")
-        break
+        -- Any-key waits read fresh keys only (no auto-repeat).
+        if event["repeat"] ~= true then
+          controller:acknowledgeText("any")
+          break
+        end
       elseif interactive and event["repeat"] == true and view.options ~= nil then
         -- List menus read fresh keys only (no auto-repeat).
       elseif interactive and self._interaction:plan() ~= nil then
-        local change = self._interaction:focusChange(event.direction)
+        local change = self._interaction:focusChange(chosenDirection(event, view))
         if change.moved then
           controller:syncMenuFocus(change.id)
         end

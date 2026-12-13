@@ -26,9 +26,11 @@
 ---@field registeredSources table<integer, table<string, boolean>>
 ---@field registeredSlotPressed integer?
 ---@field pressedDirection string?
----@field uiDirections table<string, { sources: table<string, boolean>, order: integer }>
+---@field uiDirections table<string, { sources: table<string, boolean>, order: integer, heldOrder: integer }>
 ---@field uiNextOrder integer
+---@field uiNextHeldOrder integer
 ---@field uiPressedDirection string?
+---@field uiFreshDirections table<string, boolean>
 ---@field uiRepeatStartedAt integer?
 ---@field uiRepeatLastAt integer?
 ---@field uiRepeatDelay integer
@@ -150,7 +152,9 @@ function FieldInput.new(options)
     menuPressedFeedbackSource = nil,
     registeredSources = { [1] = {}, [2] = {} },
     uiDirections = {},
+    uiFreshDirections = {},
     uiNextOrder = 0,
+    uiNextHeldOrder = 0,
     uiRepeatDelay = uiRepeatDelay,
     uiRepeatInterval = uiRepeatInterval,
     uiPointerEvents = {},
@@ -363,7 +367,8 @@ function FieldInput:_pressUi(direction, source)
   local state = self.uiDirections[direction]
   local wasHeld = state ~= nil
   if not state then
-    state = { sources = {}, order = 0 }
+    self.uiNextHeldOrder = self.uiNextHeldOrder + 1
+    state = { sources = {}, order = 0, heldOrder = self.uiNextHeldOrder }
     self.uiDirections[direction] = state
   end
   if state.sources[source] then
@@ -374,6 +379,7 @@ function FieldInput:_pressUi(direction, source)
   state.order = self.uiNextOrder
   if not wasHeld then
     self.uiPressedDirection = direction
+    self.uiFreshDirections[direction] = true
   end
 end
 
@@ -639,14 +645,17 @@ function FieldInput:releaseUiButton(button, source)
 end
 
 ---@param profile table<string, unknown>? optional finite modal input profile
+---@param defaultDelay integer repeat delay used when the profile omits one
+---@param defaultInterval integer repeat interval used when the profile omits one
 ---@return string? signature nil without a profile, content-derived otherwise
 ---@return table<string, boolean> requested extra buttons
 ---@return integer repeat delay
 ---@return integer repeat interval
 ---@return boolean heldDirections
+---@return boolean allDirections
 local function normalizeUiProfile(profile, defaultDelay, defaultInterval)
   if profile == nil then
-    return nil, {}, defaultDelay, defaultInterval, false
+    return nil, {}, defaultDelay, defaultInterval, false, false
   end
   assert(type(profile) == "table", "UI input profiles arrive as records")
   local buttons = {}
@@ -662,6 +671,11 @@ local function normalizeUiProfile(profile, defaultDelay, defaultInterval)
   requirePositiveInteger(delay, "UI repeat delay")
   requirePositiveInteger(interval, "UI repeat interval")
   local held = profile.heldDirections == true
+  local allDirections = false
+  if profile.allDirections ~= nil then
+    assert(type(profile.allDirections) == "boolean", "UI profile allDirections must be a boolean")
+    allDirections = profile.allDirections
+  end
   local names = {}
   for button in pairs(buttons) do
     names[#names + 1] = button
@@ -675,7 +689,9 @@ local function normalizeUiProfile(profile, defaultDelay, defaultInterval)
     .. interval
     .. ";held:"
     .. tostring(held)
-  return signature, buttons, delay, interval, held
+    .. ";allDirections:"
+    .. tostring(allDirections)
+  return signature, buttons, delay, interval, held, allDirections
 end
 
 -- Hands the queued pointer edges to the modal that owns them. The care scenes
@@ -696,6 +712,7 @@ end
 function FieldInput:beginUi(tick)
   requireNonNegativeInteger(tick, "UI tick")
   self.uiPressedDirection = nil
+  self.uiFreshDirections = {}
   self.uiConfirmPressed = nil
   self.uiCancelPressed = nil
   self.menuPressed = nil
@@ -714,7 +731,7 @@ end
 function FieldInput:uiSnapshot(tick, profile)
   requireNonNegativeInteger(tick, "UI tick")
   local events = {}
-  local signature, requested, repeatDelay, repeatInterval, heldDirections =
+  local signature, requested, repeatDelay, repeatInterval, heldDirections, allDirections =
     normalizeUiProfile(profile, self.uiRepeatDelay, self.uiRepeatInterval)
   if signature ~= self.uiExtraSignature then
     -- An effective profile change resets admitted extra-button repeat
@@ -779,6 +796,7 @@ function FieldInput:uiSnapshot(tick, profile)
     -- physical sources and repeat timing are left for the next lifetime.
     observeUiNavigation(self, tick, false)
     self.uiPressedDirection = nil
+    self.uiFreshDirections = {}
     self.uiConfirmPressed = nil
     self.uiCancelPressed = nil
     self.uiPointerEvents = {}
@@ -786,7 +804,17 @@ function FieldInput:uiSnapshot(tick, profile)
   end
   local direction = self.uiPressedDirection
   if direction then
-    events[#events + 1] = { type = "navigate", direction = direction }
+    ---@type table<string, unknown>
+    local event = { type = "navigate", direction = direction }
+    if allDirections then
+      local directions = {}
+      for freshDirection in pairs(self.uiFreshDirections) do
+        directions[freshDirection] = true
+      end
+      directions[direction] = true
+      event.directions = directions
+    end
+    events[#events + 1] = event
     self.uiRepeatStartedAt = tick
     self.uiRepeatLastAt = nil
   else
@@ -803,7 +831,23 @@ function FieldInput:uiSnapshot(tick, profile)
       -- Held-direction repeats carry their repeat edge so modal inputs
       -- with fresh-press-only shortcuts (the PC title arrows) can ignore
       -- them; grid cursor movement keeps consuming every repeat.
-      events[#events + 1] = { type = "navigate", direction = direction, ["repeat"] = true }
+      ---@type table<string, unknown>
+      local event = { type = "navigate", direction = direction, ["repeat"] = true }
+      if allDirections then
+        -- The repeat names the most recently held direction; extra
+        -- sources for an already-held direction never reorder it.
+        local directions = {}
+        local latestHeldOrder = -1
+        for heldDirection, heldState in pairs(self.uiDirections) do
+          directions[heldDirection] = true
+          if heldState.heldOrder > latestHeldOrder then
+            latestHeldOrder = heldState.heldOrder
+            event.direction = heldDirection
+          end
+        end
+        event.directions = directions
+      end
+      events[#events + 1] = event
       self.uiRepeatLastAt = tick
     end
   end
@@ -818,6 +862,7 @@ function FieldInput:uiSnapshot(tick, profile)
   end
   observeUiNavigation(self, tick, true)
   self.uiPressedDirection = nil
+  self.uiFreshDirections = {}
   self.uiConfirmPressed = nil
   self.uiCancelPressed = nil
   self.uiPointerEvents = {}
@@ -830,6 +875,7 @@ end
 -- retire so a later lifetime never replays them.
 local function clearTransientUi(input)
   input.uiPressedDirection = nil
+  input.uiFreshDirections = {}
   input.uiRepeatStartedAt = nil
   input.uiRepeatLastAt = nil
   input.uiConfirmPressed = nil
