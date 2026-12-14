@@ -1455,6 +1455,60 @@ function T.opening_presentation_starts_with_the_native_trainer_visibility()
   Assert.isFalse(settled.terrainSlides[1].visible, "the player terrain hands off behind the settled backpic")
 end
 
+-- The Safari branch of subscript_0000 (_215) never sends the party
+-- lead out: the foe slides in behind the encounter animation, the
+-- line prints, the player's counter bar slides in, and the seven-tick
+-- button wait hands off. No Go! line, ball, ally cry, or ally sprite
+-- rides it; an ordinary wild opening still sends its lead out.
+function T.safari_opening_never_sends_out_the_party_lead()
+  local heard = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(cue)
+      heard[#heard + 1] = cue
+    end,
+  })
+  local view = openingView()
+  view.playerName = "GOLD"
+  view.safariBalls = 30
+  timeline:reset(view)
+  timeline:intro(view, true)
+  local sawGoLine = false
+  local sawBallActor = false
+  for _ = 1, 3000 do
+    if timeline:messageActive() then
+      if timeline:message():find("LEAD", 1, true) ~= nil then
+        sawGoLine = true
+      end
+      timeline:ack()
+    end
+    advance(timeline, TICK)
+    local presentation = timeline:openingPresentation()
+    local ball = presentation and presentation.ballThrow or nil
+    if type(ball) == "table" and ball.visible == true then
+      sawBallActor = true
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the safari opening settles")
+  Assert.isFalse(sawGoLine, "no Go!/sent-out line naming the lead rides the safari opening")
+  Assert.isFalse(sawBallActor, "no send-out ball actor ever flies in the safari opening")
+  Assert.isFalse(battler(timeline:battlers(), 1).visible, "the party lead sprite stays off-stage")
+  Assert.isTrue(battler(timeline:battlers(), 1).hudVisible, "the player counter bar slides in behind the line")
+  Assert.isTrue(battler(timeline:battlers(), 3).visible, "the wild foe entered during the encounter")
+  local settledBall = timeline:openingPresentation().ballThrow
+  Assert.isTrue(
+    type(settledBall) ~= "table" or settledBall.visible ~= true,
+    "no projectile or phantom ball is live at the handoff"
+  )
+  for _, cue in ipairs(heard) do
+    local symbol = type(cue) == "table" and cue.symbol or nil
+    Assert.isTrue(symbol ~= "SEQ_SE_DP_NAGERU", "no throw voice rides the safari opening")
+  end
+end
+
 function T.opening_trainer_slides_start_together_and_follow_the_source_ticks()
   local timeline = BattleTimeline.new({ sound = function(_) end })
   local view = openingView()
@@ -4551,7 +4605,7 @@ function T.safari_bait_throws_its_projectile_and_pictures_both_reactions_before_
     local delivery = safariThrowDelivery(timeline, "safari_throw_bait", temp, sequence, packetId)
     local heardFrom = #sounds.played
     local startsFrom = #fx.starts
-    local flightTick, landedTick, reactionTick = nil, nil, nil
+    local flightTick, landedTick, reactionTick, throwLine = nil, nil, nil, nil
     local startTicks = {}
     local particleStarts = 0
     for tick = 1, 3000 do
@@ -4574,6 +4628,9 @@ function T.safari_bait_throws_its_projectile_and_pictures_both_reactions_before_
         startTicks[#startTicks + 1] = tick
       end
       local message = timeline:message()
+      if message:find("threw some Bait", 1, true) ~= nil then
+        throwLine = message
+      end
       if reactionTick == nil and message:find(reactionText, 1, true) ~= nil then
         reactionTick = tick
       end
@@ -4581,6 +4638,11 @@ function T.safari_bait_throws_its_projectile_and_pictures_both_reactions_before_
         break
       end
     end
+    Assert.equal(
+      throwLine,
+      "GOLD threw some Bait at the FOE!",
+      "the throw line takes the trainer name then the foe nickname, never a possessive ally name"
+    )
     Assert.isTrue(timeline:settled(), "the bait sequence drains to rest")
     Assert.notNil(flightTick, "the bait projectile flies through its flight cells")
     Assert.notNil(landedTick, "the bait projectile lands on its landed cells")
@@ -4717,6 +4779,142 @@ function T.safari_mud_throws_its_projectile_and_pictures_angry_before_the_reacti
 
   runThrow(1, 1, 1, "is angry!")
   runThrow(0, 2, 2, "beside itself")
+end
+
+-- The projectile clips play under the native NitroSystem animation
+-- controller on the ball task's cadence (one sprite tick after each
+-- mode step, never the trainer track's twice rate): binding starts at
+-- the loop-start cell travelling forward for every mode, reverse
+-- modes reflect at the far edge, loop modes reset to the loop start,
+-- and non-loop modes clamp. Expected sequences below are traced tick
+-- by tick from that controller with durations {1, 2, 1} and loop
+-- start 1 for flight cells f0/f1/f2 (creation tick and frozen windup
+-- show f1; the release tick's post-step tick advances to f2):
+--   reverse_loop flight, release through impact:
+--     f2 f2 f1 f1 f1 f1 f2 f2 f1 f1 f1 f1 f2 f2
+--     (reflect at the far edge dwells on f2; reaching below the loop
+--     start resets to f1 without ever showing f0)
+--   forward_loop flight, release through impact:
+--     f2 f1 f1 f2 f1 f1 f2 f1 f1 f2 f1 f1 f2 f1
+-- The landed clips bind and tick on the transition tick: forward
+-- {2, 1} shows l0 once then l1 for the remaining sixteen ticks;
+-- reverse {2, 1, 3} from loop start 1 shows l2 six times, l1 once,
+-- then l0 clamped inactive. Both visual draws ride the launch stream
+-- in native order: creation direction (bound 2) at admission, then
+-- the arc step-zero spin (bound 20) on the release tick.
+function T.safari_projectile_clips_play_their_source_modes_and_draw_in_creation_order()
+  local function frames(key, durations)
+    local out = {}
+    for index, duration in ipairs(durations) do
+      out[index] = { drawableKey = "safari-projectile:bait:" .. key .. ":" .. (index - 1), durationTicks = duration }
+    end
+    return out
+  end
+  local bounds = {}
+  local providerCalls = 0
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(_) end,
+    effects = recordingEffects(3),
+    safariProjectile = function(_)
+      providerCalls = providerCalls + 1
+      if providerCalls == 1 then
+        return {
+          flight = { playMode = "reverse_loop", loopStartFrameIdx = 1, frames = frames("flight", { 1, 2, 1 }) },
+          landed = { playMode = "forward", loopStartFrameIdx = 0, frames = frames("landed", { 2, 1 }) },
+        }
+      end
+      return {
+        flight = { playMode = "forward_loop", loopStartFrameIdx = 1, frames = frames("flight", { 1, 2, 1 }) },
+        landed = { playMode = "reverse", loopStartFrameIdx = 1, frames = frames("landed", { 2, 1, 3 }) },
+      }
+    end,
+    visualRandom = function(bound)
+      bounds[#bounds + 1] = bound
+      return bound == 20 and 7 or 0
+    end,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+
+  local function runThrow(sequence, packetId, expectedFlight, expectedLanded)
+    safariThrowDelivery(timeline, "safari_throw_bait", 1, sequence, packetId)
+    local drawsBefore = #bounds
+    local flightKeys, landedKeys, windupKeys = {}, {}, {}
+    local firstRotation, boundsAtFirstVisible, boundsAtRelease = nil, nil, nil
+    local spinning = false
+    for _ = 1, 3000 do
+      advance(timeline, TICK)
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      local presentation = timeline:openingPresentation()
+      local ball = presentation and presentation.ballThrow or nil
+      if type(ball) == "table" and ball.visible == true and type(ball.drawableKey) == "string" then
+        local isFlight = ball.drawableKey:find("flight", 1, true) ~= nil
+        if isFlight and ball.rotation ~= 0 then
+          if firstRotation == nil then
+            firstRotation = ball.rotation
+            boundsAtRelease = #bounds - drawsBefore
+          end
+          spinning = true
+        end
+        if spinning then
+          if isFlight then
+            flightKeys[#flightKeys + 1] = ball.drawableKey
+          else
+            landedKeys[#landedKeys + 1] = ball.drawableKey
+          end
+        elseif isFlight then
+          if boundsAtFirstVisible == nil then
+            boundsAtFirstVisible = #bounds - drawsBefore
+          end
+          windupKeys[#windupKeys + 1] = ball.drawableKey
+        end
+      end
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.isTrue(timeline:settled(), "the mode probe throw drains")
+    Assert.equal(boundsAtFirstVisible, 1, "the creation direction draw lands at admission, before the windup")
+    Assert.equal(boundsAtRelease, 2, "the step-zero spin draw lands on the release tick")
+    Assert.equal(firstRotation, 8192, "the initial spin publishes on the release tick")
+    Assert.isTrue(#windupKeys > 0, "the created projectile shows through the windup")
+    for _, key in ipairs(windupKeys) do
+      Assert.equal(key, "safari-projectile:bait:flight:1", "the windup holds the bound loop-start cell")
+    end
+    Assert.deepEqual(flightKeys, expectedFlight, "every spinning tick shows the traced flight cell")
+    Assert.deepEqual(landedKeys, expectedLanded, "every landed tick shows the traced landed cell")
+  end
+
+  local function cells(key, indices)
+    local out = {}
+    for index, cell in ipairs(indices) do
+      out[index] = "safari-projectile:bait:" .. key .. ":" .. cell
+    end
+    return out
+  end
+  local landedForward = cells("landed", { 0 })
+  for _ = 1, 16 do
+    landedForward[#landedForward + 1] = "safari-projectile:bait:landed:1"
+  end
+  runThrow(
+    1,
+    1,
+    cells("flight", { 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2 }),
+    landedForward
+  )
+  local landedReverse = cells("landed", { 2, 2, 2, 2, 2, 2, 1 })
+  for _ = 1, 10 do
+    landedReverse[#landedReverse + 1] = "safari-projectile:bait:landed:0"
+  end
+  runThrow(2, 2, cells("flight", { 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1 }), landedReverse)
+  Assert.deepEqual(bounds, { 2, 20, 2, 20 }, "each throw draws creation then spin from the launch stream")
 end
 
 -- Pending projectile art holds the throw at its source boundary: the

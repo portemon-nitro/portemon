@@ -313,12 +313,11 @@ local function safariSection(image, y)
 end
 
 -- The two non-item safari projectile records beside the counter HUD:
--- bait and mud each carry flight and landed clips of source-indexed
--- frames over one sixteen-word bank, with slot variants across the
--- contextual MAIN_OBJ range the screen allocates transient banks from.
+-- bait and mud each carry flight and landed clips of staged color
+-- frames drawn directly, with no palette bank or source-index maps.
 ---@return table safari projectile records keyed by semantic thrower key
 local function safariProjectilesSection()
-  local function clip(key, clipName, playMode)
+  local function clip(key, clipName, playMode, loopStartFrameIdx)
     local frames = {}
     for index = 1, 2 do
       local image = "assets/generated/battle/safari-projectile-"
@@ -328,41 +327,20 @@ local function safariProjectilesSection()
         .. "-"
         .. (index - 1)
         .. ".g4im"
-      local variants = {}
-      for _, firstSlot in ipairs({ 64, 80, 96, 112, 128, 144, 160, 176 }) do
-        local slotKey = "slot:" .. tostring(firstSlot)
-        variants[slotKey] = {
-          path = image:gsub("%.g4im$", "-slot-" .. tostring(firstSlot) .. ".source-index.rgba8"),
-          firstSlot = firstSlot,
-        }
-      end
       frames[index] = {
         drawableKey = "safari-projectile:" .. key .. ":" .. clipName .. ":" .. (index - 1),
         image = image,
         width = 16,
         height = 16,
         durationTicks = 4,
-        sourceIndices = {
-          path = variants["slot:64"].path,
-          format = "source-index-rgba8",
-          plane = "mainObj",
-          width = 16,
-          height = 16,
-          variants = variants,
-        },
       }
     end
-    return { playMode = playMode, loopStartFrameIdx = 0, frames = frames }
+    return { playMode = playMode, loopStartFrameIdx = loopStartFrameIdx, frames = frames }
   end
   local function record(key)
-    local words = {}
-    for slot = 1, 16 do
-      words[slot] = slot - 1
-    end
     return {
-      flight = clip(key, "flight", "forward_loop"),
-      landed = clip(key, "landed", "forward"),
-      paletteSource = { words = words },
+      flight = clip(key, "flight", "forward_loop", 0),
+      landed = clip(key, "landed", "forward", 0),
     }
   end
   return { bait = record("bait"), mud = record("mud") }
@@ -431,7 +409,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v23",
+    schema = "g4-battle-presentation-v24",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },

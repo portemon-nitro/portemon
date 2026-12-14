@@ -104,7 +104,6 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field width integer staged frame width in source pixels
 ---@field height integer staged frame height in source pixels
 ---@field durationTicks integer source frame duration in ticks
----@field sourceIndices BattlePresentationCache.SourceIndices staged source-index map behind the frame
 
 ---@class BattlePresentationCache.SafariProjectileClip
 ---@field playMode string source animation play mode
@@ -114,7 +113,6 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@class BattlePresentationCache.SafariProjectileRecord
 ---@field flight BattlePresentationCache.SafariProjectileClip airborne source sequence
 ---@field landed BattlePresentationCache.SafariProjectileClip landed source sequence
----@field paletteSource { words: integer[] } one sixteen-word source palette bank
 
 ---@class BattlePresentationCache.MenuPatchSourceIndices
 ---@field path string cache-relative raw RGBA8 source-index map
@@ -861,28 +859,13 @@ local function hasSceneLayerClosure(cacheFs, record)
   if type(mainObjSources) ~= "table" then
     return false
   end
-  for key, expectedSlot in pairs({ hud = 0, hudAuxiliary = 16, terrain = 32 }) do
+  for key, expectedSlot in pairs({ hud = 0, hudAuxiliary = 16, safariHud = 32, terrain = 32 }) do
     local source = mainObjSources[key]
     if
       type(source) ~= "table"
       or source.firstSlot ~= expectedSlot
       or type(source.words) ~= "table"
       or #source.words ~= 16
-    then
-      return false
-    end
-  end
-  -- The safari bank candidate stages beside the ordinary runs: when
-  -- present it must carry its own slot and one whole bank. Safari
-  -- launches assert its presence at palette staging; ordinary scene
-  -- readiness never waits on the extra bank.
-  local safariSource = mainObjSources.safariHud
-  if safariSource ~= nil then
-    if
-      type(safariSource) ~= "table"
-      or safariSource.firstSlot ~= 32
-      or type(safariSource.words) ~= "table"
-      or #safariSource.words ~= 16
     then
       return false
     end
@@ -913,15 +896,24 @@ local function hasSceneLayerClosure(cacheFs, record)
     if not hasSlotRun(bytes, mainObjSources.terrain.firstSlot, #mainObjSources.terrain.words) then
       return false
     end
-    if type(sourceIndices.variants) == "table" then
-      for _, variant in pairs(sourceIndices.variants) do
-        local variantBytes = cacheFs:read(variant.path)
-        if type(variantBytes) ~= "string" or #variantBytes ~= sourceIndices.width * sourceIndices.height * 4 then
-          return false
-        end
-        if not hasSlotRun(variantBytes, variant.firstSlot, 16) then
-          return false
-        end
+    -- The slot:48 safari variant is mandatory closure: without it a
+    -- safari launch would assert at palette staging on a scene this
+    -- readiness check just accepted.
+    local variants = sourceIndices.variants
+    if type(variants) ~= "table" then
+      return false
+    end
+    local safariVariant = variants["slot:48"]
+    if type(safariVariant) ~= "table" or safariVariant.firstSlot ~= 48 then
+      return false
+    end
+    for _, variant in pairs(variants) do
+      local variantBytes = cacheFs:read(variant.path)
+      if type(variantBytes) ~= "string" or #variantBytes ~= sourceIndices.width * sourceIndices.height * 4 then
+        return false
+      end
+      if not hasSlotRun(variantBytes, variant.firstSlot, 16) then
+        return false
       end
     end
   end
@@ -1372,29 +1364,8 @@ function BattlePresentationCache.isGlobalReady(cacheFs, expectedMarker)
       end
     end
   end
-  -- The safari projectile family stages beside the ball-counter HUD:
-  -- every frame's base map and slot variants must stage pixel aligned
-  -- before the global generation audits ready.
-  local projectiles = staged.safariProjectiles
-  if type(projectiles) == "table" then
-    for _, record in pairs(projectiles) do
-      for _, clipName in ipairs({ "flight", "landed" }) do
-        for _, frame in ipairs(record[clipName].frames) do
-          if not sourceMapReady(frame.sourceIndices) then
-            return false
-          end
-          local variants = frame.sourceIndices.variants
-          if type(variants) == "table" then
-            for _, variant in pairs(variants) do
-              if not sourceMapReady({ path = variant.path, width = frame.width, height = frame.height }) then
-                return false
-              end
-            end
-          end
-        end
-      end
-    end
-  end
+  -- Safari projectile frames are color cells inventoried with the
+  -- global images; they carry no source-index closure.
   return true
 end
 

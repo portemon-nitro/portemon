@@ -1485,17 +1485,7 @@ function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(r
   Assert.deepEqual(recordKeys, { "bait", "mud" }, versionId .. ": exactly the bait and mud projectiles stage")
   for _, key in ipairs({ "bait", "mud" }) do
     local record = projectiles[key]
-    local words = assert(
-      record.paletteSource and record.paletteSource.words,
-      versionId .. ": the " .. key .. " projectile keeps its source palette words"
-    )
-    Assert.equal(#words, 16, versionId .. ": the " .. key .. " projectile palette is one sixteen-color source bank")
-    for slot, word in ipairs(words) do
-      Assert.isTrue(
-        type(word) == "number" and word % 1 == 0 and word >= 0 and word < 32768,
-        versionId .. ": the " .. key .. " palette word " .. slot .. " is one RGB555 source word"
-      )
-    end
+    Assert.isNil(record.paletteSource, versionId .. ": the " .. key .. " projectile stages no encounter palette bank")
     for clipName, clip in pairs({ flight = record.flight, landed = record.landed }) do
       local frames = assert(clip and clip.frames, versionId .. ": the " .. key .. " " .. clipName .. " clip stages")
       Assert.isTrue(
@@ -1521,13 +1511,7 @@ function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(r
           type(frame.durationTicks) == "number" and frame.durationTicks % 1 == 0 and frame.durationTicks > 0,
           label .. " keeps its source duration"
         )
-        local sourceIndices = assert(frame.sourceIndices, label .. " stages its source-index map")
-        Assert.equal(sourceIndices.format, "source-index-rgba8", label .. " declares raw indices")
-        Assert.equal(
-          #assert(bundle.rawFiles[sourceIndices.path], label .. " source-index bytes stage"),
-          sourceIndices.width * sourceIndices.height * 4,
-          label .. " source-index map is pixel aligned"
-        )
+        Assert.isNil(frame.sourceIndices, label .. " stages no source-index map beside its color cell")
       end
     end
   end

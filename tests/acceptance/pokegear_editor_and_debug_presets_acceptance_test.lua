@@ -244,11 +244,32 @@ function T.tests.gear_scenarios_preview_bounded_changes_and_refuse_incompatible_
       unavailable[#unavailable + 1] = name
     end
   end
-  Assert.isTrue(#unavailable >= 1, "specialty scenarios without world support stay explicitly unavailable")
-  local held = copy(initial)
-  local filled, specialtyError = Presets.applyToRecord(unavailable[1], copy(held), refs)
-  Assert.isNil(filled, "an unavailable specialty scenario fabricates no facts")
-  Assert.isTrue(Errors.is(specialtyError), "an unavailable specialty scenario fails explicitly")
+  if unavailable[1] ~= nil then
+    local filled, specialtyError = Presets.applyToRecord(unavailable[1], copy(initial), refs)
+    Assert.isNil(filled, "an unavailable specialty scenario fabricates no facts")
+    Assert.isTrue(Errors.is(specialtyError), "an unavailable specialty scenario fails explicitly")
+  end
+
+  -- The Safari standby specialty is composed now: its preview names the
+  -- one trigger fact it raises, applying it to a compatible record sets
+  -- exactly that pending Baoba trigger, and every unrelated fact holds.
+  local standbyDescription = Presets.describe("safari-call-standby")
+  Assert.isTrue(standbyDescription.available, "the safari standby scenario is available behind its composed caller")
+  local standbyPreview, standbyPreviewError = Presets.preview("safari-call-standby", refs)
+  Assert.isNil(standbyPreviewError, "the safari standby scenario previews against its full catalog")
+  Assert.equal(#standbyPreview, #standbyDescription.changes, "the safari standby preview matches its declared change set")
+  Assert.equal(standbyPreview[1].fact, "pokegear.phone.triggers", "the safari standby preview names the trigger fact")
+  local standby, standbyError = Presets.applyToRecord("safari-call-standby", copy(initial), refs)
+  Assert.isNil(standbyError, "the safari standby scenario applies to a compatible fixture")
+  Assert.notNil(standby, "the safari standby scenario returns its updated record")
+  Assert.equal(
+    standby.pokegear.phone.triggers["gear.trigger.7"],
+    true,
+    "the safari standby scenario raises the first pending Baoba trigger"
+  )
+  local standbyBefore, standbyAfter = copy(initial), copy(standby)
+  standbyBefore.pokegear.phone.triggers, standbyAfter.pokegear.phone.triggers = nil, nil
+  Assert.deepEqual(standbyAfter, standbyBefore, "the safari standby scenario changes no fact beside the trigger")
 end
 
 return T

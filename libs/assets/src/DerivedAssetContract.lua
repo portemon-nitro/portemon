@@ -702,13 +702,18 @@ DerivedAssetContract.trainerCatalog = {
 -- key (manifest v5 carries no per-effect program catalog; effect v3
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
+-- Scene v9 makes the safari HUD palette bank and the terrain slot:48
+-- source-index variant mandatory record fields: safari launches assert
+-- both at runtime. Manifest v24 drops the safari projectile palette
+-- bank and source-index maps: projectiles draw their staged color
+-- cells directly and never enroll in the encounter palette.
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v15",
-  schema = "g4-battle-presentation-v23",
+  cacheFormat = "battle-presentation-cache-v16",
+  schema = "g4-battle-presentation-v24",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",
-  sceneSchema = "g4-battle-scene-v8",
+  sceneSchema = "g4-battle-scene-v9",
   effectSchema = "g4-battle-effect-v8",
 }
 

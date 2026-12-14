@@ -31,7 +31,6 @@ local BattleTimeline = require("game.hgss.src.battle.BattleTimeline")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Rgb555 = require("libs.codec.src.Rgb555")
-local Lcrng = require("libs.mons.src.gen4.Lcrng")
 
 ---@class BattleScreenState.GraphicsScope
 ---@field host table<string, unknown> borrowed host graphics namespace
@@ -58,8 +57,6 @@ local Lcrng = require("libs.mons.src.gen4.Lcrng")
 ---@field _assets BattlePresentationAssets per-launch preparation leases
 ---@field _timeline BattleTimeline ordered visible-cue player
 ---@field _player table<string, unknown> battle-private native animation interpreter over the live scene
----@field _animationRngSeed integer? shared visual-stream seed behind occurrence playback, nil without a launch capture
----@field _animationRngSeeded boolean true once the launch seed entered player playback
 ---@field _splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _nativeHandles table<table<string, unknown>, table<string, unknown>> native occurrence tracks by player handle or pending token
@@ -1374,31 +1371,33 @@ function BattleScreenState.new(opts)
       screen._scene:stepAnimationPictures(sourceTick)
     end
   end
+  -- The screen owns one continuous battle-lifetime visual stream from a
+  -- single detached launch capture: the capture seeds the animation
+  -- player's one stream at construction, before any occurrence exists,
+  -- so occurrence tasks admitted on later turns and direct projectile
+  -- draws all continue it. The screen never advances the mon-service
+  -- or mechanics streams and discards the capture at exit without
+  -- writing it back.
+  local animationRngState = opts.animationRngState
+  local animationRngSeed = nil
+  if animationRngState ~= nil then
+    assert(
+      type(animationRngState) == "table" and type(animationRngState.state) == "number",
+      "the battle screen restores its visual stream from a detached launch capture"
+    )
+    animationRngSeed = math.floor(animationRngState.state) % 4294967296
+  end
   self._player = BattleAnimationPlayer.new({
     scene = self._scene,
     audio = nativeVoiceAdapter(self),
     resources = nativeResourceAdapter(self),
     tasks = BattleEffectTasks,
     splRandomState = opts.splRandomState,
+    visualSeed = animationRngSeed,
     services = {
       onNativeFrame = onNativeFrame,
     },
   })
-  -- The screen owns one continuous battle-lifetime visual stream from a
-  -- single detached launch capture: it selects the shared stream seed
-  -- once, never advances the mon-service or mechanics streams, and
-  -- discards the capture at exit without writing it back.
-  local animationRngState = opts.animationRngState
-  if animationRngState ~= nil then
-    assert(
-      type(animationRngState) == "table" and type(animationRngState.state) == "number",
-      "the battle screen restores its visual stream from a detached launch capture"
-    )
-    self._animationRngSeed = math.floor(animationRngState.state) % 4294967296
-  else
-    self._animationRngSeed = nil
-  end
-  self._animationRngSeeded = false
   -- Native-effect routing engages only when the injected preparation
   -- services expose the lazy effect staging callbacks; legacy rigs without
   -- them keep the established generic cue vocabulary untouched.
@@ -1480,7 +1479,8 @@ function BattleScreenState.new(opts)
     return { frames = frames }
   end
   -- The cue player spins the non-item safari projectiles from the staged
-  -- global clips: semantic frame identities and source durations only.
+  -- global clips: semantic frame identities, source durations, and the
+  -- native play mode / loop start the source sequence declares.
   local function safariProjectile(key)
     local records = manifest.safariProjectiles
     assert(type(records) == "table", "the staged manifest carries its safari projectiles")
@@ -1491,7 +1491,11 @@ function BattleScreenState.new(opts)
       for _, frame in ipairs(sourceFrames) do
         frames[#frames + 1] = { drawableKey = frame.drawableKey, durationTicks = frame.durationTicks }
       end
-      return { frames = frames }
+      return {
+        playMode = assert(source.playMode, "staged projectile clips carry their source play mode"),
+        loopStartFrameIdx = assert(source.loopStartFrameIdx, "staged projectile clips carry their source loop start"),
+        frames = frames,
+      }
     end
     return {
       flight = clip(
@@ -1502,12 +1506,12 @@ function BattleScreenState.new(opts)
       ),
     }
   end
-  -- The safari projectile's initial spin draws from the screen-owned
-  -- launch visual stream seeded by the same detached capture behind
-  -- native occurrence playback, never from mechanics.
-  local visualRandomState = Lcrng.new(self._animationRngSeed or 0)
-  local function visualRandom()
-    return visualRandomState:nextU16()
+  -- The safari projectile's draws ride the native-animation player's
+  -- one continuous launch visual stream (the same stream reaction
+  -- occurrences draw from), never a cloned second stream and never
+  -- mechanics.
+  local function visualRandom(bound)
+    return self._player:drawVisual(bound or 65536)
   end
   -- The cue player times the send-out hold and cry delay from the staged
   -- motion headers: the foe reads the front header while the player
@@ -8812,11 +8816,10 @@ end
 ---@param sources table<string, { firstSlot: integer, words: integer[] }> static staged banks
 ---@param ballSources table<string, integer[]> selected ball palettes by semantic selector
 ---@param trainerSources table<string, integer[]> selected trainer palettes by semantic selector
----@param layout { contextualBase: integer, trainers: { selector: string, role: string, participant: integer?, firstSlot: integer, bankCount: integer, sourceIndexPaths: table<string, string> }[], balls: { selector: string, battlerId: integer, firstSlot: integer, sourceIndexPaths: table<string, string> }[], projectiles: { key: string, firstSlot: integer }[]? } accepted native resource order
----@param projectileSources table<string, integer[]>? selected projectile palettes by semantic key
+---@param layout { contextualBase: integer, trainers: { selector: string, role: string, participant: integer?, firstSlot: integer, bankCount: integer, sourceIndexPaths: table<string, string> }[], balls: { selector: string, battlerId: integer, firstSlot: integer, sourceIndexPaths: table<string, string> }[] } accepted native resource order
 ---@return table<integer, integer> prefill sparse one-based MAIN_OBJ words
 ---@return table<integer, integer> postfill sparse one-based MAIN_OBJ words
-local function mainObjSourcesOf(sources, ballSources, trainerSources, layout, projectileSources)
+local function mainObjSourcesOf(sources, ballSources, trainerSources, layout)
   assert(type(sources) == "table", "staged battle palettes carry static MAIN_OBJ source banks")
   assert(type(ballSources) == "table", "staged battle palettes carry selected ball source words")
   assert(type(trainerSources) == "table", "staged battle palettes carry selected trainer source words")
@@ -8865,26 +8868,6 @@ local function mainObjSourcesOf(sources, ballSources, trainerSources, layout, pr
     end
     nextTrainerSlot = trainer.firstSlot + #paletteWords
   end
-  -- Transient safari projectile banks follow the resident insertions:
-  -- their words load after the setup fill like trainer and ball banks,
-  -- at banks no resident resource occupies.
-  local projectiles = layout.projectiles
-  if type(projectiles) == "table" then
-    assert(type(projectileSources) == "table", "staged battle palettes carry selected projectile source words")
-    for _, projectile in ipairs(projectiles) do
-      assert(type(projectile.key) == "string", "projectile layout names its source")
-      assert(projectile.firstSlot == nextTrainerSlot, "projectile layout carries its native upload slot")
-      local paletteWords =
-        assert(projectileSources[projectile.key], "projectile palette is staged for its semantic key")
-      assert(#paletteWords == 16, "each projectile palette occupies one native bank")
-      for offset, word in ipairs(paletteWords) do
-        local index = projectile.firstSlot + offset
-        assert(postFillWords[index] == nil, "projectile insertions occupy distinct post-fill slots")
-        postFillWords[index] = word
-      end
-      nextTrainerSlot = nextTrainerSlot + 16
-    end
-  end
   return words, postFillWords
 end
 
@@ -8925,8 +8908,7 @@ local function encounterSourceOf(layer, fadeBlack, restoreType, safariHud)
     selectedSources,
     layer.mainObjBallPaletteSources,
     layer.mainObjTrainerPaletteSources,
-    acceptedLayout,
-    layer.mainObjProjectilePaletteSources
+    acceptedLayout
   )
   return {
     mainBg = copyEncounterPalette(source.mainBg, 256, "mainBg"),
@@ -9471,71 +9453,13 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
     local ball = opening.ballThrow
     if type(ball) == "table" then
       ball.paletteDrawableKey = nil
-      -- A safari projectile samples its own transient bank: the staged
-      -- slot variant at the layout's reserved projectile slot, whose
-      -- words the encounter post-fill carries. Every projectile frame
-      -- publishes while the palette is live so cue admission can gate
-      -- on the uploaded set; the visible actor names its frame's key.
-      local function projectileDescriptor(projectileKey, frameKey, firstSlot)
-        local records = self._manifest.safariProjectiles
-        assert(type(records) == "table", "visible projectiles stage their source art")
-        local record = assert(records[projectileKey], "visible projectiles stage their source art") --[[@as table<string, unknown>]]
-        for _, clipName in ipairs({ "flight", "landed" }) do
-          local clip = record[clipName] --[[@as table<string, unknown>]]
-          for _, frame in ipairs(clip.frames) do
-            if frame.drawableKey == frameKey then
-              local indices = assert(frame.sourceIndices, "visible projectile cells stage source indices") --[[@as table<string, unknown>]]
-              local variants = assert(indices.variants, "visible projectile cells stage slot variants") --[[@as table<string, table<string, unknown>>]]
-              local variant = assert(
-                variants["slot:" .. tostring(firstSlot)],
-                "visible projectile cells stage their transient slot variant"
-              )
-              return {
-                path = variant.path,
-                plane = "mainObj",
-                width = frame.width,
-                height = frame.height,
-              }
-            end
-          end
-        end
-        error("visible projectile cell has no staged frame: " .. tostring(frameKey), 0)
-      end
+      -- Safari projectiles are transient occurrence actors: like a
+      -- capture throw's item ball they draw their staged color cell
+      -- directly (the renderer falls back to drawableKey when no
+      -- palette key is published) and never enroll in the encounter
+      -- palette, idle or mid-flight.
       local projectileKey = type(ball.selector) == "string" and ball.selector:match("^safari%-projectile:(%a+)$") or nil
-      local layout = layer.nativePaletteLayout
-      local projectileSlotOf = {}
-      if type(layout) == "table" and type(layout.projectiles) == "table" then
-        for _, entry in ipairs(layout.projectiles) do
-          projectileSlotOf[entry.key] = entry.firstSlot
-        end
-      end
-      local function addProjectileFrame(projectile, frameKey)
-        local firstSlot = assert(projectileSlotOf[projectile], "projectile frames resolve their transient palette slot") --[[@as integer]]
-        local key = "battle-palette:projectile:" .. tostring(firstSlot) .. ":" .. frameKey
-        addDescriptor(key, projectileDescriptor(projectile, frameKey, firstSlot))
-        return key
-      end
-      if self._kind == "safari" then
-        local records = self._manifest.safariProjectiles
-        assert(type(records) == "table", "safari launches stage their projectile art")
-        for projectile, firstSlot in pairs(projectileSlotOf) do
-          local record = assert(records[projectile], "safari launches stage their projectile art") --[[@as table<string, unknown>]]
-          for _, clipName in ipairs({ "flight", "landed" }) do
-            local clip = record[clipName] --[[@as table<string, unknown>]]
-            for _, frame in ipairs(clip.frames) do
-              if not (ball.visible == true and ball.drawableKey == frame.drawableKey) then
-                local key = "battle-palette:projectile:" .. tostring(firstSlot) .. ":" .. frame.drawableKey
-                addDescriptor(key, projectileDescriptor(projectile, frame.drawableKey, firstSlot))
-              end
-            end
-          end
-        end
-      end
-      if projectileKey ~= nil and ball.visible == true then
-        local frameKey =
-          assert(type(ball.drawableKey) == "string" and ball.drawableKey, "visible projectile names its staged cell")
-        ball.paletteDrawableKey = addProjectileFrame(projectileKey, frameKey)
-      elseif ball.visible == true and ball.combatant ~= nil then
+      if projectileKey == nil and ball.visible == true and ball.combatant ~= nil then
         -- A send-out ball samples the MAIN_OBJ instance inserted for its
         -- own battler. A capture throw's item ball has no battler instance
         -- and keeps its staged palette.
@@ -9779,26 +9703,9 @@ function BattleScreenState:_stageNativePaletteLayout()
         }
         nextTrainerSlot = nextTrainerSlot + bankCount * 16
       end
-      -- Safari projectiles load transiently at throw time into the
-      -- first free MAIN_OBJ bank run after the resident insertions
-      -- (retail BallThrow_LoadResources allocator order). The layout
-      -- reserves the next two free banks for bait and mud so their
-      -- source palettes sample without aliasing any resident bank.
-      if self._kind == "safari" then
-        local records = assert(self._manifest.safariProjectiles, "safari launches stage their projectile palettes") --[[@as table<string, table<string, unknown>>]]
-        local projectiles = {}
-        sceneAssets.mainObjProjectilePaletteSources = {}
-        for _, key in ipairs({ "bait", "mud" }) do
-          local record = assert(records[key], "safari launches stage the " .. key .. " projectile")
-          local words = assert(record.paletteSource, "projectiles carry their source palette") --[[@as table<string, unknown>]]
-          local wordList = assert(words.words, "projectile palettes carry their source words") --[[@as table<integer, integer>]]
-          assert(#wordList == 16, "projectile palettes occupy one native bank")
-          sceneAssets.mainObjProjectilePaletteSources[key] = wordList
-          projectiles[#projectiles + 1] = { key = key, firstSlot = nextTrainerSlot }
-          nextTrainerSlot = nextTrainerSlot + 16
-        end
-        nativePaletteLayout.projectiles = projectiles
-      end
+      -- Safari projectiles never enroll here: they are transient
+      -- occurrence actors drawn from their staged color cells, so no
+      -- resident or deferred palette bank is reserved for them.
     end
   end
   self._nativePaletteLayoutReady = true
@@ -10118,25 +10025,6 @@ function BattleScreenState:updateFixed(dt)
     ---@param key string image key under availability probe
     ---@return boolean available true while the preparation services resolve the key
     local function isAvailable(key)
-      -- Safari projectile frames are ready once their transient palette
-      -- uploads publish or the staged frame resolves directly (the
-      -- mid-battle route once the encounter palette has retired).
-      local projectile = type(key) == "string" and key:match("^safari%-projectile:(%a+):%a+:%d+$") or nil
-      if projectile ~= nil then
-        local layer = self._assets:sceneLayer()
-        local layout = type(layer) == "table" and layer.nativePaletteLayout or nil
-        if type(layout) == "table" and type(layout.projectiles) == "table" then
-          for _, entry in ipairs(layout.projectiles) do
-            if entry.key == projectile then
-              local paletteKey = "battle-palette:projectile:" .. tostring(entry.firstSlot) .. ":" .. key
-              if self._assets:drawable(paletteKey) ~= nil then
-                return true
-              end
-              break
-            end
-          end
-        end
-      end
       return self._assets:drawable(key) ~= nil
     end
     local hadCues = self._timeline:busy()
@@ -10168,14 +10056,7 @@ function BattleScreenState:updateFixed(dt)
       -- this cue tick. Stage immediately after that handoff and before
       -- particle stepping so its first source frame sees the palette.
       self:_stageEncounterSource()
-      local playerTick = { tick = 1 }
-      if not self._animationRngSeeded then
-        self._animationRngSeeded = true
-        if self._animationRngSeed ~= nil then
-          playerTick.seed = self._animationRngSeed
-        end
-      end
-      self._player:stepSourceTick(playerTick)
+      self._player:stepSourceTick({ tick = 1 })
       local evolution = self._evolution
       if evolution == nil or not evolution:summaryOpen() then
         self._scene:stepHostTick()

@@ -201,7 +201,7 @@ function BattleTimelineFixture.new(opts)
         for index, frame in ipairs(source.frames) do
           frames[index] = { drawableKey = frame.drawableKey, durationTicks = frame.durationTicks }
         end
-        return { frames = frames }
+        return { playMode = source.playMode, loopStartFrameIdx = source.loopStartFrameIdx, frames = frames }
       end
       return { flight = clip(record.flight), landed = clip(record.landed) }
     end

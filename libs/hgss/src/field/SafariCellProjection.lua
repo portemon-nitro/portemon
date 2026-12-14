@@ -59,15 +59,17 @@ function SafariCellProjection.project(input)
         z = 16 * recordZ + 8 * (2 - height) - 0x100,
       },
     }
-    -- Footprint cells past the area seam (local x >= 32 or z < 0) are
-    -- dropped here: the native permission write is a flat buffer
-    -- index, so a seam-crossing footprint spills into the next row
-    -- there. Our keyed permissions have no neighbour row to spill
-    -- into, and no read path resolves out-of-area keys, so the
-    -- spill is deliberately not replicated.
+    -- The native permission write is a flat buffer index
+    -- (a4[j * 32 + k]): a seam-crossing footprint spills into the next
+    -- row there. Replicate exactly the in-buffer consequences: emit
+    -- the canonical cell for every flat index inside the 32x32 area
+    -- and drop only out-of-buffer indices, never the wrap itself.
     for right = 0, width - 1 do
       for back = 0, height - 1 do
-        permissions[(recordX + right) .. ":" .. (recordZ - back)] = SafariCellProjection.PLACED_PERMISSION
+        local flat = 32 * (recordZ - back) + (recordX + right)
+        if flat >= 0 and flat < 1024 then
+          permissions[(flat % 32) .. ":" .. math.floor(flat / 32)] = SafariCellProjection.PLACED_PERMISSION
+        end
       end
     end
   end

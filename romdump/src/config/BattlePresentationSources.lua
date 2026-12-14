@@ -639,7 +639,6 @@ BattlePresentationSources.MAIN_OBJ_PALETTE_BASE = {
   safariHud = 32,
   terrain = 32,
   contextualBall = 48,
-  safariContextualBall = 64,
   trainerSourceIndex = 0,
 }
 

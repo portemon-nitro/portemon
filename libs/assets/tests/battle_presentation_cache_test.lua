@@ -368,18 +368,8 @@ local function stageBattle(cache, manifest, sceneKey)
       stageBallCells(entry.opening.frames)
     end
   end
-  local safariProjectiles = type(manifest.safariProjectiles) == "table" and manifest.safariProjectiles or nil
-  if safariProjectiles ~= nil then
-    for _, entry in pairs(safariProjectiles) do
-      for _, clipName in ipairs({ "flight", "landed" }) do
-        for _, frame in ipairs(entry[clipName].frames) do
-          stageGlobalSourceIndices(frame.sourceIndices)
-        end
-      end
-    end
-  end
   local record = {
-    schema = "g4-battle-scene-v8",
+    schema = "g4-battle-scene-v9",
     key = sceneKey,
     background = "general",
     terrain = "grass",
@@ -438,6 +428,9 @@ local function stageBattle(cache, manifest, sceneKey)
           plane = "mainObj",
           width = 80,
           height = 80,
+          variants = {
+            ["slot:48"] = { path = BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, "player", 48), firstSlot = 48 },
+          },
         },
       },
       foe = {
@@ -451,6 +444,9 @@ local function stageBattle(cache, manifest, sceneKey)
           plane = "mainObj",
           width = 80,
           height = 80,
+          variants = {
+            ["slot:48"] = { path = BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, "foe", 48), firstSlot = 48 },
+          },
         },
       },
     },
@@ -481,6 +477,7 @@ local function stageBattle(cache, manifest, sceneKey)
     mainObjSources = {
       hud = { firstSlot = 0, words = paletteWords() },
       hudAuxiliary = { firstSlot = 16, words = paletteWords() },
+      safariHud = { firstSlot = 32, words = paletteWords() },
       terrain = { firstSlot = 32, words = paletteWords() },
     },
   })
@@ -492,6 +489,10 @@ local function stageBattle(cache, manifest, sceneKey)
     cache:write(
       BattlePresentationCache.sceneTerrainSourceIndexPath(sceneKey, side),
       string.rep(string.char(32, 0, 0, 255), 80 * 80)
+    )
+    cache:write(
+      BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, side, 48),
+      string.rep(string.char(48, 0, 0, 255), 80 * 80)
     )
   end
   for _, set in ipairs(record.encounterParticles) do
@@ -588,6 +589,45 @@ function T.unbaked_intro_characters_are_part_of_the_scene_readiness_closure()
   )
   cache:write(BattlePresentationCache.sceneIntroCharactersPath(sceneKey), staged)
   Assert.isTrue(BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"), "restored intro characters read ready")
+end
+
+function T.safari_hud_bank_and_shifted_terrain_variant_are_part_of_the_scene_readiness_closure()
+  local sceneKey = "general/grass/day"
+  local cache = staging()
+  stageBattle(cache, validManifest(), sceneKey)
+  Assert.isTrue(BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"), "a complete scene reads ready")
+  local palettePath = BattlePresentationCache.scenePaletteSourcePath(sceneKey)
+  local paletteSource = assert(cache:loadLua(palettePath), "the staged palette source loads")
+  local safariHud = paletteSource.mainObjSources.safariHud
+  paletteSource.mainObjSources.safariHud = nil
+  cache:writeLua(palettePath, paletteSource)
+  Assert.isFalse(
+    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
+    "a scene palette without the safari HUD bank never reads ready"
+  )
+  paletteSource.mainObjSources.safariHud = safariHud
+  cache:writeLua(palettePath, paletteSource)
+  Assert.isTrue(
+    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
+    "a restored safari HUD bank reads ready again"
+  )
+  local variantPath = BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, "player", 48)
+  local stagedVariant = assert(cache:read(variantPath), "the staged shifted terrain variant is available")
+  cache:write(variantPath, string.rep(string.char(32, 0, 0, 255), 80 * 80))
+  Assert.isFalse(
+    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
+    "shifted terrain bytes naming the unshifted slot never read ready"
+  )
+  cache:write(variantPath, "truncated")
+  Assert.isFalse(
+    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
+    "truncated shifted terrain bytes never read ready"
+  )
+  cache:write(variantPath, stagedVariant)
+  Assert.isTrue(
+    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
+    "a restored shifted terrain variant reads ready again"
+  )
 end
 
 function T.encounter_particle_textures_are_part_of_the_scene_readiness_closure()
@@ -1486,7 +1526,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   )
   Assert.equal(
     BattlePresentationCache.marker("rom-sha", "dep"),
-    "battle-presentation-cache-v15:rom-sha:dep",
+    "battle-presentation-cache-v16:rom-sha:dep",
     "the global marker carries the current battle presentation cache identity"
   )
 
