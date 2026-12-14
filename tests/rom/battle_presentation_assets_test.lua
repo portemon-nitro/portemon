@@ -1483,30 +1483,46 @@ function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(r
   end
   table.sort(recordKeys)
   Assert.deepEqual(recordKeys, { "bait", "mud" }, versionId .. ": exactly the bait and mud projectiles stage")
+  -- The dump's own sequence facts: both flights loop forward from
+  -- cell zero, so a landed rebind never inherits a backward
+  -- direction from retail art; the general controller contract
+  -- still covers schema-supported clips that do.
+  local expectedClips = {
+    bait = {
+      flight = { playMode = "forward_loop", loopStartFrameIdx = 0, durations = { 2, 2, 2, 2 } },
+      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 6, 6, 6, 50 } },
+    },
+    mud = {
+      flight = { playMode = "forward_loop", loopStartFrameIdx = 0, durations = { 2, 2, 2, 2 } },
+      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 60 } },
+    },
+  }
   for _, key in ipairs({ "bait", "mud" }) do
     local record = projectiles[key]
-    local words = assert(
-      record.paletteSource and record.paletteSource.words,
-      versionId .. ": the " .. key .. " projectile keeps its source palette words"
-    )
-    Assert.equal(#words, 16, versionId .. ": the " .. key .. " projectile palette is one sixteen-color source bank")
-    for slot, word in ipairs(words) do
-      Assert.isTrue(
-        type(word) == "number" and word % 1 == 0 and word >= 0 and word < 32768,
-        versionId .. ": the " .. key .. " palette word " .. slot .. " is one RGB555 source word"
-      )
-    end
+    Assert.isNil(record.paletteSource, versionId .. ": the " .. key .. " projectile stages no encounter palette bank")
     for clipName, clip in pairs({ flight = record.flight, landed = record.landed }) do
       local frames = assert(clip and clip.frames, versionId .. ": the " .. key .. " " .. clipName .. " clip stages")
-      Assert.isTrue(
-        type(clip.playMode) == "string" and clip.playMode ~= "",
+      local expected = expectedClips[key][clipName]
+      Assert.equal(
+        clip.playMode,
+        expected.playMode,
         versionId .. ": the " .. key .. " " .. clipName .. " clip keeps its source play mode"
       )
-      Assert.isTrue(
-        type(clip.loopStartFrameIdx) == "number",
+      Assert.equal(
+        clip.loopStartFrameIdx,
+        expected.loopStartFrameIdx,
         versionId .. ": the " .. key .. " " .. clipName .. " clip keeps its source loop start"
       )
       Assert.isTrue(#frames > 0, versionId .. ": the " .. key .. " " .. clipName .. " clip carries source cells")
+      local durations = {}
+      for _, frame in ipairs(frames) do
+        durations[#durations + 1] = frame.durationTicks
+      end
+      Assert.deepEqual(
+        durations,
+        expected.durations,
+        versionId .. ": the " .. key .. " " .. clipName .. " clip keeps its source cell durations"
+      )
       for index, frame in ipairs(frames) do
         local label = versionId .. ": the " .. key .. " " .. clipName .. " cell " .. index
         Assert.equal(
@@ -1521,13 +1537,7 @@ function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(r
           type(frame.durationTicks) == "number" and frame.durationTicks % 1 == 0 and frame.durationTicks > 0,
           label .. " keeps its source duration"
         )
-        local sourceIndices = assert(frame.sourceIndices, label .. " stages its source-index map")
-        Assert.equal(sourceIndices.format, "source-index-rgba8", label .. " declares raw indices")
-        Assert.equal(
-          #assert(bundle.rawFiles[sourceIndices.path], label .. " source-index bytes stage"),
-          sourceIndices.width * sourceIndices.height * 4,
-          label .. " source-index map is pixel aligned"
-        )
+        Assert.isNil(frame.sourceIndices, label .. " stages no source-index map beside its color cell")
       end
     end
   end

@@ -100,6 +100,42 @@ function T.projection_covers_exactly_each_footprint_with_blocked_permissions()
   Assert.isNil(permissions["8:13"], "the cell past the tall fence stays untouched")
 end
 
+-- The native permission write is a flat index (j * 32 + k): a footprint
+-- crossing the right seam wraps into the next row's first cell exactly
+-- as the native buffer write does, while flat indices outside the
+-- 1024-cell buffer are the only ones dropped.
+function T.projection_wraps_seam_footprints_through_the_native_flat_index()
+  local seam = projection().project({
+    objects = { { id = 12, x = 31, y = 0, z = 10 } },
+    gender = "male",
+    catalog = SafariZoneCompiler.objectData(),
+  })
+  Assert.equal(seam.permissions["31:10"], 0x8023, "the anchored seam cell keeps its blocked permission")
+  Assert.equal(seam.permissions["0:11"], 0x8023, "the wrapped cell lands on the next row's first cell")
+  Assert.isNil(seam.permissions["32:10"], "no out-of-area key is ever emitted")
+
+  local bottomEdge = projection().project({
+    objects = { { id = 12, x = 31, y = 0, z = 31 } },
+    gender = "male",
+    catalog = SafariZoneCompiler.objectData(),
+  })
+  Assert.equal(bottomEdge.permissions["31:31"], 0x8023, "the last in-buffer cell keeps its permission")
+  local wrapped = 0
+  for key in pairs(bottomEdge.permissions) do
+    wrapped = wrapped + 1
+    Assert.isTrue(key ~= "0:32", "an out-of-buffer flat index never emits a wrapped key")
+  end
+  Assert.equal(wrapped, 1, "the out-of-buffer wrapped cell is dropped, never spilled past the buffer")
+
+  local topEdge = projection().project({
+    objects = { { id = 16, x = 0, y = 0, z = 0 } },
+    gender = "male",
+    catalog = SafariZoneCompiler.objectData(),
+  })
+  Assert.equal(topEdge.permissions["0:0"], 0x8023, "the anchored top cell keeps its permission")
+  Assert.isNil(topEdge.permissions["0:-1"], "a negative flat index never emits a key")
+end
+
 function T.collision_overrides_apply_on_both_read_paths_without_mutating_base()
   local cells = {}
   for index = 1, 32 * 32 do

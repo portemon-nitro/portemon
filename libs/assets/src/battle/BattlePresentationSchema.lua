@@ -524,25 +524,33 @@ local function checkTerrainSprites(sprites, context)
       CODE_SCENE,
       field
     )
-    if sourceIndices.variants ~= nil then
-      assert(type(sourceIndices.variants) == "table", "terrain source-index variants arrive as a record")
-      for variantKey, variant in pairs(sourceIndices.variants) do
-        local variantField = field .. ".variants." .. tostring(variantKey)
-        SchemaCheck.checkRecord(variant, { path = true, firstSlot = true }, context, CODE_SCENE, variantField)
-        local variantPath = variant.path
-        checkString(variantPath, context, CODE_SCENE, variantField .. ".path")
-        local prefix = "assets/generated/battle/scenes/"
-        if
-          variantPath:sub(1, #prefix) ~= prefix
-          or variantPath:find("..", 1, true) ~= nil
-          or variantPath:sub(-6) ~= ".rgba8"
-        then
-          fail(CODE_SCENE, variantField .. ".path must reference a staged source-index map", context)
-        end
-        checkInt(variant.firstSlot, 0, 223, context, CODE_SCENE, variantField .. ".firstSlot")
-        if variantKey ~= "slot:" .. tostring(variant.firstSlot) then
-          fail(CODE_SCENE, variantField .. " must key its physical slot", context)
-        end
+    -- The slot:48 variant is a mandatory field of every current scene:
+    -- safari launches upload the ball-counter bank at slot 32 and shift
+    -- the terrain run one bank later, so readiness must never accept a
+    -- record whose safari terrain map is absent.
+    if type(sourceIndices.variants) ~= "table" then
+      fail(CODE_SCENE, field .. ".variants must carry the safari slot:48 source-index map", context)
+    end
+    local safariVariant = sourceIndices.variants["slot:48"]
+    if type(safariVariant) ~= "table" or safariVariant.firstSlot ~= 48 then
+      fail(CODE_SCENE, field .. ".variants.slot:48 must name the shifted safari terrain slot", context)
+    end
+    for variantKey, variant in pairs(sourceIndices.variants) do
+      local variantField = field .. ".variants." .. tostring(variantKey)
+      SchemaCheck.checkRecord(variant, { path = true, firstSlot = true }, context, CODE_SCENE, variantField)
+      local variantPath = variant.path
+      checkString(variantPath, context, CODE_SCENE, variantField .. ".path")
+      local prefix = "assets/generated/battle/scenes/"
+      if
+        variantPath:sub(1, #prefix) ~= prefix
+        or variantPath:find("..", 1, true) ~= nil
+        or variantPath:sub(-6) ~= ".rgba8"
+      then
+        fail(CODE_SCENE, variantField .. ".path must reference a staged source-index map", context)
+      end
+      checkInt(variant.firstSlot, 0, 223, context, CODE_SCENE, variantField .. ".firstSlot")
+      if variantKey ~= "slot:" .. tostring(variant.firstSlot) then
+        fail(CODE_SCENE, variantField .. " must key its physical slot", context)
       end
     end
     local path = sourceIndices.path
@@ -3828,9 +3836,9 @@ end
 
 -- The two non-item safari throw projectiles share the global manifest
 -- beside the ball-counter HUD: each carries its flight and landed source
--- sequences over one sixteen-word source palette bank. Frame drawable
--- identities are semantic projectile keys only; no item ball selector
--- ever names these frames.
+-- sequences as staged color cells drawn directly, with no encounter
+-- palette bank or source-index maps. Frame drawable identities are
+-- semantic projectile keys only; no item ball selector ever names them.
 ---@param manifest table<string, unknown> staged global manifest under validation
 ---@param context table<string, unknown> error context
 local function checkSafariProjectiles(manifest, context)
@@ -3846,21 +3854,7 @@ local function checkSafariProjectiles(manifest, context)
   for _, key in ipairs({ "bait", "mud" }) do
     local record = projectiles[key] --[[@as table<string, unknown>]]
     local recordField = "manifest safariProjectiles." .. key
-    SchemaCheck.checkRecord(
-      record,
-      { flight = true, landed = true, paletteSource = true },
-      context,
-      CODE_MANIFEST,
-      recordField
-    )
-    local paletteSource = record.paletteSource --[[@as table<string, unknown>]]
-    SchemaCheck.checkRecord(paletteSource, { words = true }, context, CODE_MANIFEST, recordField .. ".paletteSource")
-    if not Validate.isArray(paletteSource.words) or #paletteSource.words ~= 16 then
-      fail(CODE_MANIFEST, recordField .. ".paletteSource.words must carry one sixteen-word source bank", context)
-    end
-    for index, word in ipairs(paletteSource.words) do
-      checkInt(word, 0, 0x7FFF, context, CODE_MANIFEST, recordField .. ".paletteSource.words[" .. index .. "]")
-    end
+    SchemaCheck.checkRecord(record, { flight = true, landed = true }, context, CODE_MANIFEST, recordField)
     for _, clipName in ipairs({ "flight", "landed" }) do
       local clip = record[clipName] --[[@as table<string, unknown>]]
       local clipField = recordField .. "." .. clipName
@@ -3871,7 +3865,16 @@ local function checkSafariProjectiles(manifest, context)
         CODE_MANIFEST,
         clipField
       )
-      checkString(clip.playMode, context, CODE_MANIFEST, clipField .. ".playMode")
+      if
+        not (
+          clip.playMode == "forward"
+          or clip.playMode == "forward_loop"
+          or clip.playMode == "reverse"
+          or clip.playMode == "reverse_loop"
+        )
+      then
+        fail(CODE_MANIFEST, clipField .. ".playMode must retain its supported source mode", context)
+      end
       local frames = clip.frames
       if not Validate.isArray(frames) or #frames == 0 then
         fail(CODE_MANIFEST, clipField .. " must carry its source cells", context)
@@ -3885,7 +3888,6 @@ local function checkSafariProjectiles(manifest, context)
           width = true,
           height = true,
           durationTicks = true,
-          sourceIndices = true,
         }, context, CODE_MANIFEST, entry)
         local expectedKey = "safari-projectile:" .. key .. ":" .. clipName .. ":" .. tostring(index - 1)
         if frame.drawableKey ~= expectedKey then
@@ -3900,37 +3902,6 @@ local function checkSafariProjectiles(manifest, context)
           fail(CODE_MANIFEST, entry .. " geometry must match its staged image", context)
         end
         checkInt(frame.durationTicks, 1, nil, context, CODE_MANIFEST, entry .. ".durationTicks")
-        local indices = frame.sourceIndices --[[@as table<string, unknown>]]
-        SchemaCheck.checkRecord(indices, {
-          path = true,
-          format = true,
-          plane = true,
-          width = true,
-          height = true,
-          variants = true,
-        }, context, CODE_MANIFEST, entry .. ".sourceIndices")
-        checkImagePath(indices.path, context, CODE_MANIFEST, entry .. ".sourceIndices.path")
-        if indices.format ~= "source-index-rgba8" or indices.plane ~= "mainObj" then
-          fail(CODE_MANIFEST, entry .. ".sourceIndices must declare main OBJ source indices", context)
-        end
-        if indices.width ~= frame.width or indices.height ~= frame.height then
-          fail(CODE_MANIFEST, entry .. ".sourceIndices geometry must match its frame", context)
-        end
-        local variants = indices.variants
-        if variants ~= nil then
-          if type(variants) ~= "table" then
-            fail(CODE_MANIFEST, entry .. ".sourceIndices.variants must carry its slot variants", context)
-          end
-          for slotKey, variant in pairs(variants) do
-            local variantField = entry .. ".sourceIndices.variants[" .. tostring(slotKey) .. "]"
-            SchemaCheck.checkRecord(variant, { path = true, firstSlot = true }, context, CODE_MANIFEST, variantField)
-            local slotText = type(slotKey) == "string" and slotKey:match("^slot:(%d+)$") or nil
-            if slotText == nil or variant.firstSlot ~= tonumber(slotText) then
-              fail(CODE_MANIFEST, variantField .. " must name its physical slot", context)
-            end
-            checkImagePath(variant.path, context, CODE_MANIFEST, variantField .. ".path")
-          end
-        end
       end
     end
   end

@@ -1236,7 +1236,7 @@ end
 ---@return table valid composed scene record
 local function scene()
   return {
-    schema = "g4-battle-scene-v8",
+    schema = "g4-battle-scene-v9",
     key = "general/grass/day",
     background = "general",
     terrain = "grass",
@@ -1290,6 +1290,12 @@ local function scene()
           plane = "mainObj",
           width = 80,
           height = 80,
+          variants = {
+            ["slot:48"] = {
+              path = "assets/generated/battle/scenes/general-grass-day-terrain-player-slot48.rgba8",
+              firstSlot = 48,
+            },
+          },
         },
       },
       foe = {
@@ -1303,6 +1309,12 @@ local function scene()
           plane = "mainObj",
           width = 80,
           height = 80,
+          variants = {
+            ["slot:48"] = {
+              path = "assets/generated/battle/scenes/general-grass-day-terrain-foe-slot48.rgba8",
+              firstSlot = 48,
+            },
+          },
         },
       },
     },
@@ -1337,6 +1349,21 @@ function T.scene_records_require_native_palette_and_source_index_descriptors()
   local mismatchedDimensions = scene()
   mismatchedDimensions.terrainSprites.player.sourceIndices.width = 79
   Assert.isFalse(Schema.isValidScene(mismatchedDimensions), "source index dimensions match their artwork")
+
+  local missingVariants = scene()
+  missingVariants.terrainSprites.player.sourceIndices.variants = nil
+  Assert.isFalse(Schema.isValidScene(missingVariants), "a scene without the safari slot:48 variant never validates")
+
+  local missingSafariVariant = scene()
+  missingSafariVariant.terrainSprites.foe.sourceIndices.variants = {}
+  Assert.isFalse(
+    Schema.isValidScene(missingSafariVariant),
+    "a scene whose foe terrain lacks slot:48 never validates"
+  )
+
+  local staleScene = scene()
+  staleScene.schema = "g4-battle-scene-v8"
+  Assert.isFalse(Schema.isValidScene(staleScene), "the preceding scene revision never validates as current")
 end
 
 function T.encounter_particle_sets_require_resolvable_textures_and_the_retail_start_order()
@@ -1545,20 +1572,19 @@ end
 
 -- The global manifest carries the two non-item safari projectiles
 -- beside the ball-counter HUD: exactly the bait and mud records,
--- each with a flight and a landed clip of source-indexed frames
--- over one sixteen-word source palette. Incomplete or extra-thrower
--- shapes never validate, and the preceding manifest revision is
--- stale.
+-- each with a flight and a landed clip of staged color frames.
+-- Incomplete or extra-thrower shapes never validate, and the
+-- preceding manifest revision is stale.
 function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   local Contract = require("libs.assets.src.DerivedAssetContract")
   Assert.equal(
     Contract.battlePresentation.schema,
-    "g4-battle-presentation-v23",
-    "the global battle presentation contract advances past the ball-counter revision"
+    "g4-battle-presentation-v24",
+    "the global battle presentation contract advances past the projectile palette revision"
   )
   Assert.equal(
     Contract.battlePresentation.cacheFormat,
-    "battle-presentation-cache-v15",
+    "battle-presentation-cache-v16",
     "the global battle presentation cache advances with the projectile family"
   )
   local function projectileClip(key, clipName, playMode)
@@ -1577,31 +1603,19 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
         width = 16,
         height = 16,
         durationTicks = 4,
-        sourceIndices = {
-          path = image:gsub("%.g4im$", "-source-index.rgba8"),
-          format = "source-index-rgba8",
-          plane = "mainObj",
-          width = 16,
-          height = 16,
-        },
       }
     end
     return { playMode = playMode, loopStartFrameIdx = 0, frames = frames }
   end
   local function projectileRecord(key)
-    local words = {}
-    for slot = 1, 16 do
-      words[slot] = slot - 1
-    end
     return {
       flight = projectileClip(key, "flight", "forward_loop"),
       landed = projectileClip(key, "landed", "forward"),
-      paletteSource = { words = words },
     }
   end
   local function candidateWithProjectiles()
     local candidate = manifest()
-    candidate.schema = "g4-battle-presentation-v23"
+    candidate.schema = "g4-battle-presentation-v24"
     candidate.safariProjectiles = { bait = projectileRecord("bait"), mud = projectileRecord("mud") }
     for _, record in pairs(candidate.safariProjectiles) do
       for _, clip in pairs({ flight = record.flight, landed = record.landed }) do
@@ -1623,11 +1637,31 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   local emptyFlight = candidateWithProjectiles()
   emptyFlight.safariProjectiles.bait.flight.frames = {}
   Assert.isFalse(Schema.isValidManifest(emptyFlight), "a projectile without flight cells never validates")
-  local shortPalette = candidateWithProjectiles()
-  shortPalette.safariProjectiles.mud.paletteSource.words = { 1, 2, 3 }
-  Assert.isFalse(Schema.isValidManifest(shortPalette), "a projectile palette is one full sixteen-word source bank")
+  local bogusMode = candidateWithProjectiles()
+  bogusMode.safariProjectiles.bait.flight.playMode = "bogus"
+  Assert.isFalse(Schema.isValidManifest(bogusMode), "a projectile clip with an unsupported play mode never validates")
+  local missingMode = candidateWithProjectiles()
+  missingMode.safariProjectiles.mud.landed.playMode = nil
+  Assert.isFalse(Schema.isValidManifest(missingMode), "a projectile clip without a play mode never validates")
+  local reverseModes = candidateWithProjectiles()
+  reverseModes.safariProjectiles.bait.flight.playMode = "reverse_loop"
+  reverseModes.safariProjectiles.mud.landed.playMode = "reverse"
+  local reverseValid, reverseFailure = Schema.isValidManifest(reverseModes)
+  Assert.isTrue(reverseValid, "the reverse projectile play modes validate: " .. tostring(reverseFailure))
+  local loopStartPastCells = candidateWithProjectiles()
+  loopStartPastCells.safariProjectiles.bait.flight.loopStartFrameIdx = 2
+  Assert.isFalse(
+    Schema.isValidManifest(loopStartPastCells),
+    "a projectile loop start past its cells never validates"
+  )
+  local negativeLoopStart = candidateWithProjectiles()
+  negativeLoopStart.safariProjectiles.mud.landed.loopStartFrameIdx = -1
+  Assert.isFalse(
+    Schema.isValidManifest(negativeLoopStart),
+    "a negative projectile loop start never validates"
+  )
   local stale = candidateWithProjectiles()
-  stale.schema = "g4-battle-presentation-v22"
+  stale.schema = "g4-battle-presentation-v23"
   Assert.isFalse(Schema.isValidManifest(stale), "the preceding manifest revision never validates as current")
 end
 

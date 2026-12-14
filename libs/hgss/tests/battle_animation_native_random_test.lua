@@ -2,22 +2,21 @@
 -- the shared linear-congruential recurrence, separate roots of one
 -- screen never restart it, and separate screens never share it. Probes
 -- read the occurrence random function the real player hands to spawned
--- tasks. The recurrence below mirrors the shared generator the visual
--- stream must reuse, not a per-occurrence invention.
+-- tasks. Draw expectations are exact integer vectors, not a mirror
+-- of the production recurrence.
 
 local Assert = require("tests.support.Assert")
 local BattleAnimationPlayer = require("libs.hgss.src.presentation.BattleAnimationPlayer")
 
 local T = {}
 
-local MULTIPLIER = 1103515245
-local INCREMENT = 24691
-local MODULUS = 4294967296
-
-local function nextDraw(state)
-  local advanced = (state * MULTIPLIER + INCREMENT) % MODULUS
-  return advanced, math.floor(advanced / 65536)
-end
+-- Exact draw vector for seed 0x12345678 under
+-- state = state * 1103515245 + 24691 (mod 2^32), computed with exact
+-- integer arithmetic (Lua doubles cannot represent the intermediate
+-- products): states 0x0B71C18B, 0x84EA22A2, 0xD98A7B6D, 0xF4E023DC,
+-- 0x2684AD1F, whose upper 16 bits are the draws below.
+local SEED = 0x12345678
+local DRAWS = { 2929, 34026, 55690, 62688, 9860 }
 
 local function collaborators()
   local contexts = {}
@@ -60,75 +59,84 @@ local function programOf(instructions)
   return { entry = "main", instructions = instructions, subprograms = {}, taskKinds = {} }
 end
 
-local function spawnWithSeed(seed)
+local function newPlayer(seed)
   local helpers = collaborators()
   local player = assert(BattleAnimationPlayer.new({
     scene = {},
     audio = helpers.audio,
     resources = helpers.resources,
     tasks = helpers.tasks,
+    visualSeed = seed,
     services = { onNativeFrame = function() end },
   }))
-  local handle = assert(player:start(
-    playback(),
-    programOf({
-      { op = "submit-battle-action", taskKind = "battle-background-blend-transition", values = { 1 } },
-    })
-  ))
-  player:stepSourceTick({ tick = 1, seed = seed })
+  return player, helpers
+end
+
+local INSTRUCTIONS = {
+  { op = "submit-battle-action", taskKind = "battle-background-blend-transition", values = { 1 } },
+}
+
+local function spawnWithSeed(seed)
+  local player, helpers = newPlayer(seed)
+  assert(player:start(playback(), programOf(INSTRUCTIONS)))
+  player:stepSourceTick({ tick = 1 })
   local context = assert(helpers.contexts[1], "spawns carry their occurrence context")
   return context.random
 end
 
--- Starts two roots on one player and returns both draw functions: both
--- occurrences latch the same launch seed on the same screen.
+-- Starts two roots on one player and returns both draw functions.
 local function spawnTwoRoots(seed)
-  local helpers = collaborators()
-  local player = assert(BattleAnimationPlayer.new({
-    scene = {},
-    audio = helpers.audio,
-    resources = helpers.resources,
-    tasks = helpers.tasks,
-    services = { onNativeFrame = function() end },
-  }))
-  local instructions = {
-    { op = "submit-battle-action", taskKind = "battle-background-blend-transition", values = { 1 } },
-  }
-  assert(player:start(playback(), programOf(instructions)))
-  assert(player:start(playback(), programOf(instructions)))
-  player:stepSourceTick({ tick = 1, seed = seed })
+  local player, helpers = newPlayer(seed)
+  assert(player:start(playback(), programOf(INSTRUCTIONS)))
+  assert(player:start(playback(), programOf(INSTRUCTIONS)))
+  player:stepSourceTick({ tick = 1 })
   local first = assert(helpers.contexts[1], "the first root carries its occurrence context")
   local second = assert(helpers.contexts[2], "the second root carries its occurrence context")
   return first.random, second.random
 end
 
 function T.visual_draws_follow_the_shared_generator_recurrence()
-  local random = assert(spawnWithSeed(100), "spawns expose their visual draw function")
-  local _, first = nextDraw(100)
-  Assert.equal(random(65536), first, "the first draw advances the shared recurrence once")
-  local state, _ = nextDraw(100)
-  local _, second = nextDraw(state)
-  Assert.equal(random(65536), second, "the second draw advances the same stream again")
+  local random = assert(spawnWithSeed(SEED), "spawns expose their visual draw function")
+  Assert.equal(random(65536), DRAWS[1], "the first draw advances the shared recurrence once")
+  Assert.equal(random(65536), DRAWS[2], "the second draw advances the same stream again")
+  local seedless = assert(spawnWithSeed(nil), "a seedless spawn still exposes its draw function")
+  Assert.equal(seedless(65536), 0, "without a launch seed the stream starts from zero")
 end
 
 function T.separate_roots_never_restart_the_visual_stream()
-  local first, second = spawnTwoRoots(4242)
-  local _, firstDraw = nextDraw(4242)
-  Assert.equal(first(65536), firstDraw, "the first root draws the stream head")
-  local state, _ = nextDraw(4242)
-  local _, secondDraw = nextDraw(state)
-  Assert.equal(first(65536), secondDraw, "the first root continues its own stream")
-  local thirdState, _ = nextDraw(state)
-  local _, thirdDraw = nextDraw(thirdState)
-  Assert.equal(second(65536), thirdDraw, "the second root continues the shared stream instead of restarting it")
+  local first, second = spawnTwoRoots(SEED)
+  Assert.equal(first(65536), DRAWS[1], "the first root draws the stream head")
+  Assert.equal(first(65536), DRAWS[2], "the first root continues its own stream")
+  Assert.equal(second(65536), DRAWS[3], "the second root continues the shared stream instead of restarting it")
 end
 
 function T.separate_screens_never_share_the_visual_stream()
-  local first = assert(spawnWithSeed(4242), "the first screen exposes its visual draw function")
-  local second = assert(spawnWithSeed(4242), "the second screen exposes its visual draw function")
-  local _, firstDraw = nextDraw(4242)
-  Assert.equal(first(65536), firstDraw, "the first screen draws the stream head")
-  Assert.equal(second(65536), firstDraw, "a fresh screen with the same seed restarts its own stream")
+  local first = assert(spawnWithSeed(SEED), "the first screen exposes its visual draw function")
+  local second = assert(spawnWithSeed(SEED), "the second screen exposes its visual draw function")
+  Assert.equal(first(65536), DRAWS[1], "the first screen draws the stream head")
+  Assert.equal(second(65536), DRAWS[1], "a fresh screen with the same seed restarts its own stream")
+end
+
+-- The launch stream is owned by the player from construction: idle
+-- ticks before any occurrence, direct projectile draws, and roots
+-- admitted on later ticks all continue the one sequence in call
+-- order -- creation direction (bound 2), spin (bound 20), then each
+-- late root's draws.
+function T.late_admitted_roots_continue_the_launch_stream_after_direct_draws()
+  local player, helpers = newPlayer(SEED)
+  player:stepSourceTick({ tick = 1 })
+  player:stepSourceTick({ tick = 2 })
+  Assert.equal(player:drawVisual(2), DRAWS[1] % 2, "the direct creation draw takes the stream head")
+  Assert.equal(player:drawVisual(20), DRAWS[2] % 20, "the direct spin draw continues the stream")
+  assert(player:start(playback(), programOf(INSTRUCTIONS)))
+  player:stepSourceTick({ tick = 3 })
+  local firstContext = assert(helpers.contexts[1], "the late root carries its occurrence context")
+  Assert.equal(firstContext.random(65536), DRAWS[3], "a root admitted after idle ticks continues the stream")
+  assert(player:start(playback(), programOf(INSTRUCTIONS)))
+  player:stepSourceTick({ tick = 4 })
+  local secondContext = assert(helpers.contexts[2], "the later root carries its occurrence context")
+  Assert.equal(secondContext.random(65536), DRAWS[4], "a second late root continues the same stream")
+  Assert.equal(player:drawVisual(65536), DRAWS[5], "direct draws after late roots continue the same stream")
 end
 
 return { tests = T }

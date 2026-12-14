@@ -17,6 +17,7 @@
 
 local BattleAnimationSchema = require("libs.assets.src.battle.BattleAnimationSchema")
 local BattleAnimationCommands = require("libs.hgss.src.presentation.BattleAnimationCommands")
+local U32 = require("libs.codec.src.U32")
 
 ---@class BattleAnimationPlayer
 ---@field _scene table<string, unknown> presentation scene behind synchronous source scene writes
@@ -30,7 +31,8 @@ local BattleAnimationCommands = require("libs.hgss.src.presentation.BattleAnimat
 ---@field _byId table<integer, BattleAnimationOccurrence> occurrences behind opaque handles
 ---@field _nextId integer next occurrence identity
 ---@field _disposed boolean release has run
----@field _visualStreams table<integer, table<string, integer>> launch visual streams behind the shared generator
+---@field _visualSeed integer launch visual seed the one stream started from
+---@field _visualState integer current state of the one launch visual stream
 local BattleAnimationPlayer = {}
 BattleAnimationPlayer.__index = BattleAnimationPlayer
 
@@ -69,18 +71,17 @@ local VOICE_ESCAPE_TICKS = 90
 ---@field cycleFault table<string, unknown>? static zero-time cycle finding
 ---@field fault table<string, unknown>? failure detail behind failed
 ---@field cancelReason string? last cancellation cause under diagnosis
----@field seed integer latched visual seed behind the occurrence-local stream
----@field seedLatched boolean visual seed has been captured
----@field randomState integer occurrence-local visual random state
+---@field seed integer launch visual seed behind the occurrence task context
 ---@field packet table<string, unknown> immutable playback packet behind identity and context
 ---@field particles table<string, table<integer, unknown>> loaded particle systems, persistent emitters, and camera settings shared by the occurrence tasks
 
--- Continuous battle visual random streams keyed by latched launch seed.
--- The native animation generator is a single stream consumed in source
--- order across every root of a launch; per-occurrence reseeds would
--- restart it. Roots latched to the same launch seed therefore continue
--- one shared stream instead of restarting it, while seedless ticks draw
--- from the zero stream without disturbing seeded launches.
+-- The one continuous battle visual random stream of a launch: the
+-- native animation generator is a single stream consumed in source
+-- order across every root of a launch, so the player owns its state
+-- from construction (seeded by the launch capture, zero without one)
+-- and every consumer -- occurrence tasks admitted at any later tick
+-- and direct launch draws alike -- advances that same state. No
+-- per-occurrence reseed and no seed-keyed stream table exist.
 
 ---@param collaborators table<string, unknown> required scene, audio, resources, tasks, services narrow seam
 ---@return BattleAnimationPlayer runnable battle-private animation player
@@ -106,6 +107,11 @@ function BattleAnimationPlayer.new(collaborators)
     collaborators.splRandomState == nil or type(collaborators.splRandomState) == "table",
     "the animation player borrows the boot stream record"
   )
+  local visualSeed = collaborators.visualSeed or 0
+  assert(
+    type(visualSeed) == "number" and visualSeed % 1 == 0 and visualSeed >= 0 and visualSeed <= U32.MAX,
+    "the animation player visual seed must be an unsigned 32-bit integer"
+  )
   return setmetatable({
     _tick = 0,
     _scene = collaborators.scene,
@@ -117,7 +123,8 @@ function BattleAnimationPlayer.new(collaborators)
     _occurrences = {},
     _byId = {},
     _nextId = 1,
-    _visualStreams = {},
+    _visualSeed = visualSeed,
+    _visualState = visualSeed,
     _disposed = false,
   }, BattleAnimationPlayer)
 end
@@ -246,9 +253,7 @@ function BattleAnimationPlayer:start(playback, program)
     packet = playback,
     fault = nil,
     cancelReason = nil,
-    seed = 0,
-    seedLatched = false,
-    randomState = 0,
+    seed = self._visualSeed,
     particles = { systems = {}, emitters = {}, perspective = requestedPerspective, flipY = {}, skipped = {} },
   }
   -- Native StartMove installs G2_SetBlendAlpha(NONE, BG0..BD, 8, 8)
@@ -474,6 +479,21 @@ local function failOccurrence(self, occurrence, reason)
   })
 end
 
+-- Advances the player's one launch visual stream and returns its
+-- high 16 bits modulo the named bound. Occurrence draws and direct
+-- launch draws share this advance: no second stream exists. The
+-- recurrence goes through exact U32 arithmetic because Lua doubles
+-- cannot represent every intermediate product (the same hazard the
+-- gen4 LCRandom owner documents for its own stream).
+---@param player BattleAnimationPlayer player owning the stream state
+---@param bound integer positive draw bound
+---@return integer drawn value in [0, bound)
+local function advanceVisualStream(player, bound)
+  assert(type(bound) == "number" and bound >= 1, "visual draws name a positive bound")
+  player._visualState = U32.add(U32.mul(player._visualState, 1103515245), 24691)
+  return math.floor(player._visualState / U32.HALF_BASE) % math.floor(bound)
+end
+
 ---@param self BattleAnimationPlayer
 ---@param occurrence BattleAnimationOccurrence occurrence behind task construction
 ---@return table<string, unknown> occurrence-bound factory context
@@ -494,21 +514,12 @@ function BattleAnimationPlayer:_taskContext(occurrence)
       event = packet.event --[[@as table<string, unknown>]]
     end
   end
-  -- The shared animation generator recurrence: u32(state*1103515245+24691)
-  -- returning the high 16 bits, drawn from the continuous launch stream
-  -- rather than a per-occurrence reseed. Streams live on the player, so
-  -- roots latched to the same launch seed continue one stream within
-  -- this screen while a fresh screen with the same seed restarts it.
+  -- The shared animation generator recurrence drawn from the one
+  -- launch stream the player owns, whenever this occurrence was
+  -- admitted: roots never restart it, and a fresh player with the
+  -- same launch seed restarts its own.
   local function occurrenceRandom(bound)
-    assert(type(bound) == "number" and bound >= 1, "visual draws name a positive bound")
-    local stream = player._visualStreams[occurrence.seed]
-    if stream == nil then
-      stream = { state = occurrence.seed % 4294967296 }
-      player._visualStreams[occurrence.seed] = stream
-    end
-    stream.state = (stream.state * 1103515245 + 24691) % 4294967296
-    occurrence.randomState = stream.state
-    return math.floor(stream.state / 65536) % math.floor(bound)
+    return advanceVisualStream(player, bound)
   end
   local function liveParam(slot)
     if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 0 or slot > 9 then
@@ -1247,11 +1258,23 @@ local function runOccurrence(self, occurrence, tick)
   self:_stepTasks(occurrence, tick)
 end
 
+-- Draws once from the player's one launch visual stream: the same
+-- stream admitted occurrences draw from, so non-occurrence visual
+-- consumers (the safari projectile creation and spin draws) continue
+-- the one stream instead of cloning it. Never touches mechanics
+-- random.
+---@param self BattleAnimationPlayer player owning the stream state
+---@param bound integer positive draw bound
+---@return integer drawn value in [0, bound)
+function BattleAnimationPlayer:drawVisual(bound)
+  return advanceVisualStream(self, bound)
+end
+
 -- Advances each admitted live occurrence once in stable admission order
 -- on one source tick. Reads and draws never advance: only this entry
 -- point steps tasks and runs immediate chains.
 ---@param self BattleAnimationPlayer
----@param tick table<string, unknown>? source tick carrying tick identity and visual seed
+---@param tick table<string, unknown>? source tick carrying tick identity
 function BattleAnimationPlayer:stepSourceTick(tick)
   if self._disposed then
     return
@@ -1263,13 +1286,6 @@ function BattleAnimationPlayer:stepSourceTick(tick)
   end
   for _, occurrence in ipairs(self._occurrences) do
     if LIVE_PHASES[occurrence.phase] == true then
-      if not occurrence.seedLatched then
-        occurrence.seedLatched = true
-        if type(quantum.seed) == "number" then
-          occurrence.seed = math.floor(quantum.seed) % 4294967296
-        end
-        occurrence.randomState = occurrence.seed
-      end
       runOccurrence(self, occurrence, quantum)
     end
   end

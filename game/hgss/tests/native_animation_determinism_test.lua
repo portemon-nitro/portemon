@@ -106,6 +106,7 @@ function T.same_program_and_seed_give_the_same_trace_at_any_host_schedule()
       audio = audio,
       resources = resources,
       tasks = tasks,
+      visualSeed = 1234,
       services = { onNativeFrame = function() end },
     }))
     local program = {
@@ -126,7 +127,7 @@ function T.same_program_and_seed_give_the_same_trace_at_any_host_schedule()
     local handle = assert(player:start(playbackPacket(), program))
     local trace = {}
     for tick = 1, 12 do
-      player:stepSourceTick({ tick = tick, seed = 1234 })
+      player:stepSourceTick({ tick = tick })
       if extraReads then
         scene:stepSourceTick()
         player:status(handle)

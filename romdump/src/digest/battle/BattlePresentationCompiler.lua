@@ -3501,26 +3501,21 @@ end
 
 -- Compiles one non-item safari projectile record from its source rows:
 -- the flight cells the projectile spins through and the landed cells
--- RunThrowArc selects on landing, each with a color raster, one base
--- source-index map, and slot variants across the contextual MAIN_OBJ
--- range. No fade color or capture particle closure rides these roles;
--- their transient palette bank is a launch-time allocation.
+-- RunThrowArc selects on landing, each as a staged color raster only.
+-- Projectiles draw those cells directly and never enroll in the
+-- encounter palette, so no source-index maps, slot variants, or
+-- palette bank stage beside them. No fade color or capture particle
+-- closure rides these roles either.
 ---@param archive Narc scene archive carrying the projectile members
 ---@param source { animationMember: integer, cellMember: integer, characterMember: integer, paletteMember: integer } source sprite row
 ---@param projectileKey "bait"|"mud" semantic projectile identity
 ---@param stageSlice fun(name: string, pixels: string, width: integer, height: integer) staged slice registrar
----@param rawFiles table<string, string> staged raw sidecars
 ---@return BattlePresentationCache.SafariProjectileRecord compiled projectile record
-function BattlePresentationCompiler.compileSafariProjectileRecord(archive, source, projectileKey, stageSlice, rawFiles)
+function BattlePresentationCompiler.compileSafariProjectileRecord(archive, source, projectileKey, stageSlice)
   local label = "safari projectile " .. projectileKey
   local charData = decodeChars(archive, source.characterMember, label .. " characters")
   local paletteData = decodePalette(archive, source.paletteMember, label .. " palette")
   checkColorCount(paletteData, 16, label .. " palette")
-  local sourceIndexPalette = { colors = {} }
-  for colorIndex = 1, #paletteData.colors do
-    sourceIndexPalette.colors[colorIndex] =
-      { r = Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall + colorIndex - 1, g = 0, b = 0 }
-  end
   local cellBytes = decodeMember(archive, source.cellMember, label .. " cells")
   local cellData, cellErr = G2dDecoder.decodeCell(cellBytes, { label = label .. " cells" })
   cellData = mustDecode(cellData, cellErr, label .. " cells", source.cellMember)
@@ -3541,41 +3536,15 @@ function BattlePresentationCompiler.compileSafariProjectileRecord(archive, sourc
         role = label .. " " .. clipName,
         frame = sourceFrameIndex - 1,
       }, nil, mapping)
-      local sourceIndexRaster =
-        G2dRasterizer.renderAnimationFrame(charData, sourceIndexPalette, cellData, animation, sourceFrameIndex, {
-          asset = "battle-safari-projectiles",
-          member = source.animationMember,
-          role = label .. " " .. clipName .. " source indices",
-          frame = sourceFrameIndex - 1,
-        }, nil, mapping)
-      assert(
-        sourceIndexRaster.width == raster.width and sourceIndexRaster.height == raster.height,
-        label .. " source-index raster matches its color raster"
-      )
       local frameIndex = sourceFrameIndex - 1
       local imageName = "safari-projectile-" .. projectileKey .. "-" .. clipName .. "-" .. frameIndex
       stageSlice(imageName, raster.pixels, raster.width, raster.height)
-      local variants = sourceIndexSlotVariants(
-        imageName,
-        sourceIndexRaster.pixels,
-        Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall,
-        { 64, 80, 96, 112, 128, 144, 160, 176 },
-        rawFiles
-      )
       frames[#frames + 1] = {
         drawableKey = "safari-projectile:" .. projectileKey .. ":" .. clipName .. ":" .. frameIndex,
         image = BattlePresentationCache.globalImagePath(imageName),
         width = raster.width,
         height = raster.height,
         durationTicks = animFrames[sourceFrameIndex].duration,
-        sourceIndices = {
-          path = variants["slot:" .. tostring(Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall)].path,
-          format = "source-index-rgba8",
-          plane = "mainObj",
-          width = sourceIndexRaster.width,
-          height = sourceIndexRaster.height,
-          variants = variants,
-        },
       }
     end
     return {
@@ -3587,7 +3556,6 @@ function BattlePresentationCompiler.compileSafariProjectileRecord(archive, sourc
   return {
     flight = compileProjectileClip(assert(animationData.anims[1], label .. " has its flight animation"), "flight"),
     landed = compileProjectileClip(assert(animationData.anims[2], label .. " has its landed animation"), "landed"),
-    paletteSource = { words = paletteWords(paletteData) },
   }
 end
 
@@ -5433,8 +5401,7 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
         sceneArchive,
         Sources.SAFARI_PROJECTILES[projectileKey],
         projectileKey,
-        stageSlice,
-        rawFiles
+        stageSlice
       )
     end
     local playerHud = compileSprite(
