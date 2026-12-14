@@ -1720,6 +1720,7 @@ local FIXED_ART = {
   ["shadow"] = { "pictures", "shadow", "image" },
   ["hud:enemy"] = { "hud", "enemy", "image" },
   ["hud:player"] = { "hud", "player", "image" },
+  ["hud:safari"] = { "hud", "safari", "image" },
   ["hud:player-left"] = { "hud", "doubles", "playerLeft", "image" },
   ["hud:player-right"] = { "hud", "doubles", "playerRight", "image" },
   ["hud:enemy-left"] = { "hud", "doubles", "enemyLeft", "image" },
@@ -2235,6 +2236,7 @@ local function indexManifestSourceMaps(index, manifest)
       end
     end
     indexHudSprite(hud.player)
+    indexHudSprite(hud.safari)
     indexHudSprite(hud.enemy)
     if type(hud.doubles) == "table" then
       for _, sprite in pairs(hud.doubles) do

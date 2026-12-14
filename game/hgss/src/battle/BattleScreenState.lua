@@ -2506,7 +2506,11 @@ local function snapshotActing(self, names, battlers)
     and (self._mode == "command" or self._mode == "moves" or self._mode == "target")
   then
     local angle = math.rad(20 * self._activeEffectTick)
-    activeBattler.hudOffsetY = math.modf(1.5 * math.sin(angle))
+    -- The safari bar type admits no active-effect bob: retail
+    -- excludes types 6/7 from the bob task entirely.
+    if self._kind ~= "safari" then
+      activeBattler.hudOffsetY = math.modf(1.5 * math.sin(angle))
+    end
     if self._kind ~= "safari" and self._kind ~= "pal-park" then
       activeBattler.pictureYOffset = (
         type(activeBattler.pictureYOffset) == "number" and activeBattler.pictureYOffset or 0
@@ -3026,6 +3030,22 @@ function BattleScreenState:_snapshot(borrowStatic)
     questionTwoOption = (childView --[[@as table<string, unknown>]]).twoOption
   end
   local terrainSpritesView = snapshotTerrainSprites(self, terrainSprites)
+  -- Safari launches present the timeline's event-time counter and
+  -- its two localized windows; ordinary launches carry neither.
+  local safariBalls = nil
+  local safariLabelText = nil
+  local safariRemainingText = nil
+  if self._kind == "safari" then
+    -- Before the opening delivery resets the timeline there is no
+    -- presented counter to resolve yet; the painters assert the
+    -- texts whenever a battler actually draws.
+    safariBalls = self._timeline:safariBalls()
+    if safariBalls ~= nil then
+      safariLabelText = stagedBattleText(self._manifest, "label/safari-balls", {})
+      safariRemainingText =
+        stagedBattleText(self._manifest, "status/safari-balls-remaining", { string.format("%2d", safariBalls) })
+    end
+  end
   -- The successful-catch fade runs the ball as a translucent OBJ with
   -- the source EVA/EVB pair: publish the ball's coefficients as the
   -- sprite blend so the shared compositor blends the translucent ball
@@ -3216,7 +3236,15 @@ function BattleScreenState:_snapshot(borrowStatic)
     sceneAnimation = sceneAnimation,
     spriteBlend = spriteBlend,
     slotGeometry = self._manifest.battlefield.slots,
-    hudSections = { player = self._manifest.hud.player, enemy = self._manifest.hud.enemy },
+    safariBalls = safariBalls,
+    safariLabelText = safariLabelText,
+    safariRemainingText = safariRemainingText,
+    hudSections = {
+      player = self._kind == "safari"
+          and assert(self._manifest.hud.safari, "safari launches stage the ball-counter bar")
+        or self._manifest.hud.player,
+      enemy = self._manifest.hud.enemy,
+    },
     -- Retained paint views borrow the immutable gauge families: the
     -- manifest HUD tables never mutate in place, and every retained
     -- view rebuilds from a fresh detached opening, so internal painters
@@ -3589,6 +3617,7 @@ function BattleScreenState:view()
   return {
     message = snapshot.message,
     battleKind = snapshot.battleKind,
+    safariBalls = snapshot.safariBalls,
     menuMode = snapshot.menuMode,
     menuLayoutVariant = snapshot.menuLayoutVariant,
     menuDynamicFields = copyValue(snapshot.menuDynamicFields),
@@ -4945,6 +4974,9 @@ function BattleScreenState:_portEnter(plan)
   self:_invalidatePublishedView()
   if type(plan) == "table" and type(plan.kind) == "string" then
     self._kind = plan.kind --[[@as string]]
+  end
+  if self._kind == "safari" then
+    self._assets:requireSafariHud()
   end
   -- The catching-tutorial marker arrives on the entry plan, or as the
   -- tutorial kind itself in fixture-driven launches: the lesson keeps
@@ -8747,7 +8779,7 @@ end
 ---@param sources table<string, { firstSlot: integer, words: integer[] }> static staged banks
 ---@param ballSources table<string, integer[]> selected ball palettes by semantic selector
 ---@param trainerSources table<string, integer[]> selected trainer palettes by semantic selector
----@param layout { trainers: { selector: string, role: string, participant: integer?, firstSlot: integer, bankCount: integer, sourceIndexPaths: table<string, string> }[], balls: { selector: string, battlerId: integer, firstSlot: integer, sourceIndexPaths: table<string, string> }[] } accepted native resource order
+---@param layout { contextualBase: integer, trainers: { selector: string, role: string, participant: integer?, firstSlot: integer, bankCount: integer, sourceIndexPaths: table<string, string> }[], balls: { selector: string, battlerId: integer, firstSlot: integer, sourceIndexPaths: table<string, string> }[] } accepted native resource order
 ---@return table<integer, integer> prefill sparse one-based MAIN_OBJ words
 ---@return table<integer, integer> postfill sparse one-based MAIN_OBJ words
 local function mainObjSourcesOf(sources, ballSources, trainerSources, layout)
@@ -8755,6 +8787,10 @@ local function mainObjSourcesOf(sources, ballSources, trainerSources, layout)
   assert(type(ballSources) == "table", "staged battle palettes carry selected ball source words")
   assert(type(trainerSources) == "table", "staged battle palettes carry selected trainer source words")
   assert(type(layout) == "table", "the scene handoff carries accepted native resource order")
+  assert(
+    type(layout.contextualBase) == "number" and layout.contextualBase % 1 == 0,
+    "the scene handoff carries its contextual palette base"
+  )
   local words = {}
   local function copyBank(source)
     assert(type(source) == "table" and type(source.words) == "table", "MAIN_OBJ source bank has words")
@@ -8769,7 +8805,7 @@ local function mainObjSourcesOf(sources, ballSources, trainerSources, layout)
     copyBank(source)
   end
   assert(type(layout.balls) == "table", "battle launch carries ordered active ball sources")
-  local expectedBallSlot = 48
+  local expectedBallSlot = layout.contextualBase --[[@as integer]]
   for _, ball in ipairs(layout.balls) do
     assert(type(ball) == "table" and type(ball.selector) == "string", "active ball layout names its source")
     assert(type(ball.battlerId) == "number", "active ball layout preserves its native battler id")
@@ -8803,8 +8839,9 @@ end
 ---@param layer table<string, unknown> staged battle scene layer
 ---@param fadeBlack boolean true while the staged fade targets black
 ---@param restoreType string accepted native restore class
+---@param safariHud boolean? true when the launch uploads the safari bank instead of the ordinary terrain run
 ---@return table<string, unknown> detached source buffers, fill, and restore class
-local function encounterSourceOf(layer, fadeBlack, restoreType)
+local function encounterSourceOf(layer, fadeBlack, restoreType, safariHud)
   local source = assert(layer.paletteSource, "staged battle scene has native palette source data")
   assert(type(source) == "table", "native palette source data is a record")
   assert(type(source.initialDisplayed) == "table", "staged native palettes include initial displayed lower planes")
@@ -8813,11 +8850,28 @@ local function encounterSourceOf(layer, fadeBlack, restoreType)
     type(restoreType) == "string" and restoreType ~= "",
     "accepted battle admission supplies a native palette restore class"
   )
+  -- Safari launches upload the member81 bank at the terrain run and
+  -- shift the terrain words one bank later; ordinary launches never
+  -- upload the safari candidate. The selection copies the source
+  -- table so the staged scene record itself never mutates.
+  local stagedSources = assert(source.mainObjSources, "staged MAIN_OBJ sources carry their banks")
+  local selectedSources = {}
+  for key, value in pairs(stagedSources) do
+    selectedSources[key] = value
+  end
+  if safariHud == true then
+    assert(selectedSources.safariHud ~= nil, "safari launches stage their ball-counter palette bank")
+    local terrain = assert(selectedSources.terrain, "staged MAIN_OBJ sources carry the terrain bank")
+    selectedSources.terrain = { firstSlot = 48, words = terrain.words }
+  else
+    selectedSources.safariHud = nil
+  end
+  local acceptedLayout = assert(layer.nativePaletteLayout, "the scene handoff carries accepted MAIN_OBJ resource order")
   local mainObj, mainObjPostFill = mainObjSourcesOf(
-    source.mainObjSources,
+    selectedSources,
     layer.mainObjBallPaletteSources,
     layer.mainObjTrainerPaletteSources,
-    assert(layer.nativePaletteLayout, "the scene handoff carries accepted MAIN_OBJ resource order")
+    acceptedLayout
   )
   return {
     mainBg = copyEncounterPalette(source.mainBg, 256, "mainBg"),
@@ -9173,7 +9227,21 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
     if terrainVisible[side] then
       local sprite = assert(terrainSprites[side], "battle scene carries both terrain sprites")
       local sourceKey = "scene-terrain:" .. self._sceneKey .. ":" .. side
-      addDescriptor(sourceKey, assert(sprite.sourceIndices, "terrain sprite carries source-index bytes"))
+      local descriptor = assert(sprite.sourceIndices, "terrain sprite carries source-index bytes")
+      if self._kind == "safari" then
+        -- Safari uploads shift the terrain run one bank later: the
+        -- staged slot-48 variant names the same indices there.
+        local variants = assert(descriptor.variants, "safari terrain sprites stage their shifted slot variant")
+        local variant = assert(variants["slot:48"], "safari terrain sprites stage their shifted slot variant")
+        descriptor = {
+          path = variant.path,
+          format = descriptor.format,
+          plane = descriptor.plane,
+          width = descriptor.width,
+          height = descriptor.height,
+        }
+      end
+      addDescriptor(sourceKey, descriptor)
     end
   end
   local menuSections = self._manifest.menus --[[@as table<string, unknown>]]
@@ -9292,8 +9360,13 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
         and (firstPlayer.visible ~= false or firstPlayer.hudVisible == true)
       )
     then
-      local section = assert(hud.player, "battle manifest carries source HUD art")
-      addDescriptor("hud:player", assert(section.sourceIndices, "visible HUD art carries source indices"))
+      if self._kind == "safari" then
+        local section = assert(hud.safari, "battle manifest carries source HUD art")
+        addDescriptor("hud:safari", assert(section.sourceIndices, "visible HUD art carries source indices"))
+      else
+        local section = assert(hud.player, "battle manifest carries source HUD art")
+        addDescriptor("hud:player", assert(section.sourceIndices, "visible HUD art carries source indices"))
+      end
     end
     if
       (enemies[1] ~= nil and enemies[1].hudVisible ~= false)
@@ -9448,7 +9521,11 @@ function BattleScreenState:_stageNativePaletteLayout()
     return true
   end
   local trainerPictures = {} ---@type string[]
-  local nativePaletteLayout = { trainers = {}, balls = {} }
+  -- Safari launches upload the ball-counter bank before the
+  -- contextual runs, so balls and trainers start one bank later
+  -- than in ordinary launches (their staged slot variants cover it).
+  local contextualBase = self._kind == "safari" and 64 or 48
+  local nativePaletteLayout = { trainers = {}, balls = {}, contextualBase = contextualBase }
   if type(latestView) == "table" then
     local playerTrainer = latestView.playerTrainer
     if type(playerTrainer) == "table" and type(playerTrainer.classKey) == "string" then
@@ -9549,7 +9626,7 @@ function BattleScreenState:_stageNativePaletteLayout()
           selector = battler.selector,
           battlerId = battler.battlerId,
           group = battler.group,
-          firstSlot = 48 + #nativePaletteLayout.balls * 16,
+          firstSlot = contextualBase + #nativePaletteLayout.balls * 16,
         }
       end
     end
@@ -9565,7 +9642,7 @@ function BattleScreenState:_stageNativePaletteLayout()
         ball.sourceIndexPaths = sourceIndexPathsAtSlot(entry, ball.firstSlot)
       end
       sceneAssets.mainObjTrainerPaletteSources = {}
-      local nextTrainerSlot = 48 + #nativePaletteLayout.balls * 16
+      local nextTrainerSlot = contextualBase + #nativePaletteLayout.balls * 16
       for index, trainer in ipairs(nativePaletteLayout.trainers) do
         local selector = trainer.selector
         local entry =
@@ -9630,7 +9707,7 @@ function BattleScreenState:_stageEncounterSource()
     and background.background:match("^cave_") ~= nil
   local restoreType =
     assert(self._encounterPaletteRestoreType, "battle admission records the native encounter palette restore class")
-  local source = encounterSourceOf(layer, fadeBlack == true, restoreType)
+  local source = encounterSourceOf(layer, fadeBlack == true, restoreType, self._kind == "safari")
   self._timeline:stageEncounterSource(source)
   self._encounterSourceKey = type(layer.sceneKey) == "string" and layer.sceneKey or self._sceneKey
 end

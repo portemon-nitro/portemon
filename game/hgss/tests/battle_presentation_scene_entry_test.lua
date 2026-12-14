@@ -133,7 +133,7 @@ local function stagedEncounterLayer(firstLife, secondLife, withholdSet)
         subObj = sourcePalette(256),
       },
     },
-    nativePaletteLayout = { trainers = {}, balls = {} },
+    nativePaletteLayout = { trainers = {}, balls = {}, contextualBase = 48 },
     characters = string.rep("\0", 64),
     baseCharacters = string.char(0x78) .. string.rep("\0", 63),
     colorMode = "8bpp",
@@ -1177,7 +1177,7 @@ function T.encounter_palette_staging_uses_independent_native_plane_sources()
       subObj = words(256, 1, 0x4210),
     },
   }
-  layer.nativePaletteLayout = { trainers = {}, balls = {} }
+  layer.nativePaletteLayout = { trainers = {}, balls = {}, contextualBase = 48 }
   layer.mainObjBallPaletteSources = {}
   layer.mainObjTrainerPaletteSources = {}
   rig.stage(layer)

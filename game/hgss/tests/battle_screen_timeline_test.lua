@@ -4301,6 +4301,124 @@ function T.capture_throw_names_the_player_and_hides_the_target_in_the_ball()
   Assert.isFalse(battler(timeline:battlers(), 3).visible, "the target waits inside the ball")
 end
 
+-- The presented safari counter opens at the detached stock, holds
+-- through earlier cues and at packet admission (the newest view is
+-- already spent), and drops exactly once when the throw cue drains
+-- ahead of the throw line. Bait-side watch packets never move it,
+-- duplicate deliveries never spend twice, the full-storage refusal
+-- spends at the same boundary, and the last ball settles at zero.
+function T.safari_counter_moves_at_the_throw_boundary_not_at_admission()
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    itemName = function(_)
+      return "Safari Ball"
+    end,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  Assert.equal(timeline:safariBalls(), 30, "the opening presents the full stock")
+  local after = openingView()
+  after.playerName = "GOLD"
+  after.safariBalls = 29
+  local watch = event("safari_watch", { combatant = 3 }, { [1] = 52, [3] = 57 })
+  watch.sequence = 1
+  local throw = event("throw", { ball = "SAFARI_BALL" }, { [1] = 52, [3] = 57 })
+  throw.sequence = 2
+  throw.actors = { { combatant = 1 } }
+  throw.targets = { { combatant = 3 } }
+  local delivery = packet(1, { watch, throw }, after)
+  delivery.before = opening
+  Assert.isTrue(timeline:present(delivery), "the throw packet is accepted")
+  Assert.equal(timeline:safariBalls(), 30, "packet admission never moves the presented counter")
+  local watchSeen, throwSeen, dropMessage = false, false, nil
+  for _ = 1, 900 do
+    advance(timeline, TICK)
+    local message = timeline:message()
+    if message:find("watching", 1, true) ~= nil then
+      watchSeen = true
+    end
+    if timeline:safariBalls() == 29 and dropMessage == nil then
+      Assert.isTrue(watchSeen, "the counter holds until the earlier cue has presented")
+      dropMessage = message
+    end
+    if message:find("Safari Ball", 1, true) ~= nil then
+      throwSeen = true
+      break
+    end
+  end
+  Assert.isTrue(watchSeen, "the preceding watch cue presents first")
+  Assert.isTrue(throwSeen, "the throw line presents after the counter boundary")
+  Assert.notNil(dropMessage, "the counter drops during the packet")
+  Assert.isTrue(
+    tostring(dropMessage):find("Safari Ball", 1, true) == nil,
+    "the counter drops before the throw line prints"
+  )
+  Assert.isFalse(timeline:present(delivery), "the same packet delivery is rejected")
+  local redelivery = packet(2, { watch, throw }, after)
+  redelivery.before = opening
+  Assert.isFalse(timeline:present(redelivery), "the same events under a new packet are rejected")
+  for _ = 1, 30 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(timeline:safariBalls(), 29, "duplicate deliveries never spend a second ball")
+  -- A watch-only packet carries no spend.
+  local calm = openingView()
+  calm.playerName = "GOLD"
+  calm.safariBalls = 29
+  local calmWatch = event("safari_watch", { combatant = 3 }, { [1] = 52, [3] = 57 })
+  calmWatch.sequence = 3
+  local calmDelivery = packet(3, { calmWatch }, calm)
+  calmDelivery.before = calm
+  Assert.isTrue(timeline:present(calmDelivery), "the watch packet is accepted")
+  for _ = 1, 300 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(timeline:safariBalls(), 29, "watching never spends a ball")
+
+  -- The full-storage refusal spends its ball before the refusal line,
+  -- and the final ball settles presented at zero.
+  local lastTimeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    itemName = function(_)
+      return "Safari Ball"
+    end,
+  })
+  local lastOpening = openingView()
+  lastOpening.playerName = "GOLD"
+  lastOpening.safariBalls = 1
+  lastTimeline:reset(lastOpening)
+  local lastAfter = openingView()
+  lastAfter.playerName = "GOLD"
+  lastAfter.safariBalls = 0
+  local refusal = event("throw", { ball = "SAFARI_BALL", noRoom = true }, { [1] = 52, [3] = 57 })
+  refusal.sequence = 1
+  refusal.actors = { { combatant = 1 } }
+  refusal.targets = { { combatant = 3 } }
+  local refusalDelivery = packet(1, { refusal }, lastAfter)
+  refusalDelivery.before = lastOpening
+  Assert.isTrue(lastTimeline:present(refusalDelivery), "the refusal packet is accepted")
+  Assert.equal(lastTimeline:safariBalls(), 1, "admission holds the last ball presented")
+  local lastDropMessage = nil
+  for _ = 1, 900 do
+    advance(lastTimeline, TICK)
+    if lastTimeline:safariBalls() == 0 then
+      lastDropMessage = lastTimeline:message()
+      break
+    end
+  end
+  Assert.equal(lastTimeline:safariBalls(), 0, "the refused throw spends the last ball")
+  Assert.isTrue(
+    tostring(lastDropMessage):find("Safari Ball", 1, true) == nil,
+    "the last ball drops before the refusal line prints"
+  )
+  for _ = 1, 300 do
+    advance(lastTimeline, TICK)
+  end
+  Assert.equal(lastTimeline:safariBalls(), 0, "zero stays presented after the spend settles")
+end
+
 -- BtlCmd_ThrowPokeball in a trainer battle: the ball deflects, the target
 -- never enters it, and msg_0197_00859 and 00860 follow the throw line.
 function T.blocked_throw_prints_the_trainer_block_lines_and_keeps_the_target()

@@ -519,11 +519,32 @@ local function checkTerrainSprites(sprites, context)
   local function checkSourceIndices(sourceIndices, sprite, field)
     SchemaCheck.checkRecord(
       sourceIndices,
-      { path = true, format = true, plane = true, width = true, height = true },
+      { path = true, format = true, plane = true, width = true, height = true, variants = true },
       context,
       CODE_SCENE,
       field
     )
+    if sourceIndices.variants ~= nil then
+      assert(type(sourceIndices.variants) == "table", "terrain source-index variants arrive as a record")
+      for variantKey, variant in pairs(sourceIndices.variants) do
+        local variantField = field .. ".variants." .. tostring(variantKey)
+        SchemaCheck.checkRecord(variant, { path = true, firstSlot = true }, context, CODE_SCENE, variantField)
+        local variantPath = variant.path
+        checkString(variantPath, context, CODE_SCENE, variantField .. ".path")
+        local prefix = "assets/generated/battle/scenes/"
+        if
+          variantPath:sub(1, #prefix) ~= prefix
+          or variantPath:find("..", 1, true) ~= nil
+          or variantPath:sub(-6) ~= ".rgba8"
+        then
+          fail(CODE_SCENE, variantField .. ".path must reference a staged source-index map", context)
+        end
+        checkInt(variant.firstSlot, 0, 223, context, CODE_SCENE, variantField .. ".firstSlot")
+        if variantKey ~= "slot:" .. tostring(variant.firstSlot) then
+          fail(CODE_SCENE, variantField .. " must key its physical slot", context)
+        end
+      end
+    end
     local path = sourceIndices.path
     checkString(path, context, CODE_SCENE, field .. ".path")
     local prefix = "assets/generated/battle/scenes/"
@@ -1556,8 +1577,47 @@ local function checkPlayerDoubleModePatchSpans(records, context, code, field)
   end
 end
 
+-- Safari ball-counter windows: one side-type-6 record per window,
+-- four ordered spans (upper-left, lower-left, upper-right, lower-right)
+-- covering the thirteen-by-two window tiles.
+local SAFARI_SPAN_COUNTS = { 6, 6, 7, 7 }
+
+local function checkSafariPatchSpans(records, context, code, field)
+  if not Validate.isArray(records) or #records ~= 1 then
+    fail(code, field .. " must carry its one safari side-type record", context)
+  end
+  local record = records[1]
+  local entry = field .. "[1]"
+  SchemaCheck.checkRecord(record, { sideType = true, spans = true }, context, code, entry)
+  if record.sideType ~= 6 then
+    fail(code, entry .. ".sideType must name the safari bar type", context)
+  end
+  if not Validate.isArray(record.spans) or #record.spans ~= #SAFARI_SPAN_COUNTS then
+    fail(code, entry .. ".spans must carry both rows' leading and trailing tiles", context)
+  end
+  local covered = 0
+  local seen = {}
+  for spanIndex, span in ipairs(record.spans) do
+    local spanField = entry .. ".spans[" .. spanIndex .. "]"
+    SchemaCheck.checkRecord(span, { tile = true, count = true }, context, code, spanField)
+    checkTileSpan(span, SAFARI_SPAN_COUNTS[spanIndex], SAFARI_SPAN_COUNTS[spanIndex], context, code, spanField)
+    for tile = span.tile, span.tile + span.count - 1 do
+      if seen[tile] then
+        fail(code, entry .. " spans overlap", context)
+      end
+      seen[tile] = true
+    end
+    covered = covered + span.count
+  end
+  if covered ~= 26 then
+    fail(code, entry .. " spans must cover the thirteen-by-two window tiles", context)
+  end
+end
+
 local function checkHudPatchSpans(patchSpans, context, code, field)
   SchemaCheck.checkRecord(patchSpans, {
+    safariLabel = true,
+    safariRemaining = true,
     hp = true,
     currentHp = true,
     maximumHp = true,
@@ -1576,6 +1636,8 @@ local function checkHudPatchSpans(patchSpans, context, code, field)
   end
   checkNicknamePatchSpans(patchSpans.nickname, context, code, field .. ".nickname")
   checkPlayerDoubleModePatchSpans(patchSpans.playerDoubleMode, context, code, field .. ".playerDoubleMode")
+  checkSafariPatchSpans(patchSpans.safariLabel, context, code, field .. ".safariLabel")
+  checkSafariPatchSpans(patchSpans.safariRemaining, context, code, field .. ".safariRemaining")
 end
 
 local function checkTextRoles(roles, context, code, field)
@@ -3767,6 +3829,7 @@ local function checkHud(manifest, context)
   local hud = manifest.hud
   SchemaCheck.checkRecord(hud, {
     player = true,
+    safari = true,
     enemy = true,
     doubles = true,
     arrow = true,
@@ -3779,6 +3842,7 @@ local function checkHud(manifest, context)
   }, context, CODE_MANIFEST, "manifest hud")
   checkHudPatchSpans(hud.patchSpans, context, CODE_MANIFEST, "manifest hud.patchSpans")
   checkHealthBox(hud.player, context, "manifest hud.player")
+  checkSpriteSection(hud.safari, context, CODE_MANIFEST, "manifest hud.safari", nil, true, "mainObj")
   checkHealthBox(hud.enemy, context, "manifest hud.enemy")
   SchemaCheck.checkRecord(
     hud.doubles,

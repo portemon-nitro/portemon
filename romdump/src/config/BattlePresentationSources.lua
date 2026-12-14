@@ -317,6 +317,27 @@ BattlePresentationSources.HUD_PATCH_SPANS = {
     { sideType = 4, tile = 34, count = 1 },
     { sideType = 5, tile = 33, count = 1 },
   },
+  -- Safari ball-counter windows (sBallsLabelVramRegions /
+  -- sBallsLeftVramRegions): byte offsets divided by the 32-byte 4bpp
+  -- tile size, in upper-left, lower-left, upper-right, lower-right
+  -- order. Each window covers thirteen columns on two rows.
+  safariLabel = {
+    {
+      sideType = 6,
+      spans = { { tile = 18, count = 6 }, { tile = 26, count = 6 }, { tile = 80, count = 7 }, { tile = 88, count = 7 } },
+    },
+  },
+  safariRemaining = {
+    {
+      sideType = 6,
+      spans = {
+        { tile = 34, count = 6 },
+        { tile = 42, count = 6 },
+        { tile = 96, count = 7 },
+        { tile = 104, count = 7 },
+      },
+    },
+  },
   -- Native double-player mode writes from battle_hp_bar.c::ov12_02264C84.
   -- Tiles are normalized from OBJ character byte offsets; component tiles
   -- are relative to gBattleHpBar_RawGraphicComponents.
@@ -581,9 +602,11 @@ BattlePresentationSources.ROLES = {
   twoOptionScreens = { 39, 43 },
   lowerPalette = 246,
   hudPalette = 71,
+  safariHudPalette = 81,
   lowerObjPalette = 72,
   cursorPalette = 80,
   playerHud = { nanr = 189, ncer = 190, ncgr = 191 },
+  safariHud = { nanr = 255, ncer = 254, ncgr = 253 },
   enemyHud = { nanr = 186, ncer = 187, ncgr = 188 },
   playerHudDoubleLeft = { nanr = 198, ncer = 199, ncgr = 200 },
   playerHudDoubleRight = { nanr = 201, ncer = 202, ncgr = 203 },
@@ -605,12 +628,18 @@ BattlePresentationSources.ROLES = {
 -- Pinned HGSS loads member71 into tags 20006/20007, then terrain, then each
 -- active battler's ball palette before the MAIN_OBJ backup and fill. The
 -- pinned OBJ allocator reserves banks 14-15 and loads each resource into
--- the first contiguous free bank run.
+-- the first contiguous free bank run. A safari launch's player bar loads
+-- member81 into tag 20008 right after its two member71 loads
+-- (BattleHpBar_LoadBoxResources), so the safari bank takes the run the
+-- terrain palette otherwise owns and terrain, ball, and trainer banks
+-- shift one bank later for that launch only.
 BattlePresentationSources.MAIN_OBJ_PALETTE_BASE = {
   hud = 0,
   hudAuxiliary = 16,
+  safariHud = 32,
   terrain = 32,
   contextualBall = 48,
+  safariContextualBall = 64,
   trainerSourceIndex = 0,
 }
 

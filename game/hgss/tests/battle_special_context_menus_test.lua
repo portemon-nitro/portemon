@@ -288,7 +288,18 @@ end
 -- ball/bait/rock families with ball-count state and no run command.
 function T.safari_presentation_uses_its_own_controls()
   local fixture = openScreen("special-context-safari")
-  Assert.isTrue(fixture.port.enter({ launchId = fixture.launchId, kind = "safari" }), "setup: the safari launch enters")
+  -- Entering safari selects the ball-counter HUD role, which reopens
+  -- launch preparation until that art resolves: poll entry across
+  -- fixed updates until the holder acknowledges, as the runtime does.
+  local entered = false
+  for _ = 1, 30 do
+    entered = fixture.port.enter({ launchId = fixture.launchId, kind = "safari" })
+    if entered then
+      break
+    end
+    fixture.screen:updateFixed(TICK)
+  end
+  Assert.isTrue(entered, "setup: the safari launch enters")
   presentCommandPacket(fixture, ordinaryChoices())
   local status = driveToCommand(fixture, "safari")
   Assert.equal(status.mode, "command", "setup: the safari fixture rests on the command view")

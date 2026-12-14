@@ -2,8 +2,10 @@
 -- zone grass launches a real encounter battle whose offered actions
 -- are the safari set, bait and rock move the native stage state
 -- without spending balls, ball throws spend the visit counter exactly
--- once per throw, and a plain run ends the battle with every ball
--- unspent. The render trap stays active throughout.
+-- once per throw, a plain run ends the battle with every ball
+-- unspent, and every published packet view carries that same counter
+-- from the opening through a throw. The render trap stays active
+-- throughout.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
@@ -63,7 +65,10 @@ local function withGame(fn)
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.isNil(game.runtime.errorText, "the production field must remain healthy: " .. tostring(game.runtime.errorText))
+    Assert.isNil(
+      game.runtime.errorText,
+      "the production field must remain healthy: " .. tostring(game.runtime.errorText)
+    )
     Assert.equal(game:renderAttempts(), 0, "the safari battle journey must stop before GPU rendering")
   end, debug.traceback)
   game:close()
@@ -148,15 +153,6 @@ local function huntEncounter(game)
     game:step()
   end
   local prepared = nil
-  do
-    local okS, slotsOrErr = pcall(function()
-      return zone:encounterSlots(zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ), "land", rt:_encounterTimeOfDay())
-    end)
-    print("DEBUG pos", rt.player.fieldX, rt.player.fieldZ, "area", zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ),
-      "time", rt:_encounterTimeOfDay(), "slotsOk", okS, okS and #slotsOrErr or tostring(slotsOrErr))
-    print("DEBUG mapSymbol", rt.session.currentMap.mapSymbol, "mapId", rt.session.currentMap.mapId,
-      "memberId", rt.session.currentMap.fieldData and rt.session.currentMap.fieldData.wildEncounterMemberId)
-  end
   local debugCounts = {}
   local debugErr = nil
   for attempt = 1, 4000 do
@@ -190,11 +186,7 @@ local function huntEncounter(game)
           leadGender = leadFacts.leadGender,
           followActive = false,
           safari = {
-            slots = zone:encounterSlots(
-              zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ),
-              "land",
-              timeOfDay
-            ),
+            slots = zone:encounterSlots(zone:areaIndexAt(rt.player.fieldX, rt.player.fieldZ), "land", timeOfDay),
             tileMethod = "grass",
           },
         },
@@ -226,9 +218,17 @@ local function huntEncounter(game)
   end
   if not prepared then
     local parts = {}
-    for k, v in pairs(debugCounts) do parts[#parts + 1] = k .. "=" .. v end
-    print("DEBUG counts", table.concat(parts, " "), "firstErr", debugErr)
-    error("setup: no safari encounter prepared through the runtime attempt entry", 0)
+    for k, v in pairs(debugCounts) do
+      parts[#parts + 1] = k .. "=" .. v
+    end
+    error(
+      "setup: no safari encounter prepared through the runtime attempt entry ("
+        .. table.concat(parts, " ")
+        .. ", firstErr: "
+        .. tostring(debugErr)
+        .. ")",
+      0
+    )
   end
   local details = rt:wildLaunchDetails(prepared.encounter)
   details.captureContext = zone:admitBattle()
@@ -325,11 +325,7 @@ function T.tests.safari_battle_offers_bait_rock_and_ball_and_spends_only_balls_t
     end
     Assert.isTrue(sequenceIndex > #sequence, "rock, bait, and a ball were all submitted across the battles")
     Assert.isTrue(ballThrows >= 1, "at least one ball was thrown before the field was released")
-    Assert.equal(
-      zone:safariBalls(),
-      30 - ballThrows,
-      "the visit counter spends exactly once per submitted ball throw"
-    )
+    Assert.equal(zone:safariBalls(), 30 - ballThrows, "the visit counter spends exactly once per submitted ball throw")
     local partyAfter = game.runtime.monService:partyCount()
     Assert.isTrue(
       partyAfter >= partyBefore and partyAfter <= partyBefore + battles,
@@ -345,6 +341,27 @@ function T.tests.safari_battle_offers_bait_rock_and_ball_and_spends_only_balls_t
     end
     Assert.isTrue(zone:isActive(), "the visit continues after the battle unless the last ball settled it")
   end)
+end
+
+-- Records every packet the production battle publishes at the
+-- presentation port: the port is a true host boundary, so recording
+-- it changes nothing the kernel, zone, or session ever compute.
+local function recordingPresentation(packets)
+  return {
+    enter = function()
+      return true
+    end,
+    present = function(packet)
+      packets[#packets + 1] = packet
+    end,
+    ready = function()
+      return true
+    end,
+    leave = function()
+      return true
+    end,
+    dispose = function() end,
+  }
 end
 
 function T.tests.a_plain_run_ends_the_safari_battle_with_every_ball_unspent()
@@ -363,6 +380,86 @@ function T.tests.a_plain_run_ends_the_safari_battle_with_every_ball_unspent()
     Assert.equal(zone:safariBalls(), 30, "running spends no ball")
     Assert.equal(game.runtime.monService:partyCount(), partyBefore, "running joins no catch")
     Assert.isTrue(zone:isActive(), "the visit continues after a plain run")
+  end)
+end
+
+-- The published presentation views carry the visit counter at event
+-- time: the opening packets already name the full stock, bait and mud
+-- packets keep it, and the ball throw moves the presented count by
+-- exactly one, landing on the same counter the zone settles.
+function T.tests.safari_battle_packets_carry_the_ball_counter_from_opening_through_a_throw()
+  withGame(function(game)
+    enterZone(game)
+    local zone = game.runtime.safariZone
+    local packets = {}
+    game.runtime.battleCoordinator:attachBattlePresentation(recordingPresentation(packets))
+    huntEncounter(game)
+    game:advanceUntil("the opening safari packets publish", function()
+      return #packets > 0
+    end, 600)
+    Assert.equal(packets[1].after.safariBalls, 30, "the opening packet view carries the full ball counter")
+    Assert.equal(packets[1].before.safariBalls, 30, "the opening before view carries the full ball counter")
+
+    local sequence = { "throw_bait", "throw_rock", "throw_ball" }
+    local sequenceIndex = 1
+    local battles = 0
+    while sequenceIndex <= #sequence and battles < 4 do
+      battles = battles + 1
+      if battles > 1 then
+        huntEncounter(game)
+      end
+      FieldBattleDriver.drive(game, function(request)
+        local actor = assert(request.actors[1], "the decision addresses its lead")
+        if actor.combatant ~= 1 then
+          return { actor = actor, kind = "confirm", payload = { action = "watch" } }
+        end
+        local action = sequence[sequenceIndex]
+        sequenceIndex = sequenceIndex + 1
+        if action == nil then
+          return { actor = actor, kind = "run", payload = {} }
+        end
+        if action == "throw_ball" then
+          return {
+            actor = actor,
+            kind = "item",
+            payload = {
+              item = "SAFARI_BALL",
+              target = { kind = "combatant", combatant = FieldBattleDriver.FOE_POSITION },
+            },
+          }
+        end
+        return { actor = actor, kind = "confirm", payload = { action = action } }
+      end)
+    end
+    Assert.isTrue(sequenceIndex > #sequence, "bait, mud, and a ball were all submitted across the battles")
+
+    local presented = {}
+    for _, packet in ipairs(packets) do
+      Assert.isTrue(
+        type(packet.before.safariBalls) == "number" and packet.before.safariBalls % 1 == 0,
+        "every published before view carries an integer ball counter"
+      )
+      Assert.isTrue(
+        type(packet.after.safariBalls) == "number" and packet.after.safariBalls % 1 == 0,
+        "every published after view carries an integer ball counter"
+      )
+      if presented[#presented] ~= packet.after.safariBalls then
+        presented[#presented + 1] = packet.after.safariBalls
+      end
+    end
+    Assert.equal(presented[1], 30, "the presented counter opens at the full stock")
+    for index = 2, #presented do
+      Assert.equal(
+        presented[index],
+        presented[index - 1] - 1,
+        "the presented counter drops by exactly one per spent ball, never on bait or mud"
+      )
+    end
+    Assert.equal(
+      presented[#presented],
+      zone:safariBalls(),
+      "the last presented counter lands on the settled visit counter"
+    )
   end)
 end
 

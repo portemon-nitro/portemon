@@ -692,6 +692,12 @@ local function singlesHud(view)
   local foe = hudBox(enemy, "FOE", { x = HUD_ENEMY.x, y = HUD_ENEMY.y }, HUD_ENEMY_BOX, false)
   local ally =
     hudBox(player, "LEAD", { x = HUD_PLAYER_RIGHT - HUD_PLAYER_BOX.width, y = HUD_PLAYER_TOP }, HUD_PLAYER_BOX, true)
+  if view.battleKind == "safari" then
+    -- The safari box carries the ball-counter windows only: the
+    -- ordinary name, level, condition, and health regions never
+    -- print over the source bar.
+    ally.regions = {}
+  end
   ally.rightEdge = HUD_PLAYER_RIGHT
   ally.bottomEdge = HUD_PLAYER_TOP + HUD_PLAYER_BOX.height
   return { enemy = foe, player = ally }
@@ -1710,6 +1716,25 @@ local function drawCompactHudCell(
   end
 
   drawObjects()
+  -- The safari player cell scales the same source bar and windows;
+  -- no health patches, icons, or experience row overlay it.
+  if view.battleKind == "safari" and sideType == 0 then
+    local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
+    BattleRenderer.drawCompactHudPrinters(
+      graphics,
+      text,
+      assets,
+      view,
+      artKey,
+      section,
+      objects,
+      displayed,
+      sideType,
+      false,
+      { x = originX, y = originY, scale = scale }
+    )
+    return
+  end
   local patchSpans = assert(view.hudPatchSpans, "compact HUD uses the source patch spans")
   local gaugePatches = view.gaugePatchTiles --[[@as table<integer, table<string, table<integer, table>>>?]]
   local sidePatches = gaugePatches ~= nil and gaugePatches[sideType] or nil
@@ -1933,7 +1958,7 @@ local function drawCompactHud(resources, view, content)
       graphics,
       assets,
       text,
-      "hud:player",
+      view.battleKind == "safari" and "hud:safari" or "hud:player",
       player,
       hud.player --[[@as table<string, unknown>?]],
       sections.player,

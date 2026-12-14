@@ -526,6 +526,61 @@ function T.delayed_images_stay_pending()
   slow:dispose()
 end
 
+-- A safari launch gates readiness on the ball-counter art itself:
+-- a held or missing safari drawable stays pending or fails with its
+-- own key, never ready on the ordinary player box. Selecting the
+-- safari role after an ordinary-ready launch reopens readiness.
+function T.safari_hud_readiness_never_falls_back_to_the_player_box()
+  local assets = stubAssets({ heldKeys = { "hud:safari" } })
+  local safari = BattlePresentationAssets.new({
+    assets = assets,
+    launchId = "assets-safari",
+    sceneKey = "general/plain/day",
+    sceneImage = "scene:probe",
+    shadowRegions = SHADOW_REGIONS,
+  })
+  safari:requireSafariHud()
+  safari:update()
+  Assert.equal(safari:state(), "pending", "held safari art holds preparation")
+  safari:update()
+  Assert.equal(safari:state(), "pending", "the ready player box never substitutes for safari art")
+  assets.hold["hud:safari"] = nil
+  safari:update()
+  Assert.equal(safari:state(), "ready", "the resolved safari art completes preparation")
+  safari:dispose()
+
+  local lateAssets = stubAssets({ heldKeys = { "hud:safari" } })
+  local late = holder(nil, lateAssets)
+  late:update()
+  Assert.equal(late:state(), "ready", "an ordinary launch readies on the player box")
+  late:requireSafariHud()
+  Assert.equal(late:state(), "pending", "selecting safari art reopens readiness")
+  late:update()
+  Assert.equal(late:state(), "pending", "the selected safari art still gates the launch")
+  late:dispose()
+
+  local failing = stubAssets({})
+  local baseDrawable = failing.drawable
+  function failing.drawable(key)
+    if key == "hud:safari" then
+      return nil, "hud:safari art missing"
+    end
+    return baseDrawable(key)
+  end
+  local refused = BattlePresentationAssets.new({
+    assets = failing,
+    launchId = "assets-safari-refused",
+    sceneKey = "general/plain/day",
+    sceneImage = "scene:probe",
+    shadowRegions = SHADOW_REGIONS,
+  })
+  refused:requireSafariHud()
+  refused:update()
+  Assert.equal(refused:state(), "failed", "a terminal safari art failure fails closed")
+  Assert.isTrue((refused:error() or ""):find("hud:safari", 1, true) ~= nil, "the failure names the safari art")
+  refused:dispose()
+end
+
 -- Disposal releases each owned handle exactly once and never touches
 -- unowned keys; borrowed doubles stay usable.
 function T.disposal_releases_owned_handles_once()

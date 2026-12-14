@@ -181,7 +181,10 @@ local function drawnHud(view, held)
       battler.sourceHeight = 0
     end
   end
-  drawView.hudSections = { player = manifest.hud.player, enemy = manifest.hud.enemy }
+  drawView.hudSections = {
+    player = view.battleKind == "safari" and manifest.hud.safari or manifest.hud.player,
+    enemy = manifest.hud.enemy,
+  }
   drawView.slotGeometry = manifest.battlefield.slots
   drawView.effectInstances = drawView.effectInstances or {}
   drawView.hudPatchSpans = manifest.hud.patchSpans
@@ -1076,6 +1079,37 @@ function T.single_sides_draw_identically_with_or_without_native_slots()
   Assert.deepEqual(second.graphics.draws, first.graphics.draws, "native slots never move single-side pictures")
   Assert.deepEqual(second.graphics.rectangles, first.graphics.rectangles, "native slots never move single-side bars")
   Assert.deepEqual(second.text.draws, first.text.draws, "native slots never move single-side wording")
+end
+
+-- The compact safari box scales the same source ball-counter bar
+-- and its two localized windows: the ordinary player composite and
+-- its name, level, and health regions never draw, while the enemy
+-- box keeps its ordinary composite.
+function T.safari_compact_hud_prints_the_counter_without_health_work()
+  local view = snapshot({
+    battleKind = "safari",
+    safariBalls = 9,
+    safariLabelText = "SAFARI BALLS",
+    safariRemainingText = "Left:  9",
+  })
+  local result = drawnHud(view, {})
+  local requested = {}
+  for _, key in ipairs(result.requests) do
+    requested[key] = true
+  end
+  Assert.isTrue(requested["hud:safari"] == true, "the compact safari box resolves the ball-counter art")
+  Assert.isTrue(requested["hud:player"] ~= true, "the ordinary player composite never resolves for safari")
+  Assert.isTrue(#drawsOf(result.graphics, "hud:enemy") > 0, "the enemy composite keeps drawing")
+  local printed = {}
+  for _, draw in ipairs(result.text.draws) do
+    printed[draw.content] = true
+  end
+  Assert.isTrue(printed["SAFARI BALLS"] == true, "the compact label window prints its localized label")
+  Assert.isTrue(printed["Left:  9"] == true, "the compact remaining window prints the presented counter")
+  Assert.isTrue(printed["LEAD"] ~= true, "the safari box never prints the battler name over the counter")
+  local content = assert(result.plan.content, "the compact plan carries its content")
+  local player = assert(content.hud.player, "the plan carries the safari player bounds")
+  Assert.equal(#player.regions, 0, "the safari plan carries no ordinary HUD regions")
 end
 
 return { tests = T }

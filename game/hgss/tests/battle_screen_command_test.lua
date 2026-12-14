@@ -3193,12 +3193,17 @@ function T.active_player_and_health_box_bob_in_opposite_phases()
     end
   end
   rig.screen._activeEffectTick = 3
-  for _, kind in ipairs({ "safari", "pal-park" }) do
-    rig.screen._kind = kind
-    local record = activeRecord()
-    Assert.equal(record.hudOffsetY, 1, kind .. " keeps the health-box bob")
-    Assert.equal(record.pictureYOffset or 0, basePictureOffset, kind .. " skips the player picture bob")
-  end
+  -- BattleHpBar_StartActiveEffect starts no bob task in safari or
+  -- pal-park battles, and the player picture bob already skips both:
+  -- the safari bar stands still while pal-park keeps its current box bob.
+  rig.screen._kind = "safari"
+  local safariRecord = activeRecord()
+  Assert.equal(safariRecord.hudOffsetY or 0, 0, "safari carries no active-effect HUD bob")
+  Assert.equal(safariRecord.pictureYOffset or 0, basePictureOffset, "safari skips the player picture bob")
+  rig.screen._kind = "pal-park"
+  local parkRecord = activeRecord()
+  Assert.equal(parkRecord.hudOffsetY, 1, "pal-park keeps the health-box bob")
+  Assert.equal(parkRecord.pictureYOffset or 0, basePictureOffset, "pal-park skips the player picture bob")
   rig.screen._kind = "wild"
   rig.screen._activeEffectTick = 5
   rig.screen._activeEffectRunning = true

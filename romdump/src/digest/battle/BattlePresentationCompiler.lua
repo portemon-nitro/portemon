@@ -329,6 +329,7 @@ end
 ---@field introImage string RGBA pixels for the unbaked BG3 intro layer
 ---@field terrainSpritePixels table<string, string> RGBA pixels keyed by player/foe
 ---@field terrainSpriteSourceIndexPixels table<string, string> RGBA8 source slots keyed by player/foe
+---@field terrainSpriteSourceIndexSafariPixels table<string, string> RGBA8 source slots at the safari-shifted base keyed by player/foe
 ---@field paletteSourcePayload table<string, unknown> staged scene palette inputs
 ---@field encounterParticleImages table<string, string> staged particle texture raster bytes by cache path
 
@@ -1088,6 +1089,7 @@ function provenanceRoles()
     lowerChars = { narc = Sources.LOWER_NARC, member = ROLES.lowerChars },
     lowerPalette = { narc = Sources.LOWER_NARC, member = ROLES.lowerPalette },
     hudPalette = { narc = Sources.SCENE_NARC, member = ROLES.hudPalette },
+    safariHudPalette = { narc = Sources.SCENE_NARC, member = ROLES.safariHudPalette },
     lowerObjPalette = { narc = Sources.SCENE_NARC, member = ROLES.lowerObjPalette },
     backdropScreen = { narc = Sources.LOWER_NARC, member = ROLES.backdropScreen },
     terrainCells0 = { narc = Sources.SCENE_NARC, member = ROLES.terrainCells0 },
@@ -1115,6 +1117,7 @@ function provenanceRoles()
     }
   end
   tripleRoles("playerHud", ROLES.playerHud)
+  tripleRoles("safariHud", ROLES.safariHud)
   tripleRoles("enemyHud", ROLES.enemyHud)
   roles.doublesHud = {
     playerLeft = {
@@ -5315,6 +5318,21 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       decodeTriple(sceneArchive, ROLES.enemyHudDoubleRight, hudPalette, "enemy right doubled HUD", true)
     local arrowTriple = decodeTriple(sceneArchive, ROLES.arrow, lowerObjPalette, "player arrow", true)
     checkArrow(arrowTriple)
+    -- The safari ball-counter bar rides its own palette bank: retail
+    -- loads member81 for the type-6 bar sprite (tag 20008) beside the
+    -- two ordinary member71 loads.
+    local safariHudPalette = decodePalette(sceneArchive, ROLES.safariHudPalette, "safari HUD palette")
+    checkColorCount(safariHudPalette, 16, "safari HUD palette")
+    local safariTriple = decodeTriple(sceneArchive, ROLES.safariHud, safariHudPalette, "safari HUD", true)
+    local safariHud = compileSprite(
+      safariTriple,
+      "hud-safari-chars",
+      "safari HUD",
+      nil,
+      false,
+      Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
+      "mainObj"
+    )
     local playerHud = compileSprite(
       playerTriple,
       "hud-player-chars",
@@ -5616,6 +5634,7 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       },
       hud = {
         player = playerHud,
+        safari = safariHud,
         enemy = enemyHud,
         doubles = doublesHud,
         arrow = arrow,
@@ -5628,6 +5647,7 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
         },
         roles = {
           player = "hud/player",
+          safari = "hud/safari",
           enemy = "hud/enemy",
           playerLeft = "hud/doubles/player-left",
           playerRight = "hud/doubles/player-right",
@@ -6049,6 +6069,8 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
     checkColorCount(cursorPalette, 16, "keypad cursor SUB_OBJ palette")
     local hudPalette = decodePalette(sceneArchive, ROLES.hudPalette, "MAIN_OBJ HUD palette")
     checkColorCount(hudPalette, 16, "MAIN_OBJ HUD palette")
+    local safariPaletteForScene = decodePalette(sceneArchive, ROLES.safariHudPalette, "MAIN_OBJ safari HUD palette")
+    checkColorCount(safariPaletteForScene, 16, "MAIN_OBJ safari HUD palette")
     local lowerObjBase = 3 * 16
     local cursorBase = lowerObjBase + #lowerObjPalette.colors
     local subObjOpaque = {}
@@ -6107,6 +6129,7 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
     local terrainSprites = {}
     local terrainSpritePixels = {}
     local terrainSpriteSourceIndexPixels = {}
+    local terrainSpriteSourceIndexSafariPixels = {}
     ---@type ("player"|"foe")[]
     local terrainSides = { "player", "foe" }
     for _, side in ipairs(terrainSides) do
@@ -6169,6 +6192,19 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
       end
       local sourceIndexPath = BattlePresentationCache.sceneTerrainSourceIndexPath(sceneKey, side)
       local spriteImagePath = BattlePresentationCache.sceneTerrainSpritePath(sceneKey, side)
+      terrainSpritePixels[side] = spriteRaster.pixels
+      terrainSpriteSourceIndexPixels[side] = table.concat(sourceIndexPixels)
+      -- A safari launch loads the member81 bank before the terrain
+      -- palette, so the terrain indices start one bank later there;
+      -- stage that physical variant beside the ordinary map.
+      local safariTerrainSlot = Sources.MAIN_OBJ_PALETTE_BASE.safariHud + 16
+      local safariVariantPath =
+        BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, side, safariTerrainSlot)
+      terrainSpriteSourceIndexSafariPixels[side] = sourceIndexPixelsAtBase(
+        terrainSpriteSourceIndexPixels[side],
+        Sources.MAIN_OBJ_PALETTE_BASE.terrain,
+        safariTerrainSlot
+      )
       terrainSprites[side] = {
         image = spriteImagePath,
         width = spriteRaster.width,
@@ -6180,10 +6216,11 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
           plane = "mainObj",
           width = spriteRaster.width,
           height = spriteRaster.height,
+          variants = {
+            ["slot:" .. tostring(safariTerrainSlot)] = { path = safariVariantPath, firstSlot = safariTerrainSlot },
+          },
         },
       }
-      terrainSpritePixels[side] = spriteRaster.pixels
-      terrainSpriteSourceIndexPixels[side] = table.concat(sourceIndexPixels)
     end
     local encounterParticles, encounterParticleImages, encounterProvenance =
       compileEncounterParticles(romFs, sceneKey, parsed.terrain)
@@ -6280,6 +6317,7 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
       introImage = introRaster.pixels,
       terrainSpritePixels = terrainSpritePixels,
       terrainSpriteSourceIndexPixels = terrainSpriteSourceIndexPixels,
+      terrainSpriteSourceIndexSafariPixels = terrainSpriteSourceIndexSafariPixels,
       paletteSourcePayload = {
         mainBg = paletteWords({ colors = combined }),
         mainObjSources = {
@@ -6287,6 +6325,13 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
           hudAuxiliary = {
             firstSlot = Sources.MAIN_OBJ_PALETTE_BASE.hudAuxiliary,
             words = paletteWords(hudPalette),
+          },
+          -- The safari bank candidate: safari launches upload it at
+          -- its slot in place of the ordinary terrain run, shifting
+          -- the terrain words one bank later (see the variant above).
+          safariHud = {
+            firstSlot = Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
+            words = paletteWords(safariPaletteForScene),
           },
           terrain = { firstSlot = Sources.MAIN_OBJ_PALETTE_BASE.terrain, words = paletteWords(terrainPalette) },
         },
@@ -6443,6 +6488,12 @@ function BattlePresentationCompiler.stageScene(artifact, scene, marker)
   for _, sprite in pairs(scene.terrainSprites) do
     artifact:addOwnedRoot(sprite.image)
     artifact:addOwnedRoot(sprite.sourceIndices.path)
+    local variants = sprite.sourceIndices.variants
+    if type(variants) == "table" then
+      for _, variant in pairs(variants) do
+        artifact:addOwnedRoot(variant.path)
+      end
+    end
   end
   artifact:addOwnedRoot(scene.paletteSource.path)
   local particlePaths = {}
@@ -6514,6 +6565,29 @@ function BattlePresentationCompiler.stageScene(artifact, scene, marker)
       )
     end
     stage:write(sprite.sourceIndices.path, indexPixels)
+    local safariPixels = scene.terrainSpriteSourceIndexSafariPixels
+    local variants = sprite.sourceIndices.variants
+    if type(safariPixels) == "table" and type(variants) == "table" then
+      local safariBytes = safariPixels[side]
+      if safariBytes ~= nil then
+        if #safariBytes ~= sprite.width * sprite.height * 4 then
+          error(
+            Errors.new(
+              "BATTLE_IMAGE_INVALID",
+              scene.key .. " terrain safari source-index raster has an invalid extent",
+              {
+                sceneKey = scene.key,
+                expected = sprite.width * sprite.height * 4,
+              }
+            ),
+            0
+          )
+        end
+        for _, variant in pairs(variants) do
+          stage:write(variant.path, safariBytes)
+        end
+      end
+    end
   end
   for _, path in ipairs(particlePaths) do
     stage:write(path, scene.encounterParticleImages[path])
@@ -6553,6 +6627,16 @@ function BattlePresentationCompiler.sceneMarker(romSha1, scene)
       terrainSpriteSourceIndexPixels = {
         player = Hashing.sha1hex(scene.terrainSpriteSourceIndexPixels.player),
         foe = Hashing.sha1hex(scene.terrainSpriteSourceIndexPixels.foe),
+      },
+      terrainSpriteSourceIndexSafariPixels = {
+        player = scene.terrainSpriteSourceIndexSafariPixels ~= nil
+            and scene.terrainSpriteSourceIndexSafariPixels.player ~= nil
+            and Hashing.sha1hex(scene.terrainSpriteSourceIndexSafariPixels.player)
+          or nil,
+        foe = scene.terrainSpriteSourceIndexSafariPixels ~= nil
+            and scene.terrainSpriteSourceIndexSafariPixels.foe ~= nil
+            and Hashing.sha1hex(scene.terrainSpriteSourceIndexSafariPixels.foe)
+          or nil,
       },
       paletteSourcePayload = scene.paletteSourcePayload,
       layerPayloads = {

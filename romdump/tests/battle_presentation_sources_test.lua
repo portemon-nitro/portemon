@@ -328,6 +328,28 @@ function T.health_box_patch_spans_follow_all_source_bar_templates()
       { sideType = 4, tile = 34, count = 1 },
       { sideType = 5, tile = 33, count = 1 },
     },
+    safariLabel = {
+      {
+        sideType = 6,
+        spans = {
+          { tile = 18, count = 6 },
+          { tile = 26, count = 6 },
+          { tile = 80, count = 7 },
+          { tile = 88, count = 7 },
+        },
+      },
+    },
+    safariRemaining = {
+      {
+        sideType = 6,
+        spans = {
+          { tile = 34, count = 6 },
+          { tile = 42, count = 6 },
+          { tile = 96, count = 7 },
+          { tile = 104, count = 7 },
+        },
+      },
+    },
     playerDoubleMode = {
       {
         sideType = 2,

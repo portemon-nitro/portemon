@@ -2594,7 +2594,6 @@ local function drawHudPrinters(
   if art == nil or stripWidth == nil or stripHeight == nil then
     return
   end
-  local digitBase = assert(section.digitBase, "health-box strips publish their printer digits") --[[@as integer]]
   local patchSpans = assert(view.hudPatchSpans, "battle manifest carries source HUD patch spans")
   local function project(x, y)
     if compactTransform == nil then
@@ -2603,6 +2602,50 @@ local function drawHudPrinters(
     local scale = assert(compactTransform.scale, "compact printer layout carries its source scale")
     return compactTransform.x + x * scale, compactTransform.y + y * scale, scale
   end
+  -- The safari ball-counter bar prints its two localized windows
+  -- through the same thirteen-by-two tile route: each window renders
+  -- whole, then lands tile by tile with its background slot opaque,
+  -- exactly like the retail window-buffer copies. The ink rides the
+  -- bar's own palette bank (foreground 14, shadow 2, background 15).
+  if view.battleKind == "safari" and battler.side == 1 then
+    assert(type(view.safariBalls) == "number", "safari HUD prints its presented counter")
+    local label = assert(view.safariLabelText, "safari HUD prints its localized ball label")
+    local remaining = assert(view.safariRemainingText, "safari HUD prints its localized remaining count")
+    local palette = paletteFromColors(
+      assert(section.palette and section.palette.colors, "safari HUD carries its printer palette"),
+      0,
+      14,
+      2,
+      15
+    ) --[[@as table<string, table<string, number>>]]
+    local function drawSafariWindow(category, content)
+      local window = sideSpans(patchSpans, category, 6)
+      for row = 0, 1 do
+        local leading = window[row + 1]
+        for column = 0, 12 do
+          local tile = column < leading.count and leading.tile + column or window[row + 3].tile + column - leading.count
+          local sourceX, sourceY = hudTileOrigin(anchor, objects, tile)
+          local x, y, scale = project(sourceX, sourceY)
+          LogicalSurface.clip(graphics, { x = x, y = y, width = 8 * scale, height = 8 * scale }, function()
+            local background = palette.background --[[@as table<string, number>]]
+            local r, g, b, a = graphics.getColor()
+            graphics.setColor(background.r / 255, background.g / 255, background.b / 255, 1)
+            graphics.rectangle("fill", x, y, 8 * scale, 8 * scale)
+            graphics.setColor(r, g, b, a)
+            graphics.push("all")
+            graphics.translate(x, y)
+            graphics.scale(scale, scale)
+            drawRoleText(text, "hud", content, -column * 8, -row * 8, palette)
+            graphics.pop()
+          end)
+        end
+      end
+    end
+    drawSafariWindow("safariLabel", label)
+    drawSafariWindow("safariRemaining", remaining)
+    return
+  end
+  local digitBase = assert(section.digitBase, "health-box strips publish their printer digits") --[[@as integer]]
   local function stripTile(index, x, y)
     local drawX, drawY, scale = project(x, y)
     drawArtwork(
@@ -2915,6 +2958,12 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
   local cell = openingHudCell(section)
   local objects = cell.objs --[[@as table<integer, table<string, unknown>>]]
   drawHudComposite(graphics, assets, artKey, anchor, objects)
+  -- The safari player cell is the ball-counter bar alone: no gauge,
+  -- icons, experience row, or name and HP printers ever overlay it.
+  if playerBox and view.battleKind == "safari" then
+    drawHudPrinters(graphics, text, assets, view, artKey, section, anchor, objects, battler, sideType, playerBox)
+    return
+  end
   local componentBase = assert(section.componentBase, "single HUD strips publish their native component tile base")
   local healthPatches = gaugeTaskTiles(gaugePatchTiles, sideType, "health")
     or BattleScene.hpPatchTiles(patchSpans, sideType, battler.hp, battler.maxHp)
@@ -3034,13 +3083,17 @@ local function drawSinglesDetail(graphics, text, assets, view, players, enemies)
         y = row.hudY + numberOr(battler.hudOffsetY, 0),
       }
       if battler.hudVisible ~= false then
+        local art = hud.art
+        if hud.playerBox and view.battleKind == "safari" then
+          art = "hud:safari"
+        end
         drawSingleHud(
           graphics,
           text,
           assets,
           view,
           battler,
-          hud.art,
+          art,
           anchor,
           sections[hud.section],
           hud.playerBox,

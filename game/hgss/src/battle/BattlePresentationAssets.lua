@@ -69,6 +69,7 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field _iconKeys string[] party icon selectors named so far
 ---@field _trainerPictures string[] semantic trainer picture class keys named so far
 ---@field _battleBalls string[] semantic ball selectors needed by this launch
+---@field _safariHud boolean true when the launch draws the safari ball-counter bar instead of the ordinary player box
 ---@field _owned table<string, boolean> image keys acquired through this holder
 ---@field _paletteDrawables table<string, { image: table<string, unknown>|userdata, uploadKey: string, source: table<string, unknown>, palette: string }> active palette-sampled drawable substitutions
 ---@field _paletteGeneration integer generation for transactional palette image replacements
@@ -151,6 +152,7 @@ function BattlePresentationAssets.new(opts)
     _iconKeys = {},
     _trainerPictures = {},
     _battleBalls = {},
+    _safariHud = false,
     _evolutionRecord = nil,
     _evolutionFailed = nil,
     _owned = {},
@@ -360,17 +362,38 @@ function BattlePresentationAssets:setIconKeys(iconKeys)
   end
 end
 
--- Image keys the launch always draws beside the selected scene: both
--- HUD composites and the shadow. Battler portraits stay cue-gated
--- through their side keys instead: their selectors arrive after the
--- opening delivery, so readiness cannot wait on them. The art an
--- ordinary command's entry points paint first gates that command alone
--- (BattleScreenState), never launch readiness.
-local REQUIRED_DRAWABLES = {
-  "hud:enemy",
-  "hud:player",
-  "shadow",
-}
+-- Image keys the launch always draws beside the selected scene: the
+-- enemy HUD composite, the selected player-side HUD composite, and
+-- the shadow. A safari launch selects the ball-counter bar beside
+-- the ordinary player box; readiness waits on the selected art and
+-- never falls back to the other role. Battler portraits stay
+-- cue-gated through their side keys instead: their selectors arrive
+-- after the opening delivery, so readiness cannot wait on them. The
+-- art an ordinary command's entry points paint first gates that
+-- command alone (BattleScreenState), never launch readiness.
+local function requiredDrawables(self)
+  return {
+    "hud:enemy",
+    self._safariHud and "hud:safari" or "hud:player",
+    "shadow",
+  }
+end
+
+-- Selects the safari ball-counter HUD role for this launch: the
+-- screen composition names it from the frozen launch kind. A launch
+-- already reported ready reopens pending until the selected art
+-- resolves; already acquired handles stay owned until disposal.
+function BattlePresentationAssets:requireSafariHud()
+  assert(self._released ~= true, "released holders never select new HUD art")
+  if self._safariHud then
+    return
+  end
+  self._safariHud = true
+  if self._state == "ready" then
+    self._state = "pending"
+    self._prepared = false
+  end
+end
 
 -- Runs preparation once per demand: an invalid frame selection or a
 -- service failure becomes failed with context; a missing required image
@@ -428,7 +451,7 @@ function BattlePresentationAssets:update()
     end
     self._owned[self._sceneImage] = true
   end
-  for _, key in ipairs(REQUIRED_DRAWABLES) do
+  for _, key in ipairs(requiredDrawables(self)) do
     local handle, failure = self._assets.drawable(key)
     if failure ~= nil then
       self._state = "failed"

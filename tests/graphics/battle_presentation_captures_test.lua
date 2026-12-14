@@ -358,6 +358,12 @@ local function captureServices(scope, cacheFs, versionId)
     assert(manifest.hud.player, versionId .. " carries player HUD").image,
     versionId .. " player HUD"
   )
+  images["hud:safari"] = stagedImage(
+    scope,
+    cacheFs,
+    assert(manifest.hud.safari, versionId .. " carries safari HUD").image,
+    versionId .. " safari HUD"
+  )
   local doublesHud = assert(manifest.hud.doubles, versionId .. " carries native doubled HUD sections")
   for slot, artKey in pairs({
     playerLeft = "hud:player-left",
@@ -987,10 +993,17 @@ local function drivePacketToCommand(screen, versionId, packet, kind)
   for _ = 1, 5 do
     screen:updateFixed(TICK)
   end
-  Assert.isTrue(
-    port.enter({ launchId = "battle-capture", kind = kind or "wild" }),
-    versionId .. " enters its staged scene"
-  )
+  -- Entry may itself select launch art (the safari HUD role), so
+  -- admission polls until the selected closure actually resolves.
+  local entered = false
+  for _ = 1, DRIVE_BUDGET do
+    if port.enter({ launchId = "battle-capture", kind = kind or "wild" }) then
+      entered = true
+      break
+    end
+    screen:updateFixed(TICK)
+  end
+  Assert.isTrue(entered, versionId .. " enters its staged scene")
   port.present(packet)
   local ticks = 0
   while screen:status().request == nil and ticks < DRIVE_BUDGET do
@@ -4802,6 +4815,100 @@ function T.flashing_send_out_ball_blends_its_indexed_cell_through_its_palette(sc
   end
   Assert.isTrue(covered > 16, "the ball cell covers its anchor")
   pool:release(lease)
+end
+
+-- A safari launch paints the source ball-counter bar in both
+-- layouts: the presented counter reaches the retained view, the
+-- player HUD region carries the safari strip's ink instead of the
+-- ordinary health box, and the compact plan drops its ordinary
+-- player regions. Counts 30 presents at the opening stock.
+function T.safari_command_view_draws_the_ball_counter_bar(scope, context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
+  end
+  local function safariPacket()
+    local packet = openingPacket()
+    packet.after.safariBalls = 30
+    local before = {}
+    for key, value in pairs(packet.after) do
+      before[key] = value
+    end
+    packet.before = before
+    return packet
+  end
+  local function playerBoxRect(frame, section, anchorX, anchorY)
+    local cell = assert(section.cells[section.animation.frames[1].cell + 1], "the HUD section carries its cell")
+    local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+    for _, object in ipairs(cell.objs) do
+      if not object.disabled then
+        left = math.min(left, object.x)
+        top = math.min(top, object.y)
+        right = math.max(right, object.x + object.width)
+        bottom = math.max(bottom, object.y + object.height)
+      end
+    end
+    return hostRect(frame, {
+      x = anchorX + left,
+      y = anchorY + top,
+      width = right - left,
+      height = bottom - top,
+    })
+  end
+  for _, versionId in ipairs(versions) do
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+    local staged = BattlePresentationCache.load(cacheFs)
+    local safariSection = assert(staged.hud.safari, versionId .. " stages the safari HUD")
+    local slotRow = assert(staged.battlefield.slots[1], versionId .. " stages the player slot row")
+
+    -- Native detail layout beside the ordinary wild capture.
+    local wildScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    driveToCommand(wildScreen, versionId)
+    local safariScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    drivePacketToCommand(safariScreen, versionId, safariPacket(), "safari")
+    Assert.equal(safariScreen:view().safariBalls, 30, versionId .. " presents the opening ball counter")
+    local function detailFrame(screen)
+      local plan = livePlan(screen, versionId)
+      for _, pane in ipairs(plan.panes) do
+        if pane.id == "detail" then
+          return plan, pane.placement.frame
+        end
+      end
+      error("the native plan carries its detail pane", 0)
+    end
+    local wildPlan, wildFrame = detailFrame(wildScreen)
+    local safariPlan, safariFrame = detailFrame(safariScreen)
+    local wildCanvasW, wildCanvasH = canvasSize(wildPlan, versionId)
+    local safariCanvasW, safariCanvasH = canvasSize(safariPlan, versionId)
+    Assert.equal(safariCanvasW, wildCanvasW, versionId .. " keeps the native canvas width")
+    Assert.equal(safariCanvasH, wildCanvasH, versionId .. " keeps the native canvas height")
+    local wildCapture = renderCapture(scope, wildScreen, wildCanvasW, wildCanvasH)
+    local safariCapture = renderCapture(scope, safariScreen, safariCanvasW, safariCanvasH)
+    saveCapture(safariCapture, versionId .. "-safari-command")
+    local safariBox = playerBoxRect(safariFrame, safariSection, slotRow.hudX, slotRow.hudY)
+    Assert.isTrue(countInk(safariCapture, safariBox) > 200, versionId .. " paints the safari bar ink")
+    Assert.isTrue(
+      regionDistance(wildCapture, safariCapture, safariBox, 1) > 100,
+      versionId .. " replaces the ordinary player box with the safari bar"
+    )
+
+    -- Compact layout over the same presented counter.
+    local compactScreen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
+    drivePacketToCommand(compactScreen, versionId, safariPacket(), "safari")
+    Assert.equal(compactScreen:view().safariBalls, 30, versionId .. " presents the counter in compact layout")
+    local compactPlan = livePlan(compactScreen, versionId)
+    local compactContent = assert(compactPlan.content, versionId .. " carries its compact content")
+    local compactHud = assert(compactContent.hud, versionId .. " carries its compact HUD")
+    local compactPlayer = assert(compactHud.player, versionId .. " carries its compact player box")
+    Assert.equal(#compactPlayer.regions, 0, versionId .. " drops the ordinary compact player regions")
+    local compactFrame = assert(compactPlan.panes[1].placement.frame, versionId .. " frames its compact pane")
+    local compactW, compactH = canvasSize(compactPlan, versionId)
+    local compactCapture = renderCapture(scope, compactScreen, compactW, compactH)
+    Assert.isTrue(
+      countInk(compactCapture, hostRect(compactFrame, compactPlayer)) > 200,
+      versionId .. " paints the scaled safari bar in compact layout"
+    )
+  end
 end
 
 local suite = GraphicsSmoke.suite(T)

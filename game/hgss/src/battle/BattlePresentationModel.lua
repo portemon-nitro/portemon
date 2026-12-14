@@ -906,7 +906,19 @@ function BattlePresentationModel.view(snapshot, scenario, deps)
   end
   local ownBalls = packBallStatuses(snapshot, ownRosters)
   local foeBalls = packBallStatuses(snapshot, foeSideRosters)
+  -- The safari counter rides every safari view at event time; other
+  -- modes carry no counter, and a safari snapshot without a whole
+  -- count fails loudly instead of inventing stock.
+  local safariBalls = nil
+  if snapshot.mode == "safari" then
+    safariBalls = snapshot.safariBalls
+    assert(
+      type(safariBalls) == "number" and safariBalls % 1 == 0 and safariBalls >= 0,
+      "safari presentation views carry their whole ball counter"
+    )
+  end
   return {
+    safariBalls = safariBalls,
     round = snapshot.round,
     status = snapshot.status,
     own = own,

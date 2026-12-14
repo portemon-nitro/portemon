@@ -183,6 +183,9 @@ local function recordingText()
   function text.drawTextWithPalette(content, x, y, palette)
     text.draws[#text.draws + 1] = { content = tostring(content), x = x, y = y, palette = palette }
   end
+  function text.drawTextForRole(_, content, x, y, palette)
+    text.draws[#text.draws + 1] = { content = tostring(content), x = x, y = y, palette = palette }
+  end
   return text
 end
 
@@ -1462,10 +1465,7 @@ function T.sub_menu_slide_keys_follow_offsets()
   local first = {}
   drawnInteraction(view, "command", first)
   local frame = assert(first.compositionFrame, "interaction draws through one typed sub frame")
-  Assert.isNil(
-    frame.planes.menu.contentKey,
-    "the dynamic menu plane stays volatile instead of risking stale pixels"
-  )
+  Assert.isNil(frame.planes.menu.contentKey, "the dynamic menu plane stays volatile instead of risking stale pixels")
   local overlay, gauges = nil, nil
   for _, fragment in ipairs(frame.objects) do
     if fragment.submissionOrder == 1 then
@@ -1480,10 +1480,7 @@ function T.sub_menu_slide_keys_follow_offsets()
   local gaugeKey = assert(gauges.contentKey, "the gauge fragment names its paint inputs")
   local second = {}
   drawnInteraction(view, "command", second)
-  Assert.isNil(
-    second.compositionFrame.planes.menu.contentKey,
-    "the stable menu plane stays volatile"
-  )
+  Assert.isNil(second.compositionFrame.planes.menu.contentKey, "the stable menu plane stays volatile")
   Assert.isNil(second.compositionFrame.objects[1].contentKey, "the stable overlay stays volatile")
   Assert.equal(second.compositionFrame.objects[2].contentKey, gaugeKey, "the stable gauges keep their key")
   view.menuWindows.scroll[0].x = 72
@@ -1626,11 +1623,7 @@ function T.interaction_overlay_repaints_live_icons_and_pp_without_a_key()
   -- appears and matches a fresh pass.
   iconFrame = 1
   local framed = drawTouch(touchView(), {})
-  Assert.deepEqual(
-    iconHandles(framed.graphics),
-    { "battle:icon:lead:frame:1" },
-    "the adopted first icon frame paints"
-  )
+  Assert.deepEqual(iconHandles(framed.graphics), { "battle:icon:lead:frame:1" }, "the adopted first icon frame paints")
   -- Advance to the second frame with settled labels, hidden cursor and
   -- stable gauges: the new frame must repaint, never reuse old pixels.
   iconFrame = 2
@@ -1654,6 +1647,88 @@ function T.interaction_overlay_repaints_live_icons_and_pp_without_a_key()
   spentView.menuLayers = nil
   local spent = drawTouch(spentView, {}, "moves")
   Assert.deepEqual(ppTexts(spent.text), { "30/35" }, "spent PP repaints its current/maximum pair")
+end
+
+-- The native safari detail paints the ball-counter bar and its two
+-- localized windows in place of the player health box: no ordinary
+-- player composite, name, or digit tiles draw, the enemy box keeps
+-- its composite, and the printer ink rides the safari palette bank.
+function T.safari_detail_prints_the_counter_without_health_work()
+  local manifest = ManifestFixture.manifest()
+  local view = snapshot({
+    battleKind = "safari",
+    safariBalls = 9,
+    safariLabelText = "SAFARI BALLS",
+    safariRemainingText = "Left:  9",
+  })
+  local section = manifest.hud.safari
+  section.cells = {
+    {
+      objs = {
+        {
+          x = -64,
+          y = -32,
+          tile = 0,
+          width = 64,
+          height = 64,
+          palette = 0,
+          priority = 0,
+          affine = false,
+          flipH = false,
+          flipV = false,
+          disabled = false,
+          objMode = "normal",
+          mosaic = false,
+          colorMode = "16-color",
+        },
+        {
+          x = 0,
+          y = -32,
+          tile = 64,
+          width = 64,
+          height = 64,
+          palette = 0,
+          priority = 0,
+          affine = false,
+          flipH = false,
+          flipV = false,
+          disabled = false,
+          objMode = "normal",
+          mosaic = false,
+          colorMode = "16-color",
+        },
+      },
+    },
+  }
+  section.animation = { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { { cell = 0, duration = 0 } } }
+  view.hudSections.player = section
+  local opts = {}
+  local graphics = drawnDetail(view, opts)
+  local handles = {}
+  for _, entry in ipairs(graphics.draws) do
+    if type(entry.image) == "table" and type(entry.image.handle) == "string" then
+      handles[entry.image.handle] = true
+    end
+  end
+  Assert.isTrue(handles["hud:safari"] == true, "the native detail draws the ball-counter bar")
+  Assert.isTrue(handles["hud:player"] ~= true, "the ordinary player composite never draws for safari")
+  Assert.isTrue(handles["hud:enemy"] == true, "the enemy composite keeps drawing")
+  local printed = {}
+  local labelPalette = nil
+  for _, draw in ipairs(opts.text.draws) do
+    printed[draw.content] = true
+    if draw.content == "SAFARI BALLS" and labelPalette == nil then
+      labelPalette = draw.palette
+    end
+  end
+  Assert.isTrue(printed["SAFARI BALLS"] == true, "the label window prints its localized label")
+  Assert.isTrue(printed["Left:  9"] == true, "the remaining window prints the presented counter")
+  Assert.isTrue(printed["LEAD"] ~= true, "the safari bar never prints the battler name")
+  Assert.notNil(labelPalette, "the safari windows print through their palette bank")
+  local foreground = assert(labelPalette).foreground
+  Assert.equal(foreground.r, 224, "the foreground rides safari palette slot 14")
+  Assert.equal(foreground.g, 112, "the foreground rides safari palette slot 14")
+  Assert.equal(foreground.b, 56, "the foreground rides safari palette slot 14")
 end
 
 return { tests = T }

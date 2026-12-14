@@ -284,6 +284,34 @@ local function hudSection(image, y)
   return section
 end
 
+---@param image string staged safari bar strip
+---@param y integer source OBJ row origin
+---@return table native safari ball-counter section without health-box components
+local function safariSection(image, y)
+  local section = hudSection(image, y)
+  section.componentBase = nil
+  section.componentCount = nil
+  section.digitBase = nil
+  local colors = {}
+  for slot = 0, 15 do
+    colors[slot + 1] = { r = slot * 16, g = slot * 8, b = slot * 4 }
+  end
+  section.palette = { colors = colors }
+  local words = {}
+  for slot = 0, 15 do
+    words[slot + 1] = slot
+  end
+  section.paletteSource = { firstSlot = 32, words = words }
+  section.sourceIndices = {
+    path = "assets/generated/battle/hud-safari-chars.source-index.rgba8",
+    format = "source-index-rgba8",
+    plane = "mainObj",
+    width = 1024,
+    height = 8,
+  }
+  return section
+end
+
 ---@return table shared per-type terrain bake metadata without staged pixels
 local function terrainSection()
   local sprite = spriteSection("assets/generated/battle/terrain-type0.g4im")
@@ -347,7 +375,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v21",
+    schema = "g4-battle-presentation-v22",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -363,6 +391,7 @@ local function fullManifest()
       ["assets/generated/battle/evolution-cursor-select-3.g4im"] = { width = 256, height = 48 },
       ["assets/generated/battle/lower-chars.g4im"] = { width = 3072, height = 8 },
       ["assets/generated/battle/hud-player-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-safari-chars.g4im"] = { width = 1024, height = 8 },
       ["assets/generated/battle/hud-enemy-chars.g4im"] = { width = 1648, height = 8 },
       ["assets/generated/battle/hud-doubles-player-left-chars.g4im"] = { width = 1648, height = 8 },
       ["assets/generated/battle/hud-doubles-player-right-chars.g4im"] = { width = 1648, height = 8 },
@@ -395,6 +424,7 @@ local function fullManifest()
       },
     },
     playerHud = hudSection("assets/generated/battle/hud-player-chars.g4im", -32),
+    safariHud = safariSection("assets/generated/battle/hud-safari-chars.g4im", -32),
     enemyHud = hudSection("assets/generated/battle/hud-enemy-chars.g4im", -28),
     doublesHud = {
       playerLeft = hudSection("assets/generated/battle/hud-doubles-player-left-chars.g4im", -32),
@@ -838,6 +868,7 @@ local function fullManifest()
     layouts = { scene = { canvas = { width = 512, height = 256 } } },
     hud = {
       player = old.playerHud,
+      safari = old.safariHud,
       enemy = old.enemyHud,
       doubles = old.doublesHud,
       arrow = old.arrow,
@@ -2258,6 +2289,8 @@ local function fullManifest()
         ["label/fight"] = menuLabel("FIGHT"),
         ["label/bag"] = menuLabel("BAG"),
         ["label/pokemon"] = menuLabel("POKEMON"),
+        ["label/safari-balls"] = menuLabel("SAFARI BALLS"),
+        ["status/safari-balls-remaining"] = messageRecord({ "Left: ", false }),
         ["label/safari-ball"] = menuLabel("BALL"),
         ["label/safari-bait"] = menuLabel("BAIT"),
         ["label/safari-mud"] = menuLabel("MUD"),

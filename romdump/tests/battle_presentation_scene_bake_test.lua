@@ -136,6 +136,7 @@ local function sceneRomFs(screenTile, type0overrides, type1overrides, spriteChar
     ["NARC_a_0_0_8:2"] = paletteWith(31 * 32, 16),
     ["NARC_a_0_0_8:3"] = paletteWith(31 * 32, 16),
     ["NARC_a_0_0_8:71"] = paletteWith(0, 16),
+    ["NARC_a_0_0_8:81"] = paletteWith(0, 16),
     ["NARC_a_0_0_8:72"] = paletteWith(0, 112),
     ["NARC_a_0_0_8:80"] = paletteWith(0, 16),
     ["NARC_a_0_0_8:127"] = spriteCharacters or terrainCells(type0overrides or {}),

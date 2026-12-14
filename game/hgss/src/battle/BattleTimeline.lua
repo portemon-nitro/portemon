@@ -40,6 +40,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _lastPacketId integer highest accepted per-launch packet identity
 ---@field _seen table<string, boolean> played event identities by launch and sequence
 ---@field _latest table<string, unknown>? newest after view for name and move facts
+---@field _presentedSafariBalls integer? event-time safari counter as last drained, nil outside safari launches
 ---@field _openingPresentation table<string, unknown>? detached opening-stage presentation facts
 ---@field _trainerSlideTracks table<integer, table<string, unknown>> source animation and slide tracks
 ---@field _trainerPictures table<string, table<string, unknown>> staged trainer frame and throw metadata
@@ -348,6 +349,7 @@ function BattleTimeline.new(opts)
     _lastPacketId = 0,
     _seen = {},
     _latest = nil,
+    _presentedSafariBalls = nil,
     _openingPresentation = nil,
     _trainerSlideTracks = {},
     _recallOpens = {},
@@ -610,6 +612,7 @@ function BattleTimeline:reset(view)
   installActive(view.own)
   installActive(view.foes)
   indexFacts(self, view)
+  self._presentedSafariBalls = self:_viewBalls(view)
   self._latest = view
   checkSlotClaims(self)
   self._queue = {}
@@ -643,6 +646,7 @@ end
 -- The request ledger and source bindings end with the launch: a
 -- cancelled launch never publishes a pending admission into a new one.
 function BattleTimeline:dispose()
+  self._presentedSafariBalls = nil
   releaseAllFormChangeOverrides(self)
   self._queue = {}
   self._active = nil
@@ -2093,6 +2097,22 @@ local function queueResult(self, packet)
   if type(victory) == "string" and victory ~= "" and not (wild and self._wildVictoryMusicStarted) then
     enqueue(self, { kind = "sound", cue = musicCue(victory), duration = 0 })
   end
+end
+
+-- The detached whole counter a view carries, when it carries one:
+-- safari views always do, ordinary views never invent one.
+---@param view table<string, unknown>? detached view under reading
+---@return integer? presented counter carried by the view
+function BattleTimeline:_viewBalls(view)
+  if type(view) ~= "table" then
+    return nil
+  end
+  local balls = (view --[[@as table<string, unknown>]]).safariBalls
+  if balls == nil then
+    return nil
+  end
+  assert(type(balls) == "number" and balls % 1 == 0 and balls >= 0, "safari presentation carries a whole ball counter")
+  return balls --[[@as integer]]
 end
 
 ---@param id integer combatant identity under display
@@ -5528,6 +5548,7 @@ function BattleTimeline:present(packet, sourceMessages)
     self._ledger = {}
     self._seen = {}
     self._sourceBindings = {}
+    self._presentedSafariBalls = self:_viewBalls(packet.before)
   end
   local events = {} ---@type table<integer, table<string, unknown>>
   if type(packet.events) == "table" then
@@ -5653,9 +5674,34 @@ function BattleTimeline:present(packet, sourceMessages)
   -- only for this packet so later packets narrate their own attacks.
   local narrated = {} ---@type table<string, boolean>
   self._batchHitEffects = batchHitEffects(fresh)
+  -- A spent safari ball presents at its throw boundary, never at
+  -- packet admission: the before/after delta names the spend, and a
+  -- zero-duration counter cue drains immediately before the throw
+  -- event's first visible cue. Bait, mud, watch, and run packets
+  -- carry no delta and queue nothing.
+  local spendBalls = nil
+  local beforeBalls = self:_viewBalls(packet.before)
+  local afterBalls = self:_viewBalls(packet.after)
+  if beforeBalls ~= nil and afterBalls ~= nil then
+    local delta = beforeBalls - afterBalls
+    assert(delta == 0 or delta == 1, "a safari action spends at most one ball")
+    if delta == 1 then
+      spendBalls = afterBalls
+    end
+  end
+  local spendQueued = false
+  local function queueSpend()
+    if spendBalls ~= nil and spendQueued ~= true then
+      enqueue(self, { kind = "safari-balls", balls = spendBalls })
+      spendQueued = true
+    end
+  end
   for _, event in ipairs(fresh) do
     if type(event.kind) == "string" then
       local kind = event.kind --[[@as string]]
+      if kind == "throw" then
+        queueSpend()
+      end
       if kind == "struck" then
         translateStruck(self, event, packet, narrated)
       elseif kind == "faint" then
@@ -5669,6 +5715,7 @@ function BattleTimeline:present(packet, sourceMessages)
       end
     end
   end
+  queueSpend()
   self._batchRequests = nil
   self._batchDrained = nil
   self._batchHitEffects = nil
@@ -5699,6 +5746,7 @@ end
 function BattleTimeline:intro(view, wild)
   assert(type(view) == "table", "the opening needs its view")
   indexFacts(self, view)
+  self._presentedSafariBalls = self:_viewBalls(view)
   self._latest = view
   local foeName = nil
   local openingFoes = view.foes
@@ -6845,6 +6893,15 @@ local function startCue(self, cue)
     -- Admission already demanded the effect; the first visit only
     -- retries the demand when admission never ran it.
     beginNativeEffect(self, cue)
+  elseif cue.kind == "safari-balls" then
+    -- The counter cue drains at the spend boundary: the presented
+    -- count moves here and nowhere else, so admission of a packet
+    -- whose after view already spends the ball never moves it early.
+    assert(
+      type(cue.balls) == "number" and cue.balls % 1 == 0 and cue.balls >= 0,
+      "safari counter cues carry a whole count"
+    )
+    self._presentedSafariBalls = cue.balls --[[@as integer]]
   elseif cue.kind == "status" then
     -- Retail SetHealthbarStatus redraws the badge the moment the cue
     -- runs: the displayed condition flips to the event-time fact before
@@ -8850,6 +8907,14 @@ function BattleTimeline:busy()
   -- A retained page schedules no further work: like settled, busyness
   -- ignores the owned completion tick so drains keep their cadence.
   return current ~= nil and current.finished ~= true
+end
+
+-- The event-time safari counter exactly as last drained: the
+-- opening stock until the spend cue runs, then each spent count in
+-- delivery order. Nil outside safari launches.
+---@return integer? presented safari ball counter
+function BattleTimeline:safariBalls()
+  return self._presentedSafariBalls
 end
 
 ---@return table<integer, table<string, unknown>> displayed battler facts, player side first

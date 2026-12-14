@@ -96,7 +96,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field plane "mainObj"|"subBg"|"subObj" native palette plane
 ---@field width integer
 ---@field height integer
----@field variants table<string, { path: string }> physical source-index layouts by palette variant
+---@field variants table<string, { path: string, firstSlot: integer }> physical source-index layouts by palette variant
 
 ---@class BattlePresentationCache.MenuPatchSourceIndices
 ---@field path string cache-relative raw RGBA8 source-index map
@@ -332,6 +332,21 @@ end
 function BattlePresentationCache.sceneTerrainSourceIndexPath(sceneKey, side)
   assert(side == "player" or side == "foe", "terrain source-index side is player or foe")
   return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-terrain-" .. side .. "-source-index.rgba8"
+end
+
+---@param sceneKey string semantic scene key
+---@param side "player"|"foe" terrain OBJ side
+---@param firstSlot integer physical MAIN_OBJ slot the variant indices start at
+---@return string cache-relative raw RGBA8 source-index map path for one physical slot variant
+---@return integer substitution count
+function BattlePresentationCache.sceneTerrainSourceIndexVariantPath(sceneKey, side, firstSlot)
+  assert(side == "player" or side == "foe", "terrain source-index side is player or foe")
+  assert(
+    type(firstSlot) == "number" and firstSlot % 1 == 0 and firstSlot >= 0,
+    "terrain source-index variant names its slot"
+  )
+  return BattlePresentationCache.sceneTerrainSourceIndexPath(sceneKey, side)
+    :gsub("%.rgba8$", "-slot-" .. tostring(firstSlot) .. ".rgba8")
 end
 
 ---@param sceneKey string semantic scene key
@@ -839,25 +854,56 @@ local function hasSceneLayerClosure(cacheFs, record)
       return false
     end
   end
+  -- The safari bank candidate stages beside the ordinary runs: when
+  -- present it must carry its own slot and one whole bank. Safari
+  -- launches assert its presence at palette staging; ordinary scene
+  -- readiness never waits on the extra bank.
+  local safariSource = mainObjSources.safariHud
+  if safariSource ~= nil then
+    if
+      type(safariSource) ~= "table"
+      or safariSource.firstSlot ~= 32
+      or type(safariSource.words) ~= "table"
+      or #safariSource.words ~= 16
+    then
+      return false
+    end
+  end
+  local function hasSlotRun(bytes, firstSlot, slotCount)
+    for offset = 1, #bytes, 4 do
+      local index = string.byte(bytes, offset)
+      local green = string.byte(bytes, offset + 1)
+      local blue = string.byte(bytes, offset + 2)
+      local alpha = string.byte(bytes, offset + 3)
+      if
+        green ~= 0
+        or blue ~= 0
+        or (alpha ~= 0 and alpha ~= 255)
+        or (alpha == 255 and (index < firstSlot or index >= firstSlot + slotCount))
+      then
+        return false
+      end
+    end
+    return true
+  end
   for _, sprite in pairs(record.terrainSprites) do
     local sourceIndices = sprite.sourceIndices
     local bytes = cacheFs:read(sourceIndices.path)
     if type(bytes) ~= "string" or #bytes ~= sourceIndices.width * sourceIndices.height * 4 then
       return false
     end
-    for offset = 1, #bytes, 4 do
-      local index = string.byte(bytes, offset)
-      local green = string.byte(bytes, offset + 1)
-      local blue = string.byte(bytes, offset + 2)
-      local alpha = string.byte(bytes, offset + 3)
-      local terrainSlotStart = mainObjSources.terrain.firstSlot
-      if
-        green ~= 0
-        or blue ~= 0
-        or (alpha ~= 0 and alpha ~= 255)
-        or (alpha == 255 and (index < terrainSlotStart or index >= terrainSlotStart + #mainObjSources.terrain.words))
-      then
-        return false
+    if not hasSlotRun(bytes, mainObjSources.terrain.firstSlot, #mainObjSources.terrain.words) then
+      return false
+    end
+    if type(sourceIndices.variants) == "table" then
+      for _, variant in pairs(sourceIndices.variants) do
+        local variantBytes = cacheFs:read(variant.path)
+        if type(variantBytes) ~= "string" or #variantBytes ~= sourceIndices.width * sourceIndices.height * 4 then
+          return false
+        end
+        if not hasSlotRun(variantBytes, variant.firstSlot, 16) then
+          return false
+        end
       end
     end
   end

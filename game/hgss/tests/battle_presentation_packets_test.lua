@@ -416,6 +416,36 @@ function T.packets_resolve_names_and_stay_detached()
   Assert.equal(pair.after.foes[1].hp, 14, "mutating the packet never reaches the supplied views")
 end
 
+-- A safari view carries the detached snapshot ball counter at event
+-- time, before and after views keep their own counts through packet
+-- projection, ordinary views carry no counter, and a safari snapshot
+-- without an integer counter fails loudly instead of inventing stock.
+function T.safari_views_carry_the_ball_counter_and_ordinary_views_carry_none()
+  local function viewFor(mode, balls)
+    return Model.view({
+      combatants = {},
+      combatantOrder = {},
+      participants = {},
+      mode = mode,
+      safariBalls = balls,
+    }, {}, nil)
+  end
+  Assert.equal(viewFor("safari", 30).safariBalls, 30, "a safari opening view carries the snapshot counter")
+  Assert.equal(viewFor("safari", 0).safariBalls, 0, "an exhausted safari counter stays visible as zero")
+  Assert.isNil(viewFor(nil, 30).safariBalls, "an ordinary view carries no safari counter")
+  local before = viewFor("safari", 30)
+  local after = viewFor("safari", 29)
+  local packet = Model.packet(before, { events = {} }, after, { launchId = "launch-desk", packetId = 3 })
+  Assert.equal(packet.before.safariBalls, 30, "the before view keeps the pre-throw counter")
+  Assert.equal(packet.after.safariBalls, 29, "the after view keeps the post-throw counter")
+  Assert.throws(function()
+    viewFor("safari", nil)
+  end, "a safari view without its counter fails loudly")
+  Assert.throws(function()
+    viewFor("safari", 29.5)
+  end, "a safari view with a fractional counter fails loudly")
+end
+
 ---@param specs table[] lead/reserve descriptions under test preparation
 ---@return table live party owner holding the described members
 local function makeParty(specs)

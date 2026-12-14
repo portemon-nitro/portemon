@@ -537,8 +537,7 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
     "trainer/ariana",
     "trainer/rocket-boss",
   }) do
-    local rocket =
-      assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
+    local rocket = assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
     Assert.isNil(
       rocket.messages,
       versionId .. ": " .. routeKey .. " stages no launch name text without a name-window task"
@@ -706,12 +705,9 @@ function T.leader_mid_battle_speeches_stage_and_resolve(romFs, versionId)
       HgssTrainerCatalog.trainer(catalog, case.id),
       versionId .. ": trainer " .. case.id .. " is a compiled trainer"
     )
-    local transition = assert(
-      bundle.manifest.transitions.routes[case.route],
-      versionId .. ": " .. case.route .. " is staged"
-    )
-    local entryKey =
-      assert(transition.messages, versionId .. ": " .. case.route .. " names its fixed trainer")[1]
+    local transition =
+      assert(bundle.manifest.transitions.routes[case.route], versionId .. ": " .. case.route .. " is staged")
+    local entryKey = assert(transition.messages, versionId .. ": " .. case.route .. " names its fixed trainer")[1]
     local entry = assert(bundle.manifest.messages.entries[entryKey], versionId .. ": " .. entryKey .. " is staged")
     local printed = {}
     for _, token in ipairs(entry.tokens) do
@@ -1379,6 +1375,87 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
   Assert.equal(bundle.provenance.party.archive, "NARC_a_0_7_1", versionId .. ": the party names its screen archive")
   local valid, schemaErr = Schema.isValidManifest(bundle.manifest)
   Assert.isTrue(valid, versionId .. ": the global manifest validates (" .. tostring(schemaErr) .. ")")
+end
+
+-- The safari ball-counter bar stages from its own source role beside
+-- the ordinary HUD sections: one sprite section with its palette and
+-- source-index map, the two native text windows over their exact
+-- tile spans, and the localized label and remaining-count messages.
+function T.safari_ball_counter_stages_the_source_bar_from_the_dump(romFs, versionId)
+  local compiler = presentationBoundary(romFs, versionId)
+  local Schema = requireBoundary(
+    "libs.assets.src.battle.BattlePresentationSchema",
+    versionId .. ": no battle presentation schema validates the staged manifest"
+  )
+  local ok, bundle, compileErr = pcall(compiler.compileGlobal, romFs, { versionId = versionId })
+  if not ok then
+    error(bundle, 0)
+  end
+  Assert.notNil(bundle, versionId .. ": the global catalog compiles from the dump (" .. tostring(compileErr) .. ")")
+  assert(bundle ~= nil, "the global catalog compiles")
+  local hud = assert(bundle.manifest.hud, versionId .. ": the global manifest carries its HUD sections")
+  local safari = hud.safari
+  Assert.notNil(safari, versionId .. ": the global catalog stages the safari ball-counter bar beside the ordinary HUD")
+  safari = assert(safari)
+  Assert.isTrue(type(safari.image) == "string" and safari.image ~= "", versionId .. ": the safari bar stages its image")
+  Assert.isTrue(type(safari.cells) == "table" and #safari.cells > 0, versionId .. ": the safari bar stages its cells")
+  Assert.notNil(safari.animation, versionId .. ": the safari bar stages its animation")
+  Assert.equal(
+    #assert(safari.palette and safari.palette.colors, versionId .. ": the safari bar stages its palette"),
+    16,
+    versionId .. ": the safari bar palette is one sixteen-color source bank"
+  )
+  Assert.notNil(safari.paletteSource, versionId .. ": the safari bar keeps its source palette words")
+  local sourceIndices = assert(safari.sourceIndices, versionId .. ": the safari bar stages its source-index map")
+  Assert.equal(sourceIndices.format, "source-index-rgba8", versionId .. ": the safari bar declares raw indices")
+  Assert.equal(
+    #assert(bundle.rawFiles[sourceIndices.path], versionId .. ": the safari source-index bytes stage"),
+    sourceIndices.width * sourceIndices.height * 4,
+    versionId .. ": the safari source-index map is pixel aligned"
+  )
+  local function assertWindow(family, expectedSpans, label)
+    local records = assert(hud.patchSpans[family], versionId .. ": the " .. label .. " window stages its spans")
+    Assert.equal(#records, 1, versionId .. ": the " .. label .. " window carries one native side-type record")
+    Assert.equal(records[1].sideType, 6, versionId .. ": the " .. label .. " window is the safari bar type")
+    Assert.deepEqual(
+      records[1].spans,
+      expectedSpans,
+      versionId .. ": the " .. label .. " window keeps its native spans"
+    )
+    local covered, seen = 0, {}
+    for _, span in ipairs(expectedSpans) do
+      covered = covered + span.count
+      for offset = 0, span.count - 1 do
+        local tile = span.tile + offset
+        Assert.isTrue(seen[tile] ~= true, versionId .. ": the " .. label .. " window covers tile " .. tile .. " once")
+        seen[tile] = true
+      end
+    end
+    Assert.equal(covered, 26, versionId .. ": the " .. label .. " window covers its thirteen-by-two tiles")
+  end
+  assertWindow(
+    "safariLabel",
+    { { tile = 18, count = 6 }, { tile = 26, count = 6 }, { tile = 80, count = 7 }, { tile = 88, count = 7 } },
+    "ball label"
+  )
+  assertWindow(
+    "safariRemaining",
+    { { tile = 34, count = 6 }, { tile = 42, count = 6 }, { tile = 96, count = 7 }, { tile = 104, count = 7 } },
+    "balls remaining"
+  )
+  Assert.notNil(
+    bundle.manifest.messages.entries["label/safari-balls"],
+    versionId .. ": the localized safari balls label stages"
+  )
+  Assert.notNil(
+    bundle.manifest.messages.entries["status/safari-balls-remaining"],
+    versionId .. ": the localized remaining-balls message stages"
+  )
+  local valid, schemaErr = Schema.isValidManifest(bundle.manifest)
+  Assert.isTrue(
+    valid,
+    versionId .. ": the global manifest with the safari bar validates (" .. tostring(schemaErr) .. ")"
+  )
 end
 
 return RomSuite.fromFacts(T)
