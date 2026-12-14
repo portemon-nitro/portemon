@@ -368,6 +368,16 @@ local function stageBattle(cache, manifest, sceneKey)
       stageBallCells(entry.opening.frames)
     end
   end
+  local safariProjectiles = type(manifest.safariProjectiles) == "table" and manifest.safariProjectiles or nil
+  if safariProjectiles ~= nil then
+    for _, entry in pairs(safariProjectiles) do
+      for _, clipName in ipairs({ "flight", "landed" }) do
+        for _, frame in ipairs(entry[clipName].frames) do
+          stageGlobalSourceIndices(frame.sourceIndices)
+        end
+      end
+    end
+  end
   local record = {
     schema = "g4-battle-scene-v8",
     key = sceneKey,
@@ -1476,7 +1486,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   )
   Assert.equal(
     BattlePresentationCache.marker("rom-sha", "dep"),
-    "battle-presentation-cache-v14:rom-sha:dep",
+    "battle-presentation-cache-v15:rom-sha:dep",
     "the global marker carries the current battle presentation cache identity"
   )
 

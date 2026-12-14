@@ -802,10 +802,31 @@ local function openRig(opts)
       },
     }
   )
+  local manifest = opts.manifest or battleManifest()
+  if opts.captureContext ~= nil and opts.captureContext.mode == "safari" then
+    -- A safari throw reads its release from the backpic throw sequence
+    -- advancing to source frame 3, so this rig stages the full source
+    -- sequence (the BattleTimelineFixture durations) instead of the
+    -- shared fixture's single held cell, which ordinary throws ride
+    -- through their degenerate exit holds but a safari throw cannot.
+    local entry = assert(manifest.trainerPictures.entries["back:PKMN_TRAINER_ETHAN"], "safari rig stages its backpic")
+    local durations = { 8, 16, 6, 2, 4, 2, 2, 52, 2 }
+    local frames = {}
+    for index, duration in ipairs(durations) do
+      frames[index] = {
+        drawableKey = "trainer:back:PKMN_TRAINER_ETHAN:sequence:1:frame:" .. (index - 1),
+        durationTicks = duration,
+        sourceFrame = index - 1,
+        userAttr = 0,
+        rasterOffset = { x = index - 1, y = 0 },
+      }
+    end
+    entry.animation.sequences[2].frames = frames
+  end
   local screen = BattleScreenState.new({
     launchId = launchId,
     splRandomState = { state = 0 },
-    manifest = opts.manifest or battleManifest(),
+    manifest = manifest,
     model = Model,
     submit = function(reply)
       rig.submits[#rig.submits + 1] = reply

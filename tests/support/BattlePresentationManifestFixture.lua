@@ -312,6 +312,62 @@ local function safariSection(image, y)
   return section
 end
 
+-- The two non-item safari projectile records beside the counter HUD:
+-- bait and mud each carry flight and landed clips of source-indexed
+-- frames over one sixteen-word bank, with slot variants across the
+-- contextual MAIN_OBJ range the screen allocates transient banks from.
+---@return table safari projectile records keyed by semantic thrower key
+local function safariProjectilesSection()
+  local function clip(key, clipName, playMode)
+    local frames = {}
+    for index = 1, 2 do
+      local image = "assets/generated/battle/safari-projectile-"
+        .. key
+        .. "-"
+        .. clipName
+        .. "-"
+        .. (index - 1)
+        .. ".g4im"
+      local variants = {}
+      for _, firstSlot in ipairs({ 64, 80, 96, 112, 128, 144, 160, 176 }) do
+        local slotKey = "slot:" .. tostring(firstSlot)
+        variants[slotKey] = {
+          path = image:gsub("%.g4im$", "-slot-" .. tostring(firstSlot) .. ".source-index.rgba8"),
+          firstSlot = firstSlot,
+        }
+      end
+      frames[index] = {
+        drawableKey = "safari-projectile:" .. key .. ":" .. clipName .. ":" .. (index - 1),
+        image = image,
+        width = 16,
+        height = 16,
+        durationTicks = 4,
+        sourceIndices = {
+          path = variants["slot:64"].path,
+          format = "source-index-rgba8",
+          plane = "mainObj",
+          width = 16,
+          height = 16,
+          variants = variants,
+        },
+      }
+    end
+    return { playMode = playMode, loopStartFrameIdx = 0, frames = frames }
+  end
+  local function record(key)
+    local words = {}
+    for slot = 1, 16 do
+      words[slot] = slot - 1
+    end
+    return {
+      flight = clip(key, "flight", "forward_loop"),
+      landed = clip(key, "landed", "forward"),
+      paletteSource = { words = words },
+    }
+  end
+  return { bait = record("bait"), mud = record("mud") }
+end
+
 ---@return table shared per-type terrain bake metadata without staged pixels
 local function terrainSection()
   local sprite = spriteSection("assets/generated/battle/terrain-type0.g4im")
@@ -375,7 +431,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v22",
+    schema = "g4-battle-presentation-v23",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -671,6 +727,13 @@ local function fullManifest()
     old.images["assets/generated/battle/party-exp-" .. tostring(level) .. ".g4im"] = { width = 8, height = 8 }
   end
   old.images["assets/generated/battle/battle-finger.g4im"] = { width = 16, height = 16 }
+  for _, record in pairs(safariProjectilesSection()) do
+    for _, clip in pairs({ flight = record.flight, landed = record.landed }) do
+      for _, frame in ipairs(clip.frames) do
+        old.images[frame.image] = { width = frame.width, height = frame.height }
+      end
+    end
+  end
   for _, corner in ipairs({ "tl", "tr", "bl", "br" }) do
     old.images["assets/generated/battle/battle-cursor-" .. corner .. ".g4im"] = { width = 16, height = 16 }
   end
@@ -866,6 +929,7 @@ local function fullManifest()
       },
     },
     layouts = { scene = { canvas = { width = 512, height = 256 } } },
+    safariProjectiles = safariProjectilesSection(),
     hud = {
       player = old.playerHud,
       safari = old.safariHud,
@@ -1989,15 +2053,13 @@ local function fullManifest()
         ["battle/narration/safari-watching"] = messageRecord({ false, " is watching carefully!" }),
         ["battle/narration/safari-threw-bait"] = messageRecord({
           false,
-          "'s ",
-          false,
           " threw some Bait at the ",
           false,
           "!",
         }),
         ["battle/narration/safari-eating"] = messageRecord({ false, " is eating!" }),
         ["battle/narration/safari-busy-eating"] = messageRecord({ false, " is busy eating!" }),
-        ["battle/narration/safari-threw-mud"] = messageRecord({ false, "'s ", false, " threw Mud at the ", false, "!" }),
+        ["battle/narration/safari-threw-mud"] = messageRecord({ false, " threw Mud at the ", false, "!" }),
         ["battle/narration/safari-angry"] = messageRecord({ false, " is angry!" }),
         ["battle/narration/safari-beside-itself"] = messageRecord({ false, " is beside itself with anger!" }),
         ["battle/narration/ball-blocked"] = messageRecord({ "The Trainer blocked the Ball!" }),

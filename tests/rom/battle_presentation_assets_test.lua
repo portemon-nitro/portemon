@@ -1458,4 +1458,84 @@ function T.safari_ball_counter_stages_the_source_bar_from_the_dump(romFs, versio
   )
 end
 
+-- The thrown bait and mud sprite stages from its own source rows
+-- beside the ball-counter HUD: exactly the bait and mud records,
+-- each with flight and landed source sequences over one
+-- sixteen-word source palette, every frame's source-index bytes
+-- staged pixel aligned, and the whole global manifest validating.
+function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(romFs, versionId)
+  local compiler = presentationBoundary(romFs, versionId)
+  local Schema = requireBoundary(
+    "libs.assets.src.battle.BattlePresentationSchema",
+    versionId .. ": no battle presentation schema validates the staged manifest"
+  )
+  local ok, bundle, compileErr = pcall(compiler.compileGlobal, romFs, { versionId = versionId })
+  if not ok then
+    error(bundle, 0)
+  end
+  Assert.notNil(bundle, versionId .. ": the global catalog compiles from the dump (" .. tostring(compileErr) .. ")")
+  assert(bundle ~= nil, "the global catalog compiles")
+  local projectiles =
+    assert(bundle.manifest.safariProjectiles, versionId .. ": the global manifest stages the safari projectile sprites")
+  local recordKeys = {}
+  for key in pairs(projectiles) do
+    recordKeys[#recordKeys + 1] = key
+  end
+  table.sort(recordKeys)
+  Assert.deepEqual(recordKeys, { "bait", "mud" }, versionId .. ": exactly the bait and mud projectiles stage")
+  for _, key in ipairs({ "bait", "mud" }) do
+    local record = projectiles[key]
+    local words = assert(
+      record.paletteSource and record.paletteSource.words,
+      versionId .. ": the " .. key .. " projectile keeps its source palette words"
+    )
+    Assert.equal(#words, 16, versionId .. ": the " .. key .. " projectile palette is one sixteen-color source bank")
+    for slot, word in ipairs(words) do
+      Assert.isTrue(
+        type(word) == "number" and word % 1 == 0 and word >= 0 and word < 32768,
+        versionId .. ": the " .. key .. " palette word " .. slot .. " is one RGB555 source word"
+      )
+    end
+    for clipName, clip in pairs({ flight = record.flight, landed = record.landed }) do
+      local frames = assert(clip and clip.frames, versionId .. ": the " .. key .. " " .. clipName .. " clip stages")
+      Assert.isTrue(
+        type(clip.playMode) == "string" and clip.playMode ~= "",
+        versionId .. ": the " .. key .. " " .. clipName .. " clip keeps its source play mode"
+      )
+      Assert.isTrue(
+        type(clip.loopStartFrameIdx) == "number",
+        versionId .. ": the " .. key .. " " .. clipName .. " clip keeps its source loop start"
+      )
+      Assert.isTrue(#frames > 0, versionId .. ": the " .. key .. " " .. clipName .. " clip carries source cells")
+      for index, frame in ipairs(frames) do
+        local label = versionId .. ": the " .. key .. " " .. clipName .. " cell " .. index
+        Assert.equal(
+          frame.drawableKey,
+          "safari-projectile:" .. key .. ":" .. clipName .. ":" .. (index - 1),
+          label .. " keeps its semantic projectile identity"
+        )
+        Assert.isTrue(type(frame.image) == "string" and frame.image ~= "", label .. " stages its image")
+        Assert.isTrue(type(frame.width) == "number" and frame.width > 0, label .. " keeps its source width")
+        Assert.isTrue(type(frame.height) == "number" and frame.height > 0, label .. " keeps its source height")
+        Assert.isTrue(
+          type(frame.durationTicks) == "number" and frame.durationTicks % 1 == 0 and frame.durationTicks > 0,
+          label .. " keeps its source duration"
+        )
+        local sourceIndices = assert(frame.sourceIndices, label .. " stages its source-index map")
+        Assert.equal(sourceIndices.format, "source-index-rgba8", label .. " declares raw indices")
+        Assert.equal(
+          #assert(bundle.rawFiles[sourceIndices.path], label .. " source-index bytes stage"),
+          sourceIndices.width * sourceIndices.height * 4,
+          label .. " source-index map is pixel aligned"
+        )
+      end
+    end
+  end
+  local valid, schemaErr = Schema.isValidManifest(bundle.manifest)
+  Assert.isTrue(
+    valid,
+    versionId .. ": the global manifest with the safari projectiles validates (" .. tostring(schemaErr) .. ")"
+  )
+end
+
 return RomSuite.fromFacts(T)

@@ -1543,4 +1543,92 @@ function T.launch_demands_carry_exact_deduplicated_members()
   Assert.isFalse(Schema.isValidDemand(duplicated), "a duplicated scene demand never validates")
 end
 
+-- The global manifest carries the two non-item safari projectiles
+-- beside the ball-counter HUD: exactly the bait and mud records,
+-- each with a flight and a landed clip of source-indexed frames
+-- over one sixteen-word source palette. Incomplete or extra-thrower
+-- shapes never validate, and the preceding manifest revision is
+-- stale.
+function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
+  local Contract = require("libs.assets.src.DerivedAssetContract")
+  Assert.equal(
+    Contract.battlePresentation.schema,
+    "g4-battle-presentation-v23",
+    "the global battle presentation contract advances past the ball-counter revision"
+  )
+  Assert.equal(
+    Contract.battlePresentation.cacheFormat,
+    "battle-presentation-cache-v15",
+    "the global battle presentation cache advances with the projectile family"
+  )
+  local function projectileClip(key, clipName, playMode)
+    local frames = {}
+    for index = 1, 2 do
+      local image = "assets/generated/battle/safari-projectile-"
+        .. key
+        .. "-"
+        .. clipName
+        .. "-"
+        .. (index - 1)
+        .. ".g4im"
+      frames[index] = {
+        drawableKey = "safari-projectile:" .. key .. ":" .. clipName .. ":" .. (index - 1),
+        image = image,
+        width = 16,
+        height = 16,
+        durationTicks = 4,
+        sourceIndices = {
+          path = image:gsub("%.g4im$", "-source-index.rgba8"),
+          format = "source-index-rgba8",
+          plane = "mainObj",
+          width = 16,
+          height = 16,
+        },
+      }
+    end
+    return { playMode = playMode, loopStartFrameIdx = 0, frames = frames }
+  end
+  local function projectileRecord(key)
+    local words = {}
+    for slot = 1, 16 do
+      words[slot] = slot - 1
+    end
+    return {
+      flight = projectileClip(key, "flight", "forward_loop"),
+      landed = projectileClip(key, "landed", "forward"),
+      paletteSource = { words = words },
+    }
+  end
+  local function candidateWithProjectiles()
+    local candidate = manifest()
+    candidate.schema = "g4-battle-presentation-v23"
+    candidate.safariProjectiles = { bait = projectileRecord("bait"), mud = projectileRecord("mud") }
+    for _, record in pairs(candidate.safariProjectiles) do
+      for _, clip in pairs({ flight = record.flight, landed = record.landed }) do
+        for _, frame in ipairs(clip.frames) do
+          candidate.menus.images[frame.image] = { width = frame.width, height = frame.height }
+        end
+      end
+    end
+    return candidate
+  end
+  local valid, failure = Schema.isValidManifest(candidateWithProjectiles())
+  Assert.isTrue(
+    valid,
+    "a manifest carrying both safari projectiles beside the counter HUD validates: " .. tostring(failure)
+  )
+  local missingMud = candidateWithProjectiles()
+  missingMud.safariProjectiles.mud = nil
+  Assert.isFalse(Schema.isValidManifest(missingMud), "the mud projectile never validates as absent")
+  local emptyFlight = candidateWithProjectiles()
+  emptyFlight.safariProjectiles.bait.flight.frames = {}
+  Assert.isFalse(Schema.isValidManifest(emptyFlight), "a projectile without flight cells never validates")
+  local shortPalette = candidateWithProjectiles()
+  shortPalette.safariProjectiles.mud.paletteSource.words = { 1, 2, 3 }
+  Assert.isFalse(Schema.isValidManifest(shortPalette), "a projectile palette is one full sixteen-word source bank")
+  local stale = candidateWithProjectiles()
+  stale.schema = "g4-battle-presentation-v22"
+  Assert.isFalse(Schema.isValidManifest(stale), "the preceding manifest revision never validates as current")
+end
+
 return { tests = T }

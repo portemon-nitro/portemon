@@ -1366,6 +1366,7 @@ function T.opening_presentation_starts_with_the_native_trainer_visibility()
   Assert.deepEqual(wild:openingPresentation(), {
     playerTrainerVisible = false,
     foeTrainerVisible = false,
+    terrainVisible = true,
     playerGaugeVisible = false,
     enemyGaugeVisible = false,
     trainerSlides = {},
@@ -1383,6 +1384,7 @@ function T.opening_presentation_starts_with_the_native_trainer_visibility()
   Assert.deepEqual(trainer:openingPresentation(), {
     playerTrainerVisible = true,
     foeTrainerVisible = true,
+    terrainVisible = true,
     playerGaugeVisible = false,
     enemyGaugeVisible = false,
     trainerSlides = {
@@ -1413,6 +1415,44 @@ function T.opening_presentation_starts_with_the_native_trainer_visibility()
       { role = "foe", x = -80, y = 88, visible = true, phase = "intro-delay" },
     },
   })
+  -- Safari stages only the player backpic, settled in place for the
+  -- whole launch: visible from the intro, still visible at the
+  -- command handoff while the intro terrain retires.
+  local safari = BattleTimeline.new({ textSpeed = "fastest", sound = function(_) end })
+  local safariView = openingView()
+  safariView.safariBalls = 30
+  safari:reset(safariView)
+  safari:intro(safariView, true)
+  local safariOpening = assert(safari:openingPresentation())
+  Assert.isTrue(safariOpening.playerTrainerVisible, "the safari opening stages the player backpic")
+  Assert.isFalse(safariOpening.foeTrainerVisible, "safari stages no foe trainer")
+  Assert.equal(#safariOpening.trainerSlides, 1, "safari stages exactly the player slide")
+  Assert.deepEqual(safariOpening.trainerSlides[1], {
+    role = "player",
+    selector = "back:PKMN_TRAINER_ETHAN",
+    sourceSequence = 2,
+    x = 336,
+    y = 112,
+    frame = 0,
+    visible = true,
+    phase = "intro-delay",
+  }, "the safari player slide starts at the native offscreen anchor")
+  for _ = 1, 3000 do
+    if safari:messageActive() then
+      safari:ack()
+    end
+    advance(safari, TICK)
+    if safari:settled() then
+      break
+    end
+  end
+  Assert.isTrue(safari:settled(), "the safari opening drains fully")
+  local settled = assert(safari:openingPresentation())
+  Assert.isTrue(settled.playerTrainerVisible, "the safari backpic stays visible through the command handoff")
+  Assert.isTrue(settled.trainerSlides[1].visible, "the settled safari slide stays visible")
+  Assert.equal(settled.trainerSlides[1].x, 64, "the safari backpic settles at the solo player anchor")
+  Assert.isFalse(settled.terrainVisible, "the safari intro terrain retires at the handoff")
+  Assert.isFalse(settled.terrainSlides[1].visible, "the player terrain hands off behind the settled backpic")
 end
 
 function T.opening_trainer_slides_start_together_and_follow_the_source_ticks()
@@ -4417,6 +4457,406 @@ function T.safari_counter_moves_at_the_throw_boundary_not_at_admission()
     advance(lastTimeline, TICK)
   end
   Assert.equal(lastTimeline:safariBalls(), 0, "zero stays presented after the spend settles")
+end
+
+-- Recording native-effect collaborator whose occurrences stay active
+-- for a fixed number of status polls, so cue ordering against the
+-- reaction narration is observable tick by tick.
+---@param delayPolls integer polls each started occurrence stays active
+---@return table recording collaborator with its ordered starts
+local function recordingEffects(delayPolls)
+  local rec = { starts = {} }
+  function rec.start(cue)
+    rec.starts[#rec.starts + 1] = cue
+    return { polls = 0 }
+  end
+  function rec.status(handle)
+    handle.polls = handle.polls + 1
+    if handle.polls <= delayPolls then
+      return "active"
+    end
+    return "complete"
+  end
+  function rec.cancel(handle)
+    handle.polls = 9999
+    return true
+  end
+  function rec.retire(_)
+    return true
+  end
+  return rec
+end
+
+---@param timeline table cue player under test driving
+---@param kind string safari throw event kind under test driving
+---@param temp integer consumed residue behind the throw
+---@param sequence integer event sequence under test driving
+---@param packetId integer packet identity under test driving
+---@return table the accepted delivery packet
+local function safariThrowDelivery(timeline, kind, temp, sequence, packetId)
+  local thrown = event(kind, { combatant = 1, safariTemp = temp }, { [1] = 52, [3] = 57 })
+  thrown.sequence = sequence
+  local after = openingView()
+  after.playerName = "GOLD"
+  after.safariBalls = 30
+  local delivery = packet(packetId, { thrown }, after)
+  delivery.before.playerName = "GOLD"
+  delivery.before.safariBalls = 30
+  Assert.isTrue(timeline:present(delivery), "the safari throw packet is accepted")
+  return delivery
+end
+
+-- Drains one full wild opening so the safari throw runs behind a
+-- settled mid-battle presentation.
+---@param timeline table cue player under test driving
+local function drainSafariOpening(timeline)
+  for _ = 1, 3000 do
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    advance(timeline, TICK)
+    if timeline:settled() then
+      return
+    end
+  end
+  error("the opening never settles", 0)
+end
+
+-- Bait rides its full source sequence: the throw line, the trainer
+-- windup and projectile flight, the landed sprite with its impact
+-- voice, the foe's happy then eating roots, and only then the
+-- residue reaction line. The zero-residue branch repeats the same
+-- visual order behind its busy-eating line, a redelivery starts no
+-- second throw or root, and the presented ball stock never moves.
+function T.safari_bait_throws_its_projectile_and_pictures_both_reactions_before_the_reaction_line()
+  local sounds = sink()
+  local fx = recordingEffects(3)
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    effects = fx,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+  fx.starts = {}
+  timeline:takeBallParticleStarts()
+
+  local function runThrow(temp, sequence, packetId, reactionText)
+    local delivery = safariThrowDelivery(timeline, "safari_throw_bait", temp, sequence, packetId)
+    local heardFrom = #sounds.played
+    local startsFrom = #fx.starts
+    local flightTick, landedTick, reactionTick = nil, nil, nil
+    local startTicks = {}
+    local particleStarts = 0
+    for tick = 1, 3000 do
+      advance(timeline, TICK)
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      particleStarts = particleStarts + #timeline:takeBallParticleStarts()
+      local presentation = timeline:openingPresentation()
+      local ball = presentation and presentation.ballThrow or nil
+      if type(ball) == "table" and ball.visible == true and type(ball.drawableKey) == "string" then
+        if flightTick == nil and ball.drawableKey:find("safari-projectile:bait:flight:", 1, true) ~= nil then
+          flightTick = tick
+        end
+        if landedTick == nil and ball.drawableKey:find("safari-projectile:bait:landed:", 1, true) ~= nil then
+          landedTick = tick
+        end
+      end
+      while #fx.starts > startsFrom + #startTicks do
+        startTicks[#startTicks + 1] = tick
+      end
+      local message = timeline:message()
+      if reactionTick == nil and message:find(reactionText, 1, true) ~= nil then
+        reactionTick = tick
+      end
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.isTrue(timeline:settled(), "the bait sequence drains to rest")
+    Assert.notNil(flightTick, "the bait projectile flies through its flight cells")
+    Assert.notNil(landedTick, "the bait projectile lands on its landed cells")
+    Assert.equal(#fx.starts - startsFrom, 2, "bait pictures exactly its two reaction roots")
+    local happy = fx.starts[startsFrom + 1]
+    local eating = fx.starts[startsFrom + 2]
+    Assert.equal(happy.effectKey, "BATTLE_ANIMATION_HAPPY", "the first bait root is the foe happy root")
+    Assert.equal(eating.effectKey, "BATTLE_ANIMATION_EATING", "the second bait root is the foe eating root")
+    for _, started in ipairs({ happy, eating }) do
+      local topology = started.request.playback.topology
+      Assert.equal(topology.attacker.combatant, 3, "each bait root pictures the foe as its subject")
+      Assert.equal(topology.defender.combatant, 3, "each bait root faces the same foe")
+    end
+    Assert.isTrue(flightTick < landedTick, "the bait projectile lands after its flight")
+    Assert.isTrue(landedTick < startTicks[1], "the happy root waits for the landed projectile")
+    Assert.isTrue(startTicks[1] < startTicks[2], "the eating root follows the happy root")
+    Assert.notNil(reactionTick, "the residue reaction line prints")
+    Assert.isTrue(startTicks[2] < reactionTick, "the reaction line waits for both roots to complete")
+    local throwVoices, landingVoices = 0, nil
+    for index = heardFrom + 1, #sounds.played do
+      local cue = sounds.played[index]
+      if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_NAGERU" then
+        throwVoices = throwVoices + 1
+      end
+      if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_W202B" then
+        landingVoices = cue
+      end
+    end
+    Assert.equal(throwVoices, 1, "the bait throw voices its release sound once")
+    Assert.notNil(landingVoices, "the bait landing voices its impact sound")
+    Assert.equal(landingVoices.pan, 117, "the bait impact voices at the source pan")
+    Assert.equal(particleStarts, 0, "the bait projectile bursts no capture particles")
+    local presentation = timeline:openingPresentation()
+    local ball = presentation and presentation.ballThrow or nil
+    Assert.isTrue(type(ball) ~= "table" or ball.visible ~= true, "the bait projectile retires after landing")
+    Assert.equal(timeline:safariBalls(), 30, "throwing bait spends no ball")
+    return delivery
+  end
+
+  local delivery = runThrow(1, 1, 1, "is eating!")
+  runThrow(0, 2, 2, "is busy eating!")
+  Assert.isFalse(timeline:present(delivery), "the same bait delivery is rejected")
+  local startsBefore = #fx.starts
+  for _ = 1, 300 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(#fx.starts, startsBefore, "a redelivered bait starts no second throw or root")
+  Assert.equal(timeline:safariBalls(), 30, "the presented stock stays full through bait and redelivery")
+end
+
+-- Mud rides the same skeleton with its own projectile: the flight
+-- and landed cells are the mud sprite, one angry root pictures the
+-- foe, the bait-only impact voice never sounds, and the reaction
+-- line (or its beside-itself branch) follows the root.
+function T.safari_mud_throws_its_projectile_and_pictures_angry_before_the_reaction_line()
+  local sounds = sink()
+  local fx = recordingEffects(3)
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    effects = fx,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+  fx.starts = {}
+  timeline:takeBallParticleStarts()
+
+  local function runThrow(temp, sequence, packetId, reactionText)
+    safariThrowDelivery(timeline, "safari_throw_rock", temp, sequence, packetId)
+    local heardFrom = #sounds.played
+    local startsFrom = #fx.starts
+    local flightTick, landedTick, reactionTick = nil, nil, nil
+    local startTicks = {}
+    local particleStarts = 0
+    for tick = 1, 3000 do
+      advance(timeline, TICK)
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      particleStarts = particleStarts + #timeline:takeBallParticleStarts()
+      local presentation = timeline:openingPresentation()
+      local ball = presentation and presentation.ballThrow or nil
+      if type(ball) == "table" and ball.visible == true and type(ball.drawableKey) == "string" then
+        if flightTick == nil and ball.drawableKey:find("safari-projectile:mud:flight:", 1, true) ~= nil then
+          flightTick = tick
+        end
+        if landedTick == nil and ball.drawableKey:find("safari-projectile:mud:landed:", 1, true) ~= nil then
+          landedTick = tick
+        end
+      end
+      while #fx.starts > startsFrom + #startTicks do
+        startTicks[#startTicks + 1] = tick
+      end
+      if reactionTick == nil and timeline:message():find(reactionText, 1, true) ~= nil then
+        reactionTick = tick
+      end
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.isTrue(timeline:settled(), "the mud sequence drains to rest")
+    Assert.notNil(flightTick, "the mud projectile flies through its flight cells")
+    Assert.notNil(landedTick, "the mud projectile lands on its landed cells")
+    Assert.equal(#fx.starts - startsFrom, 1, "mud pictures exactly its one reaction root")
+    local angry = fx.starts[startsFrom + 1]
+    Assert.equal(angry.effectKey, "BATTLE_ANIMATION_ANGRY", "the mud root is the foe angry root")
+    local topology = angry.request.playback.topology
+    Assert.equal(topology.attacker.combatant, 3, "the mud root pictures the foe as its subject")
+    Assert.equal(topology.defender.combatant, 3, "the mud root faces the same foe")
+    Assert.isTrue(landedTick < startTicks[1], "the angry root waits for the landed projectile")
+    Assert.notNil(reactionTick, "the residue reaction line prints")
+    Assert.isTrue(startTicks[1] < reactionTick, "the reaction line waits for the angry root to complete")
+    local throwVoices, landingVoices = 0, 0
+    for index = heardFrom + 1, #sounds.played do
+      local cue = sounds.played[index]
+      if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_NAGERU" then
+        throwVoices = throwVoices + 1
+      end
+      if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_W202B" then
+        landingVoices = landingVoices + 1
+      end
+    end
+    Assert.equal(throwVoices, 1, "the mud throw voices its release sound once")
+    Assert.equal(landingVoices, 0, "mud never voices the bait impact")
+    Assert.equal(particleStarts, 0, "the mud projectile bursts no capture particles")
+    Assert.equal(timeline:safariBalls(), 30, "throwing mud spends no ball")
+  end
+
+  runThrow(1, 1, 1, "is angry!")
+  runThrow(0, 2, 2, "beside itself")
+end
+
+-- Pending projectile art holds the throw at its source boundary: the
+-- throw line may print, but no source tick reaches the windup, no
+-- throw voice sounds, no actor publishes, and no reaction root starts
+-- while the staged frames are unavailable. Once the probe admits the
+-- art the same throw runs its full sequence exactly once.
+function T.safari_throw_waits_for_pending_projectile_art_without_ticks_or_sound()
+  local sounds = sink()
+  local fx = recordingEffects(3)
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    effects = fx,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+  fx.starts = {}
+  safariThrowDelivery(timeline, "safari_throw_bait", 1, 1, 1)
+  local heardFrom = #sounds.played
+  local function pendingProbe(key)
+    return key:find("safari%-projectile", 1, false) == nil
+  end
+  for _ = 1, 200 do
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    timeline:update(TICK, pendingProbe)
+  end
+  for index = heardFrom + 1, #sounds.played do
+    Assert.isTrue(
+      sounds.played[index].symbol ~= "SEQ_SE_DP_NAGERU",
+      "no throw voice sounds while the projectile art is pending"
+    )
+  end
+  Assert.equal(#fx.starts, 0, "no reaction root starts while the projectile art is pending")
+  local presentation = timeline:openingPresentation()
+  local ball = presentation and presentation.ballThrow or nil
+  Assert.isTrue(type(ball) ~= "table" or ball.visible ~= true, "no projectile actor publishes while art is pending")
+  Assert.isFalse(timeline:settled(), "the pending throw keeps the launch unsettled")
+  Assert.equal(timeline:safariBalls(), 30, "pending art spends no ball")
+
+  for _ = 1, 3000 do
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the throw drains once its art admits")
+  local throwVoices = 0
+  for index = heardFrom + 1, #sounds.played do
+    if sounds.played[index].symbol == "SEQ_SE_DP_NAGERU" then
+      throwVoices = throwVoices + 1
+    end
+  end
+  Assert.equal(throwVoices, 1, "the admitted throw voices its release exactly once")
+  Assert.equal(#fx.starts, 2, "the admitted throw pictures both reaction roots")
+  Assert.equal(timeline:safariBalls(), 30, "the drained throw spends no ball")
+end
+
+-- Art that never stages fails the throw admission with its semantic
+-- projectile identity instead of silently narrating past the throw.
+function T.safari_throw_without_staged_projectile_art_fails_its_admission()
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    safariProjectile = function(_)
+      return nil
+    end,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+  local ok, failure = pcall(function()
+    safariThrowDelivery(timeline, "safari_throw_bait", 1, 1, 1)
+  end)
+  Assert.isFalse(ok, "a throw without staged projectile art never admits")
+  Assert.isTrue(
+    tostring(failure):find("safari projectile bait art is staged", 1, true) ~= nil,
+    "the failed admission names the missing bait projectile art: " .. tostring(failure)
+  )
+end
+
+-- Disposing the launch mid-throw retires the projectile actor with
+-- the opening presentation: no further sound, root, or actor tick
+-- escapes the aborted throw.
+function T.safari_throw_abort_on_dispose_retires_the_projectile_and_silences_the_launch()
+  local sounds = sink()
+  local fx = recordingEffects(3)
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    effects = fx,
+  })
+  local opening = openingView()
+  opening.playerName = "GOLD"
+  opening.safariBalls = 30
+  timeline:reset(opening)
+  timeline:intro(opening, true)
+  drainSafariOpening(timeline)
+  fx.starts = {}
+  safariThrowDelivery(timeline, "safari_throw_bait", 1, 1, 1)
+  local sawFlight = false
+  for _ = 1, 3000 do
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    advance(timeline, TICK)
+    local presentation = timeline:openingPresentation()
+    local ball = presentation and presentation.ballThrow or nil
+    if type(ball) == "table" and ball.visible == true and ball.drawableKey:find(":flight:", 1, true) ~= nil then
+      sawFlight = true
+      break
+    end
+  end
+  Assert.isTrue(sawFlight, "the bait projectile is airborne before the abort")
+  timeline:dispose()
+  Assert.isNil(timeline:openingPresentation(), "disposing the launch retires the presented projectile actor")
+  local heardAtDispose = #sounds.played
+  local startsAtDispose = #fx.starts
+  for _ = 1, 300 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+  end
+  Assert.equal(#sounds.played, heardAtDispose, "no voice escapes the aborted throw")
+  Assert.equal(#fx.starts, startsAtDispose, "no reaction root starts after the abort")
 end
 
 -- BtlCmd_ThrowPokeball in a trainer battle: the ball deflects, the target

@@ -67,6 +67,8 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _speciesName (fun(species: string): string?)? borrowed species display-name resolver for tagged narration
 ---@field _itemName (fun(item: string): string?)? borrowed item display-name resolver for use narration
 ---@field _battleItemUse (fun(item: string): table<string, unknown>?)? borrowed generated battle-use facts
+---@field _safariProjectile (fun(key: string): BattleTimeline.SafariProjectileClips?)? staged non-item safari projectile clips by semantic thrower key
+---@field _visualRandom (fun(): integer)? visual-stream draw behind the safari projectile initial spin
 ---@field _breakoutGrowth table<integer, { tick: integer, rowHeight: integer?, animStarted: boolean?, fadeDelay: integer? }>? breakout-open growth progress by combatant for the queued reveal
 ---@field _captureBurstPending { ballKey: string, opening: table<string, unknown>? }? deferred capture-open burst close while the target already shrinks
 ---@field _recallOpens table<integer, { combatant: integer, ballKey: string, opening: table<string, unknown>?, x: integer, y: integer, tick: integer, burstStarted: boolean, animDone: boolean }> mode-5 recall ball occurrences by recalled battler, each overlapping its withdraw and burst join
@@ -262,13 +264,26 @@ local function copyValue(value)
   return out
 end
 
+---@class BattleTimeline.SafariProjectileFrame
+---@field drawableKey string semantic projectile frame identity
+---@field durationTicks integer source frame duration in ticks
+
+---@class BattleTimeline.SafariProjectileClip
+---@field frames BattleTimeline.SafariProjectileFrame[] source cells in order
+
+---@class BattleTimeline.SafariProjectileClips
+---@field flight BattleTimeline.SafariProjectileClip airborne source cells
+---@field landed BattleTimeline.SafariProjectileClip landed source cells
+
 ---@class BattleTimeline.Options
 ---@field sound (fun(cue: table<string, unknown>))? sound-cue sink, drained immediately when supplied
 ---@field moveName (fun(move: string): string?)? display-name resolver for move identities the views never name
 ---@field abilityName (fun(ability: string): string?)? display-name resolver for ability identities
 ---@field speciesName (fun(species: string): string?)? display-name resolver for species identities in source tags
 ---@field itemName (fun(item: string): string?)? display-name resolver for item identities
----@field battleItemUse (fun(item: string): table<string, unknown>?)? generated battle-use facts for item narration
+---@field battleItemUse (fun(item: string): table<string, unknown>?)? generated battle-use facts
+---@field safariProjectile (fun(key: string): BattleTimeline.SafariProjectileClips?)? staged non-item safari projectile clips by semantic thrower key
+---@field visualRandom (fun(): integer)? visual-stream draw behind the safari projectile initial spin, absent draws zero for item narration
 ---@field textSpeed string? narration pace for this launch, defaulting to the middle pace
 ---@field battleScene boolean? scene choice for this launch, defaulting to On for previous callers
 ---@field effects table<string, unknown>? battle-private native-effect collaborator behind start/status/cancel/retire, absent without a screen owner
@@ -311,6 +326,8 @@ function BattleTimeline.new(opts)
     _speciesName = opts.speciesName,
     _itemName = opts.itemName,
     _battleItemUse = opts.battleItemUse,
+    _safariProjectile = opts.safariProjectile,
+    _visualRandom = opts.visualRandom,
     _ballFadeColor = opts.ballFadeColor,
     _ballOpening = opts.ballOpening,
     _ballThrow = opts.ballThrow,
@@ -882,10 +899,15 @@ local function enqueueBallThrow(self, combatant, role, appearance)
     local trainer = assert(view.playerTrainer, "player throws carry their trainer class") --[[@as table<string, unknown>]]
     trainerSelector = "back:" .. assert(trainer.classKey, "player throws carry their backpic selector") --[[@as string]]
     local playerTrack = nil
-    for index, slide in ipairs(self._openingPresentation.trainerSlides) do
-      if slide.selector == trainerSelector and slide.visible == true then
-        playerTrack = self._trainerSlideTracks[index]
-        break
+    -- Safari stages the player backpic settled for the whole launch:
+    -- its opening ball stays the trainerless arc and never walks the
+    -- backpic off, so the staged track is not a throw track here.
+    if self:_viewBalls(view) == nil then
+      for index, slide in ipairs(self._openingPresentation.trainerSlides) do
+        if slide.selector == trainerSelector and slide.visible == true then
+          playerTrack = self._trainerSlideTracks[index]
+          break
+        end
       end
     end
     if playerTrack == nil then
@@ -1111,10 +1133,17 @@ local function openingTrainerSlides(self, view, wild)
     }
   end
   -- Wild battles send the lead out with no trainer on screen
-  -- (BtlCmd_PokemonSlideIn/PokemonSendOut player side); only trainer
+  -- (BtlCmd_PokemonSlideIn/PokemonSendOut player side); trainer
   -- battles show the player's backpic walking in and throwing.
-  if not wild then
+  -- Safari is wild-shaped but its encounter subscript stages the
+  -- player backpic at the solo anchor and keeps it for the whole
+  -- launch, so the player slide rides the same machinery with no
+  -- foe trainer behind it.
+  local safari = self:_viewBalls(view) ~= nil
+  if not wild or safari then
     addSlide("player", "back:" .. playerClassKey, 336, 112, -1, 64)
+  end
+  if not wild then
     local trainers = view.foeTrainers --[[@as table<integer, table<string, unknown>>]]
     assert(type(trainers) == "table", "trainer openings carry foe class records")
     assert(#trainers > 0, "trainer openings carry at least one opponent trainer")
@@ -2048,11 +2077,13 @@ local function queueOpening(self, view)
     ownForm = own.form --[[@as integer]]
   end
   self._foeHpMark = foeHealthAt(self, nil)
+  local safari = self:_viewBalls(view) ~= nil
   local trainerSlides, trainerTracks = openingTrainerSlides(self, view, wild)
   local terrainSlides, terrainTracks = openingTerrainSlides()
   self._openingPresentation = {
-    playerTrainerVisible = not wild,
+    playerTrainerVisible = (not wild) or safari,
     foeTrainerVisible = not wild,
+    terrainVisible = true,
     playerGaugeVisible = false,
     enemyGaugeVisible = false,
     trainerSlides = trainerSlides,
@@ -4426,6 +4457,22 @@ local BALL_THROW_FOE_TARGETS = {
   second = { x = 176, y = 50 },
 }
 
+-- Safari throw profiles (BattleAnimUtil_LookupScreenPos(0, 1) plus the
+-- kind offsets in BallThrow_InitThrowTarget): bait is kind 12 to the foe
+-- screen position +16y over 12 ticks at height 16; mud is kind 13 at
+-- x-20/y+38 over 16 ticks at height 32. The foe screen position is
+-- gBattleAnimBattlerScreenPositions set 0 index 1 (192, 48). Both kinds
+-- spin in RunThrowArc step 1 (gBallThrowSpinningKinds), gaining 2<<12
+-- rotation units per motion tick. The profiles ride the actor table: this
+-- file's main chunk locals are at their ceiling.
+CaptureActor.SAFARI_PROFILES = {
+  foeX = 192,
+  foeY = 48,
+  spinStep = 0x2000,
+  bait = { motionTicks = 12, arcHeight = 16, targetDX = 0, targetDY = 16, impact = true },
+  mud = { motionTicks = 16, arcHeight = 32, targetDX = -20, targetDY = 38, impact = false },
+}
+
 -- BattleAnimUtil_UpdateLinearSinMotion after n updates: fixed-point linear
 -- motion plus the amplitude * cos(0x3FFF + n * step) lift of the sin motion.
 ---@param cue table<string, unknown> ball flight cue
@@ -5214,10 +5261,12 @@ end
 
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
+---@param packet table<string, unknown> delivery carrying launch identity and event-time views
+---@param projectileKey string semantic projectile identity behind the throw
 ---@param throwKey string narration key for the throw line
 ---@param reactionKey string narration key for the non-zero-residue reaction
 ---@param zeroReactionKey string narration key for the zero-residue reaction
-function Interrupts.safariThrow(self, event, throwKey, reactionKey, zeroReactionKey)
+function Interrupts.safariThrow(self, event, packet, projectileKey, throwKey, reactionKey, zeroReactionKey)
   local payload = event.payload --[[@as table<string, unknown>]]
   local actor = payload.combatant
   assert(type(actor) == "number", "safari throws name their thrower")
@@ -5225,17 +5274,59 @@ function Interrupts.safariThrow(self, event, throwKey, reactionKey, zeroReaction
   assert(type(temp) == "number", "safari throws carry their consumed residue")
   local who = assert(self._playerName, "safari narration carries the player trainer name")
   local foe = Interrupts.safariFoeOf(self, actor --[[@as integer]])
+  -- The throw line's first substitution is the source TRNAME_NICKNAME
+  -- expansion: the trainer's name possessively joined to the thrower.
   enqueueMessage(
     self,
     messageText(self, throwKey, {
-      who,
-      combatName(self, actor --[[@as integer]]),
+      who .. "'s " .. combatName(self, actor --[[@as integer]]),
       combatName(self, foe),
     }),
     false,
     30,
     true
   )
+  -- subscript_0227/0228 between the lines: ThrowPokeball waits for its
+  -- task, then each PlayBattleAnimation root drains before the residue
+  -- reaction prints. The projectile art resolves through the staged
+  -- collaborator at translation: missing art fails this admission with
+  -- its semantic identity instead of silently narrating past it.
+  local provider = self._safariProjectile
+  assert(type(provider) == "function", "safari throws stage their projectile art through the timeline collaborator")
+  local clips = provider(projectileKey)
+  assert(
+    type(clips) == "table"
+      and type(clips.flight) == "table"
+      and type(clips.landed) == "table"
+      and type(clips.flight.frames) == "table"
+      and #clips.flight.frames > 0
+      and type(clips.landed.frames) == "table"
+      and #clips.landed.frames > 0,
+    "safari projectile " .. projectileKey .. " art is staged"
+  )
+  local requiresImages = {}
+  for _, clip in ipairs({ clips.flight, clips.landed }) do
+    for _, frame in ipairs(clip.frames) do
+      assert(
+        type(frame.drawableKey) == "string"
+          and type(frame.durationTicks) == "number"
+          and frame.durationTicks % 1 == 0
+          and frame.durationTicks > 0,
+        "safari projectile " .. projectileKey .. " cells carry source durations"
+      )
+      requiresImages[#requiresImages + 1] = frame.drawableKey
+    end
+  end
+  enqueue(self, {
+    kind = "safari-throw",
+    projectileKey = projectileKey,
+    combatant = actor,
+    foe = foe,
+    flight = clips.flight,
+    landed = clips.landed,
+    requiresImages = requiresImages,
+  })
+  enqueueNativeEffect(self, event, packet)
   enqueueMessage(
     self,
     messageText(self, temp ~= 0 and reactionKey or zeroReactionKey, { combatName(self, foe) }),
@@ -5247,12 +5338,15 @@ end
 
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
-function Interrupts.safariBait(self, event)
+---@param packet table<string, unknown> delivery carrying launch identity and event-time views
+function Interrupts.safariBait(self, event, packet)
   -- subscript_0227_SafariThrowBait: msg 852 (eating) on a non-zero
   -- residue, msg 853 (busy eating) on zero.
   Interrupts.safariThrow(
     self,
     event,
+    packet,
+    "bait",
     "battle/narration/safari-threw-bait",
     "battle/narration/safari-eating",
     "battle/narration/safari-busy-eating"
@@ -5261,12 +5355,15 @@ end
 
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
-function Interrupts.safariRock(self, event)
+---@param packet table<string, unknown> delivery carrying launch identity and event-time views
+function Interrupts.safariRock(self, event, packet)
   -- subscript_0228_SafariThrowBall: msg 854 throw, 855 (angry) on a
   -- non-zero residue, 856 (beside itself) on zero.
   Interrupts.safariThrow(
     self,
     event,
+    packet,
+    "mud",
     "battle/narration/safari-threw-mud",
     "battle/narration/safari-angry",
     "battle/narration/safari-beside-itself"
@@ -5779,11 +5876,13 @@ function BattleTimeline:intro(view, wild)
   -- settles, before the encounter line; the lead cries on its send-out
   -- after "Go!".
   self._foeHpMark = foeHealthAt(self, nil)
+  local safari = self._presentedSafariBalls ~= nil
   local trainerSlides, trainerTracks = openingTrainerSlides(self, view, wild)
   local terrainSlides, terrainTracks = openingTerrainSlides()
   self._openingPresentation = {
-    playerTrainerVisible = not wild,
+    playerTrainerVisible = (not wild) or safari,
     foeTrainerVisible = not wild,
+    terrainVisible = true,
     playerGaugeVisible = false,
     enemyGaugeVisible = false,
     trainerSlides = trainerSlides,
@@ -5945,9 +6044,12 @@ function BattleTimeline:intro(view, wild)
   -- command input re-enables the ball gauge on arrival, so the handoff
   -- publishes the command rows directly: the player row always, the enemy
   -- row only against trainers.
+  -- Safari keeps its settled backpic through the handoff; only the
+  -- intro terrain retires into the baked battle background.
   enqueueOpeningPresentation(self, {
-    playerTrainerVisible = false,
+    playerTrainerVisible = safari,
     foeTrainerVisible = false,
+    terrainVisible = false,
     playerGaugeVisible = true,
     enemyGaugeVisible = not wild,
   })
@@ -6533,12 +6635,19 @@ local function startCue(self, cue)
             slide.visible = value
           end
         end
+      elseif key == "terrainVisible" then
+        local slides = state.terrainSlides --[[@as table<integer, table<string, unknown>>]]
+        for _, slide in ipairs(slides) do
+          slide.visible = value
+        end
       end
     end
     -- SetBattleBackground hands the intro terrain to the battle
     -- background once both trainers leave: the ground the encounter
-    -- slid in on stays up through every send-out.
+    -- slid in on stays up through every send-out. Safari retires the
+    -- terrain at the same handoff while its backpic stays.
     if state.playerTrainerVisible == false and state.foeTrainerVisible == false then
+      state.terrainVisible = false
       for _, slide in
         ipairs(state.terrainSlides --[[@as table<integer, table<string, unknown>>]])
       do
@@ -6893,6 +7002,50 @@ local function startCue(self, cue)
     -- Admission already demanded the effect; the first visit only
     -- retries the demand when admission never ran it.
     beginNativeEffect(self, cue)
+  elseif cue.kind == "safari-throw" then
+    local state = assert(self._openingPresentation, "safari throws follow an installed opening")
+    local slideIndex = nil
+    for index, slide in ipairs(state.trainerSlides) do
+      if slide.role == "player" then
+        slideIndex = index
+        break
+      end
+    end
+    -- Task_ThrowPokeball selects the backpic throw sequence from frame
+    -- zero without sliding the trainer anywhere: the safari opening
+    -- staged the player slide settled at the solo anchor, and every
+    -- throw plays in place on it, resting at sequence zero between
+    -- throws.
+    assert(slideIndex ~= nil, "safari throws follow a safari opening that stages the player backpic")
+    local slide = assert(state.trainerSlides[slideIndex], "safari throws retain their player trainer slide")
+    local track = assert(self._trainerSlideTracks[slideIndex], "safari throws retain their trainer source track")
+    selectTrainerSequence(self, slide, track, 1)
+    local baseX, baseY = slide.x, slide.y
+    cue.slideIndex = slideIndex
+    -- The windup releases only when the staged throw sequence reaches
+    -- source frame 3: shorter staging can never release, so admission
+    -- fails loudly here instead of holding the cue forever.
+    local canRelease = false
+    for _, pose in ipairs(track.frames) do
+      if pose.sourceFrame == 3 then
+        canRelease = true
+      end
+    end
+    assert(canRelease, "safari throws stage a throw sequence reaching its release frame")
+    cue.released = false
+    cue.delayLeft = nil
+    cue.ballStep = nil
+    cue.ballDone = false
+    local flight = cue.flight --[[@as BattleTimeline.SafariProjectileClip]]
+    state.ballThrow = {
+      selector = "safari-projectile:" .. cue.projectileKey,
+      combatant = cue.combatant,
+      x = baseX,
+      y = baseY,
+      drawableKey = flight.frames[1].drawableKey,
+      rotation = 0,
+      visible = false,
+    }
   elseif cue.kind == "safari-balls" then
     -- The counter cue drains at the spend boundary: the presented
     -- count moves here and nowhere else, so admission of a packet
@@ -7351,6 +7504,161 @@ local function tickTrainerExitCue(self, cue)
   -- The trainer walks off over its own twenty-one frames while the
   -- BallThrow task keeps opening the ball; the cue owns both.
   return slideHidden and (cue.ballElapsed or 0) >= BattleTimeline.BALL_IN_PLACE_ARC_TICKS + cue.openEndTick --[[@as integer]]
+end
+
+-- One safari throw occurrence: the trainer windup follows the staged
+-- throw offsets, releases on source frame 3 with the throw voice, and
+-- the mode-0 ball task then arcs, lands (bait voices its impact), and
+-- holds the landed cells through its sixteen-update tail. The frame-4
+-- delay and the ball task overlap; the cue completes only once both
+-- finish. No capture burst, flash, or stock change ever rides it.
+---@param self BattleTimeline
+---@param cue table<string, unknown> safari-throw cue under advancement
+---@return boolean finished
+function CaptureActor.tickSafariThrowCue(self, cue)
+  local state = assert(self._openingPresentation, "safari throws follow an installed opening")
+  local slideIndex = cue.slideIndex --[[@as integer]]
+  local slide = assert(state.trainerSlides[slideIndex], "safari throws retain their staged trainer slide")
+  local track = assert(self._trainerSlideTracks[slideIndex], "safari throws retain their trainer track")
+  local ball = assert(state.ballThrow, "safari throws publish a projectile actor")
+  local profile = CaptureActor.SAFARI_PROFILES[
+    cue.projectileKey --[[@as string]]
+  ]
+  assert(profile ~= nil, "safari throws carry a known projectile profile")
+  local flight = cue.flight --[[@as BattleTimeline.SafariProjectileClip]]
+  local landed = cue.landed --[[@as BattleTimeline.SafariProjectileClip]]
+  ---@param frames BattleTimeline.SafariProjectileFrame[] source cells in order
+  ---@param elapsed integer ticks since the clip started
+  ---@return string? drawableKey of the shown cell, nil without cells
+  local function safariClipFrameKeyAt(frames, elapsed)
+    if #frames == 0 then
+      return nil
+    end
+    local total = 0
+    for _, frame in ipairs(frames) do
+      total = total + frame.durationTicks
+    end
+    if total <= 0 then
+      return frames[1].drawableKey
+    end
+    local tick = math.max(0, elapsed) % total
+    local accumulated = 0
+    for _, frame in ipairs(frames) do
+      accumulated = accumulated + frame.durationTicks
+      if tick < accumulated then
+        return frame.drawableKey
+      end
+    end
+    return frames[#frames].drawableKey
+  end
+
+  if type(cue.delayLeft) == "number" and cue.delayLeft > 0 then
+    cue.delayLeft = cue.delayLeft - 1
+  end
+  -- The windup frame reads the live slide track the throw staged:
+  -- the generic trainer advancement steps its cells at the source
+  -- twice-rate cadence while the cue follows the hand offsets.
+  local pose = assert(track.frames[track.frame + 1], "trainer pose resolves its staged source frame")
+  local frame = pose.sourceFrame --[[@as integer]]
+  local baseX = slide.x --[[@as integer]]
+  local baseY = slide.y --[[@as integer]]
+  if frame == 4 and cue.delayLeft == nil then
+    cue.delayLeft = 8
+  end
+  if cue.released ~= true then
+    local entry = assert(
+      self._trainerPictures[
+        slide.selector --[[@as string]]
+      ],
+      "safari throws retain their staged backpic metadata"
+    )
+    local offsets = assert(entry.throwOffsets, "trainer backpics stage their throw anchors") --[[@as table<integer, table<string, integer>>]]
+    local offset =
+      assert(offsets[frame + 1], "trainer source frame " .. tostring(frame) .. " resolves its throw anchor")
+    if offset.x ~= 32767 then
+      ball.x = baseX + offset.x
+      ball.y = baseY + offset.y
+      ball.visible = true
+    end
+    if frame == 3 then
+      cue.released = true
+      cue.ballStep = "init"
+      cue.flightElapsed = 0
+      emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.throw))
+      local draw = self._visualRandom ~= nil and self._visualRandom() or 0
+      cue.spin = (((draw % 20) + 10) * 0x2000) % 0x10000
+      cue.startX, cue.startY = ball.x, ball.y
+      cue.targetX = CaptureActor.SAFARI_PROFILES.foeX + profile.targetDX
+      cue.targetY = CaptureActor.SAFARI_PROFILES.foeY + profile.targetDY
+    end
+  else
+    local step = cue.ballStep --[[@as string]]
+    if step == "init" then
+      cue.modeFrames = 0
+      cue.motionN = 0
+      cue.ballStep = "motion"
+    elseif step == "motion" then
+      local modeFrames = cue.modeFrames --[[@as integer]]
+      cue.spin = (
+        cue.spin --[[@as integer]]
+        + CaptureActor.SAFARI_PROFILES.spinStep
+      ) % 0x10000
+      cue.modeFrames = modeFrames + 1
+      cue.motionN = cue.motionN --[[@as integer]] + 1
+      cue.flightElapsed = cue.flightElapsed --[[@as integer]] + 1
+      local arc = {
+        startX = cue.startX,
+        startY = cue.startY,
+        targetX = cue.targetX,
+        targetY = cue.targetY,
+        arcHeight = profile.arcHeight,
+        motionTicks = profile.motionTicks,
+      }
+      ball.x, ball.y = ballArcPoint(arc, cue.motionN)
+      ball.rotation = cue.spin
+      ball.visible = true
+      local key = safariClipFrameKeyAt(flight.frames, cue.flightElapsed)
+      if key ~= nil then
+        ball.drawableKey = key
+      end
+      if cue.motionN >= profile.motionTicks then
+        ball.rotation = 0
+        cue.ballStep = "impact"
+      end
+    elseif step == "impact" then
+      if profile.impact then
+        emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.baitImpact, { pan = 117 }))
+      end
+      cue.ballStep = "landed-init"
+    elseif step == "landed-init" then
+      ball.drawableKey = landed.frames[1].drawableKey
+      ball.x, ball.y = cue.targetX, cue.targetY
+      ball.rotation = 0
+      ball.visible = true
+      cue.modeFrames = 0
+      cue.landedElapsed = 0
+      cue.ballStep = "landed"
+    elseif step == "landed" then
+      cue.landedElapsed = cue.landedElapsed --[[@as integer]] + 1
+      cue.modeFrames = cue.modeFrames --[[@as integer]] + 1
+      ball.visible = true
+      local key = safariClipFrameKeyAt(landed.frames, cue.landedElapsed)
+      if key ~= nil then
+        ball.drawableKey = key
+      end
+      if cue.modeFrames > 15 then
+        cue.ballDone = true
+      end
+    end
+  end
+  if cue.ballDone == true and (cue.delayLeft == nil or cue.delayLeft <= 0) then
+    ball.visible = false
+    if slide ~= nil and track ~= nil and slide.visible == true then
+      selectTrainerSequence(self, slide, track, 0)
+    end
+    return true
+  end
+  return false
 end
 
 local function tickBallThrowCue(self, cue)
@@ -8624,6 +8932,7 @@ local TICK_CUE_HANDLERS = {
   ["trainer-exit"] = tickTrainerExitCue,
   ["trainer-slide"] = tickTrainerSlideCue,
   ["ball-throw"] = tickBallThrowCue,
+  ["safari-throw"] = CaptureActor.tickSafariThrowCue,
   ["ball-flight"] = tickBallFlightCue,
   ["wait"] = tickWaitCue,
   ["form-change"] = tickFormChangeCue,

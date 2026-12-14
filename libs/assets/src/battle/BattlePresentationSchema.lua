@@ -2944,6 +2944,7 @@ local function checkManifestHeader(manifest, context)
     layouts = true,
     battlefield = true,
     hud = true,
+    safariProjectiles = true,
     pictures = true,
     menus = true,
     bag = true,
@@ -3822,6 +3823,116 @@ local function checkHealthBox(section, context, field)
   checkSpriteSection(section, context, CODE_MANIFEST, field, nil, true, "mainObj")
   if section.componentBase == nil or section.componentCount ~= 78 then
     fail(CODE_MANIFEST, field .. " must append the 78 source health-box components", context)
+  end
+end
+
+-- The two non-item safari throw projectiles share the global manifest
+-- beside the ball-counter HUD: each carries its flight and landed source
+-- sequences over one sixteen-word source palette bank. Frame drawable
+-- identities are semantic projectile keys only; no item ball selector
+-- ever names these frames.
+---@param manifest table<string, unknown> staged global manifest under validation
+---@param context table<string, unknown> error context
+local function checkSafariProjectiles(manifest, context)
+  local projectiles = manifest.safariProjectiles
+  SchemaCheck.checkRecord(
+    projectiles,
+    { bait = true, mud = true },
+    context,
+    CODE_MANIFEST,
+    "manifest safariProjectiles"
+  )
+  local images = manifest.menus.images
+  for _, key in ipairs({ "bait", "mud" }) do
+    local record = projectiles[key] --[[@as table<string, unknown>]]
+    local recordField = "manifest safariProjectiles." .. key
+    SchemaCheck.checkRecord(
+      record,
+      { flight = true, landed = true, paletteSource = true },
+      context,
+      CODE_MANIFEST,
+      recordField
+    )
+    local paletteSource = record.paletteSource --[[@as table<string, unknown>]]
+    SchemaCheck.checkRecord(paletteSource, { words = true }, context, CODE_MANIFEST, recordField .. ".paletteSource")
+    if not Validate.isArray(paletteSource.words) or #paletteSource.words ~= 16 then
+      fail(CODE_MANIFEST, recordField .. ".paletteSource.words must carry one sixteen-word source bank", context)
+    end
+    for index, word in ipairs(paletteSource.words) do
+      checkInt(word, 0, 0x7FFF, context, CODE_MANIFEST, recordField .. ".paletteSource.words[" .. index .. "]")
+    end
+    for _, clipName in ipairs({ "flight", "landed" }) do
+      local clip = record[clipName] --[[@as table<string, unknown>]]
+      local clipField = recordField .. "." .. clipName
+      SchemaCheck.checkRecord(
+        clip,
+        { playMode = true, loopStartFrameIdx = true, frames = true },
+        context,
+        CODE_MANIFEST,
+        clipField
+      )
+      checkString(clip.playMode, context, CODE_MANIFEST, clipField .. ".playMode")
+      local frames = clip.frames
+      if not Validate.isArray(frames) or #frames == 0 then
+        fail(CODE_MANIFEST, clipField .. " must carry its source cells", context)
+      end
+      checkInt(clip.loopStartFrameIdx, 0, #frames - 1, context, CODE_MANIFEST, clipField .. ".loopStartFrameIdx")
+      for index, frame in ipairs(frames) do
+        local entry = clipField .. ".frames[" .. index .. "]"
+        SchemaCheck.checkRecord(frame, {
+          drawableKey = true,
+          image = true,
+          width = true,
+          height = true,
+          durationTicks = true,
+          sourceIndices = true,
+        }, context, CODE_MANIFEST, entry)
+        local expectedKey = "safari-projectile:" .. key .. ":" .. clipName .. ":" .. tostring(index - 1)
+        if frame.drawableKey ~= expectedKey then
+          fail(CODE_MANIFEST, entry .. ".drawableKey must keep its semantic projectile identity", context)
+        end
+        checkImagePath(frame.image, context, CODE_MANIFEST, entry .. ".image")
+        checkImageRef(images, frame.image, context, entry .. ".image")
+        local image = assert(images[frame.image], "projectile frame images are inventoried") --[[@as table<string, unknown>]]
+        checkInt(frame.width, 1, nil, context, CODE_MANIFEST, entry .. ".width")
+        checkInt(frame.height, 1, nil, context, CODE_MANIFEST, entry .. ".height")
+        if frame.width ~= image.width or frame.height ~= image.height then
+          fail(CODE_MANIFEST, entry .. " geometry must match its staged image", context)
+        end
+        checkInt(frame.durationTicks, 1, nil, context, CODE_MANIFEST, entry .. ".durationTicks")
+        local indices = frame.sourceIndices --[[@as table<string, unknown>]]
+        SchemaCheck.checkRecord(indices, {
+          path = true,
+          format = true,
+          plane = true,
+          width = true,
+          height = true,
+          variants = true,
+        }, context, CODE_MANIFEST, entry .. ".sourceIndices")
+        checkImagePath(indices.path, context, CODE_MANIFEST, entry .. ".sourceIndices.path")
+        if indices.format ~= "source-index-rgba8" or indices.plane ~= "mainObj" then
+          fail(CODE_MANIFEST, entry .. ".sourceIndices must declare main OBJ source indices", context)
+        end
+        if indices.width ~= frame.width or indices.height ~= frame.height then
+          fail(CODE_MANIFEST, entry .. ".sourceIndices geometry must match its frame", context)
+        end
+        local variants = indices.variants
+        if variants ~= nil then
+          if type(variants) ~= "table" then
+            fail(CODE_MANIFEST, entry .. ".sourceIndices.variants must carry its slot variants", context)
+          end
+          for slotKey, variant in pairs(variants) do
+            local variantField = entry .. ".sourceIndices.variants[" .. tostring(slotKey) .. "]"
+            SchemaCheck.checkRecord(variant, { path = true, firstSlot = true }, context, CODE_MANIFEST, variantField)
+            local slotText = type(slotKey) == "string" and slotKey:match("^slot:(%d+)$") or nil
+            if slotText == nil or variant.firstSlot ~= tonumber(slotText) then
+              fail(CODE_MANIFEST, variantField .. " must name its physical slot", context)
+            end
+            checkImagePath(variant.path, context, CODE_MANIFEST, variantField .. ".path")
+          end
+        end
+      end
+    end
   end
 end
 
@@ -4965,6 +5076,7 @@ function BattlePresentationSchema.assertManifest(manifest)
   checkManifestHeader(manifest, context)
   checkMenus(manifest, context)
   checkHud(manifest, context)
+  checkSafariProjectiles(manifest, context)
   checkScreenImageRefs(manifest, context)
   checkPictures(manifest, context)
   checkMessages(manifest, context)

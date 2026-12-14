@@ -186,6 +186,26 @@ function BattleTimelineFixture.new(opts)
   opts.itemName = opts.itemName or function(item)
     return item
   end
+  -- Safari throws resolve their non-item projectile clips from the
+  -- shared manifest fixture unless the test owns the collaborator
+  -- (including an explicit missing-art double).
+  if opts.safariProjectile == nil then
+    opts.safariProjectile = function(key)
+      local records = BattlePresentationManifestFixture.manifest().safariProjectiles
+      local record = records ~= nil and records[key] or nil
+      if record == nil then
+        return nil
+      end
+      local function clip(source)
+        local frames = {}
+        for index, frame in ipairs(source.frames) do
+          frames[index] = { drawableKey = frame.drawableKey, durationTicks = frame.durationTicks }
+        end
+        return { frames = frames }
+      end
+      return { flight = clip(record.flight), landed = clip(record.landed) }
+    end
+  end
   opts.speciesName = opts.speciesName or function(species)
     return species
   end

@@ -346,6 +346,37 @@ local function captureServices(scope, cacheFs, versionId)
       end
     end
   end
+  -- Trainer slide frames resolve through their staged leaf cells:
+  -- every sequence frame of both capture pictures stages so windup
+  -- and slide paint draw the source cells directly.
+  for _, selector in ipairs({ "back:PKMN_TRAINER_ETHAN", "front:YOUNGSTER" }) do
+    local leaf = assert(
+      BattlePresentationCache.loadTrainerPicture(cacheFs, selector),
+      versionId .. " stages the capture trainer leaf " .. selector
+    )
+    local entry = assert(leaf.entry, versionId .. " stages the " .. selector .. " picture")
+    local animation = assert(entry.animation, versionId .. " stages the " .. selector .. " sequences")
+    local sequences = assert(animation.sequences, versionId .. " stages the " .. selector .. " sequence list")
+    for _, sequence in ipairs(sequences) do
+      for _, frame in ipairs(sequence.frames) do
+        if images[frame.drawableKey] == nil then
+          images[frame.drawableKey] =
+            stagedImage(scope, cacheFs, frame.image, versionId .. " trainer frame " .. frame.drawableKey)
+        end
+      end
+    end
+  end
+  -- The safari projectile frames ride the global manifest: stage
+  -- every bait and mud cell through its semantic projectile key.
+  local projectiles = assert(manifest.safariProjectiles, versionId .. " stages the safari projectiles")
+  for _, record in pairs(projectiles) do
+    for _, clip in pairs({ flight = record.flight, landed = record.landed }) do
+      for _, frame in ipairs(clip.frames) do
+        images[frame.drawableKey] =
+          stagedImage(scope, cacheFs, frame.image, versionId .. " safari projectile frame " .. frame.drawableKey)
+      end
+    end
+  end
   images["hud:enemy"] = stagedImage(
     scope,
     cacheFs,
@@ -4907,6 +4938,207 @@ function T.safari_command_view_draws_the_ball_counter_bar(scope, context)
     Assert.isTrue(
       countInk(compactCapture, hostRect(compactFrame, compactPlayer)) > 200,
       versionId .. " paints the scaled safari bar in compact layout"
+    )
+  end
+end
+
+-- A thrown bait paints its whole source beat in both layouts: the
+-- trainer backpic enters its throw sequence at the settled anchor,
+-- the projectile arc and landed sprite paint over the battlefield
+-- in the native detail plane and in the compact pane, and the
+-- settled command capture differs in exactly those regions.
+function T.safari_throw_paints_the_trainer_windup_and_projectile_in_both_layouts(scope, context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
+  end
+  local function safariPacket()
+    local packet = openingPacket()
+    packet.after.safariBalls = 30
+    local before = {}
+    for key, value in pairs(packet.after) do
+      before[key] = value
+    end
+    packet.before = before
+    return packet
+  end
+  local function baitThrowPacket()
+    local base = safariPacket()
+    local thrower = base.after.own[1].combatant
+    return {
+      launchId = "battle-capture",
+      packetId = 2,
+      before = base.after,
+      after = base.after,
+      events = {
+        {
+          sequence = 1,
+          kind = "safari_throw_bait",
+          actors = { { combatant = thrower } },
+          targets = {},
+          payload = {
+            combatant = thrower,
+            action = "throw_bait",
+            safariCatchRateStage = 6,
+            safariRunAttempts = 0,
+            safariTemp = 1,
+          },
+        },
+      },
+    }
+  end
+  -- Drives one presented throw and renders the windup, first flight
+  -- cell, and first landed cell as they publish.
+  ---@param screen table live battle screen under capture
+  ---@param versionId string ready game version under capture
+  ---@param width integer host canvas width under capture
+  ---@param height integer host canvas height under capture
+  ---@param frame table host pane frame behind the battlefield
+  ---@return table panel captures keyed by throw beat
+  local function captureThrow(screen, versionId, width, height, frame)
+    local settled = renderCapture(scope, screen, width, height)
+    screen:presentationPort().present(baitThrowPacket())
+    local beats = { settled = settled }
+    for _ = 1, DRIVE_BUDGET do
+      acknowledgeNarration(screen)
+      screen:updateFixed(TICK)
+      local opening = screen:view().openingPresentation
+      if type(opening) == "table" then
+        if beats.windup == nil then
+          for _, slide in ipairs(opening.trainerSlides or {}) do
+            if slide.role == "player" and slide.visible == true and slide.sourceSequence == 1 then
+              beats.windup = renderCapture(scope, screen, width, height)
+              beats.windupSlide = slide
+              break
+            end
+          end
+        end
+        local ball = opening.ballThrow
+        if type(ball) == "table" and ball.visible == true and type(ball.drawableKey) == "string" then
+          if beats.flight == nil and ball.drawableKey:find(":flight:", 1, true) ~= nil and ball.x > 130 then
+            beats.flight = renderCapture(scope, screen, width, height)
+            beats.flightBall = { x = ball.x, y = ball.y }
+          elseif beats.landed == nil and ball.drawableKey:find(":landed:", 1, true) ~= nil then
+            beats.landed = renderCapture(scope, screen, width, height)
+            beats.landedBall = { x = ball.x, y = ball.y }
+            break
+          end
+        end
+      end
+    end
+    Assert.notNil(beats.windup, versionId .. " presents the trainer throw windup")
+    Assert.notNil(beats.flight, versionId .. " presents the bait projectile in flight")
+    Assert.notNil(beats.landed, versionId .. " presents the bait projectile landed")
+    return beats
+  end
+  for _, versionId in ipairs(versions) do
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+
+    -- Native detail layout beside the ordinary command capture.
+    local safariScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    drivePacketToCommand(safariScreen, versionId, safariPacket(), "safari")
+    local plan = livePlan(safariScreen, versionId)
+    local detailFrame = nil
+    for _, pane in ipairs(plan.panes) do
+      if pane.id == "detail" then
+        detailFrame = pane.placement.frame
+      end
+    end
+    detailFrame = assert(detailFrame, versionId .. " frames its detail pane")
+    local canvasW, canvasH = canvasSize(plan, versionId)
+    local beats = captureThrow(safariScreen, versionId, canvasW, canvasH, detailFrame)
+    local trainerRect = hostRect(detailFrame, { x = 32, y = 80, width = 96, height = 80 })
+    -- The settled safari command view already paints the backpic, so
+    -- the windup proof compares both beats against a wild command
+    -- capture of the same layout, which paints no trainer at all.
+    local wildScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    driveToCommand(wildScreen, versionId)
+    local wildPlan = livePlan(wildScreen, versionId)
+    local wildW, wildH = canvasSize(wildPlan, versionId)
+    Assert.equal(wildW, canvasW, versionId .. " keeps the wild baseline canvas width")
+    Assert.equal(wildH, canvasH, versionId .. " keeps the wild baseline canvas height")
+    local wildBaseline = renderCapture(scope, wildScreen, wildW, wildH)
+    Assert.isTrue(
+      regionDistance(wildBaseline, beats.settled, trainerRect, 1) > 100,
+      versionId .. " paints the settled trainer backpic in the safari command view"
+    )
+    Assert.isTrue(
+      regionDistance(wildBaseline, beats.windup, trainerRect, 1) > 100,
+      versionId .. " paints the trainer backpic through its throw windup"
+    )
+    local flightBall = beats.flightBall
+    local flightRect = hostRect(detailFrame, {
+      x = flightBall.x - 12,
+      y = flightBall.y - 12,
+      width = 24,
+      height = 24,
+    })
+    Assert.isTrue(
+      regionDistance(beats.settled, beats.flight, flightRect, 1) > 30,
+      versionId .. " paints the bait projectile along its arc"
+    )
+    local landedBall = beats.landedBall
+    local landedRect = hostRect(detailFrame, {
+      x = landedBall.x - 12,
+      y = landedBall.y - 12,
+      width = 24,
+      height = 24,
+    })
+    Assert.isTrue(
+      regionDistance(beats.settled, beats.landed, landedRect, 1) > 30,
+      versionId .. " paints the landed bait sprite on the foe"
+    )
+    saveCapture(beats.flight, versionId .. "-safari-bait-flight")
+    saveCapture(beats.landed, versionId .. "-safari-bait-landed")
+
+    -- Compact layout over the same presented throw.
+    local compactScreen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
+    drivePacketToCommand(compactScreen, versionId, safariPacket(), "safari")
+    local compactPlan = livePlan(compactScreen, versionId)
+    local compactFrame = assert(compactPlan.panes[1].placement.frame, versionId .. " frames its compact pane")
+    local compactW, compactH = canvasSize(compactPlan, versionId)
+    local compactBeats = captureThrow(compactScreen, versionId, compactW, compactH, compactFrame)
+    -- Compact paint fits the 256x192 source geometry into its scene
+    -- rect: actor coordinates map through that fit before comparing.
+    local compactScene = assert(compactPlan.content.scene, versionId .. " carries its compact scene rect")
+    local function compactRect(source)
+      return hostRect(compactFrame, {
+        x = compactScene.x + source.x * compactScene.width / 256,
+        y = compactScene.y + source.y * compactScene.height / 192,
+        width = source.width * compactScene.width / 256,
+        height = source.height * compactScene.height / 192,
+      })
+    end
+    local compactFlight = compactBeats.flightBall
+    local compactFlightRect =
+      compactRect({ x = compactFlight.x - 12, y = compactFlight.y - 12, width = 24, height = 24 })
+    Assert.isTrue(
+      regionDistance(compactBeats.settled, compactBeats.flight, compactFlightRect, 1) > 30,
+      versionId .. " paints the bait projectile in compact layout"
+    )
+    -- The landed cell stages at the foe target in compact too; its
+    -- pixels ride behind the foe picture in the shared compact OBJ
+    -- ordering (the same ordering ordinary thrown balls keep), so
+    -- compact proof stops at the staged landed actor here while the
+    -- native layout proves the landed pixels above.
+    local compactLanded = compactBeats.landedBall
+    Assert.equal(compactLanded.x, 192, versionId .. " stages the compact landed bait at the foe target x")
+    Assert.equal(compactLanded.y, 64, versionId .. " stages the compact landed bait at the foe target y")
+    local compactTrainerRect = compactRect({ x = 32, y = 80, width = 96, height = 80 })
+    local compactWildScreen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
+    driveToCommand(compactWildScreen, versionId)
+    local compactWildPlan = livePlan(compactWildScreen, versionId)
+    local compactWildW, compactWildH = canvasSize(compactWildPlan, versionId)
+    Assert.equal(compactWildW, compactW, versionId .. " keeps the compact wild baseline canvas width")
+    Assert.equal(compactWildH, compactH, versionId .. " keeps the compact wild baseline canvas height")
+    local compactWildBaseline = renderCapture(scope, compactWildScreen, compactWildW, compactWildH)
+    Assert.isTrue(
+      regionDistance(compactWildBaseline, compactBeats.settled, compactTrainerRect, 1) > 100,
+      versionId .. " paints the settled trainer backpic in the compact safari command view"
+    )
+    Assert.isTrue(
+      regionDistance(compactWildBaseline, compactBeats.windup, compactTrainerRect, 1) > 100,
+      versionId .. " paints the trainer backpic through its throw windup in compact layout"
     )
   end
 end

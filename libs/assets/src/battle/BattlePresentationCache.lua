@@ -98,6 +98,24 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field height integer
 ---@field variants table<string, { path: string, firstSlot: integer }> physical source-index layouts by palette variant
 
+---@class BattlePresentationCache.SafariProjectileFrame
+---@field drawableKey string semantic projectile frame identity
+---@field image string staged frame image path
+---@field width integer staged frame width in source pixels
+---@field height integer staged frame height in source pixels
+---@field durationTicks integer source frame duration in ticks
+---@field sourceIndices BattlePresentationCache.SourceIndices staged source-index map behind the frame
+
+---@class BattlePresentationCache.SafariProjectileClip
+---@field playMode string source animation play mode
+---@field loopStartFrameIdx integer zero-based source loop start frame
+---@field frames BattlePresentationCache.SafariProjectileFrame[] source cells in order
+
+---@class BattlePresentationCache.SafariProjectileRecord
+---@field flight BattlePresentationCache.SafariProjectileClip airborne source sequence
+---@field landed BattlePresentationCache.SafariProjectileClip landed source sequence
+---@field paletteSource { words: integer[] } one sixteen-word source palette bank
+
 ---@class BattlePresentationCache.MenuPatchSourceIndices
 ---@field path string cache-relative raw RGBA8 source-index map
 ---@field format "source-index-rgba8"
@@ -1346,6 +1364,29 @@ function BattlePresentationCache.isGlobalReady(cacheFs, expectedMarker)
           for _, typeStates in pairs(indices.types) do
             for _, source in pairs(typeStates) do
               if not sourceMapReady(source) then
+                return false
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  -- The safari projectile family stages beside the ball-counter HUD:
+  -- every frame's base map and slot variants must stage pixel aligned
+  -- before the global generation audits ready.
+  local projectiles = staged.safariProjectiles
+  if type(projectiles) == "table" then
+    for _, record in pairs(projectiles) do
+      for _, clipName in ipairs({ "flight", "landed" }) do
+        for _, frame in ipairs(record[clipName].frames) do
+          if not sourceMapReady(frame.sourceIndices) then
+            return false
+          end
+          local variants = frame.sourceIndices.variants
+          if type(variants) == "table" then
+            for _, variant in pairs(variants) do
+              if not sourceMapReady({ path = variant.path, width = frame.width, height = frame.height }) then
                 return false
               end
             end

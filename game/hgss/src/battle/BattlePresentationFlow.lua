@@ -773,6 +773,36 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     return pictured[1], pictured[1], pictured
   end
 
+  -- The opposing battler behind one safari throw: the sanitized throw
+  -- names only its thrower, so the foe resolves from the first
+  -- opposing record in the event-time views, never from live state.
+  ---@return table<string, unknown> foe entry token for role resolution
+  local function safariFoeEntry()
+    local thrower = payload.combatant
+    if type(thrower) ~= "number" and type(event.actors) == "table" then
+      local first = event.actors[1]
+      if type(first) == "table" then
+        thrower = first.combatant
+      end
+    end
+    for _, viewKey in ipairs({ "eventTime", "before", "after" }) do
+      local view = packet[viewKey]
+      if type(view) == "table" and type(view.foes) == "table" then
+        for _, record in ipairs(view.foes) do
+          if
+            type(record) == "table"
+            and type(record.combatant) == "number"
+            and record.combatant ~= thrower
+            and record.activation ~= nil
+          then
+            return { combatant = record.combatant, activation = record.activation }
+          end
+        end
+      end
+    end
+    error("safari throws name their opposing battler", 0)
+  end
+
   -- Soft topology behind an omission: roles that resolve picture
   -- nothing new, so unresolvable roles degrade to explicit false
   -- bindings instead of failing the surrounding narration and
@@ -1219,7 +1249,26 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
   -- preserves the historical vocabulary: announcements narrate, health
   -- still interpolates, and only admitted roots play.
   if #requests == 0 then
-    if kind == "struck" then
+    if kind == "safari_throw_bait" or kind == "safari_throw_rock" then
+      -- subscript_0227/0228: PlayBattleAnimation on the enemy category
+      -- plays HAPPY then EATING for bait and ANGRY for mud, each call
+      -- freezing attacker == defender == the foe. BtlCmd_PlayBattle-
+      -- Animation admits these roots only with the battle scene on.
+      local foe = resolveRoles(packet, { safariFoeEntry() }, "target", slotGeometry)[1]
+      local roots = kind == "safari_throw_bait" and { "BATTLE_ANIMATION_HAPPY", "BATTLE_ANIMATION_EATING" }
+        or { "BATTLE_ANIMATION_ANGRY" }
+      local disposition = (options ~= nil and options.battleScene == false) and "omit:scene-off" or "admit"
+      for _, root in ipairs(roots) do
+        pushRequest(root, "feedback-script", disposition, "before-feedback-message", 1, {
+          attacker = foe,
+          defender = foe,
+          targets = { foe },
+          context = requestContext(0, nil),
+        })
+      end
+    elseif kind == "safari_watch" then
+      pushOmit("omit:safari-watch-carries-no-root")
+    elseif kind == "struck" then
       local damage = payload.damage
       if type(damage) == "number" and damage == 0 then
         pushHitOmit("omit:unconnected-strike")

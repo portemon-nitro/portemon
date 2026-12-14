@@ -7,6 +7,11 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 23/cache v15: the global manifest also
+-- carries the two non-item safari throw projectiles beside the ball
+-- counter HUD. Stale v22 manifests without the projectile family must
+-- fail readiness and rebuild; only the identities change.
+--
 -- battlePresentation schema 22/cache v14: the global manifest carries
 -- the safari ball-counter bar beside the ordinary HUD sections, with
 -- its two native text windows. Stale v21 manifests without the safari
@@ -698,8 +703,8 @@ DerivedAssetContract.trainerCatalog = {
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v14",
-  schema = "g4-battle-presentation-v22",
+  cacheFormat = "battle-presentation-cache-v15",
+  schema = "g4-battle-presentation-v23",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",

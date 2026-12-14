@@ -702,4 +702,108 @@ function T.redelivery_selects_identical_content_without_packet_identity()
   Assert.deepEqual(replayed, first, "the same occurrence under another delivery selects identical content")
 end
 
+-- A thrown bait pictures the foe's contentment before its eating:
+-- the sanitized throw carries only the thrower, so the selector
+-- binds the opposing battler from the event-time view and freezes
+-- both source calls on that foe, in source order, with distinct
+-- ordinals. The battle-scene choice gates both roots off.
+function T.safari_bait_selects_happy_then_eating_on_the_foe()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local before = views()
+  local function baitPacket(temp)
+    return packetFor(before, before, {
+      rawEvent(21, "safari_throw_bait", { kind = "confirm", key = "throw_bait", combatant = 1 }, {
+        combatant = 1,
+        activation = 7,
+        action = "throw_bait",
+        safariCatchRateStage = 6,
+        safariRunAttempts = 0,
+        safariTemp = temp,
+      }, { { combatant = 1, activation = 7 } }, {}),
+    }, "safari-bait-selection", 1)
+  end
+  for _, temp in ipairs({ 1, 0 }) do
+    local packet = baitPacket(temp)
+    local requests = select(packet, packet.events[1], geometry)
+    Assert.equal(#requests, 2, "bait selects its two source reaction roots")
+    Assert.equal(requests[1].effectKey, "BATTLE_ANIMATION_HAPPY", "the first bait root pictures the foe happy")
+    Assert.equal(requests[2].effectKey, "BATTLE_ANIMATION_EATING", "the second bait root pictures the foe eating")
+    Assert.equal(requests[1].disposition, "admit", "the happy root admits with the battle scene on")
+    Assert.equal(requests[2].disposition, "admit", "the eating root admits with the battle scene on")
+    Assert.equal(requests[1].identity.ordinal, 1, "the happy root keeps the first source-call ordinal")
+    Assert.equal(requests[2].identity.ordinal, 2, "the eating root keeps the second source-call ordinal")
+    for index, request in ipairs(requests) do
+      local topology = request.playback.topology
+      Assert.equal(topology.attacker.combatant, 2, "bait root " .. index .. " pictures the foe as its subject")
+      Assert.equal(topology.defender.combatant, 2, "bait root " .. index .. " faces the same foe")
+      Assert.equal(#topology.targets, 1, "bait root " .. index .. " carries its one foe target")
+      Assert.equal(topology.targets[1].combatant, 2, "bait root " .. index .. " targets the foe")
+    end
+    local sceneOff = BattlePresentationFlow.animationPlayback(packet, packet.events[1], geometry, {
+      battleScene = false,
+    })
+    Assert.equal(#sceneOff, 2, "bait still selects both roots with the battle scene off")
+    for index, request in ipairs(sceneOff) do
+      Assert.isTrue(
+        request.disposition ~= "admit",
+        "bait root " .. index .. " omits explicitly with the battle scene off"
+      )
+      Assert.equal(request.identity.ordinal, index, "the omitted bait root keeps its source-call ordinal")
+    end
+  end
+end
+
+-- A thrown ball of mud pictures one angry reaction on the foe: the
+-- selector binds the event-time opponent just like bait, and the
+-- battle-scene choice gates the single root off.
+function T.safari_mud_selects_angry_on_the_foe()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local before = views()
+  local packet = packetFor(before, before, {
+    rawEvent(22, "safari_throw_rock", { kind = "confirm", key = "throw_rock", combatant = 1 }, {
+      combatant = 1,
+      activation = 7,
+      action = "throw_rock",
+      safariCatchRateStage = 6,
+      safariRunAttempts = 0,
+      safariTemp = 1,
+    }, { { combatant = 1, activation = 7 } }, {}),
+  }, "safari-mud-selection", 1)
+  local requests = select(packet, packet.events[1], geometry)
+  Assert.equal(#requests, 1, "mud selects its one source reaction root")
+  Assert.equal(requests[1].effectKey, "BATTLE_ANIMATION_ANGRY", "the mud root pictures the foe angry")
+  Assert.equal(requests[1].disposition, "admit", "the angry root admits with the battle scene on")
+  Assert.equal(requests[1].identity.ordinal, 1, "the angry root keeps the first source-call ordinal")
+  local topology = requests[1].playback.topology
+  Assert.equal(topology.attacker.combatant, 2, "the mud root pictures the foe as its subject")
+  Assert.equal(topology.defender.combatant, 2, "the mud root faces the same foe")
+  Assert.equal(#topology.targets, 1, "the mud root carries its one foe target")
+  Assert.equal(topology.targets[1].combatant, 2, "the mud root targets the foe")
+  local sceneOff = BattlePresentationFlow.animationPlayback(packet, packet.events[1], geometry, {
+    battleScene = false,
+  })
+  Assert.equal(#sceneOff, 1, "mud still selects its root with the battle scene off")
+  Assert.isTrue(sceneOff[1].disposition ~= "admit", "the angry root omits explicitly with the battle scene off")
+end
+
+-- Watching the foe carries no throw and no reaction root: the
+-- selector admits nothing behind the watch line.
+function T.safari_watch_selects_no_reaction_root()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local before = views()
+  local packet = packetFor(before, before, {
+    rawEvent(23, "safari_watch", { kind = "confirm", key = "watch", combatant = 2 }, {
+      combatant = 2,
+      activation = 9,
+      action = "watch",
+      safariCatchRateStage = 6,
+      safariRunAttempts = 0,
+    }, { { combatant = 2, activation = 9 } }, {}),
+  }, "safari-watch-selection", 1)
+  local requests = select(packet, packet.events[1], geometry)
+  for _, request in ipairs(requests) do
+    Assert.isTrue(request.disposition ~= "admit", "watching admits no reaction root")
+  end
+end
+
 return { tests = T }

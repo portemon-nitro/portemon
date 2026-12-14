@@ -3328,7 +3328,11 @@ local function drawOneBall(graphics, assets, ball)
   assert(type(ball) == "table", "ball throw cues arrive as records")
   local selector = assert(ball.selector, "ball throw cues name their semantic ball") --[[@as string]]
   local ballKey = selector:match("^ball:([%w_]+)$")
-  assert(ballKey ~= nil, "ball throw selectors name a semantic ball key")
+  local projectileKey = ballKey == nil and selector:match("^safari%-projectile:(%a+)$") or nil
+  assert(
+    ballKey ~= nil or projectileKey == "bait" or projectileKey == "mud",
+    "ball throw selectors name a semantic ball key"
+  )
   local x = assert(ball.x, "ball throw cues carry their source-pixel x") --[[@as number]]
   local y = assert(ball.y, "ball throw cues carry their source-pixel y") --[[@as number]]
   local drawableKey = assert(ball.drawableKey, "ball throw cues select their staged source cell") --[[@as string]]

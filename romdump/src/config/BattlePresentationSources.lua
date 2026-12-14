@@ -1741,6 +1741,19 @@ BattlePresentationSources.BALL_PICTURES = {
   fadeColors = { cpu = "arm9", overlayId = 12, address = 0x0226D15A, count = 25 },
 }
 
+-- The two thrown safari projectiles are not inventory balls: retail
+-- BallThrow reads gBallSpriteResources rows 25 and 26 (ball ids 1025
+-- bait and 1026 mud through BallAnim_GetBallTableIndex) from the same
+-- scene archive. Each row orders its members character, palette, cell,
+-- then animation (BallThrow_LoadResources), so bait stages members
+-- 336/108/335/334 and mud 339/109/338/337. Their animation members carry
+-- the flight sequence (sequence 0, animated while the projectile arcs)
+-- and the landed sequence (sequence 1, selected by RunThrowArc step 3).
+BattlePresentationSources.SAFARI_PROJECTILES = {
+  bait = { animationMember = 334, cellMember = 335, characterMember = 336, paletteMember = 108 },
+  mud = { animationMember = 337, cellMember = 338, characterMember = 339, paletteMember = 109 },
+}
+
 -- BallSealEffect and BallBurstEffect (src/battle/battle_anim_ball.c) play
 -- one SPL member of NARC_a_0_9_5 per ball: gBallAnimSealParticles (the
 -- send-out sparkle) and gBallAnimBurstParticles (the opening ball), both in

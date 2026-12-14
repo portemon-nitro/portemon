@@ -52,6 +52,9 @@ BattleAudio.SINK_SOUNDS = {
   -- SYMB indexes the same slot as SEQ_SE_DP_NAGERU; the provider
   -- resolves by the indexed symbol, so the role carries the ROM name.
   throw = "SEQ_SE_DP_NAGERU",
+  -- BallThrow_RunThrowArc step 2 voices the bait projectile's landing
+  -- with PlaySE_SetPan(SEQ_SE_DP_W202B, 117); mud never voices it.
+  baitImpact = "SEQ_SE_DP_W202B",
   captureOpen = "SEQ_SE_DP_BOWA4",
   -- STATE_GET_POKEMON_BALL_CLICK voices the click after its 12-frame
   -- hold (battle_command.c PlaySE_SetPan(SEQ_SE_DP_GETTING, 0x75)).

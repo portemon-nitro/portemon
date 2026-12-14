@@ -3499,6 +3499,98 @@ local function compileBallParticleSet(archive, memberId, emitterCount, itemKey, 
   return { emitters = compiled.particles.emitters, textures = textures }
 end
 
+-- Compiles one non-item safari projectile record from its source rows:
+-- the flight cells the projectile spins through and the landed cells
+-- RunThrowArc selects on landing, each with a color raster, one base
+-- source-index map, and slot variants across the contextual MAIN_OBJ
+-- range. No fade color or capture particle closure rides these roles;
+-- their transient palette bank is a launch-time allocation.
+---@param archive Narc scene archive carrying the projectile members
+---@param source { animationMember: integer, cellMember: integer, characterMember: integer, paletteMember: integer } source sprite row
+---@param projectileKey "bait"|"mud" semantic projectile identity
+---@param stageSlice fun(name: string, pixels: string, width: integer, height: integer) staged slice registrar
+---@param rawFiles table<string, string> staged raw sidecars
+---@return BattlePresentationCache.SafariProjectileRecord compiled projectile record
+function BattlePresentationCompiler.compileSafariProjectileRecord(archive, source, projectileKey, stageSlice, rawFiles)
+  local label = "safari projectile " .. projectileKey
+  local charData = decodeChars(archive, source.characterMember, label .. " characters")
+  local paletteData = decodePalette(archive, source.paletteMember, label .. " palette")
+  checkColorCount(paletteData, 16, label .. " palette")
+  local sourceIndexPalette = { colors = {} }
+  for colorIndex = 1, #paletteData.colors do
+    sourceIndexPalette.colors[colorIndex] =
+      { r = Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall + colorIndex - 1, g = 0, b = 0 }
+  end
+  local cellBytes = decodeMember(archive, source.cellMember, label .. " cells")
+  local cellData, cellErr = G2dDecoder.decodeCell(cellBytes, { label = label .. " cells" })
+  cellData = mustDecode(cellData, cellErr, label .. " cells", source.cellMember)
+  local mapping, mappingErr = G2dDecoder.decodeCellMapping(cellBytes, { label = label .. " cells" })
+  mapping = mustDecode(mapping, mappingErr, label .. " cell mapping", source.cellMember)
+  local animationData = decodeAnimation(archive, source.animationMember, label .. " animation")
+  ---@param animation table<string, unknown> source NANR sequence under rasterization
+  ---@param clipName string semantic clip identity
+  ---@return BattlePresentationCache.SafariProjectileClip compiled clip
+  local function compileProjectileClip(animation, clipName)
+    local animFrames = animation.frames --[[@as table<integer, table<string, unknown>>]]
+    assert(#animFrames > 0, label .. " " .. clipName .. " exposes cells")
+    local frames = {}
+    for sourceFrameIndex = 1, #animFrames do
+      local raster = G2dRasterizer.renderAnimationFrame(charData, paletteData, cellData, animation, sourceFrameIndex, {
+        asset = "battle-safari-projectiles",
+        member = source.animationMember,
+        role = label .. " " .. clipName,
+        frame = sourceFrameIndex - 1,
+      }, nil, mapping)
+      local sourceIndexRaster =
+        G2dRasterizer.renderAnimationFrame(charData, sourceIndexPalette, cellData, animation, sourceFrameIndex, {
+          asset = "battle-safari-projectiles",
+          member = source.animationMember,
+          role = label .. " " .. clipName .. " source indices",
+          frame = sourceFrameIndex - 1,
+        }, nil, mapping)
+      assert(
+        sourceIndexRaster.width == raster.width and sourceIndexRaster.height == raster.height,
+        label .. " source-index raster matches its color raster"
+      )
+      local frameIndex = sourceFrameIndex - 1
+      local imageName = "safari-projectile-" .. projectileKey .. "-" .. clipName .. "-" .. frameIndex
+      stageSlice(imageName, raster.pixels, raster.width, raster.height)
+      local variants = sourceIndexSlotVariants(
+        imageName,
+        sourceIndexRaster.pixels,
+        Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall,
+        { 64, 80, 96, 112, 128, 144, 160, 176 },
+        rawFiles
+      )
+      frames[#frames + 1] = {
+        drawableKey = "safari-projectile:" .. projectileKey .. ":" .. clipName .. ":" .. frameIndex,
+        image = BattlePresentationCache.globalImagePath(imageName),
+        width = raster.width,
+        height = raster.height,
+        durationTicks = animFrames[sourceFrameIndex].duration,
+        sourceIndices = {
+          path = variants["slot:" .. tostring(Sources.MAIN_OBJ_PALETTE_BASE.safariContextualBall)].path,
+          format = "source-index-rgba8",
+          plane = "mainObj",
+          width = sourceIndexRaster.width,
+          height = sourceIndexRaster.height,
+          variants = variants,
+        },
+      }
+    end
+    return {
+      playMode = animation.playMode,
+      loopStartFrameIdx = animation.loopStartFrameIdx,
+      frames = frames,
+    }
+  end
+  return {
+    flight = compileProjectileClip(assert(animationData.anims[1], label .. " has its flight animation"), "flight"),
+    landed = compileProjectileClip(assert(animationData.anims[2], label .. " has its landed animation"), "landed"),
+    paletteSource = { words = paletteWords(paletteData) },
+  }
+end
+
 -- Compiles exactly one ball selector: its frame rasters plus the
 -- optional seal/burst particle sets. Only the selected sprite and particle
 -- source members are decoded; the shared fade-color table is read through
@@ -5333,6 +5425,18 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
       "mainObj"
     )
+    -- The thrown bait and mud sprites stage beside the ball-counter bar
+    -- as non-item global records through the shared projectile compiler.
+    local safariProjectiles = {}
+    for _, projectileKey in ipairs({ "bait", "mud" }) do
+      safariProjectiles[projectileKey] = BattlePresentationCompiler.compileSafariProjectileRecord(
+        sceneArchive,
+        Sources.SAFARI_PROJECTILES[projectileKey],
+        projectileKey,
+        stageSlice,
+        rawFiles
+      )
+    end
     local playerHud = compileSprite(
       playerTriple,
       "hud-player-chars",
@@ -5632,6 +5736,7 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
           layers = menuLayers,
         },
       },
+      safariProjectiles = safariProjectiles,
       hud = {
         player = playerHud,
         safari = safariHud,

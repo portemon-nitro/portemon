@@ -220,6 +220,7 @@ end
 ---@field messages { roles: table<string, { font: string }> }
 ---@field party FieldBattlePresentation.StagedPartySection
 ---@field audioRoles { wild: string, trainer: string, rival: string, select: string }
+---@field safariProjectiles table<string, BattlePresentationCache.SafariProjectileRecord>
 
 --- Retail battle-party wrapper art (battle_party_menu.c LoadPageTilemaps,
 -- GetButtonTilemap, DrawExpBar): the staged page layer pairs, button
@@ -3786,6 +3787,24 @@ function FieldBattlePresentation:_preparationServices()
         frames = opening and assert(entry.opening, "a staged ball carries its opening animation").frames or entry.frames
       end
       local frameIndex = assert(tonumber(ballFrameText), "battle ball drawable names a numeric frame") + 1
+      local frame = type(frames) == "table" and frames[frameIndex] or nil
+      if type(frame) ~= "table" or frame.drawableKey ~= key then
+        return nil
+      end
+      local path = frame.image --[[@as string]]
+      return resolveCatalogImage(envelope, graphics, images, failures, cacheFs, key, path)
+    end
+    -- The thrown safari projectiles are global-manifest frames, not
+    -- leaf balls: like capture-throw cells they draw their staged
+    -- frame directly once no battler palette instance owns them.
+    local projectileKey, projectileClip, projectileFrameText = key:match("^safari%-projectile:(%a+):(%a+):(%d+)$")
+    if projectileKey ~= nil then
+      local projectileManifest = stagedManifest(envelope._manifest)
+      local projectiles = type(projectileManifest) == "table" and projectileManifest.safariProjectiles or nil
+      local record = type(projectiles) == "table" and projectiles[projectileKey] or nil
+      local clip = type(record) == "table" and record[projectileClip] or nil
+      local frames = type(clip) == "table" and clip.frames or nil
+      local frameIndex = assert(tonumber(projectileFrameText), "safari projectile drawable names a numeric frame") + 1
       local frame = type(frames) == "table" and frames[frameIndex] or nil
       if type(frame) ~= "table" or frame.drawableKey ~= key then
         return nil
