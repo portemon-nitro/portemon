@@ -421,10 +421,9 @@ function T.dynamic_warp_floor_follows_the_source_map_table()
 end
 
 -- MoveWarp relocates the live warp event of the current map instance: the
--- runtime map's warp list is already expressed in the field domain the trigger
--- reads, so only the named event moves to the script's local cell converted
--- through the map origin; the player is untouched and the shared source map
--- data keeps its original coordinates.
+-- script operands are already field-domain coordinates (retail assigns them
+-- verbatim), so only the named event moves to the operand cell; the player
+-- is untouched and the shared source map data keeps its original coordinates.
 function T.move_warp_event_relocates_only_the_live_current_map_event()
   local cachedWarps = {
     { index = 0, x = 610, z = 320, destinationMapId = 60, destinationWarpId = 0 },
@@ -446,7 +445,7 @@ function T.move_warp_event_relocates_only_the_live_current_map_event()
     sourceMap = sourceMap,
   })
 
-  service:moveWarpEvent(0, 5, 6)
+  service:moveWarpEvent(0, 605, 306)
   Assert.notNil(WarpSystem.findAt(sourceMap, 605, 306), "the moved warp answers at its new field cell")
   Assert.equal(WarpSystem.findAt(sourceMap, 605, 306).index, 0, "the moved event keeps its source warp index")
   Assert.isNil(WarpSystem.findAt(sourceMap, 610, 320), "the original cell no longer triggers the warp")
@@ -468,9 +467,9 @@ function T.move_warp_event_relocates_only_the_live_current_map_event()
   Assert.notNil(WarpSystem.findAt(sourceMap, 605, 306), "a failed move leaves the live event where it was")
 end
 
--- The map origin never applies twice: a nonzero origin with field-domain
--- siblings must leave every other warp at its own field cell instead of
--- displacing the whole list by the origin.
+-- The map origin never applies: script operands are field-domain
+-- coordinates, so a nonzero origin leaves every other warp at its own
+-- field cell and the moved warp lands exactly on the operand cell.
 function T.move_warp_event_leaves_field_domain_siblings_untouched_at_a_nonzero_origin()
   local siblings = {
     { index = 1, x = 648, z = 372, destinationMapId = 60, destinationWarpId = 1 },
@@ -495,14 +494,67 @@ function T.move_warp_event_leaves_field_domain_siblings_untouched_at_a_nonzero_o
     sourceMap = sourceMap,
   })
 
-  service:moveWarpEvent(0, 2, 3)
-  Assert.notNil(WarpSystem.findAt(sourceMap, 642, 363), "the moved warp lands at origin + source cell")
+  service:moveWarpEvent(0, 642, 363)
+  Assert.notNil(WarpSystem.findAt(sourceMap, 642, 363), "the moved warp lands exactly on the operand field cell")
   Assert.deepEqual(WarpSystem.findAt(sourceMap, 648, 372), siblings[1], "the first sibling keeps its field coordinates")
   Assert.deepEqual(
     WarpSystem.findAt(sourceMap, 656, 388),
     siblings[2],
     "the second sibling keeps its field coordinates"
   )
+end
+
+-- The Ruins of Alph door relocation (scr_seq.0037.script_006): three warp
+-- pairs share the exterior door tiles (430,284)/(431,284), and each report
+-- level parks two pairs on the inert west tiles while the remaining pair
+-- stays the active east-door warp. At level 6 the east door selects warp
+-- 11 (to the hall entrance east door); at level 7+ it selects warp 13 (to
+-- the Sinjoh entrance variant). The operands are field coordinates: no
+-- origin is ever added.
+function T.move_warp_event_relocation_selects_the_active_door_warp_per_level()
+  local function stackedMap()
+    local warps = {}
+    local rows = {
+      { 8, 323, 0 }, { 9, 323, 0 }, { 11, 323, 2 }, { 12, 323, 2 }, { 13, 491, 0 }, { 14, 491, 0 },
+    }
+    for position, row in ipairs(rows) do
+      warps[position] = {
+        index = row[1],
+        x = position % 2 == 1 and 430 or 431,
+        z = 284,
+        destinationMapId = row[2],
+        destinationWarpId = row[3],
+      }
+    end
+    return {
+      mapId = "MAP_RUINS_OF_ALPH",
+      coordinateOrigin = { x = 416, z = 256 },
+      fieldData = { events = { warps = warps } },
+    }
+  end
+  local function relocate(map, ids)
+    local service = ScriptMapsService.new({
+      transition = { start = function() end },
+      loader = fakeLoader(),
+      sourceMap = map,
+    })
+    local westX = { [8] = 418, [9] = 419, [11] = 418, [12] = 419, [13] = 418, [14] = 419 }
+    for _, id in ipairs(ids) do
+      service:moveWarpEvent(id, westX[id], 284)
+    end
+  end
+
+  local level6 = stackedMap()
+  relocate(level6, { 8, 9, 13, 14 })
+  Assert.equal(WarpSystem.findAt(level6, 430, 284).index, 11, "level 6 leaves warp 11 active on the east door")
+  Assert.equal(WarpSystem.findAt(level6, 431, 284).index, 12, "level 6 leaves warp 12 active on the east door pair")
+  Assert.equal(WarpSystem.findAt(level6, 418, 284).index, 8, "level 6 parks warp 8 first on the west tile")
+  Assert.equal(WarpSystem.findAt(level6, 419, 284).index, 9, "level 6 parks warp 9 first on the west tile pair")
+
+  local level7 = stackedMap()
+  relocate(level7, { 8, 9, 11, 12 })
+  Assert.equal(WarpSystem.findAt(level7, 430, 284).index, 13, "level 7 leaves warp 13 active on the east door")
+  Assert.equal(WarpSystem.findAt(level7, 418, 284).index, 8, "level 7 parks warp 8 first on the west tile")
 end
 
 return { tests = T }

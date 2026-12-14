@@ -1147,6 +1147,12 @@ function M.fieldMove(spec)
   return op("field_move", spec)
 end
 
+-- Registered Unown Report launch: blocks on the report task and
+-- writes no scalar or local.
+function M.openUnownReport(spec)
+  return op("open_unown_report", spec)
+end
+
 -- Sweet Scent task: blocks until the scent finishes and writes its outcome.
 function M.sweetScent(spec)
   return op("sweet_scent", spec)

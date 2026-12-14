@@ -33,6 +33,7 @@ local PAGE = {
   PARTY_ITEM_TARGET = "party_item_target",
   PARTY_GIVE_TARGET = "party_give_target",
   APRICORN_BOX = "apricorn_box",
+  UNOWN_REPORT = "unown_report",
   SUMMARY = "summary",
   MOVE_PICK = "move_pick",
   MAIL_READ = "mail_read",
@@ -67,6 +68,7 @@ local PAGE = {
 ---@field private _readSummaryNavigation fun(): table<string, unknown>? the read-only summary navigation sample
 ---@field private _acquireSummaryPreparation fun(): table<string, unknown>? the per-open summary lease factory
 ---@field private _makeApricornBox (fun(mode: string): table<string, unknown>)? the shared Box child factory
+---@field private _makeUnownReport (fun(): table<string, unknown>)? the shared Report child factory
 ---@field private _overrides table<string, unknown>?
 ---@field private _page string
 ---@field private _child table<string, unknown>?
@@ -364,6 +366,9 @@ function PartyMenuFlow.new(opts)
   if opts.makeApricornBox ~= nil then
     assert(type(opts.makeApricornBox) == "function", "the menu flow carries its Apricorn Box factory")
   end
+  if opts.makeUnownReport ~= nil then
+    assert(type(opts.makeUnownReport) == "function", "the menu flow carries its Unown Report factory")
+  end
   local self = setmetatable({
     _root = opts.root,
     _mons = mons,
@@ -384,6 +389,7 @@ function PartyMenuFlow.new(opts)
     _readSummaryNavigation = opts.readSummaryNavigation,
     _acquireSummaryPreparation = opts.acquireSummaryPreparation,
     _makeApricornBox = opts.makeApricornBox,
+    _makeUnownReport = opts.makeUnownReport,
     _evolutionWorld = assert(opts.evolutionWorld, "the menu flow samples the evolution world facts"),
     _makeEvolutionScene = assert(opts.makeEvolutionScene, "the menu flow borrows the evolution scene factory"),
     _levelUp = nil,
@@ -440,6 +446,10 @@ function PartyMenuFlow:_openPage(page, continuation)
   if page == PAGE.APRICORN_BOX then
     local makeApricornBox = assert(self._makeApricornBox, "Apricorn Box Use requires its composed screen factory")
     return makeApricornBox("browse")
+  end
+  if page == PAGE.UNOWN_REPORT then
+    local makeUnownReport = assert(self._makeUnownReport, "Unown Report Use requires its composed screen factory")
+    return makeUnownReport()
   end
   if page == PAGE.BAG_PICK_HELD then
     local cont = assert(continuation, "the held picker opens for a captured mon")
@@ -856,6 +866,10 @@ function PartyMenuFlow:_routeBagIntent(intent)
   local itemKey = assert(intent.item, "bag intents snapshot their item")
   if intent.kind == "use" and itemKey == "APRICORN_BOX" then
     self:_replace(PAGE.APRICORN_BOX, nil)
+    return
+  end
+  if intent.kind == "use" and itemKey == "UNOWN_REPORT" then
+    self:_replace(PAGE.UNOWN_REPORT, nil)
     return
   end
   if intent.kind == "use" and itemKey == ESCAPE_ROPE then
@@ -2592,6 +2606,12 @@ function PartyMenuFlow:_routeResult(result)
   end
   if self._page == PAGE.APRICORN_BOX then
     assert(result.kind == "closed", "the browse Box closes back to the Bag")
+    self:_replace(PAGE.BAG_BROWSE, nil)
+    return
+  end
+  if self._page == PAGE.UNOWN_REPORT then
+    assert(result.kind == "closed", "the nested Report closes back to the Bag")
+    assert(result.inputMode == "touch" or result.inputMode == "buttons", "the nested Report reports its input modality")
     self:_replace(PAGE.BAG_BROWSE, nil)
     return
   end

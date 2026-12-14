@@ -98,6 +98,8 @@ ArtifactState.KINDS = {
   ["alph-inscription"] = true,
   -- The on-demand Alph picture-puzzle presentation manifest.
   ["alph-puzzle"] = true,
+  -- The on-demand Unown Report presentation manifest.
+  ["unown-report"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -221,6 +223,10 @@ local function checkKey(kind, key)
   end
   if kind == "alph-puzzle" then
     assert(key == "global", "alph puzzle artifacts require the global key")
+    return
+  end
+  if kind == "unown-report" then
+    assert(key == "global", "unown report artifacts require the global key")
     return
   end
   if kind == "ending" then

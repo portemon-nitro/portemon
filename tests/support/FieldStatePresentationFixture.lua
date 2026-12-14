@@ -639,6 +639,10 @@ function FieldStatePresentationFixture.iconHost()
       note("alph-puzzle", urgency)
       return true
     end,
+    requestUnownReport = function(urgency)
+      note("unown-report", urgency)
+      return true
+    end,
     status = function()
       return { bootstrap = "ready" }
     end,

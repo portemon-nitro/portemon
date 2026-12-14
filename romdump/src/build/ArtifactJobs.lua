@@ -1790,6 +1790,35 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateUnownReport(check)
+  local UnownReportCache = require("libs.assets.src.UnownReportCache")
+  return UnownReportCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@return { kind: string, key: string }[], boolean
+local function dependenciesUnownReport(key)
+  assert(key == "global", "unown-report family only has the global job")
+  return sortedJobs({
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+  }), true
+end
+
+local function executeUnownReport(artifact, context)
+  local UnownReportCompiler = require("romdump.src.digest.ui.UnownReportCompiler")
+  local UnownReportCacheWriter = require("romdump.src.digest.ui.UnownReportCacheWriter")
+  local romFs = assert(context.romFs, "unown-report jobs require a source reader")
+  local versionId = assert(context.versionId, "unown-report jobs require a version")
+  local bundle, bundleErr = UnownReportCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return UnownReportCacheWriter.stage(artifact, bundle)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validateSafariDecoration(check)
   local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
   return SafariDecorationCache.isReady(check.cacheFs, check.marker)
@@ -2572,6 +2601,15 @@ DESCRIPTORS = {
     dependencies = dependenciesAlphPuzzle,
     execute = executeAlphPuzzle,
     validate = validateAlphPuzzle,
+  },
+  -- The Unown Report presentation scope: the bounded overlay-113
+  -- book closure behind the shared field UI/font families its text
+  -- borrows.
+  ["unown-report"] = {
+    size = "normal",
+    dependencies = dependenciesUnownReport,
+    execute = executeUnownReport,
+    validate = validateUnownReport,
   },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker

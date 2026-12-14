@@ -990,6 +990,15 @@ DerivedAssetContract.alphPuzzle = {
   schema = "g4-alph-puzzle-v2",
 }
 
+-- The Unown Report family carries the overlay-113 book closure:
+-- both native panes with base and cover/form/research overlays,
+-- the book and arrow clips, one static icon per Unown form, and
+-- the bank-1 texts.
+DerivedAssetContract.unownReport = {
+  cacheFormat = "unown-report-cache-v1",
+  schema = "g4-unown-report-v1",
+}
+
 -- The Safari area customizer family carries the overlay-108 BG screens
 -- (both unlock variants), the twelve area pictures, the cursor sprite
 -- sequences, and the bank-429 message tokens as one on-demand scope.

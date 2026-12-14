@@ -246,6 +246,34 @@ function T.field_use_requires_a_source_field_use()
   )
 end
 
+-- The Unown Report is a direct in-place book: like the Escape Rope
+-- it offers Use with no party target and no party effect, even
+-- with an empty party, and it is never consumed by that offer.
+function T.field_unown_report_offers_use_without_a_party_target()
+  local empty = BagActionPolicy.actionsForField(fieldFacts({
+    itemKey = "UNOWN_REPORT",
+    useKind = "none",
+    fieldUseFunc = 0,
+    partyEmpty = true,
+  }))
+  Assert.isTrue(has(empty, "use"), "the Report offers Use with an empty party")
+  local slot = nil
+  for _, action in ipairs(empty) do
+    if action.id == "use" then
+      slot = action.slot
+    end
+  end
+  Assert.equal(slot, 0, "the Report Use rides the source slot zero")
+  Assert.isFalse(has(empty, "give"), "the Report is never offered as Give")
+  local stocked = BagActionPolicy.actionsForField(fieldFacts({
+    itemKey = "UNOWN_REPORT",
+    useKind = "none",
+    fieldUseFunc = 0,
+    partyEmpty = false,
+  }))
+  Assert.isTrue(has(stocked, "use"), "the Report offers Use with a party too")
+end
+
 function T.field_escape_rope_offers_use_without_party_targets()
   Assert.isTrue(has(BagActionPolicy.actionsForField(fieldFacts({ itemKey = "ESCAPE_ROPE", useKind = "none" })), "use"))
   Assert.isTrue(

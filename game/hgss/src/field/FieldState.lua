@@ -2058,6 +2058,10 @@ function FieldState:resize(width, height)
   if alphPuzzleHost ~= nil then
     alphPuzzleHost:cancelPointerCapture()
   end
+  local unownReportHost = self.runtime.unownReportHost
+  if unownReportHost ~= nil then
+    unownReportHost:cancelPointerCapture()
+  end
 end
 
 function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
@@ -3400,9 +3404,14 @@ function FieldState:draw()
   -- so the puzzle paints after the screen fade over the black field.
   local alphPuzzleHost = self.runtime.alphPuzzleHost
   if alphPuzzleHost ~= nil and alphPuzzleHost:isActive() then
-    resources:drawAlphPuzzle(
-      assert(alphPuzzleHost:status(), "active puzzle host publishes its status")
-    )
+    resources:drawAlphPuzzle(assert(alphPuzzleHost:status(), "active puzzle host publishes its status"))
+  end
+  -- The registered Unown Report is the same faded-field takeover:
+  -- its task leaves the world, so the book paints after the screen
+  -- fade over the black field.
+  local unownReportHost = self.runtime.unownReportHost
+  if unownReportHost ~= nil and unownReportHost:isActive() then
+    resources:drawUnownReport(assert(unownReportHost:status(), "active report host publishes its status"))
   end
   -- The script-owned party selection draws over the faded field: the source
   -- opens it after fading the overworld to black, so it paints after the

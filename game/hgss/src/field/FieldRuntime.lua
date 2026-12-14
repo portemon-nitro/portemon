@@ -2366,6 +2366,12 @@ function FieldRuntime:_composeFieldServices(boot)
   -- and the solved-flag publication after close and restore.
   local AlphPuzzleScriptHost = require("game.hgss.src.alph.AlphPuzzleScriptHost")
   self.alphPuzzleHost = AlphPuzzleScriptHost.new({ runtime = self })
+  -- The one script-owned Unown Report host beside it: the
+  -- registered task owns the world lifecycle, this host owns the
+  -- single book child and its modality publication after close
+  -- and restore. The Bag route borrows the same factory directly.
+  local UnownReportScriptHost = require("game.hgss.src.alph.UnownReportScriptHost")
+  self.unownReportHost = UnownReportScriptHost.new({ runtime = self })
   -- The one script-owned care child host: the hatch task owns the source
   -- lifecycle, this host owns the child, its presentation lease and its
   -- terminal result.
@@ -3000,6 +3006,7 @@ function FieldRuntime:_startFieldSession(boot)
     safariDecorationScriptHost = self.safariDecorationScriptHost,
     alphInscriptionHost = self.alphInscriptionHost,
     alphPuzzleHost = self.alphPuzzleHost,
+    unownReportHost = self.unownReportHost,
     safariInteractionFacts = safariInteractionFacts,
     voltorbFlipScriptHost = self.voltorbFlipScriptHost,
     pokemonCare = self.pokemonCareHost,
@@ -3455,9 +3462,15 @@ function FieldRuntime:update(dt)
     if alphPuzzleHost ~= nil and alphPuzzleHost:isActive() then
       local childStatus = alphPuzzleHost:status()
       if type(childStatus) == "table" and childStatus.preparationError ~= nil then
-        self:failAlphPuzzlePresentation(
-          "alph puzzle preparation failed: " .. tostring(childStatus.preparationError)
-        )
+        self:failAlphPuzzlePresentation("alph puzzle preparation failed: " .. tostring(childStatus.preparationError))
+      end
+    end
+    -- The Unown Report child reports preparation failure the same way.
+    local unownReportHost = self.unownReportHost
+    if unownReportHost ~= nil and unownReportHost:isActive() then
+      local childStatus = unownReportHost:status()
+      if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+        self:failUnownReportPresentation("unown report preparation failed: " .. tostring(childStatus.preparationError))
       end
     end
     -- The decoration child reports preparation failure the same way.
@@ -3995,6 +4008,29 @@ function FieldRuntime:unbindAlphPuzzlePreparation(binding)
   local current = self._alphPuzzlePreparation
   if current ~= nil and current.id == binding then
     self._alphPuzzlePreparation = nil
+  end
+end
+
+-- Installs the field Unown Report preparation factory for the
+-- presented lifetime, mirroring the puzzle binding.
+---@param acquire fun(): table<string, unknown> per-open report lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindUnownReportPreparation(acquire)
+  assert(type(acquire) == "function", "report preparation binding requires its acquire function")
+  assert(self._unownReportPreparation == nil, "one report preparation binding owns the presented lifetime")
+  self._unownReportBindingId = (self._unownReportBindingId or 0) + 1
+  self._unownReportPreparation = { id = self._unownReportBindingId, acquire = acquire }
+  return self._unownReportBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and report factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindUnownReportPreparation
+function FieldRuntime:unbindUnownReportPreparation(binding)
+  local current = self._unownReportPreparation
+  if current ~= nil and current.id == binding then
+    self._unownReportPreparation = nil
   end
 end
 
@@ -4551,7 +4587,7 @@ end
 -- application host itself when no environment does) before publishing the
 -- terminal error.
 ---@param reason string
----@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|SafariDecorationScriptHost|VoltorbFlipScriptHost|nil
+---@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|SafariDecorationScriptHost|VoltorbFlipScriptHost|AlphInscriptionHost|AlphPuzzleScriptHost|UnownReportScriptHost|nil
 function FieldRuntime:_failApplicationPresentation(reason, host)
   assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
@@ -4584,7 +4620,6 @@ function FieldRuntime:failSafariAreaCustomizerPresentation(reason)
 end
 
 ---@param reason string
----@param reason string
 function FieldRuntime:failAlphInscriptionPresentation(reason)
   self:_failApplicationPresentation(reason, self.alphInscriptionHost)
 end
@@ -4592,6 +4627,11 @@ end
 ---@param reason string
 function FieldRuntime:failAlphPuzzlePresentation(reason)
   self:_failApplicationPresentation(reason, self.alphPuzzleHost)
+end
+
+---@param reason string
+function FieldRuntime:failUnownReportPresentation(reason)
+  self:_failApplicationPresentation(reason, self.unownReportHost)
 end
 
 function FieldRuntime:failSafariDecorationPresentation(reason)
@@ -7904,6 +7944,26 @@ local ROD_BY_ITEM = { OLD_ROD = "old_rod", GOOD_ROD = "good_rod", SUPER_ROD = "s
 ---@param registered boolean whether the use came from a registered slot
 ---@return boolean true when the use claimed the field
 function FieldRuntime:useKeyItem(itemKey, registered)
+  -- The Unown Report is a direct registered-slot application with
+  -- no source item check, target, consumption, or map restriction:
+  -- an owned registration claims the private report builtin, and a
+  -- slot the scheduler cannot claim admits nothing. The Bag route
+  -- never reaches here; it nests the same book inside PartyMenuFlow.
+  if itemKey == "UNOWN_REPORT" then
+    local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+    local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
+    local bag = assert(self.bagService, "report use requires the bag service")
+    if bag:quantity(itemKey) <= 0 then
+      return false
+    end
+    local session = assert(self.session, "report use requires the field session")
+    local client = assert(self.scripts and self.scripts.client, "report use requires the script client")
+    local started = client:startApplicationScript(BuiltinScripts.UNOWN_REPORT_SCRIPT, session.tick + 1)
+    if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
+      return false
+    end
+    return true
+  end
   local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
   if not FieldMovePolicy.hasKeyItemCheck(itemKey) then
     return false
@@ -9022,6 +9082,9 @@ function FieldRuntime:_releaseAll()
   if self.alphPuzzleHost ~= nil then
     self.alphPuzzleHost:dispose()
   end
+  if self.unownReportHost ~= nil then
+    self.unownReportHost:dispose()
+  end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
   end
@@ -9044,6 +9107,7 @@ function FieldRuntime:_releaseAll()
   self.voltorbFlipScriptHost = nil
   self.alphInscriptionHost = nil
   self.alphPuzzleHost = nil
+  self.unownReportHost = nil
   self.martHost = nil
   self.kurtBoxHost = nil
   self.moneyBox = nil
@@ -9172,6 +9236,7 @@ function FieldRuntime:_releaseAll()
   self._voltorbFlipPreparation, self._voltorbFlipBindingId = nil, nil
   self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
+  self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
@@ -9251,10 +9316,15 @@ function FieldRuntime:dispose()
     self.alphPuzzleHost:dispose()
     self.alphPuzzleHost = nil
   end
+  if self.unownReportHost ~= nil then
+    self.unownReportHost:dispose()
+    self.unownReportHost = nil
+  end
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
+  self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.safariObjectData = nil
   local voltorbFlipFailure = nil
   if self.voltorbFlipScriptHost ~= nil then

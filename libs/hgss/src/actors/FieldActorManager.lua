@@ -2623,7 +2623,15 @@ local function resolvePartnerSurface(entry, spec)
   if ok then
     return surface
   end
+  -- The partner spec tile is dynamic (behind the player), so a
+  -- wall or map-edge tile with no covering plate is an expected
+  -- wait, not corrupt authored data: answer nil and let the
+  -- controller retry once the player steps to a backed tile.
+  -- Ambiguous or disconnected surfaces still propagate.
   if FieldActorManager.isPlacementRejection(surface) then
+    return nil
+  end
+  if Errors.is(surface) and surface.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
     return nil
   end
   error(surface)

@@ -212,14 +212,16 @@ function BagActionPolicy.actionsForField(facts)
   if facts.itemKey ~= nil then
     assert(type(facts.itemKey) == "string" and facts.itemKey ~= "", "a selected action needs its item key")
     assert(type(facts.useKind) == "string", "the field policy needs the party-use kind")
-    -- The Apricorn Box, the Escape Rope, the field-use key items (the
-    -- Bicycle and the fishing rods), and the direct in-place uses
-    -- (repels, flutes, honey) need no party target; their refusals come
-    -- on selection. Every other Use needs both a party target and a
-    -- source field use: field-unusable effects (shards, dolls, battle
-    -- items) offer no Use even when their party record is medicinal.
+    -- The Apricorn Box, the Unown Report, the Escape Rope, the
+    -- field-use key items (the Bicycle and the fishing rods), and
+    -- the direct in-place uses (repels, flutes, honey) need no
+    -- party target; their refusals come on selection. Every other
+    -- Use needs both a party target and a source field use:
+    -- field-unusable effects (shards, dolls, battle items) offer no
+    -- Use even when their party record is medicinal.
     if
       facts.itemKey == "APRICORN_BOX"
+      or facts.itemKey == "UNOWN_REPORT"
       or facts.itemKey == "ESCAPE_ROPE"
       or FieldMovePolicy.hasKeyItemCheck(facts.itemKey)
       or facts.directUse ~= nil

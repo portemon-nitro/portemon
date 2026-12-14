@@ -53,6 +53,9 @@ local function sourceReferenceBankIds()
   -- GetStdMsgNaix addresses these msgdata banks by immediate std index;
   -- bank 211 already rides a member association.
   ids[752] = true
+  -- The Report book prints bank 1 by native id through the overlay-113
+  -- task; see FieldMessageCompiler's Report bank set.
+  ids[1] = true
   ids[30] = true
   ids[435] = true
   -- The Apricorn Box source config addresses its labels in the retail ROM's Apricorn Box message file.

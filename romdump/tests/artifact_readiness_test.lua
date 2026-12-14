@@ -1713,6 +1713,9 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
   recordFact("easy-chat", "global", "separately-validated-easy-chat-family")
   recordFact("ending", "global", "separately-validated-ending-family")
   recordFact("pokemon-care", "global", "separately-validated-pokemon-care-family")
+  recordFact("alph-inscription", "global", "separately-validated-alph-inscription-family")
+  recordFact("alph-puzzle", "global", "separately-validated-alph-puzzle-family")
+  recordFact("unown-report", "global", "separately-validated-unown-report-family")
   -- The complete inventory also enumerates the finite battle leaf
   -- families (shared core, evolution bundle, and one trainer/ball leaf
   -- per source selector) ahead of the summaries. This audit isolates
@@ -1741,13 +1744,16 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
       or kind == "battle-ball"
       or kind == "easy-chat-data"
       or kind == "easy-chat"
+      or kind == "alph-inscription"
+      or kind == "alph-puzzle"
+      or kind == "unown-report"
       or kind == "ending"
       or kind == "pokemon-care"
     then
       -- Apricorn Box readiness has its own source-backed cache contract
       -- tests; field effects and bag readiness stay with their family tests, the battle
       -- leaf families stay with the battle compiler/worker tests, the
-      -- Easy Chat families stay with their compiler/worker tests, and the
+      -- Easy Chat and Ruins of Alph families stay with their compiler/worker tests, and the
       -- League ending and Pokémon care bundles have their own schema and
       -- readiness tests; this audit isolates completeness of the field-map
       -- inventory.

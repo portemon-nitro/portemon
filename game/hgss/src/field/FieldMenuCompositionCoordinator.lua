@@ -789,6 +789,13 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function readLiveDexMode()
     return currentDexMode(runtime)
   end
+  -- The nested Unown Report child opens through the same concrete
+  -- factory the registered task host uses, resolved against the
+  -- live runtime per open so each visit snapshots fresh owners.
+  local UnownReportComposition = require("game.hgss.src.alph.UnownReportComposition")
+  local function makeUnownReport()
+    return UnownReportComposition.open(runtime, { origin = "bag" })
+  end
   local apricornBoxManifest
   local function makeApricornBox(mode)
     if apricornBoxManifest == nil then
@@ -889,6 +896,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     readSummaryNavigation = readSummaryNavigation,
     acquireSummaryPreparation = acquireSummaryPreparation,
     makeApricornBox = makeApricornBox,
+    makeUnownReport = makeUnownReport,
     mons = assert(runtime.monService, "the menu composition requires the live mon service"),
     bag = assert(runtime.bagService, "the menu composition requires the live bag service"),
     mailbox = assert(runtime.mailbox, "the menu composition requires the live Mailbox"),

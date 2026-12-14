@@ -216,6 +216,16 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Unown Report presentation demand: the
+    -- report lease requests presentation through this one semantic
+    -- method (dot call), never a job selector.
+    requestUnownReport = function(urgency)
+      local ready, failure = ask("unown-report", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestSafariAreaCustomizer = function(urgency)
       local ready, failure = ask("safari-area-customizer", urgency)
       if ready then

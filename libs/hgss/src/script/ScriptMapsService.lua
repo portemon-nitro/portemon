@@ -284,9 +284,10 @@ end
 -- instance. The shared source map data is never edited -- the runtime map
 -- receives its own event list at the new cell -- so the change lives and dies
 -- with that map instance, the player never moves, and no transition starts.
--- The script's new cell is in the map's local cell space; the live list is
--- already in the field domain the transition trigger reads, so only the named
--- event is converted and the sibling records keep their field coordinates.
+-- Retail ScrCmd_MoveWarp assigns the script operands verbatim to the warp
+-- record (Field_SetWarpXYPos), and the operands are already expressed in
+-- the same field domain as the live warp list the transition trigger reads,
+-- so no origin conversion applies.
 ---@param warpId integer
 ---@param x integer
 ---@param z integer
@@ -296,7 +297,6 @@ function ScriptMapsService:moveWarpEvent(warpId, x, z)
     runtimeMap and runtimeMap.fieldData and runtimeMap.fieldData.events and runtimeMap.fieldData.events.warps,
     "the current map owns its warp events"
   )
-  local origin = assert(runtimeMap.coordinateOrigin, "the current map carries its coordinate origin")
   local target
   for _, warp in ipairs(events) do
     if warp.index == warpId then
@@ -310,10 +310,6 @@ function ScriptMapsService:moveWarpEvent(warpId, x, z)
       sourceWarpId = warpId,
     })
   end
-  -- The live event list is already expressed in the field domain (that is
-  -- what the transition trigger and the door tile index read), so only the
-  -- named event is re-expressed from the script's local cell; every other
-  -- record is copied verbatim.
   local relocated = {}
   for index, warp in ipairs(events) do
     local copy = {}
@@ -321,8 +317,8 @@ function ScriptMapsService:moveWarpEvent(warpId, x, z)
       copy[key] = value
     end
     if warp == target then
-      copy.x = origin.x + x
-      copy.z = origin.z + z
+      copy.x = x
+      copy.z = z
     end
     relocated[index] = copy
   end

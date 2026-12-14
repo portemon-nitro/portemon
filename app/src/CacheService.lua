@@ -45,6 +45,7 @@ local VALID_KINDS = {
   ["voltorb-flip"] = true,
   ["alph-inscription"] = true,
   ["alph-puzzle"] = true,
+  ["unown-report"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -300,7 +301,14 @@ local function selectorKey(selector)
     assert(selector.trainerSelector == nil, "easy chat request carries no trainer selector")
     assert(selector.ballSelector == nil, "easy chat request carries no ball selector")
     return "easy-chat"
-  elseif kind == "safari-area-customizer" or kind == "safari-decoration" or kind == "safari-object-models" or kind == "alph-inscription" or kind == "alph-puzzle" then
+  elseif
+    kind == "safari-area-customizer"
+    or kind == "safari-decoration"
+    or kind == "safari-object-models"
+    or kind == "alph-inscription"
+    or kind == "alph-puzzle"
+    or kind == "unown-report"
+  then
     assert(selector.pageId == nil, kind .. " request carries no page selector")
     assert(selector.name == nil, kind .. " request carries no milestone selector")
     assert(selector.mapId == nil, kind .. " request carries no map selector")
@@ -589,6 +597,7 @@ function CacheService:request(epoch, selector)
     or selector.requestKind == "safari-object-models"
     or selector.requestKind == "alph-inscription"
     or selector.requestKind == "alph-puzzle"
+    or selector.requestKind == "unown-report"
   then
     -- The selector-free safari demands carry no job, source, page, or
     -- map identity: kind and urgency only.

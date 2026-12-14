@@ -1400,6 +1400,13 @@ Schema.OPERATIONS = {
       puzzleId = { type = "integer", required = true },
     },
   },
+  -- The registered Unown Report launch: a private runtime builtin,
+  -- not a source opcode. It blocks the foreground on the report
+  -- task and returns no scalar; the book only reads the dex, event,
+  -- and profile owners it snapshots at open.
+  open_unown_report = {
+    fields = {},
+  },
   -- The native object arrangement application: it blocks the
   -- foreground script and writes the placed object identity (or the
   -- absent identity on cancel) to its result variable.

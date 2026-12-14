@@ -198,6 +198,18 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
       return nil, "Save deferred: an alph picture puzzle is active"
     end
   end
+  -- The registered Unown Report owns the field the same way while
+  -- it blocks: no save may capture mid-book, nor during the owning
+  -- script's tail before its foreground releases.
+  local unownReportHost = runtime.unownReportHost
+  if unownReportHost ~= nil then
+    local scheduler = runtime.session and runtime.session.scriptScheduler or nil
+    local blocked = type(unownReportHost.blocksSave) == "function" and unownReportHost:blocksSave(scheduler)
+      or unownReportHost:isActive()
+    if blocked then
+      return nil, "Save deferred: an unown report is active"
+    end
+  end
   -- A claimed hatch owns the field from the committed step that converted the
   -- egg until its receipt published: the converted mon, the spent statistic and
   -- the unfinished memo must never compose a record that describes neither

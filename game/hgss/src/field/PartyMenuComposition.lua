@@ -36,6 +36,7 @@ local BoxNamingState = require("game.hgss.src.pc.BoxNamingState")
 ---@field makeStorageChild fun(mode: integer): table<string, unknown>
 ---@field makePhotoAlbumChild fun(): table<string, unknown>
 ---@field makeApricornBox (fun(mode: string): table<string, unknown>)? shared browse/Kurt Box factory
+---@field makeUnownReport (fun(): table<string, unknown>)? shared Report child factory
 ---@field pcManifest table<string, unknown> validated PC manifest borrowed by leaf owners
 ---@field mailboxCount fun(): integer
 ---@field dispose fun()
@@ -87,6 +88,7 @@ local PartyMenuComposition = {}
 ---@field readSummaryNavigation fun(): table<string, unknown>? the read-only summary navigation sample
 ---@field acquireSummaryPreparation fun(): table<string, unknown>? the per-open summary lease factory
 ---@field makeApricornBox (fun(mode: string): table<string, unknown>)? the shared Box child factory
+---@field makeUnownReport (fun(): table<string, unknown>)? the shared Report child factory
 ---@field evolutionWorld fun(): table<string, unknown>? the sampled clock and map facts behind evolution checks
 ---@field makeEvolutionScene fun(request: table<string, unknown>): table<string, unknown> the field evolution scene factory
 
@@ -207,6 +209,9 @@ function PartyMenuComposition.create(deps)
   end
   if deps.makeApricornBox ~= nil then
     assert(type(deps.makeApricornBox) == "function", "the menu composition carries its Apricorn Box factory")
+  end
+  if deps.makeUnownReport ~= nil then
+    assert(type(deps.makeUnownReport) == "function", "the menu composition carries its Unown Report factory")
   end
 
   -- Fresh Mail composition borrows the shared word catalog, the C02
@@ -432,6 +437,7 @@ function PartyMenuComposition.create(deps)
       readSummaryNavigation = deps.readSummaryNavigation,
       acquireSummaryPreparation = deps.acquireSummaryPreparation,
       makeApricornBox = deps.makeApricornBox,
+      makeUnownReport = deps.makeUnownReport,
       mons = mons,
       bag = bag,
       bagCursor = bagCursor,
@@ -705,6 +711,7 @@ function PartyMenuComposition.create(deps)
     makeStorageChild = makeStorageChild,
     makePhotoAlbumChild = makePhotoAlbumChild,
     makeApricornBox = deps.makeApricornBox,
+    makeUnownReport = deps.makeUnownReport,
     pcManifest = pcManifest,
     mailboxCount = mailboxCount,
     dispose = dispose,

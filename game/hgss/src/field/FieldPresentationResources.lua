@@ -23,6 +23,7 @@ local SafariDecorationPresentationResources = require("game.hgss.src.safari.Safa
 local VoltorbFlipPresentationResources = require("game.hgss.src.voltorbflip.VoltorbFlipPresentationResources")
 local AlphInscriptionPresentationResources = require("game.hgss.src.alph.AlphInscriptionPresentationResources")
 local AlphPuzzlePresentationResources = require("game.hgss.src.alph.AlphPuzzlePresentationResources")
+local UnownReportPresentationResources = require("game.hgss.src.alph.UnownReportPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -77,7 +78,9 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias SafariAreaCustomizerPreparationAcquire fun(): table<string, unknown>
 ---@alias SafariDecorationPreparationAcquire fun(): table<string, unknown>
 ---@alias VoltorbFlipPreparationAcquire fun(): table<string, unknown>
----@alias AlphPuzzlePreparationAcquire fun(): table<string, unknown>
+---@alias AlphInscriptionPreparationAcquire fun(): table<string, unknown>
+---@alias AlphPuzzlePreparationAcquire fun(puzzleId: integer): table<string, unknown>
+---@alias UnownReportPreparationAcquire fun(projection: table<string, unknown>): table<string, unknown>
 
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
@@ -101,8 +104,12 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindSafariDecorationPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime decoration preparation unbinding in presented composition
 ---@field bindVoltorbFlipPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: VoltorbFlipPreparationAcquire): integer runtime card game preparation binding in presented composition
 ---@field unbindVoltorbFlipPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime card game preparation unbinding in presented composition
+---@field bindAlphInscriptionPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: AlphInscriptionPreparationAcquire): integer runtime inscription preparation binding in presented composition
+---@field unbindAlphInscriptionPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime inscription preparation unbinding in presented composition
 ---@field bindAlphPuzzlePreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: AlphPuzzlePreparationAcquire): integer runtime puzzle preparation binding in presented composition
 ---@field unbindAlphPuzzlePreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime puzzle preparation unbinding in presented composition
+---@field bindUnownReportPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: UnownReportPreparationAcquire): integer runtime report preparation binding in presented composition
+---@field unbindUnownReportPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime report preparation unbinding in presented composition
 ---@field bindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: fun(status: table<string, unknown>): boolean, string?): integer runtime Mail preparation binding in presented composition
 ---@field unbindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime Mail preparation unbinding in presented composition
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
@@ -185,6 +192,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field alphInscriptionResources AlphInscriptionPresentationResources? the one lazily owned field inscription preparation leaf
 ---@field _alphPuzzleBinding integer? installed puzzle preparation binding identity
 ---@field alphPuzzleResources AlphPuzzlePresentationResources? the one lazily owned field puzzle preparation leaf
+---@field _unownReportBinding integer? installed report preparation binding identity
+---@field unownReportResources UnownReportPresentationResources? the one lazily owned field report preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -546,6 +555,8 @@ local function buildPresenters(owner)
       owner:drawEasyChat(status)
     elseif inputKey == "alph-puzzle" or inputKey == "alph-puzzle-inactive" then
       owner:drawAlphPuzzle(status)
+    elseif inputKey == "unown-report" or inputKey == "unown-report-inactive" then
+      owner:drawUnownReport(status)
     elseif inputKey == "safari-area-customizer" or inputKey == "safari-area-customizer-inactive" then
       owner:drawSafariAreaCustomizer(status)
     elseif inputKey == "safari-decoration" or inputKey == "safari-decoration-inactive" then
@@ -719,13 +730,14 @@ function FieldPresentationResources.new(runtime)
     ---@cast textFrame integer
     self.applicationFrameIndex = textFrame
     self._seenFrameIndex = textFrame
+    local function fontFor(fontId)
+      return self:fontRenderer(fontId)
+    end
     self.dialogueRenderer = FieldDialogueRenderer.new({
       cacheFs = runtime.cacheFs,
       manifest = runtime.uiManifest,
       text = textRenderer,
-      fontFor = function(fontId)
-        return self:fontRenderer(fontId)
-      end,
+      fontFor = fontFor,
       windowRenderer = self.windowRenderer,
       imagePool = sharedImages,
     })
@@ -867,12 +879,19 @@ function FieldPresentationResources.new(runtime)
     end)
     -- The puzzle acquisition binding stays late-bound the same way:
     -- installing it acquires no images and loads no graphics.
-    local bindAlphPuzzlePreparation = assert(
-      runtime.bindAlphPuzzlePreparation,
-      "presented puzzle preparation requires the runtime preparation binding"
-    )
+    local bindAlphPuzzlePreparation =
+      assert(runtime.bindAlphPuzzlePreparation, "presented puzzle preparation requires the runtime preparation binding")
     self._alphPuzzleBinding = bindAlphPuzzlePreparation(runtime, function(puzzleId)
       return self:alphPuzzle():acquire(puzzleId)
+    end)
+    -- The report acquisition binding stays late-bound the same way:
+    -- installing it acquires no images and loads no graphics.
+    local bindUnownReportPreparation = assert(
+      runtime.bindUnownReportPreparation,
+      "presented report preparation requires the runtime preparation binding"
+    )
+    self._unownReportBinding = bindUnownReportPreparation(runtime, function(projection)
+      return self:unownReport():acquire(projection)
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3282,6 +3301,7 @@ function FieldPresentationResources:dispose()
   local voltorbFlipBinding = self._voltorbFlipBinding
   local alphInscriptionBinding = self._alphInscriptionBinding
   local alphPuzzleBinding = self._alphPuzzleBinding
+  local unownReportBinding = self._unownReportBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3294,6 +3314,7 @@ function FieldPresentationResources:dispose()
   self._voltorbFlipBinding = nil
   self._alphInscriptionBinding = nil
   self._alphPuzzleBinding = nil
+  self._unownReportBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3360,6 +3381,13 @@ function FieldPresentationResources:dispose()
     )
     unbindAlphPuzzle(presentationRuntime, alphPuzzleBinding)
   end
+  if unownReportBinding ~= nil and presentationRuntime ~= nil then
+    local unbindUnownReport = assert(
+      presentationRuntime.unbindUnownReportPreparation,
+      "the installed report binding requires its runtime unbinding"
+    )
+    unbindUnownReport(presentationRuntime, unownReportBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3399,6 +3427,10 @@ function FieldPresentationResources:dispose()
   if self.alphPuzzleResources then
     self.alphPuzzleResources:release()
     self.alphPuzzleResources = nil
+  end
+  if self.unownReportResources then
+    self.unownReportResources:release()
+    self.unownReportResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3831,6 +3863,30 @@ function FieldPresentationResources:alphPuzzle()
   return created
 end
 
+-- The lazily owned report preparation leaf: one per-open lease over
+-- the generated report family, constructed against the presented
+-- runtime's cache, the shared image owner, and the pooled Font0,
+-- Font3, and Font4 renderers behind the book text.
+---@return UnownReportPresentationResources
+function FieldPresentationResources:unownReport()
+  local owned = self.unownReportResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "report preparation borrows the presented runtime")
+  local created = UnownReportPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "report preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    text0 = assert(self.textRenderer, "report preparation borrows the Font0 renderer"),
+    text3 = self:fontRenderer(3),
+    text4 = assert(self.battleTextRenderers.menu, "report preparation borrows the Font4 renderer"),
+  })
+  self.unownReportResources = created
+  return created
+end
+
 -- The lazily owned hatch presentation leaf: one per-open lease over the
 -- generated hatch family, constructed against the presented runtime's cache
 -- and the shared image owner.
@@ -3934,10 +3990,6 @@ function FieldPresentationResources:drawEasyChat(status)
   }, status, plan)
 end
 
--- Draws the area customizer child through its committed bundle,
--- mirroring the word editor: pending preparation draws black over
--- the panes and the failed state surfaces its cause.
----@param status table<string, unknown> committed customizer screen status
 -- Draws the picture puzzle through its committed bundle: pending
 -- preparation draws black over the panes and the failed state
 -- surfaces its cause.
@@ -3967,6 +4019,39 @@ function FieldPresentationResources:drawAlphPuzzle(status)
   }, status, plan)
 end
 
+-- Draws the Unown Report through its committed bundle: pending
+-- preparation draws black over the panes and the failed state
+-- surfaces its cause.
+---@param status table<string, unknown> committed report screen status
+function FieldPresentationResources:drawUnownReport(status)
+  assert(type(status) == "table", "the report application presents its status")
+  local plan = assert(status.presentation, "the report application presents its plan")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "report drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("unown report preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    for _, pane in ipairs(plan.panes or {}) do
+      LogicalSurface.draw(hostGraphics, pane.placement, function()
+        hostGraphics.setColor(0, 0, 0, 1)
+        hostGraphics.rectangle("fill", 0, 0, 256, 192)
+        hostGraphics.setColor(1, 1, 1, 1)
+      end)
+    end
+    return
+  end
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    images = assets.images,
+  }, status, plan)
+end
+
+-- Draws the area customizer child through its committed bundle,
+-- mirroring the word editor: pending preparation draws black over
+-- the panes and the failed state surfaces its cause.
+---@param status table<string, unknown> committed customizer screen status
 function FieldPresentationResources:drawSafariAreaCustomizer(status)
   assert(type(status) == "table", "the customizer application presents its status")
   local plan = assert(status.presentation, "the customizer application presents its plan")

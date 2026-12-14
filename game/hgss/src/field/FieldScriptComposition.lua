@@ -994,6 +994,7 @@ function FieldScriptComposition.compose(runtime, options)
       runtime.alphPuzzleHost,
       "alph scripts require the script-owned picture-puzzle host"
     ),
+    unownReportHost = assert(runtime.unownReportHost, "registered report use requires the script-owned report host"),
     battle = options.battle,
     roamers = {
       create = createNativeRoamer,

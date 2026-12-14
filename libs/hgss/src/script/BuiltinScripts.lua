@@ -120,6 +120,12 @@ end
 -- holds the field while the block slides.
 BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT = "runtime.ice_block_push"
 
+-- The runtime-owned registered Unown Report script: one blocking
+-- launch of the native book (overlay 113) and normal termination.
+-- No source script owns this edge; the registered-item slot starts
+-- it through the ordinary application-script claim.
+BuiltinScripts.UNOWN_REPORT_SCRIPT = "runtime.unown_report"
+
 -- Direct in-place bag uses (bag_app.c BagApp_TryUseItemInPlace): the
 -- repel-use and flute-use dialogs from the Bag bank. The used item rides
 -- the first special variable as its native identity so one script serves
@@ -215,6 +221,11 @@ function BuiltinScripts.all()
       api = 1,
       id = BuiltinScripts.WALKER_ENTRY_SCRIPT,
       steps = walkerEntrySteps(),
+    }),
+    [BuiltinScripts.UNOWN_REPORT_SCRIPT] = S.script({
+      api = 1,
+      id = BuiltinScripts.UNOWN_REPORT_SCRIPT,
+      steps = { S.openUnownReport({}) },
     }),
   }
   for rod, id in pairs(BuiltinScripts.FISHING_SCRIPTS) do

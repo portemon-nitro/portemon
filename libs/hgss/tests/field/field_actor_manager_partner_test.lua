@@ -212,6 +212,25 @@ function T.map_transitions_retire_the_partner_without_leaking_the_visual()
   mgr:dispose()
 end
 
+-- The partner stands dynamically behind the player, so edge landings
+-- legitimately propose wall tiles with no covering terrain plate:
+-- installation waits (nil, nothing acquired) instead of faulting.
+function T.installing_on_a_tile_without_a_terrain_plate_waits()
+  local mgr, assets = manager()
+  Assert.isNil(
+    mgr:installPartner(spec(nil, { fieldX = 35, fieldZ = 5 })),
+    "a plateless partner tile answers nil so the controller waits"
+  )
+  Assert.isNil(mgr:partnerId(), "a waited install publishes no partner")
+  Assert.equal(assets.references[20153] or 0, 0, "a waited install acquires no visual")
+  Assert.equal(
+    mgr:installPartner(spec()),
+    "field:partner",
+    "the partner installs once the player stands on a backed tile"
+  )
+  mgr:dispose()
+end
+
 function T.saved_actor_snapshots_never_carry_the_partner()
   local mgr = manager()
   mgr:installPartner(spec())

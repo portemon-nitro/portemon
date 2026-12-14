@@ -4755,6 +4755,14 @@ do
     requireService(run, "alphPuzzleScriptHost")
     return blockOnTask(run, "alph_puzzle", { node = node })
   end
+  -- The registered report launch blocks on its field-leaving task;
+  -- the task owns the world suspension and the host publishes the
+  -- shared input modality after a normal close, never a scalar.
+  function HANDLERS.open_unown_report(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "unownReportScriptHost")
+    return blockOnTask(run, "unown_report", { node = node })
+  end
   -- The arrangement launch blocks on its script-owned task; the task
   -- publishes the placement (or nothing on cancel) and the scheduler
   -- writes the object identity to the result variable.
