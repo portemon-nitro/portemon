@@ -591,6 +591,14 @@ function PokewalkerMode:update(dt)
             if screen ~= nil and type(screen.setWalkerIcons) == "function" and type(catalog.walkerIcons) == "table" then
               screen:setWalkerIcons(catalog.walkerIcons)
             end
+            if
+              screen ~= nil
+              and type(screen.setLcdCatalog) == "function"
+              and type(catalog.lcd) == "table"
+              and type(catalog.scores) == "table"
+            then
+              screen:setLcdCatalog(catalog.lcd, catalog.scores, catalog)
+            end
           end
         elseif pendingUnlock and type(session.adoptPendingUnlock) == "function" then
           local _ = session:adoptPendingUnlock()

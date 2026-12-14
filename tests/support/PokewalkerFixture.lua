@@ -19,6 +19,9 @@ local SaveFs = require("libs.storage.src.SaveFs")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
+local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+local CacheFs = require("libs.storage.src.CacheFs")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 local Fixture = {}
 
@@ -558,6 +561,361 @@ function Fixture.fillAllBoxes(record, mon)
   for box = 0, #record.mons.boxes.boxes - 1 do
     Fixture.fillBox(record, box, mon)
   end
+end
+
+-- Synthetic LCD catalog plumbing: a complete current-schema walker
+-- manifest whose fixed rasters, masks, glyphs, and scores are marked
+-- patterns any test oracle can recompute by hand. Every raster role
+-- carries a position-distinguishing pattern; uniform roles stay
+-- uniform so a drawn region is identifiable by its probes.
+local function lcdRaster(width, height, pixelAt)
+  local out = {}
+  for y = 0, height - 1 do
+    for x = 0, width - 1 do
+      out[#out + 1] = string.char(pixelAt(x, y))
+    end
+  end
+  return { width = width, height = height, pixels = table.concat(out) }
+end
+
+Fixture.lcdRaster = lcdRaster
+
+local function filledRaster(width, height, value, markerValue)
+  return lcdRaster(width, height, function(x, y)
+    if x == 0 and y == 0 and markerValue ~= nil then
+      return markerValue
+    end
+    return value
+  end)
+end
+
+local function scoreEvent(ticks, frequency, legato)
+  return {
+    durationNumerator = ticks,
+    durationDenominator = 32768,
+    frequency = frequency,
+    legato = legato == true,
+  }
+end
+
+-- The sixteen normalized scores in catalog shape. The five cue scores
+-- the Dowsing flow loads carry hand-known tick totals at the 32768 Hz
+-- watch clock: a pitched note plus its explicit 321-tick silent
+-- separator. Remaining scores carry one short note and separator.
+function Fixture.lcdScores()
+  local scores = {}
+  for scoreId = 0, 15 do
+    scores[scoreId] = { events = { scoreEvent(256, 256, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  end
+  scores[0] = { events = { scoreEvent(1024, 512, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  scores[1] = { events = { scoreEvent(512, 256, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  scores[2] = { events = { scoreEvent(256, 512, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  scores[4] = { events = { scoreEvent(2048, 128, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  scores[5] = { events = { scoreEvent(3072, 768, false), scoreEvent(321, 0, false) }, repeatFrom = false }
+  return scores
+end
+
+-- Hand-known tick totals of the fixture cue scores above (note plus
+-- separator), so phase-gate tests advance the timeline exactly.
+Fixture.SCORE_TICKS = { [0] = 1345, [1] = 833, [2] = 577, [4] = 2369, [5] = 3393 }
+
+local function syntheticGlyphs()
+  local glyphs = {}
+  local charmap = {}
+  local function addGlyph(char, code, width, advance)
+    charmap[char] = code
+    glyphs[tostring(code)] = {
+      width = width,
+      height = 16,
+      advance = advance,
+      pixels = lcdRaster(width, 16, function(x, y)
+        if x == 0 and y == 0 then
+          return 3
+        end
+        if x == 0 then
+          return 2
+        end
+        if (x + y + code) % 3 == 0 then
+          return 1
+        end
+        return 0
+      end).pixels,
+    }
+  end
+  for byte = string.byte("A"), string.byte("Z") do
+    addGlyph(string.char(byte), 2000 + byte, 5, 6)
+  end
+  for byte = string.byte("0"), string.byte("9") do
+    addGlyph(string.char(byte), 3000 + byte, 5, 6)
+  end
+  addGlyph(" ", 32, 3, 3)
+  glyphs["32"].pixels = string.rep(string.char(0), 3 * 16)
+  local wide = glyphs["2087"]
+  glyphs["2087"] = {
+    width = 8,
+    height = 16,
+    advance = 9,
+    pixels = lcdRaster(8, 16, function(x, y)
+      if x == 0 and y == 0 then
+        return 3
+      end
+      if (x + y) % 2 == 0 then
+        return 1
+      end
+      return 0
+    end).pixels,
+  }
+  assert(wide ~= nil, "the wide glyph replaces its loop record")
+  addGlyph("\195\169", 4001, 5, 6)
+  return { glyphs = glyphs, charmap = charmap, letterSpacing = 0, lineHeight = 16 }
+end
+
+function Fixture.lcdCatalog()
+  local rasters = {}
+  for digit = 0, 9 do
+    rasters["digit." .. digit] = lcdRaster(8, 16, function(x, y)
+      if x == 0 and y == 0 then
+        return (digit % 3) + 1
+      end
+      return digit % 4
+    end)
+  end
+  rasters.watts = lcdRaster(16, 16, function(x, y)
+    return (x + y) % 4
+  end)
+  rasters.ball = filledRaster(8, 8, 2, 3)
+  rasters.treasure = lcdRaster(8, 8, function(x, y)
+    if x == 7 and y == 7 then
+      return 2
+    end
+    if x == 0 and y == 0 then
+      return 1
+    end
+    return 3
+  end)
+  for _, direction in ipairs({ "up", "down", "left", "right" }) do
+    for variant = 0, 2 do
+      rasters["cursor." .. direction .. "." .. variant] = filledRaster(8, 8, variant + 1)
+    end
+  end
+  rasters.returnArrow = filledRaster(8, 16, 2, 3)
+  rasters.next = lcdRaster(8, 8, function(x, y)
+    return (x + 2 * y) % 4
+  end)
+  rasters.battery = filledRaster(8, 8, 3)
+  rasters["menu.radar.label"] = filledRaster(80, 16, 1, 3)
+  rasters["menu.dowsing.label"] = filledRaster(80, 16, 2, 3)
+  rasters["menu.radar.icon"] = filledRaster(16, 16, 1)
+  rasters["menu.dowsing.icon"] = filledRaster(16, 16, 2)
+  rasters.grass = lcdRaster(16, 16, function(x, y)
+    if x == 0 and y == 0 then
+      return 2
+    end
+    if x == 15 and y == 15 then
+      return 3
+    end
+    return 1
+  end)
+  rasters.litGrass = lcdRaster(16, 16, function(x, y)
+    if x == 0 and y == 0 then
+      return 3
+    end
+    if x == 5 and y == 5 then
+      return 1
+    end
+    return 2
+  end)
+  rasters.attemptsLabel = filledRaster(32, 16, 1, 3)
+  rasters.attemptsSuffix = filledRaster(24, 16, 2, 3)
+  rasters.radarGrass = filledRaster(32, 24, 1)
+  rasters["bubble.0"] = filledRaster(16, 16, 1)
+  rasters["bubble.1"] = filledRaster(16, 16, 2)
+  rasters["bubble.2"] = filledRaster(16, 16, 3)
+  rasters.revealMarker = filledRaster(16, 16, 3)
+  rasters.hitEffect = filledRaster(16, 32, 1)
+  rasters.criticalHitEffect = filledRaster(16, 32, 2)
+  rasters.cloud = filledRaster(32, 24, 1)
+  rasters.hpSegment = filledRaster(8, 8, 2)
+  rasters.star = filledRaster(8, 8, 3)
+  rasters.battleMenu = filledRaster(96, 32, 1)
+  for message = 0, 67 do
+    rasters["message." .. message] = lcdRaster(96, 16, function(x, y)
+      if x >= 88 and y >= 8 then
+        return (x + y) % 4
+      end
+      if y == 0 and x == 0 then
+        return 3
+      end
+      if y == 1 and x == 1 then
+        return message % 4
+      end
+      if y == 1 and x == 2 then
+        return math.floor(message / 4) % 4
+      end
+      if y == 1 and x == 3 then
+        return math.floor(message / 16) % 4
+      end
+      return 1
+    end)
+  end
+  rasters.confirmationPrompt = filledRaster(80, 16, 1, 3)
+  return {
+    schema = PokewalkerCache.SCHEMA,
+    courses = Fixture.courses(),
+    walkerIcons = {
+      {
+        selector = "TOTODILE/f0",
+        frames = {
+          { image = "assets/generated/pokewalker/fixture-icon.g4im", width = 2, height = 2, durationTicks = 3 },
+        },
+      },
+    },
+    lcd = {
+      rasters = rasters,
+      masks = {
+        ballMask = string.rep(string.char(0), 8),
+        nextMask = string.char(0xFF, 0x0F, 0xF0, 0x55, 0xAA, 0x01, 0x80, 0x3C),
+      },
+      font = syntheticGlyphs(),
+    },
+    scores = Fixture.lcdScores(),
+  }
+end
+
+-- One route-motif scene payload in the generated raster encoding:
+-- exact catalog shades for the marked index pattern (x*3+y*7) % 4.
+local MOTIF_SHADES = { 255, 190, 118, 36 }
+
+function Fixture.sceneBytes()
+  local rgba = {}
+  for y = 0, 23 do
+    for x = 0, 31 do
+      local shade = MOTIF_SHADES[(x * 3 + y * 7) % 4 + 1]
+      rgba[#rgba + 1] = string.char(shade, shade, shade, 255)
+    end
+  end
+  return RasterImageFormat.encode(32, 24, table.concat(rgba))
+end
+
+Fixture.MOTIF_SHADES = MOTIF_SHADES
+
+-- The generated-cache view a composed screen reads its walker catalog
+-- and route motifs from: real CacheFs over the in-memory backend,
+-- holding the synthetic manifest, provenance, marker, every course
+-- scene, and the one icon frame.
+function Fixture.walkerCacheFs()
+  local backend = FakeCache.new()
+  local cacheFs = CacheFs.forVersion("heartgold", backend)
+  local manifest = Fixture.lcdCatalog()
+  cacheFs:writeLua(PokewalkerCache.manifestPath(), manifest)
+  cacheFs:writeLua(
+    PokewalkerCache.provenancePath(),
+    { cacheFormat = PokewalkerCache.FORMAT, schema = PokewalkerCache.SCHEMA }
+  )
+  cacheFs:write(PokewalkerCache.markerPath(), PokewalkerCache.marker("synthetic-rom", "synthetic-deps"))
+  local scene = Fixture.sceneBytes()
+  for courseId = 0, 19 do
+    cacheFs:write(manifest.courses[courseId].scene, scene)
+  end
+  cacheFs:write("assets/generated/pokewalker/fixture-icon.g4im", scene)
+  return cacheFs, manifest
+end
+
+-- Activity modules under contract, resolved with a named missing-
+-- behavior failure rather than a bare require error at suite load.
+local function activityModuleOf(path, behavior)
+  local ok, module = pcall(require, path)
+  Assert.isTrue(ok, behavior .. ": " .. tostring(module))
+  return module
+end
+
+function Fixture.lcdModule()
+  return activityModuleOf(
+    "game.hgss.src.pokewalker.PokewalkerLcd",
+    "the walker LCD compositor must compose the native indexed frame"
+  )
+end
+
+function Fixture.scoreModule()
+  return activityModuleOf(
+    "game.hgss.src.pokewalker.PokewalkerScore",
+    "the walker score timeline must model accessory note completion"
+  )
+end
+
+function Fixture.activityModule()
+  return activityModuleOf(
+    "game.hgss.src.pokewalker.PokewalkerActivity",
+    "the walker activity controller must own one paid Dowsing attempt"
+  )
+end
+
+-- A recording score output adapter: plain note/stop functions the
+-- score timeline drives. The tolerant signatures admit either call
+-- shape; failures can be injected by replacing a function.
+function Fixture.scoreOutput()
+  local recording = { notes = {}, stops = 0 }
+  recording.output = {
+    note = function(a, b)
+      local frequency = type(a) == "table" and b or a
+      recording.notes[#recording.notes + 1] = frequency
+    end,
+    stop = function()
+      recording.stops = recording.stops + 1
+    end,
+  }
+  return recording
+end
+
+-- Detached native raster inputs one prepared activity borrows: the
+-- course motif, the offered item strip, the offered catch strip, and
+-- the three carried-slot name strips of each reward kind.
+function Fixture.activityVisuals()
+  local motif = lcdRaster(32, 24, function(x, y)
+    if x == 0 and y == 0 then
+      return 3
+    end
+    return (x * 3 + y * 7) % 4
+  end)
+  local function strip(width, value)
+    return lcdRaster(width, 16, function(x, y)
+      if x == 0 and y == 0 then
+        return 3
+      end
+      if x == width - 1 and y == 15 then
+        return 1
+      end
+      return value
+    end)
+  end
+  return {
+    motif = motif,
+    itemStrip = strip(96, 2),
+    catchStrip = strip(80, 3),
+    slotStrips = { strip(96, 1), strip(96, 2), strip(96, 3) },
+    catchSlotStrips = { strip(80, 1), strip(80, 2), strip(80, 3) },
+  }
+end
+
+-- One detached paid-attempt descriptor in the session outcome shape.
+function Fixture.dowsingDescriptor(overrides)
+  local encounters = {}
+  for index = 1, 3 do
+    encounters[index] = copy(Fixture.courses()[0].encounters[index])
+  end
+  local descriptor = {
+    id = 1,
+    kind = "dowsing",
+    seed = 1,
+    courseId = 0,
+    encounters = encounters,
+    dailySteps = 100,
+    watts = 7,
+  }
+  for key, value in pairs(overrides or {}) do
+    descriptor[key] = value
+  end
+  return descriptor
 end
 
 return Fixture

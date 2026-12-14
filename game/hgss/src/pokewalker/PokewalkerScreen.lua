@@ -23,7 +23,10 @@ local MenuVisual = require("libs.assets.src.MenuVisual")
 local MonCache = require("libs.assets.src.MonCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
+local PokewalkerActivity = require("game.hgss.src.pokewalker.PokewalkerActivity")
 local PokewalkerInterface = require("game.hgss.src.pokewalker.PokewalkerInterface")
+local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
+local PokewalkerScore = require("game.hgss.src.pokewalker.PokewalkerScore")
 local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 
 ---@class PokewalkerWalkerIcon
@@ -48,6 +51,12 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field textRenderer table<string, unknown>? borrowed text painter
 ---@field walkerIcons PokewalkerWalkerIcon[]? catalog walker icon records keyed by selector
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback (standalone route)
+---@field lcd table<string, unknown>? catalog LCD art family (fixed rasters, masks, font)
+---@field scores table<integer, table<string, unknown>>? catalog normalized scores keyed 0..15
+---@field catalog table<string, unknown>? full walker manifest (courses, lcd, scores)
+---@field cacheFs table<string, unknown>? selected generated view for CPU raster decoding
+---@field names { monCatalog: table<string, unknown>?, itemCatalog: table<string, unknown>? }? localized name catalogs
+---@field audioHost { audio: table<string, unknown>, sound: table<string, unknown> }? host audio namespaces for score output
 
 ---@class PokewalkerScreen
 ---@field private _session PokewalkerSession
@@ -105,6 +114,27 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _publishedView table<string, unknown>?
 ---@field private _preparationTick integer tick the current preparation allowance belongs to
 ---@field private _preparationAllowance { remaining: integer } one shared preparation budget per tick
+---@field private _lcd table<string, unknown>? catalog LCD art family
+---@field private _scores table<integer, table<string, unknown>>? catalog scores
+---@field private _catalog table<string, unknown>? full walker manifest when composed with one
+---@field private _cacheFs table<string, unknown>? selected generated view
+---@field private _names table<string, unknown>? localized name catalogs
+---@field private _audioHost table<string, unknown>? host audio namespaces
+---@field private _lcdCatalogRevision integer bumped when LCD art is adopted late
+---@field private _lcdCompositor PokewalkerLcd? strip compositor over the adopted LCD art
+---@field private _activity PokewalkerActivity? the one open paid attempt controller
+---@field private _activityScore PokewalkerScore? score timeline owned by the open attempt
+---@field private _activityOutput table<string, unknown>? synthesized output adapter for the open attempt
+---@field private _activityId integer? open attempt identity
+---@field private _activityItemStrips table<string, unknown>[]? per-row offered item strips for the open attempt
+---@field private _activityCatchStrips table<string, unknown>[]? per-encounter offered catch strips for the open attempt
+---@field private _lcdImage love.Image? reusable presented logical-frame image
+---@field private _lcdImageFrame string? logical frame the presented image carries
+---@field private _pollAcc integer watch ticks accumulated toward the next input poll
+---@field private _refreshAcc integer watch ticks accumulated toward the next LCD refresh
+---@field private _watchNum integer rational watch-tick remainder numerator (per 60 fixed ticks)
+---@field private _edgeQueue { left: boolean?, center: boolean?, right: boolean? }[] queued poll edge sets
+---@field private _edgeBatch table<string, boolean>? edges latched by the current event batch
 local PokewalkerScreen = {}
 PokewalkerScreen.__index = PokewalkerScreen
 
@@ -138,6 +168,13 @@ local ACTION_LABELS = {
   recall = "RETURN",
   confirm_recall = "RECALL",
   recall_last_good = "RECALL (LAST KNOWN)",
+  dowsing = "DOWSING",
+  confirm_dowsing = "START",
+  receive_gifts = "RECEIVE GIFTS",
+  confirm_receive_gifts = "RECEIVE",
+  resume_reward = "RESUME REWARD",
+  decline_reward = "DECLINE",
+  confirm_abandon = "ABANDON",
   records = "RECORDS",
   permission = "PERMISSION",
   pin_shortcut = "ADD SHORTCUT",
@@ -153,6 +190,13 @@ local ACTION_KINDS = {
   "recall",
   "confirm_recall",
   "recall_last_good",
+  "dowsing",
+  "confirm_dowsing",
+  "receive_gifts",
+  "confirm_receive_gifts",
+  "resume_reward",
+  "decline_reward",
+  "confirm_abandon",
   "records",
   "permission",
   "pin_shortcut",
@@ -270,6 +314,27 @@ function PokewalkerScreen.new(opts)
     _publishedView = nil,
     _preparationTick = -1,
     _preparationAllowance = { remaining = 64 },
+    _lcd = opts.lcd,
+    _scores = opts.scores,
+    _catalog = opts.catalog,
+    _cacheFs = opts.cacheFs,
+    _names = opts.names,
+    _audioHost = opts.audioHost,
+    _lcdCatalogRevision = 0,
+    _lcdCompositor = nil,
+    _activity = nil,
+    _activityScore = nil,
+    _activityOutput = nil,
+    _activityId = nil,
+    _activityItemStrips = nil,
+    _activityCatchStrips = nil,
+    _lcdImage = nil,
+    _lcdImageFrame = nil,
+    _pollAcc = 0,
+    _refreshAcc = 0,
+    _watchNum = 0,
+    _edgeQueue = {},
+    _edgeBatch = nil,
   }, PokewalkerScreen)
   if type(opts.walkerIcons) == "table" then
     for _, entry in ipairs(opts.walkerIcons) do
@@ -326,6 +391,14 @@ function PokewalkerScreen:_unlockedCourses(view)
   return unlocked
 end
 
+-- Paid activities need the complete LCD art and score family: a
+-- recovery opening (or a catalog that has not landed yet) offers
+-- neither Dowsing nor receive-only, and never charges a fee.
+---@return boolean
+function PokewalkerScreen:_activityReady()
+  return self._lcd ~= nil and self._scores ~= nil
+end
+
 ---@param view PokewalkerView
 ---@return string[] the semantic actions the current phase offers
 function PokewalkerScreen:_actions(view)
@@ -356,10 +429,33 @@ function PokewalkerScreen:_actions(view)
     return { "confirm_recall", "back" }
   elseif phase == "records" or phase == "result" then
     return { "back" }
+  elseif phase == "confirm_dowsing" then
+    return { "confirm_dowsing", "back" }
+  elseif phase == "dowsing" then
+    return { "back" }
+  elseif phase == "confirm_receive_gifts" then
+    return { "confirm_receive_gifts", "back" }
+  elseif phase == "confirm_abandon" then
+    return { "confirm_abandon", "back" }
   end
   local actions = {}
   if view.active ~= nil then
-    actions[#actions + 1] = "recall"
+    if view.active.pendingReward ~= nil then
+      -- A durable pending result owns the home actions: resume it on
+      -- the LCD when art is ready, or decline it explicitly (the
+      -- decline needs no art and never touches the carry). No paid
+      -- game, receipt, or recall starts over it.
+      if self:_activityReady() then
+        actions[#actions + 1] = "resume_reward"
+      end
+      actions[#actions + 1] = "decline_reward"
+    else
+      if self:_activityReady() and view.active.activity == nil then
+        actions[#actions + 1] = "dowsing"
+        actions[#actions + 1] = "receive_gifts"
+      end
+      actions[#actions + 1] = "recall"
+    end
   else
     actions[#actions + 1] = "depart"
   end
@@ -827,6 +923,603 @@ function PokewalkerScreen:setWalkerIcons(walkerIcons)
   self._fallbackRetryTick = 0
 end
 
+-- Adopts the LCD art and scores when they arrive after this screen
+-- opened (the same late-catalog path as the walker icons): the next
+-- preparation can then start paid activities until now refused.
+---@param lcd table<string, unknown>
+---@param scores table<integer, table<string, unknown>>
+---@param catalog table<string, unknown>?
+function PokewalkerScreen:setLcdCatalog(lcd, scores, catalog)
+  assert(type(lcd) == "table", "adopting LCD art requires the catalog family")
+  assert(type(scores) == "table", "adopting LCD art requires the score catalog")
+  self._lcd = lcd
+  self._scores = scores
+  self._catalog = catalog
+  self._lcdCompositor = nil
+  self._lcdCatalogRevision = self._lcdCatalogRevision + 1
+end
+
+---@return PokewalkerLcd?
+function PokewalkerScreen:_lcdCompositorInstance()
+  if self._lcd == nil then
+    return nil
+  end
+  if self._lcdCompositor == nil then
+    local ok, compositor = pcall(PokewalkerLcd.new, self._lcd)
+    if not ok then
+      return nil
+    end
+    self._lcdCompositor = compositor --[[@as PokewalkerLcd]]
+  end
+  return self._lcdCompositor
+end
+
+---@param key string?
+---@return string localized item name (the semantic key when no catalog resolves it)
+function PokewalkerScreen:_itemName(key)
+  if type(key) ~= "string" then
+    return ""
+  end
+  local names = self._names
+  if names ~= nil and type(names.itemCatalog) == "table" then
+    local ok, name = pcall(function()
+      local definition = names.itemCatalog:item(key)
+      return type(definition) == "table" and type(definition.name) == "string" and definition.name or nil
+    end)
+    if ok and type(name) == "string" and name ~= "" then
+      return name
+    end
+  end
+  return key
+end
+
+---@param record { species: string?, form: integer? }?
+---@return string localized species name (the semantic key when unresolvable)
+function PokewalkerScreen:_speciesName(record)
+  if type(record) ~= "table" or type(record.species) ~= "string" then
+    return ""
+  end
+  local names = self._names
+  if names ~= nil and type(names.monCatalog) == "table" then
+    local ok, name = pcall(function()
+      local definition = names.monCatalog:species(record.species)
+      return type(definition) == "table" and type(definition.name) == "string" and definition.name or nil
+    end)
+    if ok and type(name) == "string" and name ~= "" then
+      return name
+    end
+  end
+  return record.species
+end
+
+-- Detached native rasters for one activity, prepared once before any
+-- fee: the course motif, the offered item/catch name strips (every
+-- course row and encounter, selected by the offer outcome), and the
+-- three carried-slot strips of each kind. A resumed pending result
+-- prepares its strips from the saved record, never a reroll.
+---@param view PokewalkerView
+---@param pending table<string, unknown>?
+---@return table<string, unknown>? visuals
+---@return string? failure
+function PokewalkerScreen:_prepareActivityVisuals(view, pending)
+  local compositor = self:_lcdCompositorInstance()
+  if compositor == nil or view.active == nil then
+    return nil, "walker LCD art is unavailable"
+  end
+  local motif = nil
+  if self._visuals ~= nil and type(self._visuals.lcdMotif) == "function" then
+    local ok, prepared = pcall(function()
+      return self._visuals:lcdMotif(view.active.courseId)
+    end)
+    if ok then
+      motif = prepared
+    end
+  end
+  if motif == nil then
+    motif = PokewalkerVisuals.lcdMotifFrom(self._cacheFs, view.courses, view.active.courseId)
+  end
+  if motif == nil then
+    return nil, "the course motif is unavailable"
+  end
+  local allBorders = PokewalkerLcd.BORDER_TOP
+    + PokewalkerLcd.BORDER_BOTTOM
+    + PokewalkerLcd.BORDER_LEFT
+    + PokewalkerLcd.BORDER_RIGHT
+  local foundBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT
+  local catchBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT
+  local active = view.active
+  assert(active ~= nil, "activity visuals prepare over an active stroll")
+  local function blankStrip(width, borders)
+    return compositor:strip("", width, borders)
+  end
+  local itemStrip, catchStrip
+  local itemStrips, catchStrips = {}, {}
+  if pending ~= nil then
+    if pending.kind == "catch" then
+      catchStrip = compositor:strip(self:_speciesName(pending.catchDescriptor), 80, foundBorders)
+      itemStrip = blankStrip(96, foundBorders)
+    else
+      itemStrip = compositor:strip(self:_itemName(pending.itemKey), 96, foundBorders)
+      catchStrip = blankStrip(80, foundBorders)
+    end
+  else
+    local course = view.courses[active.courseId]
+    if type(course) == "table" and type(course.items) == "table" then
+      for index = 1, 10 do
+        local row = course.items[index]
+        itemStrips[index] = compositor:strip(self:_itemName(type(row) == "table" and row.item or nil), 96, foundBorders)
+      end
+    end
+    local encounters = type(active.encounters) == "table" and active.encounters or nil
+    for index = 1, 3 do
+      catchStrips[index] =
+        compositor:strip(self:_speciesName(encounters ~= nil and encounters[index] or nil), 80, foundBorders)
+    end
+    itemStrip = itemStrips[1] or blankStrip(96, foundBorders)
+    catchStrip = catchStrips[1] or blankStrip(80, foundBorders)
+  end
+  local slotStrips, catchSlotStrips = {}, {}
+  for index = 1, 3 do
+    slotStrips[index] = compositor:strip(self:_itemName(active.items[index]), 96, allBorders)
+    catchSlotStrips[index] = compositor:strip(self:_speciesName(active.catches[index]), 80, catchBorders)
+  end
+  self._activityItemStrips = itemStrips
+  self._activityCatchStrips = catchStrips
+  return {
+    motif = motif,
+    itemStrip = itemStrip,
+    catchStrip = catchStrip,
+    slotStrips = slotStrips,
+    catchSlotStrips = catchSlotStrips,
+  }
+end
+
+---@return PokewalkerScore, table<string, unknown>?
+function PokewalkerScreen:_newActivityScore()
+  local output = nil
+  local host = self._audioHost
+  if host == nil and type(_G.love) == "table" and type(_G.love.audio) == "table" and type(_G.love.sound) == "table" then
+    host = { audio = _G.love.audio, sound = _G.love.sound }
+  end
+  if host ~= nil then
+    output = PokewalkerScore.synthesizeOutput(host)
+  end
+  local score = PokewalkerScore.new({ scores = self._scores, output = output })
+  return score, output
+end
+
+-- Presentation rectangle of the logical LCD: uniformly scaled with
+-- an exact width/height ratio, letterboxed in the content area
+-- above the host edge buttons and the semantic action row.
+---@return { x: number, y: number, width: number, height: number }
+function PokewalkerScreen:_activityRect()
+  local margin = 8
+  local availW = math.max(96, self._width - margin * 2)
+  local availH = math.max(64, self._height - 44 - margin - 32)
+  local scale = math.floor(math.min(availW / 96, availH / 64))
+  local width, height
+  if scale >= 1 then
+    width, height = 96 * scale, 64 * scale
+  else
+    width, height = availW, math.floor(availW * 2 / 3)
+  end
+  return {
+    x = math.floor((self._width - width) / 2),
+    y = margin,
+    width = width,
+    height = height,
+  }
+end
+
+---@return { x: number, y: number, width: number, height: number }[]
+function PokewalkerScreen:_activityButtonRects()
+  local rect = self:_activityRect()
+  local y = rect.y + rect.height + 6
+  local gap = 4
+  local each = math.floor((rect.width - gap * 2) / 3)
+  local rects = {}
+  for index = 1, 3 do
+    rects[index] = { x = rect.x + (index - 1) * (each + gap), y = y, width = each, height = 26 }
+  end
+  rects[3].width = rect.width - (rects[3].x - rect.x)
+  return rects
+end
+
+-- Uploads the logical frame to the one reusable presentation image
+-- when (and only when) the committed frame changed. Runs in update,
+-- never in paint; absent a graphics backend the CPU frame stands.
+---@param frame string
+function PokewalkerScreen:_uploadLcdFrame(frame)
+  if frame == self._lcdImageFrame and self._lcdImage ~= nil then
+    return
+  end
+  -- GPU realization rides adopted presentation resources, exactly
+  -- like the companion visuals: with no pool adopted (a headless
+  -- child, or preparation that has not presented yet) the logical
+  -- frame still publishes and paint falls back to its plate.
+  if self._imagePool == nil then
+    return
+  end
+  local graphics = self._graphics
+  if graphics == nil and type(_G.love) == "table" and type(_G.love.graphics) == "table" then
+    graphics = _G.love.graphics
+  end
+  if graphics == nil or type(graphics.newImage) ~= "function" then
+    return
+  end
+  local shades = { 255, 190, 118, 36 }
+  local rgba = {}
+  for index = 1, #frame do
+    local shade = shades[string.byte(frame, index) + 1]
+    rgba[#rgba + 1] = string.char(shade, shade, shade, 255)
+  end
+  -- Realize through the same backend chain as the companion visuals:
+  -- not every host graphics namespace carries newImageData, but the
+  -- image namespace always can build the CPU frame.
+  local data = nil
+  if type(graphics.newImageData) == "function" then
+    local okData, created = pcall(graphics.newImageData, 96, 64, "rgba8", table.concat(rgba))
+    if okData then
+      data = created
+    end
+  end
+  if
+    data == nil
+    and type(_G.love) == "table"
+    and type(_G.love.image) == "table"
+    and type(_G.love.image.newImageData) == "function"
+  then
+    local okData, created = pcall(_G.love.image.newImageData, 96, 64, "rgba8", table.concat(rgba))
+    if okData then
+      data = created
+    end
+  end
+  if data == nil then
+    return
+  end
+  local okImage, image = pcall(graphics.newImage, data)
+  if not okImage or (type(image) ~= "table" and type(image) ~= "userdata") then
+    return
+  end
+  if self._lcdImage ~= nil and type(self._lcdImage.release) == "function" then
+    pcall(function()
+      self._lcdImage:release()
+    end)
+  end
+  self._lcdImage = image
+  self._lcdImageFrame = frame
+  if type(image.setFilter) == "function" then
+    pcall(function()
+      image:setFilter("nearest", "nearest")
+    end)
+  end
+end
+
+---@param visuals table<string, unknown>
+---@return fun(id: integer, operation: table<string, unknown>): table<string, unknown>
+function PokewalkerScreen:_activityApply(visuals)
+  local function applyActivity(id, operation)
+    local outcome = self._session:applyActivity(id, operation, self._session:view().revision)
+    if outcome.ok == true and operation.kind == "offer_item" and type(operation.index) == "number" then
+      local strips = self._activityItemStrips
+      if strips ~= nil and type(strips[operation.index]) == "table" then
+        visuals.itemStrip = strips[operation.index]
+      end
+    end
+    if outcome.ok == true and operation.kind == "offer_catch" and type(operation.index) == "number" then
+      local strips = self._activityCatchStrips
+      if strips ~= nil and type(strips[operation.index]) == "table" then
+        visuals.catchStrip = strips[operation.index]
+      end
+    end
+    return outcome
+  end
+  return applyActivity
+end
+
+-- Companion and encounter sprite frames prepared (non-gating: a
+-- missing effective page never blocks Dowsing names or the motif)
+-- through the existing effective selection for the next activity.
+---@param view PokewalkerView
+---@return table<string, unknown>?
+function PokewalkerScreen:_prepareActivitySprites(view)
+  if self._visuals == nil or type(self._visuals.lcdFramesFor) ~= "function" or view.active == nil then
+    return nil
+  end
+  local sprites = {}
+  local demand = self:_demand(view)
+  local okCompanion, companion = pcall(function()
+    return self._visuals:lcdFramesFor(demand.appearance)
+  end)
+  if okCompanion and type(companion) == "table" then
+    sprites.companion = companion
+  end
+  local encounters = type(view.active.encounters) == "table" and view.active.encounters or nil
+  if encounters ~= nil then
+    local encounterFrames = {}
+    for index = 1, 3 do
+      local record = encounters[index]
+      if type(record) == "table" and type(record.species) == "string" then
+        local selector = MonCache.iconSelector(record.species, nonnegativeInteger(record.form) or 0, false)
+        local retailEntry = self._retailBySelector[selector]
+        local appearance = { identity = selector, fingerprint = selector, originalAppearance = false }
+        if type(retailEntry) == "table" and retailEntry.override == true then
+          local override, _ = self:_retailSource(selector)
+          appearance.override = override ~= nil and override or retailEntry --[[@as PokewalkerVisualSource?]]
+          local icon = self:_iconSource(selector)
+          appearance.icon = icon
+        else
+          local retail, retailHash = self:_retailSource(selector)
+          local expected = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
+          local icon, iconHash = nil, ""
+          if retail == nil or type(expected) ~= "string" or expected ~= "" then
+            icon, iconHash = self:_iconSource(selector)
+          end
+          appearance.fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash
+          appearance.originalAppearance = retail ~= nil
+            and type(expected) == "string"
+            and expected ~= ""
+            and iconHash == expected
+          appearance.retail = retail ~= nil and retail or nil --[[@as PokewalkerVisualSource?]]
+          appearance.icon = icon
+        end
+        local okFrames, frames = pcall(function()
+          return self._visuals:lcdFramesFor(appearance)
+        end)
+        if okFrames and type(frames) == "table" then
+          encounterFrames[index] = frames
+        end
+      end
+    end
+    if next(encounterFrames) ~= nil then
+      sprites.encounters = encounterFrames
+    end
+  end
+  if next(sprites) ~= nil then
+    return sprites
+  end
+  return nil
+end
+
+---@param view PokewalkerView
+---@param visuals table<string, unknown>
+---@param descriptor table<string, unknown>?
+---@param pending table<string, unknown>?
+---@param activityId integer?
+---@param seed integer?
+function PokewalkerScreen:_openActivity(view, visuals, descriptor, pending, activityId, seed)
+  local score, output = self:_newActivityScore()
+  local active = view.active
+  assert(active ~= nil, "an activity opens over an active stroll")
+  local catalog = self._catalog
+  if catalog == nil then
+    catalog = { lcd = self._lcd, courses = view.courses }
+  end
+  local controller = PokewalkerActivity.new({
+    descriptor = descriptor,
+    pending = pending,
+    activityId = activityId,
+    seed = seed,
+    catalog = catalog,
+    visuals = visuals,
+    score = score,
+    items = active.items,
+    catches = active.catches,
+    apply = self:_activityApply(visuals),
+  })
+  self._activity = controller
+  self._activityScore = score
+  self._activityOutput = output
+  self._activityId = activityId or (descriptor ~= nil and descriptor.id or nil) --[[@as integer?]]
+  self._pollAcc = 0
+  self._refreshAcc = 0
+  self._watchNum = 0
+  self._edgeQueue = {}
+  self._edgeBatch = nil
+  self._phase = "dowsing"
+  self._error = nil
+  self:_uploadLcdFrame(controller:frame())
+  self._activitySprites = self:_prepareActivitySprites(view)
+  self:_publish()
+end
+
+---@param abandon boolean abandon an unfinished attempt before release
+function PokewalkerScreen:_discardActivity(abandon)
+  if self._activity ~= nil and abandon and self._activityId ~= nil then
+    local okView, view = pcall(function()
+      return self:_view()
+    end)
+    if
+      okView
+      and type(view) == "table"
+      and view.active ~= nil
+      and view.active.pendingReward == nil
+      and self._activity:status().completed ~= true
+    then
+      pcall(function()
+        return self._session:applyActivity(self._activityId, { kind = "abandon" }, view.revision)
+      end)
+    end
+  end
+  if self._activity ~= nil then
+    local controller = self._activity
+    assert(controller ~= nil, "discarding an open activity names its controller")
+    self._activity = nil
+    pcall(function()
+      controller:close()
+    end)
+  end
+  self._activityScore = nil
+  self._activityId = nil
+  if self._activityOutput ~= nil and type(self._activityOutput.release) == "function" then
+    pcall(function()
+      self._activityOutput.release()
+    end)
+  end
+  self._activityOutput = nil
+  if self._lcdImage ~= nil and type(self._lcdImage.release) == "function" then
+    pcall(function()
+      self._lcdImage:release()
+    end)
+  end
+  self._lcdImage = nil
+  self._lcdImageFrame = nil
+  self._activityItemStrips = nil
+  self._activityCatchStrips = nil
+  self._edgeQueue = {}
+  self._edgeBatch = nil
+  self._pollAcc = 0
+  self._refreshAcc = 0
+  self._watchNum = 0
+end
+
+-- One fixed tick of logical accessory time: advance the score
+-- timeline by this tick's watch ticks, run due input polls, then due
+-- LCD refreshes (a poll transition renders in the same tick when a
+-- refresh is due). Polls drain one queued edge set per poll; a poll
+-- with no queued edges still consumes its pre-dispatch draw.
+function PokewalkerScreen:_advanceActivity()
+  if self._activity == nil or self._phase ~= "dowsing" then
+    return
+  end
+  local controller = self._activity
+  assert(controller ~= nil, "advancing an open activity names its controller")
+  self._watchNum = self._watchNum + 32768
+  local ticks = math.floor(self._watchNum / 60)
+  self._watchNum = self._watchNum % 60
+  if ticks > 0 then
+    controller:advance(ticks)
+  end
+  self._pollAcc = self._pollAcc + ticks
+  self._refreshAcc = self._refreshAcc + ticks
+  while self._pollAcc >= 2048 and self._activity ~= nil do
+    self._pollAcc = self._pollAcc - 2048
+    local payload = table.remove(self._edgeQueue, 1) or {}
+    local status = controller:step(payload)
+    if status.completed == true then
+      self:_discardActivity(false)
+      self._phase = "home"
+      return
+    end
+  end
+  if self._activity == nil then
+    return
+  end
+  while self._refreshAcc >= 8192 do
+    self._refreshAcc = self._refreshAcc - 8192
+    controller:refresh()
+  end
+  self:_uploadLcdFrame(controller:frame())
+end
+
+function PokewalkerScreen:_beginDowsing()
+  local view = self:_view()
+  if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+    self._error = "Dowsing is unavailable right now"
+    return
+  end
+  self:_prepareVisuals(nil)
+  local visuals, failure = self:_prepareActivityVisuals(view, nil)
+  if visuals == nil then
+    self._error = "Dowsing art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
+    self._phase = "home"
+    return
+  end
+  local outcome = self._session:beginActivity("dowsing", view.revision)
+  if outcome.ok ~= true then
+    self._error = outcome.reason or "Dowsing refused"
+    self._phase = "home"
+    return
+  end
+  local descriptor = outcome.result
+  assert(type(descriptor) == "table", "a begun Dowsing attempt returns its descriptor")
+  self:_openActivity(type(outcome.view) == "table" and outcome.view or view, visuals, descriptor, nil, nil, nil)
+end
+
+function PokewalkerScreen:_resumePendingReward()
+  local view = self:_view()
+  local activeRec = view.active
+  if activeRec == nil or activeRec.pendingReward == nil then
+    self._error = "No pending reward to resume"
+    return
+  end
+  self:_prepareVisuals(nil)
+  local pending = activeRec.pendingReward
+  assert(pending ~= nil, "resuming a pending reward names the saved result")
+  local visuals, failure = self:_prepareActivityVisuals(view, pending)
+  if visuals == nil then
+    self._error = "Reward art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
+    return
+  end
+  local attempt = type(activeRec.activity) == "table" and activeRec.activity or nil
+  local activityId = pending.activityId or (attempt ~= nil and attempt.id or nil)
+  local seed = attempt ~= nil and attempt.seed or nil
+  if activityId == nil or seed == nil then
+    self._error = "The pending reward is unavailable"
+    return
+  end
+  -- The controller also names the stroll's course, which the saved
+  -- pending record itself does not carry; the catch descriptor it
+  -- reads is never mutated, so the copy stays shallow.
+  local pendingResume = { courseId = activeRec.courseId }
+  for key, value in pairs(pending) do
+    pendingResume[key] = value
+  end
+  self:_openActivity(view, visuals, nil, pendingResume, activityId, seed)
+end
+
+function PokewalkerScreen:_declinePendingReward()
+  local view = self:_view()
+  local activeRec = view.active
+  if activeRec == nil or activeRec.pendingReward == nil then
+    self._error = "No pending reward to decline"
+    return
+  end
+  local attempt = type(activeRec.activity) == "table" and activeRec.activity or nil
+  local activityId = activeRec.pendingReward.activityId or (attempt ~= nil and attempt.id or nil)
+  if activityId == nil then
+    self._error = "The pending reward is unavailable"
+    return
+  end
+  local outcome =
+    self._session:applyActivity(activityId, { kind = "resolve_reward", choice = "decline" }, view.revision)
+  if outcome.ok == true then
+    self._error = nil
+    self._message = "Reward declined."
+  else
+    self._error = outcome.reason or "Declining the reward failed"
+  end
+end
+
+function PokewalkerScreen:_confirmAbandonActivity()
+  if self._activity == nil then
+    self._phase = "home"
+    return
+  end
+  local view = self:_view()
+  if view.active ~= nil and view.active.pendingReward ~= nil then
+    -- Leaving with a result pending stores the decision; it never
+    -- declines the incoming reward by itself.
+    self:_discardActivity(false)
+    self._phase = "home"
+    self._error = nil
+    return
+  end
+  if self._activityId == nil then
+    self:_discardActivity(false)
+    self._phase = "home"
+    return
+  end
+  local outcome = self._session:applyActivity(self._activityId, { kind = "abandon" }, view.revision)
+  if outcome.ok == true then
+    self:_discardActivity(false)
+    self._phase = "home"
+    self._error = nil
+  else
+    self._error = outcome.reason or "Abandoning the attempt failed"
+  end
+end
+
 ---@param resources table<string, unknown>? preparation resources (live field pool)
 ---@return boolean ready
 ---@return string? failure
@@ -885,6 +1578,7 @@ function PokewalkerScreen:_prepareVisuals(resources)
       imagePool = self._imagePool,
       graphics = self._graphics --[[@as PokewalkerGraphics?]],
       catalog = { courses = view.courses },
+      cacheFs = self._cacheFs,
     })
   else
     self._visuals:setCatalog({ courses = view.courses })
@@ -950,6 +1644,19 @@ function PokewalkerScreen:_closeFromHome()
 end
 
 function PokewalkerScreen:_back()
+  -- Host cancel during a paid attempt never reaches the controller:
+  -- it asks first, and backing out of that question returns to the
+  -- live attempt untouched.
+  if self._phase == "confirm_abandon" then
+    self._phase = "dowsing"
+    self._error = nil
+    return
+  end
+  if self._phase == "dowsing" then
+    self._phase = "confirm_abandon"
+    self._error = nil
+    return
+  end
   self:_cancelSourceCommit()
   self._pendingCommit = nil
   self._recallRecoveryOffered = false
@@ -1126,6 +1833,20 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
     end
     return
   end
+  if kind == "receive_gifts" then
+    -- Receive-only shares the fresh-boundary contract with recall
+    -- but never its last-known recovery: the observation is always
+    -- the proved fresh sample, and a refusal keeps everything.
+    local outcome = self._session:receiveGifts(view.revision, { observation = observation })
+    if outcome.ok then
+      self._phase = "home"
+      self._error = nil
+      self._message = "Gifts received."
+    else
+      self._error = outcome.reason or "Receiving gifts failed"
+    end
+    return
+  end
   local outcome =
     self._session:recall(view.revision, { allowLastGood = allowLastGood == true, observation = observation })
   if outcome.ok then
@@ -1200,7 +1921,7 @@ end
 ---@param status unknown diagnosed source status
 function PokewalkerScreen:_settleFailedCommit(kind, status)
   local detail = type(status) == "string" and status ~= "ready" and status or "no fresh sample"
-  if kind == "depart" then
+  if kind == "depart" or kind == "receive_gifts" then
     self._error = "Steps are unavailable: " .. detail
     self._message = nil
     return
@@ -1390,6 +2111,37 @@ function PokewalkerScreen:_dispatch(actionId, action)
   elseif actionId == "confirm_recall" then
     self:_beginCommit("recall")
     return
+  elseif actionId == "dowsing" then
+    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+      self._error = "Dowsing is unavailable right now"
+      return
+    end
+    self._phase = "confirm_dowsing"
+    self._error = nil
+    return
+  elseif actionId == "confirm_dowsing" then
+    self:_beginDowsing()
+    return
+  elseif actionId == "receive_gifts" then
+    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+      self._error = "Receiving gifts is unavailable right now"
+      return
+    end
+    self._phase = "confirm_receive_gifts"
+    self._error = nil
+    return
+  elseif actionId == "confirm_receive_gifts" then
+    self:_beginCommit("receive_gifts")
+    return
+  elseif actionId == "resume_reward" then
+    self:_resumePendingReward()
+    return
+  elseif actionId == "decline_reward" then
+    self:_declinePendingReward()
+    return
+  elseif actionId == "confirm_abandon" then
+    self:_confirmAbandonActivity()
+    return
   elseif actionId == "recall_last_good" then
     -- The labeled choice is on offer only when this confirmation was
     -- latched last-known at entry or a fresh failure explicitly
@@ -1553,6 +2305,48 @@ function PokewalkerScreen:_applyEvent(event)
     return
   end
   local kind = event.type
+  -- During a paid attempt the semantic edges are the accessory
+  -- buttons: navigate left/right and confirm latch into this batch's
+  -- poll payload (flushed by applyEvents), pointer presses on the
+  -- host affordances latch the same edges, and cancel stays the
+  -- host abandon question. One batch never replays one edge across
+  -- polls: each batch queues exactly one payload.
+  if self._phase == "dowsing" and self._activity ~= nil then
+    if kind == "navigate" and type(event.direction) == "string" then
+      if event.direction == "left" or event.direction == "right" then
+        if self._edgeBatch == nil then
+          self._edgeBatch = {}
+        end
+        self._edgeBatch[event.direction] = true
+      end
+      return
+    elseif kind == "confirm" then
+      if self._edgeBatch == nil then
+        self._edgeBatch = {}
+      end
+      self._edgeBatch.center = true
+      return
+    elseif kind == "pointer_down" and type(event.x) == "number" and type(event.y) == "number" then
+      local rects = self:_activityButtonRects()
+      local names = { "left", "center", "right" }
+      for index, rect in ipairs(rects) do
+        if
+          event.x >= rect.x
+          and event.x < rect.x + rect.width
+          and event.y >= rect.y
+          and event.y < rect.y + rect.height
+        then
+          if self._edgeBatch == nil then
+            self._edgeBatch = {}
+          end
+          self._edgeBatch[names[index]] = true
+          return
+        end
+      end
+      -- A press elsewhere falls through to the published host
+      -- controls (the abandon/back affordance).
+    end
+  end
   if kind == "action" and type(event.action) == "string" then
     self:activateAction(event.action, event)
   elseif kind == "navigate" and type(event.direction) == "string" then
@@ -1619,6 +2413,10 @@ function PokewalkerScreen:applyEvents(events)
       return
     end
   end
+  if self._phase == "dowsing" and self._activity ~= nil and self._edgeBatch ~= nil then
+    self._edgeQueue[#self._edgeQueue + 1] = self._edgeBatch
+    self._edgeBatch = nil
+  end
   self:_publish()
 end
 
@@ -1633,6 +2431,11 @@ function PokewalkerScreen:updateFixed(events)
   self._animTick = self._animTick + 1
   self._interaction:advanceFeedback(self._tick)
   self:applyEvents(events)
+  if self._closed or self._disposed then
+    return
+  end
+  self:_advanceActivity()
+  self:_publish()
 end
 
 ---@param width number
@@ -1707,8 +2510,25 @@ function PokewalkerScreen:_domainStatus(view)
     courses[courseId] = course
   end
   local feedback = self._interaction:sampleFeedback(self._tick)
+  local activity = nil
+  if self._activity ~= nil then
+    local controllerStatus = self._activity:status()
+    activity = {
+      phase = controllerStatus.phase,
+      selectedPatch = controllerStatus.selectedPatch,
+      attemptsLeft = controllerStatus.attemptsLeft,
+      emptyPatch = controllerStatus.emptyPatch,
+      slot = controllerStatus.slot,
+      pendingKind = controllerStatus.pendingKind,
+      error = controllerStatus.error,
+      completed = controllerStatus.completed,
+      frame = self._activity:frame(),
+      rect = self:_activityRect(),
+    }
+  end
   return {
     mode = view.mode,
+    activity = activity,
     sessionMode = view.mode,
     sourceStatus = view.sourceStatus,
     status = view.sourceStatus,
@@ -2107,6 +2927,53 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     for index, line in ipairs(lines) do
       add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
     end
+  elseif phase == "confirm_dowsing" then
+    sceneAndSprite(12, 12, math.floor(width * 0.42), math.floor(contentBottom * 0.5))
+    local lines = {
+      "DOWSING MACHINE",
+      "Cost: 3 Watts",
+      "Confirm to search the current course.",
+    }
+    for index, line in ipairs(lines) do
+      add(textNode("scene", line, math.floor(width * 0.48) + 8, 16 + (index - 1) * 20, width * 0.48, 18))
+    end
+  elseif phase == "confirm_receive_gifts" then
+    local lines = {
+      "RECEIVE GIFTS?",
+      "Items, catches and Watts transfer to your bag.",
+      "Your companion stays away.",
+    }
+    for index, line in ipairs(lines) do
+      add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
+    end
+  elseif phase == "dowsing" or phase == "confirm_abandon" then
+    local rect = self:_activityRect()
+    add(MenuSurface.custom({
+      layer = "scene",
+      name = "walkerLcd",
+      rect = rect,
+      value = { rect = rect },
+    }))
+    local labels = { "LEFT", "OK", "RIGHT" }
+    for index, buttonRect in ipairs(self:_activityButtonRects()) do
+      add(fillNode("slots", buttonRect, color(0.75, 0.78, 0.72, 1)))
+      add(textNode("slots", labels[index], buttonRect.x + 4, buttonRect.y + 5, buttonRect.width - 8, 16))
+    end
+    if phase == "confirm_abandon" then
+      add(textNode("scene", "ABANDON THIS ATTEMPT?", 12, rect.y + rect.height + 38, width - 24, 18))
+      add(textNode("scene", "The entry fee is not refunded.", 12, rect.y + rect.height + 58, width - 24, 18))
+    elseif self._activity ~= nil and self._activity:status().error ~= nil then
+      add(
+        textNode(
+          "scene",
+          "Could not save: " .. tostring(self._activity:status().error),
+          12,
+          rect.y + rect.height + 38,
+          width - 24,
+          18
+        )
+      )
+    end
   else
     -- Home: scene and sampled companion sprite over the stroll facts.
     sceneAndSprite(12, 12, math.floor(width * 0.42), math.floor(contentBottom * 0.55))
@@ -2118,12 +2985,37 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       add(textNode("scene", species, tx, 16, width - tx - 12, 18))
       add(textNode("scene", "STEPS " .. tostring(active.steps or 0), tx, 38, width - tx - 12, 18))
       add(textNode("scene", "WATTS " .. tostring(active.watts or 0), tx, 60, width - tx - 12, 18))
+      add(textNode("scene", "TODAY " .. tostring(active.dailySteps or 0), tx, 82, width - tx - 12, 18))
+      local showCarry = contentBottom > 178
+      if showCarry and type(active.items) == "table" and #active.items > 0 then
+        local names = {}
+        for index, key in ipairs(active.items) do
+          names[index] = self:_itemName(type(key) == "string" and key or nil)
+        end
+        add(textNode("scene", "ITEMS: " .. table.concat(names, ", "), tx, 104, width - tx - 12, 18))
+      end
+      if showCarry and type(active.catches) == "table" and #active.catches > 0 then
+        local names = {}
+        for index, record in ipairs(active.catches) do
+          names[index] = self:_speciesName(type(record) == "table" and record or nil)
+        end
+        add(textNode("scene", "CATCHES: " .. table.concat(names, ", "), tx, 126, width - tx - 12, 18))
+      end
     else
       add(textNode("scene", "NO COMPANION AWAY", tx, 16, width - tx - 12, 18))
     end
-    add(textNode("scene", tostring(view.sourceStatus or ""), tx, 84, width - tx - 12, 18))
+    add(
+      textNode(
+        "scene",
+        tostring(view.sourceStatus or ""),
+        tx,
+        type(active) == "table" and contentBottom > 178 and 148 or 104,
+        width - tx - 12,
+        18
+      )
+    )
     if view.mode == "live" then
-      add(textNode("scene", "SAVED WITH YOUR GAME", tx, 106, width - tx - 12, 18))
+      add(textNode("scene", "SAVED WITH YOUR GAME", tx, type(active) == "table" and 126 or 106, width - tx - 12, 18))
     end
     if status.simulated == true then
       add(textNode("scene", "DEV pedometer - Insert = 1 step", 12, contentBottom - 18, width - 24, 16))
@@ -2189,7 +3081,7 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   return MenuSurface.build(LAYERS, MenuSurface.group({ children = children }), {
     commands = stageCommands,
     textRoles = { ui = true },
-    customOps = { walkerScene = true, walkerSprite = true, slotIcon = true },
+    customOps = { walkerScene = true, walkerSprite = true, slotIcon = true, walkerLcd = true },
   })
 end
 
@@ -2236,6 +3128,21 @@ function PokewalkerScreen:_planKey(view)
   end
   local feedback = self._interaction:sampleFeedback(self._tick)
   local feedbackKey = feedback ~= nil and feedback.active == true and tostring(feedback.phase) or "none"
+  local activityKey = "none"
+  if self._activity ~= nil then
+    local controllerStatus = self._activity:status()
+    activityKey = table.concat({
+      tostring(controllerStatus.phase),
+      tostring(controllerStatus.selectedPatch),
+      tostring(controllerStatus.attemptsLeft),
+      tostring(controllerStatus.emptyPatch),
+      tostring(controllerStatus.slot),
+      tostring(controllerStatus.pendingKind),
+      tostring(controllerStatus.error),
+      tostring(controllerStatus.completed),
+      contentHash(self._activity:frame()),
+    }, "|")
+  end
   return table.concat({
     tostring(view.revision),
     tostring(view.boxRevision),
@@ -2271,6 +3178,15 @@ function PokewalkerScreen:_planKey(view)
     tostring(self._width),
     tostring(self._height),
     tostring(self._recallResult ~= nil),
+    tostring(active ~= nil and active.watts or -1),
+    tostring(active ~= nil and active.dailySteps or -1),
+    tostring(active ~= nil and type(active.items) == "table" and #active.items or -1),
+    tostring(active ~= nil and type(active.catches) == "table" and #active.catches or -1),
+    tostring(active ~= nil and active.pendingReward ~= nil),
+    tostring(active ~= nil and active.activity ~= nil),
+    tostring(self:_activityReady()),
+    tostring(self._lcdCatalogRevision),
+    activityKey,
   }, "|")
 end
 
@@ -2469,6 +3385,16 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
       if not drawn then
         paintPlate(rect)
       end
+    elseif op.name == "walkerLcd" then
+      local image = self._lcdImage
+      if image ~= nil and type(graphics.draw) == "function" then
+        if type(graphics.setColor) == "function" then
+          graphics.setColor(1, 1, 1, 1)
+        end
+        graphics.draw(image, rect.x, rect.y, 0, rect.width / 96, rect.height / 64)
+      else
+        paintPlate(rect)
+      end
     elseif op.name == "slotIcon" then
       -- Palette-exact lease draw through the provider's prepared handle
       -- and quad (both realized in preparation); an unprepared page
@@ -2643,6 +3569,7 @@ function PokewalkerScreen:dispose()
   self._disposed = true
   self:_cancelSourceCommit()
   self._pendingCommit = nil
+  self:_discardActivity(true)
   self._interaction:publish(nil)
   if self._sessionPresentation ~= nil then
     self._sessionPresentation:dispose()

@@ -421,10 +421,7 @@ function T.backing_out_of_a_held_confirmation_cancels_the_source_boundary()
   Assert.equal(screen:status().phase, "confirm_depart", "setup holds at the confirmation")
   local cancellations = source.boundaryCancellations
   act(screen, "back")
-  Assert.isTrue(
-    source.boundaryCancellations > cancellations,
-    "backing out cancels the scheduled source cutoff"
-  )
+  Assert.isTrue(source.boundaryCancellations > cancellations, "backing out cancels the scheduled source cutoff")
   Assert.equal(screen:status().phase, "course", "back returns to course selection without mutation")
   Assert.isNil(session:view().active, "no stroll settled through the cancelled confirmation")
   screen:dispose()
@@ -718,10 +715,7 @@ function T.source_dying_after_the_ready_prompt_never_converts_a_fresh_recall()
     screen:applyEvents({ { type = "confirm" } })
     Assert.notNil(session:view().active, "the dying source leaves the stroll active")
     Assert.notNil(world:reload().pokewalker.active, "no recall transaction is written by the converted confirmation")
-    Assert.isTrue(
-      screen:status().recallRecoveryOffered == true,
-      "the failure offers the explicit recovery choice"
-    )
+    Assert.isTrue(screen:status().recallRecoveryOffered == true, "the failure offers the explicit recovery choice")
     act(screen, "back")
     Assert.equal(screen:status().phase, "home", "back cancels the failed confirmation")
     Assert.notNil(session:view().active, "cancellation leaves the stroll active for a later retry")
@@ -955,7 +949,11 @@ function T.late_walker_catalog_adopts_override_and_next_fallback()
   })
   screen:updateFixed({})
   local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  Assert.equal(visual ~= nil and visual.sourceKind or nil, "converted", "the opening without a catalog converts the icon")
+  Assert.equal(
+    visual ~= nil and visual.sourceKind or nil,
+    "converted",
+    "the opening without a catalog converts the icon"
+  )
 
   screen:setWalkerIcons({
     {
@@ -972,7 +970,9 @@ function T.late_walker_catalog_adopts_override_and_next_fallback()
     {
       selector = selector,
       override = true,
-      frames = { { image = "assets/generated/pokewalker/late-override.g4im", width = 2, height = 2, durationTicks = 3 } },
+      frames = {
+        { image = "assets/generated/pokewalker/late-override.g4im", width = 2, height = 2, durationTicks = 3 },
+      },
     },
   })
   screen:updateFixed({})
@@ -1024,7 +1024,11 @@ function T.unusable_override_falls_through_to_the_converted_icon()
   })
   malformed:updateFixed({})
   local visual = malformed._visuals ~= nil and malformed._visuals:visual() or nil
-  Assert.equal(visual ~= nil and visual.sourceKind or nil, "converted", "a malformed override converts the effective icon")
+  Assert.equal(
+    visual ~= nil and visual.sourceKind or nil,
+    "converted",
+    "a malformed override converts the effective icon"
+  )
   Assert.notNil(session:view().active, "the malformed override never strands the companion")
   malformed:dispose()
 
@@ -1050,16 +1054,379 @@ function T.unusable_override_falls_through_to_the_converted_icon()
       {
         selector = selector,
         override = true,
-        frames = { { image = "assets/generated/pokewalker/missing-override.g4im", width = 2, height = 2, durationTicks = 3 } },
+        frames = {
+          { image = "assets/generated/pokewalker/missing-override.g4im", width = 2, height = 2, durationTicks = 3 },
+        },
       },
     },
   })
   missing:updateFixed({})
   visual = missing._visuals ~= nil and missing._visuals:visual() or nil
-  Assert.equal(visual ~= nil and visual.sourceKind or nil, "converted", "a missing override image converts the effective icon")
+  Assert.equal(
+    visual ~= nil and visual.sourceKind or nil,
+    "converted",
+    "a missing override image converts the effective icon"
+  )
   Assert.notNil(missingSession:view().active, "the missing override never strands the companion")
   missing:dispose()
   missingSession:close()
+end
+
+-- Native activity routes over the synthetic walker catalog: paid
+-- entry waits for its own confirmation, the logical frame publishes
+-- through the screen status, receive-only shares the fresh-sample
+-- boundary with no last-known choice, and a pending result owns the
+-- home actions until it is resumed, replaced, or declined. The
+-- session and store are production code over the synthetic fixture.
+
+local function openCatalogScreen(world, session, source)
+  local cacheFs = Fixture.walkerCacheFs()
+  local screen = PokewalkerComposition.open({
+    session = session,
+    stepSource = source,
+    cacheFs = cacheFs,
+    imagePool = SharedImagePoolFake.new(),
+    graphics = {
+      newImageData = function(_, _, _, pixels)
+        return { pixels = pixels }
+      end,
+      newImage = function(data)
+        return data
+      end,
+    },
+    origin = "title",
+    width = 640,
+    height = 480,
+  })
+  screen:updateFixed({})
+  return screen
+end
+
+local function offeredActions(screen)
+  local offered = {}
+  for _, id in ipairs(screen:status().actions or {}) do
+    offered[id] = true
+  end
+  return offered
+end
+
+local function tickUntil(screen, label, predicate, ticks)
+  for _ = 1, ticks or 600 do
+    screen:updateFixed({})
+    local status = screen:status()
+    if predicate(status) then
+      return status
+    end
+  end
+  Assert.isTrue(false, "timed out waiting for " .. label)
+  return screen:status()
+end
+
+local function earnSteps(world, session, steps)
+  world.source.total = world.source.total + steps
+  world.source.daySteps = world.source.daySteps + steps
+  Assert.isTrue(session:refresh().ok, "setup credits steps")
+end
+
+local function activityPixel(screen, x, y)
+  local frame = screen:status().activity.frame
+  return string.byte(frame, y * 96 + x + 1)
+end
+
+function T.dowsing_entry_waits_for_confirmation_and_publishes_the_lcd_frame()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local screen = openCatalogScreen(world, session, world.source)
+
+  local offered = offeredActions(screen)
+  Assert.isTrue(offered.dowsing, "the away home offers Dowsing")
+  Assert.isTrue(offered.receive_gifts, "the away home offers receive-only")
+  Assert.isTrue(offered.recall, "the away home keeps recall")
+  Assert.isFalse(offered.radar, "Radar stays unavailable until its own delivery")
+
+  act(screen, "dowsing")
+  Assert.equal(screen:status().phase, "confirm_dowsing", "Dowsing asks before it charges")
+  Assert.equal(session:view().active.watts, 5, "no fee lands before confirmation")
+  act(screen, "confirm_dowsing")
+  local status = tickUntil(screen, "the Dowsing attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  Assert.equal(session:view().active.watts, 2, "confirmation debits the three-Watt fee exactly once")
+  Assert.notNil(status.activity, "the open attempt publishes its activity state")
+  Assert.equal(status.activity.phase, "select", "the attempt opens in patch selection")
+  Assert.equal(#status.activity.frame, 6144, "the published frame is one logical LCD frame")
+  Assert.equal(activityPixel(screen, 4, 40), 1, "the cursor opens on its first blink variant")
+
+  local firstFrame = status.activity.frame
+  status = tickUntil(screen, "the first logical refresh", function(s)
+    return s.phase == "dowsing" and s.activity.frame ~= firstFrame
+  end, 120)
+  Assert.equal(activityPixel(screen, 4, 40), 2, "one logical refresh advances the blink variant")
+  local secondFrame = status.activity.frame
+  tickUntil(screen, "the second logical refresh", function(s)
+    return s.phase == "dowsing" and s.activity.frame ~= secondFrame
+  end, 120)
+  Assert.equal(activityPixel(screen, 4, 40), 1, "the blink variant cycles on the logical cadence")
+
+  -- Exiting mid-attempt keeps the fee and settles as abandoned on the
+  -- next owning refresh, exactly like a process exit.
+  screen:dispose()
+  session:close()
+  local reopenedSession = world:openOffline()
+  reopenedSession:refresh()
+  Assert.isNil(reopenedSession:view().active.activity, "the unfinished attempt is settled as abandoned")
+  Assert.equal(reopenedSession:view().active.watts, 2, "the spent fee is never refunded")
+  reopenedSession:close()
+end
+
+function T.dowsing_refusals_charge_nothing()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 40)
+  Assert.equal(session:view().active.watts, 2, "setup banks two Watts, short of the fee")
+  local screen = openCatalogScreen(world, session, world.source)
+  Assert.isTrue(offeredActions(screen).dowsing, "the away home offers Dowsing before it can refuse entry")
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  -- The shortage surfaces either as the diagnosed host refusal at
+  -- home or as the original not-enough-Watts LCD message; neither
+  -- path may charge a fee or start an attempt.
+  local function messageId(frame)
+    return string.byte(frame, 49 * 96 + 2) + string.byte(frame, 49 * 96 + 3) * 4 + string.byte(frame, 49 * 96 + 4) * 16
+  end
+  tickUntil(screen, "the short-balance refusal to surface", function(s)
+    return (s.phase == "home" and type(s.error) == "string" and #s.error > 0)
+      or (s.activity ~= nil and s.activity.frame ~= nil and messageId(s.activity.frame) == 20)
+  end, 300)
+  Assert.equal(session:view().active.watts, 2, "a refused entry debits nothing")
+  Assert.isNil(session:view().active.pendingReward, "a refused entry offers nothing")
+  if screen:status().activity ~= nil then
+    Assert.isNil(session:view().active.activity, "the shortage message starts no paid attempt")
+    screen:applyEvents({ { type = "confirm" } })
+    tickUntil(screen, "the shortage message to dismiss home", function(s)
+      return s.phase == "home" and s.activity == nil
+    end, 300)
+  else
+    Assert.isNil(session:view().active.activity, "a refused entry starts no attempt")
+  end
+  screen:dispose()
+
+  local plain = openScreen(world, session, world.source)
+  plain:updateFixed({})
+  Assert.isFalse(offeredActions(plain).dowsing, "without the walker catalog Dowsing is not offered")
+  Assert.isFalse(offeredActions(plain).receive_gifts, "without the walker catalog receive-only is not offered")
+  Assert.equal(session:view().active.watts, 2, "the catalog-less home charges nothing")
+  plain:dispose()
+  session:close()
+end
+
+function T.receive_gifts_waits_for_a_fresh_sample_and_keeps_the_stroll()
+  local world = Fixture.newWorld({ total = 100 })
+  local source = pendingSource(100)
+  world.source = source
+  local session = world:openOffline({ stepSource = source })
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 160)
+  Assert.equal(session:view().active.watts, 8, "setup banks eight Watts")
+  local screen = openCatalogScreen(world, session, source)
+
+  act(screen, "receive_gifts")
+  Assert.equal(screen:status().phase, "confirm_receive_gifts", "receive-only asks before it settles")
+  for id in pairs(offeredActions(screen)) do
+    Assert.isTrue(id:find("last", 1, true) == nil, "receive-only never offers a last-known choice")
+  end
+  act(screen, "confirm_receive_gifts")
+  screen:updateFixed({})
+  Assert.equal(screen:status().phase, "confirm_receive_gifts", "the receipt holds while its sample is outstanding")
+  Assert.equal(session:view().active.watts, 8, "nothing settles against the stale sample")
+
+  arrive(source, 300)
+  local status = tickUntil(screen, "the settled receipt", function(s)
+    return s.phase == "home"
+  end, 300)
+  Assert.isNil(status.error, "the settled receipt clears the boundary error")
+  local active = session:view().active
+  Assert.notNil(active, "receive-only keeps the companion away")
+  Assert.equal(active.watts, 0, "the net balance leaves the stroll")
+  Assert.equal(active.steps, 200, "the fresh sample credits before the transfer")
+  Assert.equal(world:reload().pokewalker.lifetimeWatts, 10, "the received net balance lands exactly once")
+  Assert.isTrue(offeredActions(screen).recall, "recall remains offered after a receipt")
+  screen:dispose()
+  session:close()
+end
+
+local function departForActivity(world)
+  local session = world:openOffline()
+  local result = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(result.ok, "setup departs: " .. tostring(result.reason))
+  return session
+end
+
+local function stagePendingItem(world, session, index)
+  local descriptor = Fixture.activityDescriptor(Fixture.beginActivity(session, "dowsing", session:view().revision))
+  Assert.isTrue(
+    Fixture.applyActivity(session, descriptor.id, { kind = "offer_item", index = index }, session:view().revision).ok,
+    "setup persists the pending item"
+  )
+  return descriptor
+end
+
+function T.pending_reward_owns_home_and_overflows_through_the_screen()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  local descriptor = stagePendingItem(world, session, 1)
+  local offeredKey = world.courses[0].items[1].item
+  Assert.notNil(descriptor, "setup holds the paid attempt")
+
+  local screen = openCatalogScreen(world, session, world.source)
+  local offered = offeredActions(screen)
+  Assert.isTrue(offered.resume_reward, "the pending result offers its resume action")
+  Assert.isFalse(offered.dowsing, "no new paid game starts over a pending result")
+  Assert.isFalse(offered.receive_gifts, "no receipt starts over a pending result")
+  Assert.isFalse(offered.recall, "no recall starts over a pending result")
+
+  act(screen, "resume_reward")
+  local status = tickUntil(screen, "the resumed overflow", function(s)
+    return s.activity ~= nil and s.activity.phase == "overflow"
+  end)
+  Assert.equal(status.activity.slot, 1, "the resumed picker starts in the middle")
+  screen:applyEvents({ { type = "navigate", direction = "left" } })
+  status = tickUntil(screen, "the picker to reach the first slot", function(s)
+    return s.activity ~= nil and s.activity.slot == 0
+  end, 300)
+  Assert.equal(status.activity.slot, 0, "the left edge moves to the first slot")
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  status = tickUntil(screen, "the picker to reach the last slot", function(s)
+    return s.activity ~= nil and s.activity.slot == 2
+  end, 300)
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  for _ = 1, 60 do
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().activity.slot, 2, "right at the last slot never wraps")
+  screen:applyEvents({ { type = "confirm" } })
+  tickUntil(screen, "the replacement to settle home", function(s)
+    return s.phase == "home" and s.activity == nil
+  end, 300)
+  Assert.deepEqual(
+    session:view().active.items,
+    { "POTION", "ETHER", offeredKey },
+    "confirming replaces the last carried slot with the saved item"
+  )
+  Assert.isNil(session:view().active.pendingReward, "the replacement clears the pending result")
+  screen:dispose()
+  session:close()
+end
+
+function T.pending_reward_declines_from_the_picker_and_without_catalog()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 2)
+
+  local screen = openCatalogScreen(world, session, world.source)
+  Assert.isTrue(
+    offeredActions(screen).resume_reward,
+    "the pending result offers resume before the catalog-less decline"
+  )
+  act(screen, "resume_reward")
+  tickUntil(screen, "the resumed overflow", function(s)
+    return s.activity ~= nil and s.activity.phase == "overflow"
+  end)
+  screen:applyEvents({ { type = "navigate", direction = "left" } })
+  tickUntil(screen, "the picker to reach the first slot", function(s)
+    return s.activity ~= nil and s.activity.slot == 0
+  end, 300)
+  screen:applyEvents({ { type = "navigate", direction = "left" } })
+  tickUntil(screen, "the decline to settle home", function(s)
+    return s.phase == "home" and s.activity == nil
+  end, 300)
+  Assert.deepEqual(
+    session:view().active.items,
+    { "POTION", "ETHER", "SITRUS_BERRY" },
+    "declining from the first slot keeps the whole carry"
+  )
+  Assert.isNil(session:view().active.pendingReward, "declining clears only the incoming item")
+  screen:dispose()
+
+  stagePendingItem(world, session, 3)
+  local plain = openScreen(world, session, world.source)
+  plain:updateFixed({})
+  local offered = offeredActions(plain)
+  Assert.isTrue(offered.decline_reward, "without catalog art the pending result can still be declined")
+  Assert.isFalse(offered.resume_reward, "without catalog art there is no LCD resume")
+  act(plain, "decline_reward")
+  tickUntil(plain, "the catalog-less decline", function(s)
+    return s.phase == "home"
+  end, 120)
+  Assert.isNil(session:view().active.pendingReward, "the explicit decline clears the incoming item")
+  Assert.deepEqual(
+    session:view().active.items,
+    { "POTION", "ETHER", "SITRUS_BERRY" },
+    "the decline never touches the carry"
+  )
+  Assert.isTrue(offeredActions(plain).recall, "recall returns once the pending result is resolved")
+  plain:dispose()
+  session:close()
+end
+
+function T.cancelling_dowsing_asks_before_abandoning()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 100)
+  local screen = openCatalogScreen(world, session, world.source)
+  Assert.isTrue(offeredActions(screen).dowsing, "the away home offers Dowsing before the cancel route")
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  tickUntil(screen, "the attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  local wattsAfterFee = session:view().active.watts
+
+  screen:applyEvents({ { type = "cancel" } })
+  local status = tickUntil(screen, "the abandon confirmation", function(s)
+    return s.phase == "confirm_abandon"
+  end, 120)
+  Assert.isTrue(offeredActions(screen).confirm_abandon, "the abandon choice is explicit")
+  Assert.notNil(status.activity, "backing out of the prompt returns to the live attempt")
+  act(screen, "back")
+  tickUntil(screen, "the attempt to resume", function(s)
+    return s.phase == "dowsing"
+  end, 120)
+  Assert.notNil(session:view().active.activity, "the attempt survives a cancelled abandon")
+
+  screen:applyEvents({ { type = "cancel" } })
+  tickUntil(screen, "the second abandon confirmation", function(s)
+    return s.phase == "confirm_abandon"
+  end, 120)
+  act(screen, "confirm_abandon")
+  tickUntil(screen, "the abandonment to settle", function(s)
+    return s.phase == "home" and s.activity == nil
+  end, 300)
+  Assert.isNil(session:view().active.activity, "confirming abandons the unfinished attempt")
+  Assert.equal(session:view().active.watts, wattsAfterFee, "abandoning never refunds the fee")
+  screen:dispose()
+  session:close()
 end
 
 return { tests = T }

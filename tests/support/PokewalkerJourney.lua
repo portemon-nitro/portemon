@@ -276,6 +276,14 @@ local ALLOWED_ACTIONS = {
   records = true,
   permission = true,
   pin_shortcut = true,
+  dowsing = true,
+  confirm_dowsing = true,
+  receive_gifts = true,
+  confirm_receive_gifts = true,
+  resume_reward = true,
+  accept_reward = true,
+  decline_reward = true,
+  confirm_abandon = true,
   back = true,
 }
 

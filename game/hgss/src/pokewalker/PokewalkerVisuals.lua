@@ -7,6 +7,7 @@
 
 local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MenuVisual = require("libs.assets.src.MenuVisual")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 ---@class PokewalkerVisualFrame
 ---@field width integer
@@ -79,6 +80,8 @@ local MenuVisual = require("libs.assets.src.MenuVisual")
 ---@field _pool MenuImageScopePool
 ---@field _graphics PokewalkerGraphics?
 ---@field _catalog PokewalkerVisualCatalog?
+---@field _cacheFs table<string, unknown>? selected generated view for CPU raster decoding
+---@field _lcdRasterCache table<string, { width: integer, height: integer, rgba: string }> decoded native LCD rasters by path
 ---@field _scope MenuImageScope
 ---@field _closed boolean
 ---@field _committed PokewalkerPreparedVisual?
@@ -552,7 +555,7 @@ local function releaseImage(image)
   end
 end
 
----@param opts { imagePool: MenuImageScopePool, graphics: PokewalkerGraphics?, catalog: PokewalkerVisualCatalog? }
+---@param opts { imagePool: MenuImageScopePool, graphics: PokewalkerGraphics?, catalog: PokewalkerVisualCatalog?, cacheFs: table<string, unknown>? }
 ---@return PokewalkerVisuals
 function PokewalkerVisuals.new(opts)
   assert(type(opts) == "table", "companion visual preparation requires options")
@@ -561,6 +564,8 @@ function PokewalkerVisuals.new(opts)
     _pool = opts.imagePool,
     _graphics = opts.graphics,
     _catalog = opts.catalog,
+    _cacheFs = opts.cacheFs,
+    _lcdRasterCache = {},
     _scope = MenuImageScope.new(opts.imagePool),
     _closed = false,
     _committed = nil,
@@ -1098,6 +1103,243 @@ function PokewalkerVisuals:close()
   self._committedFrameImages = {}
   self._cache = {}
   self._cacheOrder = {}
+  self._lcdRasterCache = {}
+end
+
+-- Native LCD preparation: detached four-index rasters decoded from
+-- the selected generated view on the CPU (never GPU readback). The
+-- course motif comes from the existing scene preparation path; sprite
+-- frames follow the same effective selection as the host visual
+-- (authored override, fingerprint-compatible retail, then the
+-- converted effective icon) and convert RGBA shades to LCD indices,
+-- preserving the lightest shade as background index 0.
+
+local LCD_SHADES = { 255, 190, 118, 36 }
+local LCD_FRAME_WIDTH = 32
+local LCD_FRAME_HEIGHT = 24
+
+---@param span string|table<string, unknown>
+---@return string
+local function spanString(span)
+  if type(span) == "string" then
+    return span
+  end
+  assert(type(span) == "table" and type(span.toString) == "function", "a raster span materializes to bytes")
+  return span:toString() --[[@as string]]
+end
+
+---@param cacheFs table<string, unknown>?
+---@param path string
+---@return { width: integer, height: integer, rgba: string }?
+local function decodeRasterPath(cacheFs, path)
+  if type(cacheFs) ~= "table" or type(cacheFs.read) ~= "function" then
+    return nil
+  end
+  local okBytes, bytes = pcall(function()
+    return cacheFs:read(path)
+  end)
+  if not okBytes or type(bytes) ~= "string" then
+    return nil
+  end
+  local okView, viewed = pcall(RasterImageFormat.view, bytes)
+  if not okView or type(viewed) ~= "table" then
+    return nil
+  end
+  local width, height = viewed.width, viewed.height
+  if not isPositiveInteger(width) or not isPositiveInteger(height) then
+    return nil
+  end
+  local indexData = spanString(viewed.indexData)
+  if viewed.representation == "rgba8" then
+    if #indexData ~= width * height * 4 then
+      return nil
+    end
+    return { width = width, height = height, rgba = indexData }
+  end
+  if viewed.paletteData == nil then
+    return nil
+  end
+  local palette = spanString(viewed.paletteData)
+  local out = {}
+  for pixel = 1, width * height do
+    local slot = string.byte(indexData, pixel)
+    if slot == nil then
+      return nil
+    end
+    out[#out + 1] = string.sub(palette, slot * 4 + 1, slot * 4 + 4)
+  end
+  return { width = width, height = height, rgba = table.concat(out) }
+end
+
+---@param width integer
+---@param height integer
+---@param rgba string
+---@return string LCD index pixels, row-major values 0..3
+local function rgbaToIndices(width, height, rgba)
+  local out = {}
+  for pixel = 0, width * height - 1 do
+    local offset = pixel * 4 + 1
+    local r, g, b, a = string.byte(rgba, offset, offset + 3)
+    if a ~= nil and a < 128 then
+      out[#out + 1] = string.char(0)
+    else
+      local gray = grayByteOf(luminanceOf(r or 0, g or 0, b or 0))
+      local best, bestDistance = 0, math.huge
+      for index, shade in ipairs(LCD_SHADES) do
+        local distance = math.abs(gray - shade)
+        if distance < bestDistance then
+          best, bestDistance = index - 1, distance
+        end
+      end
+      out[#out + 1] = string.char(best)
+    end
+  end
+  return table.concat(out)
+end
+
+---@param raster { width: integer, height: integer, pixels: string }
+---@param targetWidth integer
+---@param targetHeight integer
+---@return { width: integer, height: integer, pixels: string }
+local function scaledIndices(raster, targetWidth, targetHeight)
+  if raster.width == targetWidth and raster.height == targetHeight then
+    return raster
+  end
+  local out = {}
+  for y = 0, targetHeight - 1 do
+    local srcY = math.floor(y * raster.height / targetHeight)
+    for x = 0, targetWidth - 1 do
+      local srcX = math.floor(x * raster.width / targetWidth)
+      out[#out + 1] = string.char(string.byte(raster.pixels, srcY * raster.width + srcX + 1))
+    end
+  end
+  return { width = targetWidth, height = targetHeight, pixels = table.concat(out) }
+end
+
+---@param cache table<string, { width: integer, height: integer, rgba: string }>
+---@param cacheFs table<string, unknown>?
+---@param path string
+---@return { width: integer, height: integer, rgba: string }?
+local function decodeCached(cache, cacheFs, path)
+  local cached = cache[path]
+  if cached ~= nil then
+    return cached
+  end
+  local decoded = decodeRasterPath(cacheFs, path)
+  if decoded ~= nil then
+    cache[path] = decoded
+  end
+  return decoded
+end
+
+---@param cacheFs table<string, unknown>? selected generated view
+---@param courses table<integer, table<string, unknown>>? semantic course catalog
+---@param courseId integer
+---@return { width: integer, height: integer, pixels: string }? 32x24 motif raster
+function PokewalkerVisuals.lcdMotifFrom(cacheFs, courses, courseId)
+  if type(courses) ~= "table" then
+    return nil
+  end
+  local course = courses[courseId]
+  if type(course) ~= "table" then
+    return nil
+  end
+  local path = type(course.scene) == "string" and course.scene
+    or (type(course.scene) == "table" and type(course.scene.image) == "string" and course.scene.image or nil)
+  if path == nil then
+    return nil
+  end
+  local decoded = decodeRasterPath(cacheFs, path)
+  if decoded == nil then
+    return nil
+  end
+  local indices = rgbaToIndices(decoded.width, decoded.height, decoded.rgba)
+  return scaledIndices(
+    { width = decoded.width, height = decoded.height, pixels = indices },
+    LCD_FRAME_WIDTH,
+    LCD_FRAME_HEIGHT
+  )
+end
+
+---@param courseId integer
+---@return { width: integer, height: integer, pixels: string }? 32x24 motif raster
+function PokewalkerVisuals:lcdMotif(courseId)
+  if self._closed then
+    return nil
+  end
+  if type(self._catalog) ~= "table" or type(self._catalog.courses) ~= "table" then
+    return nil
+  end
+  return PokewalkerVisuals.lcdMotifFrom(self._cacheFs, self._catalog.courses, courseId)
+end
+
+-- Effective sprite frames as detached 32x24 LCD index rasters,
+-- following the host candidate order. Returns nil when no candidate
+-- can decode; callers that only need names and the motif do not gate
+-- on sprites.
+---@param appearance PokewalkerAppearance
+---@return { width: integer, height: integer, pixels: string }[]?
+function PokewalkerVisuals:lcdFramesFor(appearance)
+  if self._closed or type(appearance) ~= "table" then
+    return nil
+  end
+  local function convertFramesList(frames)
+    local out = {}
+    for index, frame in ipairs(frames) do
+      local rgba = frame.pixels
+      if rgba == nil and type(frame.image) == "string" then
+        local decoded = decodeCached(self._lcdRasterCache, self._cacheFs, frame.image)
+        if decoded ~= nil then
+          rgba = decoded.rgba
+          frame = { width = decoded.width, height = decoded.height }
+        end
+      end
+      if rgba == nil then
+        return nil
+      end
+      local indices = rgbaToIndices(frame.width, frame.height, rgba)
+      out[index] = scaledIndices(
+        { width = frame.width, height = frame.height, pixels = indices },
+        LCD_FRAME_WIDTH,
+        LCD_FRAME_HEIGHT
+      )
+    end
+    return out
+  end
+  local function fromSource(source, convert)
+    if type(source) ~= "table" then
+      return nil
+    end
+    local frames = validateSource(source, "lcd")
+    if frames == nil then
+      return nil
+    end
+    if convert then
+      local converted = convertFrames(frames)
+      local convertedFrames = {}
+      for index, pixels in ipairs(converted) do
+        convertedFrames[index] = { width = frames[index].width, height = frames[index].height, pixels = pixels }
+      end
+      return convertFramesList(convertedFrames)
+    end
+    return convertFramesList(frames)
+  end
+  if appearance.override ~= nil then
+    local frames = fromSource(appearance.override, false)
+    if frames ~= nil then
+      return frames
+    end
+  end
+  if appearance.originalAppearance == true and appearance.retail ~= nil then
+    local frames = fromSource(appearance.retail, false)
+    if frames ~= nil then
+      return frames
+    end
+  end
+  if appearance.icon ~= nil then
+    return fromSource(appearance.icon, true)
+  end
+  return nil
 end
 
 return PokewalkerVisuals

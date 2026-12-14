@@ -8,6 +8,10 @@
 -- its owner closes it.
 
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+local ItemCache = require("libs.assets.src.ItemCache")
+local ItemCatalog = require("libs.items.src.ItemCatalog")
+local MonCache = require("libs.assets.src.MonCache")
+local MonCatalog = require("libs.mons.src.MonCatalog")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
@@ -29,6 +33,11 @@ local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 ---@field graphics table<string, unknown>?
 ---@field walkerIcons PokewalkerWalkerIcon[]? catalog walker icon records (loaded from cacheFs when absent)
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback (standalone route)
+---@field lcd table<string, unknown>? catalog LCD art family (loaded from cacheFs when absent)
+---@field scores table<integer, table<string, unknown>>? catalog scores (loaded from cacheFs when absent)
+---@field catalog table<string, unknown>? full walker manifest (loaded from cacheFs when absent)
+---@field names { monCatalog: table<string, unknown>?, itemCatalog: table<string, unknown>? }? localized name catalogs (loaded from cacheFs when absent)
+---@field audioHost { audio: table<string, unknown>, sound: table<string, unknown> }? host audio namespaces for score output
 
 ---@class PokewalkerComposition
 local PokewalkerComposition = {}
@@ -79,12 +88,36 @@ local function openScreen(opts)
       ownsTextRenderer = true
     end
   end
-  local walkerIcons = opts.walkerIcons
-  if walkerIcons == nil and cacheFs ~= nil then
-    local ok, catalog = pcall(PokewalkerCache.loadCatalog, cacheFs)
-    if ok and type(catalog) == "table" and type(catalog.walkerIcons) == "table" then
-      walkerIcons = catalog.walkerIcons --[[@as PokewalkerWalkerIcon[] ]]
+  local catalog = opts.catalog
+  if catalog == nil and cacheFs ~= nil then
+    local ok, loaded = pcall(PokewalkerCache.loadCatalog, cacheFs)
+    if ok and type(loaded) == "table" then
+      catalog = loaded --[[@as table<string, unknown>]]
     end
+  end
+  local walkerIcons = opts.walkerIcons
+  if walkerIcons == nil and type(catalog) == "table" and type(catalog.walkerIcons) == "table" then
+    walkerIcons = catalog.walkerIcons --[[@as PokewalkerWalkerIcon[] ]]
+  end
+  local names = opts.names
+  if names == nil and cacheFs ~= nil then
+    local okNames, resolved = pcall(function()
+      local monRoot = MonCache.loadCatalog(cacheFs)
+      local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
+      return { monCatalog = MonCatalog.new(monRoot, itemCatalog), itemCatalog = itemCatalog }
+    end)
+    if okNames and type(resolved) == "table" then
+      names = resolved --[[@as table<string, unknown>]]
+    end
+  end
+  local audioHost = opts.audioHost
+  if
+    audioHost == nil
+    and type(_G.love) == "table"
+    and type(_G.love.audio) == "table"
+    and type(_G.love.sound) == "table"
+  then
+    audioHost = { audio = _G.love.audio, sound = _G.love.sound }
   end
   return PokewalkerScreen.new({
     session = opts.session,
@@ -102,6 +135,12 @@ local function openScreen(opts)
     graphics = graphics,
     walkerIcons = walkerIcons,
     audio = opts.audio,
+    lcd = opts.lcd or (type(catalog) == "table" and catalog.lcd or nil),
+    scores = opts.scores or (type(catalog) == "table" and catalog.scores or nil),
+    catalog = catalog,
+    cacheFs = cacheFs,
+    names = names,
+    audioHost = audioHost,
   })
 end
 
