@@ -17,12 +17,25 @@ local FieldMapDataFixture = {}
 FieldMapDataFixture.LAND_MEMBER_ID = 244
 FieldMapDataFixture.MATRIX_MEMBER_ID = 100
 FieldMapDataFixture.EVENT_MEMBER_ID = 57
+FieldMapDataFixture.SAFARI_MATRIX_MEMBER_ID = 212
 
--- A 1x1 map-matrix member with no header/altitude sections, so MapMatrix
--- defaults every cell to the compiled map's id and selects the one land member.
-function FieldMapDataFixture.matrixMember(landMemberId)
+-- A map-matrix member with no header/altitude sections, so MapMatrix
+-- defaults every cell to the compiled map's id and selects the one land
+-- member. The Safari matrix carries six inner slots at x=1..3, z=1..2, so
+-- its fixture shape spans those coordinates instead of the shared 1x1.
+function FieldMapDataFixture.matrixMember(landMemberId, width, height)
   local name = "mat1"
-  return NB.u8(1) .. NB.u8(1) .. NB.u8(0) .. NB.u8(0) .. NB.u8(#name) .. name .. NB.u16(landMemberId)
+  local cells = {}
+  for _ = 1, (width or 1) * (height or 1) do
+    cells[#cells + 1] = NB.u16(landMemberId)
+  end
+  return NB.u8(width or 1)
+    .. NB.u8(height or 1)
+    .. NB.u8(0)
+    .. NB.u8(0)
+    .. NB.u8(#name)
+    .. name
+    .. table.concat(cells)
 end
 
 -- opts (all optional):
@@ -67,7 +80,10 @@ function FieldMapDataFixture.build(opts)
   local lightText = opts.fieldLightProfile or defaultLight
 
   local members = {
-    map_matrices = { [matrixMemberId] = FieldMapDataFixture.matrixMember(landMemberId) },
+    map_matrices = {
+      [matrixMemberId] = FieldMapDataFixture.matrixMember(landMemberId),
+      [FieldMapDataFixture.SAFARI_MATRIX_MEMBER_ID] = FieldMapDataFixture.matrixMember(landMemberId, 4, 3),
+    },
     land_data = {
       [landMemberId] = LandDataBuilder.build({ bgsPayload = opts.landBgsPayload or "" }),
     },
@@ -112,7 +128,7 @@ function FieldMapDataFixture.build(opts)
             return assert(members.zone_events[opts.eventMemberId or FieldMapDataFixture.EVENT_MEMBER_ID])
           end
           if alias == "map_matrices" then
-            return assert(members.map_matrices[opts.matrixMemberId or FieldMapDataFixture.MATRIX_MEMBER_ID])
+            return byId[memberId] or assert(members.map_matrices[opts.matrixMemberId or FieldMapDataFixture.MATRIX_MEMBER_ID])
           end
           if alias == "field_script_headers" then
             return assert(members.field_script_headers[opts.scriptHeaderMemberId or 618])

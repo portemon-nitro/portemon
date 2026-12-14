@@ -235,7 +235,7 @@ function T.phone_world_reads_attribute_absent_domain_owners()
     return failure.domain
   end
   Assert.equal(domainOf("daycare.status"), "daycare", "daycare reads name their domain")
-  Assert.equal(domainOf("safari.arrangement"), "safari", "safari reads name their domain")
+  Assert.equal(domainOf("safari.attempt"), "safari", "safari reads name their domain")
   Assert.equal(domainOf("kurt.pending"), "kurt", "kurt reads name their domain without an apricorn service")
 end
 

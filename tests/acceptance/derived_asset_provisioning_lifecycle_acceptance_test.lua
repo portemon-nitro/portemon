@@ -200,7 +200,7 @@ T.tests["the selected game receives only the semantic provisioning host"] = func
     local host = assert(launch.derivedAssets, "the running game must receive a derived-asset host")
     Assert.keySet(
       host,
-      "ensureCell,ensureField,ensureLogicalField,getCacheFs,milestoneStatus,requestAudioBank,requestBattleBall,requestBattleEffect,requestBattleEvolution,requestBattlePresentation,requestBattleScene,requestBattleTrainerPicture,requestCell,requestEasyChat,requestEnding,requestField,requestIconPage,requestLogicalField,requestMilestone,requestMonPortraitPage,requestOpeningScene,requestPokedex,requestPokewalker,requestStartupWalker,status"
+      "ensureCell,ensureField,ensureLogicalField,getCacheFs,milestoneStatus,requestAudioBank,requestBattleBall,requestBattleEffect,requestBattleEvolution,requestBattlePresentation,requestBattleScene,requestBattleTrainerPicture,requestCell,requestEasyChat,requestEnding,requestField,requestIconPage,requestLogicalField,requestMilestone,requestMonPortraitPage,requestOpeningScene,requestPokedex,requestPokewalker,requestSafariAreaCustomizer,requestSafariDecoration,requestSafariObjectModels,requestStartupWalker,status"
     )
     Assert.equal(type(host.requestField), "function")
     Assert.equal(type(host.ensureField), "function")

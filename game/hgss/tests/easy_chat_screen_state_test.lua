@@ -355,7 +355,7 @@ function T.tests.production_bundle_opens_steps_and_releases_balanced()
         return 32
       end,
     }
-    return { _pool = pool, _released = false, path = record.path, image = image }
+    return { _pool = pool, _released = false, path = record.path, image = image, width = 48, height = 32 }
   end
   function pool:release(lease)
     assert(lease ~= nil and lease._pool == pool, "image lease belongs to another pool")

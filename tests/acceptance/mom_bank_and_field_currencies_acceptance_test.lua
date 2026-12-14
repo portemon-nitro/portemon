@@ -786,8 +786,11 @@ function T.tests.the_previous_envelope_gains_an_empty_coin_owner()
     legacy.schema = PREVIOUS_GAME_SCHEMA
     legacy.playerData.profile.coins = nil
     -- The v18 envelope also predates the walking-friendship counter v20
-    -- carries, so the genuine predecessor has no such bucket.
+    -- and the safari (v22) and pokeathlon (v23) buckets carry, so the
+    -- genuine predecessor has none of those buckets.
     legacy.fieldFriendship = nil
+    legacy.safari = nil
+    legacy.pokeathlon = nil
     Assert.isTrue(writePayload(first, legacy), "the earlier envelope is written")
 
     migrated = assert(store:load(captured.saveId), "the published save loads through the production store")
@@ -807,8 +810,8 @@ function T.tests.the_previous_envelope_gains_an_empty_coin_owner()
     end
     Assert.deepEqual(
       added,
-      { "fieldFriendship" },
-      "the only new top-level owner is the friendship counter the current envelope carries"
+      { "fieldFriendship", "pokeathlon", "safari" },
+      "the only new top-level owners are the buckets the current envelope carries past v18"
     )
     Assert.equal(migrated.fieldFriendship.steps, 0, "the friendship counter initializes on phase zero")
     Assert.deepEqual(migrated.pokegear, captured.pokegear, "the migration keeps the phone and savings state")

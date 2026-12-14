@@ -526,6 +526,9 @@ local function v3record(saveId)
   value.mons.schema = MonsSave.LEGACY_SCHEMA
   value.mons.catalogFingerprint = "legacy-catalog"
   value.mons.boxes = nil
+  -- The genuine v1 party snapshot carries only its cap and mon rows: the
+  -- custody rows the current snapshot adds arrived with a later schema.
+  value.mons.party = { max = value.mons.party.max, mons = {} }
   value.fieldTravel = nil
 
   value.fashionCase = nil

@@ -106,6 +106,7 @@ local commands = {
   { opcode = 496, category = "party" },
   { opcode = 497, category = "mon" },
   { opcode = 506, category = "mon" },
+  { opcode = 507, category = "mon" },
   { opcode = 517, category = "mon", sourceMeaning = "retail command 517" },
   { opcode = 518, category = "mon", sourceMeaning = "ScrCmd_SetPartyDeoxysForm" },
   { opcode = 519, category = "mon", sourceMeaning = "retail command 519" },

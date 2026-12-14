@@ -215,6 +215,14 @@ local function huntEncounter(game)
       prepared = result
       break
     end
+    -- Stepping between attempts can itself commit a grass step that
+    -- prepares through the same runtime entry; the headless harness has
+    -- no presented factory to admit it, so consume it here instead of
+    -- letting the pending record block every later direct attempt.
+    if rt.pendingEncounterId ~= nil then
+      prepared = { encounter = rt:consumePendingEncounter() }
+      break
+    end
   end
   if not prepared then
     local parts = {}

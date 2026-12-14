@@ -1219,7 +1219,11 @@ function T.tests.saved_letters_keep_identity_and_appearance_across_party_boxes_m
       },
     }
     local PartyOwner = require("libs.mons.src.Party")
-    local party = PartyOwner.restore({ max = PartyOwner.MAX, mons = { partyMon } }, { catalog = monCatalog })
+    local party = PartyOwner.restore({
+      max = PartyOwner.MAX,
+      mons = { partyMon },
+      aprijuiceBySlot = { { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+    }, { catalog = monCatalog })
     Assert.equal(party:get(0).mail.schema, "g4-mail-v2", "party restore normalizes legacy nested Mail")
     Assert.equal(party:get(0).mail.icons[1], expectedSelector, "party restore keeps the displayed icon")
     Assert.deepEqual(party:get(0).mail.lines, rivalStyle.lines, "party restore preserves template identities")

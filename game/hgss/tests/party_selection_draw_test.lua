@@ -379,6 +379,33 @@ local function compositionRuntime()
       runtime.summaryPreparation = nil
     end
   end
+  -- The recording Safari seams mirror the production runtime bindings:
+  -- one live acquire callback with an identity, removed only by its own
+  -- identity so a stale unbind can never drop a replacement owner.
+  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
+    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
+    runtime._safariAreaCustomizerPreparation = { id = 1, acquire = acquire }
+    return runtime._safariAreaCustomizerPreparation.id
+  end
+  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
+    local current = runtime._safariAreaCustomizerPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariAreaCustomizerPreparation = nil
+    end
+  end
+  runtime.bindSafariDecorationPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
+    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+    runtime._safariDecorationPreparation = { id = 1, acquire = acquire }
+    return runtime._safariDecorationPreparation.id
+  end
+  runtime.unbindSafariDecorationPreparation = function(_, binding)
+    local current = runtime._safariDecorationPreparation
+    if current ~= nil and current.id == binding then
+      runtime._safariDecorationPreparation = nil
+    end
+  end
   -- The recording care seam mirrors the production runtime binding: the
   -- presented field installs the per-open care lease factory and a headless
   -- runtime installs none. This suite draws the party picker only, so the

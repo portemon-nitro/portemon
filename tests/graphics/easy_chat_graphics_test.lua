@@ -296,7 +296,14 @@ local function openScreen(scope, versionId, topologyName, request)
       image = scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(assert(bytes), path)))
       images[path] = image
     end
-    local handle = { image = image, path = path, _pool = pool, _released = false }
+    local handle = {
+      image = image,
+      path = path,
+      _pool = pool,
+      _released = false,
+      width = image:getWidth(),
+      height = image:getHeight(),
+    }
     poolLive[handle] = true
     return handle
   end

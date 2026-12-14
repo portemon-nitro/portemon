@@ -118,6 +118,11 @@ local CONFORMANCE = {
     test = "get_mon_types_returns_current_form_native_ids",
   },
   {
+    opcode = 507,
+    fixture = "libs.hgss.tests.mons_service_queries_test",
+    test = "pc_empty_space_counts_every_box_and_never_the_party",
+  },
+  {
     opcode = 535,
     fixture = "libs.script.tests.core.mons_retail_queries_test",
     test = "mon_get_level_masks_eggs",

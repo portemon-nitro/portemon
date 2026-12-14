@@ -343,7 +343,18 @@ local function syntheticRuntimeWithAudio(current)
         return lease
       end,
     },
-    presentationDisplay = { width = 256, height = 192, layout = "compact" },
+    presentationDisplay = {
+      width = 256,
+      height = 192,
+      layout = "compact",
+      pixelRatio = 1,
+      topology = require("libs.ui.src.ScreenTopology").oneDisplay({
+        id = "world",
+        rect = { x = 0, y = 0, width = 256, height = 192 },
+        touch = false,
+        role = "world",
+      }),
+    },
     audio = audio,
   }
   return runtime, audio, lease
