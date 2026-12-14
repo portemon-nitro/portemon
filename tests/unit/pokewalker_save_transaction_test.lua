@@ -38,7 +38,16 @@ function T.departure_moves_exactly_one_boxed_mon_and_preserves_unrelated_fields(
   Assert.deepEqual(boxSlot(record, 0, 1), world.secondBoxed, "the neighbouring boxed mon is untouched")
   Assert.deepEqual(record.mons.party.mons[1], world.partyMon, "the party is untouched")
   Assert.equal(record.extensionProbe.note, "preserve", "unrelated extension data survives the transaction")
-  Assert.equal(record.pokewalker.version, 1, "the walker bucket is born at version one")
+  Assert.equal(record.pokewalker.version, 2, "the walker bucket is born at the current version")
+  Assert.equal(record.pokewalker.active.watts, 0, "a new stroll opens with an empty spendable balance")
+  Assert.equal(#record.pokewalker.active.encounters, 3, "a new stroll persists its selected trio")
+  Assert.equal(
+    record.pokewalker.active.dayStart,
+    world.source.dayStart,
+    "a new stroll opens on the observation's trusted day"
+  )
+  Assert.deepEqual(record.pokewalker.active.items, {}, "a new stroll carries no items yet")
+  Assert.deepEqual(record.pokewalker.active.catches, {}, "a new stroll retains no catches yet")
   Assert.notNil(record.pokewalker.active, "the durable bucket carries the companion")
   Assert.equal(record.pokewalker.active.mon.personality, world.boxedMon.personality, "the same individual is away")
   session:close()
@@ -47,7 +56,10 @@ end
 function T.second_departure_and_invalid_selections_are_refused_without_changes()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "the first departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "the first departure succeeds"
+  )
 
   local before = world:reload()
   local again = session:depart(0, 1, 0, session:view().revision, { observation = world.source:snapshot() })
@@ -136,6 +148,82 @@ function T.failed_offline_write_preserves_the_prior_durable_record()
   Assert.isTrue(retry.ok, "the same departure succeeds once the store recovers")
   Assert.notNil(world:reload().pokewalker.active, "the retried departure is durable")
   session:close()
+end
+
+function T.receive_gifts_writes_the_whole_record_once_and_preserves_unrelated_fields()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "departure succeeds"
+  )
+  session:close()
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" }, catches = { Fixture.catchRecord(3, 4242) } })
+
+  local receiver = world:openOffline()
+  local before = world:reload()
+  local savesBefore = world.wrappedStore.saves
+  local received = Fixture.receiveGifts(receiver, receiver:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "receive gifts succeeds over the real store")
+  Assert.equal(world.wrappedStore.saves, savesBefore + 1, "the whole candidate record writes exactly once")
+  receiver:close()
+
+  local after = world:reload()
+  Assert.equal(after.extensionProbe.note, "preserve", "unrelated extension data survives the receipt write")
+  Assert.deepEqual(after.world, before.world, "world state is untouched by the receipt")
+  Assert.deepEqual(after.playerData, before.playerData, "player data is untouched by the receipt")
+  Assert.equal(after.pokewalker.lifetimeWatts, 37, "the net balance transfers exactly once")
+  Assert.equal(after.pokewalker.active.watts, 0, "the transferred balance leaves the stroll empty")
+  Assert.notNil(after.pokewalker.active, "receive gifts keeps the companion away")
+
+  -- A stale revision refuses before any write is even attempted.
+  local staleSession = world:openOffline()
+  local savesAtStale = world.wrappedStore.saves
+  local stale =
+    Fixture.receiveGifts(staleSession, staleSession:view().revision + 1, { observation = world.source:snapshot() })
+  Assert.isFalse(stale.ok, "a stale receipt revision is refused")
+  Assert.equal(stale.reason, "stale", "the refusal names staleness")
+  Assert.equal(world.wrappedStore.saves, savesAtStale, "the stale receipt writes nothing")
+  staleSession:close()
+end
+
+function T.migration_publishes_once_through_refresh_and_never_rewrites()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "departure succeeds"
+  )
+  session:close()
+  local legacy = world:reload()
+  legacy.pokewalker = {
+    version = 1,
+    unlockedCourses = { 0, 1 },
+    lifetimeSteps = 0,
+    lifetimeWatts = 0,
+    active = {
+      mon = Fixture.copy(world.boxedMon),
+      originalBox = 0,
+      courseId = 0,
+      steps = 0,
+      checkpoint = { streamId = "stream-a", total = 0 },
+      historyGap = false,
+    },
+  }
+  world.store:save(legacy)
+
+  local migrant = world:openOffline()
+  local savesBefore = world.wrappedStore.saves
+  Assert.isTrue(migrant:refresh().ok, "the owning refresh migrates the legacy bucket")
+  Assert.equal(world.wrappedStore.saves, savesBefore + 1, "the migration publishes exactly one write")
+  migrant:close()
+  Assert.equal(world:reload().pokewalker.version, 2, "the durable bucket is migrated")
+
+  local settled = world:openOffline()
+  local savesAfter = world.wrappedStore.saves
+  Assert.isTrue(settled:refresh().ok, "an unchanged migrated record refreshes cleanly")
+  Assert.equal(world.wrappedStore.saves, savesAfter, "the migrated record is never rewritten without a change")
+  settled:close()
 end
 
 return { tests = T }

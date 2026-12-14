@@ -18,6 +18,7 @@ local ItemCatalog = require("libs.items.src.ItemCatalog")
 local GameVersion = require("romdump.src.source.GameVersion")
 local MonCache = require("libs.assets.src.MonCache")
 local MonCatalog = require("libs.mons.src.MonCatalog")
+local PokedexCache = require("libs.assets.src.PokedexCache")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
 local PokewalkerSession = require("game.hgss.src.pokewalker.PokewalkerSession")
@@ -104,12 +105,36 @@ local function contextFor(cacheFs)
   local monRoot = MonCache.loadCatalog(cacheFs)
   local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
   local catalog = MonCatalog.new(monRoot, itemCatalog)
+  local speciesRefs = {}
+  for key in pairs(assert(monRoot.species, "the mon root carries its species")) do
+    speciesRefs[key] = true
+  end
+  -- The generated Dex catalog is a receipt dependency only: its absence
+  -- leaves dexRefs unset so a catch receipt diagnoses not-ready while
+  -- recovery without rewards still opens.
+  local dexRefs = nil
+  local pokedexOk, pokedexCatalog = pcall(PokedexCache.loadCatalog, cacheFs)
+  if pokedexOk and type(pokedexCatalog) == "table" then
+    dexRefs = {
+      species = speciesRefs,
+      monCatalog = catalog,
+      pokedexCatalog = pokedexCatalog,
+      nativeLanguage = monRoot.version.language,
+    }
+  end
+  local dateProvider = function()
+    local now = os.date("*t")
+    assert(type(now) == "table", "the host clock provides the receipt date")
+    return { year = now.year, month = now.month, day = now.day }
+  end
   return {
     versionId = type(cacheFs.versionId) == "string" and cacheFs.versionId or nil,
     language = monRoot.version.language,
     charmap = FieldFontLoader.load(cacheFs).charmap,
     monCatalog = catalog,
-    catalog = catalog,
+    itemCatalog = itemCatalog,
+    dexRefs = dexRefs,
+    dateProvider = dateProvider,
   }
 end
 

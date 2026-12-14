@@ -124,13 +124,31 @@ function Journey.contextFor(cacheFs)
   local ItemCatalog = require("libs.items.src.ItemCatalog")
   local MonCache = require("libs.assets.src.MonCache")
   local MonCatalog = require("libs.mons.src.MonCatalog")
+  local PokedexCache = require("libs.assets.src.PokedexCache")
   local monRoot = MonCache.loadCatalog(cacheFs)
   local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
+  local monCatalog = MonCatalog.new(monRoot, itemCatalog)
+  local pokedexCatalog = PokedexCache.loadCatalog(cacheFs)
+  local speciesRefs = {}
+  for key in pairs(assert(monRoot.species, "the mon root carries its species")) do
+    speciesRefs[key] = true
+  end
+  local dateProvider = function()
+    return { year = 2024, month = 1, day = 1 }
+  end
   return {
+    versionId = type(cacheFs.versionId) == "string" and cacheFs.versionId or nil,
     language = monRoot.version.language,
     charmap = FieldFontLoader.load(cacheFs).charmap,
-    monCatalog = MonCatalog.new(monRoot, itemCatalog),
-    catalog = MonCatalog.new(monRoot, itemCatalog),
+    monCatalog = monCatalog,
+    itemCatalog = itemCatalog,
+    dexRefs = {
+      species = speciesRefs,
+      monCatalog = monCatalog,
+      pokedexCatalog = pokedexCatalog,
+      nativeLanguage = monRoot.version.language,
+    },
+    dateProvider = dateProvider,
   }
 end
 
@@ -263,7 +281,10 @@ local ALLOWED_ACTIONS = {
 
 function Journey.assertOnlyRealActions(status)
   for _, id in ipairs(assert(status.actions, "the screen publishes its semantic actions")) do
-    Assert.isTrue(ALLOWED_ACTIONS[id] == true, "the screen offers only implemented companion actions, saw " .. tostring(id))
+    Assert.isTrue(
+      ALLOWED_ACTIONS[id] == true,
+      "the screen offers only implemented companion actions, saw " .. tostring(id)
+    )
   end
 end
 

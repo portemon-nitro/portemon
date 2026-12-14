@@ -15,10 +15,7 @@ local JAN1_UTC = 1704067200
 
 local function stepSourceModule()
   local ok, module = pcall(require, "app.src.pokewalker.StepSource")
-  Assert.isTrue(
-    ok,
-    "the installation step source must publish durable step snapshots: " .. tostring(module)
-  )
+  Assert.isTrue(ok, "the installation step source must publish durable step snapshots: " .. tostring(module))
   return module
 end
 
@@ -256,7 +253,10 @@ function T.errored_middle_range_publishes_later_ranges_and_retries_on_recovery()
   local afterError = source:snapshot()
   Assert.equal(afterError.status, "ready", "one provider error does not fault the whole refresh")
   Assert.equal(afterError.total, 200, "the errored range keeps its prior high-water while later ranges publish")
-  Assert.isTrue(afterError.complete == false, "a partial batch is exposed as incomplete, never as a fresh complete sample")
+  Assert.isTrue(
+    afterError.complete == false,
+    "a partial batch is exposed as incomplete, never as a fresh complete sample"
+  )
   Assert.isTrue(afterError.historyGap ~= true, "a recoverable read error is not permanent history loss")
 
   failingDays[dayTwo] = nil
@@ -500,7 +500,11 @@ function T.wholly_failed_batch_never_advances_freshness()
   source:requestPermission()
   settle(source, walker)
   local failed = source:snapshot()
-  Assert.equal(failed.status, "error", "a wholly failed first read is diagnosed, never presented as a fresh ready sample")
+  Assert.equal(
+    failed.status,
+    "error",
+    "a wholly failed first read is diagnosed, never presented as a fresh ready sample"
+  )
   Assert.isTrue(failed.historyGap ~= true, "a transient wholly failed read is not permanent history loss")
   failingDays[dayStart(0) / DAY_SECONDS] = nil
   settle(source, walker)
@@ -519,7 +523,11 @@ function T.authorized_source_without_a_ledger_reports_actionable_initialization(
   -- write: ready provider, no ledger, no in-process opt-in. That is
   -- an actionable initialization state, never silent pending work.
   local initial = source:snapshot()
-  Assert.equal(initial.status, "permission_required", "an authorized source with no opt-in reports the actionable state")
+  Assert.equal(
+    initial.status,
+    "permission_required",
+    "an authorized source with no opt-in reports the actionable state"
+  )
   Assert.isTrue(initial.pending ~= true, "no initialization work is outstanding before the opt-in")
   Assert.isNil(initial.streamId, "no identity exists before the initialization publishes")
   local boundary = source:requestCommitBoundary()
@@ -689,6 +697,52 @@ function T.mismatched_and_malformed_responses_never_publish()
   Assert.equal(source:snapshot().total, 50, "a well-formed response credits exactly its count")
   Assert.equal(source:snapshot().status, "ready", "the source recovers after rejected responses")
   source:close()
+end
+
+function T.snapshot_publishes_the_same_ledger_daily_projection()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 100 }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS)
+  local backend = FakeCache.new()
+  local source = openSource(backend, walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  local opening = source:snapshot()
+  Assert.equal(opening.dayStart, dayStart(0), "the snapshot names the UTC day of its own sample")
+  Assert.equal(opening.daySteps, 100, "the snapshot carries that day's same-ledger count")
+
+  -- Crossing midnight takes only the new day's count: the cumulative
+  -- total keeps both days, the daily projection never sums them.
+  now = dayStart(1) + 6 * 3600
+  dayTotals[dayStart(1) / DAY_SECONDS] = 20
+  settle(source, walker)
+  local rolled = source:snapshot()
+  Assert.equal(rolled.total, 120, "the cumulative total spans both days")
+  Assert.equal(rolled.dayStart, dayStart(1), "the projection rolls to the new UTC day")
+  Assert.equal(rolled.daySteps, 20, "the new day counts only its own steps, never a cross-day delta")
+
+  dayTotals[dayStart(1) / DAY_SECONDS] = 35
+  settle(source, walker)
+  Assert.equal(source:snapshot().daySteps, 35, "the day high-water advances with its own range")
+  source:close()
+
+  local restarted = openSource(backend, walker, nowSeconds)
+  local republished = restarted:snapshot()
+  Assert.equal(republished.dayStart, dayStart(1), "the durable ledger republishes its day identity after restart")
+  Assert.equal(republished.daySteps, 35, "the durable ledger republishes its day count after restart")
+  restarted:close()
+
+  -- The simulated development stream publishes its own day too.
+  local simulated = openSource(FakeCache.new(), nil, nowSeconds, true)
+  simulated:addDebugStep()
+  simulated:addDebugStep()
+  local fakeSnapshot = simulated:snapshot()
+  Assert.equal(fakeSnapshot.dayStart, dayStart(1), "the simulated snapshot names its own sample day")
+  Assert.equal(fakeSnapshot.daySteps, 2, "simulated credits land in the current day projection")
+  simulated:close()
 end
 
 function T.real_source_never_reads_the_simulated_ledger()

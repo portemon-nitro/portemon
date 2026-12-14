@@ -1,19 +1,62 @@
 -- Typed owner of the per-save walker bucket: the away companion's complete
--- mon record, its stream checkpoint, lifetime counters, and unlocked
--- courses. The bucket is an additive field of the normal game-save record;
--- an absent bucket in a pre-feature save is the empty stroll, while a
--- present malformed bucket fails instead of erasing the companion. Pure
--- domain module: no device access, no save-store writes, no rendering.
+-- mon record, its stream checkpoint, lifetime counters, unlocked courses,
+-- and the stroll economy (spendable balance, trusted day, selected
+-- encounter trio, paid activity, pending reward, and retained carry).
+-- The bucket is an additive field of the normal game-save record; an
+-- absent bucket in a pre-feature save is the empty stroll, while a present
+-- malformed bucket fails instead of erasing the companion. A version-one
+-- bucket migrates deterministically to version two in `validateBucket`
+-- without losing any legacy field. Pure domain module: no device access,
+-- no save-store writes, no rendering.
 
 local Errors = require("libs.errors.src.Errors")
 local Experience = require("libs.mons.src.gen4.Experience")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local Friendship = require("libs.mons.src.gen4.Friendship")
 local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
+local U32 = require("libs.codec.src.U32")
 
 ---@class PokewalkerCheckpoint
 ---@field streamId string
 ---@field total integer
+
+---@class PokewalkerEncounterRecord
+---@field species string
+---@field level integer
+---@field form integer
+---@field gender string "male"|"female"|"genderless"
+---@field heldItem string|false
+---@field moves (string|false)[] dense four slots, false for empty
+---@field minimumSteps integer
+---@field chance integer
+---@field fixedFacing boolean
+
+---@class PokewalkerCatchRecord
+---@field species string
+---@field level integer
+---@field form integer
+---@field gender string "male"|"female"|"genderless"
+---@field heldItem string|false
+---@field moves (string|false)[] dense four slots, false for empty
+---@field minimumSteps integer
+---@field chance integer
+---@field fixedFacing boolean
+---@field receiptSeed integer u32 seed of the retained catch
+
+---@class PokewalkerActivityRecord
+---@field id integer positive attempt identity, unique within the stroll
+---@field kind string "dowsing"|"radar"
+---@field seed integer u32 attempt seed
+---@field lossApplied boolean whether the one capped Watts loss was taken
+---@field dailySteps integer trusted day count fixed at entry
+
+---@class PokewalkerPendingReward
+---@field activityId integer the paid attempt that produced the reward
+---@field kind string "item"|"catch"
+---@field index integer course-table index that was offered
+---@field itemKey string? offered semantic item key (item rewards)
+---@field catchDescriptor PokewalkerEncounterRecord? offered encounter copy (catch rewards)
+---@field receiptSeed integer? stable receipt seed (catch rewards)
 
 ---@class PokewalkerActiveStroll
 ---@field mon table<string, unknown>
@@ -22,6 +65,16 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 ---@field steps integer
 ---@field checkpoint PokewalkerCheckpoint
 ---@field historyGap boolean
+---@field watts integer stored spendable balance; may exceed the retail cap only when grandfathered by migration
+---@field dayStart integer|false UTC day start of the trusted daily count, or false when unknown
+---@field dailySteps integer trusted daily step count
+---@field encounters PokewalkerEncounterRecord[]|false dense selected trio, or false while a legacy stroll awaits selection
+---@field encounterSeed integer u32 seed the trio was (or will be) selected from
+---@field nextActivityId integer next paid attempt identity to assign
+---@field items string[] dense retained item keys, at most three
+---@field catches PokewalkerCatchRecord[] dense retained catches, at most three
+---@field activity PokewalkerActivityRecord? the one unfinished paid attempt
+---@field pendingReward PokewalkerPendingReward? the one durable unacknowledged reward
 
 ---@class PokewalkerBucket
 ---@field version integer
@@ -41,8 +94,10 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 local PokewalkerState = {}
 PokewalkerState.__index = PokewalkerState
 
-PokewalkerState.VERSION = 1
+PokewalkerState.VERSION = 2
 PokewalkerState.STEPS_PER_WATT = 20
+PokewalkerState.WATT_CAP = 9999
+PokewalkerState.MAX_CARRY = 3
 PokewalkerState.FRIENDSHIP_STEP_THRESHOLD = 5000
 PokewalkerState.COURSES_WITHOUT_DEX = 8
 PokewalkerState.COURSES_WITH_DEX = 20
@@ -63,6 +118,90 @@ local function isNonnegativeInteger(value)
     and value ~= -math.huge
     and value % 1 == 0
     and value >= 0
+end
+
+---@param value unknown
+---@return boolean
+local function isU32(value)
+  return isNonnegativeInteger(value) and value <= U32.MAX
+end
+
+---@param value unknown
+---@return boolean
+local function isPositiveInteger(value)
+  return isNonnegativeInteger(value) and value >= 1
+end
+
+---@param a integer unsigned 16-bit
+---@param b integer unsigned 16-bit
+---@return integer
+local function xor16(a, b)
+  local value = 0
+  local place = 1
+  for _ = 1, 16 do
+    local abit = math.floor(a / place) % 2
+    local bbit = math.floor(b / place) % 2
+    if abit ~= bbit then
+      value = value + place
+    end
+    place = place * 2
+  end
+  return value
+end
+
+---@param a integer u32
+---@param b integer u32
+---@return integer
+local function xor32(a, b)
+  local aHi = math.floor(a / U32.HALF_BASE)
+  local aLo = a % U32.HALF_BASE
+  local bHi = math.floor(b / U32.HALF_BASE)
+  local bLo = b % U32.HALF_BASE
+  return xor16(aHi, bHi) * U32.HALF_BASE + xor16(aLo, bLo)
+end
+
+-- One deterministic U32 mixing step (murmur-style finalizer over an
+-- add/multiply fold), built only from the exact U32 add/mul primitives.
+-- Equal inputs always yield the stored seed; distinct identities spread
+-- across the u32 range. Used wherever a durable seed must be derived
+-- from stable persisted identity (the migration encounter seed here and
+-- the session's paid-attempt and receipt seeds), so the derivation has
+-- exactly one implementation.
+---@param seed integer u32
+---@param value integer u32
+---@return integer u32
+local function mixU32(seed, value)
+  local mixed = U32.add(U32.mul(U32.add(seed, value), 2654435761), 2246822519)
+  mixed = xor32(mixed, math.floor(mixed / U32.HALF_BASE))
+  mixed = U32.mul(mixed, 3266489917)
+  mixed = xor32(mixed, math.floor(mixed / U32.HALF_BASE))
+  return mixed
+end
+
+PokewalkerState.mixU32 = mixU32
+
+-- The deterministic encounter seed for a migrated legacy stroll, derived
+-- only from stable persisted identity: the away mon's personality, the
+-- stroll's original box and course, its credited steps and lifetime
+-- steps, and its checkpoint stream and total.
+---@param bucket table<string, unknown>
+---@param active table<string, unknown>
+---@return integer u32
+local function migrationEncounterSeed(bucket, active)
+  local mon = active.mon --[[@as table<string, unknown>]]
+  local checkpoint = active.checkpoint --[[@as table<string, unknown>]]
+  local seed = 2166136261
+  local personality = mon.personality
+  seed = mixU32(seed, type(personality) == "number" and personality % U32.MOD or 0)
+  seed = mixU32(seed, active.originalBox --[[@as integer]])
+  seed = mixU32(seed, active.courseId --[[@as integer]])
+  seed = mixU32(seed, active.steps --[[@as integer]] % U32.MOD)
+  seed = mixU32(seed, bucket.lifetimeSteps --[[@as integer]] % U32.MOD)
+  seed = mixU32(seed, checkpoint.total --[[@as integer]] % U32.MOD)
+  for index = 1, #checkpoint.streamId --[[@as string]] do
+    seed = mixU32(seed, string.byte(checkpoint.streamId --[[@as string]], index))
+  end
+  return seed
 end
 
 ---@param value unknown
@@ -114,16 +253,76 @@ function PokewalkerState.derived(steps)
   return math.floor(steps / PokewalkerState.STEPS_PER_WATT), steps % PokewalkerState.STEPS_PER_WATT
 end
 
----@param bucket unknown
----@return PokewalkerBucket detached validated copy
-function PokewalkerState.validateBucket(bucket)
-  if type(bucket) ~= "table" then
-    fail("walker bucket must be a record", {})
+---@param value unknown
+---@param what string
+---@return integer count
+local function denseCount(value, what)
+  if type(value) ~= "table" then
+    fail("walker " .. what .. " must be an array", {})
   end
-  assert(type(bucket) == "table", "walker validation reads the bucket")
-  if bucket.version ~= PokewalkerState.VERSION then
-    fail("walker bucket version is unsupported", { version = tostring(bucket.version) })
+  assert(type(value) == "table", "walker array validation reads the record")
+  local count = 0
+  for key in pairs(value) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then
+      fail("walker " .. what .. " must be a dense array", {})
+    end
+    count = count + 1
   end
+  if count ~= #value then
+    fail("walker " .. what .. " must be a dense array", {})
+  end
+  return count
+end
+
+---@param record unknown
+---@param what string
+---@param isCatch boolean whether the record is a retained catch (requires its receipt seed)
+local function validateEncounterRecord(record, what, isCatch)
+  if type(record) ~= "table" then
+    fail("walker " .. what .. " must be a record", {})
+  end
+  assert(type(record) == "table", "walker encounter validation reads the record")
+  if type(record.species) ~= "string" or record.species == "" then
+    fail("walker " .. what .. " species must be text", {})
+  end
+  if not isNonnegativeInteger(record.level) or record.level < 1 or record.level > 100 then
+    fail("walker " .. what .. " level must be in 1..100", {})
+  end
+  if not isNonnegativeInteger(record.form) then
+    fail("walker " .. what .. " form must be a nonnegative integer", {})
+  end
+  if record.gender ~= "male" and record.gender ~= "female" and record.gender ~= "genderless" then
+    fail("walker " .. what .. " gender must be a semantic gender", {})
+  end
+  if record.heldItem ~= false and (type(record.heldItem) ~= "string" or record.heldItem == "") then
+    fail("walker " .. what .. " held item must be false or an item key", {})
+  end
+  if denseCount(record.moves, what .. " moves") ~= 4 then
+    fail("walker " .. what .. " moves must carry four slots", {})
+  end
+  local moves = record.moves --[[@as table<integer, unknown>]]
+  for index = 1, 4 do
+    local move = moves[index]
+    if move ~= false and (type(move) ~= "string" or move == "") then
+      fail("walker " .. what .. " move slots must be false or move keys", {})
+    end
+  end
+  if not isNonnegativeInteger(record.minimumSteps) then
+    fail("walker " .. what .. " minimum steps must be a nonnegative integer", {})
+  end
+  if not isNonnegativeInteger(record.chance) or record.chance > 100 then
+    fail("walker " .. what .. " chance must be in 0..100", {})
+  end
+  if type(record.fixedFacing) ~= "boolean" then
+    fail("walker " .. what .. " fixed-facing flag must be boolean", {})
+  end
+  if isCatch and not isU32(record.receiptSeed) then
+    fail("walker retained catch requires its u32 receipt seed", {})
+  end
+end
+
+---@param bucket table<string, unknown>
+local function checkBucketScalars(bucket)
   local unlocked = bucket.unlockedCourses
   if type(unlocked) ~= "table" then
     fail("walker unlocked courses must be an array", {})
@@ -172,45 +371,214 @@ function PokewalkerState.validateBucket(bucket)
       { pending = tostring(bucket.pendingUnlockNationalDex) }
     )
   end
+end
+
+---@param active table<string, unknown>
+---@param legacy boolean whether the version-one active shape is being checked
+local function checkActiveIdentity(active, legacy)
+  if type(active.mon) ~= "table" or next(active.mon) == nil then
+    fail("walker active stroll requires the complete away mon record", {})
+  end
+  if not isNonnegativeInteger(active.originalBox) then
+    fail("walker active stroll original box must be a nonnegative integer", {
+      originalBox = tostring(active.originalBox),
+    })
+  end
+  if not isNonnegativeInteger(active.courseId) then
+    fail("walker active stroll course must be a nonnegative integer", { courseId = tostring(active.courseId) })
+  end
+  if not isNonnegativeInteger(active.steps) then
+    fail("walker active stroll steps must be a nonnegative integer", { steps = tostring(active.steps) })
+  end
+  local checkpoint = active.checkpoint
+  if type(checkpoint) ~= "table" then
+    fail("walker active stroll requires a stream checkpoint", {})
+  end
+  assert(type(checkpoint) == "table", "walker checkpoint validation reads the record")
+  if type(checkpoint.streamId) ~= "string" or checkpoint.streamId == "" then
+    fail("walker checkpoint stream identity must be text", {})
+  end
+  if not isNonnegativeInteger(checkpoint.total) then
+    fail("walker checkpoint total must be a nonnegative integer", { total = tostring(checkpoint.total) })
+  end
+  if legacy then
+    if active.historyGap ~= nil and type(active.historyGap) ~= "boolean" then
+      fail("walker active stroll history-gap flag must be boolean", {})
+    end
+  elseif type(active.historyGap) ~= "boolean" then
+    fail("walker active stroll history-gap flag must be boolean", {})
+  end
+end
+
+---@param bucket table<string, unknown> a strict version-one bucket
+---@return table<string, unknown> the equivalent version-two bucket, validated by the caller path
+local function migrateV1(bucket)
+  checkBucketScalars(bucket)
+  local migrated = copyTable(bucket)
+  migrated.version = PokewalkerState.VERSION
   local active = bucket.active
   if active ~= nil then
     if type(active) ~= "table" then
       fail("walker active stroll must be a record", {})
     end
-    assert(type(active) == "table", "walker active validation reads the stroll")
-    if type(active.mon) ~= "table" or next(active.mon) == nil then
-      fail("walker active stroll requires the complete away mon record", {})
+    local activeRecord = active --[[@as table<string, unknown>]]
+    checkActiveIdentity(activeRecord, true)
+    local carried = assert(migrated.active, "migration reads the copied stroll") --[[@as table<string, unknown>]]
+    carried.watts = PokewalkerState.derived(activeRecord.steps --[[@as integer]])
+    carried.dayStart = false
+    carried.dailySteps = 0
+    carried.encounters = false
+    carried.encounterSeed = migrationEncounterSeed(bucket, activeRecord)
+    carried.nextActivityId = 1
+    carried.items = {}
+    carried.catches = {}
+    carried.activity = nil
+    carried.pendingReward = nil
+    carried.historyGap = activeRecord.historyGap == true
+  end
+  return migrated
+end
+
+---@param bucket unknown
+---@return PokewalkerBucket detached validated copy
+function PokewalkerState.validateBucket(bucket)
+  if type(bucket) ~= "table" then
+    fail("walker bucket must be a record", {})
+  end
+  assert(type(bucket) == "table", "walker validation reads the bucket")
+  if bucket.version == 1 then
+    return PokewalkerState.validateBucket(migrateV1(bucket --[[@as table<string, unknown>]]))
+  end
+  if bucket.version ~= PokewalkerState.VERSION then
+    fail("walker bucket version is unsupported", { version = tostring(bucket.version) })
+  end
+  checkBucketScalars(bucket)
+  local active = bucket.active
+  if active ~= nil then
+    if type(active) ~= "table" then
+      fail("walker active stroll must be a record", {})
     end
-    if not isNonnegativeInteger(active.originalBox) then
-      fail("walker active stroll original box must be a nonnegative integer", {
-        originalBox = tostring(active.originalBox),
+    local record = active --[[@as table<string, unknown>]]
+    checkActiveIdentity(record, false)
+    if not isNonnegativeInteger(record.watts) then
+      fail("walker active stroll balance must be a nonnegative integer", { watts = tostring(record.watts) })
+    end
+    if record.dayStart ~= false then
+      if
+        not isNonnegativeInteger(record.dayStart) or record.dayStart --[[@as integer]]
+          % 86400 ~= 0
+      then
+        fail("walker active stroll day start must be false or a UTC day boundary", {
+          dayStart = tostring(record.dayStart),
+        })
+      end
+    end
+    if not isNonnegativeInteger(record.dailySteps) then
+      fail("walker active stroll daily steps must be a nonnegative integer", {
+        dailySteps = tostring(record.dailySteps),
       })
     end
-    if not isNonnegativeInteger(active.courseId) then
-      fail("walker active stroll course must be a nonnegative integer", { courseId = tostring(active.courseId) })
+    if record.encounters ~= false then
+      if denseCount(record.encounters, "active encounters") ~= 3 then
+        fail("walker selected encounters must be exactly three records", {})
+      end
+      local encounters = record.encounters --[[@as table<integer, unknown>]]
+      for index = 1, 3 do
+        validateEncounterRecord(encounters[index], "selected encounter", false)
+      end
     end
-    if not isNonnegativeInteger(active.steps) then
-      fail("walker active stroll steps must be a nonnegative integer", { steps = tostring(active.steps) })
+    if not isU32(record.encounterSeed) then
+      fail("walker encounter seed must be a u32", { encounterSeed = tostring(record.encounterSeed) })
     end
-    local checkpoint = active.checkpoint
-    if type(checkpoint) ~= "table" then
-      fail("walker active stroll requires a stream checkpoint", {})
+    if not isPositiveInteger(record.nextActivityId) then
+      fail("walker next activity id must be a positive integer", {
+        nextActivityId = tostring(record.nextActivityId),
+      })
     end
-    assert(type(checkpoint) == "table", "walker checkpoint validation reads the record")
-    if type(checkpoint.streamId) ~= "string" or checkpoint.streamId == "" then
-      fail("walker checkpoint stream identity must be text", {})
+    if denseCount(record.items, "carried items") > PokewalkerState.MAX_CARRY then
+      fail("walker carry holds at most three items", {})
     end
-    if not isNonnegativeInteger(checkpoint.total) then
-      fail("walker checkpoint total must be a nonnegative integer", { total = tostring(checkpoint.total) })
+    local items = record.items --[[@as table<integer, unknown>]]
+    for index = 1, #items do
+      if type(items[index]) ~= "string" or items[index] == "" then
+        fail("walker carried items must be item keys", {})
+      end
     end
-    if active.historyGap ~= nil and type(active.historyGap) ~= "boolean" then
-      fail("walker active stroll history-gap flag must be boolean", {})
+    if denseCount(record.catches, "retained catches") > PokewalkerState.MAX_CARRY then
+      fail("walker carry holds at most three catches", {})
+    end
+    local catches = record.catches --[[@as table<integer, unknown>]]
+    for index = 1, #catches do
+      validateEncounterRecord(catches[index], "retained catch", true)
+    end
+    local activity = record.activity
+    if activity ~= nil then
+      if type(activity) ~= "table" then
+        fail("walker paid activity must be a record", {})
+      end
+      local attempt = activity --[[@as table<string, unknown>]]
+      if not isPositiveInteger(attempt.id) then
+        fail("walker paid activity id must be a positive integer", {})
+      end
+      if
+        attempt.id >= record.nextActivityId --[[@as integer]]
+      then
+        fail("walker paid activity id must precede the next activity id", {})
+      end
+      if attempt.kind ~= "dowsing" and attempt.kind ~= "radar" then
+        fail("walker paid activity kind must be dowsing or radar", {})
+      end
+      if not isU32(attempt.seed) then
+        fail("walker paid activity seed must be a u32", {})
+      end
+      if type(attempt.lossApplied) ~= "boolean" then
+        fail("walker paid activity loss flag must be boolean", {})
+      end
+      if not isNonnegativeInteger(attempt.dailySteps) then
+        fail("walker paid activity daily steps must be a nonnegative integer", {})
+      end
+    end
+    local pending = record.pendingReward
+    if pending ~= nil then
+      if type(pending) ~= "table" then
+        fail("walker pending reward must be a record", {})
+      end
+      local reward = pending --[[@as table<string, unknown>]]
+      if not isPositiveInteger(reward.activityId) then
+        fail("walker pending reward must name its paid attempt", {})
+      end
+      if
+        activity == nil or (activity --[[@as table<string, unknown>]]).id ~= reward.activityId
+      then
+        fail("walker pending reward must belong to the current paid attempt", {})
+      end
+      if reward.kind == "item" then
+        if not isNonnegativeInteger(reward.index) or reward.index < 1 or reward.index > 10 then
+          fail("walker pending item reward index must be in 1..10", {})
+        end
+        if type(reward.itemKey) ~= "string" or reward.itemKey == "" then
+          fail("walker pending item reward requires its offered key", {})
+        end
+        if reward.catchDescriptor ~= nil or reward.receiptSeed ~= nil then
+          fail("walker pending item reward cannot carry catch payload", {})
+        end
+      elseif reward.kind == "catch" then
+        if not isNonnegativeInteger(reward.index) or reward.index < 1 or reward.index > 3 then
+          fail("walker pending catch reward index must be in 1..3", {})
+        end
+        validateEncounterRecord(reward.catchDescriptor, "pending catch", false)
+        if not isU32(reward.receiptSeed) then
+          fail("walker pending catch reward requires its u32 receipt seed", {})
+        end
+        if reward.itemKey ~= nil then
+          fail("walker pending catch reward cannot carry an item key", {})
+        end
+      else
+        fail("walker pending reward kind must be item or catch", {})
+      end
     end
   end
   local copy = copyTable(bucket)
-  if copy.active ~= nil and copy.active.historyGap == nil then
-    copy.active.historyGap = false
-  end
   return copy --[[@as PokewalkerBucket]]
 end
 
@@ -299,8 +667,17 @@ function PokewalkerState.nationalDexOf(record)
   return type(profile) == "table" and profile.nationalDex == true
 end
 
+---@class PokewalkerUsableSnapshot
+---@field streamId string
+---@field total integer
+---@field historyGap boolean
+---@field complete boolean
+---@field sampledAt integer?
+---@field dayStart integer?
+---@field daySteps integer?
+
 ---@param snapshot unknown
----@return { streamId: string, total: integer, historyGap: boolean, complete: boolean }?
+---@return PokewalkerUsableSnapshot?
 function PokewalkerState.usableSnapshot(snapshot)
   if type(snapshot) ~= "table" then
     return nil
@@ -319,7 +696,42 @@ function PokewalkerState.usableSnapshot(snapshot)
     -- Completeness is proved, never assumed: an observation that does
     -- not carry complete=true cannot satisfy a transfer boundary.
     complete = snapshot.complete == true,
+    sampledAt = isNonnegativeInteger(snapshot.sampledAt) and snapshot.sampledAt or nil,
+    dayStart = snapshot.dayStart,
+    daySteps = snapshot.daySteps,
   }
+end
+
+-- The trusted daily projection of one usable sample: only a complete
+-- sample whose same-ledger day fields are well formed (a UTC day
+-- boundary at or before its own observation instant, with a
+-- nonnegative count) may move the stroll's day. Anything else leaves
+-- the trusted day untouched rather than fabricating a rollover.
+---@param sample PokewalkerUsableSnapshot
+---@return integer? dayStart, integer? daySteps
+function PokewalkerState.trustedDay(sample)
+  if sample.complete ~= true then
+    return nil, nil
+  end
+  if not isNonnegativeInteger(sample.sampledAt) then
+    return nil, nil
+  end
+  if
+    not isNonnegativeInteger(sample.dayStart) or sample.dayStart --[[@as integer]]
+      % 86400 ~= 0
+  then
+    return nil, nil
+  end
+  if not isNonnegativeInteger(sample.daySteps) then
+    return nil, nil
+  end
+  if
+    sample.dayStart --[[@as integer]]
+    > sample.sampledAt --[[@as integer]]
+  then
+    return nil, nil
+  end
+  return sample.dayStart, sample.daySteps
 end
 
 -- The one entry predicate both entry surfaces (standalone picker and
@@ -348,8 +760,13 @@ end
 
 -- Folds one durable stream sample into a candidate bucket. A same-stream
 -- sample credits only the delta since this save's checkpoint, exactly
--- once; a foreign stream rebases the checkpoint with no credit and a
--- history gap; an absent or regressing sample changes nothing.
+-- once, and the spendable balance gains the earned-Watt quotient
+-- difference (capped at the retail cap, never clipping a grandfathered
+-- legacy balance); the trusted day takes the sample's same-ledger daily
+-- high-water on the same day and only its own count on a forward
+-- rollover. A foreign stream rebases the checkpoint with no credit and
+-- a history gap, adopting the new source's valid day projection whole.
+-- An absent or regressing sample changes nothing.
 ---@param bucket PokewalkerBucket
 ---@param snapshot unknown
 ---@return PokewalkerBucket candidate, boolean changed
@@ -364,9 +781,14 @@ function PokewalkerState.reconcile(bucket, snapshot)
   if sample == nil then
     return candidate, false
   end
+  local trustedDayStart, trustedDaySteps = PokewalkerState.trustedDay(sample)
   if sample.streamId ~= active.checkpoint.streamId then
     active.checkpoint = { streamId = sample.streamId, total = sample.total }
     active.historyGap = true
+    if trustedDayStart ~= nil then
+      active.dayStart = trustedDayStart
+      active.dailySteps = trustedDaySteps
+    end
     return candidate, true
   end
   if sample.historyGap == true and active.historyGap ~= true then
@@ -375,10 +797,37 @@ function PokewalkerState.reconcile(bucket, snapshot)
   end
   if sample.total > active.checkpoint.total then
     local delta = sample.total - active.checkpoint.total
+    local earnedBefore = PokewalkerState.derived(active.steps)
     active.steps = active.steps + delta
+    local earnedAfter = PokewalkerState.derived(active.steps)
+    if active.watts < PokewalkerState.WATT_CAP then
+      local credited = math.min(PokewalkerState.WATT_CAP, active.watts + (earnedAfter - earnedBefore))
+      if credited ~= active.watts then
+        active.watts = credited
+        changed = true
+      end
+    end
     candidate.lifetimeSteps = candidate.lifetimeSteps + delta
     active.checkpoint = { streamId = sample.streamId, total = sample.total }
     changed = true
+  end
+  if trustedDayStart ~= nil then
+    if
+      active.dayStart == false or trustedDayStart > active.dayStart --[[@as integer]]
+    then
+      if active.dayStart ~= trustedDayStart or active.dailySteps ~= trustedDaySteps then
+        active.dayStart = trustedDayStart
+        active.dailySteps = trustedDaySteps
+        changed = true
+      end
+    elseif
+      trustedDayStart == active.dayStart
+      and trustedDaySteps --[[@as integer]]
+        > active.dailySteps
+    then
+      active.dailySteps = trustedDaySteps
+      changed = true
+    end
   end
   return candidate, changed
 end

@@ -2294,6 +2294,10 @@ function FieldRuntime:_composeFieldServices(boot)
         cancelCommitBoundary = walkerBoundaryNoop,
       }
     end
+    local function walkerReceiptDate()
+      local now = assert(self.localClock, "the bound companion child borrows the field clock"):nowLocal()
+      return { year = now.year, month = now.month, day = now.day }
+    end
     local session = PokewalkerSessionModule.openLive({
       monService = assert(self.monService, "the bound companion child borrows the live mon service"),
       pokewalkerState = assert(self.pokewalkerState, "the bound companion child borrows the live walker bucket"),
@@ -2304,6 +2308,19 @@ function FieldRuntime:_composeFieldServices(boot)
       versionId = self.versionId,
       storyEligible = walkerStoryEligible,
       nationalDex = walkerNationalDex,
+      bagService = assert(self.bagService, "the bound companion child borrows the live Bag"),
+      dexKnowledge = assert(self.dexKnowledge, "the bound companion child borrows the live Dex"),
+      receiptContext = {
+        catalog = assert(self.monCatalog, "the bound companion child borrows the live mon catalog"),
+        profile = assert(
+          self.playerData ~= nil and self.playerData.profile or nil,
+          "the bound companion child borrows the player profile"
+        ),
+        game = self.versionId,
+        language = self.monLanguage,
+        charmap = assert(self.fontDef, "the bound companion child borrows the field font").charmap,
+      },
+      dateProvider = walkerReceiptDate,
     })
     return PokewalkerCompositionModule.open({
       versionId = self.versionId,

@@ -53,6 +53,8 @@ local KNOWN_STATUSES = {
 ---@field streamId string?
 ---@field total integer?
 ---@field sampledAt integer?
+---@field dayStart integer? UTC day start of the sample's own ledger day
+---@field daySteps integer? credited steps of that same ledger day
 ---@field historyGap boolean
 ---@field simulated boolean
 ---@field pending boolean a batch, drain, or initial publication is outstanding
@@ -772,11 +774,26 @@ function StepSource:snapshot()
   else
     status = "ready"
   end
+  local dayStart = nil
+  local daySteps = nil
+  if ledger ~= nil then
+    local sampleDay = dayStartOf(ledger.sampledAt)
+    -- The daily projection names the UTC day of this same durable
+    -- sample from its own ledger ranges; a day already sealed into the
+    -- aggregate prefix has no recoverable same-day count, so no count
+    -- is guessed for it.
+    if sampleDay >= ledger.sealedBoundary then
+      dayStart = sampleDay
+      daySteps = ledger.ranges[sampleDay] or 0
+    end
+  end
   return {
     status = status,
     streamId = ledger ~= nil and ledger.streamId or nil,
     total = ledger ~= nil and totalOf(ledger) or nil,
     sampledAt = ledger ~= nil and ledger.sampledAt or nil,
+    dayStart = dayStart,
+    daySteps = daySteps,
     -- Only irreversible ledger loss (ranges sealed unread past the
     -- provider horizon) is a durable history gap. Transient read
     -- failures and clock rollback surface through status/complete and

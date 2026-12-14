@@ -65,7 +65,7 @@ local function emptyScheduler()
   }
 end
 
-local function liveRuntime(world, monService, walkerState, saveId)
+local function liveRuntime(world, monService, walkerState, saveId, services)
   return {
     saveId = saveId or world.saveId,
     versionId = "heartgold",
@@ -100,14 +100,16 @@ local function liveRuntime(world, monService, walkerState, saveId)
         return {}
       end,
     }),
-    playTime = { seconds = function()
-      return 0
-    end },
+    playTime = {
+      seconds = function()
+        return 0
+      end,
+    },
     playerData = {},
     fieldTravel = inert({ lastHealSpawn = "SPAWN_NEW_BARK" }),
     fashionCase = inert(),
     auxiliaryFieldUi = inert({ requested = "shown", state = "shown" }),
-    bagService = inert(),
+    bagService = services ~= nil and services.bag or inert(),
     martService = inert(),
     sysInfo = inert(),
     hallOfFame = inert(),
@@ -120,12 +122,16 @@ local function liveRuntime(world, monService, walkerState, saveId)
     daycare = stableDaycare(),
     battlePoints = inert(),
     roamerState = inert(EncounterSave.initial()),
-    dexKnowledge = { bucket = function()
-      return {}
-    end },
-    gameStats = { bucket = function()
-      return {}
-    end },
+    dexKnowledge = services ~= nil and services.dex or {
+      bucket = function()
+        return {}
+      end,
+    },
+    gameStats = {
+      bucket = function()
+        return {}
+      end,
+    },
     easyChatState = inert(),
     gymMechanism = stableGymMechanism(),
     followingMonState = FollowingMonState.restore(nil),
@@ -140,6 +146,16 @@ local function openLive(world, monService, walkerState, overrides)
     courses = world.courses,
     saveId = world.saveId,
     versionId = "heartgold",
+    bagService = Fixture.makeBagService(world.context, world.record.bag),
+    dexKnowledge = Fixture.makeDexKnowledge(world.context, world.record.pokedex),
+    receiptContext = {
+      catalog = world.context.monCatalog,
+      profile = Fixture.copy(Fixture.PROFILE),
+      game = "heartgold",
+      language = "english",
+      charmap = world.context.charmap,
+    },
+    dateProvider = world.context.dateProvider,
     storyEligible = function()
       return true
     end,
@@ -164,7 +180,18 @@ local function liveWorld(total)
   local world = Fixture.newWorld({ total = total or 0 })
   local service = Fixture.makeMonService(world.context, world.record.mons)
   local state = Fixture.stateModule().restore(world.record.pokewalker)
-  return world, service, state
+  local bag = Fixture.makeBagService(world.context, world.record.bag)
+  local dex = Fixture.makeDexKnowledge(world.context, world.record.pokedex)
+  return world, service, state, bag, dex
+end
+
+local function stageLiveRewards(state, rewards)
+  local bucket = state:capture()
+  Assert.notNil(bucket.active, "live reward staging needs an away companion")
+  for key, value in pairs(rewards) do
+    bucket.active[key] = Fixture.copy(value)
+  end
+  state:replace(bucket)
 end
 
 function T.live_departure_and_recall_move_ownership_without_store_writes()
@@ -201,10 +228,12 @@ function T.live_stale_box_revision_refuses_without_touching_either_owner()
   local view = session:view()
 
   local intruder = Fixture.makeMon(world.catalog, "EEVEE", 5, "OTHER")
-  local preparation = assert(service:preparePcChanges(
-    { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
-    { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
-  ))
+  local preparation = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
+    )
+  )
   preparation.publish()
 
   local refused = session:depart(0, 0, 0, view.revision, { observation = world.source:snapshot() })
@@ -224,10 +253,12 @@ function T.view_after_an_external_box_change_does_not_rebaseline_departure()
   local view = session:view()
 
   local intruder = Fixture.makeMon(world.catalog, "EEVEE", 5, "OTHER")
-  local preparation = assert(service:preparePcChanges(
-    { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
-    { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
-  ))
+  local preparation = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
+    )
+  )
   preparation.publish()
 
   local refreshed = session:view()
@@ -251,10 +282,12 @@ function T.view_after_an_external_box_change_does_not_rebaseline_recall()
   local revision = departed.view.revision
 
   local intruder = Fixture.makeMon(world.catalog, "EEVEE", 5, "OTHER")
-  local preparation = assert(service:preparePcChanges(
-    { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
-    { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
-  ))
+  local preparation = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = { { box = 0, slot = 5, mon = intruder } } }
+    )
+  )
   preparation.publish()
 
   session:view()
@@ -304,7 +337,10 @@ function T.ordinary_capture_publishes_the_live_stroll_and_discard_rolls_it_back(
   local runtime = liveRuntime(world, service, state)
 
   local session = openLive(world, service, state)
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "live departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "live departure succeeds"
+  )
   session:close()
 
   local record = captureRecord(runtime)
@@ -325,7 +361,10 @@ function T.ordinary_capture_publishes_the_live_stroll_and_discard_rolls_it_back(
   Assert.notNil(restoredService:boxMon(0, 0), "discard restores the boxed mon")
   world.source.total = 90
   local restored = openLive(world, restoredService, restoredState)
-  Assert.isTrue(restored:depart(0, 0, 0, restored:view().revision, { observation = world.source:snapshot() }).ok, "the restored timeline can depart again")
+  Assert.isTrue(
+    restored:depart(0, 0, 0, restored:view().revision, { observation = world.source:snapshot() }).ok,
+    "the restored timeline can depart again"
+  )
   Assert.equal(restored:view().active.steps, 0, "steps observed before the new departure never credit")
   Assert.equal(restored:view().active.checkpoint.total, 90, "the new checkpoint freezes the current sample")
   restored:close()
@@ -345,7 +384,10 @@ function T.ordinary_save_failure_preserves_durable_and_live_owners()
   local world, service, state = liveWorld(0)
   local runtime = liveRuntime(world, service, state)
   local session = openLive(world, service, state)
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "live departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "live departure succeeds"
+  )
   session:close()
 
   local before = world:reload()
@@ -380,6 +422,165 @@ function T.unpublished_new_game_enters_the_walker_without_publishing()
   world.store:publishFirst(record)
   local listed = world.store:load(reservedId)
   Assert.notNil(listed.pokewalker.active, "the first ordinary publication carries the stroll")
+end
+
+function T.live_receive_and_recall_transfer_through_borrowed_owners()
+  local world, service, state, bag, dex = liveWorld(0)
+  local session = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "live departure succeeds"
+  )
+  stageLiveRewards(state, {
+    watts = 37,
+    items = { "POTION", "ETHER" },
+    catches = { Fixture.catchRecord(5, 555), Fixture.catchRecord(6, 777) },
+  })
+
+  local received = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "live receive gifts succeeds: " .. tostring(received.reason))
+  Assert.equal(bag:quantity("POTION"), 1, "the borrowed Bag gains the retained potion")
+  Assert.equal(bag:quantity("ETHER"), 1, "the borrowed Bag gains the retained ether")
+  Assert.isTrue(dex:isCaught("CHIKORITA"), "the borrowed Dex registers the first catch")
+  Assert.isTrue(dex:isCaught("PICHU"), "the borrowed Dex registers the second catch")
+  local caught = service:boxMon(0, 0)
+  Assert.notNil(caught, "the received catch lands in the original box")
+  Assert.equal(caught.species, "CHIKORITA", "the first retained catch is stored first")
+  Assert.equal(caught.met.location, 233, "the live catch carries the receipt location")
+  local active = state:capture().active
+  Assert.notNil(active, "live receive gifts keeps the companion away")
+  Assert.equal(active.watts, 0, "the received balance leaves the live stroll")
+  Assert.deepEqual(active.items, {}, "the live carry empties on receipt")
+  Assert.deepEqual(active.catches, {}, "the live catches empty on receipt")
+  Assert.equal(world.wrappedStore.saves, 0, "live receipt writes nothing to the store")
+
+  -- The ordinary field capture carries the borrowed owners as they stand.
+  local runtime = liveRuntime(world, service, state, world.saveId, { bag = bag, dex = dex })
+  local captured = captureRecord(runtime)
+  Assert.equal(Fixture.bagQuantity(world.context, captured, "POTION"), 1, "the field capture carries the received item")
+  Assert.isTrue(Fixture.dexCaught(world.context, captured, "PICHU"), "the field capture carries the Dex registration")
+  Assert.notNil(captured.pokewalker.active, "the field capture keeps the stroll away")
+
+  stageLiveRewards(state, { watts = 20, items = { "POTION" }, catches = {} })
+  local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "live recall succeeds: " .. tostring(recalled.reason))
+  Assert.equal(recalled.result.destination.box, 0, "the companion returns toward its original box")
+  Assert.equal(recalled.result.destination.slot, 4, "the occupied catch slot is never reused")
+  Assert.equal(service:boxMon(0, 4).personality, world.boxedMon.personality, "the settled companion is stored")
+  Assert.equal(bag:quantity("POTION"), 2, "the recall receipt stacks the second potion")
+  Assert.equal(state:capture().lifetimeWatts, 57, "both receipts bank their net balances once")
+  Assert.isNil(state:capture().active, "live recall clears the stroll")
+  Assert.equal(world.wrappedStore.saves, 0, "live recall writes nothing either")
+  session:close()
+
+  local finalRecord = captureRecord(runtime)
+  world.store:save(finalRecord)
+  local reloaded = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, reloaded, "POTION"), 2, "the saved record restores the received Bag")
+  Assert.isTrue(Fixture.dexCaught(world.context, reloaded, "CHIKORITA"), "the saved record restores the Dex")
+  Assert.isNil(reloaded.pokewalker.active, "the saved record restores the ended stroll")
+end
+
+function T.live_capacity_and_bag_failures_change_no_borrowed_owner()
+  local world, service, state, bag, dex = liveWorld(0)
+  local session = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "live departure succeeds"
+  )
+  stageLiveRewards(state, {
+    watts = 5,
+    items = { "POTION" },
+    catches = { Fixture.catchRecord(5, 555), Fixture.catchRecord(6, 777) },
+  })
+
+  local stale = Fixture.receiveGifts(session, session:view().revision + 1, { observation = world.source:snapshot() })
+  Assert.isFalse(stale.ok, "a stale live receipt revision is refused")
+  Assert.equal(stale.reason, "stale", "the refusal names staleness")
+  Assert.equal(bag:quantity("POTION"), 0, "the stale receipt touches no Bag")
+
+  -- Fill every box but the departed slot through the real PC staging.
+  local updates = {}
+  for box = 0, service:boxCount() - 1 do
+    for slot = 0, 29 do
+      if box ~= 0 or slot ~= 0 then
+        updates[#updates + 1] = { box = box, slot = slot, mon = Fixture.copy(world.secondBoxed) }
+      end
+    end
+  end
+  local fill = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = updates }
+    )
+  )
+  fill.publish()
+  session:close()
+
+  local blocked = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  local dexRevision = dex:revision()
+  local bucketBefore = state:capture()
+  local refused = Fixture.receiveGifts(blocked, blocked:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(refused.ok, "one free slot cannot hold both retained catches")
+  Assert.equal(refused.reason, "storage_full", "the refusal names full storage")
+  Assert.equal(bag:quantity("POTION"), 0, "the capacity refusal touches no Bag")
+  Assert.equal(dex:revision(), dexRevision, "the capacity refusal touches no Dex")
+  Assert.deepEqual(state:capture(), bucketBefore, "the capacity refusal keeps every retained reward")
+  Assert.equal(world.wrappedStore.saves, 0, "the refusal writes nothing")
+  blocked:close()
+
+  local freeing = assert(
+    service:preparePcChanges(
+      { partyRevision = service:partyRevision(), boxRevision = service:boxRevision() },
+      { boxUpdates = { { box = 0, slot = 1, mon = false }, { box = 0, slot = 2, mon = false } } }
+    )
+  )
+  freeing.publish()
+  local retry = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  Assert.isTrue(
+    Fixture.receiveGifts(retry, retry:view().revision, { observation = world.source:snapshot() }).ok,
+    "the live receipt succeeds once every catch fits"
+  )
+  Assert.equal(bag:quantity("POTION"), 1, "the retried receipt transfers once")
+  retry:close()
+end
+
+function T.live_bag_full_refusal_keeps_the_stroll_and_dex_untouched()
+  local world, service, state = liveWorld(0)
+  local stuffedBag = Fixture.copy(world.record.bag)
+  stuffedBag.pockets.medicine = { { item = "POTION", quantity = 999 } }
+  local bag = Fixture.makeBagService(world.context, stuffedBag)
+  local dex = Fixture.makeDexKnowledge(world.context, world.record.pokedex)
+  local session = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "live departure succeeds"
+  )
+  stageLiveRewards(state, {
+    watts = 5,
+    items = { "POTION" },
+    catches = { Fixture.catchRecord(5, 555) },
+  })
+  local dexRevision = dex:revision()
+  local bucketBefore = state:capture()
+
+  local refused = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(refused.ok, "a full Bag refuses the live receipt")
+  Assert.equal(refused.reason, "bag_full", "the refusal names the full Bag")
+  Assert.equal(dex:revision(), dexRevision, "the refused receipt registers no Dex facts")
+  Assert.deepEqual(state:capture(), bucketBefore, "the refused receipt keeps every retained reward")
+  Assert.isNil(service:boxMon(0, 0), "the refused receipt stores no catch")
+  session:close()
+
+  Assert.isTrue(bag:take("POTION", 998), "the player-side fix frees stack room")
+  local retry = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })
+  Assert.isTrue(
+    Fixture.receiveGifts(retry, retry:view().revision, { observation = world.source:snapshot() }).ok,
+    "the live receipt succeeds once the Bag admits the item"
+  )
+  Assert.equal(bag:quantity("POTION"), 2, "the retried stack gains the retained potion")
+  Assert.isTrue(dex:isCaught("CHIKORITA"), "the retried receipt registers the catch")
+  retry:close()
 end
 
 return { tests = T }

@@ -62,7 +62,7 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
 
   local empty = State.restore(nil)
   local captured = empty:capture()
-  Assert.equal(captured.version, 1, "an absent bucket normalizes to version one")
+  Assert.equal(captured.version, 2, "an absent bucket normalizes to the current version")
   Assert.deepEqual(captured.unlockedCourses, { 0, 1 }, "the first two courses start unlocked")
   Assert.equal(captured.lifetimeSteps, 0, "lifetime steps start at zero")
   Assert.equal(captured.lifetimeWatts, 0, "lifetime Watts start at zero")
@@ -72,10 +72,26 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
     local ok = pcall(State.restore, bucket)
     Assert.isFalse(ok, why)
   end
-  rejected({ version = 2, unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0 }, "an unknown bucket version is diagnosed, never migrated silently")
-  rejected({ version = 1, unlockedCourses = "all", lifetimeSteps = 0, lifetimeWatts = 0 }, "a malformed unlock list is diagnosed")
-  rejected({ version = 1, unlockedCourses = { 0, 1 }, lifetimeSteps = -1, lifetimeWatts = 0 }, "negative lifetime steps are diagnosed")
-  rejected({ version = 1, unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0, active = { steps = -5 } }, "a corrupt active stroll is diagnosed, never erased")
+  rejected(
+    { version = 99, unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0 },
+    "an unknown bucket version is diagnosed, never migrated silently"
+  )
+  rejected(
+    { version = 0, unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0 },
+    "a zero bucket version is diagnosed"
+  )
+  rejected(
+    { version = 1, unlockedCourses = "all", lifetimeSteps = 0, lifetimeWatts = 0 },
+    "a malformed unlock list is diagnosed"
+  )
+  rejected(
+    { version = 1, unlockedCourses = { 0, 1 }, lifetimeSteps = -1, lifetimeWatts = 0 },
+    "negative lifetime steps are diagnosed"
+  )
+  rejected(
+    { version = 1, unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0, active = { steps = -5 } },
+    "a corrupt active stroll is diagnosed, never erased"
+  )
 
   -- Through the offline session, a malformed durable bucket refuses to open
   -- and the stored record is left exactly as found.
@@ -90,6 +106,47 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
   end)
   Assert.isFalse(ok, "a malformed durable bucket refuses the session")
   Assert.deepEqual(world:reload(), before, "the corrupt record is preserved, never normalized away")
+end
+
+function T.full_v2_bucket_roundtrips_through_restore_and_capture()
+  local State = Fixture.stateModule()
+  local encounter = Fixture.courses()[0].encounters[2]
+  local catchRecord = Fixture.copy(encounter)
+  catchRecord.receiptSeed = 24601
+  local bucket = {
+    version = 2,
+    unlockedCourses = { 0, 1, 2 },
+    lifetimeSteps = 5000,
+    lifetimeWatts = 120,
+    active = {
+      mon = { species = "CHIKORITA", personality = 13579 },
+      originalBox = 1,
+      courseId = 2,
+      steps = 260,
+      checkpoint = { streamId = "stream-a", total = 800 },
+      historyGap = false,
+      watts = 9,
+      dayStart = 1704067200,
+      dailySteps = 260,
+      encounters = { encounter, encounter, encounter },
+      encounterSeed = 777001,
+      nextActivityId = 4,
+      items = { "POTION", "ETHER" },
+      catches = { catchRecord },
+      activity = { id = 3, kind = "radar", seed = 31337, lossApplied = false, dailySteps = 260 },
+      pendingReward = {
+        activityId = 3,
+        kind = "catch",
+        index = 2,
+        catchDescriptor = encounter,
+        receiptSeed = 24601,
+      },
+    },
+  }
+  local captured = State.restore(bucket):capture()
+  Assert.deepEqual(captured, bucket, "every v2 economy and carry field roundtrips intact")
+  local restored = State.restore(captured):capture()
+  Assert.deepEqual(restored, bucket, "a restored v2 bucket captures identically a second time")
 end
 
 function T.settlement_caps_experience_friendship_and_unlocks_one_course()
@@ -126,7 +183,10 @@ function T.settlement_caps_experience_friendship_and_unlocks_one_course()
   session:close()
 
   local again = world:openOffline()
-  Assert.isFalse(again:recall(again:view().revision, { observation = world.source:snapshot() }).ok, "settlement never repeats")
+  Assert.isFalse(
+    again:recall(again:view().revision, { observation = world.source:snapshot() }).ok,
+    "settlement never repeats"
+  )
   again:close()
   Assert.equal(world:reload().pokewalker.lifetimeSteps, 5020, "a refused recall counts nothing twice")
 end
@@ -161,7 +221,11 @@ function T.settlement_at_level_100_and_below_the_friendship_threshold()
   local shortResult = shortSession:recall(shortSession:view().revision, { observation = short.source:snapshot() })
   Assert.isTrue(shortResult.ok, "recall succeeds below the threshold")
   Assert.equal(shortResult.result.levelAfter, 5, "no level is crossed")
-  Assert.equal(shortResult.result.returnedMon.friendship, short.boxedMon.friendship, "no friendship point below 5000 steps and no crossing")
+  Assert.equal(
+    shortResult.result.returnedMon.friendship,
+    short.boxedMon.friendship,
+    "no friendship point below 5000 steps and no crossing"
+  )
   shortSession:close()
 end
 
@@ -176,7 +240,10 @@ function T.course_unlock_scope_depends_on_the_national_dex()
   world.store:save(record)
   world.source.total = 20
   local session = world:openOffline()
-  Assert.isTrue(session:recall(session:view().revision, { observation = world.source:snapshot() }).ok, "recall succeeds")
+  Assert.isTrue(
+    session:recall(session:view().revision, { observation = world.source:snapshot() }).ok,
+    "recall succeeds"
+  )
   session:close()
   Assert.deepEqual(
     world:reload().pokewalker.unlockedCourses,

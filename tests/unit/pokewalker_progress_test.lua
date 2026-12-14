@@ -84,7 +84,10 @@ end
 function T.a_new_stream_rebases_without_credit_then_credits_only_new_steps()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "departure succeeds"
+  )
   world.source.total = 70
   session:refresh()
   Assert.equal(session:view().active.steps, 50, "the original stream credits its delta")
@@ -108,7 +111,10 @@ end
 function T.unusable_and_regressing_sources_never_fabricate_progress()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "departure succeeds"
+  )
   world.source.total = 45
   session:refresh()
   Assert.equal(session:view().active.steps, 25, "the ready sample credits")
@@ -131,10 +137,142 @@ function T.unusable_and_regressing_sources_never_fabricate_progress()
   session:close()
 end
 
+function T.legacy_active_save_migrates_spends_and_selects_once()
+  local world = Fixture.newWorld({ total = 0 })
+  departAt(world, 0)
+  -- Rewrite the durable bucket in the previous version's exact shape:
+  -- steps, remainder progress, lifetime counters, and unlocked courses
+  -- all survive, and the opening balance is the earned floor.
+  local legacy = world:reload()
+  legacy.pokewalker = {
+    version = 1,
+    unlockedCourses = { 0, 1 },
+    lifetimeSteps = 260,
+    lifetimeWatts = 7,
+    active = {
+      mon = Fixture.copy(world.boxedMon),
+      originalBox = 0,
+      courseId = 0,
+      steps = 250,
+      checkpoint = { streamId = "stream-a", total = 0 },
+      historyGap = false,
+    },
+  }
+  world.store:save(legacy)
+
+  -- Without the course catalog the migrated stroll still opens in
+  -- recovery: the companion is visible with its preserved balance and
+  -- no trio has been invented yet.
+  world.source.daySteps = 250
+  local recovery = world:openOffline({ courses = {}, coursesReady = false })
+  local recovered = recovery:view()
+  Assert.notNil(recovered.active, "the legacy companion still opens without a catalog")
+  Assert.equal(recovered.active.steps, 250, "legacy stroll steps survive migration")
+  Assert.equal(recovered.active.watts, 12, "the legacy balance opens at floor(250/20), remainder kept in steps")
+  Assert.isFalse(recovered.active.encounters, "no trio is selected while the catalog is unavailable")
+  recovery:close()
+  Assert.equal(world:reload().pokewalker.version, 1, "a read-only recovery open publishes no migration")
+
+  -- The first owning update with the catalog persists the migration and
+  -- selects the trio exactly once; later opens never reselect.
+  local migrated = world:openOffline()
+  Assert.isTrue(migrated:refresh().ok, "the owning refresh migrates the legacy stroll")
+  local selected = migrated:view().active.encounters
+  Assert.equal(type(selected), "table", "the legacy trio selects once the catalog is ready")
+  Assert.equal(#selected, 3, "the selected trio carries exactly three encounters")
+  migrated:close()
+  local persisted = world:reload()
+  Assert.equal(persisted.pokewalker.version, 2, "the migration publishes a version two bucket")
+  Assert.equal(persisted.pokewalker.lifetimeWatts, 7, "received Watts are untouched by migration")
+  Assert.notNil(persisted.pokewalker.active.encounterSeed, "the migration seed is stored before selection")
+
+  local reopened = world:openOffline()
+  reopened:refresh()
+  Assert.deepEqual(reopened:view().active.encounters, selected, "reopening never reselects the trio")
+  reopened:close()
+  Assert.deepEqual(world:reload().pokewalker.active.encounters, selected, "the trio is durably stable")
+
+  -- The migrated balance spends exactly once: a Dowsing entry debits
+  -- three, and no later refresh recomputes the balance from gross steps.
+  local spender = world:openOffline()
+  Assert.isTrue(
+    Fixture.beginActivity(spender, "dowsing", spender:view().revision).ok,
+    "the migrated balance pays for a Dowsing attempt"
+  )
+  Assert.equal(spender:view().active.watts, 9, "the fee debits the stored balance once")
+  Assert.isTrue(
+    Fixture.applyActivity(spender, spender:view().active.activity.id, { kind = "abandon" }, spender:view().revision).ok,
+    "the migrated attempt abandons without refund"
+  )
+  spender:close()
+  Assert.equal(world:reload().pokewalker.active.watts, 9, "the debited balance is what persists")
+end
+
+function T.legacy_no_reward_recovery_recall_needs_no_catalog()
+  local world = Fixture.newWorld({ total = 0 })
+  departAt(world, 0)
+  local legacy = world:reload()
+  legacy.pokewalker = {
+    version = 1,
+    unlockedCourses = { 0, 1 },
+    lifetimeSteps = 20,
+    lifetimeWatts = 0,
+    active = {
+      mon = Fixture.copy(world.boxedMon),
+      originalBox = 0,
+      courseId = 0,
+      steps = 20,
+      checkpoint = { streamId = "stream-a", total = 0 },
+      historyGap = false,
+    },
+  }
+  world.store:save(legacy)
+  world.source.status = "unavailable"
+  world.source.total = nil
+  local session = world:openOffline({ courses = {}, coursesReady = false })
+  local result = session:recall(session:view().revision, { allowLastGood = true })
+  Assert.isTrue(result.ok, "a legacy no-reward stroll recovers without catalog or source")
+  Assert.equal(result.result.steps, 20, "the legacy steps settle on recovery")
+  Assert.equal(result.result.watts, 1, "the migrated balance transfers on recovery")
+  session:close()
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.active, "the recovered companion is home")
+  Assert.equal(after.pokewalker.version, 2, "the recovery publishes the migrated bucket")
+end
+
+function T.view_exposes_the_trusted_day_and_its_last_known_status()
+  local world = Fixture.newWorld({ total = 0 })
+  departAt(world, 0)
+  world.source.daySteps = 90
+  world.source.total = 90
+  local session = world:openOffline()
+  session:refresh()
+  local view = session:view()
+  Assert.equal(view.active.dailySteps, 90, "the view carries the same-ledger daily count")
+  Assert.equal(view.active.dayStart, world.source.dayStart, "the view carries the trusted day identity")
+  Assert.equal(view.active.watts, 4, "the balance credits the earned quotient")
+  session:close()
+
+  -- A later UTC day takes only its own count, even though the
+  -- cumulative stream total keeps climbing across the boundary.
+  world.source.dayStart = world.source.dayStart + 86400
+  world.source.sampledAt = world.source.dayStart + 3600
+  world.source.daySteps = 6
+  world.source.total = 96
+  local rolled = world:openOffline()
+  rolled:refresh()
+  Assert.equal(rolled:view().active.dailySteps, 6, "the new day counts only its own steps")
+  Assert.equal(rolled:view().active.steps, 96, "cumulative stroll steps still credit once")
+  rolled:close()
+end
+
 function T.denied_source_still_consumes_its_last_durable_sample_once()
   local world = Fixture.newWorld({ total = 20 })
   local session = world:openOffline()
-  Assert.isTrue(session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok, "departure succeeds")
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "departure succeeds"
+  )
   session:close()
 
   world.source.total = 40

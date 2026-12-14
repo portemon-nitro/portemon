@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
+local Personality = require("libs.mons.src.gen4.Personality")
 
 local T = {}
 
@@ -288,6 +289,262 @@ function T.deferred_unlock_keeps_the_recall_time_dex_scope()
   for _, courseId in ipairs(after.pokewalker.unlockedCourses) do
     Assert.isTrue(courseId ~= 8, "the recall-time scope never awards a Dex-only course")
   end
+end
+
+local function assertCaughtMon(world, mon, descriptor)
+  Assert.equal(mon.species, descriptor.species, "the caught species comes from the retained descriptor")
+  Assert.equal(mon.form, descriptor.form, "the caught form comes from the retained descriptor")
+  Assert.equal(Fixture.levelOf(world.catalog, mon), descriptor.level, "the caught level comes from the descriptor")
+  Assert.equal(mon.met.location, 233, "the caught mon is met at the walker receipt location")
+  Assert.deepEqual(mon.met.date, Fixture.DATE, "the caught mon carries the frozen receipt date")
+  Assert.equal(mon.origin.ball, "POKE_BALL", "the caught mon arrives in the ordinary ball")
+  Assert.equal(
+    mon.origin.trainerId,
+    world.record.playerData.profile.trainerId,
+    "the caught mon carries the player identity"
+  )
+  Assert.equal(mon.origin.game, "heartgold", "the caught mon carries the save game")
+  Assert.equal(mon.origin.language, "english", "the caught mon carries the save language")
+  Assert.isFalse(mon.fatefulEncounter, "the caught mon is an ordinary encounter")
+  Assert.equal(mon.heldItem, descriptor.heldItem or "NONE", "the held item comes from the descriptor")
+  for index = 1, 4 do
+    local expected = descriptor.moves[index]
+    local slot = mon.moves[index]
+    if expected ~= false and expected ~= nil then
+      local name = type(slot) == "table" and slot.move or slot
+      Assert.equal(name, expected, "caught move slot " .. index .. " comes from the descriptor")
+      if type(slot) == "table" then
+        local definition = world.catalog:move(expected)
+        Assert.equal(slot.pp, definition.basePp, "caught move slot " .. index .. " starts at full base PP")
+        Assert.equal(slot.ppUps, 0, "caught move slot " .. index .. " carries no PP ups")
+      end
+    else
+      local name = type(slot) == "table" and slot.move or slot
+      Assert.isTrue(name == false or name == nil or name == "NONE", "empty caught move slots stay canonically empty")
+    end
+  end
+  local nature = Personality.nature(mon.personality)
+  Assert.isTrue(nature <= 23, "the receipt nature draws from the twenty-four ordinary natures")
+  local ratio = world.catalog:species(descriptor.species).genderRatio
+  Assert.equal(
+    Personality.gender(ratio, mon.personality),
+    descriptor.gender,
+    "the caught gender is forced to the descriptor"
+  )
+  Assert.isFalse(Personality.shiny(mon.origin.trainerId, mon.personality), "the caught mon is never shiny")
+  local form = world.catalog:species(descriptor.species).forms[descriptor.form]
+  if #form.abilities > 1 then
+    Assert.equal(mon.personality % 2, nature % 2, "the ability parity follows the receipt nature")
+    Assert.equal(mon.ability, form.abilities[(mon.personality % 2) + 1], "the ability follows the personality slot")
+  end
+end
+
+function T.receive_gifts_transfers_rewards_and_keeps_the_stroll_offline()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  local firstCatch = Fixture.catchRecord(5, 555)
+  local secondCatch = Fixture.catchRecord(6, 777)
+  Fixture.stageRewards(world, {
+    watts = 37,
+    items = { "POTION", "ETHER" },
+    catches = { firstCatch, secondCatch },
+  })
+
+  local session = world:openOffline()
+  local before = world:reload()
+  local received = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "receive gifts succeeds: " .. tostring(received.reason))
+  session:close()
+
+  local after = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 1, "the retained potion reaches the Bag")
+  Assert.equal(Fixture.bagQuantity(world.context, after, "ETHER"), 1, "the retained ether reaches the Bag")
+  Assert.equal(after.pokewalker.lifetimeWatts, 37, "the net balance is received exactly once")
+  Assert.equal(after.pokewalker.active.watts, 0, "the received balance leaves the stroll")
+  Assert.deepEqual(after.pokewalker.active.items, {}, "received items leave the carry")
+  Assert.deepEqual(after.pokewalker.active.catches, {}, "received catches leave the carry")
+  Assert.equal(after.pokewalker.active.steps, before.pokewalker.active.steps, "receive gifts keeps stroll steps")
+  Assert.deepEqual(
+    after.pokewalker.active.checkpoint,
+    before.pokewalker.active.checkpoint,
+    "receive gifts keeps the checkpoint"
+  )
+  Assert.deepEqual(
+    after.pokewalker.active.encounters,
+    before.pokewalker.active.encounters,
+    "receive gifts keeps the selected trio"
+  )
+  Assert.equal(countPersonalities(after, world.boxedMon.personality), 1, "the companion stays away exactly once")
+  Assert.isFalse(boxSlot(after, 0, 0) == false, "the first retained catch is boxed from the original box")
+  assertCaughtMon(world, boxSlot(after, 0, 0), firstCatch)
+  assertCaughtMon(world, boxSlot(after, 0, 3), secondCatch)
+  Assert.isTrue(Fixture.dexCaught(world.context, after, "CHIKORITA"), "the first catch registers in the Dex")
+  Assert.isTrue(Fixture.dexCaught(world.context, after, "PICHU"), "the second catch registers in the Dex")
+
+  local again = world:openOffline()
+  Assert.isTrue(
+    Fixture.receiveGifts(again, again:view().revision, { observation = world.source:snapshot() }).ok,
+    "a second receipt over an empty carry succeeds"
+  )
+  again:close()
+  local settled = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, settled, "POTION"), 1, "the second receipt grants no potion twice")
+  Assert.equal(settled.pokewalker.lifetimeWatts, 37, "the second receipt grants no Watts twice")
+end
+
+function T.recall_transfers_rewards_companion_first_and_unlocks_once()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  local firstCatch = Fixture.catchRecord(5, 555)
+  local secondCatch = Fixture.catchRecord(6, 777)
+  Fixture.stageRewards(world, {
+    watts = 37,
+    items = { "POTION" },
+    catches = { firstCatch, secondCatch },
+  })
+  local seeded = world:reload()
+  seeded.pokewalker.lifetimeWatts = 80
+  world.store:save(seeded)
+
+  local session = world:openOffline()
+  local result = session:recall(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(result.ok, "recall with rewards succeeds: " .. tostring(result.reason))
+  Assert.equal(result.result.destination.box, 0, "the companion reserves its original box first")
+  Assert.equal(result.result.destination.slot, 0, "the companion takes the first free slot")
+  Assert.equal(result.result.unlockedCourse, 2, "the net receipt names the one earned unlock")
+  session:close()
+
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.active, "recall ends the stroll")
+  Assert.equal(boxSlot(after, 0, 0).personality, world.boxedMon.personality, "the settled companion is stored first")
+  Assert.equal(
+    boxSlot(after, 0, 0).experience,
+    result.result.returnedMon.experience,
+    "only the companion receives stroll settlement"
+  )
+  assertCaughtMon(world, boxSlot(after, 0, 3), firstCatch)
+  assertCaughtMon(world, boxSlot(after, 0, 4), secondCatch)
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 1, "the retained item reaches the Bag on recall")
+  Assert.equal(after.pokewalker.lifetimeWatts, 117, "lifetime Watts gain the net balance once")
+  Assert.deepEqual(after.pokewalker.unlockedCourses, { 0, 1, 2 }, "exactly one course unlocks on the receipt")
+  Assert.isTrue(Fixture.dexCaught(world.context, after, "CHIKORITA"), "recall registers the retained catch")
+  Assert.equal(countPersonalities(after, world.boxedMon.personality), 1, "the companion exists exactly once")
+end
+
+function T.capacity_refusal_is_atomic_for_receive_and_recall_offline()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, {
+    watts = 5,
+    items = { "POTION" },
+    catches = { Fixture.catchRecord(5, 555), Fixture.catchRecord(6, 777) },
+  })
+  local filled = world:reload()
+  Fixture.fillAllBoxes(filled, world.secondBoxed)
+  filled.mons.boxes.boxes[1].slots[1] = false
+  world.store:save(filled)
+  local before = world:reload()
+
+  local session = world:openOffline()
+  local received = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(received.ok, "one free slot cannot hold two retained catches")
+  Assert.equal(received.reason, "storage_full", "the refusal names full storage")
+  local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(recalled.ok, "recall needs the companion slot plus both catch slots")
+  Assert.equal(recalled.reason, "storage_full", "the refusal names full storage")
+  session:close()
+  Assert.deepEqual(world:reload(), before, "the capacity refusal changes no owner at all")
+  Assert.isFalse(Fixture.dexCaught(world.context, world:reload(), "CHIKORITA"), "the refusal registers nothing")
+
+  local freed = world:reload()
+  freed.mons.boxes.boxes[1].slots[2] = false
+  freed.mons.boxes.boxes[1].slots[3] = false
+  world.store:save(freed)
+  local retry = world:openOffline()
+  Assert.isTrue(
+    Fixture.receiveGifts(retry, retry:view().revision, { observation = world.source:snapshot() }).ok,
+    "the receipt succeeds once every catch fits"
+  )
+  retry:close()
+  local receivedRecord = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, receivedRecord, "POTION"), 1, "the retry transfers the item once")
+  Assert.notNil(retry and receivedRecord.pokewalker.active, "receive gifts still keeps the companion away")
+
+  local finisher = world:openOffline()
+  local recalledRetry = finisher:recall(finisher:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalledRetry.ok, "recall succeeds after the receipt freed the carry")
+  Assert.equal(recalledRetry.result.destination.slot, 2, "the companion takes the reserved original-box slot")
+  finisher:close()
+end
+
+function T.bag_full_refusal_is_atomic_and_retry_is_exact_offline()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, {
+    watts = 5,
+    items = { "POTION" },
+    catches = { Fixture.catchRecord(5, 555) },
+  })
+  local stuffed = world:reload()
+  stuffed.bag.pockets.medicine = { { item = "POTION", quantity = 999 } }
+  world.store:save(stuffed)
+  local before = world:reload()
+
+  local session = world:openOffline()
+  local refused = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(refused.ok, "a Bag that cannot admit the item refuses the receipt")
+  Assert.equal(refused.reason, "bag_full", "the refusal names the full Bag")
+  session:close()
+  Assert.deepEqual(world:reload(), before, "the Bag refusal transfers nothing at all")
+  Assert.isFalse(Fixture.dexCaught(world.context, world:reload(), "CHIKORITA"), "the refusal registers no catch")
+
+  local freed = world:reload()
+  freed.bag.pockets.medicine[1].quantity = 1
+  world.store:save(freed)
+  local retry = world:openOffline()
+  Assert.isTrue(
+    Fixture.receiveGifts(retry, retry:view().revision, { observation = world.source:snapshot() }).ok,
+    "the receipt succeeds once the Bag admits the item"
+  )
+  retry:close()
+  local after = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 2, "the increased stack gains the retained potion")
+  Assert.isTrue(Fixture.dexCaught(world.context, after, "CHIKORITA"), "the retry registers the catch once")
+  Assert.equal(countPersonalities(after, boxSlot(after, 0, 0).personality), 1, "the retried catch exists exactly once")
+end
+
+function T.save_failures_are_atomic_and_false_is_a_refusal_offline()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, {
+    watts = 37,
+    items = { "POTION" },
+    catches = { Fixture.catchRecord(5, 555) },
+  })
+  local before = world:reload()
+
+  local session = world:openOffline()
+  world.wrappedStore.failSave = true
+  local thrown = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(thrown.ok, "a throwing store refuses the receipt")
+  Assert.equal(thrown.reason, "save_error", "the refusal names the save failure")
+  Assert.deepEqual(world:reload(), before, "the thrown failure leaves every owner untouched")
+
+  world.wrappedStore.failSave = false
+  world.wrappedStore.failSaveFalse = true
+  local refused = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(refused.ok, "an explicitly false store result refuses the receipt")
+  Assert.equal(refused.reason, "save_error", "the refusal names the save failure")
+  Assert.deepEqual(world:reload(), before, "the false refusal leaves every owner untouched")
+
+  world.wrappedStore.failSaveFalse = false
+  local retried = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(retried.ok, "the same receipt succeeds once the store recovers")
+  session:close()
+  local after = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 1, "the retried receipt transfers once")
+  Assert.equal(after.pokewalker.lifetimeWatts, 37, "the retried receipt banks the balance once")
+  Assert.isTrue(Fixture.dexCaught(world.context, after, "CHIKORITA"), "the retried receipt registers once")
 end
 
 return { tests = T }
