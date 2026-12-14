@@ -1,9 +1,11 @@
 -- The per-open Ruins of Alph inscription screen: one clue, one resource
 -- lease, and the source waiting protocol. Preparation advances alone
--- while pending (inputs ignored, the field stays locked underneath);
--- the ready transition shows the overlay and voices the select cue
--- once; from the next tick a fresh confirm edge voices the cue again,
--- publishes the closed result once, and the host closes the child.
+-- while pending (the field stays locked underneath); a fresh confirm
+-- pressed during preparation latches and dismisses on the first
+-- waiting tick, so the press is never swallowed. The ready transition
+-- shows the overlay and voices the select cue once; from the next
+-- tick a fresh confirm edge voices the cue again, publishes the
+-- closed result once, and the host closes the child.
 -- Held confirm, cancel, and touch never dismiss. Preparation failure
 -- lands in the published status instead of throwing here so the script
 -- host owns the terminal fault.
@@ -16,6 +18,8 @@
 ---@field _phase string preparing, waiting, done, or failed
 ---@field _preparationError string? nonempty cause behind the failed phase
 ---@field _published table<string, unknown>? latched terminal result, read once
+---@field _latchedConfirm boolean a confirm pressed during preparation, honored on the first waiting tick
+---@field _tickCount integer fixed ticks elapsed; the opening tick's own edge never latches
 ---@field _consumed boolean true once the terminal result is taken
 ---@field _released boolean lease released
 ---@field _disposed boolean
@@ -50,6 +54,8 @@ function AlphInscriptionScreenState.new(opts)
     _phase = "preparing",
     _preparationError = nil,
     _published = nil,
+    _latchedConfirm = false,
+    _tickCount = 0,
     _consumed = false,
     _released = false,
     _disposed = false,
@@ -121,14 +127,26 @@ function AlphInscriptionScreenState:_stepPreparing()
   end
 end
 
+-- Dismisses the inscription: the select cue voices, the closed
+-- result publishes once, and the host closes the child.
+---@param self AlphInscriptionScreenState
+function AlphInscriptionScreenState:_dismiss()
+  self._playSelect()
+  self._phase = "done"
+  self._published = { kind = "closed" }
+end
+
 ---@param self AlphInscriptionScreenState
 ---@param events table[]
 function AlphInscriptionScreenState:_stepWaiting(events)
+  if self._latchedConfirm then
+    self._latchedConfirm = false
+    self:_dismiss()
+    return
+  end
   for _, event in ipairs(events) do
     if type(event) == "table" and event.type == "confirm" then
-      self._playSelect()
-      self._phase = "done"
-      self._published = { kind = "closed" }
+      self:_dismiss()
       return
     end
   end
@@ -144,10 +162,21 @@ function AlphInscriptionScreenState:updateFixed(events)
     return
   end
   if self._phase == "preparing" then
+    -- Latch a fresh confirm pressed after the opening tick so it
+    -- dismisses on the first waiting tick instead of being
+    -- swallowed by the preparation advance.
+    if self._tickCount > 0 then
+      for _, event in ipairs(events) do
+        if type(event) == "table" and event.type == "confirm" then
+          self._latchedConfirm = true
+        end
+      end
+    end
     self:_stepPreparing()
   elseif self._phase == "waiting" then
     self:_stepWaiting(events)
   end
+  self._tickCount = self._tickCount + 1
 end
 
 -- The presentation snapshot: the committed bundle once whole, the

@@ -36,6 +36,8 @@ local function cursorFamily(sequenceId)
 end
 
 local PALETTE_FAMILY = "alph.clearPulsePalette"
+local WINDOW_PALETTE_FAMILY = "alph.windowTextPalette"
+local FONT_PALETTE_FAMILY = "alph.fontPalette"
 local MESSAGES_FAMILY = "alph.messages"
 
 local function isInteger(value)
@@ -114,6 +116,24 @@ function AlphPuzzleUiAssets.declare(versionId)
   descriptors[#descriptors + 1] = UiAssets.palette(PALETTE_FAMILY, {
     palette = UiAssets.member(versionId, alias, members.objPalette),
   }, { entries = paletteEntries })
+
+  local windowPalette = AlphPuzzleSources.windowTextPalette
+  local windowEntries = {}
+  for index = 0, windowPalette.count - 1 do
+    windowEntries[#windowEntries + 1] = { bank = windowPalette.bank, index = index }
+  end
+  descriptors[#descriptors + 1] = UiAssets.palette(WINDOW_PALETTE_FAMILY, {
+    palette = UiAssets.member(versionId, alias, members.bgPalette),
+  }, { entries = windowEntries })
+
+  local fontPalette = AlphPuzzleSources.fontPalette
+  local fontEntries = {}
+  for index = 0, fontPalette.count - 1 do
+    fontEntries[#fontEntries + 1] = { bank = 0, index = index }
+  end
+  descriptors[#descriptors + 1] = UiAssets.palette(FONT_PALETTE_FAMILY, {
+    palette = UiAssets.member(versionId, fontPalette.archive.alias, fontPalette.memberId),
+  }, { entries = fontEntries })
 
   descriptors[#descriptors + 1] = UiAssets.messages(MESSAGES_FAMILY, {
     bank = UiAssets.member(versionId, AlphPuzzleSources.messages.archive.alias, AlphPuzzleSources.messages.bank),
@@ -313,6 +333,89 @@ function AlphPuzzleUiAssets.assemble(results)
   end
   local texts = { quit = messages[0], confirmQuit = messages[5], hints = hints }
 
+  -- Semantic hint/Quit colors from the BG bank-3 entries: the
+  -- retail pairs are palette indices in the window's own bank --
+  -- hint (2,1,0) and Quit by cursor sequence (1,2,0), (3,4,0),
+  -- (5,6,0) -- never the generic font palette.
+  local windowResult = requireResult(results, WINDOW_PALETTE_FAMILY)
+  local windowSpec = AlphPuzzleSources.windowTextPalette
+  assert(
+    type(windowResult.entries) == "table" and #windowResult.entries == windowSpec.count,
+    "window palette projection carries its bank"
+  )
+  local bankColors = {}
+  for position, entry in ipairs(windowResult.entries) do
+    assert(
+      type(entry) == "table" and entry.bank == windowSpec.bank and entry.index == position - 1,
+      "window palette entries keep bank order"
+    )
+    assert(
+      isInteger(entry.r)
+        and entry.r >= 0
+        and entry.r <= 255
+        and isInteger(entry.g)
+        and entry.g >= 0
+        and entry.g <= 255
+        and isInteger(entry.b)
+        and entry.b >= 0
+        and entry.b <= 255,
+      "window palette entry carries its color"
+    )
+    bankColors[position - 1] = { r = entry.r, g = entry.g, b = entry.b }
+  end
+  local function textColorTriple(foreground, shadow, background)
+    return {
+      foreground = assert(bankColors[foreground], "window palette carries its foreground entry"),
+      shadow = assert(bankColors[shadow], "window palette carries its shadow entry"),
+      background = assert(bankColors[background], "window palette carries its background entry"),
+    }
+  end
+  -- Semantic confirmation colors from the loaded FontPal1
+  -- palette: the retail confirmation window's (1,2,15) triple
+  -- resolves against member 8 loaded into main BG bank 4, never
+  -- the generic field font palette.
+  local fontPalette = AlphPuzzleSources.fontPalette
+  local fontResult = requireResult(results, FONT_PALETTE_FAMILY)
+  assert(
+    type(fontResult.entries) == "table" and #fontResult.entries == fontPalette.count,
+    "font palette projection carries its entries"
+  )
+  local fontColors = {}
+  for position, entry in ipairs(fontResult.entries) do
+    assert(
+      type(entry) == "table" and entry.bank == 0 and entry.index == position - 1,
+      "font palette entries keep bank order"
+    )
+    assert(
+      isInteger(entry.r)
+        and entry.r >= 0
+        and entry.r <= 255
+        and isInteger(entry.g)
+        and entry.g >= 0
+        and entry.g <= 255
+        and isInteger(entry.b)
+        and entry.b >= 0
+        and entry.b <= 255,
+      "font palette entry carries its color"
+    )
+    fontColors[position - 1] = { r = entry.r, g = entry.g, b = entry.b }
+  end
+  local confirmTriple = {
+    foreground = assert(fontColors[1], "font palette carries its foreground entry"),
+    shadow = assert(fontColors[2], "font palette carries its shadow entry"),
+    background = assert(fontColors[15], "font palette carries its background entry"),
+  }
+
+  local textColors = {
+    hint = textColorTriple(2, 1, 0),
+    quit = {
+      [0] = textColorTriple(1, 2, 0),
+      [1] = textColorTriple(3, 4, 0),
+      [2] = textColorTriple(5, 6, 0),
+    },
+    confirm = confirmTriple,
+  }
+
   local audio = deepCopy(AlphPuzzleSources.audio)
 
   return {
@@ -326,6 +429,7 @@ function AlphPuzzleUiAssets.assemble(results)
     puzzles = puzzles,
     clips = { cursor = cursor },
     clearPulse = clearPulse,
+    textColors = textColors,
     texts = texts,
     audio = audio,
   }

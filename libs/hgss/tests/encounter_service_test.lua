@@ -2116,6 +2116,56 @@ function T.alph_gate_refuses_before_any_draw_without_a_solved_puzzle()
   Assert.equal(stream:calls(), 0, "the gate refuses before any encounter draw")
 end
 
+-- Non-step generation (fishing, field moves) has no step gate, but
+-- the native suppression still refuses an Unown slot when no puzzle
+-- is solved (encounter_check.c:918), instead of raising on the
+-- empty form pool; with a puzzle solved the form comes from its pool.
+function T.alph_unown_slot_is_suppressed_off_the_step_path_without_a_solved_puzzle()
+  local host = unownService()
+  Fixture.pastGrace(host)
+  local context =
+    alphContext({ gated = true, sinjoh = false, flags = { false, false, false, false }, caught = {} })
+  context.movement = "field_move"
+  local result = attemptResult(host, context, Fixture.spyStream(0))
+  Assert.equal(result.kind, "none", "an unsolved gated map suppresses the Unown slot")
+  Assert.equal(result.reason, "alph_unown_suppressed", "the suppression names the Alph gate")
+end
+
+function T.alph_unown_slot_off_the_step_path_carries_a_pool_form_when_solved()
+  local host = unownService()
+  Fixture.pastGrace(host)
+  local context =
+    alphContext({ gated = true, sinjoh = false, flags = { true, false, false, false }, caught = {} })
+  context.movement = "field_move"
+  local result = attemptResult(host, context, Fixture.spyStream(0))
+  Assert.equal(result.kind, "prepared")
+  local mon = assert(result.encounter.mons[1].mon, "the encounter carries its wild mon")
+  Assert.isTrue(mon.form >= 0 and mon.form <= 9, "the Kabuto pool bounds the off-step form")
+end
+
+function T.alph_headbutt_unown_slot_is_suppressed_without_a_solved_puzzle()
+  local host = unownService()
+  local slots = {}
+  for index = 1, 4 do
+    slots[index] = { species = "UNOWN", form = 0, minLevel = 10, maxLevel = 10, weight = 25 }
+  end
+  local function headbuttContext(flags)
+    local context = Fixture.context({ mapId = 11, method = "headbutt", movement = "field_move" })
+    context.modifiers = Fixture.modifiers({ radio = "none" })
+    context.modifiers.headbutt = { slots = slots }
+    context.modifiers.alph = { gated = true, sinjoh = false, flags = flags, caught = {} }
+    return context
+  end
+  Fixture.pastGrace(host)
+  local suppressed = attemptResult(host, headbuttContext({ false, false, false, false }), Fixture.spyStream(0))
+  Assert.equal(suppressed.kind, "none", "headbutt on an unsolved gated map suppresses the Unown slot")
+  Assert.equal(suppressed.reason, "alph_unown_suppressed")
+  local allowed = attemptResult(host, headbuttContext({ false, true, false, false }), Fixture.spyStream(0))
+  Assert.equal(allowed.kind, "prepared")
+  local mon = assert(allowed.encounter.mons[1].mon, "the headbutt encounter carries its wild mon")
+  Assert.isTrue(mon.form >= 17 and mon.form <= 21, "the Aerodactyl pool bounds the headbutt form")
+end
+
 function T.alph_attempt_carries_a_form_from_the_unlocked_pool()
   local host = unownService()
   Fixture.pastGrace(host)

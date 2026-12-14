@@ -9,19 +9,23 @@
 -- the source clear pulse (cue, sixteen-step up-blend, seventeen-step
 -- down-blend) and the six-tick fade, and only then publishes the one
 -- terminal result. The Quit hitbox answers before every tile: its
--- press waits out the cursor animation, then the shared prompt opens
--- on No -- declining preserves the board exactly, confirming fades
--- to the unsolved result. Pointer edges route through the published
+-- press waits out the cursor animation, the confirmation message
+-- then prints at the player's text speed inside the selected frame,
+-- and only when the printer finishes does the shared prompt open on
+-- No -- declining preserves the board exactly, confirming fades to
+-- the unsolved result. Pointer edges route through the published
 -- MenuInteraction plan (drag capture for tiles, activate-on-down for
--- Quit and the prompt rows); the model stays the sole board owner and
--- this screen owns only gesture, phase, and timer state. Preparation
--- failure lands in the published status so the script host owns the
--- terminal fault.
+-- Quit and the prompt rows) and commit only on its admitted outcomes;
+-- keyboard answers ride the same commands. The model stays the sole
+-- board owner and this screen owns only gesture, phase, and timer
+-- state. Preparation failure lands in the published status so the
+-- script host owns the terminal fault.
 
 local AlphPuzzle = require("libs.hgss.src.field.AlphPuzzle")
 local AlphPuzzleSurface = require("game.hgss.src.alph.AlphPuzzleSurface")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 
 ---@class AlphPuzzleScreenState
 ---@field _puzzleId integer source puzzle index 0..3
@@ -33,7 +37,7 @@ local MenuInteraction = require("libs.ui.src.MenuInteraction")
 ---@field _interaction MenuInteraction per-open capture and command owner
 ---@field _commands table<string, unknown> the one executable command binding
 ---@field _assets table<string, unknown>? committed ready bundle
----@field _phase string preparing, enter, idle, pickup, holding, rotate, quitAnim, prompt, clear, fadeOut, done, or failed
+---@field _phase string preparing, enter, idle, pickup, holding, rotate, quitAnim, confirmPrint, prompt, clear, fadeOut, done, or failed
 ---@field _preparationError string? nonempty cause behind the failed phase
 ---@field _published table<string, unknown>? latched terminal result, read once
 ---@field _consumed boolean true once the terminal result is taken
@@ -52,7 +56,26 @@ local MenuInteraction = require("libs.ui.src.MenuInteraction")
 ---@field _rotateAngleRad number current fractional tile angle
 ---@field _quitAnimTicks integer cursor-animation wait before the prompt
 ---@field _quitTicks integer quit-animation ticks elapsed
+---@field _confirmRevealedCount integer glyphs the confirmation printer has emitted
+---@field _confirmDelay integer blank updates remaining before the next glyph
+---@field _confirmAccelerated boolean a fresh confirm/cancel press sped the printer up (held input then clears each delay)
+---@field _confirmPressedThisTick boolean a fresh confirm/cancel edge arrived on this tick's batch
+---@field _confirmHeldThisTick boolean the tick's held-button snapshot carries A or B down
+---@field _confirmFinished boolean the printer consumed EOS; the prompt admits on the next tick
+---@field _confirmGlyphs integer glyphs in the confirmation message
+---@field _cursorAnchor { x: number, y: number }? selected-cursor visual anchor, distinct from hover bookkeeping
+---@field _textSpeed string player text speed driving the confirmation printer
+---@field _frameIndex integer? player selected window frame for the confirmation window
+---@field _cursorSeqShown integer drop-cursor sequence whose clock is running
+---@field _cursorSeqStart integer tick the shown drop-cursor sequence was selected
+---@field _originStart integer tick the lifted tile was selected (origin cursor clock)
+---@field _pendingAdopt (fun(): string?)? one-shot candidate adoption inside the protected publication, after candidate validation
+---@field _musicPolicy { suspend: fun(), resume: fun() }? field-music policy hold callbacks; absent in headless hosts
+---@field _musicHeld boolean true while this screen holds the field-music suspension
 ---@field _promptCursor integer shared prompt cursor: 0 Yes, 1 No
+---@field _promptPending string? latched prompt answer ("yes"/"no") awaiting its confirmation blink
+---@field _promptConfirmTimer integer confirmation-blink ticks elapsed
+---@field _promptHighlighted boolean current confirmation-blink highlight phase
 ---@field _clearStep integer clear substate: 0 cue, 1 blend up, 2 blend down, 3 settle
 ---@field _clearTimer integer native postfix blend counter
 ---@field _clearBlend number current clear blend factor 0..1
@@ -75,6 +98,7 @@ local ROTATE_CUE = "SEQ_SE_GS_SEKIBAN_KAITEN"
 local REJECT_CUE = "SEQ_SE_DP_BOX01"
 local SOLVED_CUE = "SEQ_SE_GS_PUZZLETOKU"
 local QUIT_CUE = "SEQ_SE_DP_SELECT"
+local PROMPT_CUE = "SEQ_SE_DP_BUTTON9"
 
 local ENTRY_FADE_TICKS = 6
 local EXIT_FADE_TICKS = 6
@@ -111,7 +135,10 @@ end
 ---@field lease table<string, unknown> acquired per-open preparation lease
 ---@field effect fun(sequence: string) sound cue player
 ---@field inputMode string? shared modality at open ("touch" or "buttons")
+---@field textSpeed string? player text speed for the confirmation printer (default mid)
+---@field frameIndex integer? player selected window frame for the confirmation window
 ---@field measureDisplay fun(): table<string, unknown> the current display facts
+---@field musicPolicy { suspend: fun(), resume: fun() }? field-music policy hold callbacks
 
 ---@param opts AlphPuzzleScreenState.Options
 ---@return AlphPuzzleScreenState
@@ -129,12 +156,29 @@ function AlphPuzzleScreenState.new(opts)
   assert(type(effect) == "function", "the puzzle screen requires its sound cue player")
   assert(type(opts.measureDisplay) == "function", "the puzzle screen requires the display facts")
   local board = opts.board or AlphPuzzle.new(puzzleId)
+  local textSpeed = opts.textSpeed or "mid"
+  TextSpeedPolicy.forSpeed(textSpeed)
+  assert(
+    opts.frameIndex == nil or (type(opts.frameIndex) == "number" and opts.frameIndex % 1 == 0 and opts.frameIndex >= 0),
+    "the puzzle frame index is a nonnegative integer"
+  )
+  local musicPolicy = opts.musicPolicy
+  if musicPolicy ~= nil then
+    assert(
+      type(musicPolicy) == "table"
+        and type(musicPolicy.suspend) == "function"
+        and type(musicPolicy.resume) == "function",
+      "the puzzle screen music policy carries suspend and resume callbacks"
+    )
+  end
 
   local self = setmetatable({
     _puzzleId = puzzleId,
     _board = board,
     _lease = lease,
     _effect = effect,
+    _musicPolicy = musicPolicy,
+    _musicHeld = false,
     _measureDisplay = opts.measureDisplay,
     _session = nil,
     _interaction = nil,
@@ -159,7 +203,24 @@ function AlphPuzzleScreenState.new(opts)
     _rotateAngleRad = 0,
     _quitAnimTicks = DEFAULT_QUIT_ANIM_TICKS,
     _quitTicks = 0,
+    _confirmRevealedCount = 0,
+    _confirmDelay = 0,
+    _confirmAccelerated = false,
+    _confirmPressedThisTick = false,
+    _confirmHeldThisTick = false,
+    _confirmFinished = false,
+    _confirmGlyphs = 0,
+    _cursorAnchor = nil,
+    _textSpeed = textSpeed,
+    _frameIndex = opts.frameIndex,
+    _cursorSeqShown = 0,
+    _cursorSeqStart = 0,
+    _originStart = 0,
+    _pendingAdopt = nil,
     _promptCursor = 1,
+    _promptPending = nil,
+    _promptConfirmTimer = 0,
+    _promptHighlighted = true,
     _clearStep = 0,
     _clearTimer = 0,
     _clearBlend = 0,
@@ -230,6 +291,39 @@ function AlphPuzzleScreenState.new(opts)
   return self
 end
 
+-- Claims the field-music policy for the puzzle lifetime: the retail
+-- scene-74 switch loads only the secondary SE bank, so the field
+-- BGM stops under the puzzle and resumes on close. Runs once, on
+-- the first tick after construction.
+---@param self AlphPuzzleScreenState
+function AlphPuzzleScreenState:_suspendMusicPolicy()
+  if self._musicHeld or self._musicPolicy == nil then
+    return
+  end
+  self._musicPolicy.suspend()
+  self._musicHeld = true
+end
+
+-- Releases the field-music hold exactly once, inside the lease
+-- release funnel so disposal and preparation failure both balance.
+---@param self AlphPuzzleScreenState
+---@return string? resume failure
+function AlphPuzzleScreenState:_resumeMusicPolicy()
+  if not self._musicHeld then
+    return nil
+  end
+  self._musicHeld = false
+  local policy = self._musicPolicy
+  if policy == nil then
+    return nil
+  end
+  local ok, failure = pcall(policy.resume)
+  if not ok then
+    return tostring(failure)
+  end
+  return failure ~= nil and tostring(failure) or nil
+end
+
 ---@param self AlphPuzzleScreenState
 ---@return string? first lease release failure
 function AlphPuzzleScreenState:_releaseLease()
@@ -237,24 +331,34 @@ function AlphPuzzleScreenState:_releaseLease()
     return nil
   end
   self._released = true
+  local failure = nil
   local lease = self._lease
   self._lease = nil
   if lease ~= nil then
-    local ok, failure = pcall(lease.release, lease)
+    local ok, err = pcall(lease.release, lease)
     if not ok then
-      return tostring(failure)
-    end
-    if failure ~= nil then
-      return tostring(failure)
+      failure = tostring(err)
+    elseif err ~= nil then
+      failure = tostring(err)
     end
   end
-  return nil
+  local musicFailure = self:_resumeMusicPolicy()
+  if failure == nil then
+    failure = musicFailure
+  elseif musicFailure ~= nil then
+    failure = failure .. "; music resume: " .. musicFailure
+  end
+  return failure
 end
 
 ---@param cause unknown primary failure
 function AlphPuzzleScreenState:_failWith(cause)
   local releaseFailure = self:_releaseLease()
   self._phase = "failed"
+  -- A failed screen never advertises the bundle its lease just
+  -- released: status drops the assets with the lease.
+  self._assets = nil
+  self._pendingAdopt = nil
   local combined = tostring(cause)
   if releaseFailure ~= nil then
     combined = combined .. "; release: " .. tostring(releaseFailure)
@@ -274,6 +378,95 @@ function AlphPuzzleScreenState:_brightness()
   return 0
 end
 
+-- Glyphs the confirmation printer has revealed so far. The leaf
+-- printer below owns the count directly; this never derives it
+-- from elapsed ticks.
+---@return integer revealed glyphs
+function AlphPuzzleScreenState:_confirmRevealed()
+  return self._confirmRevealedCount
+end
+
+-- One native confirmation-printer substep, mirroring the retail
+-- RenderText state machine (src/render_text.c state 0): an A/B
+-- hold after the speedup latched clears the delay first, so the
+-- substep emits at once; only a delay that remains then decrements
+-- and may latch the speedup on a fresh press, consuming the
+-- substep blank without emitting. At zero delay the substep emits
+-- one glyph and re-arms the delay to the supplied speed minus one
+-- (the retail printer's textSpeedBottom), or consumes EOS once
+-- every glyph is out and latches completion for the prompt
+-- admission. Both substeps of a tick read the same sampled fresh
+-- and held facts, exactly as the two native print-queue runs read
+-- the one keypad sample.
+---@param policy { interGlyphDelay: integer, glyphBudget: integer, abAcceleration: boolean, holdAdvanceTicks: integer }
+---@param bottom integer blank substeps between glyphs (supplied delay - 1)
+---@param fresh boolean a fresh A/B press sampled on this tick
+---@param held boolean A/B is held on this tick
+function AlphPuzzleScreenState:_confirmSubstep(policy, bottom, fresh, held)
+  if policy.abAcceleration and held and self._confirmAccelerated then
+    self._confirmDelay = 0
+  end
+  if self._confirmDelay > 0 then
+    self._confirmDelay = self._confirmDelay - 1
+    if policy.abAcceleration and fresh then
+      self._confirmAccelerated = true
+      self._confirmDelay = 0
+    end
+    return
+  end
+  if self._confirmRevealedCount < self._confirmGlyphs then
+    self._confirmRevealedCount = self._confirmRevealedCount + 1
+    self._confirmDelay = bottom
+    return
+  end
+  self._confirmFinished = true
+end
+
+-- One confirmation-printer tick: the retail print queue runs twice
+-- per overlay iteration, so each fixed tick offers two substeps,
+-- both reading this tick's one sampled fresh/held snapshot. The
+-- supplied frame
+-- delays are slow 8 / mid 4 / fast 1; the printer bottom is that
+-- delay minus one blank substeps, so fast prints two glyphs per
+-- tick with none blank. The custom fastest policy (delay 0, no
+-- acceleration) keeps its two-glyphs-per-tick cadence through the
+-- same two substeps. EOS latches here; the prompt itself admits
+-- on the next tick's observation (see _stepTimers).
+function AlphPuzzleScreenState:_stepConfirmPrinter()
+  local policy = TextSpeedPolicy.forSpeed(self._textSpeed)
+  local bottom = math.max(0, policy.interGlyphDelay - 1)
+  for _ = 1, 2 do
+    if self._confirmFinished then
+      break
+    end
+    self:_confirmSubstep(policy, bottom, self._confirmPressedThisTick, self._confirmHeldThisTick)
+  end
+end
+
+-- The drop-cursor sequence the retail task shows now: pressed while
+-- the quit animation runs, disabled while a tile is lifted, idle
+-- otherwise (including while the confirmation prints and prompts).
+---@return integer cursor sequence
+function AlphPuzzleScreenState:_cursorSeq()
+  if self._selectedId ~= nil then
+    return 2
+  elseif self._phase == "quitAnim" then
+    return 1
+  end
+  return 0
+end
+
+-- Resets the drop cursor's clip clock whenever its sequence changes,
+-- mirroring the native SetAnimCtrlSeq reset at each transition; idle
+-- time before the transition never offsets the newly selected clip.
+function AlphPuzzleScreenState:_advanceCursorClock()
+  local sequence = self:_cursorSeq()
+  if sequence ~= self._cursorSeqShown then
+    self._cursorSeqShown = sequence
+    self._cursorSeqStart = self._tick
+  end
+end
+
 -- The detached presentation projection: the board snapshot and the
 -- gesture facts the surface paints and hit-tests. Fresh tables per
 -- call; status never ticks.
@@ -289,16 +482,27 @@ function AlphPuzzleScreenState:_view()
     animating = self._phase == "enter"
       or self._phase == "rotate"
       or self._phase == "quitAnim"
+      or self._phase == "confirmPrint"
       or self._phase == "clear"
       or self._phase == "fadeOut",
+    frameIndex = self._frameIndex,
+    confirmVisible = self._phase == "confirmPrint" or self._phase == "prompt",
+    confirmRevealed = self:_confirmRevealed(),
+    cursorSeq = self:_cursorSeq(),
+    cursorElapsed = self._tick - self._cursorSeqStart,
+    originElapsed = self._selectedId ~= nil and self._tick - self._originStart or 0,
     prompt = {
       visible = self._phase == "prompt",
       cursorIndex = self._promptCursor,
       selected = self._promptCursor == 0 and "yes" or "no",
+      highlighted = self._promptHighlighted,
+      pending = self._promptPending ~= nil,
     },
   }
   if self._selectedId ~= nil then
     view.selectedTileId = self._selectedId
+    local anchor = assert(self._cursorAnchor, "a lifted tile carries its cursor anchor")
+    view.cursorAnchor = { x = anchor.x, y = anchor.y }
     view.selectedOrigin = self._origin ~= nil and { x = self._origin.x, z = self._origin.z } or nil
     if self._phase == "rotate" then
       view.rotateTileId = self._selectedId
@@ -307,16 +511,24 @@ function AlphPuzzleScreenState:_view()
   end
   if self._phase == "holding" and self._hoverPixel ~= nil then
     view.dragPoint = { x = self._hoverPixel.x, y = self._hoverPixel.y }
+    -- Origin and hover marks are independent background roles: the
+    -- origin mark persists (role 2) while the hover cell carries its
+    -- own mark (role 1), and hovering the origin itself merges them
+    -- into the single role-3 mark. A sentinel hover marks only the
+    -- origin. The view never conflates them into one mark.
+    local marks = {}
     local hover = self._hoverTile
     if hover ~= nil and self._origin ~= nil then
-      if hover.x == self._origin.x and hover.z == self._origin.z and not self._sentinel then
-        view.hover = { x = hover.x, z = hover.z, role = 3 }
-      elseif self._sentinel then
-        view.hover = { x = self._origin.x, z = self._origin.z, role = 2 }
+      if not self._sentinel and hover.x == self._origin.x and hover.z == self._origin.z then
+        marks[#marks + 1] = { x = self._origin.x, z = self._origin.z, role = 3 }
       else
-        view.hover = { x = hover.x, z = hover.z, role = 1 }
+        marks[#marks + 1] = { x = self._origin.x, z = self._origin.z, role = 2 }
+        if not self._sentinel then
+          marks[#marks + 1] = { x = hover.x, z = hover.z, role = 1 }
+        end
       end
     end
+    view.marks = marks
   end
   if self._phase == "clear" then
     view.clearBlend = self._clearBlend
@@ -365,14 +577,29 @@ function AlphPuzzleScreenState:_publish()
   local status = self:status()
   local candidate, adopt = self._session:prepare(measurement, status)
   local token = candidate.content.menuSurface
+  local adoptMenu = nil
   if token ~= nil then
-    local adoptMenu = self._interaction:preparePublish(token, {
+    adoptMenu = self._interaction:preparePublish(token, {
       allowedKinds = AlphPuzzleSurface.stageKinds(status.view),
     })
-    adopt()
+  end
+  -- The scope adoption runs inside this protected publication:
+  -- both candidates validated above, and only a successfully
+  -- adopted bundle is then committed to the session and the
+  -- interaction. An adoption failure throws/returns here, before
+  -- either publishes, and the caller's _failWith path owns the
+  -- cleanup -- no usable bundle escapes, no lease leaks behind.
+  local pendingAdopt = self._pendingAdopt
+  if pendingAdopt ~= nil then
+    self._pendingAdopt = nil
+    local retirementFailure = pendingAdopt()
+    if retirementFailure ~= nil then
+      error(retirementFailure, 0)
+    end
+  end
+  adopt()
+  if adoptMenu ~= nil then
     adoptMenu()
-  else
-    adopt()
   end
   self._resolved = true
   return candidate
@@ -404,10 +631,20 @@ function AlphPuzzleScreenState:_stepPreparing()
         self._quitAnimTicks = math.floor(quitClip.totalTicks)
       end
     end
-    if outcome.retirementError ~= nil then
-      self:_failWith(outcome.retirementError)
-      return
+    local manifestTexts = type(manifest) == "table" and manifest.texts or nil
+    local confirmTokens = type(manifestTexts) == "table" and manifestTexts.confirmQuit or nil
+    if type(confirmTokens) == "table" then
+      local glyphs = 0
+      for _, token in ipairs(confirmTokens) do
+        if token.kind == "glyph" then
+          glyphs = glyphs + 1
+        end
+      end
+      self._confirmGlyphs = glyphs
     end
+    -- The candidate adopts only after this tick's plan publishes
+    -- whole (see updateFixed); until then the lease still owns it.
+    self._pendingAdopt = type(outcome.adopt) == "function" and outcome.adopt or nil
     -- The preparing tick consumed this tick's whole event batch, so
     -- no press can land until the entry fade has run.
     self._phase = "enter"
@@ -435,7 +672,14 @@ function AlphPuzzleScreenState:_beginLift(tileId, event)
     return false
   end
   self._selectedId = tileId
+  -- The cursor sprite appears at the tile's cell center on lift
+  -- and the tile sprite offsets (-2,-2) from there (plus its
+  -- rotation offset at draw); neither moves during pickup or
+  -- rotation. The anchor is visual state, separate from the
+  -- hover/drop bookkeeping the holding entry initializes.
+  self._cursorAnchor = { x = record.x * 32 + 48, y = record.z * 32 + 16 }
   self._origin = { x = record.x, z = record.z }
+  self._originStart = self._tick
   self._capturePointer = event ~= nil and event.pointerId or nil
   self._heldCount = 0
   self._sample = event ~= nil and type(event.x) == "number" and { x = event.x, y = event.y } or nil
@@ -459,12 +703,27 @@ function AlphPuzzleScreenState:_beginQuit()
   self._effect(QUIT_CUE)
 end
 
+-- Latches the prompt answer behind the retail eight-tick
+-- confirmation blink (yes_no_prompt.c): BUTTON9 voices at once,
+-- the chosen row blinks, and only then does the answer commit.
 ---@param yes boolean
 function AlphPuzzleScreenState:_answerPrompt(yes)
-  if self._phase ~= "prompt" then
+  if self._phase ~= "prompt" or self._promptPending ~= nil then
     return
   end
-  if yes then
+  self._promptPending = yes and "yes" or "no"
+  self._promptConfirmTimer = 0
+  self._promptHighlighted = true
+  self._promptCursor = yes and 0 or 1
+  self._effect(PROMPT_CUE)
+end
+
+-- Commits a latched prompt answer once its confirmation blink runs out.
+function AlphPuzzleScreenState:_commitPromptAnswer()
+  local choice = assert(self._promptPending, "a committing prompt carries its latched answer")
+  self._promptPending = nil
+  self._promptHighlighted = true
+  if choice == "yes" then
     self._phase = "fadeOut"
     self._fadeMode = "quit"
     self._fadeTicks = 0
@@ -477,6 +736,7 @@ end
 ---@param self AlphPuzzleScreenState
 function AlphPuzzleScreenState:_clearSelection()
   self._selectedId = nil
+  self._cursorAnchor = nil
   self._origin = nil
   self._capturePointer = nil
   self._heldCount = 0
@@ -555,17 +815,41 @@ function AlphPuzzleScreenState:_dispatchPointer(event)
     or "cancel"
   local pointerId = assert(event.pointerId, "pointer edges name their pointer")
   if pointerType == "down" then
-    self._inputMode = "touch"
-    self._interaction:pointer({ type = "down", pointerId = pointerId, x = event.x, y = event.y })
+    -- Only an admitted press (a MenuInteraction outcome) publishes
+    -- touch modality: a miss on a non-actionable cell changes
+    -- nothing. Activation and drag-begin commands already executed
+    -- inside the interaction dispatch.
+    local outcome = self._interaction:pointer({ type = "down", pointerId = pointerId, x = event.x, y = event.y })
+    if outcome ~= nil then
+      self._inputMode = "touch"
+    end
   elseif pointerType == "move" then
     if self._capturePointer == pointerId and type(event.x) == "number" then
+      local outcome = self._interaction:pointer({ type = "move", pointerId = pointerId, x = event.x, y = event.y })
+      if outcome == nil or outcome.type == "cancel" then
+        self:_clearSelection()
+        self._phase = "idle"
+        return
+      end
       self._sample = { x = event.x, y = event.y }
     end
-    self._interaction:pointer({ type = "move", pointerId = pointerId, x = event.x, y = event.y })
   elseif pointerType == "up" then
     local captured = self._capturePointer == pointerId
-    self._interaction:pointer({ type = "up", pointerId = pointerId, x = event.x, y = event.y })
-    if captured and self._phase == "pickup" then
+    local outcome = self._interaction:pointer({ type = "up", pointerId = pointerId, x = event.x, y = event.y })
+    -- Only the interaction's admitted end outcome on our capture may
+    -- commit a rotate or drop; a nil or cancelled outcome (stale or
+    -- rejected capture) answers nothing.
+    if not captured then
+      return
+    end
+    if outcome == nil or outcome.type ~= "end" then
+      if self._phase == "pickup" or self._phase == "holding" then
+        self:_clearSelection()
+        self._phase = "idle"
+      end
+      return
+    end
+    if self._phase == "pickup" then
       self._phase = "rotate"
       self._rotateStep = 0
       self._rotateSteps = 0
@@ -576,7 +860,7 @@ function AlphPuzzleScreenState:_dispatchPointer(event)
         end
       end
       self._rotateAngleRad = assert(record, "a lifting tile stands on the board").rotation * (math.pi / 2)
-    elseif captured and self._phase == "holding" then
+    elseif self._phase == "holding" then
       self:_dropHeld()
     end
   else
@@ -591,17 +875,24 @@ end
 ---@param self AlphPuzzleScreenState
 ---@param event table<string, unknown> prompt keyboard edge
 function AlphPuzzleScreenState:_dispatchPromptKey(event)
-  if self._phase ~= "prompt" then
+  if self._phase ~= "prompt" or event["repeat"] == true then
     return
   end
-  if event.type == "navigate" and event["repeat"] ~= true then
-    if event.direction == "down" or event.direction == "up" then
+  if event.type == "navigate" then
+    if (event.direction == "down" or event.direction == "up") and self._promptPending == nil then
+      self._inputMode = "buttons"
       self._promptCursor = 1 - self._promptCursor
+      self._effect(QUIT_CUE)
     end
   elseif event.type == "confirm" then
-    self:_answerPrompt(self._promptCursor == 0)
+    -- Answers ride the same admitted commands touch executes, and
+    -- the prompt's keyboard use publishes buttons modality exactly
+    -- like the retail prompt propagates its own input state.
+    self._inputMode = "buttons"
+    self._interaction:executeCommand({ kind = self._promptCursor == 0 and "yes" or "no" }, "buttons")
   elseif event.type == "cancel" then
-    self:_answerPrompt(false)
+    self._inputMode = "buttons"
+    self._interaction:executeCommand({ kind = "no" }, "buttons")
   end
 end
 
@@ -632,6 +923,11 @@ function AlphPuzzleScreenState:_stepTimers(phaseAtStart)
   elseif phaseAtStart == "holding" and self._phase == "holding" then
     if self._sample ~= nil then
       self:_computeHover()
+      -- Only an actual holding update moves the sprites, to the
+      -- clamped held sample; entering holding left them at the
+      -- lift anchor.
+      local hover = assert(self._hoverPixel, "holding updates resolve their hover sample")
+      self._cursorAnchor = { x = hover.x, y = hover.y }
     end
   elseif phaseAtStart == "rotate" and self._phase == "rotate" then
     if self._rotateStep == 0 then
@@ -663,8 +959,34 @@ function AlphPuzzleScreenState:_stepTimers(phaseAtStart)
   elseif phaseAtStart == "quitAnim" and self._phase == "quitAnim" then
     self._quitTicks = self._quitTicks + 1
     if self._quitTicks >= self._quitAnimTicks then
+      self._phase = "confirmPrint"
+      self._confirmRevealedCount = 0
+      self._confirmDelay = 0
+      self._confirmAccelerated = false
+      self._confirmPressedThisTick = false
+      self._confirmHeldThisTick = false
+      self._confirmFinished = false
+    end
+  elseif phaseAtStart == "confirmPrint" and self._phase == "confirmPrint" then
+    if self._confirmFinished then
+      -- The printer finished on an earlier tick's EOS substep; the
+      -- retail task observes completion at the top of its next
+      -- iteration and only then opens the prompt, so presses on
+      -- the admission tick never answer it.
       self._phase = "prompt"
       self._promptCursor = 1
+      self._promptPending = nil
+      self._promptHighlighted = true
+    else
+      self:_stepConfirmPrinter()
+    end
+  elseif phaseAtStart == "prompt" and self._phase == "prompt" and self._promptPending ~= nil then
+    local timer = self._promptConfirmTimer
+    if timer >= 8 then
+      self:_commitPromptAnswer()
+    else
+      self._promptHighlighted = timer % 4 < 2
+      self._promptConfirmTimer = timer + 1
     end
   elseif phaseAtStart == "clear" and self._phase == "clear" then
     if self._clearStep == 0 then
@@ -711,33 +1033,60 @@ end
 -- One fixed tick: preparation advances the lease alone; the board
 -- maps this tick's edges through the published plan, dispatches
 -- them against the live phase, then advances that phase's timers
--- once. Status reads never tick.
+-- once. Status reads never tick. The held-button snapshot rides
+-- alongside the edge batch: a physical hold produces one fresh
+-- edge at press time and then only held facts, exactly as the
+-- field input owner publishes them.
 ---@param events table[]
-function AlphPuzzleScreenState:updateFixed(events)
+---@param heldButtons { actionDown: boolean?, cancelDown: boolean? }? current held A/B facts
+function AlphPuzzleScreenState:updateFixed(events, heldButtons)
   assert(type(events) == "table", "the puzzle input must be an event list")
+  assert(heldButtons == nil or type(heldButtons) == "table", "the puzzle held buttons are a snapshot record")
+  if heldButtons ~= nil then
+    assert(
+      heldButtons.actionDown == nil or type(heldButtons.actionDown) == "boolean",
+      "the held snapshot's action fact is boolean"
+    )
+    assert(
+      heldButtons.cancelDown == nil or type(heldButtons.cancelDown) == "boolean",
+      "the held snapshot's cancel fact is boolean"
+    )
+  end
   if self._disposed then
     return
   end
   self._tick = self._tick + 1
+  self:_suspendMusicPolicy()
   if self._phase == "preparing" then
     self:_stepPreparing()
   elseif self._phase ~= "failed" and self._phase ~= "done" then
     local phaseAtStart = self._phase
+    self._confirmPressedThisTick = false
+    self._confirmHeldThisTick = heldButtons ~= nil
+      and (heldButtons.actionDown == true or heldButtons.cancelDown == true)
     local mapped = self._session:mapInput(events, self:status())
     for _, event in ipairs(mapped) do
       if event.type == "touch" then
         self:_dispatchPointer(event)
       elseif event.type == "pointer_cancel" then
+        self._interaction:pointerCancel(event.pointerId)
         if self._capturePointer == event.pointerId and (self._phase == "pickup" or self._phase == "holding") then
-          self._interaction:pointerCancel(event.pointerId)
           self:_clearSelection()
           self._phase = "idle"
+        end
+      elseif self._phase == "confirmPrint" then
+        -- While the confirmation prints, a confirm/cancel edge
+        -- only feeds the printer's acceleration state; it can
+        -- never answer the prompt before printing completes.
+        if (event.type == "confirm" or event.type == "cancel") and event["repeat"] ~= true then
+          self._confirmPressedThisTick = true
         end
       elseif event.type == "navigate" or event.type == "confirm" or event.type == "cancel" then
         self:_dispatchPromptKey(event)
       end
     end
     self:_stepTimers(phaseAtStart)
+    self:_advanceCursorClock()
   end
   local ok, failure = pcall(function()
     self:_publish()
@@ -747,6 +1096,7 @@ function AlphPuzzleScreenState:updateFixed(events)
       return
     end
     self:_failWith(failure)
+    return
   end
 end
 
@@ -794,6 +1144,7 @@ function AlphPuzzleScreenState:dispose()
   self._disposed = true
   self._interaction:publish(nil)
   self._session:dispose()
+  self._pendingAdopt = nil
   local failure = self:_releaseLease()
   self._published = nil
   return failure

@@ -672,16 +672,21 @@ end
 function PartyMenuFlow:_replace(page, continuation)
   assert(self._transition == nil, "menu replacements cannot overlap an app transition")
   local previous = assert(self._child, "replacement retires a live child")
-  local replacement = self:_openPage(page, continuation)
+  -- Every fallible outgoing read and the fade construction run BEFORE
+  -- the successor is acquired: once _openPage returns, the staged
+  -- transition is the successor's only owner, so nothing fallible may
+  -- sit between its construction and that publication.
   local currentStatus = previous:status()
   local outgoingStatus = currentStatus.open == true and currentStatus.presentation ~= nil and currentStatus
     or self._lastChildStatus
     or currentStatus
   previous:cancelPointerCapture()
+  local fade = StandardFade.new({ direction = "out", color = 0 })
+  local replacement = self:_openPage(page, continuation)
   self._transition = {
     kind = "replacement",
     phase = "app_exit",
-    fade = StandardFade.new({ direction = "out", color = 0 }),
+    fade = fade,
     page = page,
     continuation = continuation,
     child = replacement,
@@ -1115,12 +1120,10 @@ end
 ---@param disposition "party"|"bag" where the parked child reports back
 function PartyMenuFlow:_stageMailComposer(request, continuation, disposition)
   local child = assert(self._child, "composition parks a live Party child")
-  child:cancelPointerCapture()
-  local ok, composer = pcall(self._makeMailComposer, request)
-  if not ok then
-    error(composer, 0)
-  end
-  assert(type(composer) == "table", "the fresh factory builds one composer")
+  -- Request validation, the outgoing status read, and the fade are
+  -- all gathered before the composer exists; once the factory
+  -- returns, storing the transition is the only step left, so the
+  -- staged composer has exactly one owner from construction on.
   local staged = {
     operation = "mail_compose",
     targetSlot = assert(request.targetSlot, "composition requests name their recipient slot"),
@@ -1129,14 +1132,22 @@ function PartyMenuFlow:_stageMailComposer(request, continuation, disposition)
     bagRevision = assert(request.bagRevision, "composition requests carry the bag revision"),
     confirmed = request.confirmed,
   }
+  local childStatus = self._lastChildStatus or child:status()
+  local fade = StandardFade.new({ direction = "out", color = 0 })
+  child:cancelPointerCapture()
+  local ok, composer = pcall(self._makeMailComposer, request)
+  if not ok then
+    error(composer, 0)
+  end
+  assert(type(composer) == "table", "the fresh factory builds one composer")
   self._transition = {
     kind = "mail_open",
     phase = "app_exit",
-    fade = StandardFade.new({ direction = "out", color = 0 }),
+    fade = fade,
     page = PAGE.MAIL_COMPOSE,
     continuation = staged,
     child = composer,
-    childStatus = self._lastChildStatus or child:status(),
+    childStatus = childStatus,
     parked = { page = self._page, continuation = continuation, disposition = disposition, request = staged },
   }
 end
@@ -2782,28 +2793,82 @@ function PartyMenuFlow:updateFixed(uiInput)
         return
       end
       local previous = assert(self._child, "transition completion retires the published child")
+      if transition.kind ~= "mail_open" then
+        -- Retirement precedes every install: a failed disposal must
+        -- never publish a successor, a result, or a menu return as
+        -- though the handoff completed. The outgoing child detaches
+        -- before its fallible disposal runs, and a thrown disposal
+        -- normalizes exactly like a returned diagnostic. The staged
+        -- replacement is disposed here exactly once and detached, so
+        -- the host's terminal disposal cannot repeat either disposal
+        -- and no successor publishes on the failure.
+        self._child = nil
+        local disposedOk, disposedResult = pcall(function()
+          return previous:dispose()
+        end)
+        local disposalFailure = nil
+        if not disposedOk then
+          disposalFailure = tostring(disposedResult)
+        elseif disposedResult ~= nil then
+          disposalFailure = tostring(disposedResult)
+        end
+        if disposalFailure ~= nil then
+          local stagedFailure = nil
+          if transition.kind == "replacement" then
+            local staged = transition.child
+            transition.child = nil
+            local stagedOk, stagedResult = pcall(function()
+              return staged:dispose()
+            end)
+            if not stagedOk then
+              stagedFailure = tostring(stagedResult)
+            elseif stagedResult ~= nil then
+              stagedFailure = tostring(stagedResult)
+            end
+          end
+          local message = "child disposal failed: " .. tostring(disposalFailure)
+          if stagedFailure ~= nil then
+            message = message .. "; staged disposal failed: " .. stagedFailure
+          end
+          error(message, 0)
+        end
+      end
       if transition.kind == "replacement" then
-        self._child = transition.child
+        -- The incoming status is read while the transition still owns
+        -- the successor: a throwing read leaves exactly one owner
+        -- (the transition, drained by dispose), and the reference
+        -- transfers only once nothing fallible remains.
+        local incoming = assert(transition.child, "replacement installs its staged child")
+        local incomingStatus = incoming:status()
+        transition.child = nil
+        self._child = incoming
         self._page = transition.page
         self._continuation = transition.continuation
-        self._lastChildStatus = assert(self._child):status()
+        self._lastChildStatus = incomingStatus
         self._transition = nil
       elseif transition.kind == "mail_open" then
         -- The parked Party give child stays owned and untouched while
         -- one Mail child runs: parked children receive no updates or
         -- events, and only the composer disposes at its own result.
+        -- As above, the incoming status validates before the staged
+        -- reference transfers, so a throwing read never leaves the
+        -- composer reachable from both _child and the transition.
+        local incoming = assert(transition.child, "mail opens install their staged composer")
+        local incomingStatus = incoming:status()
         local parked = assert(transition.parked, "mail opens park their Party caller")
-        self._mailParked = {
+        local parkedRecord = {
           child = previous,
           page = parked.page or self._page,
           continuation = parked.continuation,
           disposition = assert(parked.disposition, "parked Mail keeps its return disposition"),
           request = assert(parked.request, "parked Mail keeps its composition request"),
         }
-        self._child = transition.child
+        transition.child = nil
+        self._mailParked = parkedRecord
+        self._child = incoming
         self._page = transition.page
         self._continuation = transition.continuation
-        self._lastChildStatus = assert(self._child):status()
+        self._lastChildStatus = incomingStatus
         self._transition = nil
       else
         assert(transition.kind == "terminal", "active transitions have a replacement or terminal owner")
@@ -2836,9 +2901,6 @@ function PartyMenuFlow:updateFixed(uiInput)
           self._transition = nil
         end
       end
-      if transition.kind ~= "mail_open" then
-        previous:dispose()
-      end
     end
     return
   end
@@ -2847,6 +2909,14 @@ function PartyMenuFlow:updateFixed(uiInput)
   self._lastChildStatus = child:status()
   child:updateFixed(uiInput)
   local currentChildStatus = child:status()
+  if self._page == PAGE.UNOWN_REPORT and currentChildStatus.preparationError ~= nil then
+    -- The nested Report is a flow child, not the runtime's dedicated
+    -- script host, so its preparation failure must surface here, in
+    -- update, through the application failure mechanism: the child
+    -- produces no intent or result to route, and proceeding would
+    -- strand a permanently modal failed screen.
+    error("unown report preparation failed: " .. tostring(currentChildStatus.preparationError), 0)
+  end
   if
     currentChildStatus.open == true
     and (currentChildStatus.presentation ~= nil or currentChildStatus.preparationState ~= nil)
@@ -2946,8 +3016,12 @@ function PartyMenuFlow:cancelPointerCapture()
   end
 end
 
--- Idempotent release of the flow lifetime: the live child and any picked
--- cursor release exactly once, and no result survives disposal.
+-- Idempotent release of the flow lifetime: every owned child -- the live
+-- child, the parked Mail child, and any staged transition child --
+-- detaches first and drains through a protected call exactly once, and no
+-- result survives disposal. A thrown or returned disposal failure never
+-- strands the remaining owners: the drain completes with the flow fully
+-- detached before the first failure surfaces.
 function PartyMenuFlow:dispose()
   if self._disposed then
     return
@@ -2955,6 +3029,7 @@ function PartyMenuFlow:dispose()
   self._disposed = true
   local child = self._child
   local transition = self._transition
+  local parked = self._mailParked
   self._child = nil
   self._continuation = nil
   self._result = nil
@@ -2963,20 +3038,44 @@ function PartyMenuFlow:dispose()
   self._picker = nil
   self._transition = nil
   self._terminalChildStatus = nil
+  self._mailParked = nil
   self._levelUp = nil
   self._teachAsk = nil
   self._teachPickPending = nil
   self._teachCommit = nil
   self._closingBeats = nil
-  if child ~= nil then
-    child:dispose()
+  local function drain(owner)
+    if owner == nil then
+      return nil
+    end
+    local ok, failure = pcall(function()
+      return owner:dispose()
+    end)
+    if not ok then
+      return tostring(failure)
+    end
+    if failure ~= nil then
+      return tostring(failure)
+    end
+    return nil
   end
-  if self._mailParked ~= nil then
-    self._mailParked.child:dispose()
-    self._mailParked = nil
+  local firstFailure = drain(child)
+  local parkedFailure = parked ~= nil and drain(parked.child) or nil
+  if firstFailure == nil then
+    firstFailure = parkedFailure
   end
-  if transition ~= nil and (transition.kind == "replacement" or transition.kind == "mail_open") then
-    transition.child:dispose()
+  if
+    transition ~= nil
+    and transition.child ~= nil
+    and (transition.kind == "replacement" or transition.kind == "mail_open")
+  then
+    local stagedFailure = drain(transition.child)
+    if firstFailure == nil then
+      firstFailure = stagedFailure
+    end
+  end
+  if firstFailure ~= nil then
+    error(firstFailure, 0)
   end
 end
 

@@ -11,8 +11,9 @@
 -- step) on open and rebuild; a menuFactory result of nil means the menu is
 -- currently unavailable (no interactive actions) and the open is a no-op --
 -- the host stays closed and the field continues. An open whose composition
--- throws is a terminal failure: the host enters its failed phase, which owns
--- the tick, so the session must not run any later world phase that tick.
+-- throws, and any controller fixed step that throws, is a terminal failure:
+-- the host enters its failed phase, which owns the tick, so the session
+-- must not run any later world phase that tick.
 -- The host dispatches child destinations through the immutable
 -- FieldApplicationRegistry and publishes them on the launch tick over the
 -- retained Start Menu: the menu stays drawable while the child owns
@@ -218,46 +219,102 @@ function FieldApplicationHost:_openMenu(tick, rememberedActionId)
   return true
 end
 
--- Terminal failure ownership: retain the original error, release both owned
--- controllers and the modal input lifetime if held, clear the pending
--- destination, and freeze the host. No successful return to the menu is
--- ever reported; the runtime surfaces the error and stops stepping. No
--- recovery is attempted, and the stale retained menu is never republished.
----@param failure unknown
-function FieldApplicationHost:_fail(failure)
-  self._failure = failure
-  self:_disposeMenuController()
-  self:_disposeApplicationController()
-  self:_releaseUi()
-  self._applicationId = nil
-  self._phase = FieldApplicationHost.PHASES.failed
+-- Protected disposal of one detached controller: a thrown disposal and a
+-- returned disposal diagnostic both normalize to a failure string; nil
+-- means the controller released cleanly.
+---@param controller table<string, unknown>? detached controller
+---@return string? cleanup failure
+local function disposeFailure(controller)
+  if controller == nil then
+    return nil
+  end
+  local ok, failure = pcall(controller.dispose, controller)
+  if not ok then
+    return tostring(failure)
+  end
+  if failure ~= nil then
+    return tostring(failure)
+  end
+  return nil
 end
 
--- Disposes the retained menu controller exactly once (idempotent).
+-- Terminal failure ownership: retain the original error, release both owned
+-- controllers and the modal input lifetime if held, clear the pending
+-- destination, and freeze the host. Retirement is total: both controllers
+-- detach before any disposal runs and drain through protected calls, the
+-- modal lifetime releases even when a disposal fails, and cleanup
+-- diagnostics append to the retained primary cause instead of masking it.
+-- No successful return to the menu is ever reported; the runtime surfaces
+-- the error and stops stepping. No recovery is attempted, and the stale
+-- retained menu is never republished.
+---@param failure unknown
+function FieldApplicationHost:_fail(failure)
+  local menu = self._menuController
+  local application = self._applicationController
+  self._menuController = nil
+  self._applicationController = nil
+  local diagnostics = {}
+  local menuFailure = disposeFailure(menu)
+  if menuFailure ~= nil then
+    diagnostics[#diagnostics + 1] = "menu disposal: " .. menuFailure
+  end
+  local applicationFailure = disposeFailure(application)
+  if applicationFailure ~= nil then
+    diagnostics[#diagnostics + 1] = "application disposal: " .. applicationFailure
+  end
+  if self._uiHeld then
+    self._uiHeld = false
+    local ok, failureText = pcall(self._input.clearUi, self._input)
+    if not ok then
+      diagnostics[#diagnostics + 1] = "input release: " .. tostring(failureText)
+    end
+  end
+  self._applicationId = nil
+  self._phase = FieldApplicationHost.PHASES.failed
+  if #diagnostics > 0 then
+    self._failure = tostring(failure) .. "; " .. table.concat(diagnostics, "; ")
+  else
+    self._failure = failure
+  end
+end
+
+-- Detaches and protected-disposes the retained menu controller exactly
+-- once (idempotent). Ordinary retirement rides the same checked
+-- mechanism as failure retirement: a thrown or returned disposal
+-- diagnostic comes back as a failure string for the caller to enter
+-- _fail with, never escaping the tick or vanishing.
+---@return string? cleanup failure
 function FieldApplicationHost:_disposeMenuController()
   local controller = self._menuController
   self._menuController = nil
-  if controller ~= nil then
-    controller:dispose()
-  end
+  return disposeFailure(controller)
 end
 
--- Disposes the foreground destination controller exactly once (idempotent).
+-- Detaches and protected-disposes the foreground destination controller
+-- exactly once (idempotent); see _disposeMenuController.
+---@return string? cleanup failure
 function FieldApplicationHost:_disposeApplicationController()
   local controller = self._applicationController
   self._applicationController = nil
-  if controller ~= nil then
-    controller:dispose()
-  end
+  return disposeFailure(controller)
 end
 
 -- Releases the modal input lifetime exactly once (the final field return,
--- failure, or host disposal).
+-- failure, or host disposal), returning a thrown release as a failure
+-- string on the same terms as controller retirement. The lifetime is
+-- marked released before the call, so a failed release is attempted
+-- exactly once and _fail never retries it.
+---@return string? cleanup failure
 function FieldApplicationHost:_releaseUi()
-  if self._uiHeld then
-    self._input:clearUi()
-    self._uiHeld = false
+  if not self._uiHeld then
+    return nil
   end
+  self._uiHeld = false
+  local ok, failure = pcall(self._input.clearUi, self._input)
+  if not ok then
+    return tostring(failure)
+  end
+  return nil
 end
 
 -- One fixed tick of the phase machine. The session steps the host exactly
@@ -313,7 +370,11 @@ end
 ---@param uiInput table[]
 function FieldApplicationHost:_stepMenu(uiInput)
   local controller = assert(self._menuController, "the menu phase requires the menu controller")
-  controller:updateFixed(uiInput)
+  local stepped, stepFailure = pcall(controller.updateFixed, controller, uiInput)
+  if not stepped then
+    self:_fail(stepFailure)
+    return
+  end
   local result = controller:takeResult()
   if result == nil then
     return
@@ -329,8 +390,15 @@ function FieldApplicationHost:_stepMenu(uiInput)
     -- A tapped tab closes the menu and leaves the same registered-slot edge
     -- the shortcut button would: the field consumes it on its next tick.
     assert(result.slot == 1 or result.slot == 2, "a registered item result names its slot")
-    self:_disposeMenuController()
-    self:_releaseUi()
+    local failure = self:_disposeMenuController()
+    local releaseFailure = self:_releaseUi()
+    if failure == nil then
+      failure = releaseFailure
+    end
+    if failure ~= nil then
+      self:_fail(failure)
+      return
+    end
     self._phase = FieldApplicationHost.PHASES.closed
     self._input:pressRegisteredSlot(result.slot, "start-menu")
     self._input:releaseRegisteredSlot(result.slot, "start-menu")
@@ -343,8 +411,15 @@ function FieldApplicationHost:_stepMenu(uiInput)
       self:_fail(failure)
       return
     end
-    self:_disposeMenuController()
-    self:_releaseUi()
+    local retirementFailure = self:_disposeMenuController()
+    local releaseFailure = self:_releaseUi()
+    if retirementFailure == nil then
+      retirementFailure = releaseFailure
+    end
+    if retirementFailure ~= nil then
+      self:_fail(retirementFailure)
+      return
+    end
     self._phase = FieldApplicationHost.PHASES.closed
     return
   end
@@ -367,8 +442,15 @@ function FieldApplicationHost:_stepMenu(uiInput)
     self._applicationController = child
     self._phase = FieldApplicationHost.PHASES.application
   else
-    self:_disposeMenuController()
-    self:_releaseUi()
+    local failure = self:_disposeMenuController()
+    local releaseFailure = self:_releaseUi()
+    if failure == nil then
+      failure = releaseFailure
+    end
+    if failure ~= nil then
+      self:_fail(failure)
+      return
+    end
     self._phase = FieldApplicationHost.PHASES.closed
   end
 end
@@ -384,8 +466,16 @@ end
 function FieldApplicationHost:_stepApplication(uiInput)
   local menu = assert(self._menuController, "the application phase requires the retained menu controller")
   local controller = assert(self._applicationController, "the application phase requires the destination controller")
-  menu:updateFixed({})
-  controller:updateFixed(uiInput)
+  local menuStepped, menuFailure = pcall(menu.updateFixed, menu, {})
+  if not menuStepped then
+    self:_fail(menuFailure)
+    return
+  end
+  local stepped, stepFailure = pcall(controller.updateFixed, controller, uiInput)
+  if not stepped then
+    self:_fail(stepFailure)
+    return
+  end
   local result = controller:takeResult()
   if result == nil then
     return
@@ -402,9 +492,19 @@ function FieldApplicationHost:_stepApplication(uiInput)
       self:_fail(failure)
       return
     end
-    self:_disposeApplicationController()
-    self:_disposeMenuController()
-    self:_releaseUi()
+    local handoffFailure = self:_disposeApplicationController()
+    local handoffMenuFailure = self:_disposeMenuController()
+    if handoffFailure == nil then
+      handoffFailure = handoffMenuFailure
+    end
+    local releaseFailure = self:_releaseUi()
+    if handoffFailure == nil then
+      handoffFailure = releaseFailure
+    end
+    if handoffFailure ~= nil then
+      self:_fail(handoffFailure)
+      return
+    end
     self._applicationId = nil
     self._phase = FieldApplicationHost.PHASES.closed
     return
@@ -416,32 +516,71 @@ function FieldApplicationHost:_stepApplication(uiInput)
     self:_fail(replacement)
     return
   end
-  self:_disposeApplicationController()
-  self:_disposeMenuController()
+  -- The staged successor becomes host-owned before any fallible
+  -- retirement runs: the current owners detach, the replacement takes
+  -- the menu field, and only then do the detached owners dispose. A
+  -- retirement failure therefore enters _fail with the replacement
+  -- still owned, so _fail drains it exactly once instead of the
+  -- staged menu orphaning on a local.
+  local application = self._applicationController
+  local retainedMenu = self._menuController
+  self._applicationController = nil
+  self._menuController = replacement
+  local failure = disposeFailure(application)
+  local retainedMenuFailure = disposeFailure(retainedMenu)
+  if failure == nil then
+    failure = retainedMenuFailure
+  end
+  if failure ~= nil then
+    self:_fail(failure)
+    return
+  end
   if replacement == nil then
-    self:_releaseUi()
+    local releaseFailure = self:_releaseUi()
+    if releaseFailure ~= nil then
+      self:_fail(releaseFailure)
+      return
+    end
     self._applicationId = nil
     self._phase = FieldApplicationHost.PHASES.closed
     return
   end
-  self._menuController = replacement
   self._applicationId = nil
   self._phase = FieldApplicationHost.PHASES.menu
 end
 
--- The one teardown path for reset and runtime disposal: dispose each owned
--- controller exactly once, release the modal input lifetime once, clear the
--- queued script reopen, and return to closed. The helpers are idempotent, so
--- unconditional teardown is safe from any phase, including a closed phase
--- that still holds a pending reopen.
+-- The one teardown path for reset and runtime disposal: detach and drain
+-- every owned controller exactly once through protected calls, release the
+-- modal input lifetime once, clear the queued script reopen, and return to
+-- closed. A disposal failure never strands the remaining owners: the drain
+-- completes and the host reaches its clean closed state before the first
+-- failure surfaces. Teardown is safe (and a no-op) from any phase,
+-- including a closed phase that still holds a pending reopen and the
+-- terminal failed phase, whose controllers already drained at failure.
 function FieldApplicationHost:dispose()
-  self:_disposeMenuController()
-  self:_disposeApplicationController()
-  self:_releaseUi()
+  local menu = self._menuController
+  local application = self._applicationController
+  self._menuController = nil
+  self._applicationController = nil
+  local firstFailure = disposeFailure(menu)
+  local applicationFailure = disposeFailure(application)
+  if firstFailure == nil then
+    firstFailure = applicationFailure
+  end
+  if self._uiHeld then
+    self._uiHeld = false
+    local ok, failureText = pcall(self._input.clearUi, self._input)
+    if not ok and firstFailure == nil then
+      firstFailure = tostring(failureText)
+    end
+  end
   self._reopenPending = false
   self._applicationId = nil
   self._failure = nil
   self._phase = FieldApplicationHost.PHASES.closed
+  if firstFailure ~= nil then
+    error(firstFailure, 0)
+  end
 end
 
 return FieldApplicationHost

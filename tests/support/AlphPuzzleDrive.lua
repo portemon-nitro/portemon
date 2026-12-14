@@ -345,14 +345,15 @@ end
 ---@param puzzleId integer
 ---@param lease table
 ---@return table screen, string[] sounds
-function Drive.openScreen(puzzleId, lease)
+---@param extraOpts table<string, unknown>? extra screen options (for example a music policy recorder)
+function Drive.openScreen(puzzleId, lease, extraOpts)
   local ScreenState = Drive.requireScreenState()
   local AlphPuzzle = require("libs.hgss.src.field.AlphPuzzle")
   local sounds = {}
   local function effect(sequence)
     sounds[#sounds + 1] = sequence
   end
-  local screen = ScreenState.new({
+  local opts = {
     puzzleId = puzzleId,
     board = AlphPuzzle.new(puzzleId),
     lease = lease,
@@ -361,7 +362,11 @@ function Drive.openScreen(puzzleId, lease)
     measureDisplay = function()
       return measurement(256, 192)
     end,
-  })
+  }
+  for key, value in pairs(extraOpts or {}) do
+    opts[key] = value
+  end
+  local screen = ScreenState.new(opts)
   return screen, sounds
 end
 
@@ -729,6 +734,13 @@ function Drive.answerPrompt(game, host, answer)
   game.runtime:pressAction()
   game:step()
   game.runtime:releaseAction()
+  -- The answer latches behind the retail confirmation blink: wait
+  -- it out here so callers never pump fresh edges into the ending
+  -- fade and restore.
+  Drive.waitHostStatus(game, host, function(status)
+    local view = Drive.viewOf(status)
+    return view.prompt == nil or view.prompt.visible == false
+  end, "the quit prompt confirmation blink")
 end
 
 return Drive

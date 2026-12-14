@@ -36,6 +36,41 @@ local function allForms()
   return forms
 end
 
+-- The retail book replaces the field BGM with a silent scene on
+-- open (Sound_SetSceneAndPlayBGM 69 loads only secondary SE): the
+-- screen suspends the field-music policy on its first tick and
+-- resumes it exactly once on disposal, including the failure path.
+function T.tests.the_book_suspends_field_music_once_and_resumes_on_disposal()
+  local suspends, resumes = 0, 0
+  local policy = {
+    suspend = function()
+      suspends = suspends + 1
+    end,
+    resume = function()
+      resumes = resumes + 1
+    end,
+  }
+  local lease = Drive.readyLease()
+  local screen = Drive.openScreen(allForms(), 8, lease, nil, { musicPolicy = policy })
+  Assert.equal(suspends, 0, "construction alone suspends nothing")
+  screen:updateFixed({})
+  Assert.equal(suspends, 1, "the first tick suspends the field music")
+  screen:updateFixed({})
+  Assert.equal(suspends, 1, "later ticks suspend nothing more")
+  screen:dispose()
+  Assert.equal(resumes, 1, "disposal resumes the field music once")
+  screen:dispose()
+  Assert.equal(resumes, 1, "a second disposal resumes nothing more")
+
+  local failedLease = Drive.failingLease("test preparation failure")
+  local failed = Drive.openScreen(allForms(), 8, failedLease, nil, { musicPolicy = policy })
+  failed:updateFixed({})
+  Assert.equal(suspends, 2, "the failed book also suspended on its first tick")
+  Assert.equal(resumes, 2, "the failure path resumes the field music once")
+  failed:dispose()
+  Assert.equal(resumes, 2, "disposing the failed book resumes nothing more")
+end
+
 function T.tests.preparation_and_the_six_tick_entry_fade_gate_every_input()
   local screen, sounds = openBook(allForms(), 8)
   Assert.isTrue(screen:status().preparing, "the book prepares before it shows")
@@ -126,6 +161,63 @@ function T.tests.a_disabled_boundary_touch_consumes_the_tick_ahead_of_the_keys()
   screen:dispose()
 end
 
+-- A whole tap batch in one fixed update admits at most one action:
+-- Next followed by Close begins only the turn (one cue), Close
+-- never overwrites it in the same tick.
+function T.tests.a_batch_of_next_then_close_begins_exactly_one_turn()
+  local screen, sounds = openBook(allForms(), 8)
+  Drive.waitIdle(screen)
+  Drive.batch(screen, {
+    Drive.touch("down", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("up", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("down", Pointer, Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y),
+    Drive.touch("up", Pointer, Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y),
+  })
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 1, "the first tap voices the turn once")
+  Assert.equal(Drive.cueCount(sounds, Drive.DECIDE_CUE), 0, "the batched close voices nothing")
+  Assert.isNil(screen:takeResult(), "the batched close publishes nothing")
+  Drive.waitPage(screen, 1)
+  Assert.equal(Drive.pageOfScreen(screen), 1, "the admitted turn completes")
+  Assert.isNil(screen:takeResult(), "the book stays open after the arbitrated turn")
+  screen:dispose()
+end
+
+function T.tests.a_batch_of_two_next_taps_turns_and_cues_once()
+  local screen, sounds = openBook(allForms(), 8)
+  Drive.waitIdle(screen)
+  Drive.batch(screen, {
+    Drive.touch("down", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("up", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("down", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("up", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+  })
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 1, "two batched taps voice one turn")
+  Drive.waitPage(screen, 1)
+  Assert.equal(Drive.pageOfScreen(screen), 1, "exactly one turn ran")
+  screen:dispose()
+end
+
+-- A disabled-boundary tap admits the batch: a following actionable
+-- tap in the same update is drained, and keys still win the next
+-- tick once the boundary tap is gone.
+function T.tests.a_batched_boundary_tap_consumes_the_rest_of_the_batch()
+  local screen, sounds = openBook(allForms(), 8)
+  Drive.waitIdle(screen)
+  Drive.batch(screen, {
+    Drive.touch("down", Pointer, Drive.PREV_POINT.x, Drive.PREV_POINT.y),
+    Drive.touch("up", Pointer, Drive.PREV_POINT.x, Drive.PREV_POINT.y),
+    Drive.touch("down", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+    Drive.touch("up", Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y),
+  })
+  Drive.stepScreen(screen, 4)
+  Assert.equal(Drive.pageOfScreen(screen), 0, "the boundary tap consumed the batched Next too")
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 0, "no batched command voices after the boundary")
+  Drive.navigate(screen, "down")
+  Drive.waitPage(screen, 1)
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 1, "keys turn again on the next tick")
+  screen:dispose()
+end
+
 function T.tests.key_priority_is_close_then_previous_then_next_and_other_keys_only_set_the_mode()
   local screen, sounds = openBook(allForms(), 8)
   Drive.waitIdle(screen)
@@ -186,13 +278,106 @@ end
 function T.tests.cancelling_pointer_capture_leaves_no_stale_turn_behind()
   local screen, sounds = openBook(allForms(), 8)
   Drive.waitIdle(screen)
+  -- The press edge executes on its own tick, exactly like a key:
+  -- cancelling the capture afterwards cannot un-begin the turn,
+  -- and the stale release answers nothing further.
   Drive.pointerDown(screen, Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y)
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 1, "the press voices the turn on its own tick")
   screen:cancelPointerCapture()
   Drive.pointerUp(screen, Pointer, Drive.NEXT_POINT.x, Drive.NEXT_POINT.y)
-  Drive.stepScreen(screen, 4)
-  Assert.equal(Drive.pageOfScreen(screen), 0, "a cancelled capture's release turns nothing")
-  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 0, "a cancelled capture voices nothing")
+  Drive.waitPage(screen, 1)
+  Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 1, "the stale release voices no second turn")
   screen:dispose()
+end
+
+function T.tests.a_candidate_adopts_only_after_its_plan_publishes()
+  local ScreenState = Drive.requireScreenState()
+  local adopted = 0
+  local releases = 0
+  local lease = {
+    prepare = function()
+      return {
+        kind = "ready",
+        assets = { renderer = {} },
+        adopt = function()
+          adopted = adopted + 1
+          return nil
+        end,
+      }
+    end,
+    release = function()
+      releases = releases + 1
+    end,
+  }
+  local measures = 0
+  local screen = ScreenState.new({
+    pages = Drive.newProjection({ 1 }, 0),
+    lease = lease,
+    effect = function() end,
+    inputMode = "touch",
+    measureDisplay = function()
+      measures = measures + 1
+      if measures >= 3 then
+        error("injected publish failure", 0)
+      end
+      return Drive.measurement(256, 192)
+    end,
+  })
+  Assert.equal(adopted, 0, "nothing adopts before preparation completes")
+  -- The ready tick's publish fails before adoption: the candidate
+  -- never adopts, the failed status advertises no released bundle,
+  -- and the lease still releases exactly once.
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.isTrue(
+    status.preparationError ~= nil and status.preparationError:find("injected publish failure", 1, true) ~= nil,
+    "the publish failure surfaces as the preparation diagnostic"
+  )
+  Assert.isNil(status.assets, "a failed screen never advertises its released assets")
+  Assert.equal(adopted, 0, "a failed publish never adopts the candidate")
+  screen:dispose()
+  Assert.equal(releases, 1, "the lease releases exactly once")
+end
+
+-- Scope adoption is part of the protected publication: when the
+-- candidate's adoption/retirement fails, the book fails through
+-- the normal path, advertises no bundle, and releases once.
+function T.tests.a_failed_adoption_never_publishes_a_usable_bundle()
+  local ScreenState = Drive.requireScreenState()
+  local releases = 0
+  local lease = {
+    prepare = function()
+      return {
+        kind = "ready",
+        assets = { renderer = {} },
+        adopt = function()
+          return "injected adoption failure"
+        end,
+      }
+    end,
+    release = function()
+      releases = releases + 1
+    end,
+  }
+  local screen = ScreenState.new({
+    pages = Drive.newProjection({ 1 }, 0),
+    lease = lease,
+    effect = function() end,
+    inputMode = "touch",
+    measureDisplay = function()
+      return Drive.measurement(256, 192)
+    end,
+  })
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.isTrue(
+    status.preparationError ~= nil and status.preparationError:find("injected adoption failure", 1, true) ~= nil,
+    "the adoption failure surfaces as the preparation diagnostic"
+  )
+  Assert.isNil(status.assets, "a failed adoption never advertises its bundle")
+  Assert.isNil(screen:takeResult(), "a failed adoption publishes no result")
+  screen:dispose()
+  Assert.equal(releases, 1, "the lease releases exactly once")
 end
 
 function T.tests.failed_preparation_publishes_no_book_and_no_result()
@@ -234,6 +419,134 @@ function T.tests.reopening_always_starts_on_the_cover_with_a_fresh_snapshot()
   Drive.tap(second, Drive.NEXT_POINT, Pointer)
   Drive.waitPage(second, 1)
   second:dispose()
+end
+
+-- Every Report window resolves its slots against the prepared
+-- FontPal1 triples from the manifest (body/inscription (1,2,0),
+-- title (7,15,0), footer (15,2,0) in source entries), never the
+-- borrowed fonts' own member-7 palettes: the fake fonts carry
+-- sentinel palettes and must not supply any drawn color.
+function T.tests.report_text_draws_with_the_fontpal1_triples_from_the_manifest()
+  local UnownReportSurface = require("game.hgss.src.alph.UnownReportSurface")
+  local function color(r, g, b)
+    return { r = r, g = g, b = b }
+  end
+  local drawn = {}
+  local function recordingFont(name)
+    return {
+      fontDef = { palette = {} },
+      drawLineWithPalette = function(_, _, _, _, palette)
+        drawn[#drawn + 1] = { font = name, palette = palette }
+      end,
+    }
+  end
+  local line = { { tokens = {}, x = 0, y = 0 } }
+  local renderer = UnownReportSurface.newRenderer({
+    manifest = {
+      backgrounds = {
+        main = { image = "main.png" },
+        sub = { image = "sub.png" },
+        mainInfo = { image = "main-info.png" },
+        subInfo = { image = "sub-info.png" },
+      },
+      icons = {},
+      textColors = {
+        body = { foreground = color(11, 12, 13), shadow = color(21, 22, 23), background = color(31, 32, 33) },
+        inscription = {
+          foreground = color(41, 42, 43),
+          shadow = color(51, 52, 53),
+          background = color(61, 62, 63),
+        },
+        title = { foreground = color(71, 72, 73), shadow = color(81, 82, 83), background = color(91, 92, 93) },
+        footer = {
+          foreground = color(101, 102, 103),
+          shadow = color(111, 112, 113),
+          background = color(121, 122, 123),
+        },
+      },
+    },
+    prepared = {},
+    texts = {
+      info = {
+        [15] = { font3 = true, lines = line },
+        [6] = { font3 = false, lines = line },
+      },
+      title = line,
+      footerByPage = { [0] = line },
+    },
+    clips = { book = { [0] = {} }, previous = { [0] = {} }, next = { [0] = {} } },
+    text0 = recordingFont("font0"),
+    text3 = recordingFont("font3"),
+    text4 = recordingFont("font4"),
+  })
+  renderer._drawPrepared = function() end
+  renderer._drawClip = function() end
+  local graphics = {
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
+    setColor = function() end,
+    rectangle = function() end,
+  }
+  local placement = { frame = { x = 0, y = 0, width = 256, height = 192 }, origin = { x = 0, y = 0 }, scale = 1 }
+  local view = {
+    phase = "input",
+    page = 0,
+    brightness = 0,
+    descriptor = {
+      kind = "info",
+      left = { unlocked = true, count = 1, firstMessage = 15 },
+      right = { unlocked = true, count = 1, firstMessage = 6 },
+    },
+    bookSeq = 0,
+    bookElapsed = 0,
+    prevSeq = 0,
+    prevElapsed = 0,
+    nextSeq = 0,
+    nextElapsed = 0,
+  }
+  renderer:drawPair(
+    graphics,
+    { view = view },
+    { panes = { { id = "sub", placement = placement }, { id = "main", placement = placement } } }
+  )
+  local function paletteFor(font)
+    for _, entry in ipairs(drawn) do
+      if entry.font == font then
+        return entry.palette
+      end
+    end
+    error("no line drew through " .. font, 0)
+  end
+  Assert.deepEqual(
+    paletteFor("font3"),
+    { foreground = color(41, 42, 43), shadow = color(51, 52, 53), background = { r = 61, g = 62, b = 63, a = 0 } },
+    "the inscription resolves against FontPal1 (1,2,0)"
+  )
+  Assert.deepEqual(
+    paletteFor("font0").foreground,
+    color(11, 12, 13),
+    "body and footer foregrounds resolve against FontPal1, never the font palette"
+  )
+  local titlePalette = paletteFor("font4")
+  Assert.deepEqual(titlePalette.foreground, color(71, 72, 73), "the title foreground is FontPal1 slot 7")
+  Assert.deepEqual(titlePalette.shadow, color(81, 82, 83), "the title shadow is FontPal1 slot 15")
+  local footers = {}
+  for _, entry in ipairs(drawn) do
+    if entry.font == "font0" then
+      footers[#footers + 1] = entry.palette
+    end
+  end
+  Assert.equal(#footers, 2, "the body side and the footer both draw through Font0")
+  Assert.deepEqual(
+    footers[2].foreground,
+    color(101, 102, 103),
+    "the footer foreground is FontPal1 slot 15"
+  )
+  renderer:release()
 end
 
 return T

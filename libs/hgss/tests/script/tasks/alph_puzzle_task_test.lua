@@ -20,7 +20,7 @@ local EVENTS = { { type = "confirm" } }
 local function fixture(opts)
   opts = opts or {}
   local order = {}
-  local state = { opens = 0, steps = {}, closes = 0, publishes = {}, cancels = 0, active = nil }
+  local state = { opens = 0, steps = {}, heldSteps = {}, closes = 0, publishes = {}, cancels = 0, active = nil }
   local handle = { id = 1 }
   local host = {}
   function host:open(request)
@@ -36,9 +36,10 @@ local function fixture(opts)
   function host:activeHandle()
     return state.active
   end
-  function host:step(stepHandle, events)
+  function host:step(stepHandle, events, heldButtons)
     Assert.equal(stepHandle, handle, "the task steps the live handle")
     state.steps[#state.steps + 1] = events
+    state.heldSteps[#state.heldSteps + 1] = heldButtons
     order[#order + 1] = "step"
     if opts.stepFailsAfter ~= nil and #state.steps > opts.stepFailsAfter then
       error("acceptance injected step failure", 0)
@@ -87,7 +88,7 @@ local function fixture(opts)
   if not opts.missingHost then
     services.alphPuzzleScriptHost = host
   end
-  local ctx = { services = services, input = { uiEvents = EVENTS } }
+  local ctx = { services = services, input = { uiEvents = EVENTS, actionDown = true, cancelDown = false } }
   return ctx, state, lifecycle, order
 end
 
@@ -108,6 +109,11 @@ function T.tests.blocks_until_the_terminal_result_then_closes_restores_and_publi
   Assert.equal(state.opens, 1, "the first poll opens the child once")
   Assert.isFalse(Task.poll(taskState, ctx).complete, "the task waits on the live child")
   Assert.deepEqual(state.steps[1], EVENTS, "the task forwards the scheduler UI events")
+  Assert.deepEqual(
+    state.heldSteps[1],
+    { actionDown = true, cancelDown = false },
+    "the task forwards the held-button snapshot beside the edges"
+  )
   local done = Task.poll(taskState, ctx)
   Assert.isTrue(done.complete, "the terminal poll completes the task")
   Assert.equal(state.closes, 1, "the child closes exactly once")

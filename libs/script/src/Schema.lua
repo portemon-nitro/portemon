@@ -45,6 +45,10 @@ Schema.ENUMS = {
   text_pad = { "none", "zero", "space" },
   movement_scope = { "environment", "actors" },
   compare_operator = { "lt", "eq", "gt", "le", "ge", "ne" },
+  -- The composed dialogue fonts a message may select: 0/absent is the
+  -- ordinary field font; 3 is the MsgFont3 Unown glyph font lowering
+  -- emits. No other source font has a composed field renderer.
+  message_font = { 0, 3 },
   emote = { "exclamation", "exclamation_alt", "question" },
   gesture = { "warp_out", "warp_in", "nurse_bow", "give", "receive" },
   fade_direction = { "in", "out" },
@@ -845,10 +849,9 @@ Schema.OPERATIONS = {
       message = { type = "message", required = true },
       waitForPrint = { type = "boolean", default = true },
       instant = { type = "boolean", default = false },
-      -- Source font ID for the print (1 is the ordinary field font; the
-      -- MsgFont3 command selects the Unown glyph font, 3). Absent is the
-      -- ordinary font.
-      font = { type = "integer" },
+      -- Source font ID for the print: absent/0 is the ordinary field
+      -- font; the MsgFont3 command selects the Unown glyph font, 3.
+      font = { type = "enum:message_font" },
       bindings = { type = "bindings", default = {} },
     },
   },

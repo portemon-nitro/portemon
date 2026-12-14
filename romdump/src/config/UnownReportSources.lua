@@ -58,6 +58,17 @@ UnownReportSources.icons = {
   cellMember = 2,
 }
 
+-- Every Report window prints in the LoadFontPal1 palette the
+-- retail task loads on both panes: NARC_graphic_font member 8,
+-- sixteen entries whose body/inscription (1,2,0), title (7,15,0),
+-- and footer (15,2,0) triples the recipe projects. The generic
+-- field font palette (member 7) never supplies them.
+UnownReportSources.fontPalette = {
+  archive = { alias = "font", symbol = "NARC_graphic_font" },
+  memberId = 8,
+  count = 16,
+}
+
 UnownReportSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },
   bank = 1,

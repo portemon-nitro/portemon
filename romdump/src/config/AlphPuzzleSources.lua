@@ -45,6 +45,26 @@ AlphPuzzleSources.messages = {
   messageIds = { 0, 1, 2, 3, 4, 5 },
 }
 
+-- The hint and Quit windows print in BG palette bank 3 of the
+-- puzzle BG palette (the main BG bank 4 is overwritten by the font
+-- palette for the confirmation window): sixteen entries whose
+-- semantic pairs the recipe projects into manifest text colors.
+AlphPuzzleSources.windowTextPalette = {
+  bank = 3,
+  count = 16,
+}
+
+-- The confirmation window prints in the font palette the retail
+-- task loads into main BG bank 4 (entry offset 64):
+-- NARC_graphic_font member 8, the LoadFontPal1 palette, sixteen
+-- entries whose (1,2,15) triple the recipe projects. The generic
+-- field font palette (member 7) never supplies it.
+AlphPuzzleSources.fontPalette = {
+  archive = { alias = "font", symbol = "NARC_graphic_font" },
+  memberId = 8,
+  count = 16,
+}
+
 -- The source sound cues the puzzle voices, by semantic role.
 AlphPuzzleSources.audio = {
   select = "SEQ_SE_GS_SEKIBAN_SENTAKU",

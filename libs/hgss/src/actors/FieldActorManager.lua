@@ -3874,9 +3874,9 @@ function FieldActorManager:numericId(actorId)
   return actor and actor.objectEventId or nil
 end
 
--- Resolve a numeric local map-object index to the current map's actor id
--- (the pinned HGSS object-id path used by `S.actorIndex(n)`); nil when the
--- current map has no such object. A live script focus answers for the
+-- Resolve a numeric local map-object index to its authoritative map's
+-- actor id (the pinned HGSS object-id path used by `S.actorIndex(n)`); nil
+-- when that map has no such object. A live script focus answers for the
 -- camera-target index exactly like the source's created focus object.
 ---@param index integer
 ---@return string|nil
@@ -3885,29 +3885,28 @@ function FieldActorManager:actorIdForMapIndex(index)
   if index == CAMERA_TARGET_OBJECT_ID and self.cameraFocus ~= nil then
     return CAMERA_FOCUS_ACTOR_ID
   end
-  local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
-  local actorId = entry and entry.store:getActorByIndex(index) or nil
-  if actorId ~= nil then
-    return actorId
-  end
-  -- A continuity script legitimately resumes across its own warp before the
-  -- destination entry's actors stage publishes (an on-transition lifecycle
-  -- there still waits for the foreground to clear). The announced entering
-  -- view is already the live map, so admitting its entry on first addressed
-  -- use publishes the destination actors exactly when the resumed script
-  -- first names one; the entry stage later re-enters the same view.
+  -- A map-local object index names its map before it names an actor: while
+  -- an entry is installing, the announced entering view is the authoritative
+  -- map (the same distinction _eventDefaultView draws for staged defaults),
+  -- so a lookup never falls through to the previous map's store. A continuity
+  -- script legitimately resumes across its own warp before the destination
+  -- entry's actors stage publishes (an on-transition lifecycle there still
+  -- waits for the foreground to clear); admitting the announced entry on
+  -- first addressed use publishes the destination actors exactly when the
+  -- resumed script first names one, and the entry stage later re-enters the
+  -- same view. An index the entering view does not declare resolves nowhere
+  -- rather than answering for an unrelated previous-map object.
   local entering = self.entryMap
-  if
-    entering ~= nil
-    and entering.mapId ~= self.currentMapId
-    and self.eventState ~= nil
-    and viewDeclaresObject(entering, index)
-  then
+  if entering ~= nil and entering.mapId ~= self.currentMapId then
+    if self.eventState == nil or not viewDeclaresObject(entering, index) then
+      return nil
+    end
     self:enterMap(entering, self.eventState, nil)
     local admitted = self.maps[entering.mapId]
-    actorId = admitted and admitted.store:getActorByIndex(index) or nil
+    return admitted and admitted.store:getActorByIndex(index) or nil
   end
-  return actorId
+  local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
+  return entry and entry.store:getActorByIndex(index) or nil
 end
 
 -- The field camera target: the live script focus while one is pinned, else

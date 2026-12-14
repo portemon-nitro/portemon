@@ -984,19 +984,24 @@ DerivedAssetContract.alphInscription = {
 -- The Ruins of Alph picture-puzzle family carries the overlay-110
 -- puzzle closure: both native panes, the hover patches, the four
 -- boards' sixteen tile visuals each, the cursor clips, the
--- bank-2 texts, and the clear-pulse palette subset.
+-- bank-2 texts, the clear-pulse palette subset, and the semantic
+-- text colors (BG bank-3 hint/Quit pairs plus the FontPal1
+-- confirmation triple). Schema v4 adds the confirmation triple,
+-- so a stale pre-change cache must fail readiness.
 DerivedAssetContract.alphPuzzle = {
-  cacheFormat = "alph-puzzle-cache-v2",
-  schema = "g4-alph-puzzle-v2",
+  cacheFormat = "alph-puzzle-cache-v4",
+  schema = "g4-alph-puzzle-v4",
 }
 
 -- The Unown Report family carries the overlay-113 book closure:
 -- both native panes with base and cover/form/research overlays,
--- the book and arrow clips, one static icon per Unown form, and
--- the bank-1 texts.
+-- the book and arrow clips, one static icon per Unown form, the
+-- bank-1 texts, and the FontPal1 window text colors. Schema v2
+-- adds the text colors, so a stale pre-change cache must fail
+-- readiness.
 DerivedAssetContract.unownReport = {
-  cacheFormat = "unown-report-cache-v1",
-  schema = "g4-unown-report-v1",
+  cacheFormat = "unown-report-cache-v2",
+  schema = "g4-unown-report-v2",
 }
 
 -- The Safari area customizer family carries the overlay-108 BG screens

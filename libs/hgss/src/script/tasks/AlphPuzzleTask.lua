@@ -175,7 +175,15 @@ function AlphPuzzleTask.poll(state, ctx)
   local input = ctx.input or {}
   local events = (input --[[@as table<string, unknown>]]).uiEvents or {}
   assert(type(events) == "table", "puzzle task consumes scheduler UI events")
-  local ok, stepErr = pcall(host.step, host, handle, events)
+  -- Held A/B facts travel with the edges: a physical hold emits one
+  -- fresh UI edge and then no more, so the confirmation printer's
+  -- acceleration must read the scheduler's held snapshot, never a
+  -- run of repeated edges.
+  local heldButtons = {
+    actionDown = (input --[[@as table<string, unknown>]]).actionDown == true,
+    cancelDown = (input --[[@as table<string, unknown>]]).cancelDown == true,
+  }
+  local ok, stepErr = pcall(host.step, host, handle, events, heldButtons)
   if not ok then
     restoreOnce(state, ctx)
     error(stepErr, 0)

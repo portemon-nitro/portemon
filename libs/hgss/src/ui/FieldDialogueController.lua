@@ -11,7 +11,7 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 
 ---@class FieldDialogueController
----@field _layout fun(message: FieldMessageProvider.FormattedMessage): DialogueLayout.Result
+---@field _layout fun(message: FieldMessageProvider.FormattedMessage, fontId: integer?): DialogueLayout.Result
 ---@field _policy table<string, unknown>
 ---@field _audio table<string, unknown>?
 ---@field _onPrinterCallback (fun(token: MessageToken))?
@@ -488,7 +488,8 @@ function FieldDialogueController:open(request)
     frameIndex == nil or (type(frameIndex) == "number" and frameIndex >= 0 and frameIndex % 1 == 0),
     "dialogue request frameIndex must be a non-negative integer"
   )
-  local ok, layout = pcall(self._layout, request.message)
+  local fontId = request.metadata and request.metadata.fontId or nil
+  local ok, layout = pcall(self._layout, request.message, fontId)
   self._requestGeneration = self._requestGeneration + 1
   self._request = request
   self._handle = handle

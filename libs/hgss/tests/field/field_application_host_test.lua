@@ -216,6 +216,94 @@ function T.tests.field_action_failure_releases_menu_ownership_and_surfaces_error
   Assert.deepEqual(registry.created, {})
 end
 
+-- A menu controller whose fixed step fails enters the same terminal
+-- failure state as a composition failure: the error is retained for
+-- the runtime, the controller and the modal input lifetime release
+-- exactly once, and no ordinary result is reported.
+function T.tests.a_failing_menu_step_enters_the_terminal_failure_state()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  menu.updateFixed = function()
+    error("injected menu step failure", 0)
+  end
+  host:updateFixed({})
+  Assert.equal(host:status().phase, "failed")
+  Assert.isTrue(tostring(host:error()):find("injected menu step failure", 1, true) ~= nil)
+  Assert.equal(menu.disposeCount, 1)
+  Assert.equal(input.clearUiCalls, 1)
+  Assert.isNil(host:status().menu, "a failed host never republishes the stale menu")
+  Assert.isNil(menu:takeResult(), "a failed step publishes no result")
+end
+
+-- The same terminal contract at the destination boundary: a child
+-- whose update throws (the nested Report preparation failure
+-- surfacing through the Bag flow) fails the host, disposing the
+-- retained menu and the destination exactly once each.
+function T.tests.a_failing_destination_step_enters_the_terminal_failure_state()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  host:updateFixed({})
+  menu.result = { kind = "launch", applicationId = "trainer_card", actionId = "vanilla.trainer_card" }
+  local destination = fakeController()
+  destination.updateFixed = function()
+    error("injected destination step failure", 0)
+  end
+  registry.controllers.trainer_card = destination
+  host:updateFixed({})
+  Assert.equal(host:status().phase, "application")
+  host:updateFixed({})
+  Assert.equal(host:status().phase, "failed")
+  Assert.isTrue(tostring(host:error()):find("injected destination step failure", 1, true) ~= nil)
+  Assert.equal(destination.disposeCount, 1)
+  Assert.equal(menu.disposeCount, 1)
+  Assert.equal(input.clearUiCalls, 1)
+  Assert.isNil(host:status().application, "a failed host never republishes the destination")
+  Assert.isNil(destination:takeResult(), "a failed step publishes no result")
+  host:dispose()
+  Assert.equal(destination.disposeCount, 1, "terminal disposal stays exactly once")
+  Assert.equal(input.clearUiCalls, 1, "the input lifetime stays released exactly once")
+end
+
+-- Failure retirement is total: when the destination step throws and its
+-- disposal also throws, the host still drains the retained menu, releases
+-- the modal lifetime, and fails terminally retaining both diagnostics;
+-- a later dispose repeats none of the retirement.
+function T.tests.a_throwing_disposal_during_failure_still_drains_every_owner()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  host:updateFixed({})
+  menu.result = { kind = "launch", applicationId = "trainer_card", actionId = "vanilla.trainer_card" }
+  local destination = fakeController()
+  destination.updateFixed = function()
+    error("injected destination step failure", 0)
+  end
+  destination.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    error("injected destination disposal failure", 0)
+  end
+  registry.controllers.trainer_card = destination
+  host:updateFixed({})
+  host:updateFixed({})
+  Assert.equal(host:status().phase, "failed")
+  Assert.isTrue(
+    tostring(host:error()):find("injected destination step failure", 1, true) ~= nil,
+    "the primary step failure is retained: " .. tostring(host:error())
+  )
+  Assert.isTrue(
+    tostring(host:error()):find("injected destination disposal failure", 1, true) ~= nil,
+    "the disposal diagnostic appends instead of masking the primary: " .. tostring(host:error())
+  )
+  Assert.equal(destination.disposeCount, 1, "the throwing destination disposal is attempted exactly once")
+  Assert.equal(menu.disposeCount, 1, "the retained menu still drains after the destination disposal throws")
+  Assert.equal(input.clearUiCalls, 1, "the modal lifetime still releases exactly once")
+  Assert.isNil(host:status().application, "the failed destination never republishes")
+  Assert.isNil(host:status().menu, "the drained menu never republishes")
+  host:dispose()
+  Assert.equal(destination.disposeCount, 1, "a later dispose never repeats the destination retirement")
+  Assert.equal(menu.disposeCount, 1, "a later dispose never repeats the menu retirement")
+  Assert.equal(input.clearUiCalls, 1, "a later dispose never repeats the input release")
+end
+
 function T.tests.construction_requires_the_registry_menu_factory_and_input()
   local registry = fakeRegistry()
   local input = fakeInput()
@@ -955,6 +1043,104 @@ function T.tests.destination_controllers_receive_events_passthrough()
   host:updateFixed({ { type = "cancel" }, { type = "pointer_down", pointerId = "p1", x = 0, y = 0 } })
   Assert.equal(destination.receivedEvents[1].type, "cancel")
   Assert.equal(destination.receivedEvents[2].type, "pointer_down", "destinations own their input policy")
+end
+
+-- Ordinary close retirement rides the checked mechanism: when the
+-- closing destination's disposal throws after the replacement menu
+-- was composed, the host fails terminally with the disposal
+-- diagnostic, drains the staged replacement and the retained menu
+-- exactly once, and releases the modal lifetime -- the replacement
+-- never orphans on its local and no normal menu return publishes.
+function T.tests.a_throwing_disposal_on_close_fails_the_host_and_drains_the_staged_replacement()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  local destination = launchToApplication(host, registry, menu)
+  destination.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    error("injected destination disposal failure", 0)
+  end
+  destination.result = { kind = "close" }
+  host:updateFixed({ { type = "cancel" } })
+  Assert.equal(host:status().phase, "failed", "a failed close retirement enters the terminal failure state")
+  Assert.isTrue(
+    tostring(host:error()):find("injected destination disposal failure", 1, true) ~= nil,
+    "the disposal diagnostic is retained: " .. tostring(host:error())
+  )
+  Assert.equal(destination.disposeCount, 1, "the throwing destination disposal is attempted exactly once")
+  Assert.equal(menu.disposeCount, 1, "the retained menu still drains after the destination disposal throws")
+  Assert.equal(#registry.menuControllers, 2, "the replacement menu was composed on the close tick")
+  Assert.equal(
+    registry.menuControllers[2].disposeCount,
+    1,
+    "the staged replacement drains exactly once through the failure path"
+  )
+  Assert.equal(input.clearUiCalls, 1, "the modal lifetime releases exactly once")
+  Assert.isNil(host:status().menu, "no normal menu return publishes after a failed retirement")
+  Assert.isNil(host:status().application, "the failed destination never republishes")
+  host:dispose()
+  Assert.equal(destination.disposeCount, 1, "terminal disposal repeats no retirement")
+  Assert.equal(registry.menuControllers[2].disposeCount, 1, "terminal disposal never repeats the replacement drain")
+end
+
+-- The same ordinary-close contract for a returned (not thrown)
+-- disposal diagnostic: it must not vanish behind a normal return.
+function T.tests.a_returned_disposal_diagnostic_on_close_fails_the_host()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  local destination = launchToApplication(host, registry, menu)
+  destination.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    return "injected destination disposal diagnostic"
+  end
+  destination.result = { kind = "close" }
+  host:updateFixed({ { type = "cancel" } })
+  Assert.equal(host:status().phase, "failed", "a returned disposal diagnostic enters the terminal failure state")
+  Assert.isTrue(
+    tostring(host:error()):find("injected destination disposal diagnostic", 1, true) ~= nil,
+    "the returned diagnostic is retained: " .. tostring(host:error())
+  )
+  Assert.equal(destination.disposeCount, 1)
+  Assert.equal(menu.disposeCount, 1, "the retained menu still drains")
+  Assert.equal(registry.menuControllers[2].disposeCount, 1, "the staged replacement drains exactly once")
+  Assert.equal(input.clearUiCalls, 1)
+end
+
+-- The menu-phase ordinary paths share the checked retirement: a menu
+-- whose disposal throws on close fails the host instead of returning
+-- to the field, and a registered-item close publishes no slot edge
+-- after its retirement fails.
+function T.tests.a_throwing_menu_disposal_on_close_fails_the_host()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  menu.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    error("injected menu disposal failure", 0)
+  end
+  menu.result = { kind = "close" }
+  host:updateFixed({ { type = "menu" } })
+  Assert.equal(host:status().phase, "failed", "a failed menu retirement enters the terminal failure state")
+  Assert.isTrue(tostring(host:error()):find("injected menu disposal failure", 1, true) ~= nil)
+  Assert.equal(menu.disposeCount, 1, "the throwing menu disposal is attempted exactly once")
+  Assert.equal(input.clearUiCalls, 1, "the modal lifetime still releases exactly once")
+  Assert.isNil(host:status().menu, "the failed menu never republishes")
+  host:dispose()
+  Assert.equal(menu.disposeCount, 1, "terminal disposal repeats no retirement")
+end
+
+function T.tests.a_throwing_menu_disposal_on_a_registered_item_publishes_no_slot_edge()
+  local host, input, registry = fixture()
+  local menu = openMenu(host, input, registry)
+  menu.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    error("injected menu disposal failure", 0)
+  end
+  menu.result = { kind = "registered_item", slot = 2 }
+  host:updateFixed({})
+  Assert.equal(host:status().phase, "failed", "a failed retirement enters the terminal failure state")
+  Assert.isTrue(tostring(host:error()):find("injected menu disposal failure", 1, true) ~= nil)
+  Assert.equal(menu.disposeCount, 1)
+  Assert.equal(input.clearUiCalls, 1)
+  Assert.deepEqual(input.registeredLatches, {}, "no registered slot edge publishes after a failed retirement")
 end
 
 function T.tests.a_destination_launch_result_is_a_programming_invariant()

@@ -10,6 +10,7 @@
 local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
+local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 local UnownReportCache = require("libs.assets.src.UnownReportCache")
 local UnownReportSurface = require("game.hgss.src.alph.UnownReportSurface")
 
@@ -122,35 +123,12 @@ local function failCleanup(lease, primary)
   return { kind = "failed", error = primary }
 end
 
--- The actual raster dimensions per manifest image path.
----@param manifest table<string, unknown>
----@return table<string, { width: integer, height: integer }>
-local function imageDimensions(manifest)
-  local dims = {}
-  local function visit(value)
-    if type(value) ~= "table" then
-      return
-    end
-    if type(value.image) == "string" and type(value.width) == "number" and type(value.height) == "number" then
-      local current = dims[value.image]
-      if current == nil or value.width * value.height > current.width * current.height then
-        dims[value.image] = { width = value.width, height = value.height }
-      end
-    end
-    for _, child in pairs(value) do
-      visit(child)
-    end
-  end
-  visit(manifest)
-  return dims
-end
-
 ---@param owner UnownReportPresentationResources
 ---@param lease table<string, unknown>
 ---@return table<string, unknown> preparation outcome
 local function prepareLease(owner, lease)
   if lease._committed ~= nil then
-    return { kind = "ready", assets = lease._committed }
+    return { kind = "ready", assets = lease._committed, adopt = lease._adopt }
   end
   local derived = owner._derivedAssets
   local request = assert(derived.requestUnownReport, "report preparation requests through the semantic cache host")
@@ -181,16 +159,11 @@ local function prepareLease(owner, lease)
   local candidate = assert(result.candidate, "a ready preparation carries its candidate")
   local rawImages = candidate.images
 
-  -- Normalized lease records: the manifest owns dimensions, so
-  -- prepared visuals bind against either a pool lease or a bare
-  -- host image.
-  local dims = imageDimensions(manifest)
-  local images = {}
-  for path, leaseImage in pairs(rawImages) do
-    local image = type(leaseImage) == "table" and leaseImage.image or leaseImage
-    local recordDims = assert(dims[path], "report leases resolve their manifest dimensions: " .. path)
-    images[path] = { image = image, width = recordDims.width, height = recordDims.height }
-  end
+  -- The committed bundle keeps the lease handles themselves: the
+  -- visual preparer validates requested geometry against each
+  -- lease's actual dimensions, so no manifest-derived dimensions
+  -- are ever substituted for the acquired reality.
+  local images = rawImages
 
   local prepared = {}
   local function prepareRecord(record)
@@ -204,7 +177,7 @@ local function prepareLease(owner, lease)
       offsetX = 0,
       offsetY = 0,
     })
-    prepared[record.image] = PreparedMenuVisual.prepare(images, visual)
+    prepared[record.image] = PreparedMenuVisual.prepare(rawImages, visual)
   end
   local backgrounds = assert(manifest.backgrounds, "the report manifest carries its panes")
   for _, role in ipairs({ "main", "mainCover", "mainForms", "mainInfo", "sub", "subCover", "subForms", "subInfo" }) do
@@ -222,38 +195,130 @@ local function prepareLease(owner, lease)
     prepareRecord(assert(manifest.icons[form], "report icons publish every form"))
   end
 
-  -- The finite book lines materialize their glyph quads here, at
-  -- admission, so no paint ever allocates glyph geometry: every
-  -- bank-1 message in its source font, the signed cover name, the
-  -- cover count template, and one footer expansion per spread.
+  -- Prepared window-local positioned lines: every bank-1 message
+  -- the book prints lays out here, at admission, through its source
+  -- window width and native print origin, so authored breaks,
+  -- CURSOR_Y pins, and ALN_CENTER alignment are resolved once from
+  -- the formatted tokens and paint never reconstructs them. The
+  -- level-7 inscription (message 15) prints in font 3 at its own
+  -- CURSOR_Y pin alongside its font-0 neighbours.
   local messages = assert(manifest.messages, "the report manifest carries its messages")
   local projection = assert(lease._projection, "report leases snapshot their projection")
   local fontDef0 = assert(owner._text0.fontDef, "report body text borrows the Font0 definition")
-  for messageId, tokens in pairs(messages) do
-    local font = messageId == 0 and owner._text4 or messageId == 15 and owner._text3 or owner._text0
-    font:prepareLineQuads(tokens)
+  local fontDef3 = assert(owner._text3.fontDef, "report inscription text borrows the Font3 definition")
+  local fontDef4 = assert(owner._text4.fontDef, "report title text borrows the Font4 definition")
+  local function layout(tokens, fontDef, width, x, y)
+    return WindowTextLayout.layout(tokens, fontDef, { width = width, x = x, y = y })
   end
-  owner._text0:prepareLineQuads(UnownReportSurface.glyphTokens(projection.playerName, fontDef0))
-  owner._text0:prepareLineQuads(
-    UnownReportSurface.formatTemplate(
-      assert(messages[4], "the cover count template publishes"),
-      { string.format("%2d", projection.count) },
-      fontDef0
-    )
-  )
+  local nameTokens = UnownReportSurface.glyphTokens(projection.playerName, fontDef0)
+  local titleTokens = assert(messages[0], "the title publishes")
+  local texts = {
+    title = layout(titleTokens, fontDef4, 48, math.floor((48 - owner._text4:lineWidth(titleTokens)) / 2), 0),
+    coverGreeting = layout(assert(messages[1], "cover greeting publishes"), fontDef0, 192, 0, 56),
+    coverName = layout(nameTokens, fontDef0, 192, 176 - owner._text0:lineWidth(nameTokens), 72),
+    coverCountLabel = layout(assert(messages[3], "cover count label publishes"), fontDef0, 192, 4, 60),
+    coverCount = layout(
+      UnownReportSurface.formatTemplate(
+        assert(messages[4], "the cover count template publishes"),
+        { string.format("%2d", projection.count) },
+        fontDef0
+      ),
+      fontDef0,
+      192,
+      4,
+      76
+    ),
+    footerByPage = {},
+    formNames = {},
+    info = {},
+  }
   for page = 0, projection.total - 1 do
-    owner._text0:prepareLineQuads(
+    texts.footerByPage[page] = layout(
       UnownReportSurface.formatTemplate(
         assert(messages[5], "the page footer publishes"),
         { tostring(page + 1), tostring(projection.total) },
         fontDef0
-      )
+      ),
+      fontDef0,
+      24,
+      0,
+      0
     )
+  end
+  for messageId = 20, 47 do
+    texts.formNames[messageId] = layout(assert(messages[messageId], "form names publish"), fontDef0, 192, 48, 0)
+  end
+  for messageId = 6, 19 do
+    local inscription = messageId == 15
+    texts.info[messageId] = {
+      font3 = inscription,
+      lines = layout(
+        assert(messages[messageId], "research text publishes"),
+        inscription and fontDef3 or fontDef0,
+        192,
+        4,
+        inscription and 0 or 24
+      ),
+    }
+  end
+  -- The finite book lines materialize their glyph quads here, at
+  -- admission, so no paint ever allocates glyph geometry.
+  local function prepareLines(lines, font)
+    for _, line in ipairs(lines) do
+      font:prepareLineQuads(line.tokens)
+    end
+  end
+  prepareLines(texts.title, owner._text4)
+  prepareLines(texts.coverGreeting, owner._text0)
+  prepareLines(texts.coverName, owner._text0)
+  prepareLines(texts.coverCountLabel, owner._text0)
+  prepareLines(texts.coverCount, owner._text0)
+  for _, lines in pairs(texts.footerByPage) do
+    prepareLines(lines, owner._text0)
+  end
+  for _, lines in pairs(texts.formNames) do
+    prepareLines(lines, owner._text0)
+  end
+  for _, entry in pairs(texts.info) do
+    prepareLines(entry.lines, entry.font3 and owner._text3 or owner._text0)
+  end
+
+  -- Prepared clips carry the manifest's playback policy and loop
+  -- start into the shared MenuVisual sampler; the screen owns each
+  -- clip's elapsed clock and resets it on sequence selection.
+  local function prepareClip(clip)
+    local frames = {}
+    for _, frame in ipairs(assert(clip.frames, "report clips carry their frames")) do
+      frames[#frames + 1] = {
+        visual = MenuVisual.visual({
+          image = frame.image,
+          width = frame.width,
+          height = frame.height,
+          offsetX = frame.offsetX,
+          offsetY = frame.offsetY,
+        }),
+        durationTicks = frame.ticks,
+      }
+    end
+    return MenuVisual.prepareClip({
+      frames = frames,
+      direction = "forward",
+      playback = clip.playback == "loop" and "loop" or "once",
+      loopFrom = clip.loopFrom,
+    })
+  end
+  local preparedClips = { book = {}, previous = {}, next = {} }
+  for _, groupName in ipairs({ "book", "previous", "next" }) do
+    for sequence, clip in pairs(assert(clips[groupName], "report clip groups publish")) do
+      preparedClips[groupName][sequence] = prepareClip(clip)
+    end
   end
 
   local okRenderer, renderer = pcall(UnownReportSurface.newRenderer, {
     manifest = manifest,
     prepared = prepared,
+    texts = texts,
+    clips = preparedClips,
     text0 = owner._text0,
     text3 = owner._text3,
     text4 = owner._text4,
@@ -270,13 +335,23 @@ local function prepareLease(owner, lease)
     text4 = owner._text4,
     renderer = renderer,
   }
-  local retire = scope:adopt(candidate)
   lease._committed = committed
-  local retirementFailure = retire()
-  if retirementFailure ~= nil then
-    return { kind = "ready", assets = committed, retirementError = retirementFailure }
+  -- The candidate stays unadopted until the screen publishes its
+  -- validated plan whole; adoption and old-generation retirement
+  -- then happen together, exactly once. A lease released before
+  -- adoption discards the candidate through the scope instead.
+  local adopted = false
+  ---@return string? first retirement cleanup failure
+  local function adopt()
+    if adopted then
+      return nil
+    end
+    adopted = true
+    local retire = scope:adopt(candidate)
+    return retire()
   end
-  return { kind = "ready", assets = committed }
+  lease._adopt = adopt
+  return { kind = "ready", assets = committed, adopt = adopt }
 end
 
 -- Acquires the one active per-open lease: preparation resolves the

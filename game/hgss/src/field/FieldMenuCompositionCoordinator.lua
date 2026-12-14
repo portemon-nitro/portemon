@@ -1274,10 +1274,22 @@ end
 ---@param boot table<string, unknown>
 local function composeDialogueLayout(boot)
   local fontMetrics = FieldDialogueTheme.fontMetrics(boot.fontDef)
-  local function formatLayout(formatted)
+  local font3Metrics = nil
+  local function formatLayout(formatted, fontId)
+    local metrics = fontMetrics
+    if fontId == 3 then
+      -- The MsgFont3 print paginates with the selected font's own
+      -- advances and line height, loaded once per composition.
+      if font3Metrics == nil then
+        font3Metrics = FieldDialogueTheme.fontMetrics(FieldFontLoader.load(boot.cacheFs, 3))
+      end
+      metrics = font3Metrics
+    elseif fontId ~= nil and fontId ~= 0 then
+      error("no composed dialogue layout metrics for source font " .. tostring(fontId), 0)
+    end
     return DialogueLayout.layout(
       formatted.tokens,
-      fontMetrics,
+      metrics,
       { width = FieldDialogueTheme.textWidth, maxLines = FieldDialogueTheme.maxLines }
     )
   end

@@ -110,6 +110,7 @@ local function _compile(romFs, versionId)
     puzzles = fragments.puzzles,
     clips = fragments.clips,
     clearPulse = fragments.clearPulse,
+    textColors = fragments.textColors,
     texts = fragments.texts,
     audio = fragments.audio,
   }

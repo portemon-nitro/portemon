@@ -914,6 +914,30 @@ function T.modal_hosts_compose_identically_with_and_without_presentation()
   Assert.notNil(presented.presentationDisplay, "composition measures the display before starter construction")
   local paginated = presentedBoot.layoutMessage({ tokens = {} })
   Assert.notNil(paginated.pages, "the published layout paginates messages")
+  -- A font-selected layout paginates with its own font's metrics:
+  -- font 3 advances (20px here) replace the boot font's (8px).
+  local fontBoot = modalBoot()
+  fontBoot.cacheFs = {
+    loadLua = function(_, path)
+      Assert.isTrue(path:find("font%-3", 1) ~= nil, "the font-3 layout loads the font-3 definition")
+      return {
+        schema = require("libs.assets.src.field.FieldFontCache").SCHEMA,
+        fontId = 3,
+        glyphs = { [0] = { advance = 20 } },
+        charmap = {},
+        lineHeight = 24,
+      }
+    end,
+  }
+  local Coordinator2 = Coordinator.new(modalRuntime(nil))
+  Coordinator2:composeModalHosts(fontBoot, modalCallbacks({ count = 0 }, { current = nil }))
+  local glyphTokens = {
+    tokens = { { kind = "glyph", code = 1, text = "A", raw = { 1 } } },
+  }
+  local ordinary = fontBoot.layoutMessage(glyphTokens)
+  local selected = fontBoot.layoutMessage(glyphTokens, 3)
+  Assert.equal(ordinary.pages[1].lines[1].width, 8, "the ordinary layout uses the boot font advances")
+  Assert.equal(selected.pages[1].lines[1].width, 20, "the font-3 layout uses the font-3 advances")
   Assert.isFalse(presented.dialogue:isModal(), "dialogue starts closed")
   presented.dialogue:open({ id = "probe", message = { tokens = {} }, allowCancel = true })
   Assert.isTrue(presented.dialogue:isModal(), "dialogue opens modally")

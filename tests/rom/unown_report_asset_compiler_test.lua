@@ -21,7 +21,7 @@ local function bundleFor(romFs, versionId)
       "romdump.src.digest.ui.UnownReportCompiler",
       "the Unown Report has no asset compiler yet: overlay 113's book graphics cannot be produced"
     )
-    compiled[versionId] = Compiler.compile(romFs)
+    compiled[versionId] = Compiler.compile(romFs, versionId)
   end
   return assert(compiled[versionId])
 end
@@ -78,6 +78,23 @@ local function flattenNumbers(node, out, seen)
   end
 end
 
+-- Compilation requires the job's version explicitly, like its sibling
+-- Alph compilers: a wiring mistake dropping it must fail at the seam
+-- instead of silently falling back to the RomFs version.
+function T.compilation_requires_the_job_version(romFs)
+  local Compiler = Drive.requireFeature(
+    "romdump.src.digest.ui.UnownReportCompiler",
+    "the Unown Report has no asset compiler yet: overlay 113's book graphics cannot be produced"
+  )
+  local err = Assert.throws(function()
+    Compiler.compile(romFs)
+  end)
+  Assert.isTrue(
+    tostring(err):find("version", 1, true) ~= nil,
+    "a versionless compile fails naming the missing version: " .. tostring(err)
+  )
+end
+
 function T.source_catalog_names_the_retail_archive_and_member_selection()
   local Sources = Drive.requireFeature(
     "romdump.src.config.UnownReportSources",
@@ -125,7 +142,6 @@ function T.the_compiled_book_retains_the_retail_closure(romFs, versionId)
     Assert.isNil(iconByForm[image], "no two forms share one icon image (form " .. form .. " repeats another)")
     iconByForm[image] = form
   end
-  Assert.equal(manifest.messageBankId or manifest.bankId, manifest.bankId or 1, "messages come from bank 1")
 
   local dump = {}
   local function scan(node, depth)
@@ -148,6 +164,33 @@ function T.the_compiled_book_retains_the_retail_closure(romFs, versionId)
 
   local messages = manifest.messages or manifest.texts
   Assert.isTrue(type(messages) == "table", "the manifest publishes the bank-1 message roles")
+end
+
+-- Every Report window prints in FontPal1 (NARC_graphic_font
+-- member 8, loaded on both panes), decoded here straight from
+-- the ROM archive: body/inscription (1,2,0), title (7,15,0),
+-- footer (15,2,0). The generic field font palette (member 7)
+-- never supplies them.
+function T.the_compiled_book_publishes_fontpal1_window_text_colors(romFs, versionId)
+  local bundle = bundleFor(romFs, versionId)
+  local Narc = require("libs.nds.src.nitro.Narc")
+  local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
+  local bytes = assert(romFs:readSourcePath("a/0/1/6"), "the font graphics archive reads")
+  local archive = assert(Narc.open(bytes, "a/0/1/6"))
+  local member = assert(archive:readMember(8), "the FontPal1 member reads")
+  local palette = assert(G2dDecoder.decodePalette(member, { label = "test-fontpal1" }))
+  local function entry(index)
+    local color = assert(palette.colors[index + 1], "FontPal1 entry " .. index .. " decodes")
+    return { r = color.r, g = color.g, b = color.b }
+  end
+  local function triple(foreground, shadow, background)
+    return { foreground = entry(foreground), shadow = entry(shadow), background = entry(background) }
+  end
+  local textColors = assert(bundle.manifest.textColors, "the manifest publishes semantic FontPal1 text colors")
+  Assert.deepEqual(textColors.body, triple(1, 2, 0), "the body triple is FontPal1 (1,2,0)")
+  Assert.deepEqual(textColors.inscription, triple(1, 2, 0), "the inscription triple is FontPal1 (1,2,0)")
+  Assert.deepEqual(textColors.title, triple(7, 15, 0), "the title triple is FontPal1 (7,15,0)")
+  Assert.deepEqual(textColors.footer, triple(15, 2, 0), "the footer triple is FontPal1 (15,2,0)")
 end
 
 return RomSuite.fromFacts(T)

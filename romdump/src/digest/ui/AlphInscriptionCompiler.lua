@@ -42,7 +42,6 @@ local function _compile(romFs, versionId)
     palette = fragments.palette,
     messages = fragments.messages,
     window = fragments.window,
-    fontId = 3,
   }
 
   local screen = assert(manifest.screen, "the inscription manifest carries its screen")

@@ -23,6 +23,21 @@ function AlphPuzzleComposition.open(runtime, request)
       audio:play(sequence)
     end
   end
+  -- The retail puzzle opens on a silent BGM scene: hold the
+  -- field-music policy for the puzzle lifetime where the audio
+  -- owner offers it.
+  local audio = runtime.audio or (runtime.scriptHosts and runtime.scriptHosts.audio)
+  local musicPolicy = nil
+  if audio ~= nil and type(audio.suspendFieldPolicy) == "function" and type(audio.resumeFieldPolicy) == "function" then
+    local token = {}
+    local function suspendMusicPolicy()
+      audio:suspendFieldPolicy(token)
+    end
+    local function resumeMusicPolicy()
+      audio:resumeFieldPolicy(token, true)
+    end
+    musicPolicy = { suspend = suspendMusicPolicy, resume = resumeMusicPolicy }
+  end
   local binding = runtime._alphPuzzlePreparation
   if type(binding) ~= "table" or type(binding.acquire) ~= "function" then
     error("alph puzzle opens require the bound preparation seam", 0)
@@ -35,12 +50,16 @@ function AlphPuzzleComposition.open(runtime, request)
   local function measureDisplay()
     return assert(runtime.presentationDisplay, "the puzzle screen measures its display")
   end
+  local playerOptions = runtime.playerData and runtime.playerData.options or nil
   local okScreen, screen = pcall(AlphPuzzleScreenState.new, {
     puzzleId = puzzleId,
     board = AlphPuzzle.new(puzzleId),
     lease = lease,
     effect = playSequence,
+    musicPolicy = musicPolicy,
     inputMode = request.inputMode or runtime.menuInputMode,
+    textSpeed = request.textSpeed or (playerOptions and playerOptions.textSpeed) or nil,
+    frameIndex = request.frameIndex or (playerOptions and playerOptions.textFrame) or nil,
     measureDisplay = measureDisplay,
   })
   if not okScreen then

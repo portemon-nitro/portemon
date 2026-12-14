@@ -26,11 +26,8 @@ local function _compile(romFs, versionId)
   assert(romFs ~= nil and type(romFs.metadata) == "function", "report compilation needs RomFs")
   local metadata = romFs:metadata()
   assert(type(metadata) == "table" and type(metadata.sha1) == "string", "report source metadata needs a ROM SHA-1")
+  assert(type(versionId) == "string" and #versionId > 0, "report compilation needs its version")
   local version = versionId
-  if version == nil and type(romFs.version) == "function" then
-    version = romFs:version()
-  end
-  assert(type(version) == "string" and #version > 0, "report compilation needs its version")
 
   local dependencies = {
     { name = "assetContract", sha1 = UnownReportCache.FORMAT .. ":" .. UnownReportCache.SCHEMA },
@@ -47,7 +44,7 @@ local function _compile(romFs, versionId)
     clips = fragments.clips,
     icons = fragments.icons,
     messages = fragments.messages,
-    bankId = fragments.bankId,
+    textColors = fragments.textColors,
     audio = fragments.audio,
   }
 

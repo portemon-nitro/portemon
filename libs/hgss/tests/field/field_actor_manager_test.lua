@@ -4568,16 +4568,29 @@ end
 -- object before the entry's actors stage publishes it (the destination
 -- on-transition lifecycle still waits for that foreground): addressing a
 -- declared destination index admits the announced entry on first use,
--- while undeclared indexes admit nothing.
+-- while undeclared indexes admit nothing. Map-local indexes collide
+-- across maps, so the entering view is authoritative before any lookup:
+-- an overlapping index resolves to the destination actor, and an index
+-- only the previous map declares resolves nowhere instead of answering
+-- for the unrelated previous-map object.
 function T.addressing_an_entering_map_object_admits_its_entry_on_first_use()
-  local mgr = manager({ object({ objectEventId = 0 }) })
+  local mgr = manager({ object({ objectEventId = 0 }), object({ objectEventId = 7, x = 6, z = 6 }) })
   local entering = runtimeMap({ object({ objectEventId = 0 }), object({ objectEventId = 1, x = 4, z = 5 }) }, 62)
   mgr:beginEntry(entering)
   Assert.isNil(mgr:actorIdForMapIndex(9), "an undeclared entering index resolves nowhere")
+  Assert.isNil(
+    mgr:actorIdForMapIndex(7),
+    "a previous-map-only index cannot resolve through the entering map"
+  )
   Assert.equal(mgr.currentMapId, 61, "an undeclared index admits no entry")
-  Assert.equal(mgr:actorIdForMapIndex(1), "map:62:object:1", "the declared entering object resolves")
+  Assert.equal(
+    mgr:actorIdForMapIndex(0),
+    "map:62:object:0",
+    "an overlapping index resolves to the destination actor, never the previous map's"
+  )
   Assert.equal(mgr.currentMapId, 62, "first addressed use publishes the entering entry")
-  Assert.notNil(mgr:getById("map:62:object:1"), "the admitted entry owns the addressed actor")
+  Assert.notNil(mgr:getById("map:62:object:0"), "the admitted entry owns the addressed actor")
+  Assert.equal(mgr:actorIdForMapIndex(1), "map:62:object:1", "the other declared entering object resolves")
   mgr:dispose()
 end
 

@@ -13,6 +13,7 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 
 ---@class AlphPuzzleSurface
@@ -30,8 +31,10 @@ local LAYER = "controls"
 -- x 209..254, y 169..190, and the shared prompt opens at tile
 -- (25,10) on the touch pane.
 AlphPuzzleSurface.QUIT_RECT = { x = 209, y = 169, width = 46, height = 22 }
-AlphPuzzleSurface.YES_RECT = { x = 200, y = 80, width = 48, height = 16 }
-AlphPuzzleSurface.NO_RECT = { x = 200, y = 96, width = 48, height = 16 }
+-- The shared prompt's compact shape is 6x4 tiles per row (48x32):
+-- Yes spans y 80..111 and No y 112..143 at tile (25,10).
+AlphPuzzleSurface.YES_RECT = { x = 200, y = 80, width = 48, height = 32 }
+AlphPuzzleSurface.NO_RECT = { x = 200, y = 112, width = 48, height = 32 }
 AlphPuzzleSurface.CONFIRM_BOX = { x = 16, y = 152, width = 216, height = 32 }
 AlphPuzzleSurface.ROTATION_OFFSETS = {
   [0] = { 0, 0 },
@@ -305,6 +308,8 @@ end
 ---@class AlphPuzzleSurface.Renderer
 ---@field private _manifest table<string, unknown> borrowed semantic manifest
 ---@field private _prepared table<string, unknown> prepared records by image path
+---@field private _texts table<string, unknown> prepared positioned lines (hints, quit label, confirmation)
+---@field private _clips table<string, unknown> prepared MenuVisual cursor clips by sequence
 ---@field private _patches table<integer, unknown> prepared hover-patch records by role
 ---@field private _leases table<string, unknown> borrowed leases by image path
 ---@field private _pulseLeases table<string, unknown> borrowed clear-pulse mask leases by pulse image path
@@ -312,25 +317,69 @@ end
 ---@field private _text4 table<string, unknown> borrowed Font4 renderer
 ---@field private _window table<string, unknown> borrowed window renderer
 ---@field private _prompt table<string, unknown>? borrowed shared prompt renderer
+---@field private _hintPalette table<string, unknown> puzzle BG bank-3 hint palette triple from the manifest text colors
+---@field private _quitPalettes table<integer, table<string, unknown>> puzzle BG bank-3 quit palettes by cursor sequence
+---@field private _confirmPalette table<string, unknown> FontPal1 confirmation palette triple from the manifest text colors
 ---@field private _released boolean
 local Renderer = {}
 Renderer.__index = Renderer
 
----@param opts table<string, unknown> { manifest, prepared, patches, leases, pulseLeases, text1, text4, window, prompt }
+-- One manifest text-color triple as a draw palette. Hint and Quit
+-- resolve against BG bank 3 with the retail transparent index 0;
+-- the confirmation resolves against FontPal1, whose background
+-- slot 15 is the window's opaque fill.
+---@param colors table<string, unknown> { foreground, shadow, background } semantic colors
+---@param transparentBackground boolean? true makes the background slot transparent
+---@return table<string, unknown> palette triple
+local function paletteTriple(colors, transparentBackground)
+  local function copy(color)
+    assert(type(color) == "table", "puzzle text colors carry their components")
+    return {
+      r = assert(color.r, "puzzle text colors carry red"),
+      g = assert(color.g, "puzzle text colors carry green"),
+      b = assert(color.b, "puzzle text colors carry blue"),
+    }
+  end
+  local background = copy(assert(colors.background, "puzzle text colors carry their background"))
+  if transparentBackground == true then
+    background.a = 0
+  end
+  return {
+    foreground = copy(assert(colors.foreground, "puzzle text colors carry their foreground")),
+    shadow = copy(assert(colors.shadow, "puzzle text colors carry their shadow")),
+    background = background,
+  }
+end
+
+---@param opts table<string, unknown> { manifest, prepared, texts, clips, patches, leases, pulseLeases, text1, text4, window, prompt }
 ---@return AlphPuzzleSurface.Renderer
 local function newRenderer(opts)
   assert(type(opts) == "table", "puzzle renderer requires its options")
   assert(type(opts.manifest) == "table", "puzzle renderer borrows its manifest")
   assert(type(opts.prepared) == "table", "puzzle renderer borrows its prepared records")
+  assert(type(opts.texts) == "table", "puzzle renderer borrows its prepared positioned lines")
+  assert(type(opts.clips) == "table", "puzzle renderer borrows its prepared cursor clips")
   assert(type(opts.patches) == "table", "puzzle renderer borrows its prepared hover patches")
   assert(type(opts.leases) == "table", "puzzle renderer borrows its image leases")
   assert(type(opts.pulseLeases) == "table", "puzzle renderer borrows its clear-pulse mask leases")
   assert(type(opts.text1) == "table", "puzzle renderer borrows its Font1 renderer")
   assert(type(opts.text4) == "table", "puzzle renderer borrows its Font4 renderer")
   assert(type(opts.window) == "table", "puzzle renderer borrows its window renderer")
+  local textColors = assert(opts.manifest.textColors, "puzzle renderer borrows its BG bank-3 text colors")
+  assert(
+    type(textColors) == "table" and type(textColors.hint) == "table",
+    "the manifest publishes the hint text colors"
+  )
+  assert(type(textColors.quit) == "table", "the manifest publishes the quit text colors")
+  for sequence = 0, 2 do
+    assert(type(textColors.quit[sequence]) == "table", "the manifest publishes quit colors for sequence " .. sequence)
+  end
+  assert(type(textColors.confirm) == "table", "the manifest publishes the FontPal1 confirmation colors")
   return setmetatable({
     _manifest = opts.manifest,
     _prepared = opts.prepared,
+    _texts = opts.texts,
+    _clips = opts.clips,
     _patches = opts.patches,
     _leases = opts.leases,
     _pulseLeases = opts.pulseLeases,
@@ -338,26 +387,39 @@ local function newRenderer(opts)
     _text4 = opts.text4,
     _window = opts.window,
     _prompt = opts.prompt,
+    _hintPalette = paletteTriple(textColors.hint, true),
+    _quitPalettes = {
+      [0] = paletteTriple(textColors.quit[0], true),
+      [1] = paletteTriple(textColors.quit[1], true),
+      [2] = paletteTriple(textColors.quit[2], true),
+    },
+    _confirmPalette = paletteTriple(textColors.confirm, false),
     _released = false,
   }, Renderer)
 end
 
----@param clip table<string, unknown>
----@param tick integer
----@return table<string, unknown>? frame due at the tick
-local function clipFrameAt(clip, tick)
-  local frames = assert(clip.frames, "cursor clips carry their frames")
-  local total = assert(clip.totalTicks, "cursor clips carry their total duration")
-  local at = tick % total
-  local elapsed = 0
-  for _, frame in ipairs(frames) do
-    local duration = assert(frame.ticks, "cursor frames carry their duration")
-    if at < elapsed + duration then
-      return frame
-    end
-    elapsed = elapsed + duration
+-- The glyph-prefix of one prepared line: the tokens the native
+-- printer has revealed after printing `budget` glyphs. A nil budget
+-- draws the whole settled line.
+---@param tokens table<string, unknown>[]
+---@param budget integer?
+---@return table<string, unknown>[]
+local function revealedTokens(tokens, budget)
+  if budget == nil then
+    return tokens
   end
-  return frames[#frames]
+  local out = {}
+  local glyphs = 0
+  for _, token in ipairs(tokens) do
+    if token.kind == "glyph" then
+      glyphs = glyphs + 1
+      if glyphs > budget then
+        break
+      end
+    end
+    out[#out + 1] = token
+  end
+  return out
 end
 
 ---@param self AlphPuzzleSurface.Renderer
@@ -395,21 +457,41 @@ end
 ---@param self AlphPuzzleSurface.Renderer
 ---@param graphics love.graphics
 ---@param sequence integer cursor sequence
----@param x number
----@param y number
----@param tick integer
-function Renderer:_drawCursor(graphics, sequence, x, y, tick)
-  local clip = assert(self._manifest.clips.cursor[sequence], "cursor clips publish every sequence")
-  local frame = clipFrameAt(clip, tick)
-  if frame == nil then
-    return
-  end
-  local prepared = self._prepared[frame.image]
+---@param x number cursor anchor x (frame center)
+---@param y number cursor anchor y (frame center)
+---@param elapsed integer ticks since the sequence was selected
+function Renderer:_drawCursor(graphics, sequence, x, y, elapsed)
+  local clip = assert(self._clips[sequence], "cursor clips publish every sequence")
+  local visual = MenuVisual.sample(clip, elapsed)
+  local prepared = self._prepared[visual.image]
   assert(prepared ~= nil, "the renderer prepared every cursor frame")
   PreparedMenuVisual.drawPrepared(graphics, prepared, {
-    x = x - assert(frame.width, "cursor frames carry their width") / 2,
-    y = y - assert(frame.height, "cursor frames carry their height") / 2,
+    x = x - visual.width / 2,
+    y = y - visual.height / 2,
   })
+end
+
+-- The quit label recolors per cursor sequence exactly like the
+-- retail toggle, resolving against the puzzle BG palette bank 3
+-- (the same authority as the hint), never the font palette.
+---@param self AlphPuzzleSurface.Renderer
+---@param sequence integer cursor sequence
+---@return table<string, unknown>
+function Renderer:_quitPalette(sequence)
+  return assert(self._quitPalettes[sequence], "quit palettes publish every cursor sequence")
+end
+
+---@param self AlphPuzzleSurface.Renderer
+---@param lines table<string, unknown>[] prepared positioned lines
+---@param text table<string, unknown> borrowed font renderer
+---@param palette table<string, unknown> palette triple
+---@param originX number window origin x on the pane
+---@param originY number window origin y on the pane
+---@param budget integer? revealed-glyph budget for the confirmation printer
+function Renderer:_drawLines(lines, text, palette, originX, originY, budget)
+  for _, line in ipairs(lines) do
+    text:drawLineWithPalette(revealedTokens(line.tokens, budget), originX + line.x, originY + line.y, palette)
+  end
 end
 
 ---@param self AlphPuzzleSurface.Renderer
@@ -421,19 +503,18 @@ function Renderer:drawPair(graphics, status, plan)
   local view = assert(status.view, "the puzzle renderer reads the puzzle view")
   local manifest = self._manifest
   local backgrounds = assert(manifest.backgrounds, "the puzzle manifest carries its panes")
-  local tick = assert(view.tickCount, "the puzzle view carries its tick count")
   for _, pane in ipairs(assert(plan.panes, "the puzzle plan carries its panes")) do
     if pane.id == "sub" then
       LogicalSurface.draw(graphics, pane.placement, function()
         self:_drawPrepared(graphics, assert(backgrounds.sub, "the sub pane publishes"), 0, 0)
-        if backgrounds.subOverlay ~= nil then
-          self:_drawPrepared(graphics, backgrounds.subOverlay, 0, 0)
-        end
-        local hint = assert(
-          manifest.texts.hints[assert(view.puzzleId, "the puzzle view names its board")],
-          "hints publish per board"
+        self:_drawPrepared(graphics, assert(backgrounds.subOverlay, "the sub overlay pane publishes"), 0, 0)
+        self:_drawLines(
+          assert(self._texts.hints[assert(view.puzzleId, "the puzzle view names its board")], "hints publish per board"),
+          self._text4,
+          self._hintPalette,
+          32,
+          120
         )
-        self._text4:drawLine(hint, 32, 124)
         local brightness = view.brightness or 0
         if brightness > 0 then
           graphics.setColor(0, 0, 0, brightness / 16)
@@ -449,18 +530,13 @@ function Renderer:drawPair(graphics, status, plan)
           "boards publish per puzzle"
         )
         -- Hover and origin marks ride the background layer under the
-        -- sprites, in the retail roles: the origin mark stays where
-        -- the lifted tile left, the hover mark sits on its cell.
-        local hover = view.hover
-        if hover ~= nil and hover.role ~= nil then
-          local patch = assert(self._patches[hover.role], "hover patches prepare every role")
-          local markX, markZ = hover.x, hover.z
-          if hover.role == 2 then
-            markX, markZ =
-              assert(view.selectedOrigin.x, "origin marks name their cell"),
-              assert(view.selectedOrigin.z, "origin marks name their cell")
-          end
-          PreparedMenuVisual.drawPrepared(graphics, patch, { x = 32 + markX * 32, y = markZ * 32 })
+        -- sprites as independent retail roles: the origin mark stays
+        -- where the lifted tile left while the hover mark sits on
+        -- its own cell (merging into the single role-3 mark when the
+        -- hover is the origin itself).
+        for _, mark in ipairs(view.marks or {}) do
+          local patch = assert(self._patches[mark.role], "hover patches prepare every role")
+          PreparedMenuVisual.drawPrepared(graphics, patch, { x = 32 + mark.x * 32, y = mark.z * 32 })
         end
         local selectedId = view.selectedTileId
         local selected = nil
@@ -477,25 +553,24 @@ function Renderer:drawPair(graphics, status, plan)
         end
         if selected ~= nil then
           local tile = selected.tile
-          if view.phase == "holding" and view.dragPoint ~= nil then
-            local originCursor = assert(view.selectedOrigin, "a held tile names its origin")
-            graphics.setColor(1, 1, 1, 0.5)
-            self:_drawCursor(graphics, 3, originCursor.x * 32 + 48, originCursor.z * 32 + 16, tick)
-            graphics.setColor(1, 1, 1, 1)
-          end
-          local followX, followY
-          if view.phase == "holding" and view.dragPoint ~= nil then
-            followX, followY = view.dragPoint.x - 2, view.dragPoint.y - 2
-          elseif view.phase == "pickup" then
-            followX, followY = tile.x * 32 + 48 - 2, tile.z * 32 + 16 - 2
-          else
-            followX, followY = tile.x * 32 + 48, tile.z * 32 + 16
-          end
+          -- The origin cursor shows from the lift tick through the
+          -- tap/rotation until deselection, then hides. Its anchor
+          -- is the screen's visual anchor (the origin cell center
+          -- until the first actual holding sample moves it), never
+          -- the hover/drop bookkeeping position. The lifted tile
+          -- rides the same anchor with the retail (-2,-2) selection
+          -- offset plus its rotation-aware grid offset, in every
+          -- selected phase including rotation.
+          local anchor = assert(view.cursorAnchor, "selected tiles publish their cursor anchor")
+          graphics.setColor(1, 1, 1, 0.5)
+          self:_drawCursor(graphics, 3, anchor.x, anchor.y, view.originElapsed or 0)
+          graphics.setColor(1, 1, 1, 1)
+          local offset = AlphPuzzleSurface.ROTATION_OFFSETS[tile.rotation]
           local angle = tile.rotation * (math.pi / 2)
           if view.phase == "rotate" and view.rotateTileId == tile.id and view.rotateAngleRad ~= nil then
             angle = view.rotateAngleRad
           end
-          self:_drawTile(graphics, selected.record, followX, followY, angle)
+          self:_drawTile(graphics, selected.record, anchor.x + offset[1] - 2, anchor.y + offset[2] - 2, angle)
         end
         if view.phase == "clear" then
           -- The pulse blends only the tile pixels whose source palette
@@ -529,31 +604,45 @@ function Renderer:drawPair(graphics, status, plan)
         end
         -- The Quit label and its drop cursor share the native
         -- bottom-right window: idle voices sequence 0, a held tile
-        -- the disabled sequence 2, the quit press sequence 1.
-        local quitTokens = assert(manifest.texts.quit, "the Quit label publishes")
-        local quitWidth = self._text4:lineWidth(quitTokens)
-        self._text4:drawLine(quitTokens, 208 + math.max(0, math.floor((48 - quitWidth) / 2)), 174)
-        local cursorSequence = 0
-        if selectedId ~= nil then
-          cursorSequence = 2
-        elseif view.phase == "quitAnim" or view.phase == "prompt" then
-          cursorSequence = 1
-        end
-        self:_drawCursor(graphics, cursorSequence, 232, 180, tick)
+        -- the disabled sequence 2, the quit press sequence 1 for the
+        -- animation only. The view's sequence clocks reset on every
+        -- native selection, so played clips settle instead of
+        -- wrapping on the global tick.
+        local cursorSequence = assert(view.cursorSeq, "the view carries its cursor sequence")
+        self:_drawLines(self._texts.quit, self._text4, self:_quitPalette(cursorSequence), 208, 168)
+        self:_drawCursor(graphics, cursorSequence, 232, 180, view.cursorElapsed or 0)
         local prompt = view.prompt
-        if prompt ~= nil and prompt.visible == true and view.phase == "prompt" then
+        if view.confirmVisible == true then
+          -- The confirmation window draws in the player's selected
+          -- frame over the font's window background while its text
+          -- prints; the Yes/No prompt itself appears only once the
+          -- printer has finished.
           local box = AlphPuzzleSurface.CONFIRM_BOX
-          self._window:drawWindow(box, nil, { 0, 0, 0, 1 })
-          self._text1:drawLine(
-            assert(manifest.texts.confirmQuit, "the quit confirmation publishes"),
-            box.x + 8,
-            box.y + 8
+          -- The confirmation window and its text share the one
+          -- prepared FontPal1 triple: the retail task loads
+          -- member 8 into main BG bank 4, so both the fill and the
+          -- glyphs resolve (1,2,15) against it -- unlike hint/Quit,
+          -- which read the puzzle BG bank 3 above.
+          local confirmBackground = self._confirmPalette.background
+          self._window:drawWindow(box, view.frameIndex, {
+            confirmBackground.r / 255,
+            confirmBackground.g / 255,
+            confirmBackground.b / 255,
+            1,
+          })
+          self:_drawLines(
+            self._texts.confirmQuit,
+            self._text1,
+            self._confirmPalette,
+            box.x,
+            box.y,
+            view.confirmRevealed
           )
-          if self._prompt ~= nil then
+          if prompt ~= nil and prompt.visible == true and view.phase == "prompt" and self._prompt ~= nil then
             self._prompt:draw({
               active = true,
               selected = prompt.cursorIndex == 0 and "yes" or "no",
-              selectionHighlighted = true,
+              selectionHighlighted = prompt.highlighted ~= false,
               buttons = { yes = AlphPuzzleSurface.YES_RECT, no = AlphPuzzleSurface.NO_RECT },
             })
           end

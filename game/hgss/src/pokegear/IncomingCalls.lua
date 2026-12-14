@@ -648,8 +648,8 @@ end
 ---@return { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? } report
 function IncomingCalls:onFieldClock(sample)
   self:_checkLive()
-  local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): { dayAdvance: integer, minuteAdvance: integer, backward: boolean }]]
-  local report = observe(self._calendar, sample) --[[@as { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? }]]
+  local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): { dayAdvance: integer, minuteAdvance: integer, backward: boolean, firstReportDiscarded: boolean? }]]
+  local report = observe(self._calendar, sample)
   assert(type(report) == "table", "calendar observations report their advance")
   if report.backward == true then
     return report

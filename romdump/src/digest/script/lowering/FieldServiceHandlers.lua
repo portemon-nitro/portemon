@@ -874,10 +874,17 @@ end
 -- ScrCmd_OpenAlphHiddenRoom (src/field/scrcmd_pokemon_misc.c): the blocking
 -- hidden-room inscription display; its one operand byte is the authored
 -- clue ID, carried as a numeric immediate (never a variable reference).
+-- Only the four authored inscriptions lower: an unauthored byte refuses
+-- here instead of failing at the runtime task, mirroring the puzzle.
 function FieldServiceHandlers.openAlphHiddenRoom(ins)
+  local clueId = Operands.operandValue(ins.operands[1])
+  assert(
+    type(clueId) == "number" and clueId % 1 == 0 and clueId >= 0 and clueId <= 3,
+    "alph inscription lowers only its four authored clues"
+  )
   return {
     op = "alph_inscription",
-    clueId = Operands.operandValue(ins.operands[1]),
+    clueId = clueId,
   }
 end
 

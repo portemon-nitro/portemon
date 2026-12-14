@@ -320,15 +320,16 @@ end
 ---@param level integer
 ---@param lease table
 ---@param playerName string?
+---@param extraOpts table<string, unknown>? extra screen options (for example a music policy recorder)
 ---@return table screen, string[] sounds, table projection
-function Drive.openScreen(caughtForms, level, lease, playerName)
+function Drive.openScreen(caughtForms, level, lease, playerName, extraOpts)
   local ScreenState = Drive.requireScreenState()
   local projection = Drive.newProjection(caughtForms, level, playerName)
   local sounds = {}
   local function effect(sequence)
     sounds[#sounds + 1] = sequence
   end
-  local screen = ScreenState.new({
+  local opts = {
     pages = projection,
     lease = lease,
     effect = effect,
@@ -336,7 +337,11 @@ function Drive.openScreen(caughtForms, level, lease, playerName)
     measureDisplay = function()
       return measurement(256, 192)
     end,
-  })
+  }
+  for key, value in pairs(extraOpts or {}) do
+    opts[key] = value
+  end
+  local screen = ScreenState.new(opts)
   return screen, sounds, projection
 end
 

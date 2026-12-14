@@ -31,7 +31,6 @@ AlphInscriptionSources.window = {
   y = 80,
   width = 112,
   height = 16,
-  fillIndex = 9,
   foregroundIndex = 15,
   shadowIndex = 14,
   backgroundIndex = 9,

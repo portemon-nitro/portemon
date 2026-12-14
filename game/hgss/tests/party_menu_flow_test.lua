@@ -829,6 +829,307 @@ function T.tests.apricorn_box_use_opens_its_child_and_returns_to_the_borrowed_ba
   end
 end
 
+-- The production application host around the live flow: the flow is
+-- the host's menu controller, so its failures must enter the host's
+-- terminal failure state (retained error, controllers disposed,
+-- modal input released) instead of escaping the host update.
+local function applicationHostAround(rig)
+  local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
+  local cleared = 0
+  local host = FieldApplicationHost.new({
+    registry = {
+      create = function()
+        error("the flow test launches no destination application", 0)
+      end,
+    },
+    menuFactory = function()
+      return rig.flow
+    end,
+    input = {
+      beginUi = function() end,
+      clearUi = function()
+        cleared = cleared + 1
+      end,
+    },
+    fieldAction = function() end,
+  })
+  Assert.isTrue(host:requestOpen(0), "the host opens the menu flow")
+  return host, function()
+    return cleared
+  end
+end
+
+local function driveHostUntil(host, rig, predicate, budget)
+  for _ = 1, budget or 200 do
+    if host:phase() == "failed" or predicate(rig.flow:status()) then
+      return
+    end
+    host:updateFixed({})
+  end
+end
+
+function T.tests.a_failed_nested_report_fails_the_application_host(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local rig = liveComposition(versionId, "bag")
+    local report = { failed = false, disposeCount = 0 }
+    function report:updateFixed(_)
+      self.failed = true
+    end
+    function report:status()
+      if self.failed then
+        return { preparationError = "injected report preparation failure" }
+      end
+      return { open = true }
+    end
+    function report:takeResult()
+      return nil
+    end
+    function report:takeIntent()
+      return nil
+    end
+    function report:cancelPointerCapture() end
+    function report:dispose()
+      self.disposeCount = self.disposeCount + 1
+    end
+    rig.flow._makeUnownReport = function()
+      return report
+    end
+    local host, cleared = applicationHostAround(rig)
+    rig.flow:_routeBagIntent({ kind = "use", item = "UNOWN_REPORT", bagRevision = rig.bag:revision() })
+    driveHostUntil(host, rig, function(status)
+      return status.page == "unown_report"
+    end, 40)
+    Assert.equal(rig.flow:status().page, "unown_report", "the nested Report owns the flow before it fails")
+    driveHostUntil(host, rig, function()
+      return false
+    end, 40)
+    Assert.equal(host:phase(), "failed", "the preparation failure terminates the application host")
+    Assert.isTrue(
+      tostring(host:error()):find("injected report preparation failure", 1, true) ~= nil,
+      "the host retains the originating preparation diagnostic: " .. tostring(host:error())
+    )
+    Assert.equal(cleared(), 1, "the modal input lifetime releases exactly once")
+    Assert.equal(report.disposeCount, 1, "the failed Report disposes exactly once")
+    Assert.isNil(rig.flow:takeResult(), "a failed Report publishes no ordinary result")
+    Assert.isFalse(rig.flow:status().open, "the failed flow retains no open surface")
+  end
+end
+
+function T.tests.a_failed_report_disposal_fails_the_application_host_without_returning_to_the_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local rig = liveComposition(versionId, "bag")
+    local report = { result = { kind = "closed", inputMode = "touch" }, disposeCount = 0 }
+    function report:updateFixed(_) end
+    function report:status()
+      return { open = true }
+    end
+    function report:takeResult()
+      local result = self.result
+      self.result = nil
+      return result
+    end
+    function report:takeIntent()
+      return nil
+    end
+    function report:cancelPointerCapture() end
+    function report:dispose()
+      self.disposeCount = self.disposeCount + 1
+      return "injected report disposal failure"
+    end
+    rig.flow._makeUnownReport = function()
+      return report
+    end
+    local host, cleared = applicationHostAround(rig)
+    rig.flow:_routeBagIntent({ kind = "use", item = "UNOWN_REPORT", bagRevision = rig.bag:revision() })
+    driveHostUntil(host, rig, function(status)
+      return status.page == "unown_report"
+    end, 40)
+    Assert.equal(rig.flow:status().page, "unown_report", "the nested Report owns the flow before it closes")
+    driveHostUntil(host, rig, function()
+      return false
+    end, 80)
+    Assert.equal(host:phase(), "failed", "the disposal failure terminates the application host")
+    Assert.isTrue(
+      tostring(host:error()):find("injected report disposal failure", 1, true) ~= nil,
+      "the host retains the disposal diagnostic: " .. tostring(host:error())
+    )
+    Assert.equal(cleared(), 1, "the modal input lifetime releases exactly once")
+    Assert.equal(report.disposeCount, 1, "the retired Report disposes exactly once")
+    Assert.isNil(rig.flow:takeResult(), "a failed disposal publishes no ordinary return")
+    Assert.isFalse(rig.flow:status().open, "the failed flow retains no open surface")
+  end
+end
+
+function T.tests.a_throwing_report_disposal_fails_the_application_host_without_returning_to_the_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local rig = liveComposition(versionId, "bag")
+    local report = { result = { kind = "closed", inputMode = "touch" }, disposeCount = 0 }
+    function report:updateFixed(_) end
+    function report:status()
+      return { open = true }
+    end
+    function report:takeResult()
+      local result = self.result
+      self.result = nil
+      return result
+    end
+    function report:takeIntent()
+      return nil
+    end
+    function report:cancelPointerCapture() end
+    function report:dispose()
+      self.disposeCount = self.disposeCount + 1
+      error("injected report disposal throw", 0)
+    end
+    rig.flow._makeUnownReport = function()
+      return report
+    end
+    local host, cleared = applicationHostAround(rig)
+    rig.flow:_routeBagIntent({ kind = "use", item = "UNOWN_REPORT", bagRevision = rig.bag:revision() })
+    driveHostUntil(host, rig, function(status)
+      return status.page == "unown_report"
+    end, 40)
+    Assert.equal(rig.flow:status().page, "unown_report", "the nested Report owns the flow before it closes")
+    driveHostUntil(host, rig, function()
+      return false
+    end, 80)
+    Assert.equal(host:phase(), "failed", "the thrown disposal failure terminates the application host")
+    Assert.isTrue(
+      tostring(host:error()):find("injected report disposal throw", 1, true) ~= nil,
+      "the host retains the thrown disposal diagnostic: " .. tostring(host:error())
+    )
+    Assert.equal(cleared(), 1, "the modal input lifetime releases exactly once")
+    Assert.equal(report.disposeCount, 1, "the retired Report disposal is attempted exactly once")
+    Assert.isNil(rig.flow:takeResult(), "a thrown disposal publishes no ordinary return")
+    Assert.isFalse(rig.flow:status().open, "the failed flow retains no open surface")
+    host:dispose()
+    Assert.equal(report.disposeCount, 1, "terminal host disposal never repeats the retirement")
+  end
+end
+
+-- The replacement handoff validates the incoming child's status
+-- before the owning reference transfers: a successor whose first
+-- status read throws stays owned by the transition alone, so the
+-- host's terminal disposal drains it exactly once -- never through
+-- both _child and transition.child.
+function T.tests.an_incoming_status_failure_at_the_handoff_disposes_the_successor_exactly_once(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local rig = liveComposition(versionId, "bag")
+    local report = { disposeCount = 0 }
+    function report:updateFixed(_) end
+    function report:status()
+      error("injected incoming status failure", 0)
+    end
+    function report:takeResult()
+      return nil
+    end
+    function report:takeIntent()
+      return nil
+    end
+    function report:cancelPointerCapture() end
+    function report:dispose()
+      self.disposeCount = self.disposeCount + 1
+    end
+    rig.flow._makeUnownReport = function()
+      return report
+    end
+    local host, cleared = applicationHostAround(rig)
+    rig.flow:_routeBagIntent({ kind = "use", item = "UNOWN_REPORT", bagRevision = rig.bag:revision() })
+    driveHostUntil(host, rig, function()
+      return false
+    end, 80)
+    Assert.equal(host:phase(), "failed", "the incoming status failure terminates the application host")
+    Assert.isTrue(
+      tostring(host:error()):find("injected incoming status failure", 1, true) ~= nil,
+      "the host retains the status diagnostic: " .. tostring(host:error())
+    )
+    Assert.equal(cleared(), 1, "the modal input lifetime releases exactly once")
+    Assert.equal(report.disposeCount, 1, "the successor disposes exactly once through its single transition owner")
+    Assert.isNil(rig.flow:takeResult(), "a failed handoff publishes no ordinary return")
+    Assert.isFalse(rig.flow:status().open, "the failed flow retains no open surface")
+    host:dispose()
+    Assert.equal(report.disposeCount, 1, "terminal host disposal never repeats the successor retirement")
+  end
+end
+
+function T.tests.a_normal_report_close_returns_to_the_bag_through_the_application_host(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local rig = liveComposition(versionId, "bag")
+    local report = { result = nil, disposeCount = 0 }
+    function report:updateFixed(_)
+      self.result = { kind = "closed", inputMode = "touch" }
+    end
+    function report:status()
+      return { open = true, presentation = { inputKey = "unown-report" } }
+    end
+    function report:takeResult()
+      local result = self.result
+      self.result = nil
+      return result
+    end
+    function report:takeIntent()
+      return nil
+    end
+    function report:cancelPointerCapture() end
+    function report:dispose()
+      self.disposeCount = self.disposeCount + 1
+    end
+    rig.flow._makeUnownReport = function()
+      return report
+    end
+    local host, cleared = applicationHostAround(rig)
+    rig.flow:_routeBagIntent({ kind = "use", item = "UNOWN_REPORT", bagRevision = rig.bag:revision() })
+    driveHostUntil(host, rig, function(status)
+      return status.page == "unown_report"
+    end, 40)
+    driveHostUntil(host, rig, function(status)
+      return status.page == "bag_browse"
+    end, 200)
+    Assert.equal(rig.flow:status().page, "bag_browse", "the normal close returns to the Bag page")
+    Assert.equal(host:phase(), "menu", "the host stays in the menu phase after the round trip")
+    Assert.isNil(host:error(), "the normal round trip retains no failure")
+    Assert.equal(cleared(), 0, "the modal lifetime stays held across the nested round trip")
+    Assert.equal(report.disposeCount, 1, "the closed Report disposes exactly once")
+    host:dispose()
+    Assert.equal(cleared(), 1, "host disposal releases the modal lifetime once")
+  end
+end
+
 function T.tests.stale_revision_discards_the_operation_safely(context)
   local versions = readyVersions()
   if #versions == 0 then

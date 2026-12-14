@@ -51,6 +51,20 @@ function UnownReportComposition.open(runtime, request)
       audio:play(sequence)
     end
   end
+  -- The retail book opens on a silent BGM scene: hold the field-music
+  -- policy for the book lifetime where the audio owner offers it.
+  local audio = runtime.audio or (runtime.scriptHosts and runtime.scriptHosts.audio)
+  local musicPolicy = nil
+  if audio ~= nil and type(audio.suspendFieldPolicy) == "function" and type(audio.resumeFieldPolicy) == "function" then
+    local token = {}
+    local function suspendMusicPolicy()
+      audio:suspendFieldPolicy(token)
+    end
+    local function resumeMusicPolicy()
+      audio:resumeFieldPolicy(token, true)
+    end
+    musicPolicy = { suspend = suspendMusicPolicy, resume = resumeMusicPolicy }
+  end
   local binding = runtime._unownReportPreparation
   if type(binding) ~= "table" or type(binding.acquire) ~= "function" then
     error("report opens require the bound preparation seam", 0)
@@ -74,6 +88,7 @@ function UnownReportComposition.open(runtime, request)
     pages = pages,
     lease = lease,
     effect = playSequence,
+    musicPolicy = musicPolicy,
     inputMode = request.inputMode or runtime.menuInputMode,
     measureDisplay = measureDisplay,
     publishMode = publishMode,

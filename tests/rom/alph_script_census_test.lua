@@ -13,6 +13,9 @@ local Verifier = require("romdump.src.digest.script.Verifier")
 local T = {}
 
 -- scr_seq member ids 37 (outside) through 52 (southwest second room).
+-- The Sinjoh banks 53-55 are covered by the all-member script corpus
+-- census (tests/rom/script_corpus_test.lua), which decodes and verifies
+-- every scr_seq member; this census pins the Alph sites and operands.
 local MEMBERS = {}
 for memberId = 37, 52 do
   MEMBERS[#MEMBERS + 1] = memberId
@@ -28,6 +31,19 @@ local PUZZLE_SITES = {
   ["41:0"] = true,
   ["43:0"] = true,
   ["45:0"] = true,
+}
+-- The authored operand bytes at those sites (scr_seq_0039/0041/0043/0045).
+local PUZZLE_OPERANDS = {
+  ["39:0"] = 0,
+  ["41:0"] = 1,
+  ["43:0"] = 2,
+  ["45:0"] = 3,
+}
+local CLUE_OPERANDS = {
+  ["39:1"] = 0,
+  ["41:1"] = 1,
+  ["43:1"] = 2,
+  ["45:1"] = 3,
 }
 -- The photo-button scripts are intentionally unsupported pending a
 -- dedicated photo implementation; these are their only authored sites
@@ -52,6 +68,8 @@ function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
   local inscriptionSites = {}
   local puzzleSites = {}
   local photoSites = {}
+  local puzzleOperands = {}
+  local clueOperands = {}
   local scriptCount = 0
   FieldScripts.eachScript(archive, memberIrs, function(member, index, steps, lowered)
     scriptCount = scriptCount + 1
@@ -69,8 +87,10 @@ function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
     for _, ins in ipairs(script.instructions) do
       if ins.opcode == INSCRIPTION_COMMAND then
         inscriptionSites[label] = (inscriptionSites[label] or 0) + 1
+        clueOperands[label] = ins.operands[1] and ins.operands[1].raw
       elseif ins.opcode == PUZZLE_COMMAND then
         puzzleSites[label] = (puzzleSites[label] or 0) + 1
+        puzzleOperands[label] = ins.operands[1] and ins.operands[1].raw
       elseif ins.opcode == PHOTO_COMMAND then
         photoSites[label] = (photoSites[label] or 0) + 1
       end
@@ -106,6 +126,21 @@ function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
   Assert.equal(extraInscriptions, 0, "no other Alph script carries an inscription command")
   for label in pairs(PUZZLE_SITES) do
     Assert.equal(puzzleSites[label], 1, "script " .. label .. " carries its puzzle command")
+    Assert.equal(
+      puzzleOperands[label],
+      PUZZLE_OPERANDS[label],
+      "script " .. label .. " launches its authored puzzle board"
+    )
+  end
+  local extraPuzzles = 0
+  for label, count in pairs(puzzleSites) do
+    if not PUZZLE_SITES[label] then
+      extraPuzzles = extraPuzzles + count
+    end
+  end
+  Assert.equal(extraPuzzles, 0, "no other Alph script carries a puzzle command")
+  for label, expected in pairs(CLUE_OPERANDS) do
+    Assert.equal(clueOperands[label], expected, "script " .. label .. " opens its authored inscription clue")
   end
   for label in pairs(PHOTO_SITES) do
     Assert.equal(photoSites[label], 1, "script " .. label .. " carries its photo command")

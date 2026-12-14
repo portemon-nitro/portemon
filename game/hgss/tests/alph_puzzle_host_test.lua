@@ -138,8 +138,8 @@ function T.tests.a_quit_never_clears_or_sets_the_flag()
   local result = stepUntilResult(host, handle)
   Assert.deepEqual(
     result,
-    { puzzleId = 0, solved = false, inputMode = "touch" },
-    "the confirmed quit reports unsolved"
+    { puzzleId = 0, solved = false, inputMode = "buttons" },
+    "the keyboard-confirmed quit reports unsolved in buttons mode"
   )
   Assert.isNil(host:close(handle), "the child closes cleanly")
   host:publishResult(result)

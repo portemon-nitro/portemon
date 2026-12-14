@@ -2,7 +2,8 @@
 -- The manifest is the only runtime contract: both native panes with
 -- their base and cover/form/research overlays, the book and arrow
 -- clips with native timing, one static icon per form, the bank-1
--- texts, and the source sound-cue names. No source archive or
+-- texts, the FontPal1 window text colors, and the source sound-cue
+-- names. No source archive or
 -- member identity survives into this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")

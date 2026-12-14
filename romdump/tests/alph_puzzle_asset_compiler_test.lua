@@ -133,4 +133,54 @@ function T.compiler_emits_both_panes_hover_patches_clips_text_and_cues(romFs, ve
   Assert.notNil(manifest.clearPulse, "the clear pulse publishes its palette subset representation")
 end
 
+-- Hint/Quit colors are BG palette bank 3 of the puzzle BG
+-- palette (member 10 of a/1/7/2), decoded here straight from the
+-- ROM archive: hint (2,1,0), Quit sequences (1,2,0), (3,4,0),
+-- (5,6,0). The generic font palette never supplies these pairs.
+function T.compiler_emits_bg_bank3_text_colors_from_the_source_palette(romFs, versionId)
+  local manifest = manifestOf(bundleFor(romFs, versionId))
+  local Narc = require("libs.nds.src.nitro.Narc")
+  local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
+  local bytes = assert(romFs:readSourcePath("a/1/7/2"), "the puzzle graphics archive reads")
+  local archive = assert(Narc.open(bytes, "a/1/7/2"))
+  local member = assert(archive:readMember(10), "the BG palette member reads")
+  local palette = assert(G2dDecoder.decodePalette(member, { label = "test-bg-palette" }))
+  local function bank3(index)
+    local color = assert(palette.colors[3 * 16 + index + 1], "bank 3 entry " .. index .. " decodes")
+    return { r = color.r, g = color.g, b = color.b }
+  end
+  local function triple(foreground, shadow, background)
+    return { foreground = bank3(foreground), shadow = bank3(shadow), background = bank3(background) }
+  end
+  local textColors = assert(manifest.textColors, "the manifest publishes semantic BG bank-3 text colors")
+  Assert.deepEqual(textColors.hint, triple(2, 1, 0), "the hint pair is BG bank-3 (2,1,0)")
+  Assert.deepEqual(textColors.quit[0], triple(1, 2, 0), "quit sequence 0 is BG bank-3 (1,2,0)")
+  Assert.deepEqual(textColors.quit[1], triple(3, 4, 0), "quit sequence 1 is BG bank-3 (3,4,0)")
+  Assert.deepEqual(textColors.quit[2], triple(5, 6, 0), "quit sequence 2 is BG bank-3 (5,6,0)")
+end
+
+-- The confirmation triple is FontPal1 (NARC_graphic_font member
+-- 8, loaded into main BG bank 4), decoded here straight from the
+-- ROM archive: (1,2,15). The generic field font palette (member
+-- 7) never supplies it.
+function T.compiler_emits_fontpal1_confirmation_colors_from_the_source_palette(romFs, versionId)
+  local manifest = manifestOf(bundleFor(romFs, versionId))
+  local Narc = require("libs.nds.src.nitro.Narc")
+  local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
+  local bytes = assert(romFs:readSourcePath("a/0/1/6"), "the font graphics archive reads")
+  local archive = assert(Narc.open(bytes, "a/0/1/6"))
+  local member = assert(archive:readMember(8), "the FontPal1 member reads")
+  local palette = assert(G2dDecoder.decodePalette(member, { label = "test-fontpal1" }))
+  local function entry(index)
+    local color = assert(palette.colors[index + 1], "FontPal1 entry " .. index .. " decodes")
+    return { r = color.r, g = color.g, b = color.b }
+  end
+  local textColors = assert(manifest.textColors, "the manifest publishes semantic text colors")
+  Assert.deepEqual(
+    textColors.confirm,
+    { foreground = entry(1), shadow = entry(2), background = entry(15) },
+    "the confirmation triple is FontPal1 (1,2,15)"
+  )
+end
+
 return RomSuite.fromFacts(T)

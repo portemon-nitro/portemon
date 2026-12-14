@@ -15,6 +15,7 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
@@ -334,79 +335,73 @@ end
 ---@class UnownReportSurface.Renderer
 ---@field private _manifest table<string, unknown> borrowed semantic manifest
 ---@field private _prepared table<string, unknown> prepared records by image path
+---@field private _texts table<string, unknown> prepared positioned lines by role
+---@field private _clips table<string, unknown> prepared MenuVisual clips by group and sequence
 ---@field private _text0 table<string, unknown> borrowed Font0 renderer
 ---@field private _text3 table<string, unknown> borrowed Font3 renderer
 ---@field private _text4 table<string, unknown> borrowed Font4 renderer
+---@field private _bodyPalette table<string, unknown> FontPal1 body palette triple from the manifest text colors
+---@field private _inscriptionPalette table<string, unknown> FontPal1 inscription palette triple from the manifest text colors
+---@field private _titlePalette table<string, unknown> FontPal1 title palette triple from the manifest text colors
+---@field private _footerPalette table<string, unknown> FontPal1 footer palette triple from the manifest text colors
 ---@field private _released boolean
 local Renderer = {}
 Renderer.__index = Renderer
 
----@param opts table<string, unknown> { manifest, prepared, text0, text3, text4 }
+-- One manifest FontPal1 text-color triple as a draw palette:
+-- every Report window resolves its slots against the loaded
+-- member-8 palette (never the generic font palette), with the
+-- retail transparent index 0 as background.
+---@param colors table<string, unknown> { foreground, shadow, background } semantic colors
+---@return table<string, unknown> palette triple
+local function paletteTriple(colors)
+  local function copy(color)
+    assert(type(color) == "table", "report text colors carry their components")
+    return {
+      r = assert(color.r, "report text colors carry red"),
+      g = assert(color.g, "report text colors carry green"),
+      b = assert(color.b, "report text colors carry blue"),
+    }
+  end
+  local background = copy(assert(colors.background, "report text colors carry their background"))
+  background.a = 0
+  return {
+    foreground = copy(assert(colors.foreground, "report text colors carry their foreground")),
+    shadow = copy(assert(colors.shadow, "report text colors carry their shadow")),
+    background = background,
+  }
+end
+
+---@param opts table<string, unknown> { manifest, prepared, texts, clips, text0, text3, text4 }
 ---@return UnownReportSurface.Renderer
 local function newRenderer(opts)
   assert(type(opts) == "table", "report renderer requires its options")
   assert(type(opts.manifest) == "table", "report renderer borrows its manifest")
   assert(type(opts.prepared) == "table", "report renderer borrows its prepared records")
+  assert(type(opts.texts) == "table", "report renderer borrows its prepared positioned lines")
+  assert(type(opts.clips) == "table", "report renderer borrows its prepared clips")
   assert(type(opts.text0) == "table", "report renderer borrows its Font0 renderer")
   assert(type(opts.text3) == "table", "report renderer borrows its Font3 renderer")
   assert(type(opts.text4) == "table", "report renderer borrows its Font4 renderer")
+  local textColors = assert(opts.manifest.textColors, "report renderer borrows its FontPal1 text colors")
+  assert(type(textColors) == "table", "report text colors are a record")
+  for _, role in ipairs({ "body", "inscription", "title", "footer" }) do
+    assert(type(textColors[role]) == "table", "the manifest publishes the " .. role .. " text colors")
+  end
   return setmetatable({
     _manifest = opts.manifest,
     _prepared = opts.prepared,
+    _texts = opts.texts,
+    _clips = opts.clips,
     _text0 = opts.text0,
     _text3 = opts.text3,
     _text4 = opts.text4,
+    _bodyPalette = paletteTriple(textColors.body),
+    _inscriptionPalette = paletteTriple(textColors.inscription),
+    _titlePalette = paletteTriple(textColors.title),
+    _footerPalette = paletteTriple(textColors.footer),
     _released = false,
   }, Renderer)
-end
-
----@param clip table<string, unknown>
----@param tick integer
----@return table<string, unknown>? frame due at the tick
-local function clipFrameAt(clip, tick)
-  local frames = assert(clip.frames, "report clips carry their frames")
-  local total = assert(clip.totalTicks, "report clips carry their total duration")
-  local at = tick % total
-  local elapsed = 0
-  for _, frame in ipairs(frames) do
-    local duration = assert(frame.ticks, "report frames carry their duration")
-    if at < elapsed + duration then
-      return frame
-    end
-    elapsed = elapsed + duration
-  end
-  return frames[#frames]
-end
-
----@param text table<string, unknown> borrowed font renderer
----@param foregroundIndex integer
----@param shadowIndex integer
----@return table<string, unknown> palette triple with transparent background
-local function textPalette(text, foregroundIndex, shadowIndex)
-  local fontDef = assert(text.fontDef, "report text borrows its font definition")
-  local palette = assert(fontDef.palette, "report text carries its font palette")
-  local function slot(index)
-    local entry = assert(palette[index + 1], "report font palette slot " .. index .. " publishes")
-    local function component(value)
-      local number = assert(tonumber(value), "report palette entries carry components")
-      if number > 1 then
-        return number
-      end
-      return number * 255
-    end
-    return {
-      r = component(entry.r or entry[1]),
-      g = component(entry.g or entry[2]),
-      b = component(entry.b or entry[3]),
-    }
-  end
-  local background = slot(0)
-  background.a = 0
-  return {
-    foreground = slot(foregroundIndex),
-    shadow = slot(shadowIndex),
-    background = background,
-  }
 end
 
 ---@param self UnownReportSurface.Renderer
@@ -419,24 +414,23 @@ function Renderer:_drawPrepared(graphics, record, x, y)
   PreparedMenuVisual.drawPrepared(graphics, prepared, { x = x, y = y })
 end
 
--- Draws one sprite clip frame at its retail anchor: the prepared
--- frame's origin rides the anchor exactly once.
+-- Draws one sprite clip frame at its retail anchor, sampled from
+-- the prepared clip at the elapsed ticks since the screen selected
+-- its sequence: playback policy, direction, and loop start ride the
+-- prepared clip, and the frame's origin rides the anchor once.
 ---@param self UnownReportSurface.Renderer
 ---@param graphics love.graphics
----@param clip table<string, unknown>
+---@param clip table<string, unknown> prepared MenuVisual clip
 ---@param anchorX number
 ---@param anchorY number
----@param tick integer
-function Renderer:_drawClip(graphics, clip, anchorX, anchorY, tick)
-  local frame = clipFrameAt(clip, tick)
-  if frame == nil then
-    return
-  end
-  local prepared = self._prepared[frame.image]
+---@param elapsed integer ticks since the sequence was selected
+function Renderer:_drawClip(graphics, clip, anchorX, anchorY, elapsed)
+  local visual = MenuVisual.sample(clip, elapsed)
+  local prepared = self._prepared[visual.image]
   assert(prepared ~= nil, "the renderer prepared every clip frame")
   PreparedMenuVisual.drawPrepared(graphics, prepared, {
-    x = anchorX + assert(frame.offsetX, "report frames carry their origin"),
-    y = anchorY + assert(frame.offsetY, "report frames carry their origin"),
+    x = anchorX + visual.offsetX,
+    y = anchorY + visual.offsetY,
   })
 end
 
@@ -454,14 +448,22 @@ function Renderer:_drawIcon(graphics, formId, anchorX, anchorY)
   })
 end
 
--- One window-local body line in font 0 at the retail body colors
--- MAKE_TEXT_COLOR(1, 2, 0).
+-- Draws prepared window-local positioned lines through one font and
+-- palette at a window origin: each line's own x/y (alignment, cursor
+-- pins, and authored breaks already resolved at preparation) ride
+-- the origin exactly once.
 ---@param self UnownReportSurface.Renderer
----@param tokens table<string, unknown>
----@param x number
----@param y number
-function Renderer:_drawBody(tokens, x, y)
-  self._text0:drawLineWithPalette(tokens, x, y, textPalette(self._text0, 1, 2))
+---@param lines table<string, unknown>[] prepared positioned lines
+---@param text table<string, unknown> borrowed font renderer
+---@param palette table<string, unknown> palette triple
+---@param originX number window origin x on the pane
+---@param originY number window origin y on the pane
+---@param extraY number? additional row offset inside the window
+function Renderer:_drawLines(lines, text, palette, originX, originY, extraY)
+  local lift = extraY or 0
+  for _, line in ipairs(lines) do
+    text:drawLineWithPalette(line.tokens, originX + line.x, originY + line.y + lift, palette)
+  end
 end
 
 ---@param self UnownReportSurface.Renderer
@@ -473,32 +475,29 @@ function Renderer:drawPair(graphics, status, plan)
   local view = assert(status.view, "the report renderer reads the report view")
   local manifest = self._manifest
   local backgrounds = assert(manifest.backgrounds, "the report manifest carries its panes")
-  local messages = assert(manifest.messages, "the report manifest carries its messages")
+  local texts = self._texts
   local descriptor = assert(view.descriptor, "the report view carries its spread")
   local kind = assert(descriptor.kind, "report spreads carry their kind")
-  local tick = assert(view.tickCount, "the report view carries its tick count")
   local page = assert(view.page, "the report view carries its spread index")
-  local total = assert(view.total, "the report view carries its spread count")
   local overlayRole = kind == "cover" and "Cover" or kind == "forms" and "Forms" or "Info"
+  local bodyPalette = self._bodyPalette
 
   local function drawTextSide(paneId)
     if paneId == "sub" then
       local origin = UnownReportSurface.LEFT_WINDOW
       if kind == "cover" then
-        self:_drawBody(assert(messages[1], "cover greeting publishes"), origin.x, origin.y + 56)
-        local nameTokens = UnownReportSurface.glyphTokens(
-          assert(descriptor.playerName, "the cover signs the captured name"),
-          assert(self._text0.fontDef, "cover name prints in font 0")
-        )
-        local width = self._text0:lineWidth(nameTokens)
-        self:_drawBody(nameTokens, origin.x + 176 - width, origin.y + 72)
+        self:_drawLines(texts.coverGreeting, self._text0, bodyPalette, origin.x, origin.y)
+        self:_drawLines(texts.coverName, self._text0, bodyPalette, origin.x, origin.y)
       elseif kind == "forms" then
         for _, row in ipairs(assert(descriptor.rows, "form spreads carry their rows")) do
           if row.side == "left" then
-            self:_drawBody(
-              assert(messages[row.messageId], "form names publish"),
-              origin.x + 48,
-              origin.y + 24 * row.row
+            self:_drawLines(
+              assert(texts.formNames[row.messageId], "form names publish"),
+              self._text0,
+              bodyPalette,
+              origin.x,
+              origin.y,
+              24 * row.row
             )
           end
         end
@@ -506,16 +505,11 @@ function Renderer:drawPair(graphics, status, plan)
         local left = assert(descriptor.left, "research spreads carry their left side")
         if left.unlocked then
           for offset = 0, left.count - 1 do
-            local messageId = left.firstMessage + offset
-            if messageId == 15 then
-              self._text3:drawLineWithPalette(
-                assert(messages[15], "glyph inscription publishes"),
-                origin.x + 4,
-                origin.y,
-                textPalette(self._text3, 1, 2)
-              )
+            local entry = assert(texts.info[left.firstMessage + offset], "research text publishes")
+            if entry.font3 then
+              self:_drawLines(entry.lines, self._text3, self._inscriptionPalette, origin.x, origin.y)
             else
-              self:_drawBody(assert(messages[messageId], "research text publishes"), origin.x + 4, origin.y + 24)
+              self:_drawLines(entry.lines, self._text0, bodyPalette, origin.x, origin.y)
             end
           end
         end
@@ -523,18 +517,18 @@ function Renderer:drawPair(graphics, status, plan)
     else
       local origin = UnownReportSurface.RIGHT_WINDOW
       if kind == "cover" then
-        self:_drawBody(assert(messages[3], "cover count label publishes"), origin.x + 4, origin.y + 60)
-        local countTokens = UnownReportSurface.formatTemplate(assert(messages[4], "cover count template publishes"), {
-          string.format("%2d", assert(descriptor.count, "the cover template count publishes")),
-        }, assert(self._text0.fontDef, "cover count prints in font 0"))
-        self:_drawBody(countTokens, origin.x + 4, origin.y + 76)
+        self:_drawLines(texts.coverCountLabel, self._text0, bodyPalette, origin.x, origin.y)
+        self:_drawLines(texts.coverCount, self._text0, bodyPalette, origin.x, origin.y)
       elseif kind == "forms" then
         for _, row in ipairs(assert(descriptor.rows, "form spreads carry their rows")) do
           if row.side == "right" then
-            self:_drawBody(
-              assert(messages[row.messageId], "form names publish"),
-              origin.x + 48,
-              origin.y + 24 * row.row
+            self:_drawLines(
+              assert(texts.formNames[row.messageId], "form names publish"),
+              self._text0,
+              bodyPalette,
+              origin.x,
+              origin.y,
+              24 * row.row
             )
           end
         end
@@ -542,34 +536,25 @@ function Renderer:drawPair(graphics, status, plan)
         local right = assert(descriptor.right, "research spreads carry their right side")
         if right.unlocked then
           for offset = 0, right.count - 1 do
-            self:_drawBody(
-              assert(messages[right.firstMessage + offset], "research text publishes"),
-              origin.x + 4,
-              origin.y + 24
-            )
+            local entry = assert(texts.info[right.firstMessage + offset], "research text publishes")
+            self:_drawLines(entry.lines, self._text0, bodyPalette, origin.x, origin.y)
           end
         end
       end
       -- Title and footer ride the MAIN pane on every spread.
-      local titleTokens = assert(messages[0], "the title publishes")
-      local titleWidth = self._text4:lineWidth(titleTokens)
-      local titleX = UnownReportSurface.TITLE_WINDOW.x
-        + math.floor((UnownReportSurface.TITLE_WINDOW.width - titleWidth) / 2)
-      self._text4:drawLineWithPalette(
-        titleTokens,
-        titleX,
-        UnownReportSurface.TITLE_WINDOW.y,
-        textPalette(self._text4, 7, 15)
+      self:_drawLines(
+        texts.title,
+        self._text4,
+        self._titlePalette,
+        UnownReportSurface.TITLE_WINDOW.x,
+        UnownReportSurface.TITLE_WINDOW.y
       )
-      local footerTokens = UnownReportSurface.formatTemplate(assert(messages[5], "page footer publishes"), {
-        tostring(page + 1),
-        tostring(total),
-      }, assert(self._text0.fontDef, "footer prints in font 0"))
-      self._text0:drawLineWithPalette(
-        footerTokens,
+      self:_drawLines(
+        assert(texts.footerByPage[page], "the page footer publishes"),
+        self._text0,
+        self._footerPalette,
         UnownReportSurface.FOOTER_WINDOW.x,
-        UnownReportSurface.FOOTER_WINDOW.y,
-        textPalette(self._text0, 15, 2)
+        UnownReportSurface.FOOTER_WINDOW.y
       )
     end
   end
@@ -587,10 +572,16 @@ function Renderer:drawPair(graphics, status, plan)
     end
   end
 
+  -- Coverage is phase-driven, never raw progress: turn-out covers
+  -- 0..1 as its ticks run, and the spread swap lands under completed
+  -- coverage, so turn-in begins fully covered and reveals 1..0. The
+  -- first turn-in frame is therefore still black, never the bare new
+  -- spread the retail fade-in draw holds under its completed fade.
   local function drawMask(paneId, phase)
     local ticks = view.turnTicks or 0
     local progress = math.min(1, math.max(0, ticks / 6))
-    if progress <= 0 then
+    local coverage = phase == "turnOut" and progress or 1 - progress
+    if coverage <= 0 then
       return
     end
     graphics.setColor(0, 0, 0, 1)
@@ -598,10 +589,10 @@ function Renderer:drawPair(graphics, status, plan)
       -- MAIN closes upward from the bottom edge, SUB downward from
       -- the top edge.
       if paneId == "main" then
-        local height = 192 * progress
+        local height = 192 * coverage
         graphics.rectangle("fill", 0, 192 - height, 256, height)
       else
-        graphics.rectangle("fill", 0, 0, 256, 192 * progress)
+        graphics.rectangle("fill", 0, 0, 256, 192 * coverage)
       end
     else
       -- MAIN reopens downward from the top edge, SUB upward from
@@ -610,8 +601,7 @@ function Renderer:drawPair(graphics, status, plan)
         local y = 192 * progress
         graphics.rectangle("fill", 0, y, 256, 192 - y)
       else
-        local height = 192 * (1 - progress)
-        graphics.rectangle("fill", 0, 0, 256, height)
+        graphics.rectangle("fill", 0, 0, 256, 192 * coverage)
       end
     end
     graphics.setColor(1, 1, 1, 1)
@@ -641,13 +631,13 @@ function Renderer:drawPair(graphics, status, plan)
         self:_drawPrepared(graphics, assert(backgrounds["main" .. overlayRole], "main overlays publish"), 0, 0)
         drawIcons("main")
         drawTextSide("main")
-        local clips = assert(manifest.clips, "the report manifest carries its clips")
+        local clips = self._clips
         self:_drawClip(
           graphics,
           assert(clips.book[assert(view.bookSeq, "the view carries its book sequence")], "book clips publish"),
           UnownReportSurface.BOOK_ANCHOR.x,
           UnownReportSurface.BOOK_ANCHOR.y,
-          tick
+          assert(view.bookElapsed, "the view carries its book clip clock")
         )
         self:_drawClip(
           graphics,
@@ -657,14 +647,14 @@ function Renderer:drawPair(graphics, status, plan)
           ),
           UnownReportSurface.PREV_ANCHOR.x,
           UnownReportSurface.PREV_ANCHOR.y,
-          tick
+          assert(view.prevElapsed, "the view carries its previous clip clock")
         )
         self:_drawClip(
           graphics,
           assert(clips.next[assert(view.nextSeq, "the view carries its next sequence")], "next clips publish"),
           UnownReportSurface.NEXT_ANCHOR.x,
           UnownReportSurface.NEXT_ANCHOR.y,
-          tick
+          assert(view.nextElapsed, "the view carries its next clip clock")
         )
         local phase = view.phase
         if phase == "turnOut" or phase == "turnIn" then

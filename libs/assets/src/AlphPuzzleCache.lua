@@ -2,8 +2,9 @@
 -- art closure. The manifest is the only runtime contract: the native
 -- main/sub panes and hover patches, four boards of sixteen tile
 -- visuals, the cursor clips with their native timing, the bank-2
--- texts, the clear-pulse palette subset, and the source sound-cue
--- names. No source archive or member identity survives into this
+-- texts, the clear-pulse palette subset, the BG bank-3 hint/Quit
+-- text colors, the FontPal1 confirmation text colors, and the source
+-- sound-cue names. No source archive or member identity survives into this
 -- reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")

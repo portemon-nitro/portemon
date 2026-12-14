@@ -113,6 +113,7 @@ local T = {
       "message-bank:80",
       "message-bank:199",
       "message-bank:210",
+      "message-bank:211",
       "message-bank:380",
       "message-bank:711",
       "message-bank:728",
@@ -121,6 +122,7 @@ local T = {
       "message-bank:1",
       "unown-report:global",
       "audio-bank:1",
+      "audio-bank:158",
       "audio-bank:700",
       "audio-bank:703",
       "audio-bank:704",
@@ -2559,6 +2561,9 @@ function T.tests.fresh_to_complete_ruins_journey()
     local useSlot = Drive.openItemUseSlot(game, "UNOWN_REPORT")
     Drive.selectActionSlot(game, state, useSlot)
     Drive.waitReportChild(game)
+    local earlyView = Drive.viewOf(Drive.reportChildView(game))
+    Assert.equal(earlyView.total, 1, "the early book is the cover only")
+    Assert.equal(earlyView.count, 0, "the early cover counts no caught forms")
     Drive.closeReportToBag(game, "UNOWN_REPORT")
     Assert.equal(reportReleases(), 1, "the early Bag visit releases its lease once")
     Drive.unbindReport(game.runtime, reportBinding)
@@ -2695,6 +2700,34 @@ function T.tests.fresh_to_complete_ruins_journey()
       local total = view.total or view.numPages or view.totalPages
       return total == 9
     end, "the nine-spread finished book")
+    local finishedView = Drive.viewOf(host:status())
+    Assert.equal(finishedView.count, 28, "the finished cover counts all twenty-eight caught forms")
+    -- At level eight the form spreads display the alphabet first,
+    -- then the punctuation forms in caught relative order.
+    local expectedForms = {}
+    for form = 0, 25 do
+      expectedForms[#expectedForms + 1] = form
+    end
+    for _, form in ipairs(caught(game)) do
+      if form >= 26 then
+        expectedForms[#expectedForms + 1] = form
+      end
+    end
+    local displayedForms = {}
+    for pageIndex = 1, 2 do
+      Drive.pressDirectionEdge(game, "south")
+      Drive.waitHostIdle(game, host)
+      local pageView = Drive.viewOf(host:status())
+      Assert.equal(pageView.page, pageIndex, "the finished book turns onto form spread " .. pageIndex)
+      for _, row in ipairs(pageView.rows or {}) do
+        displayedForms[#displayedForms + 1] = row.formId
+      end
+    end
+    Assert.deepEqual(
+      displayedForms,
+      expectedForms,
+      "the finished book displays the alphabet with punctuation in caught order"
+    )
     closeRegisteredReport(game, host)
     Drive.unbindReport(game.runtime, binding)
 

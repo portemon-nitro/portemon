@@ -59,8 +59,9 @@ function T.every_authored_clue_lowers_to_its_typed_node_and_verifies()
 end
 
 -- Clue bytes outside the authored four (and variable-shaped operands,
--- which the source byte cannot carry) never produce a clean supported
--- result: lowering refuses, lowers unsupported, or verification fails.
+-- which the source byte cannot carry) refuse at lowering itself,
+-- mirroring the puzzle command: no supported inscription node and no
+-- reliance on a downstream verifier or runtime assert to catch them.
 function T.unauthored_clues_never_lower_cleanly()
   for _, operand in ipairs({ 4, 255, 0x8001 }) do
     local ok, script, member, lowered = pcall(lower, {
@@ -68,6 +69,12 @@ function T.unauthored_clues_never_lower_cleanly()
       { opcode = 2, operands = {}, offset = 0x4000 },
     })
     if ok then
+      Assert.isTrue(
+        lowered.items[1] == nil
+          or lowered.items[1].op ~= "alph_inscription"
+          or (lowered.unsupported ~= nil and #lowered.unsupported > 0),
+        "clue operand " .. operand .. " must refuse at lowering, not downstream"
+      )
       local report = Verifier.verifyScript(lowered.items, script, member, lowered.omissions)
       local clean = report.ok
         and lowered.items[1] ~= nil

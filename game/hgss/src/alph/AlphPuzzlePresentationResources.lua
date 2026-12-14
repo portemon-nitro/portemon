@@ -13,6 +13,7 @@ local AlphPuzzleSurface = require("game.hgss.src.alph.AlphPuzzleSurface")
 local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
+local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
 
 ---@class AlphPuzzlePresentationResources
@@ -66,6 +67,28 @@ end
 
 ---@param lease table<string, unknown>
 ---@return string? first cleanup failure
+local function releaseHoverQuads(lease)
+  local quads = lease._hoverQuads
+  lease._hoverQuads = nil
+  if quads == nil then
+    return nil
+  end
+  local firstFailure = nil
+  for _, quad in ipairs(quads) do
+    -- Real LÖVE Quads are userdata: release every owned quad
+    -- through the same protected drain, table double or not.
+    local ok, failure = pcall(quad.release, quad)
+    if not ok and firstFailure == nil then
+      firstFailure = tostring(failure)
+    elseif failure ~= nil and firstFailure == nil then
+      firstFailure = tostring(failure)
+    end
+  end
+  return firstFailure
+end
+
+---@param lease table<string, unknown>
+---@return string? first cleanup failure
 local function releaseLeaseInterests(lease)
   local firstFailure = nil
   local function drain(release)
@@ -83,6 +106,9 @@ local function releaseLeaseInterests(lease)
       return renderer:release()
     end)
   end
+  drain(function()
+    return releaseHoverQuads(lease)
+  end)
   local prompt = lease._prompt
   lease._prompt = nil
   if prompt ~= nil then
@@ -114,6 +140,10 @@ local function discardLeaseInterests(lease)
       firstFailure = tostring(failure)
     end
   end
+  local quadFailure = releaseHoverQuads(lease)
+  if quadFailure ~= nil and firstFailure == nil then
+    firstFailure = quadFailure
+  end
   local prompt = lease._prompt
   lease._prompt = nil
   if prompt ~= nil then
@@ -143,31 +173,6 @@ local function failCleanup(lease, primary)
     return { kind = "failed", error = primary .. "; release: " .. tostring(cleanup) }
   end
   return { kind = "failed", error = primary }
-end
-
--- The actual raster dimensions per manifest image path: the largest
--- record naming the path wins, so the full hover screen (not its
--- 32x32 patch regions) sizes the shared lease.
----@param manifest table<string, unknown>
----@return table<string, { width: integer, height: integer }>
-local function imageDimensions(manifest)
-  local dims = {}
-  local function visit(value)
-    if type(value) ~= "table" then
-      return
-    end
-    if type(value.image) == "string" and type(value.width) == "number" and type(value.height) == "number" then
-      local current = dims[value.image]
-      if current == nil or value.width * value.height > current.width * current.height then
-        dims[value.image] = { width = value.width, height = value.height }
-      end
-    end
-    for _, child in pairs(value) do
-      visit(child)
-    end
-  end
-  visit(manifest)
-  return dims
 end
 
 -- Resolves the finite prompt image set once: the compact Yes/No
@@ -211,7 +216,7 @@ end
 ---@return table<string, unknown> preparation outcome
 local function prepareLease(owner, lease)
   if lease._committed ~= nil then
-    return { kind = "ready", assets = lease._committed }
+    return { kind = "ready", assets = lease._committed, adopt = lease._adopt }
   end
   local derived = owner._derivedAssets
   local request = assert(derived.requestAlphPuzzle, "puzzle preparation requests through the semantic cache host")
@@ -274,28 +279,33 @@ local function prepareLease(owner, lease)
   local candidate = assert(result.candidate, "a ready preparation carries its candidate")
   local rawImages = candidate.images
 
-  -- Normalized lease records: the manifest owns dimensions, so
-  -- prepared visuals bind against either a pool lease or a bare
-  -- host image, and the hover patches region into the full screen.
-  local dims = imageDimensions(manifest)
-  local promptAssets = type(owner._uiManifest.assets) == "table" and owner._uiManifest.assets or {}
-  for _, entry in pairs(promptAssets) do
-    if
-      type(entry) == "table"
-      and type(entry.image) == "string"
-      and type(entry.width) == "number"
-      and type(entry.height) == "number"
-    then
-      if dims[entry.image] == nil then
-        dims[entry.image] = { width = entry.width, height = entry.height }
+  -- The acquired leases are the only image authority: prepared
+  -- visuals validate against them, and the raw tile/pulse draws
+  -- borrow them directly after the dimension check below. No
+  -- manifest-derived dimension map parallels the leases.
+  local images = rawImages
+  local function checkLeaseDimensions(record, what)
+    local leaseImage = assert(images[record.image], what .. " leases resolve their acquired image: " .. record.image)
+    assert(
+      leaseImage.width == record.width and leaseImage.height == record.height,
+      what .. " dimensions match its acquired lease: " .. record.image
+    )
+  end
+  local puzzles = assert(manifest.puzzles, "the puzzle manifest carries its boards")
+  local function checkBoardTiles(board)
+    for _, tile in ipairs(assert(board.tiles, "puzzle boards carry their tiles")) do
+      checkLeaseDimensions(tile, "puzzle tile")
+      if tile.pulse ~= nil then
+        checkLeaseDimensions(tile.pulse, "puzzle clear-pulse mask")
       end
     end
   end
-  local images = {}
-  for path, leaseImage in pairs(rawImages) do
-    local image = type(leaseImage) == "table" and leaseImage.image or leaseImage
-    local recordDims = assert(dims[path], "puzzle leases resolve their manifest dimensions: " .. path)
-    images[path] = { image = image, width = recordDims.width, height = recordDims.height }
+  if lease._puzzleId ~= nil then
+    checkBoardTiles(assert(puzzles[lease._puzzleId], "the lease names an authored board"))
+  else
+    for puzzleId = 0, 3 do
+      checkBoardTiles(assert(puzzles[puzzleId], "puzzle boards publish: " .. puzzleId))
+    end
   end
 
   local graphics = assert(owner._graphics, "puzzle preparation requires its host graphics namespace")
@@ -311,15 +321,12 @@ local function prepareLease(owner, lease)
       offsetX = 0,
       offsetY = 0,
     })
-    assert(dims[record.image], "puzzle visuals resolve their lease dimensions")
-    prepared[record.image] = PreparedMenuVisual.prepare(images, visual)
+    prepared[record.image] = PreparedMenuVisual.prepare(rawImages, visual)
   end
   local backgrounds = assert(manifest.backgrounds, "the puzzle manifest carries its panes")
   prepareRecord(assert(backgrounds.main, "the main pane publishes"))
   prepareRecord(assert(backgrounds.sub, "the sub pane publishes"))
-  if backgrounds.subOverlay ~= nil then
-    prepareRecord(backgrounds.subOverlay)
-  end
+  prepareRecord(assert(backgrounds.subOverlay, "the sub overlay pane publishes"))
   prepareRecord(assert(backgrounds.hoverScreen, "the hover screen publishes"))
   local clips = assert(manifest.clips, "the puzzle manifest carries its clips")
   for _, clip in pairs(assert(clips.cursor, "cursor clips publish")) do
@@ -331,7 +338,6 @@ local function prepareLease(owner, lease)
   local patches = {}
   for role, patch in ipairs(assert(backgrounds.hoverPatches, "hover patches publish")) do
     local region = assert(patch.region, "hover patches carry their source region")
-    local recordDims = assert(dims[patch.image], "hover patches resolve their lease dimensions")
     local visual = MenuVisual.visual({
       image = patch.image,
       width = assert(patch.width, "hover patches carry their width"),
@@ -340,8 +346,15 @@ local function prepareLease(owner, lease)
       offsetY = 0,
       region = { x = region.x, y = region.y, width = region.width, height = region.height },
     })
-    local quad = graphics.newQuad(region.x, region.y, region.width, region.height, recordDims.width, recordDims.height)
-    patches[role] = PreparedMenuVisual.prepare(images, visual, quad)
+    local imageLease = assert(rawImages[patch.image], "hover patches resolve their acquired lease")
+    local textureWidth = assert(imageLease.width, "hover patch leases carry their width")
+    local textureHeight = assert(imageLease.height, "hover patch leases carry their height")
+    local quad = graphics.newQuad(region.x, region.y, region.width, region.height, textureWidth, textureHeight)
+    -- Track the derivative the moment it exists, including partial
+    -- construction: every failure path drains it exactly once.
+    local quads = assert(lease._hoverQuads, "puzzle leases track their hover quads")
+    quads[#quads + 1] = quad
+    patches[role] = PreparedMenuVisual.prepare(rawImages, visual, quad)
   end
 
   local okPrompt, prompt = pcall(YesNoPromptRenderer.newPrepared, {
@@ -354,14 +367,63 @@ local function prepareLease(owner, lease)
   end
   lease._prompt = prompt
 
-  -- The finite puzzle lines materialize their glyph quads here, at
-  -- admission, so no paint ever allocates glyph geometry.
-  local texts = assert(manifest.texts, "the puzzle manifest carries its texts")
-  owner._text4:prepareLineQuads(assert(texts.quit, "the Quit label publishes"))
-  for puzzleId = 0, 3 do
-    owner._text4:prepareLineQuads(assert(texts.hints[puzzleId], "hints publish per board"))
+  -- Prepared window-local positioned lines: the flavor-window
+  -- hints (three authored lines each), the centered Quit label in
+  -- its native window, and the confirmation message for the
+  -- selected-frame window. Layout resolves once at admission;
+  -- paint only reveals the confirmation glyph by glyph.
+  local manifestTexts = assert(manifest.texts, "the puzzle manifest carries its texts")
+  local fontDef1 = assert(owner._text1.fontDef, "puzzle confirmation text borrows the Font1 definition")
+  local fontDef4 = assert(owner._text4.fontDef, "puzzle label text borrows the Font4 definition")
+  local function layout(tokens, fontDef, width, x, y)
+    return WindowTextLayout.layout(tokens, fontDef, { width = width, x = x, y = y })
   end
-  owner._text1:prepareLineQuads(assert(texts.confirmQuit, "the quit confirmation publishes"))
+  local quitTokens = assert(manifestTexts.quit, "the Quit label publishes")
+  local texts = {
+    hints = {},
+    quit = layout(quitTokens, fontDef4, 48, math.floor((48 - owner._text4:lineWidth(quitTokens)) / 2), 4),
+    confirmQuit = layout(assert(manifestTexts.confirmQuit, "the quit confirmation publishes"), fontDef1, 216, 0, 0),
+  }
+  for puzzleId = 0, 3 do
+    texts.hints[puzzleId] =
+      layout(assert(manifestTexts.hints[puzzleId], "hints publish per board"), fontDef4, 192, 0, 0)
+  end
+  local function prepareLines(lines, font)
+    for _, line in ipairs(lines) do
+      font:prepareLineQuads(line.tokens)
+    end
+  end
+  prepareLines(texts.quit, owner._text4)
+  for puzzleId = 0, 3 do
+    prepareLines(texts.hints[puzzleId], owner._text4)
+  end
+  prepareLines(texts.confirmQuit, owner._text1)
+
+  -- Prepared cursor clips carry the manifest playback policy into
+  -- the shared MenuVisual sampler; the screen owns each sequence's
+  -- elapsed clock and resets it on selection.
+  local preparedClips = {}
+  for sequence, clip in pairs(assert(clips.cursor, "cursor clips publish")) do
+    local frames = {}
+    for _, frame in ipairs(assert(clip.frames, "cursor clips carry their frames")) do
+      frames[#frames + 1] = {
+        visual = MenuVisual.visual({
+          image = frame.image,
+          width = frame.width,
+          height = frame.height,
+          offsetX = frame.offsetX,
+          offsetY = frame.offsetY,
+        }),
+        durationTicks = frame.ticks,
+      }
+    end
+    preparedClips[sequence] = MenuVisual.prepareClip({
+      frames = frames,
+      direction = "forward",
+      playback = clip.playback == "loop" and "loop" or "once",
+      loopFrom = clip.loopFrom,
+    })
+  end
 
   -- The clear-pulse masks ride the same scoped leases as the tiles
   -- (the manifest names one pulse record per tile), so the renderer
@@ -369,6 +431,8 @@ local function prepareLease(owner, lease)
   local okRenderer, renderer = pcall(AlphPuzzleSurface.newRenderer, {
     manifest = manifest,
     prepared = prepared,
+    texts = texts,
+    clips = preparedClips,
     patches = patches,
     leases = images,
     pulseLeases = images,
@@ -389,13 +453,23 @@ local function prepareLease(owner, lease)
     prompt = prompt,
     renderer = renderer,
   }
-  local retire = scope:adopt(candidate)
   lease._committed = committed
-  local retirementFailure = retire()
-  if retirementFailure ~= nil then
-    return { kind = "ready", assets = committed, retirementError = retirementFailure }
+  -- The candidate stays unadopted until the screen publishes its
+  -- validated plan whole; adoption and old-generation retirement
+  -- then happen together, exactly once. A lease released before
+  -- adoption discards the candidate through the scope instead.
+  local adopted = false
+  ---@return string? first retirement cleanup failure
+  local function adopt()
+    if adopted then
+      return nil
+    end
+    adopted = true
+    local retire = scope:adopt(candidate)
+    return retire()
   end
-  return { kind = "ready", assets = committed }
+  lease._adopt = adopt
+  return { kind = "ready", assets = committed, adopt = adopt }
 end
 
 -- Acquires the one active per-open lease: preparation resolves the
@@ -423,6 +497,8 @@ function AlphPuzzlePresentationResources:acquire(puzzleId)
     _prompt = nil,
     _promptPaths = nil,
     _committed = nil,
+    _adopt = nil,
+    _hoverQuads = {},
   }
   function lease:prepare()
     if self._released then

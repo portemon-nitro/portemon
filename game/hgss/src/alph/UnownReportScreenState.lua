@@ -13,9 +13,10 @@
 -- the decide cue, waits out the book closing clip, and fades both
 -- panes to black before publishing the one terminal result.
 -- Pointer edges route through the published MenuInteraction plan
--- (activate-on-down controls); a touch activation latches on its
--- press edge and commits on the next tick, so a capture cancelled
--- by focus or layout loss between the edges answers nothing.
+-- (activate-on-down controls) and execute on the press edge itself,
+-- exactly like the retail task's same-tick touch handling; keys run
+-- through the same admitted commands, so both modalities share one
+-- gating path.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
@@ -25,6 +26,8 @@ local UnownReportSurface = require("game.hgss.src.alph.UnownReportSurface")
 ---@field _pages UnownReportPages borrowed immutable snapshot projection
 ---@field _lease table<string, unknown> acquired per-open preparation lease
 ---@field _effect fun(sequence: string) sound cue player
+---@field _musicPolicy { suspend: fun(), resume: fun() }? field-music policy hold callbacks; absent in headless hosts
+---@field _musicHeld boolean true while this screen holds the field-music suspension
 ---@field _measureDisplay fun(): table<string, unknown> fresh host display facts
 ---@field _publishMode fun(mode: string)? bag-route modality publisher after a taken result disposes
 ---@field _session ApplicationPresentation owned presentation session
@@ -46,7 +49,13 @@ local UnownReportSurface = require("game.hgss.src.alph.UnownReportSurface")
 ---@field _closeTicks integer book closing-clip ticks elapsed
 ---@field _bookTicks integer closing-clip duration from the committed clips
 ---@field _fadeTicks integer exit-fade ticks elapsed
----@field _latch string? touch command latched on its press edge, committed next tick
+---@field _bookSeqShown integer book sequence whose clock is running
+---@field _bookSeqStart integer tick the shown book sequence was selected
+---@field _prevSeqShown integer previous-arrow sequence whose clock is running
+---@field _prevSeqStart integer tick the shown previous sequence was selected
+---@field _nextSeqShown integer next-arrow sequence whose clock is running
+---@field _nextSeqStart integer tick the shown next sequence was selected
+---@field _pendingAdopt (fun(): string?)? one-shot candidate adoption inside the protected publication, after candidate validation
 ---@field _resolved boolean session plan resolved at least once
 ---@field _released boolean lease released
 ---@field _disposed boolean
@@ -95,6 +104,7 @@ end
 ---@field pages UnownReportPages snapshot projection captured by the factory
 ---@field lease table<string, unknown> acquired per-open preparation lease
 ---@field effect fun(sequence: string) sound cue player
+---@field musicPolicy { suspend: fun(), resume: fun() }? field-music policy hold callbacks
 ---@field inputMode string? shared modality at open ("touch" or "buttons")
 ---@field measureDisplay fun(): table<string, unknown> the current display facts
 ---@field publishMode fun(mode: string)? modality publisher for the Bag route
@@ -114,11 +124,22 @@ function UnownReportScreenState.new(opts)
     opts.publishMode == nil or type(opts.publishMode) == "function",
     "the report screen modality publisher is a callback"
   )
+  local musicPolicy = opts.musicPolicy
+  if musicPolicy ~= nil then
+    assert(
+      type(musicPolicy) == "table"
+        and type(musicPolicy.suspend) == "function"
+        and type(musicPolicy.resume) == "function",
+      "the report screen music policy carries suspend and resume callbacks"
+    )
+  end
 
   local self = setmetatable({
     _pages = pages,
     _lease = lease,
     _effect = effect,
+    _musicPolicy = musicPolicy,
+    _musicHeld = false,
     _measureDisplay = opts.measureDisplay,
     _publishMode = opts.publishMode,
     _session = nil,
@@ -140,47 +161,54 @@ function UnownReportScreenState.new(opts)
     _closeTicks = 0,
     _bookTicks = DEFAULT_BOOK_TICKS,
     _fadeTicks = 0,
-    _latch = nil,
+    _bookSeqShown = 0,
+    _bookSeqStart = 0,
+    _prevSeqShown = 4,
+    _prevSeqStart = 0,
+    _nextSeqShown = 5,
+    _nextSeqStart = 0,
+    _pendingAdopt = nil,
     _resolved = false,
     _released = false,
     _disposed = false,
     uiInput = UI_INPUT_PROFILE,
   }, UnownReportScreenState)
 
-  -- One executable command set shared by plan admission and the
-  -- interaction: the three retail hitboxes latch their intent on
-  -- the press edge and commit on the next tick; the boundary
-  -- command exists only so a disabled arrow still consumes its
-  -- touch exactly as the retail task marks it.
-  local function latch(kind)
-    local function latched()
-      if self._latch == nil then
-        self._latch = kind
-      end
-    end
-    return latched
-  end
+  -- One executable command set shared by plan admission, touch
+  -- capture, and keyboard dispatch: the three retail hitboxes act
+  -- on the press edge; the boundary command exists only so a
+  -- disabled arrow still consumes its touch exactly as the retail
+  -- task marks it.
   local function validateNoAction() end
+  local function executePrevious()
+    self:_beginTurn(-1)
+  end
+  local function executeNext()
+    self:_beginTurn(1)
+  end
+  local function executeClose()
+    self:_beginClose()
+  end
   local commands = {
     previous = {
       gestures = { activateOnDown = true },
       validate = validateNoAction,
-      execute = latch("previous"),
+      execute = executePrevious,
     },
     next = {
       gestures = { activateOnDown = true },
       validate = validateNoAction,
-      execute = latch("next"),
+      execute = executeNext,
     },
     close = {
       gestures = { activateOnDown = true },
       validate = validateNoAction,
-      execute = latch("close"),
+      execute = executeClose,
     },
     boundary = {
       gestures = { activateOnDown = true },
       validate = validateNoAction,
-      execute = latch("boundary"),
+      execute = validateNoAction,
     },
   }
   self._commands = commands
@@ -199,6 +227,39 @@ function UnownReportScreenState.new(opts)
   return self
 end
 
+-- Claims the field-music policy for the book lifetime: the retail
+-- scene-69 switch loads only the secondary SE bank, so the field
+-- BGM stops under the book and resumes on close. Runs once, on the
+-- first tick after construction.
+---@param self UnownReportScreenState
+function UnownReportScreenState:_suspendMusicPolicy()
+  if self._musicHeld or self._musicPolicy == nil then
+    return
+  end
+  self._musicPolicy.suspend()
+  self._musicHeld = true
+end
+
+-- Releases the field-music hold exactly once, inside the lease
+-- release funnel so disposal and preparation failure both balance.
+---@param self UnownReportScreenState
+---@return string? resume failure
+function UnownReportScreenState:_resumeMusicPolicy()
+  if not self._musicHeld then
+    return nil
+  end
+  self._musicHeld = false
+  local policy = self._musicPolicy
+  if policy == nil then
+    return nil
+  end
+  local ok, failure = pcall(policy.resume)
+  if not ok then
+    return tostring(failure)
+  end
+  return failure ~= nil and tostring(failure) or nil
+end
+
 ---@param self UnownReportScreenState
 ---@return string? first lease release failure
 function UnownReportScreenState:_releaseLease()
@@ -206,25 +267,34 @@ function UnownReportScreenState:_releaseLease()
     return nil
   end
   self._released = true
+  local failure = nil
   local lease = self._lease
   self._lease = nil
   if lease ~= nil then
-    local ok, failure = pcall(lease.release, lease)
+    local ok, err = pcall(lease.release, lease)
     if not ok then
-      return tostring(failure)
-    end
-    if failure ~= nil then
-      return tostring(failure)
+      failure = tostring(err)
+    elseif err ~= nil then
+      failure = tostring(err)
     end
   end
-  return nil
+  local musicFailure = self:_resumeMusicPolicy()
+  if failure == nil then
+    failure = musicFailure
+  elseif musicFailure ~= nil then
+    failure = failure .. "; music resume: " .. musicFailure
+  end
+  return failure
 end
 
 ---@param cause unknown primary failure
 function UnownReportScreenState:_failWith(cause)
   local releaseFailure = self:_releaseLease()
   self._phase = "failed"
-  self._latch = nil
+  -- A failed screen never advertises the bundle its lease just
+  -- released: status drops the assets with the lease.
+  self._assets = nil
+  self._pendingAdopt = nil
   local combined = tostring(cause)
   if releaseFailure ~= nil then
     combined = combined .. "; release: " .. tostring(releaseFailure)
@@ -244,16 +314,16 @@ function UnownReportScreenState:_brightness()
   return 0
 end
 
--- The detached presentation projection: the displayed spread's
--- descriptor and rows, the page-turn and book animation facts, and
--- the arrow sequences the retail task would show. Fresh tables per
--- call; status never ticks.
----@return table<string, unknown>
-function UnownReportScreenState:_view()
-  local descriptor = self._pages:page(self._page)
-  local turning = self._phase == "turnOut" or self._phase == "turnIn"
+-- The sprite sequences the retail task would show now: the pressed
+-- arrow only while the turn fades out; drawing the new spread resets
+-- both arrows to their normal or disabled sequences, and closing
+-- selects the book's closing sequence.
+---@return integer bookSeq, integer prevSeq, integer nextSeq
+function UnownReportScreenState:_seqs()
+  local closing = self._phase == "closeWait" or self._phase == "fadeOut" or self._phase == "done"
+  local bookSeq = closing and 1 or 0
   local prevSeq
-  if turning and self._turnDirection < 0 then
+  if self._phase == "turnOut" and self._turnDirection < 0 then
     prevSeq = 3
   elseif self._page == 0 or self._pages.total == 1 then
     prevSeq = 4
@@ -261,14 +331,44 @@ function UnownReportScreenState:_view()
     prevSeq = 2
   end
   local nextSeq
-  if turning and self._turnDirection > 0 then
+  if self._phase == "turnOut" and self._turnDirection > 0 then
     nextSeq = 6
   elseif self._page >= self._pages.total - 1 then
     nextSeq = 7
   else
     nextSeq = 5
   end
-  local closing = self._phase == "closeWait" or self._phase == "fadeOut" or self._phase == "done"
+  return bookSeq, prevSeq, nextSeq
+end
+
+-- Resets a sprite's clip clock whenever its selected sequence
+-- changes, mirroring the native SetAnimCtrlSeq reset at each
+-- transition; idle time before the transition never offsets the
+-- newly selected clip.
+function UnownReportScreenState:_advanceSeqClocks()
+  local bookSeq, prevSeq, nextSeq = self:_seqs()
+  if bookSeq ~= self._bookSeqShown then
+    self._bookSeqShown = bookSeq
+    self._bookSeqStart = self._tick
+  end
+  if prevSeq ~= self._prevSeqShown then
+    self._prevSeqShown = prevSeq
+    self._prevSeqStart = self._tick
+  end
+  if nextSeq ~= self._nextSeqShown then
+    self._nextSeqShown = nextSeq
+    self._nextSeqStart = self._tick
+  end
+end
+
+-- The detached presentation projection: the displayed spread's
+-- descriptor and rows, the page-turn and book animation facts, and
+-- the arrow sequences the retail task would show. Fresh tables per
+-- call; status never ticks.
+---@return table<string, unknown>
+function UnownReportScreenState:_view()
+  local descriptor = self._pages:page(self._page)
+  local bookSeq, prevSeq, nextSeq = self:_seqs()
   return {
     phase = self._phase,
     page = self._page,
@@ -286,9 +386,12 @@ function UnownReportScreenState:_view()
       or self._phase == "turnIn"
       or self._phase == "closeWait"
       or self._phase == "fadeOut",
-    bookSeq = closing and 1 or 0,
+    bookSeq = bookSeq,
     prevSeq = prevSeq,
     nextSeq = nextSeq,
+    bookElapsed = self._tick - self._bookSeqStart,
+    prevElapsed = self._tick - self._prevSeqStart,
+    nextElapsed = self._tick - self._nextSeqStart,
     turnTicks = (self._phase == "turnOut" or self._phase == "turnIn") and self._turnTicks or 0,
   }
 end
@@ -334,14 +437,29 @@ function UnownReportScreenState:_publish()
   local status = self:status()
   local candidate, adopt = self._session:prepare(measurement, status)
   local token = candidate.content.menuSurface
+  local adoptMenu = nil
   if token ~= nil then
-    local adoptMenu = self._interaction:preparePublish(token, {
+    adoptMenu = self._interaction:preparePublish(token, {
       allowedKinds = UnownReportSurface.stageKinds(status.view),
     })
-    adopt()
+  end
+  -- The scope adoption runs inside this protected publication:
+  -- both candidates validated above, and only a successfully
+  -- adopted bundle is then committed to the session and the
+  -- interaction. An adoption failure throws/returns here, before
+  -- either publishes, and the caller's _failWith path owns the
+  -- cleanup -- no usable bundle escapes, no lease leaks behind.
+  local pendingAdopt = self._pendingAdopt
+  if pendingAdopt ~= nil then
+    self._pendingAdopt = nil
+    local retirementFailure = pendingAdopt()
+    if retirementFailure ~= nil then
+      error(retirementFailure, 0)
+    end
+  end
+  adopt()
+  if adoptMenu ~= nil then
     adoptMenu()
-  else
-    adopt()
   end
   self._resolved = true
   return candidate
@@ -373,10 +491,9 @@ function UnownReportScreenState:_stepPreparing()
         self._bookTicks = math.floor(closeClip.totalTicks)
       end
     end
-    if outcome.retirementError ~= nil then
-      self:_failWith(outcome.retirementError)
-      return
-    end
+    -- The candidate adopts only after this tick's plan publishes
+    -- whole (see updateFixed); until then the lease still owns it.
+    self._pendingAdopt = type(outcome.adopt) == "function" and outcome.adopt or nil
     -- The preparing tick consumed this tick's whole event batch, so
     -- no press can land until the entry fade has run.
     self._phase = "enter"
@@ -389,6 +506,9 @@ end
 -- requests turn nothing and voice nothing.
 ---@param direction integer -1 previous, 1 next
 function UnownReportScreenState:_beginTurn(direction)
+  if self._phase ~= "input" then
+    return
+  end
   local target = self._page + direction
   if target < 0 or target >= self._pages.total then
     return
@@ -404,31 +524,12 @@ end
 -- then the exit fade. The terminal result publishes only when the
 -- fade completes.
 function UnownReportScreenState:_beginClose()
+  if self._phase ~= "input" then
+    return
+  end
   self._phase = "closeWait"
   self._closeTicks = 0
   self._effect(DECIDE_CUE)
-end
-
--- Commits the touch command latched on the previous tick's press
--- edge. Returns true when a latch stood, whether or not it acted.
----@return boolean
-function UnownReportScreenState:_commitLatch()
-  local latch = self._latch
-  if latch == nil then
-    return false
-  end
-  self._latch = nil
-  if self._phase ~= "input" then
-    return true
-  end
-  if latch == "previous" then
-    self:_beginTurn(-1)
-  elseif latch == "next" then
-    self:_beginTurn(1)
-  elseif latch == "close" then
-    self:_beginClose()
-  end
-  return true
 end
 
 ---@param self UnownReportScreenState
@@ -483,11 +584,11 @@ function UnownReportScreenState:_handleKeys(events)
   end
   self._inputMode = "buttons"
   if hasCancel then
-    self:_beginClose()
+    self._interaction:executeCommand({ kind = "close" }, "buttons")
   elseif hasUp then
-    self:_beginTurn(-1)
+    self._interaction:executeCommand({ kind = "previous" }, "buttons")
   elseif hasDown then
-    self:_beginTurn(1)
+    self._interaction:executeCommand({ kind = "next" }, "buttons")
   end
 end
 
@@ -531,11 +632,12 @@ function UnownReportScreenState:_stepTimers(phaseAtStart)
   end
 end
 
--- One fixed tick: preparation advances the lease alone; a latched
--- touch activation commits before this tick's edges are read; the
--- input stage reads touches ahead of keys, then the phase that
--- stood at tick start advances its timers once. Status reads never
--- tick.
+-- One fixed tick: preparation advances the lease alone; the input
+-- stage reads touches ahead of keys, with both modalities executing
+-- the same admitted commands on this tick's edges; then the phase
+-- that stood at tick start advances its timers once and the sprite
+-- clip clocks observe any sequence the tick selected. Status reads
+-- never tick.
 ---@param events table[]
 function UnownReportScreenState:updateFixed(events)
   assert(type(events) == "table", "the report input must be an event list")
@@ -543,34 +645,41 @@ function UnownReportScreenState:updateFixed(events)
     return
   end
   self._tick = self._tick + 1
+  self:_suspendMusicPolicy()
   if self._phase == "preparing" then
     self:_stepPreparing()
   elseif self._phase ~= "failed" and self._phase ~= "done" then
     local phaseAtStart = self._phase
-    local committed = false
-    if phaseAtStart == "input" then
-      committed = self:_commitLatch()
-    end
-    if self._phase == "input" and not committed then
+    if self._phase == "input" then
       local mapped = self._session:mapInput(events, self:status())
-      local touched = false
+      -- One admitted touch answers the whole tick: it admits the
+      -- batch's single command and keeps this tick's keys behind
+      -- the touch lane. The two facts are set together, never apart.
+      local admittedTouch = false
       for _, event in ipairs(mapped) do
         if event.type == "touch" then
-          if self:_dispatchPointer(event) then
-            touched = true
+          -- At most the first hit in the batch admits a command,
+          -- boundary hits included: later presses in this same
+          -- fixed update are drained without reaching the
+          -- interaction, so no second down/up pair can begin a
+          -- competing turn or close in the tick that already did.
+          -- Move/up/cancel edges still forward below through
+          -- _dispatchPointer so captures drain and cancel.
+          if event.phase == "down" and admittedTouch then
+            -- drain only: never forwarded as an admission
+          elseif self:_dispatchPointer(event) then
+            admittedTouch = true
           end
         elseif event.type == "pointer_cancel" then
           self._interaction:pointerCancel(event.pointerId)
-          if self._latch ~= nil then
-            self._latch = nil
-          end
         end
       end
-      if not touched and self._phase == "input" then
+      if not admittedTouch and self._phase == "input" then
         self:_handleKeys(mapped)
       end
     end
     self:_stepTimers(phaseAtStart)
+    self:_advanceSeqClocks()
   end
   local ok, failure = pcall(function()
     self:_publish()
@@ -580,6 +689,7 @@ function UnownReportScreenState:updateFixed(events)
       return
     end
     self:_failWith(failure)
+    return
   end
 end
 
@@ -608,15 +718,13 @@ function UnownReportScreenState:takeResult()
 end
 
 -- Drops every pointer capture so a stale release can never answer
--- after focus or layout changes: a latched-but-uncommitted touch
--- activation is discarded with the capture.
+-- after focus or layout changes.
 function UnownReportScreenState:cancelPointerCapture()
   if self._disposed then
     return
   end
   self._session:cancelPointers()
   self._interaction:invalidate()
-  self._latch = nil
 end
 
 -- Idempotent release of the per-open lifetime: the interaction, the
@@ -634,7 +742,7 @@ function UnownReportScreenState:dispose()
   self._disposed = true
   self._interaction:publish(nil)
   self._session:dispose()
-  self._latch = nil
+  self._pendingAdopt = nil
   local failure = self:_releaseLease()
   if failure == nil and self._consumed and self._publishMode ~= nil and self._publishedMode ~= nil then
     self._publishMode(self._publishedMode)

@@ -98,14 +98,18 @@ end
 
 -- Steps the live child once over the scheduler event batch. A stale
 -- handle faults; a failed child releases its screen and propagates
--- the original error, never a synthetic dismissal.
+-- the original error, never a synthetic dismissal. The held-button
+-- snapshot rides along so the child's confirmation printer reads
+-- real held A/B facts instead of inferring a hold from edges.
 ---@param handle table<string, unknown> live child identity
 ---@param events table[] scheduler UI events
-function AlphPuzzleScriptHost:step(handle, events)
+---@param heldButtons { actionDown: boolean?, cancelDown: boolean? }? current held A/B facts
+function AlphPuzzleScriptHost:step(handle, events, heldButtons)
   local active = activeFor(self, handle)
   assert(type(events) == "table", "puzzle steps the scheduler event batch")
+  assert(heldButtons == nil or type(heldButtons) == "table", "puzzle held buttons are a snapshot record")
   local screen = active.screen
-  local ok, failure = pcall(screen.updateFixed, screen, events)
+  local ok, failure = pcall(screen.updateFixed, screen, events, heldButtons)
   if not ok then
     local closeFailure = self:close(handle)
     local combined = tostring(failure)

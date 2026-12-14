@@ -5,6 +5,7 @@
 -- and lifecycle rules are proven by the non-rendering journeys.
 
 local Assert = require("tests.support.Assert")
+local AlphInscriptionCache = require("libs.assets.src.AlphInscriptionCache")
 local Drive = require("tests.support.AlphInscriptionDrive")
 local FieldState = require("game.hgss.src.field.FieldState")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
@@ -99,6 +100,32 @@ local function changedInWindowBand(before, after)
   return changed
 end
 
+-- Foreground-slot pixels inside the window band: count and bounding
+-- box of pixels carrying the manifest's foreground color. The solid
+-- window fill alone (background slot) must not satisfy this: glyphs
+-- in the foreground slot, roughly centered, are the evidence.
+local function foregroundEvidence(frame, manifest)
+  local window = assert(manifest.window, "the inscription manifest carries its window")
+  local palette = assert(manifest.palette, "the inscription manifest carries its palette")
+  local entry = assert(palette[window.foregroundIndex + 1], "the foreground slot publishes")
+  local fr, fg, fb = entry.r / 255, entry.g / 255, entry.b / 255
+  local width, height = frame:getWidth(), frame:getHeight()
+  local x0, x1 = math.floor(width * 72 / 256), math.floor(width * 184 / 256)
+  local y0, y1 = math.floor(height * 80 / 192), math.floor(height * 96 / 192)
+  local count, minX, maxX = 0, math.huge, -math.huge
+  for y = y0, y1 - 1 do
+    for x = x0, x1 - 1 do
+      local r, g, b = frame:getPixel(x, y)
+      if math.abs(r - fr) < 0.01 and math.abs(g - fg) < 0.01 and math.abs(b - fb) < 0.01 then
+        count = count + 1
+        minX = math.min(minX, x)
+        maxX = math.max(maxX, x)
+      end
+    end
+  end
+  return count, minX, maxX, x0, x1
+end
+
 function T.the_inscription_window_draws_over_the_live_field(scope)
   local versions = readyVersions()
   Assert.isTrue(#versions > 0, "the inscription presentation needs a ready user-owned dump")
@@ -142,6 +169,30 @@ function T.the_inscription_window_draws_over_the_live_field(scope)
       Assert.isTrue(
         changed >= 200,
         "the clue window changes pixels over the live field, got " .. changed .. " changed pixels"
+      )
+      local manifest = assert(
+        cacheFs:loadLua(AlphInscriptionCache.manifestPath()),
+        "the inscription manifest loads for pixel evidence"
+      )
+      local fgCount, fgMinX, fgMaxX, bandX0, bandX1 = foregroundEvidence(open, manifest)
+      Assert.isTrue(
+        fgCount >= 20,
+        "the clue glyphs draw in the foreground slot, got " .. fgCount .. " foreground pixels"
+      )
+      local fgCenter = (fgMinX + fgMaxX) / 2
+      local bandCenter = (bandX0 + bandX1) / 2
+      local tolerance = (bandX1 - bandX0) * 8 / 112
+      Assert.isTrue(
+        math.abs(fgCenter - bandCenter) <= tolerance,
+        "the clue glyphs are centered in the window (center "
+          .. tostring(fgCenter)
+          .. " vs band "
+          .. tostring(bandCenter)
+          .. ")"
+      )
+      Assert.isTrue(
+        (fgMaxX - fgMinX) < (bandX1 - bandX0) * 0.8,
+        "the foreground pixels are the word, not the window fill"
       )
 
       runtime:pressAction()

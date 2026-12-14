@@ -7335,6 +7335,13 @@ function FieldRuntime:attemptFieldMoveEncounter(method, modifiers)
   for key, value in pairs(modifiers) do
     staged[key] = value
   end
+  -- Field-move generation on a gated Alph map carries the Alph facts
+  -- like the step path (the service suppresses unsolved Unown slots
+  -- and chooses unlocked forms); safari visits keep their own slots
+  -- and no Alph state.
+  if staged.safari == nil and staged.alph == nil then
+    staged.alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]])
+  end
   local leadFacts = self:_encounterLeadFacts()
   staged.leadAbility = staged.leadAbility or leadFacts.leadAbility
   staged.leadNature = staged.leadNature or leadFacts.leadNature
@@ -7422,6 +7429,11 @@ function FieldRuntime:attemptFishingEncounter(rodKey)
     leadGender = leadFacts.leadGender,
     followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
   }
+  -- Fishing on a gated Alph map carries the Alph facts like the
+  -- step path; safari bites keep their own slots and no Alph state.
+  if not safariActive then
+    modifiers.alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]])
+  end
   local method = "fish"
   if safariActive then
     -- A safari bite reads the rod method's slots from the visit's

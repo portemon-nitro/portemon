@@ -515,6 +515,27 @@ function T.signpost_operations_reject_malformed_shapes()
   })
 end
 
+-- The message font selector admits only the composed renderers:
+-- absent/0 is the ordinary field font and 3 is the MsgFont3 glyph
+-- font (romdump lowering emits only 3). Any other integer used to
+-- validate cleanly, then hard-error at draw time in the factory.
+function T.message_font_admits_only_the_composed_renderers()
+  local function scriptWithFont(font)
+    return {
+      api = 1,
+      id = "test.font",
+      kind = "field_script",
+      steps = { { op = "message", message = "msg.greeting", font = font } },
+    }
+  end
+  valid(scriptWithFont(3))
+  valid(scriptWithFont(0))
+  valid({ api = 1, id = "test.font", kind = "field_script", steps = { { op = "message", message = "msg.greeting" } } })
+  for _, font in ipairs({ 1, 2, 4, -5 }) do
+    invalidCode("SCRIPT_SCHEMA_INVALID", scriptWithFont(font))
+  end
+end
+
 function T.rejects_inert_say_options()
   invalidCode("SCRIPT_SCHEMA_INVALID", {
     api = 1,

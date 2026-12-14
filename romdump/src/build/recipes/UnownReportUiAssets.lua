@@ -62,6 +62,7 @@ local function iconFamily(formId)
   return "unown.icon." .. formId
 end
 
+local FONT_PALETTE_FAMILY = "unown.fontPalette"
 local MESSAGES_FAMILY = "unown.messages"
 
 local function isInteger(value)
@@ -162,6 +163,15 @@ function UnownReportUiAssets.declare(versionId)
       minDigits = 0,
     })
   end
+
+  local fontPalette = UnownReportSources.fontPalette
+  local fontEntries = {}
+  for index = 0, fontPalette.count - 1 do
+    fontEntries[#fontEntries + 1] = { bank = 0, index = index }
+  end
+  descriptors[#descriptors + 1] = UiAssets.palette(FONT_PALETTE_FAMILY, {
+    palette = UiAssets.member(versionId, fontPalette.archive.alias, fontPalette.memberId),
+  }, { entries = fontEntries })
 
   descriptors[#descriptors + 1] = UiAssets.messages(MESSAGES_FAMILY, {
     bank = UiAssets.member(versionId, UnownReportSources.messages.archive.alias, UnownReportSources.messages.bank),
@@ -311,12 +321,56 @@ function UnownReportUiAssets.assemble(results)
     assert(messages[messageId] ~= nil, MESSAGES_FAMILY .. " projection is missing message " .. messageId)
   end
 
+  -- Semantic window colors from the loaded FontPal1 palette
+  -- (member 8, loaded on both panes): body and inscription print
+  -- (1,2,0), the title (7,15,0), and the page footer (15,2,0),
+  -- never against the generic field font palette.
+  local fontPalette = UnownReportSources.fontPalette
+  local fontResult = requireResult(results, FONT_PALETTE_FAMILY)
+  assert(
+    type(fontResult.entries) == "table" and #fontResult.entries == fontPalette.count,
+    "font palette projection carries its entries"
+  )
+  local fontColors = {}
+  for position, entry in ipairs(fontResult.entries) do
+    assert(
+      type(entry) == "table" and entry.bank == 0 and entry.index == position - 1,
+      "font palette entries keep bank order"
+    )
+    assert(
+      isInteger(entry.r)
+        and entry.r >= 0
+        and entry.r <= 255
+        and isInteger(entry.g)
+        and entry.g >= 0
+        and entry.g <= 255
+        and isInteger(entry.b)
+        and entry.b >= 0
+        and entry.b <= 255,
+      "font palette entry carries its color"
+    )
+    fontColors[position - 1] = { r = entry.r, g = entry.g, b = entry.b }
+  end
+  local function fontTriple(foreground, shadow, background)
+    return {
+      foreground = assert(fontColors[foreground], "font palette carries its foreground entry"),
+      shadow = assert(fontColors[shadow], "font palette carries its shadow entry"),
+      background = assert(fontColors[background], "font palette carries its background entry"),
+    }
+  end
+  local textColors = {
+    body = fontTriple(1, 2, 0),
+    inscription = fontTriple(1, 2, 0),
+    title = fontTriple(7, 15, 0),
+    footer = fontTriple(15, 2, 0),
+  }
+
   return {
     backgrounds = backgrounds,
     clips = { book = book, previous = previous, next = nextClips },
     icons = icons,
     messages = messages,
-    bankId = UnownReportSources.messages.bank,
+    textColors = textColors,
     audio = deepCopy(UnownReportSources.audio),
   }
 end

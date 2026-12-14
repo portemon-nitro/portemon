@@ -392,6 +392,21 @@ local function checkModifiers(modifiers)
   end
 end
 
+-- Whether the native generation suppression refuses this slot: an
+-- Unown slot never generates until a puzzle is solved, on every
+-- generation path (encounter_check.c:918). Maps carrying no Alph
+-- facts keep the generated species untouched.
+---@param species string
+---@param modifiers table<string, unknown>
+---@return boolean
+local function alphSuppressesSlot(species, modifiers)
+  if species ~= "UNOWN" or type(modifiers.alph) ~= "table" then
+    return false
+  end
+  local alph = modifiers.alph --[[@as table<string, unknown>]]
+  return not AlphRules.hasAnyPuzzleFlag(alph.flags --[[@as table<integer, boolean>]])
+end
+
 -- Assigns the chosen Unown form after generation, matching the native
 -- order in addGeneratedMonToBattleSetupParty: held item first, form second.
 -- Maps without Alph facts keep the generated form untouched and draw nothing.
@@ -399,9 +414,10 @@ end
 ---@param species string
 ---@param modifiers table<string, unknown>
 ---@param stream table<string, unknown>
+---@return boolean assigned false only when no form is available, which the suppression above already refuses
 local function applyAlphForm(mon, species, modifiers, stream)
   if species ~= "UNOWN" or type(modifiers.alph) ~= "table" then
-    return
+    return true
   end
   local alph = modifiers.alph --[[@as table<string, unknown>]]
   local flags = alph.flags --[[@as table<integer, boolean>]]
@@ -414,9 +430,10 @@ local function applyAlphForm(mon, species, modifiers, stream)
     alph.sinjoh == true
   )
   if form == nil then
-    Errors.raise("ENCOUNTER_INVALID_INPUT", "Unown generation has no available Alph form", {})
+    return false
   end
   mon.form = form
+  return true
 end
 
 ---@param lead unknown
@@ -954,6 +971,14 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
       level = EncounterSelection.selectLevel(slot, windowRoll)
     end
   end
+  -- The Unown slot suppression stands before deterrence and repel:
+  -- off the gated step path it is the only Alph refusal, and it draws
+  -- nothing.
+  if
+    alphSuppressesSlot(slot.species --[[@as string]], modifiers)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
   -- Sweet Scent ignores both deterrence and repel: the native scripted
   -- check never arms either suppression flag. Repel arms only on the
   -- step path: fishing, rock smash, and field moves never arm it, so
@@ -982,7 +1007,11 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
-  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  if
+    not applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
@@ -1306,6 +1335,11 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
   else
     level = EncounterSelection.selectLevel(slot, windowRoll)
   end
+  if
+    alphSuppressesSlot(slot.species --[[@as string]], modifiers)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
   if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
     local leadLevel = leadLevelOrRaise(context.lead)
     if leadLevel > 5 and level <= leadLevel - 5 then
@@ -1317,7 +1351,11 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
   local options = self:_wildOptions(context, attemptId)
   applyLeadGenerationOptions(options, modifiers)
   local mon = self._factory:create(slot.species, level, stream, options)
-  applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  if
+    not applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 

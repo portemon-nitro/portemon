@@ -96,6 +96,76 @@ local function withTextRenderer(cache, lg)
   return FieldTextRenderer.new({ cacheFs = cache, graphics = lg })
 end
 
+-- A font-selected print (MsgFont3) routes its layout metrics and
+-- its draw through the selected font: the controller hands the
+-- layout the metadata fontId, and the renderer resolves the
+-- borrowed font factory once for glyphs, background, and focus.
+function T.font_selected_print_routes_layout_and_draw_through_its_font()
+  local tokens = {
+    { kind = "glyph", code = 1, text = "A", raw = { 1 } },
+    { kind = "glyph", code = 2, text = "B", raw = { 2 } },
+  }
+  local layoutFontIds = {}
+  local controller = FieldDialogueController.new({
+    audio = { play = function() end },
+    layout = function(_, fontId)
+      layoutFontIds[#layoutFontIds + 1] = fontId
+      return {
+        pages = { { lines = { { tokens = tokens, width = 12 } }, breakKind = "eos" } },
+        warnings = {},
+        lineHeight = 8,
+        lineSpacing = 0,
+      } --[[@as DialogueLayout.Result]]
+    end,
+    continueCursor = {
+      cycle = { 0, 1, 2, 1 },
+      framePrinterTicks = 9,
+      placement = { x = 240, y = 168, width = 16, height = 16 },
+    },
+  })
+  controller:open({
+    id = "font3",
+    message = { bankId = 79, messageId = 4, text = "AB", tokens = tokens, hadUnresolvedSubstitutions = false },
+    allowCancel = false,
+    instant = true,
+    metadata = { fontId = 3 },
+  })
+  Assert.deepEqual(layoutFontIds, { 3 }, "the layout receives the print's selected font")
+
+  local factoryCalls, drawnLines, backgrounds = {}, 0, 0
+  local fakeFont = {
+    windowBackgroundColor = function()
+      backgrounds = backgrounds + 1
+      return { 1, 0, 0, 1 }
+    end,
+    drawLine = function()
+      drawnLines = drawnLines + 1
+    end,
+    drawFocusIndicator = function() end,
+  }
+  local lg = fakeGraphics({ imageSizes = { { 16, 16 }, { 16, 16 }, { 96, 128 }, { 144, 16 } } })
+  local text = withTextRenderer(uiCache(), lg)
+  local renderer = FieldDialogueRenderer.new({
+    cacheFs = uiCache(),
+    manifest = MANIFEST,
+    text = text,
+    graphics = lg,
+    fontFor = function(fontId)
+      factoryCalls[#factoryCalls + 1] = fontId
+      return fakeFont
+    end,
+  })
+  renderer:draw(controller, presentationAtFieldScale(1))
+  Assert.deepEqual(factoryCalls, { 3 }, "the draw resolves the selected font factory once")
+  Assert.isTrue(backgrounds >= 1, "the frame background comes from the selected font")
+  Assert.isTrue(drawnLines >= 1, "the glyphs draw through the selected font")
+  renderer:draw(controller, presentationAtFieldScale(1))
+  Assert.deepEqual(factoryCalls, { 3 }, "the selected font stays resolved for later draws")
+  renderer:release()
+  text:release()
+  controller:close()
+end
+
 function T.missing_def_is_a_typed_error()
   local err = Assert.throws(function()
     FieldTextRenderer.new({ cacheFs = CacheFs.forVersion("heartgold", FakeCache.new()) })

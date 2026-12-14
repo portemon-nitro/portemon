@@ -141,7 +141,6 @@ function AlphInscriptionUiAssets.assemble(results)
     y = windowSource.y,
     width = windowSource.width,
     height = windowSource.height,
-    fillIndex = windowSource.fillIndex,
     foregroundIndex = windowSource.foregroundIndex,
     shadowIndex = windowSource.shadowIndex,
     backgroundIndex = windowSource.backgroundIndex,
