@@ -958,9 +958,11 @@ DerivedAssetContract.easyChat = {
 -- The Safari area customizer family carries the overlay-108 BG screens
 -- (both unlock variants), the twelve area pictures, the cursor sprite
 -- sequences, and the bank-429 message tokens as one on-demand scope.
+-- v2 carries the required Cancel exit hit mask over the native exit
+-- rect, so a stale v1 cache without it must fail readiness.
 DerivedAssetContract.safariAreaCustomizer = {
-  cacheFormat = "safari-area-customizer-cache-v1",
-  schema = "g4-safari-area-customizer-v1",
+  cacheFormat = "safari-area-customizer-cache-v2",
+  schema = "g4-safari-area-customizer-v2",
 }
 
 -- The Safari decoration family carries the overlay-108 arrangement

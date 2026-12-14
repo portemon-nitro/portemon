@@ -57,6 +57,9 @@ local function validateBundle(bundle)
   if bundle.manifest.schema ~= SafariAreaCustomizerCache.SCHEMA then
     bundleError("manifest carries no current schema", {})
   end
+  if not SafariAreaCustomizerCache.isValidExitHitMask(bundle.manifest.exitHitMask) then
+    bundleError("manifest carries no valid Cancel exit hit mask", {})
+  end
   local references = SafariAreaCustomizerCache.referencedPaths(bundle.manifest)
   local referenced = {}
   for _, path in ipairs(references) do
@@ -89,7 +92,11 @@ local function stageBundle(stage, bundle)
   stage:writeLua(SafariAreaCustomizerCache.provenancePath(), bundle.provenance)
 
   local manifest = stage:loadLua(SafariAreaCustomizerCache.manifestPath())
-  if type(manifest) ~= "table" or manifest.schema ~= SafariAreaCustomizerCache.SCHEMA then
+  if
+    type(manifest) ~= "table"
+    or manifest.schema ~= SafariAreaCustomizerCache.SCHEMA
+    or not SafariAreaCustomizerCache.isValidExitHitMask(manifest.exitHitMask)
+  then
     Errors.raise(
       SafariAreaCustomizerCacheWriter.ERROR.READBACK_FAILED,
       "safari area customizer manifest readback is invalid",

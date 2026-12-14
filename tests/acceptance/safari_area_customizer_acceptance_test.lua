@@ -18,6 +18,7 @@ local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
+local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {
   metadata = {
@@ -92,16 +93,28 @@ local function withGame(options, fn)
       return game
     end,
   })
+  local fieldOptions = { recordingScriptHosts = true }
+  if options.touch then
+    fieldOptions.screenTopology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 512, height = 384 },
+      touch = true,
+      role = "world",
+    })
+  end
   local game = harness:boot({
     versionId = AcceptanceHarness.defaultVersion(),
     map = options.map or INTERIOR,
     save = "fresh",
-    fieldOptions = { recordingScriptHosts = true },
+    fieldOptions = fieldOptions,
   })
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.isNil(game.runtime.errorText, "the production field must remain healthy: " .. tostring(game.runtime.errorText))
+    Assert.isNil(
+      game.runtime.errorText,
+      "the production field must remain healthy: " .. tostring(game.runtime.errorText)
+    )
     Assert.equal(game:renderAttempts(), 0, "the area customizer journey must stop before GPU rendering")
   end, debug.traceback)
   game:close()
@@ -336,10 +349,7 @@ function T.tests.cancelling_the_worker_script_discards_the_uncommitted_draft()
 
     Assert.isFalse(host:isActive(), "cancellation releases the owned editor child")
     Assert.deepEqual(zone:personalSet(), before, "a cancelled editor publishes no layout")
-    Assert.isFalse(
-      game.runtime.eventState:isFlagSet(MODIFIED_FLAG),
-      "a cancelled editor never sets the modified flag"
-    )
+    Assert.isFalse(game.runtime.eventState:isFlagSet(MODIFIED_FLAG), "a cancelled editor never sets the modified flag")
     Assert.equal(releases(), 1, "the per-open lease releases exactly once on cancellation")
     Assert.equal(#scriptFaults(game), 0, "an owner cancellation is not a script fault")
     game.runtime:unbindSafariAreaCustomizerPreparation(game.runtime, binding)
@@ -393,6 +403,146 @@ function T.tests.a_committed_layout_persists_and_streams_on_the_next_visit()
     Assert.equal(cell.landDataMemberId, 658, "the first slot streams its committed chunk (652 + 6)")
     local lastCell = assert(FieldCellCache.find(coverage.index, 212, 3, 2), "the last slot resolves after re-entry")
     Assert.equal(lastCell.landDataMemberId, 652, "the last slot streams its committed chunk (652 + 0)")
+  end)
+end
+
+-- Synthetic committed Cancel mask for pointer journeys: opaque
+-- only at the rect center and far corner, transparent everywhere
+-- else in the rect, so native tap points prove the guard exactly.
+local function syntheticCancelMask()
+  local rows = {}
+  for row = 1, 24 do
+    local bits = {}
+    for column = 1, 64 do
+      bits[column] = "0"
+    end
+    rows[row] = bits
+  end
+  rows[13][33] = "1"
+  rows[24][64] = "1"
+  local mask = {}
+  for row = 1, 24 do
+    mask[row] = table.concat(rows[row])
+  end
+  return mask
+end
+
+local OPAQUE_POINT = { x = 224, y = 180 }
+local TRANSPARENT_POINT = { x = 200, y = 175 }
+
+local function openEditor(game)
+  startWorker(game, 4)
+  local host = Drive.waitEditorOpen(game)
+  Drive.waitEditorReady(game, host)
+  game.runtime.eventState:setVar(STAGE_VAR, 5)
+  Drive.waitSettled(game, host)
+  return host
+end
+
+-- Every stage carrying Cancel admits only opaque native pixels:
+-- an opaque tap backs out of the area and move stages exactly
+-- like button Cancel, a transparent tap (even dragged into the
+-- opaque pixel) changes no stage and exits nothing, and only the
+-- surviving opaque tap leaves from the slot stage.
+function T.tests.cancel_taps_admit_only_opaque_pixels_in_every_stage()
+  withGame({ decorated = true, unlockLevel = 2, touch = true }, function(game)
+    Drive.requireScriptModules()
+    local binding, releases = Drive.bindHeadlessCustomizer(game.runtime, syntheticCancelMask())
+    local host = openEditor(game)
+    Assert.equal(Drive.viewOf(host).inputMode, "buttons", "the editor opens in button modality")
+
+    -- Lane proof: an opaque tap in the area stage backs out to the
+    -- slots, exactly like button Cancel from that stage.
+    Drive.openSlotMenu(game, host, 0)
+    Drive.chooseSlotMenu(game, host, 0)
+    Drive.waitView(game, host, "the area stage", function(view)
+      return view.stage == "selectArea"
+    end)
+    Drive.waitSettled(game, host)
+    Drive.tapNative(game, host, OPAQUE_POINT.x, OPAQUE_POINT.y, "area-opaque")
+    local view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectSlot", "an opaque Cancel tap backs out of the area stage")
+    Assert.isFalse(view.exiting == true, "backing out of the area stage never exits")
+
+    -- Transparent tap in the area stage: stage and editor hold,
+    -- modality switches to touch, and a drag from that rejected
+    -- down into the opaque pixel still activates nothing.
+    Drive.openSlotMenu(game, host, 0)
+    Drive.chooseSlotMenu(game, host, 0)
+    Drive.waitView(game, host, "the area stage again", function(candidate)
+      return candidate.stage == "selectArea"
+    end)
+    Drive.waitSettled(game, host)
+    Drive.tapNative(game, host, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "area-transparent")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectArea", "a transparent Cancel tap keeps the area stage")
+    Assert.equal(view.inputMode, "touch", "the rejected tap still switches to touch modality")
+    Drive.pointerAtNative(game, host, "down", TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "area-drag")
+    Drive.pointerAtNative(game, host, "move", OPAQUE_POINT.x, OPAQUE_POINT.y, "area-drag")
+    Drive.pointerAtNative(game, host, "up", OPAQUE_POINT.x, OPAQUE_POINT.y, "area-drag")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectArea", "dragging a rejected down into an opaque pixel activates nothing")
+    Drive.tapNative(game, host, OPAQUE_POINT.x, OPAQUE_POINT.y, "area-opaque-again")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectSlot", "a fresh opaque tap backs out of the area stage")
+
+    -- Move stage: transparent holds move mode, the opaque far
+    -- corner aborts to the slots without swapping anything.
+    Drive.openSlotMenu(game, host, 0)
+    Drive.chooseSlotMenu(game, host, 1)
+    Drive.waitView(game, host, "move mode", function(candidate)
+      return candidate.stage == "moveArea"
+    end)
+    Drive.waitSettled(game, host)
+    Drive.tapNative(game, host, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "move-transparent")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "moveArea", "a transparent Cancel tap keeps move mode")
+    Drive.tapNative(game, host, 255, 191, "move-corner")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectSlot", "the opaque corner aborts move mode to the slots")
+    Assert.deepEqual(personalTypes(game.runtime.safariZone), { 0, 7, 1, 5, 3, 6 }, "the aborted move commits no swap")
+
+    -- Slot stage: transparent holds the editor open; the opaque
+    -- tap exits through the ordinary close and commits nothing.
+    Drive.tapNative(game, host, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "slot-transparent")
+    view = Drive.waitSettled(game, host)
+    Assert.equal(view.stage, "selectSlot", "a transparent Cancel tap keeps the slot stage")
+    Assert.isFalse(view.exiting == true, "a transparent Cancel tap never exits")
+    Assert.isTrue(host:isActive(), "the editor stays open after a rejected Cancel tap")
+    Drive.tapNative(game, host, OPAQUE_POINT.x, OPAQUE_POINT.y, "slot-opaque")
+    Drive.waitView(game, host, "the exit fade", function(candidate)
+      return candidate.exiting == true
+    end)
+    finishWorkerScript(game)
+    Assert.isFalse(
+      game.runtime.eventState:isFlagSet(MODIFIED_FLAG),
+      "a no-edit pixel exit leaves the modified flag cleared"
+    )
+    game.runtime:unbindSafariAreaCustomizerPreparation(game.runtime, binding)
+    Assert.equal(releases(), 1, "the per-open preparation lease releases exactly once")
+  end)
+end
+
+-- The locked editor carries the same guard: a transparent Cancel
+-- tap holds the slot stage (and switches modality), an opaque tap
+-- exits, and button Cancel keeps its own unguarded exit.
+function T.tests.cancel_taps_admit_only_opaque_pixels_when_locked()
+  withGame({ decorated = true, unlockLevel = 0, touch = true }, function(game)
+    Drive.requireScriptModules()
+    local binding, releases = Drive.bindHeadlessCustomizer(game.runtime, syntheticCancelMask())
+    local host = openEditor(game)
+    Assert.isFalse(Drive.viewOf(host).objectsUnlocked, "the locked editor hides its counts")
+    Drive.tapNative(game, host, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "locked-transparent")
+    local view = Drive.waitSettled(game, host)
+    Assert.isFalse(view.exiting == true, "a transparent Cancel tap never exits the locked editor")
+    Assert.equal(view.inputMode, "touch", "the rejected tap still switches to touch modality")
+    Drive.tapNative(game, host, OPAQUE_POINT.x, OPAQUE_POINT.y, "locked-opaque")
+    Drive.waitView(game, host, "the exit fade", function(candidate)
+      return candidate.exiting == true
+    end)
+    finishWorkerScript(game)
+    game.runtime:unbindSafariAreaCustomizerPreparation(game.runtime, binding)
+    Assert.equal(releases(), 1, "the per-open preparation lease releases exactly once")
   end)
 end
 

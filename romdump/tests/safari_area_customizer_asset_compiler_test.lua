@@ -110,10 +110,7 @@ end
 -- application selects between, never one surface drawn twice.
 function T.unlock_variant_screens_are_distinct_members(romFs, _)
   local archive = assert(romFs:openNarc("NARC_a_1_6_6"))
-  Assert.isFalse(
-    memberBytes(archive, 2) == memberBytes(archive, 3),
-    "the unlocked and locked sub-screen maps differ"
-  )
+  Assert.isFalse(memberBytes(archive, 2) == memberBytes(archive, 3), "the unlocked and locked sub-screen maps differ")
 end
 
 -- The compiled manifest closes over the whole application: twelve
@@ -163,14 +160,170 @@ function T.compiled_manifest_carries_the_full_customizer_closure(romFs, versionI
     Assert.notNil(manifest.messages[messageId], "message " .. messageId .. " publishes its tokens")
   end
   for areaType = 0, 11 do
-    Assert.notNil(
-      manifest.messages[16 + areaType],
-      "the name of area type " .. areaType .. " publishes its tokens"
-    )
+    Assert.notNil(manifest.messages[16 + areaType], "the name of area type " .. areaType .. " publishes its tokens")
   end
 
   local paths = Cache.referencedPaths(manifest)
   Assert.isTrue(#paths >= 14, "the closure references screens and pictures beyond the area set")
+end
+
+-- The Cancel hit mask is part of the published bundle contract:
+-- the compiled manifest carries exactly 24 dense binary rows of
+-- length 64, the writer refuses every malformed shape (missing,
+-- short, holed, extra-keyed, non-binary) before staging, and in a
+-- published cache the reader rejects the same shapes plus a stale
+-- previous-generation schema instead of falling back to the rect.
+function T.cancel_hit_mask_is_required_before_any_bundle_publishes(romFs, versionId)
+  local Cache = require("libs.assets.src.SafariAreaCustomizerCache")
+  local CacheFs = require("libs.storage.src.CacheFs")
+  local FakeCache = require("tests.support.FakeCache")
+  local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
+  local Writer = require("romdump.src.digest.ui.SafariAreaCustomizerCacheWriter")
+  local Compiler = require("romdump.src.digest.ui.SafariAreaCustomizerCompiler")
+
+  local bundle, err = Compiler.compile(romFs, versionId)
+  Assert.notNil(bundle, versionId .. " compiles the customizer closure: " .. tostring(err))
+  local validMask = assert(bundle.manifest).exitHitMask
+  Assert.notNil(validMask, "the compiled manifest publishes the Cancel hit mask")
+  Assert.equal(#validMask, 24, "the Cancel hit mask carries 24 rows")
+  for row = 1, 24 do
+    Assert.equal(#validMask[row], 64, "mask row " .. row .. " spans the rect width")
+    Assert.isTrue(validMask[row]:match("^[01]+$") ~= nil, "mask row " .. row .. " is dense binary")
+  end
+
+  local function maskWith(mutate)
+    local mask = {}
+    for row = 1, 24 do
+      mask[row] = validMask[row]
+    end
+    mutate(mask)
+    return mask
+  end
+  local malformed = {
+    { name = "missing", mask = nil },
+    {
+      name = "too few rows",
+      mask = maskWith(function(mask)
+        mask[24] = nil
+      end),
+    },
+    {
+      name = "too many rows",
+      mask = maskWith(function(mask)
+        mask[25] = validMask[24]
+      end),
+    },
+    {
+      name = "short row",
+      mask = maskWith(function(mask)
+        mask[3] = validMask[3]:sub(1, 63)
+      end),
+    },
+    {
+      name = "long row",
+      mask = maskWith(function(mask)
+        mask[3] = validMask[3] .. "0"
+      end),
+    },
+    {
+      name = "bad character",
+      mask = maskWith(function(mask)
+        mask[3] = "2" .. validMask[3]:sub(2)
+      end),
+    },
+    {
+      name = "hole",
+      mask = maskWith(function(mask)
+        mask[2] = nil
+      end),
+    },
+    {
+      name = "extra key",
+      mask = maskWith(function(mask)
+        mask.extra = validMask[1]
+      end),
+    },
+    {
+      name = "non-string row",
+      mask = maskWith(function(mask)
+        mask[4] = 5
+      end),
+    },
+  }
+  -- A hole cannot be expressed by clearing one entry above without
+  -- also shrinking the dense count; [2]=nil with [3] present is the
+  -- hole. The writer and reader must both refuse every shape.
+  local function bundleWithMask(mask)
+    local manifest = {}
+    for key, value in pairs(bundle.manifest) do
+      manifest[key] = value
+    end
+    manifest.exitHitMask = mask
+    return { manifest = manifest, assets = bundle.assets, provenance = bundle.provenance, marker = bundle.marker }
+  end
+  local function newArtifact()
+    return PreparedArtifact.new({
+      cacheFs = CacheFs.forVersion(versionId, FakeCache.new()),
+      generationId = "cancel-mask-generation",
+      epoch = 1,
+      kind = "safari-area-customizer",
+      key = "global",
+      jobKey = "safari-area-customizer:global",
+      stageName = "cancel-mask-test",
+    })
+  end
+  for _, case in ipairs(malformed) do
+    local artifact = newArtifact()
+    local ok, stageErr = pcall(Writer.stage, artifact, bundleWithMask(case.mask))
+    if not ok then
+      artifact:abort()
+    end
+    Assert.isFalse(ok, "the writer refuses a " .. case.name .. " Cancel hit mask: " .. tostring(stageErr))
+  end
+
+  -- A published cache carrying a malformed mask (or the previous
+  -- generation schema) never reads ready and never loads, even
+  -- behind a correct marker.
+  local function publishedCache(manifest)
+    local cacheFs = CacheFs.forVersion(versionId, FakeCache.new())
+    for _, path in ipairs(Cache.referencedPaths(bundle.manifest)) do
+      cacheFs:write(path, bundle.assets[path])
+    end
+    cacheFs:writeLua(Cache.manifestPath(), manifest)
+    cacheFs:writeLua(Cache.provenancePath(), bundle.provenance)
+    cacheFs:write(Cache.markerPath(), bundle.marker)
+    return cacheFs
+  end
+  local goodManifest = bundleWithMask(validMask).manifest
+  Assert.isTrue(
+    Cache.isReady(publishedCache(goodManifest), bundle.marker),
+    "a current bundle with a well-formed mask reads ready"
+  )
+  Assert.equal(
+    Cache.loadManifest(publishedCache(goodManifest)).exitHitMask[1],
+    validMask[1],
+    "the loaded manifest carries the published mask"
+  )
+  for _, case in ipairs(malformed) do
+    local manifest = bundleWithMask(case.mask).manifest
+    local cacheFs = publishedCache(manifest)
+    Assert.isFalse(Cache.isReady(cacheFs, bundle.marker), "a cache with a " .. case.name .. " mask never reads ready")
+    Assert.throws(function()
+      Cache.loadManifest(cacheFs)
+    end, "loading a " .. case.name .. " mask fails instead of falling back to the rect")
+  end
+  local staleManifest = {}
+  for key, value in pairs(goodManifest) do
+    staleManifest[key] = value
+  end
+  staleManifest.schema = "g4-safari-area-customizer-v1"
+  Assert.isFalse(
+    Cache.isReady(publishedCache(staleManifest), bundle.marker),
+    "a previous-generation manifest never reads ready"
+  )
+  Assert.throws(function()
+    Cache.loadManifest(publishedCache(staleManifest))
+  end, "loading a previous-generation manifest fails")
 end
 
 local suite = RomSuite.fromFacts(T)

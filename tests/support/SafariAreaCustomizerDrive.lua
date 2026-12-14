@@ -47,13 +47,12 @@ end
 -- and flag publication stay production. Returns the binding identity
 -- and a release counter proving every per-open lease releases once.
 ---@param runtime table
+---@param exitHitMask string[]? dense Cancel admission rows for the committed bundle; defaults to fully opaque
 ---@return unknown bindingId, fun(): integer releases
-function Drive.bindHeadlessCustomizer(runtime)
+function Drive.bindHeadlessCustomizer(runtime, exitHitMask)
   local releases = 0
-  local bind = assert(
-    runtime.bindSafariAreaCustomizerPreparation,
-    "the field runtime binds the area customizer preparation lease"
-  )
+  local bind =
+    assert(runtime.bindSafariAreaCustomizerPreparation, "the field runtime binds the area customizer preparation lease")
   local binding = bind(runtime, function()
     return {
       prepare = function()
@@ -63,9 +62,20 @@ function Drive.bindHeadlessCustomizer(runtime)
         end
         -- menuWidthTiles mirrors the measured-width field the
         -- production bundle commits with (the slot-menu plan admits
-        -- only against it); the trap never draws and the journeys
-        -- drive buttons, so no hit rect is ever tested against it.
-        return { kind = "ready", assets = { renderer = port, menuWidthTiles = 10 } }
+        -- only against it); the trap never draws. The mask mirrors
+        -- the committed manifest field the screen guards Cancel
+        -- with, so pointer journeys can pin opaque pixels exactly.
+        local mask = exitHitMask
+        if mask == nil then
+          mask = {}
+          for row = 1, 24 do
+            mask[row] = string.rep("1", 64)
+          end
+        end
+        return {
+          kind = "ready",
+          assets = { renderer = port, menuWidthTiles = 10, manifest = { exitHitMask = mask } },
+        }
       end,
       release = function()
         releases = releases + 1
@@ -84,10 +94,8 @@ end
 ---@return unknown bindingId, fun(): integer releases
 function Drive.bindFailingCustomizer(runtime, cause)
   local releases = 0
-  local bind = assert(
-    runtime.bindSafariAreaCustomizerPreparation,
-    "the field runtime binds the area customizer preparation lease"
-  )
+  local bind =
+    assert(runtime.bindSafariAreaCustomizerPreparation, "the field runtime binds the area customizer preparation lease")
   local binding = bind(runtime, function()
     return {
       prepare = function()
@@ -466,6 +474,60 @@ function Drive.moveArea(game, host, fromSlot, toSlot)
   return Drive.waitView(game, host, "the completed swap", function(candidate)
     return candidate.stage == "selectSlot" and candidate.animating == false
   end)
+end
+
+-- The host point a native MAIN-pane logical point inverts to
+-- through the live published plan: pointer journeys aim at native
+-- pixels, never at raw window coordinates.
+---@param game table
+---@param host table
+---@param x integer logical MAIN x
+---@param y integer logical MAIN y
+---@return integer hostX, integer hostY
+function Drive.hostPointForNative(game, host, x, y)
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  local status = host:status()
+  local plan = assert(status and status.presentation, "the open customizer publishes its presentation plan")
+  for _, pane in ipairs(assert(plan.panes, "the customizer plan carries its panes")) do
+    if pane.interactive then
+      return LayoutGeometry.logicalToHost(assert(pane.placement, "the interactive pane carries its placement"), x, y)
+    end
+  end
+  error("the customizer plan carries an interactive MAIN pane", 0)
+end
+
+-- One production pointer edge at a native MAIN point, delivered
+-- through the runtime input owner exactly like a host touch.
+---@param game table
+---@param host table
+---@param phase string "down", "move", or "up"
+---@param x integer logical MAIN x
+---@param y integer logical MAIN y
+---@param pointerId string
+function Drive.pointerAtNative(game, host, phase, x, y, pointerId)
+  local hostX, hostY = Drive.hostPointForNative(game, host, x, y)
+  local input = assert(game.runtime.input, "the field runtime exposes its input owner")
+  if phase == "down" then
+    input:pointerDown(pointerId, hostX, hostY)
+  elseif phase == "move" then
+    input:pointerMove(pointerId, hostX, hostY)
+  elseif phase == "up" then
+    input:pointerUp(pointerId, hostX, hostY)
+  else
+    error("pointer journeys name down, move, or up", 0)
+  end
+  game:step()
+end
+
+-- A full tap (down then up, one tick each) at a native MAIN point.
+---@param game table
+---@param host table
+---@param x integer logical MAIN x
+---@param y integer logical MAIN y
+---@param pointerId string
+function Drive.tapNative(game, host, x, y, pointerId)
+  Drive.pointerAtNative(game, host, "down", x, y, pointerId)
+  Drive.pointerAtNative(game, host, "up", x, y, pointerId)
 end
 
 -- Leaves the editor the native way: Back from the slot stage closes

@@ -375,11 +375,7 @@ function T.tests.a_declined_confirmation_preserves_the_record_and_the_modified_f
   local view = replaceArea(controller, 0, 8, "no")
   Assert.equal(view.stage, "selectArea", "declining returns to the area stage")
   Assert.isFalse(view.modified, "a declined replacement never marks modified")
-  Assert.deepEqual(
-    controller:view().areas[1],
-    set.areas[1],
-    "declining keeps the decorated record intact"
-  )
+  Assert.deepEqual(controller:view().areas[1], set.areas[1], "declining keeps the decorated record intact")
 end
 
 function T.tests.a_locked_editor_replaces_immediately_without_confirmation()
@@ -412,11 +408,7 @@ function T.tests.choosing_the_current_type_changes_nothing_and_an_occupied_type_
     "the chosen slot initializes fresh beside the sibling's same type"
   )
   Assert.deepEqual(controller:view().areas[1].objects, {}, "the replaced slot starts with cleared objects")
-  Assert.deepEqual(
-    controller:view().areas[2],
-    set.areas[2],
-    "the sibling slot of the same type keeps its whole record"
-  )
+  Assert.deepEqual(controller:view().areas[2], set.areas[2], "the sibling slot of the same type keeps its whole record")
 end
 
 function T.tests.moving_swaps_full_records_and_cancelled_moves_change_nothing()
@@ -425,11 +417,7 @@ function T.tests.moving_swaps_full_records_and_cancelled_moves_change_nothing()
   local view = moveArea(controller, 0, 2)
   Assert.isTrue(view.modified, "a completed swap marks the editor modified")
   Assert.deepEqual(draftTypes(controller), { 1, 7, 0, 5, 3, 6 }, "the swap exchanges the two slot types")
-  Assert.deepEqual(
-    controller:view().areas[3].objects,
-    set.areas[1].objects,
-    "decorations travel with the moved record"
-  )
+  Assert.deepEqual(controller:view().areas[3].objects, set.areas[1].objects, "decorations travel with the moved record")
   Assert.deepEqual(controller:view().areas[1].objects, {}, "the destination record moved out whole")
   Assert.deepEqual(controller:view().ages, set.ages, "ages stay keyed by type across a swap")
 
@@ -705,11 +693,7 @@ function T.tests.counts_follow_the_record_after_swap_and_replacement()
   local controller = openController(decoratedSet(), true)
   moveArea(controller, 0, 3)
   focusSlot(controller, 3)
-  Assert.deepEqual(
-    controller:view().counts,
-    { 2, 0, 0, 0, 1 },
-    "counts follow the decorated record to its new slot"
-  )
+  Assert.deepEqual(controller:view().counts, { 2, 0, 0, 0, 1 }, "counts follow the decorated record to its new slot")
   replaceArea(controller, 3, 4, "yes")
   Assert.deepEqual(controller:view().counts, { 0, 0, 0, 0, 0 }, "a replaced slot counts zero decorations")
 end
@@ -771,30 +755,18 @@ function T.tests.sound_sequences_follow_the_native_decision_points()
   navigate(swap, "right")
   local swapMark = #swapSounds
   confirm(swap)
-  Assert.deepEqual(
-    soundsSince(swapSounds, swapMark),
-    { "SEQ_SE_DP_SYU02" },
-    "a valid swap plays the swap sound alone"
-  )
+  Assert.deepEqual(soundsSince(swapSounds, swapMark), { "SEQ_SE_DP_SYU02" }, "a valid swap plays the swap sound alone")
 
   local leaving, leavingSounds = openSoundController(decoratedSet(), true)
   cancel(leaving)
-  Assert.deepEqual(
-    soundsSince(leavingSounds, 0),
-    { "SEQ_SE_DP_SELECT" },
-    "leaving from the slot stage plays SELECT"
-  )
+  Assert.deepEqual(soundsSince(leavingSounds, 0), { "SEQ_SE_DP_SELECT" }, "leaving from the slot stage plays SELECT")
 
   local menu, menuSounds = openSoundController(decoratedSet(), true)
   openSlotMenu(menu, 0)
   local menuMark = #menuSounds
   send(menu, { type = "navigate", direction = "down" })
   settle(menu)
-  Assert.deepEqual(
-    soundsSince(menuSounds, menuMark),
-    { "SEQ_SE_DP_SELECT" },
-    "slot-menu cursor movement plays SELECT"
-  )
+  Assert.deepEqual(soundsSince(menuSounds, menuMark), { "SEQ_SE_DP_SELECT" }, "slot-menu cursor movement plays SELECT")
 end
 
 -- The entry modality seeds from the runtime-shared field menu input
@@ -823,6 +795,340 @@ function T.tests.host_seeds_and_publishes_the_shared_runtime_input_mode()
   Assert.equal(host:openRequest().inputMode, "touch", "the editor opens in the shared field modality")
   host:publishResult({ set = { areas = {}, ages = {} }, modified = false, inputMode = "buttons" })
   Assert.equal(runtime.menuInputMode, "buttons", "the editor publishes its modality back to the shared state")
+end
+
+-- Cancel pixel admission over the production screen: the screen
+-- steps the real controller through its published plan, so a touch
+-- down inside the Cancel rect acts only on a source-opaque pixel of
+-- the committed mask, while the modality note still lands first.
+-- The synthetic mask carries opaque pixels at the rect corners and
+-- center only; every other rect pixel is transparent.
+local function syntheticCancelMask()
+  local rows = {}
+  for row = 1, 24 do
+    local bits = {}
+    for column = 1, 64 do
+      bits[column] = "0"
+    end
+    rows[row] = bits
+  end
+  rows[1][1] = "1"
+  rows[13][33] = "1"
+  rows[24][64] = "1"
+  local mask = {}
+  for row = 1, 24 do
+    mask[row] = table.concat(rows[row])
+  end
+  return mask
+end
+
+local OPAQUE_POINT = { x = 224, y = 180 }
+local TRANSPARENT_POINT = { x = 200, y = 175 }
+
+local function dualMeasurement()
+  local ScreenTopology = require("libs.ui.src.ScreenTopology")
+  return {
+    width = 512,
+    height = 384,
+    pixelRatio = 1,
+    signature = "cancel-pixel-dual",
+    topology = ScreenTopology.dualDisplay(
+      { id = "world", rect = { x = 0, y = 0, width = 256, height = 192 }, touch = false, role = "world" },
+      { id = "aux", rect = { x = 0, y = 192, width = 256, height = 192 }, touch = true, role = "auxiliary" }
+    ),
+  }
+end
+
+local function wideMeasurement()
+  local ScreenTopology = require("libs.ui.src.ScreenTopology")
+  return {
+    width = 1000,
+    height = 600,
+    pixelRatio = 1,
+    signature = "cancel-pixel-wide",
+    topology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 1000, height = 600 },
+      touch = true,
+      role = "world",
+    }),
+  }
+end
+
+local function openPixelScreen(measurement)
+  local ScreenState = require("game.hgss.src.safari.SafariAreaCustomizerScreenState")
+  local releases = 0
+  local recorded = {}
+  local Controller = controllerModule()
+  local controller = Controller.new({
+    set = decoratedSet(),
+    objectsUnlocked = true,
+    objectData = OBJECT_DATA,
+    promptShape = PROMPT_SHAPE,
+    inputMode = "buttons",
+    effect = function(sequence)
+      recorded[#recorded + 1] = sequence
+    end,
+  })
+  local assets = {
+    renderer = {
+      drawPair = function()
+        error("the pixel-guard screen never draws through its renderer port", 0)
+      end,
+    },
+    manifest = { exitHitMask = syntheticCancelMask() },
+    menuWidthTiles = 10,
+  }
+  local lease = {
+    prepare = function()
+      return { kind = "ready", assets = assets }
+    end,
+    release = function()
+      releases = releases + 1
+    end,
+  }
+  local screen = ScreenState.new({
+    controller = controller,
+    lease = lease,
+    measureDisplay = function()
+      return measurement
+    end,
+  })
+  return screen, recorded, function()
+    return releases
+  end
+end
+
+local function screenView(screen)
+  local status = screen:status()
+  Assert.notNil(status.view, "the pixel-guard screen publishes its view")
+  return status.view
+end
+
+local function pumpScreen(screen, predicate, label)
+  for _ = 1, 240 do
+    if predicate(screen:status()) then
+      return screenView(screen)
+    end
+    screen:updateFixed({})
+  end
+  error("the cancel pixel screen never reaches " .. label, 0)
+end
+
+local function readyScreen(screen)
+  pumpScreen(screen, function(status)
+    return status.preparing == false
+  end, "ready")
+end
+
+local function settleScreen(screen)
+  return pumpScreen(screen, function(status)
+    local view = status.view
+    local fadingIn = status.brightness ~= nil and view.exiting ~= true
+    return view.animating == false
+      and not (view.prompt ~= nil and view.prompt.pending == true)
+      and view.menuLatchedIndex == nil
+      and not fadingIn
+  end, "settled")
+end
+
+local function sendScreenButton(screen, event)
+  screen:updateFixed({ event })
+  return settleScreen(screen)
+end
+
+local function tapHost(screen, hostX, hostY, pointerId)
+  screen:updateFixed({ { type = "pointer_down", pointerId = pointerId, x = hostX, y = hostY } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = pointerId, x = hostX, y = hostY } })
+  return settleScreen(screen)
+end
+
+-- The dual-display rig: logical MAIN (x,y) lands 192 host rows down.
+local function tapMain(screen, x, y, pointerId)
+  return tapHost(screen, x, y + 192, pointerId)
+end
+
+local function draftTypesOf(screen)
+  local types = {}
+  for index, area in ipairs(screenView(screen).areas) do
+    types[index] = area.areaType
+  end
+  return types
+end
+
+local function screenToSelectArea(screen)
+  sendScreenButton(screen, { type = "confirm" })
+  Assert.equal(screenView(screen).stage, "slotMenu", "confirming a slot opens its menu")
+  sendScreenButton(screen, { type = "confirm" })
+  local view = settleScreen(screen)
+  Assert.equal(view.stage, "selectArea", "the replace row opens the area stage")
+  return view
+end
+
+local function screenToMoveArea(screen)
+  sendScreenButton(screen, { type = "confirm" })
+  sendScreenButton(screen, { type = "navigate", direction = "down" })
+  sendScreenButton(screen, { type = "confirm" })
+  local view = settleScreen(screen)
+  Assert.equal(view.stage, "moveArea", "the move row opens move mode")
+  return view
+end
+
+-- A transparent first touch still switches the shared modality to
+-- touch but activates nothing (no exit, no sound); an opaque first
+-- touch switches and exits in the same tick.
+function T.tests.a_transparent_cancel_tap_switches_modality_without_acting()
+  local screen, sounds = openPixelScreen(dualMeasurement())
+  readyScreen(screen)
+  settleScreen(screen)
+  Assert.equal(screenView(screen).inputMode, "buttons", "the editor opens in button modality")
+  local mark = #sounds
+  local view = tapMain(screen, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "transparent-first")
+  Assert.equal(view.stage, "selectSlot", "a transparent Cancel pixel keeps the slot stage")
+  Assert.isFalse(view.exiting == true, "a transparent Cancel pixel never exits")
+  Assert.equal(view.inputMode, "touch", "the rejected touch still switches to touch modality")
+  Assert.deepEqual(soundsSince(sounds, mark), {}, "a transparent Cancel pixel plays no activation sound")
+  view = tapMain(screen, OPAQUE_POINT.x, OPAQUE_POINT.y, "opaque-second")
+  Assert.isTrue(view.exiting == true, "an opaque Cancel pixel exits from the slot stage")
+  Assert.equal(view.inputMode, "touch", "the activating touch keeps touch modality")
+  Assert.deepEqual(
+    soundsSince(sounds, mark),
+    { "SEQ_SE_DP_SELECT" },
+    "only the opaque Cancel pixel plays the exit sound"
+  )
+  screen:dispose()
+end
+
+-- The same guard governs every stage carrying Cancel: in the area
+-- and move stages a transparent pixel changes nothing, an opaque
+-- pixel (corners included) backs out to the slots exactly once.
+function T.tests.the_cancel_pixel_guard_governs_area_and_move_stages()
+  local screen, sounds = openPixelScreen(dualMeasurement())
+  readyScreen(screen)
+  settleScreen(screen)
+  screenToSelectArea(screen)
+  local mark = #sounds
+  local view = tapMain(screen, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "area-transparent")
+  Assert.equal(view.stage, "selectArea", "a transparent Cancel pixel keeps the area stage")
+  Assert.deepEqual(soundsSince(sounds, mark), {}, "a transparent area-stage Cancel pixel is silent")
+  view = tapMain(screen, 192, 168, "area-corner")
+  Assert.equal(view.stage, "selectSlot", "the opaque rect corner backs out of the area stage")
+  Assert.isFalse(view.exiting == true, "backing out of the area stage never exits")
+
+  screenToMoveArea(screen)
+  mark = #sounds
+  view = tapMain(screen, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "move-transparent")
+  Assert.equal(view.stage, "moveArea", "a transparent Cancel pixel keeps move mode")
+  Assert.deepEqual(soundsSince(sounds, mark), {}, "a transparent move-stage Cancel pixel is silent")
+  view = tapMain(screen, 255, 191, "move-corner")
+  Assert.equal(view.stage, "selectSlot", "the opaque far corner aborts move mode to the slots")
+  Assert.isFalse(view.exiting == true, "aborting a move never exits")
+  Assert.deepEqual(draftTypesOf(screen), { 0, 7, 1, 5, 3, 6 }, "an aborted move changes no records")
+  screen:dispose()
+end
+
+-- A rejected down captures nothing: dragging into an opaque pixel
+-- and releasing there activates nothing, a pointer cancel cleans
+-- up the same way, and only a fresh opaque down exits.
+function T.tests.a_rejected_cancel_down_never_activates_on_drag_release_or_cancel()
+  local screen = openPixelScreen(dualMeasurement())
+  readyScreen(screen)
+  settleScreen(screen)
+  screen:updateFixed({
+    { type = "pointer_down", pointerId = "drag", x = TRANSPARENT_POINT.x, y = TRANSPARENT_POINT.y + 192 },
+  })
+  screen:updateFixed({
+    { type = "pointer_move", pointerId = "drag", x = OPAQUE_POINT.x, y = OPAQUE_POINT.y + 192 },
+  })
+  screen:updateFixed({
+    { type = "pointer_up", pointerId = "drag", x = OPAQUE_POINT.x, y = OPAQUE_POINT.y + 192 },
+  })
+  local view = settleScreen(screen)
+  Assert.isFalse(view.exiting == true, "dragging a rejected down into an opaque pixel never exits")
+  screen:updateFixed({
+    { type = "pointer_down", pointerId = "cancelled", x = TRANSPARENT_POINT.x, y = TRANSPARENT_POINT.y + 192 },
+  })
+  screen:updateFixed({
+    { type = "pointer_cancel", pointerId = "cancelled", x = OPAQUE_POINT.x, y = OPAQUE_POINT.y + 192 },
+  })
+  screen:updateFixed({
+    { type = "pointer_up", pointerId = "cancelled", x = OPAQUE_POINT.x, y = OPAQUE_POINT.y + 192 },
+  })
+  view = settleScreen(screen)
+  Assert.isFalse(view.exiting == true, "a cancelled rejected down never exits on release")
+  view = tapMain(screen, OPAQUE_POINT.x, OPAQUE_POINT.y, "fresh-opaque")
+  Assert.isTrue(view.exiting == true, "a fresh opaque down still exits after rejected gestures")
+  screen:dispose()
+end
+
+-- During the entry fade the native handlers never evaluate input:
+-- a gated opaque tap neither exits nor switches modality, and the
+-- same tap acts once the editor is idle.
+function T.tests.a_gated_cancel_tap_neither_acts_nor_switches_modality()
+  local screen = openPixelScreen(dualMeasurement())
+  readyScreen(screen)
+  tapMain(screen, OPAQUE_POINT.x, OPAQUE_POINT.y, "gated-opaque")
+  local view = screenView(screen)
+  Assert.isFalse(view.exiting == true, "a tap during the entry fade never exits")
+  Assert.equal(view.inputMode, "buttons", "a gated tap never switches modality")
+  settleScreen(screen)
+  view = tapMain(screen, OPAQUE_POINT.x, OPAQUE_POINT.y, "idle-opaque")
+  Assert.isTrue(view.exiting == true, "the same opaque tap exits once the editor is idle")
+  Assert.equal(view.inputMode, "touch", "the idle activating tap switches modality")
+  screen:dispose()
+end
+
+-- Button Cancel bypasses the pixel guard entirely, and unrelated
+-- controls (slots, the yes/no prompt) stay purely rectangular.
+function T.tests.button_cancel_bypasses_the_pixel_guard_and_other_controls_stay_rectangular()
+  local viewScreen = openPixelScreen(dualMeasurement())
+  readyScreen(viewScreen)
+  settleScreen(viewScreen)
+  local view = tapMain(viewScreen, 56, 56, "slot-cell")
+  Assert.equal(view.stage, "slotMenu", "a slot tap stays rectangular and opens its menu")
+  sendScreenButton(viewScreen, { type = "cancel" })
+  Assert.equal(screenView(viewScreen).stage, "selectSlot", "button cancel leaves the slot menu")
+  screenToSelectArea(viewScreen)
+  sendScreenButton(viewScreen, { type = "navigate", direction = "right" })
+  sendScreenButton(viewScreen, { type = "confirm" })
+  Assert.equal(screenView(viewScreen).stage, "confirmArea", "choosing another type opens the prompt")
+  view = tapMain(viewScreen, 232, 144, "prompt-yes")
+  Assert.equal(view.stage, "selectSlot", "the prompt yes tap stays rectangular and applies")
+  Assert.equal(view.areas[1].areaType, 1, "the accepted prompt answer replaces the slot record")
+  viewScreen:dispose()
+
+  local buttonScreen = openPixelScreen(dualMeasurement())
+  readyScreen(buttonScreen)
+  settleScreen(buttonScreen)
+  local buttonView = sendScreenButton(buttonScreen, { type = "cancel" })
+  Assert.isTrue(buttonView.exiting == true, "button cancel exits regardless of the pixel mask")
+  buttonScreen:dispose()
+end
+
+-- On a fractional wide layout the host point inverts through the
+-- published placement to the same native pixels: transparent stays
+-- rejected and opaque still exits.
+function T.tests.the_cancel_pixel_guard_uses_native_pixels_on_a_fractional_layout()
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  local function tapNative(screen, x, y, pointerId)
+    local plan = assert(screen:status().presentation, "the wide screen publishes its plan")
+    for _, pane in ipairs(plan.panes) do
+      if pane.interactive then
+        local hostX, hostY = LayoutGeometry.logicalToHost(pane.placement, x, y)
+        return tapHost(screen, hostX, hostY, pointerId)
+      end
+    end
+    error("the wide plan carries an interactive pane", 0)
+  end
+  local screen = openPixelScreen(wideMeasurement())
+  readyScreen(screen)
+  settleScreen(screen)
+  local view = tapNative(screen, TRANSPARENT_POINT.x, TRANSPARENT_POINT.y, "wide-transparent")
+  Assert.isFalse(view.exiting == true, "a transparent pixel on the wide layout never exits")
+  Assert.equal(view.inputMode, "touch", "the rejected wide-layout touch still switches modality")
+  view = tapNative(screen, OPAQUE_POINT.x, OPAQUE_POINT.y, "wide-opaque")
+  Assert.isTrue(view.exiting == true, "an opaque pixel on the wide layout exits")
+  screen:dispose()
 end
 
 return T

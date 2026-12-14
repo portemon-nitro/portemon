@@ -40,6 +40,36 @@ local SafariAreaCustomizerInterface = require("game.hgss.src.safari.SafariAreaCu
 local SafariAreaCustomizerScreenState = {}
 SafariAreaCustomizerScreenState.__index = SafariAreaCustomizerScreenState
 
+-- A fresh touch down inside the Cancel rect admits only on a
+-- source-opaque pixel of the committed bundle's exit hit mask.
+-- The guard runs after the modality note, so a rejected touch
+-- still switches to touch modality without activating; every
+-- other target and every other pointer edge keeps its path.
+---@param self SafariAreaCustomizerScreenState
+---@param stage string the published plan stage for this tick
+---@param x number native MAIN-pane logical x
+---@param y number native MAIN-pane logical y
+---@return boolean true when the down may reach the interaction
+local function cancelPixelAdmits(self, stage, x, y)
+  if stage ~= "selectSlot" and stage ~= "selectArea" and stage ~= "moveArea" then
+    return true
+  end
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return true
+  end
+  local rect = SafariAreaCustomizerInterface.EXIT_RECT
+  if x < rect.x or x >= rect.x + rect.width or y < rect.y or y >= rect.y + rect.height then
+    return true
+  end
+  local assets = assert(self._assets, "the committed bundle carries its Cancel hit mask")
+  local manifest = assert(assets.manifest, "the committed bundle carries its Cancel hit mask") --[[@as table<string, unknown>]]
+  local mask = assert(manifest.exitHitMask, "the committed bundle carries its Cancel hit mask") --[[@as string[] ]]
+  local maskRow = math.floor(y) - rect.y + 1
+  local maskColumn = math.floor(x) - rect.x + 1
+  local row = assert(mask[maskRow], "the Cancel hit mask covers the exit rect")
+  return row:sub(maskColumn, maskColumn) == "1"
+end
+
 -- Shoulder and menu buttons ride the scheduler batch under this
 -- profile; direction/confirm/cancel edges always ride the default
 -- lane and the controller's own animation gate owns repetition.
@@ -322,7 +352,8 @@ function SafariAreaCustomizerScreenState:_stepEditor(events)
         or event.phase == "move" and "move"
         or event.phase == "up" and "up"
         or "cancel"
-      if not (acted and pointerType == "down") then
+      local admitDown = pointerType ~= "down" or cancelPixelAdmits(self, stage, event.x, event.y)
+      if admitDown and not (acted and pointerType == "down") then
         local before = #pending
         self._interaction:pointer({
           type = pointerType,
