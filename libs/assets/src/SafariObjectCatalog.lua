@@ -17,18 +17,18 @@ SafariObjectCatalog.OBJECT_GROUPS = {
 }
 
 -- The group order each trainer digit (trainerId % 10) walks: digits
--- 0-3 open on group 0, 4-6 on group 1, 7-8 on group 2, and 9 on
--- group 3, each walking the ring.
+-- 0-2 open on group 0, 3-5 on group 1, 6-7 on group 2, and 8-9 on
+-- group 3, each walking the ring (gSafariDecorationTrainerGroups).
 SafariObjectCatalog.TRAINER_OBJECT_GROUPS = {
   [0] = { 0, 1, 2, 3 },
   [1] = { 0, 1, 2, 3 },
   [2] = { 0, 1, 2, 3 },
-  [3] = { 0, 1, 2, 3 },
+  [3] = { 1, 2, 3, 0 },
   [4] = { 1, 2, 3, 0 },
   [5] = { 1, 2, 3, 0 },
-  [6] = { 1, 2, 3, 0 },
+  [6] = { 2, 3, 0, 1 },
   [7] = { 2, 3, 0, 1 },
-  [8] = { 2, 3, 0, 1 },
+  [8] = { 3, 0, 1, 2 },
   [9] = { 3, 0, 1, 2 },
 }
 

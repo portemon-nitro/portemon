@@ -426,10 +426,13 @@ function T.tests.gear_draft_stages_named_preset_scenarios_with_their_own_checks(
   Assert.isFalse(okUnknown, "an unknown scenario name never stages")
 
   local specialty = Draft.new({ record = session:captureCandidate(), refs = refs })
-  local okSpecialty = pcall(function()
-    specialty:changePreset("safari-call-standby")
-  end)
-  Assert.isFalse(okSpecialty, "a scenario without staged operations is never stageable")
+  specialty:changePreset("safari-call-standby")
+  local specialtyUpdated, specialtyError = specialty:apply()
+  Assert.isNil(specialtyError, "the staged safari standby scenario applies without error")
+  Assert.isTrue(
+    specialtyUpdated.pokegear.phone.triggers["gear.trigger.7"] == true,
+    "the staged safari standby raises the first Baoba trigger"
+  )
 end
 
 function T.tests.gear_scenarios_preview_and_apply_bounded_changes_for_every_name()

@@ -379,10 +379,15 @@ end
 local function settle(rig)
   for _ = 1, 240 do
     local view = viewOf(rig)
+    -- The entry fade runs six input-free steps before the slot stage
+    -- accepts input, so settling pumps through it (an exit fade is
+    -- not entry: exiting views settle immediately as before).
+    local fadingIn = rig.screen:status().brightness ~= nil and view.exiting ~= true
     if
       view.animating == false
       and not (view.prompt ~= nil and view.prompt.pending == true)
       and view.menuLatchedIndex == nil
+      and not fadingIn
     then
       return view
     end
@@ -863,10 +868,14 @@ function T.input_edges_and_fades_follow_the_native_timing(scope, context)
     local rig = openScreen(scope, versionId, "dual", true)
     waitReady(rig)
     local faded = {}
-    for _ = 1, 8 do
-      rig.screen:updateFixed({})
+    for tick = 1, 8 do
+      -- Input during the entry fade is never evaluated: a cancel on
+      -- the second fade step leaves the editor untouched.
+      rig.screen:updateFixed(tick == 2 and { { type = "cancel" } } or {})
       faded[#faded + 1] = rig.screen:status().brightness
     end
+    Assert.isFalse(viewOf(rig).exiting, versionId .. " a cancel during the entry fade does not exit")
+    Assert.equal(viewOf(rig).stage, "selectSlot", versionId .. " the entry fade lands on the slot stage")
     Assert.isTrue(type(faded[5]) == "number" and faded[5] > 0, versionId .. " the sixth entry-fade step still shows")
     Assert.equal(faded[6], 0, versionId .. " the entry fade lands on the sixth step")
     Assert.isNil(faded[7], versionId .. " the entry fade is done after six steps")
@@ -893,12 +902,26 @@ function T.input_edges_and_fades_follow_the_native_timing(scope, context)
     Assert.equal(landed.inputMode, "buttons", versionId .. " a tap during the scroll flips no modality")
     send(rig, { type = "cancel" })
     Assert.equal(viewOf(rig).stage, "selectSlot", versionId .. " cancel returns to the slots")
+    -- The slot-menu latch likewise never evaluates the modality
+    -- switch: a tap inside the blink keeps the saved button mode.
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "slotMenu", versionId .. " confirming the slot opens its menu")
+    rig.screen:updateFixed({ { type = "confirm" } })
+    Assert.isTrue(viewOf(rig).menuLatchedIndex ~= nil, versionId .. " the menu choice latches")
+    tapMain(rig, 56, 56, "latch-tap-" .. versionId)
+    Assert.equal(viewOf(rig).inputMode, "buttons", versionId .. " a tap during the menu latch flips no modality")
+    settle(rig)
+    send(rig, { type = "cancel" })
+    Assert.equal(viewOf(rig).stage, "selectSlot", versionId .. " cancel returns to the slots after the menu")
 
     rig.screen:updateFixed({ { type = "cancel" } })
     Assert.isTrue(viewOf(rig).exiting, versionId .. " the exit latches")
     Assert.isNil(rig.screen:takeResult(), versionId .. " the result waits for the exit fade")
     local exitBright = rig.screen:status().brightness
-    Assert.isTrue(type(exitBright) == "number" and exitBright > 0 and exitBright < 16, versionId .. " the exit fade is running")
+    Assert.isTrue(
+      type(exitBright) == "number" and exitBright > 0 and exitBright < 16,
+      versionId .. " the exit fade is running"
+    )
     for _ = 1, 4 do
       rig.screen:updateFixed({})
     end

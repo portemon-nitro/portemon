@@ -299,15 +299,22 @@ function SafariAreaCustomizerScreenState:_stepEditor(events)
   -- stays coherent; they simply execute nothing new.
   local acted = false
   -- Modality flips only on batches the controller will actually
-  -- step: during animations and the menu latch the native handlers
-  -- never evaluate the level-based switch, so a tap-and-release
-  -- there flips nothing.
-  local willStep = self._controller:view().animating == false and not self._interaction:inputGated()
+  -- step: during animations, the menu and prompt latches, and the
+  -- six-step entry fade the native handlers never evaluate the
+  -- level-based switch (or any input), so a tap-and-release there
+  -- flips nothing and acts on nothing.
+  local view = self._controller:view()
+  local fadingIn = self._entryTick < 6
+  local willStep = not fadingIn
+    and view.animating == false
+    and view.menuLatchedIndex == nil
+    and not (view.prompt ~= nil and view.prompt.pending == true)
+    and not self._interaction:inputGated()
   local stage = self._view.stage
   for _, event in ipairs(mapped) do
     if event.type == "pointer_cancel" then
       self._interaction:pointerCancel(event.pointerId)
-    elseif event.type == "touch" then
+    elseif event.type == "touch" and not fadingIn then
       if willStep and type(self._controller.noteInputMode) == "function" then
         self._controller:noteInputMode("touch")
       end
@@ -332,7 +339,7 @@ function SafariAreaCustomizerScreenState:_stepEditor(events)
       -- native handlers read fresh key edges only.
       if event.type == "navigate" and event["repeat"] == true then
         -- dropped
-      elseif not acted and not self._interaction:inputGated() then
+      elseif not acted and not fadingIn and not self._interaction:inputGated() then
         if willStep and type(self._controller.noteInputMode) == "function" then
           self._controller:noteInputMode("buttons")
         end

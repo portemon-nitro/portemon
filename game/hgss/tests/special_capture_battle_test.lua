@@ -454,6 +454,24 @@ function T.safari_foe_watches_and_never_strikes()
     stageAfterBait + 1,
     "rock raised the catch stage behind the watch"
   )
+  -- A throw spends the counter and its stocked inventory mirror
+  -- together: the bag never shows a ball the counter already paid.
+  local thrown, throwErr = throwBall(battle, "SAFARI_BALL")
+  Assert.isTrue(thrown, "the safari throw binds: " .. tostring(throwErr))
+  driveToDecision(battle, 600)
+  local settledSnapshot = battle._session:capture()
+  Assert.equal(settledSnapshot.safariBalls, 2, "the throw spent one counter ball")
+  local mirrored = nil
+  for _, inventory in pairs(settledSnapshot.inventories) do
+    if
+      type(inventory) == "table"
+      and type(inventory.quantities) == "table"
+      and inventory.quantities.SAFARI_BALL ~= nil
+    then
+      mirrored = inventory.quantities.SAFARI_BALL
+    end
+  end
+  Assert.equal(mirrored, 2, "the stocked safari-ball mirror spends with the counter")
 end
 
 -- Turn order: the player's throw resolves before the foe's sealed

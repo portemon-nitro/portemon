@@ -5172,6 +5172,105 @@ function Interrupts.healthCost(self, event)
   enqueueMessage(self, messageText(self, key, { combatName(self, user), combatName(self, cursed) }), false, 30, true)
 end
 
+-- Safari bait, rock, and watch narration. The subscripts print the
+-- throw line, wait for a button press, then a reaction line chosen by
+-- tempData (the consumed draw's residue over ten): bait prints the
+-- eating line on a non-zero residue and the busy-eating line on zero;
+-- rock prints the angry line on non-zero and the beside-itself line on
+-- zero. Watch prints only its line. Every line carries the subscripts'
+-- WaitButtonABTime 30.
+---@param self BattleTimeline
+---@param actor integer acting combatant behind the safari action
+---@return integer the opposing combatant
+function Interrupts.safariFoeOf(self, actor)
+  for _, id in ipairs(self._order) do
+    local shown = self._battlers[id]
+    if shown ~= nil and shown.side == 2 and id ~= actor then
+      return id
+    end
+  end
+  error("safari narration names its opposing battler", 0)
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+---@param throwKey string narration key for the throw line
+---@param reactionKey string narration key for the non-zero-residue reaction
+---@param zeroReactionKey string narration key for the zero-residue reaction
+function Interrupts.safariThrow(self, event, throwKey, reactionKey, zeroReactionKey)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local actor = payload.combatant
+  assert(type(actor) == "number", "safari throws name their thrower")
+  local temp = payload.safariTemp
+  assert(type(temp) == "number", "safari throws carry their consumed residue")
+  local who = assert(self._playerName, "safari narration carries the player trainer name")
+  local foe = Interrupts.safariFoeOf(self, actor --[[@as integer]])
+  enqueueMessage(
+    self,
+    messageText(self, throwKey, {
+      who,
+      combatName(self, actor --[[@as integer]]),
+      combatName(self, foe),
+    }),
+    false,
+    30,
+    true
+  )
+  enqueueMessage(
+    self,
+    messageText(self, temp ~= 0 and reactionKey or zeroReactionKey, { combatName(self, foe) }),
+    false,
+    30,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.safariBait(self, event)
+  -- subscript_0227_SafariThrowBait: msg 852 (eating) on a non-zero
+  -- residue, msg 853 (busy eating) on zero.
+  Interrupts.safariThrow(
+    self,
+    event,
+    "battle/narration/safari-threw-bait",
+    "battle/narration/safari-eating",
+    "battle/narration/safari-busy-eating"
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.safariRock(self, event)
+  -- subscript_0228_SafariThrowBall: msg 854 throw, 855 (angry) on a
+  -- non-zero residue, 856 (beside itself) on zero.
+  Interrupts.safariThrow(
+    self,
+    event,
+    "battle/narration/safari-threw-mud",
+    "battle/narration/safari-angry",
+    "battle/narration/safari-beside-itself"
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.safariWatch(self, event)
+  -- subscript_0229: msg 849, the foe watching carefully.
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local actor = payload.combatant
+  assert(type(actor) == "number", "safari watch names its watcher")
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/safari-watching", {
+      combatName(self, actor --[[@as integer]]),
+    }),
+    false,
+    30,
+    true
+  )
+end
+
 local OTHER_TRANSLATORS = {
   blocked = Interrupts.blocked,
   ["health-cost"] = Interrupts.healthCost,
@@ -5246,6 +5345,9 @@ local OTHER_TRANSLATORS = {
   caught = translateCaught,
   broke_free = translateBrokeFree,
   strike = translateStrike,
+  safari_throw_bait = Interrupts.safariBait,
+  safari_throw_rock = Interrupts.safariRock,
+  safari_watch = Interrupts.safariWatch,
 }
 
 ---@param self BattleTimeline

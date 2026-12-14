@@ -174,8 +174,8 @@ function T.object_facts_carry_the_placement_bit_and_models_for_all_ids()
 end
 
 -- The four cumulative object groups and the ten trainer-digit orders
--- are the source tables verbatim: digits 0-3 open on group 0, 4-6 on
--- group 1, 7-8 on group 2, and 9 on group 3, each walking the ring.
+-- are the source tables verbatim: digits 0-2 open on group 0, 3-5 on
+-- group 1, 6-7 on group 2, and 8-9 on group 3, each walking the ring.
 function T.object_groups_and_trainer_digit_orders_match_the_source_tables()
   Assert.deepEqual(
     SafariObjectCatalog.OBJECT_GROUPS,
@@ -193,12 +193,12 @@ function T.object_groups_and_trainer_digit_orders_match_the_source_tables()
       [0] = { 0, 1, 2, 3 },
       [1] = { 0, 1, 2, 3 },
       [2] = { 0, 1, 2, 3 },
-      [3] = { 0, 1, 2, 3 },
+      [3] = { 1, 2, 3, 0 },
       [4] = { 1, 2, 3, 0 },
       [5] = { 1, 2, 3, 0 },
-      [6] = { 1, 2, 3, 0 },
+      [6] = { 2, 3, 0, 1 },
       [7] = { 2, 3, 0, 1 },
-      [8] = { 2, 3, 0, 1 },
+      [8] = { 3, 0, 1, 2 },
       [9] = { 3, 0, 1, 2 },
     },
     "each trainer digit walks the groups in its source order"

@@ -572,6 +572,17 @@ local function spendThrow(spent, policy, attempt)
   if policy.counter ~= nil and policy.specialBall == ball then
     local counter = policy.counter --[[@as string]]
     spent[counter] = spent[counter] --[[@as number]] - 1
+    -- The stocked inventory mirror spends beside the counter so the
+    -- bag never shows a ball the counter already paid; settlement
+    -- still rides the counter receipt, never the mirror.
+    local mirrorId = attempt.inventoryId
+    local inventories = spent.inventories
+    if type(mirrorId) == "string" and type(inventories) == "table" then
+      local stock = inventories[mirrorId]
+      if type(stock) == "table" and type(stock.quantities) == "table" and type(stock.quantities[ball]) == "number" then
+        stock.quantities[ball] = stock.quantities[ball] - 1
+      end
+    end
     return
   end
   local inventoryId = attempt.inventoryId or "party"

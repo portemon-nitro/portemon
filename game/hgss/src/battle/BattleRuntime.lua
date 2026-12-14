@@ -1016,7 +1016,21 @@ end
 
 ---@return boolean ready true once presentation acknowledges entry
 function BattleRuntime:_enterPresentation()
-  local plan = { launchId = self._request.id, kind = self._request.kind }
+  -- The launch kind stays the validated species/level shape, but a
+  -- special-capture context presents its own command surface: safari
+  -- launches present as safari, contest launches as bug-contest
+  -- (battle_setup.c BATTLE_TYPE_SAFARI selects that surface).
+  local kind = self._request.kind
+  local payload = self._request.payload
+  if type(payload) == "table" and type(payload.captureContext) == "table" then
+    local mode = payload.captureContext.mode
+    if mode == "safari" then
+      kind = "safari"
+    elseif mode == "contest" then
+      kind = "bug-contest"
+    end
+  end
+  local plan = { launchId = self._request.id, kind = kind }
   if self._encounterPaletteRestoreType ~= nil then
     plan.encounterPaletteRestoreType = self._encounterPaletteRestoreType
   end

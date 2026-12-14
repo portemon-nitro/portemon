@@ -615,6 +615,71 @@ function T.safari_candidate_transaction_rolls_the_world_back_on_failure()
   )
 end
 
+-- A layout bind failure during admission routes the begun visit
+-- through the real finish boundary: deferred aging publishes its
+-- changed areas like any exit, and the bind fault still surfaces.
+function T.bind_failure_during_admission_publishes_the_deferred_aging()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+  Assert.isTrue(type(flagId) == "number", "the safari system flag identity resolves")
+  local published = nil
+  local cleared = false
+  local flags = {}
+  local active = false
+  local zone = {
+    isActive = function()
+      return active
+    end,
+    begin = function()
+      active = true
+      return { visitId = "safari-visit#fake" }
+    end,
+    activeLayout = function()
+      return { areas = {} }
+    end,
+    finish = function()
+      active = false
+      return { eligibleScan = true, changedAreas = { 0 }, kind = "finished" }
+    end,
+  }
+  local runtime = setmetatable({
+    safariZone = zone,
+    safariObjectData = {},
+    playerData = { profile = { gender = 0 } },
+    eventState = {
+      isFlagSet = function(_, id)
+        return flags[id] == true
+      end,
+      setFlag = function(_, id)
+        flags[id] = true
+      end,
+      clearFlag = function(_, id)
+        flags[id] = nil
+        cleared = id == flagId
+      end,
+    },
+    mapLoader = {
+      bindSafariLayout = function()
+        error("injected bind failure", 0)
+      end,
+      clearSafariLayout = function() end,
+    },
+    incomingCalls = {
+      publishSafariArrangement = function(_, changedAreas)
+        published = changedAreas
+      end,
+    },
+  }, FieldRuntime)
+  local failure = Assert.throws(function()
+    return runtime:beginSafariVisit(0)
+  end)
+  Assert.isTrue(tostring(failure):find("injected bind failure", 1, true) ~= nil, "the primary bind failure surfaces")
+  Assert.isFalse(active, "the failed admission leaves no live visit")
+  Assert.isTrue(cleared, "the failure path clears the system flag through the finish boundary")
+  Assert.deepEqual(published, { 0 }, "the deferred aging publishes its changed areas on the failure path")
+end
+
 -- The real finish boundary (FieldRuntime:finishSafariVisit through
 -- the compiled exit handler's runtime seam) clears the native
 -- safari system flag, applies deferred aging exactly once, and a

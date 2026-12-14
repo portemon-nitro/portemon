@@ -447,6 +447,31 @@ function T.capture_round_trips_and_malformed_buckets_are_rejected()
   Assert.isFalse(isActive(zone), "validation alone opens no visit")
 end
 
+-- After exit the saved selector parks on the second set: the inactive
+-- layout reports that selector (never a hardcoded personal set), and
+-- a swap returns the personal layout it actually changed.
+function T.inactive_layout_reports_the_saved_selector_and_swap_returns_the_personal_layout()
+  local bucket = initialBucket(0)
+  bucket.unlockLevel = 1
+  local zone = newZone(bucket)
+  callOk(function()
+    return zone:begin(0)
+  end, "beginning the personal visit succeeds")
+  callOk(function()
+    return zone:finish()
+  end, "finishing the personal visit succeeds")
+  local inactive = layoutOf(zone)
+  Assert.equal(inactive.setId, 1, "the inactive layout reports the parked selector")
+  Assert.deepEqual(inactive.types, { 0, 0, 0, 0, 0, 0 }, "the inactive layout reads the second set")
+  local returned = zone:swapAreas(0, 5)
+  Assert.equal(returned.setId, 0, "the swap returns the personal set it changed")
+  local types = {}
+  for index, area in ipairs(returned.areas) do
+    types[index] = area.areaType
+  end
+  Assert.deepEqual(types, { 6, 7, 1, 5, 3, 0 }, "the swap return carries the new personal order")
+end
+
 -- Native area replacement initializes a type absent from the current
 -- set with cleared objects, swapping preserves decorated records, and
 -- field placement/decoration runs during a personal-set visit (the

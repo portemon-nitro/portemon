@@ -6960,17 +6960,86 @@ function BattleScreenState:_runRefusalText()
   return resolveBattleText(self, key, { trapper.name, ability.name })
 end
 
--- Seals one special-context action through the kernel's matching role
+-- The stocked special ball behind each special-kind ball command:
+-- the session offers it as an ordinary item fragment under its item
+-- key, never under a dedicated role.
+local SPECIAL_BALL_ITEM = {
+  safari = "SAFARI_BALL",
+  ["pal-park"] = "PARK_BALL",
+  ["bug-contest"] = "SPORT_BALL",
+}
+
+---@param itemKey string stocked item key under lookup
+---@return table<string, unknown>? enabled item fragment for the key, nil when unoffered or refused
+function BattleScreenState:_itemFragmentFor(itemKey)
+  local entry = self:_actorOptions()
+  if type(entry) ~= "table" or type(entry.choices) ~= "table" then
+    return nil
+  end
+  for _, choice in ipairs(entry.choices) do
+    local display = type(choice) == "table" and choice.display or nil
+    if
+      type(choice) == "table"
+      and choice.role == "item"
+      and choice.enabled == true
+      and type(display) == "table"
+      and display.item == itemKey
+    then
+      return choice.choice --[[@as table<string, unknown>]]
+    end
+  end
+  return nil
+end
+
+---@param itemKey string stocked item key under lookup
+---@return string? kernel refusal reason for the key, nil when unoffered
+function BattleScreenState:_itemReason(itemKey)
+  local entry = self:_actorOptions()
+  if type(entry) ~= "table" or type(entry.choices) ~= "table" then
+    return nil
+  end
+  for _, choice in ipairs(entry.choices) do
+    local display = type(choice) == "table" and choice.display or nil
+    if
+      type(choice) == "table"
+      and choice.role == "item"
+      and type(display) == "table"
+      and display.item == itemKey
+      and type(choice.reason) == "string"
+    then
+      return choice.reason --[[@as string]]
+    end
+  end
+  return nil
+end
+
+-- Seals one special-context action through the kernel's matching offer
 -- when the open request offers it; without an offered fragment the
--- command refuses instead of inventing a choice.
----@param role string kernel choice role behind the special action
+-- command refuses instead of inventing a choice. The command surface
+-- names bait and mud; the kernel offers them as the throw_bait and
+-- throw_rock confirm actions, and offers the ball as the stocked
+-- special-ball item fragment.
+---@param role string special action role (ball, bait, or mud)
 function BattleScreenState:_sealSpecialAction(role)
-  local fragment = self:_fragmentFor(role)
+  if role == "ball" then
+    local itemKey = SPECIAL_BALL_ITEM[self._kind]
+    if itemKey ~= nil then
+      local fragment = self:_itemFragmentFor(itemKey)
+      if fragment ~= nil then
+        self:_seal(fragment)
+        return
+      end
+      self:_refuse(self:_itemReason(itemKey))
+      return
+    end
+  end
+  local kernelRole = role == "bait" and "throw_bait" or role == "mud" and "throw_rock" or role
+  local fragment = self:_fragmentFor(kernelRole)
   if fragment ~= nil then
     self:_seal(fragment)
     return
   end
-  self:_refuse(self:_roleReason(role))
+  self:_refuse(self:_roleReason(kernelRole))
 end
 
 ---@return string first enabled move selection, falling back to the first slot

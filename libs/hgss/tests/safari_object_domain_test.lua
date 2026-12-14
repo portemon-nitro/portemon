@@ -80,6 +80,28 @@ function T.available_ids_follow_the_trainer_digit_groups_and_unlock_level()
     { 6, 7, 8, 9, 10, 11, 15, 16, 18, 21, 22, 23 },
     "digit seven at level two adds the water group"
   )
+  -- Digit boundaries 3/6/8 (gSafariDecorationTrainerGroups walks
+  -- 0-2, 3-5, 6-7, 8-9): each boundary digit opens on its own group.
+  Assert.deepEqual(
+    newZone(1, 1003):availableObjectIds(),
+    { 3, 4, 5, 13, 14, 17 },
+    "digit three opens on the second group"
+  )
+  Assert.deepEqual(
+    newZone(1, 1006):availableObjectIds(),
+    { 6, 7, 8, 21, 22, 23 },
+    "digit six opens on the third group"
+  )
+  Assert.deepEqual(
+    newZone(1, 1008):availableObjectIds(),
+    { 9, 10, 11, 15, 16, 18 },
+    "digit eight opens on the fourth group"
+  )
+  Assert.deepEqual(
+    newZone(2, 1003):availableObjectIds(),
+    { 3, 4, 5, 6, 7, 8, 13, 14, 17, 21, 22, 23 },
+    "digit three at level two adds the third group"
+  )
   local all = newZone(4, 1009):availableObjectIds()
   Assert.equal(#all, 24, "the final unlock level offers every object")
   for objectId = 0, 23 do

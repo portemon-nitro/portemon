@@ -55,9 +55,11 @@ end
 -- the runtime boundary (which raises the safari system flag and
 -- binds the saved layout before any destination demand); action
 -- one finishes it through the same boundary so deferred aging
--- routes its caller trigger. The guest set admission refuses at
--- that boundary before any fee, flag, or visit effect: this solo
--- build has no linked transport and never fabricates one.
+-- routes its caller trigger. Guest-set admission refuses at that
+-- boundary: this solo build has no linked transport and never
+-- fabricates one. The refusal is unreachable through the retail
+-- guest desk, whose linked check ends its dialogue before any fee;
+-- the host desk faults earlier at the unsupported exchange command.
 ---@param action integer source action byte, 0 enter or 1 exit
 ---@param areaSet integer local set selector for entry
 function SafariScriptHost:zoneAction(action, areaSet)

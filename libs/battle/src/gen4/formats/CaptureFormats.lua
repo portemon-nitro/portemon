@@ -246,6 +246,7 @@ end
 ---@param action unknown safari action under execution
 ---@param formatState unknown caller-owned safari state under mutation
 ---@param stream table<string, unknown> labeled native draw stream under execution
+---@return integer temp the consumed draw's residue over ten: the native tempData the bait/rock subscripts branch their reaction line on
 function CaptureFormats.applyAction(mode, action, formatState, stream)
   if mode ~= "safari" or (action ~= "throw_bait" and action ~= "throw_rock") then
     error(
@@ -279,6 +280,7 @@ function CaptureFormats.applyAction(mode, action, formatState, stream)
       state.safariRunAttempts = attempts + 1
     end
   end
+  return draw % 10
 end
 
 return CaptureFormats

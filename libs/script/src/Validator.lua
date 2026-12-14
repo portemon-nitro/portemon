@@ -562,6 +562,23 @@ end
 ---@param step table<string, unknown>
 ---@param path string
 ---@param name string
+-- The safari challenge stages name the two source species the zone
+-- owner holds (stage 0 and 1); the native command indexes that table
+-- unchecked, so any other stage is malformed script data, rejected
+-- here instead of faulting or guessing at runtime.
+local function checkSafariChallengeStep(context, step, path, name)
+  local stage = step.stage
+  if type(stage) ~= "number" or stage % 1 ~= 0 or stage < 0 or stage > 1 then
+    fail(
+      context,
+      ScriptErrors.SCRIPT_SCHEMA_INVALID,
+      fieldPath(path, "stage"),
+      "expected a source safari challenge stage",
+      { field = "stage", op = name }
+    )
+  end
+end
+
 local function checkSafariActionStep(context, step, path, name)
   local function checkByte(value, field)
     if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 255 then
@@ -765,6 +782,8 @@ local function checkStep(context, step, path)
     checkBankStep(context, step, path, name)
   elseif name == "safari_zone_action" then
     checkSafariActionStep(context, step, path, name)
+  elseif name == "safari_challenge_check" then
+    checkSafariChallengeStep(context, step, path, name)
   elseif name == "buffer_ribbon_name" or name == "buffer_stat_name" or name == "buffer_type_name" then
     checkBufferSlot(context, step, path, name)
   elseif name == "kenya_check" then

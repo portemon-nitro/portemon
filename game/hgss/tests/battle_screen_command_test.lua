@@ -785,6 +785,7 @@ local function openRig(opts)
       level = 4,
       personality = 1,
       ability = "RUN_AWAY",
+      captureContext = opts.captureContext,
     },
   }
   local ScenarioFactory = require(SCENARIO_FACTORY_MODULE)
@@ -2160,6 +2161,42 @@ function T.safari_presses_follow_the_relabelled_command_topology()
   })
   Assert.equal(rig.screen:view().selection, "safari-ball", "the Fight band press selects the relabelled ball slot")
   Assert.notNil(rig.screen._armed, "the relabelled press arms its capture")
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A production safari launch (kind wild plus the safari capture
+-- context) presents the safari command surface, and each safari
+-- command seals the kernel fragment the session actually offers:
+-- bait and mud as the confirm actions, the ball as the stocked
+-- SAFARI_BALL item fragment (battle_controller_player.c buffers
+-- 1=Ball, 2=Bait, 3=Mud, 4=Run).
+function T.safari_commands_seal_through_the_real_kind_and_kernel_roles()
+  local rig = openRig({
+    launchId = "launch-screen-safari-commands",
+    captureContext = { mode = "safari", sessionId = "safari-screen-test", ballsRemainingBefore = 5 },
+    seed = 0x5AF411,
+  })
+  driveToMode(rig, "command")
+  Assert.equal(rig.screen._kind, "safari", "the safari capture context presents the safari kind")
+  Assert.equal(rig.screen:view().selection, "safari-ball", "safari opens on its ball command")
+  rig.screen:_activateCommand("safari-bait")
+  Assert.equal(#rig.submits, 1, "the bait command seals one reply")
+  local bait = assert(rig.submits[1].choices[1], "the bait reply carries its fragment")
+  Assert.equal(bait.kind, "confirm", "bait seals as a confirm fragment")
+  Assert.equal(bait.payload.action, "throw_bait", "bait seals the kernel bait action")
+  driveToMode(rig, "command")
+  rig.screen:_activateCommand("safari-mud")
+  Assert.equal(#rig.submits, 2, "the mud command seals one reply")
+  local mud = assert(rig.submits[2].choices[1], "the mud reply carries its fragment")
+  Assert.equal(mud.kind, "confirm", "mud seals as a confirm fragment")
+  Assert.equal(mud.payload.action, "throw_rock", "mud seals the kernel rock action")
+  driveToMode(rig, "command")
+  rig.screen:_activateCommand("safari-ball")
+  Assert.equal(#rig.submits, 3, "the ball command seals one reply")
+  local ball = assert(rig.submits[3].choices[1], "the ball reply carries its fragment")
+  Assert.equal(ball.kind, "item", "the ball seals as an item fragment")
+  Assert.equal(ball.payload.item, "SAFARI_BALL", "the ball seals the stocked safari ball")
   rig.screen:dispose()
   rig.battle:dispose()
 end

@@ -178,10 +178,8 @@ local PRESETS = {
     label = "Safari call standby",
     preconditions = { "the Safari Zone caller system is composed" },
     changes = {
-      { fact = "pokegear.phone.triggers", detail = "would raise the Safari standby trigger" },
+      { fact = "pokegear.phone.triggers", detail = "raises the Safari standby trigger" },
     },
-    available = false,
-    reason = "The Safari Zone caller system is not composed in this build, so the standby trigger stays unavailable.",
   },
 }
 

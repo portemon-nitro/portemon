@@ -135,6 +135,12 @@ local PRESET_OPS = {
     { op = "registerCard", args = { "radio" } },
     { op = "setPreference", args = { "radioCursor", { x = 200, y = 200 } } },
   },
+  -- The first Baoba standby slot (gear.trigger.7): raising it stages
+  -- the pending Safari test call exactly as the runtime selector does
+  -- once its stage and wait gates pass.
+  ["safari-call-standby"] = {
+    { op = "setTrigger", args = { "gear.trigger.7", true } },
+  },
 }
 
 ---@param refs table<string, unknown>

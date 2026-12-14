@@ -241,15 +241,19 @@ end
 -- Steps until no page scroll, swap, or fade animation gates input
 -- and no latched prompt choice is still blinking toward publication:
 -- the customizer's own animating flag does not cover the shared
--- prompt's confirmation interval, so both gates must read settled.
+-- prompt's confirmation interval or the six-step input-free entry
+-- fade, so every gate must read settled before input is sent.
 ---@param game table
 ---@param host table
 ---@return table view
 function Drive.waitSettled(game, host)
   return Drive.waitView(game, host, "a settled customizer frame", function(view)
+    local status = host:status()
+    local fadingIn = status ~= nil and status.brightness ~= nil and view.exiting ~= true
     return view.animating == false
       and not (view.prompt ~= nil and view.prompt.pending == true)
       and view.menuLatchedIndex == nil
+      and not fadingIn
   end)
 end
 

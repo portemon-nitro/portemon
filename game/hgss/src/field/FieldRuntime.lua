@@ -3692,7 +3692,12 @@ function FieldRuntime:beginSafariVisit(setId)
     loader:bindSafariLayout(zone:activeLayout(), { objectData = self.safariObjectData, gender = gender })
   end)
   if not bindOk then
-    zone:finish()
+    -- The begun visit unwinds through the real finish boundary so
+    -- its deferred aging publishes exactly like any exit; the bind
+    -- fault stays the reported failure even if cleanup also faults.
+    pcall(function()
+      self:finishSafariVisit()
+    end)
     error(bindFailure, 0)
   end
   eventState:setFlag(flagId)

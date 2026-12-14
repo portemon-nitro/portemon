@@ -97,9 +97,9 @@ local function pictureOffset(view, slot)
     local rowDirection = math.floor(slot / 3) == 0 and -1 or 1
     local magnitude
     if (view.animPhase or 0) == 0 then
-      magnitude = progress * 2 * 96
+      magnitude = progress * 96
     else
-      magnitude = (2 - progress * 2) * 96
+      magnitude = (1 - progress) * 96
     end
     return 0, magnitude * rowDirection
   end
@@ -280,9 +280,6 @@ end
 ---@return table<string, table[]> plan one { sequenceId, x, y } list per pane
 local function cursorPlan(view, subBgY)
   local plan = { main = {}, sub = {} }
-  if view.inputMode == "touch" then
-    return plan
-  end
   local stage = view.stage
   local function sequenceFor(index, pos)
     if pos >= 6 then
@@ -495,7 +492,7 @@ function Renderer:_drawMainTexts(view)
       local replacements = { tostring(shownPage + 1) }
       local width = self:_expandedWidth(template, replacements)
       local x = 104 + math.max(0, math.floor((48 - width) / 2))
-      self:_drawExpanded(template, replacements, x, 4)
+      self:_drawExpanded(template, replacements, x, 0)
     end
   end
 end

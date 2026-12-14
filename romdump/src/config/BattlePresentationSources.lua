@@ -2365,6 +2365,15 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/player-withdrew/good"] = { bank = "scriptController", messageId = 988 },
   ["battle/narration/trainer-used-item"] = { bank = "scriptController", messageId = 858 },
   ["battle/narration/throw-ball"] = { bank = "scriptController", messageId = 857 },
+  -- Safari subscript lines (0227 bait, 0228 mud, 0229 watch): the throw
+  -- lines and their residue-chosen reactions.
+  ["battle/narration/safari-watching"] = { bank = "scriptController", messageId = 849 },
+  ["battle/narration/safari-threw-bait"] = { bank = "scriptController", messageId = 851 },
+  ["battle/narration/safari-eating"] = { bank = "scriptController", messageId = 852 },
+  ["battle/narration/safari-busy-eating"] = { bank = "scriptController", messageId = 853 },
+  ["battle/narration/safari-threw-mud"] = { bank = "scriptController", messageId = 854 },
+  ["battle/narration/safari-angry"] = { bank = "scriptController", messageId = 855 },
+  ["battle/narration/safari-beside-itself"] = { bank = "scriptController", messageId = 856 },
   ["battle/narration/ball-blocked"] = { bank = "scriptController", messageId = 859 },
   ["battle/narration/no-stealing"] = { bank = "scriptController", messageId = 860 },
   ["battle/child/party-title"] = { bank = "partyResult", messageId = 6 },

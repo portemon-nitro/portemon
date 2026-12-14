@@ -257,7 +257,7 @@ function SafariZone:activeLayout()
   local saved = self._saved
   assert(type(saved) == "table")
   return {
-    setId = self._active and self._visitSet or 0,
+    setId = self._active and self._visitSet or saved.activeSet,
     areas = copyValue(set.areas),
     ages = copyValue(set.ages),
     activeSet = saved.activeSet,
@@ -446,14 +446,13 @@ function SafariZone:_slotsForArea(set, area, method, time)
   local levels = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 }
   local objects = area.objects --[[@as table<integer, table<string, unknown>>]]
   for _, object in ipairs(objects) do
-    local objectId = object.id
-    local config = isInteger(objectId) and self._objectData[objectId] or nil
-    if type(config) == "table" then
-      local objectType = config.objectType
-      if isInteger(objectType) and objectType >= 1 and objectType <= 4 then
-        local objectTypeInt = objectType --[[@as integer]]
-        levels[objectTypeInt] = math.min(255, levels[objectTypeInt] + objectBoost(areaLevel, objectTypeInt))
-      end
+    -- Placed identities resolve through the raising catalog lookup:
+    -- an object without facts is a data fault, never a silent zero
+    -- boost (saved buckets already bound identities to 0..23).
+    local config = self:_objectConfig(object.id)
+    local objectType = config.objectType --[[@as integer]]
+    if objectType >= 1 and objectType <= 4 then
+      levels[objectType] = math.min(255, levels[objectType] + objectBoost(areaLevel, objectType))
     end
   end
   local bonus = compiled.bonus
@@ -712,7 +711,14 @@ function SafariZone:swapAreas(first, second)
   local areas = personal.areas --[[@as table<integer, table<string, unknown>>]]
   areas[first + 1], areas[second + 1] = areas[second + 1], areas[first + 1]
   self._revision = self._revision + 1
-  return self:activeLayout()
+  -- The return names the personal layout just changed, never the
+  -- selector-resolved layout (inactive, that is the parked set).
+  return {
+    setId = 0,
+    areas = copyValue(personal.areas),
+    ages = copyValue(personal.ages),
+    activeSet = saved.activeSet,
+  }
 end
 
 -- The normalized footprint facts for one known object identity.

@@ -59,6 +59,12 @@ function SafariCellProjection.project(input)
         z = 16 * recordZ + 8 * (2 - height) - 0x100,
       },
     }
+    -- Footprint cells past the area seam (local x >= 32 or z < 0) are
+    -- dropped here: the native permission write is a flat buffer
+    -- index, so a seam-crossing footprint spills into the next row
+    -- there. Our keyed permissions have no neighbour row to spill
+    -- into, and no read path resolves out-of-area keys, so the
+    -- spill is deliberately not replicated.
     for right = 0, width - 1 do
       for back = 0, height - 1 do
         permissions[(recordX + right) .. ":" .. (recordZ - back)] = SafariCellProjection.PLACED_PERMISSION

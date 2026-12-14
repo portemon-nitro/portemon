@@ -87,6 +87,25 @@ function T.accepts_minimal_direct_table_script()
   })
 end
 
+-- The safari challenge stages name the two source species only
+-- (GEODUDE, SANDSHREW); any other stage is a malformed script, never
+-- a runtime answer.
+function T.safari_challenge_stage_must_name_a_source_stage()
+  local function challengeScript(stage)
+    return {
+      api = 1,
+      id = "mod.example.safari_challenge",
+      steps = {
+        { op = "safari_challenge_check", stage = stage, result = { value = "var", id = "VAR_TEMP_0" } },
+      },
+    }
+  end
+  valid(challengeScript(0))
+  valid(challengeScript(1))
+  invalidCode("SCRIPT_SCHEMA_INVALID", challengeScript(2))
+  invalidCode("SCRIPT_SCHEMA_INVALID", challengeScript(-1))
+end
+
 function T.accepts_vertical_slice_scripts()
   valid(womanScript())
   valid(signScript())

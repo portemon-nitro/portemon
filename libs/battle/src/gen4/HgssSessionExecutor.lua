@@ -7758,9 +7758,11 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         -- any other safari confirmation shape.
         local formatState = state.formatState --[[@as table<string, unknown>]]
         assert(type(formatState) == "table", "safari actions mutate the live safari format state")
+        local safariTemp = nil
         if specialAction == "throw_bait" or specialAction == "throw_rock" then
           local CaptureFormats = require("libs.battle.src.gen4.formats.CaptureFormats")
-          CaptureFormats.applyAction("safari", specialAction, formatState, state.rng --[[@as table<string, unknown>]])
+          safariTemp =
+            CaptureFormats.applyAction("safari", specialAction, formatState, state.rng --[[@as table<string, unknown>]])
         elseif specialAction ~= "watch" then
           error(BattleErrors.input("safari confirmations name bait, rock, or watch", {}))
         end
@@ -7770,6 +7772,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           action = specialAction,
           safariCatchRateStage = formatState.safariCatchRateStage,
           safariRunAttempts = formatState.safariRunAttempts,
+          safariTemp = safariTemp,
         })
         event.actionId = ordinal
       else

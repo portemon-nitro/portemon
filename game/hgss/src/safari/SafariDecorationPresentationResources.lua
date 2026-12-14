@@ -275,6 +275,16 @@ end
 function Renderer:_drawSubTexts(view)
   local stage = view.stage
   local selectedId = view.selectedObjectId
+  -- The back label centers in its window (W2 at tiles (25,21),
+  -- 6 wide) four pixels below the window top, like the native
+  -- back-button state print.
+  local function drawBackLabel()
+    local tokens = self._manifest.messages[8]
+    if tokens ~= nil then
+      local width = self._text0:lineWidth(tokens)
+      self._text0:drawLine(tokens, 200 + math.max(0, math.floor((48 - width) / 2)), 172)
+    end
+  end
   -- The list windows (capacity, description, back label, page
   -- readout) persist under the refusal message exactly like the
   -- native window ownership: showing an error touches only its
@@ -291,33 +301,33 @@ function Renderer:_drawSubTexts(view)
     if type(selectedId) == "number" then
       local description = self._manifest.messages[38 + selectedId]
       if description ~= nil then
-        self._text4:drawLine(description, 16, 150)
+        self._text4:drawLine(description, 16, 144)
       end
     end
-    self:_drawMessage(8, 200, 174)
+    drawBackLabel()
     -- The native page template (message 12) with the page and page
     -- count buffers, never a hand-formatted readout.
     local pageTemplate = self._manifest.messages[12]
     if pageTemplate ~= nil then
-      self:_drawExpanded(pageTemplate, { tostring(view.page + 1), tostring(view.numPages) }, 104, 172)
+      self:_drawExpanded(pageTemplate, { tostring(view.page + 1), tostring(view.numPages) }, 104, 168)
     end
     if stage == "message" and view.error ~= nil then
       local messageId = ERROR_MESSAGES[view.error]
       if messageId ~= nil then
-        self:_drawMessage(messageId, 16, 132)
+        self:_drawMessage(messageId, 16, 168)
       end
     end
   elseif stage == "confirmPlace" and type(selectedId) == "number" then
-    self:_drawMessage(8, 200, 174)
+    drawBackLabel()
     -- Message 0 buffered with the selected object's name, expanded
     -- into the line exactly like the native print routine, plus the
     -- selected-name window the retail prints on entering
     -- confirmation.
-    self:_drawExpanded(self._manifest.messages[0], { self._manifest.messages[14 + selectedId] }, 16, 12)
+    self:_drawExpanded(self._manifest.messages[0], { self._manifest.messages[14 + selectedId] }, 16, 8)
     local nameTokens = self._manifest.messages[14 + selectedId]
     if nameTokens ~= nil then
       local width = self._text4:lineWidth(nameTokens)
-      self._text4:drawLine(nameTokens, 72 + math.max(0, math.floor((112 - width) / 2)), 52)
+      self._text4:drawLine(nameTokens, 72 + math.max(0, math.floor((112 - width) / 2)), 64)
     end
   end
 end

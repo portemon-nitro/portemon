@@ -270,6 +270,20 @@ function T.object_boost_thresholds_replace_slots_only_when_the_type_level_is_met
   Assert.equal(slotsOf(bare, 0, "land", "morning")[1].species, "CHIKORITA", "an empty area keeps its base slots")
 end
 
+-- A placed object whose identity has no catalog facts refuses slot
+-- generation instead of silently contributing no boost: the saved
+-- bucket validates identities, so an unknown placed object is a
+-- programming/data fault, never a zero-boost seat.
+function T.placed_objects_without_catalog_facts_refuse_slot_generation()
+  local bucket = unlockedBucket()
+  bucket.sets[1].areas[1].objects[1] = { id = 5, x = 0, y = 0, z = 10 }
+  local ok = pcall(function()
+    local zone = newZone(bucket)
+    return zone:encounterSlots(0, "land", "morning")
+  end)
+  Assert.isFalse(ok, "an unknown placed object refuses encounter slot generation")
+end
+
 -- Aging caps each type at the source byte bound, does nothing before the
 -- object unlock, accumulates behind a live visit instead of aging under
 -- it, and applies the deferred days exactly once on exit.
