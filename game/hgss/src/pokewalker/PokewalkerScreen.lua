@@ -170,6 +170,8 @@ local ACTION_LABELS = {
   recall_last_good = "RECALL (LAST KNOWN)",
   dowsing = "DOWSING",
   confirm_dowsing = "START",
+  radar = "POKE RADAR",
+  confirm_radar = "START",
   receive_gifts = "RECEIVE GIFTS",
   confirm_receive_gifts = "RECEIVE",
   resume_reward = "RESUME REWARD",
@@ -192,6 +194,8 @@ local ACTION_KINDS = {
   "recall_last_good",
   "dowsing",
   "confirm_dowsing",
+  "radar",
+  "confirm_radar",
   "receive_gifts",
   "confirm_receive_gifts",
   "resume_reward",
@@ -431,6 +435,8 @@ function PokewalkerScreen:_actions(view)
     return { "back" }
   elseif phase == "confirm_dowsing" then
     return { "confirm_dowsing", "back" }
+  elseif phase == "confirm_radar" then
+    return { "confirm_radar", "back" }
   elseif phase == "dowsing" then
     return { "back" }
   elseif phase == "confirm_receive_gifts" then
@@ -452,6 +458,7 @@ function PokewalkerScreen:_actions(view)
     else
       if self:_activityReady() and view.active.activity == nil then
         actions[#actions + 1] = "dowsing"
+        actions[#actions + 1] = "radar"
         actions[#actions + 1] = "receive_gifts"
       end
       actions[#actions + 1] = "recall"
@@ -719,6 +726,54 @@ function PokewalkerScreen:_iconSource(selector)
   return source, hash
 end
 
+-- The one effective-appearance resolution for a canonical icon
+-- selector: an authored override record wins outright; otherwise the
+-- retail walker sprite stands only when the effective icon still
+-- hashes to the producer baseline stamped beside it, and any other
+-- case converts the effective icon. Unknown compatibility is
+-- conservative (retail is never assumed original without a baseline
+-- or an arrived effective page).
+---@param selector string canonical icon selector
+---@param identity string demand identity for the selector
+---@return PokewalkerAppearance
+function PokewalkerScreen:_appearanceFor(selector, identity)
+  local retailEntry = self._retailBySelector[selector]
+  if type(retailEntry) == "table" and retailEntry.override == true then
+    -- One lookup serves the declared record: prepared, it is the
+    -- override; unprepared (malformed frames), the raw record rides
+    -- along so the visuals owner retains the rejection diagnostic.
+    -- It is never also a separate retail candidate -- the same paths
+    -- are not an independent fallback. When it fails, the effective
+    -- icon conversion is the fallback.
+    local override, overrideHash = self:_retailSource(selector)
+    local icon, iconHash = self:_iconSource(selector)
+    return {
+      identity = identity,
+      fingerprint = selector .. "|override:" .. overrideHash .. "|icon:" .. iconHash,
+      originalAppearance = false,
+      override = (override ~= nil and override or retailEntry) --[[@as PokewalkerVisualSource?]],
+      icon = icon,
+    }
+  end
+  local retail, retailHash = self:_retailSource(selector)
+  local expectedFingerprint = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
+  local icon, iconHash = nil, ""
+  if retail == nil or type(expectedFingerprint) ~= "string" or expectedFingerprint ~= "" then
+    icon, iconHash = self:_iconSource(selector)
+  end
+  local original = false
+  if retail ~= nil and type(expectedFingerprint) == "string" and expectedFingerprint ~= "" then
+    original = icon ~= nil and iconHash == expectedFingerprint
+  end
+  return {
+    identity = identity,
+    fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash,
+    originalAppearance = original,
+    retail = retail ~= nil and retail --[[@as PokewalkerVisualSource]] or nil,
+    icon = icon,
+  }
+end
+
 ---@param view PokewalkerView
 ---@return PokewalkerVisualDemand the visual demand for the current view
 function PokewalkerScreen:_demand(view)
@@ -745,53 +800,7 @@ function PokewalkerScreen:_demand(view)
     local isEgg = mon.isEgg == true
     local identity = mon.species .. "/f" .. form .. (isEgg and "/egg" or "")
     local selector = MonCache.iconSelector(mon.species, form, isEgg)
-    -- Compatibility follows the effective icon's identity, not species
-    -- alone. The producer stamps each retail record with the
-    -- fingerprint of the original ordinary icon it was compiled beside
-    -- (same canonical hash the effective icon provider decodes to), and
-    -- the retail walker sprite may stand in only when the effective
-    -- icon still hashes to that baseline. Unknown compatibility is
-    -- conservative: without a baseline (or with the effective page not
-    -- yet arrived) retail is NOT assumed original, so a modded
-    -- appearance converts instead of silently taking the retail sprite.
-    -- A mismatch takes the converted-icon path, preserving the look.
-    local retailEntry = self._retailBySelector[selector]
-    -- An authored catalog record (override=true, the narrow typed
-    -- declaration a mod replacement of the walker catalog carries)
-    -- takes explicit precedence over every automatic path, including
-    -- a changed ordinary icon: its frames are this mon's monochrome
-    -- art by declaration, never a fingerprint-gated retail sprite.
-    if type(retailEntry) == "table" and retailEntry.override == true then
-      -- One lookup serves the declared record: prepared, it is the
-      -- override; unprepared (malformed frames), the raw record rides
-      -- along so the visuals owner retains the rejection diagnostic.
-      -- It is never also a separate retail candidate -- the same paths
-      -- are not an independent fallback. When it fails, the effective
-      -- icon conversion is the fallback.
-      local override, overrideHash = self:_retailSource(selector)
-      local icon, iconHash = self:_iconSource(selector)
-      appearance.identity = identity
-      appearance.fingerprint = selector .. "|override:" .. overrideHash .. "|icon:" .. iconHash
-      appearance.originalAppearance = false
-      appearance.override = (override ~= nil and override or retailEntry) --[[@as PokewalkerVisualSource?]]
-      appearance.icon = icon
-      return { courseId = courseId, appearance = appearance }
-    end
-    local retail, retailHash = self:_retailSource(selector)
-    local expectedFingerprint = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
-    local icon, iconHash = nil, ""
-    local original = false
-    if retail == nil or type(expectedFingerprint) ~= "string" or expectedFingerprint ~= "" then
-      icon, iconHash = self:_iconSource(selector)
-    end
-    if retail ~= nil and type(expectedFingerprint) == "string" and expectedFingerprint ~= "" then
-      original = icon ~= nil and iconHash == expectedFingerprint
-    end
-    appearance.identity = identity
-    appearance.fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash
-    appearance.originalAppearance = original
-    appearance.retail = retail ~= nil and retail --[[@as PokewalkerVisualSource]] or nil
-    appearance.icon = icon
+    appearance = self:_appearanceFor(selector, identity)
   end
   return { courseId = courseId, appearance = appearance }
 end
@@ -831,6 +840,16 @@ function PokewalkerScreen:_visibleIconSelectors(view)
   end
   if view.active ~= nil and type(view.active.mon) == "table" then
     demandSelector(view.active.mon.species, view.active.mon.form, view.active.mon.isEgg)
+  end
+  -- The fixed encounter trio's pages prepare alongside the
+  -- companion's while a stroll is away, so a Radar entry can
+  -- resolve every battle frame through the effective icon chain.
+  if view.active ~= nil and type(view.active.encounters) == "table" then
+    for _, record in ipairs(view.active.encounters) do
+      if type(record) == "table" then
+        demandSelector(record.species, record.form, false)
+      end
+    end
   end
   return selectors
 end
@@ -1065,12 +1084,31 @@ function PokewalkerScreen:_prepareActivityVisuals(view, pending)
   end
   self._activityItemStrips = itemStrips
   self._activityCatchStrips = catchStrips
+  -- Radar/battle sprite and name preparation rides the same pass
+  -- (before any fee): the companion frames and held-name strip plus
+  -- every fixed encounter's frames and name strip, each borders
+  -- TOP|LEFT at 80x16. Fields stay absent when no effective frame
+  -- resolves; Radar entry gates on their completeness, Dowsing
+  -- never does.
+  local nameBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT
+  local companionStrip = compositor:strip(self:_speciesName(active.mon), 80, nameBorders)
+  local encounterStrips = {}
+  local encounterRows = type(active.encounters) == "table" and active.encounters or nil
+  for index = 1, 3 do
+    encounterStrips[index] =
+      compositor:strip(self:_speciesName(encounterRows ~= nil and encounterRows[index] or nil), 80, nameBorders)
+  end
+  local sprites = self:_prepareActivitySprites(view)
   return {
     motif = motif,
     itemStrip = itemStrip,
     catchStrip = catchStrip,
     slotStrips = slotStrips,
     catchSlotStrips = catchSlotStrips,
+    companionFrames = sprites ~= nil and sprites.companionFrames or nil,
+    encounterFrames = sprites ~= nil and sprites.encounterFrames or nil,
+    companionStrip = companionStrip,
+    encounterStrips = encounterStrips,
   }
 end
 
@@ -1217,22 +1255,44 @@ function PokewalkerScreen:_activityApply(visuals)
   return applyActivity
 end
 
--- Companion and encounter sprite frames prepared (non-gating: a
--- missing effective page never blocks Dowsing names or the motif)
--- through the existing effective selection for the next activity.
+-- Companion and encounter sprite frames prepared through the
+-- existing effective selection for the next activity. A missing
+-- effective page leaves the field absent: the caller gates Radar
+-- entry on completeness before any fee, while Dowsing names and
+-- the motif stay unblocked.
 ---@param view PokewalkerView
 ---@return table<string, unknown>?
 function PokewalkerScreen:_prepareActivitySprites(view)
-  if self._visuals == nil or type(self._visuals.lcdFramesFor) ~= "function" or view.active == nil then
+  if view.active == nil then
     return nil
   end
   local sprites = {}
+  -- Frame decode is pure CPU work over the generated view: the
+  -- prepared visuals instance when one exists, otherwise the
+  -- pool-free static entry over the same view (a companion child
+  -- whose presentation pool has not been adopted yet).
+  local function framesFor(appearance)
+    if self._visuals ~= nil and type(self._visuals.lcdFramesFor) == "function" then
+      return self._visuals:lcdFramesFor(appearance)
+    end
+    return PokewalkerVisuals.lcdFramesFrom(self._cacheFs, appearance)
+  end
+  -- With no icon provider at all there is no effective icon to
+  -- contradict the retail walker art (and no conversion source),
+  -- so the retail candidate stands; presented compositions with a
+  -- provider keep the fingerprint gate above.
+  local function retailFallback(appearance)
+    if self._iconProvider == nil and appearance.icon == nil and appearance.override == nil then
+      appearance.originalAppearance = appearance.retail ~= nil
+    end
+    return appearance
+  end
   local demand = self:_demand(view)
   local okCompanion, companion = pcall(function()
-    return self._visuals:lcdFramesFor(demand.appearance)
+    return framesFor(retailFallback(demand.appearance))
   end)
   if okCompanion and type(companion) == "table" then
-    sprites.companion = companion
+    sprites.companionFrames = companion
   end
   local encounters = type(view.active.encounters) == "table" and view.active.encounters or nil
   if encounters ~= nil then
@@ -1241,30 +1301,9 @@ function PokewalkerScreen:_prepareActivitySprites(view)
       local record = encounters[index]
       if type(record) == "table" and type(record.species) == "string" then
         local selector = MonCache.iconSelector(record.species, nonnegativeInteger(record.form) or 0, false)
-        local retailEntry = self._retailBySelector[selector]
-        local appearance = { identity = selector, fingerprint = selector, originalAppearance = false }
-        if type(retailEntry) == "table" and retailEntry.override == true then
-          local override, _ = self:_retailSource(selector)
-          appearance.override = override ~= nil and override or retailEntry --[[@as PokewalkerVisualSource?]]
-          local icon = self:_iconSource(selector)
-          appearance.icon = icon
-        else
-          local retail, retailHash = self:_retailSource(selector)
-          local expected = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
-          local icon, iconHash = nil, ""
-          if retail == nil or type(expected) ~= "string" or expected ~= "" then
-            icon, iconHash = self:_iconSource(selector)
-          end
-          appearance.fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash
-          appearance.originalAppearance = retail ~= nil
-            and type(expected) == "string"
-            and expected ~= ""
-            and iconHash == expected
-          appearance.retail = retail ~= nil and retail or nil --[[@as PokewalkerVisualSource?]]
-          appearance.icon = icon
-        end
+        local appearance = self:_appearanceFor(selector, selector)
         local okFrames, frames = pcall(function()
-          return self._visuals:lcdFramesFor(appearance)
+          return framesFor(retailFallback(appearance))
         end)
         if okFrames and type(frames) == "table" then
           encounterFrames[index] = frames
@@ -1272,7 +1311,7 @@ function PokewalkerScreen:_prepareActivitySprites(view)
       end
     end
     if next(encounterFrames) ~= nil then
-      sprites.encounters = encounterFrames
+      sprites.encounterFrames = encounterFrames
     end
   end
   if next(sprites) ~= nil then
@@ -1319,7 +1358,6 @@ function PokewalkerScreen:_openActivity(view, visuals, descriptor, pending, acti
   self._phase = "dowsing"
   self._error = nil
   self:_uploadLcdFrame(controller:frame())
-  self._activitySprites = self:_prepareActivitySprites(view)
   self:_publish()
 end
 
@@ -1433,6 +1471,50 @@ function PokewalkerScreen:_beginDowsing()
   end
   local descriptor = outcome.result
   assert(type(descriptor) == "table", "a begun Dowsing attempt returns its descriptor")
+  self:_openActivity(type(outcome.view) == "table" and outcome.view or view, visuals, descriptor, nil, nil, nil)
+end
+
+-- Radar entry preflights every frame the battle can draw (the
+-- companion pair, all three fixed encounters, and their name
+-- strips) BEFORE the fee commits, because the encounter is chosen
+-- only after entry. An incomplete set refuses without charging.
+function PokewalkerScreen:_beginRadar()
+  local view = self:_view()
+  if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+    self._error = "Radar is unavailable right now"
+    return
+  end
+  self:_prepareVisuals(nil)
+  local visuals, failure = self:_prepareActivityVisuals(view, nil)
+  local function framePair(frames)
+    return type(frames) == "table" and type(frames[1]) == "table" and type(frames[2]) == "table"
+  end
+  local ready = visuals ~= nil
+    and framePair(visuals.companionFrames)
+    and type(visuals.encounterFrames) == "table"
+    and type(visuals.companionStrip) == "table"
+    and type(visuals.encounterStrips) == "table"
+  if ready and visuals ~= nil then
+    for index = 1, 3 do
+      if not framePair(visuals.encounterFrames[index]) or type(visuals.encounterStrips[index]) ~= "table" then
+        ready = false
+      end
+    end
+  end
+  if not ready then
+    self._error = "Radar art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
+    self._phase = "home"
+    return
+  end
+  local outcome = self._session:beginActivity("radar", view.revision)
+  if outcome.ok ~= true then
+    self._error = outcome.reason or "Radar refused"
+    self._phase = "home"
+    return
+  end
+  local descriptor = outcome.result
+  assert(type(descriptor) == "table", "a begun Radar attempt returns its descriptor")
+  assert(visuals ~= nil, "radar visuals passed the preflight gate")
   self:_openActivity(type(outcome.view) == "table" and outcome.view or view, visuals, descriptor, nil, nil, nil)
 end
 
@@ -2122,6 +2204,17 @@ function PokewalkerScreen:_dispatch(actionId, action)
   elseif actionId == "confirm_dowsing" then
     self:_beginDowsing()
     return
+  elseif actionId == "radar" then
+    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+      self._error = "Radar is unavailable right now"
+      return
+    end
+    self._phase = "confirm_radar"
+    self._error = nil
+    return
+  elseif actionId == "confirm_radar" then
+    self:_beginRadar()
+    return
   elseif actionId == "receive_gifts" then
     if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
       self._error = "Receiving gifts is unavailable right now"
@@ -2512,19 +2605,9 @@ function PokewalkerScreen:_domainStatus(view)
   local feedback = self._interaction:sampleFeedback(self._tick)
   local activity = nil
   if self._activity ~= nil then
-    local controllerStatus = self._activity:status()
-    activity = {
-      phase = controllerStatus.phase,
-      selectedPatch = controllerStatus.selectedPatch,
-      attemptsLeft = controllerStatus.attemptsLeft,
-      emptyPatch = controllerStatus.emptyPatch,
-      slot = controllerStatus.slot,
-      pendingKind = controllerStatus.pendingKind,
-      error = controllerStatus.error,
-      completed = controllerStatus.completed,
-      frame = self._activity:frame(),
-      rect = self:_activityRect(),
-    }
+    activity = self._activity:status()
+    activity.frame = self._activity:frame()
+    activity.rect = self:_activityRect()
   end
   return {
     mode = view.mode,
@@ -2932,6 +3015,16 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     local lines = {
       "DOWSING MACHINE",
       "Cost: 3 Watts",
+      "Confirm to search the current course.",
+    }
+    for index, line in ipairs(lines) do
+      add(textNode("scene", line, math.floor(width * 0.48) + 8, 16 + (index - 1) * 20, width * 0.48, 18))
+    end
+  elseif phase == "confirm_radar" then
+    sceneAndSprite(12, 12, math.floor(width * 0.42), math.floor(contentBottom * 0.5))
+    local lines = {
+      "POKE RADAR",
+      "Cost: 10 Watts",
       "Confirm to search the current course.",
     }
     for index, line in ipairs(lines) do

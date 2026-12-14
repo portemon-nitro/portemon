@@ -22,7 +22,7 @@ local T = {
       "audio-bank:730",
       "pokewalker:global",
     },
-    tags = { "pokewalker", "dowsing", "graphics" },
+    tags = { "pokewalker", "dowsing", "radar", "battle", "graphics" },
   },
   tests = {},
 }
@@ -142,6 +142,167 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     Assert.isTrue(
       Fixture.copy(assert(store:load(saveId))).pokewalker.active.watts == 17,
       "the presented attempt debited its fee once through the session"
+    )
+  end, debug.traceback)
+  release()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local RADAR_PATCH_X = { 8, 16, 56, 64 }
+
+local function bubblePatch(baseline, frame)
+  if baseline == nil or frame == nil or #baseline ~= #frame then
+    return nil
+  end
+  -- All four grass tiles are the same raster, so the active patch's
+  -- right half (under its bubble) is the one region that differs
+  -- from the other three identical grass right halves.
+  local regions = {}
+  for patch = 0, 3 do
+    local x0 = RADAR_PATCH_X[patch + 1] + 16
+    local y0 = 24 * (patch % 2)
+    local bytes = {}
+    for y = y0, y0 + 23 do
+      bytes[#bytes + 1] = frame:sub(y * 96 + x0 + 1, y * 96 + x0 + 16)
+    end
+    regions[patch] = table.concat(bytes)
+  end
+  for patch = 0, 3 do
+    if
+      regions[patch] ~= regions[(patch + 1) % 4]
+      and regions[patch] ~= regions[(patch + 2) % 4]
+      and regions[patch] ~= regions[(patch + 3) % 4]
+    then
+      return patch
+    end
+  end
+  return nil
+end
+
+function T.tests.the_radar_and_battle_frames_present_uniformly()
+  local versionId = AcceptanceHarness.defaultVersion()
+  local cacheFs, assetRuntime, release = Journey.assetRuntime(versionId)
+  local ok, err = xpcall(function()
+    local source = Journey.countingSource(0, "ready")
+    local store = Journey.isolatedStore()
+    local saveId = Journey.seedSave(store, Journey.templateRecord(versionId), "RADARLCD")
+    local session = Journey.offlineSession({ store = store, saveId = saveId, cacheFs = cacheFs, source = source })
+    Assert.isTrue(
+      session:depart(0, 0, 0, session:view().revision, { observation = source:snapshot() }).ok,
+      "setup departs over the real cache"
+    )
+    source.total = source.total + 400
+    source.daySteps = source.daySteps + 400
+    Assert.isTrue(session:refresh().ok, "setup banks Watts")
+
+    local screen = Journey.openScreen({
+      versionId = versionId,
+      cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
+      session = session,
+      source = source,
+      origin = "title",
+      width = 960,
+      height = 640,
+    })
+    Journey.tickScreen(screen, 30)
+    Journey.activate(screen, "radar")
+    Journey.activate(screen, "confirm_radar")
+
+    local function tickUntil(label, predicate, maxTicks)
+      for _ = 1, maxTicks or 6000 do
+        screen:updateFixed({})
+        local status = screen:status()
+        if predicate(status) then
+          return status
+        end
+      end
+      error("timed out waiting for " .. label, 2)
+    end
+    local function edge(event)
+      screen:applyEvents({ event })
+    end
+
+    local status = tickUntil("radar selection to open", function(s)
+      return s.activity ~= nil and s.activity.phase == "radar_select"
+    end)
+    assertPresentedFrame(screen, "radar select")
+    -- Play the rounds by the visible bubble until the battle opens.
+    local opened = false
+    for _ = 1, 12 do
+      status = screen:status()
+      local activity = assert(status.activity, "the radar attempt stays open")
+      if activity.phase == "battle_opening" then
+        opened = true
+        break
+      end
+      Assert.equal(activity.phase, "radar_select", "each round opens in radar selection")
+      local roundBefore = activity.round or 0
+      local baseline = assert(activity.frame, "selection publishes its frame")
+      local target = nil
+      for _ = 1, 3000 do
+        screen:updateFixed({})
+        local current = screen:status().activity
+        if current == nil or current.phase ~= "radar_select" then
+          break
+        end
+        target = bubblePatch(baseline, current.frame)
+        if target ~= nil then
+          break
+        end
+      end
+      Assert.notNil(target, "the active patch bubble becomes visible")
+      local guard = 0
+      while screen:status().activity.selectedPatch ~= target do
+        guard = guard + 1
+        Assert.isTrue(guard <= 8, "navigation reaches the bubbled patch")
+        edge({ type = "navigate", direction = "right" })
+        tickUntil("the selection to move", function(s)
+          return s.activity == nil or s.activity.selectedPatch == target
+        end, 600)
+      end
+      edge({ type = "confirm" })
+      status = tickUntil("the round to resolve", function(s)
+        local a = s.activity
+        return a == nil
+          or a.phase == "radar_transition"
+          or a.phase == "battle_opening"
+          or (a.phase == "radar_select" and (a.round or 0) > roundBefore)
+      end, 6000)
+      local resolved = status.activity
+      if resolved ~= nil and resolved.phase == "radar_transition" then
+        tickUntil("the closing bands to finish", function(s)
+          local a = s.activity
+          return a == nil or a.phase == "battle_opening"
+        end, 600)
+        opened = true
+        break
+      end
+      if resolved ~= nil and resolved.phase == "battle_opening" then
+        opened = true
+        break
+      end
+    end
+    Assert.isTrue(opened, "correct rounds close into the battle opening")
+    -- Let the opening bands recede so the presented frame carries
+    -- the full sprite palette.
+    for _ = 1, 45 do
+      screen:updateFixed({})
+    end
+    assertPresentedFrame(screen, "battle opening")
+    screen:resize(640, 480)
+    tickUntil("the resized frame to publish", function(s)
+      return s.activity ~= nil and s.activity.frame ~= nil
+    end, 600)
+    assertPresentedFrame(screen, "battle opening resized")
+
+    Journey.closeScreen(screen)
+    session:close()
+    Assert.isTrue(
+      Fixture.copy(assert(store:load(saveId))).pokewalker.active.watts == 10,
+      "the presented radar attempt debited its ten-Watt fee once"
     )
   end, debug.traceback)
   release()

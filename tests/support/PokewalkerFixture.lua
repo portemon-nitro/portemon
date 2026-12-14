@@ -617,7 +617,21 @@ end
 
 -- Hand-known tick totals of the fixture cue scores above (note plus
 -- separator), so phase-gate tests advance the timeline exactly.
-Fixture.SCORE_TICKS = { [0] = 1345, [1] = 833, [2] = 577, [4] = 2369, [5] = 3393 }
+Fixture.SCORE_TICKS = {
+  [0] = 1345,
+  [1] = 833,
+  [2] = 577,
+  [3] = 577,
+  [4] = 2369,
+  [5] = 3393,
+  [7] = 577,
+  [10] = 577,
+  [11] = 577,
+  [12] = 577,
+  [13] = 577,
+  [14] = 577,
+  [15] = 577,
+}
 
 local function syntheticGlyphs()
   local glyphs = {}
@@ -727,10 +741,33 @@ function Fixture.lcdCatalog()
   end)
   rasters.attemptsLabel = filledRaster(32, 16, 1, 3)
   rasters.attemptsSuffix = filledRaster(24, 16, 2, 3)
-  rasters.radarGrass = filledRaster(32, 24, 1)
-  rasters["bubble.0"] = filledRaster(16, 16, 1)
-  rasters["bubble.1"] = filledRaster(16, 16, 2)
-  rasters["bubble.2"] = filledRaster(16, 16, 3)
+  rasters.radarGrass = lcdRaster(32, 24, function(x, y)
+    if x == 0 and y == 0 then
+      return 2
+    end
+    if x == 31 and (y == 15 or y == 23) then
+      return 3
+    end
+    return 1
+  end)
+  rasters["bubble.0"] = lcdRaster(16, 16, function(x, y)
+    if x == 15 and y == 15 then
+      return 2
+    end
+    return 1
+  end)
+  rasters["bubble.1"] = lcdRaster(16, 16, function(x, y)
+    if x == 15 and y == 15 then
+      return 1
+    end
+    return 2
+  end)
+  rasters["bubble.2"] = lcdRaster(16, 16, function(x, y)
+    if x == 15 and y == 15 then
+      return 1
+    end
+    return 3
+  end)
   rasters.revealMarker = filledRaster(16, 16, 3)
   rasters.hitEffect = filledRaster(16, 32, 1)
   rasters.criticalHitEffect = filledRaster(16, 32, 2)
@@ -888,13 +925,80 @@ function Fixture.activityVisuals()
       return value
     end)
   end
+  -- Battle sprite frames: both animation frames share one fill so a
+  -- masked-overlap expectation does not depend on the frame parity;
+  -- the left/right top markers distinguish mirroring, and the bottom
+  -- marker encodes the frame variant. Encounter frames fill 1,
+  -- companion frames fill 2.
+  local function spriteFrame(fill, variant)
+    return lcdRaster(32, 24, function(x, y)
+      if x == 0 and y == 0 then
+        return 3
+      end
+      if x == 31 and y == 0 then
+        return 2
+      end
+      if x == 15 and y == 23 then
+        return variant == 0 and 3 or 1
+      end
+      return fill
+    end)
+  end
+  local encounterFrames = {}
+  for index = 1, 3 do
+    encounterFrames[index] = { spriteFrame(1, 0), spriteFrame(1, 1) }
+  end
+  local encounterStrips = {}
+  for index = 1, 3 do
+    encounterStrips[index] = lcdRaster(80, 16, function(x, y)
+      if x == 0 and y == 0 then
+        return 3
+      end
+      if x == 79 and y == 15 then
+        return 1
+      end
+      return index
+    end)
+  end
   return {
     motif = motif,
     itemStrip = strip(96, 2),
     catchStrip = strip(80, 3),
     slotStrips = { strip(96, 1), strip(96, 2), strip(96, 3) },
     catchSlotStrips = { strip(80, 1), strip(80, 2), strip(80, 3) },
+    companionFrames = { spriteFrame(2, 0), spriteFrame(2, 1) },
+    encounterFrames = encounterFrames,
+    companionStrip = lcdRaster(80, 16, function(x, y)
+      if x == 0 and y == 0 then
+        return 1
+      end
+      if x == 79 and y == 15 then
+        return 2
+      end
+      return 3
+    end),
+    encounterStrips = encounterStrips,
   }
+end
+
+-- A detached LCD catalog copy carrying one replacement ball mask, for
+-- scenarios that must distinguish a masked source blit from drawing
+-- the ball over the sprite (the zero-column production mask keeps the
+-- destination low plane, so overlap expectations stay computable).
+function Fixture.lcdCatalogWithBallMask(mask)
+  local catalog = copy(Fixture.lcdCatalog())
+  catalog.lcd.masks.ballMask = mask
+  return catalog
+end
+
+-- One detached paid Radar descriptor in the session outcome shape.
+function Fixture.radarDescriptor(overrides)
+  local descriptor = Fixture.dowsingDescriptor(overrides)
+  descriptor.kind = "radar"
+  for key, value in pairs(overrides or {}) do
+    descriptor[key] = value
+  end
+  return descriptor
 end
 
 -- One detached paid-attempt descriptor in the session outcome shape.
@@ -916,6 +1020,297 @@ function Fixture.dowsingDescriptor(overrides)
     descriptor[key] = value
   end
   return descriptor
+end
+
+-- ---------------------------------------------------------------------
+-- Radar/battle controller driver over the real session. The oracle is
+-- hand-transcribed from the pinned firmware tables: one shared LCG
+-- (1664525/1013904223 mod 2^32), construction draws in
+-- RadarChooseEncounter/RadarInit order (one shared chance roll, one
+-- rounds draw, one active-patch draw), exactly one pre-dispatch draw
+-- per poll, one response draw per score-inactive choose-action poll,
+-- one capture draw at each capture-check transition, and the two
+-- round-setup draws at a reveal-to-select transition. Battle response
+-- weights are indexed by row (opening, after-hit, after-critical,
+-- after-dodged, after-staredown) with columns for codes 0/1/2; the
+-- firmware cumulative test visits code 2, then 1, then 0. Capture
+-- thresholds are indexed by remaining opponent HP 1..4. Rolls use the
+-- full-width (draw >> 3) % 100 of the u32 generator.
+
+local U32 = require("libs.codec.src.U32")
+
+function Fixture.pwNext(state)
+  return U32.add(U32.mul(state, 1664525), 1013904223)
+end
+
+Fixture.BATTLE_RESPONSE_WEIGHTS = {
+  { 45, 35, 20 },
+  { 40, 30, 30 },
+  { 50, 40, 10 },
+  { 60, 30, 10 },
+  { 20, 30, 50 },
+}
+Fixture.CAPTURE_THRESHOLDS = { 97, 79, 66, 56 }
+Fixture.RADAR_RESPONSE_LIMITS = { 64, 48, 32, 24 }
+Fixture.RADAR_DELAY_RANGES = { 16, 32, 48 }
+
+local function battleCodeForRoll(row, roll)
+  local weights = Fixture.BATTLE_RESPONSE_WEIGHTS[row + 1]
+  if roll < weights[3] then
+    return 2
+  end
+  if roll < weights[3] + weights[2] then
+    return 1
+  end
+  return 0
+end
+Fixture.battleCodeForRoll = battleCodeForRoll
+
+-- Simulates RadarChooseEncounter + RadarInit construction draws over
+-- one descriptor. Returns the oracle state after construction plus the
+-- chosen one-based encounter index, required rounds, and first active
+-- patch, with the initial delay/response counters.
+function Fixture.radarConstruction(descriptor)
+  local state = descriptor.seed % 4294967296
+  local chanceDraw = Fixture.pwNext(state)
+  state = chanceDraw
+  local chanceRoll = chanceDraw % 100
+  local encounterIndex = 3
+  for index = 1, 3 do
+    local row = descriptor.encounters[index]
+    if descriptor.dailySteps >= row.minimumSteps and chanceRoll < row.chance then
+      encounterIndex = index
+      break
+    end
+  end
+  local roundsDraw = Fixture.pwNext(state)
+  state = roundsDraw
+  local rounds = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  local patchDraw = Fixture.pwNext(state)
+  state = patchDraw
+  local activePatch = math.floor((patchDraw % 65536) / 32) % 4
+  return {
+    state = state,
+    chanceRoll = chanceRoll,
+    encounterIndex = encounterIndex,
+    rounds = rounds,
+    activePatch = activePatch,
+    delay = 5,
+    response = Fixture.RADAR_RESPONSE_LIMITS[1],
+  }
+end
+
+---@param opts { session: table, descriptor: table, catalog: table?, visuals: table? }
+function Fixture.newRadarDriver(opts)
+  local session = opts.session
+  local descriptor = opts.descriptor
+  local score = Fixture.scoreModule().new({ scores = Fixture.lcdScores() })
+  local active = session:view().active
+  local catalog = opts.catalog or Fixture.lcdCatalog()
+  local act = Fixture.activityModule().new({
+    descriptor = descriptor,
+    catalog = catalog,
+    visuals = opts.visuals or Fixture.activityVisuals(),
+    score = score,
+    items = Fixture.copy(active.items),
+    catches = Fixture.copy(active.catches),
+    apply = function(id, operation)
+      return session:applyActivity(id, operation, session:view().revision)
+    end,
+  })
+  local construction = Fixture.radarConstruction(descriptor)
+  local driver = {
+    session = session,
+    descriptor = descriptor,
+    score = score,
+    act = act,
+    oracleState = construction.state,
+    chanceRoll = construction.chanceRoll,
+    encounterIndex = construction.encounterIndex,
+    rounds = construction.rounds,
+    activePatch = construction.activePatch,
+    delay = construction.delay,
+    response = construction.response,
+    round = 0,
+    polls = 0,
+    refreshes = 0,
+    lastResponseRoll = nil,
+    lastResponseCode = nil,
+    lastCaptureRoll = nil,
+    lastCapturePass = nil,
+  }
+  function driver:step(edges)
+    local before = self.act:status()
+    local scoreWasActive = self.score:active() == true
+    self.oracleState = Fixture.pwNext(self.oracleState)
+    self.polls = self.polls + 1
+    local status = self.act:step(edges or {})
+    if before.phase == "battle_choose" and not scoreWasActive then
+      local draw = Fixture.pwNext(self.oracleState)
+      self.oracleState = draw
+      self.lastResponseRoll = math.floor(draw / 8) % 100
+      self.lastResponseCode = battleCodeForRoll(before.responseRow or 0, self.lastResponseRoll)
+    end
+    if before.phase == "battle_capture_check" and status.phase ~= "battle_capture_check" then
+      local draw = Fixture.pwNext(self.oracleState)
+      self.oracleState = draw
+      self.lastCaptureRoll = math.floor(draw / 8) % 100
+      local hp = before.opponentHp or 0
+      self.lastCapturePass = hp > 0 and self.lastCaptureRoll < Fixture.CAPTURE_THRESHOLDS[hp]
+    end
+    if before.phase == "radar_reveal" and status.phase == "radar_select" then
+      local delayDraw = Fixture.pwNext(self.oracleState)
+      self.oracleState = delayDraw
+      local patchDraw = Fixture.pwNext(self.oracleState)
+      self.oracleState = patchDraw
+      self.round = (before.round or 0) + 1
+      self.delay = math.floor(delayDraw / 4) % 256 % Fixture.RADAR_DELAY_RANGES[self.round] + 16
+      self.response = Fixture.RADAR_RESPONSE_LIMITS[self.round + 1]
+      self.activePatch = math.floor(patchDraw / 32) % 4
+    end
+    return status
+  end
+  function driver:refresh()
+    self.refreshes = self.refreshes + 1
+    return self.act:refresh()
+  end
+  function driver:advance(ticks)
+    return self.act:advance(ticks)
+  end
+  function driver:advanceScore()
+    return self.act:advance(100000)
+  end
+  function driver:status()
+    return self.act:status()
+  end
+  function driver:navigateTo(target)
+    local guard = 0
+    while self.act:status().selectedPatch ~= target do
+      guard = guard + 1
+      Assert.isTrue(guard <= 4, "radar navigation reaches the target patch")
+      self:advanceScore()
+      self:step({ right = true })
+    end
+  end
+  function driver:confirm()
+    self:advanceScore()
+    return self:step({ center = true })
+  end
+  -- Polls with no edges (score advanced first) until the predicate
+  -- accepts the status. Bounded, with the bound named in the failure.
+  function driver:waitUntil(label, predicate, maxPolls)
+    for _ = 1, maxPolls or 400 do
+      self:advanceScore()
+      local status = self:step({})
+      if predicate(status) then
+        return status
+      end
+    end
+    error("timed out waiting for " .. label, 2)
+  end
+  -- Refresh/step pairs until the phase is one of the named set.
+  function driver:runToPhase(label, phases, maxIter)
+    local wanted = {}
+    for _, phase in ipairs(phases) do
+      wanted[phase] = true
+    end
+    if wanted[self.act:status().phase] then
+      return self.act:status()
+    end
+    for _ = 1, maxIter or 400 do
+      self:refresh()
+      self:advanceScore()
+      local status = self:step({})
+      if wanted[status.phase] then
+        return status
+      end
+    end
+    error("timed out running to " .. label, 2)
+  end
+  -- Plays every radar round correctly through the oracle active
+  -- patches, ending in the battle transition phase.
+  function driver:playRadarCorrectly()
+    while true do
+      Assert.equal(self.act:status().phase, "radar_select", "radar play waits in selection")
+      self:navigateTo(self.activePatch)
+      self:confirm()
+      Assert.equal(self.act:status().phase, "radar_reveal", "the correct patch reveals")
+      local status = self:waitUntil("the reveal to resolve", function(s)
+        return s.phase == "radar_select" or s.phase == "radar_transition"
+      end, 200)
+      if status.phase == "radar_transition" then
+        return status
+      end
+    end
+  end
+  function driver:toBattle()
+    if self.act:status().phase ~= "radar_transition" then
+      self:playRadarCorrectly()
+    end
+    return self:runToPhase("battle opening", { "battle_opening" }, 100)
+  end
+  -- The response code the NEXT score-inactive choose poll will draw.
+  function driver:responsePrediction()
+    local row = self.act:status().responseRow or 0
+    local pre = Fixture.pwNext(self.oracleState)
+    local draw = Fixture.pwNext(pre)
+    local roll = math.floor(draw / 8) % 100
+    return { roll = roll, code = battleCodeForRoll(row, roll) }
+  end
+  -- Presses the given edges on the first choose poll whose drawn
+  -- response code equals the wanted code; earlier polls carry no
+  -- input and still consume their response draw, exactly as the
+  -- firmware does. Returns the prediction that matched.
+  function driver:forceAction(wantedCode, edges)
+    for _ = 1, 600 do
+      self:advanceScore()
+      local prediction = self:responsePrediction()
+      if prediction.code == wantedCode then
+        local status = self:step(edges)
+        Assert.equal(status.responseCode, wantedCode, "the forced poll draws the wanted response code")
+        Assert.equal(self.lastResponseRoll, prediction.roll, "the forced poll consumes the predicted draw")
+        return prediction
+      end
+      self:step({})
+    end
+    error("no choose poll drew response code " .. wantedCode, 2)
+  end
+  -- The capture roll the NEXT capture-check transition poll will draw
+  -- at the status HP.
+  function driver:capturePrediction()
+    local hp = self.act:status().opponentHp or 0
+    local pre = Fixture.pwNext(self.oracleState)
+    local draw = Fixture.pwNext(pre)
+    local roll = math.floor(draw / 8) % 100
+    return {
+      roll = roll,
+      pass = hp > 0 and roll < Fixture.CAPTURE_THRESHOLDS[hp],
+    }
+  end
+  -- Inserts no-edge polls during the current capture-check phase
+  -- (frame below its limit, so each poll spends only the
+  -- pre-dispatch draw) until the transition poll predicts the wanted
+  -- roll. The caller then refreshes to the limit and polls once.
+  function driver:alignCapture(wantedRoll)
+    for _ = 1, 6000 do
+      local prediction = self:capturePrediction()
+      if prediction.roll == wantedRoll then
+        return prediction
+      end
+      local status = self:step({})
+      Assert.equal(status.phase, "battle_capture_check", "alignment polls stay below the check limit")
+    end
+    error("no alignment poll predicted capture roll " .. wantedRoll, 2)
+  end
+  -- Refreshes to the current phase limit, then polls the transition.
+  function driver:finishPhaseFrames(frames)
+    for _ = 1, frames do
+      self:refresh()
+    end
+    self:advanceScore()
+    return self:step({})
+  end
+  return driver
 end
 
 return Fixture

@@ -1276,11 +1276,15 @@ end
 -- Effective sprite frames as detached 32x24 LCD index rasters,
 -- following the host candidate order. Returns nil when no candidate
 -- can decode; callers that only need names and the motif do not gate
--- on sprites.
+-- on sprites. The decode is pure CPU work over the generated view,
+-- so it is shared by the instance method (cached across calls) and
+-- the pool-free static entry below.
+---@param cacheFs table<string, unknown>?
+---@param rasterCache table<string, { width: integer, height: integer, rgba: string }>
 ---@param appearance PokewalkerAppearance
 ---@return { width: integer, height: integer, pixels: string }[]?
-function PokewalkerVisuals:lcdFramesFor(appearance)
-  if self._closed or type(appearance) ~= "table" then
+local function lcdFramesFromCache(cacheFs, rasterCache, appearance)
+  if type(appearance) ~= "table" then
     return nil
   end
   local function convertFramesList(frames)
@@ -1288,7 +1292,7 @@ function PokewalkerVisuals:lcdFramesFor(appearance)
     for index, frame in ipairs(frames) do
       local rgba = frame.pixels
       if rgba == nil and type(frame.image) == "string" then
-        local decoded = decodeCached(self._lcdRasterCache, self._cacheFs, frame.image)
+        local decoded = decodeCached(rasterCache, cacheFs, frame.image)
         if decoded ~= nil then
           rgba = decoded.rgba
           frame = { width = decoded.width, height = decoded.height }
@@ -1340,6 +1344,26 @@ function PokewalkerVisuals:lcdFramesFor(appearance)
     return fromSource(appearance.icon, true)
   end
   return nil
+end
+
+---@param appearance PokewalkerAppearance
+---@return { width: integer, height: integer, pixels: string }[]?
+function PokewalkerVisuals:lcdFramesFor(appearance)
+  if self._closed then
+    return nil
+  end
+  return lcdFramesFromCache(self._cacheFs, self._lcdRasterCache, appearance)
+end
+
+-- Pool-free LCD frames for owners that hold only the generated view
+-- (a companion child whose presentation pool has not been adopted
+-- yet): the same candidate order and conversion, with a fresh
+-- per-call raster cache.
+---@param cacheFs table<string, unknown>?
+---@param appearance PokewalkerAppearance
+---@return { width: integer, height: integer, pixels: string }[]?
+function PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
+  return lcdFramesFromCache(cacheFs, {}, appearance)
 end
 
 return PokewalkerVisuals

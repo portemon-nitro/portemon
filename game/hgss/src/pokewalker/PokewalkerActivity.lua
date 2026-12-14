@@ -1,12 +1,13 @@
--- One paid Dowsing attempt (and the pending-result resume that shares
--- its overflow picker) as a firmware-style controller: a per-poll
--- discarded draw before dispatch, renderer-counted reveal frames, and
--- score IDs loaded at the source transitions. The controller owns no
--- durable state: every money/reward mutation goes through the
--- session callback, which commits before reporting success, and a
--- refusal freezes the boundary in place until a later poll retries
--- exactly that operation (never a reroll). Logical frames compose in
--- refresh (the renderer), never in paint.
+-- One paid stroll attempt (Dowsing, or Radar flowing into its walker
+-- battle) plus the pending-result resume that shares the overflow
+-- picker, as a firmware-style controller: a per-poll discarded draw
+-- before dispatch, poll-counted radar reveals and refresh-counted
+-- battle frames, and score IDs loaded at the source transitions.
+-- The controller owns no durable state: every money/reward mutation
+-- goes through the session callback, which commits before reporting
+-- success, and a refusal freezes the boundary in place until a
+-- later poll retries exactly that operation (never a reroll).
+-- Logical frames compose in refresh (the renderer), never in paint.
 
 local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 local U32 = require("libs.codec.src.U32")
@@ -38,24 +39,143 @@ local U32 = require("libs.codec.src.U32")
 ---@field private _closed boolean
 ---@field private _uiFrame integer
 ---@field private _frame string
+---@field private _scratchLcd PokewalkerLcd detached compositor for the masked throw
+---@field private _kind string attempt kind ("dowsing" or "radar")
+---@field private _encounters table<string, unknown>[] the fixed chosen trio rows
+---@field private _encounterIndex integer? one-based chosen encounter (radar only)
+---@field private _round integer? zero-based radar round
+---@field private _roundCount integer? required radar rounds
+---@field private _activePatch integer active radar patch 0..3
+---@field private _radarDelay integer hidden-delay polls left
+---@field private _radarResponse integer response-window polls left
+---@field private _radarReveal integer reveal polls left (sentinel 1 in transition)
+---@field private _radarTransition integer closing-band renders so far
+---@field private _battleFrame integer battle animation frame
+---@field private _battleLimit integer battle frame limit for the phase
+---@field private _playerHp integer? companion HP segments 0..4 in battle
+---@field private _opponentHp integer? opponent HP segments 0..4 in battle
+---@field private _opponentHpVisible boolean
+---@field private _responseRow integer? 0..4 battle response row
+---@field private _responseCode integer? 0..2 latest drawn response code
+---@field private _playerAction string? "attack" or "evade"
+---@field private _playerX integer companion sprite x
+---@field private _opponentX integer opponent sprite x (signed)
+---@field private _wattsLost integer committed defeat loss
+---@field private _capturePasses integer? successful capture checks 0..3
+---@field private _finishScore integer|false|nil score for a frozen finish retry (false = none)
+---@field private _lastOutcome table<string, unknown>? newest session outcome
 local PokewalkerActivity = {}
 PokewalkerActivity.__index = PokewalkerActivity
 
 local SCORE_CONFIRM = 0
 local SCORE_BACK = 1
 local SCORE_MOVE = 2
+local SCORE_RADAR_RESPONSE = 3
 local SCORE_FAILURE = 4
 local SCORE_FOUND = 5
+local SCORE_SUCCESS = 7
+local SCORE_BATTLE_ENCOUNTER = 10
+local SCORE_HIT = 11
+local SCORE_DODGE = 12
+local SCORE_CRITICAL = 13
+local SCORE_ESCAPE = 14
+local SCORE_THROW = 15
 
 local MESSAGE_SEARCH = 23
 local MESSAGE_FOUND = 24
 local MESSAGE_EMPTY = 25
 local MESSAGE_NEAR = 26
 local MESSAGE_FAR = 27
+local MESSAGE_RADAR_SEARCH = 28
+local MESSAGE_RADAR_RESPONSE = 29
+local MESSAGE_RADAR_ESCAPE = 30
+local MESSAGE_BATTLE_ENCOUNTER = 31
+local MESSAGE_BATTLE_CAPTURED = 32
+local MESSAGE_BATTLE_ESCAPE = 33
+local MESSAGE_BATTLE_DEFEAT = 34
+local MESSAGE_BATTLE_ATTACK = 35
+local MESSAGE_BATTLE_DODGE = 36
+local MESSAGE_BATTLE_CRITICAL = 37
+local MESSAGE_BATTLE_HIT = 38
+local MESSAGE_BATTLE_THROW = 39
+local MESSAGE_BATTLE_ALMOST = 40
+local MESSAGE_BATTLE_STARE = 41
+local MESSAGE_BATTLE_DROPPED = 42
 
 local REVEAL_FRAMES = 4
 local MAX_CARRY = 3
 local GRASS_SHIFT = { 2, -2, 2, -2 }
+local RADAR_RESPONSE_LIMITS = { 64, 48, 32, 24 }
+local RADAR_DELAY_RANGES = { 16, 32, 48 }
+local RADAR_BUBBLE_BY_ROUND = { 0, 0, 1, 2 }
+local RADAR_PATCH_X = { 8, 16, 56, 64 }
+local BATTLE_ENTRANCE_X = { -16, -4, 8, 8 }
+local PLAYER_TURN_POSITIONS = {
+  { 56, 8 },
+  { 56, 8 },
+  { 54, 8 },
+  { 52, 8 },
+  { 53, 0 },
+  { 54, 0 },
+  { 55, 4 },
+  { 56, 8 },
+  { 56, 8 },
+}
+local OPPONENT_TURN_POSITIONS = {
+  { 56, 8 },
+  { 56, 8 },
+  { 56, 10 },
+  { 56, 12 },
+  { 64, 12 },
+  { 64, 11 },
+  { 64, 10 },
+  { 60, 9 },
+  { 56, 8 },
+}
+-- Response weights indexed by row (opening, after-hit, after-
+-- critical, after-dodged, after-staredown), columns codes 0/1/2.
+local BATTLE_RESPONSE_WEIGHTS = {
+  { 45, 35, 20 },
+  { 40, 30, 30 },
+  { 50, 40, 10 },
+  { 60, 30, 10 },
+  { 20, 30, 50 },
+}
+local CAPTURE_THRESHOLDS = { 97, 79, 66, 56 }
+-- Ball stations by throw frame: the seven referenced sine-table
+-- positions (44 - 4f, 20 - (q11[4f] >> 7)) for frames 0..6.
+local THROW_BALL_POSITIONS = {
+  { 44, 20 },
+  { 40, 14 },
+  { 36, 9 },
+  { 32, 6 },
+  { 28, 4 },
+  { 24, 6 },
+  { 20, 9 },
+}
+local CAPTURE_CHECK_BALL_X = { 19, 20, 21, 20 }
+-- Battle phase numbers gate opponent-sprite visibility in the source:
+-- the sprite draws exactly for phases numerically at most THROW_BALL.
+local BATTLE_PHASE_NUMBERS = {
+  battle_opening = 0,
+  battle_encounter = 1,
+  battle_choose = 2,
+  battle_player_action = 3,
+  battle_opponent_action = 4,
+  battle_defeated = 5,
+  battle_watts_lost = 6,
+  battle_opponent_leaving = 7,
+  battle_staredown = 8,
+  battle_capture_failed = 9,
+  battle_throw = 10,
+  battle_ball_close = 11,
+  battle_ball_settle = 12,
+  battle_capture_check = 13,
+  battle_capture_pause = 14,
+  battle_capture_stars = 15,
+  battle_capture_confirm = 16,
+  battle_ball_break = 17,
+}
 local ALL_BORDERS = PokewalkerLcd.BORDER_TOP
   + PokewalkerLcd.BORDER_BOTTOM
   + PokewalkerLcd.BORDER_LEFT
@@ -153,6 +273,31 @@ function PokewalkerActivity.new(opts)
     _hidden = 0,
     _courseId = 0,
     _dailySteps = 0,
+    _scratchLcd = PokewalkerLcd.new(opts.catalog.lcd),
+    _kind = "dowsing",
+    _encounters = {},
+    _encounterIndex = nil,
+    _round = nil,
+    _roundCount = nil,
+    _activePatch = 0,
+    _radarDelay = 0,
+    _radarResponse = 0,
+    _radarReveal = 0,
+    _radarTransition = 0,
+    _battleFrame = 0,
+    _battleLimit = 0,
+    _playerHp = nil,
+    _opponentHp = nil,
+    _opponentHpVisible = false,
+    _responseRow = nil,
+    _responseCode = nil,
+    _playerAction = nil,
+    _playerX = 56,
+    _opponentX = -32,
+    _wattsLost = 0,
+    _capturePasses = nil,
+    _finishScore = nil,
+    _lastOutcome = nil,
   }, PokewalkerActivity)
   if opts.pending ~= nil then
     local pending = opts.pending
@@ -188,10 +333,14 @@ function PokewalkerActivity.new(opts)
     self._rng = descriptor.seed % 4294967296
     self._courseId = type(descriptor.courseId) == "number" and descriptor.courseId or 0
     self._dailySteps = type(descriptor.dailySteps) == "number" and descriptor.dailySteps or 0
-    local draw = nextDraw(self._rng)
-    self._rng = draw
-    self._hidden = hiddenOf(draw)
-    self._phase = "select"
+    if descriptor.kind == "radar" then
+      self:_initRadar(descriptor)
+    else
+      local draw = nextDraw(self._rng)
+      self._rng = draw
+      self._hidden = hiddenOf(draw)
+      self._phase = "select"
+    end
   end
   self._frame = self:_compose()
   return self
@@ -199,6 +348,8 @@ end
 
 ---@return table<string, unknown>
 function PokewalkerActivity:status()
+  local inRadar = self._phase:sub(1, 6) == "radar_"
+  local inBattle = self._phase:sub(1, 7) == "battle_"
   return {
     phase = self._phase,
     selectedPatch = self._selected,
@@ -208,7 +359,76 @@ function PokewalkerActivity:status()
     pendingKind = self._pendingKind,
     error = self._error,
     completed = self._completed,
+    encounterIndex = (inRadar or inBattle) and self._encounterIndex or false,
+    round = inRadar and self._round or false,
+    roundCount = inRadar and self._roundCount or false,
+    playerHp = inBattle and self._playerHp or false,
+    opponentHp = inBattle and self._opponentHp or false,
+    opponentHpVisible = self._opponentHpVisible,
+    responseRow = inBattle and self._responseRow or false,
+    responseCode = inBattle and self._responseCode ~= nil and self._responseCode or false,
+    playerAction = inBattle and self._playerAction or false,
+    wattsLost = self._wattsLost,
+    capturePasses = inBattle and self._capturePasses or false,
   }
+end
+
+-- Radar construction: exactly three draws in source order (the one
+-- shared chance roll, the rounds draw off the winning row, the first
+-- active patch) with no discarded init draw. The winning row is the
+-- first eligible row passing the shared roll, else the fallback
+-- third row; rounds run 3 - zeroBasedRow + bit3 of the next draw.
+---@param descriptor table<string, unknown>
+function PokewalkerActivity:_initRadar(descriptor)
+  assert(type(descriptor.encounters) == "table", "a radar attempt carries its fixed encounter trio")
+  local function framePair(frames)
+    return type(frames) == "table" and type(frames[1]) == "table" and type(frames[2]) == "table"
+  end
+  assert(
+    framePair(self._visuals.companionFrames)
+      and type(self._visuals.encounterFrames) == "table"
+      and framePair(self._visuals.encounterFrames[1])
+      and framePair(self._visuals.encounterFrames[2])
+      and framePair(self._visuals.encounterFrames[3])
+      and type(self._visuals.companionStrip) == "table"
+      and type(self._visuals.encounterStrips) == "table"
+      and type(self._visuals.encounterStrips[1]) == "table"
+      and type(self._visuals.encounterStrips[2]) == "table"
+      and type(self._visuals.encounterStrips[3]) == "table",
+    "a radar attempt needs the prepared companion and encounter frames and strips"
+  )
+  self._kind = "radar"
+  self._encounters = copyCarry(descriptor.encounters)
+  local chanceDraw = nextDraw(self._rng)
+  self._rng = chanceDraw
+  local chanceRoll = chanceDraw % 100
+  local encounterIndex = nil
+  for index = 1, 3 do
+    local row = self._encounters[index]
+    assert(type(row) == "table", "radar encounter rows are present in source order")
+    assert(
+      type(row.minimumSteps) == "number" and type(row.chance) == "number" and type(row.fixedFacing) == "boolean",
+      "radar encounter rows carry their selection fields"
+    )
+    if encounterIndex == nil and self._dailySteps >= row.minimumSteps and chanceRoll < row.chance then
+      encounterIndex = index
+    end
+  end
+  encounterIndex = encounterIndex or 3
+  local roundsDraw = nextDraw(self._rng)
+  self._rng = roundsDraw
+  self._encounterIndex = encounterIndex
+  self._roundCount = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  local patchDraw = nextDraw(self._rng)
+  self._rng = patchDraw
+  self._activePatch = math.floor((patchDraw % 65536) / 32) % 4
+  self._round = 0
+  self._radarDelay = 5
+  self._radarResponse = RADAR_RESPONSE_LIMITS[1]
+  self._radarReveal = 0
+  self._radarTransition = 0
+  self._selected = 0
+  self._phase = "radar_select"
 end
 
 ---@return string the last composed logical frame
@@ -254,6 +474,7 @@ end
 function PokewalkerActivity:_commit(operation)
   local outcome = self._apply(self._id, operation)
   assert(type(outcome) == "table", "the session callback returns an outcome")
+  self._lastOutcome = outcome
   if outcome.ok == true then
     self:_adoptCarry(outcome)
     self._error = nil
@@ -290,9 +511,36 @@ function PokewalkerActivity:_complete()
   self._phase = "done"
 end
 
--- Retries the one frozen operation (a refused offer or resolution) on
--- this poll, ignoring any new edges: the boundary, not the player,
--- owns a frozen poll.
+-- Commits the finish operation, remembering the acknowledgment
+-- score (false for none) so a refused finish retries the same
+-- operation with the same cue. Success completes the attempt.
+---@param scoreId integer|false|nil
+---@return boolean committed
+function PokewalkerActivity:_tryFinish(scoreId)
+  self._finishScore = scoreId
+  if self:_commit({ kind = "finish" }) then
+    self._finishScore = nil
+    if type(scoreId) == "number" then
+      self._score:play(scoreId)
+    end
+    self:_complete()
+    return true
+  end
+  return false
+end
+
+---@return integer the committed defeat loss from the newest outcome
+function PokewalkerActivity:_committedLoss()
+  local outcome = self._lastOutcome
+  local result = outcome ~= nil and outcome.result or nil
+  local lost = type(result) == "table" and result.lostWatts or nil
+  assert(type(lost) == "number", "a committed loss reports the actual Watts lost")
+  return lost --[[@as integer]]
+end
+
+-- Retries the one frozen operation (a refused offer, loss, or
+-- resolution) on this poll, ignoring any new edges: the boundary,
+-- not the player, owns a frozen poll.
 ---@return boolean handled whether a frozen retry consumed the poll
 function PokewalkerActivity:_retryFrozen()
   local operation = self._errorOp
@@ -303,6 +551,21 @@ function PokewalkerActivity:_retryFrozen()
     if self:_commit(operation) then
       self._pendingKind = "item"
       self._score:play(SCORE_FOUND)
+    end
+    return true
+  end
+  if operation.kind == "offer_catch" then
+    if self:_commit(operation) then
+      self._pendingKind = "catch"
+      self._score:play(SCORE_CONFIRM)
+      self:_enterBattlePhase("battle_capture_stars", 6)
+    end
+    return true
+  end
+  if operation.kind == "lose_watts" then
+    if self:_commit(operation) then
+      self._wattsLost = self:_committedLoss()
+      self:_enterBattlePhase("battle_watts_lost", 8)
     end
     return true
   end
@@ -320,12 +583,400 @@ function PokewalkerActivity:_retryFrozen()
   end
   if operation.kind == "finish" or operation.kind == "abandon" then
     if self:_commit(operation) then
-      self._score:play(SCORE_CONFIRM)
+      local scoreId = self._finishScore
+      self._finishScore = nil
+      if scoreId == false then
+        -- the frozen boundary carried no acknowledgment cue
+      elseif type(scoreId) == "number" then
+        self._score:play(scoreId)
+      else
+        self._score:play(SCORE_CONFIRM)
+      end
       self:_complete()
     end
     return true
   end
   return false
+end
+
+---@param phase string battle phase name
+---@param limit integer frame limit installed with the phase
+function PokewalkerActivity:_enterBattlePhase(phase, limit)
+  self._phase = phase
+  self._battleFrame = 0
+  self._battleLimit = limit
+end
+
+-- Battle entry at the radar handoff: both sides at four segments,
+-- the opponent off-screen, opponent HP hidden, the opening row
+-- selected, and the encounter score loaded. No draw, no new fee;
+-- the radar encounter carries across unchanged.
+function PokewalkerActivity:_battleInit()
+  self._playerHp = 4
+  self._opponentHp = 4
+  self._opponentHpVisible = false
+  self._responseRow = 0
+  self._responseCode = nil
+  self._playerAction = nil
+  self._capturePasses = 0
+  self._wattsLost = 0
+  self._playerX = 56
+  self._opponentX = -32
+  self._radarReveal = 0
+  self:_enterBattlePhase("battle_opening", 6)
+  self._score:play(SCORE_BATTLE_ENCOUNTER)
+end
+
+---@param edgesLeft boolean
+---@param edgesCenter boolean
+---@param edgesRight boolean
+function PokewalkerActivity:_stepRadar(edgesLeft, edgesCenter, edgesRight)
+  local anyEdge = edgesLeft or edgesCenter or edgesRight
+  if self._phase == "radar_failure" then
+    -- The failure view is ungated: any edge acknowledges home.
+    if anyEdge then
+      self:_tryFinish(SCORE_FAILURE)
+    end
+    return
+  end
+  if self._score:active() then
+    return
+  end
+  if self._phase == "radar_select" then
+    if edgesLeft then
+      self._selected = (self._selected + 3) % 4
+      self._score:play(SCORE_MOVE)
+    end
+    if edgesRight then
+      self._selected = (self._selected + 1) % 4
+      self._score:play(SCORE_MOVE)
+    end
+    if edgesCenter and self._radarResponse ~= 0 then
+      if self._selected == self._activePatch then
+        self._score:play(SCORE_RADAR_RESPONSE)
+        self._phase = "radar_reveal"
+        self._radarReveal = 16
+        return
+      elseif self._round == 0 then
+        self._score:play(SCORE_FAILURE)
+        return
+      else
+        self:_radarEscape()
+        return
+      end
+    end
+    if self._radarDelay ~= 0 then
+      self._radarDelay = self._radarDelay - 1
+      return
+    end
+    if self._radarResponse ~= 0 then
+      self._radarResponse = self._radarResponse - 1
+      if self._radarResponse ~= 0 then
+        return
+      end
+    end
+    self:_radarEscape()
+    return
+  end
+  if self._phase == "radar_reveal" then
+    if self._radarReveal == 0 then
+      return
+    end
+    self._radarReveal = self._radarReveal - 1
+    if self._radarReveal ~= 0 then
+      return
+    end
+    if self._round >= (self._roundCount or 0) - 1 then
+      self._phase = "radar_transition"
+      self._radarReveal = 1
+      self._radarTransition = 0
+      return
+    end
+    self._phase = "radar_select"
+    local delayDraw = nextDraw(self._rng)
+    self._rng = delayDraw
+    self._radarDelay = math.floor(delayDraw / 4) % 256 % RADAR_DELAY_RANGES[self._round + 1] + 16
+    self._round = (self._round or 0) + 1
+    self._radarResponse = RADAR_RESPONSE_LIMITS[self._round + 1]
+    local patchDraw = nextDraw(self._rng)
+    self._rng = patchDraw
+    self._activePatch = math.floor(patchDraw / 32) % 4
+    return
+  end
+  if self._phase == "radar_transition" then
+    if self._radarTransition <= 4 then
+      return
+    end
+    self:_battleInit()
+  end
+end
+
+function PokewalkerActivity:_radarEscape()
+  self._score:play(SCORE_ESCAPE)
+  self._phase = "radar_failure"
+end
+
+---@return integer full-width response/capture roll 0..99 (draw >> 3) % 100
+function PokewalkerActivity:_battleRoll()
+  local draw = nextDraw(self._rng)
+  self._rng = draw
+  return math.floor(draw / 8) % 100
+end
+
+function PokewalkerActivity:_enemyDefeated()
+  self._opponentHp = 0
+  self._score:play(SCORE_ESCAPE)
+  self:_enterBattlePhase("battle_opponent_leaving", 10)
+end
+
+---@return boolean committed whether the capped loss landed
+function PokewalkerActivity:_tryLoseWatts()
+  if self:_commit({ kind = "lose_watts", amount = 10 }) then
+    self._wattsLost = self:_committedLoss()
+    self:_enterBattlePhase("battle_watts_lost", 8)
+    return true
+  end
+  return false
+end
+
+---@return boolean committed whether the catch offer landed
+function PokewalkerActivity:_tryOfferCatch()
+  local index = self._encounterIndex
+  assert(type(index) == "number", "a capture offers the radar chosen encounter")
+  if self:_commit({ kind = "offer_catch", index = index }) then
+    self._pendingKind = "catch"
+    self._offeredIndex = index
+    self._score:play(SCORE_CONFIRM)
+    self:_enterBattlePhase("battle_capture_stars", 6)
+    return true
+  end
+  return false
+end
+
+---@param edgesLeft boolean
+---@param edgesCenter boolean
+---@param edgesRight boolean
+function PokewalkerActivity:_stepBattle(edgesLeft, edgesCenter, edgesRight)
+  local anyEdge = edgesLeft or edgesCenter or edgesRight
+  local phase = self._phase
+  local atLimit = self._battleFrame >= self._battleLimit
+  if phase == "battle_opening" then
+    if atLimit then
+      self:_enterBattlePhase("battle_encounter", 3)
+    end
+    return
+  end
+  if phase == "battle_encounter" then
+    self._opponentX = BATTLE_ENTRANCE_X[self._battleFrame + 1]
+    if not atLimit then
+      return
+    end
+    self._opponentHpVisible = true
+    if self._score:active() then
+      return
+    end
+    if anyEdge then
+      self._phase = "battle_choose"
+    end
+    return
+  end
+  if phase == "battle_choose" then
+    if self._score:active() then
+      return
+    end
+    local row = self._responseRow or 0
+    local weights = BATTLE_RESPONSE_WEIGHTS[row + 1]
+    local roll = self:_battleRoll()
+    local code = 0
+    if roll < weights[3] then
+      code = 2
+    elseif roll < weights[3] + weights[2] then
+      code = 1
+    end
+    self._responseCode = code
+    if edgesLeft then
+      self._playerAction = "attack"
+      self:_enterBattlePhase("battle_player_action", 8)
+      return
+    end
+    if edgesRight then
+      self._playerAction = "evade"
+      if code == 2 then
+        self._score:play(SCORE_ESCAPE)
+        self:_enterBattlePhase("battle_opponent_leaving", 10)
+      elseif code == 1 then
+        self._score:play(SCORE_CONFIRM)
+        self:_enterBattlePhase("battle_staredown", 6)
+      else
+        self:_enterBattlePhase("battle_opponent_action", 8)
+      end
+      return
+    end
+    if edgesCenter then
+      self._score:play(SCORE_THROW)
+      self:_enterBattlePhase("battle_throw", 6)
+    end
+    return
+  end
+  if phase == "battle_player_action" then
+    local positions = PLAYER_TURN_POSITIONS[self._battleFrame + 1]
+    self._playerX, self._opponentX = positions[1], positions[2]
+    if self._score:active() or not atLimit then
+      return
+    end
+    self._playerX, self._opponentX = 56, 8
+    local code = self._responseCode
+    local opponentHp = self._opponentHp or 0
+    if code == 0 then
+      if opponentHp <= 1 then
+        self:_enemyDefeated()
+        return
+      end
+      self._opponentHp = opponentHp - 1
+      if self._playerAction == "evade" then
+        self._phase = "battle_choose"
+        self._responseRow = 1
+        return
+      end
+      self:_enterBattlePhase("battle_opponent_action", 8)
+    elseif code == 1 then
+      self:_enterBattlePhase("battle_opponent_action", 8)
+    else
+      if opponentHp <= 2 then
+        self:_enemyDefeated()
+        return
+      end
+      self._opponentHp = opponentHp - 2
+      self:_enterBattlePhase("battle_opponent_action", 8)
+    end
+    return
+  end
+  if phase == "battle_opponent_action" then
+    local positions = OPPONENT_TURN_POSITIONS[self._battleFrame + 1]
+    self._playerX, self._opponentX = positions[1], positions[2]
+    if self._score:active() or not atLimit then
+      return
+    end
+    self._playerX, self._opponentX = 56, 8
+    if self._playerAction == "attack" then
+      local playerHp = (self._playerHp or 0) - 1
+      self._playerHp = playerHp
+      if playerHp ~= 0 then
+        local code = self._responseCode
+        self._responseRow = code == 0 and 1 or code == 1 and 3 or 2
+        self._phase = "battle_choose"
+      else
+        self:_enterBattlePhase("battle_defeated", 6)
+      end
+    else
+      self:_enterBattlePhase("battle_player_action", 8)
+    end
+    return
+  end
+  if phase == "battle_defeated" then
+    if atLimit then
+      self:_tryLoseWatts()
+    end
+    return
+  end
+  if phase == "battle_watts_lost" then
+    if anyEdge then
+      self:_tryFinish(false)
+    end
+    return
+  end
+  if phase == "battle_staredown" then
+    if atLimit then
+      self._phase = "battle_choose"
+      self._responseRow = 4
+    end
+    return
+  end
+  if phase == "battle_opponent_leaving" then
+    if self._battleFrame <= 3 then
+      self._opponentX = BATTLE_ENTRANCE_X[3 - self._battleFrame + 1]
+    else
+      self._opponentX = -32
+    end
+    if anyEdge then
+      self:_tryFinish(SCORE_FAILURE)
+    end
+    return
+  end
+  if phase == "battle_throw" then
+    if atLimit then
+      self._opponentHpVisible = false
+      self:_enterBattlePhase("battle_ball_close", 2)
+    end
+    return
+  end
+  if phase == "battle_ball_close" then
+    if atLimit then
+      self:_enterBattlePhase("battle_ball_settle", 3)
+    end
+    return
+  end
+  if phase == "battle_ball_settle" then
+    if atLimit then
+      self:_enterBattlePhase("battle_capture_check", 4)
+    end
+    return
+  end
+  if phase == "battle_capture_check" then
+    if atLimit then
+      local roll = self:_battleRoll()
+      local opponentHp = self._opponentHp or 0
+      local threshold = opponentHp > 0 and CAPTURE_THRESHOLDS[opponentHp] or 0
+      if roll < threshold then
+        self._capturePasses = (self._capturePasses or 0) + 1
+        self:_enterBattlePhase("battle_capture_pause", 4)
+      else
+        self:_enterBattlePhase("battle_ball_break", 1)
+      end
+    end
+    return
+  end
+  if phase == "battle_capture_pause" then
+    if atLimit then
+      if (self._capturePasses or 0) < 3 then
+        self:_enterBattlePhase("battle_capture_check", 4)
+      else
+        self:_tryOfferCatch()
+      end
+    end
+    return
+  end
+  if phase == "battle_capture_stars" then
+    if atLimit then
+      self._score:play(SCORE_SUCCESS)
+      self:_enterBattlePhase("battle_capture_confirm", 6)
+    end
+    return
+  end
+  if phase == "battle_capture_confirm" then
+    if atLimit and anyEdge then
+      if #self._catches >= MAX_CARRY then
+        self._phase = "overflow"
+        self._slot = 1
+      elseif self:_commit({ kind = "resolve_reward", choice = "accept" }) then
+        self:_complete()
+      end
+    end
+    return
+  end
+  if phase == "battle_ball_break" then
+    if atLimit then
+      self:_enterBattlePhase("battle_capture_failed", 6)
+    end
+    return
+  end
+  if phase == "battle_capture_failed" then
+    if atLimit then
+      self._score:play(SCORE_ESCAPE)
+      self:_enterBattlePhase("battle_opponent_leaving", 10)
+    end
+    return
+  end
 end
 
 ---@param edges { left: boolean?, center: boolean?, right: boolean? }
@@ -348,6 +999,10 @@ function PokewalkerActivity:step(edges)
 
   if self._errorOp ~= nil then
     self:_retryFrozen()
+  elseif self._phase:sub(1, 6) == "radar_" then
+    self:_stepRadar(left, center, right)
+  elseif self._phase:sub(1, 7) == "battle_" then
+    self:_stepBattle(left, center, right)
   elseif self._phase == "select" then
     if center then
       if self._empty ~= nil and self._selected == self._empty then
@@ -401,10 +1056,7 @@ function PokewalkerActivity:step(edges)
   elseif self._phase == "empty" then
     if left or center or right then
       if self._attempts == 0 then
-        if self:_commit({ kind = "finish" }) then
-          self._score:play(SCORE_CONFIRM)
-          self:_complete()
-        end
+        self:_tryFinish(SCORE_CONFIRM)
       else
         self._score:play(SCORE_CONFIRM)
         self._phase = "hint"
@@ -458,8 +1110,12 @@ function PokewalkerActivity:refresh()
   if self._closed or self._phase == "done" then
     return self._frame
   end
-  self._frame = self:_compose()
-  if self._phase == "reveal" and self._revealLeft > 0 then
+  self._frame = self:_compose(true)
+  if self._phase == "radar_transition" then
+    self._radarTransition = self._radarTransition + 1
+  elseif self._phase:sub(1, 7) == "battle_" then
+    self._battleFrame = math.min(self._battleFrame + 1, self._battleLimit)
+  elseif self._phase == "reveal" and self._revealLeft > 0 then
     self._revealLeft = self._revealLeft - 1
   end
   self._uiFrame = (self._uiFrame + 1) % 256
@@ -540,12 +1196,271 @@ function PokewalkerActivity:_composeDowsing(lcd)
   end
 end
 
+---@param lcd PokewalkerLcd
+function PokewalkerActivity:_composeRadar(lcd)
+  local grass = lcd:raster("radarGrass")
+  if self._phase == "radar_failure" then
+    for patch = 0, 3 do
+      lcd:blit(RADAR_PATCH_X[patch + 1], 24 * (patch % 2), grass)
+    end
+    lcd:message(48, MESSAGE_RADAR_ESCAPE, ALL_BORDERS, true, self._uiFrame)
+    return
+  end
+  lcd:blit(
+    RADAR_PATCH_X[self._selected + 1] - 8,
+    24 * (self._selected % 2) + 8,
+    lcd:raster("cursor.right." .. (self._uiFrame % 2))
+  )
+  for patch = 0, 3 do
+    lcd:blit(RADAR_PATCH_X[patch + 1], 24 * (patch % 2), grass)
+  end
+  local markerX = RADAR_PATCH_X[self._activePatch + 1] + 16
+  local markerY = 24 * (self._activePatch % 2)
+  if self._radarReveal ~= 0 then
+    lcd:blit(markerX, markerY, lcd:raster("revealMarker"))
+    if self._phase == "radar_reveal" then
+      lcd:message(48, MESSAGE_RADAR_RESPONSE, ALL_BORDERS, false, self._uiFrame)
+    elseif self._phase == "radar_transition" then
+      local band = self._radarTransition * 8
+      lcd:fillRect(0, 0, 96, band, 3)
+      lcd:fillRect(0, 64 - band, 96, band, 3)
+    end
+    return
+  end
+  lcd:message(48, MESSAGE_RADAR_SEARCH, ALL_BORDERS, false, self._uiFrame)
+  if self._radarDelay == 0 then
+    local bubble = RADAR_BUBBLE_BY_ROUND[(self._round or 0) + 1]
+    lcd:blit(markerX, markerY, lcd:raster("bubble." .. bubble))
+  end
+end
+
+---@return { width: integer, height: integer, pixels: string } the opponent sprite for this refresh
+function PokewalkerActivity:_opponentRaster()
+  local index = self._encounterIndex
+  assert(type(index) == "number", "battle renders the chosen encounter")
+  local frames = self._visuals.encounterFrames[index]
+  assert(type(frames) == "table", "battle encounter frames are prepared")
+  local raster = frames[(self._uiFrame % 2) + 1]
+  assert(type(raster) == "table", "battle encounter frames are prepared")
+  local row = self._encounters[index]
+  if type(row) == "table" and row.fixedFacing == false then
+    raster = PokewalkerLcd.mirror(raster)
+  end
+  return raster
+end
+
+-- The throw reveal: the ball blits plainly first, then the masked
+-- composite writes the ball into a detached copy of the opponent
+-- raster (clipped to the sprite by extraction), and that sprite
+-- blits over the frame. No alpha shortcut.
+---@param lcd PokewalkerLcd
+---@param opponentRaster { width: integer, height: integer, pixels: string }
+---@param opponentX integer opponent sprite x for this frame
+function PokewalkerActivity:_composeThrow(lcd, opponentRaster, opponentX)
+  local positions = THROW_BALL_POSITIONS[math.min(self._battleFrame + 1, #THROW_BALL_POSITIONS)]
+  local ballX, ballY = positions[1], positions[2]
+  local ball = lcd:raster("ball")
+  lcd:blit(ballX, ballY, ball)
+  local scratch = self._scratchLcd
+  scratch:clear()
+  scratch:blit(0, 0, opponentRaster)
+  local masks = self._catalog.lcd.masks
+  assert(type(masks) == "table" and type(masks.ballMask) == "string", "the throw mask is catalog art")
+  scratch:masked(ballX - opponentX, ballY, ball, masks.ballMask)
+  local composed = scratch:frame()
+  local pixels = {}
+  for y = 0, 23 do
+    local base = y * 96
+    for x = 0, 31 do
+      pixels[#pixels + 1] = string.char(string.byte(composed, base + x + 1))
+    end
+  end
+  lcd:blit(opponentX, 0, { width = 32, height = 24, pixels = table.concat(pixels) })
+end
+
+---@param lcd PokewalkerLcd
+---@param fromRefresh boolean whether this compose is the refresh render
+function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
+  local visuals = self._visuals
+  local phase = self._phase
+  local frame = self._battleFrame
+  local companionFrames = visuals.companionFrames
+  assert(type(companionFrames) == "table", "battle companion frames are prepared")
+  -- Sprite stations are a pure function of the animation frame
+  -- (the poll writes the same tables before its compose); deriving
+  -- them here keeps refresh-only renders at the source stations.
+  local playerX, opponentX = self._playerX, self._opponentX
+  if phase == "battle_player_action" then
+    local positions = PLAYER_TURN_POSITIONS[frame + 1]
+    playerX, opponentX = positions[1], positions[2]
+  elseif phase == "battle_opponent_action" then
+    local positions = OPPONENT_TURN_POSITIONS[frame + 1]
+    playerX, opponentX = positions[1], positions[2]
+  elseif phase == "battle_encounter" then
+    opponentX = BATTLE_ENTRANCE_X[frame + 1]
+  elseif phase == "battle_opponent_leaving" then
+    if frame <= 3 then
+      opponentX = BATTLE_ENTRANCE_X[3 - frame + 1]
+    else
+      opponentX = -32
+    end
+  end
+  lcd:blit(playerX, 8, companionFrames[(self._uiFrame % 2) + 1])
+  local hpSegment = lcd:raster("hpSegment")
+  for segment = 0, (self._playerHp or 0) - 1 do
+    lcd:blit(56 + 8 * segment, 0, hpSegment)
+  end
+  if self._opponentHpVisible then
+    for segment = 0, (self._opponentHp or 0) - 1 do
+      lcd:blit(8 + 8 * segment, 24, hpSegment)
+    end
+  end
+  local phaseNumber = BATTLE_PHASE_NUMBERS[phase] or 99
+  local opponentRaster = nil
+  if phaseNumber <= 10 then
+    opponentRaster = self:_opponentRaster()
+    if phase ~= "battle_throw" then
+      lcd:blit(opponentX, 0, opponentRaster)
+    end
+  end
+  local encounterStrip = nil
+  local function enemyStrip()
+    if encounterStrip == nil then
+      local strips = visuals.encounterStrips
+      assert(type(strips) == "table" and type(self._encounterIndex) == "number", "encounter name strips are prepared")
+      encounterStrip = strips[self._encounterIndex]
+    end
+    return encounterStrip
+  end
+  local sideBorders = PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT
+  if phase == "battle_opening" then
+    if frame < 3 then
+      local band = (3 - frame) * 8
+      lcd:fillRect(0, 0, 96, band, 3)
+      lcd:fillRect(0, 64 - band, 96, band, 3)
+    end
+  elseif phase == "battle_encounter" then
+    if frame >= self._battleLimit and not self._score:active() then
+      lcd:blit(0, 32, enemyStrip())
+      lcd:message(48, MESSAGE_BATTLE_ENCOUNTER, sideBorders, true, self._uiFrame)
+    end
+  elseif phase == "battle_choose" then
+    lcd:blit(0, 32, lcd:raster("battleMenu"))
+  elseif phase == "battle_player_action" then
+    local code = self._responseCode or 0
+    if frame == 4 and fromRefresh then
+      if code == 0 then
+        self._score:play(SCORE_HIT)
+      elseif code == 1 then
+        self._score:play(SCORE_DODGE)
+      else
+        self._score:play(SCORE_CRITICAL)
+      end
+    end
+    if frame == 4 then
+      if code == 0 then
+        lcd:blit(40, 0, lcd:raster("hitEffect"))
+      elseif code == 2 then
+        lcd:blit(40, 0, lcd:raster("criticalHitEffect"))
+      end
+    end
+    if frame >= 4 then
+      if code == 0 then
+        lcd:blit(0, 32, visuals.companionStrip)
+        lcd:message(48, MESSAGE_BATTLE_ATTACK, sideBorders, false, self._uiFrame)
+      elseif code == 1 then
+        lcd:blit(0, 32, enemyStrip())
+        lcd:message(48, MESSAGE_BATTLE_DODGE, sideBorders, false, self._uiFrame)
+      else
+        lcd:message(
+          32,
+          MESSAGE_BATTLE_CRITICAL,
+          PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
+          false,
+          self._uiFrame
+        )
+        lcd:message(48, MESSAGE_BATTLE_HIT, sideBorders, false, self._uiFrame)
+      end
+    end
+  elseif phase == "battle_opponent_action" then
+    if frame == 4 and fromRefresh then
+      if self._playerAction == "attack" then
+        self._score:play(SCORE_HIT)
+      elseif self._playerAction == "evade" then
+        self._score:play(SCORE_DODGE)
+      end
+    end
+    if frame == 4 and self._playerAction == "attack" then
+      lcd:blit(40, 0, lcd:raster("hitEffect"))
+    end
+    if frame >= 4 then
+      if self._playerAction == "attack" then
+        lcd:blit(0, 32, enemyStrip())
+        lcd:message(48, MESSAGE_BATTLE_ATTACK, sideBorders, false, self._uiFrame)
+      elseif self._playerAction == "evade" then
+        lcd:blit(0, 32, visuals.companionStrip)
+        lcd:message(48, MESSAGE_BATTLE_DODGE, sideBorders, false, self._uiFrame)
+      end
+    end
+  elseif phase == "battle_defeated" then
+    lcd:blit(0, 32, enemyStrip())
+    lcd:message(48, MESSAGE_BATTLE_DEFEAT, sideBorders, false, self._uiFrame)
+  elseif phase == "battle_watts_lost" then
+    lcd:fillRect(1, 40, 94, 8, 0)
+    lcd:decimal(10, 32, self._wattsLost)
+    local watts = lcd:raster("watts")
+    local pixels = {}
+    for index = 1, #watts.pixels do
+      local value = string.byte(watts.pixels, index)
+      if index <= watts.width then
+        value = math.max(value, 3)
+      end
+      pixels[#pixels + 1] = string.char(value)
+    end
+    lcd:blit(18, 32, { width = watts.width, height = watts.height, pixels = table.concat(pixels) })
+    lcd:message(48, MESSAGE_BATTLE_DROPPED, sideBorders, true, self._uiFrame)
+  elseif phase == "battle_staredown" then
+    lcd:message(48, MESSAGE_BATTLE_STARE, ALL_BORDERS, false, self._uiFrame)
+  elseif phase == "battle_opponent_leaving" then
+    if frame > 3 then
+      lcd:blit(0, 32, enemyStrip())
+      lcd:message(48, MESSAGE_BATTLE_ESCAPE, sideBorders, true, self._uiFrame)
+    end
+  elseif phase == "battle_throw" then
+    assert(opponentRaster ~= nil, "the throw composites the opponent sprite")
+    self:_composeThrow(lcd, opponentRaster, opponentX)
+    lcd:message(48, MESSAGE_BATTLE_THROW, ALL_BORDERS, false, self._uiFrame)
+  elseif phase == "battle_ball_close" or phase == "battle_ball_break" then
+    lcd:blit(8, 0, lcd:raster("cloud"))
+  elseif phase == "battle_ball_settle" or phase == "battle_capture_pause" or phase == "battle_capture_confirm" then
+    lcd:blit(20, 12, lcd:raster("ball"))
+    if phase == "battle_capture_confirm" then
+      lcd:blit(0, 32, enemyStrip())
+      lcd:message(48, MESSAGE_BATTLE_CAPTURED, sideBorders, true, self._uiFrame)
+    end
+  elseif phase == "battle_capture_check" then
+    lcd:blit(CAPTURE_CHECK_BALL_X[(self._uiFrame % 4) + 1], 12, lcd:raster("ball"))
+  elseif phase == "battle_capture_stars" then
+    lcd:blit(20, 12, lcd:raster("ball"))
+    local star = lcd:raster("star")
+    lcd:blit(12 - frame, 10 - 2 * frame, star)
+    lcd:blit(28 + frame, 12 - 2 * frame, star)
+  elseif phase == "battle_capture_failed" then
+    lcd:message(48, MESSAGE_BATTLE_ALMOST, ALL_BORDERS, false, self._uiFrame)
+  end
+end
+
+---@param fromRefresh boolean?
 ---@return string
-function PokewalkerActivity:_compose()
+function PokewalkerActivity:_compose(fromRefresh)
   local lcd = self._lcd
   lcd:clear()
   if self._phase == "overflow" then
     self:_composeOverflow(lcd)
+  elseif self._phase:sub(1, 6) == "radar_" then
+    self:_composeRadar(lcd)
+  elseif self._phase:sub(1, 7) == "battle_" then
+    self:_composeBattle(lcd, fromRefresh == true)
   else
     self:_composeDowsing(lcd)
   end

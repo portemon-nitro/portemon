@@ -1145,9 +1145,9 @@ function T.dowsing_entry_waits_for_confirmation_and_publishes_the_lcd_frame()
 
   local offered = offeredActions(screen)
   Assert.isTrue(offered.dowsing, "the away home offers Dowsing")
+  Assert.isTrue(offered.radar, "the away home offers Radar")
   Assert.isTrue(offered.receive_gifts, "the away home offers receive-only")
   Assert.isTrue(offered.recall, "the away home keeps recall")
-  Assert.isFalse(offered.radar, "Radar stays unavailable until its own delivery")
 
   act(screen, "dowsing")
   Assert.equal(screen:status().phase, "confirm_dowsing", "Dowsing asks before it charges")
