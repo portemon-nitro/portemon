@@ -51,6 +51,21 @@ SafariDecorationSources.archive = {
 -- scroll-pressed, disabled per direction).
 SafariDecorationSources.spriteSequences = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
 
+-- Every sound cue the application plays, by complete source sequence
+-- symbol: its own move/select/refusal/page effects plus the shared
+-- confirmation prompt's decision cue, which the prompt plays through
+-- the same effect callback. The prompt's navigation cue is SELECT,
+-- already listed. The application entry loads no music sequence.
+SafariDecorationSources.audio = {
+  sequences = {
+    "SEQ_SE_DP_BUTTON3",
+    "SEQ_SE_DP_SELECT",
+    "SEQ_SE_DP_BOX03",
+    "SEQ_SE_DP_SELECT5",
+    "SEQ_SE_DP_BUTTON9",
+  },
+}
+
 SafariDecorationSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },
   bank = 430,
@@ -58,11 +73,64 @@ SafariDecorationSources.messages = {
   -- the page template 12, the twenty-four object names 14..37, and
   -- the twenty-four descriptions 38..61.
   messageIds = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 12,
-    14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
-    34, 35, 36, 37,
-    38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
-    58, 59, 60, 61,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    12,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
   },
 }
 

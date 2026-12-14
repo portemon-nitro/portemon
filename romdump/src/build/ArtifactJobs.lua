@@ -1670,14 +1670,51 @@ local function validateSafariAreaCustomizer(check)
   return SafariAreaCustomizerCache.isReady(check.cacheFs, check.marker)
 end
 
+-- Resolves one Safari application's declared effect sequences
+-- against the adopted audio index and appends one deduplicated bank
+-- job per distinct bank behind them. Returns false while no audio
+-- plan is adopted, so the closure reads incomplete instead of ready.
+---@param jobs { kind: string, key: string }[]
+---@param sequences string[]
+---@param plans ArtifactJobs.Plans
+---@param label string
+---@return boolean
+local function addSafariAudioBanks(jobs, sequences, plans, label)
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return false
+  end
+  local index = assert(audioPlan.index, label .. " audio closure requires the adopted audio index")
+  local seen = {}
+  for _, reference in ipairs(sequences) do
+    local sequenceId = index.sequenceBySymbol[reference]
+    assert(sequenceId ~= nil, label .. " audio reference has no adopted sequence: " .. reference)
+    local sequence = assert(index.sequences[sequenceId], label .. " audio reference has no sequence record")
+    local bankId = assert(sequence.bankId, label .. " audio sequence has no bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
+    end
+  end
+  return true
+end
+
 ---@param key string
+---@param plans ArtifactJobs.Plans
 ---@return { kind: string, key: string }[], boolean
-local function dependenciesSafariAreaCustomizer(key)
+local function dependenciesSafariAreaCustomizer(key, plans)
   assert(key == "global", "safari-area-customizer family only has the global job")
-  return sortedJobs({
+  assert(type(plans) == "table", "dependency edges require the session plans")
+  local SafariAreaCustomizerSources = require("romdump.src.config.SafariAreaCustomizerSources")
+  local jobs = {
     { kind = "field-ui", key = "global" },
     { kind = "field-font", key = "global" },
-  }), true
+    { kind = "audio-catalog", key = "global" },
+  }
+  if not addSafariAudioBanks(jobs, SafariAreaCustomizerSources.audio.sequences, plans, "safari-area-customizer") then
+    return sortedJobs(jobs), false
+  end
+  return sortedJobs(jobs), true
 end
 
 local function executeSafariAreaCustomizer(artifact, context)
@@ -1700,15 +1737,22 @@ local function validateSafariDecoration(check)
 end
 
 ---@param key string
+---@param plans ArtifactJobs.Plans
 ---@return { kind: string, key: string }[], boolean
-local function dependenciesSafariDecoration(key)
+local function dependenciesSafariDecoration(key, plans)
   assert(key == "global", "safari-decoration family only has the global job")
-  return sortedJobs({
+  assert(type(plans) == "table", "dependency edges require the session plans")
+  local SafariDecorationSources = require("romdump.src.config.SafariDecorationSources")
+  local jobs = {
     { kind = "field-ui", key = "global" },
     { kind = "field-font", key = "global" },
     { kind = "safari-object-models", key = "global" },
-  }),
-    true
+    { kind = "audio-catalog", key = "global" },
+  }
+  if not addSafariAudioBanks(jobs, SafariDecorationSources.audio.sequences, plans, "safari-decoration") then
+    return sortedJobs(jobs), false
+  end
+  return sortedJobs(jobs), true
 end
 
 local function executeSafariDecoration(artifact, context)
@@ -2418,7 +2462,8 @@ DESCRIPTORS = {
   },
   -- The Safari area customizer presentation scope: the complete bounded
   -- overlay-108 editor closure, prepared on demand behind the shared
-  -- field UI/font families its prompt and window text borrow.
+  -- field UI/font families its prompt and window text borrow, the
+  -- audio catalog, and the exact banks its effect cues resolve through.
   ["safari-area-customizer"] = {
     size = "normal",
     dependencies = dependenciesSafariAreaCustomizer,
@@ -2435,8 +2480,9 @@ DESCRIPTORS = {
     validate = validateSafariObjectModels,
   },
   -- The Safari decoration presentation scope: the complete overlay-108
-  -- arrangement closure behind the shared field UI/font families and
-  -- the object-model closure its preview selects from.
+  -- arrangement closure behind the shared field UI/font families, the
+  -- object-model closure its preview selects from, the audio catalog,
+  -- and the exact banks its effect cues resolve through.
   ["safari-decoration"] = {
     size = "normal",
     dependencies = dependenciesSafariDecoration,

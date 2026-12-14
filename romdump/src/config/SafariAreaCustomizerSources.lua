@@ -62,6 +62,21 @@ SafariAreaCustomizerSources.listMenu = {
   char = 1,
 }
 
+-- Every sound cue the application plays, by complete source sequence
+-- symbol: its own cursor/page/swap effects plus the shared
+-- confirmation prompt's decision cue, which the prompt plays through
+-- the same effect callback. The prompt's navigation cue is SELECT,
+-- already listed. The application entry loads no music sequence.
+SafariAreaCustomizerSources.audio = {
+  sequences = {
+    "SEQ_SE_DP_SELECT",
+    "SEQ_SE_DP_BUTTON3",
+    "SEQ_SE_DP_SELECT5",
+    "SEQ_SE_DP_SYU02",
+    "SEQ_SE_DP_BUTTON9",
+  },
+}
+
 SafariAreaCustomizerSources.messages = {
   archive = { alias = "messages", symbol = "NARC_msgdata_msg" },
   bank = 429,
@@ -69,8 +84,34 @@ SafariAreaCustomizerSources.messages = {
   -- object-type labels printed beside the counts 10..14, the count
   -- template 15, and the twelve area names 16..27.
   messageIds = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
   },
 }
 

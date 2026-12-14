@@ -954,8 +954,7 @@ function T.voltorb_flip_dependencies_resolve_exact_deduplicated_real_cue_banks()
   Assert.equal(bankEdges, 3, "flip cues deduplicate onto their three distinct banks with no unrelated bank")
   Assert.isNil(seen["audio-summary:global"], "flip dependencies never enroll the full audio summary")
   for _, bankId in ipairs({ 10, 11, 12 }) do
-    local bankDependencies, bankComplete =
-      ArtifactJobs.dependencies("audio-bank", tostring(bankId), {})
+    local bankDependencies, bankComplete = ArtifactJobs.dependencies("audio-bank", tostring(bankId), {})
     Assert.isTrue(bankComplete, "each required flip bank settles through the source plan")
     Assert.deepEqual(
       bankDependencies,
@@ -981,6 +980,145 @@ function T.voltorb_flip_dependencies_resolve_exact_deduplicated_real_cue_banks()
     tostring(err):find("SEQ_SE_GS_COIN_PAYOUT_LAST", 1, true) ~= nil,
     "the failure names the missing real cue: " .. tostring(err)
   )
+end
+
+-- Both Safari applications wait for the shared field families, the
+-- audio catalog, and exactly the deduplicated banks behind their real
+-- effect catalogs: the decoration app keeps its object-model
+-- prerequisite, no unrelated bank joins, an absent audio plan reads
+-- incomplete, and a missing real cue fails by name.
+function T.safari_dependencies_resolve_exact_deduplicated_real_cue_banks()
+  local cases = {
+    {
+      kind = "safari-area-customizer",
+      sources = require("romdump.src.config.SafariAreaCustomizerSources"),
+      sequences = {
+        "SEQ_SE_DP_SELECT",
+        "SEQ_SE_DP_BUTTON3",
+        "SEQ_SE_DP_SELECT5",
+        "SEQ_SE_DP_SYU02",
+        "SEQ_SE_DP_BUTTON9",
+      },
+      banks = { 20, 21, 20, 22, 20 },
+      prerequisites = { "field-ui:global", "field-font:global" },
+      missing = "SEQ_SE_DP_SYU02",
+    },
+    {
+      kind = "safari-decoration",
+      sources = require("romdump.src.config.SafariDecorationSources"),
+      sequences = {
+        "SEQ_SE_DP_BUTTON3",
+        "SEQ_SE_DP_SELECT",
+        "SEQ_SE_DP_BOX03",
+        "SEQ_SE_DP_SELECT5",
+        "SEQ_SE_DP_BUTTON9",
+      },
+      banks = { 30, 30, 31, 32, 30 },
+      prerequisites = { "field-ui:global", "field-font:global", "safari-object-models:global" },
+      missing = "SEQ_SE_DP_BOX03",
+    },
+  }
+  for _, case in ipairs(cases) do
+    local sequences, sequenceBySymbol = {}, {}
+    for position, symbol in ipairs(case.sequences) do
+      local sequenceId = 2000 + position
+      sequences[sequenceId] = { id = sequenceId, symbol = symbol, bankId = case.banks[position] }
+      sequenceBySymbol[symbol] = sequenceId
+    end
+    local plan = { index = { sequences = sequences, sequenceBySymbol = sequenceBySymbol } }
+    local dependencies, complete = ArtifactJobs.dependencies(case.kind, "global", { audioPlan = plan })
+    Assert.isTrue(
+      complete,
+      case.kind .. " audio closure is final once every real cue resolves against the adopted plan"
+    )
+    local seen, bankEdges = {}, 0
+    for _, job in ipairs(assert(dependencies, case.kind .. " dependencies asserted above")) do
+      local jobKey = job.kind .. ":" .. job.key
+      Assert.isNil(seen[jobKey], case.kind .. " dependencies carry no duplicate: " .. jobKey)
+      seen[jobKey] = true
+      if job.kind == "audio-bank" then
+        bankEdges = bankEdges + 1
+      end
+    end
+    local expectedBanks = {}
+    for _, bankId in ipairs(case.banks) do
+      expectedBanks[bankId] = true
+    end
+    for _, expected in ipairs(case.prerequisites) do
+      Assert.isTrue(seen[expected] == true, case.kind .. " dependencies carry exactly " .. expected)
+    end
+    Assert.isTrue(seen["audio-catalog:global"] == true, case.kind .. " dependencies carry the shared audio catalog")
+    local distinctBanks = 0
+    for bankId in pairs(expectedBanks) do
+      distinctBanks = distinctBanks + 1
+      Assert.isTrue(
+        seen["audio-bank:" .. tostring(bankId)] == true,
+        case.kind .. " dependencies carry the resolved bank " .. tostring(bankId)
+      )
+    end
+    Assert.equal(
+      bankEdges,
+      distinctBanks,
+      case.kind .. " cues deduplicate onto their distinct banks with no unrelated bank"
+    )
+    local total = 0
+    for _ in pairs(seen) do
+      total = total + 1
+    end
+    Assert.equal(
+      total,
+      #case.prerequisites + 1 + distinctBanks,
+      case.kind .. " dependencies carry no job beyond prerequisites, catalog, and resolved cue banks"
+    )
+    Assert.isNil(seen["audio-summary:global"], case.kind .. " dependencies never enroll the full audio summary")
+
+    local absent, absentComplete = ArtifactJobs.dependencies(case.kind, "global", {})
+    Assert.isFalse(absentComplete, "without the adopted audio index the " .. case.kind .. " closure cannot read ready")
+    for _, job in ipairs(absent) do
+      Assert.isTrue(
+        job.kind ~= "audio-bank",
+        "an unresolved " .. case.kind .. " closure demands no bank before adoption"
+      )
+    end
+
+    local missingPlan = {
+      index = {
+        sequences = sequences,
+        sequenceBySymbol = {},
+      },
+    }
+    for symbol, sequenceId in pairs(sequenceBySymbol) do
+      missingPlan.index.sequenceBySymbol[symbol] = sequenceId
+    end
+    missingPlan.index.sequenceBySymbol[case.missing] = nil
+    local ok, err = pcall(ArtifactJobs.dependencies, case.kind, "global", { audioPlan = missingPlan })
+    Assert.isFalse(ok, "a missing real " .. case.kind .. " cue fails the closure instead of reading ready")
+    Assert.isTrue(
+      tostring(err):find(case.missing, 1, true) ~= nil,
+      "the failure names the missing real cue: " .. tostring(err)
+    )
+
+    local audio = case.sources.audio
+    Assert.notNil(audio, case.kind .. " source config declares its real effect sequence catalog")
+    assert(audio ~= nil, "audio catalog asserted above")
+    local declared = {}
+    for _, symbol in ipairs(assert(audio.sequences, case.kind .. " catalog carries its sequence list")) do
+      Assert.isTrue(
+        type(symbol) == "string" and symbol:sub(1, 4) == "SEQ_",
+        case.kind .. " catalog entry is a real sequence symbol: " .. tostring(symbol)
+      )
+      Assert.isNil(declared[symbol], case.kind .. " catalog declares no duplicate: " .. tostring(symbol))
+      declared[symbol] = true
+    end
+    for _, symbol in ipairs(case.sequences) do
+      Assert.isTrue(declared[symbol] == true, case.kind .. " catalog declares its real cue " .. symbol)
+    end
+    local declaredCount = 0
+    for _ in pairs(declared) do
+      declaredCount = declaredCount + 1
+    end
+    Assert.equal(declaredCount, #case.sequences, case.kind .. " catalog declares no cue beyond its real effect set")
+  end
 end
 
 -- A one-bank synthetic archive with real decodable payloads: one used
