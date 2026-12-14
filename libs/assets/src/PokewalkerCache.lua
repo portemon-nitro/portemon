@@ -56,6 +56,52 @@ local function isInteger(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
 end
 
+-- The closed fixed-raster role set with exact geometries: every role
+-- publishes exactly once as its paired width/height index raster.
+local REQUIRED_LCD_ROLES = {}
+
+local function addLcdRole(key, width, height)
+  REQUIRED_LCD_ROLES[#REQUIRED_LCD_ROLES + 1] = { key = key, width = width, height = height }
+end
+
+for digit = 0, 9 do
+  addLcdRole("digit." .. digit, 8, 16)
+end
+addLcdRole("watts", 16, 16)
+addLcdRole("ball", 8, 8)
+addLcdRole("treasure", 8, 8)
+for _, direction in ipairs({ "up", "down", "left", "right" }) do
+  for variant = 0, 2 do
+    addLcdRole("cursor." .. direction .. "." .. variant, 8, 8)
+  end
+end
+addLcdRole("returnArrow", 8, 16)
+addLcdRole("next", 8, 8)
+addLcdRole("battery", 8, 8)
+addLcdRole("menu.radar.label", 80, 16)
+addLcdRole("menu.dowsing.label", 80, 16)
+addLcdRole("menu.radar.icon", 16, 16)
+addLcdRole("menu.dowsing.icon", 16, 16)
+addLcdRole("grass", 16, 16)
+addLcdRole("litGrass", 16, 16)
+addLcdRole("attemptsLabel", 32, 16)
+addLcdRole("attemptsSuffix", 24, 16)
+addLcdRole("radarGrass", 32, 24)
+addLcdRole("bubble.0", 16, 16)
+addLcdRole("bubble.1", 16, 16)
+addLcdRole("bubble.2", 16, 16)
+addLcdRole("revealMarker", 16, 16)
+addLcdRole("hitEffect", 16, 32)
+addLcdRole("criticalHitEffect", 16, 32)
+addLcdRole("cloud", 32, 24)
+addLcdRole("hpSegment", 8, 8)
+addLcdRole("star", 8, 8)
+addLcdRole("battleMenu", 96, 32)
+for message = 0, 67 do
+  addLcdRole("message." .. message, 96, 16)
+end
+addLcdRole("confirmationPrompt", 80, 16)
+
 ---@param record table<string, unknown>
 ---@param where string
 local function assertNoSourceKeys(record, where)
@@ -64,6 +110,151 @@ local function assertNoSourceKeys(record, where)
     if type(value) == "table" then
       assertNoSourceKeys(value, where .. "." .. tostring(key))
     end
+  end
+end
+
+---@param value unknown
+---@param where string
+local function assertSemanticKey(value, where)
+  assert(type(value) == "string" and value ~= "", where .. " names a semantic key")
+end
+
+---@param value unknown
+---@param where string
+---@param expected integer
+---@return table<integer, unknown> dense record
+local function assertDenseRecord(value, where, expected)
+  assert(type(value) == "table", where .. " is present")
+  local count = 0
+  for _ in pairs(value) do
+    count = count + 1
+  end
+  assert(count == expected and #value == expected, where .. " is a dense record of " .. expected)
+  return value
+end
+
+-- Validates the closed LCD family: every fixed raster role once at its
+-- exact geometry with LCD-range indices, both eight-column masks, and
+-- the glyph catalog keyed by encoded glyph code with its text-to-code
+-- charmap. Charmap consistency is checked only over the codes the
+-- charmap covers; glyphs key by code whether or not the frozen
+-- charmap carries text for them.
+---@param lcd unknown
+local function assertLcd(lcd)
+  assert(type(lcd) == "table", "walker manifest carries its fixed LCD art")
+  assertNoSourceKeys(lcd, "lcd")
+  local rasters = lcd.rasters
+  assert(type(rasters) == "table", "fixed LCD art carries its raster roles")
+  local rasterCount = 0
+  for _ in pairs(rasters) do
+    rasterCount = rasterCount + 1
+  end
+  assert(rasterCount == #REQUIRED_LCD_ROLES, "fixed LCD art carries every raster role exactly once")
+  for _, role in ipairs(REQUIRED_LCD_ROLES) do
+    local raster = rasters[role.key]
+    assert(type(raster) == "table", "fixed raster role is present: " .. role.key)
+    assert(raster.width == role.width and raster.height == role.height, "fixed raster geometry is exact: " .. role.key)
+    assert(
+      type(raster.pixels) == "string" and #raster.pixels == role.width * role.height,
+      "fixed raster length is exact: " .. role.key
+    )
+    for index = 1, #raster.pixels do
+      assert(string.byte(raster.pixels, index) <= 3, "fixed raster indices stay in the LCD range: " .. role.key)
+    end
+  end
+  local masks = lcd.masks
+  assert(type(masks) == "table", "fixed LCD art carries its masks")
+  local maskCount = 0
+  for _ in pairs(masks) do
+    maskCount = maskCount + 1
+  end
+  assert(maskCount == 2, "fixed LCD art carries exactly its two masks")
+  for _, key in ipairs({ "ballMask", "nextMask" }) do
+    assert(type(masks[key]) == "string" and #masks[key] == 8, "mask carries its eight columns: " .. key)
+  end
+  local font = lcd.font
+  assert(type(font) == "table", "fixed LCD art carries its glyph catalog")
+  local glyphs = font.glyphs
+  assert(type(glyphs) == "table", "glyph catalog is present")
+  local glyphSeen = false
+  for key, glyph in pairs(glyphs) do
+    glyphSeen = true
+    assert(
+      type(key) == "string" and key:match("^%d+$") ~= nil and tostring(tonumber(key)) == key and tonumber(key) >= 1,
+      "glyph key is a canonical encoded code: " .. tostring(key)
+    )
+    assert(type(glyph) == "table", "glyph record is present: " .. key)
+    assert(isInteger(glyph.width) and glyph.width >= 1, "glyph width is valid: " .. key)
+    assert(isInteger(glyph.height) and glyph.height >= 1, "glyph height is valid: " .. key)
+    assert(isInteger(glyph.advance) and glyph.advance >= 0, "glyph advance is valid: " .. key)
+    assert(
+      type(glyph.pixels) == "string" and #glyph.pixels == glyph.width * glyph.height,
+      "glyph length matches its geometry: " .. key
+    )
+    for index = 1, #glyph.pixels do
+      assert(string.byte(glyph.pixels, index) <= 3, "glyph indices stay in the LCD range: " .. key)
+    end
+  end
+  assert(glyphSeen, "glyph catalog is not empty")
+  local charmap = font.charmap
+  assert(type(charmap) == "table", "glyph catalog carries its charmap")
+  local charmapSeen = false
+  for text, code in pairs(charmap) do
+    charmapSeen = true
+    assert(type(text) == "string" and text ~= "", "charmap keys are text")
+    assert(isInteger(code) and glyphs[tostring(code)] ~= nil, "charmap code resolves to a glyph: " .. text)
+  end
+  assert(charmapSeen, "glyph catalog charmap is not empty")
+  assert(
+    isInteger(font.letterSpacing) and font.letterSpacing >= 0,
+    "glyph catalog carries its nonnegative integer letter spacing"
+  )
+  assert(isInteger(font.lineHeight) and font.lineHeight >= 1, "glyph catalog carries its positive integer line height")
+end
+
+-- Validates the sixteen normalized note scores keyed 0..15: dense
+-- ordered events with positive rational durations, nonnegative
+-- frequencies, explicit legato flags, and a well-formed repeat mark.
+---@param scores unknown
+local function assertScores(scores)
+  assert(type(scores) == "table", "walker manifest carries its note scores")
+  assertNoSourceKeys(scores, "scores")
+  local count = 0
+  for _ in pairs(scores) do
+    count = count + 1
+  end
+  assert(count == 16, "walker manifest carries its sixteen note scores")
+  for scoreId = 0, 15 do
+    local score = scores[scoreId]
+    assert(type(score) == "table", "note score is present: " .. scoreId)
+    assert(type(score.events) == "table" and #score.events >= 1, "note score carries events: " .. scoreId)
+    local eventCount = 0
+    for _ in pairs(score.events) do
+      eventCount = eventCount + 1
+    end
+    assert(eventCount == #score.events, "note score " .. scoreId .. " events are dense")
+    local events = score.events
+    for _, event in ipairs(events) do
+      assert(type(event) == "table", "note event is present: " .. scoreId)
+      assert(
+        isInteger(event.durationNumerator) and event.durationNumerator >= 1,
+        "note duration is positive: " .. scoreId
+      )
+      assert(
+        isInteger(event.durationDenominator) and event.durationDenominator >= 1,
+        "note duration base is positive: " .. scoreId
+      )
+      assert(
+        type(event.frequency) == "number" and event.frequency >= 0 and event.frequency == event.frequency,
+        "note frequency is exact: " .. scoreId
+      )
+      assert(type(event.legato) == "boolean", "note event carries legato: " .. scoreId)
+    end
+    assert(
+      score.repeatFrom == false
+        or (isInteger(score.repeatFrom) and score.repeatFrom >= 1 and score.repeatFrom <= #events),
+      "note score repeat marking is well formed: " .. scoreId
+    )
   end
 end
 
@@ -88,6 +279,44 @@ function PokewalkerCache.assertManifest(manifest)
     assert(course.requiredWatts >= previousWatts, "ordinary thresholds never decrease in source order")
     previousWatts = course.requiredWatts
     assert(type(course.scene) == "string" and course.scene ~= "", "course names its scene")
+    local encounters = assertDenseRecord(course.encounters, "course " .. courseId .. " encounters", 6)
+    for encounterIndex, encounter in ipairs(encounters) do
+      local where = "course " .. courseId .. " encounter " .. encounterIndex
+      assert(type(encounter) == "table", where .. " is present")
+      assertSemanticKey(encounter.species, where .. " species")
+      assert(isInteger(encounter.level) and encounter.level >= 1 and encounter.level <= 100, where .. " level is exact")
+      assert(isInteger(encounter.form) and encounter.form >= 0, where .. " form is exact")
+      assert(
+        encounter.gender == "male" or encounter.gender == "female" or encounter.gender == "genderless",
+        where .. " gender is exact"
+      )
+      assert(
+        encounter.heldItem == false or (type(encounter.heldItem) == "string" and encounter.heldItem ~= ""),
+        where .. " held item is explicit"
+      )
+      local moves = assertDenseRecord(encounter.moves, where .. " moves", 4)
+      for _, move in ipairs(moves) do
+        assert(move == false or (type(move) == "string" and move ~= ""), where .. " move slots are explicit")
+      end
+      assert(isInteger(encounter.minimumSteps) and encounter.minimumSteps >= 0, where .. " step threshold is exact")
+      assert(
+        isInteger(encounter.chance) and encounter.chance >= 0 and encounter.chance <= 100,
+        where .. " chance is exact"
+      )
+      assert(type(encounter.fixedFacing) == "boolean", where .. " carries its facing fact")
+    end
+    local items = assertDenseRecord(course.items, "course " .. courseId .. " items", 10)
+    for itemIndex, item in ipairs(items) do
+      local where = "course " .. courseId .. " item " .. itemIndex
+      assert(type(item) == "table", where .. " is present")
+      assertSemanticKey(item.item, where .. " item")
+      assert(isInteger(item.minimumSteps) and item.minimumSteps >= 0, where .. " step threshold is exact")
+      assert(isInteger(item.chance) and item.chance >= 0 and item.chance <= 100, where .. " chance is exact")
+    end
+    local advantageTypes = assertDenseRecord(course.advantageTypes, "course " .. courseId .. " advantage types", 3)
+    for _, typeKey in ipairs(advantageTypes) do
+      assertSemanticKey(typeKey, "course " .. courseId .. " advantage type")
+    end
     assertNoSourceKeys(course, "course " .. courseId)
   end
   assert(courses[20] == nil, "event rows never join the ordinary catalog")
@@ -138,6 +367,8 @@ function PokewalkerCache.assertManifest(manifest)
       assert(isInteger(frame.durationTicks) and frame.durationTicks >= 1, "walker icon frame timing is valid")
     end
   end
+  assertLcd(manifest.lcd)
+  assertScores(manifest.scores)
   return courses
 end
 

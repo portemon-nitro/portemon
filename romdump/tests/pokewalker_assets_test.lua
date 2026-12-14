@@ -1,17 +1,20 @@
 -- Lower-level walker source compilation and cache publication contracts,
 -- exercised through the public compile/stage paths over a synthetic
 -- cartridge: column-bitplane payloads decode to the verified geometries,
--- malformed sources fail with typed source errors, both editions share
--- one source entry, retail icons key by canonical selector, and a staged
--- bundle publishes a loadable catalog through the shared artifact
--- lifecycle. Synthetic bytes only; the real cartridge census lives in
--- the ROM layer.
+-- full course records resolve to semantic keys, fixed LCD art, glyphs,
+-- masks, and note scores publish as one complete family, malformed
+-- sources fail with typed source errors, retail icons key by canonical
+-- selector, and a staged bundle publishes a loadable catalog through
+-- the shared artifact lifecycle. Synthetic bytes only; the real
+-- cartridge census lives in the ROM layer.
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
 local FakeCache = require("tests.support.FakeCache")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+local ItemSources = require("romdump.src.config.ItemSources")
+local MonSources = require("romdump.src.config.MonSources")
 local NarcBuilder = require("tests.support.NarcBuilder")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerAssets = require("romdump.src.build.PokewalkerAssets")
@@ -49,11 +52,12 @@ local function columnPayload(width, height, marks)
   end
   for _, mark in ipairs(marks) do
     local base = math.floor(mark.y / 8) * width * 2 + mark.x * 2
+    local bit = 2 ^ (mark.y % 8)
     if mark.color % 2 == 1 then
-      bytes[base + 1] = bytes[base + 1] + 2 ^ mark.y
+      bytes[base + 1] = bytes[base + 1] + bit
     end
     if mark.color >= 2 then
-      bytes[base + 2] = bytes[base + 2] + 2 ^ mark.y
+      bytes[base + 2] = bytes[base + 2] + bit
     end
   end
   local chars = {}
@@ -96,6 +100,212 @@ local function u32le(value)
     math.floor(value / 65536) % 256,
     math.floor(value / 16777216) % 256
   )
+end
+
+-- Fixed LCD roles and their exact geometries, in semantic role order.
+---@return table[] roles {key, width, height} records
+local function requiredLcdRoles()
+  local roles = {}
+  local function add(key, width, height)
+    roles[#roles + 1] = { key = key, width = width, height = height }
+  end
+  for digit = 0, 9 do
+    add("digit." .. digit, 8, 16)
+  end
+  add("watts", 16, 16)
+  add("ball", 8, 8)
+  add("treasure", 8, 8)
+  for _, direction in ipairs({ "up", "down", "left", "right" }) do
+    for variant = 0, 2 do
+      add("cursor." .. direction .. "." .. variant, 8, 8)
+    end
+  end
+  add("returnArrow", 8, 16)
+  add("next", 8, 8)
+  add("battery", 8, 8)
+  add("menu.radar.label", 80, 16)
+  add("menu.dowsing.label", 80, 16)
+  add("menu.radar.icon", 16, 16)
+  add("menu.dowsing.icon", 16, 16)
+  add("grass", 16, 16)
+  add("litGrass", 16, 16)
+  add("attemptsLabel", 32, 16)
+  add("attemptsSuffix", 24, 16)
+  add("radarGrass", 32, 24)
+  add("bubble.0", 16, 16)
+  add("bubble.1", 16, 16)
+  add("bubble.2", 16, 16)
+  add("revealMarker", 16, 16)
+  add("hitEffect", 16, 32)
+  add("criticalHitEffect", 16, 32)
+  add("cloud", 32, 24)
+  add("hpSegment", 8, 8)
+  add("star", 8, 8)
+  add("battleMenu", 96, 32)
+  for message = 0, 67 do
+    add("message." .. message, 96, 16)
+  end
+  add("confirmationPrompt", 80, 16)
+  return roles
+end
+
+-- Expected row-major 0..3 index bytes for one marked fixed raster.
+---@param width integer
+---@param height integer
+---@param marks table[] {x, y, color} records
+---@return string index bytes
+local function expectedIndexPixels(width, height, marks)
+  local bySpot = {}
+  for _, mark in ipairs(marks) do
+    bySpot[mark.y * width + mark.x] = mark.color
+  end
+  local out = {}
+  for index = 0, width * height - 1 do
+    out[#out + 1] = string.char(bySpot[index] or 0)
+  end
+  return table.concat(out)
+end
+
+-- The eight column bytes of one mask role, wherever the catalog keeps
+-- mask records: a plain string, a record carrying its bytes, or an
+-- array of column values.
+---@param lcd table?
+---@param key string
+---@return string? mask columns
+local function maskBytesOf(lcd, key)
+  if type(lcd) ~= "table" then
+    return nil
+  end
+  local record = (type(lcd.masks) == "table" and lcd.masks[key]) or (type(lcd.rasters) == "table" and lcd.rasters[key])
+  if type(record) == "string" then
+    return record
+  end
+  if type(record) == "table" then
+    if type(record.pixels) == "string" then
+      return record.pixels
+    end
+    if type(record.bytes) == "string" then
+      return record.bytes
+    end
+    if type(record.mask) == "string" then
+      return record.mask
+    end
+    local chars = {}
+    for column = 1, 8 do
+      if type(record[column]) ~= "number" then
+        return nil
+      end
+      chars[#chars + 1] = string.char(record[column])
+    end
+    return table.concat(chars)
+  end
+  return nil
+end
+
+-- One glyph record by encoded glyph code, accepting the numeric code
+-- or its decimal/hexadecimal text key.
+---@param font table?
+---@param code integer
+---@return table? glyph
+local function glyphForCode(font, code)
+  if type(font) ~= "table" or type(font.glyphs) ~= "table" then
+    return nil
+  end
+  local glyphs = font.glyphs
+  return glyphs[code]
+    or glyphs[tostring(code)]
+    or glyphs[string.format("%04X", code)]
+    or glyphs[string.format("0x%04X", code)]
+end
+
+-- Glyph pixels flattened to row-major index bytes, from either a byte
+-- string or a row grid.
+---@param glyph table?
+---@return string? flat index bytes
+local function glyphFlatPixels(glyph)
+  if type(glyph) ~= "table" or type(glyph.pixels) == "nil" then
+    return nil
+  end
+  local pixels = glyph.pixels
+  if type(pixels) == "string" then
+    return pixels
+  end
+  if type(pixels) == "table" and type(pixels[1]) == "table" then
+    local out = {}
+    for _, row in ipairs(pixels) do
+      for _, value in ipairs(row) do
+        out[#out + 1] = string.char(value)
+      end
+    end
+    return table.concat(out)
+  end
+  if type(pixels) == "table" then
+    local out = {}
+    for index, value in ipairs(pixels) do
+      out[index] = string.char(value)
+    end
+    return table.concat(out)
+  end
+  return nil
+end
+
+-- Marked fixed-art payloads placed at their source addresses in the
+-- synthetic overlay, with the marks the compiled catalog must carry.
+local LCD_MARKS = {
+  watts = { address = 0x021F5998, width = 16, height = 16, marks = { { x = 0, y = 0, color = 3 }, { x = 15, y = 15, color = 1 }, { x = 5, y = 9, color = 2 } } },
+  treasure = { address = 0x021F5648, width = 8, height = 8, marks = { { x = 0, y = 0, color = 1 }, { x = 7, y = 7, color = 3 } } },
+  next = { address = 0x021F5668, width = 8, height = 8, marks = { { x = 3, y = 3, color = 2 } } },
+  hpSegment = { address = 0x021F5738, width = 8, height = 8, marks = { { x = 0, y = 7, color = 3 }, { x = 7, y = 0, color = 1 } } },
+  ["menu.radar.icon"] = { address = 0x021F5B98, width = 16, height = 16, marks = { { x = 1, y = 1, color = 3 } } },
+  cloud = { address = 0x021F6718, width = 32, height = 24, marks = { { x = 31, y = 23, color = 1 }, { x = 10, y = 5, color = 2 } } },
+  battleMenu = { address = 0x021FE198, width = 96, height = 32, marks = { { x = 0, y = 8, color = 1 }, { x = 95, y = 31, color = 3 } } },
+  confirmationPrompt = { address = 0x021F72D8, width = 80, height = 16, marks = { { x = 0, y = 0, color = 3 }, { x = 79, y = 15, color = 2 } } },
+}
+local NEXT_MASK_ADDRESS = 0x021F5638
+local NEXT_MASK_BYTES = string.char(0x01, 0x12, 0x24, 0x48, 0x81, 0x99, 0x5A, 0xFF)
+
+-- Synthetic glyph member: 512 narrow glyphs in an 8x16 tile grid, every
+-- advance eight except the marked glyph, whose advance is five and
+-- whose ink carries all four shades.
+local FONT_GLYPH_COUNT = 512
+local FONT_MARKED_CODE = 0x012B
+local function syntheticFontMember()
+  local glyphSize = 32
+  local widthDataStart = 16 + FONT_GLYPH_COUNT * glyphSize
+  local bytes = {}
+  for index = 1, widthDataStart + FONT_GLYPH_COUNT do
+    bytes[index] = 0
+  end
+  local function put(offset, payload)
+    for i = 1, #payload do
+      bytes[offset + i] = payload:sub(i, i)
+    end
+  end
+  put(0, u32le(16) .. u32le(widthDataStart) .. u32le(FONT_GLYPH_COUNT) .. string.char(0, 0, 1, 2))
+  local marked = 16 + (FONT_MARKED_CODE - 1) * glyphSize
+  bytes[marked + 2] = string.char(0xC0) -- first tile, row 0, leftmost pixel shade 3
+  local lower = marked + 16
+  bytes[lower + 1] = string.char(0x80) -- second tile, row 0, right-half first pixel shade 2
+  bytes[lower + 15] = string.char(0x01) -- second tile, row 7, rightmost pixel shade 1
+  for glyphIndex = 0, FONT_GLYPH_COUNT - 1 do
+    bytes[widthDataStart + glyphIndex + 1] = string.char(glyphIndex == FONT_MARKED_CODE - 1 and 5 or 8)
+  end
+  return table.concat(bytes)
+end
+
+-- Minimal palette member for the font archive palette slots.
+local function syntheticFontPalette()
+  local paletteBytes = string.rep("\0", 32)
+  local chunkSize = 0x18 + #paletteBytes
+  local ttlp = "TTLP"
+    .. u32le(chunkSize)
+    .. u32le(3)
+    .. u32le(0)
+    .. u32le(#paletteBytes)
+    .. u32le(0x10)
+    .. paletteBytes
+  local header = "RLCN" .. u16le(0xFEFF) .. u16le(0) .. u32le(0x10 + #ttlp) .. u16le(0x10) .. u16le(1)
+  return header .. ttlp
 end
 
 -- Minimal G2D containers for the synthetic ordinary-icon archive the
@@ -171,7 +381,7 @@ end
 -- Synthetic cartridge reader: overlay course table and route pointers at
 -- the curated addresses relative to RAM_ADDRESS, plain (uncompressed)
 -- walker icon members, and a message archive carrying the course bank.
----@param opts { shortIconMember: integer?, routePointerBroken: boolean?, truncatedOverlay: boolean?, decreasingWatts: boolean? }?
+---@param opts { shortIconMember: integer?, routePointerBroken: boolean?, truncatedOverlay: boolean?, decreasingWatts: boolean?, badSpecies: boolean?, oddScoreSize: boolean?, unterminatedScore: boolean? }?
 ---@return table romFs fake cartridge reader
 local function fakeRomFs(opts)
   opts = opts or {}
@@ -192,14 +402,94 @@ local function fakeRomFs(opts)
       bytes[offset + i] = payload:sub(i, i)
     end
   end
-  local courseBase = sources.courseTableAddress - ram
-  for courseId = 0, sources.courseRecordCount - 1 do
+  local function putU16(offset, value)
+    putBytes(offset, u16le(value))
+  end
+  -- One full 192-byte course record: threshold, route motif, six
+  -- encounter rows, ten item rows, three advantage type keys. The
+  -- first course carries asymmetric rows (an empty held item and
+  -- move slots, a formed species with a held item and a second move,
+  -- distinct genders and thresholds) so projection order and empty
+  -- slots are observable; every other row is formulaic but valid.
+  local function putCourse(courseId)
+    local base = sources.courseTableAddress - ram + courseId * sources.courseRecordStride
     local watts = courseId <= 19 and courseId * 10 or 0
     if opts.decreasingWatts and courseId == 2 then
       watts = 0
     end
-    putU32(courseBase + courseId * sources.courseRecordStride, watts)
-    putU32(courseBase + courseId * sources.courseRecordStride + 4, courseId % sources.routeImageCount + 1)
+    putU32(base, watts)
+    putU32(base + 4, courseId % sources.routeImageCount + 1)
+    for encounter = 0, 5 do
+      local row = base + 8 + 20 * encounter
+      local species, level, held, form, gender, moves, steps, chance = 1 + encounter, 5 + encounter, 0, 0, 0, { 33, 0, 0, 0 }, encounter * 10, 10 + encounter
+      if courseId == 0 and encounter == 0 then
+        species, level, held, form, gender, moves, steps, chance = 25, 5, 0, 0, 0, { 33, 0, 0, 0 }, 100, 50
+      elseif courseId == 0 and encounter == 1 then
+        species, level, held, form, gender, moves, steps, chance = 172, 3, 17, 1, 1, { 33, 45, 0, 0 }, 200, 25
+      end
+      if opts.badSpecies and courseId == 0 and encounter == 0 then
+        species = 6000
+      end
+      putU16(row, species)
+      putU16(row + 2, level)
+      putU16(row + 4, held)
+      bytes[row + 7] = string.char(form)
+      bytes[row + 8] = string.char(gender)
+      for moveIndex, moveId in ipairs(moves) do
+        putU16(row + 8 + 2 * (moveIndex - 1), moveId)
+      end
+      putU16(row + 16, steps)
+      putU16(row + 18, chance)
+    end
+    for itemIndex = 0, 9 do
+      local row = base + 128 + 6 * itemIndex
+      local item, steps, chance = 17, itemIndex * 10, 5
+      if courseId == 0 and itemIndex == 0 then
+        item, steps, chance = 17, 10, 30
+      elseif courseId == 0 and itemIndex == 1 then
+        item, steps, chance = 4, 20, 70
+      end
+      putU16(row, item)
+      putU16(row + 2, steps)
+      putU16(row + 4, chance)
+    end
+    local types = { courseId % 18, (courseId + 1) % 18, (courseId + 2) % 18 }
+    if courseId == 0 then
+      types = { 10, 11, 12 }
+    elseif courseId == 1 then
+      types = { 0, 1, 2 }
+    end
+    for typeIndex, typeId in ipairs(types) do
+      bytes[base + 188 + typeIndex] = string.char(typeId)
+    end
+  end
+  for courseId = 0, sources.courseRecordCount - 1 do
+    putCourse(courseId)
+  end
+  for _, placed in pairs(LCD_MARKS) do
+    putBytes(placed.address - ram, columnPayload(placed.width, placed.height, placed.marks))
+  end
+  putBytes(NEXT_MASK_ADDRESS - ram, NEXT_MASK_BYTES)
+  -- Synthetic note scores behind a sixteen-entry pointer table and a
+  -- parallel byte-size table, placed in one unused overlay region.
+  -- Every body carries the same record sequence: a tempo command, a
+  -- plain note, a legato note, a note after the legato, a rest, and an
+  -- end command, so normalized timing is exactly computable.
+  local scoreBody = string.char(120, 0x7B, 24, 0x0C, 12, 0x8E, 12, 0x10, 6, 0x7D, 24, 0x7F)
+  if opts.unterminatedScore then
+    scoreBody = scoreBody:sub(1, #scoreBody - 1) .. string.char(0x0C)
+  end
+  local noteBase = 0x021F9000 - ram
+  local pointerBase = sources.scorePointerTableAddress - ram
+  local sizeBase = sources.scoreSizeTableAddress - ram
+  for scoreId = 0, 15 do
+    putU32(pointerBase + scoreId * 4, ram + noteBase + scoreId * #scoreBody)
+    local size = #scoreBody
+    if opts.oddScoreSize and scoreId == 0 then
+      size = size + 1
+    end
+    bytes[sizeBase + scoreId + 1] = string.char(size)
+    putBytes(noteBase + scoreId * #scoreBody, scoreBody)
   end
   local routeBase = sources.routeImageTableAddress - ram
   local payloadBase = routeBase + sources.routeImageCount * 4
@@ -240,6 +530,27 @@ local function fakeRomFs(opts)
   bankMembers[275] = FieldMessageBank.encodeForTests(messages, 0x1234)
   local messagesNarc = NarcBuilder.build(bankMembers)
 
+  local fontMember = syntheticFontMember()
+  local fontPalette = syntheticFontPalette()
+  local fontArchive = {}
+  function fontArchive:memberCount()
+    return 11
+  end
+  function fontArchive:readMember(memberId)
+    if memberId == 0 or memberId == 1 or memberId == 4 or memberId == 5 or memberId == 10 then
+      return fontMember
+    end
+    if memberId == 7 or memberId == 8 or memberId == 9 then
+      return fontPalette
+    end
+    return string.rep(string.char(0), 16)
+  end
+  local fontNarcMembers = {}
+  for memberId = 0, 10 do
+    fontNarcMembers[memberId + 1] = fontArchive:readMember(memberId)
+  end
+  local fontNarc = NarcBuilder.build(fontNarcMembers)
+
   local fs = {}
   function fs:version()
     return "soulsilver"
@@ -255,6 +566,9 @@ local function fakeRomFs(opts)
     if path == "a/0/2/7" then
       return messagesNarc
     end
+    if path == "a/0/1/6" then
+      return fontNarc
+    end
     return nil, "unexpected source path " .. tostring(path)
   end
   local ordinaryIconArchive = syntheticIconArchive()
@@ -264,6 +578,19 @@ local function fakeRomFs(opts)
     end
     if symbol == "pokemon_icons" then
       return ordinaryIconArchive
+    end
+    if symbol == "NARC_graphic_font" or symbol == "font" then
+      return fontArchive
+    end
+    if symbol == "personal" then
+      local personal = {}
+      function personal:memberCount()
+        return 508
+      end
+      function personal:readMember(_)
+        return string.rep(string.char(0), 44)
+      end
+      return personal
     end
     return nil, "unexpected archive " .. tostring(symbol)
   end
@@ -338,6 +665,151 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
     type(pikachu.iconFingerprint) == "string" and pikachu.iconFingerprint ~= "",
     "the retail record carries the ordinary-icon fingerprint baseline"
   )
+
+  Assert.equal(manifest.schema, "g4-pokewalker-assets-v3", "the walker family publishes the complete current schema")
+  local course0 = manifest.courses[0]
+  Assert.equal(#course0.encounters, 6, "the first course carries six encounter rows")
+  local encounter = course0.encounters[1]
+  Assert.equal(encounter.species, MonSources.speciesKeys[25], "the first encounter species resolves semantically")
+  Assert.equal(encounter.level, 5, "the first encounter level is exact")
+  Assert.equal(encounter.heldItem, false, "an empty held item stays explicit false")
+  Assert.equal(encounter.form, 0, "the first encounter form is exact")
+  Assert.equal(encounter.minimumSteps, 100, "the first encounter step threshold is exact")
+  Assert.equal(encounter.chance, 50, "the first encounter chance is exact")
+  Assert.equal(#encounter.moves, 4, "the first encounter carries four move slots")
+  Assert.equal(encounter.moves[1], MonSources.moveKeys[33], "the first encounter move resolves semantically")
+  Assert.equal(encounter.moves[2], false, "empty move slots stay explicit false")
+  Assert.equal(encounter.moves[4], false, "the last empty move slot stays explicit false")
+  Assert.isTrue(type(encounter.fixedFacing) == "boolean", "the first encounter carries its facing fact")
+  local formed = course0.encounters[2]
+  Assert.equal(formed.species, MonSources.speciesKeys[172], "the second encounter species resolves semantically")
+  Assert.equal(formed.heldItem, ItemSources.itemKeys[17], "the second encounter held item resolves semantically")
+  Assert.equal(formed.form, 1, "the second encounter form is exact")
+  Assert.equal(formed.minimumSteps, 200, "the second encounter step threshold is exact")
+  Assert.equal(formed.chance, 25, "the second encounter chance is exact")
+  Assert.equal(formed.moves[2], MonSources.moveKeys[45], "the second encounter move resolves semantically")
+  Assert.isTrue(formed.gender ~= encounter.gender, "distinct source genders stay distinct")
+  Assert.equal(#course0.items, 10, "the first course carries ten item rows")
+  Assert.equal(course0.items[1].item, ItemSources.itemKeys[17], "the first item resolves semantically")
+  Assert.equal(course0.items[1].minimumSteps, 10, "the first item step threshold is exact")
+  Assert.equal(course0.items[1].chance, 30, "the first item chance is exact")
+  Assert.equal(course0.items[2].item, ItemSources.itemKeys[4], "the second item resolves semantically")
+  Assert.equal(course0.items[2].chance, 70, "the second item chance is exact")
+  Assert.equal(#course0.advantageTypes, 3, "the first course carries three advantage types")
+  Assert.equal(course0.advantageTypes[1], MonSources.typeKeys[10], "the first advantage type resolves semantically")
+  Assert.equal(course0.advantageTypes[2], MonSources.typeKeys[11], "the second advantage type resolves semantically")
+  Assert.equal(course0.advantageTypes[3], MonSources.typeKeys[12], "the third advantage type resolves semantically")
+  local lastCourse = manifest.courses[19]
+  Assert.equal(#lastCourse.encounters, 6, "the last ordinary course carries six encounter rows")
+  Assert.equal(#lastCourse.items, 10, "the last ordinary course carries ten item rows")
+  Assert.equal(#lastCourse.advantageTypes, 3, "the last ordinary course carries three advantage types")
+
+  local lcd = manifest.lcd
+  Assert.notNil(lcd, "the compiled family carries its fixed LCD art")
+  assert(lcd ~= nil)
+  Assert.isTrue(type(lcd.rasters) == "table", "the fixed LCD art publishes its raster roles")
+  for _, role in ipairs(requiredLcdRoles()) do
+    local raster = lcd.rasters[role.key]
+    Assert.notNil(raster, "the fixed raster publishes: " .. role.key)
+    assert(raster ~= nil)
+    Assert.equal(raster.width, role.width, "the fixed raster width is exact: " .. role.key)
+    Assert.equal(raster.height, role.height, "the fixed raster height is exact: " .. role.key)
+    Assert.equal(#raster.pixels, role.width * role.height, "the fixed raster length is exact: " .. role.key)
+    for index = 1, #raster.pixels do
+      Assert.isTrue(string.byte(raster.pixels, index) <= 3, "fixed raster indices stay in the LCD range: " .. role.key)
+    end
+  end
+  for key, placed in pairs(LCD_MARKS) do
+    Assert.equal(
+      lcd.rasters[key].pixels,
+      expectedIndexPixels(placed.width, placed.height, placed.marks),
+      "the marked fixed raster decodes in row-major index order: " .. key
+    )
+  end
+  Assert.equal(maskBytesOf(lcd, "ballMask"), string.rep(string.char(0), 8), "the ball mask columns are the zero gap")
+  Assert.equal(maskBytesOf(lcd, "nextMask"), NEXT_MASK_BYTES, "the next mask carries its eight source columns")
+
+  local font = lcd.font
+  Assert.notNil(font, "the fixed LCD art carries its glyph catalog")
+  assert(font ~= nil)
+  local fontGlyphs = type(font.glyphs) == "table" and font.glyphs or {}
+  local glyphCount = 0
+  for _ in pairs(fontGlyphs) do
+    glyphCount = glyphCount + 1
+  end
+  Assert.isTrue(glyphCount > 0, "the glyph catalog is not empty")
+  Assert.isTrue(type(font.charmap) == "table" and next(font.charmap) ~= nil, "the glyph catalog carries its charmap")
+  Assert.isTrue(type(font.letterSpacing) == "number", "the glyph catalog carries its letter spacing")
+  Assert.isTrue(type(font.lineHeight) == "number" and font.lineHeight > 0, "the glyph catalog carries its line height")
+  local markedGlyph = glyphForCode(font, FONT_MARKED_CODE)
+  Assert.notNil(markedGlyph, "the marked glyph publishes by its encoded code")
+  assert(markedGlyph ~= nil)
+  Assert.equal(markedGlyph.advance, 5, "the marked glyph advance is exact")
+  Assert.equal(markedGlyph.height, 16, "the marked glyph height is exact")
+  local glyphPixels = glyphFlatPixels(markedGlyph)
+  Assert.notNil(glyphPixels, "the marked glyph carries pixels")
+  assert(glyphPixels ~= nil)
+  Assert.equal(#glyphPixels, markedGlyph.width * markedGlyph.height, "the marked glyph length matches its geometry")
+  Assert.equal(string.byte(glyphPixels, 1), 3, "the marked glyph first pixel keeps its shade")
+  local glyphHasDeepShade = false
+  for index = 1, #glyphPixels do
+    local value = string.byte(glyphPixels, index)
+    Assert.isTrue(value <= 3, "glyph indices stay in the LCD range")
+    glyphHasDeepShade = glyphHasDeepShade or value == 3
+  end
+  Assert.isTrue(glyphHasDeepShade, "the marked glyph keeps its deepest shade")
+
+  local scores = manifest.scores
+  Assert.notNil(scores, "the compiled family carries its note scores")
+  assert(scores ~= nil)
+  for scoreId = 0, 15 do
+    local score = scores[scoreId]
+    Assert.notNil(score, "note score " .. scoreId .. " publishes")
+    assert(score ~= nil)
+    Assert.isTrue(type(score.events) == "table" and #score.events >= 1, "note score " .. scoreId .. " carries events")
+    local firstEvent = score.events[1]
+    Assert.isTrue(firstEvent.durationNumerator >= 1, "note score " .. scoreId .. " durations are positive")
+    Assert.isTrue(firstEvent.durationDenominator >= 1, "note score " .. scoreId .. " duration bases are positive")
+    Assert.isTrue(type(firstEvent.frequency) == "number", "note score " .. scoreId .. " events carry frequency")
+    Assert.isTrue(type(firstEvent.legato) == "boolean", "note score " .. scoreId .. " events carry legato")
+    Assert.isTrue(
+      score.repeatFrom == false or (type(score.repeatFrom) == "number" and score.repeatFrom >= 1),
+      "note score " .. scoreId .. " repeat marking is well formed"
+    )
+  end
+  -- Exact normalized timing for the synthetic score body (tempo 120;
+  -- a plain pitch-12 note, a legato pitch-14 note, the pitch-16 note
+  -- after it, and a rest): the plain note counts
+  -- floor((floor(81920*24/120)-320)/122)=131 periods of 123 ticks,
+  -- then one 321-tick separator; the legato note counts
+  -- floor(8192/108)=75 periods of 109 ticks with no separator; the
+  -- following note keeps the retained 108 compare for its sounding
+  -- pitch while counting floor((8192-320)/97)=81 periods, then a
+  -- separator; the rest counts floor(4096/2)=2048 single ticks.
+  local timed = scores[0]
+  Assert.equal(timed.repeatFrom, false, "the synthetic score does not repeat")
+  Assert.equal(#timed.events, 6, "the synthetic score carries its separator events")
+  local plain = timed.events[1]
+  Assert.equal(plain.durationNumerator, 131 * 123, "the plain note duration is its exact tick count")
+  Assert.equal(plain.durationDenominator, 32768, "note durations sit on the watch clock")
+  Assert.equal(plain.frequency, 32768 / 123, "the plain note frequency is its compare")
+  Assert.isFalse(plain.legato, "the plain note is not legato")
+  local separator = timed.events[2]
+  Assert.equal(separator.durationNumerator, 321, "the separator lasts one separator period")
+  Assert.equal(separator.frequency, 0, "the separator is silent")
+  Assert.isFalse(separator.legato, "the separator is not legato")
+  local legatoNote = timed.events[3]
+  Assert.equal(legatoNote.durationNumerator, 75 * 109, "the legato note duration is its exact tick count")
+  Assert.equal(legatoNote.frequency, 32768 / 109, "the legato note sounds at its own compare")
+  Assert.isTrue(legatoNote.legato, "the legato note carries its legato flag")
+  local retained = timed.events[4]
+  Assert.equal(retained.durationNumerator, 81 * 109, "the retained-pitch note counts periods of the retained compare")
+  Assert.equal(retained.frequency, 32768 / 109, "the note after a legato note retains the pitch")
+  Assert.isFalse(retained.legato, "the retained-pitch note is not itself legato")
+  Assert.equal(timed.events[5].durationNumerator, 321, "a separator follows the retained-pitch note")
+  local rest = timed.events[6]
+  Assert.equal(rest.durationNumerator, 2048, "the rest counts its periods at compare zero")
+  Assert.equal(rest.frequency, 0, "the rest is silent")
   PokewalkerCache.assertManifest(manifest)
 end
 
@@ -347,6 +819,9 @@ function T.malformed_fixture_sources_fail_compilation_typed()
     { label = "a route pointer outside the overlay", opts = { routePointerBroken = true } },
     { label = "a course table outside the overlay", opts = { truncatedOverlay = true } },
     { label = "decreasing course thresholds", opts = { decreasingWatts = true } },
+    { label = "an encounter species the catalog does not know", opts = { badSpecies = true } },
+    { label = "an odd-sized note score", opts = { oddScoreSize = true } },
+    { label = "a note score without its terminal command", opts = { unterminatedScore = true } },
   }
   for _, variant in ipairs(variants) do
     local bundle, err = compileFake(variant.opts)
@@ -360,10 +835,18 @@ function T.malformed_fixture_sources_fail_compilation_typed()
   end
 end
 
-function T.both_editions_share_one_source_entry()
-  local heartgold, heartgoldReason = PokewalkerSources.forVersion("heartgold")
-  assert(heartgold ~= nil, tostring(heartgoldReason))
-  Assert.isTrue(heartgold == soulsilver(), "both editions resolve to the same shared entry")
+function T.each_supported_edition_resolves_a_complete_source_entry()
+  for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+    local entry, reason = PokewalkerSources.forVersion(versionId)
+    assert(entry ~= nil, tostring(reason))
+    assert(entry ~= nil)
+    Assert.isTrue(type(entry.lcdRasters) == "table", "the " .. versionId .. " entry carries its fixed raster sources")
+    Assert.isTrue(type(entry.lcdMasks) == "table", "the " .. versionId .. " entry carries its mask sources")
+    Assert.isTrue(type(entry.walkerFontMemberId) == "number", "the " .. versionId .. " entry carries its walker font source")
+    Assert.isTrue(type(entry.scorePointerTableAddress) == "number", "the " .. versionId .. " entry carries its score table")
+    Assert.isTrue(type(entry.scoreSizeTableAddress) == "number", "the " .. versionId .. " entry carries its score sizes")
+    Assert.isTrue(entry.scoreCount == 16, "the " .. versionId .. " entry carries sixteen scores")
+  end
   local entry, reason = PokewalkerSources.forVersion("unknown-edition")
   Assert.isNil(entry, "an unsupported edition has no walker source entry")
   Assert.isTrue(
@@ -372,18 +855,60 @@ function T.both_editions_share_one_source_entry()
   )
 end
 
+-- One complete synthetic family manifest: full course records, every
+-- fixed raster role at its exact geometry, both mask roles, a glyph
+-- catalog, and sixteen well-formed note scores. Validation mutations
+-- below remove or corrupt one piece at a time.
 local function syntheticManifest()
   local courses = {}
   local watts = 0
   for courseId = 0, 19 do
+    local encounters = {}
+    for encounterIndex = 1, 6 do
+      encounters[encounterIndex] = {
+        species = "BULBASAUR",
+        level = 5,
+        form = 0,
+        gender = "male",
+        heldItem = false,
+        moves = { "POUND", false, false, false },
+        minimumSteps = 0,
+        chance = 100,
+        fixedFacing = false,
+      }
+    end
+    local items = {}
+    for itemIndex = 1, 10 do
+      items[itemIndex] = { item = "POTION", minimumSteps = 0, chance = 10 }
+    end
     courses[courseId] = {
       id = courseId,
       name = "Course " .. courseId,
       description = "Description " .. courseId,
       requiredWatts = watts,
       scene = "assets/generated/pokewalker/course-" .. courseId .. "-scene.g4im",
+      encounters = encounters,
+      items = items,
+      advantageTypes = { "fire", "water", "grass" },
     }
     watts = watts + 10
+  end
+  local rasters = {}
+  for _, role in ipairs(requiredLcdRoles()) do
+    rasters[role.key] = {
+      width = role.width,
+      height = role.height,
+      pixels = string.rep(string.char(0), role.width * role.height),
+    }
+  end
+  local scores = {}
+  for scoreId = 0, 15 do
+    scores[scoreId] = {
+      events = {
+        { durationNumerator = 1, durationDenominator = 4, frequency = 440, legato = false },
+      },
+      repeatFrom = false,
+    }
   end
   return {
     schema = PokewalkerCache.SCHEMA,
@@ -401,6 +926,27 @@ local function syntheticManifest()
         },
       },
     },
+    lcd = {
+      rasters = rasters,
+      masks = {
+        ballMask = string.rep(string.char(0), 8),
+        nextMask = string.rep(string.char(0), 8),
+      },
+      font = {
+        glyphs = {
+          [tostring(FONT_MARKED_CODE)] = {
+            width = 8,
+            height = 16,
+            advance = 5,
+            pixels = string.rep(string.char(0), 128),
+          },
+        },
+        charmap = { A = FONT_MARKED_CODE },
+        letterSpacing = 0,
+        lineHeight = 16,
+      },
+    },
+    scores = scores,
   }
 end
 
@@ -468,6 +1014,69 @@ function T.cache_manifest_validation()
     PokewalkerCache.assertManifest(leakingIcon)
   end)
   Assert.notNil(err, "physical source identities are rejected from walker icon records")
+
+  local oldSchema = syntheticManifest()
+  oldSchema.schema = "g4-pokewalker-assets-v2"
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(oldSchema)
+  end)
+  Assert.notNil(err, "the previous family schema is rejected")
+
+  local withoutLcd = syntheticManifest()
+  withoutLcd.lcd = nil
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(withoutLcd)
+  end)
+  Assert.notNil(err, "a family without its fixed LCD art is rejected")
+
+  local withoutScores = syntheticManifest()
+  withoutScores.scores = nil
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(withoutScores)
+  end)
+  Assert.notNil(err, "a family without its note scores is rejected")
+
+  local withoutEncounters = syntheticManifest()
+  withoutEncounters.courses[0].encounters = nil
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(withoutEncounters)
+  end)
+  Assert.notNil(err, "a course without its encounter rows is rejected")
+
+  local missingRaster = syntheticManifest()
+  missingRaster.lcd.rasters.watts = nil
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(missingRaster)
+  end)
+  Assert.notNil(err, "a family missing one fixed raster role is rejected")
+
+  local wrongRasterGeometry = syntheticManifest()
+  wrongRasterGeometry.lcd.rasters.watts.width = 8
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(wrongRasterGeometry)
+  end)
+  Assert.notNil(err, "a fixed raster with the wrong geometry is rejected")
+
+  local outOfRangeIndex = syntheticManifest()
+  outOfRangeIndex.lcd.rasters.ball.pixels = string.char(4) .. outOfRangeIndex.lcd.rasters.ball.pixels:sub(2)
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(outOfRangeIndex)
+  end)
+  Assert.notNil(err, "a fixed raster index outside the LCD range is rejected")
+
+  local shortMask = syntheticManifest()
+  shortMask.lcd.masks.nextMask = "x"
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(shortMask)
+  end)
+  Assert.notNil(err, "a mask without eight columns is rejected")
+
+  local zeroDuration = syntheticManifest()
+  zeroDuration.scores[0].events[1].durationNumerator = 0
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(zeroDuration)
+  end)
+  Assert.notNil(err, "a note event with a zero duration is rejected")
 end
 
 local function syntheticBundle(marker)
@@ -551,6 +1160,40 @@ function T.malformed_bundle_publishes_nothing()
     end)
   end)
   Assert.isNil(cache:read(PokewalkerCache.markerPath()), "no ready marker after rejection")
+end
+
+function T.incomplete_family_never_replaces_a_ready_catalog()
+  local cache = CacheFs.forVersion("soulsilver", FakeCache.new())
+  local readyMarker = PokewalkerCache.marker("abc", "dep")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, syntheticBundle(readyMarker))
+    end),
+    "the complete family publishes"
+  )
+  Assert.isTrue(PokewalkerCache.isReady(cache, readyMarker), "ready after the complete publication")
+
+  local incompleteMarker = PokewalkerCache.marker("abc", "incomplete-dep")
+  Assert.throws(function()
+    local incomplete = syntheticBundle(incompleteMarker)
+    incomplete.manifest.scores = nil
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, incomplete)
+    end)
+  end, "an incomplete family is refused at staging")
+  Assert.isTrue(PokewalkerCache.isReady(cache, readyMarker), "the previous ready family survives the refusal")
+  local catalog = PokewalkerCache.loadCatalog(cache)
+  Assert.equal(catalog.courses[0].name, "Course 0", "the surviving catalog is the previous publication")
+  Assert.notNil(catalog.scores, "the surviving catalog still carries its note scores")
+
+  local rebuiltMarker = PokewalkerCache.marker("abc", "rebuilt-dep")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, syntheticBundle(rebuiltMarker))
+    end),
+    "a complete family publishes again after the refusal"
+  )
+  Assert.isTrue(PokewalkerCache.isReady(cache, rebuiltMarker), "ready after the complete rebuild")
 end
 
 return { tests = T }

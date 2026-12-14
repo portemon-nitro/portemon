@@ -15,8 +15,11 @@ local Lz11 = require("romdump.src.digest.Lz11")
 local Narc = require("libs.nds.src.nitro.Narc")
 local MonCache = require("libs.assets.src.MonCache")
 local MonPresentationCompiler = require("romdump.src.digest.mons.MonPresentationCompiler")
+local ItemSources = require("romdump.src.config.ItemSources")
+local MonCatalogCompiler = require("romdump.src.digest.mons.MonCatalogCompiler")
 local MonSources = require("romdump.src.config.MonSources")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+local PokewalkerLcdCompiler = require("romdump.src.build.PokewalkerLcdCompiler")
 local PokewalkerRecipe = require("romdump.src.build.recipes.Pokewalker")
 local PokewalkerSources = require("romdump.src.config.PokewalkerSources")
 local RasterEncoder = require("romdump.src.digest.RasterEncoder")
@@ -57,6 +60,13 @@ local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 ---@field courseNameMessageBase integer first ordinary course name message id
 ---@field courseDescriptionMessageBase integer first ordinary course description message id
 ---@field walkerIconFrameTicks integer nominal ticks per compiled walker icon frame; the payload carries no timing
+---@field lcdRasters { key: string, address: integer, width: integer, height: integer }[] fixed LCD raster sources
+---@field lcdMasks { key: string, address: integer?, zeroColumns: boolean? }[] fixed LCD mask sources
+---@field walkerFontSymbol string
+---@field walkerFontMemberId integer
+---@field scorePointerTableAddress integer
+---@field scoreSizeTableAddress integer
+---@field scoreCount integer
 
 ---@class PokewalkerAssets
 local PokewalkerAssets = {}
@@ -76,12 +86,6 @@ local ICON_SHADES = { 0, 190, 118, 36 }
 ---@param context Errors.Context?
 local function sourceError(message, context)
   error(Errors.new(PokewalkerAssets.ERROR.SOURCE_INVALID, "walker " .. message, context or {}), 0)
-end
-
----@param value unknown
----@return boolean
-local function isInteger(value)
-  return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
 end
 
 -- Decompresses one NARC member when it carries Nintendo LZ framing;
@@ -122,29 +126,17 @@ end
 ---@param label string
 ---@return { width: integer, height: integer, pixels: string }
 local function decodeColumnFrame(bytes, offset, width, height, shades, label)
-  assert(type(bytes) == "string", label .. " requires bytes")
-  assert(isInteger(width) and width >= 1 and height % 8 == 0, label .. " width is invalid")
-  local needed = offset + (height / 8) * width * 2
-  if #bytes < needed then
-    sourceError(label .. " is truncated", { size = #bytes, needed = needed })
-  end
+  local indices = PokewalkerLcdCompiler.decodeColumnIndices(bytes, offset, width, height, label, sourceError)
   local out = {}
-  for y = 0, height - 1 do
-    local band = math.floor(y / 8) * width * 2
-    local bit = y % 8
-    for x = 0, width - 1 do
-      local base = offset + band + x * 2
-      local planeHigh = string.byte(bytes, base + 2)
-      local planeLow = string.byte(bytes, base + 1)
-      local color = math.floor(planeHigh / (2 ^ bit)) % 2 * 2 + math.floor(planeLow / (2 ^ bit)) % 2
-      local shade = shades[color + 1]
-      assert(shade ~= nil, label .. " color index is in range")
-      local alpha = 255
-      if color == 0 and shade == 0 then
-        alpha = 0
-      end
-      out[#out + 1] = string.char(shade, shade, shade, alpha)
+  for index = 1, #indices do
+    local color = string.byte(indices, index)
+    local shade = shades[color + 1]
+    assert(shade ~= nil, label .. " color index is in range")
+    local alpha = 255
+    if color == 0 and shade == 0 then
+      alpha = 0
     end
+    out[#out + 1] = string.char(shade, shade, shade, alpha)
   end
   return { width = width, height = height, pixels = table.concat(out) }
 end
@@ -192,12 +184,24 @@ local function readU32(bytes, offset)
   return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
 end
 
--- Reads the overlay course records as watt thresholds and route motif
--- indexes, rejecting tables that run outside the loaded overlay image.
+---@param bytes string
+---@param offset integer zero-based byte offset
+---@return integer unsigned 16-bit little-endian word
+local function readU16(bytes, offset)
+  local low, high = string.byte(bytes, offset + 1, offset + 2)
+  return low + high * 256
+end
+
+-- Reads the overlay course records in full: watt threshold, route motif
+-- index, six encounter rows, ten item rows, and three advantage type
+-- ids per 192-byte record, rejecting tables that run outside the
+-- loaded overlay image. Encounter row layout is species u16, level u16,
+-- held item u16, form u8, gender u8, four move u16s, steps u16, chance
+-- u16; item rows are item u16, steps u16, chance u16.
 ---@param overlayBytes string decompressed overlay image
 ---@param ramAddress integer load address the cartridge overlay table reports
 ---@param sources PokewalkerSourceEntry
----@return table[] rows with wattsRequired and routeImageId fields
+---@return table[] rows with raw course fields
 local function decodeCourseTable(overlayBytes, ramAddress, sources)
   local base = sources.courseTableAddress - ramAddress
   local span = sources.courseRecordStride * sources.courseRecordCount
@@ -207,9 +211,43 @@ local function decodeCourseTable(overlayBytes, ramAddress, sources)
   local rows = {}
   for index = 0, sources.courseRecordCount - 1 do
     local record = base + index * sources.courseRecordStride
+    local encounters = {}
+    for encounterIndex = 0, 5 do
+      local row = record + 8 + 20 * encounterIndex
+      local moves = {}
+      for moveIndex = 0, 3 do
+        moves[moveIndex + 1] = readU16(overlayBytes, row + 8 + 2 * moveIndex)
+      end
+      encounters[encounterIndex + 1] = {
+        speciesId = readU16(overlayBytes, row),
+        level = readU16(overlayBytes, row + 2),
+        heldItemId = readU16(overlayBytes, row + 4),
+        form = string.byte(overlayBytes, row + 7),
+        genderByte = string.byte(overlayBytes, row + 8),
+        moveIds = moves,
+        minimumSteps = readU16(overlayBytes, row + 16),
+        chance = readU16(overlayBytes, row + 18),
+      }
+    end
+    local items = {}
+    for itemIndex = 0, 9 do
+      local row = record + 128 + 6 * itemIndex
+      items[itemIndex + 1] = {
+        itemId = readU16(overlayBytes, row),
+        minimumSteps = readU16(overlayBytes, row + 2),
+        chance = readU16(overlayBytes, row + 4),
+      }
+    end
     rows[index + 1] = {
       wattsRequired = readU32(overlayBytes, record),
       routeImageId = readU32(overlayBytes, record + 4),
+      encounters = encounters,
+      items = items,
+      advantageTypeIds = {
+        string.byte(overlayBytes, record + 189),
+        string.byte(overlayBytes, record + 190),
+        string.byte(overlayBytes, record + 191),
+      },
     }
   end
   return rows
@@ -247,6 +285,54 @@ local function labelText(text)
   return cleaned
 end
 
+-- The route gender byte feeds the caught-mon personality builder as
+-- MON_MALE (0) unless it is 1, which selects MON_FEMALE; byte 2 is the
+-- genderless mon gender. Any other byte has no personal-data meaning
+-- and fails the source.
+local GENDER_KEYS = { [0] = "male", [1] = "female", [2] = "genderless" }
+
+-- Opens the personal archive once and resolves the personal flip bit
+-- (BASE_FLIP) per species/form member, the bit the upload assembler
+-- copies into each picked route mon's canFlip slot. That bit is the
+-- value the accessory battle renderer reads as its fixed-facing flag
+-- and mirrors the opponent exactly when it is zero, so the published
+-- boolean is the flip bit itself, never inverted.
+---@param romFs RomFs
+---@return fun(speciesId: integer, form: integer, where: string): boolean
+local function flipLookup(romFs)
+  local archive, archiveErr = romFs:openNarc("personal")
+  if archive == nil then
+    sourceError("personal archive is unreadable: " .. tostring(archiveErr), {})
+  end
+  assert(archive ~= nil)
+  local cache = {}
+  local function lookupFlip(speciesId, form, where)
+    local memberId = MonSources.resolvePersonalMember(speciesId, form)
+    local cached = cache[memberId]
+    if cached ~= nil then
+      return cached
+    end
+    local member, memberErr = archive:readMember(memberId)
+    if member == nil then
+      sourceError(where .. " personal member is unreadable: " .. tostring(memberErr), { memberId = memberId })
+    end
+    local personal, personalErr = MonCatalogCompiler.decodePersonal(assert(member), {
+      archive = "personal",
+      memberId = memberId,
+    })
+    if personal == nil then
+      sourceError(
+        where .. " personal member does not decode: " .. tostring(personalErr and personalErr.message or personalErr),
+        { memberId = memberId }
+      )
+    end
+    local flip = assert(personal).flip == true
+    cache[memberId] = flip
+    return flip
+  end
+  return lookupFlip
+end
+
 ---@param romFs RomFs
 ---@return table<string, unknown>
 local function compileBundle(romFs)
@@ -275,6 +361,9 @@ local function compileBundle(romFs)
   local ramAddress = overlayInfo.ramAddress
   local rows = decodeCourseTable(overlayBytes, ramAddress, sources)
   local routePayloads = decodeRouteImages(overlayBytes, ramAddress, sources)
+  local lcd, scores, lcdProvenance =
+    PokewalkerLcdCompiler.compile(overlayBytes, ramAddress, sources, romFs, sourceError)
+  local personalFlip = flipLookup(romFs)
 
   local assets = {}
   local dependencies = {
@@ -326,12 +415,92 @@ local function compileBundle(romFs)
       assets[scenePath] = RasterEncoder.encode(scene.width, scene.height, scene.pixels)
       routeScenePaths[row.routeImageId] = scenePath
     end
+    local encounters = {}
+    for encounterIndex, raw in ipairs(row.encounters) do
+      local where = "course " .. courseId .. " encounter " .. encounterIndex
+      local speciesKey = MonSources.speciesKeys[raw.speciesId]
+      if raw.speciesId < 1 or speciesKey == nil or speciesKey == "NONE" then
+        sourceError(where .. " species is not in the catalog", { speciesId = raw.speciesId })
+      end
+      if raw.level < 1 or raw.level > 100 then
+        sourceError(where .. " level is out of range", { level = raw.level })
+      end
+      local formValid = false
+      for _, runtimeForm in ipairs(MonSources.runtimeForms(raw.speciesId)) do
+        if runtimeForm == raw.form then
+          formValid = true
+        end
+      end
+      if not formValid then
+        sourceError(where .. " form does not exist for its species", { form = raw.form })
+      end
+      local gender = GENDER_KEYS[raw.genderByte]
+      if gender == nil then
+        sourceError(where .. " gender byte has no meaning", { gender = raw.genderByte })
+      end
+      local heldItem = false
+      if raw.heldItemId ~= 0 then
+        heldItem = ItemSources.itemKeys[raw.heldItemId]
+        if heldItem == nil or heldItem == "NONE" then
+          sourceError(where .. " held item is not in the catalog", { itemId = raw.heldItemId })
+        end
+      end
+      local moves = {}
+      for moveIndex, moveId in ipairs(raw.moveIds) do
+        if moveId == 0 then
+          moves[moveIndex] = false
+        else
+          local moveKey = MonSources.moveKeys[moveId]
+          if moveKey == nil or moveKey == "NONE" then
+            sourceError(where .. " move is not in the catalog", { moveId = moveId })
+          end
+          moves[moveIndex] = moveKey
+        end
+      end
+      if raw.chance > 100 then
+        sourceError(where .. " chance is out of range", { chance = raw.chance })
+      end
+      encounters[encounterIndex] = {
+        species = speciesKey,
+        level = raw.level,
+        form = raw.form,
+        gender = gender,
+        heldItem = heldItem,
+        moves = moves,
+        minimumSteps = raw.minimumSteps,
+        chance = raw.chance,
+        fixedFacing = personalFlip(raw.speciesId, raw.form, where),
+      }
+    end
+    local items = {}
+    for itemIndex, raw in ipairs(row.items) do
+      local where = "course " .. courseId .. " item " .. itemIndex
+      local itemKey = ItemSources.itemKeys[raw.itemId]
+      if raw.itemId < 1 or itemKey == nil or itemKey == "NONE" then
+        sourceError(where .. " item is not in the catalog", { itemId = raw.itemId })
+      end
+      if raw.chance > 100 then
+        sourceError(where .. " chance is out of range", { chance = raw.chance })
+      end
+      items[itemIndex] = { item = itemKey, minimumSteps = raw.minimumSteps, chance = raw.chance }
+    end
+    local advantageTypes = {}
+    for typeIndex, typeId in ipairs(row.advantageTypeIds) do
+      local typeKey = MonSources.typeKeys[typeId]
+      if typeKey == nil then
+        sourceError("course " .. courseId .. " advantage type is not in the catalog", { typeId = typeId })
+      end
+      advantageTypes[typeIndex] = typeKey
+    end
     courses[courseId] = {
       id = courseId,
       name = name,
       description = description,
       requiredWatts = row.wattsRequired,
       scene = scenePath,
+      encounters = encounters,
+      items = items,
+      advantageTypes = advantageTypes,
     }
   end
 
@@ -450,6 +619,8 @@ local function compileBundle(romFs)
     schema = PokewalkerCache.SCHEMA,
     courses = courses,
     walkerIcons = walkerIcons,
+    lcd = lcd,
+    scores = scores,
   }
   local ok, validation = pcall(PokewalkerCache.assertManifest, manifest)
   if not ok then
@@ -476,6 +647,7 @@ local function compileBundle(romFs)
     walkerIconFrameTicks = sources.walkerIconFrameTicks,
     pictureArchive = sources.pictureSymbol,
     messageBank = sources.messageBank,
+    lcd = lcdProvenance,
     dependencies = dependencies,
   }
   return {

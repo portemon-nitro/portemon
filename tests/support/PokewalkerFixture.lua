@@ -54,16 +54,39 @@ end
 
 -- One synthetic semantic course catalog in the provider shape: ordinary
 -- courses keyed by stable id 0..19, the first two free, each later course
--- costing one hundred more received Watts than its predecessor.
+-- costing one hundred more received Watts than its predecessor. Every
+-- course carries the full encounter, item, and advantage-type records
+-- in source order, with empty held-item and move slots explicit.
 function Fixture.courses()
   local courses = {}
   for courseId = 0, 19 do
+    local encounters = {}
+    for encounterIndex = 1, 6 do
+      encounters[encounterIndex] = {
+        species = "BULBASAUR",
+        level = 5,
+        form = 0,
+        gender = "male",
+        heldItem = false,
+        moves = { "POUND", false, false, false },
+        minimumSteps = 0,
+        chance = 100,
+        fixedFacing = false,
+      }
+    end
+    local items = {}
+    for itemIndex = 1, 10 do
+      items[itemIndex] = { item = "POTION", minimumSteps = 0, chance = 10 }
+    end
     courses[courseId] = {
       id = courseId,
       name = "Course " .. courseId,
       description = "Synthetic course " .. courseId,
       requiredWatts = courseId < 2 and 0 or (courseId - 1) * 100,
       scene = "scene/" .. courseId,
+      encounters = encounters,
+      items = items,
+      advantageTypes = { "fire", "water", "grass" },
     }
   end
   return courses
