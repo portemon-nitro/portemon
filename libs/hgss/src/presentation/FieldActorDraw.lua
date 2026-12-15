@@ -256,7 +256,10 @@ local function checkReflectionScale(isReflection, record)
     return 1
   end
   local scaleX = record.reflection.scaleX
-  assert(type(scaleX) == "number" and scaleX == scaleX, "reflection scale must be numeric")
+  assert(
+    type(scaleX) == "number" and scaleX == scaleX and scaleX ~= math.huge and scaleX ~= -math.huge,
+    "reflection scale must be a finite scalar"
+  )
   return scaleX
 end
 

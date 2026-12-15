@@ -515,6 +515,44 @@ function T.actor_visual_reflection_is_validated_when_present()
   visual = FieldActorFixture.visual(5, { reflection = true })
   visual.render.reflection.geometry.baseTransform = nil
   Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection is a billboard draw")
+  -- The atlas carries zero-alpha texels, so the classifier's verdict for
+  -- this modulation-31 polygon is cutout; opaque is the swapped verdict.
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.alphaClass = "opaque"
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "the reflection alpha class must match the atlas verdict")
+  -- The producer guarantees one hanging quad; degenerate geometry is not a
+  -- reflection the runtime can draw at the water line.
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.geometry.vertices = { visual.render.reflection.geometry.vertices[1] }
+  visual.render.reflection.geometry.indices = { 0, 0, 0 }
+  visual.render.reflection.geometry.bounds = { width = 0, height = 0, depth = 0 }
+  visual.render.reflection.geometry.center = { 999, 999, 999 }
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a degenerate reflection quad is invalid")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  for _, vertex in ipairs(visual.render.reflection.geometry.vertices) do
+    vertex.y = vertex.y + 3
+  end
+  visual.render.reflection.geometry.center = { 0, 2.25, 0.625 }
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection above its origin does not hang below it")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.geometry.vertices[1].u = 5
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "reflection UVs stay inside the authored texture")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.geometry.baseTransform = { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection billboard needs a non-zero base scale")
+  -- Static models never cast reflections: a reflection on one is malformed.
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.kind = "staticModel"
+  visual.render.frameCount = 1
+  visual.render.parts = {
+    {
+      textured = true,
+      alphaClass = "cutout",
+      polygon = visual.render.polygon,
+      geometry = visual.render.geometry,
+    },
+  }
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a static model carries no reflection")
 end
 
 function T.actor_visual_with_wrong_identity_is_not_ready()

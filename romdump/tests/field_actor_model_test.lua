@@ -159,7 +159,30 @@ function T.decodes_the_reflection_member_hanging_below_its_origin()
   )
   Assert.equal(render.alphaClass, "cutout", "the reflection classifies against the object's own texture")
   Assert.equal(render.polygon.polygonAlpha, 31)
-  Assert.equal(render.geometry.center, reflection.center)
+  Assert.deepEqual(render.geometry.center, reflection.center)
+  -- Every visual compiles from the one decoded member, so the render must
+  -- own copies: mutating one visual's geometry must not rewrite the shared
+  -- member every other reflecting sprite draws from.
+  render.geometry.vertices[1].x = 999
+  render.geometry.indices[1] = 999
+  render.geometry.baseTransform[1] = 999
+  render.geometry.bounds.width = 999
+  render.geometry.center[1] = 999
+  Assert.isTrue(reflection.vertices[1].x ~= 999, "reflection vertices are copied per visual")
+  Assert.isTrue(reflection.indices[1] ~= 999, "reflection indices are copied per visual")
+  Assert.isTrue(reflection.baseTransform[1] ~= 999, "reflection base transform is copied per visual")
+  Assert.isTrue(reflection.bounds.width ~= 999, "reflection bounds are copied per visual")
+  Assert.isTrue(reflection.center[1] ~= 999, "reflection center is copied per visual")
+end
+
+function T.rejects_a_reflection_whose_texture_classifies_outside_the_billboard_classes()
+  local reflection = FieldActorModel.decodeReflection(mirrorQuad())
+  throwsCode("FIELD_ACTOR_REFLECTION_ALPHA_UNEXPECTED", function()
+    FieldActorModel.reflectionRender(
+      reflection,
+      { textureFormat = 3, alphaUsage = { hasZero = true, hasOpaque = true, hasPartial = true } }
+    )
+  end)
 end
 
 function T.rejects_a_reflection_that_does_not_hang_below_its_origin()

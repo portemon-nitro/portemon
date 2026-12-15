@@ -343,6 +343,89 @@ local function isValidBaseTransform(baseTransform)
   return true
 end
 
+-- The classifier verdict a textured billboard must carry, reproduced from
+-- the persisted atlas alpha usage: the producer classifies with exactly
+-- these facts, so a swapped opaque/cutout verdict is malformed data. An
+-- absent usage record falls back to the impossible-combinations subset.
+local function billboardAlphaMatches(alphaClass, polygon, alphaUsage)
+  if type(alphaUsage) ~= "table" then
+    return isCompatibleAlphaClass(alphaClass, polygon, true)
+  end
+  local expected
+  if polygon.polygonAlpha == 0 then
+    expected = "wireframe"
+  elseif polygon.polygonAlpha < 31 then
+    expected = "translucent"
+  elseif polygon.polygonMode == "decal" then
+    expected = "opaque"
+  elseif alphaUsage.hasPartial then
+    expected = alphaUsage.hasOpaque and "mixed" or "translucent"
+  elseif alphaUsage.hasZero then
+    expected = "cutout"
+  else
+    expected = "opaque"
+  end
+  return alphaClass == expected
+end
+
+local REFLECTION_EPSILON = 1e-4
+
+local function nearValue(a, b)
+  return math.abs(a - b) <= REFLECTION_EPSILON
+end
+
+-- The reflection member's shape the producer guarantees and the runtime
+-- draws from directly: one X-symmetric quad hanging below its origin with
+-- full-span UVs, bounds and center agreeing with the vertex extents, and a
+-- billboard base transform whose basis columns all carry scale.
+local function isValidReflectionGeometry(geometry)
+  if not isValidMesh(geometry) or not isValidBaseTransform(geometry.baseTransform) then
+    return false
+  end
+  if #geometry.vertices ~= 4 or #geometry.indices ~= 6 or geometry.center == nil then
+    return false
+  end
+  local minX, maxX, minY, maxY, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge, math.huge, -math.huge
+  local minU, maxU, minV, maxV = math.huge, -math.huge, math.huge, -math.huge
+  for _, vertex in ipairs(geometry.vertices) do
+    minX, maxX = math.min(minX, vertex.x), math.max(maxX, vertex.x)
+    minY, maxY = math.min(minY, vertex.y), math.max(maxY, vertex.y)
+    minZ, maxZ = math.min(minZ, vertex.z), math.max(maxZ, vertex.z)
+    minU, maxU = math.min(minU, vertex.u), math.max(maxU, vertex.u)
+    minV, maxV = math.min(minV, vertex.v), math.max(maxV, vertex.v)
+  end
+  if
+    not (
+      nearValue(minX, -maxX)
+      and maxX > REFLECTION_EPSILON
+      and nearValue(maxY, 0)
+      and minY < -REFLECTION_EPSILON
+      and nearValue(minZ, 0)
+    )
+  then
+    return false
+  end
+  if not (nearValue(minU, 0) and nearValue(maxU, 1) and nearValue(minV, 0) and nearValue(maxV, 1)) then
+    return false
+  end
+  local bounds, center = geometry.bounds, geometry.center
+  if
+    not (
+      nearValue(bounds.width, maxX - minX)
+      and nearValue(bounds.height, maxY - minY)
+      and nearValue(bounds.depth, maxZ - minZ)
+    )
+  then
+    return false
+  end
+  return nearValue(center[1], (minX + maxX) / 2)
+    and nearValue(center[2], (minY + maxY) / 2)
+    and nearValue(center[3], (minZ + maxZ) / 2)
+    and geometry.baseTransform[1] ^ 2 + geometry.baseTransform[2] ^ 2 + geometry.baseTransform[3] ^ 2 > 0
+    and geometry.baseTransform[5] ^ 2 + geometry.baseTransform[6] ^ 2 + geometry.baseTransform[7] ^ 2 > 0
+    and geometry.baseTransform[9] ^ 2 + geometry.baseTransform[10] ^ 2 + geometry.baseTransform[11] ^ 2 > 0
+end
+
 local function isValidGeometry(geometry, isAtlas)
   if not isValidMesh(geometry) or not isFiniteVector3(geometry.anchorTiles) then
     return false
@@ -350,18 +433,17 @@ local function isValidGeometry(geometry, isAtlas)
   return not isAtlas or isValidBaseTransform(geometry.baseTransform)
 end
 
-local function isValidReflection(reflection)
+local function isValidReflection(reflection, alphaUsage)
   if type(reflection) ~= "table" then
     return false
   end
   if not VALID_BILLBOARD_ALPHA_CLASSES[reflection.alphaClass] or not isValidPolygon(reflection.polygon) then
     return false
   end
-  if not isCompatibleAlphaClass(reflection.alphaClass, reflection.polygon, true) then
+  if not billboardAlphaMatches(reflection.alphaClass, reflection.polygon, alphaUsage) then
     return false
   end
-  local geometry = reflection.geometry
-  return isValidMesh(geometry) and geometry.center ~= nil and isValidBaseTransform(geometry.baseTransform)
+  return isValidReflectionGeometry(reflection.geometry)
 end
 
 local function isValidRender(render, spriteId)
@@ -387,16 +469,19 @@ local function isValidRender(render, spriteId)
     if not isValidPolygon(render.polygon) then
       return false
     end
-    if not isCompatibleAlphaClass(render.alphaClass, render.polygon, true) then
+    if not billboardAlphaMatches(render.alphaClass, render.polygon, render.alphaUsage) then
       return false
     end
     if not isValidGeometry(render.geometry, true) then
       return false
     end
-    if render.reflection ~= nil and not isValidReflection(render.reflection) then
+    if render.reflection ~= nil and not isValidReflection(render.reflection, render.alphaUsage) then
       return false
     end
   elseif render.kind == "staticModel" then
+    if render.reflection ~= nil then
+      return false
+    end
     if render.frameCount ~= 1 then
       return false
     end

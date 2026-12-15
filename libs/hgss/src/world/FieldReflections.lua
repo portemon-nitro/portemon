@@ -16,8 +16,10 @@
 -- names the source's current tile (a step's destination from its start), so
 -- step starts, step ends, and placements are recovered from consecutive
 -- observations in the source order: an arrival is always processed before the
--- departure that follows it. Whether a sprite casts reflections at all is a
--- per-visual fact applied by presentation. Pure domain module.
+-- departure that follows it, a placement interrupting a step runs no arrival,
+-- and a seamless map/origin change runs neither creation nor arrival. Whether
+-- a sprite casts reflections at all is a per-visual fact applied by
+-- presentation. Pure domain module.
 
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
@@ -38,7 +40,7 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field large boolean a large following Pokemon
 ---@field x number the object's position in tiles, excluding jump lift
 ---@field y number
----@field groundY number? terrain-snapped object height; zero when no terrain covers the sample
+---@field groundY number? terrain-snapped object height; nil when no terrain covers the sample
 ---@field z number
 ---@field lift number the jump height above the object's position (the source facing vector Y)
 ---@field offsetX number? the source facing vector X in tiles; nil is zero
@@ -192,9 +194,11 @@ local function place(out, effect, object, playerFishing)
   end
   local lift = (object.follower and playerFishing) and 0 or object.lift
   out.x = object.x + (object.offsetX or 0)
-  out.y = (object.groundY ~= nil and object.groundY or object.y)
-    - DEPTH_UNITS[status.kind] / MODEL_UNITS_PER_TILE
-    - lift / 6
+  -- ReflectionEffect_CalcPosition: when the terrain snap finds no ground the
+  -- reflection's Y is pinned to zero (plus the lift term below) instead of
+  -- sinking one depth below a missing floor.
+  local groundY = object.groundY
+  out.y = (groundY ~= nil and groundY - DEPTH_UNITS[status.kind] / MODEL_UNITS_PER_TILE or 0) - lift / 6
   out.z = object.z + offsetZ - NORTH_OFFSET
   if object.follower then
     out.y = out.y - FOLLOWER_DROP
@@ -250,21 +254,27 @@ function FieldReflections:updateFixed(objects, behaviorAt)
       self._entries[key] = entry
       create(entry, object, behaviorAt)
       frameChanged = false
-    elseif frameChanged then
-      entry.frameKey = object.frameKey
-      entry.fieldX, entry.fieldZ = object.fieldX, object.fieldZ
-      entry.arriving = object.stepping
-      entry.live = false
-      entry.effect = nil
-      create(entry, object, behaviorAt)
-    elseif entry.fieldX ~= object.fieldX or entry.fieldZ ~= object.fieldZ then
-      if entry.arriving then
-        arrive(entry, object, behaviorAt)
+    else
+      if frameChanged then
+        -- A seamless map/origin change runs neither the creation nor the
+        -- step-end check in the source: the live flag, kind, and ripple
+        -- persist across it, and a step landing this tick still owes its
+        -- arrival below. Only the interpolation rebase (after placement)
+        -- treats the frame change specially.
+        entry.frameKey = object.frameKey
       end
-      entry.fieldX, entry.fieldZ = object.fieldX, object.fieldZ
-      -- A step start or a placement: only a step owes a later arrival.
-      entry.arriving = object.stepping
-      create(entry, object, behaviorAt)
+      if entry.fieldX ~= object.fieldX or entry.fieldZ ~= object.fieldZ then
+        -- An arrival is owed only when a new step departs this tick: a tile
+        -- change without a step in flight is a placement, which interrupts
+        -- the step without running its step-end check.
+        if entry.arriving and object.stepping then
+          arrive(entry, object, behaviorAt)
+        end
+        entry.fieldX, entry.fieldZ = object.fieldX, object.fieldZ
+        -- A step start or a placement: only a step owes a later arrival.
+        entry.arriving = object.stepping
+        create(entry, object, behaviorAt)
+      end
     end
     if entry.arriving and not object.stepping then
       entry.arriving = false
@@ -343,10 +353,10 @@ end
 ---@param z number
 ---@param currentY number
 ---@param surfaceId integer?
----@return number
+---@return number? worldY, nil when no terrain covers the sample
 local function terrainHeight(runtimeMap, x, z, currentY, surfaceId)
   if runtimeMap.terrain == nil then
-    return 0
+    return nil
   end
   local ok, sample = pcall(function()
     return SurfaceResolver.new(runtimeMap.terrain):resolve({
@@ -360,7 +370,7 @@ local function terrainHeight(runtimeMap, x, z, currentY, surfaceId)
     return sample.worldY
   end
   if Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
-    return 0
+    return nil
   end
   -- The sample only positions a cosmetic reflection, so an exact tie between
   -- covering surfaces keeps the actor's own height (continuity first) instead
@@ -397,14 +407,10 @@ local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   out.fieldX, out.fieldZ = player.fieldX, player.fieldZ
   out.x, out.y, out.z = player.worldX, player.worldY, player.worldZ
   local hopLift = player:jumpLift()
-  -- Airborne hops keep their takeoff ground for the hidden reflection:
-  -- terrain at the interpolated air position would snap to the destination
-  -- land mid-hop, while retail leaves the reflection at ground level.
-  if hopLift > 0 then
-    out.groundY = player.worldY - hopLift
-  else
-    out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY, player.surfaceId)
-  end
+  -- The source re-snaps at the object's interpolated position every update,
+  -- against the ground-interpolated height (the arc lift rides the facing
+  -- vector, not the position the snap reads).
+  out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY - hopLift, player.surfaceId)
   local to = player.to
   if to ~= nil and (player.motion == "walking" or player.motion == "jumping") then
     if to.fieldX ~= player.fieldX or to.fieldZ ~= player.fieldZ then
@@ -445,13 +451,6 @@ local function observeActor(out, actor, follower, runtimeMap)
   out.large = follower and actor.large == true
   out.fieldX, out.fieldZ = state.fieldX, state.fieldZ
   out.x, out.y, out.z = state.worldX, state.worldY, state.worldZ
-  out.groundY = terrainHeight(
-    runtimeMap,
-    state.worldX,
-    state.worldZ,
-    state.worldY,
-    state.hasSurfaceId == 1 and state.surfaceId or nil
-  )
   local presentationOffset = actor:getPresentationOffset()
   out.offsetX, out.offsetZ = presentationOffset.x, presentationOffset.z
   local motion = actor:scriptedMotionState()
@@ -468,6 +467,11 @@ local function observeActor(out, actor, follower, runtimeMap)
       out.y, out.lift = ground, state.worldY - ground
     end
   end
+  -- Sample against the ground-interpolated height, as the source snap does:
+  -- a jumping follower's reflection ground follows the terrain below its
+  -- arc, not the lifted height it happens to resolve nearest to.
+  out.groundY =
+    terrainHeight(runtimeMap, state.worldX, state.worldZ, out.y, state.hasSurfaceId == 1 and state.surfaceId or nil)
   return out
 end
 

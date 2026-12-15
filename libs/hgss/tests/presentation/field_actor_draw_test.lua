@@ -102,6 +102,13 @@ function T.a_reflection_draws_the_posed_frame_on_the_reflection_geometry()
   local actor = FieldActorDraw.item(record({ facing = "west" }), asset)
   Assert.equal(actor.mesh.frameIndex, 3, "the actor itself keeps its own frame mesh")
   Assert.near(actor.billboardBase[14], 1.5 + 6 / 16, 1e-9)
+
+  Assert.throws(function()
+    FieldActorDraw.item(
+      record({ facing = "west", reflection = { scaleX = math.huge }, world = { x = 3, y = 0.5, z = -4.5 } }),
+      asset
+    )
+  end, "an infinite reflection ripple scale is rejected")
 end
 
 function T.places_the_billboard_at_the_world_position_plus_the_source_anchor()

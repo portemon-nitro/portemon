@@ -303,7 +303,13 @@ function FieldActorModel.decodeReflection(modelBytes, context)
       material = candidate
     end
   end
-  if material == nil or not material.origWidth or material.origWidth == 0 or material.origHeight == 0 then
+  if
+    material == nil
+    or not material.origWidth
+    or material.origWidth == 0
+    or not material.origHeight
+    or material.origHeight == 0
+  then
     fail(
       "FIELD_ACTOR_REFLECTION_TEXTURE_UNEXPECTED",
       "reflection model material carries no authored texture size",
@@ -360,21 +366,55 @@ end
 ---@return table<string, unknown>
 function FieldActorModel.reflectionRender(reflection, atlas)
   local polygon = reflection.polygon
+  local alphaClass =
+    AlphaClassifier.classify(polygon.polygonAlpha, polygon.polygonMode, atlas.textureFormat, atlas.alphaUsage)
+  -- Reflections draw as ordinary billboards, which the asset contract admits
+  -- only as opaque or cutout. Fail here with the member named instead of
+  -- letting the cache readback reject the finished bundle.
+  if alphaClass ~= AlphaClassifier.OPAQUE and alphaClass ~= AlphaClassifier.CUTOUT then
+    fail(
+      "FIELD_ACTOR_REFLECTION_ALPHA_UNEXPECTED",
+      "reflection member "
+        .. tostring(reflection.modelName)
+        .. " classifies as "
+        .. alphaClass
+        .. " against this texture, expected opaque or cutout",
+      { modelName = reflection.modelName }
+    )
+  end
+  -- Every visual compiles from the one decoded member; copy its tables so a
+  -- consumer mutating one visual's geometry cannot rewrite the rest.
+  local vertices = {}
+  for index, vertex in ipairs(reflection.vertices) do
+    local copy = {}
+    for key, value in pairs(vertex) do
+      copy[key] = value
+    end
+    vertices[index] = copy
+  end
+  local indices, baseTransform, bounds, center = {}, {}, {}, {}
+  for index, value in ipairs(reflection.indices) do
+    indices[index] = value
+  end
+  for index, value in ipairs(reflection.baseTransform) do
+    baseTransform[index] = value
+  end
+  for key, value in pairs(reflection.bounds) do
+    bounds[key] = value
+  end
+  for index, value in ipairs(reflection.center) do
+    center[index] = value
+  end
   return {
-    alphaClass = AlphaClassifier.classify(
-      polygon.polygonAlpha,
-      polygon.polygonMode,
-      atlas.textureFormat,
-      atlas.alphaUsage
-    ),
+    alphaClass = alphaClass,
     polygon = polygonRecord(polygon),
     geometry = {
       modelName = reflection.modelName,
-      vertices = reflection.vertices,
-      indices = reflection.indices,
-      baseTransform = reflection.baseTransform,
-      bounds = reflection.bounds,
-      center = reflection.center,
+      vertices = vertices,
+      indices = indices,
+      baseTransform = baseTransform,
+      bounds = bounds,
+      center = center,
     },
   }
 end

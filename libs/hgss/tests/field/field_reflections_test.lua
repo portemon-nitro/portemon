@@ -39,6 +39,9 @@ local function object(fieldX, fieldZ, overrides)
   for key, value in pairs(overrides or {}) do
     record[key] = value
   end
+  if record.groundY == nil then
+    record.groundY = record.y
+  end
   return record
 end
 
@@ -217,7 +220,7 @@ function T.tests.a_coordinate_frame_change_resets_reflection_interpolation()
   )
 end
 
-function T.tests.a_reflection_restarts_when_its_actor_changes_map_owner()
+function T.tests.a_reflection_survives_a_map_owner_change_until_its_step_ends()
   local reflections = FieldReflections.new()
   local firstMap, nextMap = {}, {}
   local behaviorAt = function(_, _, runtimeMap)
@@ -225,8 +228,51 @@ function T.tests.a_reflection_restarts_when_its_actor_changes_map_owner()
   end
   reflections:updateFixed({ object(1, 1, { runtimeMap = firstMap, frameKey = "map:1:0:0" }) }, behaviorAt)
   Assert.notNil(live(reflections))
+  -- A seamless connection runs neither CreateReflection nor UpdateReflection
+  -- in the source: the live kind persists across the owner change.
   reflections:updateFixed({ object(1, 1, { runtimeMap = nextMap, frameKey = "map:2:0:0" }) }, behaviorAt)
-  Assert.isNil(live(reflections), "a map placement creates reflection state from the new owner")
+  Assert.notNil(live(reflections), "a map owner change retains the live reflection")
+  reflections:updateFixed(
+    { object(2, 1, { runtimeMap = nextMap, frameKey = "map:2:0:0", stepping = true }) },
+    behaviorAt
+  )
+  reflections:updateFixed({ object(2, 1, { runtimeMap = nextMap, frameKey = "map:2:0:0" }) }, behaviorAt)
+  Assert.isNil(live(reflections), "the next step end re-evaluates against the new owner")
+end
+
+function T.tests.a_frame_change_on_the_landing_tick_still_runs_the_step_end_check()
+  local reflections = FieldReflections.new()
+  local behaviorAt = grid({ ["4:5"] = ICE })
+  reflections:updateFixed({ object(5, 5) }, behaviorAt)
+  reflections:updateFixed({ object(4, 5, { stepping = true, frameKey = "map:1:0:0" }) }, behaviorAt)
+  Assert.notNil(live(reflections))
+  reflections:updateFixed({ object(4, 5, { frameKey = "map:1:32:0" }) }, behaviorAt)
+  Assert.isNil(live(reflections), "landing on a south-plain tile clears even when the frame rolls that tick")
+end
+
+function T.tests.a_placement_mid_step_never_runs_the_step_end_check()
+  local reflections = FieldReflections.new()
+  local behaviorAt = grid({ ["4:5"] = ICE, ["9:10"] = RIVER })
+  reflections:updateFixed({ object(5, 5) }, behaviorAt)
+  reflections:updateFixed({ object(4, 5, { stepping = true }) }, behaviorAt)
+  Assert.equal(assert(live(reflections)).kind, "floor")
+  -- A placement interrupts the step: retail keeps the stale kind until the
+  -- next genuine landing instead of clearing it at the interrupted tile.
+  reflections:updateFixed({ object(9, 9) }, behaviorAt)
+  Assert.equal(assert(live(reflections)).kind, "floor", "the interrupted step keeps its reflection kind")
+end
+
+function T.tests.a_reflection_without_ground_sits_at_zero_before_the_lift_term()
+  local reflections = FieldReflections.new()
+  local follower = object(1, 1, { key = "partner", follower = true, lift = 0.6 })
+  follower.groundY = nil
+  reflections:updateFixed({ follower }, grid({ ["1:1"] = RIVER }))
+  Assert.near(
+    reflections:placementInto({}, "partner", 1).y,
+    -0.6 / 6 - 0x514 / 0x10000,
+    1e-9,
+    "with no terrain under the object the source pins Y to zero instead of subtracting the depth"
+  )
 end
 
 function T.tests.update_field_keeps_reflections_with_their_resident_map()
@@ -304,12 +350,26 @@ function T.tests.update_field_keeps_reflections_with_their_resident_map()
   reflections:updateField({
     map = map(1, FLOOR),
     player = player,
-    playerVisual = { actorId = "player", spriteId = 1, heldOffset = function() return 0, 0 end },
-    playerAvatar = { visualState = function() return "walking" end },
+    playerVisual = {
+      actorId = "player",
+      spriteId = 1,
+      heldOffset = function()
+        return 0, 0
+      end,
+    },
+    playerAvatar = {
+      visualState = function()
+        return "walking"
+      end,
+    },
     actors = {
       currentMapId = 1,
-      partnerId = function() return nil end,
-      actorsOf = function() return {} end,
+      partnerId = function()
+        return nil
+      end,
+      actorsOf = function()
+        return {}
+      end,
       forEachResidentActor = function(_, visit)
         visit(actor, residentMap)
       end,
@@ -405,10 +465,22 @@ function T.tests.ambiguous_terrain_falls_back_to_the_actor_height()
   reflections:updateField({
     map = plainMap,
     player = player,
-    playerVisual = { actorId = "player", spriteId = 1, heldOffset = function() return 0, 0 end },
-    playerAvatar = { visualState = function() return "walking" end },
+    playerVisual = {
+      actorId = "player",
+      spriteId = 1,
+      heldOffset = function()
+        return 0, 0
+      end,
+    },
+    playerAvatar = {
+      visualState = function()
+        return "walking"
+      end,
+    },
     actors = {
-      partnerId = function() return nil end,
+      partnerId = function()
+        return nil
+      end,
       forEachResidentActor = function(_, visit)
         visit(actor, residentMap)
       end,
