@@ -448,31 +448,19 @@ function BugContestSwapMenuSurface.prepareTextQuads(assets, view, text0, text1)
     local panelNames = { [0] = panel.speciesName }
     prepare(text0, messages[4], panelNames)
     prepare(text0, messages[panel.gender == "female" and 6 or panel.gender == "male" and 5 or 7], panelNames)
-    prepare(text0, BugContestSwapMenuSurface.glyphTokens(tostring(panel.level), text0), panelNames)
-    prepare(text0, BugContestSwapMenuSurface.glyphTokens(tostring(panel.currentHp), text0), panelNames)
-    prepare(text0, BugContestSwapMenuSurface.glyphTokens(tostring(panel.maxHp), text0), panelNames)
   end
 end
 
----@param record table<string, unknown>? image record
----@return integer originX, integer originY
-local function recordOrigin(record)
-  if type(record) ~= "table" or type(record.origin) ~= "table" then
-    return 0, 0
-  end
-  return record.origin.x or 0, record.origin.y or 0
-end
-
--- Paints one image record at an anchor: through its prepared visual
--- when the bundle built one, else through the draw-time image map or
--- the borrowed lease handle. Paint allocates nothing.
+-- Paints one image record at an anchor through its prepared visual,
+-- the one production record path: preparation builds a prepared
+-- visual for every manifest record, so paint never falls back to raw
+-- draw-time images. Paint allocates nothing.
 ---@param graphics table<string, unknown>
----@param resources table<string, unknown>
 ---@param assets table<string, unknown>
 ---@param record table<string, unknown>?
 ---@param x integer
 ---@param y integer
-local function drawRecord(graphics, resources, assets, record, x, y)
+local function drawRecord(graphics, assets, record, x, y)
   if type(record) ~= "table" or type(record.path) ~= "string" then
     return
   end
@@ -480,26 +468,6 @@ local function drawRecord(graphics, resources, assets, record, x, y)
   local prepared = type(preparedVisuals) == "table" and preparedVisuals[record.path] or nil
   if prepared ~= nil then
     PreparedMenuVisual.drawPrepared(graphics, prepared, { x = x, y = y })
-    return
-  end
-  local originX, originY = recordOrigin(record)
-  local drawX, drawY = x + originX, y + originY
-  local images = type(resources.images) == "table" and resources.images or nil
-  local node = images ~= nil and images[record.path] or nil
-  if node == nil and type(assets.images) == "table" then
-    node = assets.images[record.path]
-  end
-  if node == nil then
-    return
-  end
-  if type(node) == "userdata" then
-    graphics.draw(node, drawX, drawY)
-  elseif type(node) == "table" then
-    if type(node.draw) == "function" and node.image ~= nil then
-      node:draw(graphics, drawX, drawY)
-    elseif node.image ~= nil and type(node.image) == "userdata" then
-      graphics.draw(node.image, drawX, drawY)
-    end
   end
 end
 
@@ -517,37 +485,111 @@ local function paletteRole(palette, role)
   return entry
 end
 
----@param renderer table<string, unknown>?
----@param text string
----@param windowX integer
----@param windowY integer
----@param windowWidth integer
----@param palette table<string, unknown>
-local function drawRightAlignedNumber(renderer, text, windowX, windowY, windowWidth, palette)
-  if type(renderer) ~= "table" or type(renderer.drawLineWithPalette) ~= "function" then
+-- The placements of one panel number exactly as the native numeric
+-- printer prints it (MessagePrinter_New(1, 2, 0) over graphic_font
+-- member 5): a prefix glyph at the window origin (the 16px level
+-- bitmap, or the 8px slash), then a three-digit right-aligned field
+-- beginning 16 pixels later even for the narrower slash. Current HP
+-- prints the unprefixed field at its window origin. Leading cells
+-- stay blank: one-digit values land in the third cell.
+---@param value integer|string panel number value
+---@param prefix string? "level" or "slash", nil for digits alone
+---@param glyphs table<string, unknown> compiled number glyph records
+---@param x integer window origin x
+---@param y integer window origin y
+---@return { record: table<string, unknown>, x: integer, y: integer }[] placements
+function BugContestSwapMenuSurface.numberPlacements(value, prefix, glyphs, x, y)
+  local digits = tostring(value)
+  assert(#digits >= 1 and #digits <= 3, "panel numbers print in a three-digit field")
+  local placements = {}
+  local fieldX = x
+  if prefix ~= nil then
+    assert(prefix == "level" or prefix == "slash", "panel number prefixes are the level or slash glyph")
+    placements[#placements + 1] = { record = glyphs[prefix], x = x, y = y }
+    fieldX = x + 16
+  end
+  local records = glyphs.digits --[[@as table<integer, table<string, unknown>>]]
+  local startX = fieldX + (3 - #digits) * 8
+  for index = 1, #digits do
+    local digit = tonumber(digits:sub(index, index))
+    assert(digit ~= nil, "panel numbers print decimal digits")
+    placements[#placements + 1] = { record = records[digit + 1], x = startX + (index - 1) * 8, y = y }
+  end
+  return placements
+end
+
+-- Paints one panel number through its compiled glyph records at the
+-- native printer placements. Production bundles always carry the
+-- glyphs (the closed manifest contract requires them); a bundle
+-- without them paints no numbers rather than substituting text.
+---@param graphics table<string, unknown>
+---@param assets table<string, unknown>
+---@param value integer|string panel number value
+---@param prefix string? "level" or "slash", nil for digits alone
+---@param rect { x: integer, y: integer }
+local function drawNumberField(graphics, assets, value, prefix, rect)
+  local manifest = type(assets.manifest) == "table" and assets.manifest or {}
+  local glyphs = manifest.numberGlyphs
+  if type(glyphs) ~= "table" then
     return
   end
-  local tokens = BugContestSwapMenuSurface.glyphTokens(text, renderer)
-  local width = type(renderer.lineWidth) == "function" and renderer:lineWidth(tokens) or 0
-  renderer:drawLineWithPalette(tokens, windowX + windowWidth - width, windowY + 1, palette)
+  for _, placement in ipairs(BugContestSwapMenuSurface.numberPlacements(value, prefix, glyphs, rect.x, rect.y)) do
+    drawRecord(graphics, assets, placement.record, placement.x, placement.y)
+  end
+end
+
+-- The cursor clip frame at one age in ticks, walked over the compiled
+-- per-frame durations so playback honors the manifest's own timing.
+---@param frames table<string, unknown>[]
+---@param age integer ticks since the cursor appeared
+---@return table<string, unknown>? frame
+local function cursorFrameAt(frames, age)
+  local total = 0
+  for _, frame in ipairs(frames) do
+    local duration = frame.duration
+    if type(duration) ~= "number" or duration < 1 then
+      duration = 1
+    end
+    total = total + duration
+  end
+  if total == 0 then
+    return nil
+  end
+  local at = (age % total) + 1
+  for _, frame in ipairs(frames) do
+    local duration = frame.duration
+    if type(duration) ~= "number" or duration < 1 then
+      duration = 1
+    end
+    if at <= duration then
+      return frame
+    end
+    at = at - duration
+  end
+  return frames[#frames]
 end
 
 ---@param graphics table<string, unknown>
----@param resources table<string, unknown>
 ---@param assets table<string, unknown>
 ---@param panel table<string, unknown>
-local function drawPanel(graphics, resources, assets, panel)
+local function drawPanel(graphics, assets, panel)
   local manifest = type(assets.manifest) == "table" and assets.manifest or {}
   local messages = type(manifest.messages) == "table" and manifest.messages or {}
   local palette = type(manifest.palette) == "table" and manifest.palette or {}
   local panelWindows = type(manifest.panelWindows) == "table" and manifest.panelWindows or {}
   local text0 = assets.text0
   local tileX = math.floor(panel.x / 8)
-  local tileY = math.floor(panel.y / 8)
+  -- One source-relative pixel translation for every panel layer:
+  -- windows anchor at their initial tile position plus the same
+  -- accumulated pixel displacement the sprites take, so text, HP
+  -- tiles, icon, and frame never snap apart at fractional offsets.
+  local anchorY = panel.anchorY or panel.y
+  local visualY = panel.visualY or panel.y
+  local displacement = visualY - anchorY
   local function windowRect(template)
     return {
       x = (tileX + template.x) * 8,
-      y = (tileY + template.y) * 8,
+      y = anchorY + template.y * 8 + displacement,
       width = template.width * 8,
       height = template.height * 8,
     }
@@ -560,14 +602,14 @@ local function drawPanel(graphics, resources, assets, panel)
   local animations = type(manifest.animations) == "table" and manifest.animations or {}
   local panelSequence = type(animations.panel) == "table" and animations.panel or {}
   local panelFrame = type(panelSequence.frames) == "table" and panelSequence.frames[1] or nil
-  drawRecord(graphics, resources, assets, panelFrame, panel.x, panel.y)
+  drawRecord(graphics, assets, panelFrame, panel.x, visualY)
   local iconDraws = type(assets.iconDraws) == "table" and assets.iconDraws or nil
   local iconEntry = panel.iconKey ~= nil and iconDraws ~= nil and iconDraws[panel.iconKey] or nil
   if type(iconEntry) == "table" and iconEntry.quad ~= nil then
     local iconWidth = iconEntry.width or 32
     local iconHeight = iconEntry.height or 32
     local iconX = panel.x - 44 - math.floor(iconWidth / 2)
-    local iconY = panel.y - 8 - math.floor(iconHeight / 2)
+    local iconY = visualY - 8 - math.floor(iconHeight / 2)
     local handle = iconEntry.handle
     if type(handle) == "table" and type(handle.drawQuad) == "function" then
       handle:drawQuad(graphics, iconEntry.quad, iconX, iconY)
@@ -579,7 +621,7 @@ local function drawPanel(graphics, resources, assets, panel)
   -- tiles over the bar window.
   for _, template in ipairs(PANEL_WINDOW_TEMPLATES) do
     local rect = windowRect(template)
-    drawRecord(graphics, resources, assets, panelWindows[template.role], rect.x, rect.y)
+    drawRecord(graphics, assets, panelWindows[template.role], rect.x, rect.y)
   end
   local hpBarTemplate = PANEL_WINDOW_BY_ROLE.hpBar
   local hpRect = windowRect(hpBarTemplate)
@@ -588,7 +630,7 @@ local function drawPanel(graphics, resources, assets, panel)
   if type(hpTiles) == "table" then
     for index = 0, 5 do
       local fill = math.max(0, math.min(8, (panel.fillPixels or 0) - index * 8))
-      drawRecord(graphics, resources, assets, hpTiles[fill], hpRect.x + index * 8, hpRect.y)
+      drawRecord(graphics, assets, hpTiles[fill], hpRect.x + index * 8, hpRect.y)
     end
   end
   -- Panel texts: species (format message at x4 y1), gender label,
@@ -606,15 +648,9 @@ local function drawPanel(graphics, resources, assets, panel)
   if genderPalette ~= nil then
     drawText(text0, messages[genderMessage], genderRect.x, genderRect.y + 1, genderPalette, nil, panelNames)
   end
-  local panelPalette = paletteRole(palette, "panel")
-  if panelPalette ~= nil then
-    local levelRect = windowRect(PANEL_WINDOW_BY_ROLE.level)
-    drawRightAlignedNumber(text0, tostring(panel.level), levelRect.x, levelRect.y, levelRect.width, panelPalette)
-    local hpRect2 = windowRect(PANEL_WINDOW_BY_ROLE.hp)
-    drawRightAlignedNumber(text0, tostring(panel.currentHp), hpRect2.x, hpRect2.y, hpRect2.width, panelPalette)
-    local maxHpRect = windowRect(PANEL_WINDOW_BY_ROLE.maxHp)
-    drawRightAlignedNumber(text0, tostring(panel.maxHp), maxHpRect.x, maxHpRect.y, maxHpRect.width, panelPalette)
-  end
+  drawNumberField(graphics, assets, panel.level, "level", windowRect(PANEL_WINDOW_BY_ROLE.level))
+  drawNumberField(graphics, assets, panel.currentHp, nil, windowRect(PANEL_WINDOW_BY_ROLE.hp))
+  drawNumberField(graphics, assets, panel.maxHp, "slash", windowRect(PANEL_WINDOW_BY_ROLE.maxHp))
 end
 
 -- Draws the committed whole bundle through the identical placements
@@ -641,23 +677,32 @@ function BugContestSwapMenuSurface.render(resources, view, plan)
       local manifest = type(assets.manifest) == "table" and assets.manifest or {}
       local screens = type(manifest.screens) == "table" and manifest.screens or {}
       if paneId == BugContestSwapMenuSurface.SUB_NATIVE.id then
-        drawRecord(graphics, resources, assets, screens.sub, 0, 0)
+        drawRecord(graphics, assets, screens.sub, 0, 0)
       else
-        drawRecord(graphics, resources, assets, screens.main, 0, 0)
+        drawRecord(graphics, assets, screens.main, 0, 0)
         local panels = type(controllerView.panels) == "table" and controllerView.panels or {}
         for _, panel in ipairs(panels) do
-          drawPanel(graphics, resources, assets, panel)
+          drawPanel(graphics, assets, panel)
         end
-        -- The choice cursor sprite between the panels while the
-        -- prompt is open.
-        if controllerView.prompt ~= nil then
+        -- The choice cursor sprite between the panels from the
+        -- moment both panels appear (the compare message starts
+        -- printing) until a keeper is chosen, animating on the
+        -- compiled clip's own frame durations.
+        local cursorVisible = controllerView.cursorVisible
+        if cursorVisible == nil then
+          cursorVisible = controllerView.prompt ~= nil
+        end
+        if cursorVisible then
           local animations = type(manifest.animations) == "table" and manifest.animations or {}
           local cursor = type(animations.cursor) == "table" and animations.cursor or {}
           local frames = type(cursor.frames) == "table" and cursor.frames or {}
-          if #frames > 0 then
-            local frameIndex = (math.floor((controllerView.tick or 0) / 8) % #frames) + 1
-            drawRecord(graphics, resources, assets, frames[frameIndex], PANEL_X, 72)
+          local age = controllerView.cursorTick or controllerView.tick or 0
+          local frame = cursorFrameAt(frames, age)
+          if frame ~= nil then
+            drawRecord(graphics, assets, frame, PANEL_X, 72)
           end
+        end
+        if controllerView.prompt ~= nil then
           local prompt = assets.prompt
           if type(prompt) == "table" and type(prompt.draw) == "function" then
             prompt:draw({

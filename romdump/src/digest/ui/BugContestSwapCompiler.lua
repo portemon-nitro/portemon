@@ -19,6 +19,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
 local BugContestSwapUiAssets = require("romdump.src.build.recipes.BugContestSwapUiAssets")
+local NumericGlyphCompiler = require("romdump.src.digest.ui.NumericGlyphCompiler")
 
 local BugContestSwapCompiler = {}
 
@@ -311,6 +312,33 @@ local function _compilePresentation(romFs, versionId)
     hpBar[role] = { tiles = tiles }
   end
 
+  -- The native number printer's glyphs (graphic_font member 5),
+  -- recolored through the panel text ink exactly as the party
+  -- printer recolors the same font through its own ink.
+  local numeric = BugContestSwapSources.numeric
+  local numericFont = decode(
+    "decodeChar",
+    readMember(fontArchive, numeric.member, "numeric-font", numeric.archive, dependencies),
+    "numeric-font"
+  )
+  if numericFont.depth ~= 3 then
+    sourceError("numeric font is not 4bpp", { depth = numericFont.depth })
+  end
+  local panelInk = assert(fragments.palette.panel, "catch comparison panel ink resolves")
+  local function contestGlyphRecord(path, width, height)
+    return { path = path, width = width, height = height, origin = { x = 0, y = 0 } }
+  end
+  local numberGlyphs = NumericGlyphCompiler.compile({
+    tiles = numericFont.tiles,
+    directory = directory,
+    assets = assets,
+    foreground = panelInk.foreground,
+    shadow = panelInk.shadow,
+    slashTile = numeric.slashTile,
+    levelTile = numeric.levelTile,
+    record = contestGlyphRecord,
+  })
+
   local screens = fragments.screens --[[@as table<string, unknown>]]
   for role, record in pairs(screens) do
     clipScreen(record --[[@as BugContestSwapCompiler.ScreenRecord]], assets, role)
@@ -323,6 +351,7 @@ local function _compilePresentation(romFs, versionId)
     screens = screens,
     animations = fragments.animations,
     hpBar = hpBar,
+    numberGlyphs = numberGlyphs,
     messages = fragments.messages,
     palette = fragments.palette,
     audio = { sequences = deepCopy(BugContestSwapSources.audio.sequences) },

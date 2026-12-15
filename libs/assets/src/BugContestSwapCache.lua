@@ -216,6 +216,7 @@ function BugContestSwapCache.validateManifest(manifest)
       and key ~= "screens"
       and key ~= "animations"
       and key ~= "hpBar"
+      and key ~= "numberGlyphs"
       and key ~= "messages"
       and key ~= "palette"
       and key ~= "audio"
@@ -265,6 +266,44 @@ function BugContestSwapCache.validateManifest(manifest)
         return false, "catch comparison health-bar tile is malformed: " .. role .. " " .. fill
       end
     end
+  end
+  local numberGlyphs = root.numberGlyphs
+  if type(numberGlyphs) ~= "table" then
+    return false, "catch comparison number glyphs are missing"
+  end
+  local glyphs = numberGlyphs --[[@as table<string, unknown>]]
+  if glyphs.advance ~= 8 or glyphs.height ~= 8 or type(glyphs.digits) ~= "table" then
+    return false, "catch comparison number glyphs are malformed"
+  end
+  local digits = glyphs.digits --[[@as table<integer, unknown>]]
+  if #digits ~= 10 then
+    return false, "catch comparison number glyphs are incomplete"
+  end
+  for digit = 0, 9 do
+    local record = digits[digit + 1]
+    if not isRecord(record) then
+      return false, "catch comparison digit glyph is missing: " .. digit
+    end
+    local typed = record --[[@as table<string, unknown>]]
+    if typed.width ~= 8 or typed.height ~= 8 or not hasCanonicalPath(typed, "digit-" .. digit) then
+      return false, "catch comparison digit glyph is malformed: " .. digit
+    end
+  end
+  local slash = glyphs.slash
+  if not isRecord(slash) then
+    return false, "catch comparison slash glyph is missing"
+  end
+  local slashRecord = slash --[[@as table<string, unknown>]]
+  if slashRecord.width ~= 8 or slashRecord.height ~= 8 or not hasCanonicalPath(slashRecord, "slash") then
+    return false, "catch comparison slash glyph is malformed"
+  end
+  local level = glyphs.level
+  if not isRecord(level) then
+    return false, "catch comparison level glyph is missing"
+  end
+  local levelRecord = level --[[@as table<string, unknown>]]
+  if levelRecord.width ~= 16 or levelRecord.height ~= 8 or not hasCanonicalPath(levelRecord, "level") then
+    return false, "catch comparison level glyph is malformed"
   end
   local messages = root.messages
   if type(messages) ~= "table" then

@@ -127,12 +127,26 @@ local function syntheticManifest()
     end
     hpBar[role] = { tiles = tiles }
   end
+  local function glyphRecord(stem, width)
+    return { path = ASSET_DIR .. "/" .. stem .. ".g4im", width = width, height = 8, origin = { x = 0, y = 0 } }
+  end
+  local digits = {}
+  for digit = 0, 9 do
+    digits[digit + 1] = glyphRecord("digit-" .. digit, 8)
+  end
+  local numberGlyphs = {
+    advance = 8,
+    height = 8,
+    digits = digits,
+    slash = glyphRecord("slash", 8),
+    level = glyphRecord("level", 16),
+  }
   local panel = sequenceRecord(1)
   panel.frames = { panel.frames[1] }
   local cursor = sequenceRecord(2)
   local ink = { r = 1, g = 2, b = 3 }
   return {
-    schema = "g4-bug-contest-swap-v1",
+    schema = "g4-bug-contest-swap-v2",
     versionId = "heartgold",
     screens = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
     backgrounds = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
@@ -141,6 +155,7 @@ local function syntheticManifest()
     animations = { panel = panel, cursor = cursor },
     hpBar = hpBar,
     hpTiles = hpBar,
+    numberGlyphs = numberGlyphs,
     messages = messages,
     palette = {
       main = { foreground = ink, shadow = ink, background = ink },
@@ -148,20 +163,6 @@ local function syntheticManifest()
     },
     audio = { sequences = { "SEQ_SE_DP_SELECT", "SEQ_SE_DP_BUTTON9" } },
   }
-end
-
--- A recording pool-lease double behind the documented lease seam.
----@param calls table[]
----@return table lease
-local function recordingLease(calls)
-  local lease = {}
-  function lease:draw(_, x, y, ...)
-    calls[#calls + 1] = { kind = "draw", x = x, y = y, args = { ... } }
-  end
-  function lease:drawQuad(_, quad, x, y, ...)
-    calls[#calls + 1] = { kind = "drawQuad", quad = quad, x = x, y = y }
-  end
-  return lease
 end
 
 -- A scripted preparation lease: each prepare consumes the next step
@@ -180,39 +181,15 @@ local function scriptedLease(script, manifest)
       return { kind = "failed", error = "fixture preparation failure" }
     end
     if stepName == "ready" then
-      local images = {}
-      local drawCalls = {}
-      local function collect(node)
-        if type(node) ~= "table" then
-          return
-        end
-        if type(node.path) == "string" then
-          images[node.path] = recordingLease(drawCalls)
-        end
-        for _, child in pairs(node) do
-          if type(child) == "table" then
-            collect(child)
-          end
-        end
-      end
-      collect(manifest)
+      -- The production committed-bundle shape: manifest plus prepared
+      -- visuals (empty here because this suite never paints), the
+      -- prompt, and the borrowed text/window services.
       local assets = {
         manifest = manifest,
-        images = images,
-        screens = manifest.screens,
-        panel = manifest.panel,
-        cursor = manifest.cursor,
-        animations = manifest.animations,
-        hpBar = manifest.hpBar,
-        messages = manifest.messages,
-        renderer = {
-          drawPair = function() end,
-          draw = function() end,
-        },
+        preparedVisuals = {},
         prompt = { draw = function() end, release = function() end },
         text0 = {},
         text1 = {},
-        text4 = {},
         window = {},
       }
       return { kind = "ready", assets = assets }
@@ -368,7 +345,7 @@ local function openScreen(opts)
       end
     end,
   })
-  local windowsFake = {
+  local windowsFake = opts.windows or {
     drawWindow = function() end,
   }
   local iconProvider = setmetatable({
@@ -991,7 +968,9 @@ end
 ---@return table<string, integer[]> positions by species name
 local function recordScroll(harness)
   local positions = { CHIKORITA = {}, SHEDINJA = {} }
-  local last = {}
+  -- The recorder starts at the panels' rest positions: the choosing
+  -- tick takes no step, so only later changes are scroll steps.
+  local last = { CHIKORITA = 32, SHEDINJA = 112 }
   for _ = 1, 400 do
     local phase = phaseOf(harness)
     if phase ~= "scrolling" and phase ~= "choose" and phase ~= "acknowledge" then
@@ -1045,8 +1024,6 @@ function T.tests.yes_via_dpad_and_confirm_keeps_new_with_source_scroll()
   end, 6000, "confirming Yes closes the prompt and starts the scroll")
   Assert.isNil(promptOpenSelection(harness), "the prompt closes before the scroll")
 
-  cancel(harness)
-  confirm(harness)
   local positions = recordScroll(harness)
   local expectedNewFinal, expectedNew = simulateScroll(32, 72)
   local expectedPrevFinal, expectedPrev = simulateScroll(112, 242)
@@ -1220,6 +1197,31 @@ end
 
 -- A failed preparation publishes the failure with no result and no
 -- choice, and disposal still releases the lease exactly once.
+function T.tests.frame_preparation_failure_faults_through_the_failure_channel()
+  local service, factory = makeMonService()
+  local caught = makeMon(factory, service, "EEVEE", "female", 1)
+  local request = makeRequest("contest-k", "contest-k:choice:1", nil, caught, 18)
+  local harness = openScreen({
+    request = request,
+    windows = {
+      drawWindow = function() end,
+      frameQuads = function()
+        error("injected frame build failure", 0)
+      end,
+    },
+  })
+  waitUntil(harness, function()
+    return phaseOf(harness) == "failed"
+  end, 400, "the failed frame preparation surfaces")
+  Assert.isTrue(
+    tostring(errorOf(harness)):find("injected frame build failure", 1, true) ~= nil,
+    "the frame failure reaches the status error instead of being discarded"
+  )
+  Assert.isNil(resultOf(harness), "a failed frame preparation publishes no result")
+  disposeScreen(harness)
+  Assert.equal(harness.lease._releases(), 1, "the failed screen releases its lease exactly once")
+end
+
 function T.tests.failed_preparation_publishes_no_choice()
   local service, factory = makeMonService()
   local caught = makeMon(factory, service, "EEVEE", "female", 1)
@@ -1234,6 +1236,167 @@ function T.tests.failed_preparation_publishes_no_choice()
   disposeScreen(harness)
   Assert.equal(harness.lease._releases(), 1, "the failed screen releases its lease exactly once")
   Assert.equal(harness.graphicsAllocations, 0, "the failed journey never allocates host graphics")
+end
+
+-- Direct controller contracts: the source scroll is a pure fixed-
+-- tick phase (no step on the choosing tick, one native step per
+-- later tick regardless of input), the visual layer freezes at the
+-- source 232 cutoff while the logical position continues, and the
+-- cursor sprite lives from the compare message start until the
+-- keeper is chosen.
+local function directController(previous)
+  local Controller = require("game.hgss.src.bugcontest.BugContestSwapController")
+  local function derive(mon)
+    return {
+      speciesName = mon.name,
+      level = mon.level,
+      currentHp = mon.hp,
+      maxHp = mon.maxHp,
+      gender = "male",
+      form = 0,
+    }
+  end
+  return Controller.new({
+    request = {
+      sessionId = "direct-session",
+      choiceId = "direct-session:choice:1",
+      new = { name = "NEW", level = 9, hp = 5, maxHp = 20 },
+      previous = previous,
+    },
+    deriveMon = derive,
+    options = { textSpeed = "fast" },
+  })
+end
+
+local function tickControllerUntil(controller, label, predicate)
+  for _ = 1, 400 do
+    if predicate(controller:view()) then
+      return controller:view()
+    end
+    controller:updateFixed({})
+  end
+  error(label .. " never held", 0)
+end
+
+function T.tests.scroll_steps_every_tick_regardless_of_input_and_freezes_at_the_cutoff()
+  local previous = { name = "PREV", level = 8, hp = 20, maxHp = 20 }
+  local driven = directController(previous)
+  local idle = directController(previous)
+  tickControllerUntil(driven, "the prompt opens", function(view)
+    return view.prompt ~= nil
+  end)
+  tickControllerUntil(idle, "the prompt opens", function(view)
+    return view.prompt ~= nil
+  end)
+
+  -- The choosing tick itself never scrolls.
+  local startY = driven:view().panels[2].y
+  driven:updateFixed({ { type = "confirm" } })
+  idle:updateFixed({ { type = "confirm" } })
+  Assert.equal(driven:phase(), "scrolling", "confirming Yes starts the scroll")
+  Assert.equal(driven:view().panels[2].y, startY, "no scroll step lands on the choosing tick")
+
+  -- Every later tick steps once, with or without inert input.
+  for _ = 1, 80 do
+    if driven:phase() ~= "scrolling" then
+      break
+    end
+    driven:updateFixed({ { type = "navigate", direction = "up" }, { type = "navigate", direction = "down" } })
+    idle:updateFixed({})
+    Assert.equal(driven:view().panels[1].y, idle:view().panels[1].y, "inert input never stalls the new panel")
+    Assert.equal(driven:view().panels[2].y, idle:view().panels[2].y, "inert input never stalls the previous panel")
+    Assert.equal(
+      driven:view().panels[2].visualY,
+      idle:view().panels[2].visualY,
+      "inert input never stalls the visual layer"
+    )
+  end
+
+  -- The previous panel's logical position settles by the source
+  -- quarter-distance rule while its visual position freezes at the
+  -- last step landing under 232.
+  local panels = idle:view().panels
+  local finalY, positions = simulateScroll(112, 242)
+  local visualY = 112
+  for _, y in ipairs(positions) do
+    if y < 232 then
+      visualY = y
+    end
+  end
+  Assert.equal(panels[2].y, finalY, "the logical previous panel settles by the source rule")
+  Assert.equal(panels[2].visualY, visualY, "the visual previous panel freezes at the 232 cutoff")
+  Assert.isTrue(panels[2].visualY < 232, "the frozen visual layer never crosses the cutoff")
+  Assert.equal(panels[2].anchorY, 112, "the panel keeps its tile-aligned anchor")
+end
+
+function T.tests.cursor_lives_from_compare_message_start_until_the_choice()
+  local controller = directController({ name = "PREV", level = 8, hp = 20, maxHp = 20 })
+  Assert.isFalse(controller:view().cursorVisible, "no cursor during the entry fade")
+  local printing = tickControllerUntil(controller, "the compare message prints", function(view)
+    return view.phase == "choose" and view.messageId == 1
+  end)
+  Assert.isTrue(printing.cursorVisible, "the cursor appears with the panels as the message starts")
+  Assert.isNil(printing.prompt, "the prompt is not open yet")
+  Assert.equal(printing.cursorTick, 0, "the cursor clip starts at panel creation")
+  controller:updateFixed({})
+  Assert.equal(controller:view().cursorTick, 1, "the cursor clip advances one tick per fixed tick")
+  tickControllerUntil(controller, "the prompt opens", function(view)
+    return view.prompt ~= nil
+  end)
+  Assert.isTrue(controller:view().cursorVisible, "the cursor stays through the open prompt")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.isFalse(controller:view().cursorVisible, "choosing a keeper hides the cursor")
+
+  local first = directController(nil)
+  tickControllerUntil(first, "the caught message prints", function(view)
+    return view.phase == "show_caught"
+  end)
+  Assert.isFalse(first:view().cursorVisible, "a first catch never shows the choice cursor")
+end
+
+function T.tests.panel_numbers_use_the_native_number_printer_placements()
+  local Surface = require("game.hgss.src.bugcontest.BugContestSwapMenuSurface")
+  local function record(stem, width)
+    return { path = stem, width = width, height = 8, origin = { x = 0, y = 0 } }
+  end
+  local digits = {}
+  for digit = 0, 9 do
+    digits[digit + 1] = record("digit-" .. digit .. ".g4im", 8)
+  end
+  local glyphs = { digits = digits, slash = record("slash.g4im", 8), level = record("level.g4im", 16) }
+  local function paths(placements)
+    local out = {}
+    for _, placement in ipairs(placements) do
+      out[#out + 1] = placement.record.path .. "@" .. placement.x .. "," .. placement.y
+    end
+    return out
+  end
+  -- One-digit level: the 16px level bitmap at the origin, then the
+  -- digit in the third cell of the field beginning 16px later.
+  Assert.deepEqual(
+    paths(Surface.numberPlacements(9, "level", glyphs, 10, 20)),
+    { "level.g4im@10,20", "digit-9.g4im@42,20" },
+    "a one-digit level prints its bitmap then the third digit cell"
+  )
+  -- Three-digit level fills every cell from the field origin.
+  Assert.deepEqual(
+    paths(Surface.numberPlacements(123, "level", glyphs, 10, 20)),
+    { "level.g4im@10,20", "digit-1.g4im@26,20", "digit-2.g4im@34,20", "digit-3.g4im@42,20" },
+    "a three-digit level fills the field after its bitmap"
+  )
+  -- Current HP is the unprefixed field at its window origin.
+  Assert.deepEqual(
+    paths(Surface.numberPlacements(5, nil, glyphs, 0, 0)),
+    { "digit-5.g4im@16,0" },
+    "a one-digit current HP right-aligns in its unprefixed field"
+  )
+  -- Maximum HP prints the 8px slash at the origin, but the number
+  -- field still begins 16 pixels later (two-digit value).
+  Assert.deepEqual(
+    paths(Surface.numberPlacements(20, "slash", glyphs, 100, 8)),
+    { "slash.g4im@100,8", "digit-2.g4im@124,8", "digit-0.g4im@132,8" },
+    "the slash prefix still advances the field by sixteen pixels"
+  )
 end
 
 return T

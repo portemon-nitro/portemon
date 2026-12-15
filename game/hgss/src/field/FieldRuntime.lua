@@ -3884,10 +3884,12 @@ end
 
 -- Finishes the judged contest through its owner: the backed-up
 -- roster restores with the used lead, the kept catch joins the party
--- or the PC, and Bill's PC-full opportunity raises only after an
--- actual PC placement. The owner clears only when closure
--- succeeded, so an impossible finish keeps custody (and its save
--- protection) instead of deleting the held catch.
+-- or the PC, and Bill's PC-full opportunity raises unconditionally
+-- after deletion (scrcmd_pokemon_misc.c ScrCmd_BugContestAction
+-- checks it for every finish; the eligibility owner inside decides).
+-- The owner clears only when closure succeeded, so an impossible
+-- finish keeps custody (and its save protection) instead of
+-- deleting the held catch.
 ---@return table<string, unknown> the finish facts
 function FieldRuntime:finishBugContest()
   local contest = assert(self.bugContest, "finishing a contest requires its session owner")
@@ -3895,16 +3897,14 @@ function FieldRuntime:finishBugContest()
   local result = contest:finish(mons:partyRevision(), mons:boxRevision())
   self.bugContest = nil
   self._contestTimeoutClaimed = nil
-  if result.placedInBox == true then
-    self:_raiseBillPcFullCall()
-  end
+  self:_raiseBillPcFullCall()
   return result
 end
 
--- Bill's PC-full call opportunity over the live owners, raised after
--- a kept catch actually lands in a full PC (the native finish
--- boundary). Only the Bill leg runs here; Oak progress stays with
--- committed-battle settlement.
+-- Bill's PC-full call opportunity over the live owners, raised at
+-- every successful contest deletion (the native finish boundary).
+-- Only the Bill leg runs here; Oak progress stays with committed-
+-- battle settlement.
 function FieldRuntime:_raiseBillPcFullCall()
   local calls = self.incomingCalls
   if calls == nil or self.pokegearState == nil then
@@ -6319,12 +6319,11 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   end
   -- The source raises Bill's and Oak's calls from the same
   -- copy-results settlement (encounter.c); the catching tutorial
-  -- discards its results and raises neither.
+  -- discards its results and raises neither. Contest receipts raise
+  -- them only on a capture, at the candidate-choice continuation
+  -- below -- never on a run, a knockout, or a spent final ball.
   local launchRequest = type(launch) == "table" and launch.request or nil
-  -- A contest defeat raises no catch call: Bill and Oak opportunities
-  -- attach to the catch (after its comparison) and its PC placement.
-  local contestDefeat = receipt.mode == "contest" and (result == "loss" or result == "draw")
-  if not contestDefeat and not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
+  if receipt.mode ~= "contest" and not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
     self:_raisePostBattlePhoneTriggers()
   end
   -- A committed roaming battle publishes its lifecycle word in this same
@@ -6342,6 +6341,12 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   if receipt.mode == "contest" and not (launch ~= nil and launch.specialReceiptDispatched == true) then
     local contest = assert(self.bugContest, "a contest battle receipt requires its contest session owner")
     local decision = contest:applyBattleReceipt(receipt)
+    if decision.kind == "candidate_choice" then
+      -- encounter.c raises Bill's PC-full and Oak's dex-progress
+      -- opportunities on the capture itself, after launching the
+      -- comparison prompt; the eligibility checks own the gates.
+      self:_raisePostBattlePhoneTriggers()
+    end
     if launch ~= nil then
       launch.specialReceiptDispatched = true
       -- The activity continuation (candidate choice, judging end)
@@ -6532,6 +6537,38 @@ function FieldRuntime:battleStatus(launchId)
   return coordinator ~= nil and coordinator:battleStatus(launchId) or nil
 end
 
+-- The contest admission for one producer-prepared encounter, shared by
+-- the step and forced (Sweet Scent) launch lanes: the encounter service
+-- records the attempt method canonically under `provenance.method` with
+-- the prepared attempt identity, and only that shape admits. A
+-- contest-prepared encounter whose hunt custody, flag, or attempt no
+-- longer matches refuses loudly instead of falling through to an
+-- ordinary capture over the reduced party. Ordinary encounters return
+-- nil and keep their existing admission.
+---@param encounter table<string, unknown> producer-prepared encounter record
+---@param attemptId integer? launch attempt identity to match, when carried
+---@return table<string, unknown>? captureContext admitted contest context
+---@return table<string, unknown>? heldMon detached held-catch snapshot
+function FieldRuntime:_contestPreparedAdmission(encounter, attemptId)
+  local provenance = encounter.provenance
+  if type(provenance) ~= "table" or provenance.method ~= "bug_contest" then
+    return nil, nil
+  end
+  assert(
+    provenance.attemptId ~= nil and provenance.attemptId == encounter.id,
+    "contest-prepared encounters carry their producer attempt identity"
+  )
+  assert(attemptId == nil or attemptId == encounter.id, "a contest battle launch carries the prepared attempt identity")
+  assert(self:_liveContestHunt(), "a contest-prepared encounter launches only inside the live hunt")
+  local contest = assert(self.bugContest, "contest-prepared encounters require their contest session owner")
+  local context = contest:admitBattle()
+  local held = contest:heldMon()
+  if held ~= nil then
+    return context, copyPoisonRecord(held)
+  end
+  return context, nil
+end
+
 ---@param spec table<string, unknown>
 ---@return string launch identity
 function FieldRuntime:launchBattle(spec)
@@ -6573,27 +6610,26 @@ function FieldRuntime:launchBattle(spec)
     and type(details) == "table"
     and details.captureContext == nil
     and self.pendingEncounter ~= nil
-    and self.pendingEncounter.method == "bug_contest"
-    and (details.attemptId == nil or details.attemptId == self.pendingEncounter.id)
-    and self:_liveContestHunt()
   then
-    local contest = self.bugContest --[[@as table<string, unknown>]]
-    local admitted = {}
-    for key, value in pairs(details) do
-      admitted[key] = value
+    local pending = self.pendingEncounter --[[@as table<string, unknown>]]
+    local contestContext, contestHeld = self:_contestPreparedAdmission(pending, details.attemptId)
+    if contestContext ~= nil then
+      local admitted = {}
+      for key, value in pairs(details) do
+        admitted[key] = value
+      end
+      admitted.captureContext = contestContext
+      if contestHeld ~= nil then
+        admitted.contestHeldMon = contestHeld
+      end
+      local staged = {}
+      for key, value in pairs(spec) do
+        staged[key] = value
+      end
+      staged.details = admitted
+      spec = staged
+      details = admitted
     end
-    admitted.captureContext = contest:admitBattle()
-    local held = contest:heldMon()
-    if held ~= nil then
-      admitted.contestHeldMon = copyPoisonRecord(held)
-    end
-    local staged = {}
-    for key, value in pairs(spec) do
-      staged[key] = value
-    end
-    staged.details = admitted
-    spec = staged
-    details = admitted
   end
   self:_validateSpecialCaptureAdmission(type(details) == "table" and details.captureContext or nil)
   return self.battleCoordinator:launchBattle(spec)
@@ -6686,6 +6722,12 @@ end
 ---@param launch table<string, unknown>? the accepted field launch, when present
 ---@param receipt table<string, unknown> the committed outcome receipt
 function FieldRuntime:_relocateRoamersAfterBattle(launch, receipt)
+  -- src/encounter.c::Task_BugContestEncounter carries no
+  -- Roamers_UpdateAfterBattle step: a contest settlement never takes the
+  -- ordinary wild relocation gate, not even its RNG draw.
+  if receipt.mode == "contest" then
+    return
+  end
   local roamers = self.roamerState
   if type(roamers) ~= "table" or type(roamers.relocateFromMap) ~= "function" then
     return
@@ -7630,15 +7672,16 @@ function FieldRuntime:_admitStepEncounter(encounter, method, roamerKey)
   -- irreversible happens.
   if self.safariZone ~= nil and self.safariZone:isActive() then
     details.captureContext = self.safariZone:admitBattle()
-  elseif encounter.method == "bug_contest" and self:_liveContestHunt() then
+  else
     -- A contest-prepared encounter freezes the admitted session
     -- context and a detached held-catch snapshot into the launch
     -- payload; ordinary admissions carry no contest context.
-    local contest = self.bugContest --[[@as table<string, unknown>]]
-    details.captureContext = contest:admitBattle()
-    local held = contest:heldMon()
-    if held ~= nil then
-      details.contestHeldMon = copyPoisonRecord(held)
+    local contestContext, contestHeld = self:_contestPreparedAdmission(encounter, encounter.id)
+    if contestContext ~= nil then
+      details.captureContext = contestContext
+      if contestHeld ~= nil then
+        details.contestHeldMon = contestHeld
+      end
     end
   end
   local launchId = self.battleCoordinator:nextLaunchIdentity("wild")

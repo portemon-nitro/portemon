@@ -23,6 +23,7 @@
 ---@field _promptOpen boolean whether the choice prompt is open
 ---@field _selection string current prompt selection ("yes" or "no")
 ---@field _choice string? latched keeper choice
+---@field _cursorTick integer ticks elapsed since the choice cursor appeared
 ---@field _tick integer fixed ticks elapsed since entry
 ---@field _result table<string, unknown>? stamped terminal result
 local BugContestSwapController = {}
@@ -100,6 +101,8 @@ local function derivePanel(deriveMon, mon, role, y)
     role = role,
     x = PANEL_X,
     y = y,
+    visualY = y,
+    anchorY = y,
     targetY = y,
     speciesName = speciesName,
     species = speciesName,
@@ -161,6 +164,7 @@ function BugContestSwapController.new(opts)
     _promptOpen = false,
     _selection = "yes",
     _choice = nil,
+    _cursorTick = 0,
     _tick = 0,
     _result = nil,
   }, BugContestSwapController)
@@ -256,6 +260,15 @@ function BugContestSwapController:_acknowledge(choice)
   return true
 end
 
+-- Whether the native choice cursor sprite is alive: it is created
+-- with the two panels as the compare message starts printing and
+-- hides the moment a keeper is chosen, independent of whether the
+-- prompt itself has opened yet.
+---@return boolean
+function BugContestSwapController:_cursorVisible()
+  return self._mode == "compare" and self._phase == "choose" and self._choice == nil
+end
+
 -- One input edge against the current phase. Held repeats never act;
 -- during printing, confirm, cancel, and touch only hurry the printer
 -- to its end and never dismiss or choose.
@@ -298,6 +311,11 @@ function BugContestSwapController:_processEvent(event)
   return false
 end
 
+-- One native SwapMonPanel_Scroll step: the logical panel position
+-- always advances by the quarter-distance step, but the sprite and
+-- background-layer visual offset only follows while the resulting
+-- logical position stays under the source cutoff (232); past it the
+-- logical motion continues with the visuals frozen.
 ---@param panel table<string, unknown>
 ---@return boolean allSettled
 local function settlePanel(panel)
@@ -310,13 +328,16 @@ local function settlePanel(panel)
     step = -step
   end
   panel.y = panel.y + step
+  if panel.y < 232 then
+    panel.visualY = panel.visualY + step
+  end
   return false
 end
 
 -- Advances the whole machine one fixed source tick. Input resolves
--- first; the choosing tick then takes its first scroll step, while a
--- later tick carrying inert input holds the scroll still. Timers
--- (fades, printer) advance every tick.
+-- first; the choosing tick only starts the scroll, and every later
+-- scrolling tick takes exactly one native step regardless of any
+-- input edges it carries. Timers (fades, printer) advance every tick.
 ---@param events table<string, unknown>[]
 function BugContestSwapController:updateFixed(events)
   assert(type(events) == "table", "the catch comparison controller input must be an event list")
@@ -324,7 +345,9 @@ function BugContestSwapController:updateFixed(events)
     return
   end
   self._tick = self._tick + 1
-  local wasScrolling = self._phase == "scrolling"
+  if self:_cursorVisible() then
+    self._cursorTick = self._cursorTick + 1
+  end
   local enteredScroll = false
   for _, event in ipairs(events) do
     assert(type(event) == "table" and type(event.type) == "string", "catch comparison events need a type")
@@ -356,7 +379,7 @@ function BugContestSwapController:updateFixed(events)
       end
     end
   elseif self._phase == "scrolling" then
-    if not (wasScrolling and not enteredScroll and #events > 0) then
+    if not enteredScroll then
       local allSettled = true
       for _, panel in ipairs(self._panels) do
         if not settlePanel(panel) then
@@ -389,6 +412,8 @@ function BugContestSwapController:view()
       role = panel.role,
       x = panel.x,
       y = panel.y,
+      visualY = panel.visualY,
+      anchorY = panel.anchorY,
       speciesName = panel.speciesName,
       species = panel.species,
       form = panel.form,
@@ -430,6 +455,8 @@ function BugContestSwapController:view()
     revealedGlyphs = revealed,
     panels = panels,
     prompt = prompt,
+    cursorVisible = self:_cursorVisible(),
+    cursorTick = self._cursorTick,
     choice = self._choice,
   }
 end

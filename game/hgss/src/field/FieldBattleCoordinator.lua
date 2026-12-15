@@ -671,18 +671,12 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
         self._battleReceipt = launch
         self.battleRuntime = nil
       elseif launch.contest == true then
-        -- A contest defeat ends the session for judging in the field:
-        -- restore the world and publish the receipt like a continuing
-        -- return, never the ordinary automatic defeat recovery.
-        self._lastBattleResult = {
-          result = result,
-          sourceResult = launch.sourceResult,
-          nativeOutcome = launch.nativeOutcome,
-          rewards = launch.rewards,
-          specialDecision = launch.specialDecision,
-        }
-        fieldRuntime(self).overworld:requestRestore()
-        launch.phase = "restoring"
+        -- Every contest terminal decision routes through
+        -- _contestTerminalContinuation above (candidate choice,
+        -- judging warp, or continuing hunt restore); reaching this
+        -- branch means the decision never arrived, which must fail
+        -- rather than silently restore the hunt field.
+        error("a contest battle settled without its terminal decision", 0)
       else
         self:_beginAutomaticRecovery(launch)
       end
@@ -746,8 +740,11 @@ end
 
 -- Stages the covered warp to the park judging tile through the
 -- existing travel and transition owners: the dynamic destination is
--- recorded first, then the sentinel-anchored transition runs under
--- the retained cover so no hunt-field frame reveals in between.
+-- recorded first (the transition captures it through its dynamic
+-- warp source at start), then the sentinel-anchored covered swap
+-- runs under the retained battle envelope so no hunt-field frame
+-- reveals in between and no second ordinary field fade runs under
+-- the cover the envelope already supplies.
 function FieldBattleCoordinator:_stageContestJudgingWarp(_)
   local runtime = fieldRuntime(self)
   local travel = assert(runtime.fieldTravel, "the contest judging warp requires the travel owner")
@@ -761,13 +758,27 @@ function FieldBattleCoordinator:_stageContestJudgingWarp(_)
   local session = assert(runtime.session, "the contest judging warp requires the field session")
   local transition = assert(session.transition, "the contest judging warp requires the transition owner")
   local sourceMap = assert(session.currentMap, "the contest judging warp requires the live source map")
-  transition:start(sourceMap, {
+  transition:startCoveredSwap(sourceMap, {
     warp = {
       index = 0,
       destinationMapId = sourceMap.mapId,
       destinationWarpId = WarpSystem.DYNAMIC_WARP_SENTINEL,
     },
   }, "north")
+end
+
+-- Settles the launching script task internally, ahead of the judging
+-- warp: a runtime-owned launcher (Sweet Scent) blocks its foreground
+-- environment on the battle task, and the destination map entry cannot
+-- run its on-transition lifecycle while that environment exists. The
+-- task therefore observes the committed outcome here so its script can
+-- retire, while the launch, its audio claim, the save gate, and the
+-- reveal stay owned until _publishPresentedReceipt after the real
+-- return. Internal task settlement is not external publication: no
+-- receipt is exposed and nothing dispatches from it.
+---@param launch table<string, unknown> settled contest launch record
+function FieldBattleCoordinator:_settleContestTask(launch)
+  launch.contestTaskSettled = true
 end
 
 -- Routes one settled contest terminal decision before any ordinary
@@ -798,8 +809,28 @@ function FieldBattleCoordinator:_contestTerminalContinuation(launch, decision)
   end
   if decision.kind == "ended" and (decision.reason == "loss" or decision.reason == "balls") then
     if decision.reason == "loss" then
+      -- src/game_clear.c::Task_BugContestWarpToJudging: the defeat
+      -- warp clears the following trainer and heals the reduced
+      -- party, changes the map, and only once that change commits
+      -- fades the music out over twenty frames, stops it, and
+      -- reveals through the white fade. The heal happens exactly
+      -- once here; the fade starts inside _pumpContestWarp after
+      -- the covered swap commits.
       self:_healPublishedPartyOnLoss(launch)
+      launch.contestDefeat = true
+      launch.contestRevealColor = "white"
+      local runtime = fieldRuntime(self)
+      local world = runtime.eventState
+      if type(world) == "table" then
+        if type(world.clearFlag) == "function" then
+          world:clearFlag(FieldScriptSymbols.flagsByName.FLAG_HAVE_FOLLOWER)
+        end
+        if type(world.setVar) == "function" then
+          world:setVar(FieldScriptSymbols.variablesByName.VAR_FOLLOWER_TRAINER_NUM, 0)
+        end
+      end
     end
+    self:_settleContestTask(launch)
     self:_stageContestJudgingWarp(launch)
     launch.specialDecisionConsumed = true
     self._lastBattleResult = {
@@ -817,10 +848,16 @@ function FieldBattleCoordinator:_contestTerminalContinuation(launch, decision)
 end
 
 -- Pumps the covered judging warp to completion: the destination
--- transition commits first, then the destination field restores and
--- reaches actual presentation readiness before the receipt
--- publishes. The destination map init owns the judging ceremony
--- from there; nothing dispatches it here.
+-- transition commits first; only then does a defeat start its
+-- twenty-frame music fade, and once that fade finishes the music
+-- stops and the claim releases without restoring field music. The
+-- destination field then restores and reaches actual presentation
+-- readiness, and only then does the launch take the ordinary
+-- reveal gate (black for a spent final ball, white for a defeat):
+-- the receipt publishes only after the envelope acknowledges it.
+-- Headless launches have no envelope, so they publish at readiness
+-- like the ordinary headless restore. The destination map init owns
+-- the judging ceremony from there; nothing dispatches it here.
 ---@param launch table<string, unknown> contest warp launch record
 function FieldBattleCoordinator:_pumpContestWarp(launch)
   local runtime = fieldRuntime(self)
@@ -830,6 +867,29 @@ function FieldBattleCoordinator:_pumpContestWarp(launch)
     local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
     if transition.phase ~= FieldTransition.PHASES.idle then
       return
+    end
+  end
+  if launch.contestDefeat == true and launch.contestDefeatAudioDone ~= true then
+    local audio = runtime.audio
+    if launch.contestMusicFadeStarted ~= true then
+      -- The destination map change has committed: the defeat fade
+      -- starts exactly once here, never ahead of the swap.
+      if type(audio) == "table" and type(audio.fadeMusicOut) == "function" then
+        audio:fadeMusicOut({ target = 0, durationTicks = 20 })
+        launch.contestMusicFadeStarted = true
+        return
+      end
+      launch.contestDefeatAudioDone = true
+      self:_resumeBattleAudio(launch, false)
+    elseif type(audio) == "table" and type(audio.isMusicFadeActive) == "function" and audio:isMusicFadeActive() then
+      return
+    else
+      if type(audio) == "table" and type(audio.stopMusic) == "function" then
+        audio:stopMusic()
+      end
+      launch.contestMusicFadeStarted = nil
+      launch.contestDefeatAudioDone = true
+      self:_resumeBattleAudio(launch, false)
     end
   end
   local overworldPhase, failure = runtime.overworld:phase()
@@ -848,6 +908,16 @@ function FieldBattleCoordinator:_pumpContestWarp(launch)
   end
   if type(runtime.acknowledgeDestinationPresentation) == "function" then
     runtime:acknowledgeDestinationPresentation()
+  end
+  -- A defeat already released its claim without restoring music in
+  -- the fade block above; a continuing return restores field music
+  -- exactly once here.
+  if launch.contestDefeat ~= true then
+    self:_resumeBattleAudio(launch, true)
+  end
+  if launch.presented == true then
+    launch.phase = "revealing"
+    return
   end
   self:_publishPresentedReceipt(launch)
 end
@@ -897,6 +967,7 @@ function FieldBattleCoordinator:completeContestChoice(launchId, result)
     specialDecision = launch.specialDecision,
   }
   if resolved.kind == "ended" and resolved.reason ~= "final_ball_caught" then
+    self:_settleContestTask(launch)
     self:_stageContestJudgingWarp(launch)
     launch.phase = "contest_warp"
   else
@@ -1087,7 +1158,10 @@ function FieldBattleCoordinator:battleStatus(launchId)
   if launch ~= nil and launch.launchId == launchId then
     local status = {
       phase = launch.phase,
-      committed = launch.committed == true,
+      -- A contest warp settles its launching task internally before the
+      -- destination lifecycle runs; external publication still waits
+      -- for the reveal in _publishPresentedReceipt.
+      committed = launch.committed == true or launch.contestTaskSettled == true,
       result = launch.result,
       sourceResult = launch.sourceResult,
       nativeOutcome = launch.nativeOutcome,
@@ -1917,6 +1991,7 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     battleRequest = nil,
     overworld = nil,
     blackoutPhase = nil,
+    contestRevealColor = launch.contestRevealColor,
   }
   if launch.phase == "contest_choice" and type(launch.contestChoice) == "table" then
     snapshot.contestChoice = copyLaunchRecord(launch.contestChoice)

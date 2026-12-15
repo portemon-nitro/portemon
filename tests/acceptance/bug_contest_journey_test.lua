@@ -1,13 +1,15 @@
 -- The playable contest journey through the retail reception gates:
 -- weekday and consent gating, registration into the live hunt, the
--- hunt menu mask and declined retirement, the clock-driven time-up
--- judging with its prize, custody through the save gate, same-day
--- refusal, and next-eligible-day re-entry. Boots stop before GPU
--- rendering.
+-- hunt menu mask and declined retirement, a real prepared contest
+-- encounter caught and kept on the live park tile, the clock-driven
+-- time-up judging of the retained catch (nickname, prize, and party
+-- restoration), custody through the save gate, same-day refusal, and
+-- next-eligible-day re-entry. Boots stop before GPU rendering.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
+local FieldBattleDriver = require("tests.acceptance.support.FieldBattleDriver")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldState = require("game.hgss.src.field.FieldState")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
@@ -119,7 +121,54 @@ end
 -- semantic predicate holds: confirm presses dismiss modal dialogue,
 -- the context choice is walked to the wanted row and confirmed, and
 -- plain ticks let movements, fades, and warps settle.
+local PRIZE_KEYS = {
+  "SUN_STONE",
+  "MOON_STONE",
+  "FIRE_STONE",
+  "THUNDERSTONE",
+  "WATER_STONE",
+  "LEAF_STONE",
+  "SHINY_STONE",
+  "DUSK_STONE",
+  "DAWN_STONE",
+  "OVAL_STONE",
+  "EVERSTONE",
+  "SITRUS_BERRY",
+  "SHED_SHELL",
+}
+
+local function prizeTotal(game)
+  local total = 0
+  for _, item in ipairs(PRIZE_KEYS) do
+    total = total + game.runtime.bagService:quantity(item)
+  end
+  return total
+end
+
+-- Submits the naming screen at its OK control, the keyboard path a
+-- player takes (the egg-hatch/mon-naming acceptance pattern).
+local function submitNaming(game)
+  for _ = 1, 6 do
+    local status = assert(game.runtime.monNaming:status(), "the naming screen remains active")
+    if status.snapshot.cursor.row == 1 then
+      break
+    end
+    game:move("north")
+  end
+  for _ = 1, 6 do
+    local status = assert(game.runtime.monNaming:status(), "the naming screen remains active")
+    if status.snapshot.cursor.controlId == "ok" then
+      break
+    end
+    game:move("east")
+  end
+  local status = assert(game.runtime.monNaming:status(), "the naming screen remains active")
+  Assert.equal(status.snapshot.cursor.controlId, "ok", "the naming cursor reaches the OK control")
+  game:pressAction()
+end
+
 local function driveUntil(game, label, desiredChoice, predicate)
+  local named = false
   for _ = 1, 2400 do
     local snapshot = game:snapshot()
     local faults = scriptFaults(game)
@@ -133,7 +182,16 @@ local function driveUntil(game, label, desiredChoice, predicate)
       return snapshot
     end
     local choice = game:contextChoiceStatus()
-    if choice ~= nil and choice.state == "active" then
+    if game.runtime.monNaming ~= nil and game.runtime.monNaming:isActive() then
+      if not named then
+        named = true
+        -- Type one real glyph (south of the keyboard's A cell is K),
+        -- then submit at OK so the retained catch is renamed.
+        game:move("south")
+        game:pressAction()
+      end
+      submitNaming(game)
+    elseif choice ~= nil and choice.state == "active" then
       if choice.selected ~= desiredChoice then
         pressDirectionKey(game, (choice.selected or 0) < desiredChoice and "south" or "north")
       else
@@ -455,10 +513,211 @@ local function warpBackToGatehouse(game, gateMapId)
   error("no warp back to the reception gatehouse exists on this map", 0)
 end
 
+-- Picks one real prepared contest encounter through the runtime's
+-- own forced-attempt entry, rerolling (releasing each pending
+-- record) until the prepared species is in `wanted`, then accepting
+-- any prepared species. The caller fixtures the species class; the
+-- attempt, pending, and launch admission stay production-owned.
+---@param game table
+---@param owner table contest session owner
+---@param wanted table<string, boolean>? species keys to accept immediately
+---@return table? encounter, string? species
+local function pickContestEncounter(game, owner, wanted)
+  local rt = game.runtime
+  -- A prior launch may still own its restoring tail when this hunt
+  -- starts (the field-ready snapshot does not wait for its publish);
+  -- let it settle so encounter attempts are not guarded off.
+  if rt.battleCoordinator:hasBattleWork() then
+    game:advanceUntil("prior battle work settles", function()
+      return not rt.battleCoordinator:hasBattleWork()
+    end, 2400)
+  end
+  local lastAttempt = "none"
+  local function attempt()
+    if rt.pendingEncounter ~= nil then
+      lastAttempt = "pending:" .. tostring(rt.pendingEncounter.mons[1].mon.species)
+      return rt.pendingEncounter
+    end
+    local result = rt:attemptFieldMoveEncounter("bug_contest", {
+      sweetScent = true,
+      radio = "none",
+      swarm = false,
+      bugContest = { slots = owner:encounterSlots() },
+    })
+    lastAttempt = result ~= nil and (tostring(result.kind) .. "/" .. tostring(result.reason)) or "nil"
+    if result ~= nil and result.kind == "prepared" then
+      return result.encounter
+    end
+    return nil
+  end
+  for _ = 1, 64 do
+    local encounter = attempt()
+    if encounter ~= nil then
+      local species = encounter.mons[1].mon.species
+      if wanted == nil or wanted[species] == true then
+        return encounter, species
+      end
+      rt:cancelPendingEncounter()
+    end
+  end
+  for _ = 1, 32 do
+    local encounter = attempt()
+    if encounter ~= nil then
+      return encounter, encounter.mons[1].mon.species
+    end
+  end
+  return nil, nil, lastAttempt
+end
+
+-- Hunts one real prepared contest encounter on the live park tile
+-- through the runtime's own forced-attempt entry, launches it over
+-- the prepared record (the runtime admits the contest context from
+-- the pending prepared encounter), throws sport balls through the
+-- production battle until the catch pendings its comparison, then
+-- completes the stamped choice the presented comparison child would
+-- resolve. The comparison art itself is witnessed in the graphics
+-- journey; here the retained catch must reach the session.
+---@param game table
+---@param owner table contest session owner
+---@return string caughtSpecies, integer throws sport balls thrown
+local function huntContestCatch(game, owner)
+  local rt = game.runtime
+  -- Deterministic boundary fixture: reroll prepared encounters
+  -- (releasing each pending record) until a high-catch-rate species
+  -- is prepared, so the leg never hinges on a Pinsir-grade shake
+  -- sequence or a fainted lead. Every candidate still comes from
+  -- the runtime's own forced-attempt entry.
+  local catchable = { CATERPIE = true, WEEDLE = true, PARAS = true, VENONAT = true }
+  local totalThrows = 0
+  for _ = 1, 3 do
+    local encounter = pickContestEncounter(game, owner, catchable)
+    Assert.notNil(encounter, "a prepared contest encounter is produced on the live park tile")
+    local species = assert(encounter.mons[1].mon.species, "the prepared contest encounter names its species")
+    local details = rt:wildLaunchDetails(encounter)
+    local launchId = rt:launchBattle({ kind = "wild", details = details })
+    FieldBattleDriver.waitForLaunch(game, "the contest battle opens", 900)
+    local throws = 0
+    FieldBattleDriver.drive(game, function(request)
+      local actor = assert(request.actors[1], "the decision addresses its lead")
+      if actor.combatant ~= 1 then
+        return { actor = actor, kind = "confirm", payload = { action = "watch" } }
+      end
+      throws = throws + 1
+      return {
+        actor = actor,
+        kind = "item",
+        payload = {
+          item = "SPORT_BALL",
+          target = { kind = "combatant", combatant = FieldBattleDriver.FOE_POSITION },
+        },
+      }
+    end, 9000)
+    totalThrows = totalThrows + throws
+    Assert.isTrue(throws >= 1, "at least one sport ball was thrown")
+    local status = assert(rt:battleStatus(launchId), "the contest launch still owns its status after the battle")
+    if status.phase == "contest_choice" then
+      local choice = assert(status.contestChoice, "the choice phase exposes its stamped comparison request")
+      rt.battleCoordinator:completeContestChoice(launchId, {
+        sessionId = choice.sessionId,
+        choiceId = choice.choiceId,
+        choice = "keep_new",
+      })
+      game:advanceUntil("the kept catch restores the hunt field", function(snapshot)
+        return owner:heldMon() ~= nil and fieldReady(game, snapshot)
+      end, 2400)
+      return species, totalThrows
+    end
+    Assert.isTrue(
+      owner:canHunt(),
+      "a non-catching battle leaves the hunt live to retry (phase="
+        .. tostring(status.phase)
+        .. ", throws="
+        .. tostring(throws)
+        .. ")"
+    )
+    game:advanceUntil("the field settles after the non-catching battle", function(snapshot)
+      return fieldReady(game, snapshot)
+    end, 2400)
+  end
+  error("no contest catch pended within three prepared encounters", 0)
+end
+
+-- Drives contest battles by throwing sport balls at strong prepared
+-- encounters until the session terminates: the lead faints (loss),
+-- the final ball misses (balls-up warp), or the final ball catches
+-- (balls-up script). Intermediate catches keep the new mon and the
+-- hunt continues while balls remain, so termination is certain;
+-- the terminal route itself is whichever the throws produce. The
+-- covered judging warp and the authored ceremony run from there.
+---@param game table
+---@param owner table contest session owner
+---@return string? keptSpecies the last kept catch, if any
+local function huntContestTerminal(game, owner)
+  local rt = game.runtime
+  local strong = { SCYTHER = true, PINSIR = true }
+  local kept = nil
+  for _ = 1, 24 do
+    Assert.isTrue(owner:isActive() and owner:sportBalls() > 0, "the terminal hunt still owns a live session")
+    local encounter, species, pickDetail = pickContestEncounter(game, owner, strong)
+    Assert.notNil(
+      encounter,
+      "a prepared strong contest encounter is produced for the terminal battle (last attempt="
+        .. tostring(pickDetail)
+        .. ", pendingId="
+        .. tostring(rt.pendingEncounterId)
+        .. ", battleWork="
+        .. tostring(rt.battleCoordinator:hasBattleWork())
+        .. ", launch="
+        .. tostring(rt.battleCoordinator._battleLaunch and rt.battleCoordinator._battleLaunch.launchId)
+        .. "/"
+        .. tostring(rt.battleCoordinator._battleLaunch and rt.battleCoordinator._battleLaunch.phase)
+        .. ", runtime="
+        .. tostring(rt.battleCoordinator.battleRuntime ~= nil)
+        .. ")"
+    )
+    local details = rt:wildLaunchDetails(encounter)
+    local launchId = rt:launchBattle({ kind = "wild", details = details })
+    FieldBattleDriver.waitForLaunch(game, "the terminal contest battle opens", 900)
+    FieldBattleDriver.drive(game, function(request)
+      local actor = assert(request.actors[1], "the decision addresses its lead")
+      if actor.combatant ~= 1 then
+        return { actor = actor, kind = "confirm", payload = { action = "watch" } }
+      end
+      return {
+        actor = actor,
+        kind = "item",
+        payload = {
+          item = "SPORT_BALL",
+          target = { kind = "combatant", combatant = FieldBattleDriver.FOE_POSITION },
+        },
+      }
+    end, 9000)
+    local status = assert(rt:battleStatus(launchId), "the terminal launch still owns its status")
+    if status.phase == "contest_choice" then
+      local choice = assert(status.contestChoice, "the choice phase exposes its stamped comparison request")
+      local resolved = rt.battleCoordinator:completeContestChoice(launchId, {
+        sessionId = choice.sessionId,
+        choiceId = choice.choiceId,
+        choice = "keep_new",
+      })
+      kept = species
+      if resolved.kind == "ended" then
+        return kept
+      end
+      game:advanceUntil("the kept catch restores the hunt field", function(snapshot)
+        return fieldReady(game, snapshot)
+      end, 2400)
+    else
+      return kept
+    end
+  end
+  return kept
+end
+
 -- One full gate journey: non-contest weekday refusal, declined consent,
--- accepted registration, the hunt menu and declined retirement, the
--- time-up judging with its consolation prize, same-day refusal, and
--- next-day re-entry finished through a confirmed retirement.
+-- accepted registration, the hunt menu and declined retirement, a
+-- retained catch judged at time-up with its prize, same-day refusal,
+-- and next-day re-entry finished through a confirmed retirement.
 local function gateJourney(options)
   withGame(options, function(game, setNow)
     local firstPersonality, secondPersonality = giveParty(game)
@@ -505,6 +764,14 @@ local function gateJourney(options)
     Assert.notNil(contestOwner(game), "declined retirement keeps custody")
     Assert.equal(game:snapshot().mapSymbol, CONTEST_MAP, "declined retirement stays in the hunt")
 
+    local caughtSpecies, throws = huntContestCatch(game, owner)
+    Assert.equal(owner:sportBalls(), 20 - throws, "each throw spends exactly one sport ball")
+    Assert.equal(assert(owner:heldMon()).species, caughtSpecies, "the session retains the caught mon")
+    Assert.equal(game.runtime.monService:partyCount(), 1, "the kept catch stays out of the live party during custody")
+    Assert.isNil(game.runtime:captureGameSave(), "custody still blocks saving with the kept catch")
+    Assert.equal(game:snapshot().mapSymbol, CONTEST_MAP, "the kept catch restores the hunt field")
+    local prizesBeforeJudging = prizeTotal(game)
+
     setNow({ year = 2000, month = 1, day = 4, hour = 12, minute = 19, second = 0 })
     game:step()
     game:step()
@@ -519,10 +786,14 @@ local function gateJourney(options)
       "judging records the contest for the day"
     )
     Assert.isFalse(game.runtime.eventState:isFlagSet(FLAGS.FLAG_UNK_996), "judging clears the live-hunt flag")
-    Assert.equal(game.runtime.monService:partyCount(), 2, "finishing restores the original party")
+    Assert.equal(game.runtime.monService:partyCount(), 3, "finishing restores the party and places the kept catch")
     Assert.equal(game.runtime.monService:partyMon(0).personality, firstPersonality, "the lead row restores")
     Assert.equal(game.runtime.monService:partyMon(1).personality, secondPersonality, "the partner row restores")
-    Assert.equal(game.runtime.bagService:quantity("SHED_SHELL"), 1, "the no-catch consolation prize is granted once")
+    local placed = game.runtime.monService:partyMon(2)
+    Assert.equal(placed.species, caughtSpecies, "the retained catch is placed after the restored party")
+    Assert.notNil(placed.nickname, "the judging naming screen renamed the retained catch")
+    Assert.equal(prizeTotal(game), prizesBeforeJudging + 1, "judging grants exactly one prize")
+    local prizesAfterFirstJudging = prizeTotal(game)
     Assert.notNil(game.runtime:captureGameSave(), "saving works again after restoration")
 
     -- Freeze autonomous park actors so the walk back to the
@@ -545,14 +816,49 @@ local function gateJourney(options)
       return snapshot.mapSymbol == CONTEST_MAP and contestOwner(game) ~= nil and fieldReady(game, snapshot)
     end)
     Assert.notNil(contestOwner(game), "the next eligible day admits a fresh contest")
-    activateRetire(game, 0, "confirmed retirement judges through the native script")
-    Assert.isNil(contestOwner(game), "confirmed retirement closes custody through judging")
-    Assert.isTrue(
-      game.runtime.eventState:isFlagSet(FLAGS.FLAG_DAILY_DID_BUG_CONTEST),
-      "the retired contest records its day"
-    )
-    Assert.equal(game.runtime.monService:partyCount(), 2, "retirement restores the original party")
-    Assert.equal(game.runtime.bagService:quantity("SHED_SHELL"), 2, "the second finish grants its prize once")
+    if options.terminalLoss == true then
+      -- Terminal route: contest battles fought to a loss, spent
+      -- final ball, or final-ball catch warp covered to the
+      -- authored judging ceremony and leave the field usable.
+      local keptSpecies = huntContestTerminal(game, assert(contestOwner(game)))
+      driveUntil(game, "the terminal judging settles the day", 0, function(snapshot)
+        return contestOwner(game) == nil and fieldReady(game, snapshot)
+      end)
+      Assert.isTrue(
+        game.runtime.eventState:isFlagSet(FLAGS.FLAG_DAILY_DID_BUG_CONTEST),
+        "the terminal contest records its day"
+      )
+      local expectedCount = keptSpecies ~= nil and 4 or 3
+      Assert.equal(
+        game.runtime.monService:partyCount(),
+        expectedCount,
+        "terminal judging restores the party and any kept catch"
+      )
+      Assert.equal(game.runtime.monService:partyMon(0).personality, firstPersonality, "the lead row restores")
+      Assert.equal(game.runtime.monService:partyMon(1).personality, secondPersonality, "the partner row restores")
+      if keptSpecies ~= nil then
+        Assert.equal(
+          game.runtime.monService:partyMon(3).species,
+          keptSpecies,
+          "the terminal route keeps its last catch beside the restored party"
+        )
+      end
+      Assert.equal(prizeTotal(game), prizesAfterFirstJudging + 1, "the terminal finish grants its prize once")
+      Assert.notNil(game.runtime:captureGameSave(), "saving works again after the terminal judging")
+    else
+      activateRetire(game, 0, "confirmed retirement judges through the native script")
+      Assert.isNil(contestOwner(game), "confirmed retirement closes custody through judging")
+      Assert.isTrue(
+        game.runtime.eventState:isFlagSet(FLAGS.FLAG_DAILY_DID_BUG_CONTEST),
+        "the retired contest records its day"
+      )
+      Assert.equal(
+        game.runtime.monService:partyCount(),
+        3,
+        "retirement restores the original party including the retained catch"
+      )
+      Assert.equal(prizeTotal(game), prizesAfterFirstJudging + 1, "the second finish grants its prize once")
+    end
   end)
 end
 
@@ -571,6 +877,7 @@ function T.tests.route_36_gate_registers_and_the_full_day_closes_through_native_
     fieldX = 5,
     fieldZ = 5,
     gateMapId = 104,
+    terminalLoss = true,
   })
 end
 

@@ -2760,8 +2760,8 @@ function FieldState:_dialoguePresentation(bounds)
 end
 
 -- The presented battle draws through its live screen owner with the
--- borrowed field services, then the envelope cover blacks the full
--- surface: dimensions read fresh every frame so a mid-cover layout
+-- borrowed field services, then the envelope cover (black, or the
+-- contest-defeat white) fills the full surface: dimensions read fresh every frame so a mid-cover layout
 -- change never exposes a stale strip or the hidden field. A fully
 -- opaque cover skips the hidden screen; a disposed port never draws.
 -- The cover fill owns its own color scope so black never leaks into the
@@ -2782,11 +2782,13 @@ function FieldState:_drawBattleEnvelopeIfNeeded(width, height)
       windows = assert(self._battleWindows, "battle draw needs its window services"),
     })
   end
-  local coefficient = transitionDrawn and 0 or envelope:cover().coefficient
+  local cover = envelope:cover()
+  local coefficient = transitionDrawn and 0 or cover.coefficient
   if coefficient > 0 then
     local lg = love.graphics
     local prevR, prevG, prevB, prevA = lg.getColor()
-    lg.setColor(0, 0, 0, coefficient / FieldBattlePresentation.COVER_MAX)
+    local coverColor = cover.color or 0
+    lg.setColor(coverColor, coverColor, coverColor, coefficient / FieldBattlePresentation.COVER_MAX)
     lg.rectangle("fill", 0, 0, width, height)
     lg.setColor(prevR, prevG, prevB, prevA)
   end

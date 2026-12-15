@@ -155,15 +155,15 @@ function BugContestScriptHost:_messageText(bank, messageId)
 end
 
 -- ScrCmd_BugContestAction: action zero admits the session through the
--- runtime boundary, action one finishes it through the same
--- boundary. Any other action byte is a silent no-op, exactly like
--- the native switch.
----@param action integer source action byte, 0 begin or 1 finish
+-- runtime boundary; the native else finishes it for every nonzero
+-- action byte (scrcmd_pokemon_misc.c), so any nonzero value routes
+-- to the same finish boundary.
+---@param action integer source action byte, 0 begin, nonzero finish
 ---@param weekday integer evaluated weekday, used only on begin
 function BugContestScriptHost:action(action, weekday)
   if action == 0 then
     self._runtime:beginBugContest(weekday)
-  elseif action == 1 then
+  else
     self._runtime:finishBugContest()
   end
 end

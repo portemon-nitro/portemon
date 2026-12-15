@@ -74,8 +74,6 @@ function BugContestSwapPresentationResources.new(opts)
   }, BugContestSwapPresentationResources)
 end
 
-local function noopRender() end
-
 ---@param lease table<string, unknown>
 ---@param field string owned renderer field to release and clear
 ---@return string? first cleanup failure
@@ -367,21 +365,17 @@ local function prepareLease(owner, lease)
   if not okPrepared then
     return failCleanup(owner, lease, "catch comparison visuals failed: " .. tostring(preparedVisuals))
   end
+  -- The one committed bundle view: the manifest, its prepared
+  -- visuals, the prompt, and the borrowed text/window services.
+  -- Duplicate alias views of the manifest and placeholder renderers
+  -- are not a second protocol; the surface reads the manifest.
   local committed = {
     manifest = manifest,
-    images = images,
     preparedVisuals = preparedVisuals,
-    screens = manifest.screens,
-    animations = manifest.animations,
-    hpBar = manifest.hpBar,
-    panelWindows = manifest.panelWindows,
-    messages = manifest.messages,
-    palette = manifest.palette,
     prompt = prompt,
     text0 = owner._text0,
     text1 = owner._text1,
     window = owner._window,
-    renderer = { draw = noopRender, drawPair = noopRender },
   }
   local retire = scope:adopt(candidate)
   lease._committed = committed

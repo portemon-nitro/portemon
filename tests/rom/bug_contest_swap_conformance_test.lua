@@ -405,6 +405,45 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
     end
   end
 
+  -- The native number printer glyphs (graphic_font member 5): ten
+  -- digit cells, the slash cell, and the 16px level glyph, baked
+  -- from the source tiles through the panel text ink.
+  local fontArchive = assert(romFs:openNarc("NARC_graphic_font"), versionId .. " the graphic font archive opens")
+  local numericFont = decodeMember(fontArchive, 5, "decodeChar", versionId .. " witness numeric font")
+  local numberGlyphs = assert(manifest.numberGlyphs, versionId .. " manifest carries its number glyphs")
+  Assert.equal(numberGlyphs.advance, 8, versionId .. " digit glyphs advance eight pixels")
+  Assert.equal(numberGlyphs.height, 8, versionId .. " digit glyphs stand eight pixels tall")
+  local panelInk = assert(manifest.palette.panel, versionId .. " the panel ink role resolves")
+  local function bakedGlyph(tileIndex, widthTiles)
+    local pixels = {}
+    for y = 0, 7 do
+      for tile = 0, widthTiles - 1 do
+        for x = 0, 7 do
+          local byte = string.byte(numericFont.tiles, (tileIndex + tile) * 32 + y * 4 + math.floor(x / 2) + 1)
+          local value = x % 2 == 0 and byte % 16 or math.floor(byte / 16)
+          local ink = value == 1 and panelInk.foreground or value == 2 and panelInk.shadow or nil
+          if ink ~= nil then
+            pixels[#pixels + 1] = string.char(ink.r, ink.g, ink.b, 255)
+          else
+            pixels[#pixels + 1] = string.char(0, 0, 0, 0)
+          end
+        end
+      end
+    end
+    return { width = widthTiles * 8, height = 8, pixels = table.concat(pixels) }
+  end
+  for digit = 0, 9 do
+    local record = assert(numberGlyphs.digits[digit + 1], versionId .. " digit glyph " .. digit .. " resolves")
+    assertImageShape(bundle, record, 8, 8, versionId .. " digit glyph " .. digit)
+    assertFragmentPixels(bundle, record, bakedGlyph(digit, 1), versionId .. " digit glyph " .. digit)
+  end
+  local slash = assert(numberGlyphs.slash, versionId .. " the slash glyph resolves")
+  assertImageShape(bundle, slash, 8, 8, versionId .. " slash glyph")
+  assertFragmentPixels(bundle, slash, bakedGlyph(10, 1), versionId .. " slash glyph")
+  local levelGlyph = assert(numberGlyphs.level, versionId .. " the level glyph resolves")
+  assertImageShape(bundle, levelGlyph, 16, 8, versionId .. " level glyph")
+  assertFragmentPixels(bundle, levelGlyph, bakedGlyph(11, 2), versionId .. " level glyph")
+
   -- Messages 0..7 tokenize from bank 29: the workflow messages carry
   -- species substitutions for the buffered names, the species format
   -- substitutes its buffer, and the three gender labels stay distinct
