@@ -78,11 +78,10 @@ function BugContestScriptHost:_itemCatalog()
   return catalog --[[@as table<string, unknown>]]
 end
 
--- Unpacks one TRNAME substitution token (9-bit character codes
--- packed into 15-bit words until the 0x1FF terminator) into its
--- baked display name through the runtime font charmap. Contestant
--- name messages carry their name only in this packed form, so the
--- lossy text rendering of the token cannot stand in for it.
+-- Unpacks one TRNAME substitution token into its baked display
+-- name through the runtime font charmap. Contestant name messages
+-- carry their name only in this packed form, so the lossy text
+-- rendering of the token cannot stand in for it.
 ---@param token table<string, unknown> TRNAME substitution token
 ---@return string nameText
 function BugContestScriptHost:_packedTrainerName(token)
@@ -98,33 +97,15 @@ function BugContestScriptHost:_packedTrainerName(token)
     self._packedNameCharmap = charmap
   end
   assert(type(reverse) == "table")
+  local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+  local Errors = require("libs.errors.src.Errors")
   local raw = assert(token.raw, "trainer-name tokens carry their packed words")
-  local units = {}
-  for index = 2, #raw do
-    units[#units + 1] = raw[index]
-  end
-  units[#units + 1] = 0xFFFF
-  local function packedChar(bitPosition)
-    local unitOffset = math.floor(bitPosition / 15)
-    local bitOffset = bitPosition % 15
-    local unit = units[unitOffset + 1]
-    assert(type(unit) == "number", "packed trainer names end at their terminator")
-    local firstBits = math.min(9, 15 - bitOffset)
-    local value = math.floor(unit / 2 ^ bitOffset) % 2 ^ firstBits
-    if firstBits < 9 then
-      local nextUnit = assert(units[unitOffset + 2], "packed trainer names end at their terminator")
-      value = value + (nextUnit % 2 ^ (9 - firstBits)) * 2 ^ firstBits
-    end
-    return value
-  end
+  ---@type integer[]
+  local rawUnits = raw
+  local codes, codesErr = FieldMessageText.trainerNameCodes(rawUnits)
+  assert(codes ~= nil, "packed trainer names unpack: " .. Errors.format(codesErr))
   local parts = {}
-  local bitPosition = 0
-  while true do
-    local code = packedChar(bitPosition)
-    bitPosition = bitPosition + 9
-    if code == 0x1FF then
-      break
-    end
+  for _, code in ipairs(codes) do
     local char = reverse[code]
     assert(char ~= nil, "packed trainer-name codes carry charmap display text")
     parts[#parts + 1] = char

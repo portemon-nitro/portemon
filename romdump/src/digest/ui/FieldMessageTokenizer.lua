@@ -17,40 +17,6 @@ local FieldMessageTokenizer = {}
 -- marker contract and live in FieldMessageText; this digester only walks raw
 -- code units.
 
-local TRNAME_EOS = 0x1FF
-
----@param units integer[]
----@param packedStart integer one-based index of the first packed unit
----@param bitPosition integer
----@return integer
-local function packedTrainerNameChar(units, packedStart, bitPosition)
-  local unitOffset = math.floor(bitPosition / 15)
-  local bitOffset = bitPosition % 15
-  local unit = units[packedStart + unitOffset]
-  if unit == nil then
-    Errors.raise(
-      "MESSAGE_TRNAME_TRUNCATED",
-      "trainer-name substitution ends before its packed terminator",
-      { codeUnitIndex = packedStart - 1 + unitOffset }
-    )
-  end
-
-  local firstBits = math.min(9, 15 - bitOffset)
-  local value = math.floor(unit / 2 ^ bitOffset) % 2 ^ firstBits
-  if firstBits < 9 then
-    local nextUnit = units[packedStart + unitOffset + 1]
-    if nextUnit == nil then
-      Errors.raise(
-        "MESSAGE_TRNAME_TRUNCATED",
-        "trainer-name substitution ends in the middle of a packed character",
-        { codeUnitIndex = packedStart - 1 + unitOffset }
-      )
-    end
-    value = value + (nextUnit % 2 ^ (9 - firstBits)) * 2 ^ firstBits
-  end
-  return value --[[@as integer]]
-end
-
 ---@param units integer[]
 ---@param index integer zero-based index of TRNAME
 ---@return FieldMessageText.Token, integer zero-based index after the token
@@ -59,11 +25,11 @@ local function tokenizeTrainerName(units, index)
   local bitPosition = 0
   local packedEnd = packedStart
   while true do
-    local character = packedTrainerNameChar(units, packedStart, bitPosition)
+    local character = FieldMessageText.packedTrainerNameCode(units, packedStart, bitPosition)
     local unitOffset = math.floor(bitPosition / 15)
     packedEnd = packedStart + unitOffset
     bitPosition = bitPosition + 9
-    if character == TRNAME_EOS then
+    if character == FieldMessageText.TRNAME_EOS then
       break
     end
   end
@@ -204,38 +170,24 @@ end
 ---@return Errors.Error?
 function FieldMessageTokenizer.trainerNameGlyphs(token, charmap)
   assert(token.kind == "substitution" and token.control == FieldMessageText.TRNAME, "trainer names unpack TRNAME")
-  local units = {}
-  for index = 2, #token.raw do
-    units[#units + 1] = token.raw[index]
+  local codes, codesErr = FieldMessageText.trainerNameCodes(token.raw)
+  if codes == nil then
+    return nil, codesErr
   end
-  units[#units + 1] = FieldMessageText.EOS
-  local ok, result = pcall(function()
-    local glyphs = {}
-    local bitPosition = 0
-    while true do
-      local code = packedTrainerNameChar(units, 1, bitPosition)
-      bitPosition = bitPosition + 9
-      if code == TRNAME_EOS then
-        return glyphs
-      end
-      local text = charmap.glyphs[code]
-      if text == nil then
-        Errors.raise(
+  local glyphs = {}
+  for _, code in ipairs(codes) do
+    local text = charmap.glyphs[code]
+    if text == nil then
+      return nil,
+        Errors.new(
           "MESSAGE_GLYPH_UNMAPPED",
           string.format("packed trainer-name code 0x%04X has no charmap display text", code),
           { code = code }
         )
-      end
-      glyphs[#glyphs + 1] = { kind = "glyph", code = code, text = text, raw = { code } }
     end
-  end)
-  if ok then
-    return result
+    glyphs[#glyphs + 1] = { kind = "glyph", code = code, text = text, raw = { code } }
   end
-  if Errors.is(result) then
-    return nil, result
-  end
-  error(result)
+  return glyphs
 end
 
 -- Normalizes one trainer-name token stream to its display glyphs: walks
