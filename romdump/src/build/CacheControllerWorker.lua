@@ -104,6 +104,7 @@ local VALID_KINDS = {
   ["safari-decoration"] = true,
   ["safari-object-models"] = true,
   ["voltorb-flip"] = true,
+  ["bug-contest-swap"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -715,6 +716,7 @@ local SELECTOR_CHECKS = {
   ["safari-decoration"] = checkSafariSelectorFree,
   ["safari-object-models"] = checkSafariSelectorFree,
   ["voltorb-flip"] = checkVoltorbFlip,
+  ["bug-contest-swap"] = checkSafariSelectorFree,
   ["battle-effect"] = checkBattleEffect,
   ["battle-presentation"] = checkBattlePresentation,
   ["battle-trainer-picture"] = checkBattleTrainerPicture,
@@ -774,6 +776,8 @@ function Worker:_invoke(params)
     return session:requestJob("safari-object-models", "global", urgency)
   elseif kind == "voltorb-flip" then
     return session:requestJob("voltorb-flip", "global", urgency)
+  elseif kind == "bug-contest-swap" then
+    return session:requestJob("bug-contest-swap", "global", urgency)
   elseif kind == "battle-scene" then
     return session:requestJob("battle-scene", params.sceneKey, urgency)
   elseif kind == "battle-effect" then
