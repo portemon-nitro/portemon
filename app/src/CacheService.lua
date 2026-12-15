@@ -46,6 +46,7 @@ local VALID_KINDS = {
   ["alph-inscription"] = true,
   ["alph-puzzle"] = true,
   ["unown-report"] = true,
+  ["bug-contest-swap"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -319,6 +320,17 @@ local function selectorKey(selector)
     assert(selector.trainerSelector == nil, kind .. " request carries no trainer selector")
     assert(selector.ballSelector == nil, kind .. " request carries no ball selector")
     return kind
+  elseif kind == "bug-contest-swap" then
+    assert(selector.pageId == nil, "catch comparison request carries no page selector")
+    assert(selector.name == nil, "catch comparison request carries no milestone selector")
+    assert(selector.mapId == nil, "catch comparison request carries no map selector")
+    assert(selector.matrixMemberId == nil, "catch comparison request carries no cell selector")
+    assert(selector.index == nil, "catch comparison request carries no cell selector")
+    assert(selector.sceneKey == nil, "catch comparison request carries no scene selector")
+    assert(selector.bankId == nil, "catch comparison request carries no bank selector")
+    assert(selector.trainerSelector == nil, "catch comparison request carries no trainer selector")
+    assert(selector.ballSelector == nil, "catch comparison request carries no ball selector")
+    return "bug-contest-swap"
   elseif kind == "voltorb-flip" then
     assert(selector.pageId == nil, "voltorb flip request carries no page selector")
     assert(selector.name == nil, "voltorb flip request carries no milestone selector")
@@ -604,6 +616,10 @@ function CacheService:request(epoch, selector)
   elseif selector.requestKind == "voltorb-flip" then
     -- The selector-free voltorb flip demand carries no job, source, page,
     -- or map identity: the dispatched packet names its kind and urgency only.
+  elseif selector.requestKind == "bug-contest-swap" then
+    -- The selector-free catch comparison demand carries no job, source,
+    -- page, or map identity: the dispatched packet names its kind and
+    -- urgency only.
   elseif selector.requestKind == "battle-effect" then
     command.effectKey = selector.effectKey
   elseif selector.requestKind == "battle-presentation" then

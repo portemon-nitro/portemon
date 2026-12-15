@@ -266,6 +266,19 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded catch comparison presentation demand: the
+    -- application lease requests the artifact through this one semantic
+    -- method (dot call). It carries only the existing urgency
+    -- vocabulary, never a session, choice, or arbitrary job selector.
+    -- A ready worker result reads true; anything else reads pending
+    -- with retained attribution.
+    requestBugContestSwap = function(urgency)
+      local ready, failure = ask("bug-contest-swap", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestPokedex = function(urgency)
       local ready, failure = ask("pokedex", urgency)
       if ready then

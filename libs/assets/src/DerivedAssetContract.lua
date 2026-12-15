@@ -1055,6 +1055,17 @@ DerivedAssetContract.voltorbFlip = {
   schema = "g4-voltorb-flip-v1",
 }
 
+-- The catch comparison presentation family carries the complete
+-- source-derived overlay 111 artifact (both native screens, the panel
+-- and cursor sprite sequences, the health-bar tiles and panel window
+-- tiles, bank-29 message tokens, text palette roles, and the audio
+-- cue closure) as one selector-free on-demand bundle, published apart
+-- from every other family.
+DerivedAssetContract.bugContestSwap = {
+  cacheFormat = "g4-bug-contest-swap-cache-v1",
+  schema = "g4-bug-contest-swap-v1",
+}
+
 -- The summary class carries the source-independent native summary
 -- presentation: the canonical panes, group background variants, semantic
 -- windows, background/stamp/picture visuals, lowered text, palette roles,

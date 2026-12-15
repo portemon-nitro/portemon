@@ -100,6 +100,10 @@ ArtifactState.KINDS = {
   ["alph-puzzle"] = true,
   -- The on-demand Unown Report presentation manifest.
   ["unown-report"] = true,
+  -- The catch comparison presentation: one selector-free on-demand
+  -- bundle carrying the complete overlay 111 artifact, never demanded
+  -- by field boot.
+  ["bug-contest-swap"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -227,6 +231,10 @@ local function checkKey(kind, key)
   end
   if kind == "unown-report" then
     assert(key == "global", "unown report artifacts require the global key")
+    return
+  end
+  if kind == "bug-contest-swap" then
+    assert(key == "global", "catch comparison artifacts require the global key")
     return
   end
   if kind == "ending" then

@@ -1004,6 +1004,57 @@ local function dependenciesVoltorbFlip(key, plans)
   return sortedJobs(jobs), true
 end
 
+-- The catch comparison presentation prepares its complete bounded
+-- closure on demand only: it waits for the shared field UI/font
+-- families the overlay window printing depends on, the audio catalog,
+-- and the exact effect banks the fixed acknowledgement and decision
+-- cues resolve through. It is never part of a field boot roster.
+---@param key string
+---@param plans ArtifactJobs.Plans
+---@return { kind: string, key: string }[], boolean
+local function dependenciesBugContestSwap(key, plans)
+  assert(key == "global", "bug-contest-swap family only has the global job")
+  assert(type(plans) == "table", "dependency edges require the session plans")
+  local BugContestSwapSources = require("romdump.src.config.BugContestSwapSources")
+  local jobs = {
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+    { kind = "audio-catalog", key = "global" },
+  }
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return sortedJobs(jobs), false
+  end
+  local index = assert(audioPlan.index, "catch comparison audio closure requires the adopted audio index")
+  local seen = {}
+  for _, reference in ipairs(BugContestSwapSources.audio.sequences) do
+    local sequenceId = index.sequenceBySymbol[reference]
+    assert(sequenceId ~= nil, "catch comparison audio reference has no adopted sequence: " .. reference)
+    local sequence = assert(index.sequences[sequenceId], "catch comparison audio reference has no sequence record")
+    local bankId = assert(sequence.bankId, "catch comparison audio sequence has no bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
+    end
+  end
+  return sortedJobs(jobs), true
+end
+
+local function executeBugContestSwap(artifact, context)
+  local BugContestSwapCompiler = require("romdump.src.digest.ui.BugContestSwapCompiler")
+  local BugContestSwapCacheWriter = require("romdump.src.digest.ui.BugContestSwapCacheWriter")
+  local romFs = assert(context.romFs, "bug-contest-swap jobs require a source reader")
+  local versionId = assert(context.versionId, "bug-contest-swap jobs require a version")
+  local bundle, bundleErr = BugContestSwapCompiler.compilePresentation(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  assert(type(bundle.marker) == "string" and bundle.marker ~= "", "bug-contest-swap bundle carries no marker")
+  assert(type(bundle.manifest) == "table", "bug-contest-swap bundle carries no manifest")
+  assert(type(bundle.assets) == "table", "bug-contest-swap bundle carries no assets")
+  return BugContestSwapCacheWriter.stagePresentation(artifact, bundle)
+end
+
 local function executeVoltorbFlip(artifact, context)
   local VoltorbFlipCompiler = require("romdump.src.digest.ui.VoltorbFlipCompiler")
   local VoltorbFlipCacheWriter = require("romdump.src.digest.ui.VoltorbFlipCacheWriter")
@@ -1883,6 +1934,13 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateBugContestSwap(check)
+  local BugContestSwapCache = require("libs.assets.src.BugContestSwapCache")
+  return BugContestSwapCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
 local function validateVoltorbFlip(check)
   local VoltorbFlipCache = require("libs.assets.src.VoltorbFlipCache")
   return VoltorbFlipCache.isReady(check.cacheFs, check.marker)
@@ -2611,6 +2669,14 @@ DESCRIPTORS = {
     execute = executeUnownReport,
     validate = validateUnownReport,
   },
+  -- The catch comparison presentation: one on-demand global bundle
+  -- apart from every field boot roster.
+  ["bug-contest-swap"] = {
+    size = "normal",
+    dependencies = dependenciesBugContestSwap,
+    execute = executeBugContestSwap,
+    validate = validateBugContestSwap,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2891,6 +2957,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "safari-decoration",
   "voltorb-flip",
   "alph-inscription",
+  "bug-contest-swap",
   "mart",
   "summary",
   "spawns",
