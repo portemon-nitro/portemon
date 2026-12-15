@@ -77,15 +77,34 @@ local function displays()
   }
 end
 
+local function visual(path, width, height)
+  return { image = path, width = width, height = height, anchorX = 0, anchorY = 0 }
+end
+
 local function manifest()
+  local locationIcons = {}
+  for _, iconId in ipairs({ 0, 1, 4, 5, 6, 7, 8, 9 }) do
+    locationIcons[iconId] = visual("assets/generated/pc/test-photo-icon-" .. iconId .. ".g4im", 40, 40)
+  end
   return {
     photoAlbum = {
-      ui = { backgrounds = {}, sprites = {}, animations = {} },
+      ui = {
+        backgrounds = {},
+        sprites = {},
+        animations = {},
+        locationIcons = locationIcons,
+        blankIcon = visual("assets/generated/pc/test-photo-blank.g4im", 40, 40),
+        pageArt = {
+          [0] = visual("assets/generated/pc/test-photo-page-0.g4im", 256, 192),
+          [1] = visual("assets/generated/pc/test-photo-page-1.g4im", 256, 192),
+          [2] = visual("assets/generated/pc/test-photo-page-2.g4im", 256, 192),
+        },
+        viewerBackground = visual("assets/generated/pc/test-photo-viewer.g4im", 256, 192),
+      },
       geometry = {
         list = { rows = 3 },
         actions = { entries = 4 },
         confirmation = { choices = 2 },
-        viewerViewport = { x = 4, y = 3, width = 248, height = 185 },
       },
     },
   }
@@ -99,7 +118,7 @@ local function containsViewport(value, seen)
     return false
   end
   seen[value] = true
-  if value.x == 4 and value.y == 3 and value.width == 248 and value.height == 185 then
+  if value.x == 4 and value.y == 3 and value.width == 249 and value.height == 186 then
     return true
   end
   for _, child in pairs(value) do
@@ -136,7 +155,7 @@ function T.viewer_geometry_and_input_resolve_together_for_each_display_shape()
         occupiedSlots = { 0, 8 },
         selectedSlot = 0,
         selectedIndex = 1,
-        viewer = { phase = "ready", view = { opaque = true } },
+        viewer = { phase = "ready", view = { viewport = { x = 4, y = 3, width = 249, height = 186 } } },
       },
     }
     local view = views[#views]
@@ -216,6 +235,18 @@ function T.viewer_geometry_and_input_resolve_together_for_each_display_shape()
             { type = "activate", target = "delete-choice", choice = renderedControl.choice },
             configuration .. " confirmation hit matches its choice"
           )
+        elseif renderedControl.target == "page" then
+          Assert.deepEqual(
+            targetHit,
+            { type = "activate", target = "page", action = renderedControl.action },
+            configuration .. " page hit matches its direction"
+          )
+        elseif renderedControl.target == "exit" then
+          Assert.deepEqual(
+            targetHit,
+            { type = "activate", target = "exit" },
+            configuration .. " exit hit matches the grid exit"
+          )
         else
           Assert.deepEqual(
             targetHit,
@@ -225,6 +256,111 @@ function T.viewer_geometry_and_input_resolve_together_for_each_display_shape()
         end
       end
     end
+    session:dispose()
+  end
+end
+
+-- Grid slots sit in paired columns: ordinals 0,1,6,7 across the top row pair
+-- block, then 2,3,8,9, then 4,5,10,11. Both logical surfaces exist in every
+-- host layout, page and exit controls carry their source rectangles, and a
+-- touch on an empty paired slot activates nothing.
+function T.grid_slots_use_paired_columns_and_two_panes_in_every_layout()
+  local PhotoAlbumInterface = interfaceModule()
+  local gridX = { 32, 80, 136, 184 }
+  local gridY = { 12, 52, 92 }
+  local positions = {
+    [0] = { 0, 0 }, [1] = { 1, 0 }, [2] = { 0, 1 }, [3] = { 1, 1 },
+    [4] = { 0, 2 }, [5] = { 1, 2 }, [6] = { 2, 0 }, [7] = { 3, 0 },
+    [8] = { 2, 1 }, [9] = { 3, 1 }, [10] = { 2, 2 }, [11] = { 3, 2 },
+  }
+  local function gridView(count, page, pageCount)
+    local visiblePhotos = {}
+    for ordinal = page * 12, math.min(page * 12 + 11, count - 1) do
+      visiblePhotos[#visiblePhotos + 1] =
+        { slot = ordinal, ordinal = ordinal, photo = { party = {} } }
+    end
+    return {
+      phase = "list",
+      occupiedSlots = {},
+      selectedSlot = page * 12,
+      selectedOrdinal = page * 12,
+      page = page,
+      pageCount = pageCount,
+      draftCount = count,
+      visiblePhotos = visiblePhotos,
+    }
+  end
+  local function controlFor(plan, predicate)
+    for _, control in ipairs(plan.controls) do
+      if predicate(control) then
+        return control
+      end
+    end
+    return nil
+  end
+  for configuration, display in pairs(displays()) do
+    local session = ApplicationPresentation.new(PhotoAlbumInterface.defaults(manifest()))
+    local view = gridView(13, 0, 2)
+    local plan = session:resolve(display, view)
+    local paneIds = {}
+    for _, pane in ipairs(plan.panes) do
+      paneIds[pane.id] = true
+      Assert.notNil(pane.placement, configuration .. " gives every logical surface a placement")
+    end
+    Assert.isTrue(paneIds.upper and paneIds.lower,
+      configuration .. " resolves separate upper and lower logical surfaces")
+    for ordinal = 0, 11 do
+      local control = controlFor(plan, function(candidate)
+        return candidate.target == "photo" and candidate.slot == ordinal
+      end)
+      Assert.notNil(control, configuration .. " renders grid slot " .. ordinal)
+      local column, row = positions[ordinal][1] + 1, positions[ordinal][2] + 1
+      Assert.deepEqual(control.rect,
+        { x = gridX[column], y = gridY[row], width = 40, height = 32 },
+        configuration .. " places ordinal " .. ordinal .. " in its paired column")
+      local hit = plan.mapInput({
+        type = "pointer_down",
+        x = control.rect.x + 20,
+        y = control.rect.y + 16,
+      }, view, plan)
+      Assert.deepEqual(hit, { type = "activate", target = "photo", slot = ordinal },
+        configuration .. " touches ordinal " .. ordinal .. " exactly once")
+    end
+    local previous = controlFor(plan, function(candidate)
+      return candidate.target == "page" and candidate.action == "previous"
+    end)
+    local nextPage = controlFor(plan, function(candidate)
+      return candidate.target == "page" and candidate.action == "next"
+    end)
+    Assert.notNil(previous, configuration .. " exposes the previous-page control")
+    Assert.notNil(nextPage, configuration .. " exposes the next-page control")
+    Assert.deepEqual(previous.rect, { x = 8, y = 48, width = 16, height = 32 },
+      configuration .. " previous page keeps its source rectangle")
+    Assert.deepEqual(nextPage.rect, { x = 232, y = 48, width = 16, height = 32 },
+      configuration .. " next page keeps its source rectangle")
+    Assert.equal(previous.enabled, false, configuration .. " cannot page before the first page")
+    Assert.equal(nextPage.enabled, true, configuration .. " can page forward from the first of two pages")
+    local exit = controlFor(plan, function(candidate)
+      return candidate.target == "exit"
+    end)
+    Assert.notNil(exit, configuration .. " exposes the grid exit control")
+    Assert.deepEqual(exit.rect, { x = 194, y = 162, width = 60, height = 26 },
+      configuration .. " exit keeps its source rectangle")
+    local exitHit = plan.mapInput({
+      type = "pointer_down",
+      x = exit.rect.x + 30,
+      y = exit.rect.y + 13,
+    }, view, plan)
+    Assert.deepEqual(exitHit, { type = "activate", target = "exit" },
+      configuration .. " exit touch activates the exit control")
+    -- A touch where an empty paired slot would sit activates nothing.
+    local sparseView = gridView(3, 0, 1)
+    local sparsePlan = session:resolve(display, sparseView)
+    local emptyHit = sparsePlan.mapInput({ type = "pointer_down", x = 136 + 20, y = 12 + 16 }, sparseView, sparsePlan)
+    Assert.isNil(emptyHit, configuration .. " touches on empty paired slots do nothing")
+    -- Resizing keeps the same logical input identity and rectangles.
+    local resized = session:resolve(displays().wide, view)
+    Assert.equal(resized.inputKey, plan.inputKey, configuration .. " keeps input identity across resize")
     session:dispose()
   end
 end

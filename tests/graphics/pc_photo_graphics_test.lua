@@ -185,7 +185,7 @@ local function photoRecord()
   return {
     schema = "g4-photo-v2",
     icon = 1,
-    playerName = "GOLD",
+    playerName = "SAVEDTRAINER",
     playerGender = 0,
     leadNickname = "LEAF",
     avatarState = "walking",
@@ -206,6 +206,13 @@ local function photoRecord()
     sourcePartyCount = 1,
     hiddenPropModels = { "hidden-center", "hidden-coverage" },
   }
+end
+
+local function multiMonRecord()
+  local record = photoRecord()
+  record.party[2] = { species = "CHIKORITA", form = 0, gender = 1, shiny = false }
+  record.sourcePartyCount = 2
+  return record
 end
 
 local function photoCameraProfiles()
@@ -690,8 +697,15 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     end
     local textRenderer = scope:own(FieldTextRenderer.new({ cacheFs = versionCache }))
     local albumPool = PreparedMonIcons.scopedImagePool(scope, versionCache)
+    local albumRequests = 0
+    local poolRequest = albumPool.request
+    albumPool.request = function(self, ...)
+      albumRequests = albumRequests + 1
+      return poolRequest(self, ...)
+    end
     local albumRenderer =
       scope:own(PhotoAlbumRenderer.new({ cacheFs = versionCache, manifest = albumManifest, imagePool = albumPool }))
+    Assert.equal(albumRequests, 0, "constructing the album renderer acquires no images before the album opens")
     local icons =
       scope:own(PreparedMonIcons.seededProvider(scope, iconCache(versionId, catalog:iconSelection(photo.party[1])), {
         catalog:iconSelection(photo.party[1]),
@@ -772,6 +786,17 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
         viewer = { phase = "failed", failure = { code = "fixture-failure" } },
         animationTick = 7,
       },
+      {
+        phase = "viewer",
+        occupiedSlots = { 0, 8 },
+        selectedSlot = 0,
+        selectedIndex = 1,
+        selectedPhoto = multiMonRecord(),
+        visiblePhotos = {},
+        viewer = { phase = "ready", view = view },
+        animationTick = 8,
+        pluralFlavor = true,
+      },
     }
     local layouts = displayLayouts()
     local roleByPhase = { "photo", "action", "delete-choice", "photo", "viewer" }
@@ -782,8 +807,25 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
       for stateIndex, screen in ipairs(states) do
         albumResources.textRenderer.messages = {}
         albumResources.textRenderer.plain = {}
+        screen.currentPlayerName = "GOLD"
         local plan = session:resolve(display, screen)
-        local iconReady, iconFailure = albumRenderer:advance(screen, albumResources)
+        local paneIds = {}
+        for _, pane in ipairs(plan.panes) do
+          paneIds[pane.id] = true
+        end
+        Assert.isTrue(paneIds.upper and paneIds.lower,
+          configuration .. " resolves separate upper and lower logical surfaces")
+        -- Preparation is polled one bounded step per host tick, exactly as
+        -- the PC host drives it; worker decodes land between polls.
+        local iconReady, iconFailure
+        for _ = 1, 10000 do
+          iconReady, iconFailure = albumRenderer:advance(screen, albumResources)
+          if iconReady or iconFailure ~= nil then
+            break
+          end
+          love.timer.sleep(0.001)
+        end
+        Assert.isTrue(albumRequests > 0, "preparing the album borrows its chrome from the shared image owner")
         Assert.isTrue(
           iconReady,
           "saved photo icons are prepared through MonIconAssetProvider: " .. tostring(iconFailure)
@@ -878,6 +920,47 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
               readyFlavor:find(FieldMessageText.tokensToText(sourceLandmark), 1, true) ~= nil,
               "source bank 279 landmark is substituted using the saved map-section id"
             )
+            Assert.isTrue(readyFlavor:find("GOLD", 1, true) ~= nil,
+              "flavor text names the current profile, found in: " .. readyFlavor)
+            Assert.isTrue(readyFlavor:find("SAVEDTRAINER", 1, true) == nil,
+              "flavor text never substitutes the name saved on the record")
+            if screen.pluralFlavor then
+              -- Flavor expansion substitutes values into a fresh token
+              -- table, so template identity is proven by the literal
+              -- (non-substitution) token sequence the expansion preserves.
+              local function literalTokens(message)
+                local literals = {}
+                for _, token in ipairs(message) do
+                  if token.kind ~= "substitution" then
+                    literals[#literals + 1] = token
+                  end
+                end
+                return literals
+              end
+              -- Substitution values expand into glyph tokens between the
+              -- template's own literal tokens, so the template's literal
+              -- sequence appears in order inside the drawn message.
+              local function sameLiterals(left, right)
+                local a, b = literalTokens(left), literalTokens(right)
+                local index = 1
+                for _, token in ipairs(a) do
+                  if token == b[index] then
+                    index = index + 1
+                  end
+                end
+                return index > #b
+              end
+              local pluralDrawn, singularDrawn = false, false
+              for _, message in ipairs(albumResources.textRenderer.messages) do
+                if sameLiterals(message, sourcePlural) then
+                  pluralDrawn = true
+                elseif sameLiterals(message, sourceSingular) then
+                  singularDrawn = true
+                end
+              end
+              Assert.isTrue(pluralDrawn, "a multi-subject photo draws the plural flavor template")
+              Assert.isFalse(singularDrawn, "a multi-subject photo never draws the singular template")
+            end
           else
             Assert.equal(#calls, fieldCallsBeforeDraw, "a non-ready viewer does not render saved field content")
             Assert.equal(renderedFlavorCount, 0, "a non-ready viewer does not format map-dependent flavor text")
@@ -1134,7 +1217,18 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
       monCatalog = catalog,
       bagManifest = {},
       partyManifest = {},
-      uiManifest = {},
+      uiManifest = {
+        yesNoPrompt = {
+          shapes = {
+            compact = {
+              width = 48,
+              height = 32,
+              yes = { normal = {}, selected = {} },
+              no = { normal = {}, selected = {} },
+            },
+          },
+        },
+      },
       mailbox = Mailbox.new(),
       photoAlbum = album,
       pcManifest = PcCache.loadManifest(versionCache),
@@ -1163,23 +1257,38 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     Assert.deepEqual(child:status().occupiedSlots, { 0 }, "the production album opens over the stored photo")
 
     Assert.isNil(loader:get(41), "the live loader starts without the photo map resident")
-    child:_openViewer()
-    local viewer = assert(child.viewer, "opening the stored photo opens a viewer over the live loader's collaborators")
-    for _ = 1, 16 do
-      local viewerStatus = viewer:status()
-      if viewerStatus.phase == "failed" then
-        error(viewerStatus.failure, 0)
+    local function openViewer()
+      child:updateFixed({ { type = "confirm" } })
+      child:updateFixed({ { type = "confirm" } })
+      for tick = 1, 600 do
+        local childStatus = child:status()
+        if childStatus.viewer and childStatus.viewer.phase == "failed" then
+          error(childStatus.viewer.failure or childStatus.failure or "production viewer failed", 0)
+        end
+        if childStatus.viewer and childStatus.viewer.phase == "ready" and childStatus.viewer.view then
+          return childStatus.viewer.view
+        end
+        child:updateFixed({})
+        if tick % 16 == 0 then
+          love.timer.sleep(0.01)
+        end
       end
-      if viewerStatus.phase ~= "pending" then
-        break
-      end
-      child:advance(16)
-      love.timer.sleep(0.01)
+      error("the production viewer never became ready", 0)
     end
-    local status = viewer:status()
-    Assert.equal(status.phase, "ready", "the production viewer reaches a ready saved photo")
+    local function closeViewer()
+      child:updateFixed({ { type = "cancel" } })
+      for _ = 1, 600 do
+        if child:status().phase == "list" then
+          return
+        end
+        child:updateFixed({})
+      end
+      error("closing the viewer never returned to the album list", 0)
+    end
+    local view = openViewer()
+    Assert.equal(child:status().viewer.phase, "ready", "the production viewer reaches a ready saved photo")
     Assert.isNil(loader:get(41), "the production viewer publishes no residency into the live loader")
-    Assert.isNil(status.failure, "successful preparation carries no failure")
+    Assert.isNil(child:status().failure, "successful preparation carries no failure")
     Assert.isTrue(
       pool:stats().outstandingLeases >= 3,
       "subject atlases borrow the live image owner instead of private uploads"
@@ -1191,7 +1300,6 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
         "the shared owner still lends the borrowed atlas identity"
       )
     end
-    local view = assert(child.viewerView, "a ready viewer adopts its snapshot through the album child")
     Assert.isTrue(#view.subjects >= 3, "the snapshot carries the saved player, NPC subject and its Pokemon")
 
     local calls = {}
@@ -1228,26 +1336,15 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     rendered:release()
     Assert.isTrue(changedPixels > 0, "the borrowed viewer produces visible saved-photo pixels")
 
-    child:_closeViewer()
-    Assert.isTrue(child.viewer == nil, "closing the viewer returns the album to its list")
+    closeViewer()
+    Assert.isTrue(child:status().viewer == nil, "closing the viewer returns the album to its list")
     Assert.isFalse(loader.released, "closing the viewer leaves the live loader alive")
     Assert.isNil(loader:get(41), "closing the viewer publishes no residency into the live loader")
     Assert.equal(pool:stats().outstandingLeases, 0, "closing the viewer returns its image leases exactly once")
     Assert.deepEqual(album:get(0), photo, "viewing leaves the persisted photo unchanged")
 
-    child:_openViewer()
-    for _ = 1, 16 do
-      local viewerStatus = child.viewer:status()
-      if viewerStatus.phase == "failed" then
-        error(viewerStatus.failure, 0)
-      end
-      if viewerStatus.phase ~= "pending" then
-        break
-      end
-      child:advance(16)
-      love.timer.sleep(0.01)
-    end
-    Assert.equal(child.viewer:status().phase, "ready", "reopening reuses the live loader for the same photo")
+    openViewer()
+    Assert.equal(child:status().viewer.phase, "ready", "reopening reuses the live loader for the same photo")
     Assert.isTrue(pool:stats().outstandingLeases >= 3, "the reopened viewer borrows the same shared atlas identities")
     Assert.equal(pool.uploads, 0, "reopening introduces no duplicate atlas upload")
     child:dispose()

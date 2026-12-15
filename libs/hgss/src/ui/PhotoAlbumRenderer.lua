@@ -1,7 +1,11 @@
 -- Draws source Photo Album art, state controls, and ready private scenes.
+-- Construction borrows no images; the per-open MenuImageScope prepares the
+-- compiled album visuals through advance() and draw only paints admitted
+-- leases on the upper and lower logical surfaces.
 
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local PhotoSceneRenderer = require("libs.hgss.src.presentation.PhotoSceneRenderer")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
@@ -9,7 +13,8 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 ---@field graphics table<string, unknown>
 ---@field manifest table<string, unknown>
 ---@field leases table<string, unknown> installed shared-image borrows by path; draws resolve through the lease sampler surface, never a bare image table
----@field _pool table<string, unknown> the borrowed shared image owner behind every visual
+---@field _scope table<string, unknown> per-open image scope over the borrowed shared owner
+---@field _prepared boolean
 ---@field released boolean
 local PhotoAlbumRenderer = {}
 PhotoAlbumRenderer.__index = PhotoAlbumRenderer
@@ -24,62 +29,12 @@ local SOURCE_SPRITES = {
   { x = 224, y = 176, animation = 8 },
 }
 
--- Album visuals sample point-filtered and clamped, matching the eager
--- construction below, so pooled leases draw identically.
-local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
-
--- Borrows one generated visual through the shared owner, waiting out its
--- classification without blocking the field longer than the bounded stall
--- budget. Failures name their path instead of drawing a blank visual.
----@param pool table<string, unknown>
----@param path string
----@return table<string, unknown> lease resolving the immutable visual
-local function acquirePinned(pool, path)
-  local token = pool:request(path, POOLED_SAMPLER, "demand")
-  local stalled = 0
-  while true do
-    local status, failure = pool:poll(token)
-    if status == "ready" then
-      return pool:acquire(token)
-    end
-    if status == "failed" then
-      error("Photo Album visual is unavailable: " .. path .. ": " .. tostring(failure), 0)
-    end
-    assert(status == "pending", "photo album preparation reports pending or ready")
-    stalled = stalled + 1
-    if stalled > 10000 then
-      error("Photo Album visual stalled at " .. path, 0)
-    end
-    local timer = love and love.timer
-    if timer ~= nil and timer.sleep ~= nil then
-      timer.sleep(0.001)
-    end
-  end
-end
-
-local function acquireImages(self)
-  local pool = assert(self._pool, "Photo Album renderer borrows its shared image owner")
-  local function acquire(visual)
-    local path = assert(visual.image, "Photo Album visual carries its compiled image path")
-    if self.leases[path] ~= nil then
-      return
-    end
-    -- Album chrome borrows the shared owner as installed leases held
-    -- for presentation and relinquished together on exit or change.
-    -- Draws resolve the lease itself; no bare image is retained.
-    local lease = acquirePinned(pool, path)
-    assert(lease.image, "shared leases carry their resolved image")
-    self.leases[path] = lease
-  end
-  for _, visual in pairs(self.manifest.photoAlbum.ui.backgrounds) do
-    acquire(visual)
-  end
-  for _, animation in pairs(self.manifest.photoAlbum.ui.animations) do
-    for _, frame in ipairs(animation.frames) do
-      acquire(frame)
-    end
-  end
-end
+-- Grid art cells: 40x40 at x 32/80/136/184, y 8/48/88 (touch rects sit 4px
+-- lower). Ordinal within a page maps to a cell in paired columns.
+local ART_X = { 32, 80, 136, 184 }
+local ART_Y = { 8, 48, 88 }
+local POSITION_BY_ORDINAL =
+  { [0] = 0, [1] = 1, [2] = 4, [3] = 5, [4] = 8, [5] = 9, [6] = 2, [7] = 3, [8] = 6, [9] = 7, [10] = 10, [11] = 11 }
 
 ---@param options table<string, unknown>
 ---@return PhotoAlbumRenderer
@@ -89,23 +44,76 @@ function PhotoAlbumRenderer.new(options)
   local graphics = options.graphics or (love and love.graphics)
   assert(graphics and graphics.newImage and graphics.newQuad, "Photo Album renderer requires LÖVE graphics")
   local pool = assert(options.imagePool, "Photo Album renderer borrows its shared image owner")
-  assert(
-    type(pool.request) == "function"
-      and type(pool.poll) == "function"
-      and type(pool.acquire) == "function"
-      and type(pool.release) == "function",
-    "Photo Album renderer drives request, poll, acquire, and release"
-  )
-  local self = setmetatable(
-    { graphics = graphics, manifest = manifest, leases = {}, _pool = pool, released = false },
-    PhotoAlbumRenderer
-  )
-  local ok, err = pcall(acquireImages, self)
-  if not ok then
-    self:release()
-    error(err, 0)
+  return setmetatable({
+    graphics = graphics,
+    manifest = manifest,
+    leases = {},
+    _scope = MenuImageScope.new(pool),
+    _prepared = false,
+    released = false,
+  }, PhotoAlbumRenderer)
+end
+
+local function requiredPaths(self)
+  local ui = self.manifest.photoAlbum.ui
+  local paths, seen = {}, {}
+  local function collect(visual)
+    if visual == nil then
+      return
+    end
+    local path = assert(visual.image, "Photo Album visual carries its compiled image path")
+    if not seen[path] then
+      seen[path] = true
+      paths[#paths + 1] = path
+    end
   end
-  return self
+  for _, visual in pairs(ui.backgrounds or {}) do
+    collect(visual)
+  end
+  for _, animation in pairs(ui.animations or {}) do
+    for _, frame in ipairs(animation.frames or {}) do
+      collect(frame)
+    end
+  end
+  for _, visual in pairs(ui.locationIcons or {}) do
+    collect(visual)
+  end
+  collect(ui.blankIcon)
+  for _, visual in pairs(ui.pageArt or {}) do
+    collect(visual)
+  end
+  collect(ui.viewerBackground)
+  table.sort(paths)
+  return paths
+end
+
+-- Prepares the compiled album chrome through the per-open scope in one
+-- bounded step per preparation poll: admitted leases serve every later
+-- draw until release, and a pending outcome simply reports not-ready so
+-- the host polls again on its next tick instead of this thread spinning.
+---@return boolean ready
+---@return unknown? failure
+function PhotoAlbumRenderer:advance(_, _)
+  assert(not self.released, "released Photo Album renderer cannot prepare")
+  if self._prepared then
+    return true
+  end
+  local paths = requiredPaths(self)
+  local outcome = self._scope:prepare(paths, { remaining = 256 })
+  if outcome.kind == "failed" then
+    return false, outcome.error
+  end
+  if outcome.kind == "pending" then
+    return false
+  end
+  local retire = self._scope:adopt(outcome.candidate)
+  self.leases = outcome.candidate.images
+  self._prepared = true
+  local retirementFailure = retire()
+  if retirementFailure ~= nil then
+    return true, retirementFailure
+  end
+  return true
 end
 
 local function animationFrame(self, animationId, tick)
@@ -131,11 +139,15 @@ local function animationFrame(self, animationId, tick)
   return animation.frames[#animation.frames], #animation.frames
 end
 
+local function drawVisual(self, visual, x, y)
+  local lease = assert(self.leases[visual.image], "Photo Album chrome borrows its visual through the prepared scope")
+  self.graphics.setColor(1, 1, 1, 1)
+  ImageSampling.draw(self.graphics, lease, nil, x + (visual.anchorX or 0), y + (visual.anchorY or 0))
+end
+
 local function drawSprite(self, animationId, x, y, tick)
   local frame = animationFrame(self, animationId, tick)
-  self.graphics.setColor(1, 1, 1, 1)
-  local lease = assert(self.leases[frame.image], "Photo Album chrome borrows its frame visual")
-  ImageSampling.draw(self.graphics, lease, nil, x + (frame.anchorX or 0), y + (frame.anchorY or 0))
+  drawVisual(self, frame, x, y)
 end
 
 local function drawSourceSprites(self, view)
@@ -153,6 +165,9 @@ local function sourceMessage(self, messageId)
   return assert(bank[messageId], "the Photo Album source message is compiled")
 end
 
+-- The source singular/plural test (view_photo.c Photo_CountValidMons and
+-- photo_album_app.c Photo_CountPartyMons): the count of non-hole party
+-- entries (eggs are holes in a saved record), never sourcePartyCount.
 local function validMonCount(photo)
   local count = 0
   for _, mon in ipairs(photo.party) do
@@ -163,19 +178,11 @@ local function validMonCount(photo)
   return count
 end
 
-local function drawSourceMessage(self, textRenderer, messageId, x, y)
-  textRenderer:drawLine(sourceMessage(self, messageId), x, y)
-end
-
-local function viewerFlavor(self, textRenderer, messageId, photo, mapSectionNativeId)
+local function flavorText(self, textRenderer, messageId, photo, landmarkText, playerName)
   local template = sourceMessage(self, messageId)
-  local landmark = assert(
-    self.manifest.text.banks[279][mapSectionNativeId],
-    "compiled map-section message is required for the saved photo"
-  )
   local values = {
-    [0] = photo.playerName,
-    [1] = FieldMessageText.tokensToText(landmark),
+    [0] = playerName,
+    [1] = landmarkText,
     [2] = photo.leadNickname,
     [3] = string.format("%04d", photo.date.year),
     [4] = string.format("%02d", photo.date.month),
@@ -197,6 +204,10 @@ local function viewerFlavor(self, textRenderer, messageId, photo, mapSectionNati
     end
   end
   return result
+end
+
+local function drawSourceMessage(self, textRenderer, messageId, x, y)
+  textRenderer:drawLine(sourceMessage(self, messageId), x, y)
 end
 
 local function drawControl(self, control, textRenderer, messageId)
@@ -230,14 +241,6 @@ local function drawControl(self, control, textRenderer, messageId)
   end
 end
 
-local function iconKeyFor(photo, catalog)
-  for _, mon in ipairs(photo.party) do
-    if mon ~= false then
-      return catalog:iconSelection(mon)
-    end
-  end
-end
-
 local function actionMessageId(action)
   if action == "view" then
     return 1
@@ -251,39 +254,90 @@ local function actionMessageId(action)
   error("unknown Photo Album action: " .. tostring(action), 0)
 end
 
-function PhotoAlbumRenderer:advance(view, resources)
-  assert(not self.released, "released Photo Album renderer cannot prepare icons")
-  local icons = assert(resources.icons, "Photo Album borrows the shared mon icon provider")
-  local catalog = assert(resources.monCatalog, "Photo Album borrows the shared MonCatalog")
-  local keys = {}
-  for _, entry in ipairs(view.visiblePhotos or {}) do
-    local key = iconKeyFor(entry.photo, catalog)
-    if key then
-      keys[#keys + 1] = key
-    end
-  end
-  return icons:prepareKeys(keys)
+local function locationIconVisual(self, photo)
+  local icons = assert(self.manifest.photoAlbum.ui.locationIcons, "compiled location icons are required")
+  return assert(icons[photo.icon], "saved photo icon " .. tostring(photo.icon) .. " is compiled from the source sheet")
 end
 
-local function drawPhotoIcons(self, view, resources, textRenderer, controlBySlot)
-  local icons = assert(resources.icons, "Photo Album borrows the shared mon icon provider")
-  local catalog = assert(resources.monCatalog, "Photo Album borrows the shared MonCatalog")
+local function drawGridIcons(self, view, controlBySlot)
+  local ui = self.manifest.photoAlbum.ui
+  local blank = assert(ui.blankIcon, "compiled blank icon is required")
+  local page = type(view.page) == "number" and view.page or 0
+  local occupied = {}
   for _, entry in ipairs(view.visiblePhotos or {}) do
-    local iconKey = iconKeyFor(entry.photo, catalog)
-    local rect = assert(controlBySlot[entry.slot]).rect
-    if iconKey then
-      local dimensions = icons:dimensions(iconKey)
-      self.graphics.setColor(1, 1, 1, 1)
-      ImageSampling.draw(
-        self.graphics,
-        icons:handleFor(iconKey),
-        icons:quadFor(iconKey, 1),
-        rect.x + (rect.width - dimensions.width) / 2,
-        rect.y + (rect.height - dimensions.height) / 2
-      )
-    else
-      drawSourceMessage(self, textRenderer, 5, rect.x + 4, rect.y + 10)
+    local ordinal = entry.ordinal
+    if ordinal == nil then
+      ordinal = entry.slot
     end
+    occupied[ordinal] = entry
+  end
+  for position = 0, 11 do
+    local ordinal = page * 12 + ({ 0, 1, 6, 7, 2, 3, 8, 9, 4, 5, 10, 11 })[position + 1]
+    if occupied[ordinal] == nil then
+      local column = position % 4
+      local row = math.floor(position / 4)
+      drawVisual(self, blank, ART_X[column + 1], ART_Y[row + 1])
+    end
+  end
+  for _, entry in ipairs(view.visiblePhotos or {}) do
+    local ordinal = entry.ordinal
+    if ordinal == nil then
+      ordinal = entry.slot
+    end
+    local control = controlBySlot[ordinal]
+    local x, y
+    if control ~= nil then
+      x, y = control.rect.x, control.rect.y - 4
+    else
+      local position = POSITION_BY_ORDINAL[ordinal % 12]
+      x, y = ART_X[position % 4 + 1], ART_Y[math.floor(position / 4) + 1]
+    end
+    drawVisual(self, locationIconVisual(self, entry.photo), x, y)
+  end
+end
+
+local function drawControls(self, plan, textRenderer)
+  for _, control in ipairs(plan.controls) do
+    if control.target ~= "photo" then
+      drawControl(
+        self,
+        control,
+        textRenderer,
+        control.target == "action" and actionMessageId(control.action)
+          or control.target == "viewer" and control.action == "back" and 0
+      )
+    end
+  end
+end
+
+local function drawFade(self, viewer)
+  local alpha = viewer and viewer.fadeAlpha
+  if alpha == nil then
+    return
+  end
+  self.graphics.setColor(0, 0, 0, alpha)
+  self.graphics.rectangle("fill", 0, 0, 256, 192)
+  self.graphics.setColor(1, 1, 1, 1)
+end
+
+local function paneById(plan, id)
+  for _, pane in ipairs(plan.panes) do
+    if pane.id == id then
+      return pane
+    end
+  end
+end
+
+local function drawDetails(self, view, textRenderer)
+  local photo = view.selectedPhoto
+  if photo == nil then
+    return
+  end
+  drawVisual(self, locationIconVisual(self, photo), 104, 64)
+  if view.selectedLandmark ~= nil then
+    local messageId = validMonCount(photo) > 1 and 11 or 10
+    local playerName = assert(view.currentPlayerName, "photo flavor names the current profile, never the saved name")
+    textRenderer:drawLine(flavorText(self, textRenderer, messageId, photo, view.selectedLandmark, playerName), 8, 124)
   end
 end
 
@@ -292,14 +346,15 @@ end
 ---@param resources table<string, unknown> borrowed renderer and icon collaborators
 function PhotoAlbumRenderer:draw(view, plan, resources)
   assert(not self.released, "released Photo Album renderer cannot draw")
-  local pane
-  for _, candidate in ipairs(plan.panes) do
-    if candidate.interactive then
-      pane = candidate
+  local upper = paneById(plan, "upper")
+  local lower = paneById(plan, "lower")
+  if upper == nil or lower == nil then
+    -- A single-surface plan draws the lower-screen content on its only pane.
+    local only = plan.panes[1]
+    if only == nil then
+      return
     end
-  end
-  if pane == nil then
-    return
+    upper, lower = only, only
   end
   local textRenderer = assert(resources.textRenderer, "Photo Album borrows the shared field text renderer")
   local controlBySlot = {}
@@ -308,64 +363,40 @@ function PhotoAlbumRenderer:draw(view, plan, resources)
       controlBySlot[control.slot] = control
     end
   end
-  LogicalSurface.draw(self.graphics, pane.placement, function()
-    self.graphics.setColor(1, 1, 1, 1)
-    for _, name in ipairs({ "albumCanvas", "albumControls" }) do
-      local visual = self.manifest.photoAlbum.ui.backgrounds[name]
-      if visual then
-        local lease = assert(self.leases[visual.image], "Photo Album chrome borrows its background visual")
-        ImageSampling.draw(self.graphics, lease, nil, visual.anchorX or 0, visual.anchorY or 0)
-      end
-    end
-    drawSourceSprites(self, view)
-    if view.phase == "viewer" then
-      local viewer = view.viewer
+  local ui = self.manifest.photoAlbum.ui
+  if view.phase == "viewer" then
+    local viewer = view.viewer
+    LogicalSurface.draw(self.graphics, upper.placement, function()
+      self.graphics.setColor(1, 1, 1, 1)
       if viewer and viewer.phase == "ready" and viewer.view then
         PhotoSceneRenderer.draw(viewer.view, plan, resources)
-        local selected = assert(view.selectedPhoto)
+      end
+      drawFade(self, viewer)
+    end)
+    LogicalSurface.draw(self.graphics, lower.placement, function()
+      self.graphics.setColor(1, 1, 1, 1)
+      drawVisual(self, assert(ui.viewerBackground, "compiled viewer sub-screen art is required"), 0, 0)
+      local photo = view.selectedPhoto
+      if photo ~= nil then
+        drawVisual(self, locationIconVisual(self, photo), 104, 16)
+      end
+      if viewer and viewer.phase == "ready" and viewer.view then
+        local selected = assert(photo)
         local flavorMessage = validMonCount(selected) > 1 and 11 or 10
         local mapSectionNativeId = assert(viewer.view.mapSectionNativeId)
-        textRenderer:drawLine(viewerFlavor(self, textRenderer, flavorMessage, selected, mapSectionNativeId), 8, 66)
-      end
-    elseif view.phase == "actions" then
-      drawSourceMessage(self, textRenderer, 6, 52, 70)
-    elseif view.phase == "delete_confirm" then
-      drawSourceMessage(self, textRenderer, 9, 52, 96)
-    elseif view.phase == "move_target" then
-      drawSourceMessage(self, textRenderer, 7, 8, 4)
-      drawPhotoIcons(self, view, resources, textRenderer, controlBySlot)
-      for _, entry in ipairs(view.visiblePhotos or {}) do
-        local control = controlBySlot[entry.slot]
-        if control then
-          textRenderer:drawText(tostring(entry.slot + 1), control.rect.x + 3, control.rect.y + 2)
-          drawControl(self, control, textRenderer)
-        end
-      end
-    else
-      if view.sourceMessageId then
-        drawSourceMessage(self, textRenderer, view.sourceMessageId, 8, 4)
-      end
-      drawPhotoIcons(self, view, resources, textRenderer, controlBySlot)
-      for _, entry in ipairs(view.visiblePhotos or {}) do
-        local control = controlBySlot[entry.slot]
-        if control then
-          textRenderer:drawText(tostring(entry.slot + 1), control.rect.x + 3, control.rect.y + 2)
-          drawControl(self, control, textRenderer)
-        end
-      end
-    end
-    for _, control in ipairs(plan.controls) do
-      if control.target ~= "photo" then
-        drawControl(
-          self,
-          control,
-          textRenderer,
-          control.target == "action" and actionMessageId(control.action)
-            or control.target == "viewer" and control.action == "back" and 0
+        local landmark = assert(
+          self.manifest.text.banks[279][mapSectionNativeId],
+          "compiled map-section message is required for the saved photo"
+        )
+        local playerName =
+          assert(view.currentPlayerName, "photo flavor names the current profile, never the saved name")
+        textRenderer:drawLine(
+          flavorText(self, textRenderer, flavorMessage, selected, FieldMessageText.tokensToText(landmark), playerName),
+          8,
+          64
         )
       end
-    end
-    if view.phase == "viewer" then
+      drawControls(self, plan, textRenderer)
       for _, control in ipairs(plan.controls) do
         if control.sprite == "previous" then
           drawSprite(self, view.selectedIndex == 1 and 2 or 0, 88, 40, view.animationTick)
@@ -377,7 +408,51 @@ function PhotoAlbumRenderer:draw(view, plan, resources)
       end
       local messageBank = self.manifest.text.banks[0]
       textRenderer:drawLine(assert(messageBank[0]), 192, 168)
+      drawFade(self, viewer)
+    end)
+    return
+  end
+
+  LogicalSurface.draw(self.graphics, upper.placement, function()
+    self.graphics.setColor(1, 1, 1, 1)
+    local canvas = ui.backgrounds and ui.backgrounds.albumCanvas
+    if canvas then
+      drawVisual(self, canvas, 0, 0)
     end
+    drawDetails(self, view, textRenderer)
+  end)
+  LogicalSurface.draw(self.graphics, lower.placement, function()
+    self.graphics.setColor(1, 1, 1, 1)
+    local page = type(view.page) == "number" and view.page or 0
+    local pageVisual = ui.pageArt and ui.pageArt[page]
+    if pageVisual ~= nil and (view.phase == "list" or view.phase == "move_target") then
+      drawVisual(self, pageVisual, 0, 0)
+    else
+      for _, name in ipairs({ "albumControls" }) do
+        local visual = ui.backgrounds and ui.backgrounds[name]
+        if visual then
+          drawVisual(self, visual, 0, 0)
+        end
+      end
+    end
+    drawSourceSprites(self, view)
+    if view.phase == "actions" then
+      drawSourceMessage(self, textRenderer, 6, 52, 70)
+    elseif view.phase == "delete_confirm" then
+      drawSourceMessage(self, textRenderer, 9, 52, 96)
+    elseif view.phase == "move_target" then
+      drawSourceMessage(self, textRenderer, 7, 8, 4)
+      drawGridIcons(self, view, controlBySlot)
+    elseif view.phase == "move_done" then
+      drawSourceMessage(self, textRenderer, 8, 8, 4)
+      drawGridIcons(self, view, controlBySlot)
+    else
+      if view.sourceMessageId then
+        drawSourceMessage(self, textRenderer, view.sourceMessageId, 8, 4)
+      end
+      drawGridIcons(self, view, controlBySlot)
+    end
+    drawControls(self, plan, textRenderer)
   end)
 end
 
@@ -386,11 +461,7 @@ function PhotoAlbumRenderer:release()
     return
   end
   self.released = true
-  local pool = assert(self._pool, "Photo Album renderer borrows its shared image owner")
-  self._pool = nil
-  for _, lease in pairs(self.leases) do
-    pool:release(lease)
-  end
+  self._scope:release()
   self.leases = {}
 end
 

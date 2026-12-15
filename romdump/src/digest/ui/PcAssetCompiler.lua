@@ -712,6 +712,131 @@ local function compileAlbumAnimations(archive, assets, dependencies)
   return { animations = animations, sprites = sprites }, sequences
 end
 
+-- Decodes one screen member of the photo album archive together with the
+-- shared character and palette members its tilemap entries reference.
+local function decodeAlbumScreen(archive, members, role, dependencies)
+  local decoded = {}
+  for part, memberId in pairs(members) do
+    local bytes, digest = unpackMember(archive, memberId)
+    dependencies[#dependencies + 1] = { role = role .. "." .. part, sha1 = digest }
+    local kind = part == "character" and "decodeChar" or part == "palette" and "decodePalette" or "decodeScreen"
+    decoded[part] = decode(kind, bytes, role .. "." .. part)
+  end
+  return decoded
+end
+
+local function encodeVisual(image, role, assets)
+  local path = PcCache.assetDir() .. "/" .. role .. ".g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
+  return { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
+end
+
+-- The location icon sheet (member 8) is a screen of 5x5 tile icon blocks
+-- read six columns wide: sheet index 0 is the blank grid icon and a saved
+-- photo icon id draws sheet index icon+1, preserving each tile's source
+-- palette bank and flips through the shared screen rasterizer.
+local function compileAlbumIcons(archive, assets, dependencies, selections, fileId, iconIds)
+  local source = PcSources.photoAlbumIconSheet
+  local decoded = decodeAlbumScreen(archive, source, "photoAlbum.iconSheet", dependencies)
+  local screen = decoded.screen
+  local columns = screen.width / 8
+  local rows = screen.height / 8
+  local function sheetVisual(sheetIndex, role)
+    local originX = (sheetIndex % source.columns) * 5
+    local originY = math.floor(sheetIndex / source.columns) * 5
+    if originX + 5 > columns or originY + 5 > rows then
+      error("photo album icon sheet does not carry sheet entry " .. sheetIndex, 0)
+    end
+    local entries = {}
+    for row = 0, 4 do
+      for column = 0, 4 do
+        entries[#entries + 1] = screen.entries[(originY + row) * columns + originX + column + 1]
+      end
+    end
+    local image = G2dRasterizer.renderScreen(
+      decoded.character,
+      decoded.palette,
+      { width = 40, height = 40, entries = entries },
+      { role = role }
+    )
+    return encodeVisual(image, role, assets)
+  end
+  selections["photoAlbum.iconSheet"] = {
+    path = PcSources.archives.photoAlbum.path,
+    fileId = fileId,
+    members = { character = source.character, palette = source.palette, screen = source.screen },
+    columns = source.columns,
+  }
+  local locationIcons = {}
+  for _, iconId in ipairs(iconIds) do
+    locationIcons[iconId] = sheetVisual(iconId + 1, "photo-album-icon-" .. iconId)
+  end
+  return locationIcons, sheetVisual(0, "photo-album-icon-blank")
+end
+
+-- Page variants stamp the source page-arrow tiles (member 7) into the grid
+-- screen (member 6) exactly as PhotoAlbumApp_DrawPageArrowBg does: a 1x2
+-- pair at tile column 3, source row page*2+1, for the left column pair and
+-- at tile column 28, source row page*2+2, for the right pair. Source tile
+-- row 24 is the arrow band of the page-arrow screen; a screen without
+-- that band stamps nothing rather than inventing tiles.
+local function compileAlbumPageArt(archive, assets, dependencies, selections, fileId)
+  local source = PcSources.photoAlbumPageArt
+  local members = { character = source.character, palette = source.palette }
+  local decoded = decodeAlbumScreen(archive, members, "photoAlbum.pageArt", dependencies)
+  local gridBytes, gridHash = unpackMember(archive, source.gridScreen)
+  dependencies[#dependencies + 1] = { role = "photoAlbum.pageArt.gridScreen", sha1 = gridHash }
+  local grid = decode("decodeScreen", gridBytes, "photoAlbum.pageArt.gridScreen")
+  local arrowBytes, arrowHash = unpackMember(archive, source.screen)
+  dependencies[#dependencies + 1] = { role = "photoAlbum.pageArt.screen", sha1 = arrowHash }
+  local arrows = decode("decodeScreen", arrowBytes, "photoAlbum.pageArt.screen")
+  selections["photoAlbum.pageArt"] = {
+    path = PcSources.archives.photoAlbum.path,
+    fileId = fileId,
+    members = {
+      character = source.character,
+      palette = source.palette,
+      screen = source.screen,
+      gridScreen = source.gridScreen,
+    },
+  }
+  local gridColumns = grid.width / 8
+  local arrowColumns = arrows.width / 8
+  local arrowRows = arrows.height / 8
+  local function stamp(entries, destX, destY, sourceX, sourceY)
+    for row = 0, 1 do
+      if sourceY + row < arrowRows and sourceX < arrowColumns then
+        entries[(destY + row) * gridColumns + destX + 1] = arrows.entries[(sourceY + row) * arrowColumns + sourceX + 1]
+      end
+    end
+  end
+  local pageArt = {}
+  for page = 0, 2 do
+    local entries = {}
+    for index, entry in ipairs(grid.entries) do
+      entries[index] = entry
+    end
+    stamp(entries, 3, 15, page * 2 + 1, 24)
+    stamp(entries, 28, 15, page * 2 + 2, 24)
+    -- The source screens are a full 256x256 tilemap; the visible surface
+    -- is its top 256x192 band, which is what the variant publishes.
+    local visible = {}
+    for row = 0, 23 do
+      for column = 1, gridColumns do
+        visible[#visible + 1] = entries[row * gridColumns + column]
+      end
+    end
+    local image = G2dRasterizer.renderScreen(
+      decoded.character,
+      decoded.palette,
+      { width = grid.width, height = 192, entries = visible },
+      { role = "photoAlbum.pageArt." .. page }
+    )
+    pageArt[page] = encodeVisual(image, "photo-album-page-" .. page, assets)
+  end
+  return pageArt
+end
+
 local function compileMailboxAnimations(archive, assets, dependencies)
   local members = PcSources.mailboxUiMembers
   local decoded = {}
@@ -1542,6 +1667,42 @@ local function _compile(romFs)
       renderBackground(photoArchive, members, "photo-album-" .. role.role, assets, dependencies)
   end
   albumUi.backgrounds = albumBackgrounds
+  local photoLocations = compilePhotoLocations(romFs, photoDataArchive, dependencies)
+  local iconIdSet, iconIds = {}, {}
+  for _, location in pairs(photoLocations) do
+    if not iconIdSet[location.icon] then
+      iconIdSet[location.icon] = true
+      iconIds[#iconIds + 1] = location.icon
+    end
+  end
+  table.sort(iconIds)
+  albumUi.locationIcons, albumUi.blankIcon =
+    compileAlbumIcons(photoArchive, assets, dependencies, selections, archives.photoAlbum.fileId, iconIds)
+  albumUi.pageArt = compileAlbumPageArt(photoArchive, assets, dependencies, selections, archives.photoAlbum.fileId)
+  local viewerSource = PcSources.photoAlbumViewer
+  selections["photoAlbum.viewerBackground"] = {
+    path = PcSources.archives.photoAlbum.path,
+    fileId = archives.photoAlbum.fileId,
+    members = { character = viewerSource.character, palette = viewerSource.palette, screen = viewerSource.screen },
+  }
+  do
+    local viewerDecoded = decodeAlbumScreen(photoArchive, viewerSource, "photo-album-viewer", dependencies)
+    local viewerScreen = viewerDecoded.screen
+    local viewerColumns = viewerScreen.width / 8
+    local visible = {}
+    for row = 0, 23 do
+      for column = 1, viewerColumns do
+        visible[#visible + 1] = viewerScreen.entries[row * viewerColumns + column]
+      end
+    end
+    local viewerImage = G2dRasterizer.renderScreen(
+      viewerDecoded.character,
+      viewerDecoded.palette,
+      { width = viewerScreen.width, height = 192, entries = visible },
+      { role = "photoAlbum.viewerBackground" }
+    )
+    albumUi.viewerBackground = encodeVisual(viewerImage, "photo-album-viewer", assets)
+  end
 
   local text, boxNames, expansionNameFormat = compileText(romFs, dependencies)
   local sequences = mergeSequences(albumSequences, mailboxSequences)
@@ -1575,7 +1736,7 @@ local function _compile(romFs)
     },
     photoAlbum = {
       ui = albumUi,
-      photoLocations = compilePhotoLocations(romFs, photoDataArchive, dependencies),
+      photoLocations = photoLocations,
     },
     text = text,
     sequences = sequences,

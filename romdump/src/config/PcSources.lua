@@ -360,6 +360,19 @@ PcSources.mailboxSpriteRoles = {
   sprite3 = { animation = 2, x = 224, y = 176 },
 }
 PcSources.photoAlbumSpriteMembers = { character = 1, palette = 0, cell = 2, animation = 3 }
+-- The grid/sub icon sheet: PhotoAlbumApp_DrawPhotoIcon copies 5x5 tile
+-- blocks from screen member 8 (character member 5, palette member 4) at
+-- six columns; sheet index 0 is the blank icon and a saved photo icon id
+-- draws sheet index icon+1.
+PcSources.photoAlbumIconSheet = { character = 5, palette = 4, screen = 8, columns = 6 }
+-- The page-arrow screen (member 7, character member 5, palette member 4):
+-- PhotoAlbumApp_DrawPageArrowBg stamps one 1x2 tile pair per page column
+-- into the grid screen, and DrawPageArrows copies a 16x24 tile half during
+-- a page flip.
+PcSources.photoAlbumPageArt = { character = 5, palette = 4, screen = 7, gridScreen = 6 }
+-- The photo viewer sub-screen art (ViewPhotoSysTask_LoadBgGraphics:
+-- character member 11, screen member 12, palette member 4).
+PcSources.photoAlbumViewer = { character = 11, palette = 4, screen = 12 }
 -- Source prop policy from overlay_02_02248728.s.
 PcSources.terminal = {
   buildModels = {

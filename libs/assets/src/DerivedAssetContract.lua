@@ -892,9 +892,11 @@ DerivedAssetContract.party = {
 -- map-local coordinates, hidden building-model keys, and subject sprite.
 -- v8 carries signed chosen-cell locals for those photo locations, so a
 -- stale v7 cache with containing-cell coordinates must fail readiness.
+-- v9 carries the native album location/blank icons, page art variants and
+-- viewer sub-screen art, so a stale v8 cache without them must fail readiness.
 DerivedAssetContract.pc = {
   cacheFormat = "pc-cache-v1",
-  schema = "g4-pc-v8",
+  schema = "g4-pc-v9",
 }
 
 -- The walker family carries the source-independent ordinary course catalog

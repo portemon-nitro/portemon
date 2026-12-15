@@ -369,6 +369,14 @@ function PcPresentationFixture.manifest()
         sprites = photoSprites,
         animations = photoAnimations,
         backgrounds = { [0] = visual("photo-background-0"), [1] = visual("photo-background-1") },
+        locationIcons = { [1] = sourceVisual("photo-location-icon-1", 40, 40) },
+        blankIcon = sourceVisual("photo-blank-icon", 40, 40),
+        pageArt = {
+          [0] = visual("photo-page-0"),
+          [1] = visual("photo-page-1"),
+          [2] = visual("photo-page-2"),
+        },
+        viewerBackground = visual("photo-viewer-background"),
       },
       photoLocations = {
         [0] = {

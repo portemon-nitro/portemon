@@ -135,4 +135,80 @@ function T.source_projection_keeps_pc_geometry_and_animation_ticks(romFs, _)
   Assert.equal(totalDuration, 25, "album member 3 has twenty-five source ticks")
 end
 
+-- The album grid draws each photo with the source location icon for its
+-- saved icon id (sheet entry icon+1), blanks with sheet entry zero, page
+-- variants from the page-arrow layer, and the viewer sub-screen art.
+function T.photo_album_projection_carries_native_location_page_and_viewer_art(romFs, _)
+  local loaded, PcAssetCompiler = pcall(require, "romdump.src.digest.ui.PcAssetCompiler")
+  Assert.isTrue(loaded, "the PC source projection compiler is missing")
+  local bundle = assert(PcAssetCompiler.compile(romFs), "the PC source projection compiles")
+  local manifest = assert(bundle.manifest)
+  local ui = assert(manifest.photoAlbum.ui, "the album UI projection is present")
+
+  local function pngSize(visual, label)
+    local width, height = PngReader.rgba(assert(bundle.assets[visual.image], label .. " image is compiled"))
+    Assert.equal(width, visual.width, label .. " PNG retains the declared width")
+    Assert.equal(height, visual.height, label .. " PNG retains the declared height")
+    return width, height
+  end
+
+  local locationIcons = assert(ui.locationIcons, "location icons keyed by saved photo icon id are compiled")
+  local renderedIcons = {}
+  for _, iconId in ipairs({ 0, 1, 4, 5, 6, 7, 8, 9 }) do
+    local visual = assert(locationIcons[iconId], "location icon " .. iconId .. " is compiled")
+    Assert.equal(visual.width, 40, "location icon " .. iconId .. " is forty pixels wide")
+    Assert.equal(visual.height, 40, "location icon " .. iconId .. " is forty pixels tall")
+    pngSize(visual, "location icon " .. iconId)
+    local _, _, pixels = PngReader.rgba(assert(bundle.assets[visual.image]))
+    renderedIcons[iconId] = pixels
+  end
+  local blankIcon = assert(ui.blankIcon, "the blank grid icon is compiled")
+  Assert.equal(blankIcon.width, 40, "the blank icon is forty pixels wide")
+  Assert.equal(blankIcon.height, 40, "the blank icon is forty pixels tall")
+  pngSize(blankIcon, "blank icon")
+  local _, _, blankPixels = PngReader.rgba(assert(bundle.assets[blankIcon.image]))
+  Assert.isTrue(renderedIcons[1] ~= blankPixels, "a location icon is not the blank icon")
+  Assert.isTrue(renderedIcons[1] ~= renderedIcons[4], "distinct location icons render distinct tiles")
+
+  local viewerBackground = assert(ui.viewerBackground, "viewer sub-screen art is compiled")
+  Assert.equal(viewerBackground.width, 256, "viewer sub-screen art is a full surface wide")
+  Assert.equal(viewerBackground.height, 192, "viewer sub-screen art is a full surface tall")
+  pngSize(viewerBackground, "viewer sub-screen art")
+
+  local pageArt = assert(ui.pageArt, "page and arrow art variants are compiled")
+  Assert.isTrue(countKeys(pageArt) >= 3, "every page count has its own page art variant")
+  for variant, visual in pairs(pageArt) do
+    Assert.equal(visual.width, 256, "page art variant " .. tostring(variant) .. " is a full surface wide")
+    Assert.equal(visual.height, 192, "page art variant " .. tostring(variant) .. " is a full surface tall")
+    pngSize(visual, "page art variant " .. tostring(variant))
+  end
+
+  local loadedSchema, PcAssetSchema = pcall(require, "libs.assets.src.PcAssetSchema")
+  Assert.isTrue(loadedSchema, "the PC manifest schema is present")
+  local function withoutAlbumUiField(field)
+    local copy = {}
+    for key, value in pairs(manifest) do
+      copy[key] = value
+    end
+    local photoAlbum = {}
+    for key, value in pairs(manifest.photoAlbum) do
+      photoAlbum[key] = value
+    end
+    local uiCopy = {}
+    for key, value in pairs(ui) do
+      uiCopy[key] = value
+    end
+    uiCopy[field] = nil
+    photoAlbum.ui = uiCopy
+    copy.photoAlbum = photoAlbum
+    return copy
+  end
+  Assert.isFalse(PcAssetSchema.isValidManifest(withoutAlbumUiField("locationIcons")),
+    "a manifest without location icons is refused, not defaulted")
+  Assert.isFalse(PcAssetSchema.isValidManifest(withoutAlbumUiField("viewerBackground")),
+    "a manifest without viewer sub-screen art is refused, not defaulted")
+  Assert.isFalse(PcAssetSchema.isValidManifest(withoutAlbumUiField("pageArt")),
+    "a manifest without page art is refused, not defaulted")
+end
+
 return RomSuite.fromFacts(T)

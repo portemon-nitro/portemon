@@ -24,6 +24,8 @@ local PhotoAlbumScreenState = require("game.hgss.src.pc.PhotoAlbumScreenState")
 local PhotoScene = require("game.hgss.src.pc.PhotoScene")
 local SummaryScreenState = require("game.hgss.src.field.SummaryScreenState")
 local BoxNamingState = require("game.hgss.src.pc.BoxNamingState")
+local MapAssetCache = require("libs.assets.src.MapAssetCache")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
 ---@class PartyMenuComposition
 ---@field partyActions table<string, unknown> borrowed action coordinator
@@ -664,12 +666,50 @@ function PartyMenuComposition.create(deps)
       },
     })
   end
+  -- Grid details name the saved photo's landmark without building its
+  -- scene: the selected world catalog resolves the record's map symbol to
+  -- the same native map-section identity the viewer scene carries, and
+  -- the compiled PC landmark bank renders it. The catalog loads lazily
+  -- on first use and stays cached for the composition's lifetime.
+  local landmarkWorld, landmarkWorldLoaded = nil, false
+  local function landmarkFor(record)
+    if not landmarkWorldLoaded then
+      local ok, loadedWorld = pcall(cacheFs.loadLua, cacheFs, MapAssetCache.worldPath())
+      if
+        ok
+        and type(loadedWorld) == "table"
+        and type(loadedWorld.maps) == "table"
+        and type(loadedWorld.bySymbol) == "table"
+      then
+        landmarkWorld = loadedWorld
+        landmarkWorldLoaded = true
+      end
+    end
+    if landmarkWorld == nil then
+      return nil
+    end
+    local mapId = landmarkWorld.bySymbol[record.mapSymbol]
+    local position = mapId ~= nil and landmarkWorld.byId and landmarkWorld.byId[mapId] or nil
+    local mapRecord = position ~= nil and landmarkWorld.maps[position] or nil
+    local banks = pcManifest.text and pcManifest.text.banks
+    local bank = banks and banks[279]
+    local tokens = mapRecord ~= nil and bank and bank[mapRecord.mapSectionNativeId] or nil
+    if tokens == nil then
+      return nil
+    end
+    return FieldMessageText.tokensToText(tokens)
+  end
   local function makePhotoAlbumChild()
+    local promptSection = assert(uiManifest.yesNoPrompt, "the field-UI manifest carries the prompt section")
+    local promptShapes = assert(promptSection.shapes, "the prompt section carries its shape map")
     return PhotoAlbumScreenState.new({
       album = photoAlbum,
       manifest = pcManifest,
       measureDisplay = measureDisplay,
       profile = profile,
+      promptShape = assert(promptShapes.compact, "the field-UI manifest carries the compact prompt shape"),
+      landmarkFor = landmarkFor,
+      audio = deps.effect,
       versionId = versionId,
       monCatalog = monCatalog,
       cacheFs = cacheFs,

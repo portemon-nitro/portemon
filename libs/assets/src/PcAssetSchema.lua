@@ -816,8 +816,64 @@ function PcAssetSchema.assertManifest(manifest)
   local photoAlbum = root.photoAlbum --[[@as table<string, unknown>]]
   exactKeys(photoAlbum, { ui = true, photoLocations = true }, "photoAlbum")
   checkPhotoLocations(photoAlbum.photoLocations)
-  exactKeys(photoAlbum.ui, { sprites = true, animations = true, backgrounds = true }, "photoAlbum.ui")
+  exactKeys(photoAlbum.ui, {
+    sprites = true,
+    animations = true,
+    backgrounds = true,
+    locationIcons = true,
+    blankIcon = true,
+    pageArt = true,
+    viewerBackground = true,
+  }, "photoAlbum.ui")
   checkVisualMap(photoAlbum.ui.backgrounds, "photoAlbum.ui.backgrounds", 2)
+  -- Location icons cover exactly the saved icon ids the compiled photo
+  -- locations use, keyed by that saved id; the blank icon is sheet entry 0.
+  local wantedIcons = {}
+  for _, location in pairs(photoAlbum.photoLocations) do
+    wantedIcons[location.icon] = true
+  end
+  if type(photoAlbum.ui.locationIcons) ~= "table" then
+    fail("photoAlbum.ui.locationIcons must be a record")
+  end
+  for iconId, visual in pairs(photoAlbum.ui.locationIcons) do
+    if not wantedIcons[iconId] then
+      fail("photoAlbum.ui.locationIcons has an icon no photo location uses: " .. tostring(iconId))
+    end
+    checkVisual(visual, "photoAlbum.ui.locationIcons[" .. tostring(iconId) .. "]")
+    if visual.width ~= 40 or visual.height ~= 40 then
+      fail("photoAlbum.ui.locationIcons[" .. tostring(iconId) .. "] must be 40x40")
+    end
+  end
+  for iconId in pairs(wantedIcons) do
+    if photoAlbum.ui.locationIcons[iconId] == nil then
+      fail("photoAlbum.ui.locationIcons is missing saved icon " .. tostring(iconId))
+    end
+  end
+  checkVisual(photoAlbum.ui.blankIcon, "photoAlbum.ui.blankIcon")
+  if photoAlbum.ui.blankIcon.width ~= 40 or photoAlbum.ui.blankIcon.height ~= 40 then
+    fail("photoAlbum.ui.blankIcon must be 40x40")
+  end
+  if type(photoAlbum.ui.pageArt) ~= "table" then
+    fail("photoAlbum.ui.pageArt must be a record")
+  end
+  for page, visual in pairs(photoAlbum.ui.pageArt) do
+    if type(page) ~= "number" or page % 1 ~= 0 or page < 0 or page > 2 then
+      fail("photoAlbum.ui.pageArt has an unsupported page variant: " .. tostring(page))
+    end
+    checkVisual(visual, "photoAlbum.ui.pageArt[" .. tostring(page) .. "]")
+    if visual.width ~= 256 or visual.height ~= 192 then
+      fail("photoAlbum.ui.pageArt[" .. tostring(page) .. "] must be a full 256x192 surface")
+    end
+  end
+  for page = 0, 2 do
+    if photoAlbum.ui.pageArt[page] == nil then
+      fail("photoAlbum.ui.pageArt is missing variant " .. page)
+    end
+  end
+  checkVisual(photoAlbum.ui.viewerBackground, "photoAlbum.ui.viewerBackground")
+  if photoAlbum.ui.viewerBackground.width ~= 256 or photoAlbum.ui.viewerBackground.height ~= 192 then
+    fail("photoAlbum.ui.viewerBackground must be a full 256x192 surface")
+  end
   if type(photoAlbum.ui.sprites) ~= "table" or #photoAlbum.ui.sprites ~= 5 then
     fail("photoAlbum.ui.sprites must retain the five source sprite roles")
   end
