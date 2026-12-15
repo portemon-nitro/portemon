@@ -48,6 +48,7 @@ end
 
 ---@class SourceTimedThreeSpriteSquash
 ---@field _activation table<string, unknown> attacker picture the squash owns
+---@field _inset integer battler picture height behind the row alignment
 ---@field _phase string current native state
 ---@field _round integer squash rounds completed
 ---@field _roundTicks integer ticks left inside the current round
@@ -73,9 +74,8 @@ local function publishSquash(sourceTimedBody, own)
     affineWidth = motion.x,
     affineHeight = motion.y,
     -- BattleAnimUtil_AlignSpriteToScale aligns each copy to the picture row
-    -- through the scale offset. The producer lowers no battler picture height,
-    -- so the flat-picture inset zero reads.
-    pictureYOffset = Support.alignY(0, 0, motion.curY, 0),
+    -- through the scale offset and the attacker's battler picture height.
+    pictureYOffset = Support.alignY(0, own._inset or 0, motion.curY, 0),
   })
 end
 
@@ -97,8 +97,9 @@ end
 ---@param services table<string, unknown> factory services record
 ---@return SourceTimedBody runnable afterimage squash task
 local function newThreeSpriteSquash(kind, args, context, services)
-  Support.parameters(args, kind)
+  local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind)
+  local inset = Support.pictureInsetFor(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -172,6 +173,7 @@ local function newThreeSpriteSquash(kind, args, context, services)
   end
   local body = Support.newBody(kind, services, {
     _activation = activation,
+    _inset = inset,
     _phase = "show-pic",
     _round = 0,
     _roundTicks = 0,
@@ -492,11 +494,8 @@ end
 ---@return SourceTimedBody runnable affine pair jump task
 local function newAffinePairJump(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
-  local inset = wholeOperand(parameters, "pictureInset", kind)
-  if inset ~= nil and inset < 0 then
-    Support.malformed(kind, "carries its battler picture inset as a non-negative whole word")
-  end
   local attacker = ownedActivation(args, context, kind)
+  local inset = Support.pictureInsetFor(parameters, attacker, kind)
   local defender = ownedActivation(args, context, kind, "target")
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired

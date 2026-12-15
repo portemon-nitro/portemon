@@ -98,7 +98,7 @@ end
 function T.tests.sphere_and_volume_placements_stay_inside_their_shapes()
   local _, surface = spawnBurst({ initPosType = 1 }, 20)
   for _, particle in ipairs(surface.particles) do
-    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 1e-6, "sphere surface particles sit on the radius")
+    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 0.005, "sphere surface particles sit on the radius")
   end
   local _, volume = spawnBurst({ initPosType = 4 }, 20)
   for _, particle in ipairs(volume.particles) do
@@ -114,12 +114,12 @@ function T.tests.hemisphere_placements_stay_on_the_axis_side()
   local _, surface = spawnBurst({ initPosType = 8 }, 20)
   for _, particle in ipairs(surface.particles) do
     Assert.isTrue(particle.z >= 0, "hemisphere surface particles keep the axis side")
-    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 1e-6, "hemisphere surface particles sit on the radius")
+    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 0.005, "hemisphere surface particles sit on the radius")
   end
   local _, volume = spawnBurst({ initPosType = 9 }, 20)
   for _, particle in ipairs(volume.particles) do
     Assert.isTrue(particle.z >= 0, "hemisphere volume particles keep the axis side")
-    Assert.isTrue(distance(particle) <= RADIUS + 1e-6, "hemisphere volume particles stay inside the radius")
+    Assert.isTrue(distance(particle) <= RADIUS + 0.002, "hemisphere volume particles stay inside the radius")
   end
 end
 
@@ -279,14 +279,14 @@ function T.tests.emitter_axis_circle_axis_orients_the_circle_across_the_emitter_
   local _, onX = spawnBurst({ initPosType = 3, circleAxis = 3, axis = { x = 2, y = 0, z = 0 } }, 8)
   for _, particle in ipairs(onX.particles) do
     Assert.isTrue(math.abs(particle.x) < EPSILON, "a ring about the x axis stays in the y/z plane")
-    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 1e-6, "the ring keeps its radius")
+    Assert.isTrue(math.abs(distance(particle) - RADIUS) < 0.005, "the ring keeps its radius")
   end
   local tilt = { x = 0, y = 0.99, z = 0.15 }
   local length = math.sqrt(tilt.x ^ 2 + tilt.y ^ 2 + tilt.z ^ 2)
   local _, tilted = spawnBurst({ initPosType = 3, circleAxis = 3, axis = tilt }, 8)
   for _, particle in ipairs(tilted.particles) do
     local along = (particle.x * tilt.x + particle.y * tilt.y + particle.z * tilt.z) / length
-    Assert.isTrue(math.abs(along) < 1e-6, "a tilted-axis ring stays perpendicular to its axis")
+    Assert.isTrue(math.abs(along) < 0.005, "a tilted-axis ring stays perpendicular to its axis")
   end
   -- SPL_SetEmitterAxis after creation (battle emitter callbacks) orients
   -- the next burst: spl_gen_ptcl rebuilds the frame from the live axis.

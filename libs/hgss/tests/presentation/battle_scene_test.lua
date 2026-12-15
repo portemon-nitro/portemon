@@ -1584,4 +1584,47 @@ function T.intro_index_raster_exposes_stable_source_indices_without_colors()
   scene:release()
 end
 
+function T.background_scroll_deltas_accumulate_every_tick()
+  -- SetBgScroll components 0/1 are velocities: the native scroll
+  -- effect adds them into the position registers once per tick.
+  local scene = BattleScene.new()
+  local owner = {}
+  scene:writeAnimationCompositor(owner, "main", { bgScrollDx = 5, bgScrollDy = -2, bgScrollX = 3 })
+  for _ = 1, 3 do
+    scene:stepHostTick()
+  end
+  local compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.bgScrollX, 18, "delta-x accumulates into the position register")
+  Assert.equal(compositor.bgScrollY, -6, "delta-y accumulates into the vertical position register")
+  scene:release()
+end
+
+function T.brightness_flash_steps_up_and_back_on_its_mask()
+  -- BrightnessFlash steps=8: the native transition writes 0 at spawn,
+  -- walks +2 per frame to 16, then back down over the BG2/BG3/OBJ/BD
+  -- mask, clearing when the fade-back finishes.
+  local scene = BattleScene.new()
+  local owner = {}
+  scene:writeAnimationCompositor(owner, "main", { brightnessSteps = 8 })
+  local seen = {}
+  local function brightnessNow()
+    local brightness = scene:animationFrame().main.compositor.brightness
+    if type(brightness) ~= "table" or brightness.mode == "none" then
+      return -1
+    end
+    return brightness.coefficient
+  end
+  seen[#seen + 1] = brightnessNow()
+  for _ = 1, 17 do
+    scene:stepHostTick()
+    seen[#seen + 1] = brightnessNow()
+  end
+  Assert.deepEqual(
+    seen,
+    { 0, 2, 4, 6, 8, 10, 12, 14, 16, 14, 12, 10, 8, 6, 4, 2, -1, -1 },
+    "the flash walks up and back over sixteen ticks"
+  )
+  scene:release()
+end
+
 return { tests = T }

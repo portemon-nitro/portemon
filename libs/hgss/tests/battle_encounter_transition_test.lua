@@ -139,10 +139,9 @@ function T.route_messages_expand_to_launch_text_before_the_effect_starts()
 end
 
 -- Rocket executives select the unsuffixed transition/trainer-name route
--- while the manifest also stages the template entry under the same key.
--- No staged task consumes launch name text for these routes (the factory
--- dispatches task-less trainer transitions to Overlay117), so preparation
--- must succeed without a trainer name and stage no message text.
+-- while the manifest also stages the template entry under the same key:
+-- Overlay117's worker prints the substituted launch name, so preparation
+-- expands it from the launch context's trainer name.
 local ROCKET_CASES = {
   { class = "ROCKET_PETREL", route = "trainer/petrel" },
   { class = "ROCKET_PROTON", route = "trainer/proton" },
@@ -249,7 +248,9 @@ local function rocketFixture(routeMessages, extra)
 end
 
 function T.rocket_executive_routes_prepare_without_a_trainer_name()
-  -- Stale compiled shape: the route still names the unsuffixed message.
+  -- Executive routes name the unsuffixed message route: preparation
+  -- substitutes the launch trainer name into its template, and a
+  -- launch context without the name fails preparation loudly.
   local transition, state = rocketFixture({ "transition/trainer-name" })
   for _, case in ipairs(ROCKET_CASES) do
     Assert.equal(
@@ -260,12 +261,17 @@ function T.rocket_executive_routes_prepare_without_a_trainer_name()
         specialBattle = false,
         alternateTransition = false,
         playerGender = "male",
+        trainerName = case.class,
       }),
       "ready",
-      case.class .. " prepares with no trainer name in its launch context"
+      case.class .. " prepares with its launch trainer name"
     )
     transition:start()
-    Assert.isNil(state().messageText, case.class .. " stages no launch name text for its task-less route")
+    Assert.deepEqual(
+      state().messageText,
+      { ["transition/trainer-name"] = "T:" .. case.class },
+      case.class .. " expands its executive name text"
+    )
     transition:dispose()
     transition = (function()
       local fresh, freshState = rocketFixture({ "transition/trainer-name" })
@@ -273,6 +279,19 @@ function T.rocket_executive_routes_prepare_without_a_trainer_name()
       return fresh
     end)()
   end
+  local missing, _ = rocketFixture({ "transition/trainer-name" })
+  Assert.equal(
+    pcall(missing.prepare, missing, {
+      kind = "trainer",
+      trainerClass = ROCKET_CASES[3].class,
+      doubleBattle = false,
+      specialBattle = false,
+      alternateTransition = false,
+      playerGender = "male",
+    }),
+    false,
+    "an executive route without its trainer name fails preparation"
+  )
   -- Current compiled shape: task-less routes carry no message demand.
   local bare, bareState = rocketFixture(nil)
   Assert.equal(

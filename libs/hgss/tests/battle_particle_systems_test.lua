@@ -405,9 +405,16 @@ function T.emitter_creation_fails_loudly_outside_the_replay_vocabulary()
   local scene = BattleScene.new()
   local ctx = context()
   local system = loadSystem(scene, nil, ctx)
-  Assert.throws(function()
-    createEmitter(ctx, { actionProfile = "particle-emitter-active-pair-position" })
-  end, "an emitter callback outside the staged vocabulary fails")
+  local pairPositioned = createEmitter(ctx, { actionProfile = "particle-emitter-active-pair-position" })
+  local pairRuntime = system.simulation.emitters[1]
+  pairPositioned:cancel("test")
+  pairPositioned:dispose()
+  local attackerPlaced = createEmitter(ctx, { actionProfile = "particle-emitter-active-battler-relative" })
+  local attackerRuntime = system.simulation.emitters[1]
+  Assert.equal(pairRuntime.x, attackerRuntime.x, "callback 21 places the emitter at the attacker like callback 3")
+  Assert.equal(pairRuntime.y, attackerRuntime.y, "callback 21 places the emitter at the attacker like callback 3")
+  attackerPlaced:cancel("test")
+  attackerPlaced:dispose()
   ctx.particles.flipY[0] = 1
   local flipped = createEmitter(ctx)
   Assert.equal(
@@ -765,11 +772,16 @@ function T.configured_camera_modes_drive_the_manager_camera()
   Assert.equal(camera.perspective, 1, "a preset forces orthographic projection")
   preset:cancel("test")
   preset:dispose()
+  local presetEye = { x = camera.x, y = camera.y, z = camera.z }
   local reset = configured(0, 1)
   Assert.deepEqual(
     { x = camera.angleX, y = camera.angleY, z = camera.angleZ },
     { x = 0, y = 0, z = 0 },
     "camera mode 0 resets the angles preserving target and distance"
+  )
+  Assert.isTrue(
+    camera.x ~= presetEye.x or camera.y ~= presetEye.y or camera.z ~= presetEye.z,
+    "camera mode 0 recomputes the eye for the reset angles"
   )
   Assert.equal(camera.targetX, 0, "the reset keeps the target")
   reset:cancel("test")
@@ -782,8 +794,13 @@ function T.configured_camera_modes_drive_the_manager_camera()
   Assert.throws(function()
     configured(2, 3)
   end, "camera mode 2 without its angle triple rejects instead of inventing angles")
+  local eyeBeforeAngles = { x = camera.x, y = camera.y, z = camera.z }
   local angled = configured(2, 4, { cameraAngles = { x = 100, y = 200, z = 300 } })
   Assert.equal(camera.angleX, 100, "camera mode 2 carries its angle triple")
+  Assert.isTrue(
+    camera.x ~= eyeBeforeAngles.x or camera.y ~= eyeBeforeAngles.y or camera.z ~= eyeBeforeAngles.z,
+    "camera mode 2 recomputes the eye for the script angles"
+  )
   angled:cancel("test")
   angled:dispose()
   system:dispose()
@@ -1467,6 +1484,88 @@ function T.draw_phase_captures_pre_advance_geometry_and_advances_exactly_once()
   published = scene:drawParticleSystems()
   Assert.equal(#published[1].simulation.emitters, 0, "the retired emitter clears on the following frame")
   system:free()
+  system:dispose()
+end
+
+function T.curved_path_arcs_from_the_line_without_a_first_tick_jump()
+  local scene = BattleScene.new()
+  local ctx = context()
+  local system = loadSystem(scene, payload({ emitterRecord({ persistent = true, particleLife = 3 }) }), ctx)
+  createEmitter(ctx)
+  local curved = assert(BattleEffectTasks.create(BattleEffectTasks.EMITTER_CURVED_PATH_KIND, curveArgs(), ctx, {}))
+  local runtime = system.simulation.emitters[1]
+  local startY = runtime.y
+  system:stepSourceTick({ tick = 1 })
+  curved:stepSourceTick({ tick = 1 })
+  Assert.isTrue(runtime.y > startY - 0.05, "the arc starts on the line instead of jumping to an extreme")
+  for tick = 2, 7 do
+    system:stepSourceTick({ tick = tick })
+    curved:stepSourceTick({ tick = tick })
+  end
+  Assert.isTrue(runtime.y > startY + 0.3, "the half-cosine arc bulges below the line at mid-flight")
+  curved:cancel("test")
+  curved:dispose()
+  system:dispose()
+end
+
+function T.straight_path_lands_on_its_endpoint_with_rounded_steps()
+  local scene = BattleScene.new()
+  local ctx = context()
+  local system = loadSystem(
+    scene,
+    payload({ emitterRecord({ persistent = true, particleLife = 3, position = { x = 0.5, y = 0, z = 0 } }) }),
+    ctx
+  )
+  local emitter = createEmitter(ctx, { actionProfile = "particle-emitter-active-battler-relative" })
+  local path = BattleEffectTasks.create(
+    BattleEffectTasks.EMITTER_BATTLER_PATH_KIND,
+    pathArgs({ durationTicks = 7 }),
+    ctx,
+    {}
+  )
+  local runtime = system.simulation.emitters[1]
+  for tick = 1, 7 do
+    system:stepSourceTick({ tick = tick })
+    path:stepSourceTick({ tick = tick })
+  end
+  Assert.near(runtime.x, -1.4736328125, 0.001, "the rounded FX steps land the emitter on the defender pixel")
+  emitter:cancel("test")
+  emitter:dispose()
+  path:cancel("test")
+  path:dispose()
+  system:dispose()
+end
+
+function T.magnet_acceleration_floors_negative_products_like_the_native_shift()
+  local scene = BattleScene.new()
+  local ctx = context()
+  local record = emitterRecord({ persistent = true, particleLife = 40 })
+  record.fields = { { kind = "magnet", position = { x = -0.5, y = 0, z = 0 }, magnitude = 999 / 4096 } }
+  local system = loadSystem(scene, payload({ record }), ctx)
+  createEmitter(ctx)
+  local runtime = system.simulation.emitters[1]
+  system:stepSourceTick({ tick = 1 })
+  local particle = assert(runtime.particles[1], "the magnet emitter spawns its particle")
+  Assert.equal(particle.vx, -500 / 4096, "the magnet shift floors the negative product instead of truncating")
+  system:dispose()
+end
+
+function T.collision_field_without_a_response_never_clamps_the_particle()
+  local scene = BattleScene.new()
+  local ctx = context()
+  local record = emitterRecord({ persistent = true, particleLife = 40 })
+  record.fields = {
+    { kind = "gravity", magnitude = { x = 0, y = -1, z = 0 } },
+    { kind = "collision", height = -1.5, response = "none", bounceFx = 0 },
+  }
+  local system = loadSystem(scene, payload({ record }), ctx)
+  createEmitter(ctx)
+  local runtime = system.simulation.emitters[1]
+  for tick = 1, 2 do
+    system:stepSourceTick({ tick = tick })
+  end
+  local particle = assert(runtime.particles[1], "the collision emitter spawns its particle")
+  Assert.isTrue(particle.y < -2.25, "an unresponsive collision field leaves the crossing particle unclamped")
   system:dispose()
 end
 

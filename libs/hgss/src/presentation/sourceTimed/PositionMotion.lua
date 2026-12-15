@@ -932,9 +932,9 @@ local function newRevealVisibilityTransition(kind, args, context, services)
     Support.malformed(kind, "reveals with a nonzero source step")
   end
   -- BattleAnimSystem_GetBattlerHeight reads the battler picture inset every
-  -- reveal starts below. The producer lowers no inset, so the reveal starts
-  -- from the whole eighty-pixel picture box.
-  local startHeight = REVEAL_PICTURE_SIZE
+  -- reveal starts below: the native start height is the eighty-pixel box
+  -- minus the binding's anchored picture height.
+  local startHeight = REVEAL_PICTURE_SIZE - Support.pictureInsetFor(parameters, activation, kind)
   local branch = upward == true and "upward" or (step > 0 and "sink" or "rise")
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired

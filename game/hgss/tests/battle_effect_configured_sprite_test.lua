@@ -427,16 +427,6 @@ function T.unsupported_cells_fail_closed_without_publishing()
         return store
       end,
     },
-    {
-      what = "an enabled affine cell object",
-      store = function()
-        local store = leaseStore()
-        local cells = twoCellFixture()
-        cells.cells[1].objs[1].affine = true
-        store[CELL_KEY] = { key = CELL_KEY, kind = "cell", payloadPath = "probe/sprite-cell.lua", data = cells }
-        return store
-      end,
-    },
   }
   for _, case in ipairs(cases) do
     local scene = sceneWithPair()

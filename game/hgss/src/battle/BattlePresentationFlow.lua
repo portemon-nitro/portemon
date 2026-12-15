@@ -628,9 +628,20 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     sun = "BATTLE_ANIMATION_WEATHER_SUN",
   }
 
+  -- Scene-off exempts only the wrapper and doll traffic (statuses
+  -- 15/16/25/26 in battle_command.c); the escape follow-up and the
+  -- weather continuations still omit with the scene off.
+  local SCENE_OFF_EXEMPT_ROOTS = {
+    ["BATTLE_ANIMATION_SUB_OUT"] = true,
+    ["BATTLE_ANIMATION_SUB_IN"] = true,
+    ["BATTLE_ANIMATION_SUBSTITUTE_IN"] = true,
+    ["BATTLE_ANIMATION_SUBSTITUTE_OUT"] = true,
+  }
+
   -- Feedback roots that stay eligible while the affected battler hides
-  -- behind a substitute or while the scene is off: wrapper and doll
-  -- traffic, the escape follow-up, and the weather continuations.
+  -- behind a substitute: wrapper and doll traffic, the escape
+  -- follow-up, and the weather continuations (battle_util.c
+  -- sSubstituteStatusEffects).
   local SUBSTITUTE_GATE_ROOTS = {
     ["BATTLE_ANIMATION_SUB_OUT"] = true,
     ["BATTLE_ANIMATION_SUB_IN"] = true,
@@ -896,7 +907,7 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
   ---@return string admit or explicit omit reason behind the gate
   local function gateOperationDisposition(effectKey, appliedOp)
     local disposition = "admit" ---@type string
-    if options ~= nil and options.battleScene == false and not SUBSTITUTE_GATE_ROOTS[effectKey] then
+    if options ~= nil and options.battleScene == false and not SCENE_OFF_EXEMPT_ROOTS[effectKey] then
       disposition = "omit:scene-off" --[[@as string]]
     end
     if

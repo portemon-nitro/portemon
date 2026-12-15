@@ -432,14 +432,27 @@ function Support.blendAlpha(value, total)
   return math.max(0, math.min(1, value / bound))
 end
 
--- One authored NANR sequence over its NCER cells: zero-duration frames never
--- paint, and an all-zero sequence shows its first frame for one tick.
+local PLAY_MODES = { forward = true, forward_loop = true, reverse = true, reverse_loop = true }
+
+-- One authored NANR sequence over its NCER cells in native play order:
+-- zero-duration frames never paint, and an all-zero sequence shows its
+-- first frame for one tick. Forward modes start at the loop origin;
+-- reverse modes sweep forward from the loop origin to the end, then
+-- backward to the loop origin (the NNS sequence-edge law).
 ---@param frames table<integer, table<string, unknown>> authored frames
 ---@param kind string task kind under diagnosis
 ---@param key string animation resource key behind provenance
+---@param playMode string? authored NANR play mode
+---@param loopStart integer? authored loop origin frame index
 ---@return table<integer, { cell: integer, duration: integer }> walk display frames
-local function buildWalk(frames, kind, key)
-  local walk = {}
+local function buildWalk(frames, kind, key, playMode, loopStart)
+  if playMode ~= nil and PLAY_MODES[playMode] ~= true then
+    Support.malformed(kind, "advances a supported NANR play mode from " .. key)
+  end
+  local loopIndex = (loopStart or 0) + 1
+  if type(loopIndex) ~= "number" or loopIndex % 1 ~= 0 or loopIndex < 1 or loopIndex > math.max(1, #frames) then
+    Support.malformed(kind, "advances a loop origin inside the authored sequence from " .. key)
+  end
   for _, frame in ipairs(frames) do
     local cell, duration = frame.cell, frame.duration
     if type(cell) ~= "number" or cell % 1 ~= 0 or cell < 0 then
@@ -448,15 +461,33 @@ local function buildWalk(frames, kind, key)
     if type(duration) ~= "number" or duration % 1 ~= 0 or duration < 0 then
       Support.malformed(kind, "advances authored sprite durations from " .. key)
     end
-    if duration >= 1 then
-      walk[#walk + 1] = { cell = cell, duration = duration }
+  end
+  local function collect(reverseWalk)
+    local collected = {}
+    local index = reverseWalk and #frames or loopIndex
+    while true do
+      local frame = frames[index]
+      if frame.duration >= 1 then
+        collected[#collected + 1] = { cell = frame.cell, duration = frame.duration }
+      end
+      if index == (reverseWalk and loopIndex or #frames) then
+        break
+      end
+      index = index + (reverseWalk and -1 or 1)
+    end
+    return collected
+  end
+  local walk = collect(false)
+  if playMode == "reverse" or playMode == "reverse_loop" then
+    for _, frame in ipairs(collect(true)) do
+      walk[#walk + 1] = frame
     end
   end
   if #walk == 0 then
     if #frames < 1 then
       Support.malformed(kind, "advances at least one authored sprite frame from " .. key)
     end
-    walk[1] = { cell = frames[1].cell, duration = 1 }
+    walk[1] = { cell = frames[loopIndex].cell, duration = 1 }
   end
   return walk
 end
@@ -487,6 +518,7 @@ end
 ---@field anims table<integer, table<string, unknown>> normalized NANR sequences
 ---@field walks table<integer, table<integer, { cell: integer, duration: integer }>> lazily built display walks
 ---@field totals table<integer, integer> lazily summed display durations
+---@field modes table<integer, string> lazily resolved NANR play modes per sequence
 
 ---@param kind string configured sprite kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
@@ -528,9 +560,10 @@ end
 ---@param kind string task kind under diagnosis
 ---@param key string sprite cell resource key behind provenance
 local function checkObject(obj, kind, key)
-  if obj.affine == true then
-    Support.malformed(kind, "draws no affine sprite object from " .. key)
-  end
+  -- Affine objects are the ordinary case for rotated/scaled sprites:
+  -- the sprite-level transform already applies per band, so they draw
+  -- like every other object instead of failing the spawn closed.
+  local _ = obj.affine
   for _, field in ipairs({ "x", "y", "tile", "width", "height", "priority" }) do
     if type(obj[field]) ~= "number" or obj[field] % 1 ~= 0 then
       Support.malformed(kind, "pictures integer sprite geometry from " .. key)
@@ -607,6 +640,7 @@ function Support.decode(kind, resourceKeys, staged, context)
     anims = anims,
     walks = {},
     totals = {},
+    modes = {},
   }
 end
 
@@ -624,7 +658,15 @@ local function walkFor(bank, animIndex, kind)
     Support.malformed(kind, "selects an authored animation sequence the resource carries")
   end
   anim = assert(anim)
-  walk = buildWalk(anim.frames --[[@as table<integer, table<string, unknown>>]], kind, bank.characterKey)
+  walk = buildWalk(
+    anim.frames --[[@as table<integer, table<string, unknown>>]],
+    kind,
+    bank.characterKey,
+    anim.playMode,
+    anim.loopStartFrameIdx
+  )
+  bank.modes = bank.modes or {}
+  bank.modes[animIndex] = anim.playMode or "forward"
   for _, frame in ipairs(walk) do
     local cell = bank.cells[frame.cell + 1]
     if type(cell) ~= "table" or type(cell.objs) ~= "table" then
@@ -691,7 +733,7 @@ function Support.sprite(x, y)
     y = y,
     anim = 1,
     elapsed = 0,
-    speed = 2,
+    speed = 1,
     auto = false,
     frame = nil,
     scaleX = 1,
@@ -744,6 +786,13 @@ function Support.cellFor(sprite, bank, kind)
     index = math.floor(sprite.frame) + 1
   else
     local elapsed = math.floor(sprite.elapsed)
+    local mode = (bank.modes and bank.modes[sprite.anim]) or "forward"
+    if mode == "forward_loop" or mode == "reverse_loop" then
+      local loopTotal = totalFor(bank, sprite.anim, kind)
+      if loopTotal > 0 then
+        elapsed = elapsed % loopTotal
+      end
+    end
     local total = 0
     index = #walk
     for position, frame in ipairs(walk) do
@@ -767,6 +816,11 @@ end
 ---@param kind string task kind under diagnosis
 ---@return boolean active true while the authored sequence still runs
 function Support.isAnimated(sprite, bank, kind)
+  local mode = (bank.modes and bank.modes[sprite.anim]) or "forward"
+  if mode == "forward_loop" or mode == "reverse_loop" then
+    -- Looping sequences never deactivate natively (bActive stays set).
+    return true
+  end
   return math.floor(sprite.elapsed) < totalFor(bank, sprite.anim, kind)
 end
 
@@ -774,6 +828,11 @@ end
 ---@param bank ConfiguredSpriteBank decoded bank
 ---@param kind string task kind under diagnosis
 function Support.tickFrame(sprite, bank, kind)
+  local mode = (bank.modes and bank.modes[sprite.anim]) or "forward"
+  if mode == "forward_loop" or mode == "reverse_loop" then
+    sprite.elapsed = sprite.elapsed + 1
+    return
+  end
   local total = totalFor(bank, sprite.anim, kind)
   if sprite.elapsed < total then
     sprite.elapsed = math.min(total, sprite.elapsed + 1)
@@ -785,6 +844,11 @@ end
 ---@param kind string task kind under diagnosis
 function Support.autoTick(sprite, bank, kind)
   if not sprite.auto then
+    return
+  end
+  local mode = (bank.modes and bank.modes[sprite.anim]) or "forward"
+  if mode == "forward_loop" or mode == "reverse_loop" then
+    sprite.elapsed = sprite.elapsed + sprite.speed
     return
   end
   local total = totalFor(bank, sprite.anim, kind)
@@ -1005,6 +1069,15 @@ local function publishSprite(body, sprite, index)
         local pivotY = sprite.pivotY * scaleY
         local relativeX = localX - pivotX
         local relativeY = localY - pivotY
+        -- A sprite-level flip mirrors the whole cell about the sprite
+        -- pivot before rotation, exactly like the native negative
+        -- affine scale; per-object flips only mirror the texture.
+        if sprite.flipH == true then
+          relativeX = -relativeX
+        end
+        if sprite.flipV == true then
+          relativeY = -relativeY
+        end
         local offsetX = pivotX + (relativeX * cos - relativeY * sin) / FX
         local offsetY = pivotY + (relativeX * sin + relativeY * cos) / FX
         local effectId = scene.allocEffect(scene, "configured-sprite")
@@ -1022,7 +1095,7 @@ local function publishSprite(body, sprite, index)
           scaleY = scaleY,
           rotationZ = Support.clampRotation(sprite.rotation),
           alpha = alpha,
-          paletteOffset = sprite.paletteOffset,
+          paletteOffset = sprite.paletteOffset + (obj.palette or 0) * 16,
           paletteFade = sprite.paletteFade,
           xOffset2 = origin,
           yOffset2 = 0,

@@ -46,6 +46,11 @@ local REQUIRED_CONTEXT_FIELDS = {
 }
 
 local TASK_KINDS = {
+  ["battle-visual-none"] = true,
+  ["battle-visual-one-frame-task"] = true,
+  ["battle-visual-one-frame-sound-task"] = true,
+  ["battle-visual-one-frame-uncounted-task"] = true,
+  ["battle-visual-show-attacker-obj-window-sprites"] = true,
   ["positioned-sound-motion"] = true,
   ["repeated-sound-playback"] = true,
   ["delayed-sound-playback"] = true,
@@ -348,7 +353,8 @@ local BACKGROUND_SLIDE_PARAMETERS = {
   verticalStep = { min = -0x8000, max = 0x7FFF },
   pairedPositionTransformEnabled = { type = "boolean" },
   paletteTarget = { type = "enum", values = { ["battle-animation-palette-target"] = true } },
-  durationTicks = { min = -0x8000, max = 0x7FFF },
+  blendCoefficient = { min = 0, max = 0xFFFF },
+  slowdownInterval = { min = 0, max = 0xFFFF },
 }
 
 local SCALE_PULSE_PARAMETERS = {
@@ -404,6 +410,32 @@ local PANEL_SLIDE_PROFILE = {
 }
 
 local ANIMATION_CALLBACKS = {
+  ["battle-visual-none"] = {
+    taskKind = "battle-visual-none",
+    taskContext = "pokemon-picture",
+    parameters = {},
+  },
+  ["battle-visual-one-frame-task"] = {
+    taskKind = "battle-visual-one-frame-task",
+    taskContext = "pokemon-picture",
+    parameters = {},
+  },
+  ["battle-visual-one-frame-sound-task"] = {
+    taskKind = "battle-visual-one-frame-sound-task",
+    taskContext = "pokemon-picture",
+    parameters = {},
+  },
+  ["battle-visual-one-frame-uncounted-task"] = {
+    taskKind = "battle-visual-one-frame-uncounted-task",
+    taskContext = "pokemon-picture",
+    parameters = {},
+  },
+  ["battle-visual-show-attacker-obj-window-sprites"] = {
+    taskKind = "battle-visual-show-attacker-obj-window-sprites",
+    taskContext = "battle-display",
+    battlerTarget = "attacker",
+    parameters = {},
+  },
   ["battle-display-window-palette-transition"] = {
     taskKind = "battle-display-window-palette-transition",
     taskContext = "battle-display",
@@ -914,8 +946,8 @@ local ANIMATION_CALLBACKS = {
     taskKind = "pokemon-picture-palette-fade-position-transition",
     taskContext = "pokemon-picture",
     parameters = {
-      approachOffset = { min = -0x8000, max = 0x7FFF },
-      settleOffset = { min = -0x8000, max = 0x7FFF },
+      growEndScale = { min = -0x8000, max = 0x7FFF },
+      settleEndScale = { min = -0x8000, max = 0x7FFF },
       approachTicks = { min = 0, max = 0xFFFFFFFF },
       settleTicks = { min = 0, max = 0xFFFFFFFF },
     },
@@ -1444,6 +1476,29 @@ local function checkVisualTask(instruction, context, code, field)
       code,
       field .. ".resourceKeys"
     )
+  end
+  if instruction.backgroundResourceSets ~= nil then
+    if type(instruction.backgroundResourceSets) ~= "table" then
+      fail(code, field .. ".backgroundResourceSets must be a record", context)
+    else
+      for name, resourceKeys in pairs(instruction.backgroundResourceSets) do
+        if name ~= "player" and name ~= "enemy" and name ~= "contest" then
+          fail(code, field .. ".backgroundResourceSets has an unknown side", context)
+        elseif type(resourceKeys) ~= "table" then
+          fail(code, field .. ".backgroundResourceSets." .. tostring(name) .. " must be a record", context)
+        else
+          checkSlotClosure(
+            resourceKeys,
+            { "character", "palette", "screenDefault", "screenAlternate" },
+            nil,
+            "slot",
+            context,
+            code,
+            field .. ".backgroundResourceSets." .. tostring(name)
+          )
+        end
+      end
+    end
   end
 end
 
@@ -1990,7 +2045,7 @@ local OPERATIONS = {
   ["branch-on-parameter"] = { values = true, fields = { "branchTarget" } },
   ["start-visual-task"] = {
     values = true,
-    fields = { "taskKind", "resourceKeys", "runtimeSelection" },
+    fields = { "taskKind", "resourceKeys", "runtimeSelection", "backgroundResourceSets" },
     check = checkVisualTask,
   },
   ["wait-for-battle-phase"] = { values = 1, fields = { "cursorRule" } },
@@ -2067,7 +2122,7 @@ local OPERATIONS = {
   ["load-sprite-cell"] = { values = 1, resourceSlots = { "cell" } },
   ["load-sprite-animation"] = { values = 1, resourceSlots = { "animation" } },
   ["create-configured-sprite"] = {
-    fields = { "parameters", "taskKind", "taskContext" },
+    fields = { "parameters", "taskKind", "taskContext", "args" },
     resourceSlots = { "character", "palette", "cell", "animation" },
     optionalResourceSlots = { multiCell = true, multiAnimation = true },
     check = checkConfiguredSprite,
@@ -2081,7 +2136,11 @@ local OPERATIONS = {
   ["start-sprite-effect"] = { values = 2, fields = { "taskKind", "taskStartRule", "mode" } },
   ["clear-sprite-slot"] = { values = true },
   ["wait-for-confirm-input"] = { values = 1, fields = { "cursorRule" } },
-  ["update-battle-visual"] = { values = 3, fields = { "taskKind", "updateKind" } },
+  ["update-battle-visual"] = {
+    values = 3,
+    fields = { "taskKind", "updateKind", "resourceKeys", "runtimeSelection" },
+    check = checkVisualTask,
+  },
   ["branch-on-battle-flag"] = { values = true, fields = { "branchTarget", "alternateTarget" } },
 }
 

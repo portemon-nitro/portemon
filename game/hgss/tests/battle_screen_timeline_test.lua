@@ -3506,7 +3506,7 @@ local function phaseEvent(sequence, kind, phase, foeHp)
   -- Charge phases arrive as producer execution moments: the start
   -- uses the charging turn's call, the release the striking turn's
   -- native defender, and the source variant follows the moment.
-  local moment = phase == "charge" and "charge-start" or "use"
+  local moment = phase == "charge" and "charge-start" or "charge-release"
   return {
     sequence = sequence,
     kind = kind,

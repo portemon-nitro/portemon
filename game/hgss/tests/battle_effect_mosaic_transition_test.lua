@@ -77,4 +77,23 @@ function T.mosaic_transition_flags_its_sprite_and_writes_only_the_obj_register()
   Assert.isNil(mosaic.bgEnabled, "the sprite mosaic never enables background mosaic")
 end
 
+function T.mosaic_transition_snaps_both_sizes_when_h_crosses_the_target()
+  local scene = BattleScene.new()
+  local task = assert(BattleEffectTasks.create(KIND, {
+    callback = KIND,
+    taskContext = "battle-sprite",
+    parameters = {
+      spriteContextSlot = 2,
+      step = -3,
+      initialHorizontal = 2,
+      initialVertical = 14,
+      durationTicks = 2,
+    },
+  }, {}, { scene = scene, audio = {}, resources = {} }))
+  task:stepSourceTick({ tick = 1 })
+  local mosaic = scene:animationFrame().mosaic
+  Assert.equal(mosaic.objHorizontal, 0, "the horizontal size snaps to the target")
+  Assert.equal(mosaic.objVertical, 0, "the vertical size snaps with it on the same tick")
+end
+
 return { tests = T }

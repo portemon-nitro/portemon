@@ -870,8 +870,8 @@ local function battlerPicture(assets, battler, row)
     frameH = frameH,
     palette = palette or image.palette,
     pictureVisible = pictureVisible,
-    width = pictureVisible and numberOr(battler.pictureWidth, 80) or 80 * scaleX,
-    height = pictureVisible and numberOr(battler.pictureHeight, 80) or 80 * scaleY,
+    width = math.floor(pictureVisible and numberOr(battler.pictureWidth, 80) or 80 * scaleX),
+    height = math.floor(pictureVisible and numberOr(battler.pictureHeight, 80) or 80 * scaleY),
     rotationX = battler.rotationX,
     rotationY = battler.rotationY,
     rotationZ = battler.rotationZ,
@@ -1228,8 +1228,8 @@ end
 
 -- Default engine plane priorities behind the typed frame.
 local ENGINE_PRIORITY = {
-  main = { world3d = 1, window = 0, transition = 2, battlefield = 3 },
-  sub = { menu = 1, window = 0, transition = 2, battlefield = 3 },
+  main = { world3d = 1, window = 0, transition = 1, battlefield = 3 },
+  sub = { menu = 1, window = 0, transition = 1, battlefield = 3 },
 }
 local ENGINE_WORLD_ROLE = { main = "world3d", sub = "menu" }
 local NATIVE_LAYOUT = { scale = 1, offsetX = 0, offsetY = 0 }
@@ -1402,6 +1402,7 @@ local function compositionAnimation(view, engine, priorityOverride)
     brightness = {
       mode = source.mode or "none",
       coefficient = clampCoefficient(source.coefficient),
+      planes = source.planes,
     }
   end
   local windows = {}
@@ -1848,14 +1849,15 @@ local function bgScrollOf(view)
     scrollX, scrollY = numberOr(scroll.x, 0), numberOr(scroll.y, 0)
   end
   -- Scripted SetBgScroll writes land on the main-engine compositor:
-  -- components 0/1 drive the delta registers, 2/3 the position
-  -- register, and the composition consumer adds them to the base.
+  -- the scene accumulates the delta registers into the position
+  -- registers once per tick, so the position registers alone ride the
+  -- base scroll here.
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
   local compositor = type(main) == "table" and main.compositor or nil
   if type(compositor) == "table" then
-    scrollX = scrollX + numberOr(compositor.bgScrollDx, 0) + numberOr(compositor.bgScrollX, 0)
-    scrollY = scrollY + numberOr(compositor.bgScrollDy, 0)
+    scrollX = scrollX + numberOr(compositor.bgScrollX, 0)
+    scrollY = scrollY + numberOr(compositor.bgScrollY, 0)
   end
   return scrollX, scrollY
 end

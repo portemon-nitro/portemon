@@ -303,6 +303,12 @@ local function visualDuration(parameters)
   if isPositiveInt(parameters.durationTicks) then
     return parameters.durationTicks
   end
+  -- SlidingBg's compiled slowdown interval stands in as the generic
+  -- lifetime until its dedicated body owns the native blend/scroll
+  -- timeline; the parameter keeps its native name and meaning.
+  if isPositiveInt(parameters.slowdownInterval) then
+    return parameters.slowdownInterval
+  end
   local first = isPositiveInt(parameters.firstDurationTicks) and parameters.firstDurationTicks or 0
   local second = isPositiveInt(parameters.returnDurationTicks) and parameters.returnDurationTicks or 0
   if isPositiveInt(parameters.secondDurationTicks) then
@@ -430,7 +436,11 @@ local function opposingActivation(context)
   if type(candidates) == "table" then
     for _, candidate in ipairs(candidates) do
       if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
-        return { combatant = candidate.combatant, activation = candidate.activation }
+        return {
+          combatant = candidate.combatant,
+          activation = candidate.activation,
+          pictureHeight = candidate.pictureHeight,
+        }
       end
     end
   end
@@ -438,12 +448,16 @@ local function opposingActivation(context)
   if type(targets) == "table" then
     for _, target in ipairs(targets) do
       if type(target) == "table" and target.sideType == wanted and type(target.combatant) == "number" then
-        return { combatant = target.combatant, activation = target.activation }
+        return {
+          combatant = target.combatant,
+          activation = target.activation,
+          pictureHeight = target.pictureHeight,
+        }
       end
     end
     if type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
       local first = targets[1]
-      return { combatant = first.combatant, activation = first.activation }
+      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
     end
   end
   return nil
@@ -459,7 +473,11 @@ end
 local function plannedActivation(args, context)
   local activation = args.activation
   if type(activation) == "table" then
-    return { combatant = activation.combatant, activation = activation.activation }
+    return {
+      combatant = activation.combatant,
+      activation = activation.activation,
+      pictureHeight = activation.pictureHeight,
+    }
   end
   local topology = type(context) == "table" and context.topology or nil
   if type(topology) ~= "table" then
@@ -476,7 +494,11 @@ local function plannedActivation(args, context)
   if ATTACKER_PICTURE_NAMES[name] == true then
     local attacker = topology.attacker --[[@as table<string, unknown>?]]
     if type(attacker) == "table" and type(attacker.combatant) == "number" then
-      return { combatant = attacker.combatant, activation = attacker.activation }
+      return {
+        combatant = attacker.combatant,
+        activation = attacker.activation,
+        pictureHeight = attacker.pictureHeight,
+      }
     end
     return nil
   end
@@ -491,7 +513,11 @@ local function plannedActivation(args, context)
     local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
     if type(targets) == "table" and type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
       local first = targets[1]
-      return { combatant = first.combatant, activation = first.activation }
+      return {
+        combatant = first.combatant,
+        activation = first.activation,
+        pictureHeight = first.pictureHeight,
+      }
     end
     return nil
   end
@@ -520,7 +546,11 @@ local function plannedBattlerSpriteActivation(args, context)
     end
     for _, candidate in ipairs(sourceBattlers) do
       if candidate.sideType == partnerSideType then
-        return { combatant = candidate.combatant, activation = candidate.activation }
+        return {
+          combatant = candidate.combatant,
+          activation = candidate.activation,
+          pictureHeight = candidate.pictureHeight,
+        }
       end
     end
     return nil
@@ -535,14 +565,20 @@ local function plannedBattlerSpriteActivation(args, context)
   end
   for _, candidate in ipairs(sourceBattlers) do
     if type(candidate.sideType) == "number" and sourceTypes[candidate.sideType] == true then
-      return { combatant = candidate.combatant, activation = candidate.activation }
+      return {
+        combatant = candidate.combatant,
+        activation = candidate.activation,
+        pictureHeight = candidate.pictureHeight,
+      }
     end
   end
   -- BattleAnimSystem_GetBattlerByRole falls back to battler index zero
   -- when state roles 4–7 have no active match. sourceBattlers keeps
   -- native battler index order, so its first record is that exact fallback.
   local first = sourceBattlers[1]
-  return type(first) == "table" and { combatant = first.combatant, activation = first.activation } or nil
+  return type(first) == "table"
+      and { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
+    or nil
 end
 
 -- Resolves the native battler-role mask used by MoveBattlerSin. The
@@ -1291,7 +1327,8 @@ function BattleAttackerAfterimagesTask:stepSourceTick(tick)
     publishBlend()
   end
   self._ticks = self._ticks + 1
-  if self._statePass == 0 then
+  local pass = self._statePass
+  if pass == 0 then
     local row = (self._count % 2) * 2
     local delay = math.floor((self._count + 1) / 2)
     local passA = AFTERIMAGE_PASSES[row + 1]
@@ -1314,24 +1351,21 @@ function BattleAttackerAfterimagesTask:stepSourceTick(tick)
     }
     self._count = self._count + 1
     self._statePass = 1
-  elseif self._statePass == 1 then
+    -- START_PASS falls through to MOVE on the same tick natively.
+    pass = 1
+  end
+  if pass == 1 then
     local done = 0
     for index = 1, 4 do
       local motion = self._motions[index]
       if motion == nil or motion.remaining <= 0 then
         done = done + 1
       else
-        -- Exact integer linear steps would need fx32 CalcStep; the
-        -- authored endpoints are multiples that divide evenly enough
-        -- that float interpolation lands the same native pixels.
-        local progress = 1 - motion.remaining / motion.duration
+        motion.remaining = motion.remaining - 1
+        local progress = (motion.duration - motion.remaining) / motion.duration
         local x = motion.fromX + (motion.toX - motion.fromX) * progress
         motion.x = x
-        motion.remaining = motion.remaining - 1
-        scene.applyBattlerSpriteOffset(scene, self._ownerKey, index - 1, math.floor(x + 0.5), 0)
-        if motion.remaining <= 0 then
-          done = done + 1
-        end
+        scene.applyBattlerSpriteOffset(scene, self._ownerKey, index - 1, math.floor(x), 0)
       end
     end
     if done >= 4 then
@@ -1341,7 +1375,7 @@ function BattleAttackerAfterimagesTask:stepSourceTick(tick)
         self._statePass = 0
       end
     end
-  elseif self._statePass == 2 then
+  elseif pass == 2 then
     if self._eva > 0 then
       self._eva = self._eva - 1
     end
@@ -1384,6 +1418,268 @@ function BattleAttackerAfterimagesTask:dispose()
   teardownAfterimages(self)
 end
 
+-- BattleAnimFunc_AttackerDashAfterimages (battle_anim_move_effects.c):
+-- the attacker picture dashes 48 pixels right and back over three-tick
+-- legs while battler sprite copies 0/1 trail it on six- and eight/nine-
+-- tick motions under an 8/8 battlefield blend. The tinted sprite
+-- palettes and shadow-height lift have no scene expression; the slot
+-- offsets carry the authored X motions.
+---@class BattleDashAfterimagesTask
+---@field _scene table<string, unknown> scene behind the owned sprite overlays
+---@field _kind string task kind behind diagnostics
+---@field _ownerKey string occurrence identity behind sprite slots
+---@field _activation table<string, unknown> attacker picture the dash owns
+---@field _phase string start, move, or destroy behind advancement
+---@field _leg integer legs initialized behind the run
+---@field _picMotion table<string, integer>? picture dash motion under advancement
+---@field _spriteMotions table<integer, table<string, integer>> per-slot trail motions under advancement
+---@field _picturePatched boolean picture patch is staged
+---@field _spritePatched boolean sprite offsets are staged
+---@field _ownedSlots table<integer, boolean> per-slot creation ownership behind scoped teardown
+---@field _tornDown boolean teardown has run
+---@field _windowOpened boolean sprite draw window is open
+---@field _blendApplied boolean battle-bg blend is published
+---@field _state string pending, running, complete, or cancelled
+---@field _disposed boolean release has run
+local BattleDashAfterimagesTask = {}
+BattleDashAfterimagesTask.__index = BattleDashAfterimagesTask
+
+local DASH_PIXELS = 48
+local DASH_PIC_TICKS = 3
+local DASH_SPRITE1_TICKS = 6
+local DASH_SPRITE2_OUT_TICKS = 8
+local DASH_SPRITE2_BACK_TICKS = 9
+
+---@param fromX integer motion start offset
+---@param toX integer motion finish offset
+---@param ticks integer motion tick count
+---@return table<string, integer> linear offset motion
+function BattleDashAfterimagesTask.dashMotion(fromX, toX, ticks)
+  return { fromX = fromX, toX = toX, x = fromX, duration = ticks, remaining = ticks }
+end
+
+---@param motion table<string, integer> offset motion under advancement
+---@return boolean active true while the motion had a tick to spend
+---@return integer current whole offset
+function BattleDashAfterimagesTask.stepDashMotion(motion)
+  if motion.remaining <= 0 then
+    return false, motion.x
+  end
+  motion.remaining = motion.remaining - 1
+  local progress = (motion.duration - motion.remaining) / motion.duration
+  motion.x = math.floor(motion.fromX + (motion.toX - motion.fromX) * progress)
+  return true, motion.x
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> scene collaborator
+---@return BattleDashAfterimagesTask runnable dash task
+local function newDashAfterimagesTask(kind, args, context, services)
+  if args.parameters ~= nil and type(args.parameters) ~= "table" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " carries its parameters as a record", 0)
+  end
+  local scene = checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteSlot",
+    "hasBattlerSpriteSlot",
+    "releaseBattlerSpriteSlots",
+    "applyBattlerSpriteOffset",
+    "applyTaskPicturePatch",
+    "removeTaskPicturePatch",
+    "openAnimationSpriteDrawWindow",
+    "closeAnimationSpriteDrawWindow",
+    "writeAnimationCompositor",
+    "restoreAnimationCompositor",
+  }) do
+    if type(scene[name]) ~= "function" then
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " needs its scene " .. name .. " seam", 0)
+    end
+  end
+  local topology = type(context) == "table" and context.topology or nil
+  local attacker = type(topology) == "table" and topology.attacker or nil
+  if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " dashes its occurrence attacker", 0)
+  end
+  local launchId = context.launchId
+  local packetId = context.packetId
+  local occurrenceId = context.occurrenceId or context.programKey
+  if
+    type(launchId) ~= "string"
+    or type(packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " retains source occurrence identity", 0)
+  end
+  local ownerKey = launchId .. ":" .. tostring(packetId) .. ":" .. tostring(occurrenceId)
+  local activation = { combatant = attacker.combatant, activation = attacker.activation }
+  local ownedSlots = {}
+  local acquired = {}
+  local ok, err = pcall(function()
+    for slot = 0, 1 do
+      if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
+        ownedSlots[slot] = false
+      else
+        scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
+        ownedSlots[slot] = true
+        acquired[#acquired + 1] = slot
+      end
+    end
+  end)
+  if not ok then
+    for _, slot in ipairs(acquired) do
+      pcall(scene.releaseBattlerSpriteSlots, scene, ownerKey, slot)
+    end
+    error(err, 0)
+  end
+  return setmetatable({
+    _scene = scene,
+    _kind = kind,
+    _ownerKey = ownerKey,
+    _activation = activation,
+    _phase = "start",
+    _leg = 0,
+    _picMotion = nil,
+    _spriteMotions = {},
+    _picturePatched = false,
+    _spritePatched = false,
+    _ownedSlots = ownedSlots,
+    _tornDown = false,
+    _windowOpened = false,
+    _blendApplied = false,
+    _state = "pending",
+    _disposed = false,
+  }, BattleDashAfterimagesTask)
+end
+
+---@param self BattleDashAfterimagesTask run under teardown
+function BattleDashAfterimagesTask.teardown(self)
+  if self._tornDown then
+    return
+  end
+  self._tornDown = true
+  local scene = self._scene
+  if self._picturePatched then
+    self._picturePatched = false
+    scene.removeTaskPicturePatch(scene, self, self._activation)
+  end
+  if self._spritePatched then
+    for slot = 0, 1 do
+      scene.applyBattlerSpriteOffset(scene, self._ownerKey, slot, 0, 0)
+    end
+    self._spritePatched = false
+  end
+  for slot = 0, 1 do
+    if self._ownedSlots[slot] then
+      scene.releaseBattlerSpriteSlots(scene, self._ownerKey, slot)
+    end
+  end
+  if self._blendApplied then
+    self._blendApplied = false
+    scene.restoreAnimationCompositor(scene, self, "main")
+  end
+  if self._windowOpened then
+    self._windowOpened = false
+    scene.closeAnimationSpriteDrawWindow(scene, self)
+  end
+end
+
+---@param self BattleDashAfterimagesTask run under advancement
+---@param tick table<string, unknown>? source tick under advancement
+function BattleDashAfterimagesTask:stepSourceTick(tick)
+  local _ = tick
+  if self._disposed or self._state == "complete" or self._state == "cancelled" then
+    return
+  end
+  self._state = "running"
+  local scene = self._scene
+  if not self._windowOpened then
+    self._windowOpened = true
+    scene.openAnimationSpriteDrawWindow(scene, self)
+  end
+  if not self._blendApplied then
+    self._blendApplied = true
+    scene.writeAnimationCompositor(scene, self, "main", {
+      blend = { mode = "alpha", eva = 8, evb = 8, evy = 0 },
+      secondTarget = { world3d = true, battlefield = true },
+    })
+  end
+  if self._phase == "destroy" then
+    self._state = "complete"
+    self:teardown()
+    return
+  end
+  if self._phase == "start" then
+    if self._leg == 0 then
+      self._picMotion = BattleDashAfterimagesTask.dashMotion(0, DASH_PIXELS, DASH_PIC_TICKS)
+      self._spriteMotions = {
+        BattleDashAfterimagesTask.dashMotion(0, DASH_PIXELS, DASH_SPRITE1_TICKS),
+        BattleDashAfterimagesTask.dashMotion(0, DASH_PIXELS, DASH_SPRITE2_OUT_TICKS),
+      }
+    else
+      self._picMotion = BattleDashAfterimagesTask.dashMotion(DASH_PIXELS, 0, DASH_PIC_TICKS)
+      self._spriteMotions = {
+        BattleDashAfterimagesTask.dashMotion(DASH_PIXELS, 0, DASH_SPRITE1_TICKS),
+        BattleDashAfterimagesTask.dashMotion(DASH_PIXELS, 0, DASH_SPRITE2_BACK_TICKS),
+      }
+    end
+    self._leg = self._leg + 1
+    self._phase = "move"
+    return
+  end
+  local done = 0
+  for slot = 1, 2 do
+    local active, x = BattleDashAfterimagesTask.stepDashMotion(self._spriteMotions[slot])
+    if active then
+      scene.applyBattlerSpriteOffset(scene, self._ownerKey, slot - 1, x, 0)
+      self._spritePatched = true
+    else
+      done = done + 1
+    end
+  end
+  local picActive, picX = BattleDashAfterimagesTask.stepDashMotion(self._picMotion)
+  if picActive then
+    scene.applyTaskPicturePatch(scene, self, self._activation, { pictureXOffset = picX })
+    self._picturePatched = true
+  else
+    done = done + 1
+  end
+  if done >= 3 then
+    if self._leg == 1 then
+      self._phase = "start"
+    else
+      self._phase = "destroy"
+    end
+  end
+end
+
+---@param self BattleDashAfterimagesTask
+---@return string
+function BattleDashAfterimagesTask:status()
+  return self._state
+end
+
+---@param self BattleDashAfterimagesTask
+---@param reason string cancellation cause under diagnosis
+function BattleDashAfterimagesTask:cancel(reason)
+  local _ = reason
+  if self._state == "complete" then
+    return
+  end
+  self._state = "cancelled"
+  self:teardown()
+end
+
+---@param self BattleDashAfterimagesTask
+function BattleDashAfterimagesTask:dispose()
+  if self._disposed then
+    return
+  end
+  self._disposed = true
+  self:teardown()
+end
+
 -- Selector-4 RotateBattler (BattleAnimFunc_RotateBattler): the battler
 -- turns from the start to the target angle and eases back over the same
 -- duration about a pivot, then drops its rotation and pivot. The outbound
@@ -1412,7 +1708,8 @@ BattleRotateBattlerTask.__index = BattleRotateBattlerTask
 ---@param duration number positive integral tick count
 ---@return integer per-tick step
 local function valueMotionStep(from, to, duration)
-  return math.floor(math.floor((to - from) * 4096 / duration + 0.5) / 4096)
+  local Fx = require("libs.hgss.src.presentation.PresentationFxMath")
+  return Fx.arithmeticShift(Fx.fxDiv((to - from) * 4096, duration * 4096), 12)
 end
 
 ---@param args table<string, unknown> instruction-derived construction arguments
@@ -1582,16 +1879,12 @@ end
 --   handleShowPokemonPicture) spawns it with only battler selector, mode,
 --   and activation. The native show applies synchronously while
 --   program-level waits own the timing.
--- * "pokemon-picture-reset-position-transition": the producer lowers the
---   reset with no timing boundary
---   (romdump/src/config/BattleAnimationSources.lua,
---   resolveBattleAnimationCallback selector 62, ResetBattlerPosition in
---   battle_anim_funcs.c), which snaps the role picture home at once.
+-- (The reset-position kind owns a dedicated body below instead: its
+-- native callback writes the home attributes itself.)
 -- Timing-less spawns of every other kind fail closed at construction
 -- instead of retiring silently with zero writes.
 local SYNCHRONOUS_MARKER_KINDS = {
   ["pokemon-picture-animation"] = true,
-  ["pokemon-picture-reset-position-transition"] = true,
   -- Opcode-34 visual spawns carry selectors, never timing operands: the
   -- native visual update retires synchronously behind its preset, so the
   -- typed task owns no interpolation lifetime and retires on its first
@@ -1639,7 +1932,12 @@ end
 ---@field _scrollSaved table<string, number> viewport snapshot behind owned-only restoration
 ---@field _lastScroll table<string, number>? last applied viewport behind owned-only restoration
 ---@field _shake BattleShakeState? picture shake behind per-tick writes
+---@field _pictureFlag boolean selector-36 picture target flag (0x100)
+---@field _spriteFlag boolean selector-36 battler sprite target flag (0x200)
+---@field _backgroundFlag boolean? selector-36 BG scroll target flag (0x400), absent on legacy spawns
+---@field _ownerKey string? occurrence owner behind battler sprite offsets
 ---@field _picturePatched boolean picture patch is staged
+---@field _spritePatched boolean battler sprite offsets are staged
 ---@field _ticks integer source ticks advanced
 ---@field _duration integer? source ticks behind completion, absent for synchronous markers
 ---@field _state string pending, running, complete, or cancelled
@@ -1794,13 +2092,11 @@ local function shakePlan(parameters, scene, context, kind)
   if type(sets) ~= "table" then
     error(failure, 0)
   end
-  if #sets < 1 then
-    -- No named pictures: the native task still runs its states with no
-    -- writes, so the spawn degrades to its sweep/marker timing instead
-    -- of failing a valid program.
-    return nil, 0
-  end
-  local activations = backgroundActivations(sets, context, kind)
+  -- No named pictures: the native task still runs its shake states,
+  -- and the BG flag writes the displacement into the scroll register
+  -- even with nothing collected, so the machine still builds (with
+  -- no activations behind the picture/sprite writes).
+  local activations = #sets >= 1 and backgroundActivations(sets, context, kind) or {}
   local baseX, baseY = {}, {}
   for index, activation in ipairs(activations) do
     local currentX, currentY = currentPictureOffset(scene, activation)
@@ -1859,13 +2155,46 @@ local function newBlendTransition(args, context, services)
     parameters = {}
   end
   local duration = blendDuration(args)
-  -- Selector-36 ShakeTargets shakes the named pictures with the native
-  -- phase machine; the task boundary stretches to the shake writes.
+  -- Selector-36 ShakeTargets runs one shake machine behind three
+  -- independent flag targets (battle_anim_funcs.c): pictures (0x100),
+  -- battler sprites (0x200, else-if behind pictures), and the BG3
+  -- scroll register (0x400). Any set flag builds the shake plan; the
+  -- task boundary stretches to the shake writes.
+  local pictureFlag = parameters.pictureAttributeOffset == true
+  local spriteFlag = parameters.managedSpriteOffset == true
+  local backgroundFlag = parameters.backgroundPositionEnabled
   local shake, shakeTicks = nil, 0
-  if parameters.pictureAttributeOffset == true then
+  if pictureFlag or spriteFlag or backgroundFlag == true then
     shake, shakeTicks = shakePlan(parameters, scene, context, BattleEffectTasks.BLEND_TRANSITION_KIND)
     if shake ~= nil and (duration == nil or shakeTicks > duration) then
       duration = shakeTicks
+    end
+  end
+  local ownerKey = nil
+  if spriteFlag and shake ~= nil then
+    if type(scene.applyBattlerSpriteOffset) ~= "function" then
+      error(
+        "BATTLE_EFFECT_TASK_MALFORMED: kind "
+          .. BattleEffectTasks.BLEND_TRANSITION_KIND
+          .. " shakes sprites through the battler sprite seam",
+        0
+      )
+    end
+    ownerKey = context.occurrenceKey
+    if type(ownerKey) ~= "string" or ownerKey == "" then
+      local launchId, packetId = context.launchId, context.packetId
+      local occurrencePart = context.occurrenceId or context.programKey
+      if type(launchId) == "string" and type(packetId) == "number" and occurrencePart ~= nil then
+        ownerKey = launchId .. ":" .. tostring(packetId) .. ":" .. tostring(occurrencePart)
+      end
+    end
+    if type(ownerKey) ~= "string" or ownerKey == "" then
+      error(
+        "BATTLE_EFFECT_TASK_MALFORMED: kind "
+          .. BattleEffectTasks.BLEND_TRANSITION_KIND
+          .. " shakes sprites behind one occurrence owner",
+        0
+      )
     end
   end
   if duration == nil and SYNCHRONOUS_MARKER_KINDS[BattleEffectTasks.BLEND_TRANSITION_KIND] ~= true then
@@ -1884,8 +2213,11 @@ local function newBlendTransition(args, context, services)
   -- pictures and parks the viewport, while a background-enabled run
   -- carries both. An absent flag keeps the legacy sweep so older
   -- synthetic programs without lowered flags still scroll.
+  -- With the BG flag set the scroll register follows the shake
+  -- displacement itself (BG_POS_OP_SET_X), never a linear sweep; the
+  -- legacy sweep survives only for spawns carrying no lowered flag.
   local sweep = nil
-  if duration ~= nil and parameters.backgroundPositionEnabled ~= false then
+  if duration ~= nil and backgroundFlag == nil then
     sweep = scrollSweepFor(parameters, duration)
   end
   local saved = scene.scroll(scene)
@@ -1895,7 +2227,12 @@ local function newBlendTransition(args, context, services)
     _scrollSaved = { x = saved.x, y = saved.y },
     _lastScroll = nil,
     _shake = shake,
+    _pictureFlag = pictureFlag,
+    _spriteFlag = spriteFlag,
+    _backgroundFlag = backgroundFlag,
+    _ownerKey = ownerKey,
     _picturePatched = false,
+    _spritePatched = false,
     _ticks = 0,
     _duration = duration,
     _state = "pending",
@@ -1957,6 +2294,12 @@ end
 -- task stages no leases and publishes no drawable picture.
 ---@param self BattleBlendTransition
 local function teardownBlend(self)
+  if self._spritePatched then
+    self._spritePatched = false
+    for index, _ in ipairs(self._shake.activations) do
+      self._scene.applyBattlerSpriteOffset(self._scene, self._ownerKey, index - 1, 0, 0)
+    end
+  end
   if self._picturePatched then
     self._picturePatched = false
     if self._shake ~= nil then
@@ -2005,7 +2348,21 @@ function BattleBlendTransition:stepSourceTick(tick)
   end
   if self._shake ~= nil and self._shake.count > 0 then
     stepShake(self._shake)
-    local ok, err = pcall(writeShakeFrame, self)
+    local ok, err = pcall(function()
+      if self._pictureFlag then
+        writeShakeFrame(self)
+      elseif self._spriteFlag then
+        for index, _ in ipairs(self._shake.activations) do
+          self._scene.applyBattlerSpriteOffset(self._scene, self._ownerKey, index - 1, self._shake.x, self._shake.y)
+        end
+        self._spritePatched = true
+      end
+      if self._backgroundFlag == true then
+        local x = self._scrollSaved.x + self._shake.x
+        self._scene.applyScrollPatch(self._scene, x, self._scrollSaved.y)
+        self._lastScroll = { x = x, y = self._scrollSaved.y }
+      end
+    end)
     if not ok then
       teardownBlend(self)
       error(err, 0)
@@ -2612,8 +2969,6 @@ local SOUND_TASK_KINDS = {
 ---@field _amplitude integer? seeded motion pixels behind randomized writes
 ---@field _centerX integer staged picture center behind randomized writes
 ---@field _centerY integer staged picture center behind randomized writes
----@field _dashReach integer? dash pixels behind the out-leg reach
----@field _dashSign integer? dash direction behind sided motion
 ---@field _phaseFirst integer? first phase ticks behind two-phase writes
 ---@field _phaseReturn integer? return phase ticks behind two-phase writes
 ---@field _repeatCount integer? compiled repeats behind palette pulses
@@ -2652,9 +3007,6 @@ local OWN_SIDE_SIGNS = {
 ---@param kind string task kind under classification
 ---@return string family behind per-tick writes
 local function familyFor(kind)
-  if kind == "pokemon-picture-attacker-dash-afterimages" then
-    return "dash"
-  end
   if kind == "pokemon-picture-cyclic-two-phase-position-transition" then
     return "cyclic"
   end
@@ -2696,32 +3048,6 @@ local function affineScale(value)
   return value
 end
 
--- Resolves the dash reach and direction from the occurrence slot
--- geometry: the attacker dashes halfway toward its first target along
--- the battlefield axis. Both slots are required; an unaddressed dash
--- cannot aim and fails closed with its kind identity.
----@param context table<string, unknown> occurrence-bound playback context
----@param kind string task kind under construction
----@return integer reach in native pixels, always positive
----@return integer direction +1 toward increasing X, -1 otherwise
-local function dashVector(context, kind)
-  local topology = type(context) == "table" and context.topology or nil
-  local attacker = type(topology) == "table" and topology.attacker or nil
-  local targets = type(topology) == "table" and topology.targets or nil
-  local from = type(attacker) == "table" and EMITTER_CENTERS[attacker.slot] or nil
-  local first = type(targets) == "table" and targets[1] or nil
-  local onto = type(first) == "table" and EMITTER_CENTERS[first.slot] or nil
-  if from == nil or onto == nil then
-    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " dashes between known occurrence slots", 0)
-  end
-  local span = onto.x - from.x
-  if span == 0 then
-    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " dashes between distinct occurrence slots", 0)
-  end
-  local direction = span > 0 and 1 or -1
-  return math.max(1, math.floor(math.abs(span) / 2)), direction
-end
-
 -- Resolves a directed offscreen offset from the occurrence side type:
 -- the run slides its activation away from the battlefield center over
 -- the compiled distance. Anything unaddressed stays loud instead of
@@ -2758,6 +3084,13 @@ local function directedOffscreenParameters(parameters, activation, context, kind
       local sideType = candidate.sideType
       if type(sideType) == "number" and OWN_SIDE_SIGNS[sideType] ~= nil then
         sign = OWN_SIDE_SIGNS[sideType]
+        -- Native targets are absolute edges (-80/336) from each type
+        -- column (gBattleAnimBattlerTypePositions), so the run length
+        -- varies by slot: solo 144, slot-1 120, slot-2 160.
+        local exactBySideType = { [0] = 144, [1] = 144, [2] = 120, [3] = 120, [4] = 160, [5] = 160 }
+        if exactBySideType[sideType] ~= nil then
+          distance = exactBySideType[sideType]
+        end
       end
       break
     end
@@ -3646,6 +3979,77 @@ function BattleBlinkBattlerTask:dispose()
   self:_settle()
 end
 
+-- BattleAnimFunc_ResetBattlerPosition (battle_anim_funcs.c, selector
+-- 62): the callback itself writes POKEPIC_X/Y home on the role picture,
+-- synchronously and permanently. The newest home patch carries that
+-- write: it lands after any persisting lunge patch and stays after
+-- completion, so the picture keeps its authored row.
+---@class BattleResetPositionTask
+---@field _scene table<string, unknown> scene behind the role picture
+---@field _kind string task kind behind the run
+---@field _activation table<string, unknown> role picture snapped home
+---@field _state string pending, running, complete, or cancelled
+---@field _disposed boolean release has run
+local BattleResetPositionTask = {}
+BattleResetPositionTask.__index = BattleResetPositionTask
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> scene collaborator
+---@return BattleResetPositionTask runnable reset task
+local function newResetPositionTask(kind, args, context, services)
+  checkVisualArgs(args, kind)
+  local scene = checkScene(services, kind)
+  if type(scene.applyTaskPicturePatch) ~= "function" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resets through the scene picture seam", 0)
+  end
+  local activation = plannedActivation(args, context)
+  if activation == nil then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resets a presented battler picture", 0)
+  end
+  return setmetatable({
+    _scene = scene,
+    _kind = kind,
+    _activation = activation,
+    _state = "pending",
+    _disposed = false,
+  }, BattleResetPositionTask)
+end
+
+---@param self BattleResetPositionTask
+---@param tick table<string, unknown>? source tick under advancement
+function BattleResetPositionTask:stepSourceTick(tick)
+  local _ = tick
+  if self._disposed or self._state == "complete" or self._state == "cancelled" then
+    return
+  end
+  self._state = "running"
+  self._scene.applyTaskPicturePatch(self._scene, self, self._activation, { pictureXOffset = 0, pictureYOffset = 0 })
+  self._state = "complete"
+end
+
+---@param self BattleResetPositionTask
+---@return string
+function BattleResetPositionTask:status()
+  assert(VALID_TASK_STATES[self._state] == true, "reset tasks report a known run state")
+  return self._state
+end
+
+---@param self BattleResetPositionTask
+---@param reason string cancellation cause under diagnosis
+function BattleResetPositionTask:cancel(reason)
+  local _ = reason
+  if self._state ~= "complete" then
+    self._state = "cancelled"
+  end
+end
+
+---@param self BattleResetPositionTask
+function BattleResetPositionTask:dispose()
+  self._disposed = true
+end
+
 -- Owns one battle-background palette fade: the compiled start/end
 -- coefficients interpolate linearly over the compiled boundary and land
 -- in the task-owned compositor fade the scene carries for the
@@ -4215,7 +4619,25 @@ local function newBackgroundResourceLoadTask(kind, args, context, services)
   local defenderIsPlayer = backgroundSideIsPlayer(defender.sideType, kind, "defender")
   local screenKey = shouldFlipBackground(screenFlipArg, attackerIsPlayer, defenderIsPlayer) and "screenAlternate"
     or "screenDefault"
-  local resourceKeys = backgroundResourceKeys(args, kind)
+  -- SwitchBackgroundBySide stages one slot closure per selectable
+  -- background (battle_anim_system.c): contest wins first, then the
+  -- background opposite the defender's side when the defender is
+  -- player-side, else the defender-side background's opposite.
+  local resourceKeys
+  if args.backgroundResourceSets ~= nil then
+    if type(args.backgroundResourceSets) ~= "table" then
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " installs its staged background sides", 0)
+    end
+    local contestMode = type(context) == "table" and context.contestMode or nil
+    local setName = contestMode == 1 and "contest" or (defenderIsPlayer and "enemy" or "player")
+    local selected = args.backgroundResourceSets[setName]
+    if type(selected) ~= "table" then
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " installs its staged " .. setName .. " background", 0)
+    end
+    resourceKeys = selected
+  else
+    resourceKeys = backgroundResourceKeys(args, kind)
+  end
   local staged = {}
   for _, slot in ipairs(BACKGROUND_EFFECT_SLOTS) do
     stageLease(kind, resourceKeys[slot], services, staged)
@@ -4559,16 +4981,6 @@ local function newNativeVisualTask(kind, args, context, services)
       centerY = clampPictureOffset(copied.centerY)
     end
   end
-  local dashReach, dashSign = nil, nil
-  if family == "dash" then
-    if duration == nil then
-      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " dashes over a compiled duration", 0)
-    end
-    if activation == nil then
-      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " dashes its resolved activation", 0)
-    end
-    dashReach, dashSign = dashVector(context or {}, kind)
-  end
   local phaseFirst, phaseReturn = nil, nil
   if isPositiveInt(copied.firstDurationTicks) then
     phaseFirst = copied.firstDurationTicks
@@ -4615,8 +5027,6 @@ local function newNativeVisualTask(kind, args, context, services)
     _amplitude = amplitude,
     _centerX = centerX,
     _centerY = centerY,
-    _dashReach = dashReach,
-    _dashSign = dashSign,
     _phaseFirst = phaseFirst,
     _phaseReturn = phaseReturn,
     _repeatCount = repeatCount,
@@ -4628,30 +5038,6 @@ local function newNativeVisualTask(kind, args, context, services)
     _cancelReason = nil,
     _disposed = false,
   }, BattleNativeVisualTask)
-end
-
--- Writes the dash coordinate stages: a phased out leg, a back leg, and
--- a settle tail over the compiled duration, from the slot-derived reach.
--- Phase boundaries come only from the compiled duration.
----@param self BattleNativeVisualTask visual task under advancement
-local function writeDashTick(self)
-  local duration = self._duration --[[@as integer]]
-  local out = math.max(1, math.floor(duration * 8 / 20))
-  local back = math.max(1, math.floor(duration * 9 / 20))
-  local reach = self._dashReach --[[@as integer]]
-  local sign = self._dashSign --[[@as integer]]
-  local offset = 0
-  if self._ticks <= out then
-    offset = reach * (self._ticks / out)
-  elseif self._ticks <= out + back then
-    offset = reach * (1 - (self._ticks - out) / back)
-  else
-    offset = 0
-  end
-  self._scene.applyTaskPicturePatch(self._scene, self, self._activation, {
-    pictureXOffset2 = wrapPictureByte(sign * offset),
-  })
-  self._patchActive = true
 end
 
 -- Writes seeded motion: two occurrence-local draws per tick become the
@@ -4686,10 +5072,6 @@ local function writeVisualTick(self, progress)
     scene.applyScrollPatch(scene, x, y)
     self._scrollApplied = true
     self._lastScroll = { x = x, y = y }
-  end
-  if self._family == "dash" then
-    writeDashTick(self)
-    return
   end
   if self._family == "randomized" and self._amplitude ~= nil and self._activation ~= nil and self._canPatch then
     writeRandomizedTick(self)
@@ -4924,9 +5306,10 @@ end
 ---@param kind string task kind under diagnosis
 ---@param key string sprite cell resource key behind provenance
 local function checkSpriteObject(obj, kind, key)
-  if obj.affine == true then
-    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " draws no affine sprite object from " .. key, 0)
-  end
+  -- Affine objects are the ordinary case for rotated/scaled sprites:
+  -- the sprite-level transform already applies per band, so they draw
+  -- like every other object instead of failing the spawn closed.
+  local _ = obj.affine
   for _, field in ipairs({ "x", "y", "tile", "width", "height", "priority" }) do
     if type(obj[field]) ~= "number" or obj[field] % 1 ~= 0 then
       error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures integer sprite geometry from " .. key, 0)
@@ -5183,8 +5566,10 @@ local ZIGZAG_SLASH_LEGS = {
 }
 local ZIGZAG_SLASH_PAUSE_TICKS = 5
 local ZIGZAG_SLASH_LEG_TICKS = 8
-local ZIGZAG_SLASH_FADE_TICKS = 16
-local ZIGZAG_SLASH_RESTORE_TICKS = 11
+local ZIGZAG_SLASH_BLEND_TICKS = 16
+-- Pokepic palette fades at framesPer 0 step one coefficient per frame:
+-- 0->10 and 10->0 each own eleven frames including the transition tick.
+local ZIGZAG_SLASH_FLASH_TICKS = 11
 local ZIGZAG_SLASH_FLASH_TARGET = 10
 local ZIGZAG_SLASH_FLASH_COLOR = 32767
 
@@ -5390,22 +5775,32 @@ function BattleZigzagSlashTask:stepSourceTick(tick)
     end
     self._phaseTick = 0
   elseif self._phase == "fade" then
+    -- FADE_OUT ends when the pokepic flash finishes (eleven frames),
+    -- not when the sixteen-tick sprite blend does: the blend walk
+    -- keeps running underneath the restore.
     self._phaseTick = self._phaseTick + 1
-    local remaining = ZIGZAG_SLASH_FADE_TICKS - self._phaseTick
-    if remaining <= 0 then
-      teardownZigzagSprite(self)
+    local remaining = ZIGZAG_SLASH_BLEND_TICKS - self._phaseTick
+    stepZigzagPublish(self, remaining / ZIGZAG_SLASH_BLEND_TICKS)
+    if self._phaseTick >= ZIGZAG_SLASH_FLASH_TICKS then
       stageZigzagFlash(self, ZIGZAG_SLASH_FLASH_TARGET, 0)
       self._phase = "restore"
       self._phaseTick = 0
-    else
-      stepZigzagPublish(self, remaining / ZIGZAG_SLASH_FADE_TICKS)
     end
   elseif self._phase == "restore" then
     self._phaseTick = self._phaseTick + 1
-    if self._phaseTick >= ZIGZAG_SLASH_RESTORE_TICKS then
-      self._state = "complete"
-      retireZigzagSlash(self)
+    local rampTick = ZIGZAG_SLASH_FLASH_TICKS + self._phaseTick
+    if rampTick < ZIGZAG_SLASH_BLEND_TICKS then
+      stepZigzagPublish(self, (ZIGZAG_SLASH_BLEND_TICKS - rampTick) / ZIGZAG_SLASH_BLEND_TICKS)
+    elseif rampTick == ZIGZAG_SLASH_BLEND_TICKS then
+      teardownZigzagSprite(self)
     end
+    if self._phaseTick >= ZIGZAG_SLASH_FLASH_TICKS then
+      self._phase = "end"
+      self._phaseTick = 0
+    end
+  elseif self._phase == "end" then
+    self._state = "complete"
+    retireZigzagSlash(self)
   else
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. self._kind .. " advances a known zigzag phase", 0)
   end
@@ -5730,7 +6125,7 @@ local function motionActivation(args, context, kind)
   local topology = type(context) == "table" and context.topology or nil
   local attacker = type(topology) == "table" and topology.attacker or nil
   if type(attacker) == "table" and type(attacker.combatant) == "number" then
-    return { combatant = attacker.combatant, activation = attacker.activation }
+    return { combatant = attacker.combatant, activation = attacker.activation, pictureHeight = attacker.pictureHeight }
   end
   error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its occurrence attacker", 0)
 end
@@ -6182,25 +6577,26 @@ function BattleMosaicTask:stepSourceTick(tick)
   self._state = "running"
   self._ticks = self._ticks + 1
   if self._sizeH ~= self._target and self._sizeV ~= self._target then
-    local nextH = self._sizeH + self._step
-    local nextV = self._sizeV + self._step
+    -- BattleAnimTask_SpriteMosaic steps both sizes together and snaps
+    -- both to the target on the tick the horizontal size would cross
+    -- it; the vertical size clamps into the register field meanwhile.
     if self._step < 0 then
-      if nextH <= self._target then
-        nextH = self._target
-      end
-      if nextV <= self._target then
-        nextV = self._target
+      if self._sizeH + self._step > 0 then
+        self._sizeH = self._sizeH + self._step
+        self._sizeV = math.max(0, self._sizeV + self._step)
+      else
+        self._sizeH = self._target
+        self._sizeV = self._target
       end
     else
-      if nextH >= self._target then
-        nextH = self._target
-      end
-      if nextV >= self._target then
-        nextV = self._target
+      if self._sizeH + self._step < 15 then
+        self._sizeH = self._sizeH + self._step
+        self._sizeV = math.min(15, self._sizeV + self._step)
+      else
+        self._sizeH = self._target
+        self._sizeV = self._target
       end
     end
-    self._sizeH = nextH
-    self._sizeV = nextV
   end
   -- BattleAnimFunc_SpriteMosaic flags battler sprite N and writes only
   -- the OBJ half of REG_MOSAIC (battle_anim_funcs.c): backgrounds keep
@@ -6258,7 +6654,7 @@ local BattleScanlineWaveTask = {}
 BattleScanlineWaveTask.__index = BattleScanlineWaveTask
 
 local SCANLINE_ROWS = 192
-local SCANLINE_WAVE_ROWS = 160
+local SCANLINE_WAVE_ROWS = 161
 local SCANLINE_WAVE_STEP = 341
 local SCANLINE_WAVE_AMPLITUDE = 32
 
@@ -6292,11 +6688,14 @@ local function publishScanlineRows(self)
   local rows = {}
   for row = 0, SCANLINE_ROWS - 1 do
     if row < SCANLINE_WAVE_ROWS then
-      local angle = (row * SCANLINE_WAVE_STEP + self._ticks * 1024) % 65536
+      -- The wave task indexes its table from phase/100, advancing two
+      -- rows per frame at speed 200; the row shader samples at
+      -- x - offset, so rows carry the negated native wave values.
+      local angle = ((row + 2 * (self._ticks - 1)) % SCANLINE_ROWS) * SCANLINE_WAVE_STEP
       local sine = Fx.sinIdx(angle)
       local offset = sine >= 0 and math.floor(sine * SCANLINE_WAVE_AMPLITUDE / 4096 + 0.5)
         or math.ceil(sine * SCANLINE_WAVE_AMPLITUDE / 4096 - 0.5)
-      rows[row + 1] = { x = offset, y = 0 }
+      rows[row + 1] = { x = -offset, y = 0 }
     else
       rows[row + 1] = { x = 0, y = 0 }
     end
@@ -6352,10 +6751,338 @@ function BattleScanlineWaveTask:dispose()
   self._disposed = true
 end
 
+-- BattleAnimFunc_SlidingBg / SlidingBg2 (battle_anim_funcs.c,
+-- selectors 44/45): the callback loads BG2 tiles for the selected
+-- background row, blends the plane in over the battle backdrop,
+-- scrolls it by (dx, dy) with speeds decaying on the slowdown
+-- interval, and blends out once the plane leaves the screen
+-- vertically. The transition plane carries the tiles through the
+-- scene stripe seam; without staged tile resources (synthetic
+-- spawns) the blend and scroll state still run on the effect plane.
+---@class BattleSlidingBgTask
+---@field _scene table<string, unknown> scene behind the sliding plane
+---@field _kind string task kind behind the run
+---@field _staged table<integer, BattleEffectLeaseRecord> staged occurrence leases
+---@field _character table<string, unknown>? staged tile payload behind the stripe
+---@field _palette table<string, unknown>? staged palette payload behind the stripe
+---@field _screen table<string, unknown>? selected staged screen payload behind the stripe
+---@field _fixedBlend boolean selector-45 fixed blend levels behind the run
+---@field _targetEva integer selector-44 blend-in target coefficient
+---@field _x integer current plane scroll X
+---@field _y integer current plane scroll Y
+---@field _dx integer current horizontal scroll step
+---@field _dy integer current vertical scroll step
+---@field _slowdownInterval integer ticks between speed decays
+---@field _slowdownTimer integer ticks since the last decay
+---@field _curEva integer current blend first coefficient
+---@field _curEvb integer current blend second coefficient
+---@field _offscreen boolean plane left the screen vertically
+---@field _phase string init, blend-in, wait, blend-out, or destroy behind advancement
+---@field _stripeOwned boolean this run installed the stripe layer
+---@field _blendApplied boolean battle-bg blend is published
+---@field _tornDown boolean teardown has run
+---@field _state string pending, running, complete, or cancelled
+---@field _disposed boolean release has run
+local BattleSlidingBgTask = {}
+BattleSlidingBgTask.__index = BattleSlidingBgTask
+
+---@param self BattleSlidingBgTask run under teardown
+function BattleSlidingBgTask.teardown(self)
+  if self._tornDown then
+    return
+  end
+  self._tornDown = true
+  if self._stripeOwned then
+    self._stripeOwned = false
+    if type(self._scene.hasStripeLayer) == "function" and self._scene:hasStripeLayer(self._scene) then
+      self._scene.removeStripeLayer(self._scene)
+    end
+  end
+  if self._blendApplied then
+    self._blendApplied = false
+    self._scene.restoreAnimationCompositor(self._scene, self, "main")
+  end
+  releaseStaged(self._staged)
+end
+
+---@param self BattleSlidingBgTask run under advancement
+function BattleSlidingBgTask.publishBlend(self)
+  self._scene.writeAnimationCompositor(self._scene, self, "main", {
+    blend = {
+      mode = "alpha",
+      eva = self._curEva,
+      evb = self._curEvb,
+      evy = 0,
+      firstTarget = { transition = true },
+      secondTarget = { world3d = true, battlefield = true, objects = true, backdrop = true },
+    },
+  })
+  self._blendApplied = true
+end
+
+---@param self BattleSlidingBgTask run under advancement
+function BattleSlidingBgTask.publishScroll(self)
+  if self._stripeOwned then
+    self._scene.setStripeScroll(self._scene, self._x, self._y)
+  elseif type(self._scene.applyEffectScrollPatch) == "function" then
+    self._scene.applyEffectScrollPatch(self._scene, self._x, self._y)
+  end
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> scene collaborator
+---@return BattleSlidingBgTask runnable sliding background task
+local function newSlidingBgTask(kind, args, context, services)
+  checkVisualArgs(args, kind)
+  local scene = checkScene(services, kind)
+  local parameters = args.parameters
+  if type(parameters) ~= "table" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " carries its parameters as a record", 0)
+  end
+  if parameters.backgroundLayer ~= "battle-background-layer-2" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " slides the transition background layer", 0)
+  end
+  local function word(field, min, max)
+    local value = parameters[field]
+    if type(value) ~= "number" or value % 1 ~= 0 or value < min or value > max then
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " carries " .. field .. " as a whole word", 0)
+    end
+    return value --[[@as integer]]
+  end
+  local initialX = word("initialScrollX", -0x8000, 0x7FFF)
+  local initialY = word("initialScrollY", -0x8000, 0x7FFF)
+  local stepX = word("horizontalStep", -0x8000, 0x7FFF)
+  local stepY = word("verticalStep", -0x8000, 0x7FFF)
+  local blendCoefficient = word("blendCoefficient", 0, 0xFFFF)
+  local slowdownInterval = word("slowdownInterval", 0, 0xFFFF)
+  local topology = type(context) == "table" and context.topology or nil
+  local attacker = type(topology) == "table" and topology.attacker or nil
+  if type(attacker) ~= "table" then
+    error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " slides behind its occurrence attacker", 0)
+  end
+  local attackerIsPlayer = backgroundSideIsPlayer(attacker.sideType, kind, "attacker")
+  local x, y, dx, dy = initialX, initialY, stepX, stepY
+  if parameters.pairedPositionTransformEnabled == true and not attackerIsPlayer then
+    x, y, dx, dy = -x, -y, -dx, -dy
+    y = y - 84
+  else
+    y = y + 84
+  end
+  -- Stage the selected screen like the background load: contest rows
+  -- win first, then the flipped screen behind an enemy attacker.
+  local staged = {}
+  local character, palette, screen = nil, nil, nil
+  if args.resourceKeys ~= nil then
+    local resourceKeys = args.resourceKeys
+    local screenSlot = "screenDefault"
+    if type(context) == "table" and context.contestMode == 1 then
+      screenSlot = "screenContextFlag"
+    elseif not attackerIsPlayer then
+      screenSlot = "screenBattlerClassFour"
+    end
+    for _, slot in ipairs({ "character", "palette", screenSlot }) do
+      local key = resourceKeys[slot]
+      if type(key) ~= "string" or key == "" then
+        releaseStaged(staged)
+        error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " installs its staged slot " .. slot, 0)
+      end
+      local ok, failure = pcall(stageLease, kind, key, services, staged)
+      if not ok then
+        releaseStaged(staged)
+        error(failure, 0)
+      end
+    end
+    local ok, _ = pcall(function()
+      character = backgroundPayload(backgroundLease(staged, resourceKeys.character, kind), "character", kind)
+      palette = backgroundPayload(backgroundLease(staged, resourceKeys.palette, kind), "palette", kind)
+      screen = backgroundPayload(backgroundLease(staged, resourceKeys[screenSlot], kind), screenSlot, kind)
+      if character.depth ~= 3 or type(character.tiles) ~= "string" then
+        error("bad character")
+      end
+      if type(palette.colors) ~= "table" or #palette.colors < 1 then
+        error("bad palette")
+      end
+      if type(screen.width) ~= "number" or type(screen.height) ~= "number" or type(screen.entries) ~= "table" then
+        error("bad screen")
+      end
+    end)
+    if not ok then
+      releaseStaged(staged)
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " installs its staged background slots", 0)
+    end
+  end
+  return setmetatable({
+    _scene = scene,
+    _kind = kind,
+    _staged = staged,
+    _character = character,
+    _palette = palette,
+    _screen = screen,
+    _fixedBlend = kind == "battle-background-sprite-slide-transition",
+    _targetEva = blendCoefficient,
+    _x = x,
+    _y = y,
+    _dx = dx,
+    _dy = dy,
+    _slowdownInterval = slowdownInterval,
+    _slowdownTimer = 0,
+    _curEva = 0,
+    _curEvb = 31,
+    _offscreen = false,
+    _phase = "init",
+    _stripeOwned = false,
+    _blendApplied = false,
+    _tornDown = false,
+    _state = "pending",
+    _disposed = false,
+  }, BattleSlidingBgTask)
+end
+
+---@param self BattleSlidingBgTask run under advancement
+---@return boolean settled true when the blend-in walk reaches its levels
+function BattleSlidingBgTask.stepBlendIn(self)
+  local done = 0
+  local targetEva = self._fixedBlend and 16 or self._targetEva
+  if self._curEva < targetEva - 2 then
+    self._curEva = self._curEva + 2
+  else
+    done = done + 1
+  end
+  local evbFloor = self._fixedBlend and 4 or 9
+  if self._curEvb > evbFloor then
+    self._curEvb = self._curEvb - 2
+  else
+    done = done + 1
+  end
+  if done >= 2 then
+    self._curEva = targetEva
+    self._curEvb = self._fixedBlend and 4 or 7
+    return true
+  end
+  return false
+end
+
+---@param self BattleSlidingBgTask run under advancement
+---@return boolean settled true when the blend-out walk reaches its levels
+function BattleSlidingBgTask.stepBlendOut(self)
+  local done = 0
+  if self._curEva > 2 then
+    self._curEva = self._curEva - 2
+  else
+    done = done + 1
+  end
+  local evbCeil = self._fixedBlend and 16 or 29
+  if self._curEvb < evbCeil then
+    self._curEvb = self._curEvb + 2
+  else
+    done = done + 1
+  end
+  if done >= 2 then
+    self._curEva = 0
+    self._curEvb = 31
+    return true
+  end
+  return false
+end
+
+---@param self BattleSlidingBgTask run under advancement
+---@param tick table<string, unknown>? source tick under advancement
+function BattleSlidingBgTask:stepSourceTick(tick)
+  local _ = tick
+  if self._disposed or self._state == "complete" or self._state == "cancelled" then
+    return
+  end
+  self._state = "running"
+  if self._phase == "destroy" then
+    self._state = "complete"
+    self:teardown()
+    return
+  end
+  if self._phase == "init" then
+    if self._screen ~= nil and type(self._scene.installStripeLayer) == "function" then
+      if type(self._scene.hasStripeLayer) ~= "function" or not self._scene:hasStripeLayer(self._scene) then
+        self._scene.installStripeLayer(self._scene, {
+          characters = self._character.tiles,
+          colorMode = "4bpp",
+          map = self._screen,
+          palette = self._palette,
+        })
+        self._stripeOwned = true
+      end
+    end
+    self._phase = "blend-in"
+  end
+  if self._phase == "blend-in" then
+    if self:stepBlendIn() then
+      self._phase = "wait"
+    end
+    self:publishBlend()
+  elseif self._phase == "wait" then
+    if self._offscreen then
+      self._phase = "blend-out"
+    end
+  elseif self._phase == "blend-out" then
+    if self:stepBlendOut() then
+      self._phase = "destroy"
+    end
+    self:publishBlend()
+  end
+  if (self._dy > 0 and self._y >= 512) or (self._dy < 0 and self._y <= -412) then
+    self._offscreen = true
+  end
+  self._x = self._x + self._dx
+  self._y = self._y + self._dy
+  if self._slowdownInterval < self._slowdownTimer then
+    if self._dy < 0 then
+      self._dy = self._dy + 1
+    else
+      self._dy = 0
+    end
+    if self._dx < 0 then
+      self._dx = self._dx + 1
+    else
+      self._dx = 0
+    end
+    self._slowdownTimer = 0
+  else
+    self._slowdownTimer = self._slowdownTimer + 1
+  end
+  self:publishScroll()
+end
+
+---@param self BattleSlidingBgTask
+---@return string
+function BattleSlidingBgTask:status()
+  return self._state
+end
+
+---@param self BattleSlidingBgTask
+---@param reason string cancellation cause under diagnosis
+function BattleSlidingBgTask:cancel(reason)
+  local _ = reason
+  if self._state == "complete" then
+    return
+  end
+  self._state = "cancelled"
+  self:teardown()
+end
+
+---@param self BattleSlidingBgTask
+function BattleSlidingBgTask:dispose()
+  if self._disposed then
+    return
+  end
+  self._disposed = true
+  self:teardown()
+end
 -- Dedicated background bodies by emitted kind. Every other admitted
 -- kind keeps its established picture/sprite body in the dispatch below;
 -- the generic native visual task never sees these spellings again.
 local BACKGROUND_TASK_CONSTRUCTORS = {
+  ["battle-background-alpha-scroll-transition"] = newSlidingBgTask,
+  ["battle-background-sprite-slide-transition"] = newSlidingBgTask,
   ["battle-background-four-picture-move-power-transition"] = newMovePowerProfileTask,
   ["battle-background-alternating-scroll-transition"] = newAlternatingScrollTask,
   ["battle-background-scanline-sine-wave-transition"] = newScanlineWaveTask,
@@ -6514,6 +7241,10 @@ function BattleEffectTasks.create(kind, args, context, services)
     assert(type(services) == "table", "battler blinks require their services record")
     return newBlinkBattlerTask(kind, args or {}, context or {}, services)
   end
+  if kind == "pokemon-picture-reset-position-transition" then
+    assert(type(services) == "table", "position resets require their services record")
+    return newResetPositionTask(kind, args or {}, context or {}, services)
+  end
   if kind == "pokemon-picture-blend-sprite-palette" then
     assert(type(services) == "table", "sprite palette blends require their services record")
     return newSpritePaletteBlendTask(kind, args or {}, services)
@@ -6564,6 +7295,9 @@ function BattleEffectTasks.create(kind, args, context, services)
     end
     if kind == "pokemon-picture-four-sprite-wave-transition" then
       return newAttackerAfterimagesTask(context or {}, services)
+    end
+    if kind == "pokemon-picture-attacker-dash-afterimages" then
+      return newDashAfterimagesTask(kind, args or {}, context or {}, services)
     end
     if kind == "pokemon-picture-z-rotation-transition" then
       return newRotateBattlerTask(args or {}, context or {}, services)

@@ -65,28 +65,22 @@ local function ownedActivation(args, context, kind, role)
       end
     end
     if type(battler) == "table" and type(battler.combatant) == "number" then
-      return { combatant = battler.combatant, activation = battler.activation }
+      return { combatant = battler.combatant, activation = battler.activation, pictureHeight = battler.pictureHeight }
     end
     Support.malformed(kind, "addresses a battler picture the occurrence presents")
   end
   return Support.requiredActivation(args, context, kind)
 end
 
--- BattleAnimSystem_GetBattlerHeight: the battler picture inset behind the
--- native scale alignment. The producer lowers no inset yet, so an absent word
--- reads as the flat-picture inset zero.
+-- BattleAnimSystem_GetBattlerHeight: the battler picture inset behind
+-- the native scale alignment, resolved from the binding's anchored
+-- picture height (Support.pictureInsetFor).
 ---@param parameters table<string, unknown> compiled parameter record
+---@param activation table<string, unknown> resolved picture activation
 ---@param kind string task kind under diagnosis
 ---@return integer battler picture inset in pixels
-local function pictureInset(parameters, kind)
-  local inset = parameters.pictureInset
-  if inset == nil then
-    return 0
-  end
-  if type(inset) ~= "number" or inset % 1 ~= 0 or inset < 0 then
-    Support.malformed(kind, "carries its battler picture inset as a non-negative whole word")
-  end
-  return inset
+local function pictureInset(parameters, activation, kind)
+  return Support.pictureInsetFor(parameters, activation, kind)
 end
 
 -- POKEPIC_ZROT is a 16-bit angle index, so a negative signed tilt wraps into
@@ -283,7 +277,7 @@ local STRETCH_STEPS = {
 local function newStretchSteps(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
-  local inset = pictureInset(parameters, kind)
+  local inset = pictureInset(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -358,7 +352,7 @@ local HOP_ROUNDS = 3
 local function newAttackerHop(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
-  local inset = pictureInset(parameters, kind)
+  local inset = pictureInset(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -376,6 +370,21 @@ local function newAttackerHop(kind, args, context, services)
     if own._phase == "done" then
       return true
     end
+    if own._phase == "round-boundary" then
+      -- The native round reset leaves the state at HOP, so one more
+      -- exhausted HOP frame writes the held pose before START_HOP
+      -- initializes the next round's first leg.
+      local scale = own._scale --[[@as SourceTimedScaleMotion]]
+      local row = own._row --[[@as SourceTimedLinearMotion]]
+      self:publishPicture(own._activation, {
+        affineMode = true,
+        affineWidth = scale.x,
+        affineHeight = scale.y,
+        pictureYOffset = Support.alignY(row.y, own._inset, scale.curY, 0),
+      })
+      own._phase = "start-hop"
+      return false
+    end
     local done = 0
     local scale = own._scale --[[@as SourceTimedScaleMotion]]
     local row = own._row --[[@as SourceTimedLinearMotion]]
@@ -389,7 +398,7 @@ local function newAttackerHop(kind, args, context, services)
       if own._hop > #HOP_SCALES then
         own._round = own._round + 1
         own._hop = 1
-        own._phase = own._round >= HOP_ROUNDS and "done" or "start-hop"
+        own._phase = own._round >= HOP_ROUNDS and "done" or "round-boundary"
       else
         own._phase = "start-hop"
       end
@@ -451,7 +460,7 @@ local STRETCH_SHAKE_ROUNDS = 2
 local function newStretchShake(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "defender")
-  local inset = pictureInset(parameters, kind)
+  local inset = pictureInset(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -678,6 +687,9 @@ local function newStretchFade(kind, args, context, services)
     affineHeight = entry.y,
     pictureYOffset = Support.alignY(0, STRETCH_FADE_INSET, entry.curY, 0),
   })
+  -- The callback writes SetBlendWithBattleBg(-1, -1) (26/5) before its
+  -- task starts, so the entry pose already rides that blend pair.
+  body:writeScalar({ blendCoefficientA = 26, blendCoefficientB = 5 })
   return body
 end
 
@@ -709,7 +721,7 @@ local SHRINK_TICKS = 10
 local function newShrinkSprite(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "defender")
-  local inset = pictureInset(parameters, kind)
+  local inset = pictureInset(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -934,7 +946,7 @@ local function newShakeAndScale(kind, args, context, services)
   local secondTicks = boundedWord(parameters, "secondDurationTicks", 1, 0xFFFFFFFF, kind)
   local delay = boundedWord(parameters, "phaseDelayTicks", 0, 0xFF, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
-  local inset = pictureInset(parameters, kind)
+  local inset = pictureInset(parameters, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -977,7 +989,9 @@ local function newShakeAndScale(kind, args, context, services)
     if phase == "restore" then
       -- SHAKE_SCALE_STATE_RESTORE steps the exhausted second leg, which
       -- reports done at once, so the source writes the authored scale and
-      -- base Y on this tick.
+      -- base Y on this tick. The accumulated shake X stays in POKEPIC_X
+      -- natively, so the restored pose persists past completion.
+      self._persist = true
       publishShakeAndScale(self, own, AFFINE_ONE, AFFINE_ONE, 0)
       own._phase = "destroy"
       return false

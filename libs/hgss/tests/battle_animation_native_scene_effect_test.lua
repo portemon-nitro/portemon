@@ -645,7 +645,7 @@ function T.move_programs_install_and_restore_the_system_blend()
   Assert.deepEqual(blend.firstTarget, {}, "the default blend targets nothing first")
   Assert.deepEqual(
     blend.secondTarget,
-    { world3d = true, window = true, transition = true, battlefield = true },
+    { world3d = true, window = true, transition = true, battlefield = true, backdrop = true },
     "every main plane joins the second target"
   )
   Assert.deepEqual(blend.objTargets, { second = true }, "OBJ joins the second target")

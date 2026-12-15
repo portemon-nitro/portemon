@@ -851,6 +851,14 @@ local function newObjWindowBackgroundAppearance(kind, args, context, services)
     return baseCancel(self, reason)
   end
   own.cancel = cancel
+  local baseDispose = body.dispose
+  local function dispose(self)
+    if self._state ~= "complete" then
+      releaseSilhouette(self)
+    end
+    return baseDispose(self)
+  end
+  own.dispose = dispose
   return body
 end
 

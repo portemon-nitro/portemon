@@ -41,16 +41,19 @@ BattleEncounterTransition.__index = BattleEncounterTransition
 ---@field audioOperations BattleEncounterTransition.AudioOperations typed battle audio operation sink
 ---@field effectFactory fun(route: table<string, unknown>, resources: table<string, unknown>, context: BattleEncounterSelector.Context): BattleEncounterTransition.Effect source family constructor
 
--- Only the overlay-115 leader intros consume launch name text through
--- their name window; task-less routes (Rocket executives, generic, Red and
--- background transitions) never read messageText. The dispatch owner is
--- TransitionFamilyFactory, which routes task-less trainer transitions to
--- Overlay117: preparation must not fail such launches for missing names.
+-- The overlay-115 leader intros and the task-less Rocket executive
+-- routes print launch name text through their name windows; generic
+-- trainer transitions carry no message demand. The dispatch owner is
+-- TransitionFamilyFactory, which routes task-less trainer transitions
+-- to Overlay117.
 ---@param route table<string, unknown> selected semantic transition route
 ---@return boolean true when the selected family prints launch name text
 local function routeConsumesNameMessage(route)
   local task = route.task
-  return type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro")
+  if type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro") then
+    return true
+  end
+  return task == nil and route.role == "trainer-transition" and route.messages ~= nil
 end
 
 -- Expands one staged transition message to printable glyph text: a message

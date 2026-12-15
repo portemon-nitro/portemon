@@ -454,7 +454,6 @@ local function newPulseBrightness(kind, args, context, services)
           timer = 30
           Support.setAnim(sprite, 0, self:bank(), kind)
           sprite.auto = true
-          sprite.speed = 2
           sprite.scaleX, sprite.scaleY = 1, 1
           flashBlend = Support.linear(0, 16, 16, 0, 4)
         end
@@ -474,11 +473,23 @@ local function newPulseBrightness(kind, args, context, services)
         if brightnessTicks <= 8 then
           brightnessTicks = brightnessTicks + 1
           brightness = math.min(16, brightnessTicks * 2)
-          self:writeCompositor({ brightness = { mode = "up", coefficient = brightness } })
+          self:writeCompositor({
+            brightness = {
+              mode = "up",
+              coefficient = brightness,
+              planes = { world3d = true, transition = true, battlefield = true },
+            },
+          })
         elseif brightnessTicks <= 16 then
           brightnessTicks = brightnessTicks + 1
           brightness = math.max(0, 16 - (brightnessTicks - 8) * 2)
-          self:writeCompositor({ brightness = { mode = "down", coefficient = brightness } })
+          self:writeCompositor({
+            brightness = {
+              mode = "up",
+              coefficient = brightness,
+              planes = { world3d = true, transition = true, battlefield = true },
+            },
+          })
         end
       end
       if not Support.isAnimated(sprite, self:bank(), kind) then
@@ -493,7 +504,13 @@ local function newPulseBrightness(kind, args, context, services)
       else
         brightnessTicks = brightnessTicks + 1
         brightness = math.max(0, 16 - (brightnessTicks - 8) * 2)
-        self:writeCompositor({ brightness = { mode = "down", coefficient = brightness } })
+        self:writeCompositor({
+          brightness = {
+            mode = "up",
+            coefficient = brightness,
+            planes = { world3d = true, transition = true, battlefield = true },
+          },
+        })
       end
     elseif state == "fade-out" then
       if outBlend:step() then
@@ -1349,21 +1366,23 @@ local function newZigzagFlash(kind, args, context, services)
         setPictureFade(self, 14, 16)
       end
     elseif state == "flash" then
+      -- BeginPaletteFade(wait=-8) steps ten coefficients per frame:
+      -- the amounts run 0 (delay tick), 10, 16, then the restore
+      -- begins at 16 and walks 6, 0.
       brightTicks = brightTicks + 1
-      if brightTicks <= 5 then
-        local amount = math.min(16, (brightTicks - 1) * 4)
-        self:writeCompositor({ battlefieldFade = { color = { r = 31, g = 31, b = 31 }, amount = amount } })
-      elseif brightTicks == 6 then
+      if brightTicks == 1 then
+        self:writeCompositor({ battlefieldFade = { color = { r = 31, g = 31, b = 31 }, amount = 10 } })
+      elseif brightTicks == 2 then
         self:writeCompositor({ battlefieldFade = { color = { r = 31, g = 31, b = 31 }, amount = 16 } })
         setPictureFade(self, 2, 0)
         state = "restore"
-        timer = 5
+        timer = 2
       end
     elseif state == "restore" then
       timer = timer - 1
-      local amount = math.max(0, timer * 4)
+      local amount = timer == 1 and 6 or 0
       self:writeCompositor({ battlefieldFade = { color = { r = 31, g = 31, b = 31 }, amount = amount } })
-      if timer < 0 then
+      if timer == 0 then
         state = "blink"
         timer = 4
         legIndex = 4

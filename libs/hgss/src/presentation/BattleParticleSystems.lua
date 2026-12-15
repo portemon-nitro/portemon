@@ -37,6 +37,7 @@ local MAX_SYSTEM_INDEX = 15
 local CALLBACK_ROLES = {
   ["particle-emitter-default"] = { placement = false },
   ["particle-emitter-active-battler-relative"] = { placement = "attacker" },
+  ["particle-emitter-active-pair-position"] = { placement = "attacker" },
   ["particle-emitter-target-battler-relative"] = { placement = "target" },
   ["particle-emitter-battler-pair-orientation"] = { placement = "defenderSide" },
 }
@@ -925,6 +926,7 @@ local function applyConfiguredCamera(config, args, battlerA, battlerB, system, k
   local mode = config.cameraMode
   if mode == 0 then
     camera.angleX, camera.angleY, camera.angleZ = 0, 0, 0
+    refreshCameraEye(camera, FxMath)
   elseif mode == 1 then
     setAngles(CAMERA_PRESETS[4])
     camera.perspective = 1
@@ -941,6 +943,7 @@ local function applyConfiguredCamera(config, args, battlerA, battlerB, system, k
     camera.angleX = FxMath.u16(angles.x)
     camera.angleY = FxMath.u16(angles.y)
     camera.angleZ = FxMath.u16(angles.z)
+    refreshCameraEye(camera, FxMath)
   elseif mode == 3 then
     setAngles(CAMERA_PRESETS[3])
     camera.perspective = 1
@@ -2081,12 +2084,13 @@ end
 
 ---@param self BattleParticlePathTask
 local function placeEmitter(self)
+  local Fx = require("libs.hgss.src.presentation.PresentationFxMath")
   local runtime = self._handle.runtime --[[@as table<string, unknown>]]
   local linear = self._linear
   local y = linear.y * EMITTER_PIXEL_RAW
   if self._wave then
     self._angle = self._angle + self._waveStep
-    y = y + math.floor(math.sin(math.rad(self._angle)) * FX_ONE)
+    y = y + Fx.sinIdx(math.floor((self._angle % 360) * 65536 / 360))
   end
   setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, y / FX_ONE, nil)
 end
@@ -2112,12 +2116,13 @@ end
 ---@return BattleParticlePathTask
 local function startLinearPath(handle, registry, startX, startY, endX, endY, parameters, wave)
   local duration = parameters.durationTicks --[[@as integer]]
+  local Fx = require("libs.hgss.src.presentation.PresentationFxMath")
   local linear = {
     x = startX,
     y = startY,
     duration = duration,
-    stepX = cdiv((endX - startX) * FX_ONE, duration),
-    stepY = cdiv((endY - startY) * FX_ONE, duration),
+    stepX = Fx.fxDiv((endX - startX) * FX_ONE, duration * FX_ONE),
+    stepY = Fx.fxDiv((endY - startY) * FX_ONE, duration * FX_ONE),
     curX = startX * FX_ONE,
     curY = startY * FX_ONE,
   }
@@ -2391,8 +2396,8 @@ function BattleParticleSystems.newCurveTask(args, context)
     x = startX,
     y = startY,
     duration = duration,
-    stepX = cdiv((endX - startX) * FX_ONE, duration),
-    stepY = cdiv((endY - startY) * FX_ONE, duration),
+    stepX = Fx.fxDiv((endX - startX) * FX_ONE, duration * FX_ONE),
+    stepY = Fx.fxDiv((endY - startY) * FX_ONE, duration * FX_ONE),
     curX = startX * FX_ONE,
     curY = startY * FX_ONE,
   }
@@ -2402,11 +2407,11 @@ function BattleParticleSystems.newCurveTask(args, context)
   local sin = {
     angleX = 0,
     ampX = 0,
-    angleY = 0,
+    angleY = 0x3FFF,
     ampY = Fx.s32(-(amplitude * FX_ONE)),
     duration = duration,
-    stepX = cdiv(0x3FFF, duration),
-    stepY = cdiv(0xBFFF, duration),
+    stepX = 0,
+    stepY = cdiv(0x8000, duration),
     x = 0,
     y = 0,
   }

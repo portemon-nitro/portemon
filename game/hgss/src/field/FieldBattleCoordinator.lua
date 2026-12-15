@@ -1308,6 +1308,9 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
     else
       context.trainerClass = "SOURCE_UNKNOWN_TRAINER"
     end
+    if type(template.nameReference) == "table" and type(template.nameReference.name) == "string" then
+      context.trainerName = template.nameReference.name
+    end
     context.doubleBattle = context.doubleBattle or template.doubleBattle == true
     -- The rival intro buffers the saved rival name; a staged-launch
     -- override wins, as for the battle itself.

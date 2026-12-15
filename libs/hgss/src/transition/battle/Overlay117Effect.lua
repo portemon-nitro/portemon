@@ -90,8 +90,9 @@ end
 
 ---@param route table<string, unknown> source-normalized route
 ---@param resources table<string, unknown> decoded route resources
+---@param context table<string, unknown>? launch context carrying expanded message text
 ---@return table<string, unknown>
-function Overlay117Effect.new(route, resources)
+function Overlay117Effect.new(route, resources, context)
   assert(type(route) == "table" and type(resources) == "table", "overlay 117 requires its selected route and resources")
   assert(
     route.role == "trainer-transition" and route.task == nil,
@@ -118,6 +119,7 @@ function Overlay117Effect.new(route, resources)
     return setmetatable({
       _route = route,
       _resources = resources,
+      _context = context,
       _shape = "worker",
       _sourcePhase = 0,
       _sprites = sprites,
@@ -152,6 +154,7 @@ function Overlay117Effect.new(route, resources)
   return setmetatable({
     _route = route,
     _resources = resources,
+    _context = context,
     _shape = "intro",
     _sourcePhase = 0,
     _sprites = sprites,
@@ -354,9 +357,14 @@ function Overlay117Effect:frame()
     output.paletteFade = self._fade
   else
     output.family = "rocket-trainer"
-    -- Window geometry is not decoded; only the selected message route is
-    -- reported. The renderer has no window consumer.
-    output.window = { messageRoute = self._route.messages and self._route.messages[1] or nil }
+    -- Window geometry is not decoded; the selected message route and
+    -- its expanded launch text are reported for the window consumer.
+    local messageRoute = self._route.messages and self._route.messages[1] or nil
+    local messageText = self._context and self._context.messageText or nil
+    output.window = {
+      messageRoute = messageRoute,
+      text = messageRoute ~= nil and type(messageText) == "table" and messageText[messageRoute] or nil,
+    }
     output.scroll = self._scroll
     output.blendAlpha = self._blendAlpha
     output.brightness = self._brightness

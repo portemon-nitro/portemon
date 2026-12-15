@@ -221,6 +221,35 @@ function T.sprite_zigzag_flash_walks_legs_and_flashes_the_pictures()
   task:dispose()
 end
 
+function T.sprite_zigzag_flash_steps_the_battlefield_fade_by_ten()
+  -- PaletteData_BeginPaletteFade with wait=-8 steps ten coefficients
+  -- per frame: the battlefield amount runs 0, 10, 16, 6, 0.
+  local task, scene = spawn("sprite-zigzag-flash")
+  local amounts = {}
+  for _ = 1, 200 do
+    step(task)
+    local fade = scene:animationFrame().main.compositor.battlefieldFade
+    amounts[#amounts + 1] = fade ~= nil and fade.amount or -1
+    if task:status() == "complete" then
+      break
+    end
+  end
+  local peak = nil
+  for index, amount in ipairs(amounts) do
+    if amount == 10 then
+      peak = index
+      break
+    end
+  end
+  Assert.notNil(peak, "the battlefield fade steps through ten")
+  Assert.deepEqual(
+    { amounts[peak - 1], amounts[peak], amounts[peak + 1], amounts[peak + 2], amounts[peak + 3] },
+    { 0, 10, 16, 6, 0 },
+    "the step-ten fade peaks and restores in five frames"
+  )
+  task:dispose()
+end
+
 function T.sprite_orbit_attacker_bobbing_moves_the_authored_y_frequency()
   local plain, plainScene = spawn("sprite-orbit-attacker")
   local bobbing, bobbingScene = spawn("sprite-orbit-attacker-bobbing")
@@ -335,7 +364,7 @@ end
 
 function T.sprite_shrink_attacker_into_leaves_the_attacker_vanished()
   local task, scene = spawn("sprite-shrink-attacker-into")
-  step(task, 170)
+  step(task, 230)
   Assert.equal(task:status(), "complete", "the shrink-into-sprite machine retires")
   local picture = scene:pictureState(ATTACKER)
   Assert.notNil(picture, "the terminal vanish keeps the attacker picture overlay")
@@ -393,7 +422,7 @@ function T.sprite_arc_throws_the_sprite_from_offscreen_and_fades_it()
   step(task, 10)
   local travelled = picturesFor(scene, 1)[1]
   Assert.isTrue(travelled.centerX > start.centerX, "the arc travels to the right")
-  Assert.isTrue(travelled.centerY < start.centerY, "the sine arc carries the sprite above the row")
+  Assert.isTrue(travelled.centerY < 100, "the 64-pixel sine arc bulges the sprite far above the straight line")
   step(task, 200)
   Assert.equal(task:status(), "complete", "the arc retires after its animation and fade")
   task:dispose()
@@ -434,7 +463,7 @@ function T.sprite_fan_around_attacker_places_six_copies_on_the_authored_fan()
   step(task)
   local first = picturesFor(scene, 1)[1]
   Assert.notNil(first, "the first fan copy publishes on its start tick")
-  Assert.equal(first.centerX, 64 + 48 + 4, "the first copy sits forty-eight pixels right of the attacker")
+  Assert.equal(first.centerX, 64 + 48 - 4, "the first copy sits forty-eight pixels right of the attacker, flipped")
   Assert.equal(first.centerY, 112 + 4, "the first copy stays on the attacker row")
   step(task)
   local picture = scene:pictureState(ATTACKER)
@@ -566,6 +595,73 @@ function T.sprite_blink_center_fades_the_authored_copies()
   Assert.equal(blend.blendCoefficientA, 15, "fifteen ticks reach the authored fully-visible coefficient")
   step(task, 50)
   Assert.equal(task:status(), "complete", "the centre blink retires after its fade out")
+  task:dispose()
+end
+
+function T.sprite_fade_anim_plays_at_native_speed_one()
+  local task, scene = spawn("sprite-fade-anim")
+  local spent = 0
+  while task:status() ~= "complete" do
+    step(task)
+    spent = spent + 1
+    assert(spent <= 300, "the fade retires on its own tick")
+  end
+  Assert.equal(spent, 110, "eight fade-in ticks, one hundred authored ticks at speed one, and the fade-out take 110")
+  task:dispose()
+end
+
+function T.looping_authored_animation_never_reports_finished()
+  local anims = {
+    { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { { cell = 0, duration = 2 }, { cell = 0, duration = 2 } } },
+  }
+  local task, scene = spawn("sprite-fade-anim", nil, { anims = anims })
+  step(task, 60)
+  Assert.equal(task:status(), "running", "a looping sequence stays animated past its total duration")
+  Assert.isTrue(#views(scene) > 0, "the looping sprite keeps publishing")
+  task:dispose()
+end
+
+function T.affine_cell_objects_spawn_instead_of_failing_closed()
+  local task, scene = spawn("sprite-offset-animate", { offsetX = 0, offsetY = 0 }, {
+    cells = { { objs = { { x = 0, y = 0, tile = 0, width = 8, height = 8, priority = 0, affine = true } } } },
+  })
+  step(task)
+  Assert.isTrue(#picturesFor(scene, 1) > 0, "the affine object publishes through the sprite transform")
+  task:dispose()
+end
+
+function T.sprite_spread_copies_outlives_its_authored_animation()
+  local anims = { { frames = { { cell = 0, duration = 2 } } } }
+  local task, scene = spawn("sprite-spread-copies", nil, { anims = anims })
+  step(task, 10)
+  Assert.equal(task:status(), "running", "the native spread task never self-retires")
+  Assert.isTrue(#picturesFor(scene, 1) > 0, "the copies keep drifting after the animation ends")
+  task:cancel("withdrawn")
+  Assert.isNil(picturesFor(scene, 1)[1], "cancellation releases the copies")
+  task:dispose()
+end
+
+function T.sprite_quad_mirrors_flipped_copies_about_their_centers()
+  local task, scene = spawn("sprite-quad", nil, {
+    cells = { { objs = { { x = 16, y = 0, tile = 0, width = 8, height = 8, priority = 0 } } } },
+  })
+  step(task)
+  local flipped = picturesFor(scene, 1)[1]
+  Assert.notNil(flipped, "the flipped quad copy publishes")
+  Assert.equal(flipped.centerX, 192 - 32 - 20, "the sprite flip mirrors the object offset about the sprite center")
+  local plain = picturesFor(scene, 3)[1]
+  Assert.equal(plain.centerX, 192 + 32 + 20, "the unflipped copy keeps the authored offset")
+  task:dispose()
+end
+
+function T.object_palette_bank_offsets_the_staged_palette()
+  local task, scene = spawn("sprite-offset-animate", { offsetX = 0, offsetY = 0 }, {
+    cells = { { objs = { { x = 0, y = 0, tile = 0, width = 8, height = 8, priority = 0, palette = 2 } } } },
+  })
+  step(task)
+  local part = picturesFor(scene, 1)[1]
+  Assert.notNil(part, "the banked object publishes")
+  Assert.equal(part.paletteOffset, 32, "palette bank two offsets sixteen colors per bank")
   task:dispose()
 end
 

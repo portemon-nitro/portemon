@@ -59,7 +59,7 @@ local ORBIT_STEP_X = {
 -- BattleAnimSpriteFunc_SpreadSpriteCopies (battle_anim_funcs.c): three
 -- copies tick their authored animation and drift apart one pixel at a time.
 -- The native task has no internal END transition; the script deletes the
--- sprite later, so the authored animation is the bounded lifetime here.
+-- sprite later, so the task retires only on cancel/dispose.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -73,11 +73,9 @@ local function newSpreadCopies(kind, args, context, services)
     sprite.elapsed = 0
     sprites[index] = sprite
   end
-  local total = nil
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
-    total = total or Support.total(self:bank(), 1, kind)
     local bank = self:bank()
     Support.tickFrame(sprites[1], bank, kind)
     Support.tickFrame(sprites[2], bank, kind)
@@ -86,7 +84,7 @@ local function newSpreadCopies(kind, args, context, services)
     sprites[2].x = sprites[2].x - 1
     sprites[3].x = sprites[3].x + 1
     sprites[3].y = sprites[3].y + 1
-    return self:ticks() >= total
+    return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   body:setSprites(sprites)
@@ -234,24 +232,26 @@ Funcs["sprite-above-defender"] = newAboveDefender
 local function newSpriteArc(kind, args, context, services)
   local sprite = Support.sprite(-30, 160)
   local state = "init"
-  local path = Support.linear(0, 0, 0, 0, 1)
+  local path = Support.linearSin(0, 0, 0, 0, 1, 0)
   local eva, evb = 16, 0
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local bank = self:bank()
+    -- The native task ticks the sprite frame on every state, init and
+    -- arc included, before drawing it.
+    Support.tickFrame(sprite, bank, kind)
     if state == "init" then
-      path = Support.linear(-30, 112, 160, 112, 21)
+      path = Support.linearSin(-30, 112, 160, 112, 21, 64 * Support.FX)
       state = "arc"
     elseif state == "arc" then
-      if path:step() then
+      if Support.stepLinearSin(path) then
         sprite.x = path.x
         sprite.y = path.y
       else
         state = "wait"
       end
     elseif state == "wait" then
-      Support.tickFrame(sprite, bank, kind)
       if not Support.isAnimated(sprite, bank, kind) then
         sprite.xlu = true
         eva, evb = 16, 0
@@ -265,7 +265,6 @@ local function newSpriteArc(kind, args, context, services)
       if eva == 0 then
         state = "end"
       end
-      Support.tickFrame(sprite, bank, kind)
     else
       return true
     end

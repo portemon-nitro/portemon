@@ -131,8 +131,8 @@ local function vertices(item)
     u0, v0 = region.x / imageWidth, region.y / imageHeight
     u1, v1 = (region.x + region.width) / imageWidth, (region.y + region.height) / imageHeight
     if item.shadowAffine then
-      width = width * (item.affineWidth or 0x100) / 0x100
-      height = height * (item.affineHeight or 0x100) / 0x100
+      width = math.floor(width * (item.affineWidth or 0x100) / 0x100)
+      height = math.floor(height * (item.affineHeight or 0x100) / 0x100)
     end
   elseif hasStripCrop then
     xOffset2, yOffset2 = item.xOffset2 or 0, item.yOffset2 or 0
@@ -1772,7 +1772,7 @@ local function resolveCompositeParams(animation, worldRole)
   local priority = animation.priority or {}
   local first = animation.firstTarget or {}
   local second = animation.secondTarget or {}
-  local defaults = { world3d = 1, menu = 1, window = 0, transition = 2, battlefield = 3 }
+  local defaults = { world3d = 1, menu = 1, window = 0, transition = 1, battlefield = 3 }
   local function roleVisible(role)
     if visible[role] == nil then
       return 1
@@ -1832,6 +1832,18 @@ local function resolveCompositeParams(animation, worldRole)
     captureColor = { (capture.colorR or 0) / 31, (capture.colorG or 0) / 31, (capture.colorB or 0) / 31 }
     captureAmount = capture.amount or 0
   end
+  local brightnessMask = { 1, 1, 1, 1 }
+  local brightnessMaskObj = { 1, 1 }
+  if type(brightness.planes) == "table" then
+    local planes = brightness.planes
+    brightnessMask = {
+      planes[worldRole] == true and 1 or 0,
+      planes.window == true and 1 or 0,
+      planes.transition == true and 1 or 0,
+      planes.battlefield == true and 1 or 0,
+    }
+    brightnessMaskObj = { planes.objects == true and 1 or 0, planes.backdrop == true and 1 or 0 }
+  end
   local direction = 0
   if brightnessMode == "up" then
     direction = 1
@@ -1883,6 +1895,9 @@ local function resolveCompositeParams(animation, worldRole)
     captureColor = captureColor,
     captureAmount = captureAmount,
     brightness = { coefficient, direction },
+    brightnessMask = brightnessMask,
+    brightnessMaskObj = brightnessMaskObj,
+    secondBackdrop = second.backdrop == true and 1 or 0,
     backdrop = backdrop,
   }
 end
@@ -1922,6 +1937,9 @@ local function resolveSnapshot(params)
   append(params.captureColor)
   append({ params.captureAmount })
   append(params.brightness)
+  append(params.brightnessMask)
+  append(params.brightnessMaskObj)
+  append({ params.secondBackdrop })
   append(params.backdrop)
   return table.concat(parts)
 end
@@ -1988,6 +2006,9 @@ local function applyComposite(graphics, self, params, targets)
   shader:send("u_captureFadeAmount", params.captureAmount)
   local brightness = params.brightness
   shader:send("u_brightness", { brightness[1], brightness[2] })
+  shader:send("u_brightnessMask", params.brightnessMask)
+  shader:send("u_brightnessMaskObj", params.brightnessMaskObj)
+  shader:send("u_secondBackdrop", params.secondBackdrop)
   graphics.draw(targets.world, 0, 0)
   graphics.setShader()
 end

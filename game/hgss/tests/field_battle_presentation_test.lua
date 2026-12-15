@@ -285,7 +285,10 @@ local function syntheticEffectCacheFs(realFs)
           math.floor(value / 16777216) % 256
         )
       end
-      local stream = u32(34) .. u32(1) .. u32(2) .. u32(3) .. u32(29) .. u32(50) .. u32(4)
+      -- Opcode 86 with func 0 spawns the resourceless blend transition
+      -- this probe needs; opcode 34 now stages real backgrounds and
+      -- cannot run without a resource resolver.
+      local stream = u32(86) .. u32(11) .. u32(0) .. u32(1) .. u32(29) .. u32(50) .. u32(4)
       probeProgram = assert(BattleAnimationCompiler.compile({ key = key, stream = stream }))
     end
     return {

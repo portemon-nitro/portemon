@@ -90,7 +90,11 @@ local TARGET_PICTURE_NAMES = {
 function Support.activation(args, context)
   local activation = args.activation
   if type(activation) == "table" and type(activation.combatant) == "number" then
-    return { combatant = activation.combatant, activation = activation.activation }
+    return {
+      combatant = activation.combatant,
+      activation = activation.activation,
+      pictureHeight = activation.pictureHeight,
+    }
   end
   local topology = type(context) == "table" and context.topology or nil
   if type(topology) ~= "table" then
@@ -103,7 +107,11 @@ function Support.activation(args, context)
   if ATTACKER_PICTURE_NAMES[name] == true then
     local attacker = topology.attacker --[[@as table<string, unknown>?]]
     if type(attacker) == "table" and type(attacker.combatant) == "number" then
-      return { combatant = attacker.combatant, activation = attacker.activation }
+      return {
+        combatant = attacker.combatant,
+        activation = attacker.activation,
+        pictureHeight = attacker.pictureHeight,
+      }
     end
     return nil
   end
@@ -111,10 +119,29 @@ function Support.activation(args, context)
     local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
     if type(targets) == "table" and type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
       local first = targets[1]
-      return { combatant = first.combatant, activation = first.activation }
+      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
     end
   end
   return nil
+end
+
+-- BattleAnimSystem_GetBattlerHeight: the battler picture inset behind
+-- the native scale alignment. The binding's anchored picture height is
+-- that species fact; a lowered pictureInset parameter stands in only
+-- when the binding carries none.
+---@param parameters table<string, unknown> compiled parameter record
+---@param activation table<string, unknown>? resolved picture activation
+---@param kind string task kind under diagnosis
+---@return integer battler picture inset in pixels
+function Support.pictureInsetFor(parameters, activation, kind)
+  local inset = type(activation) == "table" and activation.pictureHeight or parameters.pictureInset
+  if inset == nil then
+    return 0
+  end
+  if type(inset) ~= "number" or inset % 1 ~= 0 or inset < 0 then
+    Support.malformed(kind, "carries its battler picture inset as a non-negative whole word")
+  end
+  return inset
 end
 
 ---@param args table<string, unknown> instruction-derived construction arguments

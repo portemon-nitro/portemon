@@ -93,6 +93,7 @@ function BattleScene.new()
     _animationCompositor = {},
     _animationJournals = {},
     _scanlineRows = nil,
+    _brightnessFlash = nil,
     _scanlineLayer = nil,
     _taskPicturePatches = {},
     _taskScalarPatches = {},
@@ -1076,7 +1077,7 @@ function BattleScene:initAnimationBlend()
   self._animationSystemBlend = {
     blend = { mode = "alpha", eva = 8, evb = 8, evy = 0 },
     firstTarget = {},
-    secondTarget = { world3d = true, window = true, transition = true, battlefield = true },
+    secondTarget = { world3d = true, window = true, transition = true, battlefield = true, backdrop = true },
     objTargets = { second = true },
   }
 end
@@ -1230,6 +1231,10 @@ function BattleScene:writeAnimationPlane(owner, engine, plane, patch)
   end
 end
 
+-- BrightnessFlash plane mask (battle_anim_system.c
+-- StartBrightnessFade): BG2 | BG3 | OBJ | BD screen brightness.
+local BRIGHTNESS_FLASH_PLANES = { transition = true, battlefield = true, objects = true, backdrop = true }
+
 -- Writes animation compositor state for an engine: blend, windows,
 -- brightness and mosaic fields with source widths and mode semantics.
 ---@param owner table<string, unknown>|integer owning task behind the write
@@ -1252,6 +1257,25 @@ function BattleScene:writeAnimationCompositor(owner, engine, patch)
   for field, value in pairs(patch) do
     journal[#journal + 1] = { compositor = engine, field = field, had = state[field] ~= nil, old = state[field] }
     state[field] = value
+  end
+  if engine == "main" and type(patch.brightnessSteps) == "number" then
+    local steps = math.floor(patch.brightnessSteps)
+    if steps > 0 then
+      self._brightnessFlash = {
+        steps = steps,
+        phase = "in",
+        cur = 0,
+        target = 16,
+        dir = 1,
+        intPart = math.floor(16 / steps),
+        fracPart = 16 % steps,
+        fracCount = 0,
+      }
+      state.brightness = { mode = "up", coefficient = 0, planes = BRIGHTNESS_FLASH_PLANES }
+    else
+      self._brightnessFlash = nil
+      state.brightness = { mode = "none", coefficient = 0, planes = BRIGHTNESS_FLASH_PLANES }
+    end
   end
 end
 
@@ -1302,6 +1326,7 @@ end
 local BACKGROUND_RESET_FIELDS = {
   priority = true,
   bgScrollX = true,
+  bgScrollY = true,
   bgScrollDx = true,
   bgScrollDy = true,
 }
@@ -1810,6 +1835,34 @@ end
 -- Advances the host-owned scene state once: entry movement, effect age
 -- and gauges. Picture palette/animation phases belong to the source
 -- picture phase behind stepAnimationPictures and never run here.
+-- One native brightness-transition step (brightness.c
+-- DoBrightnessTransitionStep): the integer part advances every frame
+-- and the fractional remainder carries into whole coefficients.
+---@param flash table<string, unknown> brightness flash state under advancement
+---@return boolean finished true when the transition reached its target
+local function stepBrightnessFlash(flash)
+  local dir = flash.dir --[[@as integer]]
+  local target = flash.target --[[@as integer]]
+  local cur = flash.cur --[[@as integer]]
+  if cur ~= target and target ~= cur + dir * flash.intPart then
+    cur = cur + dir * flash.intPart
+    flash.fracCount = flash.fracCount + flash.fracPart
+    if flash.fracCount >= flash.steps then
+      cur = cur + dir
+      if cur ~= target then
+        flash.fracCount = flash.fracCount - flash.steps
+      else
+        flash.cur = cur
+        return true
+      end
+    end
+    flash.cur = cur
+    return false
+  end
+  flash.cur = target
+  return true
+end
+
 function BattleScene:stepHostTick()
   assert(not self._released, "released scenes step nothing")
   for _, entry in pairs(self._entries) do
@@ -1900,6 +1953,40 @@ function BattleScene:stepHostTick()
           end
         end
       end
+    end
+  end
+  -- Accumulated background scroll velocities and the brightness
+  -- flash advance once per host tick beside the entry walks.
+  local main = self._animationCompositor.main
+  if type(main) == "table" then
+    local dx = main.bgScrollDx
+    if type(dx) == "number" and dx ~= 0 then
+      main.bgScrollX = (main.bgScrollX or 0) + dx
+    end
+    local dy = main.bgScrollDy
+    if type(dy) == "number" and dy ~= 0 then
+      main.bgScrollY = (main.bgScrollY or 0) + dy
+    end
+  end
+  local flash = self._brightnessFlash
+  if flash ~= nil and type(main) == "table" then
+    if stepBrightnessFlash(flash) then
+      if flash.phase == "in" then
+        flash.phase = "out"
+        flash.target = 0
+        flash.dir = -1
+        flash.fracCount = 0
+        main.brightness = { mode = "down", coefficient = flash.cur, planes = BRIGHTNESS_FLASH_PLANES }
+      else
+        self._brightnessFlash = nil
+        main.brightness = { mode = "none", coefficient = 0, planes = BRIGHTNESS_FLASH_PLANES }
+      end
+    else
+      main.brightness = {
+        mode = flash.phase == "in" and "up" or "down",
+        coefficient = flash.cur,
+        planes = BRIGHTNESS_FLASH_PLANES,
+      }
     end
   end
 end

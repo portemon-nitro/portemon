@@ -2355,7 +2355,7 @@ function T.picture_mosaic_material_reaches_world_shader_uniforms()
   for _, send in ipairs(renderer.worldShader.sends) do
     uniforms[send.name] = send.values
   end
-  Assert.equal(uniforms.u_textureMosaicSize[1], 9, "the transforming picture selects a nine-pixel block")
+  Assert.deepEqual(uniforms.u_textureMosaicSize[1], { 9, 18 }, "the transforming picture selects a nine by eighteen pixel block")
   Assert.deepEqual(uniforms.u_textureMosaicOrigin[1], { 12, 20 }, "sampling stays anchored to the source frame")
   Assert.deepEqual(uniforms.u_textureSize[1], { 80, 80 }, "the shader receives the portrait texture dimensions")
   renderer:release()

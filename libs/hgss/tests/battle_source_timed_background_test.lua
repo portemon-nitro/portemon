@@ -580,6 +580,12 @@ function T.battle_sprite_affine_appearance_cancels_exactly_once()
   task:cancel("repeated")
   task:dispose()
   Assert.isNil(scene:animationFrame().objWindowSilhouette, "a repeated release leaves the coverage alone")
+
+  local disposed = spawn(scene, "battle-sprite-affine-appearance-transition")
+  Assert.notNil(scene:animationFrame().objWindowSilhouette, "a fresh appearance owns the coverage again")
+  disposed:dispose()
+  Assert.isNil(scene:animationFrame().objWindowSilhouette, "direct disposal of a live run releases the coverage")
+  Assert.isNil(scene:animationFrame().main.compositor.windows, "direct disposal restores the owned window masks")
 end
 
 return { tests = T }

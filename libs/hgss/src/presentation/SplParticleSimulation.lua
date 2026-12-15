@@ -119,12 +119,12 @@ local function fxMulRound(a, b)
   return FxMath.fxMul(a, b)
 end
 
--- Truncating fixed-point scale: exact signed product, C division toward
--- zero by 4096 (the retail magnet/convergence integer path, not FX_Mul).
+-- Arithmetic fixed-point scale: exact signed product shifted right by
+-- twelve (the retail magnet integer path in spl_field.c, not FX_Mul).
 ---@param product integer exact signed product
----@return integer truncated raw value
+---@return integer shifted raw value
 local function truncScale12(product)
-  return FxMath.truncDiv(FxMath.s32(product), 4096)
+  return FxMath.arithmeticShift(FxMath.s32(product), 12)
 end
 
 -- One step of the retail particle library's congruential stream
@@ -151,14 +151,14 @@ local function rngNext(sim)
   return next
 end
 
----@param x number
----@param y number
----@param z number
----@return number nx, number ny, number nz
+---@param x number world-space component
+---@param y number world-space component
+---@param z number world-space component
+---@return number nx, number ny, number nz normalized components in 1/4096 units
 local function normalize3(x, y, z)
-  local length = math.sqrt(x * x + y * y + z * z)
-  assert(length > 0, "particle normalizes a zero vector")
-  return x / length, y / length, z / length
+  assert(x ~= 0 or y ~= 0 or z ~= 0, "particle normalizes a zero vector")
+  local nx, ny, nz = FxMath.normalize32(worldToRawFx(x), worldToRawFx(y), worldToRawFx(z))
+  return nx / 4096, ny / 4096, nz / 4096
 end
 
 -- The emitter axis frame for circle, disc, cylinder, and hemisphere
@@ -182,24 +182,41 @@ local function circleFrame(record)
   then
     return nil
   end
-  local ax, ay, az = 0, 0, 1
+  -- spl_set_cross_to_axis in fixed point: the axis is a unit fx vector,
+  -- the base is +Y unless parallel, and both crosses normalize through
+  -- the retail fx16 ladder (here the fx32 ladder at the same unit).
+  local ax, ay, az = 0, 0, 4096
   if circleAxis == 2 then
-    ax, ay, az = 1, 0, 0
+    ax, ay, az = 4096, 0, 0
   elseif circleAxis == 1 then
-    ax, ay, az = 0, 1, 0
+    ax, ay, az = 0, 4096, 0
   elseif circleAxis == 3 then
-    -- spl_set_cross_to_axis: the emitter's own axis, normalized.
     local axis = record.axis --[[@as { x: number, y: number, z: number }]]
-    ax, ay, az = normalize3(axis.x, axis.y, axis.z)
+    ax, ay, az = FxMath.normalize32(worldToRawFx(axis.x), worldToRawFx(axis.y), worldToRawFx(axis.z))
   end
-  local bx, by, bz = 0, 1, 0
-  if math.abs(ay) >= 1 - 1 / 8192 then
-    bx, by, bz = 1, 0, 0
+  local bx, by, bz = 0, 4096, 0
+  if ay == 4096 or ay == -4096 then
+    bx, by, bz = 4096, 0, 0
   end
-  local c1x, c1y, c1z = normalize3(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
-  local c2x, c2y, c2z = normalize3(ay * c1z - az * c1y, az * c1x - ax * c1z, ax * c1y - ay * c1x)
-  local nx, ny, nz = normalize3(c1y * c2z - c1z * c2y, c1z * c2x - c1x * c2z, c1x * c2y - c1y * c2x)
-  return { c1x = c1x, c1y = c1y, c1z = c1z, c2x = c2x, c2y = c2y, c2z = c2z, nx = nx, ny = ny, nz = nz }
+  local function crossRaw(px, py, pz, qx, qy, qz)
+    return FxMath.fxMul(py, qz) - FxMath.fxMul(pz, qy),
+      FxMath.fxMul(pz, qx) - FxMath.fxMul(px, qz),
+      FxMath.fxMul(px, qy) - FxMath.fxMul(py, qx)
+  end
+  local c1x, c1y, c1z = FxMath.normalize32(crossRaw(ax, ay, az, bx, by, bz))
+  local c2x, c2y, c2z = FxMath.normalize32(crossRaw(ax, ay, az, c1x, c1y, c1z))
+  local nx, ny, nz = FxMath.normalize32(crossRaw(c1x, c1y, c1z, c2x, c2y, c2z))
+  return {
+    c1x = c1x / 4096,
+    c1y = c1y / 4096,
+    c1z = c1z / 4096,
+    c2x = c2x / 4096,
+    c2y = c2y / 4096,
+    c2z = c2z / 4096,
+    nx = nx / 4096,
+    ny = ny / 4096,
+    nz = nz / 4096,
+  }
 end
 
 -- Maps circle-frame coordinates into emitter space through the frame
@@ -256,18 +273,23 @@ end
 ---@param sim SplParticleSimulation
 ---@return number x, number y
 local function arbVecXy(sim)
-  local x = s32wrap(rngNext(sim)) / 256
-  local y = s32wrap(rngNext(sim)) / 256
-  local length = math.sqrt(x * x + y * y)
-  assert(length > 0, "particle random disc degenerates")
-  return x / length, y / length
+  local x = FxMath.arithmeticShift(s32wrap(rngNext(sim)), 8)
+  local y = FxMath.arithmeticShift(s32wrap(rngNext(sim)), 8)
+  assert(x ~= 0 or y ~= 0, "particle random disc degenerates")
+  local nx, ny = FxMath.normalize32(x, y, 0)
+  return nx / 4096, ny / 4096
 end
 
 -- A random 3D unit vector, drawing three times.
 ---@param sim SplParticleSimulation
 ---@return number x, number y, number z
 local function arbVecXyz(sim)
-  return normalize3(s32wrap(rngNext(sim)) / 256, s32wrap(rngNext(sim)) / 256, s32wrap(rngNext(sim)) / 256)
+  local x = FxMath.arithmeticShift(s32wrap(rngNext(sim)), 8)
+  local y = FxMath.arithmeticShift(s32wrap(rngNext(sim)), 8)
+  local z = FxMath.arithmeticShift(s32wrap(rngNext(sim)), 8)
+  assert(x ~= 0 or y ~= 0 or z ~= 0, "particle random sphere degenerates")
+  local nx, ny, nz = FxMath.normalize32(x, y, z)
+  return nx / 4096, ny / 4096, nz / 4096
 end
 
 -- Evaluates one staged scale block at a life rate: integer-exact stage
@@ -402,11 +424,11 @@ local function placeParticle(sim, runtime, node, index, count, frame)
     local liveFrame = assert(frame, "circle placement carries its burst frame")
     return circleMap(liveFrame, nx * radius, ny * radius, 0)
   elseif initPosType == 3 then
-    -- Evenly spaced on the circle: the burst index maps to a 4096-step angle.
+    -- Evenly spaced on the circle: the burst index maps to a table
+    -- sine/cosine entry exactly like the native even-circle walk.
     local step = math.floor(math.floor(index * 65536 / count) / 16)
-    local angle = step / 4096 * 2 * math.pi
     local liveFrame = assert(frame, "circle placement carries its burst frame")
-    return circleMap(liveFrame, math.sin(angle) * radius, math.cos(angle) * radius, 0)
+    return circleMap(liveFrame, FxMath.sinIdx(step * 16) / 4096 * radius, FxMath.cosIdx(step * 16) / 4096 * radius, 0)
   elseif initPosType == 4 then
     local nx, ny, nz = arbVecXyz(sim)
     local fx = randomSignedOneFx(sim)
@@ -541,9 +563,9 @@ local function spawnParticle(sim, runtime, node, index, count, frame)
     phase = math.floor(rngNext(sim) / 16777216)
   end
   node.x, node.y, node.z = px, py, pz
-  node.vx = nx * velPos / 4096 + axis.x * velAxis / 4096
-  node.vy = ny * velPos / 4096 + axis.y * velAxis / 4096
-  node.vz = nz * velPos / 4096 + axis.z * velAxis / 4096
+  node.vx = (FxMath.fxMul(worldToRawFx(nx), velPos) + FxMath.fxMul(worldToRawFx(axis.x), velAxis)) / 4096
+  node.vy = (FxMath.fxMul(worldToRawFx(ny), velPos) + FxMath.fxMul(worldToRawFx(axis.y), velAxis)) / 4096
+  node.vz = (FxMath.fxMul(worldToRawFx(nz), velPos) + FxMath.fxMul(worldToRawFx(axis.z), velAxis)) / 4096
   node.rtt, node.rttVel = rtt, rttVel
   node.life, node.age = life, 0
   node.diffLoop = math.floor(65535 / loopFrame) % 65536
@@ -781,11 +803,12 @@ local function applyFields(sim, runtime, particle)
       local worldRaw = originRaw + localRaw
       local crossed = (originRaw < plane and worldRaw > plane) or (originRaw >= plane and worldRaw < plane)
       if crossed then
-        particle.y = (plane - originRaw) / 4096
         local response = entry.response --[[@as string]]
         if response == "kill" then
+          particle.y = (plane - originRaw) / 4096
           particle.age = particle.life
         elseif response == "bounce" then
+          particle.y = (plane - originRaw) / 4096
           local oldVel = worldToRawFx(particle.vy --[[@as number]])
           particle.vy = -fxMulRound(oldVel, entry.bounceFx --[[@as integer]]) / 4096
         end
@@ -875,7 +898,9 @@ local function updateParticle(sim, runtime, particle)
     local genNum = child.genNum --[[@as integer]]
     local life = particle.life --[[@as integer]]
     if genNum > 0 and genInterval > 0 then
-      local since = age * 4096 - life * genStart * 16
+      -- Native child generation reads the live age after fields run,
+      -- so a collision kill this tick counts at its life endpoint.
+      local since = particle.age * 4096 - life * genStart * 16
       if since >= 0 and math.floor(since / 4096) % genInterval == 0 then
         for _ = 1, genNum do
           if #sim._freeParticles > 0 or liveParticleCount(sim) < MAX_PARTICLE_COUNT then

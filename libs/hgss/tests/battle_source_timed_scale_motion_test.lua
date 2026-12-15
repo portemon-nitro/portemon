@@ -206,7 +206,7 @@ function T.attacker_hop_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
   local task = spawn(scene, "pokemon-picture-repeated-scale-position-transition")
-  Assert.equal(tickUntilComplete(task), 64, "nine hop legs of seven ticks and the retire frame take 64 ticks")
+  Assert.equal(tickUntilComplete(task), 66, "nine hop legs, two round-boundary holds, and the retire frame take 66 ticks")
   Assert.isNil(scene:pictureState(ATTACKER), "completion restores the attacker picture")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
 
@@ -269,8 +269,17 @@ function T.stretch_fade_sprite_publishes_its_entry_pose_and_alpha_ramp()
   Assert.notNil(entry, "the entry tick already writes the picture")
   Assert.equal(entry.affineWidth, 256, "the entry keeps the authored width")
   Assert.equal(entry.affineHeight, 12, "the entry flattens the picture to 5/100")
+  Assert.deepEqual(
+    scene:blendCoefficients(),
+    { blendCoefficientA = 26, blendCoefficientB = 5 },
+    "the callback opens the pair at SetBlendWithBattleBg(-1, -1) before its task starts"
+  )
   task:stepSourceTick({ tick = 1 })
-  Assert.isNil(scene:blendCoefficients(), "the initialize tick writes no alpha pair")
+  Assert.deepEqual(
+    scene:blendCoefficients(),
+    { blendCoefficientA = 26, blendCoefficientB = 5 },
+    "the initialize tick writes no new alpha pair"
+  )
   task:stepSourceTick({ tick = 1 })
   local stretched = scene:pictureState(ATTACKER)
   Assert.equal(stretched.affineWidth, 247, "the stretch starts from the flattened entry scale")
@@ -442,7 +451,7 @@ function T.shake_and_scale_shrinks_while_shaking_then_grows_and_snaps_back()
   Assert.equal(task:status(), "running", "the restore tick precedes the destroy tick")
   task:stepSourceTick({ tick = 1 })
   Assert.equal(task:status(), "complete", "the task retires on its native 35th tick")
-  Assert.isNil(scene:pictureState(ATTACKER), "completion restores the attacker picture")
+  Assert.deepEqual(pose(scene), { 256, 256, 2, 0 }, "the accumulated shake X residual stays in the picture")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
 end
 
@@ -536,6 +545,55 @@ function T.scale_motion_kinds_validate_their_optional_picture_inset()
   inset:stepSourceTick({ tick = 1 })
   Assert.isTrue(type(scene:pictureState(ATTACKER).pictureYOffset) == "number", "a lowered inset aligns the row")
   inset:cancel("probe")
+end
+
+function T.battler_picture_height_from_the_binding_aligns_the_hop_row()
+  local scene = sceneWithPair()
+  local context = occurrenceContext()
+  context.topology.attacker.pictureHeight = 20
+  local task = spawn(scene, "pokemon-picture-repeated-scale-position-transition", nil, context)
+  step(task, 6)
+  Assert.equal(
+    scene:pictureState(ATTACKER).pictureYOffset,
+    19,
+    "the binding picture height feeds the native row alignment"
+  )
+end
+
+-- BattleAnimFunc_AttackerLeapOffscreen (battle_anim_move_effects.c): a
+-- ten-tick scale leg, a five-tick rise to the screen top, then a mirrored
+-- five-tick squash away from the risen row, each leg owning its native
+-- start and exhausted frames for 27 ticks total.
+function T.leap_offscreen_scales_rises_and_squashes_away()
+  local scene = sceneWithPair()
+  pinBystander(scene, DEFENDER)
+  local task = spawn(scene, "pokemon-picture-leap-offscreen-transition")
+  task:stepSourceTick({ tick = 1 })
+  Assert.isNil(scene:pictureState(ATTACKER), "the start-scale frame only initializes the motion")
+  step(task, 10)
+  local landed = scene:pictureState(ATTACKER)
+  Assert.equal(landed.affineWidth, 24, "the first leg reaches its 10/100 width")
+  Assert.equal(landed.affineHeight, 459, "the first leg reaches its 180/100 height")
+  Assert.equal(landed.pictureYOffset, -32, "the first leg aligns the grown picture to its authored row")
+  step(task, 6)
+  Assert.equal(scene:pictureState(ATTACKER).pictureYOffset, -39, "the rise walks the picture toward the screen top")
+  step(task, 2)
+  Assert.equal(scene:pictureState(ATTACKER).pictureYOffset, -41, "the exhausted rise holds the risen row")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(scene:pictureState(ATTACKER).pictureYOffset, -41, "the start-again frame writes nothing new")
+  task:stepSourceTick({ tick = 1 })
+  local squashing = scene:pictureState(ATTACKER)
+  Assert.equal(
+    squashing.pictureYOffset,
+    -24,
+    "the mirrored second leg aligns from the risen row with the negated scale offset"
+  )
+  Assert.equal(tickUntilComplete(task, 60), 6, "the squash leg and terminal frame retire on the native tick")
+  local gone = scene:pictureState(ATTACKER)
+  Assert.notNil(gone, "the terminal vanish pose persists")
+  Assert.equal(gone.affineWidth, 256, "the terminal frame restores the authored scale")
+  Assert.equal(gone.pictureXOffset, nil, "the terminal frame writes no X offset")
+  Assert.isFalse(gone.pictureVisible, "the terminal frame hides the picture")
 end
 
 return { tests = T }

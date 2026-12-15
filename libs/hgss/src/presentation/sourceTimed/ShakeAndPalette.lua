@@ -440,6 +440,163 @@ end
 
 ShakeAndPalette["pokemon-picture-palette-fade"] = newBlackFlash
 
+-- BattleAnimFunc_AttackerGrowFlashRed (battle_anim_move_effects.c,
+-- selector 5): the attacker grows from 100 to arg0 with a shaking X
+-- accumulated into the picture, flashes red three times, settles to
+-- arg1, and resets to the authored scale. The shake accumulation and
+-- the reset pose stay in the picture afterward, like the native
+-- POKEPIC_X/affine attributes the task leaves behind.
+local GROW_FLASH_RED = 31 -- RGB(31, 0, 0) as a native RGB555 word
+local GROW_FLASH_LEVEL = 10
+local GROW_FLASH_COUNT = 3
+local GROW_FLASH_SHAKE_AMPLITUDE = 2
+local GROW_FLASH_SHAKE_ROUNDS = 10
+
+---@class SourceTimedGrowFlash
+---@field _activation table<string, unknown> attacker picture the run owns
+---@field _inset integer battler picture inset behind the row alignment
+---@field _phase string current native state
+---@field _motion SourceTimedScaleMotion? scale leg under advancement
+---@field _shake SourceTimedShake? grow-leg shake under advancement
+---@field _shakeX integer shake offset accumulated into the picture X
+---@field _fade SourceTimedPaletteFade? red flash under advancement
+---@field _flashCount integer completed flash cycles
+---@field _growEnd integer first leg scale endpoint word
+---@field _settleEnd integer settle leg scale endpoint word
+---@field _settleTicks integer settle leg tick count
+
+---@param parameters table<string, unknown> compiled parameter record
+---@param field string parameter under validation
+---@param min integer smallest admitted word
+---@param max integer largest admitted word
+---@param kind string task kind under diagnosis
+---@return integer validated word
+local function growFlashWord(parameters, field, min, max, kind)
+  local value = parameters[field]
+  if type(value) ~= "number" or value % 1 ~= 0 or value < min or value > max then
+    Support.malformed(kind, "carries " .. field .. " as a whole word in " .. min .. ".." .. max)
+  end
+  return value --[[@as integer]]
+end
+
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedGrowFlash run state behind the pose
+---@param shown integer? palette coefficient this tick, when a fade shows
+local function publishGrowFlash(sourceTimedBody, own, shown)
+  local motion = own._motion --[[@as SourceTimedScaleMotion]]
+  local patch = {
+    affineMode = true,
+    affineWidth = motion.x,
+    affineHeight = motion.y,
+    pictureXOffset = Support.clampOffset(own._shakeX),
+    pictureYOffset = Support.alignY(0, own._inset, motion.curY, 0),
+  }
+  if shown ~= nil then
+    patch.paletteFade = (own._fade --[[@as SourceTimedPaletteFade]]):record(shown)
+  end
+  sourceTimedBody:publishPicture(own._activation, patch)
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable grow-flash task
+local function newGrowFlash(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local activation = ownedActivation(args, context, kind, "attacker")
+  local growEnd = growFlashWord(parameters, "growEndScale", -0x8000, 0x7FFF, kind)
+  local settleEnd = growFlashWord(parameters, "settleEndScale", -0x8000, 0x7FFF, kind)
+  local growTicks = growFlashWord(parameters, "approachTicks", 1, 0xFFFFFFFF, kind)
+  local settleTicks = growFlashWord(parameters, "settleTicks", 1, 0xFFFFFFFF, kind)
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedGrowFlash]]
+    local phase = own._phase
+    if phase == "grow" then
+      if own._motion:step() then
+        own._shake:step()
+        own._shakeX = own._shakeX + own._shake.x
+        publishGrowFlash(self, own)
+        return false
+      end
+      own._phase = "start-flash"
+      return false
+    end
+    if phase == "start-flash" then
+      own._fade = paletteFade(0, GROW_FLASH_LEVEL, GROW_FLASH_RED)
+      own._phase = "flash-red"
+      publishGrowFlash(self, own, own._fade:step())
+      return false
+    end
+    if phase == "flash-red" then
+      if own._fade.active then
+        publishGrowFlash(self, own, own._fade:step())
+        return false
+      end
+      own._fade = paletteFade(GROW_FLASH_LEVEL, 0, GROW_FLASH_RED)
+      own._phase = "flash-back"
+      publishGrowFlash(self, own, own._fade:step())
+      return false
+    end
+    if phase == "flash-back" then
+      if own._fade.active then
+        publishGrowFlash(self, own, own._fade:step())
+        return false
+      end
+      own._flashCount = own._flashCount + 1
+      if own._flashCount >= GROW_FLASH_COUNT then
+        own._motion =
+          Support.scaleMotion(own._growEnd, own._settleEnd, own._growEnd, own._settleEnd, 100, own._settleTicks)
+        own._phase = "scale-back"
+      else
+        own._phase = "start-flash"
+      end
+      return false
+    end
+    if phase == "scale-back" then
+      if own._motion:step() then
+        publishGrowFlash(self, own)
+        return false
+      end
+      own._phase = "reset"
+      return false
+    end
+    if phase == "reset" then
+      -- GROW_FLASH_STATE_RESET_SCALE finds the exhausted leg done and
+      -- writes the authored scale and row; the accumulated shake X
+      -- stays in the picture, so the pose persists past completion.
+      self._persist = true
+      self:publishPicture(own._activation, {
+        affineMode = true,
+        affineWidth = 256,
+        affineHeight = 256,
+        pictureXOffset = Support.clampOffset(own._shakeX),
+        pictureYOffset = 0,
+      })
+      own._phase = "done"
+      return false
+    end
+    return true
+  end
+  return Support.newBody(kind, services, {
+    _activation = activation,
+    _inset = Support.pictureInsetFor(parameters, activation, kind),
+    _phase = "grow",
+    _motion = Support.scaleMotion(100, growEnd, 100, growEnd, 100, growTicks),
+    _shake = Support.shake(GROW_FLASH_SHAKE_AMPLITUDE, 0, 0, GROW_FLASH_SHAKE_ROUNDS),
+    _shakeX = 0,
+    _fade = nil,
+    _flashCount = 0,
+    _growEnd = growEnd,
+    _settleEnd = settleEnd,
+    _settleTicks = settleTicks,
+  }, advance)
+end
+
+ShakeAndPalette["pokemon-picture-palette-fade-position-transition"] = newGrowFlash
+
 -- BattleAnimFunc_AttackerCircleFade (battle_anim_effects.c, selector 23): the
 -- callback hides the attacker picture (POKEPIC_VANISHED), opens the
 -- battlefield blend at 16/0 (BattleAnimUtil_SetBlendWithBattleBg) and starts
@@ -835,26 +992,27 @@ local BATTLER_ROWS = { [0] = 112, [1] = 48, [2] = 112, [3] = 50, [4] = 120, [5] 
 
 -- BattleAnimFunc_SlideOutAndTransform (battle_anim_move_effects.c, selector
 -- 71): the callback collects the pictures its script operand selects, sided by
--- the attacker's own side, and slides them through three fifteen-tick legs:
--- onto the near battler's picture column, across to the opposite column (the
--- mon reloaded with the opposite facing unless both battlers share a side),
--- and back onto the attacker's column with the picture restored. Every leg
--- frame writes the motion's X/Y, each leg start also writes the leg's picture
--- depth and requests a shadow Y adjust, and the frame after the third leg
--- clears that request and destroys the task.
+-- the attacker's own side, and slides them through three fifteen-tick legs
+-- between absolute picture columns: the near edge (335 or -80), the opposite
+-- edge, then the attacker type column (the mon reloaded with the opposite
+-- facing unless both battlers share a side). Every leg frame writes the
+-- motion's X/Y, each leg start also writes the leg's picture depth and
+-- requests a shadow Y adjust, and the frame after the third leg clears that
+-- request and destroys the task.
 --
--- The native stops are absolute picture-space columns (335 and -80) whose
--- authored picture positions the scene does not carry, so the body keeps the
--- reach between those two columns, the row difference between the two battler
--- columns, and the return to the presented position of the picture it owns. A
--- collected picture starts on its own column, so the first leg only parks it.
--- The leg's depth pop (POKEPIC_Z 10 / -650 against the authored picture
+-- The scene carries picture offsets relative to each picture's authored
+-- column, so the absolute stops relativize against the collected picture's
+-- own type column: leg endpoints are edge minus authored column, and the
+-- return lands on the attacker type column minus the authored column. The
+-- leg's depth pop (POKEPIC_Z 10 / -650 against the authored picture
 -- depth), the opposite-facing picture reload, and the other collected
 -- pictures have no scene expression.
 local SLIDE_LEG_TICKS = 15
--- The reach 335 - (-80) between the two native picture columns.
-local SLIDE_PICTURE_COLUMN_REACH = 415
 local SLIDE_LEG_COUNT = 3
+
+-- gBattleAnimBattlerTypePositions X per native battler type (0..5), the
+-- absolute picture columns the legs address.
+local BATTLER_COLUMNS = { [0] = 64, [1] = 192, [2] = 40, [3] = 216, [4] = 80, [5] = 176 }
 
 -- The picture the collected set names: the first selected set when the
 -- producer lowered one, otherwise the attacker picture the collection falls
@@ -911,11 +1069,16 @@ local function newSlideOutAndTransform(kind, args, context, services)
     kind,
     "resolves the row of the battler it crosses"
   )] - BATTLER_ROWS[battlerType(context, attacker.combatant, kind, "resolves the row of the battler it slides")]
-  local reach = -SLIDE_PICTURE_COLUMN_REACH * direction
+  local attackerColumn =
+    BATTLER_COLUMNS[battlerType(context, attacker.combatant, kind, "resolves the column it returns to")]
+  local authoredColumn =
+    BATTLER_COLUMNS[battlerType(context, activation.combatant, kind, "resolves the column of the picture it slides")]
+  local nearEdge = direction > 0 and 335 or -80
+  local farEdge = direction > 0 and -80 or 335
   local legs = {
-    { fromX = 0, toX = 0, y = 0 },
-    { fromX = 0, toX = reach, y = rowShift },
-    { fromX = reach, toX = 0, y = 0 },
+    { fromX = 0, toX = nearEdge - authoredColumn, y = 0 },
+    { fromX = nearEdge - authoredColumn, toX = farEdge - authoredColumn, y = rowShift },
+    { fromX = farEdge - authoredColumn, toX = attackerColumn - authoredColumn, y = 0 },
   }
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired

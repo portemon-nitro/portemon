@@ -1708,7 +1708,13 @@ function GxRenderer:_drawMesh(
   )
   sendUniform(self, shader, "u_paletteFadeAmount", fadeAmount)
 
-  sendUniform(self, shader, "u_textureMosaicSize", mat.textureMosaicSize or 0)
+  local mosaicSize = mat.textureMosaicSize or 0
+  sendUniform(
+    self,
+    shader,
+    "u_textureMosaicSize",
+    type(mosaicSize) == "table" and mosaicSize or { mosaicSize, mosaicSize * 2 }
+  )
   sendUniform(self, shader, "u_textureMosaicOrigin", mat.textureMosaicOrigin or MOSAIC_ORIGIN_NONE)
   sendUniform(self, shader, "u_textureSize", mat.textureSize or TEXTURE_SIZE_UNIT)
 

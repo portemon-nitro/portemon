@@ -438,22 +438,6 @@ local function decodeParticleOperands(key, stream, offset, start, opcode, label,
       end
       instruction.typeOffsets = typeOffsets
     end
-    -- The script-driven camera mode reads four words inline
-    -- (BattleAnimEmitterCameraCb_SetAngleFromScript): consume its
-    -- [skip, count, four words] trailer for framing and carry the
-    -- used angle triple; the first word rides the framing only.
-    if instruction.emitterConfig.cameraMode == 2 then
-      local cameraCount = readWord(stream, key, offset + 4)
-      if cameraCount ~= 4 then
-        error(decodeError(key, offset, "emitter camera count disagrees with the source reader"), 0)
-      end
-      instruction.cameraAngles = {
-        x = readWord(stream, key, offset + 12),
-        y = readWord(stream, key, offset + 16),
-        z = readWord(stream, key, offset + 20),
-      }
-      offset = offset + 8 + cameraCount * 4
-    end
     if positionMode == 3 or positionMode == 4 or positionMode == 5 or positionMode == 12 or positionMode == 13 then
       local offsetCount = readWord(stream, key, offset + 4)
       if offsetCount ~= 4 then
@@ -492,6 +476,23 @@ local function decodeParticleOperands(key, stream, offset, start, opcode, label,
     end
     if #fieldScripts > 0 then
       instruction.fieldScripts = fieldScripts
+    end
+    -- The script-driven camera mode reads four words inline last
+    -- (BattleAnimEmitter_UpdateConfigured applies position, then
+    -- flags, then camera): consume its [skip, count, four words]
+    -- trailer for framing and carry the used angle triple; the first
+    -- word rides the framing only.
+    if instruction.emitterConfig.cameraMode == 2 then
+      local cameraCount = readWord(stream, key, offset + 4)
+      if cameraCount ~= 4 then
+        error(decodeError(key, offset, "emitter camera count disagrees with the source reader"), 0)
+      end
+      instruction.cameraAngles = {
+        x = readWord(stream, key, offset + 12),
+        y = readWord(stream, key, offset + 16),
+        z = readWord(stream, key, offset + 20),
+      }
+      offset = offset + 8 + cameraCount * 4
     end
   end
   -- The pair-transform emitter callbacks (indices 5..16) read seven
@@ -774,10 +775,41 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
       }
       offset = offset + 8
     elseif opcode == 52 then
+      -- LoadParticleSystemEx (battle_anim_system.c): index, one
+      -- skipped word, then the NARC_a_0_9_6 member. It loads a
+      -- particle system into the slot exactly like opcode 51; no
+      -- emitter is created here.
+      local systemIndex = readWord(stream, key, offset)
+      local skipped = readWord(stream, key, offset + 4)
+      local memberId = readWord(stream, key, offset + 8)
+      if resolveSourceInput == nil then
+        error(
+          decodeError(key, start, "handler " .. label .. " requires unresolved particle resource ex", offset + 12),
+          0
+        )
+      end
+      local resolved, reason = resolveSourceInput("battler-particle-resource-ex", { systemIndex, skipped, memberId })
+      if resolved == nil then
+        error(
+          decodeError(
+            key,
+            start,
+            "particle source ex is unresolved: " .. (reason or "unknown source route"),
+            offset + 12
+          ),
+          0
+        )
+      end
+      assert(resolved ~= nil, "particle resolver returns a selection")
+      local resource = checkSourceInputResult(key, offset + 12, resolved, { "particle" }).particle
+      if systemIndex > 15 then
+        error(decodeError(key, start, "particle creation names a system outside the 16 slots", offset + 4), 0)
+      end
       instruction = {
-        op = "create-parameterized-battler-effect",
-        taskKind = "battler-effect-continuation",
-        values = { readWord(stream, key, offset), readWord(stream, key, offset + 8) },
+        op = "create-battler-effect",
+        systemIndex = systemIndex,
+        resource = resource,
+        taskKind = "battle-particle-system",
       }
       offset = offset + 12
     elseif opcode == 82 then
@@ -800,7 +832,10 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
       if taskKind == nil then
         error(decodeError(key, start, "invalid visual update task selector", offset + 12), 0)
       end
-      local updateKind = sources().resolveVisualUpdateKind(math.floor(packedUpdate / 65536))
+      -- Native packing: kind is the low s16 of packedUpdate and the
+      -- signed amount is its high half (battle_anim_system.c
+      -- SwitchBackgroundWithFadeWait).
+      local updateKind = sources().resolveVisualUpdateKind(signed16(packedUpdate % 65536))
       if updateKind == nil then
         error(decodeError(key, start, "invalid visual axis adjustment", offset + 12), 0)
       end
@@ -808,8 +843,36 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
         op = "update-battle-visual",
         taskKind = taskKind,
         updateKind = updateKind,
-        values = { firstValue, math.floor(packedTask / 65536), signed16(packedUpdate % 65536) },
+        values = { firstValue, math.floor(packedTask / 65536), signed16(math.floor(packedUpdate / 65536)) },
       }
+      if resolveSourceInput ~= nil then
+        local resolved = resolveSourceInput("battle-background", { firstValue })
+        if resolved == nil then
+          error(
+            decodeError(
+              key,
+              start,
+              "handler " .. label .. " requires unresolved battle background resource",
+              offset + 12
+            ),
+            0
+          )
+        end
+        assert(resolved ~= nil, "background resolver returns a selection")
+        if resolved.runtimeSelection ~= "battle-background-screen-selection" then
+          error(
+            decodeError(key, start, "source resolver returned an unknown battle background selection", offset + 12),
+            0
+          )
+        end
+        instruction.resourceKeys = checkSourceInputResult(key, offset + 12, resolved, {
+          "character",
+          "palette",
+          "screenDefault",
+          "screenAlternate",
+        })
+        instruction.runtimeSelection = resolved.runtimeSelection
+      end
       offset = offset + 12
     elseif opcode == 53 then
       instruction = { op = "destroy-battler-effect", values = { readWord(stream, key, offset) } }
@@ -978,16 +1041,60 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
         cursorRule = "rewind-to-active-loop-body-until-count",
       }
     elseif opcode == 34 then
-      instruction = {
-        op = "schedule-battle-task",
-        taskKind = sources().resolveVisualTaskKind(0),
-        taskInputRule = "helper-equals-one-then-side-class-equals-three-else-first",
-        values = {
-          readWord(stream, key, offset),
-          readWord(stream, key, offset + 4),
-          readWord(stream, key, offset + 8),
-        },
-      }
+      -- SwitchBackgroundBySide selects among three staged backgrounds
+      -- at runtime: contest, the side opposite the defender, or the
+      -- defender's own side (battle_anim_system.c). All three slot
+      -- closures stage so the runtime selection never goes unstaged.
+      local playerBgId = readWord(stream, key, offset)
+      local enemyBgId = readWord(stream, key, offset + 4)
+      local contestBgId = readWord(stream, key, offset + 8)
+      if resolveSourceInput == nil then
+        -- Resolver-less synthetic compiles keep the legacy marker
+        -- shape: the blend transition retires synchronously with no
+        -- staged backgrounds, exactly like opcode 16 without staging.
+        instruction = {
+          op = "schedule-battle-task",
+          taskKind = sources().resolveVisualTaskKind(0),
+          taskInputRule = "helper-equals-one-then-side-class-equals-three-else-first",
+          values = { playerBgId, enemyBgId, contestBgId },
+        }
+      else
+        instruction = {
+          op = "start-visual-task",
+          taskKind = "battle-background-resource-load",
+          values = { playerBgId, enemyBgId, contestBgId },
+        }
+        local sets = {}
+        for name, bgId in ipairs({ playerBgId, enemyBgId, contestBgId }) do
+          local resolved = resolveSourceInput("battle-background", { bgId })
+          if resolved == nil then
+            error(
+              decodeError(
+                key,
+                start,
+                "handler " .. label .. " requires unresolved battle background resource",
+                offset + 12
+              ),
+              0
+            )
+          end
+          assert(resolved ~= nil, "background resolver returns a selection")
+          if resolved.runtimeSelection ~= "battle-background-screen-selection" then
+            error(
+              decodeError(key, start, "source resolver returned an unknown battle background selection", offset + 12),
+              0
+            )
+          end
+          sets[({ "player", "enemy", "contest" })[name]] = checkSourceInputResult(key, offset + 12, resolved, {
+            "character",
+            "palette",
+            "screenDefault",
+            "screenAlternate",
+          })
+        end
+        instruction.backgroundResourceSets = sets
+        instruction.runtimeSelection = "battle-background-screen-selection"
+      end
       offset = offset + 12
     elseif opcode == 70 then
       -- JumpByWeather selects among six independent relative
@@ -1197,8 +1304,17 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
             resourceKeys = next(checkedResourceKeys) ~= nil and checkedResourceKeys or nil,
             runtimeSelection = resolved.runtimeSelection,
           }
-          if resolved.args ~= nil then
-            instruction.args = resolved.args
+          -- Native CallFunc copies every script word into the scratch
+          -- context before invoking; carry the raw words as args
+          -- (resolver-provided args keep priority where a callback
+          -- reads only a prefix of them).
+          instruction.args = resolved.args
+          if instruction.args == nil then
+            local args = {}
+            for index = 3, #sourceOperands do
+              args[#args + 1] = sourceOperands[index]
+            end
+            instruction.args = args
           end
           offset = offset + 8 + count * 4
         end
@@ -1443,6 +1559,7 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
         taskKind = resolved.taskKind,
         taskContext = resolved.context,
         resourceKeys = resourceKeys,
+        args = parameters,
       }
       offset = instructionOffset
     elseif opcode >= 74 and opcode <= 77 then

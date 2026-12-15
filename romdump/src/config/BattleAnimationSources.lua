@@ -116,6 +116,15 @@ BattleAnimationSources.SOURCE_INPUTS = {
     decoder = "spl",
     kind = "particle",
   },
+  [52] = {
+    role = "battler-particle-resource-ex",
+    operandCount = 3,
+    resourceSlots = { "particle" },
+    memberOperand = 3,
+    archiveSymbol = "NARC_a_0_9_6",
+    decoder = "spl",
+    kind = "particle",
+  },
   [57] = {
     role = "managed-sprite-resource-set",
     operandCount = 1,
@@ -1300,8 +1309,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       [0x104] = "attacker",
       [0x108] = "target",
       [0x110] = "target",
-      [0x800] = "first-battler-state-zero-or-two",
-      [0x802] = "first-battler-state-four",
+      [0x802] = "first-battler-state-zero-or-two",
+      [0x804] = "first-battler-state-four",
       [0x808] = "first-battler-state-one-or-three",
       [0x810] = "first-battler-state-five",
     }
@@ -1358,7 +1367,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
         verticalStep = signed16(operands[7] or 0),
         pairedPositionTransformEnabled = (operands[8] or 0) ~= 0,
         paletteTarget = "battle-animation-palette-target",
-        durationTicks = signed16(operands[10] or 0),
+        blendCoefficient = (operands[9] or 0) % 65536,
+        slowdownInterval = (operands[10] or 0) % 65536,
       },
       sourceSelections = {
         character = {
@@ -1670,8 +1680,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       taskKind = "pokemon-picture-palette-fade-position-transition",
       context = "pokemon-picture",
       parameters = {
-        approachOffset = signed16(operands[3] or 0),
-        settleOffset = signed16(operands[4] or 0),
+        growEndScale = signed16(operands[3] or 0),
+        settleEndScale = signed16(operands[4] or 0),
         approachTicks = operands[5] or 0,
         settleTicks = operands[6] or 0,
       },

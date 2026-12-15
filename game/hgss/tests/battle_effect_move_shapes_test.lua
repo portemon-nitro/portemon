@@ -433,6 +433,8 @@ function T.attacker_dash_stages_timed_afterimages_and_settles()
   local attacker = { combatant = 1, activation = 1 }
   local context = {
     launchId = "dash-probe",
+    packetId = 1,
+    programKey = "dash-probe",
     visualSeed = 4242,
     random = function(bound)
       assert(type(bound) == "number" and bound >= 1, "visual draws name a positive bound")
@@ -447,26 +449,27 @@ function T.attacker_dash_stages_timed_afterimages_and_settles()
   local task = assert(Factory.create("pokemon-picture-attacker-dash-afterimages", {
     battlerTarget = "attacker",
     activation = attacker,
-    parameters = { durationTicks = 20 },
+    parameters = { durationTicks = 22 },
   }, context, { scene = scene, audio = {}, resources = resources }))
   task:stepSourceTick({ tick = 1 })
   task:stepSourceTick({ tick = 1 })
   local early = assert(scene:pictureState(attacker), "the dash stages source coordinates instead of idling on a timer")
+  Assert.equal(early.pictureXOffset, 16, "the picture dashes 48 pixels over three ticks")
   for _ = 1, 8 do
     task:stepSourceTick({ tick = 1 })
   end
   Assert.isTrue(task:status() == "running", "the dash outlives its midpoint")
   local mid = assert(scene:pictureState(attacker), "the mid-dash run keeps its coordinates")
-  Assert.isTrue(mid.pictureXOffset2 ~= early.pictureXOffset2, "the out leg advances the dash coordinates")
+  Assert.equal(mid.pictureXOffset, 48, "the out leg lands the full 48-pixel dash")
   for _ = 1, 6 do
     task:stepSourceTick({ tick = 1 })
   end
   local returning = assert(scene:pictureState(attacker), "the back leg keeps its coordinates")
-  Assert.isTrue(returning.pictureXOffset2 ~= mid.pictureXOffset2, "the back leg retreats from the out-leg reach")
-  for _ = 1, 4 do
+  Assert.equal(returning.pictureXOffset, 0, "the back leg retreats home")
+  for _ = 1, 6 do
     task:stepSourceTick({ tick = 1 })
   end
-  Assert.equal(task:status(), "complete", "the dash completes at its source duration")
+  Assert.equal(task:status(), "complete", "the dash completes at its native 22 ticks")
   Assert.equal(#scene:effectViews(), 0, "the dash publishes no orphan records")
   Assert.isNil(scene:pictureState(attacker), "completion restores the attacker picture")
   task:dispose()

@@ -528,13 +528,16 @@ function T.picture_randomized_position_motion_mirrors_the_addressed_side()
 end
 
 -- BattleAnimFunc_SlideOutAndTransform (battle_anim_move_effects.c,
--- selector 71): three fifteen-tick legs sided by the attacker's own side. The
--- collected picture parks on its column for the first leg, crosses the
--- 415-pixel reach between the two native picture columns for the second (on
--- the opposite battler's row), and walks home for the third. Each leg start
--- requests a shadow Y adjust and every leg frame writes the motion's X/Y; the
--- exhausted frame holds the pose and the frame after the third leg clears the
--- request and destroys the task.
+-- selector 71): three fifteen-tick legs between absolute picture columns
+-- (the near edge 335/-80, the opposite edge, then the attacker type
+-- column), sided by the attacker's own side. Picture-relative offsets
+-- below are absolute column minus the collected picture's authored
+-- column (solo-player x=64 here): leg one walks 64 -> 335, leg two
+-- 335 -> -80 on the opposite battler's row, leg three returns to the
+-- attacker column 64. Each leg start requests a shadow Y adjust and
+-- every leg frame writes the motion's X/Y; the exhausted frame holds
+-- the pose and the frame after the third leg clears the request and
+-- destroys the task.
 function T.picture_selected_pair_transition_slides_the_picture_across()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
@@ -542,25 +545,25 @@ function T.picture_selected_pair_transition_slides_the_picture_across()
   Assert.isNil(scene:pictureState(ATTACKER), "the callback itself writes no picture attribute")
   task:stepSourceTick({ tick = 1 })
   local parked = scene:pictureState(ATTACKER)
-  Assert.equal(parked.pictureXOffset, 0, "the parking leg holds the presented column")
-  Assert.equal(parked.pictureYOffset, 0, "the parking leg holds the presented row")
+  Assert.equal(parked.pictureXOffset, 18, "the first leg walks from the authored column toward the near edge")
+  Assert.equal(parked.pictureYOffset, 0, "the first leg holds the presented row")
   Assert.equal(parked.shadowAdjustY, true, "the leg start requests a shadow Y adjust")
   step(task, 14)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 0, "the parking leg spends all fifteen ticks in place")
+  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 270, "the first leg reaches one pixel short of the near edge column 335")
   step(task, 1)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 0, "the exhausted frame holds the parking pose")
+  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 270, "the exhausted frame holds the near-edge pose")
   task:stepSourceTick({ tick = 1 })
   local crossing = scene:pictureState(ATTACKER)
-  Assert.equal(crossing.pictureXOffset, -28, "the crossing leg walks 415 pixels over fifteen ticks")
+  Assert.equal(crossing.pictureXOffset, 243, "the crossing leg walks from the near edge toward the far edge")
   Assert.equal(crossing.pictureYOffset, -64, "the crossing leg sits on the opposite battler's row")
   Assert.equal(crossing.shadowAdjustY, true, "the crossing leg requests a shadow Y adjust")
   step(task, 14)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -416, "the truncated walk lands one pixel past the reach")
+  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -145, "the crossing leg lands one pixel past the far edge column -80")
   step(task, 1)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -416, "the exhausted frame holds the crossing pose")
+  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -145, "the exhausted frame holds the crossing pose")
   task:stepSourceTick({ tick = 1 })
   local returning = scene:pictureState(ATTACKER)
-  Assert.equal(returning.pictureXOffset, -388, "the return leg walks back from the crossing reach")
+  Assert.equal(returning.pictureXOffset, -135, "the return leg walks back toward the attacker column")
   Assert.equal(returning.pictureYOffset, 0, "the return leg is back on the presented row")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the other side stays untouched")
 end
@@ -593,7 +596,7 @@ function T.picture_selected_pair_transition_mirrors_the_enemy_attacker()
     spawn(scene, "pokemon-picture-selected-pair-transition", { pictureSets = { "opposing-battler" } }, context)
   step(task, 17)
   local pose = scene:pictureState(DEFENDER)
-  Assert.equal(pose.pictureXOffset, 27, "an enemy attacker crosses the other way")
+  Assert.equal(pose.pictureXOffset, -117, "an enemy attacker crosses the other way from the far edge")
   Assert.equal(pose.pictureYOffset, 64, "and onto the player row below")
 end
 
@@ -625,6 +628,57 @@ function T.shake_and_palette_kinds_refuse_a_run_without_a_presented_battler()
       BattleEffectTasks.create(kind, { callback = kind, parameters = {} }, context, services(scene))
     end, kind .. " never guesses an absent battler picture")
   end
+end
+
+-- BattleAnimFunc_AttackerSilhouette (battle_anim_move_effects.c): the
+-- battlefield palette fade begins with wait=-2, so it steps four
+-- coefficients per frame and reaches white on the fifth frame while the
+-- picture fade walks one per frame behind it.
+function T.silhouette_battlefield_fade_steps_four_coefficients_per_frame()
+  local scene = sceneWithPair()
+  local task = spawn(scene, "pokemon-picture-and-battle-palette-fade-cycle")
+  local amounts = {}
+  for tick = 1, 6 do
+    task:stepSourceTick({ tick = 1 })
+    amounts[tick] = scene:animationFrame().main.compositor.battlefieldFade.amount
+  end
+  Assert.deepEqual(amounts, { 0, 4, 8, 12, 16, 16 }, "the background fade reaches white at four coefficients per frame")
+  local picture = scene:pictureState(ATTACKER)
+  Assert.equal(picture.paletteFade.intensity, 5, "the picture fade walks one coefficient per frame behind it")
+end
+
+-- BattleAnimFunc_AttackerGrowFlashRed (battle_anim_move_effects.c,
+-- selector 5): the attacker grows to arg0 with a shaking X, flashes red
+-- three times, settles to arg1, and resets to the authored scale while
+-- the accumulated shake X stays in the picture.
+function T.grow_flash_red_grows_flashes_and_settles()
+  local scene = sceneWithPair()
+  pinBystander(scene, DEFENDER)
+  local task = spawn(scene, "pokemon-picture-palette-fade-position-transition", {
+    growEndScale = 200,
+    settleEndScale = 80,
+    approachTicks = 2,
+    settleTicks = 2,
+  })
+  task:stepSourceTick({ tick = 1 })
+  local grown = scene:pictureState(ATTACKER)
+  Assert.equal(grown.affineWidth, 384, "the grow leg walks halfway to the 200/100 endpoint")
+  Assert.equal(grown.affineHeight, 384, "the grow leg walks both axes")
+  Assert.equal(grown.pictureXOffset, 2, "the shake adds into the picture X while growing")
+  step(task, 2)
+  Assert.isNil(scene:pictureState(ATTACKER).paletteFade, "the exhausted grow frame starts no fade yet")
+  task:stepSourceTick({ tick = 1 })
+  local flashing = scene:pictureState(ATTACKER)
+  Assert.equal(flashing.paletteFade.targetColor, 31, "the flash targets native red")
+  Assert.equal(flashing.paletteFade.intensity, 0, "the flash opens at zero")
+  step(task, 10)
+  Assert.equal(scene:pictureState(ATTACKER).paletteFade.intensity, 10, "the flash reaches its red peak")
+  Assert.equal(tickUntilComplete(task, 200), 63, "three flash cycles, the settle leg, and the reset retire on the native tick")
+  local settled = scene:pictureState(ATTACKER)
+  Assert.notNil(settled, "the reset pose persists like the native picture attributes")
+  Assert.equal(settled.affineWidth, 256, "the reset restores the authored scale")
+  Assert.equal(settled.affineHeight, 256)
+  Assert.equal(settled.pictureXOffset, 2, "the accumulated shake X stays in the picture")
 end
 
 return { tests = T }

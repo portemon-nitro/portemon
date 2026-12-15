@@ -68,6 +68,9 @@ uniform vec4 u_winFx;
 uniform vec4 u_blendCoefficients;
 uniform vec4 u_blendMode;
 uniform vec2 u_brightness;
+uniform vec4 u_brightnessMask;
+uniform vec2 u_brightnessMaskObj;
+uniform float u_secondBackdrop;
 uniform float u_grayscaleBattlefield;
 uniform vec3 u_battlefieldFadeColor;
 uniform float u_battlefieldFadeAmount;
@@ -92,7 +95,9 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   // the battlefield texel mixes toward the target color by amount/16.
   float fadeAmount = clamp(u_battlefieldFadeAmount, 0.0, 16.0);
   if (fadeAmount > 0.5) {
-    battlefield.rgb = mix(battlefield.rgb, u_battlefieldFadeColor, fadeAmount / 16.0);
+    vec3 src5 = floor(battlefield.rgb * 31.0 + 0.5);
+    vec3 tgt5 = floor(u_battlefieldFadeColor * 31.0 + 0.5);
+    battlefield.rgb = (src5 + floor((tgt5 - src5) * fadeAmount / 16.0)) / 31.0;
   }
   // Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
   // the message window and OBJ planes ride the same source coefficient
@@ -100,11 +105,15 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   // window/OBJ coverage stays unchanged.
   float captureAmount = clamp(u_captureFadeAmount, 0.0, 16.0);
   if (captureAmount > 0.5) {
-    window.rgb = mix(window.rgb, u_captureFadeColor, captureAmount / 16.0);
+    vec3 tgt5 = floor(u_captureFadeColor * 31.0 + 0.5);
+    vec3 win5 = floor(window.rgb * 31.0 + 0.5);
+    window.rgb = (win5 + floor((tgt5 - win5) * captureAmount / 16.0)) / 31.0;
   }
   vec4 obj = Texel(u_objColor, uv);
   if (captureAmount > 0.5) {
-    obj.rgb = mix(obj.rgb, u_captureFadeColor, captureAmount / 16.0);
+    vec3 tgt5 = floor(u_captureFadeColor * 31.0 + 0.5);
+    vec3 obj5 = floor(obj.rgb * 31.0 + 0.5);
+    obj.rgb = (obj5 + floor((tgt5 - obj5) * captureAmount / 16.0)) / 31.0;
   }
   vec4 meta = Texel(u_objMeta, uv);
   float objWindow = Texel(u_objWindowCoverage, uv).a;
@@ -302,7 +311,12 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   // An ineligible second plane blocks blending: never search through it
   // for a later eligible plane.
   float secondEligible = (haveSecond > 0.5 && secondSecond > 0.5) ? 1.0 : 0.0;
-  vec3 b6 = floor(secondRgb * 63.0 + 0.5);
+  vec3 secondCol = secondRgb;
+  if (secondEligible < 0.5 && haveSecond < 0.5 && u_secondBackdrop > 0.5) {
+    secondEligible = 1.0;
+    secondCol = u_backdrop.rgb;
+  }
+  vec3 b6 = floor(secondCol * 63.0 + 0.5);
   if (resolved < 0.5 && topIsObj > 0.5 && topObjSemi > 0.5 && secondEligible > 0.5) {
     vec3 t6 = floor(topRgb * 63.0 + 0.5);
     c6 = min(floor((t6 * eva + b6 * evb + 8.0) / 16.0), vec3(63.0));
@@ -338,9 +352,23 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   }
   c6 = clamp(c6, 0.0, 63.0);
   float master = clamp(u_brightness.x, 0.0, 16.0);
-  if (u_brightness.y > 0.5) {
+  float brightnessAllowed = 0.0;
+  if (haveTop < 0.5) {
+    brightnessAllowed = u_brightnessMaskObj.y;
+  } else if (topTie == 0.0) {
+    brightnessAllowed = u_brightnessMaskObj.x;
+  } else if (topTie == 1.0) {
+    brightnessAllowed = u_brightnessMask.x;
+  } else if (topTie == 2.0) {
+    brightnessAllowed = u_brightnessMask.y;
+  } else if (topTie == 3.0) {
+    brightnessAllowed = u_brightnessMask.z;
+  } else {
+    brightnessAllowed = u_brightnessMask.w;
+  }
+  if (brightnessAllowed > 0.5 && u_brightness.y > 0.5) {
     c6 = c6 + floor(((63.0 - c6) * master + 8.0) / 16.0);
-  } else if (u_brightness.y < -0.5) {
+  } else if (brightnessAllowed > 0.5 && u_brightness.y < -0.5) {
     c6 = c6 - floor((c6 * master + 7.0) / 16.0);
   }
   c6 = clamp(c6, 0.0, 63.0);

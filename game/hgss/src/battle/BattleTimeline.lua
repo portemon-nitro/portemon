@@ -24,6 +24,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _slotGeometry table<integer, table<string, number>>? published native slot rows behind request selection, absent without a screen or fixture owner
 ---@field _batchRequests table<string, table<integer, table<string, unknown>>>? frozen requests by event sequence and kind for the batch under translation, nil outside it
 ---@field _batchDrained table<string, boolean>? drained source calls by action, kind, ordinal, and catalog key for the batch under translation, nil outside it
+---@field _drainedCalls table<string, boolean>? drained source calls by launch, action, ordinal, and catalog key across batches, nil outside a launch
 ---@field _batchHitEffects table<string, table<string, boolean>>? executed moves behind each action's hit events for the batch under translation, nil outside it
 ---@field _formChangeOwners table<integer, table<string, integer>> live form picture/mosaic ownership by combatant
 ---@field _formChangeSerial integer monotonic form-cue ownership identity
@@ -658,6 +659,7 @@ function BattleTimeline:reset(view)
   self._sourceBindings = {}
   self._batchRequests = nil
   self._batchDrained = nil
+  self._drainedCalls = nil
   self._batchHitEffects = nil
 end
 
@@ -674,6 +676,7 @@ function BattleTimeline:dispose()
   self._sourceBindings = {}
   self._batchRequests = nil
   self._batchDrained = nil
+  self._drainedCalls = nil
   self._batchHitEffects = nil
   self._openingPresentation = nil
   self._trainerSlideTracks = {}
@@ -1021,8 +1024,9 @@ local function enqueueBallThrow(self, combatant, role, appearance)
       "foe trainer type has a source ball start position"
     )
     -- Task_ThrowPokeball walks the foe trainer off while the pre-created
-    -- kind 1/3/5 ball runs its own in-place open: the cue owns both, so
-    -- it runs the trainer's twenty-one exit frames and the ball's thirty
+    -- kind 1/3/5 ball runs its own in-place open: the cue owns both (its
+    -- in-place open seals and sounds on the open tick), so it runs the
+    -- trainer's twenty-one exit frames and the ball's thirty
     -- arc-plus-open frames.
     enqueue(self, {
       kind = "trainer-exit",
@@ -1036,7 +1040,7 @@ local function enqueueBallThrow(self, combatant, role, appearance)
       requiresImage = "battle-ball:" .. ballKey .. ":0",
       nominalTicks = BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS,
     })
-    return BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS, false
+    return BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS, true
   end
   local selector = "ball:" .. ballKey
   local releaseTicks = throwReleaseTicks(self, trainerSelector)
@@ -1632,6 +1636,7 @@ local function anchorTopology(self, packet, slots, request)
     for _, row in ipairs(slots) do
       if row.sideType == binding.sideType then
         binding.pictureY = row.settledY + appearance.height
+        binding.pictureHeight = appearance.height
         binding.shadowHeight = appearance.shadowHeight
         return
       end
@@ -1801,8 +1806,8 @@ end
 -- differs from every hit sibling's: a calling move's own gesture and
 -- its drawn strike are distinct source calls sharing one action, so
 -- the gesture drains its own cue while the drawn hit keeps its own.
--- Uses whose hit lands in a later batch can still double-play; that
--- needs producer execution moments to close.
+-- Uses whose hit lands in a later batch are closed by the persistent
+-- drained-call ledger in enqueueNativeEffect.
 -- Queues one native-effect cue per admitted frozen request of the
 -- event, behind its narration and ahead of its hit and health work.
 -- Omitted requests occupy their ledger identities but enqueue no cue
@@ -1816,7 +1821,8 @@ end
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
-local function enqueueNativeEffect(self, event, packet)
+---@param acceptStage (fun(request: table<string, unknown>): boolean)? stage predicate draining only matching anchors
+local function enqueueNativeEffect(self, event, packet, acceptStage)
   -- Without an animation collaborator the screen presents the
   -- established generic cue vocabulary: narration and health
   -- translate, and no native cue is ever queued behind a
@@ -1836,7 +1842,7 @@ local function enqueueNativeEffect(self, event, packet)
     return
   end
   for _, request in ipairs(requests) do
-    if request.disposition == "admit" then
+    if request.disposition == "admit" and (acceptStage == nil or acceptStage(request)) then
       local drains = true
       if event.kind == "move-used" and hitEffects ~= nil then
         local action = event.actionId
@@ -1876,6 +1882,38 @@ local function enqueueNativeEffect(self, event, packet)
           drains = false
         else
           self._batchDrained[callKey] = true
+        end
+      end
+      if drains then
+        -- Cross-batch splits of one source call (a use in one packet,
+        -- its hit in the next) drain once per launch: the persistent
+        -- ledger keys on launch, action, ordinal, and catalog key.
+        local drainedCalls = self._drainedCalls
+        if drainedCalls == nil then
+          drainedCalls = {}
+          self._drainedCalls = drainedCalls
+        end
+        local identity = request.identity --[[@as table<string, unknown>]]
+        local actionKey = event.actionId
+        if type(actionKey) ~= "number" and type(actionKey) ~= "string" then
+          actionKey = event.sequence
+        end
+        local playback = request.playback
+        local playbackContext = type(playback) == "table" and playback.context or nil
+        local variant = type(playbackContext) == "table" and playbackContext.animationVariant or nil
+        local launchKey = tostring(packet.launchId)
+          .. "\0"
+          .. tostring(actionKey)
+          .. "\0"
+          .. tostring(identity.ordinal)
+          .. "\0"
+          .. tostring(request.effectKey)
+          .. "\0"
+          .. tostring(variant)
+        if drainedCalls[launchKey] == true then
+          drains = false
+        else
+          drainedCalls[launchKey] = true
         end
       end
       if drains then
@@ -2644,6 +2682,10 @@ local function translateExp(self, event, packet)
       soundKey = "battle-exp:" .. tostring(target) .. ":" .. tostring(self._messageSeq) .. ":" .. tostring(index),
       levelUp = levelUp,
     })
+    enqueueNativeEffect(self, event, packet, function(request)
+      local anchor = request.anchor
+      return type(anchor) == "table" and anchor.stage == "after-exp" and anchor.index == index
+    end)
     if levelUp ~= nil then
       local nextLevel = levelUp.level --[[@as integer]]
       -- The level line ends in \r (msg_0197_00003): the task waits only
@@ -5715,27 +5757,35 @@ local function translateOther(self, event, packet, narrated)
     end
     return
   end
-  local weatherStarts = kind == "ability" and type(operation) == "table" and operation.kind == "weather-started"
-  local stageChanges = kind == "stage" and type(operation) == "table" and operation.kind == "stage-changed"
-  if weatherStarts or stageChanges then
-    -- Retail weather setters and stage changes finish their native
-    -- animation before the associated message; Snow Warning's translator
-    -- adds its distinct 15-tick post-animation wait.
-    enqueueNativeEffect(self, event, packet)
+  -- Frozen request anchors order each root around the narration and
+  -- health work (BattlePresentationFlow stages): before-feedback-
+  -- message and before-health roots drain ahead of the translator,
+  -- every later stage drains behind it. Weather setters and stage
+  -- changes ride the same split (their roots are before-stage), and
+  -- Snow Warning's translator adds its distinct post-animation wait.
+  -- Capture/safari throw translators order their own projectile,
+  -- effect, and reaction cues internally and keep the single drain.
+  if kind == "throw" or kind == "safari_throw_bait" or kind == "safari_throw_rock" then
     local translate = OTHER_TRANSLATORS[kind]
-    assert(translate ~= nil, "weather ability events have a narration translator")
+    assert(translate ~= nil, "throw events have a narration translator")
     translate(self, event, packet)
+    enqueueNativeEffect(self, event, packet)
     return
   end
-  -- Every remaining event narrates before its selected native
-  -- program: misses and failed moves omit through their ledgered
-  -- disposition instead of a kind check here.
+  local function isBeforeStage(request)
+    local anchor = request.anchor
+    local stage = type(anchor) == "table" and anchor.stage or nil
+    return stage == "before-feedback-message" or stage == "before-health"
+  end
+  enqueueNativeEffect(self, event, packet, isBeforeStage)
   local translate = OTHER_TRANSLATORS[kind]
   if translate == nil then
     error("unrepresentable effect: " .. kind, 0)
   end
   translate(self, event, packet)
-  enqueueNativeEffect(self, event, packet)
+  enqueueNativeEffect(self, event, packet, function(request)
+    return not isBeforeStage(request)
+  end)
 end
 
 -- Accepts one delivery packet in order: unseen identities translate
@@ -5761,6 +5811,7 @@ function BattleTimeline:present(packet, sourceMessages)
   elseif self._launchId ~= launch then
     self._launchId = launch
     self._ledger = {}
+    self._drainedCalls = {}
     self._seen = {}
     self._sourceBindings = {}
     self._presentedSafariBalls = self:_viewBalls(packet.before)
@@ -6803,21 +6854,19 @@ local function startCue(self, cue)
       cue.ballKey = ballKey
       cue.opening = self._ballOpening ~= nil and self._ballOpening(ballKey) or nil
       cue.throwFrames = self._ballThrow ~= nil and self._ballThrow(ballKey) or nil
-      local ballKind = modeZero and ballKindOf(self, cue.combatant --[[@as integer]], cue.appearance) or nil
+      local ballKind = ballKindOf(self, cue.combatant --[[@as integer]], cue.appearance)
       cue.ballKind = ballKind
-      cue.flashing = modeZero and ballFlashes(ballKind) or false
-      if modeZero then
-        if cue.flashing then
-          cue.openEventTick = BattleTimeline.BALL_FLASHING_OPEN_TICKS
-          cue.openEndTick = BattleTimeline.BALL_FLASHING_OPEN_TICKS
-          cue.openingStyle = nil
-        else
-          cue.openEventTick = BattleTimeline.BALL_OPEN_SETUP_TICKS + BattleTimeline.BALL_OPEN_FLASH_TICKS
-          cue.openEndTick = BattleTimeline.THROW_OPEN_TICKS
-          cue.openingStyle = "forced"
-        end
+      cue.flashing = ballFlashes(ballKind)
+      if cue.flashing then
+        cue.openEventTick = BattleTimeline.BALL_FLASHING_OPEN_TICKS
+        cue.openEndTick = BattleTimeline.BALL_FLASHING_OPEN_TICKS
+        cue.openingStyle = modeZero and nil or "durations"
+      elseif modeZero then
+        cue.openEventTick = BattleTimeline.BALL_OPEN_SETUP_TICKS + BattleTimeline.BALL_OPEN_FLASH_TICKS
+        cue.openEndTick = BattleTimeline.THROW_OPEN_TICKS
+        cue.openingStyle = "forced"
       else
-        cue.openEventTick = 1
+        cue.openEventTick = BattleTimeline.BALL_OPEN_SETUP_TICKS + BattleTimeline.BALL_OPEN_FLASH_TICKS
         cue.openEndTick = BattleTimeline.THROW_OPEN_TICKS
         cue.openingStyle = "durations"
       end
@@ -7518,20 +7567,6 @@ function tickBallPoof(self, cue, shown, entering)
 end
 
 -- Starts the capture-style ball burst where a trainer-thrown ball opens.
--- The burst animates on its own timeline once started; the cue timing is
--- unchanged.
----@param self BattleTimeline
----@param ballKey string staged ball behind the burst particles
----@param x number burst origin x in source pixels
----@param y number burst origin y in source pixels
-local function startBallBurst(self, ballKey, x, y)
-  self._ballParticleStarts[#self._ballParticleStarts + 1] = {
-    effect = "burst",
-    ballKey = ballKey,
-    x = x,
-    y = y,
-  }
-end
 
 ---@param self BattleTimeline
 ---@param cue table<string, unknown> active cue under advancement
@@ -7933,8 +7968,9 @@ local function tickBallThrowCue(self, cue)
       end
       return false
     else
-      -- The trainer's own kind-15 throw opens with BallBurstEffect and
-      -- follows the staged opening cell durations.
+      -- The trainer throw opens like the in-place sends: seal and the
+      -- open sound on the opened tick, no burst (bursts belong to the
+      -- capture and recall opens only).
       if cue.openElapsed == eventTick then
         emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.ballOpen, { pan = cue.openPan }))
         self._ballParticleStarts[#self._ballParticleStarts + 1] = {
@@ -7943,7 +7979,6 @@ local function tickBallThrowCue(self, cue)
           battlerType = battlerTypeOf(self, cue.combatant --[[@as integer]]),
           duration = 0,
         }
-        startBallBurst(self, cue.ballKey, cue.targetX, cue.targetY)
       end
       local frameKey = openBallFrameKey(cue)
       if frameKey ~= nil then

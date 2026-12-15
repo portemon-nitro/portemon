@@ -3548,7 +3548,7 @@ function T.scripted_background_scroll_and_grayscale_reach_the_main_frame()
     "detail",
     nativeView({
       sceneAnimation = {
-        main = { planes = {}, compositor = { bgScrollDx = 5, bgScrollX = 3, paletteGrayscale = true } },
+        main = { planes = {}, compositor = { bgScrollDx = 5, bgScrollX = 8, paletteGrayscale = true } },
       },
     }),
     nil,
@@ -3567,7 +3567,7 @@ function T.scripted_background_scroll_and_grayscale_reach_the_main_frame()
   end
   Assert.isTrue(#sceneDraws >= 1, "the battlefield plane draws its scene layer")
   for _, entry in ipairs(sceneDraws) do
-    Assert.equal(entry.x, -8, "delta and position scroll add onto the scene draw")
+    Assert.equal(entry.x, -8, "the accumulated position register scrolls the scene draw")
     Assert.equal(entry.y, 0, "no vertical scroll stays at the origin")
   end
 end

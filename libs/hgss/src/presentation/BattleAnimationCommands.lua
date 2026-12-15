@@ -32,6 +32,7 @@
 ---@field cryFinished fun(): boolean? true once owned cry voices need no further wait
 ---@field count fun(group: string): integer owned unretired tasks behind one native counter
 ---@field unretiredKinds fun(): table<integer, { kind: unknown, group: string }> kinds and groups behind every unretired owned task
+---@field tickConfirmCombo boolean? host-polled L+R+X combo fact for the current source tick, absent when the host carries no button-combo seam
 ---@field getParam fun(slot: integer): integer read one scratch parameter
 ---@field setParam fun(slot: integer, value: integer) write one scratch parameter
 ---@field zeroParams fun() clear the ten-slot scratch context
@@ -330,7 +331,10 @@ local function executeStagingWait(exec, instruction, index)
     end
     return exec.park(wait)
   end
-  return exec.park({ kind = "staging", index = index, remaining = 2 })
+  -- Native LoadParticleSystem sets delay = 2 behind the WaitDelay
+  -- runner (battle_anim_system.c): like Wait(2) the next instruction
+  -- executes four source ticks after the staging tick.
+  return exec.park({ kind = "staging", index = index, remaining = 4 })
 end
 
 -- Native WaitForSoundTasks (battle_anim_system.c): while the sound-task
@@ -495,9 +499,23 @@ Handlers["wait-for-cry"] = handleWaitForCry
 
 local function handleWaitForConfirmInput(exec, instruction, index)
   local _ = instruction
-  local _ = index
-  exec.fail("confirm-input waits need a playback confirm context the packet does not carry")
-  return "done"
+  -- Native WaitForButtonCombo (battle_anim_system.c) polls L and R
+  -- held with X newly pressed once per source tick and advances on
+  -- the match. The host polls that fact onto the tick quantum; a
+  -- tick without the fact fails closed instead of guessing.
+  if exec.tickConfirmCombo == nil then
+    exec.fail("confirm-input waits need a host-polled button-combo fact the tick does not carry")
+    return "done"
+  end
+  if exec.tickConfirmCombo == true then
+    local wait = exec.wait()
+    if wait ~= nil and wait.kind == "confirm-input" and wait.index == index then
+      exec.clearWait()
+    end
+    exec.advance()
+    return "continue"
+  end
+  return exec.park({ kind = "confirm-input", index = index })
 end
 Handlers["wait-for-confirm-input"] = handleWaitForConfirmInput
 
@@ -611,6 +629,15 @@ local function handleBranchOnInterpreterState(exec, instruction, index)
   -- compiler-lowered alternate (fall-through battle) arm. Any other operand
   -- still fails closed with provenance instead of guessing a taken arm.
   local values = instruction.values --[[@as table<integer, integer>?]]
+  if type(values) == "table" and #values == 0 then
+    -- Opcode 33 (JumpIfContextField01): the producer lowers only the
+    -- fall-through arm because the native field is never written by
+    -- InitMoveAnimData (stack residue in retail), so the taken arm
+    -- has no compiled destination. Fall through like the zeroed
+    -- retail paths the shipped scripts were authored against.
+    exec.advance()
+    return "continue"
+  end
   if type(values) ~= "table" or values[1] ~= 1 then
     return failContextField(exec, "interpreter-state branches")
   end
@@ -624,9 +651,22 @@ end
 Handlers["branch-on-interpreter-state"] = handleBranchOnInterpreterState
 
 local function handleBranchOnBattleField(exec, instruction, index)
-  local _ = instruction
   local _ = index
-  return failContextField(exec, "battle-field branches")
+  -- Opcode 14 (JumpIfVariantEqual, battle_anim_system.c) compares the
+  -- script word against context->moveAnimVariant, which the launch
+  -- packet carries as animationVariant.
+  local values = instruction.values --[[@as table<integer, integer>?]]
+  local context = type(exec.battleContext) == "function" and exec.battleContext() or nil
+  local variant = type(context) == "table" and context.animationVariant or nil
+  if type(values) ~= "table" or type(values[1]) ~= "number" or type(variant) ~= "number" then
+    return failContextField(exec, "battle-field branches")
+  end
+  if variant == values[1] then
+    exec.jump(instruction.branchTarget)
+  else
+    exec.advance()
+  end
+  return "continue"
 end
 Handlers["branch-on-battle-field"] = handleBranchOnBattleField
 
@@ -654,7 +694,11 @@ local function handleBranchOnBattleFlag(exec, instruction, index)
       return failContextField(exec, "battle-flag branches")
     end
     if phase == "charge" then
-      exec.advance()
+      if instruction.alternateTarget ~= nil then
+        exec.jump(instruction.alternateTarget)
+      else
+        exec.advance()
+      end
     else
       exec.jump(instruction.branchTarget)
     end
@@ -783,6 +827,8 @@ local function handleBranchOnAttackerActive(exec, instruction)
   local state = exec.pictureState({ combatant = attacker.combatant, activation = attacker.activation })
   if state ~= nil then
     exec.jump(instruction.branchTarget)
+  elseif instruction.alternateTarget ~= nil then
+    exec.jump(instruction.alternateTarget)
   else
     exec.advance()
   end
@@ -1031,6 +1077,7 @@ local function spawnRaw(exec, instruction, index, group)
     mode = instruction.mode,
     resourceKeys = instruction.resourceKeys,
     runtimeSelection = instruction.runtimeSelection,
+    backgroundResourceSets = instruction.backgroundResourceSets,
   }
   if instruction.taskKind == "battle-background-resource-load" then
     args.screenFlipArg = exec.getParam(7)
@@ -1056,9 +1103,13 @@ Handlers["schedule-battle-task"] = handleScheduleBattleTask
 local UNCOUNTED_VISUAL_TASK_KINDS = {
   ["battle-background-resource-load"] = true,
   ["battle-presentation-resource-cleanup"] = true,
+  ["battle-visual-one-frame-uncounted-task"] = true,
 }
 
 local function handleStartVisualTask(exec, instruction, index)
+  if instruction.taskKind == "battle-visual-one-frame-sound-task" then
+    return spawnRaw(exec, instruction, index, "sound")
+  end
   if UNCOUNTED_VISUAL_TASK_KINDS[instruction.taskKind] == true then
     return spawnRaw(exec, instruction, index, "raw")
   end
@@ -1327,6 +1378,35 @@ local function handleStartBattlerEffect(exec, instruction, index)
 end
 Handlers["start-battler-effect"] = handleStartBattlerEffect
 
+-- CallFunc and CreateSpriteWithFunc copy their script words into the
+-- ten scratch slots and zero the tail before invoking (battle_anim_
+-- system.c); the loaded values persist for later SetArg/JumpIfArgEqual
+-- reads in the same program. Absent words carry nothing to load.
+---@param exec BattleAnimationExec occurrence facade behind the spawn
+---@param words unknown candidate script words behind the invocation
+---@param subject string failure subject behind the spawn
+---@return boolean loaded true when the scratch context now holds the invocation words
+local function loadScratchWords(exec, words, subject)
+  if words == nil then
+    return true
+  end
+  if type(words) ~= "table" then
+    exec.fail(subject .. " carry their script words as an array")
+    return false
+  end
+  for argIndex, value in ipairs(words) do
+    if type(value) ~= "number" or value % 1 ~= 0 then
+      exec.fail(subject .. " carry integer script words")
+      return false
+    end
+    exec.setParam(argIndex - 1, value --[[@as integer]])
+  end
+  for slot = #words, 9 do
+    exec.setParam(slot, 0)
+  end
+  return true
+end
+
 local function handleInvokeBattleAnimationCallback(exec, instruction, index)
   -- The object-window backdrop reads its graphic and target selections
   -- from the runtime animation args (BattleAnimObjWindowBg_InitParams
@@ -1343,24 +1423,23 @@ local function handleInvokeBattleAnimationCallback(exec, instruction, index)
     resourceKeys = instruction.resourceKeys,
     runtimeSelection = instruction.runtimeSelection,
   }
+  if not loadScratchWords(exec, instruction.args, "callback invocations") then
+    return "done"
+  end
   if instruction.taskKind == "battle-sprite-panel-slide" then
-    local scriptArgs = instruction.args
-    if type(scriptArgs) == "table" then
-      for argIndex, value in ipairs(scriptArgs) do
-        if type(value) ~= "number" or value % 1 ~= 0 then
-          exec.fail("panel slides carry integer script arguments")
-          return "done"
-        end
-        exec.setParam(argIndex - 1, value)
-      end
-      for slot = #scriptArgs, 9 do
-        exec.setParam(slot, 0)
-      end
-    end
     spawnArgs.graphic = exec.getParam(0)
     spawnArgs.target = exec.getParam(1)
   end
-  local record = exec.spawn(instruction.taskKind, "general", spawnArgs)
+  -- The one-frame marker kinds count by their native task kind, not by
+  -- the invoking opcode: sound tasks feed WaitForSoundTasks, uncounted
+  -- tasks feed no counter (battle_anim_funcs.c OneFrame*Task).
+  local group = "general"
+  if instruction.taskKind == "battle-visual-one-frame-sound-task" then
+    group = "sound"
+  elseif instruction.taskKind == "battle-visual-one-frame-uncounted-task" then
+    group = "raw"
+  end
+  local record = exec.spawn(instruction.taskKind, group, spawnArgs)
   if record == nil then
     return "done"
   end
@@ -1371,6 +1450,9 @@ end
 Handlers["invoke-battle-animation-callback"] = handleInvokeBattleAnimationCallback
 
 local function handleReplaceParametersAndCall(exec, instruction, index)
+  if not loadScratchWords(exec, instruction.values, "parameter replacements") then
+    return "done"
+  end
   local record = exec.spawn(instruction.callback, "general", { values = instruction.values })
   if record == nil then
     return "done"
@@ -1498,7 +1580,12 @@ Handlers["create-parameterized-battler-effect"] = handleCreateParameterizedBattl
 local function handleCreateConfiguredSprite(exec, instruction, index)
   -- The spawned task owns every role in the semantic map: the
   -- interpreter forwards the map unchanged and stages nothing
-  -- itself, so each occurrence lease has exactly one owner.
+  -- itself, so each occurrence lease has exactly one owner. The raw
+  -- script words load the scratch context first, like the native
+  -- CreateSpriteWithFunc args copy.
+  if not loadScratchWords(exec, instruction.args, "configured sprite creations") then
+    return "done"
+  end
   local record = exec.spawn(instruction.taskKind, "raw", {
     taskContext = instruction.taskContext,
     parameters = instruction.parameters,

@@ -2197,16 +2197,18 @@ local function transitionRouteContext(sourceRoute)
   return context
 end
 
--- Only the overlay-115 leader intros consume launch name text through
--- their name window (see TransitionFamilyFactory's overlay115 dispatch):
--- task-less routes such as the Rocket executives never read messageText,
--- so staging message demand for them would fail preparation for a launch
--- context that carries no name.
+-- The overlay-115 leader intros and the task-less Rocket executive
+-- routes print launch name text through their name windows (the
+-- executives substitute the launch trainer name into the shared
+-- template); generic task-less trainer routes carry no message route.
 ---@param sourceRoute table<string, unknown> configured source selector route
 ---@return boolean true when the selected route prints launch name text
 local function transitionRouteConsumesNameMessage(sourceRoute)
   local task = sourceRoute.task
-  return type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro")
+  if type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro") then
+    return true
+  end
+  return task == nil and sourceRoute.role == "trainer-transition" and sourceRoute.messageRoute ~= nil
 end
 
 ---@param value unknown nested asset group value
@@ -7142,7 +7144,15 @@ end
 local function resolveBattlerParticleResource(state, role, operands)
   local sources = state.sources
   local selection, _ = sources.resolveSourceSelection(role, operands)
-  local definition = assert(sources.sourceInput(51), "opcode 51 has producer source metadata")
+  local definition = nil
+  for opcode = 1, sources.handlerCount() do
+    local candidate = sources.sourceInput(opcode)
+    if candidate ~= nil and candidate.role == role then
+      definition = candidate
+      break
+    end
+  end
+  definition = assert(definition, "particle resource role has producer source metadata")
   if #operands ~= definition.operandCount then
     error(
       Errors.new("BATTLE_EFFECT_SOURCE_UNRESOLVED", "battler particle resource has no typed source", {
@@ -7686,6 +7696,7 @@ local SOURCE_INPUT_RESOLVERS = {
   ["managed-sprite-manager-capacities"] = resolveManagerCapacities,
   ["managed-sprite-manager-disposal"] = resolveManagerDisposal,
   ["battler-particle-resource"] = resolveBattlerParticleResource,
+  ["battler-particle-resource-ex"] = resolveBattlerParticleResource,
   ["configured-sprite-action"] = resolveConfiguredSpriteAction,
   ["managed-sprite-template"] = resolveManagedSpriteTemplate,
 }

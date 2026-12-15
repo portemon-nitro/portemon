@@ -1278,8 +1278,8 @@ function T.picture_palette_fade_position_callback_normalizes_source_fields()
   Assert.equal(plan.taskKind, "pokemon-picture-palette-fade-position-transition")
   Assert.equal(plan.context, "pokemon-picture")
   Assert.deepEqual(plan.parameters, {
-    approachOffset = 70,
-    settleOffset = 120,
+    growEndScale = 70,
+    settleEndScale = 120,
     approachTicks = 10,
     settleTicks = 5,
   })
@@ -2975,7 +2975,8 @@ function T.background_callbacks_44_and_45_lower_three_way_resources_and_typed_mo
     Assert.isNil(shortPlan)
     Assert.equal(shortReason, "battle background callback requires its palette destination operand")
     local minimumPlan = assert(Sources.resolveBattleAnimationCallback({ selector, 7, 0, 10, 20, -2, 3, 1, 4 }))
-    Assert.equal(minimumPlan.parameters.durationTicks, 0, "the source zero-fills omitted callback parameter slots")
+    Assert.equal(minimumPlan.parameters.slowdownInterval, 0, "the source zero-fills omitted callback parameter slots")
+    Assert.equal(minimumPlan.parameters.blendCoefficient, 4, "arg6 is the sliding background blend target")
 
     local plan = assert(Sources.resolveBattleAnimationCallback({ selector, 8, 0, 10, 20, -2, 3, 1, 4, 12 }))
     Assert.equal(plan.taskKind, expectedTaskKinds[selector])
@@ -2988,7 +2989,9 @@ function T.background_callbacks_44_and_45_lower_three_way_resources_and_typed_mo
     Assert.equal(plan.parameters.verticalStep, 3)
     Assert.equal(plan.parameters.pairedPositionTransformEnabled, true)
     Assert.equal(plan.parameters.paletteTarget, "battle-animation-palette-target")
-    Assert.equal(plan.parameters.durationTicks, 12)
+    Assert.equal(plan.parameters.blendCoefficient, 4, "arg6 carries the blend target the task fades BG2 toward")
+    Assert.equal(plan.parameters.slowdownInterval, 12, "arg7 is the u16 scroll decay interval, not a duration")
+    Assert.isNil(plan.parameters.durationTicks, "the decay interval is not misnamed as a duration")
     Assert.deepEqual(plan.sourceSelections, {
       character = { archiveSymbol = "NARC_a_0_0_7", memberId = 59, decoder = "char", kind = "texture" },
       palette = { archiveSymbol = "NARC_a_0_0_7", memberId = 295, decoder = "palette", kind = "palette" },
@@ -3863,12 +3866,12 @@ function T.context_selected_visual_task_preserves_all_source_alternatives()
     stream = table.concat({ u32(34), u32(11), u32(22), u32(33) }),
   }))
   local task = program.instructions[1]
-  Assert.equal(task.op, "schedule-battle-task", "opcode 34 schedules its source task")
-  Assert.equal(task.taskKind, "battle-background-blend-transition", "initializer selects visual callback zero")
+  Assert.equal(task.op, "schedule-battle-task", "resolver-less opcode 34 keeps the legacy marker shape")
+  Assert.equal(task.taskKind, "battle-background-blend-transition", "the marker shape spawns the blend transition")
   Assert.equal(
     task.taskInputRule,
     "helper-equals-one-then-side-class-equals-three-else-first",
-    "runtime selection priority follows the pinned comparisons"
+    "the marker shape keeps its source selection rule"
   )
   Assert.deepEqual(task.values, { 11, 22, 33 }, "all three candidate task inputs remain ordered")
 end
@@ -4041,17 +4044,23 @@ function T.effect_and_cry_handlers_lower_their_source_side_effects()
   Assert.equal(#program.instructions, 3, "ignored words stay within their owning handlers")
 end
 
-function T.secondary_battler_effect_constructor_preserves_its_live_parameters()
+function T.load_particle_system_ex_stages_a_system_around_its_skipped_word()
   local program = assert(compiler().compile({
-    key = "secondary-battler-effect",
+    key = "load-particle-system-ex",
     stream = table.concat({ u32(52), u32(2), u32(0xdeadbeef), u32(7), u32(54) }),
+    resolveSourceInput = function(role, operands)
+      Assert.equal(role, "battler-particle-resource-ex", "opcode 52 uses its extended particle route")
+      Assert.deepEqual(operands, { 2, 0xdeadbeef, 7 }, "the skipped middle word rides the source operands")
+      return { resourceKeys = { particle = "battle/test/particle-ex" } }
+    end,
   }))
   local effect = program.instructions[1]
-  Assert.equal(effect.op, "create-parameterized-battler-effect", "opcode 52 invokes its fixed-size effect constructor")
-  Assert.equal(effect.taskKind, "battler-effect-continuation", "created effect uses its source continuation")
-  Assert.deepEqual(effect.values, { 2, 7 }, "the battler and constructor parameter are read around one skipped word")
-  Assert.equal(program.instructions[2].op, "noop", "the constructor consumes three operand words")
-  Assert.deepEqual(program.taskKinds, { "battler-effect-continuation" }, "program closes over the effect continuation")
+  Assert.equal(effect.op, "create-battler-effect", "opcode 52 loads a particle system like opcode 51")
+  Assert.equal(effect.systemIndex, 2, "the first operand names the particle system slot")
+  Assert.equal(effect.resource, "battle/test/particle-ex", "the extended member stages its particle resource")
+  Assert.equal(effect.taskKind, "battle-particle-system", "the loaded system uses the particle system task")
+  Assert.equal(program.instructions[2].op, "noop", "the load consumes three operand words")
+  Assert.deepEqual(program.taskKinds, { "battle-particle-system" }, "program closes over the particle system")
 end
 
 function T.loop_slots_preserve_available_busy_and_repeat_cursor_paths()
@@ -4147,9 +4156,12 @@ function T.managed_sprite_effect_preserves_mode_slots_and_task_start_condition()
 end
 
 function T.visual_record_update_resolves_task_and_signed_axis_adjustment()
+  -- Native packing (battle_anim_system.c SwitchBackgroundWithFadeWait):
+  -- the low half-word is the axis-adjust kind, the high half-word the
+  -- signed amount. 0xFFFF0001 is therefore kind 1 / amount -1.
   local program = assert(compiler().compile({
     key = "visual-record-axis-update",
-    stream = table.concat({ u32(86), u32(11), u32(0xabcd0004), u32(0x0001ffff) }),
+    stream = table.concat({ u32(86), u32(11), u32(0xabcd0004), u32(0xffff0001) }),
   }))
   local update = program.instructions[1]
   Assert.equal(update.op, "update-battle-visual", "opcode 86 updates its newly allocated visual record")
@@ -4158,8 +4170,8 @@ function T.visual_record_update_resolves_task_and_signed_axis_adjustment()
     "battle-background-resource-load",
     "callback selector resolves through the source task table"
   )
-  Assert.equal(update.updateKind, "increase-x", "packed operation selector maps to a named axis change")
-  Assert.deepEqual(update.values, { 11, 0xabcd, -1 }, "record arguments and signed delta are normalized")
+  Assert.equal(update.updateKind, "increase-x", "the low packed half-word names the axis change")
+  Assert.deepEqual(update.values, { 11, 0xabcd, -1 }, "record arguments and the signed high-half amount are normalized")
   Assert.deepEqual(
     program.taskKinds,
     { "battle-background-resource-load" },
@@ -4168,14 +4180,14 @@ function T.visual_record_update_resolves_task_and_signed_axis_adjustment()
 
   local ok, err = pcall(compiler().compile, {
     key = "visual-record-invalid-update",
-    stream = table.concat({ u32(86), u32(11), u32(0x00060004), u32(0x00070001) }),
+    stream = table.concat({ u32(86), u32(11), u32(6), u32(0xffff0001) }),
   })
   Assert.isFalse(ok, "unknown task selector fails closed")
   Assert.equal(err.context.cursorOffset, 16, "invalid task selector is rejected after the complete frame")
 
   ok, err = pcall(compiler().compile, {
     key = "visual-record-invalid-axis-update",
-    stream = table.concat({ u32(86), u32(11), u32(0xabcd0004), u32(0x0007ffff) }),
+    stream = table.concat({ u32(86), u32(11), u32(0xabcd0004), u32(7) }),
   })
   Assert.isFalse(ok, "the source assertion rejects an unknown axis operation")
   Assert.equal(err.context.cursorOffset, 16, "invalid axis operation is rejected after the complete frame")
@@ -4372,6 +4384,125 @@ function T.computed_callback_durations_pass_the_normalized_callback_schema()
   Assert.equal(panel.instructions[1].parameters.durationTicks, 37)
   Assert.deepEqual(panel.instructions[1].args, { 0, 0 }, "the script words lower onto the invocation")
   assertSchema(panel, "panel")
+end
+
+function T.switch_background_by_side_stages_all_three_backgrounds()
+  local program = assert(compiler().compile({
+    key = "switch-background-by-side",
+    stream = table.concat({ u32(34), u32(10), u32(20), u32(30), u32(54) }),
+    resolveSourceInput = function(role, operands)
+      Assert.equal(role, "battle-background", "opcode 34 stages through the background route")
+      local bgId = operands[1]
+      return {
+        resourceKeys = {
+          character = "battle/test/bg" .. bgId .. "-character",
+          palette = "battle/test/bg" .. bgId .. "-palette",
+          screenDefault = "battle/test/bg" .. bgId .. "-screen",
+          screenAlternate = "battle/test/bg" .. bgId .. "-screen-alt",
+        },
+        runtimeSelection = "battle-background-screen-selection",
+      }
+    end,
+  }))
+  local instruction = program.instructions[1]
+  Assert.equal(instruction.op, "start-visual-task", "opcode 34 starts the background switch task")
+  Assert.equal(instruction.taskKind, "battle-background-resource-load", "opcode 34 loads its selected background")
+  Assert.deepEqual(instruction.values, { 10, 20, 30 }, "player, enemy, and contest background ids ride in source order")
+  Assert.equal(
+    instruction.backgroundResourceSets.player.character,
+    "battle/test/bg10-character",
+    "the player-side background stages its slot closure"
+  )
+  Assert.equal(
+    instruction.backgroundResourceSets.enemy.character,
+    "battle/test/bg20-character",
+    "the enemy-side background stages its slot closure"
+  )
+  Assert.equal(
+    instruction.backgroundResourceSets.contest.character,
+    "battle/test/bg30-character",
+    "the contest background stages its slot closure"
+  )
+  Assert.equal(program.instructions[2].op, "noop", "the switch consumes three operand words")
+end
+
+function T.configure_from_script_combined_trailers_read_in_native_order()
+  local Sources = require("romdump.src.config.BattleAnimationSources")
+  local program = assert(compiler().compile({
+    key = "configure-from-script-combined-trailers",
+    stream = table.concat({
+      u32(46),
+      u32(0),
+      u32(1),
+      u32(17),
+      u32(55),
+      u32(6),
+      u32(0),
+      u32(1),
+      u32(5),
+      u32(0),
+      u32(2),
+      u32(2),
+      -- Position offset trailer first (native UpdateConfigured order).
+      u32(55),
+      u32(4),
+      u32(0),
+      u32(111),
+      u32(222),
+      u32(333),
+      -- Flag trailer second.
+      u32(55),
+      u32(5),
+      u32(1),
+      u32(0),
+      u32(444),
+      u32(555),
+      u32(666),
+      -- Camera trailer last (its first word is the native unused slot).
+      u32(55),
+      u32(4),
+      u32(0),
+      u32(777),
+      u32(888),
+      u32(999),
+      u32(4),
+    }),
+    resolveSourceInput = function(role, operands)
+      local action = assert(Sources.resolveSourceSelection(role, operands))
+      action.emitter = 1
+      return action
+    end,
+  }))
+  local instruction = program.instructions[1]
+  Assert.deepEqual(instruction.emitterOffset, { ignoreSide = 0, x = 111, y = 222, z = 333 }, "the position trailer reads first")
+  Assert.equal(#instruction.fieldScripts, 1, "the single flag mask reads one field block")
+  Assert.deepEqual(
+    instruction.fieldScripts[1],
+    { mask = 2, mode = 1, ignoreSide = 0, x = 444, y = 555, z = 666 },
+    "the flag trailer reads second"
+  )
+  Assert.deepEqual(instruction.cameraAngles, { x = 777, y = 888, z = 999 }, "the camera trailer reads last")
+  Assert.equal(program.instructions[2].op, "reset-battle-presentation", "decoding resumes after the camera trailer")
+end
+
+function T.stretch_battler_selector_42_targets_follow_the_native_role_bits()
+  local Sources = require("romdump.src.config.BattleAnimationSources")
+  local function targetFor(roleBits)
+    return Sources.resolveBattleAnimationCallback({ 42, 8, roleBits, 0, 0, 0, 0, 100, 10, 20 })
+  end
+  Assert.equal(targetFor(0x802).parameters.pictureTarget, "first-battler-state-zero-or-two", "0x800|attacker selects the first solo battler")
+  Assert.equal(targetFor(0x804).parameters.pictureTarget, "first-battler-state-four", "0x800|attacker partner selects battler four")
+  Assert.equal(targetFor(0x800).op, "noop", "bare 0x800 matches no native case and is a no-op")
+end
+
+function T.grow_flash_selector_5_parameters_are_scale_endpoints()
+  local Sources = require("romdump.src.config.BattleAnimationSources")
+  local plan = assert(Sources.resolveBattleAnimationCallback({ 5, 4, 150, 80, 10, 12 }))
+  Assert.equal(plan.parameters.growEndScale, 150, "arg0 is the grow-stop scale endpoint")
+  Assert.equal(plan.parameters.settleEndScale, 80, "arg1 is the settle scale endpoint")
+  Assert.equal(plan.parameters.approachTicks, 10)
+  Assert.equal(plan.parameters.settleTicks, 12)
+  Assert.isNil(plan.parameters.approachOffset, "scale endpoints are not misnamed as pixel offsets")
 end
 
 return { tests = T }

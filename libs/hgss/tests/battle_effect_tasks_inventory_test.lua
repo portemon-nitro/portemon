@@ -129,8 +129,8 @@ local CALLBACK_FIXTURES = {
   [41] = { 41, 0 },
   [42] = { 42, 8, 0x102, 0, 100, 0, 50, 4, 0x00010002, 0x00030004 },
   [43] = { 43, 0 },
-  [44] = { 44, 8, 0, 4, 8, 1, 2, 0, 0, 10 },
-  [45] = { 45, 8, 0, 4, 8, 1, 2, 0, 0, 10 },
+  [44] = { 44, 8, 0, 4, 8, 1, -20, 0, 16, 1000 },
+  [45] = { 45, 8, 0, 4, 8, 1, -20, 0, 16, 1000 },
   [47] = { 47, 0 },
   [49] = { 49, 0 },
   [50] = { 50, 2, 3, 4 },
@@ -369,6 +369,9 @@ end
 local LIVE_LAYER_KINDS = {
   ["battle-presentation-resource-cleanup"] = true,
   ["battle-sprite-panel-slide"] = true,
+  -- SpreadSpriteCopies has no native END transition: its task runs
+  -- until the script deletes the sprite (cancel/dispose here).
+  ["sprite-spread-copies"] = true,
 }
 
 -- Kinds outside the pinned selector tables may legitimately refuse a generic

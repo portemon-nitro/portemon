@@ -541,6 +541,7 @@ function BattleAnimationPlayer:_taskContext(occurrence)
     topology = topology,
     sourceBattlers = sourceBattlers,
     event = event,
+    contestMode = occurrence.contestMode,
     particles = occurrence.particles,
   }
 end
@@ -640,6 +641,7 @@ function BattleAnimationPlayer:_exec(occurrence)
       or type(task.cancel) ~= "function"
       or type(task.dispose) ~= "function"
     then
+      pcall(task.dispose, task)
       failOccurrence(player, occurrence, "task construction returned no runnable task for kind " .. kind)
       return nil
     end
@@ -1147,8 +1149,22 @@ local function verifyCompletion(self, occurrence)
   if execCount.general ~= 0 or execCount.sound ~= 0 or execCount.particle ~= 0 or execCount.raw ~= 0 then
     return false, "tasks"
   end
+  -- Native End also sums the active emitter count across every loaded
+  -- particle system (battle_anim_system.c): a persistent emitter
+  -- outlives its bookkeeping task and still holds completion.
+  local registry = occurrence.particles
+  if type(registry) == "table" and type(registry.systems) == "table" then
+    for _, system in pairs(registry.systems) do
+      local simulation = type(system) == "table" and system.simulation or nil
+      if type(simulation) == "table" and type(simulation.emitters) == "table" and #simulation.emitters ~= 0 then
+        return false, "particles"
+      end
+    end
+  end
+  -- Native End polls only the SE channel (GF_IsAnySEPlaying); cry
+  -- voices never hold the stream end (WaitForCry owns them mid-script).
   for _, voice in ipairs(occurrence.voices) do
-    if not voice.stopped and not voice.finished then
+    if voice.tag == "sound" and not voice.stopped and not voice.finished then
       local ok, done = pcall(self._audio.isFinished, voice.key)
       if not ok then
         failOccurrence(self, occurrence, "voice completion query failure: " .. tostring(done))
@@ -1180,10 +1196,16 @@ local function streamEnd(self, occurrence)
   if LIVE_PHASES[occurrence.phase] ~= true then
     return
   end
+  if hold == "particles" then
+    occurrence.endPark = 0
+  end
   if hold == "voices" then
     occurrence.endPark = occurrence.endPark + 1
     if occurrence.endPark > VOICE_ESCAPE_TICKS then
-      failOccurrence(self, occurrence, "stream-end voices never completed")
+      -- Native End escapes past 90 SE ticks into full cleanup and
+      -- completion (battle_anim_system.c seWaitTimer): never a failure.
+      occurrence.endPark = 0
+      settle(self, occurrence, "complete", nil)
       return
     end
   end
@@ -1205,6 +1227,9 @@ local function runChain(self, occurrence, tick)
   local program = occurrence.program --[[@as table<string, unknown>]]
   local instructions = program.instructions --[[@as table<integer, table<string, unknown>>]]
   local exec = self:_exec(occurrence)
+  if type(tick) == "table" and type(tick.confirmComboPressed) == "boolean" then
+    exec.tickConfirmCombo = tick.confirmComboPressed
+  end
   local budget = CHAIN_BUDGET_PER_TICK
   while true do
     if LIVE_PHASES[occurrence.phase] ~= true then

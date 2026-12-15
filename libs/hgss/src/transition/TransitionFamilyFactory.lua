@@ -53,7 +53,7 @@ function TransitionFamilyFactory.new(route, resources, graphics, services, conte
     effect = Overlay119Effect.new(route, resources, context, services)
     effect:prepareGraphics(graphics)
   elseif route.role == "trainer-transition" and route.task == nil then
-    effect = Overlay117Effect.new(route, resources)
+    effect = Overlay117Effect.new(route, resources, context)
     effect:prepareGraphics(graphics)
   elseif route.role == "background-transition" then
     effect = Overlay118Effect.new(route, resources)

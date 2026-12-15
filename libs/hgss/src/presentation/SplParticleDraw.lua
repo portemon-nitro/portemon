@@ -243,7 +243,9 @@ function M.particleClipQuad(runtime, particle, child, view, proj)
   local record = runtime.record
   local entry = child or record
   local drawType = entry.drawType or 0
-  local plane = entry.polygonPlane or "xy"
+  -- Billboard and directional-billboard draws always use the XY plane
+  -- natively (spl_draw_ptcl.c); only polygon modes consult the plane.
+  local plane = drawType >= 2 and (entry.polygonPlane or "xy") or "xy"
   local rotationAxis = entry.polygonRotationAxis or "y"
   local sx, sy = particleScales(record, particle, drawType)
   local corners = localCorners(record, child, plane)

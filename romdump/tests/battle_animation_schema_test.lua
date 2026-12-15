@@ -330,7 +330,8 @@ function T.background_alpha_slide_callbacks_require_the_five_selected_resources(
       verticalStep = -3,
       pairedPositionTransformEnabled = true,
       paletteTarget = "battle-animation-palette-target",
-      durationTicks = 12,
+      blendCoefficient = 4,
+      slowdownInterval = 12,
     },
   }
   Assert.isTrue(schema().assertProgram(program(instruction)))
@@ -719,12 +720,12 @@ function T.picture_palette_fade_position_schema_bounds_its_typed_parameters()
     callback = "pokemon-picture-palette-fade-position-transition",
     taskKind = "pokemon-picture-palette-fade-position-transition",
     taskContext = "pokemon-picture",
-    parameters = { approachOffset = -1, settleOffset = 120, approachTicks = 10, settleTicks = 5 },
+    parameters = { growEndScale = -1, settleEndScale = 120, approachTicks = 10, settleTicks = 5 },
   }
   Assert.isTrue(schema().assertProgram(program(instruction)))
-  instruction.parameters.approachOffset = 0x8000
+  instruction.parameters.growEndScale = 0x8000
   local ok = pcall(schema().assertProgram, program(instruction))
-  Assert.isFalse(ok, "picture offsets are signed source halfwords")
+  Assert.isFalse(ok, "scale endpoints are signed source halfwords")
 end
 
 function T.background_picture_scroll_callback_schema_closes_its_mode_parameters()

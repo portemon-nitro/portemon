@@ -735,4 +735,45 @@ function T.particle_only_first_draw_skips_resolve_targets(scope)
   composed:release()
 end
 
+function T.backdrop_is_an_eligible_second_blend_target(scope)
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local frame = compositionFrame()
+  frame.animation.blend = { mode = "alpha", eva = 8, evb = 8, evy = 0 }
+  frame.animation.firstTarget = { window = true }
+  frame.animation.secondTarget = { backdrop = true }
+  frame.animation.backdrop = { 0, 0, 1 }
+  frame.planes = { window = { color = { 1, 0, 0 } } }
+  local data = snapshot(pass:render(graphics, frame))
+  checkPixel(data, 128, 96, 32, 0, 32, "the window blends halfway toward the backdrop color")
+  data:release()
+end
+
+function T.battlefield_fade_quantizes_to_five_bit_blend_color(scope)
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local frame = compositionFrame()
+  frame.animation.battlefieldFade = { colorR = 31, colorG = 31, colorB = 31, amount = 2 }
+  frame.planes = { battlefield = { color = { 0, 0, 0 } } }
+  local data = snapshot(pass:render(graphics, frame))
+  checkPixel(data, 128, 96, 6, 6, 6, "amount two of thirty-one lands on the native 5-bit step")
+  data:release()
+end
+
+function T.master_brightness_respects_its_plane_mask(scope)
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local frame = compositionFrame()
+  frame.animation.brightness = {
+    mode = "up",
+    coefficient = 16,
+    planes = { battlefield = true },
+  }
+  frame.planes = { window = { color = { 0.5, 0, 0 } } }
+  local data = snapshot(pass:render(graphics, frame))
+  local r = pixel6(data, 128, 96)
+  data:release()
+  Assert.isTrue(r < 40, "a battlefield-only brightness mask leaves the window plane dim, got " .. r)
+end
+
 return GraphicsSmoke.suite(T)
