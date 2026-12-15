@@ -1,8 +1,8 @@
 -- The GMM-style marker contract for field message text assets: constants for
--- the code units and control families, the control-name registry, and the
+-- the code units and control families, the control-name registry, the
 -- three marker operations -- render a token stream to text (tokensToText),
 -- build a single marker (marker), and parse marker text back into a token
--- stream (parse). Code units and function-code names follow the retail ROM's
+-- stream (parse) -- and packed trainer-name code unpacking. Code units and function-code names follow the retail ROM's
 -- character map; the registry is the published marker format, so it is verified
 -- against the frozen charmap reference by the importer tests. Pure module:
 -- no love dependency.
@@ -33,6 +33,7 @@ FieldMessageText.EOS = 0xFFFF
 FieldMessageText.PROMPT_BREAK = 0x25BC
 FieldMessageText.PAGE_BREAK = 0x25BD
 FieldMessageText.TRNAME = 0xF100
+FieldMessageText.TRNAME_EOS = 0x1FF
 
 -- Extended-control family bases (charmap.txt function codes). A STRVAR
 -- control code is its family base plus a field selector in the low byte:
@@ -165,6 +166,81 @@ function FieldMessageText.marker(control, ...)
     return "{" .. label .. " " .. table.concat(values, ", ") .. "}"
   end
   return "{" .. label .. "}"
+end
+
+-- One packed trainer-name character code: 9-bit character codes packed
+-- into 15-bit units (String_Cat_HandleTrainerName). `units` is one-based
+-- with the first packed unit at `packedStart`; a code may straddle two
+-- units. Raises MESSAGE_TRNAME_TRUNCATED when the units end before the
+-- terminator.
+---@param units integer[]
+---@param packedStart integer one-based index of the first packed unit
+---@param bitPosition integer
+---@return integer
+function FieldMessageText.packedTrainerNameCode(units, packedStart, bitPosition)
+  local unitOffset = math.floor(bitPosition / 15)
+  local bitOffset = bitPosition % 15
+  local unit = units[packedStart + unitOffset]
+  if unit == nil then
+    Errors.raise(
+      "MESSAGE_TRNAME_TRUNCATED",
+      "trainer-name substitution ends before its packed terminator",
+      { codeUnitIndex = packedStart - 1 + unitOffset }
+    )
+  end
+
+  local firstBits = math.min(9, 15 - bitOffset)
+  local value = math.floor(unit / 2 ^ bitOffset) % 2 ^ firstBits
+  if firstBits < 9 then
+    local nextUnit = units[packedStart + unitOffset + 1]
+    if nextUnit == nil then
+      Errors.raise(
+        "MESSAGE_TRNAME_TRUNCATED",
+        "trainer-name substitution ends in the middle of a packed character",
+        { codeUnitIndex = packedStart - 1 + unitOffset }
+      )
+    end
+    value = value + (nextUnit % 2 ^ (9 - firstBits)) * 2 ^ firstBits
+  end
+  return value --[[@as integer]]
+end
+
+-- Unpacks one TRNAME token's raw units into its character codes (the
+-- terminator excluded). Raw[1] is the TRNAME code unit itself; the packed
+-- units follow. A message EOS appended after the packed units still
+-- carries the terminator's high bits when it straddles. Returns
+-- (nil, MESSAGE_TRNAME_TRUNCATED error) on truncated input.
+---@param raw integer[] TRNAME token raw units
+---@return integer[]? codes
+---@return Errors.Error?
+function FieldMessageText.trainerNameCodes(raw)
+  assert(type(raw) == "table", "trainer-name codes unpack a TRNAME token raw unit stream")
+  local units = {}
+  for index = 2, #raw do
+    units[#units + 1] = raw[index]
+  end
+  units[#units + 1] = FieldMessageText.EOS
+  local ok, result = pcall(function()
+    local codes = {} ---@type integer[]
+    local bitPosition = 0
+    while true do
+      local code = FieldMessageText.packedTrainerNameCode(units, 1, bitPosition)
+      bitPosition = bitPosition + 9
+      if code == FieldMessageText.TRNAME_EOS then
+        return codes
+      end
+      codes[#codes + 1] = code
+    end
+  end)
+  if ok then
+    ---@cast result integer[]
+    return result
+  end
+  if Errors.is(result) then
+    ---@cast result Errors.Error
+    return nil, result
+  end
+  error(result)
 end
 
 -- Renders a token stream to its display text. EOS is terminal: rendering
