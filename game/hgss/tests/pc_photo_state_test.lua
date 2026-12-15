@@ -358,4 +358,39 @@ function T.retained_album_publishes_a_drawable_application_plan()
   state:dispose()
 end
 
+-- Deleting a photo keeps the cursor at its index, so the next photo
+-- shifts into selection (PhotoAlbumApp_RemoveEntry); only deleting the
+-- last photo steps back. With four photos, deleting the second must
+-- select the third, not the last.
+function T.delete_selects_the_next_photo_not_the_last()
+  local PhotoAlbumScreenState = implementation()
+  local album = PhotoAlbum.new()
+  assert(album:prepareChanges(0, {
+    { slot = 0, value = photo("MAP_A", 1) },
+    { slot = 8, value = photo("MAP_B", 2) },
+    { slot = 20, value = photo("MAP_C", 3) },
+    { slot = 35, value = photo("MAP_D", 4) },
+  })).publish()
+  local state = PhotoAlbumScreenState.new({
+    album = album,
+    manifest = manifest(),
+    measureDisplay = measurement,
+    audio = function() end,
+    profile = { name = "GOLD", gender = 0 },
+    createScene = function()
+      error("viewer must not open in this test")
+    end,
+  })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().selectedSlot, 8)
+  state:updateFixed({ { type = "confirm" } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().selectedAction, "delete")
+  state:updateFixed({ { type = "confirm" } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.isNil(album:get(8))
+  Assert.equal(state:status().selectedSlot, 20, "the next photo shifts into the deleted index")
+  state:dispose()
+end
+
 return { tests = T }

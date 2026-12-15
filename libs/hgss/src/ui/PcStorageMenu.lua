@@ -1185,7 +1185,9 @@ local function carriedNode(view, frame)
     x = frame.cursor.x,
     y = frame.cursor.y,
     dx = -16,
-    dy = -12,
+    -- During the tray pick-up descent the icon holds its slot height
+    -- while the dipping hand sinks around it (frame.carryDrop).
+    dy = -12 + (type(frame.carryDrop) == "number" and frame.carryDrop or 0),
     iconKey = carry.mon.iconKey,
     size = 32,
     alpha = 1,
@@ -1208,7 +1210,8 @@ local function heldItemNodes(view, frame)
       itemKey = carry.mon.itemIconKey
     end
     if type(frame.cursor) == "table" and type(frame.cursor.x) == "number" and type(frame.cursor.y) == "number" then
-      anchorX, anchorY = frame.cursor.x, frame.cursor.y + 8
+      anchorX = frame.cursor.x
+      anchorY = frame.cursor.y + 8 + (type(frame.carryDrop) == "number" and frame.carryDrop or 0)
     end
   elseif type(view.menu) == "table" then
     local focus = view.focus
@@ -1274,7 +1277,9 @@ local function cursorNode(view, frame)
     layer = "cursor",
     name = "storageCursor",
     anchor = { x = frame.cursor.x, y = frame.cursor.y },
-    value = { pose = view.cursor.pose },
+    -- The animation frame's pose wins during the pick-up dip (the open
+    -- hand); the view's resting pose stands otherwise.
+    value = { pose = frame.cursorPose or view.cursor.pose },
   })
 end
 

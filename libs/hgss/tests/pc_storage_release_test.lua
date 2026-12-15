@@ -1,6 +1,6 @@
--- Release eligibility requires every release-check move the mon knows to be
--- known by another mon, scans expanded box addresses, and revalidates before
--- publication.
+-- Release eligibility requires the first release-check move in slot order
+-- to be known by another mon (PCBox_StartReleaseMoveCheck flags one move),
+-- scans expanded box addresses, and revalidates before publication.
 
 local Assert = require("tests.support.Assert")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
@@ -73,8 +73,10 @@ function T.every_release_check_move_needs_another_user()
   mons:setMove(0, 1, "FLY")
   mons:setMove(1, 0, "SURF")
   local actions = PcStorageActions.new({ mons = mons, bag = bag })
-  -- Surf is duplicated but Fly is not: one flag bit remains, so the mon comes back.
-  Assert.equal(release(actions, 0).kind, "refused", "an uncovered Fly still brings the mon back")
+  -- PCBox_StartReleaseMoveCheck flags only the first release-check move in
+  -- slot order: Surf is duplicated, so the mon leaves even though its Fly
+  -- is unique.
+  Assert.equal(release(actions, 0).kind, "confirm", "only the first protected move in slot order is scanned")
 
   mons:setMove(1, 1, "FLY")
   Assert.equal(release(actions, 0).kind, "confirm", "another Fly user clears the last flag bit")
@@ -84,7 +86,9 @@ function T.every_release_check_move_needs_another_user()
   mons:setMove(0, 1, "SURF")
   mons:setMove(1, 0, "SURF")
   mons:setMove(1, 1, "TACKLE")
-  Assert.equal(release(actions, 0).kind, "refused", "stored move order never changes the guard")
+  local intent = release(actions, 0)
+  Assert.equal(intent.kind, "refused", "stored move order selects the scanned move")
+  Assert.equal(intent.returnMove, "FLY", "the first protected move in slot order is the return move")
 
   mons:setMove(0, 0, "CUT")
   mons:deleteMove(0, 1)

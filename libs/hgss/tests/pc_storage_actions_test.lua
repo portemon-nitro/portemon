@@ -277,7 +277,9 @@ function T.cross_domain_swap_checks_party_custody_independent_of_request_directi
   local cases = {
     { name = "mail", expected = "mail_attached", attachment = "mail" },
     { name = "capsule", expected = "capsule_attached", attachment = "capsule" },
-    { name = "last usable against fainted incoming", expected = "last_usable", incoming = "fainted" },
+    -- PCBox_CanMoveMon refuses only an egg incoming mon when no other
+    -- usable party mon remains; a fainted (non-egg) incoming mon swaps.
+    { name = "last usable against fainted incoming", expected = "allowed", incoming = "fainted" },
     { name = "last usable against egg incoming", expected = "last_usable", incoming = "egg" },
     { name = "last usable with usable incoming", expected = "allowed", incoming = "usable" },
   }
@@ -421,7 +423,9 @@ function T.cross_domain_swap_checks_party_custody_independent_of_request_directi
   local cases = {
     { name = "mail", expected = "mail_attached", attachment = "mail" },
     { name = "capsule", expected = "capsule_attached", attachment = "capsule" },
-    { name = "last usable against fainted incoming", expected = "last_usable", incoming = "fainted" },
+    -- PCBox_CanMoveMon refuses only an egg incoming mon when no other
+    -- usable party mon remains; a fainted (non-egg) incoming mon swaps.
+    { name = "last usable against fainted incoming", expected = "allowed", incoming = "fainted" },
     { name = "last usable against egg incoming", expected = "last_usable", incoming = "egg" },
     { name = "last usable with usable incoming", expected = "allowed", incoming = "usable" },
   }
@@ -575,6 +579,159 @@ function T.griseous_orb_cannot_be_given_to_a_non_giratina()
   Assert.equal(intent.reason, "griseous_orb")
   Assert.deepEqual(mons:partyMon(0), beforeMon)
   Assert.equal(bag:quantity("ITEM_112"), beforeBag)
+end
+
+-- PCBox_MovePartyMonToEnd saves and restores the moved mon's Aprijuice
+-- row (pc_box.c): a trailing party move carries its row to the end slot
+-- instead of zeroing it.
+function T.party_move_to_trailing_slot_carries_its_aprijuice_row()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  local first, second = mons:partyMon(0), mons:partyMon(1)
+  local row = { power = 5, stamina = 1, skill = 2, jump = 3, speed = 4 }
+  local preparation = assert(mons:preparePartyChanges(mons:partyRevision(), {
+    { slot = 0, mon = first, aprijuice = row },
+  }))
+  preparation.publish()
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local result = actions:commit(actions:preview({
+    kind = "move",
+    source = { kind = "party", slot = 0 },
+    destination = { kind = "party", slot = 2 },
+  }))
+  Assert.equal(result.kind, "changed")
+  Assert.deepEqual(mons:partyMon(0), second)
+  Assert.deepEqual(mons:partyMon(1), first)
+  Assert.deepEqual(mons:partyAprijuice(1), row, "the moved mon keeps its Aprijuice row at the trailing slot")
+end
+
+-- Box entry converts the party record to a BoxPokemon: status effects and
+-- mood do not survive, and a Sky Shaymin returns to Land form with the Land
+-- form's ability (BoxMon_UpdateShayminForm + UpdateBoxMonAbility).
+function T.deposit_normalizes_status_mood_and_sky_shaymin()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "SHAYMIN" }))))
+  partyUpdate(mons, 1, function(mon)
+    mon.form = 1
+    mon.ability = "SERENE_GRACE"
+    mon.mood = 7
+    mon.condition.effects = { { key = "sleep", version = 1, state = { turns = 2 } } }
+  end)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local result = actions:commit(actions:preview({
+    kind = "deposit",
+    source = { kind = "party", slot = 1 },
+    destination = { kind = "box", box = 0, slot = 0 },
+  }))
+  Assert.equal(result.kind, "changed")
+  local stored = assert(mons:boxMon(0, 0))
+  Assert.equal(stored.form, 0, "Sky Shaymin deposits in Land form")
+  Assert.equal(stored.ability, "NATURAL_CURE", "the Land ability follows the form")
+  Assert.equal(stored.mood, 0, "box entry clears mood")
+  Assert.deepEqual(stored.condition.effects, {}, "box entry drops party status effects")
+end
+
+-- A box mon moved (not withdrawn) onto the trailing slot of a full party
+-- refuses at preview instead of throwing at commit.
+function T.box_move_to_full_party_trailing_slot_refuses_party_full()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  for _ = 1, 5 do
+    Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  end
+  Assert.equal(mons:partyCount(), 6)
+  boxUpdate(mons, 0, 0, factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" })))
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local partyRevision, boxRevision = mons:partyRevision(), mons:boxRevision()
+  local preview = actions:preview({
+    kind = "move",
+    source = { kind = "box", box = 0, slot = 0 },
+    destination = { kind = "party", slot = 6 },
+  })
+  Assert.equal(preview.kind, "refused")
+  Assert.equal(preview.reason, "party_full")
+  Assert.equal(mons:partyRevision(), partyRevision)
+  Assert.equal(mons:boxRevision(), boxRevision)
+end
+
+-- PCBox_State_TryRelease checks last-usable/Mail/capsule only for party
+-- slots; a boxed mon falls through to the egg check and releases.
+function T.boxed_mon_with_mail_or_capsule_can_be_released()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  local withMail = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  withMail.mail = authoredMail()
+  withMail.heldItem = "ITEM_9"
+  boxUpdate(mons, 0, 0, withMail)
+  local withCapsule = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  withCapsule.capsule = { id = 3, seals = {} }
+  boxUpdate(mons, 0, 1, withCapsule)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  Assert.equal(
+    actions:preview({ kind = "release", source = { kind = "box", box = 0, slot = 0 } }).kind,
+    "confirm",
+    "boxed Mail does not block release"
+  )
+  Assert.equal(
+    actions:preview({ kind = "release", source = { kind = "box", box = 0, slot = 1 } }).kind,
+    "confirm",
+    "boxed capsule does not block release"
+  )
+end
+
+-- PCBox_HandleItemCommand refuses eggs for held-item commands before the
+-- take/give branches.
+function T.take_item_from_an_egg_refuses()
+  local mons, bag = services()
+  partyUpdate(mons, 0, function(mon)
+    mon.isEgg = true
+    mon.heldItem = "POTION"
+  end)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local preview = actions:preview({ kind = "takeItem", source = { kind = "party", slot = 0 } })
+  Assert.equal(preview.kind, "refused")
+  Assert.equal(preview.reason, "egg")
+  Assert.equal(mons:partyMon(0).heldItem, "POTION")
+end
+
+-- A same-address box swap previews as a refusal rather than a commit-time
+-- "written twice" failure.
+function T.same_address_box_swap_refuses_at_preview()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  boxUpdate(mons, 0, 8, factory:createNormal(CatalogFixture.normalRequest()))
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local partyRevision, boxRevision = mons:partyRevision(), mons:boxRevision()
+  local preview = actions:preview({
+    kind = "swap",
+    source = { kind = "box", box = 0, slot = 8 },
+    destination = { kind = "box", box = 0, slot = 8 },
+  })
+  Assert.equal(preview.kind, "refused")
+  Assert.equal(mons:partyRevision(), partyRevision)
+  Assert.equal(mons:boxRevision(), boxRevision)
+end
+
+-- Wallpaper and box-name requests refuse at preview (locked bonus, already
+-- selected, out of range, overlong/unencodable name) instead of throwing
+-- at commit.
+function T.box_metadata_preview_refuses_invalid_locked_and_overlong_values()
+  local mons, bag = services()
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local function preview(request)
+    return actions:preview(request)
+  end
+  Assert.equal(preview({ kind = "wallpaper", box = 0, wallpaperId = 16 }).reason, "wallpaper_invalid")
+  Assert.equal(preview({ kind = "wallpaper", box = 0, wallpaperId = 32 }).reason, "wallpaper_locked")
+  Assert.equal(
+    preview({ kind = "wallpaper", box = 0, wallpaperId = mons:boxMetadata(0).wallpaperId }).reason,
+    "wallpaper_same"
+  )
+  Assert.equal(preview({ kind = "boxName", box = 0, name = string.rep("A", 20) }).reason, "box_name")
+  Assert.equal(preview({ kind = "boxName", box = 0, name = "\195\169" }).reason, "box_name")
+  Assert.equal(preview({ kind = "boxName", box = 0, name = "BOX ONE" }).kind, "allowed")
 end
 
 return { tests = T }

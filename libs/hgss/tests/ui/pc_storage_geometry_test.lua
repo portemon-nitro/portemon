@@ -13,7 +13,9 @@ function T.box_drop_slot_clamps_the_edge_columns_and_rejects_the_gutter()
   Assert.equal(PcStorageGeometry.boxDropSlot(12, 40), 0, "the first cell starts at its source corner")
   Assert.equal(PcStorageGeometry.boxDropSlot(35, 63), 0, "the first cell ends at its source width")
   Assert.equal(PcStorageGeometry.boxDropSlot(36, 40), 1, "the next cell starts on the 24 px pitch")
-  Assert.equal(PcStorageGeometry.boxDropSlot(156, 159), 29, "the lower-right grid corner is the last cell")
+  Assert.equal(PcStorageGeometry.boxDropSlot(156, 158), 29, "the last row's final pixel row is the last cell")
+  -- PCBox_IsPointInRect is strict on the bottom edge (y < top + height).
+  Assert.isNil(PcStorageGeometry.boxDropSlot(156, 159), "the bottom edge itself names no cell")
   Assert.isNil(PcStorageGeometry.boxDropSlot(7, 80), "a point left of the grid names no cell")
   Assert.isNil(PcStorageGeometry.boxDropSlot(80, 160), "a point below the grid names no cell")
 end
@@ -83,6 +85,14 @@ function T.release_timing_matches_the_source_affine_contract()
   Assert.equal(PcStorageGeometry.RELEASE_GROW_TICKS, 20, "the grow-back runs twenty fixed ticks")
   Assert.equal(PcStorageGeometry.RELEASE_SHRINK_STEP, 0.025, "the shrink removes one fortieth per tick")
   Assert.equal(PcStorageGeometry.RELEASE_GROW_STEP, 0.05, "the grow adds one twentieth per tick")
+end
+
+-- Marking touch hitboxes are 15x15 strict rects in the source
+-- (touchscreen.c), one pixel narrower than the 16x16 mark sprites.
+function T.marking_hitboxes_are_fifteen_by_fifteen()
+  local rect = PcStorageGeometry.markingRect(0)
+  Assert.equal(rect.width, 15)
+  Assert.equal(rect.height, 15)
 end
 
 return { tests = T }

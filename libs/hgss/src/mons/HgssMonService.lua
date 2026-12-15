@@ -304,7 +304,8 @@ function HgssMonService:storedMonCount()
   local count = 0
   for box = 0, self._boxes:count() - 1 do
     for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
-      if self._boxes:mon(box, slot) ~= nil then
+      local mon = self._boxes:mon(box, slot)
+      if mon ~= nil and not mon.isEgg then
         count = count + 1
       end
     end
@@ -582,6 +583,22 @@ function HgssMonService:preparePartyBatch(expectedRevision, updates, appends)
     self._party = candidate
   end
   return { changed = changed, isCurrent = isCurrent, publish = publish }
+end
+
+---@param name string
+---@return boolean true when the name fits the nineteen-glyph field in encodable glyphs
+function HgssMonService:boxNameValid(name)
+  if type(name) ~= "string" then
+    return false
+  end
+  local glyphs = 0
+  for glyph in Utf8Glyphs.iter(name) do
+    if self._context.charmap[glyph] == nil then
+      return false
+    end
+    glyphs = glyphs + 1
+  end
+  return glyphs <= 19
 end
 
 ---@param expected { partyRevision: integer, boxRevision: integer }

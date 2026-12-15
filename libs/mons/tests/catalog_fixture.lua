@@ -72,8 +72,16 @@ CatalogFixture.GAMES = {
   gamecube = 15,
 }
 CatalogFixture.LANGUAGES = { english = 2 }
-CatalogFixture.ITEMS = { NONE = 0, POKE_BALL = 4, GREAT_BALL = 3, SITRUS_BERRY = 158, SAFARI_BALL = 14 }
-CatalogFixture.BALLS = { POKE_BALL = 4, GREAT_BALL = 3, SAFARI_BALL = 14 }
+CatalogFixture.ITEMS = {
+  NONE = 0,
+  POKE_BALL = 4,
+  GREAT_BALL = 3,
+  SITRUS_BERRY = 158,
+  SAFARI_BALL = 14,
+  FAST_BALL = 492,
+  PARK_BALL = 500,
+}
+CatalogFixture.BALLS = { POKE_BALL = 4, GREAT_BALL = 3, SAFARI_BALL = 14, FAST_BALL = 492, PARK_BALL = 500 }
 
 function CatalogFixture.profile()
   return { name = "RED", gender = 0, trainerId = 2271560481 }
@@ -387,6 +395,35 @@ function CatalogFixture.buildAssetRoot()
           ),
         },
       }),
+      SHAYMIN = speciesEntry({
+        nativeId = 492,
+        name = "SHAYMIN",
+        growthCurve = "medium_slow",
+        genderRatio = 255,
+        eggGroups = { "legendary", "legendary" },
+        baseExpYield = 210,
+        evYield = statSet(0, 0, 0, 0, 0, 0),
+        forms = {
+          [0] = formEntry(
+            statSet(100, 100, 100, 100, 100, 100),
+            { "grass" },
+            { "NATURAL_CURE" },
+            { "TOXIC" },
+            learnset({ { 1, "TACKLE" } }),
+            "SHAYMIN/f0",
+            "SHAYMIN/f0/male/plain"
+          ),
+          [1] = formEntry(
+            statSet(100, 103, 75, 120, 120, 80),
+            { "grass" },
+            { "SERENE_GRACE" },
+            { "TOXIC" },
+            learnset({ { 1, "TACKLE" } }),
+            "SHAYMIN/f1",
+            "SHAYMIN/f1/male/plain"
+          ),
+        },
+      }),
       EGG = speciesEntry({
         nativeId = 494,
         name = "EGG",
@@ -445,6 +482,8 @@ function CatalogFixture.buildAssetRoot()
       RUN_AWAY = abilityEntry(50, "Run Away"),
       ADAPTABILITY = abilityEntry(91, "Adaptability"),
       WONDER_GUARD = abilityEntry(25, "Wonder Guard"),
+      NATURAL_CURE = abilityEntry(30, "Natural Cure"),
+      SERENE_GRACE = abilityEntry(32, "Serene Grace"),
       STATIC = abilityEntry(9, "Static"),
     },
     growthCurves = growthTables(),

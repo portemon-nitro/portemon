@@ -1598,16 +1598,16 @@ function T.completed_release_scan_includes_the_last_box_and_clears_every_check_m
   Assert.equal(reversed:partyCount(), 2, "returned Pokemon retains party custody")
   reverseState:dispose()
 
-  -- Every release-check move must stay known: Surf is duplicated but Fly is
-  -- not, so the mon returns even though the first matching move is covered
-  -- (PCBox_RunReleaseMoveCheck keeps one flag bit per uncovered move).
+  -- PCBox_StartReleaseMoveCheck flags only the first release-check move
+  -- in slot order: Surf (duplicated) is scanned, so the mon leaves even
+  -- though its Fly is unique.
   local mixed = releaseService("surf")
   mixed:setMove(0, 0, "SURF")
   mixed:setMove(0, 1, "FLY")
   local mixedState = PcStorageState.new(openOptions(mixed, 2, "wide"))
   local mixedResult = finishReleaseScan(mixedState)
-  Assert.equal(mixedResult.outcome, "returned", "a partially covered move set still returns the mon")
-  Assert.equal(mixed:partyCount(), 2, "the mon stays in the party")
+  Assert.equal(mixedResult.outcome, "removed", "only the first protected move in slot order is scanned")
+  Assert.equal(mixed:partyCount(), 1, "the mon leaves the party")
   mixedState:dispose()
 end
 
@@ -1868,8 +1868,9 @@ function T.menu_and_mapped_release_agree_on_removal_cancel_and_stale()
   confirmReleaseYes(menuCancel)
   Assert.equal(menuCancel:status().releaseCheck.outcome, "pending")
   menuCancel:updateFixed({ { type = "cancel" } })
-  Assert.equal(menuCancel:status().releaseCheck.outcome, "cancelled", "menu cancel stops the scan")
-  Assert.equal(menuCancelMons:partyCount(), 2, "menu cancel never removes")
+  Assert.equal(menuCancel:status().releaseCheck.outcome, "pending", "no input is polled during the shrink/scan")
+  Assert.equal(settle(menuCancel).outcome, "removed", "the scan completes despite the cancel press")
+  Assert.equal(menuCancelMons:partyCount(), 1, "the confirmed release removes the mon")
   menuCancel:dispose()
 
   local eventCancelMons = releaseService()
@@ -1877,8 +1878,9 @@ function T.menu_and_mapped_release_agree_on_removal_cancel_and_stale()
   eventCancel:updateFixed({ { type = "release", address = { kind = "party", slot = 0 } } })
   confirmReleaseYes(eventCancel)
   eventCancel:updateFixed({ { type = "cancel" } })
-  Assert.equal(eventCancel:status().releaseCheck.outcome, "cancelled")
-  Assert.equal(eventCancelMons:partyCount(), 2, "mapped cancel never removes")
+  Assert.equal(eventCancel:status().releaseCheck.outcome, "pending", "mapped cancel is not polled during the scan")
+  Assert.equal(settle(eventCancel).outcome, "removed")
+  Assert.equal(eventCancelMons:partyCount(), 1, "the confirmed release removes the mon")
   eventCancel:dispose()
 
   local menuStaleMons = releaseService()
@@ -2058,24 +2060,17 @@ function T.concurrent_release_requests_stay_rejected_while_armed_or_scanning()
   Assert.equal(pending.scanned, 15, "confirmation starts the scan before the overlap retry")
   local scanningPartyRevision = mons:partyRevision()
   local scanningBoxRevision = mons:boxRevision()
-  local scanningMenu, scanningMenuError = pcall(function()
+  -- No input is polled during the shrink/scan: overlap requests are
+  -- dropped whole rather than reaching the single-decision guard.
+  local scanningMenu = pcall(function()
     state:updateFixed({ { type = "party" }, { type = "action", action = "release" } })
   end)
-  Assert.isFalse(scanningMenu, "a menu request never interrupts the scanning decision")
-  Assert.notNil(
-    string.find(tostring(scanningMenuError), "only one release decision may be armed", 1, true),
-    "the scanning overlap reports the single-decision guard"
-  )
-  local scanningEvent, scanningEventError = pcall(function()
+  Assert.isTrue(scanningMenu, "a menu request during the scan is dropped, not dispatched")
+  local scanningEvent = pcall(function()
     state:updateFixed({ { type = "release", address = { kind = "party", slot = 0 } } })
   end)
-  Assert.isFalse(scanningEvent, "a mapped request never interrupts the scanning decision")
-  Assert.notNil(
-    string.find(tostring(scanningEventError), "only one release decision may be armed", 1, true),
-    "both origins report the same guard while scanning"
-  )
-  Assert.equal(state:status().releaseCheck.outcome, "pending", "rejected overlaps keep the scan")
-  Assert.equal(state:status().releaseCheck.scanned, 15, "rejected overlaps never advance the scan")
+  Assert.isTrue(scanningEvent, "a mapped request during the scan is dropped, not dispatched")
+  Assert.equal(state:status().releaseCheck.outcome, "pending", "dropped overlaps leave the scan running")
   Assert.deepEqual(state:status().releaseCheck.address, armedAddress)
   Assert.equal(mons:partyCount(), 2)
   Assert.equal(mons:partyRevision(), scanningPartyRevision)
@@ -2103,10 +2098,10 @@ function T.cancelled_and_stale_scans_admit_fresh_releases_without_replay()
     state:updateFixed({ { type = "party" } })
     state:updateFixed({ { type = "release", address = { kind = "party", slot = 0 } } })
     Assert.equal(state:status().releaseCheck.outcome, "confirm")
-    confirmReleaseYes(state)
-    Assert.equal(state:status().releaseCheck.outcome, "pending")
+    -- Cancelling the armed confirmation (before YES starts the scan)
+    -- abandons the decision and admits a fresh release.
     state:updateFixed({ { type = "cancel" } })
-    Assert.equal(state:status().releaseCheck.outcome, "cancelled", "cancel stops the scan")
+    Assert.equal(state:status().releaseCheck.outcome, "cancelled", "cancel stops the armed confirmation")
     Assert.equal(mons:partyCount(), 2, "cancel never removes")
     local afterCancel = mons:partyRevision()
     local rearmed, failure = pcall(function()
@@ -3869,13 +3864,14 @@ function T.held_move_pointer_drops_on_empty_slots_and_box_thumbnails()
   Assert.equal(mons:boxMon(0, 2).personality, source.personality, "touching an empty slot commits the held mon")
   Assert.isNil(mons:boxMon(0, 0), "the source cell empties after the drop")
 
-  -- The tray stays open after the drop, so the mon is picked back up with
-  -- a single tray confirm before the thumbnail touch drops it onward.
+  -- The button-origin drop closed the tray, so the mon is picked back up
+  -- through its MOVE row before the thumbnail touch drops it onward.
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", box = 0, slot = 2 } },
     { type = "confirm" },
+    { type = "confirm" },
   })
-  Assert.notNil(state:status().carry, "tray confirm picks the dropped mon back up")
+  Assert.notNil(state:status().carry, "the MOVE row picks the dropped mon back up")
   plan = state._session:plan()
   local thumbnail = assert(planTarget(state, "tray_box:1")).hitRect
   mapped = assert(
@@ -4786,12 +4782,13 @@ function T.move_box_tray_keeps_box_and_right_party_targets_mapped()
   )
   state:updateFixed({ { type = "cancel" } })
   Assert.isNil(state:status().carry)
-  Assert.equal(state:_view().tray, "right", "cancel keeps the box-side party panel up")
+  Assert.isNil(state:_view().boxTray, "cancelling a button-origin hold closes the tray")
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", slot = 4 } },
     { type = "confirm" },
+    { type = "confirm" },
   })
-  Assert.notNil(state:status().carry, "tray confirm picks the mon back up")
+  Assert.notNil(state:status().carry, "the MOVE row picks the mon back up")
   Assert.equal(state:_view().tray, "right", "reopening restores its visible party destination")
   state:dispose()
 end
@@ -5478,9 +5475,10 @@ function T.release_refusal_and_cancel_return_to_the_action_menu()
   confirm:dispose()
 end
 
--- Drops return to BOX_TRAY_INPUT with the tray and right panel still open:
--- a button drop onto another cell moves the mon and stays in the tray, and
--- a cancelled drop stays on the source cell.
+-- A button-origin MOVE drop closes the tray (moveWithButtons != 0 in
+-- PCBox_State_EndTrayHoldingDrop): the mon moves and the cursor returns to
+-- the source cell in browse input. Touch-origin tray pickups stay in the
+-- tray (covered by the stylus tray tests).
 function T.tray_drop_keeps_the_tray_open_with_the_panel()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
@@ -5497,9 +5495,8 @@ function T.tray_drop_keeps_the_tray_open_with_the_panel()
   })
   Assert.isNil(state:status().carry, "the drop ends the hold")
   Assert.isNil(state:status().menu, "a button drop opens no list")
-  Assert.equal(assert(state:_view().boxTray).mode, "box", "the drop returns to the tray input")
-  Assert.equal(state:_view().tray, "right", "the right panel stays open")
-  Assert.deepEqual(state:status().focus, { domain = "box", slot = 7 })
+  Assert.isNil(state:_view().boxTray, "a button-origin drop closes the tray")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 4 }, "the cursor returns to the source cell")
   Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
   Assert.notNil(mons:boxMon(0, 7), "the drop cell holds the mon")
   state:dispose()
@@ -5515,14 +5512,15 @@ function T.tray_drop_keeps_the_tray_open_with_the_panel()
     { type = "confirm" },
   })
   Assert.isNil(same:status().carry, "a cancelled drop ends the hold")
-  Assert.equal(assert(same:_view().boxTray).mode, "box", "a cancelled drop stays in the tray")
+  Assert.isNil(same:_view().boxTray, "a cancelled button-origin drop closes the tray")
   Assert.deepEqual(same:status().focus, { domain = "box", slot = 7 })
   Assert.notNil(mons:boxMon(0, 7), "a cancelled drop moves nothing")
   same:dispose()
 end
 
--- B while holding only puts the mon back: the tray it opened from stays
--- open with the cursor on the source cell.
+-- B while holding a button-origin carry puts the mon back and closes the
+-- tray (ResumeBoxTrayInput with moveWithButtons != 0), cursor on the
+-- source cell.
 function T.cancel_while_holding_returns_the_mon_without_closing_the_tray()
   local mons = monService()
   storePartyMon(mons, 0, 0, 4)
@@ -5535,8 +5533,7 @@ function T.cancel_while_holding_returns_the_mon_without_closing_the_tray()
   Assert.equal(state:status().phase, "carry")
   state:updateFixed({ { type = "cancel" } })
   Assert.isNil(state:status().carry, "cancel puts the held mon back")
-  Assert.equal(assert(state:_view().boxTray).mode, "box", "cancel keeps the tray open")
-  Assert.equal(state:_view().tray, "right", "cancel keeps the right panel")
+  Assert.isNil(state:_view().boxTray, "cancel closes the tray a button MOVE opened")
   Assert.deepEqual(state:status().focus, { domain = "box", slot = 4 })
   Assert.notNil(mons:boxMon(0, 4), "cancel moves nothing")
   state:dispose()
@@ -6386,6 +6383,128 @@ function T.tray_plate_at_its_cursor_paints_change_box_and_retires_on_an_empty_ce
   end
   scenario(2)
   scenario(3)
+end
+
+-- In the box menu, left/right on the Change Box title plate must not
+-- switch boxes (the title shortcut belongs to the browse layouts, where
+-- the title node is 30; the box-menu title self-loops in its own grid).
+function T.box_menu_title_left_right_keeps_cursor_and_box()
+  local mons = monService()
+  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  state:updateFixed({ { type = "box_title" } })
+  Assert.equal(state._grid:layoutName(), "boxMenu")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state._grid:index(), 8, "down from the first thumbnail reaches the title")
+  state:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(state._grid:index(), 8, "left on the box-menu title stays on the title")
+  Assert.equal(state:status().activeBox, 0, "left on the box-menu title does not switch boxes")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state._grid:index(), 8, "right on the box-menu title stays on the title")
+  Assert.equal(state:status().activeBox, 0, "right on the box-menu title does not switch boxes")
+  state:dispose()
+end
+
+-- The box-name editor edits the tray-selected box, not the active box
+-- (PCBox_StartNamingScreenApp reads trayBox).
+function T.box_menu_rename_edits_the_tray_selected_box()
+  local mons = monService()
+  local captured
+  local options = openOptions(mons, 1, "wide")
+  options.childFactories = {
+    boxName = function(request)
+      captured = request
+      return {
+        updateFixed = function(_, events)
+          for _, event in ipairs(events) do
+            if event.type == "submit" then
+              request.result = { kind = "submit", text = "RENAMED BOX" }
+            end
+          end
+        end,
+        result = function()
+          local nextResult = request.result
+          request.result = nil
+          return nextResult
+        end,
+        status = function()
+          return {}
+        end,
+        dispose = function() end,
+      }
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "box_title" } })
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state._trayBox, 3, "the tray selection names box 3")
+  state:updateFixed({ { type = "action", action = "boxName" } })
+  Assert.equal(assert(captured).box, 3, "the naming editor opens on the tray-selected box")
+  Assert.equal(captured.currentText, state:_displayBoxName(3), "the editor seeds from the tray-selected box")
+  state:updateFixed({ { type = "submit" } })
+  Assert.equal(mons:boxMetadata(3).name, "RENAMED BOX")
+  Assert.isNil(mons:boxMetadata(0).name, "the active box keeps its name")
+  state:dispose()
+end
+
+-- Y while holding a mon in the tray summaries the held mon, not whatever
+-- empty or occupied cell the cursor sits on (summaryFromHolding).
+function T.y_shortcut_summarizes_the_held_mon()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  storePartyMon(mons, 0, 0, 9)
+  local captured
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories = {
+    summary = function(request)
+      captured = request
+      return {
+        updateFixed = function() end,
+        result = function()
+          return { kind = "closed" }
+        end,
+        status = function()
+          return {}
+        end,
+        dispose = function() end,
+      }
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "confirm" },
+  })
+  Assert.isTrue(state:status().carry.holding, "the MOVE row holds the mon from slot 4")
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 9 } } })
+  state:updateFixed({ { type = "button", button = "y" } })
+  Assert.equal(state:status().childKind, "summary")
+  Assert.deepEqual(assert(captured).source, { kind = "box", box = 0, slot = 4 }, "Y summaries the held mon")
+  state:dispose()
+end
+
+-- In Item mode the tray holding input disables the thumbnails, both
+-- arrows, and the Change Box plate (PCBox_GetItemTrayHoldingInput).
+function T.item_tray_holding_disables_tray_nodes()
+  local mons = monService()
+  local mon = mons:partyMon(0)
+  mon.heldItem = "POTION"
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = mon } })).publish()
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mon } } })).publish()
+  local state = PcStorageState.new(openOptions(mons, 3, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.notNil(state:status().carry, "confirming the tray cell picks up its held item")
+  Assert.equal(state:status().carry.kind, "items")
+  for index = 37, 45 do
+    Assert.isFalse(state._grid:_isEnabled(index), "node " .. index .. " is disabled during item tray holding")
+  end
+  state:dispose()
 end
 
 return { tests = T }

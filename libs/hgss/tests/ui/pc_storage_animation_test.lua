@@ -471,10 +471,27 @@ function T.tests.held_item_flight_follows_the_item_to_its_new_mon()
   Assert.equal(math.floor(frame.item.x), 35, "the flight starts one eighth of the way from the +8 carried offset")
 end
 
+function T.tests.held_item_flight_crosses_between_party_and_box()
+  local animator = PcStorageAnimation.new()
+  local giver = { personality = 4, heldItem = "POTION", itemIconKey = "potion", iconKey = "icon-4" }
+  local taker = { personality = 5, heldItem = "NONE", iconKey = "icon-5" }
+  animator:step(view({ party = { giver }, boxSlots = { taker } }))
+  local after = view({
+    party = { { personality = 4, heldItem = "NONE", iconKey = "icon-4" } },
+    boxSlots = { { personality = 5, heldItem = "POTION", itemIconKey = "potion", iconKey = "icon-5" } },
+  })
+  local frame = animator:step(after)
+  Assert.notNil(frame.item, "an item moving party-to-box flies across domains")
+  Assert.equal(frame.item.iconKey, "potion")
+  Assert.equal(frame.item.x, 46, "the flight interpolates from the party centre toward the box centre")
+  Assert.equal(frame.item.y, 70)
+end
+
 function T.tests.pick_up_bobs_the_cursor_once()
   local animator = PcStorageAnimation.new()
-  animator:step(view({ cursor = { x = 24, y = 36 } }))
-  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon" } })
+  local tray = { mode = "box" }
+  animator:step(view({ cursor = { x = 24, y = 36 }, boxTray = tray }))
+  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon" }, boxTray = tray })
   local first = animator:step(carried)
   Assert.equal(first.cursor.y, 38, "the source dips two pixels on the first held frame")
   local last
@@ -488,8 +505,9 @@ end
 -- the icon stays in its slot, then the closed hand lifts both together.
 function T.tests.pick_up_dip_lowers_the_open_hand_before_lifting_the_icon()
   local animator = PcStorageAnimation.new()
-  animator:step(view({ cursor = { x = 24, y = 36 } }))
-  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon" } })
+  local tray = { mode = "box" }
+  animator:step(view({ cursor = { x = 24, y = 36 }, boxTray = tray }))
+  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon" }, boxTray = tray })
   local poses, lifts = {}, {}
   for _ = 1, 9 do
     local frame = animator:step(carried)
@@ -498,6 +516,18 @@ function T.tests.pick_up_dip_lowers_the_open_hand_before_lifting_the_icon()
   end
   Assert.deepEqual(poses, { "grab", "grab", "grab", "grab", "view", "view", "view", "view", "view" })
   Assert.deepEqual(lifts, { 6, 4, 2, 0, 0, 0, 0, 0, 0 }, "the icon holds its slot while the hand descends")
+end
+
+-- A plain (non-tray) pick-up attaches the icon to the hand at once: no
+-- dip, no grab pose, because the tray was not open when the carry began.
+function T.tests.pick_up_without_the_tray_open_has_no_dip()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ cursor = { x = 24, y = 36 } }))
+  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon", holding = true } })
+  local frame = animator:step(carried)
+  Assert.isNil(frame.cursorPose, "no grab pose outside the tray pickup")
+  Assert.isNil(frame.carryDrop, "no carried-icon drop outside the tray pickup")
+  Assert.equal(frame.cursor.y, 36, "the cursor does not bob on a plain pick-up")
 end
 
 -- The resting sample is a pure projection of one view: it names the

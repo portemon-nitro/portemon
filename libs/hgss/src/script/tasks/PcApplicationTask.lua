@@ -135,6 +135,14 @@ function PcApplicationTask.cancel(state, reason, ctx)
   if state.kind == "terminal_wait" then
     terminal(ctx):releaseEffect()
   else
+    -- Cancelling a PC application also releases the terminal effect the
+    -- script started before opening it; otherwise the loaded prop leaks
+    -- and the next script's effect start asserts. Best-effort: absence
+    -- of the terminal service must not mask the cancellation itself.
+    local term = ctx.services ~= nil and ctx.services.pcTerminal or nil
+    if term ~= nil then
+      term:releaseEffect()
+    end
     applicationHost(ctx):cancel(reason)
   end
 end

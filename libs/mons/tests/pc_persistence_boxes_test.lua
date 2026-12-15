@@ -151,4 +151,37 @@ function T.single_slot_prepare_stages_without_copying_every_stored_mon()
   Assert.deepEqual(before.boxes[2].slots[8], false, "the earlier capture keeps its own hole")
 end
 
+-- Snapshot shape is exact: extra slots, boxes, or unlock entries and
+-- overlong box names are rejected at the owner, with or without a
+-- charmap context (the retail name field holds 19 glyphs plus EOS).
+function T.snapshot_shape_and_box_name_length_are_exact()
+  local Boxes = boxesModule()
+  local function freshSnapshot()
+    return Boxes.new(nil, { configuredCount = 2 }):capture()
+  end
+  local function rejected(mutate)
+    local snapshot = freshSnapshot()
+    mutate(snapshot)
+    Assert.throws(function()
+      Boxes.new(snapshot, { configuredCount = 2 })
+    end)
+  end
+  rejected(function(snapshot)
+    snapshot.boxes[1].slots[31] = false
+  end)
+  rejected(function(snapshot)
+    snapshot.boxes[3] = snapshot.boxes[2]
+  end)
+  rejected(function(snapshot)
+    snapshot.bonusUnlocks[9] = true
+  end)
+  rejected(function(snapshot)
+    snapshot.boxes[1].name = string.rep("A", 20)
+  end)
+  local boxes = Boxes.new(nil, { configuredCount = 1 })
+  Assert.throws(function()
+    boxes:prepareChanges(boxes:revision(), { metadata = { { box = 0, name = string.rep("A", 20) } } })
+  end)
+end
+
 return { tests = T }

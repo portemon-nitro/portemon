@@ -2773,4 +2773,71 @@ function T.draw_pane_propagates_transient_composition_failures()
   )
 end
 
+-- The current-wallpaper marker rides the wallpaper list slide like every
+-- other sprite on the row (PCBox_MoveWallpaperMenuSprites); it must not
+-- sit at its resting row while the swatches are still sliding.
+function T.wallpaper_marker_follows_the_list_slide_offset()
+  local renderer, graphics, manifest = rendererFixture()
+  local view = {
+    mode = 0,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = {},
+    party = {},
+    editor = { kind = "wallpaper", selected = 1, current = 1, focus = "slots" },
+    cursor = { x = 105, y = 31, pose = "menu" },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement(), { panels = { wallpaperY = -24 } })
+  local marker = manifest.storage.ui.tray.marker
+  local markerImage = renderer._images[marker.image]
+  local expectedX = 59 + 46 * 1 + (marker.anchorX or 0)
+  local expectedY = 35 - 24 + (marker.anchorY or 0)
+  local found = false
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == markerImage and draw.x == expectedX and draw.y == expectedY then
+      found = true
+    end
+  end
+  renderer:release()
+  Assert.isTrue(found, "the current marker draws on the sliding row, not its resting row")
+end
+
+-- A cursor sequence whose compiled play mode is not looping holds its
+-- last frame instead of wrapping (ManagedSprite honours the NANR mode).
+function T.non_looping_cursor_sequence_holds_its_last_frame()
+  local renderer, graphics, manifest = rendererFixture()
+  manifest.storage.ui.cursors.browse.loop = false
+  local view = {
+    mode = 0,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = {},
+    party = {},
+    cursor = { x = 24, y = 36, pose = "browse" },
+  }
+  admit(renderer, view)
+  renderer._cursorPose = "browse"
+  renderer._cursorTick = 10000
+  renderer:drawPane(view, {}, "lower", placement())
+  local first = renderer._images[manifest.storage.ui.cursors.browse.frames[1].image]
+  local last = renderer._images[manifest.storage.ui.cursors.browse.frames[#manifest.storage.ui.cursors.browse.frames].image]
+  local drewFirst, drewLast = false, false
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == first then
+      drewFirst = true
+    end
+    if draw.image == last then
+      drewLast = true
+    end
+  end
+  renderer:release()
+  Assert.isTrue(drewLast, "the held tick draws the final frame")
+  Assert.isFalse(drewFirst, "the held tick never wraps to the first frame")
+end
+
 return { tests = T }

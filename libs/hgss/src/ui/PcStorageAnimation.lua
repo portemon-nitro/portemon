@@ -36,7 +36,8 @@ local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 ---@field timer integer
 
 ---@class PcStorageAnimation.ItemFlight
----@field domain string
+---@field fromDomain string
+---@field toDomain string
 ---@field from integer
 ---@field to integer
 ---@field iconKey string
@@ -353,39 +354,46 @@ function PcStorageAnimation:_startItemFlight(previous, view)
   if view.carry ~= nil and view.carry.kind == "items" then
     return
   end
+  -- One flight crosses domains (pc_box_ui.c): diff lost/gained across the
+  -- box and party together, each side resolving through its own geometry.
+  local before, after = {}, {}
   for _, domain in ipairs({ "box", "party" }) do
-    local before = itemByKey(previous, domain)
-    local after = itemByKey(view, domain)
-    local lost, gained
-    local lostCount, gainedCount = 0, 0
-    for key, entry in pairs(before) do
-      if after[key] == nil then
-        lost, lostCount = { slot = entry.slot, iconKey = entry.iconKey }, lostCount + 1
-      end
+    for key, entry in pairs(itemByKey(previous, domain)) do
+      before[key] = { domain = domain, slot = entry.slot, iconKey = entry.iconKey }
     end
-    for key, entry in pairs(after) do
-      if before[key] == nil then
-        gained, gainedCount = { slot = entry.slot, iconKey = entry.iconKey }, gainedCount + 1
-      end
+    for key, entry in pairs(itemByKey(view, domain)) do
+      after[key] = { domain = domain, slot = entry.slot, iconKey = entry.iconKey }
     end
-    if lostCount == 1 and gainedCount == 1 then
-      local fromX, fromY = slotCenter(domain, lost.slot, view.tray)
-      local toX, toY = slotCenter(domain, gained.slot, view.tray)
-      self._item = {
-        domain = domain,
-        from = lost.slot,
-        to = gained.slot,
-        iconKey = gained.iconKey,
-        -- The item sprite sits at the slot centre + (8, 8) while carried and
-        -- + (0, 4) once placed; the flight interpolates the carried offset.
-        fromX = fromX + 8,
-        fromY = fromY + 8,
-        toX = toX + 8,
-        toY = toY + 8,
-        timer = 0,
-      }
-      return
+  end
+  local lost, gained
+  local lostCount, gainedCount = 0, 0
+  for key, entry in pairs(before) do
+    if after[key] == nil then
+      lost, lostCount = entry, lostCount + 1
     end
+  end
+  for key, entry in pairs(after) do
+    if before[key] == nil then
+      gained, gainedCount = entry, gainedCount + 1
+    end
+  end
+  if lostCount == 1 and gainedCount == 1 then
+    local fromX, fromY = slotCenter(lost.domain, lost.slot, view.tray)
+    local toX, toY = slotCenter(gained.domain, gained.slot, view.tray)
+    self._item = {
+      fromDomain = lost.domain,
+      toDomain = gained.domain,
+      from = lost.slot,
+      to = gained.slot,
+      iconKey = gained.iconKey,
+      -- The item sprite sits at the slot centre + (8, 8) while carried and
+      -- + (0, 4) once placed; the flight interpolates the carried offset.
+      fromX = fromX + 8,
+      fromY = fromY + 8,
+      toX = toX + 8,
+      toY = toY + 8,
+      timer = 0,
+    }
   end
 end
 
@@ -714,14 +722,22 @@ function PcStorageAnimation:step(view)
       x = item.fromX + (item.toX - item.fromX) * t / ITEM_TICKS,
       y = item.fromY + (item.toY - item.fromY) * t / ITEM_TICKS,
     }
-    frame.itemFrom = { domain = item.domain, slot = item.from }
-    frame.itemTo = { domain = item.domain, slot = item.to }
+    frame.itemFrom = { domain = item.fromDomain, slot = item.from }
+    frame.itemTo = { domain = item.toDomain, slot = item.to }
     if item.timer >= ITEM_TICKS then
       self._item = nil
     end
   end
-  -- Pick-up dip: the source bobs the cursor once when a mon is first held.
-  if previous.carry == nil and view.carry ~= nil then
+  -- Pick-up dip: only a tray pickup dips (PCBox_AnimateTrayPickUp) -- the
+  -- tray was already open before this carry began and the pickup was not
+  -- button-origin. Plain pickups attach the icon to the hand at once.
+  local trayWasOpen = type(previous.boxTray) == "table" and previous.boxTray.mode == "box"
+  if
+    previous.carry == nil
+    and view.carry ~= nil
+    and trayWasOpen
+    and not (type(view.carry) == "table" and view.carry.buttonOrigin == true)
+  then
     self._dip = 1
   end
   if self._dip ~= nil then

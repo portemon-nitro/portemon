@@ -158,9 +158,9 @@ local function decodeText(reader, offset, count, reverse, what)
         end
         glyphs[#glyphs + 1] = glyph
       end
-    elseif unit ~= BoxCodec.TERMINATOR then
-      MonsErrors.raise(MonsErrors.CODEC_INVALID, what .. " carries invalid padding", {})
     end
+    -- Words past the terminator are stale in retail records (the source
+    -- copies strings up to EOS only) and carry no meaning on decode.
   end
   if not terminated then
     MonsErrors.raise(MonsErrors.CODEC_INVALID, what .. " misses its terminator", {})
@@ -234,7 +234,7 @@ local function serializeBlocks(projection, context)
   end
   writerB:u32(ivbits)
   writerB:u32(projection.ribbonsGba)
-  -- Stored gender codes follow the fixed-vector contract: male 1, female 2.
+  -- Stored gender codes are MON_MALE 0 / MON_FEMALE 1 / MON_GENDERLESS 2.
   local flagByte = projection.form * 8 + projection.genderCode * 2
   if projection.fateful then
     flagByte = flagByte + 1
@@ -242,10 +242,10 @@ local function serializeBlocks(projection, context)
   writerB:u8(flagByte)
   writerB:u8(projection.leaves)
   writerB:u16(0) -- reserved
-  -- The secondary-region location fields stay zero per the fixed vectors;
-  -- the primary fields in block D carry the locations decode reads back.
-  writerB:u16(0) -- egg location, secondary region
-  writerB:u16(0) -- met location, secondary region
+  -- The PtHGSS location fields always carry the real sections; block D
+  -- carries the DP projection (the section itself, or FARAWAY_PLACE).
+  writerB:u16(projection.eggLocation)
+  writerB:u16(projection.metLocation)
 
   local writerC = BinaryWriter.new()
   for _, unit in
@@ -288,13 +288,13 @@ local function serializeBlocks(projection, context)
   writerD:u8(metYearByte)
   writerD:u8(projection.metMonth)
   writerD:u8(projection.metDay)
-  writerD:u16(projection.eggLocation)
-  writerD:u16(projection.metLocation)
+  writerD:u16(projection.eggLocationDp)
+  writerD:u16(projection.metLocationDp)
   writerD:u8(projection.pokerus)
-  writerD:u8(projection.ballId)
+  writerD:u8(projection.ballDpId)
   writerD:u8(projection.metLevel + projection.trainerGender * 128)
   writerD:u8(projection.terrain)
-  writerD:u8(projection.ballId)
+  writerD:u8(projection.ballHgssId)
   writerD:u8((projection.mood % 256 + 256) % 256)
 
   local blockA = writerA:tostring()
@@ -517,15 +517,10 @@ function BoxCodec.decode(bytes, context)
     local fateful = flagByte % 2 == 1
     local genderCode = math.floor(flagByte / 2) % 4
     local form = math.floor(flagByte / 8)
-    local leaves = readerB:u8(25)
-    if leaves > Mon.SHINY_LEAVES_MAX then
-      MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed shiny leaves exceed their field", {})
-    end
+    -- Shiny leaves occupy the low six bits; the top two bits are unused.
+    local leaves = readerB:u8(25) % (Mon.SHINY_LEAVES_MAX + 1)
 
     local nicknameText = decodeText(readerC, 0, 11, glyphs, "nickname")
-    if readerC:u8(22) ~= 0 then
-      MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed nickname spare byte must be zero", {})
-    end
     local game = games[readerC:u8(23)]
     if game == nil then
       MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed game is unknown", {})
@@ -553,16 +548,39 @@ function BoxCodec.decode(bytes, context)
       end
       metDate = { year = metYear + 2000, month = metMonth, day = metDay }
     end
-    local eggLocation = readerD:u16le(22)
-    local metLocation = readerD:u16le(24)
+    -- Location getter: the PtHGSS field wins only when the DP field holds
+    -- FARAWAY_PLACE and the PtHGSS field is nonzero.
+    local function storedLocation(dpOffset, hgssOffset)
+      local dpLocation = readerD:u16le(dpOffset)
+      local hgssLocation = readerB:u16le(hgssOffset)
+      if dpLocation ~= 3002 or hgssLocation == 0 then
+        return dpLocation
+      end
+      return hgssLocation
+    end
+    local eggLocation = storedLocation(22, 28)
+    local metLocation = storedLocation(24, 30)
     local pokerus = readerD:u8(26)
-    local storedBall = readerD:u8(27)
     local levelByte = readerD:u8(28)
     local terrain = readerD:u8(29)
-    if readerD:u8(30) ~= storedBall then
-      MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed ball fields disagree", {})
+    -- Ball getter: HGSS-origin records prefer the HGSS ball byte when it
+    -- is nonzero; every other record reads the DP byte. Ball bytes map
+    -- back to items: 1-16 identity, 17-24 Apricorn items, 25 Park Ball.
+    local ballByte = readerD:u8(27)
+    if (game == "heartgold" or game == "soulsilver") and readerD:u8(30) ~= 0 then
+      ballByte = readerD:u8(30)
     end
-    local ball = catalog:itemKeyByNativeId(storedBall)
+    local ballItemId
+    if ballByte >= 1 and ballByte <= 16 then
+      ballItemId = ballByte
+    elseif ballByte >= 17 and ballByte <= 24 then
+      ballItemId = ballByte + 475
+    elseif ballByte == 25 then
+      ballItemId = 500
+    else
+      MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed ball is unknown", {})
+    end
+    local ball = catalog:itemKeyByNativeId(ballItemId)
     if not catalog:item(ball).isBall then
       MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed ball is unknown", {})
     end
@@ -577,11 +595,11 @@ function BoxCodec.decode(bytes, context)
     local mood = moodByte >= 128 and moodByte - 256 or moodByte
 
     local derivedGender = Personality.gender(species.genderRatio, personality)
-    local expectedCode = 0
+    local expectedCode = 2
     if derivedGender == "male" then
-      expectedCode = 1
+      expectedCode = 0
     elseif derivedGender == "female" then
-      expectedCode = 2
+      expectedCode = 1
     end
     if genderCode ~= expectedCode then
       MonsErrors.raise(MonsErrors.CODEC_INVALID, "boxed gender disagrees with the personality", {})

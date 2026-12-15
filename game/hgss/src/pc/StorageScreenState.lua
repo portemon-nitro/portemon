@@ -1140,6 +1140,14 @@ function StorageScreenState:_summaryShortcut()
   if self._boxTray ~= "box" then
     return
   end
+  -- While holding, Y summaries the held mon (summaryFromHolding), not the
+  -- cell under the cursor.
+  local carry = self._carry
+  if carry ~= nil and carry.holding == true and carry.source ~= nil then
+    self:_cue("SEQ_SE_DP_DECIDE")
+    self:_beginAction("summary", nil, carry.source)
+    return
+  end
   local address = self:_address(self._focus)
   if self:_occupant(address) == nil then
     return
@@ -1336,6 +1344,9 @@ function StorageScreenState:_beginAction(action, data, address)
       source = source,
       mon = self:_monVisual(source),
       holding = true,
+      -- A MOVE-row pickup is button-origin (moveWithButtons): its drop,
+      -- cancel, and EXIT close the tray, unlike a touch tray pickup.
+      buttonOrigin = true,
     }
     self._boxTray = "box"
     self._trayOpen = true
@@ -1433,10 +1444,13 @@ function StorageScreenState:_beginAction(action, data, address)
     self._grid:setRowCursor(selected % PcStorageGeometry.WALLPAPER_PAGE_SIZE)
     self:_applyCursorFocus()
   elseif action == "summary" or action == "boxName" then
+    -- Naming edits the tray-selected box while the box tray is open
+    -- (PCBox_StartNamingScreenApp reads trayBox), like wallpaper above.
+    local namedBox = self._boxTray == "box" and self._trayBox or self._activeBox
     self:_openChild(action, {
       source = source,
-      box = self._activeBox,
-      currentText = action == "boxName" and self:_displayBoxName(self._activeBox) or nil,
+      box = namedBox,
+      currentText = action == "boxName" and self:_displayBoxName(namedBox) or nil,
     })
   else
     error("unknown Storage action " .. tostring(action), 0)
@@ -1754,7 +1768,7 @@ function StorageScreenState:_updateChild(events)
   if result ~= nil then
     local action
     if result.kind == "submit" and kind == "boxName" then
-      action = { kind = "boxName", box = self._activeBox, name = result.text }
+      action = { kind = "boxName", box = request.box, name = result.text }
     elseif result.kind == "submit" and kind == "markings" then
       action = { kind = "markings", source = request.source, mask = result.mask }
     elseif result.kind == "submit" and kind == "wallpaper" then
@@ -1783,11 +1797,14 @@ function StorageScreenState:_confirmCarry()
       return
     end
     if destination == nil then
-      -- EXIT while holding only puts the mon back; the tray input resumes
-      -- with the cursor where it stands.
+      -- EXIT while holding puts the mon back. A touch-origin hold resumes
+      -- tray input at the source; a button-origin hold closes the tray.
       self._focus = { domain = carry.source.kind, slot = carry.source.slot }
       self._carry, self._menu = nil, nil
       self:_cue("SEQ_SE_DP_SELECT")
+      if carry.buttonOrigin == true and self._boxTray == "box" then
+        self:_closeTrayAfterButtonCarry(carry)
+      end
       return
     end
     self:_finishCarry(destination)
@@ -1815,6 +1832,22 @@ function StorageScreenState:_confirmCarry()
     return
   end
   self:_finishCarry(carry.destination or self:_address(self._focus))
+end
+
+-- Closes the tray after a button-origin carry ends (drop, cancel, or EXIT
+-- put-back): the source returns to browse input at the source cell
+-- (moveWithButtons closes the tray in EndTrayHoldingDrop /
+-- ResumeBoxTrayInput, landing on moveFromSlot).
+---@param carry table<string, unknown>
+function StorageScreenState:_closeTrayAfterButtonCarry(carry)
+  self._boxTray = "closed"
+  self._boxTrayChangeBox = false
+  self._trayOpen = false
+  self._trayFromPartyPanel = false
+  self._carry, self._menu = nil, nil
+  self:_syncPanelSide()
+  self._focus = { domain = carry.source.kind, slot = carry.source.slot }
+  self:_restoreBrowseGrid()
 end
 
 -- Resolves the hand's grid node into the custody destination the drop names:
@@ -1884,7 +1917,11 @@ function StorageScreenState:_finishCarry(destination)
       and destination.slot == carry.source.slot
   then
     self._carry, self._menu = nil, nil
-    settleAt(destination)
+    if carry.buttonOrigin == true and self._boxTray == "box" then
+      self:_closeTrayAfterButtonCarry(carry)
+    else
+      settleAt(destination)
+    end
     return
   end
   if carry.kind == "items" then
@@ -1941,7 +1978,11 @@ function StorageScreenState:_finishCarry(destination)
     end
     self._focus, self._carry, self._menu = { domain = destination.kind, slot = destination.slot }, nil, nil
     self:_cue("SEQ_SE_DP_BOX01")
-    settleAt(destination)
+    if carry.buttonOrigin == true and self._boxTray == "box" then
+      self:_closeTrayAfterButtonCarry(carry)
+    else
+      settleAt(destination)
+    end
   elseif self._lastAction.kind == "refused" then
     self:_cue("SEQ_SE_DP_BOX03")
   end
@@ -2385,10 +2426,17 @@ function StorageScreenState:_syncGridAvailability()
   if layout == "boxMenu" then
     return
   elseif layout == "tray" then
-    self._grid:setEnabled(45, self._boxTrayChangeBox)
-    local holding = self._carry ~= nil and self._carry.holding == true and self._boxTray == "box"
-    self._grid:setEnabled(43, not holding)
-    self._grid:setEnabled(44, not holding)
+    local itemsHolding = self._carry ~= nil and self._carry.kind == "items" and self._boxTray == "box"
+    if itemsHolding then
+      -- PCBox_GetItemTrayHoldingInput disables thumbnails, arrows, and the
+      -- Change Box plate while an item is held in the tray.
+      setRange(37, 45, false)
+    else
+      self._grid:setEnabled(45, self._boxTrayChangeBox)
+      local holding = self._carry ~= nil and self._carry.holding == true and self._boxTray == "box"
+      self._grid:setEnabled(43, not holding)
+      self._grid:setEnabled(44, not holding)
+    end
   elseif layout == "deposit" then
     setRange(7, 11, menuOpen)
   elseif layout == "withdraw" then
@@ -2410,7 +2458,9 @@ end
 function StorageScreenState:_navigate(event)
   local direction = assert(event.direction, "Storage navigation names a direction")
   local node = self._grid:current()
-  if node.kind == "title" and (direction == "left" or direction == "right") then
+  -- The title shortcut belongs to the browse/tray layouts, where the
+  -- title plate is node 30; the box-menu title (node 8) self-loops.
+  if node.kind == "title" and self._grid:index() == 30 and (direction == "left" or direction == "right") then
     -- The title arrows switch boxes on fresh presses only (the source reads
     -- newKeys); a held repeat never auto-switches.
     if event["repeat"] then
@@ -3118,11 +3168,13 @@ function StorageScreenState:_handleCancelInput()
       self:_cancelDrag()
       return
     end
-    -- Cancelling a hold only puts the mon back: the tray and panel stay
-    -- open with the cursor on the source cell.
+    -- Cancelling a hold puts the mon back. A touch-origin hold keeps the
+    -- tray open on the source cell; a button-origin hold closes it.
     self._carry, self._menu = nil, nil
     self:_cue("SEQ_SE_DP_SELECT")
-    if self._boxTray == "box" then
+    if carry.buttonOrigin == true and self._boxTray == "box" then
+      self:_closeTrayAfterButtonCarry(carry)
+    elseif self._boxTray == "box" then
       self._focus = { domain = carry.source.kind, slot = carry.source.slot }
       self._grid:setNode(self:_nodeForSlot(carry.source.kind, carry.source.slot) or self._grid:index())
       self:_syncGridAvailability()
@@ -3547,6 +3599,11 @@ function StorageScreenState:_dispatchStorageBatch(events)
     -- a held source) are not presses and keep flowing; their source
     -- is revalidated at the edge instead.
     local barrierDrops = dispatchedAny and event._admissionKey ~= nil and event._admissionKey ~= self:_admissionKey()
+    if self._releaseCheck ~= nil and self._releaseCheck.outcome == "pending" then
+      -- PCBox_State_ReleaseMoveCheck polls no input while the shrink and
+      -- scan run; pending input is dropped, never queued into the grid.
+      break
+    end
     if not barrierDrops then
       if self:_dispatchStorageEvent(event) then
         beganScan = true

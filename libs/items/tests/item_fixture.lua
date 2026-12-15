@@ -46,6 +46,10 @@ local KNOWN = {
   -- replaces an unreferenced placeholder (production catalogs carry
   -- the retail identity), like the Master Ball entry above.
   SAFARI_BALL = { nativeId = 14, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
+  -- Apricorn and Park balls carry their retail item identities; the boxed
+  -- codec projects them onto the BALL_* storage bytes (17-24 and 25).
+  FAST_BALL = { nativeId = 492, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
+  PARK_BALL = { nativeId = 500, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
   SMOKE_BALL = { nativeId = 228, pocket = "items", name = "Smoke Ball", battlePocket = 2, battleUseFunc = 0 },
   -- Retail escape dolls (ITEMATTR_BATTLEUSEFUNC 3): trainer battles refuse
   -- them with the no-stealing message, wild battles consume them to flee.

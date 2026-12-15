@@ -504,6 +504,16 @@ function T.stored_mon_count_covers_the_pc_boxes()
   prepared.publish()
   Assert.equal(service:storedMonCount(), 1, "one stored mon counts once")
   Assert.equal(service:countAliveMons() + service:storedMonCount(), 3, "the care screen count adds both owners")
+  -- PCStorage_CountMonsInAllBoxes excludes eggs, so a boxed egg adds
+  -- nothing to the alive-plus-stored script count.
+  local egg = service:partyMon(1)
+  egg.isEgg = true
+  prepared = assert(service:preparePcChanges({
+    partyRevision = service:partyRevision(),
+    boxRevision = service:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 1, mon = egg } } }))
+  prepared.publish()
+  Assert.equal(service:storedMonCount(), 1, "a boxed egg is not a stored mon")
 end
 
 -- ScrCmd_CountPCEmptySpace counts empty slots in every PC box and

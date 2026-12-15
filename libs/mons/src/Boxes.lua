@@ -69,6 +69,25 @@ local function emptyBox(index)
   return { wallpaperId = (index - 1) % 16, slots = slots }
 end
 
+local function keyCount(record)
+  local count = 0
+  for _ in pairs(record) do
+    count = count + 1
+  end
+  return count
+end
+
+local function glyphCount(text)
+  local count = 0
+  for _ in Utf8Glyphs.iter(text) do
+    count = count + 1
+  end
+  return count
+end
+
+local SNAPSHOT_KEYS = { schema = true, boxCount = true, activeBox = true, bonusUnlocks = true, boxes = true }
+local BOX_KEYS = { name = true, wallpaperId = true, slots = true }
+
 local function validateSnapshot(snapshot, context)
   if type(snapshot) ~= "table" or snapshot.schema ~= "g4-boxes-v1" then
     fail("boxes snapshot schema is invalid")
@@ -76,26 +95,39 @@ local function validateSnapshot(snapshot, context)
   if not integer(snapshot.boxCount, 1) or type(snapshot.boxes) ~= "table" then
     fail("boxes snapshot count is invalid")
   end
+  for key in pairs(snapshot) do
+    if not SNAPSHOT_KEYS[key] then
+      fail("boxes snapshot carries an unknown field")
+    end
+  end
+  if keyCount(snapshot.boxes) ~= snapshot.boxCount then
+    fail("boxes snapshot must contain exactly boxCount boxes")
+  end
   for index = 1, snapshot.boxCount do
     local box = snapshot.boxes[index]
     if type(box) ~= "table" then
       fail("box record is invalid", { box = index - 1 })
     end
+    for key in pairs(box) do
+      if not BOX_KEYS[key] then
+        fail("box record carries an unknown field", { box = index - 1 })
+      end
+    end
     if box.name ~= nil then
       if type(box.name) ~= "string" then
         fail("box name must be text", { box = index - 1 })
       end
-      if context and context.charmap then
-        local glyphs = 0
-        for glyph in Utf8Glyphs.iter(box.name) do
-          if context.charmap[glyph] == nil then
-            fail("box name has an unencodable glyph", { box = index - 1 })
-          end
-          glyphs = glyphs + 1
+      -- Nineteen glyphs plus the terminator fill the retail name field;
+      -- the length rule needs no charmap and applies unconditionally.
+      local glyphs = 0
+      for glyph in Utf8Glyphs.iter(box.name) do
+        if context and context.charmap and context.charmap[glyph] == nil then
+          fail("box name has an unencodable glyph", { box = index - 1 })
         end
-        if glyphs > 19 then
-          fail("box name exceeds nineteen glyphs", { box = index - 1 })
-        end
+        glyphs = glyphs + 1
+      end
+      if glyphs > 19 then
+        fail("box name exceeds nineteen glyphs", { box = index - 1 })
       end
     end
     local wallpaper = box.wallpaperId
@@ -104,6 +136,9 @@ local function validateSnapshot(snapshot, context)
     end
     if type(box.slots) ~= "table" then
       fail("box slots are required", { box = index - 1 })
+    end
+    if keyCount(box.slots) ~= Boxes.SLOTS_PER_BOX then
+      fail("box must contain exactly thirty slots", { box = index - 1 })
     end
     for slot = 1, Boxes.SLOTS_PER_BOX do
       if box.slots[slot] == nil or (box.slots[slot] ~= false and type(box.slots[slot]) ~= "table") then
@@ -121,6 +156,9 @@ local function validateSnapshot(snapshot, context)
     if type(snapshot.bonusUnlocks[index]) ~= "boolean" then
       fail("bonus wallpaper unlocks must have eight entries")
     end
+  end
+  if keyCount(snapshot.bonusUnlocks) ~= 8 then
+    fail("bonus wallpaper unlocks must have eight entries")
   end
 end
 
@@ -325,6 +363,9 @@ function Boxes:prepareChanges(expectedRevision, changes)
     elseif update.name ~= nil then
       if type(update.name) ~= "string" then
         fail("box name must be text", { box = box })
+      end
+      if glyphCount(update.name) > 19 then
+        fail("box name exceeds nineteen glyphs", { box = box })
       end
       if current.name ~= update.name then
         stagedBox(box).name = update.name

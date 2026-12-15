@@ -12,7 +12,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local NativeLegality = {}
 
 ---@alias NativeLegality.Mon { schema: string, species: string, form: integer, personality: integer, experience: integer, friendship: integer, ability: string, heldItem: string, markings: integer, evs: table<string, integer>, contest: table<string, integer>, moves: { move: string, pp: integer, ppUps: integer }[], ivs: table<string, integer>, isEgg: boolean, nickname?: string, ribbons: { ds1: integer, gba: integer, ds2: integer }, fatefulEncounter: boolean, shinyLeaves: integer, egg: { location: integer, date?: { year: integer, month: integer, day: integer } }, met: { location: integer, date?: { year: integer, month: integer, day: integer }, level: integer, terrain: integer }, origin: { trainerId: integer, trainerName: string, trainerGender: integer, game: string, ball: string, language: string }, pokerus: integer, mood: integer, condition?: { currentHp: integer, effects: StatusCodec.Effect[] }, capsule?: table<string, unknown>, mail?: table<string, unknown> }
----@alias NativeLegality.Projection { personality: integer, speciesId: integer, heldItemId: integer, trainerId: integer, experience: integer, friendship: integer, abilityId: integer, markings: integer, languageId: integer, evs: table<string, integer>, contest: table<string, integer>, ribbonsDs1: integer, moves: { id: integer, pp: integer, ppUps: integer }[], ivs: table<string, integer>, isEgg: boolean, hasNickname: boolean, ribbonsGba: integer, fateful: boolean, genderCode: integer, form: integer, leaves: integer, nicknameText: string, gameId: integer, ribbonsDs2: integer, otText: string, eggYear: integer, eggMonth: integer, eggDay: integer, metYear: integer, metMonth: integer, metDay: integer, eggLocation: integer, metLocation: integer, pokerus: integer, ballId: integer, metLevel: integer, trainerGender: integer, terrain: integer, mood: integer }
+---@alias NativeLegality.Projection { personality: integer, speciesId: integer, heldItemId: integer, trainerId: integer, experience: integer, friendship: integer, abilityId: integer, markings: integer, languageId: integer, evs: table<string, integer>, contest: table<string, integer>, ribbonsDs1: integer, moves: { id: integer, pp: integer, ppUps: integer }[], ivs: table<string, integer>, isEgg: boolean, hasNickname: boolean, ribbonsGba: integer, fateful: boolean, genderCode: integer, form: integer, leaves: integer, nicknameText: string, gameId: integer, ribbonsDs2: integer, otText: string, eggYear: integer, eggMonth: integer, eggDay: integer, metYear: integer, metMonth: integer, metDay: integer, eggLocation: integer, metLocation: integer, eggLocationDp: integer, metLocationDp: integer, pokerus: integer, ballDpId: integer, ballHgssId: integer, metLevel: integer, trainerGender: integer, terrain: integer, mood: integer }
 
 NativeLegality.NICKNAME_CAPACITY = 11
 NativeLegality.OT_NAME_CAPACITY = 8
@@ -83,12 +83,44 @@ function NativeLegality.project(mon, context)
     StatusCodec.project(mon.condition.effects)
   end
 
+  -- Stored gender codes are MON_MALE 0 / MON_FEMALE 1 / MON_GENDERLESS 2.
   local gender = Personality.gender(species.genderRatio, mon.personality)
-  local genderCode = 0
+  local genderCode = 2
   if gender == "male" then
-    genderCode = 1
+    genderCode = 0
   elseif gender == "female" then
-    genderCode = 2
+    genderCode = 1
+  end
+
+  -- The MON_DATA_POKEBALL setter stores classic ball items (1-16) in both
+  -- ball bytes, Apricorn items (492-499) as DP BALL_POKE with the HGSS
+  -- BALL_* byte 17-24, and the Park Ball (500) as BALL_PARK (25).
+  local ballItemId = ballDefinition.nativeId
+  local ballDpId, ballHgssId
+  if ballItemId >= 1 and ballItemId <= 16 then
+    ballDpId, ballHgssId = ballItemId, ballItemId
+  elseif ballItemId >= 492 and ballItemId <= 499 then
+    ballDpId, ballHgssId = 4, ballItemId - 475
+  elseif ballItemId == 500 then
+    ballDpId, ballHgssId = 4, 25
+  else
+    MonsErrors.raise(MonsErrors.LEGALITY_INVALID, "ball has no native ball byte", { ball = mon.origin.ball })
+  end
+
+  -- The location setters mirror Diamond/Pearl-compatible sections (and the
+  -- Mystery Zone) into both fields; other sections store
+  -- METLOC_FARAWAY_PLACE (3002) in the DP field and the real section in the
+  -- PtHGSS field, which the getter prefers exactly in that case.
+  local function dpLocation(location)
+    if
+      location == 0
+      or (location >= 1 and location <= 111)
+      or (location >= 2000 and location <= 2010)
+      or (location >= 3000 and location <= 3076)
+    then
+      return location
+    end
+    return 3002
   end
 
   -- The default name follows the same record owner party and summary
@@ -156,8 +188,11 @@ function NativeLegality.project(mon, context)
     metDay = mon.met.date ~= nil and mon.met.date.day or 0,
     eggLocation = mon.egg.location,
     metLocation = mon.met.location,
+    eggLocationDp = dpLocation(mon.egg.location),
+    metLocationDp = dpLocation(mon.met.location),
     pokerus = mon.pokerus,
-    ballId = ballDefinition.nativeId,
+    ballDpId = ballDpId,
+    ballHgssId = ballHgssId,
     metLevel = mon.met.level,
     trainerGender = mon.origin.trainerGender,
     terrain = mon.met.terrain,

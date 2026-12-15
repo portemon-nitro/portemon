@@ -555,4 +555,47 @@ function T.editor_overlay_keeps_the_workspace_plan_beneath_it()
   )
 end
 
+-- The tray pick-up dip is consumed by paint: the cursor custom node
+-- carries the open-hand (grab) pose during the descent, and the carried
+-- icon stays at its slot height while the hand descends around it.
+function T.tray_pickup_dip_pose_and_carried_icon_are_consumed_by_paint()
+  local prepared = requirePrepared()
+  local tray = { mode = "box", trayBox = 0, page = 0, changeBox = false }
+  local resting = workspaceView({
+    cursor = { x = 24, y = 36, pose = "browse", layout = "tray", node = 0 },
+    boxTray = tray,
+  })
+  local carried = workspaceView({
+    cursor = { x = 24, y = 36, pose = "carry", layout = "tray", node = 0 },
+    boxTray = tray,
+    carry = { kind = "mon", holding = true, mon = { iconKey = "mon:bulbasaur" } },
+  })
+  local animator = PcStorageAnimation.new()
+  animator:step(resting)
+  local function cursorPoseAndCarriedY(frame)
+    local transient = assert(PcStorageMenu.paintFrame(prepared, carried, frame), "the dip sample replaces paint")
+    local pose, carriedY
+    for _, op in ipairs(layerOps(transient.plan, "cursor")) do
+      if op.name == "storageCursor" then
+        pose = op.value and op.value.pose
+      end
+    end
+    for _, op in ipairs(layerOps(transient.plan, "carried")) do
+      local anchor = op.anchor or op.at
+      if anchor ~= nil and op.name == "storageMonIcon" then
+        carriedY = anchor.y + (op.value and op.value.dy or 0)
+      end
+    end
+    return pose, carriedY
+  end
+  local firstPose, firstY = cursorPoseAndCarriedY(animator:step(carried))
+  Assert.equal(firstPose, "grab", "the descent draws the open hand")
+  local fourthPose, fourthY = nil, firstY
+  for _ = 1, 3 do
+    fourthPose, fourthY = cursorPoseAndCarriedY(animator:step(carried))
+  end
+  Assert.equal(fourthPose, "grab", "the fourth descent step still draws the open hand")
+  Assert.equal(fourthY, firstY, "the carried icon holds its slot height during the descent")
+end
+
 return { tests = T }

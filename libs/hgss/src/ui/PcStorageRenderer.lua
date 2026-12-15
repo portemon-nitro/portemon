@@ -1461,6 +1461,7 @@ end
 ---@param tick integer
 ---@return table<string, unknown>? frame, nil when the pose carries no frames
 local function cursorFrameAt(pose, tick)
+  local loop = pose.loop ~= false
   if type(pose) ~= "table" or type(pose.frames) ~= "table" or #pose.frames == 0 then
     return nil
   end
@@ -1477,7 +1478,7 @@ local function cursorFrameAt(pose, tick)
   if type(tick) ~= "number" then
     tick = 0
   end
-  local position = tick % total
+  local position = loop and tick % total or math.min(tick, total - 1)
   local accumulated = 0
   for _, frame in ipairs(frames) do
     if type(frame) == "table" and type(frame.duration) == "number" then
@@ -1877,7 +1878,7 @@ local function drawEditor(self, view, panels)
       if type(marker) == "table" then
         local ax = type(marker.anchorX) == "number" and marker.anchorX or 0
         local ay = type(marker.anchorY) == "number" and marker.anchorY or 0
-        drawVisual(self, marker, markerX + ax, 35 + ay)
+        drawVisual(self, marker, markerX + ax, 35 + wallpaperY + ay)
       end
     end
     local trayUi = storage.ui.tray

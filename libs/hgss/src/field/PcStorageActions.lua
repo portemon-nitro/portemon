@@ -84,7 +84,7 @@ end
 
 local function hasCapsule(mon)
   local capsule = mon.capsule
-  return type(capsule) == "table" and (capsule.id ~= 0 or #capsule.seals > 0)
+  return type(capsule) == "table" and capsule.id ~= 0
 end
 
 -- The custody guards the source checks before a party mon may leave: Mail
@@ -103,20 +103,16 @@ end
 local RELEASE_CHECK_MOVES = { [57] = true, [431] = true, [127] = true, [19] = true }
 
 ---@param mon table<string, unknown>
----@return string[] every release-check move the mon knows
+---@return string[] release-check moves the mon knows, in slot order
 function PcStorageActions:_protectedMoves(mon)
-  local moves = {}
+  local list, seen = {}, {}
   for _, entry in ipairs(mon.moves) do
     local definition = self._mons:catalog():move(entry.move)
-    if RELEASE_CHECK_MOVES[definition.nativeId] and not moves[entry.move] then
-      moves[entry.move] = true
+    if RELEASE_CHECK_MOVES[definition.nativeId] and not seen[entry.move] then
+      seen[entry.move] = true
+      list[#list + 1] = entry.move
     end
   end
-  local list = {}
-  for move in pairs(moves) do
-    list[#list + 1] = move
-  end
-  table.sort(list)
   return list
 end
 
@@ -159,13 +155,21 @@ end
 
 function PcStorageActions:_normalizeBox(mon)
   local normalized = copy(mon)
+  -- Conversion to a BoxPokemon drops party-only state: status effects and
+  -- mood never reach the box record.
+  normalized.condition.effects = {}
+  normalized.mood = 0
+  if normalized.species == "SHAYMIN" then
+    -- BoxMon_UpdateShayminForm returns to Land form and rewrites the
+    -- ability for that form.
+    normalized = self._mons:ordinaryFormMon(normalized)
+    normalized.condition.effects = {}
+    normalized.mood = 0
+  end
   normalized.condition.currentHp = self._mons:derive(normalized).maxHp
   for _, move in ipairs(normalized.moves) do
     local definition = self._mons:catalog():move(move.move)
     move.pp = Moves.maxPp(definition.basePp, move.ppUps)
-  end
-  if normalized.species == "SHAYMIN" then
-    normalized.form = 0
   end
   return normalized
 end
@@ -229,6 +233,9 @@ function PcStorageActions:_previewCustodyMove(request, normalized, decision)
       destination = self:_read(request.destination)
     end
     normalized.destinationMon = destination
+    if request.kind == "swap" and sameAddress(request.source, request.destination) then
+      return refusal("same_address")
+    end
     if request.kind ~= "swap" and destination ~= nil then
       return refusal("occupied_destination")
     end
@@ -262,10 +269,26 @@ function PcStorageActions:_previewCustodyMove(request, normalized, decision)
       return refusal("party_full")
     end
   end
+  if
+    request.kind == "move"
+    and request.source.kind == "box"
+    and request.destination.kind == "party"
+    and request.destination.slot >= self._mons:partyCount()
+    and self._mons:partyCount() >= 6
+  then
+    return refusal("party_full")
+  end
   if partyExitAddress ~= nil then
     local partyRemainsUsable = self:lastUsableAfterRemoving(partyExitAddress)
-    if incomingPartyMon ~= nil and not incomingPartyMon.isEgg and incomingPartyMon.condition.currentHp > 0 then
-      partyRemainsUsable = true
+    if incomingPartyMon ~= nil then
+      -- PCBox_CanMoveMon: a cross-domain swap is refused for want of a
+      -- usable party mon only when an egg is involved (an egg incoming
+      -- from the box, or an egg in the box displacing the party mon);
+      -- a fainted non-egg incoming mon swaps freely.
+      local eggBlocks = request.source.kind == "party" and incomingPartyMon.isEgg or source.isEgg
+      if not eggBlocks then
+        partyRemainsUsable = true
+      end
     end
     -- PCBox_State_TryDeposit checks the last usable mon first; in-PC moves
     -- (PCBox_State_EndTrayHoldingDrop) check it after Mail and the capsule.
@@ -293,31 +316,34 @@ function PcStorageActions:_previewRelease(request, decision)
     return refusal("empty_source")
   end
   -- PCBox_State_TryRelease checks the last usable mon, Mail and the Ball
-  -- Capsule before the Egg.
-  if request.source.kind == "party" and not self:lastUsableAfterRemoving(request.source) then
-    return refusal("last_usable")
-  end
-  if hasMail(mon) then
-    return refusal("mail_attached")
-  end
-  if hasCapsule(mon) then
-    return refusal("capsule_attached")
+  -- Capsule only inside the party branch, before the Egg check a boxed
+  -- mon falls through to.
+  if request.source.kind == "party" then
+    if not self:lastUsableAfterRemoving(request.source) then
+      return refusal("last_usable")
+    end
+    if hasMail(mon) then
+      return refusal("mail_attached")
+    end
+    if hasCapsule(mon) then
+      return refusal("capsule_attached")
+    end
   end
   if mon.isEgg then
     return refusal("egg")
   end
-  -- Every release-check move on the mon must be known by another mon; one
-  -- uncovered move brings the mon back (PCBox_RunReleaseMoveCheck).
+  -- PCBox_StartReleaseMoveCheck flags only the first release-check move
+  -- in slot order; that one move must be known by another mon, or the
+  -- mon comes back (PCBox_RunReleaseMoveCheck).
   local protected = self:_protectedMoves(mon)
-  for _, move in ipairs(protected) do
-    if not self:_hasOtherMove(request.source, move) then
-      decision.kind = "refused"
-      decision.reason = "hm_return"
-      decision.message = "hm_return"
-      decision.returnMove = move
-      decision.outcome = "returned"
-      return decision
-    end
+  local move = protected[1]
+  if move ~= nil and not self:_hasOtherMove(request.source, move) then
+    decision.kind = "refused"
+    decision.reason = "hm_return"
+    decision.message = "hm_return"
+    decision.returnMove = move
+    decision.outcome = "returned"
+    return decision
   end
   decision.kind = "confirm"
   decision.returnMove = protected[1]
@@ -333,6 +359,10 @@ function PcStorageActions:_previewItemTransfer(request, normalized, decision)
   end
   normalized.sourceMon = mon
   if request.kind == "takeItem" then
+    -- PCBox_HandleItemCommand refuses eggs before either item branch.
+    if mon.isEgg then
+      return refusal("egg")
+    end
     if mon.heldItem == "NONE" then
       return refusal("no_item")
     end
@@ -348,11 +378,11 @@ function PcStorageActions:_previewItemTransfer(request, normalized, decision)
   else
     assert(type(request.item) == "string", "giving names a semantic item")
     local item = self._bag:catalog():item(request.item)
-    if item.pocket == "mail" then
-      return refusal("mail")
-    end
     if mon.isEgg then
       return refusal("egg")
+    end
+    if item.pocket == "mail" then
+      return refusal("mail")
     end
     if not item.canHold then
       return refusal("cannot_hold")
@@ -380,12 +410,14 @@ function PcStorageActions:_previewItemSwap(request, normalized, decision)
     return refusal("empty_source")
   end
   normalized.sourceMon, normalized.destinationMon = source, destination
+  -- PCBox_CanSwapHeldItems checks only the destination slot for an egg;
+  -- an egg source may be dragged onto a normal recipient.
+  if destination.isEgg then
+    return refusal("egg")
+  end
   for _, pair in ipairs({ { source, destination.heldItem }, { destination, source.heldItem } }) do
     local mon, incoming = pair[1], pair[2]
     if incoming ~= "NONE" then
-      if mon.isEgg then
-        return refusal("egg")
-      end
       if self:_isMail(incoming) then
         return refusal("mail")
       end
@@ -421,9 +453,26 @@ function PcStorageActions:_previewBoxMeta(request, decision)
   )
   if request.kind == "boxName" then
     assert(type(request.name) == "string", "box names are text")
+    if not self._mons:boxNameValid(request.name) then
+      return refusal("box_name")
+    end
   end
   if request.kind == "wallpaper" then
     assert(type(request.wallpaperId) == "number", "wallpaper selection is numeric")
+    local wallpaperId = request.wallpaperId
+    local valid = wallpaperId % 1 == 0
+      and ((wallpaperId >= 0 and wallpaperId <= 15) or (wallpaperId >= 32 and wallpaperId <= 39))
+    if not valid then
+      return refusal("wallpaper_invalid")
+    end
+    -- PCBox_ConfirmWallpaperChoice refuses locked bonus wallpapers and
+    -- the box's current wallpaper before anything is applied.
+    if wallpaperId >= 32 and self._mons:boxBonusUnlocks()[wallpaperId - 31] ~= true then
+      return refusal("wallpaper_locked")
+    end
+    if wallpaperId == self._mons:boxMetadata(request.box).wallpaperId then
+      return refusal("wallpaper_same")
+    end
   end
   return decision
 end
@@ -471,9 +520,13 @@ function PcStorageActions:_commitCustodyMove(request, boxUpdates)
     elseif request.source.kind == "box" and request.destination.kind == "party" then
       mon = self:_normalizeParty(mon)
     end
+    local movingRow
     if request.source.kind == "party" then
       party = self:_partyRoster()
       rows = self:_partyRows()
+      -- PCBox_MovePartyMonToEnd carries the moved mon's Aprijuice row to
+      -- the trailing slot instead of discarding it.
+      movingRow = rows[request.source.slot + 1]
       clearParty(party, request.source.slot)
       clearParty(rows, request.source.slot)
     else
@@ -485,7 +538,7 @@ function PcStorageActions:_commitCustodyMove(request, boxUpdates)
       local slot = request.destination.slot or #party
       if slot >= #party then
         party[#party + 1] = mon
-        rows[#rows + 1] = zeroRow()
+        rows[#rows + 1] = movingRow or zeroRow()
       else
         setParty(party, slot, mon)
         rows[slot + 1] = zeroRow()

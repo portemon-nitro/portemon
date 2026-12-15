@@ -67,12 +67,13 @@ function PcStorageGeometry.actionButtonRect(count, index)
   return { x = 168, y = 40 + 24 * (PcStorageGeometry.ACTION_SLOTS - count + index), width = 88, height = 24 }
 end
 
--- The marking panel replaces the tray; its six 16x16 marks sit at these
--- touch rectangles (two columns, three rows).
+-- The marking panel replaces the tray; its six marks sit at these touch
+-- rectangles (two columns, three rows). The source hitboxes are 15x15
+-- strict rects, one pixel narrower than the 16x16 mark sprites.
 ---@param bit integer zero-based mark
 ---@return { x: integer, y: integer, width: integer, height: integer }
 function PcStorageGeometry.markingRect(bit)
-  return { x = 188 + 32 * (bit % 2), y = 60 + 24 * math.floor(bit / 2), width = 16, height = 16 }
+  return { x = 188 + 32 * (bit % 2), y = 60 + 24 * math.floor(bit / 2), width = 15, height = 15 }
 end
 
 -- Wallpaper chooser: a row
@@ -154,7 +155,7 @@ local TRAY_DROP = { left = 31, pitch = 34, width = 24, height = 23, top = 15, de
 ---@return integer? zero-based box slot
 function PcStorageGeometry.boxDropSlot(x, y)
   local bounds = PcStorageGeometry.BOX_DROP_BOUNDS
-  if x < bounds.left or x > bounds.right or y < bounds.top or y > bounds.bottom then
+  if x < bounds.left or x > bounds.right or y < bounds.top or y >= bounds.bottom then
     return nil
   end
   local column

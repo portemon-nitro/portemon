@@ -142,12 +142,16 @@ end
 
 function PhotoAlbumScreenState:_deleteSelected()
   local slot = assert(self.selectedSlot)
+  -- Capture the cursor index before publishing: after deletion the next
+  -- photo shifts into this index (PhotoAlbumApp_RemoveEntry), and only
+  -- deleting the last photo steps back one.
+  local deletedIndex = indexOf(occupied(self.album), slot)
   local revision = self.album:revision()
   local change, err = self.album:prepareChanges(revision, { { slot = slot, value = false } })
   assert(change, "photo album changed during confirmed deletion: " .. tostring(err))
   change.publish()
   local slots = occupied(self.album)
-  self.selectedSlot = slots[math.min(indexOf(slots, slot) or #slots, #slots)]
+  self.selectedSlot = slots[math.min(deletedIndex or #slots, #slots)]
   self.phase = "list"
 end
 

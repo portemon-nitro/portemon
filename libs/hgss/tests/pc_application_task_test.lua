@@ -167,6 +167,7 @@ function T.tests.cancelling_open_application_cancels_host_child()
   h.scheduler:cancelInstance(instanceId, "test cancellation")
   Assert.equal(h.host.cancels, 1)
   Assert.equal(h.host.closes, 0)
+  Assert.equal(h.terminal.releases, 1, "cancelling the application also releases the terminal effect")
 end
 
 return T
