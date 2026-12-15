@@ -1374,6 +1374,48 @@ Schema.OPERATIONS = {
     },
   },
   safari_igt_update = { fields = {} },
+  -- The source bug-catching contest family
+  -- (src/field/scrcmd_pokemon_misc.c::ScrCmd_BugContest*): the action
+  -- reads its byte and evaluated weekday, the winner and time buffers
+  -- read their literal slot bytes, judging writes placement, prize,
+  -- and species in source order, the nickname buffer reads its slot
+  -- byte before its result pointer, and the registration query reads
+  -- its evaluated contestant identity before its result pointer.
+  bug_contest_action = {
+    fields = {
+      action = { type = "integer", required = true },
+      weekday = { type = "scalar_or_value", required = true },
+    },
+  },
+  bug_contest_winner_buffer = {
+    fields = {
+      rank = { type = "integer", required = true },
+    },
+  },
+  bug_contest_judge = {
+    fields = {
+      placement = { type = "writable_value", required = true },
+      prize = { type = "writable_value", required = true },
+      species = { type = "writable_value", required = true },
+    },
+  },
+  bug_contest_nickname_buffer = {
+    fields = {
+      buffer = { type = "integer", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  bug_contest_time_buffer = {
+    fields = {
+      buffer = { type = "integer", required = true },
+    },
+  },
+  bug_contest_registered = {
+    fields = {
+      npcId = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
   -- The bare native area-arrangement application launch: it blocks the
   -- foreground script on the editor child and returns no scalar; the
   -- edited set and the sticky modified flag publish through the zone

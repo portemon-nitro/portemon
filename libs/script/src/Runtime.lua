@@ -4679,6 +4679,14 @@ end
 ---@field checkObjectPlacement fun(self: ScriptSafariService): integer
 ---@field bufferObjectName fun(self: ScriptSafariService, slot: integer, objectId: integer): string?
 
+---@class ScriptBugContestService
+---@field action fun(self: ScriptBugContestService, action: integer, weekday: integer)
+---@field winner fun(self: ScriptBugContestService, rank: integer): table<integer, string>
+---@field judge fun(self: ScriptBugContestService): { placement: integer, prize: integer, species: integer }
+---@field nicknameBuffer fun(self: ScriptBugContestService): { text: string?, fullParty: boolean }
+---@field timeLeft fun(self: ScriptBugContestService): integer
+---@field isRegistered fun(self: ScriptBugContestService, npcId: integer): boolean
+
 ---@class ScriptBankService
 ---@field savingsBox table<string, unknown>
 ---@field open fun(self: ScriptBankService): boolean
@@ -4787,6 +4795,63 @@ do
     local safari = requireService(run, "safari") --[[@as ScriptSafariService]]
     local linked = safari:isLinked()
     semanticsFor(run).writeRef(node.result, linked and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  -- The source bug-catching contest family: every operand evaluates
+  -- before the injected contest service answers, winner records
+  -- buffer only the slots the service fills (the player winner omits
+  -- the trainer-class record), and the queries answer in written
+  -- variables in the same tick.
+  function HANDLERS.bug_contest_action(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local weekday = semanticsFor(run).evaluateValue(node.weekday, run)
+    contest:action(node.action, weekday)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bug_contest_winner_buffer(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local records = contest:winner(node.rank)
+    assert(type(records) == "table", "contest winner buffering returns its records")
+    for slot = 0, 3 do
+      local text = records[slot]
+      if text ~= nil then
+        run.instance.textArgs[slot] = { text = "literal_text", value = text }
+      end
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bug_contest_judge(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local judged = contest:judge()
+    local semantics = semanticsFor(run)
+    semantics.writeRef(node.placement, judged.placement, run)
+    semantics.writeRef(node.prize, judged.prize, run)
+    semantics.writeRef(node.species, judged.species, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bug_contest_nickname_buffer(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local buffered = contest:nicknameBuffer()
+    assert(type(buffered) == "table", "contest nickname buffering returns its record")
+    if buffered.text ~= nil then
+      run.instance.textArgs[node.buffer] = { text = "literal_text", value = buffered.text }
+    end
+    semanticsFor(run).writeRef(node.result, buffered.fullParty == true and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bug_contest_time_buffer(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local minutes = contest:timeLeft()
+    assert(type(minutes) == "number", "contest time-left reads whole minutes")
+    run.instance.textArgs[node.buffer] = { text = "literal_text", value = string.format("%-2d", minutes) }
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bug_contest_registered(node, run)
+    local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
+    local semantics = semanticsFor(run)
+    local npcId = semantics.evaluateValue(node.npcId, run)
+    local registered = contest:isRegistered(npcId)
+    semantics.writeRef(node.result, registered == true and 1 or 0, run)
     return Runtime.OUTCOME_CONTINUE
   end
   -- ScrCmd_CountPCEmptySpace answers in the same tick from the live

@@ -762,18 +762,11 @@ local function chooseStarter(_)
   return { op = "choose_starter" }
 end
 
+-- The retained-catch slot 255 lowers to the same blocking naming
+-- operation as a party slot: the runtime task discriminates the
+-- contest target at execution time, so the caught mon never reaches
+-- a party nickname slot.
 local function nicknameInput(ins)
-  local slot = Operands.operandValue(ins.operands[1])
-  if slot == 255 then
-    return {
-      op = "unsupported",
-      command = ins.opcode,
-      originalName = "ScrCmd_NicknameInput",
-      arguments = { slot, Operands.operandValue(ins.operands[2]) },
-      sourceOffset = ins.offset,
-      reason = "Bug Contest caught mon nickname target has no runtime storage owner",
-    }
-  end
   return {
     op = "pokemon_nickname_input",
     slot = Operands.varRef(ins.operands[1]),
@@ -2246,6 +2239,12 @@ local FieldHandlers = {
   [720] = FieldServiceHandlers.removeSafariObject,
   [791] = FieldServiceHandlers.checkSafariZoneChallengeCompleted,
   [792] = FieldServiceHandlers.updateSafariZoneIGT,
+  [785] = FieldServiceHandlers.bugContestAction,
+  [786] = FieldServiceHandlers.bugContestWinnerBuffer,
+  [787] = FieldServiceHandlers.bugContestJudge,
+  [788] = FieldServiceHandlers.bugContestNicknameBuffer,
+  [789] = FieldServiceHandlers.bugContestTimeBuffer,
+  [790] = FieldServiceHandlers.bugContestRegistered,
   [793] = FieldServiceHandlers.bankTransaction,
   [794] = FieldServiceHandlers.checkBankBalance,
   [795] = FieldServiceHandlers.showSavingsBox,

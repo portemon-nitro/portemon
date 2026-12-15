@@ -95,12 +95,16 @@ local function implementationAvailable(runtime, entry)
       return runtime.saveStore ~= nil
     end
     if entry.id == "vanilla.retire" then
-      -- Retire dispatches the native safari-exit script only while a
-      -- valid visit owns the field and the scheduler can claim it.
-      return runtime.safariZone ~= nil
-        and runtime.safariZone:isActive() == true
-        and runtime.scripts ~= nil
-        and runtime.scripts.scheduler ~= nil
+      -- Retire dispatches the native exit script only while a valid
+      -- visit or a live contest hunt owns the field and the scheduler
+      -- can claim it.
+      local visit = runtime.safariZone ~= nil and runtime.safariZone:isActive() == true
+      local contestHunt = runtime.bugContest ~= nil
+        and type(runtime.bugContest.canHunt) == "function"
+        and runtime.bugContest:canHunt() == true
+        and runtime.eventState ~= nil
+        and runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_UNK_996) == true
+      return (visit or contestHunt) and runtime.scripts ~= nil and runtime.scripts.scheduler ~= nil
     end
     return false
   end
@@ -400,6 +404,14 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     and runtime.safariZone:isActive() == true
     and world:isFlagSet(flags.FLAG_SYS_SAFARI) == true
 
+  -- The contest fact mirrors the safari boundary: the native hunt
+  -- mask applies only while the session owner can hunt and the
+  -- native live flag stands together.
+  local contestHunt = runtime.bugContest ~= nil
+    and type(runtime.bugContest.canHunt) == "function"
+    and runtime.bugContest:canHunt() == true
+    and world:isFlagSet(flags.FLAG_UNK_996) == true
+
   -- Source policy: returns all present actions (regardless of implementation)
   local sourceEntries = StartMenuPolicy.actions({
     hasPokedex = dex:hasPokedex() == true,
@@ -410,6 +422,7 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     saveUnlocked = world:isFlagSet(flags.FLAG_GOT_SAVE_BUTTON),
     optionsUnlocked = world:isFlagSet(flags.FLAG_GOT_OPTIONS_BUTTON),
     safari = safariVisit,
+    bugContest = contestHunt,
   })
 
   local function playMenuSequence(sequence)

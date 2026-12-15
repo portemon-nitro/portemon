@@ -283,4 +283,46 @@ function T.tests.safari_visit_keeps_locked_actions_present_but_disabled()
   Assert.isNil(actionById(outside, "vanilla.pokedex"), "outside a visit the normal mask still hides locked actions")
 end
 
+-- Inside a live contest hunt the source mask inhibits Bag, Save, and
+-- the removed special entry outright, leaves Retire as the enabled
+-- field action, and keeps every other unlocked action present at its
+-- normal source-enabled state. Outside the hunt the normal mask is
+-- unchanged.
+function T.tests.contest_hunt_masks_bag_and_save_and_offers_retire_without_touching_other_actions()
+  local inside = StartMenuPolicy.actions(facts({ bugContest = true }))
+  Assert.isNil(actionById(inside, "vanilla.bag"), "Bag is absent during a contest hunt")
+  Assert.isNil(actionById(inside, "vanilla.save"), "Save is absent during a contest hunt")
+  Assert.isNil(actionById(inside, "vanilla.special_7"), "the removed special entry stays absent during a hunt")
+  local retire = assert(actionById(inside, "vanilla.retire"), "Retire is present during a contest hunt")
+  Assert.equal(retire.actionKind, "field_action", "Retire routes as a field action")
+  Assert.isTrue(retire.sourceEnabled, "Retire is source-enabled during a live hunt")
+  for _, id in ipairs({ "vanilla.pokedex", "vanilla.pokemon", "vanilla.pokegear", "vanilla.trainer_card", "vanilla.options" }) do
+    local action = assert(actionById(inside, id), id .. " remains present during a contest hunt")
+    Assert.isTrue(action.sourceEnabled, id .. " keeps its normal source-enabled state during a hunt")
+  end
+
+  local outside = StartMenuPolicy.actions(facts({ bugContest = false }))
+  Assert.notNil(actionById(outside, "vanilla.bag"), "Bag returns outside a hunt")
+  Assert.notNil(actionById(outside, "vanilla.save"), "Save returns outside a hunt")
+  Assert.isNil(actionById(outside, "vanilla.retire"), "Retire is absent outside a hunt")
+end
+
+-- The contest inhibit mask hides Bag and Save outright while the
+-- unlock-gated actions stay present-but-disabled during the hunt,
+-- exactly like the source build, instead of vanishing from the list.
+function T.tests.contest_hunt_keeps_locked_actions_present_but_disabled()
+  local inside = StartMenuPolicy.actions(facts({
+    bugContest = true,
+    hasPokedex = false,
+    hasStarter = false,
+    bagUnlocked = false,
+    hasPokegear = false,
+  }))
+  for _, id in ipairs({ "vanilla.pokedex", "vanilla.pokemon", "vanilla.pokegear" }) do
+    local action = assert(actionById(inside, id), id .. " stays present during a locked contest hunt")
+    Assert.isFalse(action.sourceEnabled, id .. " stays disabled while its unlock is missing")
+  end
+  Assert.isNil(actionById(inside, "vanilla.bag"), "Bag is hidden even while its unlock stands")
+end
+
 return T

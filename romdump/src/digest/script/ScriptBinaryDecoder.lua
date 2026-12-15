@@ -863,6 +863,69 @@ function ScriptBinaryDecoder.parseMember(bytes, member, sourcePath, opts)
     state.instrumentation.discoveryPasses = (state.instrumentation.discoveryPasses or 0) + passes
   end
   local scripts = materializeMember(state)
+  -- Shared subroutines can sit outside every ScrDef range (before
+  -- the first entry or in a gap): their callers justify the target
+  -- but no entry walks it. Decode each justified orphan region and
+  -- append its instructions after the first script's body, where
+  -- its stop makes them unreachable by fallthrough; cross-script
+  -- calls then resolve to that script at the subroutine label,
+  -- exactly like any other shared tail owned by a planned script.
+  -- Only genuine code branches justify an orphan region: movement
+  -- targets (ApplyMovement and the object/BG/direction gotos) point
+  -- at movement data, never at instructions.
+  local CODE_BRANCH_OPCODES = { [22] = 1, [26] = 1, [28] = 2, [29] = 2 }
+  for _ = 1, 8 do
+    local owned = {}
+    local codeTargets = {}
+    for _, script in ipairs(scripts) do
+      for _, ins in ipairs(script.instructions) do
+        owned[ins.offset] = true
+        local relIndex = CODE_BRANCH_OPCODES[ins.opcode]
+        if relIndex ~= nil then
+          local operand = ins.operands[relIndex]
+          if operand ~= nil and type(operand.raw) == "number" then
+            codeTargets[resolveRelative(ins, operand)] = true
+          end
+        end
+      end
+    end
+    local orphans = {}
+    for offset in pairs(codeTargets) do
+      if not owned[offset] and state.scriptStarts[offset] < 0 then
+        orphans[#orphans + 1] = offset
+      end
+    end
+    if #orphans == 0 then
+      break
+    end
+    table.sort(orphans)
+    local host = assert(scripts[1], "orphan subroutines append to the first script")
+    for _, offset in ipairs(orphans) do
+      state.scriptStarts[offset] = 0
+      local region = { label = ("_%04X"):format(offset), index = -1, instructions = {} }
+      local cursor = offset
+      local terminated, tailRun, terminatedBy = false, false, nil
+      while cursor + 1 < state.bytes:length() do
+        local owner = state.scriptStarts[cursor]
+        if owner ~= nil and owner >= 0 and cursor ~= offset then
+          break
+        end
+        local nextCursor, nextTerminated, nextTailRun, nextTerminatedBy =
+          decodeCursor(state, region, cursor, terminated, tailRun, terminatedBy)
+        if nextCursor == nil then
+          break
+        end
+        cursor = nextCursor
+        terminated, tailRun, terminatedBy = nextTerminated, nextTailRun, nextTerminatedBy
+      end
+      for _, ins in ipairs(region.instructions) do
+        if not owned[ins.offset] then
+          host.instructions[#host.instructions + 1] = ins
+          owned[ins.offset] = true
+        end
+      end
+    end
+  end
   canonicalizeLabels(state, scripts)
   canonicalizeMessageOperands(scripts, opts.msgBank)
   canonicalizeCatalogOperands(scripts, opts.catalog)

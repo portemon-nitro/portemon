@@ -21,6 +21,7 @@ local SafariAreaCustomizerPresentationResources =
   require("game.hgss.src.safari.SafariAreaCustomizerPresentationResources")
 local SafariDecorationPresentationResources = require("game.hgss.src.safari.SafariDecorationPresentationResources")
 local VoltorbFlipPresentationResources = require("game.hgss.src.voltorbflip.VoltorbFlipPresentationResources")
+local BugContestSwapPresentationResources = require("game.hgss.src.bugcontest.BugContestSwapPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -176,6 +177,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field safariAreaCustomizerResources SafariAreaCustomizerPresentationResources? the one lazily owned field customizer preparation leaf
 ---@field safariDecorationResources SafariDecorationPresentationResources? the one lazily owned field decoration preparation leaf
 ---@field voltorbFlipResources VoltorbFlipPresentationResources? the one lazily owned field card game preparation leaf
+---@field bugContestSwapResources BugContestSwapPresentationResources? the one lazily owned catch comparison preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -3341,6 +3343,10 @@ function FieldPresentationResources:dispose()
     self.voltorbFlipResources:release()
     self.voltorbFlipResources = nil
   end
+  if self.bugContestSwapResources then
+    self.bugContestSwapResources:release()
+    self.bugContestSwapResources = nil
+  end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
     self.pokemonCareResources = nil
@@ -3691,6 +3697,33 @@ function FieldPresentationResources:voltorbFlip()
     window = assert(self.windowRenderer, "card game preparation borrows the window renderer"),
   })
   self.voltorbFlipResources = created
+  return created
+end
+
+-- The lazily owned catch comparison preparation leaf: one per-open
+-- lease over the generated comparison family, constructed against the
+-- presented runtime's cache and the shared image owner only when a
+-- contest catch actually opens the comparison.
+---@return BugContestSwapPresentationResources
+function FieldPresentationResources:bugContestSwap()
+  local owned = self.bugContestSwapResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "comparison preparation borrows the presented runtime")
+  local created = BugContestSwapPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "comparison preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    uiManifest = runtime.uiManifest,
+    text0 = assert(self.battleTextRenderers.hud, "comparison panels borrow the Font0 renderer"),
+    text1 = assert(self.battleTextRenderers.narration, "comparison messages borrow the Font1 renderer"),
+    window = assert(self.windowRenderer, "comparison preparation borrows the window renderer"),
+    audio = runtime.audio,
+    monIconProvider = self.monIconProvider,
+  })
+  self.bugContestSwapResources = created
   return created
 end
 

@@ -225,4 +225,126 @@ function T.tests.one_daily_observation_samples_the_apricorn_day_and_clears_forwa
   end
 end
 
+-- A live contest hunt reads the same incoming clock report as every
+-- other field owner: positive whole minutes forward to the session
+-- exactly once, the first discarded and backward samples charge
+-- nothing, minutes never forward before the live flag stands, and the
+-- twentieth minute claims the native time-up script exactly once.
+function T.tests.live_contest_hunt_forwards_positive_minutes_once_and_dispatches_time_up_once()
+  local originalLoad = FieldRuntime._load
+  local now = { year = 2028, month = 2, day = 29, hour = 12, minute = 0, second = 0 }
+  local clock = LocalClock.new(function()
+    return now
+  end)
+  local report = { dayAdvance = 0, minuteAdvance = 0, backward = false }
+  local dispatches = {}
+  local advances = {}
+  local eventState = FieldEventState.new()
+  local liveFlag = assert(FieldScriptSymbols.flagsByName.FLAG_UNK_996)
+
+  FieldRuntime._load = function() end
+  local ok, err = xpcall(function()
+    local runtime = FieldRuntime.new({ versionId = "heartgold", saveId = "test-save" }, { localClock = clock })
+    runtime.eventState = eventState
+    runtime.dailyEvents = {}
+    runtime._detectBaobaCalls = function() end
+    runtime.session = {
+      tick = 0,
+      isBattleActive = function()
+        return false
+      end,
+      mapEntryController = {
+        isActive = function()
+          return false
+        end,
+      },
+      dialogue = {
+        isModal = function()
+          return false
+        end,
+      },
+      applicationHost = {
+        isActive = function()
+          return false
+        end,
+      },
+    }
+    runtime.incomingCalls = {
+      onFieldClock = function()
+        return report
+      end,
+    }
+    runtime.scripts = {
+      scheduler = {
+        playerInputOwned = function()
+          return false
+        end,
+        foregroundEnvironmentId = function()
+          return nil
+        end,
+        resolveComposition = function(_, scriptId)
+          return { scriptId = scriptId }
+        end,
+        createForeground = function(_, composed)
+          dispatches[#dispatches + 1] = composed
+        end,
+      },
+    }
+    local elapsed = 0
+    runtime.bugContest = {
+      advanceMinutes = function(_, minutes)
+        advances[#advances + 1] = minutes
+        elapsed = elapsed + minutes
+        if elapsed >= 20 then
+          return { kind = "ended", reason = "time" }
+        end
+        return { kind = "continue" }
+      end,
+      canHunt = function()
+        return elapsed < 20
+      end,
+      isActive = function()
+        return true
+      end,
+    }
+
+    local function pump(minuteAdvance, overrides)
+      report = { dayAdvance = 0, minuteAdvance = minuteAdvance, backward = false }
+      for key, value in pairs(overrides or {}) do
+        report[key] = value
+      end
+      runtime:_pumpIncomingClock()
+    end
+
+    pump(5)
+    Assert.equal(#advances, 0, "minutes never charge before the live flag stands")
+
+    eventState:setFlag(liveFlag)
+    pump(5, { firstReportDiscarded = true })
+    Assert.equal(#advances, 0, "the first discarded sample charges no contest time")
+    pump(5, { backward = true })
+    Assert.equal(#advances, 0, "a backward sample charges no contest time")
+
+    pump(19)
+    Assert.deepEqual(advances, { 19 }, "nineteen positive minutes forward exactly once")
+    Assert.equal(#dispatches, 0, "no time-up dispatches before the twentieth minute")
+
+    pump(1)
+    Assert.deepEqual(advances, { 19, 1 }, "the twentieth minute forwards exactly once")
+    Assert.equal(#dispatches, 1, "the twentieth minute dispatches time-up exactly once")
+    Assert.isTrue(
+      tostring(dispatches[1].scriptId):find("bug_contest_time_up", 1, true) ~= nil,
+      "time-up dispatches the native time-up script"
+    )
+
+    pump(5)
+    Assert.equal(#dispatches, 1, "time-up never dispatches twice")
+  end, debug.traceback)
+
+  FieldRuntime._load = originalLoad
+  if not ok then
+    error(err, 0)
+  end
+end
+
 return T

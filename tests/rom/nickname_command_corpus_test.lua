@@ -1,4 +1,6 @@
--- Opcode 173's vanilla Bug Contest target is kept visible as unsupported.
+-- Opcode 173's retained-catch target in the vanilla contest judging
+-- script lowers to the executable blocking naming operation and the
+-- script verifies complete.
 
 local Assert = require("tests.support.Assert")
 local FieldScripts = require("tests.rom.support.FieldScripts")
@@ -9,34 +11,38 @@ local Verifier = require("romdump.src.digest.script.Verifier")
 
 local T = {}
 
-function T.vanilla_bug_contest_nickname_target_is_not_executable(romFs)
+function T.retained_catch_nickname_target_is_executable_in_the_judging_script(romFs)
   local archive, members = FieldScripts.decodeMembers(romFs, { 151 })
   local member = assert(members[151], "field-script member 151 must be present")
   local found = false
 
   for scriptIndex, script in pairs(member.scripts) do
-    local hasBugContestTarget = false
+    local hasRetainedCatchTarget = false
     for _, instruction in ipairs(script.instructions) do
       if instruction.opcode == 173 and instruction.operands[1].raw == 255 then
-        hasBugContestTarget = true
+        hasRetainedCatchTarget = true
         break
       end
     end
-    if hasBugContestTarget then
+    if hasRetainedCatchTarget then
       found = true
       local lowered = SemanticLowering.lowerScript(script, member, { stdCatalog = SourceCatalog.catalog() })
       local steps = Structurer.structure(lowered, scriptIndex)
       local report = Verifier.verifyScript(steps, script, member, lowered.omissions)
-      local unsupported = false
-      for _, node in ipairs(lowered.unsupported) do
-        if node.command == 173 and node.arguments[1] == 255 then
-          unsupported = true
-          Assert.equal(node.op, "unsupported")
-          Assert.isTrue(node.reason:find("Bug Contest", 1, true) ~= nil)
+      Assert.equal(#lowered.unsupported, 0, "the judging script carries no unsupported node")
+      local naming = nil
+      FieldScripts.eachStep(steps, function(step)
+        if step.op == "pokemon_nickname_input" then
+          naming = step
         end
-      end
-      Assert.isTrue(unsupported, "literal Bug Contest target must remain an explicit unsupported node")
-      Assert.isFalse(report.complete, "a script with the unsupported target cannot be complete")
+      end)
+      Assert.notNil(naming, "the retained-catch target reaches the blocking naming operation")
+      Assert.equal(naming.slot, 255, "the naming operation keeps the retained-catch slot")
+      Assert.isTrue(
+        report.ok,
+        report.problems[1] and report.problems[1].message or "the judging script verifies"
+      )
+      Assert.isTrue(report.complete, "the judging script verifies complete")
     end
   end
 

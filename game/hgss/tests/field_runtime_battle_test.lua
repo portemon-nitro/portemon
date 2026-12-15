@@ -1792,6 +1792,212 @@ function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
   Assert.equal(context.modifiers.swarm, true, "sweet scent stages the live swarm")
 end
 
+local function contestLiveFlagState()
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local liveFlag = assert(FieldScriptSymbols.flagsByName.FLAG_UNK_996)
+  local state = { live = false }
+  state.eventState = {
+    isFlagSet = function(_, flagId)
+      return state.live and flagId == liveFlag
+    end,
+  }
+  return state
+end
+
+-- Inside a live contest hunt the scent routes to the contest
+-- generation: the session's own source slots, the live-hunt context,
+-- with no ordinary land, swarm, or radio replacement staged. Without
+-- the live flag the scent stays on the ordinary field route.
+function T.sweet_scent_inside_a_live_contest_hunt_reads_the_session_slots()
+  local seen = {}
+  local service = {
+    attempt = function(_, context, _)
+      seen[#seen + 1] = context
+      return { kind = "miss", reason = "no_opportunity" }
+    end,
+  }
+  local contestSlots = { { species = "EEVEE", level = 5, minLevel = 5, maxLevel = 5 } }
+  local flagState = contestLiveFlagState()
+  local runtime = fakeRuntime({
+    _encounters = service,
+    eventState = flagState.eventState,
+    player = { fieldX = 665, fieldZ = 404 },
+    bugContest = {
+      canHunt = function()
+        return true
+      end,
+      encounterSlots = function()
+        return contestSlots
+      end,
+    },
+    session = {
+      tick = 9,
+      currentMap = {
+        mapId = 487,
+        mapSymbol = "MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST",
+        mapSectionNativeId = 207,
+        coordinateOrigin = { x = 0, z = 0 },
+        collision = {
+          containsLocal = function()
+            return true
+          end,
+          getLocal = function()
+            return { behavior = 2 }
+          end,
+        },
+        fieldData = { wildEncounterMemberId = 24 },
+      },
+    },
+  })
+  runtime:attemptSweetScentEncounter()
+  Assert.equal(seen[1].method, "grass", "without the live flag the scent stays on the ordinary route")
+
+  flagState.live = true
+  local result = runtime:attemptSweetScentEncounter()
+  Assert.equal(assert(result).kind, "miss", "the contest scent attempt reaches the encounter service")
+  local context = assert(seen[2], "the live scent attempts over the standing tile")
+  Assert.equal(context.method, "bug_contest", "the standing scent routes to the contest context inside a hunt")
+  Assert.equal(context.movement, "field_move", "the scent rides the forced field-move route the service stages")
+  Assert.equal(context.modifiers.sweetScent, true, "the scent exemption rides the contest attempt")
+  Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside a hunt")
+  Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside a hunt")
+  Assert.equal(
+    assert(context.modifiers.bugContest).slots,
+    contestSlots,
+    "the attempt carries the session contest slots"
+  )
+end
+
+-- A committed grass step inside a live hunt likewise reads the
+-- session slots under the contest method, and the same step without
+-- the live flag keeps the ordinary land encounter.
+function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
+  local seen = {}
+  local service = {
+    attempt = function(_, context, _)
+      seen[#seen + 1] = context
+      return { kind = "miss", reason = "no_opportunity" }
+    end,
+  }
+  local contestSlots = { { species = "EEVEE", minLevel = 5, maxLevel = 12, rate = 80, score = 40 } }
+  local flagState = contestLiveFlagState()
+  local runtime = fakeRuntime({
+    _encounters = service,
+    eventState = flagState.eventState,
+    player = { fieldX = 665, fieldZ = 404 },
+    playerData = { profile = {} },
+    bugContest = {
+      canHunt = function()
+        return true
+      end,
+      encounterSlots = function()
+        return contestSlots
+      end,
+    },
+    session = {
+      setBattleActive = function() end,
+      tick = 7,
+      takeCommittedStep = function()
+        return { serial = 1, fieldX = 665, fieldZ = 404 }
+      end,
+      mapEntryController = {
+        isActive = function()
+          return false
+        end,
+      },
+      dialogue = {
+        isModal = function()
+          return false
+        end,
+      },
+      currentMap = {
+        mapId = 487,
+        mapSectionNativeId = 207,
+        coordinateOrigin = { x = 0, z = 0 },
+        collision = {
+          containsLocal = function()
+            return true
+          end,
+          getLocal = function()
+            return { behavior = 2 }
+          end,
+        },
+        fieldData = { wildEncounterMemberId = 24 },
+      },
+    },
+  })
+  runtime:_consumeCommittedStep()
+  Assert.equal(seen[1].method, "grass", "without the live flag the step keeps the ordinary land encounter")
+
+  flagState.live = true
+  runtime:_consumeCommittedStep()
+  local context = assert(seen[2], "the live step attempts once")
+  Assert.equal(context.method, "bug_contest", "the committed step routes to the contest context inside a hunt")
+  Assert.equal(context.modifiers.bugContest.slots, contestSlots, "the step carries the session contest slots")
+  Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside a hunt")
+  Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside a hunt")
+end
+
+-- Admission of a contest-prepared encounter freezes the admitted
+-- session context and a detached held-catch snapshot into the launch
+-- payload; an ordinary admission outside the live hunt carries no
+-- contest context at all.
+function T.contest_step_admission_freezes_the_session_context_and_held_snapshot()
+  local flagState = contestLiveFlagState()
+  local heldSnapshot = { species = "PICHU", level = 5, personality = 4242 }
+  local admitted = { mode = "contest", sessionId = "contest-session-1", ballsRemainingBefore = 18 }
+  local runtime = fakeRuntime({
+    eventState = flagState.eventState,
+    bugContest = {
+      canHunt = function()
+        return flagState.live
+      end,
+      admitBattle = function()
+        return admitted
+      end,
+      heldMon = function()
+        return heldSnapshot
+      end,
+    },
+  })
+  local launches = {}
+  runtime.battleCoordinator = {
+    nextLaunchIdentity = function()
+      return "wild#1"
+    end,
+    clearReceipt = function() end,
+    launchPresentedBattle = function(_, launchId, request, method)
+      launches[#launches + 1] = { launchId = launchId, request = request, method = method }
+    end,
+  }
+  local encounter = {
+    id = 11,
+    method = "bug_contest",
+    mons = { { mon = { species = "EEVEE", level = 7 } } },
+    environment = { weather = "none" },
+  }
+  flagState.live = true
+  runtime:_admitStepEncounter(encounter, "grass", nil)
+  local launched = assert(launches[1], "the contest encounter reaches the presented launch")
+  Assert.deepEqual(launched.request.payload.captureContext, admitted, "the launch carries the admitted context")
+  Assert.deepEqual(launched.request.payload.contestHeldMon, heldSnapshot, "the launch freezes the held snapshot")
+  Assert.isFalse(
+    rawequal(launched.request.payload.contestHeldMon, heldSnapshot),
+    "the frozen held snapshot is detached from the session record"
+  )
+
+  flagState.live = false
+  launches = {}
+  runtime:_admitStepEncounter({
+    id = 12,
+    method = "grass",
+    mons = { { mon = { species = "EEVEE", level = 7 } } },
+    environment = { weather = "none" },
+  }, "grass", nil)
+  Assert.isNil(assert(launches[1]).request.payload.captureContext, "an ordinary admission carries no contest context")
+  Assert.isNil(assert(launches[1]).request.payload.contestHeldMon, "an ordinary admission freezes no held snapshot")
+end
+
 -- Inside a live safari visit the same scent routes to the native
 -- safari generation (the source sweet-scent check reads the safari
 -- system flag): the visit's own area slots for the standing tile,
@@ -3469,6 +3675,297 @@ function T.a_standing_roamer_launches_its_borrowed_identity()
   Assert.equal(launched.request.roamer.key, "roamer-eevee", "the launch names the exact standing record")
   Assert.equal(launched.request.roamer.expectedRevision, 0, "the launch carries the record revision")
   Assert.isTrue(launched.request.roamer.owner == roamers, "the settlement stages through the field owner")
+end
+
+-- Presented contest continuations: a caught candidate holds the launch
+-- under cover in its choice phase with the field absent until the
+-- stamped completion resolves it exactly once, a defeat warps covered
+-- to judging after one heal of the reduced party, a missed final ball
+-- warps covered without a heal, and a final-ball catch restores the
+-- field before the balls-up script dispatches exactly once. The battle
+-- settles through a fake runtime port; the coordinator and runtime
+-- continuation owners are the production ones.
+local function presentedContestLaunch(decision, resultWord, session)
+  local healed = 0
+  local dispatches = {}
+  local warps = {}
+  local transitions = {}
+  local runtime = fakeRuntime({
+    input = {
+      clearAll = function() end,
+    },
+    bugContest = session,
+    monService = {
+      partyRevision = function()
+        return 7
+      end,
+      partyMon = function()
+        return { species = "CHIKORITA", form = 0 }
+      end,
+      healParty = function()
+        healed = healed + 1
+      end,
+      boxHasSpace = function()
+        return true
+      end,
+    },
+    playerData = {
+      options = { textSpeed = "mid", textFrame = 0 },
+      profile = { money = 3000, name = "GOLD", gender = 0, trainerId = 1, badges = {} },
+    },
+    scripts = {
+      worldState = {
+        rng = {
+          nextRaw = function()
+            return 0
+          end,
+        },
+      },
+      scheduler = {
+        playerInputOwned = function()
+          return false
+        end,
+        foregroundEnvironmentId = function()
+          return nil
+        end,
+        resolveComposition = function(_, scriptId)
+          return { scriptId = scriptId }
+        end,
+        createForeground = function(_, composed)
+          dispatches[#dispatches + 1] = composed.scriptId
+        end,
+        createBackground = function(_, composed)
+          dispatches[#dispatches + 1] = composed.scriptId
+        end,
+      },
+    },
+    fieldTravel = {
+      setDynamicWarp = function(_, record)
+        warps[#warps + 1] = record
+      end,
+      dynamicWarp = function()
+        return warps[#warps]
+      end,
+    },
+    session = {
+      tick = 0,
+      setBattleActive = function() end,
+      setForegroundHold = function() end,
+      currentMap = { mapId = 487, fieldData = { battleBackground = "general" } },
+      transition = {
+        start = function(_, _, warp)
+          transitions[#transitions + 1] = warp
+        end,
+      },
+    },
+  })
+  runtime.resetEncounterStepCounters = function() end
+  runtime.destinationWorldPresentable = function()
+    return true
+  end
+  runtime.acknowledgeDestinationPresentation = function() end
+  local coordinator = runtime.battleCoordinator
+  local descriptor
+  coordinator:bindBattlePresentation(function(built)
+    descriptor = built
+    return {}
+  end)
+  local launchId = coordinator:launchPresentedBattle(
+    "contest#1",
+    {
+      id = "contest#1",
+      kind = "wild",
+      payload = {
+        species = "EEVEE",
+        level = 7,
+        environment = { weather = "none" },
+        captureContext = { mode = "contest", sessionId = "contest-session-1", ballsRemainingBefore = 20 },
+      },
+    },
+    "grass"
+  )
+  local launch = assert(coordinator._battleLaunch, "the contest launch owns its record")
+  launch.phase = "active"
+  local disposed = 0
+  coordinator.battleRuntime = {
+    update = function() end,
+    status = function()
+      return { phase = "complete", result = resultWord }
+    end,
+    dispose = function()
+      disposed = disposed + 1
+    end,
+  }
+  runtime.acceptCommittedBattleStatus = function(_, acceptedLaunch)
+    acceptedLaunch.result = resultWord
+    acceptedLaunch.sourceResult = 0
+    acceptedLaunch.nativeOutcome = resultWord == "loss" and 2 or 1
+    acceptedLaunch.specialDecision = decision
+    return {
+      result = resultWord,
+      sourceResult = 0,
+      nativeOutcome = resultWord == "loss" and 2 or 1,
+      successful = resultWord ~= "loss",
+      receipt = { rewards = {} },
+      specialDecision = decision,
+    }
+  end
+  coordinator:updateBattle()
+  Assert.equal(launch.phase, "terminal", "the committed contest battle settles into terminal cover")
+  descriptor.host.notify("battle-covered")
+  coordinator:updateBattle()
+  return {
+    runtime = runtime,
+    coordinator = coordinator,
+    descriptor = descriptor,
+    launch = launch,
+    launchId = launchId,
+    healed = function()
+      return healed
+    end,
+    disposed = function()
+      return disposed
+    end,
+    dispatches = dispatches,
+    warps = warps,
+    transitions = transitions,
+  }
+end
+
+local function contestWarpStaged(fixture)
+  for _, record in ipairs(fixture.warps) do
+    if record.map == "MAP_NATIONAL_PARK" and record.fieldX == 46 and record.fieldZ == 50 and record.direction == "north" then
+      return true
+    end
+  end
+  for _, warp in ipairs(fixture.transitions) do
+    if warp.destinationMapId == 96 and warp.destinationWarpId == 0x100 then
+      return true
+    end
+  end
+  return false
+end
+
+function T.contest_catch_holds_the_launch_in_choice_until_the_stamped_completion_resolves_it_once()
+  local resolves = {}
+  local session = {
+    resolveCandidate = function(_, choiceId, choice)
+      resolves[#resolves + 1] = { choiceId = choiceId, choice = choice }
+      return { kind = "continue", choice = choice, sportBalls = 19 }
+    end,
+  }
+  local decision = {
+    kind = "candidate_choice",
+    sessionId = "contest-session-1",
+    choiceId = "choice-1",
+    sportBalls = 19,
+    new = { species = "EEVEE", level = 7 },
+  }
+  local fixture = presentedContestLaunch(decision, "capture", session)
+  local coordinator = fixture.coordinator
+  Assert.equal(fixture.disposed(), 1, "the battle port disposes once before the choice")
+  Assert.equal(fixture.launch.phase, "contest_choice", "a caught candidate holds the launch in its choice phase")
+  Assert.isFalse(fixture.runtime.overworld:phase() == "present", "the field stays absent during the choice")
+  local status = coordinator:battleStatus(fixture.launchId)
+  Assert.deepEqual(status.contestChoice, decision, "the presented status exposes the stamped choice request")
+
+  Assert.isTrue(
+    type(coordinator.completeContestChoice) == "function",
+    "a catch choice completes through the presented launch callback"
+  )
+  local stale = pcall(function()
+    return coordinator:completeContestChoice(fixture.launchId, {
+      sessionId = "contest-session-1",
+      choiceId = "choice-other",
+      choice = "keep_new",
+    })
+  end)
+  Assert.equal(#resolves, 0, "a stale completion resolves nothing")
+  Assert.equal(fixture.launch.phase, "contest_choice", "a stale completion leaves the choice phase intact")
+  Assert.isTrue(stale == false or #resolves == 0, "a stale completion is refused")
+
+  coordinator:completeContestChoice(fixture.launchId, {
+    sessionId = "contest-session-1",
+    choiceId = "choice-1",
+    choice = "keep_new",
+  })
+  Assert.deepEqual(
+    resolves,
+    { { choiceId = "choice-1", choice = "keep_new" } },
+    "the matching completion resolves the candidate exactly once"
+  )
+  Assert.isTrue(fixture.launch.phase ~= "contest_choice", "the resolved choice leaves the choice phase")
+
+  pcall(function()
+    return coordinator:completeContestChoice(fixture.launchId, {
+      sessionId = "contest-session-1",
+      choiceId = "choice-1",
+      choice = "keep_new",
+    })
+  end)
+  Assert.equal(#resolves, 1, "a duplicate completion resolves nothing further")
+end
+
+function T.contest_defeat_warps_covered_to_judging_after_one_heal_without_a_blackout_debit()
+  local session = {}
+  local fixture = presentedContestLaunch({ kind = "ended", reason = "loss" }, "loss", session)
+  Assert.isTrue(fixture.launch.phase ~= "restoring", "a contest defeat never restores the hunt field")
+  Assert.isTrue(fixture.launch.phase ~= "recovering", "a contest defeat never enters ordinary recovery")
+  Assert.equal(fixture.healed(), 1, "the reduced party heals exactly once")
+  Assert.equal(fixture.runtime.playerData.profile.money, 3000, "no blackout money is debited")
+  Assert.isTrue(contestWarpStaged(fixture), "the covered warp stages the park judging destination")
+  fixture.coordinator:updateBattle()
+  fixture.coordinator:updateBattle()
+  Assert.equal(fixture.healed(), 1, "repeated ticks never reheal the party")
+end
+
+function T.contest_missed_final_ball_warps_covered_without_a_heal()
+  local fixture = presentedContestLaunch({ kind = "ended", reason = "balls" }, "win", {})
+  Assert.isTrue(fixture.launch.phase ~= "restoring", "a missed final ball never restores the hunt field")
+  Assert.equal(fixture.healed(), 0, "a missed final ball never heals the party")
+  Assert.isTrue(contestWarpStaged(fixture), "the covered warp stages the park judging destination")
+end
+
+function T.contest_final_ball_catch_restores_then_dispatches_the_balls_up_script_once()
+  local resolves = {}
+  local session = {
+    resolveCandidate = function(_, choiceId, choice)
+      resolves[#resolves + 1] = { choiceId = choiceId, choice = choice }
+      return { kind = "ended", reason = "final_ball_caught", choice = choice, sportBalls = 0 }
+    end,
+  }
+  local decision = {
+    kind = "candidate_choice",
+    sessionId = "contest-session-1",
+    choiceId = "choice-final",
+    sportBalls = 0,
+    new = { species = "EEVEE", level = 7 },
+  }
+  local fixture = presentedContestLaunch(decision, "capture", session)
+  local coordinator = fixture.coordinator
+  Assert.equal(fixture.launch.phase, "contest_choice", "the final catch still pends its choice")
+  Assert.isTrue(type(coordinator.completeContestChoice) == "function", "the final choice completes by callback")
+  coordinator:completeContestChoice(fixture.launchId, {
+    sessionId = "contest-session-1",
+    choiceId = "choice-final",
+    choice = "keep_new",
+  })
+  Assert.equal(#resolves, 1, "the final choice resolves exactly once")
+  Assert.equal(fixture.launch.phase, "restoring", "the final catch restores the hunt field first")
+  Assert.isFalse(contestWarpStaged(fixture), "the final catch stages no judging warp")
+
+  fixture.runtime.overworld:updateFixed()
+  coordinator:updateBattle()
+  Assert.equal(fixture.launch.phase, "revealing", "the restored field reaches reveal")
+  fixture.descriptor.host.notify("revealed")
+  coordinator:updateBattle()
+  Assert.deepEqual(
+    fixture.dispatches,
+    { "common.bug_contest_balls_up" },
+    "the balls-up script dispatches exactly once after reveal"
+  )
+  coordinator:updateBattle()
+  Assert.equal(#fixture.dispatches, 1, "repeated ticks never redispatch the balls-up script")
 end
 
 return {

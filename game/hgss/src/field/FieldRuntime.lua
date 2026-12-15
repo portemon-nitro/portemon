@@ -703,6 +703,8 @@ end
 ---@field safariZone SafariZone? the solo Safari zone owner behind layouts, visits and encounters
 ---@field _safariBallsOutQueued boolean? true while the zero-ball field fallback already queued its closing script
 ---@field bugContest BugContest? the one transient bug-contest session owner slot, bound at admission
+---@field bugContestScriptHost BugContestScriptHost? the script-side contest service adapter over this runtime
+---@field _contestTimeoutClaimed boolean? true once the time-up script dispatch is claimed for the live session
 ---@field displayContext DisplayContext the actual-display measurement owner (shared or runtime-owned)
 ---@field presentationDisplay DisplayMeasurement? the complete measured display rendering and menu input share
 ---@field _displayTopology ScreenTopology? the latest resize topology tracked by the default display context
@@ -1805,10 +1807,11 @@ function FieldRuntime:_composeFieldServices(boot)
   local pokeathlonBucket = assert(admittedGame.pokeathlon, "the admitted game record carries its pokeathlon bucket")
   self.pokeathlonSave = PokeathlonSave.restore(pokeathlonBucket)
   self.pokeathlonTeams = self._encounterCatalog:pokeathlonTeams()
-  -- The one transient bug-contest owner slot: entry admission remains
-  -- deferred, so no session owns the field until composition binds a
-  -- begun session here. The save gate reads exactly this slot.
+  -- The one transient bug-contest owner slot: no session owns the
+  -- field until the reception script admits one through
+  -- beginBugContest. The save gate reads exactly this slot.
   self.bugContest = nil
+  self.bugContestScriptHost = require("game.hgss.src.field.BugContestScriptHost").new(self)
   self.safariScriptHost = require("game.hgss.src.field.SafariScriptHost").new(self)
   self:composeTrainers(BattleDataCache.loadTrainers(boot.cacheFs))
   local martBucket = boot.loadedGame and boot.loadedGame.mart
@@ -3619,7 +3622,91 @@ function FieldRuntime:_pumpIncomingClock()
     and report.firstReportDiscarded ~= true
   then
     self:_detectBaobaCalls()
+    self:_advanceContestClock(report.minuteAdvance)
   end
+end
+
+-- Forwards one positive whole-minute report to the live contest
+-- session exactly once, and claims the native time-up script dispatch
+-- on the twentieth minute. The first discarded and backward samples
+-- never reach here, minutes never charge before the native live flag
+-- stands, and a claimed timeout never dispatches twice: the judging
+-- script owns the ceremony from there. A session that already ended
+-- for another reason keeps that reason and dispatches nothing.
+---@param minutes integer positive elapsed whole minutes
+function FieldRuntime:_advanceContestClock(minutes)
+  local contest = self.bugContest
+  if contest == nil or self._contestTimeoutClaimed == true then
+    return
+  end
+  if not self:_contestLiveFlagSet() then
+    return
+  end
+  local decision = contest:advanceMinutes(minutes)
+  if type(decision) == "table" and decision.kind == "ended" and decision.reason == "time" then
+    self._contestTimeoutClaimed = true
+    local scheduler =
+      assert(self.scripts ~= nil and self.scripts.scheduler or nil, "contest time-up requires the script scheduler")
+    local composed = scheduler:resolveComposition("common.bug_contest_time_up")
+    assert(composed ~= nil, "the contest time-up script resolves")
+    if scheduler:foregroundEnvironmentId() ~= nil then
+      -- A foreground environment still owns the field: defer the
+      -- mandatory time-up through the existing deferred-close slot
+      -- instead of running a competing script.
+      assert(self._pendingSafariExitScript == nil, "a deferred exit continuation is already owned")
+      self._pendingSafariExitScript = composed
+      return
+    end
+    scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
+  end
+end
+
+-- Whether the native live-hunt flag currently stands in the
+-- event-state owner.
+---@return boolean
+function FieldRuntime:_contestLiveFlagSet()
+  local events = self.eventState
+  if events == nil or type(events.isFlagSet) ~= "function" then
+    return false
+  end
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_UNK_996
+  if flagId == nil then
+    return false
+  end
+  return events:isFlagSet(flagId) == true
+end
+
+-- The live-hunt context: a session owner stands and the native live
+-- flag is raised. Custody alone (entry, pending choice, judging)
+-- never reads as a hunt.
+---@return boolean
+function FieldRuntime:_contestHuntContext()
+  return self.bugContest ~= nil and self:_contestLiveFlagSet()
+end
+
+-- Whether hunting itself is currently permitted: the live context
+-- plus the session's own canHunt gate (active phase, no pending
+-- choice, sport balls remaining). An optional map narrows the
+-- context to the contest map when the map carries facts.
+---@param map table<string, unknown>? current map record
+---@return boolean
+function FieldRuntime:_liveContestHunt(map)
+  if not self:_contestHuntContext() then
+    return false
+  end
+  local contest = self.bugContest --[[@as table<string, unknown>]]
+  if type(contest.canHunt) ~= "function" or contest:canHunt() ~= true then
+    return false
+  end
+  if type(map) == "table" then
+    local symbol = map.mapSymbol
+    local mapId = map.mapId
+    if symbol == nil and mapId == nil then
+      return true
+    end
+    return symbol == "MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST" or mapId == 487
+  end
+  return true
 end
 
 -- GearPhoneRingManager_CheckSafariCalls over the live owners: the
@@ -3733,6 +3820,114 @@ function FieldRuntime:finishSafariVisit()
     self.incomingCalls:publishSafariArrangement(result.changedAreas)
   end
   return result
+end
+
+-- Admits one bug-catching contest session at the native reception
+-- boundary: eligibility (weekday through the session, an able lead,
+-- and storage for a kept catch when the party is full) refuses
+-- before any draw or party change, then exactly one session is
+-- constructed from the canonical owners and published only on
+-- success. The native live flag stays the script's to raise after
+-- registration; elapsed contest minutes only ever charge while it
+-- stands (see _advanceContestClock).
+---@param weekday integer evaluated native weekday
+---@return table<string, unknown> the admission facts
+function FieldRuntime:beginBugContest(weekday)
+  assert(self.bugContest == nil, "a contest session already owns the field")
+  if self.safariZone ~= nil and self.safariZone:isActive() then
+    error("contest registration refuses inside a safari visit", 0)
+  end
+  local BugContest = require("libs.hgss.src.field.BugContest")
+  local mons = assert(self.monService, "contest registration requires the mon service")
+  assert(type(weekday) == "number" and weekday % 1 == 0, "contest registration reads a weekday")
+  local count = mons:partyCount()
+  assert(count >= 1, "contest registration requires a party")
+  local ableLead = false
+  for slot = 0, count - 1 do
+    local mon = mons:partyMon(slot)
+    if mon.isEgg ~= true and type(mon.condition) == "table" and mon.condition.currentHp > 0 then
+      ableLead = true
+      break
+    end
+  end
+  assert(ableLead, "contest registration requires an able lead")
+  if count >= 6 then
+    assert(mons:boxHasSpace() == true, "contest registration requires storage for a kept catch")
+  end
+  local contestData =
+    assert(self._encounterCatalog, "contest registration requires the encounter catalog"):bugContestData()
+  local worldRng = assert(
+    self.scripts ~= nil and self.scripts.worldState ~= nil and self.scripts.worldState.rng or nil,
+    "contest registration draws from the world generator"
+  )
+  local function drawContestU16()
+    return worldRng:nextRaw() % 65536
+  end
+  local stream = { nextU16 = drawContestU16 }
+  local nationalDex = false
+  if self.dexKnowledge ~= nil and type(self.dexKnowledge.hasNationalDex) == "function" then
+    nationalDex = self.dexKnowledge:hasNationalDex() == true
+  end
+  local session = BugContest.new({
+    mons = mons,
+    encounterData = contestData,
+    opponentData = contestData,
+    stream = stream,
+    weekday = weekday,
+    nationalDex = nationalDex,
+  })
+  local admitted = session:begin(mons:partyRevision(), mons:boxRevision())
+  self.bugContest = session
+  self._contestTimeoutClaimed = false
+  return admitted
+end
+
+-- Finishes the judged contest through its owner: the backed-up
+-- roster restores with the used lead, the kept catch joins the party
+-- or the PC, and Bill's PC-full opportunity raises only after an
+-- actual PC placement. The owner clears only when closure
+-- succeeded, so an impossible finish keeps custody (and its save
+-- protection) instead of deleting the held catch.
+---@return table<string, unknown> the finish facts
+function FieldRuntime:finishBugContest()
+  local contest = assert(self.bugContest, "finishing a contest requires its session owner")
+  local mons = assert(self.monService, "finishing a contest requires the mon service")
+  local result = contest:finish(mons:partyRevision(), mons:boxRevision())
+  self.bugContest = nil
+  self._contestTimeoutClaimed = nil
+  if result.placedInBox == true then
+    self:_raiseBillPcFullCall()
+  end
+  return result
+end
+
+-- Bill's PC-full call opportunity over the live owners, raised after
+-- a kept catch actually lands in a full PC (the native finish
+-- boundary). Only the Bill leg runs here; Oak progress stays with
+-- committed-battle settlement.
+function FieldRuntime:_raiseBillPcFullCall()
+  local calls = self.incomingCalls
+  if calls == nil or self.pokegearState == nil then
+    return
+  end
+  local mons = assert(self.monService, "Bill's call reads the live PC boxes")
+  local contacts = self.pokegearState:readPhone().contacts
+  self:_raiseBillPcFullTrigger(calls, contacts, mons)
+end
+
+-- The one Bill PC-full condition over already-resolved live owners:
+-- Bill registered, his got-call flag clear, and no empty PC box slot.
+---@param calls table<string, unknown> incoming-call owner
+---@param contacts table<string, unknown> registered phone contacts by trigger slot
+---@param mons table<string, unknown> live mon service
+function FieldRuntime:_raiseBillPcFullTrigger(calls, contacts, mons)
+  if
+    contacts[self:_pokegearTriggerContact(3)] ~= nil
+    and not self.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_GOT_BILL_PC_FULL_CALL)
+    and mons:boxHasSpace() == false
+  then
+    calls:setTrigger(self:_pokegearTriggerKey(3), true)
+  end
 end
 
 -- Every semantic-input entry point below needs the same live-input guard;
@@ -4269,8 +4464,13 @@ function FieldRuntime:fieldShortcuts()
   end
   local catalog = self.bagService:catalog()
   local registeredItems = {}
-  for slot, itemKey in ipairs(self.bagService:registeredItems()) do
-    registeredItems[slot] = catalog:item(itemKey).icon
+  -- Inside a live contest hunt the registered quick items hide from
+  -- the closed menu (the source layout carries none); the bag
+  -- registration itself stays untouched.
+  if not self:_liveContestHunt() then
+    for slot, itemKey in ipairs(self.bagService:registeredItems()) do
+      registeredItems[slot] = catalog:item(itemKey).icon
+    end
   end
   return { runningShoes = runningShoes, registeredItems = registeredItems }
 end
@@ -6021,6 +6221,21 @@ function FieldRuntime:_trainerPayload(payload)
   }
 end
 
+-- One detached deep copy of a plain record tree, shared by the
+-- poison staging below and the contest held-snapshot freezes.
+---@param record unknown
+---@return unknown copy
+local function copyPoisonRecord(record)
+  if type(record) ~= "table" then
+    return record
+  end
+  local out = {}
+  for key, value in pairs(record) do
+    out[key] = copyPoisonRecord(value)
+  end
+  return out
+end
+
 -- Validates one special-capture launch context against its owning
 -- session BEFORE the battle starts: the context must name the live
 -- safari visit or bug-contest session and carry exactly the ball
@@ -6106,7 +6321,10 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   -- copy-results settlement (encounter.c); the catching tutorial
   -- discards its results and raises neither.
   local launchRequest = type(launch) == "table" and launch.request or nil
-  if not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
+  -- A contest defeat raises no catch call: Bill and Oak opportunities
+  -- attach to the catch (after its comparison) and its PC placement.
+  local contestDefeat = receipt.mode == "contest" and (result == "loss" or result == "draw")
+  if not contestDefeat and not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
     self:_raisePostBattlePhoneTriggers()
   end
   -- A committed roaming battle publishes its lifecycle word in this same
@@ -6181,6 +6399,12 @@ function FieldRuntime:consumeSpecialCaptureDecision(launch)
   local decision = launch.specialDecision
   if type(decision) ~= "table" or launch.specialDecisionConsumed == true then
     return decision
+  end
+  if decision.kind == "candidate_choice" then
+    -- An unresolved contest candidate never publishes: the stamped
+    -- child completion resolves it first, and only the resolved
+    -- continuation reaches this boundary.
+    error("a contest candidate choice precedes publication", 0)
   end
   -- Resolve (and thereby validate) the closing script before any
   -- consequential step, so an unresolvable continuation fails with
@@ -6330,6 +6554,39 @@ function FieldRuntime:launchBattle(spec)
       admitted[key] = value
     end
     admitted.captureContext = self.safariZone:admitBattle()
+    local staged = {}
+    for key, value in pairs(spec) do
+      staged[key] = value
+    end
+    staged.details = admitted
+    spec = staged
+    details = admitted
+  end
+  -- A wild launch over an authorized contest-prepared encounter
+  -- (the Sweet Scent lane) admits through the session owner here,
+  -- so the executed battle always carries the contest context and
+  -- the frozen held snapshot. Arbitrary authored launches never
+  -- acquire a contest context they did not prepare.
+  if
+    type(spec) == "table"
+    and spec.kind == "wild"
+    and type(details) == "table"
+    and details.captureContext == nil
+    and self.pendingEncounter ~= nil
+    and self.pendingEncounter.method == "bug_contest"
+    and (details.attemptId == nil or details.attemptId == self.pendingEncounter.id)
+    and self:_liveContestHunt()
+  then
+    local contest = self.bugContest --[[@as table<string, unknown>]]
+    local admitted = {}
+    for key, value in pairs(details) do
+      admitted[key] = value
+    end
+    admitted.captureContext = contest:admitBattle()
+    local held = contest:heldMon()
+    if held ~= nil then
+      admitted.contestHeldMon = copyPoisonRecord(held)
+    end
     local staged = {}
     for key, value in pairs(spec) do
       staged[key] = value
@@ -6751,17 +7008,6 @@ end
 -- native script leaves behind (STRVAR_1 names the first string buffer).
 local POISON_CURE_MESSAGE = "msg.hgss.0040.00053"
 
-local function copyPoisonRecord(record)
-  if type(record) ~= "table" then
-    return record
-  end
-  local out = {}
-  for key, value in pairs(record) do
-    out[key] = copyPoisonRecord(value)
-  end
-  return out
-end
-
 -- Notes one processed committed step on the poison counter and runs the
 -- damage tick every fourth step: HP drains through the staged mon
 -- service, the poison jingle and HBlank wobble fire, and a cure outcome
@@ -7034,8 +7280,15 @@ function FieldRuntime:_consumeCommittedStep()
   -- safari visit is the exception: its slots come from the visit's
   -- active area, never from a map encounter bank.
   local safariActive = self.safariZone ~= nil and self.safariZone:isActive()
-  if memberId == 255 and not safariActive then
+  local contestHunt = not safariActive and self:_liveContestHunt(map)
+  if memberId == 255 and not safariActive and not contestHunt then
     self._encounters:noteStep()
+    return
+  end
+  -- Inside contest custody without a live hunt (pending choice,
+  -- spent balls, judging) no ordinary encounter admits: the hunt
+  -- context owns every step outcome until restoration.
+  if self:_contestHuntContext() and not contestHunt and not safariActive then
     return
   end
   local arrival = self:arrivalBehavior(map, self.player)
@@ -7079,6 +7332,15 @@ function FieldRuntime:_consumeCommittedStep()
       tileMethod = method,
     }
     attemptMethod = "safari"
+  elseif contestHunt then
+    -- Inside a live contest hunt the attempt reads the session's own
+    -- source slots under the contest method; ordinary land, swarm,
+    -- radio, and roamer facts never reach a contest roll.
+    local contest = self.bugContest --[[@as table<string, unknown>]]
+    modifiers.radio = "none"
+    modifiers.swarm = false
+    modifiers.bugContest = { slots = contest:encounterSlots() }
+    attemptMethod = "bug_contest"
   end
   local result = self:attemptEncounter({
     eventId = session.tick,
@@ -7258,6 +7520,18 @@ function FieldRuntime:attemptSweetScentEncounter()
       },
     })
   end
+  if self:_contestHuntContext() then
+    if not self:_liveContestHunt(session.currentMap) then
+      return nil
+    end
+    local contest = self.bugContest --[[@as table<string, unknown>]]
+    return self:attemptFieldMoveEncounter("bug_contest", {
+      sweetScent = true,
+      radio = "none",
+      swarm = false,
+      bugContest = { slots = contest:encounterSlots() },
+    })
+  end
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
     radio = self:_currentRadioEffect(),
@@ -7356,6 +7630,16 @@ function FieldRuntime:_admitStepEncounter(encounter, method, roamerKey)
   -- irreversible happens.
   if self.safariZone ~= nil and self.safariZone:isActive() then
     details.captureContext = self.safariZone:admitBattle()
+  elseif encounter.method == "bug_contest" and self:_liveContestHunt() then
+    -- A contest-prepared encounter freezes the admitted session
+    -- context and a detached held-catch snapshot into the launch
+    -- payload; ordinary admissions carry no contest context.
+    local contest = self.bugContest --[[@as table<string, unknown>]]
+    details.captureContext = contest:admitBattle()
+    local held = contest:heldMon()
+    if held ~= nil then
+      details.contestHeldMon = copyPoisonRecord(held)
+    end
   end
   local launchId = self.battleCoordinator:nextLaunchIdentity("wild")
   local request = { id = launchId, kind = "wild", payload = details }
@@ -7614,13 +7898,7 @@ function FieldRuntime:_raisePostBattlePhoneTriggers()
   local contacts = gear:readPhone().contacts
   assert(type(contacts) == "table", "post-battle calls read the registered contacts")
   local mons = assert(self.monService, "Bill's call reads the live PC boxes")
-  if
-    contacts[self:_pokegearTriggerContact(3)] ~= nil
-    and not self.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_GOT_BILL_PC_FULL_CALL)
-    and mons:boxHasSpace() == false
-  then
-    calls:setTrigger(self:_pokegearTriggerKey(3), true)
-  end
+  self:_raiseBillPcFullTrigger(calls, contacts, mons)
   if contacts[self:_pokegearTriggerContact(4)] ~= nil then
     local dex = assert(self.dexKnowledge, "Oak's call reads the live dex knowledge")
     local tier = math.floor(dex:countCaught("national") / 50)
@@ -7816,6 +8094,11 @@ local ROD_BY_ITEM = { OLD_ROD = "old_rod", GOOD_ROD = "good_rod", SUPER_ROD = "s
 ---@param registered boolean whether the use came from a registered slot
 ---@return boolean true when the use claimed the field
 function FieldRuntime:useKeyItem(itemKey, registered)
+  -- The registered quick-use button refuses outright inside a live
+  -- contest hunt, exactly like the native registered-use entry.
+  if registered == true and self:_liveContestHunt() then
+    return false
+  end
   local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
   if not FieldMovePolicy.hasKeyItemCheck(itemKey) then
     return false
@@ -7925,15 +8208,21 @@ function FieldRuntime:_admitFieldAction(actionId, request)
     return self:_saveCheckpoint()
   end
   if actionId == "vanilla.retire" then
-    -- Retire is the native safari-exit standard script through the
-    -- ordinary menu dispatch: the script owns the prompt, the
-    -- Yes/No return to the live visit, and the warp home.
+    -- Retire is the native exit standard script through the ordinary
+    -- menu dispatch: the script owns the prompt, the Yes/No return to
+    -- the live visit or hunt, and the warp home or to judging.
     local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
     local session = assert(self.session, "field admission requires the field session")
     local client = assert(self.scripts and self.scripts.client, "field admission requires the script client")
-    local started = client:startApplicationScript("common.safari_exit", session.tick + 1)
+    local scriptId = "common.safari_exit"
+    local retireLabel = "safari retire"
+    if self:_contestHuntContext() then
+      scriptId = "common.bug_contest_retire"
+      retireLabel = "contest retire"
+    end
+    local started = client:startApplicationScript(scriptId, session.tick + 1)
     if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
-      error("safari retire admission scheduling failed without a foreground claim", 0)
+      error(retireLabel .. " admission scheduling failed without a foreground claim", 0)
     end
     return started
   end
@@ -9082,6 +9371,8 @@ function FieldRuntime:_releaseAll()
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
   self.safariZone = nil
   self.safariScriptHost = nil
+  self.bugContest, self.bugContestScriptHost = nil, nil
+  self._contestTimeoutClaimed = nil
   self._safariBallsOutQueued = nil
   self.pokeathlonSave = nil
   self.pokeathlonTeams = nil

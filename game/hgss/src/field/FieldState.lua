@@ -318,7 +318,58 @@ function FieldState.new(game, options)
       end
       captureAnimationRng = captureLaunchRng
     end
+    -- The catch comparison child factory: one fresh comparison
+    -- screen per contest catch, over the lazily owned comparison
+    -- preparation leaf and the live mon derivation. The envelope
+    -- mounts it under cover inside the battle launch; preparation
+    -- failures surface through the launch failure path.
+    local function contestChildFactory(request)
+      local BugContestSwapScreenState = require("game.hgss.src.bugcontest.BugContestSwapScreenState")
+      local Personality = require("libs.mons.src.gen4.Personality")
+      local resources = fieldPresentationResources:bugContestSwap()
+      local lease = resources:acquire(request)
+      local monCatalog = assert(runtime.monCatalog, "contest comparison borrows the mon catalog")
+      local function deriveMon(mon)
+        local derived = runtime.monService:derive(mon)
+        local species = monCatalog:species(mon.species)
+        return {
+          species = mon.species,
+          speciesName = species.name,
+          name = species.name,
+          form = mon.form,
+          level = derived.level,
+          maxHp = derived.maxHp,
+          currentHp = mon.condition.currentHp,
+          hp = mon.condition.currentHp,
+          gender = Personality.gender(species.genderRatio, mon.personality),
+          iconKey = monCatalog:iconSelection(mon),
+        }
+      end
+      local okChild, child = pcall(function()
+        return BugContestSwapScreenState.new({
+          request = request,
+          lease = lease,
+          monCatalog = monCatalog,
+          deriveMon = deriveMon,
+          measureDisplay = battleDisplay,
+          text = fieldPresentationResources.battleTextRenderers.narration,
+          text0 = fieldPresentationResources.battleTextRenderers.hud,
+          text1 = fieldPresentationResources.battleTextRenderers.narration,
+          windows = self._battleWindows,
+          window = self._battleWindows,
+          audio = runtime.audio,
+          monIconProvider = fieldPresentationResources.monIconProvider,
+          options = runtime.playerData.options,
+        })
+      end)
+      if not okChild then
+        lease:release()
+        error(child, 0)
+      end
+      return child
+    end
     self.battleEnvelope = FieldBattlePresentation.new({
+      contestChildFactory = contestChildFactory,
       splRandomState = options.splRandomState,
       hapticFeedback = options.hapticFeedback,
       captureAnimationRng = captureAnimationRng,

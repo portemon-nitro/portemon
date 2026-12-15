@@ -1,5 +1,5 @@
--- Pure HGSS Start Menu action policy for the implemented normal and
--- safari-visit field contexts: the canonical action definitions and the
+-- Pure HGSS Start Menu action policy for the implemented normal,
+-- safari-visit, and bug-contest field contexts: the canonical action definitions and the
 -- progression rules that
 -- build the menu's final action list. The facts are the seven unlock values
 -- the runtime reads from the event-state flags (the four CheckGot*
@@ -47,7 +47,10 @@ local FACT_FIELDS = {
 -- source mask (FieldSystem_GetStartMenuButtonInhibitFlags_Safari) hides
 -- SAVE and the removed special outright while RETIRE leads the list;
 -- the remaining actions keep their normal source-enabled state and
--- take the sequential display positions the source build assigns.
+-- take the sequential display positions the source build assigns. Inside
+-- a live bug-contest hunt the source mask
+-- (FieldSystem_GetStartMenuButtonInhibitFlags_BugContest) additionally
+-- hides BAG outright while RETIRE leads the list the same way.
 local ACTIONS = {
   { id = "vanilla.retire", inhibitedBy = true, actionKind = "field_action" },
   { id = "vanilla.special_7", inhibitedBy = true, actionKind = "removed" },
@@ -124,7 +127,7 @@ local ACTIONS = {
 -- separate questions. The runtime composes this with implementation capability
 -- to decide the final enabled state. Fresh records per call; the facts are
 -- never mutated.
----@param value table<string, unknown> the seven unlock facts plus the optional safari-visit fact (asserted booleans, unknown keys tolerated)
+---@param value table<string, unknown> the seven unlock facts plus the optional safari-visit and live-contest facts (asserted booleans, unknown keys tolerated)
 ---@return { id: string, actionKind: string, targetApplication: string?, sourceEnabled: boolean, displayPosition: integer }[]
 function StartMenuPolicy.actions(value)
   assert(type(value) == "table", "the start menu policy requires the unlock facts")
@@ -132,27 +135,31 @@ function StartMenuPolicy.actions(value)
     assert(type(value[field]) == "boolean", "the start menu policy requires boolean unlock facts")
   end
   local safari = value.safari == true
+  local contest = value.bugContest == true
+  local visit = safari or contest
   local actions = {}
   local presentCount = 0
   for _, definition in ipairs(ACTIONS) do
     local inhibitedBy = definition.inhibitedBy
     local present = inhibitedBy == nil or (inhibitedBy ~= true and value[inhibitedBy] == true)
-    if safari and type(inhibitedBy) == "string" then
-      -- The safari mask inhibits only Save and the removed special
-      -- entry outright; unlock-gated actions stay present (greyed
-      -- when locked) for the whole visit.
+    if visit and type(inhibitedBy) == "string" then
+      -- The visit masks inhibit only Save (and Bag, in a contest) and
+      -- the removed special entry outright; unlock-gated actions stay
+      -- present (greyed when locked) for the whole visit or hunt.
       present = true
     end
     if definition.id == "vanilla.retire" then
-      present = safari
+      present = visit
     elseif definition.id == "vanilla.save" then
-      present = not safari
+      present = not visit
+    elseif definition.id == "vanilla.bag" and contest then
+      present = false
     end
     if present then
       local unlockedBy = definition.unlockedBy
       local sourceEnabled = unlockedBy == nil or value[unlockedBy] == true
       local displayPosition = definition.displayPosition or presentCount
-      if safari and definition.id ~= "vanilla.special_9" and definition.id ~= "vanilla.special_10" then
+      if visit and definition.id ~= "vanilla.special_9" and definition.id ~= "vanilla.special_10" then
         displayPosition = presentCount
       end
       actions[#actions + 1] = {

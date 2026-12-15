@@ -1,4 +1,5 @@
--- Opcode 173 lowers to the blocking mon nickname semantic operation.
+-- Opcode 173 lowers to the blocking mon nickname semantic operation,
+-- including the retained-catch target the contest judging script names.
 
 local Assert = require("tests.support.Assert")
 local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
@@ -100,28 +101,26 @@ function tests.opcode_lowers_with_value_slot_result_and_provenance()
   Assert.equal(#lowered.unsupported, 0)
 end
 
-function tests.literal_bug_contest_slot_is_explicitly_unsupported()
+function tests.literal_retained_catch_slot_lowers_to_the_blocking_naming_operation()
   local lowered = lower({ 255, 0x800C })
   Assert.equal(#lowered.items, 1)
   local node = lowered.items[1]
-  Assert.equal(node.op, "unsupported")
-  Assert.equal(node.command, 173)
-  Assert.equal(node.originalName, CommandCatalog.name(173))
-  Assert.deepEqual(node.arguments, { 255, 0x800C })
-  Assert.equal(node.sourceOffset, 0x42)
-  Assert.isTrue(node.reason:find("Bug Contest", 1, true) ~= nil)
+  Assert.equal(node.op, "pokemon_nickname_input")
+  Assert.equal(node.slot, 255)
+  Assert.deepEqual(node.result, { value = "var", id = 0x800C })
   Assert.deepEqual(node.provenance.offsets, { 0x42 })
   Assert.deepEqual(node.provenance.opcodes, { 173 })
-  Assert.deepEqual(lowered.unsupported, { node })
+  Assert.equal(#lowered.unsupported, 0, "the retained-catch target stays executable")
   local report = verify({ 255, 0x800C })
-  Assert.isFalse(report.complete, "literal Bug Contest target must make the script incomplete")
+  Assert.isTrue(report.ok, report.problems[1] and report.problems[1].message or "retained-catch naming must verify")
+  Assert.isTrue(report.complete)
 end
 
--- The ordinary party slot keeps its blocking naming task while the literal
--- Bug Contest target stays an explicit unsupported node: no synthetic party
--- nickname screen can be reached for the contest caught mon, and the
--- special case keeps its own source offset.
-function tests.bug_contest_slot_stays_deferred_while_party_slots_keep_naming()
+-- The retained-catch slot and an ordinary party slot lower to the same
+-- blocking naming operation with their evaluated slot kept distinct: the
+-- runtime task discriminates the retained catch from a party slot at
+-- execution time, so no party nickname screen can receive its name.
+function tests.retained_catch_slot_keeps_its_distinct_target_beside_party_slots()
   local bytes = ScriptFixture.member({
     scripts = {
       {
@@ -152,18 +151,18 @@ function tests.bug_contest_slot_stays_deferred_while_party_slots_keep_naming()
   Assert.isTrue(partyReport.complete)
 
   local contestLowered, contestSteps, contestReport = lowerScriptIndex(bytes, 1)
-  for _, step in ipairs(contestSteps) do
-    Assert.isTrue(step.op ~= "pokemon_nickname_input", "the contest caught mon never reaches the party naming task")
-  end
+  Assert.equal(contestSteps[1].op, "pokemon_nickname_input", "the retained catch reaches the blocking naming task")
+  Assert.equal(contestSteps[1].slot, 255, "the retained-catch target keeps its distinct slot")
+  Assert.equal(contestSteps[1].result.value, "var")
   local node = contestLowered.items[1]
-  Assert.equal(node.op, "unsupported")
-  Assert.equal(node.command, 173)
-  Assert.deepEqual(node.arguments, { 255, "VAR_0x800C" })
-  Assert.equal(node.sourceOffset, 0x28)
-  Assert.isTrue(node.reason:find("Bug Contest", 1, true) ~= nil, "the deferral names its missing owner")
-  Assert.deepEqual(contestLowered.unsupported, { node })
-  Assert.isFalse(contestReport.complete, "the deferred target keeps the script incomplete")
-  Assert.equal(contestReport.unsupportedCount, 1)
+  Assert.equal(node.op, "pokemon_nickname_input")
+  Assert.deepEqual(node.provenance.offsets, { 0x28 })
+  Assert.equal(#contestLowered.unsupported, 0, "the retained-catch target stays executable")
+  Assert.isTrue(
+    contestReport.ok,
+    contestReport.problems[1] and contestReport.problems[1].message or "retained-catch naming verifies"
+  )
+  Assert.isTrue(contestReport.complete)
 end
 
 return { tests = tests }
