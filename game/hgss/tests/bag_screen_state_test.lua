@@ -119,6 +119,15 @@ local function manifest()
             { kind = "text", value = "." },
           },
         },
+        escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
+        escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
+        escapeRopeNotHere = {
+          segments = {
+            { kind = "text", value = "words echoed... " },
+            { kind = "player" },
+            { kind = "text", value = "! But not now." },
+          },
+        },
       },
       feedback = { totalTicks = 4 },
       moveTransition = { unchanged = { totalTicks = 3 }, changed = { totalTicks = 5 } },
@@ -930,6 +939,15 @@ local function composedManifest()
         { kind = "text", value = " " },
         { kind = "item" },
         { kind = "text", value = "." },
+      },
+    },
+    escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
+    escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
+    escapeRopeNotHere = {
+      segments = {
+        { kind = "text", value = "words echoed... " },
+        { kind = "player" },
+        { kind = "text", value = "! But not now." },
       },
     },
     selectedItem = {

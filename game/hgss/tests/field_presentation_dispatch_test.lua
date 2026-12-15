@@ -28,6 +28,7 @@ local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
 local RasterEncoder = require("tests.support.RasterEncoder")
+local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
@@ -628,6 +629,9 @@ local function compositionRuntime()
       runtime.voltorbFlipPreparation = nil
     end
   end
+  -- The Alph trio preparations follow the production late-bound
+  -- shape (see RecordingPreparationBinding.installAlph).
+  RecordingPreparationBinding.installAlph(runtime)
   -- The care presentation binding follows the same late-bound shape the
   -- presented field installs for the hatch scene.
   runtime.pokemonCareBindCalls = {}

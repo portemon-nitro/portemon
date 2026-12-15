@@ -64,14 +64,16 @@ function AlphPuzzleScriptHost:open(request)
     type(puzzleId) == "number" and puzzleId % 1 == 0 and puzzleId >= 0 and puzzleId <= 3,
     "puzzle requests carry an authored puzzle id"
   )
-  if type(request.scriptId) == "string" then
-    self._lastScriptId = request.scriptId
-  end
   local ok, screen = pcall(AlphPuzzleComposition.open, self._runtime, request)
   if not ok then
     error(screen, 0)
   end
   assert(type(screen) == "table", "puzzle factory returns a child")
+  -- The save gate arms only once a child exists: a failed open
+  -- never owned the script tail it would otherwise cover.
+  if type(request.scriptId) == "string" then
+    self._lastScriptId = request.scriptId
+  end
   self._nextId = self._nextId + 1
   local handle = { id = self._nextId }
   self._active = { handle = handle, screen = screen, result = nil }
@@ -169,7 +171,13 @@ function AlphPuzzleScriptHost:close(handle)
   assert(handle == active.handle, "puzzle handle is stale or foreign")
   local screen = active.screen
   self._active = nil
-  self._last = { handle = active.handle, result = active.result }
+  -- Retain the publication before disposal discards an untaken
+  -- result, so the one post-close read always sees it.
+  local result = active.result
+  if result == nil then
+    result = screen:takeResult()
+  end
+  self._last = { handle = active.handle, result = result }
   local ok, failure = pcall(screen.dispose, screen)
   if not ok then
     return tostring(failure)
@@ -201,12 +209,14 @@ function AlphPuzzleScriptHost:publishResult(result)
     flagId =
       assert(FieldScriptSymbols.flagsByName[FLAG_NAMES[puzzleId]], "the solved flag resolves for puzzle " .. puzzleId)
   end
-  self._published = result
-  self._runtime.menuInputMode = result.inputMode
+  -- The flag lands before the identity latch: a failed store
+  -- leaves the result publishable instead of consumed.
   if flagId ~= nil then
     local eventState = assert(self._runtime.eventState, "puzzle publication sets its flag through the event store")
     eventState:setFlag(flagId)
   end
+  self._published = result
+  self._runtime.menuInputMode = result.inputMode
 end
 
 -- Save ownership: the puzzle blocks capture while open, and the
@@ -264,26 +274,36 @@ function AlphPuzzleScriptHost:cancelPointerCapture()
 end
 
 -- Releases the owned child once for the given reason. Idempotent:
--- a cancelled or already-closed host stays released.
+-- a cancelled or already-closed host stays released. The child's
+-- cleanup failure returns to the caller instead of being dropped;
+-- the child is detached and released either way.
 ---@param reason string
+---@return string? first child cleanup failure
 function AlphPuzzleScriptHost:cancel(reason)
   assert(type(reason) == "string" and reason ~= "", "puzzle cancellation requires a reason")
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    return self:close(active.handle)
   end
+  return nil
 end
 
 -- Idempotent teardown: releases the child and refuses further opens.
+-- Returns the child's first cleanup failure, if any.
+---@return string? first child cleanup failure
 function AlphPuzzleScriptHost:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    local failure = self:close(active.handle)
+    self._last = nil
+    return failure
   end
+  self._last = nil
+  return nil
 end
 
 return AlphPuzzleScriptHost

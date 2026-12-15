@@ -128,14 +128,17 @@ end
 ---@param bag HgssBagService
 ---@param cursor BagCursor
 ---@param heroVisible boolean? true unless the constrained lower-only composition is under test
+---@param playerName string? borrowed profile name for refusal templates
+---@param policy table<string, unknown>? text printer policy override
 ---@return BagController
 ---@return table<string, unknown>
-local function controller(bag, cursor, heroVisible, itemSelectTicks)
+local function controller(bag, cursor, heroVisible, itemSelectTicks, playerName, policy)
   local layoutManifest = manifest()
   local function resolveLayout()
     return BagLayout.resolve({ manifest = layoutManifest, heroVisible = heroVisible ~= false })
   end
   local control = BagController.new({
+    playerName = playerName,
     model = {
       refresh = function()
         return BagModel.build(bag, cursor)
@@ -146,7 +149,7 @@ local function controller(bag, cursor, heroVisible, itemSelectTicks)
     promptShape = promptShape(),
     tossPrompt = tossPrompt(),
     itemSelectTicks = itemSelectTicks or 3,
-    textPolicy = textPolicy(),
+    textPolicy = policy or textPolicy(),
     commands = {
       toss = function(itemKey, quantity)
         return bag:take(itemKey, quantity)
@@ -2114,6 +2117,15 @@ local function saleTemplates()
     movePrompt = text("move"),
     tossConfirm = text("toss?"),
     tossResult = text("tossed"),
+    escapeRopeHaveFollower = text("with you"),
+    escapeRopeNotNow = text("not now"),
+    escapeRopeNotHere = {
+      segments = {
+        { kind = "text", value = "words echoed... " },
+        { kind = "player" },
+        { kind = "text", value = "! But not now." },
+      },
+    },
     sale = {
       notSellable = text("cannot be sold"),
       quantity = text("how many?"),
@@ -2446,6 +2458,50 @@ function T.sale_refusal_acknowledgement_keeps_the_completed_message()
   control:updateFixed({ { type = "confirm" } })
   Assert.equal(control:status().state, "browsing", "acknowledging a refusal returns to browsing")
   Assert.isNil(control:status().lowerMessage, "acknowledging clears the refusal message")
+  control:dispose()
+end
+
+-- An external item-use refusal (the Escape Rope rule) prints its
+-- retail message in the open bag and waits for acknowledgement:
+-- the player placeholder resolves from the borrowed profile name,
+-- the completed message stays until a fresh ack press, and ack
+-- returns to browsing with the bag untouched.
+function T.an_external_refusal_message_prints_waits_and_clears()
+  local bag = service()
+  Assert.isTrue(bag:add("POTION", 2))
+  local cursor = BagCursor.new()
+  cursor:setPocket("key_items")
+  -- A one-glyph printer keeps the message mid-print after the
+  -- first tick so the accelerating press below lands while it is
+  -- still printing (the shared policy completes it in one tick).
+  local control = controller(bag, cursor, true, 3, "TESTER", {
+    interGlyphDelay = 0,
+    glyphBudget = 1,
+    abAcceleration = true,
+  })
+  control:updateFixed({})
+  control:showMessageTemplate("escapeRopeNotHere")
+  Assert.equal(control:status().state, "refusal", "the refusal owns the bag tick")
+  control:updateFixed({})
+  local message = control:status().lowerMessage
+  Assert.notNil(message, "the refusal message shows in the bag")
+  Assert.equal(
+    message.fullText,
+    "Oak's words echoed... TESTER! There's a time and place for everything! But not now.",
+    "the retail refusal prints in full with the player name resolved"
+  )
+  Assert.isTrue(message.visibleText ~= message.fullText, "the refusal is still printing after one tick")
+  -- A confirm press while printing only accelerates the printer to
+  -- completion; it never acknowledges on the same tick.
+  control:updateFixed({ { type = "confirm" } })
+  Assert.equal(control:status().state, "refusal", "the accelerating press does not acknowledge")
+  local completed = control:status().lowerMessage
+  Assert.equal(completed.visibleText, completed.fullText, "the accelerating press completes the printing")
+  -- A fresh press on a later tick returns to browsing and clears.
+  control:updateFixed({ { type = "confirm" } })
+  Assert.equal(control:status().state, "browsing", "acknowledging the refusal returns to browsing")
+  Assert.isNil(control:status().lowerMessage, "acknowledging clears the refusal message")
+  Assert.equal(bag:quantity("POTION"), 2, "the refusal spends nothing")
   control:dispose()
 end
 

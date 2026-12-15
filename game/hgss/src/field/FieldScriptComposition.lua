@@ -505,8 +505,8 @@ local function sweetScentHost(runtime)
   local function clearTint()
     runtime.scentTint:clear()
   end
-  local function encounter()
-    local result = runtime:attemptSweetScentEncounter()
+  local function encounter(honey)
+    local result = runtime:attemptSweetScentEncounter(honey == true)
     return result ~= nil and result.kind == "prepared"
   end
   return {

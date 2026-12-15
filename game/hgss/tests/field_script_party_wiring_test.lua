@@ -95,6 +95,9 @@ local function stubRuntime()
     safariAreaCustomizerScriptHost = {},
     safariDecorationScriptHost = {},
     voltorbFlipScriptHost = {},
+    alphInscriptionHost = {},
+    alphPuzzleHost = {},
+    unownReportHost = {},
   }
 end
 

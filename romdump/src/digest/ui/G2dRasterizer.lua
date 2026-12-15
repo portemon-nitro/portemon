@@ -24,7 +24,8 @@ G2dRasterizer.ERROR = {
 ---@alias G2dRasterizer.ScreenData { width: integer, height: integer, entries: { tile: integer, flipH: boolean, flipV: boolean, palette: integer }[] }
 ---@alias G2dRasterizer.SourceContext { asset: string|nil, member: integer|nil, role: string|nil }
 ---@alias G2dRasterizer.ScreenOptions { transparentZero?: boolean, backdrop?: boolean }
----@alias G2dRasterizer.CellOptions { paletteOverride: integer|nil, mapping: integer|nil }
+---@alias G2dRasterizer.SlotWindow { offset: integer, count: integer }
+---@alias G2dRasterizer.CellOptions { paletteOverride: integer|nil, mapping: integer|nil, slotWindow: G2dRasterizer.SlotWindow|nil }
 
 -- Bounds for one raster surface: decoded G2D geometry is tiny (a DS screen
 -- is 256x192), so a 64 MiB RGBA budget accepts every legitimate surface
@@ -86,7 +87,8 @@ local function blitTile(
   flipH,
   flipV,
   source,
-  transparentZero
+  transparentZero,
+  slotWindow
 )
   local depth = charData.depth
   local tileBytes = depth == 3 and 32 or 64
@@ -120,7 +122,13 @@ local function blitTile(
       else
         v = bytes[base + sourceY * 8 + sourceX]
       end
-      if v ~= 0 or opaqueZero then
+      -- A slot window keeps only pixels whose absolute palette
+      -- slot (palBase + v) lies inside it; every other pixel
+      -- stays transparent regardless of its flattened color, so
+      -- duplicate colors in other slots never leak through.
+      local slot = palBase + v
+      local inWindow = slotWindow == nil or (slot >= slotWindow.offset and slot < slotWindow.offset + slotWindow.count)
+      if (v ~= 0 or opaqueZero) and inWindow then
         local c = colors[palBase + v + 1]
         if not c then
           Errors.raise(
@@ -432,6 +440,27 @@ function G2dRasterizer.renderCell(charData, paletteData, cell, source, options)
       source = source,
     })
   end
+  local slotWindow = options and options.slotWindow
+  if slotWindow ~= nil then
+    local function invalidWindow()
+      Errors.raise(G2dRasterizer.ERROR.SOURCE_INVALID, "sprite palette slot window is invalid", {
+        offset = slotWindow.offset,
+        count = slotWindow.count,
+        source = source,
+      })
+    end
+    if
+      type(slotWindow) ~= "table"
+      or type(slotWindow.offset) ~= "number"
+      or slotWindow.offset % 1 ~= 0
+      or slotWindow.offset < 0
+      or type(slotWindow.count) ~= "number"
+      or slotWindow.count % 1 ~= 0
+      or slotWindow.count < 1
+    then
+      invalidWindow()
+    end
+  end
   for index = #cell.objs, 1, -1 do
     local obj = cell.objs[index]
     local tilesPerRow = obj.width / 8
@@ -458,7 +487,9 @@ function G2dRasterizer.renderCell(charData, paletteData, cell, source, options)
           paletteData.colors,
           obj.flipH,
           obj.flipV,
-          source or { cell = index }
+          source or { cell = index },
+          nil,
+          slotWindow
         )
       end
     end
@@ -560,6 +591,7 @@ end
 ---@param source G2dRasterizer.SourceContext|nil
 ---@param paletteOverride integer|nil
 ---@param mapping integer|nil the cell bank's OBJ VRAM mapping mode
+---@param slotWindow G2dRasterizer.SlotWindow|nil keep only pixels in this absolute palette slot window
 ---@return { width: integer, height: integer, pixels: string, offset: { x: number, y: number } }
 function G2dRasterizer.renderAnimationFrame(
   charData,
@@ -569,7 +601,8 @@ function G2dRasterizer.renderAnimationFrame(
   frameIndex,
   source,
   paletteOverride,
-  mapping
+  mapping,
+  slotWindow
 )
   assert(
     charData ~= nil and paletteData ~= nil and cellData ~= nil and animation ~= nil,
@@ -604,7 +637,7 @@ function G2dRasterizer.renderAnimationFrame(
     paletteData,
     cell,
     source,
-    { paletteOverride = paletteOverride, mapping = mapping }
+    { paletteOverride = paletteOverride, mapping = mapping, slotWindow = slotWindow }
   )
   if frame.element == "none" then
     return {

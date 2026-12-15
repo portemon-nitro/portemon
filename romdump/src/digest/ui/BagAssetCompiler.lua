@@ -1093,6 +1093,10 @@ local QUANTITY_SUBSTITUTION = FieldMessageText.STRVAR_1 + 52
 -- the same buffered quantity as field 52 in the confirmation message.
 local QUANTITY_SUBSTITUTION_ALIAS = FieldMessageText.STRVAR_1 + 51
 local SALE_TOTAL_SUBSTITUTION = FieldMessageText.STRVAR_1 + 55
+-- The cave-rule refusal (msg 40:37) addresses the buffered player
+-- name through STRVAR_1 field 3: GetItemUseErrorMessage buffers the
+-- profile name into the selected placeholder before expanding.
+local PLAYER_SUBSTITUTION = FieldMessageText.STRVAR_1 + 3
 
 local function readMessageBank(archive, bankId, role, dependencies)
   return UiAssetHelpers.readMessageBank(archive, bankId, role, dependencies, "bag", sourceError)
@@ -1142,7 +1146,9 @@ local function lowerTemplate(bank, bankId, index, role)
       break
     elseif token.kind == "glyph" then
       pending[#pending + 1] = token.text
-    elseif token.kind == "line_break" then
+    elseif token.kind == "line_break" or token.kind == "page_break" then
+      -- The bag window is a single lower window: a retail page
+      -- break inside a refusal message reads as a line break.
       pending[#pending + 1] = "\n"
     elseif token.kind == "substitution" and token.control == ITEM_SUBSTITUTION then
       flush()
@@ -1156,6 +1162,9 @@ local function lowerTemplate(bank, bankId, index, role)
     elseif token.kind == "substitution" and token.control == SALE_TOTAL_SUBSTITUTION then
       flush()
       segments[#segments + 1] = { kind = "total" }
+    elseif token.kind == "substitution" and token.control == PLAYER_SUBSTITUTION then
+      flush()
+      segments[#segments + 1] = { kind = "player" }
     else
       sourceError("bag template carries an unsupported token " .. tostring(token.kind), {
         role = role,
@@ -1187,7 +1196,15 @@ local function compileText(messageArchive, dependencies)
     labels[action] = lowerLabel(bankOf(selector.bank), selector.bank, selector.index, "label:" .. action)
   end
   local templates = {}
-  for _, name in ipairs({ "movePrompt", "tossConfirm", "tossResult", "selectedItem" }) do
+  for _, name in ipairs({
+    "movePrompt",
+    "tossConfirm",
+    "tossResult",
+    "selectedItem",
+    "escapeRopeHaveFollower",
+    "escapeRopeNotNow",
+    "escapeRopeNotHere",
+  }) do
     local selector = BagSources.messages.templates[name]
     templates[name] = lowerTemplate(bankOf(selector.bank), selector.bank, selector.index, "template:" .. name)
   end
@@ -1207,6 +1224,9 @@ local function compileText(messageArchive, dependencies)
     tossConfirm = templates.tossConfirm,
     tossResult = templates.tossResult,
     selectedItem = templates.selectedItem,
+    escapeRopeHaveFollower = templates.escapeRopeHaveFollower,
+    escapeRopeNotNow = templates.escapeRopeNotNow,
+    escapeRopeNotHere = templates.escapeRopeNotHere,
   },
     saleMessages,
     saleLabels

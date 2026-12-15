@@ -131,6 +131,44 @@ function T.compiler_emits_both_panes_hover_patches_clips_text_and_cues(romFs, ve
     Assert.isTrue(found, "the manifest resolves the source cue " .. sequence)
   end
   Assert.notNil(manifest.clearPulse, "the clear pulse publishes its palette subset representation")
+  -- Smoke over one authored tile: the pulse mask pulses something,
+  -- and only pixels whose color lies in the clear-pulse subset.
+  -- Slot-vs-color discrimination on coincident colors is pinned
+  -- synthetically in g2d_rasterizer_test; census-scanning every
+  -- tile here would only re-assert the subset containment above.
+  local bundle = bundleFor(romFs, versionId)
+  local assets = assert(bundle.assets, "the compiled bundle carries its staged assets")
+  local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+  local subset = {}
+  for _, entry in ipairs(manifest.clearPulse.entries) do
+    subset[entry.r .. "," .. entry.g .. "," .. entry.b] = true
+  end
+  local function colorsOf(path)
+    local raster = RasterImageFormat.read(assert(assets[path], "asset staged: " .. path), function()
+      return ""
+    end)
+    local colors = {}
+    for pixel = 0, raster.width * raster.height - 1 do
+      if raster.representation == "r8" then
+        local base = raster.indexData:byte(pixel + 1) * 4 + 1
+        local r, g, b, a = raster.paletteData:byte(base, base + 3)
+        colors[pixel] = a > 0 and (r .. "," .. g .. "," .. b) or nil
+      else
+        local base = pixel * 4 + 1
+        local r, g, b, a = raster.indexData:byte(base, base + 3)
+        colors[pixel] = a > 0 and (r .. "," .. g .. "," .. b) or nil
+      end
+    end
+    return colors
+  end
+  local tile = manifest.puzzles[0].tiles[1]
+  local pulse = assert(tile.pulse, "every tile carries its pulse mask")
+  local tileColors, pulsed = colorsOf(tile.image), 0
+  for pixel, color in pairs(colorsOf(pulse.image)) do
+    pulsed = pulsed + 1
+    Assert.isTrue(subset[tileColors[pixel]] == true, "a pulsed pixel's color lies in the pulse subset")
+  end
+  Assert.isTrue(pulsed > 0, "the pulse mask pulses something")
 end
 
 -- Hint/Quit colors are BG palette bank 3 of the puzzle BG

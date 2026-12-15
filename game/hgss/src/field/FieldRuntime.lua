@@ -7365,8 +7365,12 @@ end
 -- headbutt, the scripted check applies the live swarm and radio-sound
 -- replacements, matching the native land/surf generation paths. The forced
 -- land/surf check includes the same roamer gate (no rate roll, no repel).
+-- Honey alone carries the pre-draw step gate (the native Honey task
+-- consults CanGenerateStepEncounter first); the move rolls and only
+-- then suppresses.
+---@param honey boolean? true when the Honey item scented, false for the move
 ---@return table<string, unknown>? attempt result, nil when the tile allows no encounter
-function FieldRuntime:attemptSweetScentEncounter()
+function FieldRuntime:attemptSweetScentEncounter(honey)
   local session = assert(self.session, "sweet scent requires the field session")
   local method = self:_stepEncounterMethod(session.currentMap, assert(self.player, "sweet scent requires the player"))
   if method == nil then
@@ -7395,6 +7399,7 @@ function FieldRuntime:attemptSweetScentEncounter()
   end
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
+    honey = honey == true,
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
     alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]]),
@@ -8042,7 +8047,7 @@ function FieldRuntime:useFieldItem(itemKey)
     scriptId = assert(BuiltinScripts.FLUTE_SCRIPTS[flute], "flute use names its dialog")
   elseif kind == "honey" then
     assert(bag:take(itemKey, 1), "honey use requires the item in the bag")
-    scriptId = BuiltinScripts.SWEET_SCENT_SCRIPT
+    scriptId = BuiltinScripts.HONEY_SWEET_SCENT_SCRIPT
   else
     error("pokemon.field_item admission names an unknown direct use: " .. tostring(kind), 0)
   end
@@ -9014,7 +9019,7 @@ function FieldRuntime:bootTimings()
 end
 
 function FieldRuntime:_releaseAll()
-  local voltorbFlipFailure = nil
+  local applicationFailure = nil
   if self.assetNeeds then
     self.assetNeeds:dispose()
   end
@@ -9086,16 +9091,21 @@ function FieldRuntime:_releaseAll()
     -- raising: capture it here and return it after every other
     -- independent disposal below has run, so the caller surfaces it
     -- (appended to any primary boot failure) rather than losing it.
-    voltorbFlipFailure = self.voltorbFlipScriptHost:dispose()
+    -- The Alph application hosts answer the same contract; the
+    -- first failure across them wins.
+    applicationFailure = self.voltorbFlipScriptHost:dispose()
   end
   if self.alphInscriptionHost ~= nil then
-    self.alphInscriptionHost:dispose()
+    local failure = self.alphInscriptionHost:dispose()
+    applicationFailure = applicationFailure or failure
   end
   if self.alphPuzzleHost ~= nil then
-    self.alphPuzzleHost:dispose()
+    local failure = self.alphPuzzleHost:dispose()
+    applicationFailure = applicationFailure or failure
   end
   if self.unownReportHost ~= nil then
-    self.unownReportHost:dispose()
+    local failure = self.unownReportHost:dispose()
+    applicationFailure = applicationFailure or failure
   end
   if self.kurtBoxHost then
     self.kurtBoxHost:dispose()
@@ -9279,7 +9289,7 @@ function FieldRuntime:_releaseAll()
   self.starterProvider, self.starterChoice, self.monNaming = nil, nil, nil
   self.partySelection = nil
   self.partyMenu, self.menuLaneWarps = nil, nil
-  return voltorbFlipFailure
+  return applicationFailure
 end
 
 -- End the state's lifetime: persist the field session if one is live, then
@@ -9320,16 +9330,19 @@ function FieldRuntime:dispose()
     self.safariDecorationScriptHost:dispose()
     self.safariDecorationScriptHost = nil
   end
+  local applicationFailure = nil
   if self.alphInscriptionHost ~= nil then
-    self.alphInscriptionHost:dispose()
+    applicationFailure = self.alphInscriptionHost:dispose()
     self.alphInscriptionHost = nil
   end
   if self.alphPuzzleHost ~= nil then
-    self.alphPuzzleHost:dispose()
+    local failure = self.alphPuzzleHost:dispose()
+    applicationFailure = applicationFailure or failure
     self.alphPuzzleHost = nil
   end
   if self.unownReportHost ~= nil then
-    self.unownReportHost:dispose()
+    local failure = self.unownReportHost:dispose()
+    applicationFailure = applicationFailure or failure
     self.unownReportHost = nil
   end
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
@@ -9338,9 +9351,9 @@ function FieldRuntime:dispose()
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.safariObjectData = nil
-  local voltorbFlipFailure = nil
   if self.voltorbFlipScriptHost ~= nil then
-    voltorbFlipFailure = self.voltorbFlipScriptHost:dispose()
+    local failure = self.voltorbFlipScriptHost:dispose()
+    applicationFailure = applicationFailure or failure
     self.voltorbFlipScriptHost = nil
   end
   if self.pcTerminal then
@@ -9367,7 +9380,7 @@ function FieldRuntime:dispose()
     self.monNaming:dispose()
   end
   local teardownFailure = self:_releaseAll()
-  local failure = voltorbFlipFailure or teardownFailure
+  local failure = applicationFailure or teardownFailure
   if failure ~= nil then
     error(failure, 0)
   end

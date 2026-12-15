@@ -187,6 +187,10 @@ local function checkAssets(assets)
   assert(type(assets.monCatalog) == "table", "the menu flow needs the mon catalog")
   assert(type(assets.itemCatalog) == "table", "the menu flow needs the item catalog")
   assert(assets.heroGender == "male" or assets.heroGender == "female", "the menu flow needs the hero gender")
+  assert(
+    assets.playerName == nil or (type(assets.playerName) == "string" and assets.playerName ~= ""),
+    "the menu flow's player name is a borrowed nonempty string when carried"
+  )
   return assets
 end
 
@@ -436,6 +440,7 @@ function PartyMenuFlow:_openPage(page, continuation)
       uiManifest = assets.uiManifest,
       monCatalog = assets.monCatalog,
       heroGender = assets.heroGender,
+      playerName = assets.playerName,
       measureDisplay = measureDisplay,
       context = "field",
       partyEmpty = self._mons:partyCount() == 0,
@@ -461,6 +466,7 @@ function PartyMenuFlow:_openPage(page, continuation)
       uiManifest = assets.uiManifest,
       monCatalog = assets.monCatalog,
       heroGender = assets.heroGender,
+      playerName = assets.playerName,
       measureDisplay = measureDisplay,
       context = "pick_held",
       partyEmpty = self._mons:partyCount() == 0,
@@ -797,16 +803,27 @@ end
 
 -- The Escape Rope Use: the item rule decides on selection. An allowed use
 -- leaves for the field with a slotless escape request (the field consumes
--- the rope when it admits the request); a refusal holds the Bag.
--- Gap: refusals stay silent. Retail answers have_follower with msg_0010_00118,
--- not_now with msg_0010_00119, and the cave rule with msg_0040_00037
--- (GetItemUseErrorMessage), but the bag child owns its lower-message
--- templates and the flow has no channel to publish into it, so there is
--- nowhere to show them without a new flow-to-bag message surface.
+-- the rope when it admits the request); a refusal holds the Bag and
+-- prints its retail error there (GetItemUseErrorMessage): the escort
+-- and costume refusals read bank 10, the cave rule reads the Oak words
+-- from bank 40 with the player name resolved in the bag window.
+local ESCAPE_ROPE_REFUSAL_TEMPLATES = {
+  have_follower = "escapeRopeHaveFollower",
+  not_now = "escapeRopeNotNow",
+  not_here = "escapeRopeNotHere",
+}
+
 function PartyMenuFlow:_routeEscapeRope()
   local decision = self._fieldMoves.check({ move = "escape_rope" })
   assert(type(decision) == "table" and type(decision.kind) == "string", "item checks answer decisions")
   if decision.kind ~= "ok" then
+    local templateKey = assert(
+      ESCAPE_ROPE_REFUSAL_TEMPLATES[decision.kind],
+      "the Escape Rope refusal carries its message: " .. decision.kind
+    )
+    local child = assert(self._child, "the Escape Rope refusal answers the live bag child")
+    assert(type(child.showMessageTemplate) == "function", "the bag child shows refusal messages")
+    child:showMessageTemplate(templateKey)
     return
   end
   self:_terminate({
@@ -819,7 +836,7 @@ end
 -- A field-use key item's Use (the Bicycle and the fishing rods): the item
 -- check decides on selection like the Escape Rope's, and an allowed use
 -- leaves for the field, which starts the item's script. Refusals stay
--- silent for the same reason the Rope's do.
+-- silent here; the registered shortcut answers them in the field.
 ---@param itemKey string
 function PartyMenuFlow:_routeKeyItem(itemKey)
   local decision = self._fieldMoves.check({ item = itemKey })

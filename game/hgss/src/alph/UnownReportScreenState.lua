@@ -224,13 +224,16 @@ function UnownReportScreenState.new(opts)
     self._disposed = true
     error(err, 0)
   end
+  -- The retail scene-69 switch happens in setup, before the first
+  -- page draws: hold field music from construction.
+  self:_suspendMusicPolicy()
   return self
 end
 
 -- Claims the field-music policy for the book lifetime: the retail
 -- scene-69 switch loads only the secondary SE bank, so the field
--- BGM stops under the book and resumes on close. Runs once, on the
--- first tick after construction.
+-- BGM stops under the book and resumes on close. Runs once, at
+-- construction.
 ---@param self UnownReportScreenState
 function UnownReportScreenState:_suspendMusicPolicy()
   if self._musicHeld or self._musicPolicy == nil then
@@ -495,9 +498,16 @@ function UnownReportScreenState:_stepPreparing()
     -- whole (see updateFixed); until then the lease still owns it.
     self._pendingAdopt = type(outcome.adopt) == "function" and outcome.adopt or nil
     -- The preparing tick consumed this tick's whole event batch, so
-    -- no press can land until the entry fade has run.
+    -- no press can land until the entry fade has run. Sprite clocks
+    -- start at this first show (retail selects the opening
+    -- sequences in DrawTitle): preparation ticks spent invisible
+    -- never offset the clips.
     self._phase = "enter"
     self._entryTicks = 0
+    self._bookSeqStart = self._tick
+    self._prevSeqStart = self._tick
+    self._nextSeqStart = self._tick
+    self._bookSeqShown, self._prevSeqShown, self._nextSeqShown = self:_seqs()
   end
 end
 

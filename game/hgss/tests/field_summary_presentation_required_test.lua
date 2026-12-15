@@ -16,6 +16,7 @@ local FieldStatePresentationFixture = require("tests.support.FieldStatePresentat
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
+local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 
 local T = {}
 
@@ -330,6 +331,9 @@ local function compositionRuntime(versionId, helper)
       runtime._voltorbFlipPreparation = nil
     end
   end
+  -- The Alph trio preparations follow the production late-bound
+  -- shape (see RecordingPreparationBinding.installAlph).
+  RecordingPreparationBinding.installAlph(runtime)
   -- The recording Mail seam mirrors the production runtime binding:
   -- one live prepare callback with an identity, removed only by its own
   -- identity so a stale unbind can never drop a replacement owner.

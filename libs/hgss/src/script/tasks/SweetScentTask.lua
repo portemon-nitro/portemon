@@ -42,7 +42,15 @@ end
 function SweetScentTask.create(args, ctx)
   local scent = host(ctx)
   local preludeId = scent:startPrelude(args.slot)
-  return { phase = preludeId and "wait_prelude" or "check_weather", timer = 0, preludeId = preludeId }
+  -- Honey and the Sweet Scent move share this state machine but
+  -- not its encounter gate: Honey consults the step-encounter
+  -- check before rolling, the move rolls and suppresses after.
+  return {
+    phase = preludeId and "wait_prelude" or "check_weather",
+    timer = 0,
+    preludeId = preludeId,
+    honey = args.honey == true,
+  }
 end
 
 local function finish(state, outcome)
@@ -112,7 +120,7 @@ function SweetScentTask.poll(state, ctx)
       return startFadeOut(state, scent)
     end
     if state.timer < 0 then
-      if scent:encounter() then
+      if scent:encounter(state.honey == true) then
         return finish(state, SweetScentTask.OUTCOME_BATTLE)
       end
       return startFadeOut(state, scent)

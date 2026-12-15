@@ -33,17 +33,21 @@ end
 -- The runtime-owned Sweet Scent script (a field task in the source, with no
 -- script of its own): the scent task, then a wild battle for a prepared
 -- encounter or the faded-weather / nothing-happened standard message.
+-- Honey runs the same steps behind its own script id: retail's Honey
+-- task pre-gates on the step-encounter check before the scent roll,
+-- so the scent task must know which source it serves.
 BuiltinScripts.SWEET_SCENT_SCRIPT = "runtime.sweet_scent"
+BuiltinScripts.HONEY_SWEET_SCENT_SCRIPT = "runtime.honey_sweet_scent"
 
 -- The standard scripts the source queues after the scent task: 2018 says
 -- nothing happened, 2019 says the scent faded.
 local NOTHING_HAPPENED_SCRIPT = "common.honey_sweet_scent_nothing_happened"
 local SCENT_FADED_SCRIPT = "common.honey_sweet_scent_faded"
 
-local function sweetScentSteps()
+local function sweetScentSteps(honey)
   local outcome = S.local_("outcome")
   return {
-    S.sweetScent({ result = outcome, slot = S.var("VAR_SPECIAL_x8000") }),
+    S.sweetScent({ result = outcome, slot = S.var("VAR_SPECIAL_x8000"), honey = honey == true }),
     S.if_({
       condition = S.eq(outcome, 2),
       yes = { S.battleLaunch({ kind = "wild" }) },
@@ -205,7 +209,13 @@ function BuiltinScripts.all()
       api = 1,
       id = BuiltinScripts.SWEET_SCENT_SCRIPT,
       locals = { outcome = "integer" },
-      steps = sweetScentSteps(),
+      steps = sweetScentSteps(false),
+    }),
+    [BuiltinScripts.HONEY_SWEET_SCENT_SCRIPT] = S.script({
+      api = 1,
+      id = BuiltinScripts.HONEY_SWEET_SCENT_SCRIPT,
+      locals = { outcome = "integer" },
+      steps = sweetScentSteps(true),
     }),
     [BuiltinScripts.BICYCLE_SCRIPT] = S.script({
       api = 1,

@@ -621,4 +621,39 @@ function T.animation_frame_transform_preserves_the_cell_origin()
   Assert.deepEqual(result.offset, { x = -1, y = 0 }, "translation must apply to the source cell origin")
 end
 
+-- A slot window keeps only pixels whose absolute palette slot
+-- lies inside it, even when every slot flattens to the same
+-- color: bank 0 value 1 (slot 1) and bank 2 value 10 (slot 42)
+-- fall outside {43, 5}; bank 2 value 11 (slot 43) survives.
+function T.cell_slot_window_keeps_only_pixels_inside_the_window()
+  local module = rasterizer()
+  local colors = {}
+  for i = 1, 48 do
+    colors[i] = { r = 7, g = 7, b = 7 }
+  end
+  local chars = charData({ solidTile4(1), solidTile4(10), solidTile4(11) })
+  local cellWith = {
+    objs = {
+      { x = 0, y = 0, tile = 0, palette = 0, width = 8, height = 8 },
+      { x = 8, y = 0, tile = 1, palette = 2, width = 8, height = 8 },
+      { x = 16, y = 0, tile = 2, palette = 2, width = 8, height = 8 },
+    },
+  }
+  local windowed = module.renderCell(chars, { colors = colors }, cellWith, nil, {
+    slotWindow = { offset = 43, count = 5 },
+  })
+  Assert.equal(windowed.width, 24)
+  local _, _, _, a0 = pixelAt(windowed.pixels, 24, 4, 4)
+  local _, _, _, a1 = pixelAt(windowed.pixels, 24, 12, 4)
+  local _, _, _, a2 = pixelAt(windowed.pixels, 24, 20, 4)
+  Assert.equal(a0, 0, "bank 0 slot 1 falls outside the window")
+  Assert.equal(a1, 0, "bank 2 slot 42 falls outside the window")
+  Assert.equal(a2, 255, "bank 2 slot 43 survives the window")
+  local plain = module.renderCell(chars, { colors = colors }, cellWith)
+  local _, _, _, p0 = pixelAt(plain.pixels, 24, 4, 4)
+  local _, _, _, p1 = pixelAt(plain.pixels, 24, 12, 4)
+  Assert.equal(p0, 255, "without a window every nonzero pixel renders")
+  Assert.equal(p1, 255, "without a window every nonzero pixel renders")
+end
+
 return { tests = T }

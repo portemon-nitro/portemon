@@ -488,6 +488,15 @@ function BagPresentationFixture.manifest()
             { kind = "text", value = "." },
           },
         },
+        escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
+        escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
+        escapeRopeNotHere = {
+          segments = {
+            { kind = "text", value = "words echoed... " },
+            { kind = "player" },
+            { kind = "text", value = "! But not now." },
+          },
+        },
         selectedItem = {
           segments = {
             { kind = "text", value = "The " },

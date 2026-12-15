@@ -433,7 +433,10 @@ function Renderer:_drawPrepared(graphics, record, x, y)
 end
 
 -- Draws one tile sprite affine-rotated about its cell anchor over
--- its borrowed pooled lease (nearest sampler from the image scope).
+-- its borrowed pooled lease. The lease draw is the palette-exact
+-- rule (an indexed lease samples through its palette, never
+-- raw-drawn), and the record's published origin places the frame
+-- relative to the anchor: rotation pivots on the anchor itself.
 ---@param self AlphPuzzleSurface.Renderer
 ---@param graphics love.graphics
 ---@param record table<string, unknown> tile visual record
@@ -442,32 +445,27 @@ end
 ---@param angleRad number
 function Renderer:_drawTile(graphics, record, anchorX, anchorY, angleRad)
   local lease = assert(self._leases[record.image], "the renderer borrowed every tile lease")
-  graphics.draw(
-    lease.image,
-    anchorX,
-    anchorY,
-    angleRad,
-    1,
-    1,
-    assert(record.width, "tile visuals carry their width") / 2,
-    assert(record.height, "tile visuals carry their height") / 2
-  )
+  local offsetX = assert(record.offsetX, "tile visuals carry their origin x")
+  local offsetY = assert(record.offsetY, "tile visuals carry their origin y")
+  lease:draw(graphics, anchorX + offsetX, anchorY + offsetY, angleRad, 1, 1, -offsetX, -offsetY)
 end
 
 ---@param self AlphPuzzleSurface.Renderer
 ---@param graphics love.graphics
 ---@param sequence integer cursor sequence
----@param x number cursor anchor x (frame center)
----@param y number cursor anchor y (frame center)
+---@param x number cursor anchor x (retail sprite position)
+---@param y number cursor anchor y (retail sprite position)
 ---@param elapsed integer ticks since the sequence was selected
 function Renderer:_drawCursor(graphics, sequence, x, y, elapsed)
   local clip = assert(self._clips[sequence], "cursor clips publish every sequence")
   local visual = MenuVisual.sample(clip, elapsed)
   local prepared = self._prepared[visual.image]
   assert(prepared ~= nil, "the renderer prepared every cursor frame")
+  -- The retail sprite position plus the frame's published origin,
+  -- never a width/height guess.
   PreparedMenuVisual.drawPrepared(graphics, prepared, {
-    x = x - visual.width / 2,
-    y = y - visual.height / 2,
+    x = x + assert(visual.offsetX, "cursor frames carry their origin x"),
+    y = y + assert(visual.offsetY, "cursor frames carry their origin y"),
   })
 end
 
@@ -588,15 +586,20 @@ function Renderer:drawPair(graphics, status, plan)
               local pulseRecord = assert(record.pulse, "tile visuals carry their clear-pulse mask")
               local pulseLease = assert(self._pulseLeases[pulseRecord.image], "clear-pulse masks lease per tile")
               local offset = AlphPuzzleSurface.ROTATION_OFFSETS[tile.rotation]
-              graphics.draw(
-                pulseLease.image,
-                tile.x * 32 + 48 + offset[1],
-                tile.z * 32 + 16 + offset[2],
+              -- The mask rides the tile's own transform through its
+              -- lease: palette-exact sampling and the published
+              -- origin exactly as the tile itself draws.
+              local offsetX = assert(record.offsetX, "tile visuals carry their origin x")
+              local offsetY = assert(record.offsetY, "tile visuals carry their origin y")
+              pulseLease:draw(
+                graphics,
+                tile.x * 32 + 48 + offset[1] + offsetX,
+                tile.z * 32 + 16 + offset[2] + offsetY,
                 tile.rotation * (math.pi / 2),
                 1,
                 1,
-                assert(record.width, "tile visuals carry their width") / 2,
-                assert(record.height, "tile visuals carry their height") / 2
+                -offsetX,
+                -offsetY
               )
             end
             graphics.setColor(1, 1, 1, 1)
@@ -610,7 +613,7 @@ function Renderer:drawPair(graphics, status, plan)
         -- wrapping on the global tick.
         local cursorSequence = assert(view.cursorSeq, "the view carries its cursor sequence")
         self:_drawLines(self._texts.quit, self._text4, self:_quitPalette(cursorSequence), 208, 168)
-        self:_drawCursor(graphics, cursorSequence, 232, 180, view.cursorElapsed or 0)
+        self:_drawCursor(graphics, cursorSequence, 208, 168, view.cursorElapsed or 0)
         local prompt = view.prompt
         if view.confirmVisible == true then
           -- The confirmation window draws in the player's selected

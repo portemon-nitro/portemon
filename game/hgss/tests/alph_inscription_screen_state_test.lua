@@ -1,7 +1,9 @@
 -- The inscription screen's waiting protocol: preparation advances
--- alone, a fresh confirm pressed while preparation is still pending
--- latches and dismisses on the first waiting tick (it is never
--- swallowed), and the opening tick's own edge can never dismiss.
+-- alone, and only a fresh confirm pressed while the clue shows
+-- dismisses it. Retail shows the message and checks for the press
+-- on separate task invocations (script_field_effects.c:796-811,
+-- :850-852), so a press during preparation or on the show tick is
+-- never honored; the opening tick's own edge can never dismiss.
 
 local Assert = require("tests.support.Assert")
 local ScreenState = require("game.hgss.src.alph.AlphInscriptionScreenState")
@@ -42,20 +44,27 @@ local function openScreen(pendingTicks)
   end
 end
 
-function T.tests.a_confirm_during_preparation_latches_to_the_first_waiting_tick()
+function T.tests.a_confirm_during_preparation_is_ignored_until_a_fresh_press()
   local screen, sounds = openScreen(2)
   screen:updateFixed({})
   Assert.isTrue(screen:status().preparing, "preparation is still pending")
-  -- A fresh press while the assets are still preparing.
+  -- A fresh press while the assets are still preparing is never
+  -- checked by retail: the show state and the wait state are
+  -- separate task invocations and newKeys clears between them.
   screen:updateFixed({ { type = "confirm" } })
-  Assert.isTrue(screen:status().preparing, "the latched press does not dismiss before the clue shows")
+  Assert.isTrue(screen:status().preparing, "the press during preparation dismisses nothing")
   Assert.equal(sounds(), 0, "no cue voices before the clue shows")
   screen:updateFixed({})
   Assert.isTrue(screen:status().showing, "the ready clue shows after preparation")
   Assert.equal(sounds(), 1, "showing the clue voices the select cue once")
   screen:updateFixed({})
-  Assert.equal(sounds(), 2, "the latched press dismisses and voices the cue again")
-  Assert.deepEqual(screen:takeResult(), { kind = "closed" }, "the latched press closes the inscription")
+  Assert.isTrue(screen:status().showing, "the preparation press was not latched")
+  Assert.equal(sounds(), 1, "no dismissal cue voices")
+  Assert.isNil(screen:takeResult(), "nothing published")
+  -- Only a fresh press while showing dismisses.
+  screen:updateFixed({ { type = "confirm" } })
+  Assert.equal(sounds(), 2, "the fresh press dismisses and voices the cue again")
+  Assert.deepEqual(screen:takeResult(), { kind = "closed" }, "the fresh press closes the inscription")
   screen:dispose()
 end
 

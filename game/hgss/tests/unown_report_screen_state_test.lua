@@ -38,7 +38,7 @@ end
 
 -- The retail book replaces the field BGM with a silent scene on
 -- open (Sound_SetSceneAndPlayBGM 69 loads only secondary SE): the
--- screen suspends the field-music policy on its first tick and
+-- screen suspends the field-music policy at construction and
 -- resumes it exactly once on disposal, including the failure path.
 function T.tests.the_book_suspends_field_music_once_and_resumes_on_disposal()
   local suspends, resumes = 0, 0
@@ -52,9 +52,9 @@ function T.tests.the_book_suspends_field_music_once_and_resumes_on_disposal()
   }
   local lease = Drive.readyLease()
   local screen = Drive.openScreen(allForms(), 8, lease, nil, { musicPolicy = policy })
-  Assert.equal(suspends, 0, "construction alone suspends nothing")
+  Assert.equal(suspends, 1, "construction suspends the field music for the scene switch")
   screen:updateFixed({})
-  Assert.equal(suspends, 1, "the first tick suspends the field music")
+  Assert.equal(suspends, 1, "the first tick does not suspend again")
   screen:updateFixed({})
   Assert.equal(suspends, 1, "later ticks suspend nothing more")
   screen:dispose()
@@ -65,7 +65,7 @@ function T.tests.the_book_suspends_field_music_once_and_resumes_on_disposal()
   local failedLease = Drive.failingLease("test preparation failure")
   local failed = Drive.openScreen(allForms(), 8, failedLease, nil, { musicPolicy = policy })
   failed:updateFixed({})
-  Assert.equal(suspends, 2, "the failed book also suspended on its first tick")
+  Assert.equal(suspends, 2, "the failed book also suspended at construction")
   Assert.equal(resumes, 2, "the failure path resumes the field music once")
   failed:dispose()
   Assert.equal(resumes, 2, "disposing the failed book resumes nothing more")
@@ -96,6 +96,40 @@ function T.tests.preparation_and_the_six_tick_entry_fade_gate_every_input()
   Assert.isTrue(ticks >= 5 and ticks <= 8, "the entry fade is the source six ticks, took " .. ticks)
   Assert.equal(Drive.pageOfScreen(screen), 0, "the book opens on the cover")
   Assert.equal(Drive.cueCount(sounds, Drive.SELECT_CUE), 0, "gated presses voice nothing")
+  screen:dispose()
+end
+
+-- Retail selects each sprite's opening sequence at first draw
+-- (Sprite_SetAnimCtrlSeq in DrawTitle), restarting its clock:
+-- preparation time spent invisible must not offset the clips.
+function T.tests.sprite_clocks_start_when_the_book_first_shows()
+  local calls = 0
+  local lease = {
+    prepare = function()
+      calls = calls + 1
+      if calls <= 4 then
+        return { kind = "pending" }
+      end
+      return { kind = "ready", assets = { renderer = {} } }
+    end,
+    release = function() end,
+  }
+  local screen = Drive.openScreen(allForms(), 8, lease)
+  for _ = 1, 4 do
+    screen:updateFixed({})
+    Assert.isTrue(screen:status().preparing, "the book is still preparing")
+  end
+  screen:updateFixed({})
+  local view = Drive.viewOf(screen:status())
+  Assert.equal(view.bookElapsed, 0, "the book clip clock starts at the show")
+  Assert.equal(view.prevElapsed, 0, "the previous-arrow clock starts at the show")
+  Assert.equal(view.nextElapsed, 0, "the next-arrow clock starts at the show")
+  screen:updateFixed({})
+  Assert.equal(
+    Drive.viewOf(screen:status()).bookElapsed,
+    1,
+    "the book clip clock advances from the show, not from preparation"
+  )
   screen:dispose()
 end
 

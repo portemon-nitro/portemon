@@ -185,6 +185,10 @@ local function clipRecord(result, family, stem)
     family .. " projection loop origin is outside the sequence"
   )
   local reverse = result.playMode == "reverse" or result.playMode == "reverse_loop"
+  -- A reversed loop's origin cannot reuse the forward loop index
+  -- in reversed frame order; refuse it at compile time instead
+  -- of publishing a silently wrong loop point.
+  assert(result.playMode ~= "reverse_loop", family .. " projection carries an unsupported reverse-loop play mode")
   local directory = AlphPuzzleCache.assetDir()
   local frames, totalTicks = {}, 0
   local first, last, step = 1, #result.frames, 1
@@ -254,6 +258,9 @@ function AlphPuzzleUiAssets.assemble(results)
       local family = tileFamily(puzzleId, sequenceId)
       local result = requireResult(results, family)
       assert(type(result.frames) == "table" and #result.frames > 0, family .. " projection frames are missing")
+      -- Tiles publish their first frame only; a multi-frame tile
+      -- sequence must fail here rather than freeze silently.
+      assert(#result.frames == 1, family .. " tile sequence must carry exactly one frame")
       local frame = result.frames[1]
       assert(type(frame) == "table", family .. " projection frame is malformed")
       local expectedPath = directory .. "/tile-" .. puzzleId .. "-" .. sequenceId .. "-" .. frame.frameId .. ".g4im"

@@ -176,7 +176,13 @@ function AlphInscriptionHost:close(handle)
   assert(handle == active.handle, "inscription handle is stale or foreign")
   local screen = active.screen
   self._active = nil
-  self._last = { handle = active.handle, result = active.result }
+  -- Retain the publication before disposal discards an untaken
+  -- result, so the one post-close read always sees it.
+  local result = active.result
+  if result == nil then
+    result = screen:takeResult()
+  end
+  self._last = { handle = active.handle, result = result }
   local ok, failure = pcall(screen.dispose, screen)
   if not ok then
     return tostring(failure)
@@ -243,26 +249,36 @@ function AlphInscriptionHost:cancelPointerCapture()
 end
 
 -- Releases the owned child once for the given reason. Idempotent: a
--- cancelled or already-closed host stays released.
+-- cancelled or already-closed host stays released. The child's
+-- cleanup failure returns to the caller instead of being dropped;
+-- the child is detached and released either way.
 ---@param reason string
+---@return string? first child cleanup failure
 function AlphInscriptionHost:cancel(reason)
   assert(type(reason) == "string" and reason ~= "", "inscription cancellation requires a reason")
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    return self:close(active.handle)
   end
+  return nil
 end
 
 -- Idempotent teardown: releases the child and refuses further opens.
+-- Returns the child's first cleanup failure, if any.
+---@return string? first child cleanup failure
 function AlphInscriptionHost:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    local failure = self:close(active.handle)
+    self._last = nil
+    return failure
   end
+  self._last = nil
+  return nil
 end
 
 return AlphInscriptionHost

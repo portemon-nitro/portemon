@@ -81,6 +81,7 @@ end
 ---@field battlePolicy BattleSelectionPolicy? the native selection policy, required for battle
 ---@field saleSession table<string, unknown>? required for sell context
 ---@field partyEmpty boolean? true when no party member exists to target (field contexts hide Use/Give)
+---@field playerName string? borrowed profile name resolving refusal templates that carry it
 ---@field mailComposition boolean? stationery composition capability, admitted only in pick_held (default false)
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field overrides table<string, unknown>? per-case function overrides for this application
@@ -285,6 +286,7 @@ function BagScreenState.new(opts)
   local built, buildErr = pcall(function()
     session = ApplicationPresentation.new(BagInterface.defaults(manifest), opts.overrides)
     controller = BagController.new({
+      playerName = opts.playerName,
       model = { refresh = refreshModel },
       cursor = cursor,
       context = context,
@@ -474,6 +476,16 @@ function BagScreenState:takeResult()
   end
   assert(result.kind == "closed", "the bag application only returns close")
   return { kind = "close" }
+end
+
+-- Shows one external item-use refusal template in the open bag and
+-- waits for acknowledgement there (retail BAG_STATE_WAIT_ITEM_MESSAGE).
+-- The owning flow publishes refusals its item rule decided; the bag
+-- screen only presents.
+---@param templateKey string semantic refusal template in the bag text record
+function BagScreenState:showMessageTemplate(templateKey)
+  assert(not self._disposed, "a disposed bag screen shows no refusal message")
+  self._controller:showMessageTemplate(templateKey)
 end
 
 -- Cancels a held press through both owners: the session drops its capture

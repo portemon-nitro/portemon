@@ -64,7 +64,8 @@ local pressInsidePane
 ---@field _focusNode string the private semantic browse focus node
 ---@field _lastSlot integer the most recent grid-cell focus, for tab/cancel return
 ---@field _overlay boolean
----@field _state "browsing"|"item_select"|"action_menu"|"toss_quantity"|"toss_confirm"|"toss_ack"|"move_select"|"sale_quantity"|"sale_offer"|"sale_result"|"sale_refusal"|"sale_ack"
+---@field _state "browsing"|"item_select"|"action_menu"|"toss_quantity"|"toss_confirm"|"toss_ack"|"move_select"|"sale_quantity"|"sale_offer"|"sale_result"|"sale_refusal"|"sale_ack"|"refusal"
+---@field _playerName string? borrowed profile name for refusal templates that carry it
 ---@field _context "inventory"|"field"|"pick_held"|"sell" the selection context for intent emission
 ---@field _saleSession table<string, unknown>?
 ---@field _salePrompt { x: integer, y: integer, shape: string, initialSelection: string }?
@@ -127,6 +128,7 @@ BagController.__index = BagController
 ---@field salePrompt { x: integer, y: integer, shape: string, initialSelection: string }? required for sell context
 ---@field isPickable (fun(itemKey: string): boolean)? the held-item eligibility probe, required for pick_held
 ---@field battlePolicy BattleSelectionPolicy? the native selection policy, required for battle
+---@field playerName string? borrowed profile name for refusal templates that carry it
 
 ---@param value unknown
 ---@param what string
@@ -179,6 +181,23 @@ local function defaultTemplates()
         { kind = "text", value = " " },
         { kind = "item" },
         { kind = "text", value = "." },
+      },
+    },
+    escapeRopeHaveFollower = {
+      segments = {
+        { kind = "text", value = "Can't be used when you have someone with you!" },
+      },
+    },
+    escapeRopeNotNow = {
+      segments = {
+        { kind = "text", value = "You can't be doing that now!" },
+      },
+    },
+    escapeRopeNotHere = {
+      segments = {
+        { kind = "text", value = "Oak's words echoed... " },
+        { kind = "player" },
+        { kind = "text", value = "! There's a time and place for everything! But not now." },
       },
     },
   }
@@ -365,9 +384,21 @@ function BagController.new(opts)
     templates = defaultTemplates()
   end
   assert(type(templates) == "table", "the bag controller needs its lower-message templates")
-  for _, key in ipairs({ "selectedItem", "movePrompt", "tossConfirm", "tossResult" }) do
+  for _, key in ipairs({
+    "selectedItem",
+    "movePrompt",
+    "tossConfirm",
+    "tossResult",
+    "escapeRopeHaveFollower",
+    "escapeRopeNotNow",
+    "escapeRopeNotHere",
+  }) do
     assert(type(templates[key]) == "table", "the bag controller needs its " .. key .. " template")
   end
+  assert(
+    opts.playerName == nil or (type(opts.playerName) == "string" and opts.playerName ~= ""),
+    "the bag controller's player name is a borrowed nonempty string when carried"
+  )
   if context == "sell" then
     assert(type(templates.sale) == "table", "the selling bag needs its sale message templates")
     for _, key in ipairs({ "notSellable", "quantity", "offer", "result" }) do
@@ -410,6 +441,7 @@ function BagController.new(opts)
     _lastSlot = 0,
     _overlay = false,
     _state = "browsing",
+    _playerName = opts.playerName,
     _actions = {},
     _actionNode = 4,
     _actionItemKey = nil,
@@ -797,11 +829,15 @@ end
 ---@param template table<string, unknown>
 ---@param itemName string
 ---@param quantity integer?
+---@param playerName string?
 ---@return string
-function BagController:_formatMessage(template, itemName, quantity)
+function BagController:_formatMessage(template, itemName, quantity, playerName)
   local bindings = { item = itemName }
   if quantity ~= nil then
     bindings.quantity = quantity
+  end
+  if playerName ~= nil then
+    bindings.player = playerName
   end
   if self._saleQuote ~= nil then
     bindings.total = assert(self._saleQuote.total, "a sale quote carries its total")
@@ -1499,6 +1535,34 @@ function BagController:_stepSaleRefusal(uiInput)
   self._state = "sale_ack"
 end
 
+-- Shows one external item-use refusal template in the open bag:
+-- retail prints the error in the bag window and waits in
+-- BAG_STATE_WAIT_ITEM_MESSAGE until a fresh press clears it back
+-- to browsing (bag_app.c). The owning flow publishes the refusal
+-- after its item rule refuses; the bag itself spends nothing.
+---@param templateKey string semantic refusal template in the text record
+function BagController:showMessageTemplate(templateKey)
+  assert(not self._closed, "a closed bag shows no refusal message")
+  local template = assert(self._templates[templateKey], "the bag needs its " .. tostring(templateKey) .. " template")
+  self:_startMessage(self:_formatMessage(template, "", nil, self._playerName), false)
+  self._state = "refusal"
+  self:cancelPointerCapture()
+end
+
+function BagController:_stepRefusal(uiInput)
+  if self:_consumeDismiss(uiInput) then
+    return
+  end
+  if not self:_messageComplete() then
+    self:_stepMessage(messageAccelerate(uiInput))
+    return
+  end
+  local acknowledge = self:_scanAcknowledgement(uiInput)
+  if acknowledge then
+    self:_toBrowsing()
+  end
+end
+
 function BagController:_stepSaleAck(uiInput)
   local acknowledge, dismiss = self:_scanAcknowledgement(uiInput)
   if dismiss then
@@ -1668,7 +1732,9 @@ end
 -- the observed quantity. Returns false when the caller must stop.
 ---@return boolean
 function BagController:_syncNested()
-  if self._state == "browsing" then
+  -- Browsing and an external refusal message carry no nested
+  -- selection to reconcile; both pass straight through.
+  if self._state == "browsing" or self._state == "refusal" then
     return true
   end
   if self._state == "action_menu" then
@@ -2341,6 +2407,7 @@ local SUBFLOW_STEPS = {
   sale_result = BagController._stepSaleResult,
   sale_refusal = BagController._stepSaleRefusal,
   sale_ack = BagController._stepSaleAck,
+  refusal = BagController._stepRefusal,
   toss_confirm = BagController._stepTossConfirm,
   toss_ack = BagController._stepTossAck,
 }

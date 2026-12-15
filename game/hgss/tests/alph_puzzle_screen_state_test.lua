@@ -110,7 +110,7 @@ end
 
 -- The retail puzzle replaces the field BGM with its silent scene on
 -- open (scene 74 loads only secondary SE): the screen suspends the
--- field-music policy on its first tick and resumes it exactly once
+-- field-music policy at construction and resumes it exactly once
 -- on disposal.
 function T.tests.the_puzzle_suspends_field_music_once_and_resumes_on_disposal()
   local suspends, resumes = 0, 0
@@ -124,9 +124,9 @@ function T.tests.the_puzzle_suspends_field_music_once_and_resumes_on_disposal()
   }
   local lease = Drive.readyLease()
   local screen = Drive.openScreen(0, lease, { musicPolicy = policy })
-  Assert.equal(suspends, 0, "construction alone suspends nothing")
+  Assert.equal(suspends, 1, "construction suspends the field music for the scene switch")
   screen:updateFixed({})
-  Assert.equal(suspends, 1, "the first tick suspends the field music")
+  Assert.equal(suspends, 1, "the first tick does not suspend again")
   screen:updateFixed({})
   Assert.equal(suspends, 1, "later ticks suspend nothing more")
   screen:dispose()
@@ -301,7 +301,7 @@ function T.tests.dropping_on_the_own_cell_is_legal_and_changes_nothing()
   screen:dispose()
 end
 
-function T.tests.cancellation_snaps_without_a_drop_and_foreign_pointers_are_ignored()
+function T.tests.cancellation_releases_the_held_tile_like_a_lift()
   local screen, sounds = openPuzzle(0)
   Drive.enterBoard(screen)
   local x, y = Drive.tileCenter(0, 1)
@@ -314,16 +314,35 @@ function T.tests.cancellation_snaps_without_a_drop_and_foreign_pointers_are_igno
   Drive.pointerMove(screen, "touch:foreign", 300, 300)
   Drive.pointerUp(screen, "touch:foreign", 300, 300)
   Assert.equal(Drive.selectedOf(screen), 6, "a foreign pointer cannot steal the held tile")
-  local cueBefore = #sounds
+  local selectBefore = Drive.cueCount(sounds, SELECT_CUE)
+  -- Retail has no touch-cancel event: losing the held touch IS the
+  -- release (alph_puzzle.c holding: !System_GetTouchHeld() drops),
+  -- so a cancelled capture drops on the last held hover with its cue.
   screen:cancelPointerCapture()
   Drive.pointerUp(screen, Pointer, toX, toY)
   Drive.waitIdle(screen)
   Assert.deepEqual(
     Drive.tileOf(screen, 6),
-    { id = 6, x = 0, z = 1, rotation = 1, immovable = false },
-    "cancellation returns the tile without a drop"
+    { id = 6, x = 2, z = 1, rotation = 1, immovable = false },
+    "cancellation drops the tile on the last held cell"
   )
-  Assert.equal(#sounds, cueBefore, "cancellation voices no drop or rejection cue")
+  Assert.equal(Drive.cueCount(sounds, SELECT_CUE), selectBefore + 1, "the cancelled drop voices the slate cue")
+  Assert.equal(Drive.cueCount(sounds, REJECT_CUE), 0, "the cancelled legal drop voices no rejection")
+  screen:dispose()
+end
+
+-- The same release semantics on the pickup branch: a cancel during
+-- the hold threshold rotates in place, exactly like a quick lift.
+function T.tests.cancellation_during_pickup_rotates_like_a_quick_release()
+  local screen = openPuzzle(0)
+  Drive.enterBoard(screen)
+  local x, y = Drive.tileCenter(0, 1)
+  Drive.pointerDown(screen, Pointer, x, y)
+  Drive.stepScreen(screen, 1)
+  screen:updateFixed({ { type = "pointer_cancel", pointerId = Pointer } })
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.tileOf(screen, 6).rotation, 2, "the cancelled pickup turns the tile")
+  Assert.equal(Drive.tileOf(screen, 6).x, 0, "the cancelled pickup never travels")
   screen:dispose()
 end
 
@@ -712,6 +731,70 @@ function T.tests.prompt_rows_answer_on_their_lower_halves_after_a_confirmation_b
   yesScreen:dispose()
 end
 
+-- Retail starts the confirmation blink counter only on calls
+-- after the answering frame (yes_no_prompt.c): the answer latched
+-- on tick T commits on tick T+9, not T+8.
+function T.tests.the_prompt_answer_commits_nine_ticks_after_the_answer_edge()
+  local screen = openPuzzle(0)
+  Drive.enterBoard(screen)
+  reachPrompt(screen)
+  screen:updateFixed({ { type = "confirm" } })
+  Assert.equal(Drive.phaseOf(screen), "prompt", "the answer latches behind the blink")
+  for tick = 1, 8 do
+    screen:updateFixed({})
+    Assert.equal(Drive.phaseOf(screen), "prompt", "the blink still runs " .. tick .. " ticks after the answer")
+  end
+  screen:updateFixed({})
+  Assert.equal(Drive.phaseOf(screen), "idle", "the answered No commits on the ninth tick")
+  screen:dispose()
+end
+
+-- Once the prompt answer latches, its input mode is frozen:
+-- retail never re-enters the prompt's input internal during the
+-- blink, so a later edge of the other kind cannot flip the
+-- modality the result publishes.
+function T.tests.the_latched_prompt_answer_freezes_the_input_mode()
+  local screen = openPuzzle(0)
+  Drive.enterBoard(screen)
+  reachPrompt(screen)
+  -- Answer Yes by touch, then press confirm during the blink.
+  Drive.pointerDown(screen, Pointer, 224, 104)
+  screen:updateFixed({ { type = "confirm" } })
+  local result = nil
+  for _ = 1, 120 do
+    screen:updateFixed({})
+    result = screen:takeResult()
+    if result ~= nil then
+      break
+    end
+  end
+  Assert.isTrue(result ~= nil and result.solved == false, "the touch-answered Yes quits unsolved")
+  Assert.equal(result.inputMode, "touch", "the answering touch modality survives the blink")
+  screen:dispose()
+end
+
+-- A move and a release arriving in one scheduler batch still drop
+-- on the final held move: retail samples the held touch every
+-- frame, so the move precedes the release frame.
+function T.tests.a_same_batch_move_and_release_drops_on_the_final_held_move()
+  local screen, sounds = openPuzzle(0)
+  Drive.enterBoard(screen)
+  local x, y = Drive.tileCenter(0, 1)
+  Drive.pointerDown(screen, Pointer, x, y)
+  Drive.stepScreen(screen, 3)
+  Assert.equal(Drive.selectedOf(screen), 6, "the held press carries tile 6")
+  local toX, toY = Drive.tileCenter(2, 1)
+  screen:updateFixed({ Drive.touch("move", Pointer, toX, toY), Drive.touch("up", Pointer, toX, toY) })
+  Drive.waitIdle(screen)
+  Assert.deepEqual(
+    Drive.tileOf(screen, 6),
+    { id = 6, x = 2, z = 1, rotation = 1, immovable = false },
+    "the same-batch release drops on the final held cell"
+  )
+  Assert.equal(Drive.cueCount(sounds, REJECT_CUE), 0, "the legal drop voices no rejection")
+  screen:dispose()
+end
+
 function T.tests.confirming_quit_publishes_one_unsolved_result_after_the_fade()
   local screen, sounds, releases = openPuzzle(2)
   Drive.enterBoard(screen)
@@ -896,7 +979,9 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
       image = "tile.png",
       width = 32,
       height = 32,
-      pulse = { image = "pulse.png", width = 32, height = 32 },
+      offsetX = -16,
+      offsetY = -16,
+      pulse = { image = "pulse.png", width = 32, height = 32, offsetX = 0, offsetY = 0 },
     }
   end
   local function color(r, g, b)
@@ -926,14 +1011,27 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   local fakeFont = { fontDef = { palette = fontPalette } }
   local function recordingRenderer()
     local records = { draws = {}, cursors = {}, linePalettes = {} }
+    -- Lease doubles mirror the pool lease surface: the
+    -- palette-exact draw the renderer borrows for tiles and masks.
+    local function fakeLease(image)
+      return {
+        image = image,
+        width = 32,
+        height = 32,
+        draw = function(_, _, x, y, rot)
+          records.draws[#records.draws + 1] = { image = image, x = x, y = y, rot = rot }
+        end,
+      }
+    end
+    local leases = { ["tile.png"] = fakeLease("tileimg"), ["pulse.png"] = fakeLease("pulseimg") }
     local renderer = AlphPuzzleSurface.newRenderer({
       manifest = manifest,
       prepared = {},
       texts = { hints = { [0] = { { tokens = {}, x = 0, y = 0 } } }, quit = { { tokens = {}, x = 0, y = 4 } } },
       clips = {},
       patches = { [1] = {}, [2] = {}, [3] = {} },
-      leases = { ["tile.png"] = { image = "tileimg" }, ["pulse.png"] = { image = "pulseimg" } },
-      pulseLeases = { ["tile.png"] = { image = "tileimg" }, ["pulse.png"] = { image = "pulseimg" } },
+      leases = leases,
+      pulseLeases = leases,
       text1 = fakeFont,
       text4 = fakeFont,
       window = {},
@@ -1001,9 +1099,9 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   renderer:drawPair(graphics, drawableStatus(screen), plan)
   Assert.equal(originCursorAt(records, 48, 48), 1, "pickup: the origin cursor draws immediately at the cell center")
   Assert.equal(
-    countDrawsAt(records, 45, 46),
+    countDrawsAt(records, 29, 30),
     1,
-    "pickup: the lifted tile draws at anchor + (-1,0) rotation offset - (2,2)"
+    "pickup: the lifted tile draws at anchor + (-1,0) rotation offset - (2,2) + origin (-16,-16)"
   )
   Assert.isTrue(
     records.linePalettes[1].foreground.r == 211 and records.linePalettes[1].foreground.g == 212,
@@ -1019,15 +1117,19 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   renderer:drawPair(graphics, drawableStatus(screen), plan)
   Assert.equal(Drive.phaseOf(screen), "holding")
   Assert.equal(originCursorAt(records, 48, 48), 1, "holding entry: the cursor still draws at the lift anchor")
-  Assert.equal(countDrawsAt(records, 45, 46), 1, "holding entry: the tile still draws at the lift position")
-  Assert.equal(countDrawsAt(records, 61, 62), 0, "holding entry: no sprite jumps to the hover bookkeeping position")
+  Assert.equal(countDrawsAt(records, 29, 30), 1, "holding entry: the tile still draws at the lift position")
+  Assert.equal(countDrawsAt(records, 45, 46), 0, "holding entry: no sprite jumps to the hover bookkeeping position")
   local toX, toY = Drive.tileCenter(2, 1)
   Drive.pointerMove(screen, Pointer, toX, toY)
   Drive.stepScreen(screen, 1)
   renderer, graphics, plan, records = recordingRenderer()
   renderer:drawPair(graphics, drawableStatus(screen), plan)
   Assert.equal(originCursorAt(records, toX, toY), 1, "the first held sample moves the cursor to the clamped pointer")
-  Assert.equal(countDrawsAt(records, toX - 3, toY - 2), 1, "the held tile rides the cursor with rotation offset and -2")
+  Assert.equal(
+    countDrawsAt(records, toX - 19, toY - 18),
+    1,
+    "the held tile rides the cursor with rotation offset, -2, and origin"
+  )
   Drive.pointerUp(screen, Pointer, toX, toY)
   Drive.waitIdle(screen)
   screen:dispose()
@@ -1042,7 +1144,7 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   Assert.equal(Drive.phaseOf(rotating), "rotate")
   Assert.equal(originCursorAt(records, 48, 48), 1, "rotation: the origin cursor stays visible")
   Assert.equal(
-    countDrawsAt(records, 45, 46),
+    countDrawsAt(records, 29, 30),
     1,
     "rotation: the tile keeps its lift position with the old rotation offset"
   )
@@ -1050,7 +1152,7 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   renderer, graphics, plan, records = recordingRenderer()
   renderer:drawPair(graphics, drawableStatus(rotating), plan)
   Assert.equal(originCursorAt(records, 48, 48), 0, "deselection hides the origin cursor")
-  Assert.equal(countDrawsAt(records, 47, 47), 1, "after the turn the tile rests at center + the new rotation offset")
+  Assert.equal(countDrawsAt(records, 31, 31), 1, "after the turn the tile rests at center + the new rotation offset + origin")
   Assert.isTrue(records.linePalettes[2].foreground.r == 241, "the idle Quit palette is BG bank-3 sequence 0")
   rotating:dispose()
 end
@@ -1078,7 +1180,7 @@ function T.tests.the_confirmation_draws_with_the_fontpal1_triple_for_glyphs_and_
   local windowFills = {}
   local tiles = {}
   for tileId = 1, 16 do
-    tiles[tileId] = { image = "tile.png", width = 32, height = 32 }
+    tiles[tileId] = { image = "tile.png", width = 32, height = 32, offsetX = -16, offsetY = -16 }
   end
   local renderer = AlphPuzzleSurface.newRenderer({
     manifest = {
@@ -1106,7 +1208,7 @@ function T.tests.the_confirmation_draws_with_the_fontpal1_triple_for_glyphs_and_
     },
     clips = {},
     patches = {},
-    leases = { ["tile.png"] = { image = "tileimg" } },
+    leases = { ["tile.png"] = { image = "tileimg", draw = function() end } },
     pulseLeases = {},
     text1 = text1,
     text4 = text1,

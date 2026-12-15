@@ -288,13 +288,16 @@ function AlphPuzzleScreenState.new(opts)
     self._disposed = true
     error(err, 0)
   end
+  -- The retail scene-74 switch happens at application init, before
+  -- the first presented frame: hold field music from construction.
+  self:_suspendMusicPolicy()
   return self
 end
 
 -- Claims the field-music policy for the puzzle lifetime: the retail
 -- scene-74 switch loads only the secondary SE bank, so the field
--- BGM stops under the puzzle and resumes on close. Runs once, on
--- the first tick after construction.
+-- BGM stops under the puzzle and resumes on close. Runs once, at
+-- construction.
 ---@param self AlphPuzzleScreenState
 function AlphPuzzleScreenState:_suspendMusicPolicy()
   if self._musicHeld or self._musicPolicy == nil then
@@ -806,6 +809,34 @@ function AlphPuzzleScreenState:_dropHeld()
   end
 end
 
+-- Releases the captured tile exactly as an admitted pointer-up
+-- does: a pickup turns into the rotation, a holding tile drops
+-- on its last held hover (resolved from a sample that arrived in
+-- this same batch, never the release coordinates). Retail has no
+-- touch-cancel event -- losing the held touch IS the release
+-- (alph_puzzle.c pickup/holding poll System_GetTouchHeld) -- so
+-- OS-level cancellation rides this same transition.
+---@param self AlphPuzzleScreenState
+function AlphPuzzleScreenState:_releaseCaptured()
+  if self._phase == "pickup" then
+    self._phase = "rotate"
+    self._rotateStep = 0
+    self._rotateSteps = 0
+    local record = nil
+    for _, tile in ipairs(self._board:snapshot()) do
+      if tile.id == self._selectedId then
+        record = tile
+      end
+    end
+    self._rotateAngleRad = assert(record, "a lifting tile stands on the board").rotation * (math.pi / 2)
+  elseif self._phase == "holding" then
+    if self._sample ~= nil then
+      self:_computeHover()
+    end
+    self:_dropHeld()
+  end
+end
+
 ---@param self AlphPuzzleScreenState
 ---@param event table<string, unknown> mapped touch/navigate edge
 function AlphPuzzleScreenState:_dispatchPointer(event)
@@ -820,12 +851,17 @@ function AlphPuzzleScreenState:_dispatchPointer(event)
     -- nothing. Activation and drag-begin commands already executed
     -- inside the interaction dispatch.
     local outcome = self._interaction:pointer({ type = "down", pointerId = pointerId, x = event.x, y = event.y })
-    if outcome ~= nil then
+    -- Once a prompt answer latches, retail never re-reads input
+    -- during the blink: the answering modality stays frozen.
+    if outcome ~= nil and self._promptPending == nil then
       self._inputMode = "touch"
     end
   elseif pointerType == "move" then
     if self._capturePointer == pointerId and type(event.x) == "number" then
       local outcome = self._interaction:pointer({ type = "move", pointerId = pointerId, x = event.x, y = event.y })
+      -- An interaction-level rejection (the capture itself was
+      -- refused, not an OS touch loss) snaps the tile back; only
+      -- OS cancellation and admitted releases commit the gesture.
       if outcome == nil or outcome.type == "cancel" then
         self:_clearSelection()
         self._phase = "idle"
@@ -849,25 +885,11 @@ function AlphPuzzleScreenState:_dispatchPointer(event)
       end
       return
     end
-    if self._phase == "pickup" then
-      self._phase = "rotate"
-      self._rotateStep = 0
-      self._rotateSteps = 0
-      local record = nil
-      for _, tile in ipairs(self._board:snapshot()) do
-        if tile.id == self._selectedId then
-          record = tile
-        end
-      end
-      self._rotateAngleRad = assert(record, "a lifting tile stands on the board").rotation * (math.pi / 2)
-    elseif self._phase == "holding" then
-      self:_dropHeld()
-    end
+    self:_releaseCaptured()
   else
     self._interaction:pointer({ type = "cancel", pointerId = pointerId })
     if self._capturePointer == pointerId and (self._phase == "pickup" or self._phase == "holding") then
-      self:_clearSelection()
-      self._phase = "idle"
+      self:_releaseCaptured()
     end
   end
 end
@@ -887,11 +909,17 @@ function AlphPuzzleScreenState:_dispatchPromptKey(event)
   elseif event.type == "confirm" then
     -- Answers ride the same admitted commands touch executes, and
     -- the prompt's keyboard use publishes buttons modality exactly
-    -- like the retail prompt propagates its own input state.
-    self._inputMode = "buttons"
+    -- like the retail prompt propagates its own input state. Once
+    -- an answer latches, later edges change nothing: the answering
+    -- modality stays frozen through the blink.
+    if self._promptPending == nil then
+      self._inputMode = "buttons"
+    end
     self._interaction:executeCommand({ kind = self._promptCursor == 0 and "yes" or "no" }, "buttons")
   elseif event.type == "cancel" then
-    self._inputMode = "buttons"
+    if self._promptPending == nil then
+      self._inputMode = "buttons"
+    end
     self._interaction:executeCommand({ kind = "no" }, "buttons")
   end
 end
@@ -899,9 +927,12 @@ end
 -- One fixed tick of phase timers. Runs only for the phase that
 -- stood at tick start, so a phase entered by this tick's events
 -- (rotation, clear, quit animation, entry) first advances on the
--- next tick, exactly as the retail state returns chain.
+-- next tick, exactly as the retail state returns chain. The
+-- prompt blink likewise starts counting only on ticks after the
+-- answering edge latched the answer.
 ---@param phaseAtStart string
-function AlphPuzzleScreenState:_stepTimers(phaseAtStart)
+---@param promptPendingAtStart boolean
+function AlphPuzzleScreenState:_stepTimers(phaseAtStart, promptPendingAtStart)
   if phaseAtStart == "enter" and self._phase == "enter" then
     self._entryTicks = self._entryTicks + 1
     if self._entryTicks >= ENTRY_FADE_TICKS then
@@ -980,7 +1011,12 @@ function AlphPuzzleScreenState:_stepTimers(phaseAtStart)
     else
       self:_stepConfirmPrinter()
     end
-  elseif phaseAtStart == "prompt" and self._phase == "prompt" and self._promptPending ~= nil then
+  elseif
+    phaseAtStart == "prompt"
+    and self._phase == "prompt"
+    and promptPendingAtStart
+    and self._promptPending ~= nil
+  then
     local timer = self._promptConfirmTimer
     if timer >= 8 then
       self:_commitPromptAnswer()
@@ -1061,6 +1097,7 @@ function AlphPuzzleScreenState:updateFixed(events, heldButtons)
     self:_stepPreparing()
   elseif self._phase ~= "failed" and self._phase ~= "done" then
     local phaseAtStart = self._phase
+    local promptPendingAtStart = self._promptPending ~= nil
     self._confirmPressedThisTick = false
     self._confirmHeldThisTick = heldButtons ~= nil
       and (heldButtons.actionDown == true or heldButtons.cancelDown == true)
@@ -1071,8 +1108,7 @@ function AlphPuzzleScreenState:updateFixed(events, heldButtons)
       elseif event.type == "pointer_cancel" then
         self._interaction:pointerCancel(event.pointerId)
         if self._capturePointer == event.pointerId and (self._phase == "pickup" or self._phase == "holding") then
-          self:_clearSelection()
-          self._phase = "idle"
+          self:_releaseCaptured()
         end
       elseif self._phase == "confirmPrint" then
         -- While the confirmation prints, a confirm/cancel edge
@@ -1085,7 +1121,7 @@ function AlphPuzzleScreenState:updateFixed(events, heldButtons)
         self:_dispatchPromptKey(event)
       end
     end
-    self:_stepTimers(phaseAtStart)
+    self:_stepTimers(phaseAtStart, promptPendingAtStart)
     self:_advanceCursorClock()
   end
   local ok, failure = pcall(function()
@@ -1117,9 +1153,10 @@ function AlphPuzzleScreenState:takeResult()
   return result
 end
 
--- Drops every pointer capture so a stale release can never answer
--- after focus or layout changes: a lifted tile snaps back to its
--- unchanged origin with no rotation or drop.
+-- Drops every pointer capture on focus or layout change. The
+-- capture loss releases the held tile exactly like a lift (retail
+-- polls held-touch loss as the release), so no stale release can
+-- answer afterwards and no gesture is silently swallowed.
 function AlphPuzzleScreenState:cancelPointerCapture()
   if self._disposed then
     return
@@ -1127,8 +1164,7 @@ function AlphPuzzleScreenState:cancelPointerCapture()
   self._session:cancelPointers()
   self._interaction:invalidate()
   if self._phase == "pickup" or self._phase == "holding" then
-    self:_clearSelection()
-    self._phase = "idle"
+    self:_releaseCaptured()
   end
 end
 

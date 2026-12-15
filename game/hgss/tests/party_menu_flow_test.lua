@@ -188,6 +188,15 @@ local function bagManifest()
             { kind = "text", value = "." },
           },
         },
+        escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
+        escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
+        escapeRopeNotHere = {
+          segments = {
+            { kind = "text", value = "words echoed... " },
+            { kind = "player" },
+            { kind = "text", value = "! But not now." },
+          },
+        },
       },
       feedback = { totalTicks = 4 },
       moveTransition = { unchanged = { totalTicks = 3 }, changed = { totalTicks = 5 } },
@@ -300,6 +309,7 @@ local function openFlow(Flow, opts)
       itemCatalog = opts.bag:catalog(),
       summaryManifest = opts.summary and opts.summary.manifest,
       heroGender = "male",
+      playerName = "TESTER",
     },
     summaryContext = opts.summary and opts.summary.context,
     readSummaryNavigation = opts.summary and opts.summary.readNavigation,
@@ -1272,6 +1282,16 @@ function T.tests.bag_escape_rope_use_checks_the_item_rule_then_hands_the_field_a
     Assert.equal(rig.flow:status().page, "bag_browse", "a refusal holds the Bag")
     Assert.isNil(rig.flow:status().transition, "a refusal never starts the app exit")
     Assert.equal(rig.bag:revision(), bagRevision, "a refusal consumes nothing")
+    -- The retail refusal prints in the open bag (msg 40:37 with the
+    -- player name resolved) instead of answering silently.
+    rig.flow:updateFixed({})
+    local childStatus = rig.flow._child:status()
+    Assert.notNil(childStatus.lowerMessage, "the refusal shows its message in the bag")
+    Assert.equal(
+      childStatus.lowerMessage.fullText,
+      "words echoed... TESTER! But not now.",
+      "the cave-rule refusal prints in full with the player name resolved"
+    )
     answer = { kind = "ok" }
     rig.flow:_routeBagIntent({ kind = "use", item = "ESCAPE_ROPE", bagRevision = bagRevision })
     Assert.equal(rig.flow:status().transition.phase, "app_exit", "an allowed use leaves for the field")

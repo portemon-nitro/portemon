@@ -15,6 +15,7 @@ local Party = require("libs.mons.src.Party")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
+local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local SummaryPresentationFixture = require("tests.support.SummaryPresentationFixture")
 local MonCache = require("libs.assets.src.MonCache")
@@ -1107,6 +1108,9 @@ local function fprRuntime(versionId)
       runtime._pokemonCarePresentation = nil
     end
   end
+  -- The Alph trio preparations follow the production late-bound
+  -- shape (see RecordingPreparationBinding.installAlph).
+  RecordingPreparationBinding.installAlph(runtime)
   -- The recording pokedex seam mirrors the production runtime binding:
   -- one live acquire callback with an identity, removed only by its own
   -- identity so a stale unbind can never drop a replacement owner.

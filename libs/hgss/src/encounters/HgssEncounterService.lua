@@ -311,6 +311,9 @@ local function checkModifiers(modifiers)
   if modifiers.sweetScent ~= nil and modifiers.sweetScent ~= true and modifiers.sweetScent ~= false then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter sweet scent state must be a boolean", {})
   end
+  if modifiers.honey ~= nil and modifiers.honey ~= true and modifiers.honey ~= false then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter honey state must be a boolean", {})
+  end
   if
     modifiers.headbutt ~= nil and (type(modifiers.headbutt) ~= "table" or type(modifiers.headbutt.slots) ~= "table")
   then
@@ -867,14 +870,16 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   local method = context.method
   assert(type(method) == "string", "table attempts read the encounter method")
   -- The Alph gate stands before any encounter draw: on a gated map with no
-  -- solved puzzle, step and Sweet Scent checks generate nothing (the
-  -- native CanGenerateStepEncounter refusal). Other methods never gate.
+  -- solved puzzle, step checks and Honey generate nothing (the native
+  -- CanGenerateStepEncounter refusal the Honey task consults). The
+  -- Sweet Scent move never pre-gates: it rolls, then the Unown
+  -- suppression below refuses the slot. Other methods never gate.
   local alph = modifiers.alph
   if
     type(alph) == "table"
     and alph.gated == true
     and (method == "grass" or method == "surf")
-    and (context.movement == "step" or modifiers.sweetScent == true)
+    and (context.movement == "step" or modifiers.honey == true)
   then
     local facts = alph --[[@as table<string, unknown>]]
     if

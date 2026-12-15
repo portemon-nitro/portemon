@@ -49,14 +49,16 @@ function UnownReportScriptHost:open(request)
   assert(self._active == nil, "a report already owns the script modal")
   assert(type(request) == "table", "report requests are records")
   assert(request.origin == "registered", "the script host owns only the registered route")
-  if type(request.scriptId) == "string" then
-    self._lastScriptId = request.scriptId
-  end
   local ok, screen = pcall(UnownReportComposition.open, self._runtime, request)
   if not ok then
     error(screen, 0)
   end
   assert(type(screen) == "table", "report factory returns a child")
+  -- The save gate arms only once a child exists: a failed open
+  -- never owned the script tail it would otherwise cover.
+  if type(request.scriptId) == "string" then
+    self._lastScriptId = request.scriptId
+  end
   self._nextId = self._nextId + 1
   local handle = { id = self._nextId }
   self._active = { handle = handle, screen = screen, result = nil }
@@ -150,7 +152,13 @@ function UnownReportScriptHost:close(handle)
   assert(handle == active.handle, "report handle is stale or foreign")
   local screen = active.screen
   self._active = nil
-  self._last = { handle = active.handle, result = active.result }
+  -- Retain the publication before disposal discards an untaken
+  -- result, so the one post-close read always sees it.
+  local result = active.result
+  if result == nil then
+    result = screen:takeResult()
+  end
+  self._last = { handle = active.handle, result = result }
   local ok, failure = pcall(screen.dispose, screen)
   if not ok then
     return tostring(failure)
@@ -230,26 +238,36 @@ function UnownReportScriptHost:cancelPointerCapture()
 end
 
 -- Releases the owned child once for the given reason. Idempotent:
--- a cancelled or already-closed host stays released.
+-- a cancelled or already-closed host stays released. The child's
+-- cleanup failure returns to the caller instead of being dropped;
+-- the child is detached and released either way.
 ---@param reason string
+---@return string? first child cleanup failure
 function UnownReportScriptHost:cancel(reason)
   assert(type(reason) == "string" and reason ~= "", "report cancellation requires a reason")
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    return self:close(active.handle)
   end
+  return nil
 end
 
 -- Idempotent teardown: releases the child and refuses further opens.
+-- Returns the child's first cleanup failure, if any.
+---@return string? first child cleanup failure
 function UnownReportScriptHost:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   local active = self._active
   if active ~= nil then
-    self:close(active.handle)
+    local failure = self:close(active.handle)
+    self._last = nil
+    return failure
   end
+  self._last = nil
+  return nil
 end
 
 return UnownReportScriptHost

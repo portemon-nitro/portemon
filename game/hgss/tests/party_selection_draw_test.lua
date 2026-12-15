@@ -20,6 +20,7 @@ local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
+local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 
 local HOST_MODULE = "game.hgss.src.field.PartySelectionHost"
 local TARGET_MODULE = "game.hgss.src.field.FieldPresentationResources"
@@ -422,6 +423,9 @@ local function compositionRuntime()
       runtime.carePreparation = nil
     end
   end
+  -- The Alph trio preparations follow the production late-bound
+  -- shape (see RecordingPreparationBinding.installAlph).
+  RecordingPreparationBinding.installAlph(runtime)
   -- The recording pokedex seam mirrors the production runtime binding:
   -- one live acquire callback with an identity, removed only by its own
   -- identity so a stale unbind can never drop a replacement owner.

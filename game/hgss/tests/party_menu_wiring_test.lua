@@ -220,7 +220,7 @@ local function worldPorts(overrides)
       queueAvatarTransition = function() end,
       applyAvatarTransitions = function() end,
     },
-    profile = { badges = BadgeSets.all() },
+    profile = { name = "GOLD", badges = BadgeSets.all() },
     weather = {
       change = function() end,
     },
@@ -755,7 +755,11 @@ function T.tests.direct_flute_use_sets_the_flute_without_consuming_and_honey_spe
   runtime:_admitFieldAction("pokemon.field_item", { item = "HONEY" })
   Assert.equal(bag:quantity("HONEY"), 1, "honey spends exactly one item")
   Assert.equal(vars[0x8000], 0, "the scent reads the lead performer")
-  Assert.equal(started[1].scriptId, "runtime.sweet_scent", "honey reuses the Sweet Scent encounter")
+  Assert.equal(
+    started[1].scriptId,
+    "runtime.honey_sweet_scent",
+    "honey runs the scent steps under its own gated script"
+  )
   local ok, err = pcall(runtime._admitFieldAction, runtime, "pokemon.field_item", { item = "POTION" })
   Assert.isFalse(ok, "a party-targeted item cannot admit as a direct use")
   Assert.isTrue(tostring(err):find("admission", 1, true) ~= nil, "the refusal names the admission boundary")

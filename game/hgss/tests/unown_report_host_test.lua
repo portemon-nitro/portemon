@@ -152,6 +152,93 @@ function T.tests.a_failed_preparation_releases_the_child_and_publishes_nothing()
   host:dispose()
 end
 
+-- A failed open never owned a child, so it must not arm the
+-- post-close save gate for its script.
+function T.tests.a_failed_open_does_not_arm_the_save_gate()
+  local lease = Drive.readyLease()
+  local host, runtime = openHost(lease, { 1 }, 0)
+  runtime._unownReportPreparation.acquire = function()
+    error("injected acquire failure", 0)
+  end
+  Assert.throws(function()
+    host:open({ origin = "registered", scriptId = "script.x" })
+  end, "the factory failure surfaces from open")
+  local scheduler = {
+    foregroundScriptId = function()
+      return "script.x"
+    end,
+  }
+  Assert.isFalse(host:blocksSave(scheduler), "a failed open arms no save gate")
+  host:dispose()
+end
+
+-- Cleanup failures from cancel and dispose return to the caller
+-- instead of vanishing (the VoltorbFlip host contract).
+function T.tests.cancel_and_dispose_return_the_cleanup_failure()
+  -- The injected failure rides on top of the real disposal (which
+  -- releases the lease), mirroring a cleanup that fails after its
+  -- own teardown rather than a stub that skips it.
+  local function failingDispose(screen)
+    local originalDispose = screen.dispose
+    screen.dispose = function(self)
+      local failure = originalDispose(self)
+      if failure == nil then
+        error("injected dispose failure", 0)
+      end
+      return failure
+    end
+  end
+  local lease, releases = Drive.readyLease()
+  local host = openHost(lease, { 1 }, 0)
+  host:open({ origin = "registered" })
+  local screen = assert(host._active.screen, "the live child carries its screen")
+  failingDispose(screen)
+  local failure = host:cancel("test cancellation")
+  Assert.isTrue(
+    failure ~= nil and tostring(failure):find("injected dispose failure", 1, true) ~= nil,
+    "cancel returns the disposal failure"
+  )
+  Assert.isFalse(host:isActive(), "the failed cleanup still releases the child")
+  Assert.equal(releases(), 1, "the lease releases exactly once despite the failure")
+  host:dispose()
+
+  local lease2 = Drive.readyLease()
+  local host2 = openHost(lease2, { 1 }, 0)
+  host2:open({ origin = "registered" })
+  local screen2 = assert(host2._active.screen, "the live child carries its screen")
+  failingDispose(screen2)
+  local failure2 = host2:dispose()
+  Assert.isTrue(
+    failure2 ~= nil and tostring(failure2):find("injected dispose failure", 1, true) ~= nil,
+    "dispose returns the disposal failure"
+  )
+end
+
+-- Close retains the child's publication for exactly one post-close
+-- read even when nobody read it while the child was live.
+function T.tests.close_before_a_result_read_retains_the_published_result()
+  local lease = Drive.readyLease()
+  local host = openHost(lease, { 26 }, 0)
+  local handle = host:open({ origin = "registered" })
+  local screen = assert(host._active.screen, "the live child carries its screen")
+  Drive.waitIdle(screen)
+  Drive.tap(screen, Drive.CLOSE_POINT)
+  for _ = 1, 900 do
+    if screen._published ~= nil then
+      break
+    end
+    host:step(handle, {})
+  end
+  Assert.isTrue(screen._published ~= nil, "the child published its closed result")
+  Assert.isNil(host:close(handle), "the child closes cleanly")
+  Assert.deepEqual(
+    host:result(handle),
+    { kind = "closed", inputMode = "touch" },
+    "the post-close read returns the untaken closed result"
+  )
+  host:dispose()
+end
+
 function T.tests.the_task_module_is_the_registered_blocking_seam()
   local Task = Drive.requireTask()
   Assert.equal(Task.type, "unown_report", "the registered builtin blocks on the unown_report task")

@@ -2116,6 +2116,39 @@ function T.alph_gate_refuses_before_any_draw_without_a_solved_puzzle()
   Assert.equal(stream:calls(), 0, "the gate refuses before any encounter draw")
 end
 
+-- The Sweet Scent MOVE never takes the pre-draw step gate:
+-- retail rolls slot and level in the scripted check and only
+-- then suppresses an Unown slot (encounter_check.c:410ff,
+-- :876-926). The gate stands before any draw only on Honey,
+-- whose task consults CanGenerateStepEncounter first
+-- (honey_sweet_scent.c WAIT_ENCOUNTER).
+function T.alph_sweet_scent_move_rolls_then_suppresses_without_the_pre_draw_gate()
+  local host = unownService()
+  Fixture.pastGrace(host)
+  local context = alphContext({ gated = true, sinjoh = false, flags = { false, false, false, false }, caught = {} })
+  context.movement = "field_move"
+  context.modifiers.sweetScent = true
+  local stream = Fixture.spyStream(0)
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "none", "an unsolved gated map suppresses the scented Unown slot")
+  Assert.equal(result.reason, "alph_unown_suppressed", "the move suppresses after the roll, never pre-gates")
+  Assert.isTrue(stream:calls() > 0, "the move consumes its encounter draws before suppressing")
+end
+
+function T.alph_honey_keeps_the_pre_draw_gate_on_an_unsolved_gated_map()
+  local host = unownService()
+  Fixture.pastGrace(host)
+  local context = alphContext({ gated = true, sinjoh = false, flags = { false, false, false, false }, caught = {} })
+  context.movement = "field_move"
+  context.modifiers.sweetScent = true
+  context.modifiers.honey = true
+  local stream = Fixture.spyStream(0)
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "none", "Honey generates nothing on an unsolved gated map")
+  Assert.equal(result.reason, "alph_gate", "Honey refuses at the step gate")
+  Assert.equal(stream:calls(), 0, "the Honey gate refuses before any encounter draw")
+end
+
 -- Non-step generation (fishing, field moves) has no step gate, but
 -- the native suppression still refuses an Unown slot when no puzzle
 -- is solved (encounter_check.c:918), instead of raising on the

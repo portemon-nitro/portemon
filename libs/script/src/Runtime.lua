@@ -1704,6 +1704,9 @@ do
     if node.slot ~= nil then
       args.slot = semanticsFor(run).evaluateValue(node.slot, run)
     end
+    if node.honey == true then
+      args.honey = true
+    end
     return blockOnTask(run, "sweet_scent", args, node.result)
   end
 

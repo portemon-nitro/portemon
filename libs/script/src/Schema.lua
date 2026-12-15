@@ -2702,6 +2702,7 @@ Schema.OPERATIONS = {
     fields = {
       result = { type = "value", required = true },
       slot = { type = "scalar_or_value" },
+      honey = { type = "boolean" },
     },
   },
   -- Ice block push: blocks on the push task until the block faced by the

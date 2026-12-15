@@ -656,6 +656,15 @@ local function validFocusManifest()
       { kind = "text", value = " is selected." },
     },
   }
+  manifest.interactive.text.escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } }
+  manifest.interactive.text.escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } }
+  manifest.interactive.text.escapeRopeNotHere = {
+    segments = {
+      { kind = "text", value = "words echoed... " },
+      { kind = "player" },
+      { kind = "text", value = "! But not now." },
+    },
+  }
   manifest.interactive.selectionEntry = {
     frames = {
       { image = "assets/generated/bag/selection-entry-0.g4im", width = 96, height = 40, durationTicks = 2 },

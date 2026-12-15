@@ -9,9 +9,12 @@
 
 local Errors = require("libs.errors.src.Errors")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+local Narc = require("libs.nds.src.nitro.Narc")
 local Hashing = require("romdump.src.digest.Hashing")
 local AlphPuzzleCache = require("libs.assets.src.AlphPuzzleCache")
 local AlphPuzzleSources = require("romdump.src.config.AlphPuzzleSources")
+local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
+local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
 local AlphPuzzleUiAssets = require("romdump.src.build.recipes.AlphPuzzleUiAssets")
 
@@ -24,52 +27,70 @@ local function sourceError(message, context)
   Errors.raise(AlphPuzzleCompiler.ERROR.SOURCE_INVALID, "alph puzzle " .. message, context or {})
 end
 
-local function noHash()
-  return ""
-end
-
--- Derives one tile's clear-pulse mask from its compiled raster: opaque
--- white exactly where a pixel's palette color is one of the pulse
--- subset entries (the retail clear pulse blends only those MAIN_OBJ
--- palette entries toward white), transparent everywhere else. The
--- mask rides the manifest beside its tile so the presented pulse
--- recolors the subset and nothing else.
+-- Derives one tile's clear-pulse mask from its source slots:
+-- retail blends MAIN_OBJ palette entries at the clear-pulse
+-- offset toward white (alph_puzzle.c PaletteData_BlendPalette),
+-- so a pixel pulses exactly when its absolute OBJ palette slot
+-- lies in that window. Flattened tile colors cannot decide this:
+-- the subset entries repeat colors other slots also carry (four
+-- of the five are black), so the mask renders the tile's first
+-- animation frame through the shared rasterizer restricted to
+-- the slot window instead of matching RGB triples.
 ---@param manifest table<string, unknown>
 ---@param assets table<string, string>
-local function derivePulseMasks(manifest, assets)
-  local subset = {}
-  for _, entry in ipairs(manifest.clearPulse.entries) do
-    subset[entry.r .. "," .. entry.g .. "," .. entry.b] = true
+---@param romFs table<string, unknown>
+local function derivePulseMasks(manifest, assets, romFs)
+  local pulse = AlphPuzzleSources.clearPulse
+  local slotWindow = { offset = pulse.offset, count = pulse.count }
+  local members = AlphPuzzleSources.archive.members
+  local archivePath = AlphPuzzleSources.archive.path
+  local archive = assert(Narc.open(assert(romFs:readSourcePath(archivePath)), archivePath))
+  local function decode(name, decodeFn, memberId)
+    local member = assert(archive:readMember(memberId), "pulse mask source member " .. name .. " reads")
+    local decoded, err = decodeFn(member, { label = "alph-pulse-" .. name })
+    if decoded == nil then
+      sourceError("pulse mask source member " .. name .. " does not decode: " .. tostring(err), {
+        memberId = memberId,
+      })
+    end
+    return assert(decoded)
   end
+  local palette = decode("palette", G2dDecoder.decodePalette, members.objPalette)
+  local cellData = decode("cells", G2dDecoder.decodeCell, members.tileCells)
+  local animationData = decode("animation", G2dDecoder.decodeAnimation, members.tileAnim)
+  local anims = assert(animationData.anims, "tile animation source carries its sequences")
   local directory = AlphPuzzleCache.assetDir()
   for puzzleId = 0, 3 do
-    for _, tile in ipairs(manifest.puzzles[puzzleId].tiles) do
+    local charData = decode("tile-char-" .. puzzleId, G2dDecoder.decodeChar, members.firstTileChar + puzzleId)
+    for sequenceId = 0, 15 do
+      local tile = manifest.puzzles[puzzleId].tiles[sequenceId + 1]
       local path = assert(tile.image, "tile visuals carry their image")
-      local raster = RasterImageFormat.read(assert(assets[path], "tile raster is staged"), noHash)
-      if raster.width ~= tile.width or raster.height ~= tile.height then
-        sourceError("tile raster dimensions disagree with its manifest record", { path = path })
+      local sequence = anims[sequenceId + 1]
+      if sequence == nil then
+        sourceError("tile animation sequence is missing", { puzzleId = puzzleId, sequenceId = sequenceId })
       end
-      local count = raster.width * raster.height
-      local indexData = raster.indexData
-      local paletteData = raster.paletteData
-      assert(
-        type(indexData) == "string" and (raster.representation ~= "r8" or type(paletteData) == "string"),
-        "tile rasters carry their byte data"
+      local rendered = G2dRasterizer.renderAnimationFrame(
+        charData,
+        palette,
+        cellData,
+        assert(sequence),
+        1,
+        { role = "alph-pulse-mask", asset = path },
+        nil,
+        0,
+        slotWindow
       )
-      ---@cast indexData string
-      ---@cast paletteData string
+      if rendered.width ~= tile.width or rendered.height ~= tile.height then
+        sourceError("pulse mask dimensions disagree with its tile record", {
+          path = path,
+          width = rendered.width,
+          height = rendered.height,
+        })
+      end
+      local count = rendered.width * rendered.height
       local rgba = {}
       for pixel = 0, count - 1 do
-        local r, g, b, a
-        if raster.representation == "r8" then
-          local slot = indexData:byte(pixel + 1)
-          local base = slot * 4 + 1
-          r, g, b, a = paletteData:byte(base, base + 3)
-        else
-          local base = pixel * 4 + 1
-          r, g, b, a = indexData:byte(base, base + 3)
-        end
-        if a > 0 and subset[r .. "," .. g .. "," .. b] then
+        if rendered.pixels:byte(pixel * 4 + 4) > 0 then
           rgba[#rgba + 1] = string.char(255, 255, 255, 255)
         else
           rgba[#rgba + 1] = string.char(0, 0, 0, 0)
@@ -77,7 +98,7 @@ local function derivePulseMasks(manifest, assets)
       end
       local pulsePath = path:gsub("%.g4im$", "-pulse.g4im")
       assert(pulsePath:sub(1, #directory) == directory, "pulse mask path stays in the puzzle family")
-      assets[pulsePath] = RasterImageFormat.encode(raster.width, raster.height, table.concat(rgba))
+      assets[pulsePath] = RasterImageFormat.encode(rendered.width, rendered.height, table.concat(rgba))
       tile.pulse = {
         image = pulsePath,
         width = tile.width,
@@ -114,7 +135,7 @@ local function _compile(romFs, versionId)
     texts = fragments.texts,
     audio = fragments.audio,
   }
-  derivePulseMasks(manifest, assets)
+  derivePulseMasks(manifest, assets, romFs)
 
   for _, role in ipairs({ "main", "sub", "subOverlay" }) do
     local pane = manifest.backgrounds[role]

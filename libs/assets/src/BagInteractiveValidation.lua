@@ -105,6 +105,9 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
       tossConfirm = true,
       tossResult = true,
       selectedItem = true,
+      escapeRopeHaveFollower = true,
+      escapeRopeNotNow = true,
+      escapeRopeNotHere = true,
     }, schemaContext, "interactive.text")
     local actions = text.actions
     Checks.checkRecord(actions, TEXT_ACTIONS, schemaContext, "interactive.text.actions")
@@ -119,6 +122,15 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     checkTemplate(text.tossConfirm, schemaContext, "interactive.text.tossConfirm", quantityKinds)
     checkTossResult(text.tossResult, schemaContext)
     checkTemplate(text.selectedItem, schemaContext, "interactive.text.selectedItem", itemKinds)
+    local refusalKinds = { text = true }
+    checkTemplate(text.escapeRopeHaveFollower, schemaContext, "interactive.text.escapeRopeHaveFollower", refusalKinds)
+    checkTemplate(text.escapeRopeNotNow, schemaContext, "interactive.text.escapeRopeNotNow", refusalKinds)
+    checkTemplate(
+      text.escapeRopeNotHere,
+      schemaContext,
+      "interactive.text.escapeRopeNotHere",
+      { text = true, player = true }
+    )
   end
 
   -- Registration-slot markers: two distinct 40x16 images with the slot-local

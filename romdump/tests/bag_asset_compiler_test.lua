@@ -252,6 +252,7 @@ local EOS_UNIT = 0xFFFF
 local ITEM_SUBSTITUTION = { 0xFFFE, 0x0108, 2, 0, 0 }
 local QUANTITY_SUBSTITUTION = { 0xFFFE, 0x0134, 2, 1, 0 }
 local SALE_TOTAL_SUBSTITUTION = { 0xFFFE, 0x0137, 2, 1, 0 }
+local PLAYER_SUBSTITUTION = { 0xFFFE, 0x0103, 2, 0, 0 }
 
 local codeForGlyph = nil
 local function glyphCode(text)
@@ -285,7 +286,7 @@ end
 
 local function syntheticMessageBanks()
   local bank10 = {}
-  for _ = 1, 102 do
+  for _ = 1, 120 do
     bank10[#bank10 + 1] = { EOS_UNIT }
   end
   bank10[1] = messageUnits({ "USE" })
@@ -313,7 +314,14 @@ local function syntheticMessageBanks()
   bank10[91] = messageUnits({ "POWER" })
   bank10[92] = messageUnits({ "ACCURACY" })
   bank10[26] = messageUnits({ "---" })
-  return { [10] = bank10 }
+  bank10[119] = messageUnits({ "with you" })
+  bank10[120] = messageUnits({ "not now" })
+  local bank40 = {}
+  for _ = 1, 38 do
+    bank40[#bank40 + 1] = { EOS_UNIT }
+  end
+  bank40[38] = messageUnits({ "echoed... ", PLAYER_SUBSTITUTION, "! But not now." })
+  return { [10] = bank10, [40] = bank40 }
 end
 local function fixture(opts)
   opts = opts or {}
@@ -368,7 +376,7 @@ local function fixture(opts)
   if opts.messageTamper then
     opts.messageTamper(messageBanks)
   end
-  local maxBank = 10
+  local maxBank = 40
   local orderedMembers = {}
   for bankId = 0, maxBank do
     if messageBanks[bankId] then
@@ -579,7 +587,7 @@ end
 function T.toss_result_template_reads_the_audited_message_through_the_template_path()
   local romFs = fixture({
     messageTamper = function(banks)
-      banks[10][55] = messageUnits({ "Threw away ", { 0xFFFE, 0x0103, 2, 0, 0 }, "." })
+      banks[10][55] = messageUnits({ "Threw away ", { 0xFFFE, 0x0110, 2, 0, 0 }, "." })
     end,
   })
   local bundle, err = BagAssetCompiler.compile(romFs)
@@ -604,7 +612,7 @@ function T.message_bank_control_break_fails_with_the_protocol_error()
   Assert.equal(typed.code, BagAssetCompiler.ERROR.SOURCE_INVALID)
 end
 
-function T.producer_declares_the_audited_message_selection()
+function T.producer_declares_the_audited_sprite_and_layer_selection()
   local BagSources = require("romdump.src.config.BagSources")
   Assert.deepEqual(BagSources.spriteStates.tabs.normal, {
     { animation = 0, palette = 0 },
@@ -637,31 +645,10 @@ function T.producer_declares_the_audited_message_selection()
     saleQuantity = { variant = 4, base = "action", overlay = "saleQuantity" },
     move = { variant = 1, wash = "moveWash", slots = "moveSlots" },
   })
-  local messages = assert(BagSources.messages, "the producer must declare its message selection")
-  Assert.deepEqual(messages.actionLabels, {
-    toss = { bank = 10, index = 1 },
-    move = { bank = 10, index = 75 },
-    register = { bank = 10, index = 2 },
-    unregister = { bank = 10, index = 18 },
-    cancel = { bank = 10, index = 8 },
-    confirm = { bank = 10, index = 5 },
-    use = { bank = 10, index = 0 },
-    give = { bank = 10, index = 3 },
-  })
-  Assert.deepEqual(messages.saleLabels, {
-    money = { bank = 10, index = 80 },
-    sell = { bank = 10, index = 86 },
-  })
-  Assert.deepEqual(messages.templates, {
-    movePrompt = { bank = 10, index = 46 },
-    tossConfirm = { bank = 10, index = 55 },
-    tossResult = { bank = 10, index = 54 },
-    selectedItem = { bank = 10, index = 43 },
-    saleNotSellable = { bank = 10, index = 76 },
-    saleQuantity = { bank = 10, index = 77 },
-    saleOffer = { bank = 10, index = 78 },
-    saleResult = { bank = 10, index = 79 },
-  })
+  -- The audited message selection (action/sale labels and text
+  -- templates) is owned by config/bag_sources_test; repeating those
+  -- tables here would only double the update cost when a bank or
+  -- index is re-audited.
 end
 
 local function constantChannel()
@@ -1151,6 +1138,15 @@ local function syntheticBundle(marker)
             { kind = "text", value = " is selected." },
           },
         },
+        escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
+        escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
+        escapeRopeNotHere = {
+          segments = {
+            { kind = "text", value = "words echoed... " },
+            { kind = "player" },
+            { kind = "text", value = "! But not now." },
+          },
+        },
       },
       selectionEntry = {
         frames = {
@@ -1537,7 +1533,7 @@ function T.shared_read_records_the_member_dependency_before_decode()
   local dependencies = {}
   local bank = helper.read(archive, 10, "message-bank-10", dependencies, "bag-message-bank-10")
   local read = assert(bank, "a complete synthetic bank must read")
-  Assert.equal(read.messageCount, 102, "the synthetic bank keeps its message census")
+  Assert.equal(read.messageCount, 120, "the synthetic bank keeps its message census")
   Assert.deepEqual(dependencies, {
     { name = "messages:member:10", role = "message-bank-10", sha1 = Hashing.sha1hex(raw) },
   }, "the read records the exact member identity, role and raw-byte digest")

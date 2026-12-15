@@ -405,6 +405,7 @@ function PartyMenuComposition.create(deps)
     monCatalog = monCatalog,
     itemCatalog = itemCatalog,
     heroGender = deps.heroGender,
+    playerName = assert(profile.name, "the menu composition borrows the player name"),
   }
   local function checkPort(request)
     return checkFieldMove(contextSources, request)
