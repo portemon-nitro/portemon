@@ -100,7 +100,10 @@ local function withGame(options, fn)
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.isNil(game.runtime.errorText, "the production field must remain healthy: " .. tostring(game.runtime.errorText))
+    Assert.isNil(
+      game.runtime.errorText,
+      "the production field must remain healthy: " .. tostring(game.runtime.errorText)
+    )
     Assert.equal(game:renderAttempts(), 0, "the Alph journey must stop before GPU rendering")
   end, debug.traceback)
   game:close()
@@ -266,11 +269,7 @@ function T.tests.room_reactions_open_without_spending_the_item_and_repeat_cleanl
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "escape_rope" })
     Drive.driveScriptToEnd(game, scriptId, "the repeated Escape Rope reaction answers with the source message")
     Assert.equal(game.runtime.bagService:quantity("ESCAPE_ROPE"), 1, "the already-open branch spends no Escape Rope")
-    Assert.equal(
-      var(game, "VAR_UNK_40EC"),
-      0,
-      "the reaction alone never increments the solved-puzzle visit count"
-    )
+    Assert.equal(var(game, "VAR_UNK_40EC"), 0, "the reaction alone never increments the solved-puzzle visit count")
   end)
   withGame({ mapSymbol = SOUTHWEST }, function(game)
     Assert.isTrue(game.runtime.bagService:add("WATER_STONE", 1), "setup stocks the Water Stone")
@@ -316,15 +315,8 @@ function T.tests.cancelling_the_inscription_releases_the_field_without_a_result(
       end
     end
     Assert.equal(normalCompletions, 0, "cancellation publishes no normal completion")
-    Assert.isFalse(
-      game.runtime.eventState:isFlagSet(chamber.openedFlag),
-      "cancellation opens no room"
-    )
-    Assert.equal(
-      Drive.selectCueCount(game),
-      cuesBefore + 1,
-      "cancellation voices no dismissal cue"
-    )
+    Assert.isFalse(game.runtime.eventState:isFlagSet(chamber.openedFlag), "cancellation opens no room")
+    Assert.equal(Drive.selectCueCount(game), cuesBefore + 1, "cancellation voices no dismissal cue")
     Assert.equal(releases(), 1, "the per-open preparation lease releases exactly once on cancellation")
     Assert.notNil(game.runtime:captureGameSave(), "saving works again once the inscription is gone")
     Drive.unbindInscription(game.runtime, binding)
@@ -354,10 +346,7 @@ function T.tests.a_failed_inscription_preparation_publishes_nothing_and_recovers
       "a failed preparation faults instead of continuing as a dismissal"
     )
     Assert.isFalse(Drive.hostActive(game.runtime), "the failed inscription publishes no live overlay")
-    Assert.isFalse(
-      game.runtime.eventState:isFlagSet(chamber.openedFlag),
-      "the failed inscription opens no room"
-    )
+    Assert.isFalse(game.runtime.eventState:isFlagSet(chamber.openedFlag), "the failed inscription opens no room")
     Assert.equal(releases(), 1, "the failed per-open lease releases exactly once")
     Drive.unbindInscription(game.runtime, binding)
   end)
@@ -366,21 +355,13 @@ end
 function T.tests.entering_a_hidden_room_counts_the_visit_once()
   withGame({ mapSymbol = NORTHEAST_HIDDEN }, function(game)
     ensureEntryScript(game, "vanilla.hgss.scr_seq.0040.script_000")
-    Drive.driveScriptToEnd(
-      game,
-      "vanilla.hgss.scr_seq.0040.script_000",
-      "the hidden-room entry script"
-    )
+    Drive.driveScriptToEnd(game, "vanilla.hgss.scr_seq.0040.script_000", "the hidden-room entry script")
     Assert.equal(var(game, "VAR_UNK_40ED"), 1, "the first entry marks this hidden room visited")
     Assert.equal(var(game, "VAR_UNK_40F1"), 1, "the first entry adds one to the hidden-room visit count")
     game:restart()
     game:waitForFieldEntry()
     ensureEntryScript(game, "vanilla.hgss.scr_seq.0040.script_000")
-    Drive.driveScriptToEnd(
-      game,
-      "vanilla.hgss.scr_seq.0040.script_000",
-      "the repeated hidden-room entry script"
-    )
+    Drive.driveScriptToEnd(game, "vanilla.hgss.scr_seq.0040.script_000", "the repeated hidden-room entry script")
     Assert.equal(var(game, "VAR_UNK_40ED"), 1, "the repeated entry keeps the visit mark")
     Assert.equal(var(game, "VAR_UNK_40F1"), 1, "the repeated entry never increments the count again")
   end)
@@ -411,10 +392,7 @@ function T.tests.the_first_hall_visit_grants_the_report_once()
     ensureEntryScript(game, "vanilla.hgss.scr_seq.0042.script_000")
     Drive.driveScriptToEnd(game, "vanilla.hgss.scr_seq.0042.script_000", "the hall entry grant")
     Assert.equal(game.runtime.bagService:quantity("UNOWN_REPORT"), 1, "the first hall visit grants the report item")
-    Assert.isTrue(
-      game.runtime.eventState:isFlagSet(FLAGS.FLAG_GOT_UNOWN_REPORT),
-      "the grant records the report flag"
-    )
+    Assert.isTrue(game.runtime.eventState:isFlagSet(FLAGS.FLAG_GOT_UNOWN_REPORT), "the grant records the report flag")
     Assert.isTrue(
       game.runtime.eventState:isFlagSet(FLAGS.FLAG_HIDE_RUINS_OF_ALPH_ASSISTANTS),
       "the grant hides the assistants"
@@ -428,7 +406,11 @@ function T.tests.the_first_hall_visit_grants_the_report_once()
     game:waitForFieldEntry()
     ensureEntryScript(game, "vanilla.hgss.scr_seq.0042.script_000")
     Drive.driveScriptToEnd(game, "vanilla.hgss.scr_seq.0042.script_000", "the repeated hall entry")
-    Assert.equal(game.runtime.bagService:quantity("UNOWN_REPORT"), 1, "re-entering the hall never grants a second report")
+    Assert.equal(
+      game.runtime.bagService:quantity("UNOWN_REPORT"),
+      1,
+      "re-entering the hall never grants a second report"
+    )
   end)
 end
 
@@ -450,9 +432,11 @@ local function catchUnownForms(game, forms)
         specimen[key] = value
       end
       specimen.form = form
-      dex:prepareChanges({
-        observations = { { kind = "caught", specimen = dex:describe(specimen) } },
-      }):publish()
+      dex
+        :prepareChanges({
+          observations = { { kind = "caught", specimen = dex:describe(specimen) } },
+        })
+        :publish()
     end
   end
 end
@@ -530,11 +514,8 @@ function T.tests.the_hall_entrance_event_advances_the_research_level_to_seven()
   withGame({ mapSymbol = HALL_ENTRANCE, worldState = worldState }, function(game)
     standAt(game, 6, 8, "north")
     game:startScript("vanilla.hgss.scr_seq.0048.script_001")
-    local snapshot = Drive.driveScriptToEnd(
-      game,
-      "vanilla.hgss.scr_seq.0048.script_001",
-      "the hall entrance research event"
-    )
+    local snapshot =
+      Drive.driveScriptToEnd(game, "vanilla.hgss.scr_seq.0048.script_001", "the hall entrance research event")
     Assert.equal(var(game, "VAR_UNOWN_REPORT_LEVEL"), 7, "the entrance event advances the research level to seven")
     Assert.equal(snapshot.mapSymbol, RESEARCH_CENTER, "the event brings the player into the research center")
   end)
@@ -546,18 +527,10 @@ function T.tests.level_seven_advances_only_with_all_twenty_eight_forms()
   withGame({ mapSymbol = RESEARCH_CENTER, worldState = worldState }, function(game)
     catchUnownForms(game, formRange(0, 26))
     talkToResearcher(game)
-    Assert.equal(
-      var(game, "VAR_UNOWN_REPORT_LEVEL"),
-      7,
-      "twenty-seven caught forms never advance level seven"
-    )
+    Assert.equal(var(game, "VAR_UNOWN_REPORT_LEVEL"), 7, "twenty-seven caught forms never advance level seven")
     catchUnownForms(game, { 27 })
     talkToResearcher(game)
-    Assert.equal(
-      var(game, "VAR_UNOWN_REPORT_LEVEL"),
-      8,
-      "all twenty-eight caught forms advance level seven to eight"
-    )
+    Assert.equal(var(game, "VAR_UNOWN_REPORT_LEVEL"), 8, "all twenty-eight caught forms advance level seven to eight")
     talkToResearcher(game)
     Assert.equal(var(game, "VAR_UNOWN_REPORT_LEVEL"), 8, "level eight is terminal")
   end)

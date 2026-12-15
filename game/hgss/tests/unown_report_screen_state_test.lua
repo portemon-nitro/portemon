@@ -541,11 +541,7 @@ function T.tests.report_text_draws_with_the_fontpal1_triples_from_the_manifest()
     end
   end
   Assert.equal(#footers, 2, "the body side and the footer both draw through Font0")
-  Assert.deepEqual(
-    footers[2].foreground,
-    color(101, 102, 103),
-    "the footer foreground is FontPal1 slot 15"
-  )
+  Assert.deepEqual(footers[2].foreground, color(101, 102, 103), "the footer foreground is FontPal1 slot 15")
   renderer:release()
 end
 

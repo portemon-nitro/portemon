@@ -61,9 +61,11 @@ local function catchForms(game, forms)
         specimen[key] = value
       end
       specimen.form = form
-      dex:prepareChanges({
-        observations = { { kind = "caught", specimen = dex:describe(specimen) } },
-      }):publish()
+      dex
+        :prepareChanges({
+          observations = { { kind = "caught", specimen = dex:describe(specimen) } },
+        })
+        :publish()
     end
   end
 end

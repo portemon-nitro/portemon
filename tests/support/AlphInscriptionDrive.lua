@@ -206,11 +206,17 @@ function Drive.driveScriptToEnd(game, scriptId, label)
   error(
     "timed out driving "
       .. label
-      .. " (" .. scriptId .. ")"
-      .. "; map=" .. tostring(snapshot.mapSymbol)
-      .. " dialogue=" .. tostring(snapshot.dialogue.modal)
-      .. " locked=" .. tostring(snapshot.fieldLocked)
-      .. " foreground=" .. tostring(snapshot.foregroundScript),
+      .. " ("
+      .. scriptId
+      .. ")"
+      .. "; map="
+      .. tostring(snapshot.mapSymbol)
+      .. " dialogue="
+      .. tostring(snapshot.dialogue.modal)
+      .. " locked="
+      .. tostring(snapshot.fieldLocked)
+      .. " foreground="
+      .. tostring(snapshot.foregroundScript),
     0
   )
 end

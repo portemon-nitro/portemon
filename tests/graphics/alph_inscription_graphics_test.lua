@@ -56,7 +56,9 @@ local function advanceUntil(state, predicate, label)
         if record.name == "script.error" then
           local payload = record.payload or {}
           error(
-            label .. ": the inscription script faulted: " .. tostring(payload.message)
+            label
+              .. ": the inscription script faulted: "
+              .. tostring(payload.message)
               .. " — the clue overlay never opened",
             0
           )
@@ -74,10 +76,7 @@ local function advanceUntil(state, predicate, label)
   local runtime = state.runtime
   local stage = runtime ~= nil and runtime.session ~= nil and runtime.session.mapEntryStage or nil
   local phase = runtime ~= nil and runtime.transition ~= nil and runtime.transition.phase or nil
-  Assert.isTrue(
-    predicate(),
-    label .. " (entryStage=" .. tostring(stage) .. " transition=" .. tostring(phase) .. ")"
-  )
+  Assert.isTrue(predicate(), label .. " (entryStage=" .. tostring(stage) .. " transition=" .. tostring(phase) .. ")")
 end
 
 -- Changed pixels inside the native window proportion of the presented

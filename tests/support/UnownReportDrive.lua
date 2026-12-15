@@ -705,7 +705,11 @@ function Drive.waitReportInputPhase(game)
       local flow = appStatus.application
       if flow.page == "unown_report" and type(flow.child) == "table" then
         local view = Drive.viewOf(flow.child)
-        if flow.child.preparing ~= true and INPUT_PHASES[tostring(view.phase or view.stage or "")] == true and view.animating ~= true then
+        if
+          flow.child.preparing ~= true
+          and INPUT_PHASES[tostring(view.phase or view.stage or "")] == true
+          and view.animating ~= true
+        then
           return
         end
       end
@@ -820,7 +824,12 @@ end
 function Drive.focusBagItem(game, state, itemKey)
   for _ = 1, 96 do
     local view = Drive.bagView(game)
-    if view.pocket == "key_items" and view.selected ~= nil and view.selected.item == itemKey and view.focus == "items" then
+    if
+      view.pocket == "key_items"
+      and view.selected ~= nil
+      and view.selected.item == itemKey
+      and view.focus == "items"
+    then
       return view
     end
     if view.pocket ~= "key_items" then
@@ -956,9 +965,11 @@ function Drive.seedCaughtUnown(runtime, form)
       specimen[key] = value
     end
     specimen.form = form
-    dex:prepareChanges({
-      observations = { { kind = "caught", specimen = dex:describe(specimen) } },
-    }):publish()
+    dex
+      :prepareChanges({
+        observations = { { kind = "caught", specimen = dex:describe(specimen) } },
+      })
+      :publish()
   end
 end
 

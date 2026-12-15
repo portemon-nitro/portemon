@@ -96,11 +96,7 @@ function T.tests.a_normal_close_publishes_the_mode_once_and_mutates_no_progress_
   Assert.equal(Drive.pageOfScreen(screen), 0, "the registered book opens on the cover")
   Drive.tap(screen, Drive.CLOSE_POINT)
   local result = stepUntilResult(host, handle)
-  Assert.deepEqual(
-    result,
-    { kind = "closed", inputMode = "touch" },
-    "the registered child reports its touch close"
-  )
+  Assert.deepEqual(result, { kind = "closed", inputMode = "touch" }, "the registered child reports its touch close")
   Assert.equal(runtime.menuInputMode, "buttons", "no modality publishes before the owning close")
   Assert.isNil(host:close(handle), "the child closes cleanly")
   host:publishResult(result)

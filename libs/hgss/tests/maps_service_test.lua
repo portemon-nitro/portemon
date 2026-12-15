@@ -515,7 +515,12 @@ function T.move_warp_event_relocation_selects_the_active_door_warp_per_level()
   local function stackedMap()
     local warps = {}
     local rows = {
-      { 8, 323, 0 }, { 9, 323, 0 }, { 11, 323, 2 }, { 12, 323, 2 }, { 13, 491, 0 }, { 14, 491, 0 },
+      { 8, 323, 0 },
+      { 9, 323, 0 },
+      { 11, 323, 2 },
+      { 12, 323, 2 },
+      { 13, 491, 0 },
+      { 14, 491, 0 },
     }
     for position, row in ipairs(rows) do
       warps[position] = {

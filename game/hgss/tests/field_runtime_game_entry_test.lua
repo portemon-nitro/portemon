@@ -241,7 +241,9 @@ local function captureRuntime(overrides)
     safariZone = require("libs.hgss.src.field.SafariZone").new({
       saved = require("libs.hgss.src.save.SafariZoneSave").initial(1),
     }),
-    pokeathlonSave = require("libs.hgss.src.save.PokeathlonSave").restore(require("libs.hgss.src.save.PokeathlonSave").initial()),
+    pokeathlonSave = require("libs.hgss.src.save.PokeathlonSave").restore(
+      require("libs.hgss.src.save.PokeathlonSave").initial()
+    ),
     sysInfo = require("libs.hgss.src.save.SysInfoState").new(require("libs.hgss.src.save.SysInfoState").empty()),
     bagService = {
       capture = function()
@@ -349,11 +351,7 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.equal(valid.encounters.schema, "hgss-encounter-v2", "every save captures the encounter bucket")
   Assert.deepEqual(valid.fieldPoison, FieldPoisonSave.initial(), "every save captures the poison counter")
   local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
-  Assert.deepEqual(
-    valid.fieldFriendship,
-    FieldFriendshipSave.initial(),
-    "every save captures the friendship counter"
-  )
+  Assert.deepEqual(valid.fieldFriendship, FieldFriendshipSave.initial(), "every save captures the friendship counter")
   Assert.equal(valid.pokedex.schema, "hgss-pokedex-v2", "every save captures the dex bucket")
   Assert.equal(valid.gameStats.schema, GameStatsSave.SCHEMA, "every save captures the stats bucket")
   Assert.equal(valid.daycare.schema, "hgss-daycare-v1", "every save captures the Day Care bucket")

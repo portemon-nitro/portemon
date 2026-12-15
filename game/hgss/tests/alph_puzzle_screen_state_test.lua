@@ -22,28 +22,76 @@ local T = {
 -- in the source table; the later entry stands, movable at (1, 5).
 local LAYOUTS = {
   [0] = {
-    { 1, 1, 0, true }, { 0, 4, 3, false }, { 3, 1, 0, true }, { 4, 1, 0, true },
-    { 1, 2, 0, true }, { 0, 1, 1, false }, { 3, 2, 0, true }, { 4, 2, 0, true },
-    { 4, 5, 1, false }, { 2, 3, 0, true }, { 5, 2, 2, false }, { 4, 3, 0, true },
-    { 1, 4, 0, true }, { 2, 4, 0, true }, { 3, 4, 0, true }, { 4, 4, 0, true },
+    { 1, 1, 0, true },
+    { 0, 4, 3, false },
+    { 3, 1, 0, true },
+    { 4, 1, 0, true },
+    { 1, 2, 0, true },
+    { 0, 1, 1, false },
+    { 3, 2, 0, true },
+    { 4, 2, 0, true },
+    { 4, 5, 1, false },
+    { 2, 3, 0, true },
+    { 5, 2, 2, false },
+    { 4, 3, 0, true },
+    { 1, 4, 0, true },
+    { 2, 4, 0, true },
+    { 3, 4, 0, true },
+    { 4, 4, 0, true },
   },
   [1] = {
-    { 2, 5, 2, false }, { 0, 3, 3, false }, { 3, 1, 0, true }, { 4, 1, 0, true },
-    { 4, 5, 1, false }, { 5, 4, 2, false }, { 3, 2, 0, true }, { 4, 2, 0, true },
-    { 1, 3, 0, true }, { 1, 0, 3, false }, { 3, 3, 0, true }, { 4, 3, 0, true },
-    { 1, 4, 0, true }, { 3, 0, 2, false }, { 3, 4, 0, true }, { 5, 2, 3, false },
+    { 2, 5, 2, false },
+    { 0, 3, 3, false },
+    { 3, 1, 0, true },
+    { 4, 1, 0, true },
+    { 4, 5, 1, false },
+    { 5, 4, 2, false },
+    { 3, 2, 0, true },
+    { 4, 2, 0, true },
+    { 1, 3, 0, true },
+    { 1, 0, 3, false },
+    { 3, 3, 0, true },
+    { 4, 3, 0, true },
+    { 1, 4, 0, true },
+    { 3, 0, 2, false },
+    { 3, 4, 0, true },
+    { 5, 2, 3, false },
   },
   [2] = {
-    { 0, 4, 3, false }, { 2, 1, 0, true }, { 3, 1, 0, true }, { 4, 1, 0, true },
-    { 1, 2, 0, true }, { 2, 2, 0, true }, { 1, 5, 2, false }, { 0, 3, 0, false },
-    { 0, 1, 0, false }, { 4, 0, 0, false }, { 2, 0, 1, false }, { 2, 5, 1, false },
-    { 5, 3, 3, false }, { 5, 2, 2, false }, { 3, 4, 0, true }, { 4, 4, 0, true },
+    { 0, 4, 3, false },
+    { 2, 1, 0, true },
+    { 3, 1, 0, true },
+    { 4, 1, 0, true },
+    { 1, 2, 0, true },
+    { 2, 2, 0, true },
+    { 1, 5, 2, false },
+    { 0, 3, 0, false },
+    { 0, 1, 0, false },
+    { 4, 0, 0, false },
+    { 2, 0, 1, false },
+    { 2, 5, 1, false },
+    { 5, 3, 3, false },
+    { 5, 2, 2, false },
+    { 3, 4, 0, true },
+    { 4, 4, 0, true },
   },
   [3] = {
-    { 4, 0, 3, false }, { 0, 3, 3, false }, { 3, 1, 0, true }, { 4, 1, 0, true },
-    { 1, 5, 2, false }, { 2, 2, 0, true }, { 3, 2, 0, true }, { 2, 5, 1, false },
-    { 2, 0, 0, false }, { 5, 2, 3, false }, { 5, 4, 3, false }, { 4, 3, 0, true },
-    { 0, 2, 2, false }, { 3, 0, 3, false }, { 0, 1, 2, false }, { 4, 4, 0, true },
+    { 4, 0, 3, false },
+    { 0, 3, 3, false },
+    { 3, 1, 0, true },
+    { 4, 1, 0, true },
+    { 1, 5, 2, false },
+    { 2, 2, 0, true },
+    { 3, 2, 0, true },
+    { 2, 5, 1, false },
+    { 2, 0, 0, false },
+    { 5, 2, 3, false },
+    { 5, 4, 3, false },
+    { 4, 3, 0, true },
+    { 0, 2, 2, false },
+    { 3, 0, 3, false },
+    { 0, 1, 2, false },
+    { 4, 4, 0, true },
   },
 }
 
@@ -855,7 +903,11 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
     return { r = r, g = g, b = b }
   end
   local manifest = {
-    backgrounds = { main = { image = "main.png" }, sub = { image = "sub.png" }, subOverlay = { image = "sub-overlay.png" } },
+    backgrounds = {
+      main = { image = "main.png" },
+      sub = { image = "sub.png" },
+      subOverlay = { image = "sub-overlay.png" },
+    },
     puzzles = { [0] = { tiles = tiles } },
     textColors = {
       hint = { foreground = color(211, 212, 213), shadow = color(221, 222, 223), background = color(231, 232, 233) },
@@ -948,7 +1000,11 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   local renderer, graphics, plan, records = recordingRenderer()
   renderer:drawPair(graphics, drawableStatus(screen), plan)
   Assert.equal(originCursorAt(records, 48, 48), 1, "pickup: the origin cursor draws immediately at the cell center")
-  Assert.equal(countDrawsAt(records, 45, 46), 1, "pickup: the lifted tile draws at anchor + (-1,0) rotation offset - (2,2)")
+  Assert.equal(
+    countDrawsAt(records, 45, 46),
+    1,
+    "pickup: the lifted tile draws at anchor + (-1,0) rotation offset - (2,2)"
+  )
   Assert.isTrue(
     records.linePalettes[1].foreground.r == 211 and records.linePalettes[1].foreground.g == 212,
     "the hint palette resolves from BG bank 3, not the font palette"
@@ -985,16 +1041,16 @@ function T.tests.the_surface_draws_selected_sprites_at_the_retail_anchors_with_b
   renderer:drawPair(graphics, drawableStatus(rotating), plan)
   Assert.equal(Drive.phaseOf(rotating), "rotate")
   Assert.equal(originCursorAt(records, 48, 48), 1, "rotation: the origin cursor stays visible")
-  Assert.equal(countDrawsAt(records, 45, 46), 1, "rotation: the tile keeps its lift position with the old rotation offset")
+  Assert.equal(
+    countDrawsAt(records, 45, 46),
+    1,
+    "rotation: the tile keeps its lift position with the old rotation offset"
+  )
   Drive.waitIdle(rotating)
   renderer, graphics, plan, records = recordingRenderer()
   renderer:drawPair(graphics, drawableStatus(rotating), plan)
   Assert.equal(originCursorAt(records, 48, 48), 0, "deselection hides the origin cursor")
-  Assert.equal(
-    countDrawsAt(records, 47, 47),
-    1,
-    "after the turn the tile rests at center + the new rotation offset"
-  )
+  Assert.equal(countDrawsAt(records, 47, 47), 1, "after the turn the tile rests at center + the new rotation offset")
   Assert.isTrue(records.linePalettes[2].foreground.r == 241, "the idle Quit palette is BG bank-3 sequence 0")
   rotating:dispose()
 end
@@ -1026,7 +1082,11 @@ function T.tests.the_confirmation_draws_with_the_fontpal1_triple_for_glyphs_and_
   end
   local renderer = AlphPuzzleSurface.newRenderer({
     manifest = {
-      backgrounds = { main = { image = "main.png" }, sub = { image = "sub.png" }, subOverlay = { image = "sub-overlay.png" } },
+      backgrounds = {
+        main = { image = "main.png" },
+        sub = { image = "sub.png" },
+        subOverlay = { image = "sub-overlay.png" },
+      },
       puzzles = { [0] = { tiles = tiles } },
       textColors = {
         hint = { foreground = color(1, 1, 1), shadow = color(2, 2, 2), background = color(3, 3, 3) },
@@ -1093,7 +1153,11 @@ function T.tests.the_confirmation_draws_with_the_fontpal1_triple_for_glyphs_and_
   Assert.equal(#glyphPalettes, 1, "the confirmation line draws once")
   Assert.deepEqual(glyphPalettes[1].foreground, color(11, 12, 13), "the glyph foreground is FontPal1 slot 1")
   Assert.deepEqual(glyphPalettes[1].shadow, color(21, 22, 23), "the glyph shadow is FontPal1 slot 2")
-  Assert.deepEqual(glyphPalettes[1].background, color(31, 32, 33), "the glyph background is the opaque FontPal1 slot 15")
+  Assert.deepEqual(
+    glyphPalettes[1].background,
+    color(31, 32, 33),
+    "the glyph background is the opaque FontPal1 slot 15"
+  )
   renderer:release()
 end
 

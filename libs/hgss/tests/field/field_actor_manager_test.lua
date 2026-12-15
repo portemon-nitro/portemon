@@ -3956,7 +3956,8 @@ end
 function T.reentering_a_fresh_view_of_the_active_map_replaces_its_entry()
   local mgr, eventState, assets, current = manager({ object({}) })
   local stale = assert(mgr:getById("map:61:object:0"))
-  local failing = runtimeMap({ object({}), object({ index = 1, objectEventId = 1, facingDirection = "northwest" }) }, 61)
+  local failing =
+    runtimeMap({ object({}), object({ index = 1, objectEventId = 1, facingDirection = "northwest" }) }, 61)
   throwsCode("ACTOR_FACING_INVALID", function()
     mgr:enterMap(failing, eventState)
   end)
@@ -4336,10 +4337,7 @@ function T.save_during_identity_less_walk_in_place_drops_the_transient_step()
   local actor = assert(mgr:getById(actorId))
   Assert.isNil(actor:getSurfaceId(), "an uncovered spawn carries no surface")
   mgr:step(1)
-  Assert.isFalse(
-    mgr:isPausable(actorId),
-    "a pattern actor holds an in-flight walk-in-place while identity-less"
-  )
+  Assert.isFalse(mgr:isPausable(actorId), "a pattern actor holds an in-flight walk-in-place while identity-less")
   local captured = mgr:captureObjects()
   local validated, validationErr = FieldObjectSave.validate(captured)
   Assert.notNil(validated, tostring(validationErr))
@@ -4484,10 +4482,7 @@ function T.reserved_day_care_objects_replace_without_capturing()
 
   local captured = mgr:captureObjects()
   for actorId in pairs(captured.actors or {}) do
-    Assert.isTrue(
-      actorId ~= first,
-      "derived yard objects are never captured as source objects"
-    )
+    Assert.isTrue(actorId ~= first, "derived yard objects are never captured as source objects")
   end
   Assert.notNil(captured.actors["map:61:object:0"], "an ordinary source actor still captures")
 
@@ -4578,10 +4573,7 @@ function T.addressing_an_entering_map_object_admits_its_entry_on_first_use()
   local entering = runtimeMap({ object({ objectEventId = 0 }), object({ objectEventId = 1, x = 4, z = 5 }) }, 62)
   mgr:beginEntry(entering)
   Assert.isNil(mgr:actorIdForMapIndex(9), "an undeclared entering index resolves nowhere")
-  Assert.isNil(
-    mgr:actorIdForMapIndex(7),
-    "a previous-map-only index cannot resolve through the entering map"
-  )
+  Assert.isNil(mgr:actorIdForMapIndex(7), "a previous-map-only index cannot resolve through the entering map")
   Assert.equal(mgr.currentMapId, 61, "an undeclared index admits no entry")
   Assert.equal(
     mgr:actorIdForMapIndex(0),
@@ -4606,10 +4598,7 @@ function T.live_object_writes_stage_no_defaults()
   local actor = assert(mgr:getById("map:61:object:0"))
   Assert.equal(actor.movementType, "wander_around", "the live actor takes the movement at once")
   Assert.equal(mgr:getFacing("map:61:object:0"), "west", "the live actor takes the facing at once")
-  Assert.isNil(
-    mgr.eventDefaults[entering],
-    "a live-object write stages no object-event default"
-  )
+  Assert.isNil(mgr.eventDefaults[entering], "a live-object write stages no object-event default")
   mgr:dispose()
 end
 

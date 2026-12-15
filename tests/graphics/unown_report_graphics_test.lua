@@ -121,10 +121,7 @@ function T.the_registered_report_presents_turns_and_returns(scope)
         return status ~= nil and status.preparing ~= true
       end, "the presented Report preparation commits")
       local cover = render(scope, state, width, height)
-      Assert.isTrue(
-        changedPixels(before, cover) >= 500,
-        "the presented Report replaces the field pixels"
-      )
+      Assert.isTrue(changedPixels(before, cover) >= 500, "the presented Report replaces the field pixels")
 
       advanceUntil(state, function()
         local status = host:status()
@@ -150,10 +147,7 @@ function T.the_registered_report_presents_turns_and_returns(scope)
         return page ~= nil and page >= 1 and (phase == "input" or phase == "idle" or phase == "ready")
       end, "the presented Report turns to its form spread")
       local forms = render(scope, state, width, height)
-      Assert.isTrue(
-        changedPixels(cover, forms) >= 200,
-        "the turned spread replaces the cover pixels"
-      )
+      Assert.isTrue(changedPixels(cover, forms) >= 200, "the turned spread replaces the cover pixels")
 
       runtime:pressCancel()
       state:update(1 / 60)

@@ -538,7 +538,10 @@ function T.fly_performer_uses_visible_lead_without_an_adjacency_requirement()
     return false
   end
   followerVisible = true
-  Assert.isFalse(world:isFlyFollowerPerforming(0, "walking"), "a stowed or map-suppressed follower does not perform Fly")
+  Assert.isFalse(
+    world:isFlyFollowerPerforming(0, "walking"),
+    "a stowed or map-suppressed follower does not perform Fly"
+  )
   Assert.isTrue(world:shouldRecallFlyFollower(1, "walking"), "the recall owner handles a hidden active follower")
   filled.manager:dispose()
 end

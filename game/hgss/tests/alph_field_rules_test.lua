@@ -314,7 +314,10 @@ function T.only_the_four_gated_maps_carry_encounter_facts()
     "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2",
   }) do
     local facts = Rules.encounterFacts(mapSymbol, flags, { 26, 26 })
-    Assert.isTrue(facts ~= nil and facts.gated and not facts.sinjoh, mapSymbol .. " is gated without punctuation form choice")
+    Assert.isTrue(
+      facts ~= nil and facts.gated and not facts.sinjoh,
+      mapSymbol .. " is gated without punctuation form choice"
+    )
     Assert.deepEqual(facts.flags, flags, mapSymbol .. " carries the puzzle flags in source order")
     Assert.deepEqual(facts.caught, { [26] = true }, mapSymbol .. " deduplicates the caught forms into facts")
   end
@@ -364,17 +367,23 @@ function T.caught_count_covers_punctuation_while_the_predicate_stays_letters_onl
   Assert.isFalse(service:caughtAllUnownLetters(), "twenty-five letters do not satisfy the alphabet predicate")
 
   local substituted, substitutedOwner, substitutedCatalog = dexServiceWithForms(lettersExceptZ, {})
-  substitutedOwner:prepareChanges({
-    observations = {
-      {
-        kind = "caught",
-        specimen = substitutedOwner:describe(
-          PokedexDexFixture.makeMon(substitutedCatalog, { species = "UNOWN", form = 26, personality = 0 })
-        ),
+  substitutedOwner
+    :prepareChanges({
+      observations = {
+        {
+          kind = "caught",
+          specimen = substitutedOwner:describe(
+            PokedexDexFixture.makeMon(substitutedCatalog, { species = "UNOWN", form = 26, personality = 0 })
+          ),
+        },
       },
-    },
-  }):publish()
-  Assert.equal(substituted:caughtUnownCount(), 26, "twenty-five letters plus one punctuation form count as twenty-six caught")
+    })
+    :publish()
+  Assert.equal(
+    substituted:caughtUnownCount(),
+    26,
+    "twenty-five letters plus one punctuation form count as twenty-six caught"
+  )
   Assert.isFalse(substituted:caughtAllUnownLetters(), "a punctuation form never substitutes for the missing letter")
 
   local allForms = {}

@@ -110,7 +110,10 @@ local function withGame(options, fn)
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.isNil(game.runtime.errorText, "the production field must remain healthy: " .. tostring(game.runtime.errorText))
+    Assert.isNil(
+      game.runtime.errorText,
+      "the production field must remain healthy: " .. tostring(game.runtime.errorText)
+    )
     Assert.equal(game:renderAttempts(), 0, "the puzzle journey must stop before GPU rendering")
   end, debug.traceback)
   game:close()
@@ -162,25 +165,16 @@ function T.tests.each_chamber_solves_by_pointer_and_falls_into_its_hall_variant(
       )
       Assert.equal(var(game, "VAR_UNK_40EC"), 0, "no visit counts before a solve")
       Drive.hostSolve(game, host)
-      Assert.isFalse(
-        Drive.hostActive(game.runtime),
-        "the host releases after the terminal close and publication"
-      )
-      local snapshot = InscriptionDrive.driveScriptToEnd(
-        game,
-        chamber.scriptId,
-        "the solved chamber script falls into the hall"
-      )
+      Assert.isFalse(Drive.hostActive(game.runtime), "the host releases after the terminal close and publication")
+      local snapshot =
+        InscriptionDrive.driveScriptToEnd(game, chamber.scriptId, "the solved chamber script falls into the hall")
       Assert.equal(snapshot.mapSymbol, HALL, "the fall lands in the underground hall")
       Assert.deepEqual(
         { snapshot.player.fieldX, snapshot.player.fieldZ },
         chamber.warpLocal,
         "the fall lands on this chamber's hall variant"
       )
-      Assert.isTrue(
-        game.runtime.eventState:isFlagSet(chamber.flag),
-        "the solved board publishes its native flag"
-      )
+      Assert.isTrue(game.runtime.eventState:isFlagSet(chamber.flag), "the solved board publishes its native flag")
       Assert.equal(var(game, chamber.roomVar), 1, "the source script marks this chamber visited")
       Assert.equal(var(game, "VAR_UNK_40EC"), 1, "the source script counts the puzzle visit once")
       Assert.equal(releases(), 1, "the per-open preparation lease releases exactly once")
@@ -226,10 +220,7 @@ function T.tests.quitting_publishes_nothing_and_reopening_starts_fresh()
     Assert.equal(snapshot.mapSymbol, chamber.mapSymbol, "quitting leaves the player in the chamber")
     Assert.equal(var(game, "VAR_UNK_40EC"), 1, "quitting counts no visit")
     Assert.equal(var(game, chamber.roomVar), 0, "quitting marks no chamber visit")
-    Assert.isFalse(
-      game.runtime.eventState:isFlagSet(chamber.flag),
-      "quitting sets no flag"
-    )
+    Assert.isFalse(game.runtime.eventState:isFlagSet(chamber.flag), "quitting sets no flag")
     Assert.isFalse(Drive.hostActive(game.runtime), "the quit releases the child")
     Assert.equal(releases(), 1, "the quit visit releases its lease once")
     Drive.unbindPuzzle(game.runtime, binding)

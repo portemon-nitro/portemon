@@ -63,7 +63,10 @@ local function withGame(fn)
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.isNil(game.runtime.errorText, "the production field must remain healthy: " .. tostring(game.runtime.errorText))
+    Assert.isNil(
+      game.runtime.errorText,
+      "the production field must remain healthy: " .. tostring(game.runtime.errorText)
+    )
     Assert.equal(game:renderAttempts(), 0, "the registered journey must stop before GPU rendering")
   end, debug.traceback)
   game:close()

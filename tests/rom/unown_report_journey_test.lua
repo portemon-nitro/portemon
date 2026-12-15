@@ -153,10 +153,34 @@ local LAB = "MAP_RUINS_OF_ALPH_RESEARCH_CENTER"
 local HALL_ENTRANCE = "MAP_RUINS_OF_ALPH_HALL_ENTRANCE"
 
 local CHAMBERS = {
-  { map = NE, script = "vanilla.hgss.scr_seq.0039.script_000", flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_KABUTO, roomVar = "VAR_UNK_40DD", fall = { 25, 6 } },
-  { map = SE, script = "vanilla.hgss.scr_seq.0041.script_000", flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_AERODACTYL, roomVar = "VAR_UNK_40DE", fall = { 25, 42 } },
-  { map = SW, script = "vanilla.hgss.scr_seq.0043.script_000", flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_OMANYTE, roomVar = "VAR_UNK_40DF", fall = { 5, 42 } },
-  { map = NW, script = "vanilla.hgss.scr_seq.0045.script_000", flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_HO_OH, roomVar = "VAR_UNK_40E0", fall = { 5, 24 } },
+  {
+    map = NE,
+    script = "vanilla.hgss.scr_seq.0039.script_000",
+    flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_KABUTO,
+    roomVar = "VAR_UNK_40DD",
+    fall = { 25, 6 },
+  },
+  {
+    map = SE,
+    script = "vanilla.hgss.scr_seq.0041.script_000",
+    flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_AERODACTYL,
+    roomVar = "VAR_UNK_40DE",
+    fall = { 25, 42 },
+  },
+  {
+    map = SW,
+    script = "vanilla.hgss.scr_seq.0043.script_000",
+    flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_OMANYTE,
+    roomVar = "VAR_UNK_40DF",
+    fall = { 5, 42 },
+  },
+  {
+    map = NW,
+    script = "vanilla.hgss.scr_seq.0045.script_000",
+    flag = FLAGS.FLAG_SYS_ALPH_PUZZLE_HO_OH,
+    roomVar = "VAR_UNK_40E0",
+    fall = { 5, 24 },
+  },
 }
 
 local function bagRegister(game)
@@ -420,7 +444,12 @@ local function travelBattleChoice(game, request, battle)
         for _, projected in ipairs(options.actors or {}) do
           for _, option in ipairs(projected.choices or {}) do
             local choice = option.choice
-            if option.role == "switch" and option.enabled == true and type(choice) == "table" and type(choice.payload) == "table" then
+            if
+              option.role == "switch"
+              and option.enabled == true
+              and type(choice) == "table"
+              and type(choice.payload) == "table"
+            then
               picked = { actor = actor, kind = "switch", payload = { replacement = choice.payload.replacement } }
               break
             end
@@ -450,7 +479,10 @@ local drainFgSeen = {}
 local function drainForegroundBattle(game)
   do
     local sn = game:snapshot()
-    if sn.foregroundScript ~= nil and (sn.foregroundScript:find("script_739", 1, true) or not drainFgSeen[sn.foregroundScript]) then
+    if
+      sn.foregroundScript ~= nil
+      and (sn.foregroundScript:find("script_739", 1, true) or not drainFgSeen[sn.foregroundScript])
+    then
       drainFgSeen[sn.foregroundScript] = true
       local fol = game.runtime.followingMon
       local partner = sn.actors and sn.actors["field:partner"]
@@ -473,7 +505,13 @@ local function drainForegroundBattle(game)
       end)
     end
     local snapshot = game:snapshot()
-    if snapshot.foregroundScript == nil and not snapshot.fieldLocked and not snapshot.dialogue.modal and not battleActive(game) and game.runtime.battleCoordinator._battleLaunch == nil then
+    if
+      snapshot.foregroundScript == nil
+      and not snapshot.fieldLocked
+      and not snapshot.dialogue.modal
+      and not battleActive(game)
+      and game.runtime.battleCoordinator._battleLaunch == nil
+    then
       if wasInhibited then
         follower:setInhibited(true)
       end
@@ -512,7 +550,14 @@ local function driveRouteRounds(game, targetX, targetZ, maxRounds)
         break
       end
     end
-    if blocked and (game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil) then
+    if
+      blocked
+      and (
+        game:snapshot().foregroundScript ~= nil
+        or battleActive(game)
+        or game.runtime.battleCoordinator._battleLaunch ~= nil
+      )
+    then
       -- A coordinate script fired mid-route (a trainer sight on
       -- Route 32 locks the field before the step completes):
       -- play through it, then let the replan continue from the
@@ -736,8 +781,10 @@ local function stepOntoWarp(game, warpIndex, guardedApproaches, keepFollowerPres
       { name = "east", dx = 1, dz = 0 },
     }) do
       local localX, localZ = FieldCoordinates.fieldToLocal(shoreMap, shoreNow.fieldX + d.dx, shoreNow.fieldZ + d.dz)
-      if shoreMap.collision:containsLocal(localX, localZ)
-        and MetatileBehavior.isSurfableWater(shoreMap.collision:getLocal(localX, localZ).behavior) then
+      if
+        shoreMap.collision:containsLocal(localX, localZ)
+        and MetatileBehavior.isSurfableWater(shoreMap.collision:getLocal(localX, localZ).behavior)
+      then
         shoreDir = d.name
         break
       end
@@ -994,7 +1041,8 @@ local function stepOntoWarp(game, warpIndex, guardedApproaches, keepFollowerPres
           delta = delta,
           nx = nx,
           nz = nz,
-          dist = bfsDistances[key(nx, nz)] or (100000 + math.abs(destination.fieldX - nx) + math.abs(destination.fieldZ - nz)),
+          dist = bfsDistances[key(nx, nz)]
+            or (100000 + math.abs(destination.fieldX - nx) + math.abs(destination.fieldZ - nz)),
         }
       end
       table.sort(ordered, function(a, b)
@@ -1133,7 +1181,7 @@ local function stepOntoWarp(game, warpIndex, guardedApproaches, keepFollowerPres
         end
       end
     end
-    end
+  end
   if mapSymbol(game) == origin and not warpedAway then
     -- Fallback: walk a BFS path over the logical collision grid
     -- to the warp tile. The planner stalls at streamed edges and
@@ -1205,9 +1253,15 @@ local function stepOntoWarp(game, warpIndex, guardedApproaches, keepFollowerPres
             game:face(dirName)
             game:move(dirName)
             game:advanceUntil("bfs path step", function(snapshot)
-              return snapshot.player.motion == "idle" or snapshot.mapSymbol ~= origin or snapshot.foregroundScript ~= nil
+              return snapshot.player.motion == "idle"
+                or snapshot.mapSymbol ~= origin
+                or snapshot.foregroundScript ~= nil
             end, 240)
-            if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+            if
+              game:snapshot().foregroundScript ~= nil
+              or battleActive(game)
+              or game.runtime.battleCoordinator._battleLaunch ~= nil
+            then
               drainForegroundBattle(game)
             end
             local afterStep = game:snapshot().player
@@ -1222,7 +1276,11 @@ local function stepOntoWarp(game, warpIndex, guardedApproaches, keepFollowerPres
             if game.runtime.playerAvatar:durableState() ~= "surfing" then
               local delta = ({ north = { 0, -1 }, south = { 0, 1 }, west = { -1, 0 }, east = { 1, 0 } })[dirName]
               local okLocal, lx, lz = pcall(FieldCoordinates.fieldToLocal, bfsMap, stepTile.x, stepTile.z)
-              if okLocal and bfsMap.collision:containsLocal(lx, lz) and MetatileBehavior.isSurfableWater(bfsMap.collision:getLocal(lx, lz).behavior) then
+              if
+                okLocal
+                and bfsMap.collision:containsLocal(lx, lz)
+                and MetatileBehavior.isSurfableWater(bfsMap.collision:getLocal(lx, lz).behavior)
+              then
                 game:face(dirName)
                 game.runtime:_admitFieldAction("pokemon.field_move", {
                   move = "surf",
@@ -1397,7 +1455,15 @@ local function travelSearch(game, targetSymbol, rejectPocketLandings)
         -- them and backtracks out toward the Route 32 door.
         local destWarpId = destWarpIdBefore
         local landingPlayer = game:snapshot().player
-        local pocketLanding = rejectPocketLandings and targetSymbol == "MAP_UNION_CAVE_1F" and arrived == targetSymbol and ((destWarpIdBefore >= 4 and destWarpIdBefore <= 7) or (landingPlayer.fieldX == 5 and landingPlayer.fieldZ == 3) or (landingPlayer.fieldX == 27 and landingPlayer.fieldZ == 3) or (landingPlayer.fieldX == 4 and landingPlayer.fieldZ == 4))
+        local pocketLanding = rejectPocketLandings
+          and targetSymbol == "MAP_UNION_CAVE_1F"
+          and arrived == targetSymbol
+          and (
+            (destWarpIdBefore >= 4 and destWarpIdBefore <= 7)
+            or (landingPlayer.fieldX == 5 and landingPlayer.fieldZ == 3)
+            or (landingPlayer.fieldX == 27 and landingPlayer.fieldZ == 3)
+            or (landingPlayer.fieldX == 4 and landingPlayer.fieldZ == 4)
+          )
         _ = destWarpId
         if arrived == targetSymbol then
           io.stdout:flush()
@@ -1548,8 +1614,14 @@ local function walkDirPath(game, path, originSymbol)
         done = true
         break
       end
-      local dirName = t.x > cur.fieldX and "east" or t.x < cur.fieldX and "west" or t.z > cur.fieldZ and "south" or "north"
-      if game.runtime.playerAvatar:durableState() ~= "surfing" and math.abs(t.x - cur.fieldX) + math.abs(t.z - cur.fieldZ) == 1 then
+      local dirName = t.x > cur.fieldX and "east"
+        or t.x < cur.fieldX and "west"
+        or t.z > cur.fieldZ and "south"
+        or "north"
+      if
+        game.runtime.playerAvatar:durableState() ~= "surfing"
+        and math.abs(t.x - cur.fieldX) + math.abs(t.z - cur.fieldZ) == 1
+      then
         local rec = dirTileRec(map, t.x, t.z)
         if rec ~= nil and MetatileBehavior.isSurfableWater(rec.behavior) then
           game:face(dirName)
@@ -1575,7 +1647,11 @@ local function walkDirPath(game, path, originSymbol)
       game:advanceUntil("directional path step", function(s2)
         return s2.player.motion == "idle" or s2.mapSymbol ~= originSymbol or s2.foregroundScript ~= nil
       end, 300)
-      if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+      if
+        game:snapshot().foregroundScript ~= nil
+        or battleActive(game)
+        or game.runtime.battleCoordinator._battleLaunch ~= nil
+      then
         drainForegroundBattle(game)
       end
       local after = game:snapshot().player
@@ -1655,7 +1731,11 @@ local function explicitWarpHop(game, destMapId, destWarpId, label, avoidTile)
               break
             end
           end
-          if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+          if
+            game:snapshot().foregroundScript ~= nil
+            or battleActive(game)
+            or game.runtime.battleCoordinator._battleLaunch ~= nil
+          then
             drainForegroundBattle(game)
           end
         end
@@ -1670,7 +1750,11 @@ local function explicitWarpHop(game, destMapId, destWarpId, label, avoidTile)
           game:advanceUntil("warp hop press", function(s2)
             return s2.player.motion == "idle" or s2.mapSymbol ~= origin or s2.foregroundScript ~= nil
           end, 600)
-          if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+          if
+            game:snapshot().foregroundScript ~= nil
+            or battleActive(game)
+            or game.runtime.battleCoordinator._battleLaunch ~= nil
+          then
             drainForegroundBattle(game)
           end
           game:advanceUntil("warp hop settle", function(s2)
@@ -1832,7 +1916,11 @@ local function travelToPlain(game, targetSymbol)
       for _, d in ipairs({ { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } }) do
         local nx, nz = tile.x + d[1], tile.z + d[2]
         local nk = k(nx, nz)
-        if parent[nk] == nil and (nk == goalKey or not warpSet[nk]) and not (excludeOccupied and occ[nk] ~= nil and nk ~= goalKey) then
+        if
+          parent[nk] == nil
+          and (nk == goalKey or not warpSet[nk])
+          and not (excludeOccupied and occ[nk] ~= nil and nk ~= goalKey)
+        then
           local okLocal, lx, lz = pcall(FieldCoordinates.fieldToLocal, map, nx, nz)
           if okLocal and map.collision:containsLocal(lx, lz) then
             local rec = map.collision:getLocal(lx, lz)
@@ -1882,7 +1970,10 @@ local function travelToPlain(game, targetSymbol)
       end
       local function stepToward(t)
         local now = game:snapshot().player
-        local dirName = t.x > now.fieldX and "east" or t.x < now.fieldX and "west" or t.z > now.fieldZ and "south" or "north"
+        local dirName = t.x > now.fieldX and "east"
+          or t.x < now.fieldX and "west"
+          or t.z > now.fieldZ and "south"
+          or "north"
         if now.fieldX == t.x and now.fieldZ == t.z then
           return true
         end
@@ -1897,7 +1988,11 @@ local function travelToPlain(game, targetSymbol)
           local map = game.runtime.runtimeMap
           if game.runtime.playerAvatar:durableState() ~= "surfing" then
             local okLocal, lx, lz = pcall(FieldCoordinates.fieldToLocal, map, t.x, t.z)
-            if okLocal and map.collision:containsLocal(lx, lz) and MetatileBehavior.isSurfableWater(map.collision:getLocal(lx, lz).behavior) then
+            if
+              okLocal
+              and map.collision:containsLocal(lx, lz)
+              and MetatileBehavior.isSurfableWater(map.collision:getLocal(lx, lz).behavior)
+            then
               game:face(dirName)
               game.runtime:_admitFieldAction("pokemon.field_move", {
                 move = "surf",
@@ -1919,7 +2014,11 @@ local function travelToPlain(game, targetSymbol)
           game:advanceUntil("explicit cave path step", function(s2)
             return s2.player.motion == "idle" or s2.mapSymbol ~= origin or s2.foregroundScript ~= nil
           end, 240)
-          if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+          if
+            game:snapshot().foregroundScript ~= nil
+            or battleActive(game)
+            or game.runtime.battleCoordinator._battleLaunch ~= nil
+          then
             drainForegroundBattle(game)
           end
           local after = game:snapshot().player
@@ -1949,13 +2048,20 @@ local function travelToPlain(game, targetSymbol)
             if mapSymbol(game) ~= origin then
               return true
             end
-            local d2 = t.x > cp.fieldX and "east" or t.x < cp.fieldX and "west" or t.z > cp.fieldZ and "south" or "north"
+            local d2 = t.x > cp.fieldX and "east"
+              or t.x < cp.fieldX and "west"
+              or t.z > cp.fieldZ and "south"
+              or "north"
             game:face(d2)
             game:move(d2)
             game:advanceUntil("the boulder push step", function(s2)
               return s2.player.motion == "idle" or s2.mapSymbol ~= origin or s2.foregroundScript ~= nil
             end, 600)
-            if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+            if
+              game:snapshot().foregroundScript ~= nil
+              or battleActive(game)
+              or game.runtime.battleCoordinator._battleLaunch ~= nil
+            then
               drainForegroundBattle(game)
             end
             local ap = game:snapshot().player
@@ -2001,7 +2107,10 @@ local function travelToPlain(game, targetSymbol)
       end
       if mapSymbol(game) == origin then
         local here = game:snapshot().player
-        local pressDir = dest.fieldX > here.fieldX and "east" or dest.fieldX < here.fieldX and "west" or dest.fieldZ > here.fieldZ and "south" or "north"
+        local pressDir = dest.fieldX > here.fieldX and "east"
+          or dest.fieldX < here.fieldX and "west"
+          or dest.fieldZ > here.fieldZ and "south"
+          or "north"
         if here.fieldX == dest.fieldX and here.fieldZ == dest.fieldZ then
           pressDir = "west"
         end
@@ -2010,7 +2119,11 @@ local function travelToPlain(game, targetSymbol)
         game:advanceUntil("the cave warp press resolves", function(s2)
           return s2.player.motion == "idle" or s2.mapSymbol ~= origin or s2.foregroundScript ~= nil
         end, 600)
-        if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+        if
+          game:snapshot().foregroundScript ~= nil
+          or battleActive(game)
+          or game.runtime.battleCoordinator._battleLaunch ~= nil
+        then
           drainForegroundBattle(game)
         end
         game:advanceUntil("the cave warp transition settles", function(s2)
@@ -2071,7 +2184,6 @@ local function travelToPlain(game, targetSymbol)
   travelSearch(game, targetSymbol)
 end
 
-
 local function warpIndexTo(game, destMapId, destWarpId, label)
   local warps = assert(game.runtime.runtimeMap.fieldData.events.warps, label .. ": warps publish")
   for index = 0, #warps - 1 do
@@ -2105,14 +2217,25 @@ local function walkToCoordinateTile(game, label)
     local path = assert(dirPathTo(game, tile.x, tile.z), label .. ": a directional path reaches the coordinate tile")
     walkDirPath(game, path, origin)
   end
-  Assert.isTrue(mapSymbol(game) ~= origin or (game:snapshot().player.fieldX == tile.x and game:snapshot().player.fieldZ == tile.z), label .. ": the coordinate walk reaches its tile")
-  if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+  Assert.isTrue(
+    mapSymbol(game) ~= origin or (game:snapshot().player.fieldX == tile.x and game:snapshot().player.fieldZ == tile.z),
+    label .. ": the coordinate walk reaches its tile"
+  )
+  if
+    game:snapshot().foregroundScript ~= nil
+    or battleActive(game)
+    or game.runtime.battleCoordinator._battleLaunch ~= nil
+  then
     drainForegroundBattle(game)
   end
   game:advanceUntil(label .. " settle", function(s2)
     return s2.transition.phase == "idle" and game.runtime.session.mapEntryStage == nil
   end, 6000)
-  if game:snapshot().foregroundScript ~= nil or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
+  if
+    game:snapshot().foregroundScript ~= nil
+    or battleActive(game)
+    or game.runtime.battleCoordinator._battleLaunch ~= nil
+  then
     drainForegroundBattle(game)
   end
 end
@@ -2180,7 +2303,11 @@ local function travelTo(game, targetSymbol)
   local inFamily = function(symbol)
     return CAVE_FIRST_ROOM[symbol] ~= nil and CAVE_FIRST_ROOM[symbol] == CAVE_FIRST_ROOM[targetSymbol]
   end
-  if origin == "MAP_RUINS_OF_ALPH_NORTHWEST_HIDDEN_ROOM" or origin == "MAP_RUINS_OF_ALPH_NORTHWEST_ENTRANCE_SECOND_ROOM" or origin == "MAP_RUINS_OF_ALPH_NORTHWEST_ENTRANCE_FIRST_ROOM" then
+  if
+    origin == "MAP_RUINS_OF_ALPH_NORTHWEST_HIDDEN_ROOM"
+    or origin == "MAP_RUINS_OF_ALPH_NORTHWEST_ENTRANCE_SECOND_ROOM"
+    or origin == "MAP_RUINS_OF_ALPH_NORTHWEST_ENTRANCE_FIRST_ROOM"
+  then
     if not inFamily(targetSymbol) then
       if origin == "MAP_RUINS_OF_ALPH_NORTHWEST_HIDDEN_ROOM" then
         walkToCoordinateTile(game, "the northwest hidden-room exit tile")
@@ -2193,7 +2320,11 @@ local function travelTo(game, targetSymbol)
         retreatToCaveMain(game)
       end
     end
-  elseif origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_HIDDEN_ROOM" or origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_ENTRANCE_SECOND_ROOM" or origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_ENTRANCE_FIRST_ROOM" then
+  elseif
+    origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_HIDDEN_ROOM"
+    or origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_ENTRANCE_SECOND_ROOM"
+    or origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_ENTRANCE_FIRST_ROOM"
+  then
     if not inFamily(targetSymbol) then
       if origin == "MAP_RUINS_OF_ALPH_SOUTHWEST_HIDDEN_ROOM" then
         walkToCoordinateTile(game, "the southwest hidden-room exit tile")
@@ -2205,13 +2336,13 @@ local function travelTo(game, targetSymbol)
         -- the hidden-room exit tile lands in the hall; the
         -- terrace hops below only apply from the first room
       else
-      explicitWarpHop(game, 113, 6, "the southwest chamber door to the terrace")
-      local okSe = pcall(explicitWarpHop, game, 314, nil, "the terrace drop to the southeast door")
-      if not (okSe and mapSymbol(game) == "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM") then
-        if mapSymbol(game) == "MAP_RUINS_OF_ALPH" then
-          retreatToCaveMain(game)
+        explicitWarpHop(game, 113, 6, "the southwest chamber door to the terrace")
+        local okSe = pcall(explicitWarpHop, game, 314, nil, "the terrace drop to the southeast door")
+        if not (okSe and mapSymbol(game) == "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM") then
+          if mapSymbol(game) == "MAP_RUINS_OF_ALPH" then
+            retreatToCaveMain(game)
+          end
         end
-      end
       end
     end
   elseif origin == "MAP_RUINS_OF_ALPH" then
@@ -2221,7 +2352,10 @@ local function travelTo(game, targetSymbol)
       retreatToCaveMain(game)
     elseif reachesSouthwestCave then
       local okSe = pcall(explicitWarpHop, game, 314, nil, "the terrace drop to the southeast door")
-      if not (okSe and mapSymbol(game) == "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM") and mapSymbol(game) == "MAP_RUINS_OF_ALPH" then
+      if
+        not (okSe and mapSymbol(game) == "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM")
+        and mapSymbol(game) == "MAP_RUINS_OF_ALPH"
+      then
         retreatToCaveMain(game)
       end
     end
@@ -2404,13 +2538,18 @@ local function captureOneEncounter(game, label)
       if battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil then
         break
       end
-      if snapshot.player.motion == "idle" and (snapshot.player.fieldX ~= beforeX or snapshot.player.fieldZ ~= beforeZ) then
+      if
+        snapshot.player.motion == "idle" and (snapshot.player.fieldX ~= beforeX or snapshot.player.fieldZ ~= beforeZ)
+      then
         break
       end
       game:step()
     end
     local settled = game:snapshot()
-    lastMoved = settled.player.fieldX ~= beforeX or settled.player.fieldZ ~= beforeZ or battleActive(game) or game.runtime.battleCoordinator._battleLaunch ~= nil
+    lastMoved = settled.player.fieldX ~= beforeX
+      or settled.player.fieldZ ~= beforeZ
+      or battleActive(game)
+      or game.runtime.battleCoordinator._battleLaunch ~= nil
     lastDirection = direction
     if settled.foregroundScript ~= nil then
       drainForegroundBattle(game)
@@ -2547,7 +2686,11 @@ function T.tests.fresh_to_complete_ruins_journey()
     driveForeground(game, "the Kabuto inscription script")
     local fall = solveChamber(game, CHAMBERS[1])
     Assert.equal(fall.mapSymbol, HALL, "the Kabuto fall lands in the underground hall")
-    Assert.deepEqual({ fall.player.fieldX, fall.player.fieldZ }, CHAMBERS[1].fall, "the fall lands on the Kabuto variant")
+    Assert.deepEqual(
+      { fall.player.fieldX, fall.player.fieldZ },
+      CHAMBERS[1].fall,
+      "the fall lands on the Kabuto variant"
+    )
     ensureEntry(game, "vanilla.hgss.scr_seq.0042.script_000")
     Assert.equal(game.runtime.bagService:quantity("UNOWN_REPORT"), 1, "the hall grants the Report exactly once")
     Assert.isTrue(game.runtime.eventState:isFlagSet(FLAGS.FLAG_GOT_UNOWN_REPORT), "the grant records its flag")
@@ -2575,7 +2718,11 @@ function T.tests.fresh_to_complete_ruins_journey()
     inscriptionBinding = InscriptionDrive.bindHeadlessInscription(game.runtime)
     puzzleBinding = PuzzleDrive.bindHeadlessPuzzle(game.runtime)
     bindHeadlessBattle(game)
-    Assert.equal(game.runtime.bagService:quantity("UNOWN_REPORT"), 1, "the granted Report persists through save and reload")
+    Assert.equal(
+      game.runtime.bagService:quantity("UNOWN_REPORT"),
+      1,
+      "the granted Report persists through save and reload"
+    )
     Assert.equal(var(game, "VAR_UNK_40EC"), 1, "the puzzle visit count persists")
 
     -- The remaining three boards through the same pointer path.
@@ -2594,7 +2741,10 @@ function T.tests.fresh_to_complete_ruins_journey()
     standAt(game, 6, 3, "north")
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "escape_rope" })
     driveForeground(game, "the Escape Rope reaction")
-    Assert.isTrue(game.runtime.eventState:isFlagSet(FLAGS.FLAG_OPENED_ALPH_ESCAPE_ROPE_SECRET_ROOM), "the rope opens its room")
+    Assert.isTrue(
+      game.runtime.eventState:isFlagSet(FLAGS.FLAG_OPENED_ALPH_ESCAPE_ROPE_SECRET_ROOM),
+      "the rope opens its room"
+    )
     Assert.equal(game.runtime.bagService:quantity("ESCAPE_ROPE"), 1, "the chamber reaction spends no rope")
 
     game.runtime.monService:setMove(0, 1, "FLASH") -- setup teaches Flash through the live mon owner (move index 1 keeps the lead's battle move strikeable)
@@ -2613,7 +2763,10 @@ function T.tests.fresh_to_complete_ruins_journey()
     standAt(game, 6, 3, "north")
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "water_stone" })
     driveForeground(game, "the Water Stone reaction")
-    Assert.isTrue(game.runtime.eventState:isFlagSet(FLAGS.FLAG_OPENED_ALPH_WATER_STONE_SECRET_ROOM), "the stone opens its room")
+    Assert.isTrue(
+      game.runtime.eventState:isFlagSet(FLAGS.FLAG_OPENED_ALPH_WATER_STONE_SECRET_ROOM),
+      "the stone opens its room"
+    )
 
     Assert.isTrue(
       game.runtime.monService:giveMon({ species = "HO_OH", level = 40, form = 0, location = 7 }),

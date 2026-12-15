@@ -2123,8 +2123,7 @@ end
 function T.alph_unown_slot_is_suppressed_off_the_step_path_without_a_solved_puzzle()
   local host = unownService()
   Fixture.pastGrace(host)
-  local context =
-    alphContext({ gated = true, sinjoh = false, flags = { false, false, false, false }, caught = {} })
+  local context = alphContext({ gated = true, sinjoh = false, flags = { false, false, false, false }, caught = {} })
   context.movement = "field_move"
   local result = attemptResult(host, context, Fixture.spyStream(0))
   Assert.equal(result.kind, "none", "an unsolved gated map suppresses the Unown slot")
@@ -2134,8 +2133,7 @@ end
 function T.alph_unown_slot_off_the_step_path_carries_a_pool_form_when_solved()
   local host = unownService()
   Fixture.pastGrace(host)
-  local context =
-    alphContext({ gated = true, sinjoh = false, flags = { true, false, false, false }, caught = {} })
+  local context = alphContext({ gated = true, sinjoh = false, flags = { true, false, false, false }, caught = {} })
   context.movement = "field_move"
   local result = attemptResult(host, context, Fixture.spyStream(0))
   Assert.equal(result.kind, "prepared")

@@ -72,7 +72,9 @@ local function advanceUntil(state, predicate, label)
     end
   end
   local runtime = state.runtime
-  local foreground = runtime ~= nil and runtime.scripts ~= nil and runtime.scripts.scheduler ~= nil
+  local foreground = runtime ~= nil
+    and runtime.scripts ~= nil
+    and runtime.scripts.scheduler ~= nil
     and runtime.scripts.scheduler:foregroundScriptId()
   error(
     label
@@ -138,10 +140,7 @@ function T.each_puzzle_presents_its_own_board_and_quits_back_to_the_field(scope)
         for _ = 1, 180 do
           state:update(1 / 60)
           local scheduler = runtime.scripts ~= nil and runtime.scripts.scheduler or nil
-          if
-            Drive.hostActive(runtime)
-            or (scheduler ~= nil and scheduler:foregroundScriptId() == chamber.scriptId)
-          then
+          if Drive.hostActive(runtime) or (scheduler ~= nil and scheduler:foregroundScriptId() == chamber.scriptId) then
             started = true
             break
           end

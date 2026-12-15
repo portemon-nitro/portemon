@@ -475,7 +475,10 @@ function T.cache_missing_the_mask_atlas_raster_is_not_ready()
     return FieldFontCacheWriter.stage(artifact, bundle)
   end)
   cache:remove(FieldFontCache.maskAtlasPath(0))
-  Assert.isFalse(FieldFontCache.isReady(cache, bundle.marker), "a cache without the mask atlas raster must not be ready")
+  Assert.isFalse(
+    FieldFontCache.isReady(cache, bundle.marker),
+    "a cache without the mask atlas raster must not be ready"
+  )
 end
 
 return { tests = T }

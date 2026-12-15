@@ -1308,11 +1308,7 @@ function T.tests.bag_repel_use_hands_the_field_a_direct_item_request_without_a_p
       local bagRevision = rig.bag:revision()
       rig.flow:_routeBagIntent({ kind = "use", item = itemKey, bagRevision = bagRevision })
       Assert.equal(rig.flow:status().page, "bag_browse", "a direct use never opens the party picker")
-      Assert.equal(
-        rig.flow:status().transition.phase,
-        "app_exit",
-        itemKey .. " leaves for the field"
-      )
+      Assert.equal(rig.flow:status().transition.phase, "app_exit", itemKey .. " leaves for the field")
       local result
       for _ = 1, 8 do
         rig.flow:updateFixed({})
@@ -2316,11 +2312,7 @@ function T.tests.evolution_stone_target_stamps_able_and_unable(context)
   drive(rig, { { type = "navigate", direction = "right" } })
   drive(rig, { { type = "confirm" } })
   local eggStatus = untilChildState(rig, "message")
-  Assert.equal(
-    partyChild(eggStatus).message.templateKey,
-    "noEffect",
-    "confirming the egg reports the retail refusal"
-  )
+  Assert.equal(partyChild(eggStatus).message.templateKey, "noEffect", "confirming the egg reports the retail refusal")
   Assert.equal(rig.bag:quantity("FIRE_STONE"), 1, "the egg refusal consumes nothing")
   rig.flow:dispose()
 end
@@ -2603,12 +2595,10 @@ local function drainPp(rig, slot, moveIndex, left)
   local entry = assert(mon.moves[moveIndex + 1], "the setup move must exist")
   Assert.isTrue(entry.pp > left, "the drained fixture needs headroom above the remainder")
   mon.moves[moveIndex + 1].pp = left
-  local preparation, reason =
-    rig.mons:preparePartyChanges(rig.mons:partyRevision(), { { slot = slot, mon = mon } })
+  local preparation, reason = rig.mons:preparePartyChanges(rig.mons:partyRevision(), { { slot = slot, mon = mon } })
   Assert.isNil(reason, "power-point staging must prepare cleanly")
   assert(preparation).publish()
 end
-
 
 -- Machine-teaching target stamps and full-set dialogue through the real
 -- flow children: the TM target screen marks every party slot from the

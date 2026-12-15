@@ -200,10 +200,19 @@ function T.tests.research_spreads_carry_the_exact_source_pairs_and_locked_sides_
       Assert.equal(Drive.kindOf(descriptor), "info", "research spreads follow the form spreads at level " .. level)
       local source = INFO[spread + 1]
       for _, sideName in ipairs({ "left", "right" }) do
-        local side = assert(descriptor[sideName], "research spread " .. spread .. " publishes its " .. sideName .. " side")
+        local side =
+          assert(descriptor[sideName], "research spread " .. spread .. " publishes its " .. sideName .. " side")
         local expected = source[sideName]
-        Assert.equal(side.firstMessage, expected.first, "spread " .. spread .. " " .. sideName .. " starts at its source message")
-        Assert.equal(side.count, expected.count, "spread " .. spread .. " " .. sideName .. " carries its source message count")
+        Assert.equal(
+          side.firstMessage,
+          expected.first,
+          "spread " .. spread .. " " .. sideName .. " starts at its source message"
+        )
+        Assert.equal(
+          side.count,
+          expected.count,
+          "spread " .. spread .. " " .. sideName .. " carries its source message count"
+        )
         Assert.equal(
           side.unlocked,
           expected.min <= level,
@@ -232,18 +241,10 @@ function T.tests.the_snapshot_is_detached_from_the_callers_history_and_its_own_p
   caught[1] = 26
   caught[#caught + 1] = 27
   Assert.equal(Drive.countOf(projection), 3, "mutating the source list after capture changes no count")
-  Assert.deepEqual(
-    displayedForms(projection),
-    { 4, 1, 9 },
-    "mutating the source list after capture changes no row"
-  )
+  Assert.deepEqual(displayedForms(projection), { 4, 1, 9 }, "mutating the source list after capture changes no row")
   local rows = Drive.rowsOf(Drive.pageOf(projection, 1))
   rows[1].formId = 26
-  Assert.deepEqual(
-    displayedForms(projection),
-    { 4, 1, 9 },
-    "mutating a returned page cannot rewrite the snapshot"
-  )
+  Assert.deepEqual(displayedForms(projection), { 4, 1, 9 }, "mutating a returned page cannot rewrite the snapshot")
 end
 
 function T.tests.invalid_caught_histories_are_rejected_before_any_spread_exists()

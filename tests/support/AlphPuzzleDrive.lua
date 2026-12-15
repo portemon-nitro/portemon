@@ -443,10 +443,7 @@ end
 ---@return unknown bindingId, fun(): integer releases
 function Drive.bindFailingPuzzle(runtime, cause)
   local releases = 0
-  local bind = assert(
-    runtime.bindAlphPuzzlePreparation,
-    "the field runtime binds the picture-puzzle preparation lease"
-  )
+  local bind = assert(runtime.bindAlphPuzzlePreparation, "the field runtime binds the picture-puzzle preparation lease")
   local binding = bind(runtime, function()
     return {
       prepare = function()

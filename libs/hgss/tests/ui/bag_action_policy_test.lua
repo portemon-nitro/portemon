@@ -230,10 +230,7 @@ end
 -- flagged-but-effectless medicine shape (shards, dolls, X items).
 function T.field_use_requires_a_source_field_use()
   Assert.isFalse(
-    has(
-      BagActionPolicy.actionsForField(fieldFacts({ useKind = "medicine", fieldUseFunc = 0 })),
-      "use"
-    ),
+    has(BagActionPolicy.actionsForField(fieldFacts({ useKind = "medicine", fieldUseFunc = 0 })), "use"),
     "a party effect with no field use offers no Use"
   )
   Assert.isFalse(
