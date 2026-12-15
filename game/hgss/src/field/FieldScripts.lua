@@ -532,6 +532,7 @@ end
 ---@field iceBlocks table<string, unknown>|nil the ice block host seam for the push task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fishing table<string, unknown>|nil the fishing rod host seam for the fishing task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field safari table<string, unknown>|nil the solo Safari zone owner behind the safari script services (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field bugContest table<string, unknown>|nil the contest script host behind the bug-contest script services (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bicycle table<string, unknown>|nil the bike mount/dismount service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field monNaming table<string, unknown>|nil the shared field naming host behind nickname and rival naming commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field pokemonCare table<string, unknown>|nil the script-owned care child host behind the hatch application (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1113,6 +1114,7 @@ function FieldScripts.new(opts)
       iceBlocks = opts.iceBlocks,
       fishing = opts.fishing,
       safari = opts.safari,
+      bugContest = opts.bugContest,
       bicycle = opts.bicycle,
       fieldMoveCue = fieldMoveCue,
       monNaming = opts.monNaming,

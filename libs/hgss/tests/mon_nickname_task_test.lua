@@ -185,4 +185,126 @@ function T.subject_carries_personality_derived_gender_and_serializes_it()
   Assert.notNil(task.validate(state), "unsupported gender facts are rejected")
 end
 
+-- The retained-catch target: naming opens over the detached held record
+-- and a changed name publishes through the contest owner under its
+-- session and personality, never through the party nickname writer.
+-- A blank submission renames nothing, and without a held catch the task
+-- refuses before any naming host opens or any party slot is touched.
+local function contestFixture(hostDone, currentText)
+  local held = { species = "EEVEE", form = 0, nickname = nil, personality = 77 }
+  local renames = {}
+  local host = { active = false, opened = {}, closed = 0 }
+  function host:isActive()
+    return self.active
+  end
+  function host:open(spec)
+    self.active = true
+    self.opened[#self.opened + 1] = spec
+  end
+  function host:handleInput(events)
+    self.events = events
+  end
+  function host:updateFixed() end
+  function host:status()
+    if not self.active then
+      return nil
+    end
+    return { done = hostDone, text = currentText }
+  end
+  function host:close()
+    self.active = false
+    self.closed = self.closed + 1
+  end
+  local partyMon = { species = "CHIKORITA", form = 0, nickname = nil, personality = 1 }
+  local partyWrites = 0
+  local mons = {
+    partyCount = function()
+      return 1
+    end,
+    partyMon = function(_, slot)
+      Assert.equal(slot, 0, "the retained-catch target never reads a party slot")
+      return partyMon
+    end,
+    catalog = function()
+      return {
+        species = function(_, key)
+          if key == "EEVEE" then
+            return { nativeId = 133, name = "EEVEE", genderRatio = 127 }
+          end
+          return { nativeId = 152, name = "CHIKORITA", genderRatio = 127 }
+        end,
+        form = function()
+          return { number = 0 }
+        end,
+        iconSelection = function()
+          return "ICON"
+        end,
+      }
+    end,
+    setNickname = function()
+      partyWrites = partyWrites + 1
+    end,
+  }
+  local contest = { held = held }
+  function contest:heldMon()
+    return self.held
+  end
+  function contest:renameHeld(sessionId, personality, nickname)
+    renames[#renames + 1] = { sessionId = sessionId, personality = personality, nickname = nickname }
+    held.nickname = nickname ~= "" and nickname or nil
+    return held
+  end
+  contest.sessionId = function()
+    return "contest-session-9"
+  end
+  local ctx = {
+    services = { mons = mons, monNaming = host, bugContest = contest },
+    input = { uiEvents = { { type = "confirm" } } },
+  }
+  return ctx, host, held, renames, function()
+    return partyWrites
+  end
+end
+
+function T.retained_catch_naming_renames_only_through_the_contest_owner()
+  local task = requireTask()
+  local ctx, host, held, renames, partyWrites = contestFixture(true, "BUGGY")
+  local state = task.create({ slot = 255 }, ctx)
+  Assert.equal(state.subject.species, 133, "the naming subject is the held catch species")
+  Assert.isNil(task.validate(state), "the retained-catch task state serializes")
+  local result = task.poll(state, ctx)
+  Assert.isTrue(result.complete)
+  Assert.equal(result.result, 0, "a changed retained-catch name answers changed")
+  Assert.deepEqual(
+    renames,
+    { { sessionId = "contest-session-9", personality = 77, nickname = "BUGGY" } },
+    "the rename publishes once under the session and personality"
+  )
+  Assert.equal(held.nickname, "BUGGY", "the held record carries the new name")
+  Assert.equal(partyWrites(), 0, "no party nickname is written for a retained catch")
+  Assert.equal(host.closed, 1, "the naming host closes normally")
+end
+
+function T.retained_catch_blank_name_renames_nothing_and_answers_unchanged()
+  local task = requireTask()
+  local ctx, _, held, renames, partyWrites = contestFixture(true, "   ")
+  local state = task.create({ slot = 255 }, ctx)
+  local result = task.poll(state, ctx)
+  Assert.isTrue(result.complete)
+  Assert.equal(result.result, 1, "a blank retained-catch name answers unchanged")
+  Assert.equal(#renames, 0, "a blank name never reaches the contest owner")
+  Assert.isNil(held.nickname, "the held record stays unnamed")
+  Assert.equal(partyWrites(), 0, "no party nickname is written")
+end
+
+function T.retained_catch_target_without_a_held_catch_refuses_before_opening()
+  local task = requireTask()
+  local ctx, host, _, _, partyWrites = contestFixture(false, "BUGGY")
+  ctx.services.bugContest.held = nil
+  local ok, err = pcall(task.create, { slot = 255 }, ctx)
+  Assert.isFalse(ok, "naming without a held catch is refused: " .. tostring(err))
+  Assert.equal(#host.opened, 0, "no naming host opens for an absent held catch")
+  Assert.equal(partyWrites(), 0, "no party slot is named in its place")
+end
+
 return { tests = T }

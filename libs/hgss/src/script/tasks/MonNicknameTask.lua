@@ -17,6 +17,11 @@ MonNicknameTask.version = 1
 ---@field catalog fun(self: MonNicknameTask.MonService): MonCatalog
 ---@field setNickname fun(self: MonNicknameTask.MonService, slot: integer, nickname: string)
 
+---@class MonNicknameTask.ContestService
+---@field heldMon fun(self: MonNicknameTask.ContestService): table<string, unknown>?
+---@field sessionId fun(self: MonNicknameTask.ContestService): string?
+---@field renameHeld fun(self: MonNicknameTask.ContestService, sessionId: string, personality: integer, nickname: string): table<string, unknown>?
+
 ---@class MonNicknameTask.NamingHost
 ---@field isActive fun(self: MonNicknameTask.NamingHost): boolean
 ---@field open fun(self: MonNicknameTask.NamingHost, spec: table<string, unknown>)
@@ -29,6 +34,7 @@ MonNicknameTask.version = 1
 ---@param key "mons"
 ---@return MonNicknameTask.MonService
 ---@overload fun(ctx: table<string, unknown>, key: "monNaming"): MonNicknameTask.NamingHost
+---@overload fun(ctx: table<string, unknown>, key: "bugContest"): MonNicknameTask.ContestService
 local function service(ctx, key)
   local value = ctx.services and ctx.services[key]
   if value == nil then
@@ -43,12 +49,36 @@ local function validateSlot(slot, mons)
   if type(slot) ~= "number" or slot % 1 ~= 0 then
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "mon nickname slot must be an integer", { slot = slot })
   end
+  -- The retained-catch slot discriminates at task creation: it names
+  -- the detached contest catch, never a party slot, so the party
+  -- range check does not apply to it.
   if slot == 255 then
-    MonsErrors.raise(MonsErrors.SAVE_INVALID, "Bug Contest nickname storage is unsupported", { slot = slot })
+    return
   end
   if slot < 0 or slot >= mons:partyCount() then
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "mon nickname slot is outside the party", { slot = slot })
   end
+end
+
+-- The retained-catch target facts from the contest service: the held
+-- record, its session identity, and its personality. An absent held
+-- catch refuses here, before any naming host opens or any party slot
+-- can be named in its place.
+---@param contest MonNicknameTask.ContestService
+---@return table<string, unknown> heldMon, string sessionId, integer personality
+local function retainedCatchTarget(contest)
+  assert(type(contest.heldMon) == "function", "mon nickname contest service is incomplete")
+  local held = contest:heldMon()
+  if held == nil then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "retained-catch naming requires a held catch", { slot = 255 })
+  end
+  assert(type(held) == "table")
+  assert(type(contest.sessionId) == "function", "mon nickname contest service is incomplete")
+  local sessionId = contest:sessionId()
+  assert(type(sessionId) == "string" and sessionId ~= "", "retained-catch naming requires its contest session")
+  local personality = held.personality
+  assert(type(personality) == "number", "a held catch carries its personality")
+  return held, sessionId, math.floor(personality)
 end
 
 ---@param spec table<string, unknown>
@@ -62,11 +92,20 @@ function MonNicknameTask.create(spec, ctx)
   local slot = spec.slot
   validateSlot(slot, mons)
   assert(type(slot) == "number")
-  ---@type { species: string, form: integer, nickname: string?, personality: integer }
-  local mon = mons:partyMon(slot)
   local catalog = mons:catalog()
+  local contestSessionId, contestPersonality
+  ---@type { species: string, form: integer, nickname: string?, personality: integer }
+  local mon
+  if slot == 255 then
+    local contest = service(ctx, "bugContest") --[[@as MonNicknameTask.ContestService]]
+    local held, sessionId, personality = retainedCatchTarget(contest)
+    contestSessionId, contestPersonality = sessionId, personality
+    mon = held --[[@as { species: string, form: integer, nickname: string?, personality: integer }]]
+  else
+    mon = mons:partyMon(slot)
+  end
   local species = catalog:species(mon.species)
-  local gender = Personality.gender(species.genderRatio, assert(mon.personality, "a party mon carries its personality"))
+  local gender = Personality.gender(species.genderRatio, assert(mon.personality, "a named mon carries its personality"))
   local subject = {
     kind = "pokemon",
     species = species.nativeId,
@@ -77,6 +116,8 @@ function MonNicknameTask.create(spec, ctx)
   local initialText = Mon.displayName(mon, catalog)
   return {
     slot = slot,
+    contestSessionId = contestSessionId,
+    contestPersonality = contestPersonality,
     initialText = initialText,
     currentText = "",
     subject = subject,
@@ -119,7 +160,17 @@ function MonNicknameTask.poll(state, ctx)
   end
   local result = 1
   if status.text:match("^%s*$") == nil and status.text ~= state.initialText then
-    service(ctx, "mons"):setNickname(assert(state.slot --[[@as integer]]), status.text)
+    if state.slot == 255 then
+      local contest = service(ctx, "bugContest") --[[@as MonNicknameTask.ContestService]]
+      assert(type(contest.renameHeld) == "function", "mon nickname contest service is incomplete")
+      contest:renameHeld(
+        assert(state.contestSessionId --[[@as string]]),
+        assert(state.contestPersonality --[[@as integer]]),
+        status.text
+      )
+    else
+      service(ctx, "mons"):setNickname(assert(state.slot --[[@as integer]]), status.text)
+    end
     result = 0
   end
   host:close()
@@ -148,8 +199,33 @@ function MonNicknameTask.validate(state)
   if type(state) ~= "table" then
     return Errors.new(ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE, "mon nickname task state must be a record", {})
   end
-  if type(state.slot) ~= "number" or state.slot % 1 ~= 0 or state.slot < 0 or state.slot > 5 then
-    return Errors.new(ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE, "mon nickname slot must be 0..5", {})
+  if
+    type(state.slot) ~= "number"
+    or state.slot % 1 ~= 0
+    or state.slot < 0
+    or (state.slot > 5 and state.slot ~= 255)
+  then
+    return Errors.new(
+      ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE,
+      "mon nickname slot must be 0..5 or the retained-catch target",
+      {}
+    )
+  end
+  if state.slot == 255 then
+    if type(state.contestSessionId) ~= "string" or state.contestSessionId == "" then
+      return Errors.new(
+        ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE,
+        "retained-catch naming requires its contest session",
+        {}
+      )
+    end
+    if
+      type(state.contestPersonality) ~= "number"
+      or state.contestPersonality % 1 ~= 0
+      or state.contestPersonality < 0
+    then
+      return Errors.new(ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE, "retained-catch naming requires its personality", {})
+    end
   end
   if type(state.initialText) ~= "string" or type(state.currentText) ~= "string" then
     return Errors.new(ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE, "mon nickname task text must be strings", {})

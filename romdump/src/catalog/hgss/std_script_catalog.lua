@@ -647,6 +647,7 @@ return {
     [10425] = "bug_contest_samuel_after",
     [10426] = "bug_contest_kipp_during",
     [10427] = "bug_contest_kipp_after",
+    [10428] = "bug_contest_held_prize",
     [10440] = "frontier_move_tutor_1",
     [10441] = "frontier_move_tutor_2",
     [10442] = "frontier_move_tutor_3",

@@ -107,6 +107,8 @@ end
 ---@field _splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field _animationRngState { state: integer, calls: number }? captured visual-launch generator state behind the shared seed
 ---@field _pool table<string, unknown>? borrowed shared generated-image owner, required once graphics resolve pixels
+---@field _contestChildFactory (fun(request: table<string, unknown>): table<string, unknown>)? per-catch comparison child factory for contest-choice launches
+---@field _contestChild table<string, unknown>? the one live comparison child screen of the current launch
 ---@field _leases table<string, FieldBattlePresentation.PooledHandle> shared-owner leases by drawable key
 ---@field _warmParticles table<string, FieldBattlePresentation.ParticleEntry[]> encounter particle textures each scene group holding or acquiring pins must carry
 ---@field _fieldRenderer table<string, unknown>? field-local native plane compositor
@@ -152,6 +154,7 @@ FieldBattlePresentation.MAX_CATCH_UP = 6
 ---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene, frame, and case inputs
 ---@field namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
+---@field contestChildFactory (fun(request: table<string, unknown>): table<string, unknown>)? per-catch comparison child factory, absent on headless envelopes
 
 ---@class FieldBattlePresentation.PooledHandle
 ---@field lease table<string, unknown> shared-owner borrow returned at release or disposal
@@ -1159,6 +1162,12 @@ function FieldBattlePresentation.new(opts)
       "the presented battle envelope takes its host haptic effect as an optional callable"
     )
   end
+  if opts.contestChildFactory ~= nil then
+    assert(
+      type(opts.contestChildFactory) == "function",
+      "the presented battle envelope takes its contest comparison factory as an optional callable"
+    )
+  end
   local envelope = setmetatable({
     _cacheFs = opts.cacheFs,
     _text = opts.text,
@@ -1226,6 +1235,8 @@ function FieldBattlePresentation.new(opts)
     _launchManifest = nil,
     _launchLeafRecords = { trainerPictures = {}, battleBalls = {}, evolution = nil },
     _pool = opts.imagePool,
+    _contestChildFactory = opts.contestChildFactory,
+    _contestChild = nil,
     _leases = {},
     _portraitSources = {},
     _warmParticles = {},
@@ -4754,6 +4765,9 @@ function FieldBattlePresentation:_admitLaunch(descriptor)
   self._accumulator = 0
   self._revealingBattle = false
   self._entrySourceVisible = false
+  -- A prior launch's comparison child releases exactly once at
+  -- admission; clearing the slot alone would leak its lease.
+  self:_disposeContestChild()
   self._musicStarted = false
   self._musicNote = nil
   self._musicBankIds = nil
@@ -5310,6 +5324,9 @@ function FieldBattlePresentation:ownsInput()
   if self._launchId == nil then
     return false
   end
+  if self._contestChild ~= nil then
+    return true
+  end
   if self:liveScreen() ~= nil then
     local status = self._lastStatus
     return status == nil or status.phase ~= "transfer"
@@ -5347,6 +5364,11 @@ function FieldBattlePresentation:input(events)
       return
     end
     self._recoveryPointerId = nil
+  end
+  local child = self._contestChild
+  if child ~= nil then
+    child:input(events)
+    return
   end
   local screen = self:liveScreen()
   if screen == nil then
@@ -5391,6 +5413,10 @@ end
 -- activates after remeasure, submission, focus loss, or disposal.
 function FieldBattlePresentation:cancelPointerCapture()
   self._recoveryPointerId = nil
+  local child = self._contestChild
+  if child ~= nil then
+    child:cancelPointerCapture()
+  end
   local screen = self._screen
   if screen ~= nil then
     screen:cancelPointerCapture()
@@ -5411,6 +5437,12 @@ end
 ---@param resources table<string, unknown> outer draw resources carrying host graphics
 ---@return boolean drawn true while a live screen drew
 function FieldBattlePresentation:drawBattle(resources)
+  local child = self._contestChild
+  if child ~= nil then
+    assert(type(resources) == "table" and resources.graphics ~= nil, "battle drawing needs its host graphics")
+    child:draw(resources)
+    return true
+  end
   if not self._entrySourceVisible then
     return false
   end
@@ -5839,6 +5871,11 @@ function FieldBattlePresentation:updateFixed(dt)
     if transition ~= nil and transition:status().phase ~= "complete" then
       factor = 1
     end
+    -- The contest comparison ticks on the native source clock,
+    -- never at battle speedup.
+    if self._contestChild ~= nil then
+      factor = 1
+    end
   end
   self._accumulator = self._accumulator + dt * factor
   local steps = 0
@@ -5871,6 +5908,9 @@ function FieldBattlePresentation:updateFixed(dt)
     if screen ~= nil then
       screen:updateFixed(FieldBattlePresentation.SOURCE_FRAME)
       self:_observeScreenFailure()
+    end
+    if self._launchId ~= nil and self._descriptor ~= nil then
+      self:_stepContestChild()
     end
     self:_releaseEntryCover()
     if self._launchId == nil or self._descriptor == nil then
@@ -5966,6 +6006,22 @@ function FieldBattlePresentation:_stepCover()
     if self._cover <= 0 then
       host.notify("revealed")
     end
+    return
+  end
+  if phase == "contest_choice" then
+    -- Cover stays opaque while the comparison prepares, then drops
+    -- away so the child's own native fade owns the reveal; the
+    -- absent field underneath never shows through.
+    local childStatus = self:_contestChildStatus()
+    if childStatus ~= nil and childStatus.phase ~= "preparing" and childStatus.phase ~= "failed" then
+      self:_stepCoverDown()
+    else
+      self:_stepCoverUp()
+    end
+    return
+  end
+  if phase == "contest_warp" then
+    self:_stepCoverUp()
     return
   end
   if phase == "recovering" or phase == "transfer" then
@@ -6320,7 +6376,143 @@ end
 -- Forgets a cleared launch: the host settled or the envelope tore down,
 -- so only envelope bookkeeping remains. Runs only from settlement
 -- observation or full disposal, never from port disposal.
+-- The live comparison child status, or a failed status naming the
+-- read failure so a hostile child never stalls the launch silently.
+---@return table<string, unknown>? status
+function FieldBattlePresentation:_contestChildStatus()
+  local child = self._contestChild
+  if child == nil then
+    return nil
+  end
+  local ok, status = pcall(function()
+    return child:status()
+  end)
+  if not ok or type(status) ~= "table" then
+    return { phase = "failed", error = tostring(status) }
+  end
+  return status --[[@as table<string, unknown>]]
+end
+
+-- Releases the comparison child exactly once and clears its slot.
+function FieldBattlePresentation:_disposeContestChild()
+  local child = self._contestChild
+  self._contestChild = nil
+  if child ~= nil then
+    pcall(function()
+      child:dispose()
+    end)
+  end
+end
+
+-- Fails the mounted comparison child through the launch failure
+-- path: the child releases once, custody and its pending choice stay
+-- untouched, and no keeper is ever guessed.
+---@param cause string failure context
+function FieldBattlePresentation:_failContestChild(cause)
+  self:_disposeContestChild()
+  local descriptor = self._descriptor
+  local host = descriptor ~= nil and descriptor.host or nil
+  if host ~= nil and type(host.notify) == "function" then
+    local _, _ = pcall(
+      host.notify,
+      "screen-failed",
+      "contest comparison failed for launch " .. tostring(self._launchId) .. ": " .. tostring(cause)
+    )
+  end
+end
+
+-- Advances the one comparison child of a contest-choice launch:
+-- mounts it under cover exactly once from the stamped request,
+-- ticks it on the source clock, and delivers its terminal result
+-- through the host callback only after full exit. A launch that
+-- leaves the choice phase without a result releases the child.
+function FieldBattlePresentation:_stepContestChild()
+  local descriptor = self._descriptor
+  local host = descriptor ~= nil and descriptor.host or nil
+  if host == nil or type(host.status) ~= "function" then
+    if self._contestChild ~= nil then
+      self:_disposeContestChild()
+    end
+    return
+  end
+  local okStatus, status = pcall(function()
+    return host.status()
+  end)
+  if not okStatus or type(status) ~= "table" or status.phase ~= "contest_choice" then
+    if self._contestChild ~= nil then
+      self:_disposeContestChild()
+    end
+    return
+  end
+  local request = status.contestChoice
+  if type(request) ~= "table" then
+    return
+  end
+  if self._contestChild == nil then
+    local factory = self._contestChildFactory
+    if factory == nil then
+      self:_failContestChild("the contest comparison child is not composed")
+      return
+    end
+    local okBuild, child = pcall(factory, request)
+    if not okBuild or type(child) ~= "table" then
+      self:_failContestChild(tostring(child))
+      return
+    end
+    self._contestChild = child
+  end
+  local child = self._contestChild
+  assert(child ~= nil)
+  local okUpdate, updateErr = pcall(function()
+    child:updateFixed(FieldBattlePresentation.SOURCE_FRAME)
+  end)
+  if not okUpdate then
+    self:_failContestChild(tostring(updateErr))
+    return
+  end
+  if self._contestChild ~= child then
+    return
+  end
+  local childStatus = self:_contestChildStatus()
+  if childStatus == nil then
+    return
+  end
+  if childStatus.phase == "failed" then
+    self:_failContestChild(childStatus.error or "catch comparison preparation failed")
+    return
+  end
+  if childStatus.phase ~= "complete" then
+    return
+  end
+  local result = nil
+  if type(child.takeResult) == "function" then
+    local okResult, taken = pcall(function()
+      return child:takeResult()
+    end)
+    if okResult then
+      result = taken
+    end
+  end
+  if result == nil then
+    result = childStatus.result
+  end
+  self:_disposeContestChild()
+  if type(host.completeContestChoice) ~= "function" then
+    self:_failContestChild("the launch carries no contest completion callback")
+    return
+  end
+  local okComplete, completeErr = pcall(host.completeContestChoice, result)
+  if not okComplete then
+    local _, _ = pcall(
+      host.notify,
+      "screen-failed",
+      "contest comparison completion failed for launch " .. tostring(self._launchId) .. ": " .. tostring(completeErr)
+    )
+  end
+end
+
 function FieldBattlePresentation:_dropLaunch()
+  self:_disposeContestChild()
   self:_disposeTransition()
   -- Required selected sample sources retained for the battle voice return
   -- with the launch: first use already owns its own source lease, so the

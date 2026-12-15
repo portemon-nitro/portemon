@@ -966,6 +966,63 @@ function FieldServiceHandlers.updateSafariZoneIGT()
   return { op = "safari_igt_update" }
 end
 
+-- The bug-catching contest family (src/field/scrcmd_pokemon_misc.c::
+-- ScrCmd_BugContestAction, ScrCmd_BufferBugContestWinner,
+-- ScrCmd_JudgeBugContest, ScrCmd_BufferBugContestMonNick,
+-- ScrCmd_BugContestGetTimeLeft, ScrCmd_IsBugContestantRegistered):
+-- the action reads its byte and evaluated weekday, the winner and
+-- time buffers read their literal slot bytes, judging writes its
+-- three pointers in placement/prize/species order, the nickname
+-- buffer reads its slot byte before its result pointer, and the
+-- registration query reads its evaluated contestant identity before
+-- its result pointer. All answer in the same tick.
+function FieldServiceHandlers.bugContestAction(ins)
+  return {
+    op = "bug_contest_action",
+    action = Operands.operandValue(ins.operands[1]),
+    weekday = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.bugContestWinnerBuffer(ins)
+  return {
+    op = "bug_contest_winner_buffer",
+    rank = Operands.operandValue(ins.operands[1]),
+  }
+end
+
+function FieldServiceHandlers.bugContestJudge(ins)
+  return {
+    op = "bug_contest_judge",
+    placement = Operands.varRef(ins.operands[1]),
+    prize = Operands.varRef(ins.operands[2]),
+    species = Operands.varRef(ins.operands[3]),
+  }
+end
+
+function FieldServiceHandlers.bugContestNicknameBuffer(ins)
+  return {
+    op = "bug_contest_nickname_buffer",
+    buffer = Operands.operandValue(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.bugContestTimeBuffer(ins)
+  return {
+    op = "bug_contest_time_buffer",
+    buffer = Operands.operandValue(ins.operands[1]),
+  }
+end
+
+function FieldServiceHandlers.bugContestRegistered(ins)
+  return {
+    op = "bug_contest_registered",
+    npcId = Operands.varRef(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
 function FieldServiceHandlers.bankOrWalletIsFull(ins)
   return {
     op = "bank_overflow_check",

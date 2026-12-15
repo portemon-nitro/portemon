@@ -3,6 +3,7 @@
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 
 ---@class FieldBattleCoordinator
 ---@field runtime FieldRuntime? borrowed field composition while live
@@ -121,6 +122,23 @@ local function sourceFollowSlot(request)
   end
   assert(type(selector) == "number", "the follow-slot selector is a source byte")
   return selector
+end
+
+-- One detached deep copy of a plain record tree, for stamped launch
+-- snapshots that consumers may hold across ticks.
+---@param value unknown
+---@return unknown copy
+local function copyLaunchRecord(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local out = {}
+  for key, item in
+    pairs(value --[[@as table<string, unknown>]])
+  do
+    out[key] = copyLaunchRecord(item)
+  end
+  return out
 end
 
 -- Whether a launch request carries the canonical contest capture
@@ -437,6 +455,16 @@ function FieldBattleCoordinator:updateBattle()
     launch.phase = "active"
   end
 
+  if launch ~= nil and (launch.phase == "contest_warp" or launch.phase == "contest_choice") then
+    -- Headless launches hold the same contest phases as presented
+    -- ones: the choice waits for its stamped completion and the
+    -- judging warp pumps through the shared covered transition.
+    if launch.phase == "contest_warp" then
+      self:_pumpContestWarp(launch)
+    end
+    self:reconcileBattleGate()
+    return
+  end
   if launch ~= nil and launch.phase == "restoring" then
     local phase, failure = fieldRuntime(self).overworld:phase()
     if failure ~= nil or phase == "failed" then
@@ -497,6 +525,12 @@ function FieldBattleCoordinator:updateBattle()
   -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
   -- counters after every battle, before it reads the result.
   fieldRuntime(self):resetEncounterStepCounters()
+  if
+    launch ~= nil and self:_contestTerminalContinuation(launch, decision ~= nil and decision.specialDecision or nil)
+  then
+    self:reconcileBattleGate()
+    return
+  end
   if decision ~= nil then
     local published = {
       result = decision.result,
@@ -598,6 +632,9 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
     -- counters after every battle, before it reads the result.
     fieldRuntime(self):resetEncounterStepCounters()
+    if self:_contestTerminalContinuation(launch, launch.specialDecision) then
+      return
+    end
     local result = launch.result
     if result == "loss" or result == "draw" then
       if launch.sourceHealOnLoss == true then
@@ -687,6 +724,16 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     self:_publishPresentedReceipt(launch)
     return
   end
+  if phase == "contest_choice" then
+    -- The comparison child owns the covered envelope until its
+    -- stamped completion routes the launch onward; ticks here are
+    -- inert by design.
+    return
+  end
+  if phase == "contest_warp" then
+    self:_pumpContestWarp(launch)
+    return
+  end
   if phase == "recovering" then
     self:_pumpAutomaticRecovery(launch)
     return
@@ -695,6 +742,170 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     self:_finishScriptedTransfer(launch)
     return
   end
+end
+
+-- Stages the covered warp to the park judging tile through the
+-- existing travel and transition owners: the dynamic destination is
+-- recorded first, then the sentinel-anchored transition runs under
+-- the retained cover so no hunt-field frame reveals in between.
+function FieldBattleCoordinator:_stageContestJudgingWarp(_)
+  local runtime = fieldRuntime(self)
+  local travel = assert(runtime.fieldTravel, "the contest judging warp requires the travel owner")
+  travel:setDynamicWarp({
+    map = "MAP_NATIONAL_PARK",
+    warpId = -1,
+    fieldX = 46,
+    fieldZ = 50,
+    direction = "north",
+  })
+  local session = assert(runtime.session, "the contest judging warp requires the field session")
+  local transition = assert(session.transition, "the contest judging warp requires the transition owner")
+  local sourceMap = assert(session.currentMap, "the contest judging warp requires the live source map")
+  transition:start(sourceMap, {
+    warp = {
+      index = 0,
+      destinationMapId = sourceMap.mapId,
+      destinationWarpId = WarpSystem.DYNAMIC_WARP_SENTINEL,
+    },
+  }, "north")
+end
+
+-- Routes one settled contest terminal decision before any ordinary
+-- restore, recovery, or scripted branch: a caught candidate holds
+-- the launch under cover in its choice phase with the field absent,
+-- and a defeat or spent final ball stages the covered judging warp
+-- (defeat first heals the reduced party exactly once). Returns true
+-- when the contest route owns the launch from here.
+---@param launch table<string, unknown> settled launch record
+---@param decision table<string, unknown>? committed special-capture decision
+---@return boolean handled
+function FieldBattleCoordinator:_contestTerminalContinuation(launch, decision)
+  if launch.contest ~= true or type(decision) ~= "table" then
+    return false
+  end
+  if decision.kind == "candidate_choice" then
+    launch.contestChoice = copyLaunchRecord(decision)
+    launch.phase = "contest_choice"
+    self.battleRuntime = nil
+    local overworld = fieldRuntime(self).overworld
+    if overworld ~= nil and overworld:phase() == "present" then
+      overworld:requestLeave()
+      if type(overworld.updateFixed) == "function" then
+        overworld:updateFixed()
+      end
+    end
+    return true
+  end
+  if decision.kind == "ended" and (decision.reason == "loss" or decision.reason == "balls") then
+    if decision.reason == "loss" then
+      self:_healPublishedPartyOnLoss(launch)
+    end
+    self:_stageContestJudgingWarp(launch)
+    launch.specialDecisionConsumed = true
+    self._lastBattleResult = {
+      result = launch.result,
+      sourceResult = launch.sourceResult,
+      nativeOutcome = launch.nativeOutcome,
+      rewards = launch.rewards,
+      specialDecision = launch.specialDecision,
+    }
+    launch.phase = "contest_warp"
+    self.battleRuntime = nil
+    return true
+  end
+  return false
+end
+
+-- Pumps the covered judging warp to completion: the destination
+-- transition commits first, then the destination field restores and
+-- reaches actual presentation readiness before the receipt
+-- publishes. The destination map init owns the judging ceremony
+-- from there; nothing dispatches it here.
+---@param launch table<string, unknown> contest warp launch record
+function FieldBattleCoordinator:_pumpContestWarp(launch)
+  local runtime = fieldRuntime(self)
+  local session = runtime.session
+  local transition = session ~= nil and session.transition or nil
+  if transition ~= nil and transition.phase ~= nil then
+    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+    if transition.phase ~= FieldTransition.PHASES.idle then
+      return
+    end
+  end
+  local overworldPhase, failure = runtime.overworld:phase()
+  if failure ~= nil or overworldPhase == "failed" then
+    error(failure or "contest judging warp restore failed", 0)
+  end
+  if overworldPhase == "absent" then
+    runtime.overworld:requestRestore()
+    return
+  end
+  if overworldPhase ~= "present" then
+    return
+  end
+  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
+    return
+  end
+  if type(runtime.acknowledgeDestinationPresentation) == "function" then
+    runtime:acknowledgeDestinationPresentation()
+  end
+  self:_publishPresentedReceipt(launch)
+end
+
+-- Publishes one stamped catch-comparison completion into the
+-- session exactly once: only the matching launch in its choice
+-- phase with the exact session and choice identities resolves, and
+-- a stale or duplicate completion refuses without mutation. The
+-- resolved continuation then routes under the same launch: an
+-- ordinary catch restores the hunt field, and a final-ball catch
+-- restores it before the balls-up script dispatches at publication.
+---@param launchId string owning launch identity
+---@param result table<string, unknown> stamped terminal child result
+---@return table<string, unknown> resolved session continuation
+function FieldBattleCoordinator:completeContestChoice(launchId, result)
+  local launch = self._battleLaunch
+  assert(launch ~= nil and launch.launchId == launchId, "contest choices complete only on their owning launch")
+  assert(launch.phase == "contest_choice", "contest choices complete only inside the choice phase")
+  local pending = launch.contestChoice
+  assert(type(pending) == "table", "the choice phase carries its stamped request")
+  assert(type(result) == "table", "contest choices complete with their stamped result")
+  assert(
+    result.sessionId == pending.sessionId and result.choiceId == pending.choiceId,
+    "contest choices name the pending session and choice"
+  )
+  assert(
+    result.choice == "keep_new" or result.choice == "keep_previous",
+    "contest choices keep the previous or the new catch"
+  )
+  local contest = assert(fieldRuntime(self).bugContest, "contest choices resolve through the session owner")
+  local resolved = contest:resolveCandidate(result.choiceId, result.choice)
+  launch.contestChoice = nil
+  local overworld = fieldRuntime(self).overworld
+  if resolved.kind == "ended" and resolved.reason == "final_ball_caught" then
+    launch.specialDecision = { kind = "ended", reason = "final_ball_caught", script = "bug_contest_balls_up" }
+  elseif resolved.kind == "ended" then
+    launch.specialDecision = { kind = "ended", reason = resolved.reason }
+    launch.specialDecisionConsumed = true
+  else
+    launch.specialDecision = { kind = "continue", choice = result.choice, sportBalls = resolved.sportBalls }
+  end
+  self._lastBattleResult = {
+    result = launch.result,
+    sourceResult = launch.sourceResult,
+    nativeOutcome = launch.nativeOutcome,
+    rewards = launch.rewards,
+    specialDecision = launch.specialDecision,
+  }
+  if resolved.kind == "ended" and resolved.reason ~= "final_ball_caught" then
+    self:_stageContestJudgingWarp(launch)
+    launch.phase = "contest_warp"
+  else
+    if overworld ~= nil and overworld:phase() == "absent" then
+      overworld:requestRestore()
+    end
+    launch.phase = "restoring"
+  end
+  return resolved
 end
 
 -- Consumes a launch's special-capture continuation at publication:
@@ -874,7 +1085,7 @@ function FieldBattleCoordinator:battleStatus(launchId)
   end
   local launch = self._battleLaunch
   if launch ~= nil and launch.launchId == launchId then
-    return {
+    local status = {
       phase = launch.phase,
       committed = launch.committed == true,
       result = launch.result,
@@ -882,6 +1093,10 @@ function FieldBattleCoordinator:battleStatus(launchId)
       nativeOutcome = launch.nativeOutcome,
       error = launch.error,
     }
+    if launch.phase == "contest_choice" and type(launch.contestChoice) == "table" then
+      status.contestChoice = copyLaunchRecord(launch.contestChoice)
+    end
+    return status
   end
   local battle = self.battleRuntime
   if battle == nil then
@@ -1145,6 +1360,9 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
   local function presentedRecoveryInput(edge)
     return self:_presentedRecoveryInput(launchId, edge)
   end
+  local function presentedContestChoice(result)
+    return self:completeContestChoice(launchId, result)
+  end
   local launchSpeed = fieldRuntime(self).playerData.options.textSpeed
   assert(
     type(launchSpeed) == "string" and launchSpeed ~= "",
@@ -1198,6 +1416,7 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
       submit = presentedSubmit,
       notify = presentedNotify,
       recoveryInput = presentedRecoveryInput,
+      completeContestChoice = presentedContestChoice,
     },
   }
   local ok, port = pcall(binding.make, descriptor)
@@ -1702,6 +1921,9 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     overworld = nil,
     blackoutPhase = nil,
   }
+  if launch.phase == "contest_choice" and type(launch.contestChoice) == "table" then
+    snapshot.contestChoice = copyLaunchRecord(launch.contestChoice)
+  end
   local battle = self.battleRuntime
   if battle ~= nil then
     local okBattle, battleStatus = pcall(function()
