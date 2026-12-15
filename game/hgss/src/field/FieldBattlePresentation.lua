@@ -215,12 +215,32 @@ end
 ---@field hud { player: FieldBattlePresentation.StagedImage, enemy: FieldBattlePresentation.StagedImage, doubles: table<"playerLeft"|"playerRight"|"enemyLeft"|"enemyRight", FieldBattlePresentation.StagedImage>, arrow: FieldBattlePresentation.StagedImage, cursor: FieldBattlePresentation.StagedImage, partyGauges: FieldBattlePresentation.StagedImage[] }
 ---@field trainerPictures { entries: table<string, table<string, unknown>> }
 ---@field battleBalls { entries: table<string, table<string, unknown>> }
----@field menus { command: FieldBattlePresentation.MenuSection, moves: FieldBattlePresentation.MenuSection, target: FieldBattlePresentation.MenuSection, twoOption: FieldBattlePresentation.MenuSection, lower: { pulseMask: string } }
+---@field menus { command: FieldBattlePresentation.MenuSection, moves: FieldBattlePresentation.MenuSection, target: FieldBattlePresentation.MenuSection, twoOption: FieldBattlePresentation.MenuSection, lower: { pulseMask: string }, layouts: FieldBattlePresentation.MenuLayouts }
 ---@field bag { pages: { image: string, x: integer, y: integer, width: integer, height: integer }[], finger: { image: string, width: integer, height: integer }, cursor: table<string, { image: string, width: integer, height: integer }>, buttons: table<integer, { button: integer, frame: integer, bank: integer, image: string }> }
 ---@field messages { roles: table<string, { font: string }> }
 ---@field party FieldBattlePresentation.StagedPartySection
 ---@field audioRoles { wild: string, trainer: string, rival: string, select: string }
 ---@field safariProjectiles table<string, BattlePresentationCache.SafariProjectileRecord>
+
+--- Bug-contest net/sport-ball sprite records (BattleInput_CreateBugContestGraphics):
+-- the staged anchor, catalog indexes, single-frame raster, and cell offset.
+---@class FieldBattlePresentation.BugContestLayoutSprite
+---@field x integer
+---@field y integer
+---@field palette integer
+---@field animation integer
+---@field image string
+---@field width integer
+---@field height integer
+---@field offset { x: integer, y: integer }
+
+--- Staged menu layout records BattlePresentationSchema.assertManifest
+-- guarantees: the Frontier and VS Recorder screen layouts plus the
+-- bug-contest layout with its net/sport-ball sprites.
+---@class FieldBattlePresentation.MenuLayouts
+---@field frontier { image: string, character: string, palette: string, tilemap: string, touchPalette: string }
+---@field vsRecorder { image: string, tilemap: string }
+---@field bugContest { character: string, palette: string, cell: string, animation: string, sprites: table<string, FieldBattlePresentation.BugContestLayoutSprite> }
 
 --- Retail battle-party wrapper art (battle_party_menu.c LoadPageTilemaps,
 -- GetButtonTilemap, DrawExpBar): the staged page layer pairs, button
@@ -3383,6 +3403,24 @@ function FieldBattlePresentation:_preparationServices()
         return nil
       end
       return resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, finger.image --[[@as string]])
+    end
+    -- Bug-contest menu sprites (battle_input.c
+    -- BattleInput_CreateBugContestGraphics from NARC_a_0_0_8): the
+    -- staged single cell frame paints at the sprite anchor plus the
+    -- cell offset on the contest command surface. Missing staged art
+    -- keeps the surface under the existing pending path.
+    local contestSprite = tostring(key):match("^battle:bug%-contest%-sprite:(%w+)$")
+    if contestSprite ~= nil then
+      local staged = stagedManifest(envelope._manifest)
+      local menus = staged ~= nil and staged.menus or nil
+      local layouts = type(menus) == "table" and menus.layouts or nil
+      local bugContest = type(layouts) == "table" and layouts.bugContest or nil
+      local sprites = type(bugContest) == "table" and bugContest.sprites or nil
+      local sprite = type(sprites) == "table" and sprites[contestSprite] or nil
+      if type(sprite) ~= "table" or type(sprite.image) ~= "string" then
+        return nil
+      end
+      return resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, sprite.image --[[@as string]])
     end
     -- Battle d-pad cursor corners (battle_cursor.c
     -- BattleCursor_LoadResources from NARC_a_0_0_8): the staged corner

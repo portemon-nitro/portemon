@@ -5370,6 +5370,49 @@ local function drawInteraction(resources, view, content, placement)
         drawRoleText(text, "menu", fitLabel(text, acting, 44, "menu"), 128, 8)
       end
       drawControls(resources, menuView, layout, regions)
+      -- The contest command surface carries its frozen held facts at
+      -- the source anchors (BattleInput_CreateMainMenuObject for the
+      -- bug-contest type): the retained icon at (120, 8), gender and
+      -- level text at y 16, and the remaining-balls text at (224, 16).
+      -- Without a held catch only the ball counter paints.
+      if view.battleKind == "bug-contest" and layout == "command" then
+        local held = view.contestHeld --[[@as table<string, unknown>?]]
+        if type(held) == "table" then
+          local icon = assets:drawable("battle:icon:" .. tostring(held.iconKey) .. ":frame:1")
+          if icon ~= nil then
+            drawArtwork(graphics, icon, nil, 120, 8)
+          end
+          if type(view.contestGenderText) == "string" and view.contestGenderText ~= "" then
+            drawRoleText(text, "menu", view.contestGenderText, 136, 16)
+          end
+          if type(view.contestLevelText) == "string" and view.contestLevelText ~= "" then
+            drawRoleText(text, "menu", view.contestLevelText, 144, 16)
+          end
+        end
+        if type(view.contestRemainingText) == "string" and view.contestRemainingText ~= "" then
+          drawRoleText(text, "menu", view.contestRemainingText, 224, 16)
+        end
+        -- The bug net and sport ball ride the same source surface
+        -- (BattleInput_CreateBugContestGraphics): each staged frame
+        -- paints at its sprite anchor plus the cell offset, ball
+        -- first like the source creation order.
+        local contestSprites = view.contestSprites --[[@as table<string, unknown>?]]
+        if type(contestSprites) == "table" then
+          for _, role in ipairs({ "sportBall", "bugNet" }) do
+            local sprite = contestSprites[role] --[[@as table<string, unknown>?]]
+            if type(sprite) == "table" then
+              local art = assets:drawable("battle:bug-contest-sprite:" .. role)
+              if art ~= nil then
+                local spriteX = sprite.x --[[@as number]]
+                local spriteY = sprite.y --[[@as number]]
+                local offsetX = sprite.offsetX --[[@as number]]
+                local offsetY = sprite.offsetY --[[@as number]]
+                drawArtwork(graphics, art, nil, spriteX + offsetX, spriteY + offsetY)
+              end
+            end
+          end
+        end
+      end
       drawKeypadCursor(graphics, assets, menuView, layout, regions)
       -- The lesson finger bobs over the control it will touch
       -- (battle_input.c BattleInput_CatchingTutorialCB_*).

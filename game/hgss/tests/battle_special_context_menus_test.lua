@@ -168,7 +168,8 @@ end
 ---@param fixture table open screen fixture
 ---@param choices table[] detached command choices for the acting lead
 ---@param packetId integer? packet and request sequence, defaulting to the first
-local function presentCommandPacket(fixture, choices, packetId)
+---@param viewExtras table<string, unknown>? extra detached view facts (counter, held display)
+local function presentCommandPacket(fixture, choices, packetId, viewExtras)
   local sequence = packetId or 1
   local view = {
     own = { battlerRecord(1, 1, "EEVEE", "LEADA", "EEVEE/0/male/plain/back") },
@@ -176,6 +177,9 @@ local function presentCommandPacket(fixture, choices, packetId)
     playerName = "ETHAN",
     playerTrainer = { classKey = "PKMN_TRAINER_ETHAN", name = "ETHAN" },
   }
+  for key, value in pairs(viewExtras or {}) do
+    view[key] = value
+  end
   fixture.port.present({
     launchId = fixture.launchId,
     packetId = sequence,
@@ -335,20 +339,44 @@ function T.pal_park_presentation_uses_its_own_controls()
   fixture.screen:dispose()
 end
 
--- The bug-contest presentation tracks its remaining park balls and the
--- caught display on the command view instead of the ordinary surface.
+-- The bug-contest presentation tracks its remaining sport balls and the
+-- held display on the command view instead of the ordinary surface:
+-- Fight, the sport-ball command in the bag slot, Pokemon, and Run, with
+-- the frozen held facts and the event-time counter updating per packet.
 function T.bug_contest_presentation_tracks_balls_and_the_caught_display()
   local fixture = openScreen("special-context-bug-contest")
+  local held = { species = "TOTODILE", form = 0, gender = "female", level = 7, iconKey = "TOTODILE/f0" }
   Assert.isTrue(
-    fixture.port.enter({ launchId = fixture.launchId, kind = "bug-contest" }),
+    fixture.port.enter({ launchId = fixture.launchId, kind = "bug-contest", contestHeld = held }),
     "setup: the bug-contest launch enters"
   )
-  presentCommandPacket(fixture, ordinaryChoices())
+  presentCommandPacket(fixture, ordinaryChoices(), 1, { sportBalls = 9 })
   local status = driveToCommand(fixture, "bug-contest")
   Assert.equal(status.mode, "command", "setup: the bug-contest fixture rests on the command view")
   Assert.isTrue(status.request ~= nil, "setup: the bug-contest fixture exposes its decision request")
-  local ids = commandIds(fixture.screen:view())
+  local view = fixture.screen:view()
+  local ids = commandIds(view)
   Assert.isFalse(isOrdinarySurface(ids), "the bug-contest surface never shows the ordinary four-command set")
+  Assert.isTrue(ids.fight == true, "the contest surface keeps Fight")
+  Assert.isTrue(ids["bug-contest-ball"] == true, "the contest surface offers the sport-ball command")
+  Assert.isNil(ids.bag, "the contest surface never offers the ordinary Bag")
+  Assert.isTrue(ids.pokemon == true, "the contest surface keeps Pokemon")
+  Assert.isTrue(ids.run == true, "the contest surface keeps Run")
+  local labels = compactCommandLabels(fixture)
+  Assert.isTrue(labels.BALL == true, "the compact contest draws its staged ball label")
+  Assert.isNil(labels.BAG, "the compact contest does not draw the replaced Bag label")
+  Assert.equal(view.sportBalls, 9, "the command view presents the packet ball counter")
+  Assert.deepEqual(view.contestHeld, held, "the command view presents the frozen held facts")
+
+  presentCommandPacket(fixture, ordinaryChoices(), 2, { sportBalls = 8 })
+  for _ = 1, DRIVE_BUDGET do
+    fixture.screen:updateFixed(TICK)
+    if fixture.screen:view().sportBalls == 8 then
+      break
+    end
+  end
+  Assert.equal(fixture.screen:view().sportBalls, 8, "the next packet counter replaces the presented one")
+  Assert.deepEqual(fixture.screen:view().contestHeld, held, "the held facts persist across packets")
   fixture.screen:dispose()
 end
 

@@ -1181,6 +1181,19 @@ local function backgroundOf(resources)
 end
 
 ---@param text table<string, unknown> borrowed text services
+---@param content string wording under measurement
+---@return number measured width, falling back to the plain glyph estimate
+local function measureText(text, content)
+  if type(text.measure) == "function" then
+    local ok, measured = pcall(text.measure, content)
+    if ok and type(measured) == "table" and type(measured.width) == "number" then
+      return measured.width
+    end
+  end
+  return #tostring(content) * 8
+end
+
+---@param text table<string, unknown> borrowed text services
 ---@param content string label wording under fitting
 ---@param maxWidth number region width under fitting
 ---@return string label fitting its region through the live service when available
@@ -1251,14 +1264,7 @@ end
 local function wrapPrompt(text, message, maxWidth, maxLines)
   local lines = {}
   local function widthOf(candidate)
-    if type(text.measure) ~= "function" then
-      return #candidate * 8
-    end
-    local ok, measured = pcall(text.measure, candidate)
-    if ok and type(measured) == "table" and type(measured.width) == "number" then
-      return measured.width
-    end
-    return #candidate * 8
+    return measureText(text, candidate)
   end
   -- Staged wording keeps its explicit line breaks: each paragraph
   -- wraps on its own so a source page break never glues two pages
@@ -1345,7 +1351,19 @@ local function drawCommandDock(resources, view, content)
   -- Multi-actor turns name the acting battler first so staged choices
   -- are never mistaken for the previous entry's selection.
   local acting = BattleViewRoster.actingName(view)
-  local promptLines = wrapPrompt(text, view.message or "", PROMPT_MAX_WIDTH, acting ~= nil and 1 or 2)
+  -- The contest command surface reserves the prompt box's second line
+  -- for its held facts and ball counter, the compact adaptation of the
+  -- detail overlay's source strip; the prompt itself keeps the first
+  -- line. Without held facts only the counter row paints.
+  local held = view.contestHeld --[[@as table<string, unknown>?]]
+  local contestRow = view.battleKind == "bug-contest"
+    and (
+      type(view.contestGenderText) == "string"
+      or type(view.contestLevelText) == "string"
+      or type(view.contestRemainingText) == "string"
+    )
+  local promptLines =
+    wrapPrompt(text, view.message or "", PROMPT_MAX_WIDTH, acting ~= nil and 1 or (contestRow and 1 or 2))
   local promptY = PROMPT_ORIGIN.y
   if acting ~= nil then
     drawLabel(text, fitText(text, acting, PROMPT_MAX_WIDTH), PROMPT_ORIGIN.x, promptY)
@@ -1353,6 +1371,35 @@ local function drawCommandDock(resources, view, content)
   end
   for index, line in ipairs(promptLines) do
     drawLabel(text, line, PROMPT_ORIGIN.x, promptY + (index - 1) * 16)
+  end
+  local contestRowY = promptY + #promptLines * 16
+  if contestRow then
+    local promptContent = assert(content.prompt.content, "the compact prompt carries its content box") --[[@as table<string, number>]]
+    local function drawContestRow()
+      local x = PROMPT_ORIGIN.x
+      if type(held) == "table" and type(held.iconKey) == "string" then
+        local assets = assert(resources.assets, "the compact render borrows its icon assets")
+        local icon = assets:drawable("battle:icon:" .. tostring(held.iconKey) .. ":frame:1")
+        if icon ~= nil and type(icon.draw) == "function" then
+          icon.draw(icon, resources.graphics, x, contestRowY, 0, 0.5, 0.5)
+          x = x + 20
+        end
+      end
+      if type(view.contestGenderText) == "string" and view.contestGenderText ~= "" then
+        drawLabel(text, view.contestGenderText, x, contestRowY)
+        x = x + measureText(text, view.contestGenderText) + 4
+      end
+      if type(view.contestLevelText) == "string" and view.contestLevelText ~= "" then
+        drawLabel(text, view.contestLevelText, x, contestRowY)
+        x = x + measureText(text, view.contestLevelText) + 4
+      end
+      if type(view.contestRemainingText) == "string" and view.contestRemainingText ~= "" then
+        local remainingWidth = measureText(text, view.contestRemainingText)
+        local remainingX = math.max(x, promptContent.x + promptContent.width - remainingWidth)
+        drawLabel(text, view.contestRemainingText, remainingX, contestRowY)
+      end
+    end
+    LogicalSurface.clip(resources.graphics, promptContent, drawContestRow)
   end
   -- Surface facts follow native slot order even when their identities
   -- replace the ordinary command in that slot.

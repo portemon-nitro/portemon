@@ -299,6 +299,18 @@ function HgssEncounterCatalog:safariData()
   return copyValue(safari)
 end
 
+-- The compiled bug-catching contest tables the catalog publishes beside
+-- its member tables: the four source encounter sets and the opponent
+-- records as one detached global record, independent of any map member.
+-- The published catalog always carries them, so absence is a malformed
+-- catalog, never an empty table a session could misread.
+---@return table<string, unknown>
+function HgssEncounterCatalog:bugContestData()
+  local contest = self._compiled.bugContest
+  assert(type(contest) == "table", "the compiled encounter catalog carries its bug contest tables")
+  return copyValue(contest)
+end
+
 -- The compiled solo Pokeathlon opposing teams the catalog publishes
 -- beside its member tables: the detached { teams = ... } record the
 -- course constructor consumes, keyed by zero-based pool member.

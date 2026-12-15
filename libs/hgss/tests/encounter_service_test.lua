@@ -857,15 +857,30 @@ local function queueStream(values)
   return stream
 end
 
+-- The source contest cutoffs descend to zero, and each slot owns a
+-- distinct fixed level so the prepared mon names its selected slot.
+local CONTEST_RATES = { 80, 60, 50, 40, 30, 20, 15, 10, 5, 0 }
+local CONTEST_SLOT_SPECIES = {
+  "CHIKORITA",
+  "TOTODILE",
+  "EEVEE",
+  "PICHU",
+  "SHEDINJA",
+  "CHIKORITA",
+  "TOTODILE",
+  "EEVEE",
+  "PICHU",
+  "SHEDINJA",
+}
+
 local function contestSlots()
   local slots = {}
-  local species = { "EEVEE", "TOTODILE" }
   for index = 1, 10 do
     slots[index] = {
-      species = species[index] or "CHIKORITA",
-      minLevel = index == 1 and 5 or 4,
-      maxLevel = index == 1 and 12 or 6,
-      rate = index * 10,
+      species = CONTEST_SLOT_SPECIES[index],
+      minLevel = index,
+      maxLevel = index,
+      rate = CONTEST_RATES[index],
       score = 40,
     }
   end
@@ -883,18 +898,21 @@ local function contestContext(lead, mods)
 end
 
 -- A contest step stages the land tile's opportunity rolls, then the slot
--- roll walks the cumulative thresholds and the level roll resolves inside
--- the chosen window before generation draws, and consumption is once.
+-- roll walks the descending source thresholds and the level roll resolves
+-- inside the chosen window before generation draws, and consumption is
+-- once. Roll 79 falls below the opening cutoff of 80, so the second
+-- slot (cutoff 60) wins; its first identity candidate already carries a
+-- perfect individual value, so generation draws exactly once.
 function T.contest_attempt_traces_opportunity_slot_level_and_generation()
   local host = service()
   Fixture.pastGrace(host)
-  local stream = queueStream({ 0, 0, 5, 3, 11, 22, 33, 44, 55 })
+  local stream = queueStream({ 0, 0, 79, 3, 11, 22, 31, 0, 55 })
   local result = attemptResult(host, contestContext(), stream)
   Assert.equal(result.kind, "prepared")
   Assert.equal(result.reason, "triggered")
   local mon = assert(result.encounter.mons[1].mon, "the contest attempt carries its wild mon")
-  Assert.equal(mon.species, "EEVEE", "a slot roll of five lands in the first cumulative slot")
-  Assert.equal(mon.met.level, 8, "the level roll resolves inside the slot window")
+  Assert.equal(mon.species, "TOTODILE", "a slot roll of 79 lands in the second descending slot")
+  Assert.equal(mon.met.level, 2, "the level roll resolves inside the slot window")
   Assert.deepEqual(stream.labels, {
     "movement",
     "opportunity",
@@ -905,12 +923,137 @@ function T.contest_attempt_traces_opportunity_slot_level_and_generation()
     "iv_first",
     "iv_second",
     "held_item",
-  })
+  }, "a perfect first candidate consumes one identity candidate")
   local encounter = host:consume(result.attemptId)
   Assert.deepEqual(encounter.mons[1].mon, mon, "consumption transfers the prepared encounter without rerolling")
   Assert.throws(function()
     host:consume(result.attemptId)
   end, "a contest encounter consumes exactly once")
+end
+
+-- Every roll from 0 to 99 selects the first descending cutoff at or below
+-- it, so all ten slots stay reachable at the source shares and each
+-- attempt draws slot, level, then a single accepted identity candidate.
+function T.contest_slot_rolls_reach_every_slot_at_the_source_shares()
+  local host = service()
+  local expectedSlotForRoll = {}
+  for roll = 0, 99 do
+    for slotIndex, cutoff in ipairs(CONTEST_RATES) do
+      if roll >= cutoff then
+        expectedSlotForRoll[roll] = slotIndex
+        break
+      end
+    end
+  end
+  local counts = {}
+  for roll = 0, 99 do
+    local context = Fixture.context({ method = "bug_contest", movement = "field_move" })
+    context.modifiers = Fixture.modifiers({ bugContest = { slots = contestSlots() } })
+    local stream = queueStream({ roll, 7, 11, 22, 31, 0, 5 })
+    local result = attemptResult(host, context, stream)
+    Assert.equal(result.kind, "prepared", "roll " .. roll .. " prepares a contest encounter")
+    local mon = assert(result.encounter.mons[1].mon, "the contest attempt carries its wild mon")
+    local slotIndex = expectedSlotForRoll[roll]
+    Assert.equal(mon.species, CONTEST_SLOT_SPECIES[slotIndex], "roll " .. roll .. " selects its descending slot species")
+    Assert.equal(mon.met.level, slotIndex, "roll " .. roll .. " selects its descending slot level")
+    Assert.deepEqual(
+      stream.labels,
+      { "slot", "level", "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+      "roll " .. roll .. " draws slot, level, and one identity candidate"
+    )
+    counts[slotIndex] = (counts[slotIndex] or 0) + 1
+    host:consume(result.attemptId)
+  end
+  Assert.deepEqual(counts, { 20, 20, 10, 10, 10, 10, 5, 5, 5, 5 }, "the descending cutoffs keep the source slot shares")
+end
+
+-- Forced contest generation carries the bounded perfect-individual
+-- policy: candidates redraw personality and individual values until one
+-- carries a 31, and the fourth candidate is kept even when none does,
+-- with the held-item draw spent exactly once after acceptance.
+function T.contest_generation_redraws_for_a_perfect_individual_within_its_bound()
+  local function forcedContext()
+    local context = Fixture.context({ method = "bug_contest", movement = "field_move" })
+    context.modifiers = Fixture.modifiers({ bugContest = { slots = contestSlots() } })
+    return context
+  end
+
+  local host = service()
+  local stream = queueStream({ 90, 0, 100, 200, 0, 0, 300, 400, 31, 0, 9 })
+  local result = attemptResult(host, forcedContext(), stream)
+  Assert.equal(result.kind, "prepared")
+  local mon = assert(result.encounter.mons[1].mon, "the contest attempt carries its wild mon")
+  Assert.equal(mon.species, "CHIKORITA", "roll 90 lands in the opening slot")
+  Assert.equal(mon.personality, 300 + 400 * 65536, "the perfect second candidate supplies the identity")
+  Assert.deepEqual(
+    stream.labels,
+    {
+      "slot",
+      "level",
+      "personality_low",
+      "personality_high",
+      "iv_first",
+      "iv_second",
+      "personality_low",
+      "personality_high",
+      "iv_first",
+      "iv_second",
+      "held_item",
+    },
+    "one imperfect candidate redraws before the held-item draw"
+  )
+  host:consume(result.attemptId)
+
+  local boundedHost = service()
+  local boundedStream = queueStream({
+    90,
+    0,
+    1,
+    10,
+    0,
+    0,
+    2,
+    20,
+    0,
+    0,
+    3,
+    30,
+    0,
+    0,
+    4,
+    40,
+    0,
+    0,
+    9,
+  })
+  local bounded = attemptResult(boundedHost, forcedContext(), boundedStream)
+  Assert.equal(bounded.kind, "prepared")
+  local boundedMon = assert(bounded.encounter.mons[1].mon, "the bounded attempt carries its wild mon")
+  Assert.equal(boundedMon.personality, 4 + 40 * 65536, "the fourth candidate is kept when none is perfect")
+  Assert.equal(#boundedStream.labels, 19, "four candidates draw before the single held-item draw")
+  Assert.equal(boundedStream.labels[19], "held_item", "the held item draws last, exactly once")
+end
+
+-- A forced contest attempt skips the tile opportunity roll and the
+-- repel suppression a walked step would apply, preparing even below a
+-- high-level lead.
+function T.contest_forced_attempt_skips_opportunity_and_repel()
+  local host = service()
+  local lead = Fixture.mon("TOTODILE", 20, 4242)
+  local context = Fixture.context({ method = "bug_contest", movement = "field_move", lead = lead })
+  context.modifiers = Fixture.modifiers({
+    bugContest = { slots = contestSlots() },
+    sweetScent = true,
+    repel = true,
+    repelSteps = 9,
+  })
+  local stream = queueStream({ 0, 7, 11, 22, 31, 0, 5 })
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "prepared", "a forced contest attempt ignores repel suppression")
+  local mon = assert(result.encounter.mons[1].mon, "the forced attempt carries its wild mon")
+  Assert.equal(mon.species, "SHEDINJA", "roll 0 lands in the closing zero-cutoff slot")
+  Assert.equal(mon.met.level, 10, "the closing slot level resolves")
+  Assert.equal(stream.labels[1], "slot", "a forced attempt draws no opportunity roll")
 end
 
 -- Repel suppresses a rolled contest level below the lead with no

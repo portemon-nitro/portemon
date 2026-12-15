@@ -904,6 +904,74 @@ function T.dock_draw_uses_shared_background_and_shared_frame()
   Assert.isTrue(fills >= 2, "both dock panels establish their background fills")
 end
 
+-- The compact command dock paints the contest held facts through the
+-- same prepared view facts as the detail overlay: the retained icon
+-- draw, the gender and level texts, and the remaining-balls text ride
+-- the prompt box's reserved second line. A contest launch with no held
+-- catch paints only the counter row.
+function T.contest_command_dock_draws_held_facts_and_ball_counter()
+  require(COMPACT_MODULE)
+  local function drawContestDock(overrides)
+    local view = snapshot("command", overrides)
+    local plan = resolve(singleMeasurement(256, 192, "compact-plan-test:contest-dock"), view)
+    local graphics = FakeGraphics.new({})
+    local order = {}
+    local text = recordingText(order)
+    local iconKeys = {}
+    local resources = {
+      graphics = graphics,
+      text = text,
+      windows = recordingWindows(order),
+      assets = {
+        drawable = function(_, key)
+          if tostring(key):match("^battle:icon:") then
+            iconKeys[#iconKeys + 1] = key
+            return {
+              draw = function(_, _graphics, _x, _y) end,
+            }
+          end
+          return fakeImage(key)
+        end,
+        renderPictures = drainPictures(graphics),
+      },
+      frameKey = "compact-plan-test-frame",
+      sceneImageKey = "scene:test",
+    }
+    ApplicationPresentation.draw(graphics, resources, view, plan)
+    return text.draws, iconKeys
+  end
+  local heldView = {
+    battleKind = "bug-contest",
+    contestHeld = { species = "TOTODILE", form = 0, gender = "female", level = 7, iconKey = "TOTODILE/f0" },
+    contestGenderText = "FEMALE",
+    contestLevelText = "Lv7",
+    contestRemainingText = "9 left",
+  }
+  local draws, iconKeys = drawContestDock(heldView)
+  local census = {}
+  for _, entry in ipairs(draws) do
+    census[tostring(entry.content)] = (census[tostring(entry.content)] or 0) + 1
+  end
+  Assert.equal(census["FEMALE"], 1, "the compact contest dock prints the held gender text")
+  Assert.equal(census["Lv7"], 1, "the compact contest dock prints the held level text")
+  Assert.equal(census["9 left"], 1, "the compact contest dock prints the remaining-balls text")
+  Assert.equal(#iconKeys, 1, "the compact contest dock draws the held icon once")
+  Assert.equal(iconKeys[1], "battle:icon:TOTODILE/f0:frame:1", "the compact contest dock draws the held icon key")
+
+  local emptyView = {
+    battleKind = "bug-contest",
+    contestHeld = nil,
+    contestRemainingText = "20 left",
+  }
+  local emptyDraws, emptyIconKeys = drawContestDock(emptyView)
+  local emptyCensus = {}
+  for _, entry in ipairs(emptyDraws) do
+    emptyCensus[tostring(entry.content)] = (emptyCensus[tostring(entry.content)] or 0) + 1
+  end
+  Assert.equal(emptyCensus["20 left"], 1, "the compact contest dock prints the counter with no held catch")
+  Assert.equal(#emptyIconKeys, 0, "the compact contest dock draws no held icon with no held catch")
+end
+
 -- Child title and footer wording stay identical across the two
 -- presentations: the same detached child view draws the same title,
 -- guidance caption, and occupied-roster fraction through the compact

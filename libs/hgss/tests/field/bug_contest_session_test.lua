@@ -211,4 +211,131 @@ function T.committer_candidate_receipts_yield_the_candidate_choice()
   Assert.equal(session:sportBalls(), 19)
 end
 
+-- The custody contract: a pending candidate choice blocks admission and
+-- hunting until it resolves by its stamped identity, every snapshot the
+-- session publishes is detached from the stored candidate, and the
+-- original party count stays readable while custody is owned.
+function T.pending_choice_blocks_admission_and_snapshots_stay_detached()
+  local service, factory = makeService()
+  local second = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 8 }))
+  Assert.isTrue(service:addMon(second), "the second original party member joins")
+  local session = newSession(service, queueStream(contestDraws()))
+  Assert.isTrue(type(session.canHunt) == "function", "the session publishes whether the hunt is live")
+  Assert.isTrue(type(session.heldMon) == "function", "the session publishes its held catch")
+  Assert.isTrue(type(session.pendingChoice) == "function", "the session publishes its pending choice")
+  Assert.isTrue(type(session.originalPartyCount) == "function", "the session publishes its original party count")
+  Assert.isFalse(session:canHunt(), "an unbegun session cannot hunt")
+  Assert.isNil(session:heldMon(), "an unbegun session holds no catch")
+  Assert.isNil(session:pendingChoice(), "an unbegun session awaits no choice")
+  local begun = session:begin(service:partyRevision(), service:boxRevision())
+  Assert.isTrue(session:canHunt(), "a live session with balls remaining can hunt")
+  Assert.equal(session:originalPartyCount(), 2, "the session remembers the original party count")
+  Assert.isNil(session:heldMon(), "no catch is held before the first capture")
+  Assert.equal(session:admitBattle().ballsRemainingBefore, 20, "admission carries the opening counter")
+
+  local lead = service:partyMon(0)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
+  local applied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "custody-1", caught, lead, 19))
+  Assert.equal(applied.kind, "candidate_choice")
+  Assert.equal(applied.sessionId, begun.sessionId, "the choice receipt is stamped with its session")
+  Assert.equal(applied.sportBalls, 19, "the choice receipt carries the remaining counter")
+  Assert.isNil(applied.previous, "a first catch has no previous candidate")
+
+  local pending = session:pendingChoice()
+  Assert.isTrue(type(pending) == "table", "the pending choice publishes its stamped snapshot")
+  Assert.equal(pending.sessionId, begun.sessionId, "the pending snapshot names its session")
+  Assert.equal(pending.choiceId, applied.choiceId, "the pending snapshot carries the choice identity")
+  Assert.equal(pending.sportBalls, 19, "the pending snapshot carries the remaining counter")
+  Assert.deepEqual(pending.new, caught, "the pending snapshot carries the new candidate detached")
+  Assert.isNil(pending.previous, "a first-catch pending snapshot has no previous candidate")
+  pending.new.species = "MUTATED"
+  applied.new.species = "MUTATED"
+  Assert.deepEqual(session:pendingChoice().new, caught, "mutating a pending snapshot never reaches the session")
+  Assert.deepEqual(session:pendingChoice(), session:pendingChoice(), "reading the pending choice consumes nothing")
+
+  Assert.isFalse(session:canHunt(), "a pending choice stops hunting until it resolves")
+  Assert.throws(function()
+    return session:admitBattle()
+  end, "admission refuses while a candidate choice is pending")
+  Assert.equal(session:sportBalls(), 19, "the refused admission spends no ball")
+
+  local resolved = session:resolveCandidate(applied.choiceId, "keep_new")
+  Assert.equal(resolved.kind, "continue", "resolving a mid-contest choice continues the hunt")
+  Assert.isTrue(session:canHunt(), "hunting resumes once the choice resolves")
+  Assert.isNil(session:pendingChoice(), "the resolved choice no longer pends")
+  local held = session:heldMon()
+  Assert.deepEqual(held, caught, "the held snapshot carries the kept catch detached")
+  held.species = "MUTATED"
+  held.condition.currentHp = 1
+  Assert.deepEqual(session:heldMon(), caught, "mutating the held snapshot never reaches the kept catch")
+  Assert.equal(session:admitBattle().ballsRemainingBefore, 19, "admission resumes with the spent counter")
+  Assert.equal(session:originalPartyCount(), 2, "the original party count survives the first catch")
+end
+
+-- A second catch pends with the held catch as its previous candidate,
+-- and keeping the previous preserves that whole original record.
+function T.second_pending_choice_carries_the_held_catch_as_previous()
+  local service, factory = makeService()
+  local session = newSession(service, queueStream(contestDraws()))
+  local begun = session:begin(service:partyRevision(), service:boxRevision())
+  local lead = service:partyMon(0)
+  local first = factory:createNormal(CatalogFixture.normalRequest({ species = "PICHU", level = 5 }))
+  local firstApplied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "choice-1", first, lead, 19))
+  session:resolveCandidate(firstApplied.choiceId, "keep_new")
+  local second = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 9 }))
+  local secondApplied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "choice-2", second, lead, 18))
+  Assert.deepEqual(secondApplied.previous, first, "the second receipt carries the held catch as previous")
+  local pending = session:pendingChoice()
+  Assert.deepEqual(pending.previous, first, "the pending snapshot carries the held catch as previous")
+  Assert.deepEqual(pending.new, second, "the pending snapshot carries the new catch")
+  Assert.equal(pending.sportBalls, 18, "the pending snapshot carries the remaining counter")
+  session:resolveCandidate(pending.choiceId, "keep_previous")
+  Assert.deepEqual(session:heldMon(), first, "keeping the previous preserves the whole original record")
+end
+
+-- Terminal routes keep their reasons distinct: a lost battle, a missed
+-- final ball, and the clock each end the contest under their own name,
+-- and a final-ball catch resolves to its own terminal reason after the
+-- choice instead of ending on the receipt.
+function T.terminal_reasons_stay_distinct_including_the_final_ball_catch()
+  local function freshSession()
+    local service, factory = makeService()
+    local session = newSession(service, queueStream(contestDraws()))
+    local begun = session:begin(service:partyRevision(), service:boxRevision())
+    return service, factory, session, begun.sessionId, service:partyMon(0)
+  end
+
+  local lossService, _, lossSession, lossId, lossLead = freshSession()
+  local lost = lossSession:applyBattleReceipt(receiptFor(lossService, lossId, "term-loss", nil, lossLead, 19, "loss"))
+  Assert.equal(lost.kind, "ended")
+  Assert.equal(lost.reason, "loss", "a lost battle ends under the loss reason")
+  Assert.isFalse(lossSession:canHunt(), "an ended session cannot hunt")
+  Assert.throws(function()
+    return lossSession:admitBattle()
+  end, "admission refuses once the contest has ended")
+
+  local missService, _, missSession, missId, missLead = freshSession()
+  local missed = missSession:applyBattleReceipt(receiptFor(missService, missId, "term-miss", nil, missLead, 0, "win"))
+  Assert.equal(missed.kind, "ended")
+  Assert.equal(missed.reason, "balls", "a missed final ball ends under the balls reason")
+
+  local _, _, timeSession = freshSession()
+  local timed = timeSession:advanceMinutes(20)
+  Assert.equal(timed.kind, "ended")
+  Assert.equal(timed.reason, "time", "the clock ends the contest under the time reason")
+
+  local finalService, finalFactory, finalSession, finalId, finalLead = freshSession()
+  local caught = finalFactory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 7 }))
+  local applied = finalSession:applyBattleReceipt(receiptFor(finalService, finalId, "term-final", caught, finalLead, 0))
+  Assert.equal(applied.kind, "candidate_choice", "a final-ball catch still pends its choice")
+  Assert.isFalse(finalSession:canHunt(), "hunting stops while the final choice pends")
+  Assert.throws(function()
+    return finalSession:admitBattle()
+  end, "admission refuses while the final choice pends")
+  local resolved = finalSession:resolveCandidate(applied.choiceId, "keep_new")
+  Assert.equal(resolved.kind, "ended", "resolving the final-ball catch ends the contest")
+  Assert.equal(resolved.reason, "final_ball_caught", "the final-ball catch keeps its terminal reason")
+  Assert.deepEqual(finalSession:heldMon(), caught, "the final-ball catch stays held for judging")
+end
+
 return { tests = T }

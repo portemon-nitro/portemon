@@ -299,6 +299,7 @@ local function captureServices(scope, cacheFs, versionId)
     MonCache.iconSelector(LEAD_SPECIES, 0, false),
     MonCache.iconSelector("RATTATA", 0, false),
     MonCache.iconSelector("HEATRAN", 0, false),
+    MonCache.iconSelector("TOTODILE", 0, false),
   }
   for _, iconKey in ipairs(iconKeys) do
     for frameIndex, frame in ipairs(cropIconFrames(scope, cacheFs, iconKey)) do
@@ -376,6 +377,19 @@ local function captureServices(scope, cacheFs, versionId)
           stagedImage(scope, cacheFs, frame.image, versionId .. " safari projectile frame " .. frame.drawableKey)
       end
     end
+  end
+  -- Bug-contest net/sport-ball frames ride the global manifest menu
+  -- layouts: stage each through the semantic sprite key production
+  -- resolves, exactly like the lesson finger slice.
+  local bugContestLayout = assert(manifest.menus.layouts.bugContest, versionId .. " stages the bug-contest layout")
+  for _, role in ipairs({ "bugNet", "sportBall" }) do
+    local sprite = assert(bugContestLayout.sprites[role], versionId .. " stages the bug-contest " .. role)
+    images["battle:bug-contest-sprite:" .. role] = stagedImage(
+      scope,
+      cacheFs,
+      assert(sprite.image, versionId .. " carries the bug-contest " .. role),
+      versionId .. " bug-contest sprite " .. role
+    )
   end
   images["hud:enemy"] = stagedImage(
     scope,
@@ -1019,7 +1033,8 @@ end
 ---@param versionId string ready game version under capture
 ---@param packet table delivery packet opening the staged battle
 ---@param kind "wild"|"trainer"? encounter kind under capture
-local function drivePacketToCommand(screen, versionId, packet, kind)
+---@param enterExtras table<string, unknown>? extra frozen launch facts (held contest display)
+local function drivePacketToCommand(screen, versionId, packet, kind, enterExtras)
   local port = screen:presentationPort()
   for _ = 1, 5 do
     screen:updateFixed(TICK)
@@ -1028,7 +1043,11 @@ local function drivePacketToCommand(screen, versionId, packet, kind)
   -- admission polls until the selected closure actually resolves.
   local entered = false
   for _ = 1, DRIVE_BUDGET do
-    if port.enter({ launchId = "battle-capture", kind = kind or "wild" }) then
+    local plan = { launchId = "battle-capture", kind = kind or "wild" }
+    for key, value in pairs(enterExtras or {}) do
+      plan[key] = value
+    end
+    if port.enter(plan) then
       entered = true
       break
     end
@@ -5143,6 +5162,101 @@ function T.safari_throw_paints_the_trainer_windup_and_projectile_in_both_layouts
   end
 end
 
+-- A contest launch paints its source command surface with the held
+-- facts and the remaining-ball counter: the frozen held record reaches
+-- the view, the retained icon paints at its source anchor in the
+-- interaction pane, the bug net and sport ball paint at their source
+-- anchors, the contest menu differs from the ordinary wild menu, and a
+-- repeat launch with no held catch shows neither the stale held facts
+-- nor the stale held icon. Counts present at 9 with a held catch and
+-- at 20 without one.
+function T.bug_contest_command_view_draws_the_held_mon_and_ball_counter(scope, context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
+  end
+  local function contestPacket(remaining)
+    local packet = openingPacket()
+    packet.after.sportBalls = remaining
+    local before = {}
+    for key, value in pairs(packet.after) do
+      before[key] = value
+    end
+    packet.before = before
+    return packet
+  end
+  local function interactionFrame(screen, versionId)
+    local plan = livePlan(screen, versionId)
+    for _, pane in ipairs(plan.panes) do
+      if pane.id == "interaction" then
+        return plan, pane.placement.frame
+      end
+    end
+    error("the native plan carries its interaction pane", 0)
+  end
+  local heldFacts = { species = "TOTODILE", form = 0, gender = "female", level = 7, iconKey = "TOTODILE/f0" }
+  for _, versionId in ipairs(versions) do
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+
+    local heldScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    drivePacketToCommand(heldScreen, versionId, contestPacket(9), "bug-contest", { contestHeld = heldFacts })
+    Assert.equal(heldScreen:view().sportBalls, 9, versionId .. " presents the held-launch ball counter")
+    Assert.deepEqual(heldScreen:view().contestHeld, heldFacts, versionId .. " presents the frozen held facts")
+    Assert.isTrue(
+      type(heldScreen:view().contestSprites) == "table"
+        and type(heldScreen:view().contestSprites.bugNet) == "table"
+        and type(heldScreen:view().contestSprites.sportBall) == "table",
+      versionId .. " presents the staged contest sprite facts"
+    )
+    local heldPlan, heldFrame = interactionFrame(heldScreen, versionId)
+    local canvasW, canvasH = canvasSize(heldPlan, versionId)
+    local heldCapture = renderCapture(scope, heldScreen, canvasW, canvasH)
+    saveCapture(heldCapture, versionId .. "-bug-contest-held-command")
+    local iconRect = hostRect(heldFrame, { x = 112, y = 0, width = 48, height = 48 })
+    Assert.isTrue(countInk(heldCapture, iconRect) > 0, versionId .. " paints held ink at the source icon anchor")
+    -- The bug net (anchor (88, 8), cell offset (-16, -14)) and the sport
+    -- ball (anchor (208, 16), cell offset (-16, -16)) paint their staged
+    -- frames at the top strip of the contest surface.
+    local netRect = hostRect(heldFrame, { x = 72, y = 0, width = 32, height = 26 })
+    local ballRect = hostRect(heldFrame, { x = 192, y = 0, width = 32, height = 32 })
+
+    local wildScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    driveToCommand(wildScreen, versionId)
+    local wildCapture = renderCapture(scope, wildScreen, canvasW, canvasH)
+    Assert.isTrue(
+      regionDistance(heldCapture, wildCapture, hostRect(heldFrame, { x = 0, y = 0, width = 256, height = 192 }), 1)
+        > 100,
+      versionId .. " replaces the ordinary wild menu with the contest menu"
+    )
+    Assert.isTrue(
+      regionDistance(heldCapture, wildCapture, netRect, 1) > 100,
+      versionId .. " paints the bug net at its source anchor"
+    )
+    Assert.isTrue(
+      regionDistance(heldCapture, wildCapture, ballRect, 1) > 100,
+      versionId .. " paints the sport ball at its source anchor"
+    )
+    heldScreen:dispose()
+    wildScreen:dispose()
+
+    local emptyScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
+    drivePacketToCommand(emptyScreen, versionId, contestPacket(20), "bug-contest")
+    Assert.equal(emptyScreen:view().sportBalls, 20, versionId .. " presents the opening counter with no held catch")
+    Assert.isNil(emptyScreen:view().contestHeld, versionId .. " presents no held facts when nothing is held")
+    local emptyCapture = renderCapture(scope, emptyScreen, canvasW, canvasH)
+    saveCapture(emptyCapture, versionId .. "-bug-contest-empty-command")
+    Assert.isTrue(
+      regionDistance(heldCapture, emptyCapture, iconRect, 1) > 20,
+      versionId .. " paints no stale held icon on the repeat launch"
+    )
+    Assert.isTrue(
+      regionDistance(emptyCapture, wildCapture, ballRect, 1) > 100,
+      versionId .. " paints the sport ball even with no held catch"
+    )
+    emptyScreen:dispose()
+  end
+end
+
 local suite = GraphicsSmoke.suite(T)
 suite.metadata.capabilities = { "graphics", "rom_dump" }
 suite.metadata.derivedAssets = {
@@ -5158,6 +5272,7 @@ suite.metadata.derivedAssets = {
   "mon-icon-page:4",
   "mon-icon-page:11",
   "mon-icon-page:22",
+  "mon-icon-page:28",
   "mon-portrait-page:0",
   "mon-portrait-page:34",
   "mon-portrait-page:86",

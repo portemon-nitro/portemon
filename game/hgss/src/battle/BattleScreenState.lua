@@ -51,6 +51,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _itemCatalog table<string, unknown>? borrowed immutable item catalog behind pocket mapping
 ---@field _bagCursor table<string, unknown>? borrowed runtime-only field bag cursor behind the last-used shortcut
 ---@field _monIconProvider table<string, unknown>? borrowed field icon page provider behind the command icon
+---@field _contestHeld { species: string, form: integer, gender: string, level: integer, iconKey: string }? frozen held-catch display facts for a contest launch, nil with no held catch
 ---@field _battleMenus table<string, unknown>? borrowed native battle menu renderers and manifests
 ---@field _summary table<string, unknown>? field-owned SummaryScreenState dependencies for evolution learning
 ---@field _namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
@@ -1259,6 +1260,7 @@ function BattleScreenState.new(opts)
     _terminalRequest = nil,
     _introBuilt = false,
     _kind = "wild",
+    _contestHeld = nil,
     _tutorial = false,
     _tutorialStep = 1,
     _tutorialTicks = 0,
@@ -2643,6 +2645,14 @@ end
 ---@return string[] icon keys
 local function snapshotIconKeys(self, commandIcon)
   local iconKeys = commandIcon ~= nil and { commandIcon.key } or {}
+  -- The frozen held contest catch stages its icon beside the command
+  -- icon so the contest menu never paints a pending-to-ready swap.
+  if self._kind == "bug-contest" and type(self._contestHeld) == "table" then
+    local held = self._contestHeld --[[@as table<string, unknown>]]
+    if type(held.iconKey) == "string" then
+      iconKeys[#iconKeys + 1] = held.iconKey
+    end
+  end
   for _, key in ipairs(partyIconKeys(self)) do
     iconKeys[#iconKeys + 1] = key
   end
@@ -3069,6 +3079,58 @@ function BattleScreenState:_snapshot(borrowStatic)
   local terrainSpritesView = snapshotTerrainSprites(self, terrainSprites)
   -- Safari launches present the timeline's event-time counter and
   -- its two localized windows; ordinary launches carry neither.
+  -- Contest launches present the timeline's event-time sport-ball
+  -- counter with the frozen held facts: the source gender/level
+  -- templates and the remaining-balls template, all localized.
+  local sportBalls = nil
+  local contestGenderText = nil
+  local contestLevelText = nil
+  local contestRemainingText = nil
+  local contestHeld = nil
+  local contestSprites = nil
+  if self._kind == "bug-contest" then
+    sportBalls = self._timeline:sportBalls()
+    -- The net/sport-ball sprite anchors and cell offsets are staged
+    -- manifest facts; publish detached copies for the overlay painter.
+    local menus = self._manifest.menus
+    local layouts = type(menus) == "table" and menus.layouts or nil
+    local bugContestLayout = type(layouts) == "table" and layouts.bugContest or nil
+    local stagedSprites = type(bugContestLayout) == "table" and bugContestLayout.sprites or nil
+    if type(stagedSprites) == "table" then
+      contestSprites = {}
+      for _, role in ipairs({ "sportBall", "bugNet" }) do
+        local sprite = stagedSprites[role]
+        local offset = type(sprite) == "table" and sprite.offset or nil
+        if
+          type(sprite) == "table"
+          and type(sprite.x) == "number"
+          and type(sprite.y) == "number"
+          and type(offset) == "table"
+          and type(offset.x) == "number"
+          and type(offset.y) == "number"
+        then
+          contestSprites[role] = { x = sprite.x, y = sprite.y, offsetX = offset.x, offsetY = offset.y }
+        end
+      end
+      if next(contestSprites) == nil then
+        contestSprites = nil
+      end
+    end
+    if type(self._contestHeld) == "table" then
+      local held = self._contestHeld --[[@as table<string, unknown>]]
+      contestHeld = copyValue(held)
+      if held.gender == "male" then
+        contestGenderText = stagedBattleText(self._manifest, "label/bug-contest-gender-male", {})
+      elseif held.gender == "female" then
+        contestGenderText = stagedBattleText(self._manifest, "label/bug-contest-gender-female", {})
+      end
+      contestLevelText = stagedBattleText(self._manifest, "template/bug-contest-level", { tostring(held.level) })
+    end
+    if sportBalls ~= nil then
+      contestRemainingText =
+        stagedBattleText(self._manifest, "template/bug-contest-remaining-balls", { tostring(sportBalls) })
+    end
+  end
   local safariBalls = nil
   local safariLabelText = nil
   local safariRemainingText = nil
@@ -3276,6 +3338,12 @@ function BattleScreenState:_snapshot(borrowStatic)
     safariBalls = safariBalls,
     safariLabelText = safariLabelText,
     safariRemainingText = safariRemainingText,
+    sportBalls = sportBalls,
+    contestHeld = contestHeld,
+    contestGenderText = contestGenderText,
+    contestLevelText = contestLevelText,
+    contestRemainingText = contestRemainingText,
+    contestSprites = contestSprites,
     hudSections = {
       player = self._kind == "safari"
           and assert(self._manifest.hud.safari, "safari launches stage the ball-counter bar")
@@ -3504,6 +3572,9 @@ function BattleScreenState:_menuLayoutVariant()
   if self._kind == "frontier" then
     return "frontier"
   end
+  if self._kind == "bug-contest" then
+    return "bug-contest"
+  end
   return "standard"
 end
 
@@ -3655,6 +3726,9 @@ function BattleScreenState:view()
     message = snapshot.message,
     battleKind = snapshot.battleKind,
     safariBalls = snapshot.safariBalls,
+    sportBalls = snapshot.sportBalls,
+    contestHeld = copyValue(snapshot.contestHeld),
+    contestSprites = copyValue(snapshot.contestSprites),
     menuMode = snapshot.menuMode,
     menuLayoutVariant = snapshot.menuLayoutVariant,
     menuDynamicFields = copyValue(snapshot.menuDynamicFields),
@@ -5014,6 +5088,32 @@ function BattleScreenState:_portEnter(plan)
   end
   if self._kind == "safari" then
     self._assets:requireSafariHud()
+  end
+  -- The frozen held-catch display facts arrive on the contest entry
+  -- plan; a repeat launch without them never inherits a stale catch.
+  -- Malformed facts refuse entry instead of presenting wrong art.
+  if type(plan) == "table" and plan.contestHeld ~= nil then
+    local held = plan.contestHeld --[[@as table<string, unknown>]]
+    assert(type(held) == "table", "contest entry carries its held display facts as a record")
+    assert(
+      type(held.species) == "string"
+        and held.species ~= ""
+        and type(held.form) == "number"
+        and held.form % 1 == 0
+        and held.form >= 0
+        and type(held.gender) == "string"
+        and held.gender ~= ""
+        and type(held.level) == "number"
+        and held.level % 1 == 0
+        and held.level >= 1
+        and held.level <= 100
+        and type(held.iconKey) == "string"
+        and held.iconKey ~= "",
+      "contest entry held display facts carry species, form, gender, level, and icon"
+    )
+    self._contestHeld = copyValue(held) --[[@as table<string, unknown>]]
+  else
+    self._contestHeld = nil
   end
   -- The catching-tutorial marker arrives on the entry plan, or as the
   -- tutorial kind itself in fixture-driven launches: the lesson keeps
@@ -8622,6 +8722,18 @@ local function commandEntryArtReady(self, request)
   if offered.pokemon then
     for _, iconKey in ipairs(partyIconKeys(self)) do
       need("battle:icon:" .. iconKey .. ":frame:1")
+    end
+  end
+  if self._kind == "bug-contest" then
+    -- The net and sport ball paint on every contest command surface,
+    -- held catch or not, so their staged frames gate the entry art.
+    need("battle:bug-contest-sprite:bugNet")
+    need("battle:bug-contest-sprite:sportBall")
+    if type(self._contestHeld) == "table" then
+      local held = self._contestHeld --[[@as table<string, unknown>]]
+      if type(held.iconKey) == "string" then
+        need("battle:icon:" .. held.iconKey .. ":frame:1")
+      end
     end
   end
   local ready = true

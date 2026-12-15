@@ -54,6 +54,8 @@ local BattleTask = require("libs.hgss.src.script.tasks.BattleTask")
 local HgssBattleCommitter = require("libs.hgss.src.battle.HgssBattleCommitter")
 local HgssTrainerFactory = require("libs.hgss.src.battle.HgssTrainerFactory")
 local Friendship = require("libs.mons.src.gen4.Friendship")
+local MonCache = require("libs.assets.src.MonCache")
+local Personality = require("libs.mons.src.gen4.Personality")
 local GameStats = require("libs.hgss.src.mons.GameStats")
 local HgssBattleRewards = require("libs.hgss.src.battle.HgssBattleRewards")
 local BattleRng = require("libs.battle.src.gen4.BattleRng")
@@ -289,6 +291,32 @@ local function checkRequest(request)
         and record.ballsRemainingBefore % 1 == 0
         and record.ballsRemainingBefore >= 0,
       "battle capture contexts carry the admitted ball counter"
+    )
+  end
+  -- The held contest snapshot rides only a contest launch, as one
+  -- detached full mon record; anything else refuses at construction
+  -- instead of presenting another mode's or a guessed catch.
+  if payload.contestHeldMon ~= nil then
+    local context = payload.captureContext
+    assert(
+      type(context) == "table" and context.mode == "contest",
+      "battle launches carry a held contest catch only inside a contest context"
+    )
+    local held = payload.contestHeldMon
+    assert(type(held) == "table", "battle launches carry their held contest catch as a mon record")
+    local heldRecord = held --[[@as table<string, unknown>]]
+    assert(type(heldRecord.species) == "string" and heldRecord.species ~= "", "held contest catches name their species")
+    assert(
+      type(heldRecord.personality) == "number"
+        and heldRecord.personality % 1 == 0
+        and heldRecord.personality >= 0
+        and heldRecord.personality <= 0xFFFFFFFF,
+      "held contest catches carry their personality"
+    )
+    assert(
+      heldRecord.form == nil
+        or (type(heldRecord.form) == "number" and heldRecord.form % 1 == 0 and heldRecord.form >= 0),
+      "held contest catches carry a whole form"
     )
   end
   if launch.kind == "wild" then
@@ -1031,6 +1059,43 @@ function BattleRuntime:_enterPresentation()
     end
   end
   local plan = { launchId = self._request.id, kind = kind }
+  -- A held contest catch freezes once into launch-local display facts
+  -- (species, form, gender, derived level, icon) resolved through the
+  -- live catalog; the raw mon never enters presentation. Malformed
+  -- facts fail the launch before any wrong art presents.
+  if type(payload) == "table" and payload.contestHeldMon ~= nil then
+    local heldMon = payload.contestHeldMon --[[@as table<string, unknown>]]
+    local ok, held = pcall(function()
+      local catalog = self:_factCatalog()
+      assert(catalog ~= nil, "contest held display facts resolve through the mon catalog")
+      local speciesByKey = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>]]
+      assert(type(speciesByKey) == "function", "contest held species resolve through the mon catalog")
+      local speciesRecord = speciesByKey(catalog, heldMon.species --[[@as string]])
+      assert(type(speciesRecord) == "table", "contest held species resolve through the mon catalog")
+      assert(type(speciesRecord.genderRatio) == "number", "contest held species carry their gender ratio")
+      local party = self._party --[[@as table<string, unknown>]]
+      assert(
+        type(party) == "table" and type(party.derive) == "function",
+        "contest held levels derive through the live party owner"
+      )
+      local derive = party.derive --[[@as fun(self: table<string, unknown>, mon: table<string, unknown>): table<string, unknown>]]
+      local derived = derive(party, copyValue(heldMon))
+      assert(type(derived) == "table" and type(derived.level) == "number", "contest held catches carry their level")
+      local form = heldMon.form or 0
+      return {
+        species = heldMon.species,
+        form = form,
+        gender = Personality.gender(speciesRecord.genderRatio, heldMon.personality --[[@as integer]]),
+        level = derived.level,
+        iconKey = MonCache.iconSelector(heldMon.species --[[@as string]], form --[[@as integer]], false),
+      }
+    end)
+    if not ok then
+      self:_fail(tostring(held))
+      return false
+    end
+    plan.contestHeld = held
+  end
   if self._encounterPaletteRestoreType ~= nil then
     plan.encounterPaletteRestoreType = self._encounterPaletteRestoreType
   end

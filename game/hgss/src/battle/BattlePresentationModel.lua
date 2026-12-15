@@ -917,8 +917,19 @@ function BattlePresentationModel.view(snapshot, scenario, deps)
       "safari presentation views carry their whole ball counter"
     )
   end
+  -- The contest counter rides contest views the same way, at event
+  -- time from the kernel snapshot; other modes carry none.
+  local sportBalls = nil
+  if snapshot.mode == "contest" then
+    sportBalls = snapshot.sportBalls
+    assert(
+      type(sportBalls) == "number" and sportBalls % 1 == 0 and sportBalls >= 0,
+      "contest presentation views carry their whole sport-ball counter"
+    )
+  end
   return {
     safariBalls = safariBalls,
+    sportBalls = sportBalls,
     round = snapshot.round,
     status = snapshot.status,
     own = own,

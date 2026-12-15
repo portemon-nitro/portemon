@@ -523,7 +523,7 @@ local function battleManifest()
   -- entries while every other core section stays borrowed.
   return BattlePresentationManifestFixture.launchView(
     { "back:PKMN_TRAINER_ETHAN", "front:YOUNGSTER" },
-    { "ball:POKE_BALL" }
+    { "ball:POKE_BALL", "ball:SPORT_BALL" }
   )
 end
 -- Bar patches name component-relative source tiles: recorded bar tiles
@@ -786,6 +786,7 @@ local function openRig(opts)
       personality = 1,
       ability = "RUN_AWAY",
       captureContext = opts.captureContext,
+      contestHeldMon = opts.contestHeldMon,
     },
   }
   local ScenarioFactory = require(SCENARIO_FACTORY_MODULE)
@@ -2218,6 +2219,54 @@ function T.safari_commands_seal_through_the_real_kind_and_kernel_roles()
   local ball = assert(rig.submits[3].choices[1], "the ball reply carries its fragment")
   Assert.equal(ball.kind, "item", "the ball seals as an item fragment")
   Assert.equal(ball.payload.item, "SAFARI_BALL", "the ball seals the stocked safari ball")
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A production contest launch presents the frozen held facts and the
+-- event-time ball counter on its command view: the ball command seals
+-- the stocked SPORT_BALL item fragment, the counter drops when the
+-- throw spends, and the party command seals no switch reply.
+function T.contest_launch_presents_held_facts_and_seals_the_sport_ball()
+  local heldMon = foeRecord("TOTODILE", 7, 0x5EED0017)
+  local rig = openRig({
+    launchId = "launch-screen-contest-held",
+    captureContext = { mode = "contest", sessionId = "contest-screen-test", ballsRemainingBefore = 20 },
+    contestHeldMon = heldMon,
+    itemCatalog = ItemFixture.makeCatalog(),
+    seed = 0x5AF411,
+  })
+  driveToMode(rig, "command")
+  Assert.equal(rig.screen._kind, "bug-contest", "the contest capture context presents the contest kind")
+  local view = rig.screen:view()
+  Assert.equal(view.sportBalls, 20, "the command view presents the opening sport-ball counter")
+  Assert.isTrue(type(view.contestHeld) == "table", "the command view presents the frozen held facts")
+  Assert.equal(view.contestHeld.species, "TOTODILE", "the held facts name the held species")
+  Assert.equal(view.contestHeld.form, 0, "the held facts name the held form")
+  Assert.equal(view.contestHeld.level, 7, "the held facts name the held level")
+  Assert.isTrue(
+    type(view.contestHeld.gender) == "string" and view.contestHeld.gender ~= "",
+    "the held facts name the held gender"
+  )
+  Assert.equal(view.contestHeld.iconKey, "TOTODILE/f0", "the held facts name the held icon")
+
+  rig.screen:_activateCommand("pokemon")
+  Assert.equal(#rig.submits, 0, "the party command seals no switch reply in the contest")
+  rig.screen:_activateCommand("bug-contest-ball")
+  Assert.equal(#rig.submits, 1, "the sport-ball command seals one reply")
+  local ball = assert(rig.submits[1].choices[1], "the ball reply carries its fragment")
+  Assert.equal(ball.kind, "item", "the ball seals as an item fragment")
+  Assert.equal(ball.payload.item, "SPORT_BALL", "the ball seals the stocked sport ball")
+  for _ = 1, 900 do
+    rig.pump(1)
+    if rig.screen:view().sportBalls == 19 then
+      break
+    end
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+  end
+  Assert.equal(rig.screen:view().sportBalls, 19, "the spent sport ball drops the presented counter")
   rig.screen:dispose()
   rig.battle:dispose()
 end

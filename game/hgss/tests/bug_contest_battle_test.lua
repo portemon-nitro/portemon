@@ -656,6 +656,37 @@ function T.finish_refuses_when_no_storage_can_hold_the_catch()
   Assert.deepEqual(service:capture(), reduced, "the refused finish leaves the reduced party untouched")
   Assert.isNil(partyContainsPersonality(service, caught.personality), "the refused catch enters no party slot")
   Assert.isNil(boxContainsPersonality(service, caught.personality), "the refused catch overwrites no box slot")
+  Assert.isTrue(type(session.heldMon) == "function", "the session still publishes its held catch after the refusal")
+  Assert.deepEqual(session:heldMon(), caught, "the refused finish loses no held catch")
+end
+
+-- The held snapshot is detached custody: mutating a published snapshot
+-- never reaches the record finishing grants exactly once.
+function T.held_snapshot_mutation_never_reaches_the_granted_catch()
+  local service, factory = makeService()
+  addMon(service, factory, "CHIKORITA", 9, "LEADMON")
+  local session, sessionId = beginSession(service, queueStream(contestDraws()))
+  local usedLead = damagedLead(service, 2)
+  local caught = caughtMon(factory, "PICHU", 6, "KEPTBUG")
+  local applied = callOk(function()
+    return session:applyBattleReceipt(receiptFor(service, sessionId, "held-detach-1", caught, usedLead, 19))
+  end, "applying the catch succeeds")
+  callOk(function()
+    return session:resolveCandidate(choiceIdOf(applied), "keep_new")
+  end, "keeping the catch succeeds")
+  Assert.isTrue(type(session.heldMon) == "function", "the session publishes its held catch detached")
+  local snapshot = session:heldMon()
+  snapshot.species = "EEVEE"
+  snapshot.nickname = "FORGED"
+  snapshot.condition.currentHp = 1
+  Assert.deepEqual(session:heldMon(), caught, "the session record survives snapshot mutation")
+  callOk(function()
+    return session:judge()
+  end, "judging the detached custody contest succeeds")
+  callOk(function()
+    return session:finish(service:partyRevision(), service:boxRevision())
+  end, "finishing grants the untouched catch")
+  Assert.deepEqual(service:partyMon(1), caught, "the granted catch is the committed record, not the mutation")
 end
 
 -- Cancellation restores the backed-up roster with the used lead state and

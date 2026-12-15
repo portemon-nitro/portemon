@@ -5600,12 +5600,62 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       local archive = source.archive == Sources.SCENE_NARC and bugContestSceneArchive or lower
       bugContestResources[slot] = compileMenuLayoutResource("bug-contest", slot, source, archive)
     end
+    -- Bug-contest net/sport-ball sprites (BattleInput_CreateBugContestGraphics
+    -- from NARC_a_0_0_8 members 343/72/344/345): each source sequence is a
+    -- single cell frame, so the producer stages that frame's raster beside
+    -- the decoded catalog records and the renderer paints it at the sprite
+    -- anchor plus the cell offset.
+    local bugContestSources = Sources.MENU_LAYOUT_RESOURCES.bugContest
+    local bugContestChars =
+      decodeChars(bugContestSceneArchive, bugContestSources.character.memberId, "bug contest characters")
+    local bugContestPalette =
+      decodePalette(bugContestSceneArchive, bugContestSources.palette.memberId, "bug contest palette")
+    local bugContestCells = decodeCells(bugContestSceneArchive, bugContestSources.cell.memberId, "bug contest cells")
+    local bugContestCellBytes =
+      decodeMember(bugContestSceneArchive, bugContestSources.cell.memberId, "bug contest cells")
+    local bugContestMapping, bugContestMappingErr =
+      G2dDecoder.decodeCellMapping(bugContestCellBytes, { label = "bug contest cells" })
+    bugContestMapping =
+      mustDecode(bugContestMapping, bugContestMappingErr, "bug contest cells", bugContestSources.cell.memberId)
+    local bugContestAnims =
+      decodeAnimation(bugContestSceneArchive, bugContestSources.animation.memberId, "bug contest animation")
+    local bugContestSpriteSlices = { bugNet = "menu-bug-contest-bug-net", sportBall = "menu-bug-contest-sport-ball" }
+    local bugContestSprites = {}
+    for role, sliceName in pairs(bugContestSpriteSlices) do
+      local spriteSource = Sources.BUG_CONTEST_SPRITES[role]
+      local spriteAnim = assert(
+        bugContestAnims.anims[spriteSource.animation + 1],
+        "bug contest " .. role .. " stages its source sequence"
+      )
+      assert(#spriteAnim.frames == 1, "bug contest " .. role .. " sequence carries its single source frame")
+      local raster = G2dRasterizer.renderAnimationFrame(
+        bugContestChars,
+        bugContestPalette,
+        bugContestCells,
+        spriteAnim,
+        1,
+        { asset = Sources.SCENE_NARC, role = "bug contest " .. role },
+        nil,
+        bugContestMapping
+      )
+      stageSlice(sliceName, raster.pixels, raster.width, raster.height)
+      bugContestSprites[role] = {
+        x = spriteSource.x,
+        y = spriteSource.y,
+        palette = spriteSource.palette,
+        animation = spriteSource.animation,
+        image = BattlePresentationCache.globalImagePath(sliceName),
+        width = raster.width,
+        height = raster.height,
+        offset = { x = raster.offset.x, y = raster.offset.y },
+      }
+    end
     menuLayouts.bugContest = {
       character = bugContestResources.character,
       palette = bugContestResources.palette,
       cell = bugContestResources.cell,
       animation = bugContestResources.animation,
-      sprites = Sources.BUG_CONTEST_SPRITES,
+      sprites = bugContestSprites,
     }
 
     -- Retail battle-bag screen (battle_bag_menu.c

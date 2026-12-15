@@ -794,4 +794,108 @@ function T.judging_consolation_no_catch_and_national_dex_prize_follow_the_source
   Assert.equal(dexStream.count, 16, "rejudging draws nothing and rolls no new prize")
 end
 
+local function copyValueOf(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local out = {}
+  for key, item in pairs(value) do
+    out[key] = copyValueOf(item)
+  end
+  return out
+end
+
+-- Judged winners publish detached placement records by zero-based rank
+-- and the held catch renames only under its judged session and
+-- personality, by the native ten-glyph nickname rule, before finishing
+-- grants the renamed record.
+function T.judged_winners_are_detached_and_the_held_catch_renames_before_finishing()
+  local service, factory = makeService()
+  addMon(service, factory, "TOTODILE", 11)
+  local mon = candidateMon(factory, service, 7, {
+    hp = 31,
+    attack = 31,
+    defense = 31,
+    speed = 7,
+    specialAttack = 0,
+    specialDefense = 0,
+  })
+  local score = expectedPlayerScore(service, mon)
+  local session = judgedSession(service, factory, { score + 10, score - 1, score - 2, score - 3, score - 4 }, {}, mon)
+  Assert.isTrue(type(session.winner) == "function", "the session publishes its judged winners by rank")
+  Assert.isTrue(type(session.renameHeld) == "function", "the session renames its judged held catch")
+  Assert.isTrue(type(session.heldMon) == "function", "the session publishes its held catch")
+  Assert.isTrue(type(session.originalPartyCount) == "function", "the session publishes its original party count")
+  Assert.equal(session:originalPartyCount(), 1, "the judged session remembers its original party")
+  expectRefused(function()
+    return session:winner(0)
+  end, "winners publish only after judging")
+  local heldBeforeJudge = session:heldMon()
+  expectRefused(function()
+    return session:renameHeld(session:sessionId(), heldBeforeJudge.personality, "EARLY")
+  end, "renaming waits for judging")
+  Assert.deepEqual(session:heldMon(), heldBeforeJudge, "the refused early rename changes nothing")
+
+  local result = judgeResultOf(callOk(function()
+    return session:judge()
+  end, "judging the rename contest succeeds"))
+  Assert.equal(placementNumber(result.placement), 1, "one opponent ahead places the player second")
+
+  local first = session:winner(0)
+  Assert.isFalse(first.isPlayer, "rank zero names the winning opponent")
+  Assert.equal(first.id, 0, "rank zero carries the opponent source identity")
+  Assert.equal(first.species, "CHIKORITA", "rank zero carries the opponent species")
+  Assert.equal(first.score, score + 10, "rank zero carries the opponent score")
+  local secondPlace = session:winner(1)
+  Assert.isTrue(secondPlace.isPlayer, "rank one names the player")
+  Assert.isNil(secondPlace.id, "the player winner carries no opponent identity")
+  Assert.equal(secondPlace.species, "EEVEE", "rank one carries the held species")
+  Assert.equal(secondPlace.score, score, "rank one carries the player score")
+  local third = session:winner(2)
+  Assert.isFalse(third.isPlayer, "rank two names the next opponent")
+  Assert.equal(third.id, 1, "rank two carries the next opponent identity")
+  Assert.equal(third.score, score - 1, "rank two carries the next opponent score")
+  expectRefused(function()
+    return session:winner(3)
+  end, "only the three placed ranks publish winners")
+  secondPlace.species = "MUTATED"
+  secondPlace.score = -1
+  Assert.equal(session:winner(1).species, "EEVEE", "mutating a winner record never reaches the session")
+  Assert.equal(session:winner(1).score, score, "the player winner score survives caller mutation")
+
+  local held = session:heldMon()
+  Assert.deepEqual(held, mon, "the held snapshot is the caught record before renaming")
+  expectRefused(function()
+    return session:renameHeld("another-session", held.personality, "BUGGY")
+  end, "renaming under another session is refused")
+  expectRefused(function()
+    return session:renameHeld(session:sessionId(), held.personality + 1, "BUGGY")
+  end, "renaming another personality is refused")
+  expectRefused(function()
+    return session:renameHeld(session:sessionId(), held.personality, "ABCDEFGHIJK")
+  end, "a nickname over ten glyphs is refused")
+  Assert.deepEqual(session:heldMon(), held, "the refused renames change no held field")
+
+  session:renameHeld(session:sessionId(), held.personality, "BUGGY")
+  local renamed = session:heldMon()
+  Assert.equal(renamed.nickname, "BUGGY", "the held catch carries the new nickname")
+  local expected = copyValueOf(held)
+  expected.nickname = "BUGGY"
+  Assert.deepEqual(renamed, expected, "renaming retains every other held field")
+  session:renameHeld(session:sessionId(), held.personality, "")
+  Assert.isNil(session:heldMon().nickname, "an empty rename restores the unnamed record")
+  session:renameHeld(session:sessionId(), held.personality, "BUGGY")
+
+  callOk(function()
+    return session:finish(service:partyRevision(), service:boxRevision())
+  end, "finishing after the rename succeeds")
+  Assert.equal(service:partyCount(), 2, "finishing restores the original mon and grants the catch")
+  Assert.equal(service:partyMon(1).nickname, "BUGGY", "the granted catch carries the chosen nickname")
+  Assert.equal(service:partyMon(1).personality, held.personality, "the granted catch is the held catch")
+  Assert.isNil(session:heldMon(), "no catch is held after finishing")
+  expectRefused(function()
+    return session:renameHeld(session:sessionId(), held.personality, "LATE")
+  end, "renaming after finishing is refused")
+end
+
 return { tests = T }
