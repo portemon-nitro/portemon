@@ -192,7 +192,13 @@ function HallOfFamePresentation:isDrawReady(required)
     -- window plus the player-named result: both must admit before the
     -- write/result prints.
     if name == "registration" or name == "showcase" then
-      if self._iconsAdmitted ~= true then
+      -- Registration draws the shared party icons; the showcase draws
+      -- its baked follower icons (legacy test bundles may still receipt
+      -- through the shared note).
+      if name == "registration" and self._iconsAdmitted ~= true then
+        return false
+      end
+      if name == "showcase" and self._showcaseIconsAdmitted ~= true and self._iconsAdmitted ~= true then
         return false
       end
       if self._partyAdmitted ~= true then
@@ -229,6 +235,130 @@ end
 -- tolerantly with missing party art.
 function HallOfFamePresentation:noteIconsAdmitted()
   self._iconsAdmitted = true
+end
+
+-- Admits one published bundle image outside draw: synchronous filesystem
+-- read plus one GPU upload, cached for draw-only use. Pending (no
+-- failure) while the cache/graphics owners are absent.
+---@param resources table<string, unknown>
+---@param path string
+---@return boolean admitted
+---@return string? failure
+function HallOfFamePresentation:_admitImagePath(resources, path)
+  self._images = self._images or {}
+  if self._images[path] ~= nil then
+    return true, nil
+  end
+  local cacheFs = resources.cacheFs
+  local graphics = resources.graphics
+  if cacheFs == nil or graphics == nil then
+    return false, nil
+  end
+  assert(type(cacheFs.read) == "function", "image admission reads its published images")
+  local bytes
+  do
+    local ok, data = pcall(cacheFs.read, cacheFs, path)
+    if not ok or type(data) ~= "string" then
+      return false, "the League ending bundle is missing its published image: " .. tostring(path)
+    end
+    bytes = data
+  end
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local okData, decoded = pcall(ImageDerivative.imageDataFromBytes, bytes, path)
+  if not okData or decoded == nil then
+    return false, "the League ending image admits no pixels: " .. tostring(path)
+  end
+  local ok, image = pcall(graphics.newImage, decoded)
+  if not ok or image == nil then
+    return false, "the League ending image uploads no GPU art: " .. tostring(path)
+  end
+  if type(image.setFilter) == "function" then
+    pcall(image.setFilter, image, "nearest", "nearest")
+  end
+  self._images[path] = image
+  return true, nil
+end
+
+local derivedGender -- forward: defined with the name-resolution helpers below
+
+-- The baked follower icon entry (and its sequence) one recorded mon draws
+-- in the showcase grid, or nil when the bundle carries no baked icons.
+---@param section table<string, unknown>
+---@param resources table<string, unknown>
+---@param mon table<string, unknown>
+---@return table<string, unknown>|nil entry
+---@return table<string, unknown>|nil sequence
+local function showcaseIconEntry(section, resources, mon)
+  if type(section.icons) ~= "table" or type(mon.species) ~= "string" then
+    return nil, nil
+  end
+  local byForm = section.icons[mon.species]
+  if type(byForm) ~= "table" then
+    return nil, nil
+  end
+  local form = math.floor(tonumber(mon.form) or 0)
+  local byGender = byForm[form] or byForm[0]
+  if type(byGender) ~= "table" then
+    return nil, nil
+  end
+  local gender = derivedGender(resources, mon.species, tonumber(mon.personality) or 0) or "male"
+  local entry = byGender[gender]
+  if type(entry) ~= "table" then
+    return nil, nil
+  end
+  local shiny = false
+  local otId = tonumber(mon.otId)
+  local personality = tonumber(mon.personality)
+  if otId ~= nil and personality ~= nil then
+    local okShiny, derived = pcall(function()
+      local Personality = require("libs.mons.src.gen4.Personality")
+      return Personality.shiny(otId, personality)
+    end)
+    shiny = okShiny and derived == true
+  end
+  return entry, (shiny and entry.shiny or entry.normal)
+end
+
+-- Admits the open record's baked follower icon frames (only the party on
+-- screen, never the whole per-species icon library). A bundle without
+-- baked icons keeps the shared-icon receipt the caller already noted.
+---@param party table[]
+---@param resources table<string, unknown>
+---@return boolean admitted
+---@return string? failure
+function HallOfFamePresentation:admitShowcaseIcons(party, resources)
+  assert(not self.disposed, "disposed Hall of Fame presentation cannot admit icons")
+  if self.sections == nil then
+    return false, nil
+  end
+  if self._admissionFailure ~= nil then
+    return false, self._admissionFailure
+  end
+  local section = self.sections.showcase
+  if type(section) ~= "table" or type(section.icons) ~= "table" then
+    return true, nil
+  end
+  for index, mon in ipairs(party or {}) do
+    local entry, sequence = showcaseIconEntry(section, resources, mon)
+    if entry == nil or type(sequence) ~= "table" or type(sequence.frames) ~= "table" then
+      self._admissionFailure = "League ending showcase icon failed for " .. tostring(mon.species) .. " slot " .. index
+      return false, self._admissionFailure
+    end
+    for _, frame in ipairs(sequence.frames) do
+      if type(frame.path) == "string" then
+        local ok, failure = self:_admitImagePath(resources, frame.path)
+        if not ok then
+          if failure ~= nil then
+            self._admissionFailure = failure
+            return false, failure
+          end
+          return false, nil
+        end
+      end
+    end
+  end
+  self._showcaseIconsAdmitted = true
+  return true, nil
 end
 
 -- The recorded party's portrait pages (plus their white silhouettes) are
@@ -703,7 +833,7 @@ end
 ---@param speciesKey unknown
 ---@param personality integer
 ---@return string?
-local function derivedGender(resources, speciesKey, personality)
+function derivedGender(resources, speciesKey, personality)
   local catalog = resources.monCatalog
   if catalog == nil or type(catalog.species) ~= "function" or type(speciesKey) ~= "string" then
     return nil
@@ -920,14 +1050,64 @@ local function drawShowcaseGrid(self, resources, status)
   if type(party) ~= "table" then
     return
   end
-  local keys = showcaseIconKeys(resources, party)
-  drawIcons(resources, keys)
+  local tick = math.floor(tonumber(status.tick) or 0)
+  local cursorSprites = type(section.cursorSprites) == "table" and section.cursorSprites or nil
+  -- Party icons: baked follower-model sequences ticking on the showcase
+  -- clock (falls back to the shared icon pages for bundles without them).
+  if type(section.icons) == "table" then
+    for index, mon in ipairs(party) do
+      local anchor = GRID_ANCHORS[index - 1]
+      if anchor == nil then
+        Errors.raise("FIELD_ENDING_ASSET_MISSING", "a showcase party exceeds the six grid slots", { slot = index })
+      end
+      assert(anchor ~= nil)
+      local entry, sequence = showcaseIconEntry(section, resources, mon)
+      if entry == nil or type(sequence) ~= "table" or type(sequence.frames) ~= "table" then
+        Errors.raise("FIELD_ENDING_ASSET_MISSING", "a showcase party icon is unavailable", {
+          species = tostring(mon.species),
+          slot = index,
+        })
+      end
+      assert(sequence ~= nil and type(sequence.frames) == "table")
+      local frameIndex = HallOfFamePresentation.frameAt(sequence, tick)
+      local frame = sequence.frames[frameIndex]
+      if type(frame) == "table" and frame.blank ~= true then
+        local w = tonumber(frame.width) or (entry.large and 64 or 32)
+        local h = tonumber(frame.height) or w
+        local x = anchor.x + 16 - w / 2
+        local y = anchor.y + 16 - h / 2
+        if h > 32 and anchor.y >= 68 then
+          -- A 64px large-model icon on the bottom row stays out of the
+          -- detail panel below the compressed grid.
+          y = math.min(y, 112 - h)
+        end
+        self:_drawBakedFrame(resources, sequence.frames, frameIndex, x, y, "normal", 1, 1)
+      end
+    end
+  else
+    drawIcons(resources, showcaseIconKeys(resources, party))
+  end
   local cursor = math.floor(tonumber(status.cursor) or 0)
   local exitSelected = status.exitSelected == true
   -- Cursor: the selected cell always carries the marker (retail moves
   -- the cursor sprite to every target, empty slots and exit included);
   -- the exit cell carries its own marker at the exit anchor below.
-  if not exitSelected then
+  if cursorSprites ~= nil then
+    local seq = exitSelected and cursorSprites[4] or cursorSprites[3]
+    local anchor = exitSelected and GRID_ANCHORS[6] or GRID_ANCHORS[cursor]
+    if type(seq) == "table" and anchor ~= nil then
+      self:_drawBakedFrame(
+        resources,
+        seq.frames,
+        HallOfFamePresentation.frameAt(seq, tick),
+        anchor.x,
+        anchor.y,
+        "normal",
+        1,
+        1
+      )
+    end
+  elseif not exitSelected then
     local anchor = GRID_ANCHORS[cursor]
     if anchor ~= nil then
       paintText(resources, ">", math.max(0, anchor.x - 10), anchor.y + 8)
@@ -949,6 +1129,17 @@ local function drawShowcaseGrid(self, resources, status)
     }
     local pair = HallOfFamePresentation.portraitSelectorsFor(normalized, resources.monCatalog)
     if pair ~= nil then
+      -- The detail shadow sprite rests under the portrait's feet, at the
+      -- same half scale as the single-pane portrait panel.
+      local shadowSeq = type(section.shadow) == "table" and section.shadow[0] or nil
+      if type(shadowSeq) == "table" and type(shadowSeq.frames) == "table" and #shadowSeq.frames > 0 then
+        local sFrame = shadowSeq.frames[1]
+        if type(sFrame) == "table" and sFrame.blank ~= true then
+          local sw = (tonumber(sFrame.width) or 32) * 0.5
+          local sh = (tonumber(sFrame.height) or 16) * 0.5
+          self:_drawBakedFrame(resources, shadowSeq.frames, 1, 200 + 20 - sw / 2, 8 + 40 - sh + 2, "black", 1, 0.5)
+        end
+      end
       self:_drawPortrait(resources, pair.front, 1, 200, 8, "normal", 1, 0.5)
     end
   end
@@ -1026,13 +1217,29 @@ local function drawShowcaseGrid(self, resources, status)
     local hasPrev = recordNumber < total
     local hasNext = recordNumber > total - retained + 1
     local exitAnchor = GRID_ANCHORS[6]
-    local exitMarker = exitSelected and "> " or "  "
-    paintText(resources, exitMarker .. messageLine(self, resources, 181, 6), exitAnchor.x, exitAnchor.y)
-    if hasPrev then
-      paintText(resources, "<", SHOWCASE_PREV_HIT.x, SHOWCASE_PREV_HIT.y)
-    end
-    if hasNext then
-      paintText(resources, ">", SHOWCASE_NEXT_HIT.x, SHOWCASE_NEXT_HIT.y)
+    if cursorSprites ~= nil then
+      local function drawChrome(seq, x, y)
+        if type(seq) == "table" and type(seq.frames) == "table" then
+          self:_drawBakedFrame(resources, seq.frames, HallOfFamePresentation.frameAt(seq, tick), x, y, "normal", 1, 1)
+        end
+      end
+      if hasPrev then
+        drawChrome(cursorSprites[0], SHOWCASE_PREV_HIT.x, SHOWCASE_PREV_HIT.y)
+      end
+      if hasNext then
+        drawChrome(cursorSprites[1], SHOWCASE_NEXT_HIT.x, SHOWCASE_NEXT_HIT.y)
+      end
+      drawChrome(cursorSprites[2], exitAnchor.x, exitAnchor.y)
+      paintText(resources, messageLine(self, resources, 181, 6), exitAnchor.x, exitAnchor.y)
+    else
+      local exitMarker = exitSelected and "> " or "  "
+      paintText(resources, exitMarker .. messageLine(self, resources, 181, 6), exitAnchor.x, exitAnchor.y)
+      if hasPrev then
+        paintText(resources, "<", SHOWCASE_PREV_HIT.x, SHOWCASE_PREV_HIT.y)
+      end
+      if hasNext then
+        paintText(resources, ">", SHOWCASE_NEXT_HIT.x, SHOWCASE_NEXT_HIT.y)
+      end
     end
   end
   -- The source fade envelope: the 6-frame fade-in from black on open and
@@ -1406,19 +1613,43 @@ local function drawIndivScene(self, resources, view, scene, registration)
           tonumber(sprite.scale) or 1
         )
       elseif sprite.kind == "ow" then
-        -- Species-specific follower stand-in: the correct mon's own front
-        -- portrait at half scale (documented 2D adaptation), never a
-        -- generic overworld frame shared across species.
-        self:_drawPortrait(
-          resources,
-          selectors.front,
-          1,
-          sprite.x,
-          sprite.y,
-          sprite.palette or "normal",
-          tonumber(sprite.alpha) or 1,
-          (tonumber(sprite.scale) or 1) * 0.5
-        )
+        -- The follower-model sprite: the shared cell bank's geometry over
+        -- this mon's own model texture frames (normal/shiny palette),
+        -- playing the sequence the scene selected for its stage. Bundles
+        -- without baked ow sequences (headless compositions) keep the
+        -- species' own front portrait at half scale as the stand-in.
+        local tracks = type(registration.monTracks) == "table" and registration.monTracks or nil
+        local track = tracks ~= nil and tracks[mon.species] or nil
+        local owByForm = type(track) == "table" and type(track.ow) == "table" and track.ow or nil
+        local form = math.floor(tonumber(mon.form) or 0)
+        local owByGender = owByForm ~= nil and (owByForm[form] or owByForm[0]) or nil
+        local genderKey = selectors.gender == "female" and "female" or "male"
+        local owEntry = type(owByGender) == "table" and owByGender[genderKey] or nil
+        local owVariant = type(owEntry) == "table" and (selectors.shiny and owEntry.shiny or owEntry.normal) or nil
+        local owSeq = type(owVariant) == "table" and owVariant[tonumber(scene.owSeq) or 0] or nil
+        if type(owSeq) == "table" and type(owSeq.frames) == "table" and (tonumber(sprite.frame) or 0) > 0 then
+          self:_drawBakedFrame(
+            resources,
+            owSeq.frames,
+            math.floor(tonumber(sprite.frame) or 1),
+            sprite.x,
+            sprite.y,
+            sprite.palette == "black" and "black" or "normal",
+            tonumber(sprite.alpha) or 1,
+            tonumber(sprite.scale) or 1
+          )
+        else
+          self:_drawPortrait(
+            resources,
+            selectors.front,
+            1,
+            sprite.x,
+            sprite.y,
+            sprite.palette or "normal",
+            tonumber(sprite.alpha) or 1,
+            (tonumber(sprite.scale) or 1) * 0.5
+          )
+        end
       elseif sprite.kind == "backShadow" or sprite.kind == "frontShadow" or sprite.kind == "owShadow" then
         local shadow = assert(registration.shadow, "the bundle carries its shadow frames")
         local shadowSeq = assert(shadow[0], "the shadow sequence carries its rest frame")
@@ -2312,48 +2543,17 @@ function HallOfFamePresentation:admitImages(resources, required)
         self._textAdmittedSections[name] = true
       end
     end
-    -- Admits one published bundle image outside draw: synchronous
-    -- filesystem read plus one GPU upload, cached for draw-only use.
-    self._images = self._images or {}
     local function admitOne(path)
-      if self._images[path] ~= nil then
-        return true, nil
-      end
-      local cacheFs = resources.cacheFs
-      local graphics = resources.graphics
-      if cacheFs == nil or graphics == nil then
-        return false, nil
-      end
-      assert(type(cacheFs.read) == "function", "image admission reads its published images")
-      local bytes
-      do
-        local ok, data = pcall(cacheFs.read, cacheFs, path)
-        if not ok or type(data) ~= "string" then
-          return false, "the League ending bundle is missing its published image: " .. tostring(path)
-        end
-        bytes = data
-      end
-      local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
-      local okData, decoded = pcall(ImageDerivative.imageDataFromBytes, bytes, path)
-      if not okData or decoded == nil then
-        return false, "the League ending image admits no pixels: " .. tostring(path)
-      end
-      local ok, image = pcall(graphics.newImage, decoded)
-      if not ok or image == nil then
-        return false, "the League ending image uploads no GPU art: " .. tostring(path)
-      end
-      if type(image.setFilter) == "function" then
-        pcall(image.setFilter, image, "nearest", "nearest")
-      end
-      self._images[path] = image
-      return true, nil
+      return self:_admitImagePath(resources, path)
     end
     -- Admits every published image in one bundle section by walking its
     -- image records. Pending (not failed) while GPU resources are absent.
-    local function admitSectionImages(section)
+    -- The showcase icon library is skipped here: only the open record's
+    -- party icons admit (admitShowcaseIcons), never every species.
+    local function admitSectionImages(section, skipIcons)
       local seen = {}
       local pending = false
-      local function walk(node)
+      local function walk(node, isRoot)
         if type(node) ~= "table" or seen[node] then
           return true
         end
@@ -2369,9 +2569,9 @@ function HallOfFamePresentation:admitImages(resources, required)
           end
           return true
         end
-        for _, value in pairs(node) do
-          if type(value) == "table" then
-            local ok, failure = walk(value)
+        for key, value in pairs(node) do
+          if not (isRoot and skipIcons and key == "icons") and type(value) == "table" then
+            local ok, failure = walk(value, false)
             if not ok then
               return false, failure
             end
@@ -2379,7 +2579,7 @@ function HallOfFamePresentation:admitImages(resources, required)
         end
         return true
       end
-      local ok, failure = walk(section)
+      local ok, failure = walk(section, true)
       if not ok then
         return false, failure
       end
@@ -2449,7 +2649,7 @@ function HallOfFamePresentation:admitImages(resources, required)
     -- history surface needs them.
     if needed.showcase then
       local showcase = assert(sections.showcase, "the presentation bundle carries its showcase section")
-      local ok, failure = admitSectionImages(showcase)
+      local ok, failure = admitSectionImages(showcase, true)
       if failure ~= nil then
         self._admissionFailure = tostring(failure)
         return false, self._admissionFailure
@@ -2789,7 +2989,7 @@ function HallOfFamePresentation.portraitSelectorsFor(mon, catalog)
   if type(catalog.species) ~= "function" or type(catalog.form) ~= "function" then
     return nil
   end
-  local ok, front, back = pcall(function()
+  local ok, front, back, variant, shiny = pcall(function()
     local Personality = require("libs.mons.src.gen4.Personality")
     local MonCache = require("libs.assets.src.MonCache")
     local definition = catalog:species(mon.species)
@@ -2802,12 +3002,14 @@ function HallOfFamePresentation.portraitSelectorsFor(mon, catalog)
       variant = assert(declared:match("^[^/]+/[^/]+/([^/]+)/[^/]+$"), "portrait variants stay binary")
     end
     return MonCache.portraitSelector(mon.species, mon.form, variant, shiny),
-      MonCache.portraitSelector(mon.species, mon.form, variant, shiny, "back")
+      MonCache.portraitSelector(mon.species, mon.form, variant, shiny, "back"),
+      variant,
+      shiny
   end)
   if not ok or type(front) ~= "string" or type(back) ~= "string" then
     return nil
   end
-  return { front = front, back = back }
+  return { front = front, back = back, gender = variant, shiny = shiny }
 end
 
 -- The frame index one baked animation sequence shows at the given tick:
@@ -3506,6 +3708,7 @@ function HallOfFamePresentation:dispose()
   self._admissionFailure = nil
   self._admissionDepth = 0
   self._iconsAdmitted = false
+  self._showcaseIconsAdmitted = false
   self._portraitsAdmitted = false
   self._detailAdmitted = false
   self._cutsceneGender = nil

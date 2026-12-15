@@ -22,6 +22,7 @@ local HallOfFamePresentationMapper = require("game.hgss.src.ending.HallOfFamePre
 ---@field private transitionTimer integer ticks in the current transition
 ---@field private pending string|nil press outcome: prev|next|exit
 ---@field private pressedTarget integer|nil grid target flashing under press
+---@field private tick integer showcase clock for sprite animation
 ---@field private closed boolean
 ---@field private resultTaken boolean
 ---@field private disposed boolean
@@ -127,6 +128,7 @@ function HallOfFameScreenState.new(request, options)
     transitionTimer = 0,
     pending = nil,
     pressedTarget = nil,
+    tick = 0,
     -- An available-but-empty history (valid chunk, no clears recorded)
     -- has no page to show: retail never opens it, so the child is born
     -- closed instead of painting a fabricated record zero.
@@ -192,6 +194,7 @@ function HallOfFameScreenState:updateFixed(events)
   if self.closed then
     return
   end
+  self.tick = self.tick + 1
   -- Source transitions gate input: the 6-frame fade-in, the 6-tick button
   -- press animation, and the 6-frame fade-out each swallow their ticks.
   if self.transition == "fade_in" then
@@ -339,7 +342,8 @@ end
 -- Prepares the showcase's presented dependencies through the one feature-local
 -- path the League ending shares: the semantic ending demand's terminal
 -- receipt, then the generated bundle's validation plus every published image
--- the presented phase draws, then the recorded party's own icon pages.
+-- the presented phase draws. The open party's baked follower icons admit
+-- with the field preparation receipt (admitShowcaseIcons), like portraits.
 -- Pending stays pending with no failure; a terminal demand failure, a
 -- malformed bundle, or an icon demand failure attributes its failure. The
 -- showcase admits only its own section: unrelated credit art never gates
@@ -366,38 +370,10 @@ function HallOfFameScreenState:preparePresentation(env)
       return false, nil
     end
   end
-  local record = self:_record()
-  if record == nil then
-    return true
-  end
-  local icons = env.icons
-  local catalog = env.monCatalog
-  if icons == nil or catalog == nil then
-    return false, "Hall of Fame showcase needs its shared icon owner"
-  end
-  if type(icons.prepareKeys) ~= "function" or type(catalog.iconSelection) ~= "function" then
-    return false, "Hall of Fame showcase needs its shared icon owner"
-  end
-  local keys = {}
-  for index, mon in ipairs(record.party) do
-    if type(mon) ~= "table" or type(mon.species) ~= "string" then
-      return false, "Hall of Fame showcase party member " .. index .. " names no species"
-    end
-    local ok, key = pcall(catalog.iconSelection, catalog, mon)
-    if not ok or type(key) ~= "string" or key == "" then
-      return false,
-        "Hall of Fame icon selection failed for " .. mon.species .. " in slot " .. index .. ": " .. tostring(key)
-    end
-    keys[#keys + 1] = key
-  end
-  local ok, ready, failure = pcall(icons.prepareKeys, icons, keys)
-  if not ok then
-    return false, "Hall of Fame icons failed: " .. tostring(ready)
-  end
-  if ready then
-    return true
-  end
-  return false, failure
+  -- The baked follower icons admit with the presentation's images in
+  -- the field preparation receipt (admitShowcaseIcons), like portraits;
+  -- this preparation only owns bundle admission.
+  return true, nil
 end
 
 ---@return table<string, unknown> read-only showcase view
@@ -422,6 +398,7 @@ function HallOfFameScreenState:status()
     section = "showcase",
     phase = self.closed and "closed" or "browsing",
     transition = self.transition,
+    tick = self.tick,
     fadeAlpha = fadeAlpha,
     pressedTarget = self.pressedTarget,
     recordNumber = self:_recordNumber(),

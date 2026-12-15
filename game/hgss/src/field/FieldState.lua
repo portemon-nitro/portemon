@@ -967,6 +967,21 @@ function FieldState:_prepareHallOfFameShowcase()
         fontDef = runtime.fontDef,
       })
     end
+    -- Admit the open record's baked follower icons (frames only for this
+    -- party). Bundles without baked icons keep the shared-icon receipt.
+    if type(presentation.admitShowcaseIcons) == "function" then
+      local iconsAdmitted, iconsFailure = presentation:admitShowcaseIcons(status ~= nil and status.party or {}, {
+        cacheFs = runtime.cacheFs,
+        graphics = love ~= nil and love.graphics or nil,
+        monCatalog = runtime.monCatalog,
+      })
+      if iconsFailure ~= nil then
+        return false, iconsFailure
+      end
+      if not iconsAdmitted then
+        return false, nil
+      end
+    end
     if type(presentation.noteIconsAdmitted) == "function" then
       presentation:noteIconsAdmitted()
     end

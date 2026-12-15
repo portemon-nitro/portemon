@@ -140,6 +140,70 @@ function T.tests.whole_party_shadow_alpha_ramps_over_animate_shadows()
   Assert.equal(shadowAlpha(), 0.5, "shadows rest at full ramped opacity")
 end
 
+local function owSequence(prefix)
+  local frames = {}
+  for i = 1, 2 do
+    frames[i] = { path = prefix .. i, width = 32, height = 32, durationTicks = 2, origin = { x = 0, y = 0 } }
+  end
+  return { playMode = "forward_loop", loopStart = 0, frames = frames }
+end
+
+-- The follower sprite plays its baked model sequences: the template
+-- sequence from load, switched at the anim stage (Krabby/Kingler run
+-- their sideways pair 2 -> 3, everyone else 0 -> 1).
+function T.tests.overworld_sprite_plays_baked_sequences_by_species()
+  local function sceneFor(species)
+    local tracks = tracksFor(species, 5, 7)
+    local variants = {}
+    for seq = 0, 3 do
+      variants[seq] = owSequence(species .. "-seq" .. seq .. "-")
+    end
+    tracks[species].ow = { [0] = { male = { normal = variants, shiny = variants } } }
+    return RegistrationScene.new({
+      party = { { species = species, form = 0, gender = "male", owLarge = false } },
+      tracks = tracks,
+    })
+  end
+  local function owSprite(scene)
+    for _, spr in ipairs(scene:status().sprites) do
+      if spr.kind == "ow" then
+        return spr
+      end
+    end
+    return nil
+  end
+  local scene = sceneFor("SPECIES_1")
+  Assert.equal(scene:status().owSeq, 0, "the follower starts on the template sequence")
+  for _ = 1, 2000 do
+    if scene:status().stage == "anim_ow" then
+      break
+    end
+    step(scene)
+  end
+  Assert.equal(scene:status().stage, "anim_ow", "the scene reaches the ow anim stage")
+  step(scene)
+  Assert.equal(scene:status().owSeq, 1, "the anim stage starts sequence 1")
+  for _ = 1, 20 do
+    if scene:status().stage == "hold_ow" then
+      break
+    end
+    step(scene)
+  end
+  local earlyFrame = owSprite(scene).frame
+  step(scene)
+  Assert.isTrue(owSprite(scene).frame ~= earlyFrame, "the follower frame ticks during the hold")
+  local sideways = sceneFor("KRABBY")
+  Assert.equal(sideways:status().owSeq, 2, "Krabby starts on its sideways sequence")
+  for _ = 1, 2000 do
+    if sideways:status().stage == "anim_ow" then
+      break
+    end
+    step(sideways)
+  end
+  step(sideways)
+  Assert.equal(sideways:status().owSeq, 3, "Krabby switches to sequence 3 at the anim stage")
+end
+
 function T.tests.reveal_alternates_sides_and_advances_mon_index()
   local scene = RegistrationScene.new({ party = party(2), tracks = tracksFor("SPECIES_1", 5, 7) })
   Assert.equal(scene:status().side, "left", "the first reveal plays left")

@@ -552,7 +552,7 @@ DerivedAssetContract.fieldEffects = {
 -- incomplete and must fail readiness.
 DerivedAssetContract.ending = {
   format = "ending-cache-v1",
-  indexSchema = "g4-ending-index-v3",
+  indexSchema = "g4-ending-index-v4",
 }
 
 DerivedAssetContract.fieldEmotes = {

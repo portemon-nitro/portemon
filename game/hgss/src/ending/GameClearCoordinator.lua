@@ -187,6 +187,7 @@ function GameClearCoordinator.sceneMember(mon, catalog)
   assert(type(mon) == "table" and type(mon.species) == "string", "a scene member names its species")
   local form = math.floor(tonumber(mon.form) or 0)
   local gender = "male"
+  local shiny = false
   local owLarge = false
   local speciesId = nil
   if catalog ~= nil then
@@ -203,6 +204,15 @@ function GameClearCoordinator.sceneMember(mon, catalog)
       end)
       if okGender and derived == "female" then
         gender = "female"
+      end
+    end
+    if type(mon.origin) == "table" and type(mon.origin.trainerId) == "number" and type(mon.personality) == "number" then
+      local okShiny, derivedShiny = pcall(function()
+        local Personality = require("libs.mons.src.gen4.Personality")
+        return Personality.shiny(mon.origin.trainerId, mon.personality)
+      end)
+      if okShiny and derivedShiny == true then
+        shiny = true
       end
     end
     local okFollower, follower = pcall(function()
@@ -223,6 +233,7 @@ function GameClearCoordinator.sceneMember(mon, catalog)
     crySpecies = speciesId,
     form = form,
     gender = gender,
+    shiny = shiny,
     owLarge = owLarge,
   }
 end

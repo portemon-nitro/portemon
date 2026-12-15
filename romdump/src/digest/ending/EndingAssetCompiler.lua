@@ -44,6 +44,8 @@ local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")
 local MonSources = require("romdump.src.config.MonSources")
 local SummaryPictureCompiler = require("romdump.src.digest.ui.SummaryPictureCompiler")
+local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
+local Rgb555 = require("libs.codec.src.Rgb555")
 
 ---@class EndingAssetCompiler
 local Compiler = {}
@@ -404,6 +406,29 @@ local CLOUD_SEQ = 7
 -- src/hall_of_fame_showcase.c main/sub background archive behind the grid
 -- and detail presentation.
 local SHOWCASE_BACKGROUND_ARCHIVE = "NARC_a_0_9_7"
+-- Showcase chrome sprite groups (HallOfFameShowcase_InitSprites): the
+-- cursor/prev/next/exit group shares one char/cell/anim bank (anim
+-- sequences 0=prev, 1=next, 2=exit, 3=party cursor, 4=exit cursor);
+-- party icons use the small/large cell/anim banks whose char tiles are
+-- replaced per mon by follower-model texture frames (see below).
+local SHOWCASE_CURSOR_GROUP = { charMember = 6, cellMember = 7, animMember = 8, paletteMember = 9 }
+local SHOWCASE_ICON_SMALL = { charMember = 10, cellMember = 11, animMember = 12 }
+local SHOWCASE_ICON_LARGE = { charMember = 13, cellMember = 14, animMember = 15 }
+local SHOWCASE_SHADOW_ARCHIVE = "NARC_a_0_0_8"
+local SHOWCASE_SHADOW_GROUP = { charMember = 76, cellMember = 77, animMember = 78, paletteMember = 75 }
+-- Registration overworld-sprite groups (LoadMonOverworldSprite): small
+-- and large cell/anim banks; pixels again come from follower models.
+local REGISTRATION_OW_SMALL = { charMember = 9, cellMember = 10, animMember = 11, paletteMember = 15 }
+local REGISTRATION_OW_LARGE = { charMember = 12, cellMember = 13, animMember = 14, paletteMember = 15 }
+-- Follower-model texture source (NARC_data_mmodel_mmodel): members are
+-- raw NSBTX textures whose 4bpp tile chunks the source copies verbatim
+-- into sprite char space (8 frames), palette bank 0 normally and bank 1
+-- (offset 0x20) for shinies. Member base 0x129 over the species model
+-- offset; the large-model flag is tp_param byte 1 at the *unadjusted*
+-- species offset (both retail call sites read it that way).
+local MMODEL_ARCHIVE = "NARC_data_mmodel_mmodel"
+local MMODEL_MEMBER_BASE = 0x129
+local TP_PARAM_ARCHIVE = "NARC_fielddata_tsurepoke_tp_param"
 
 -- include/credits/data.h sSceneTransitionTimings and sScreenFlipTimings.
 local SCENE_TRANSITION_TIMINGS = { 890, 1780, 2615, 3030, 4295 }
@@ -988,6 +1013,146 @@ local function decodePaletteColors(archive, symbol, memberId, role)
   return assert(paletteData.colors, "a decoded palette carries its colors: " .. role)
 end
 
+-- One follower-model NSBTX texture as rasterizer-ready char data plus its
+-- two 16-color palette banks (normal, shiny). The texel block is raw 4bpp
+-- tile chunks in frame order -- exactly the tile space the retail sprite
+-- char replacement copies -- so it feeds the G2D rasterizer directly as
+-- depth-3 char tiles.
+---@param archive table<string, unknown>
+---@param symbol string
+---@param memberId integer
+---@param role string
+---@return table<string, unknown> charData, table[] banks
+local function decodeMmodel(archive, symbol, memberId, role)
+  local bytes = assert(archive:readMember(memberId), "League ending source member is unreadable")
+  local pack, err = Nsbtx.decode(bytes, symbol)
+  if pack == nil then
+    Errors.raise("ENDING_SOURCE_INVALID", "a follower model texture is invalid", {
+      role = role,
+      member = memberId,
+      cause = tostring(err),
+    })
+  end
+  -- The texture dict carries one unit per frame (GX format 3 = 16-color
+  -- palette, 4bpp); concatenated in texel-offset order they are exactly
+  -- the tile chunks the retail char replacement copies frame by frame.
+  local units = {}
+  for _, texture in ipairs(pack.textures) do
+    if texture.formatRaw ~= 3 then
+      Errors.raise("ENDING_SOURCE_INVALID", "a follower model texture is not 4bpp palette data", {
+        role = role,
+        member = memberId,
+        format = texture.format,
+      })
+    end
+    units[#units + 1] = texture
+  end
+  if #units == 0 then
+    Errors.raise("ENDING_SOURCE_INVALID", "a follower model texture carries no frames", {
+      role = role,
+      member = memberId,
+    })
+  end
+  table.sort(units, function(a, b)
+    return a.texelOffset < b.texelOffset
+  end)
+  local chunks = {}
+  for _, texture in ipairs(units) do
+    chunks[#chunks + 1] = pack.bytes:sub(texture.dataAbsolute + 1, texture.dataAbsolute + texture.dataSize)
+  end
+  local texel = table.concat(chunks)
+  if #pack.palettes == 0 then
+    Errors.raise("ENDING_SOURCE_INVALID", "a follower model texture carries no palette", {
+      role = role,
+      member = memberId,
+    })
+  end
+  local banks = {}
+  for bank = 1, 2 do
+    -- Palette dict entries are the normal/shiny banks in order; a model
+    -- with a single entry shades its shiny bank from the same 32 colors
+    -- the source reads at plttData+0x20.
+    local unit = pack.palettes[bank] or pack.palettes[1]
+    local base = unit.dataAbsolute
+    if bank == 2 and #pack.palettes < 2 then
+      base = base + 32
+    end
+    local colors = {}
+    for i = 0, 15 do
+      local offset = base + i * 2
+      local lo = string.byte(pack.bytes, offset + 1)
+      local hi = string.byte(pack.bytes, offset + 2)
+      if lo == nil or hi == nil then
+        Errors.raise("ENDING_SOURCE_INVALID", "a follower model palette is truncated", {
+          role = role,
+          member = memberId,
+        })
+      end
+      colors[#colors + 1] = Rgb555.decode(lo + hi * 256)
+    end
+    banks[#banks + 1] = colors
+  end
+  return { depth = 3, tiles = texel }, banks
+end
+
+-- A per-member cached follower realizer: the retail sprite char space is
+-- the shared cell/anim bank's geometry over one mon's model texture, so
+-- one rasterization serves every species/form/gender variant that selects
+-- the same model member. `rotateSideways` turns the tile chunks by six
+-- frames for Krabby/Kingler, whose showcase icons use texture frames
+-- 6/7 instead of 2/3 (CreatePartyIcon). Returns the realized sequences
+-- table and the model size class (large = 64px cell bank).
+---@param romFs table<string, unknown>
+---@param images table<string, table<string, unknown>>
+---@param smallGroup { cell: table<string, unknown>, anim: table<string, unknown> }
+---@param largeGroup { cell: table<string, unknown>, anim: table<string, unknown> }
+---@param seqNos integer[]
+---@param rotateSideways boolean
+---@return fun(speciesId: integer, form: integer, gender: string, bankIndex: integer): (table<integer, table<string, unknown>>, boolean)
+local function followerRealizer(romFs, images, smallGroup, largeGroup, seqNos, rotateSideways)
+  local mmodelArchive = openSourceArchive(romFs, MMODEL_ARCHIVE, "follower models")
+  local tpArchive = openSourceArchive(romFs, TP_PARAM_ARCHIVE, "follower params")
+  local cache = {}
+  local largeCache = {}
+  local function isLarge(speciesId)
+    local offset = MonSources.followerModelOffset(speciesId)
+    if offset == nil then
+      return false
+    end
+    if largeCache[offset] == nil then
+      local bytes = assert(tpArchive:readMember(offset), "League ending follower param is unreadable")
+      largeCache[offset] = string.byte(bytes, 2) ~= nil and string.byte(bytes, 2) ~= 0
+    end
+    return largeCache[offset]
+  end
+  return function(speciesId, form, gender, bankIndex)
+    local paramIndex = MonSources.followerParamIndex(speciesId, form, gender == "female")
+    if paramIndex == nil then
+      Errors.raise("ENDING_SOURCE_INVALID", "a species has no follower model", { species = speciesId })
+    end
+    assert(paramIndex ~= nil)
+    local large = isLarge(speciesId)
+    local key = tostring(MMODEL_MEMBER_BASE + paramIndex) .. "|" .. (large and "L" or "S") .. "|" .. tostring(bankIndex)
+    local hit = cache[key]
+    if hit ~= nil then
+      return hit, large
+    end
+    local charData, banks =
+      decodeMmodel(mmodelArchive, MMODEL_ARCHIVE, MMODEL_MEMBER_BASE + paramIndex, "follower model")
+    if rotateSideways and (speciesId == 98 or speciesId == 99) then
+      local tileSize = large and 2048 or 512
+      local tiles = charData.tiles
+      assert(type(tiles) == "string" and #tiles >= 8 * tileSize, "a sideways follower texture carries eight frames")
+      charData.tiles = tiles:sub(6 * tileSize + 1) .. tiles:sub(1, 6 * tileSize)
+    end
+    local group = large and largeGroup or smallGroup
+    local sequences =
+      realizeSequences(charData, banks[bankIndex], group.cell, group.anim, seqNos, "follower model", images)
+    cache[key] = sequences
+    return sequences, large
+  end
+end
+
 -- The credit roll's dancing/cloud sprite sequences and cutscene sprites:
 -- the shared dancing resources (char 1, pal 0, cell 2, anim 3) realized
 -- for the dancing sequences and the cloud sequence, plus every cutscene
@@ -1093,8 +1258,9 @@ end
 -- species key so the runtime resolves its recorded party without source
 -- identities.
 ---@param romFs table<string, unknown>
+---@param images table<string, table<string, unknown>>
 ---@return table<string, table<string, unknown>> tracks by species key
-local function compileMonTracks(romFs)
+local function compileMonTracks(romFs, images)
   local animArchive = openSourceArchive(romFs, REGISTRATION_ANIM_ARCHIVE.symbol, "picture animation")
   if animArchive:memberCount() < 1 then
     Errors.raise("ENDING_SOURCE_MISSING", "League ending animation archive carries no records", {
@@ -1104,6 +1270,23 @@ local function compileMonTracks(romFs)
   local animBytes = assert(animArchive:readMember(0), "League ending animation record is unreadable")
   local heightArchive = openSourceArchive(romFs, MonSources.PICTURE_HEIGHT_NARC, "picture heights")
   local otherHeightArchive = openSourceArchive(romFs, MonSources.PICTURE_HEIGHT_OTHER_NARC, "special picture heights")
+  -- Overworld follower sequences over follower-model pixels: sequences
+  -- 0 (template default), 1 (anim stage), 2 (Krabby/Kingler at load) and
+  -- 3 (Krabby/Kingler at the anim stage) -- the only sequences the
+  -- registration subproc ever starts.
+  local owArchive = openSourceArchive(romFs, REGISTRATION_ARCHIVE.symbol, "registration overworld sprites")
+  local _, owSmallCell, owSmallAnim =
+    decodeSpriteGroup(owArchive, REGISTRATION_ARCHIVE.symbol, REGISTRATION_OW_SMALL, "overworld small")
+  local _, owLargeCell, owLargeAnim =
+    decodeSpriteGroup(owArchive, REGISTRATION_ARCHIVE.symbol, REGISTRATION_OW_LARGE, "overworld large")
+  local realizeOw = followerRealizer(
+    romFs,
+    images,
+    { cell = owSmallCell, anim = owSmallAnim },
+    { cell = owLargeCell, anim = owLargeAnim },
+    { 0, 1, 2, 3 },
+    false
+  )
   local tracks = {}
   for speciesId = 1, MonSources.MAX_SPECIES do
     local speciesKey = MonSources.speciesKeys[speciesId]
@@ -1111,8 +1294,10 @@ local function compileMonTracks(romFs)
       local front = SummaryPictureCompiler.decodeBattleRecord(animBytes, speciesId, 0)
       local back = SummaryPictureCompiler.decodeBattleRecord(animBytes, speciesId, 1)
       local heights = {}
+      local ow = {}
       for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
         local byGender = {}
+        local owByGender = {}
         for _, gender in ipairs({ "male", "female" }) do
           local heightSymbol, heightMember = MonSources.pictureHeightIds(speciesId, gender, 0, form)
           local sourceArchive = heightSymbol == MonSources.PICTURE_HEIGHT_NARC and heightArchive or otherHeightArchive
@@ -1122,8 +1307,13 @@ local function compileMonTracks(romFs)
           -- single-gender species (e.g. Nidoran F): only the applicable
           -- gender carries a byte, and the contract requires at least one.
           byGender[gender] = string.byte(heightBytes, 1)
+          owByGender[gender] = {
+            normal = realizeOw(speciesId, form, gender, 1),
+            shiny = realizeOw(speciesId, form, gender, 2),
+          }
         end
         heights[form] = byGender
+        ow[form] = owByGender
       end
       local function bake(record)
         local steps = {}
@@ -1132,7 +1322,7 @@ local function compileMonTracks(romFs)
         end
         return { cryDelay = record.cryDelay, steps = steps }
       end
-      tracks[speciesKey] = { front = bake(front), back = bake(back), heights = heights }
+      tracks[speciesKey] = { front = bake(front), back = bake(back), heights = heights, ow = ow }
     end
   end
   return tracks
@@ -1159,10 +1349,80 @@ local function compileShowcase(romFs, images)
   local subPalette = decodeSourceMember(archive, symbol, 5, "showcase sub palette", G2dDecoder.decodePalette)
   local mainBg = rasterize(mainChar, mainPalette, mainScreen, "showcase-main-bg", images)
   local subBg = rasterize(subChar, subPalette, subScreen, "showcase-sub-bg", images)
+  -- Cursor/prev/next/exit chrome: one shared char/cell/anim bank whose
+  -- animation sequences are the buttons (0 prev, 1 next, 2 exit, 3 party
+  -- cursor, 4 exit cursor), realized whole so the runtime ticks the same
+  -- frames the source plays.
+  local _, cursorCell, cursorAnim = decodeSpriteGroup(archive, symbol, SHOWCASE_CURSOR_GROUP, "showcase cursor sprites")
+  local cursorPalette =
+    decodePaletteColors(archive, symbol, SHOWCASE_CURSOR_GROUP.paletteMember, "showcase cursor palette")
+  local cursorChar = decodeSourceMember(
+    archive,
+    symbol,
+    SHOWCASE_CURSOR_GROUP.charMember,
+    "showcase cursor characters",
+    G2dDecoder.decodeChar
+  )
+  local cursorSeqNos = {}
+  for seqNo = 0, #cursorAnim.anims - 1 do
+    cursorSeqNos[#cursorSeqNos + 1] = seqNo
+  end
+  local cursorSprites =
+    realizeSequences(cursorChar, cursorPalette, cursorCell, cursorAnim, cursorSeqNos, "showcase cursor", images)
+  -- Detail shadow scaffolding (a_0_0_8 group): every sequence in its bank.
+  local shadowArchive = openSourceArchive(romFs, SHOWCASE_SHADOW_ARCHIVE, "showcase shadows")
+  local shadowChar, shadowCell, shadowAnim =
+    decodeSpriteGroup(shadowArchive, SHOWCASE_SHADOW_ARCHIVE, SHOWCASE_SHADOW_GROUP, "showcase shadow")
+  local shadowPalette = decodePaletteColors(
+    shadowArchive,
+    SHOWCASE_SHADOW_ARCHIVE,
+    SHOWCASE_SHADOW_GROUP.paletteMember,
+    "showcase shadow palette"
+  )
+  local shadowSeqNos = {}
+  for seqNo = 0, #shadowAnim.anims - 1 do
+    shadowSeqNos[#shadowSeqNos + 1] = seqNo
+  end
+  local shadow =
+    realizeSequences(shadowChar, shadowPalette, shadowCell, shadowAnim, shadowSeqNos, "showcase shadow", images)
+  -- Party icons: per species/form/gender, the small/large cell bank's
+  -- sequence 0 over follower-model pixels (frames 2/3, or the sideways
+  -- 6/7 for Krabby/Kingler), normal and shiny palettes, plus the model's
+  -- size class. Keyed by catalog species key like the picture tracks.
+  local _, iconSmallCell, iconSmallAnim = decodeSpriteGroup(archive, symbol, SHOWCASE_ICON_SMALL, "showcase icon small")
+  local _, iconLargeCell, iconLargeAnim = decodeSpriteGroup(archive, symbol, SHOWCASE_ICON_LARGE, "showcase icon large")
+  local realizeIcon = followerRealizer(
+    romFs,
+    images,
+    { cell = iconSmallCell, anim = iconSmallAnim },
+    { cell = iconLargeCell, anim = iconLargeAnim },
+    { 0 },
+    true
+  )
+  local icons = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    local speciesKey = MonSources.speciesKeys[speciesId]
+    if speciesKey ~= nil and speciesKey ~= "EGG" and speciesKey ~= "BAD_EGG" and speciesKey ~= "NONE" then
+      local byForm = {}
+      for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
+        local byGender = {}
+        for _, gender in ipairs({ "male", "female" }) do
+          local normal, large = realizeIcon(speciesId, form, gender, 1)
+          local shiny = realizeIcon(speciesId, form, gender, 2)
+          byGender[gender] = { large = large, normal = normal[0], shiny = shiny[0] }
+        end
+        byForm[form] = byGender
+      end
+      icons[speciesKey] = byForm
+    end
+  end
   return {
     messageBank = Compiler.SHOWCASE_MESSAGE_BANK,
     mainBg = mainBg,
     subBg = subBg,
+    icons = icons,
+    cursorSprites = cursorSprites,
+    shadow = shadow,
   }
 end
 
@@ -1221,11 +1481,10 @@ local function compileRegistration(romFs, images)
       images
     )
   end
-  -- Follower overworld groups are intentionally not realized: the port
-  -- draws the correct species' own front portrait at half scale as its
-  -- documented 2D follower stand-in (the source flattens the 3D-model
-  -- texture, which the port cannot rasterize), so no owSmall/owLarge
-  -- animation has a draw consumer. Unused art stays out of the bundle.
+  -- Follower overworld groups are realized per species into monTracks
+  -- (compileMonTracks): the source replaces the shared cell/anim char
+  -- space with each mon's follower-model texture frames, which the
+  -- rasterizer reproduces from the mmodel NSBTX tiles directly.
   -- Twinkle sparkle frames (own char) and the shared cell/anim bank behind
   -- both the twinkle and the whole-party player. Sequence 0 only.
   local twinkleChar, twinkleCell, twinkleAnim =
@@ -1276,7 +1535,7 @@ local function compileRegistration(romFs, images)
     "shadow palette"
   )
   local shadow = realizeSequences(shadowChar, shadowPalette, shadowCell, shadowAnim, { 0 }, "shadow", images)
-  local monTracks = compileMonTracks(romFs)
+  local monTracks = compileMonTracks(romFs, images)
   return {
     messageBank = Compiler.REGISTRATION_MESSAGE_BANK,
     bgIndiv = bgIndiv,
@@ -1402,6 +1661,17 @@ function Compiler.compile(romFs)
         TRAINER_LYRA_CLASS,
       },
       showcaseBackgroundArchive = SHOWCASE_BACKGROUND_ARCHIVE,
+      showcaseSprites = {
+        SHOWCASE_CURSOR_GROUP,
+        SHOWCASE_ICON_SMALL,
+        SHOWCASE_ICON_LARGE,
+        SHOWCASE_SHADOW_GROUP,
+        REGISTRATION_OW_SMALL,
+        REGISTRATION_OW_LARGE,
+        MMODEL_ARCHIVE,
+        MMODEL_MEMBER_BASE,
+        TP_PARAM_ARCHIVE,
+      },
     },
   })
   local archiveInfo = assert(romFs:resolvedNarc(Compiler.creditArchive.symbol), "the credit archive resolves")
@@ -1458,6 +1728,9 @@ function Compiler.compile(romFs)
             REGISTRATION_SHADOW.animMember,
             REGISTRATION_SHADOW.paletteMember,
           },
+          overworldMembers = { 9, 10, 11, 12, 13, 14, 15 },
+          followerModelArchive = MMODEL_ARCHIVE,
+          followerParamArchive = TP_PARAM_ARCHIVE,
           spriteNarcId = registrationSpriteArchiveInfo.narcId,
           animArchive = REGISTRATION_ANIM_ARCHIVE.symbol,
           animNarcId = registrationAnimArchiveInfo.narcId,
@@ -1467,6 +1740,11 @@ function Compiler.compile(romFs)
         showcaseArt = {
           backgroundArchive = SHOWCASE_BACKGROUND_ARCHIVE,
           backgroundMembers = { 0, 1, 2, 3, 4, 5 },
+          spriteMembers = { 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
+          shadowArchive = SHOWCASE_SHADOW_ARCHIVE,
+          shadowMembers = { 75, 76, 77, 78 },
+          followerModelArchive = MMODEL_ARCHIVE,
+          followerParamArchive = TP_PARAM_ARCHIVE,
         },
         creditSprites = CREDIT_SPRITE_RESOURCES,
       },

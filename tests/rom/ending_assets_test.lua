@@ -82,6 +82,32 @@ local function testEndingBundle(romFs)
     "the roll's last screen flip keeps its source frame"
   )
   Assert.equal(bundle.provenance.source.creditSprites.charMember, 1, "provenance names the dancing sprite char member")
+  -- Follower-model presentation: baked showcase icons (normal/shiny,
+  -- size class), cursor chrome and registration overworld sequences.
+  local showcase = assert(bundle.sections.showcase, "the bundle publishes its showcase section")
+  Assert.isTrue(
+    type(showcase.cursorSprites) == "table" and type(showcase.cursorSprites[3]) == "table",
+    "the showcase carries its cursor sequences"
+  )
+  Assert.isTrue(
+    type(showcase.shadow) == "table" and type(showcase.shadow[0]) == "table",
+    "the showcase carries its detail shadow"
+  )
+  local pikachuIcon = assert(showcase.icons and showcase.icons.PIKACHU, "the showcase carries per-species icons")
+  local pikachuMale = assert(pikachuIcon[0] and pikachuIcon[0].male, "icons carry form 0 genders")
+  Assert.isTrue(type(pikachuMale.large) == "boolean", "an icon entry names its size class")
+  Assert.isTrue(#pikachuMale.normal.frames >= 1, "an icon entry carries its frames")
+  Assert.isTrue(#pikachuMale.shiny.frames >= 1, "an icon entry carries its shiny frames")
+  Assert.isTrue(
+    pikachuMale.shiny.frames[1].path ~= pikachuMale.normal.frames[1].path,
+    "shiny and normal icon frames bake distinct palettes"
+  )
+  local pikachuTrack =
+    assert(bundle.sections.registration.monTracks.PIKACHU, "the registration carries per-species tracks")
+  local pikachuOw =
+    assert(pikachuTrack.ow and pikachuTrack.ow[0] and pikachuTrack.ow[0].male, "tracks carry overworld sequences")
+  Assert.isTrue(type(pikachuOw.normal[1]) == "table", "overworld sequences carry the anim-stage sequence")
+  Assert.isTrue(type(pikachuOw.normal[3]) == "table", "overworld sequences carry the sideways sequence")
   Assert.equal(#credits.cutscenes, 16, "the roll keeps its sixteen source cutscenes")
 
   -- Registration application art: individual and whole-party backgrounds,

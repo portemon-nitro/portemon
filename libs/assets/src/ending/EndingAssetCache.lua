@@ -365,6 +365,29 @@ local function checkRegistration(section)
     if type(track.heights) ~= "table" or type(track.heights[0]) ~= "table" then
       fail("a species picture track carries its heights", { species = speciesKey })
     end
+    -- Overworld follower sequences per form/gender, normal and shiny:
+    -- sequences 0-3 are the only ones the reveal subproc starts.
+    if type(track.ow) ~= "table" or type(track.ow[0]) ~= "table" then
+      fail("a species picture track carries its overworld sequences", { species = speciesKey })
+    end
+    for form, byGender in pairs(track.ow) do
+      if type(byGender) ~= "table" then
+        fail("a species overworld entry is a record", { species = speciesKey, form = form })
+      end
+      for _, gender in ipairs({ "male", "female" }) do
+        local entry = byGender[gender]
+        if type(entry) ~= "table" or type(entry.normal) ~= "table" or type(entry.shiny) ~= "table" then
+          fail(
+            "a species overworld entry carries both palettes",
+            { species = speciesKey, form = form, gender = gender }
+          )
+        end
+        for seqNo = 0, 3 do
+          checkSequence(entry.normal[seqNo], "overworld " .. tostring(speciesKey) .. " sequence " .. seqNo)
+          checkSequence(entry.shiny[seqNo], "overworld " .. tostring(speciesKey) .. " shiny sequence " .. seqNo)
+        end
+      end
+    end
     for form, byGender in pairs(track.heights) do
       if type(byGender) ~= "table" then
         fail("a species picture height entry is a record", { species = speciesKey, form = form })
@@ -419,6 +442,46 @@ local function checkShowcase(section)
   checkInteger(showcase.messageBank, "showcase message bank", 1)
   checkImage(showcase.mainBg, "showcase main background")
   checkImage(showcase.subBg, "showcase sub background")
+  -- Chrome sprites: prev/next/exit/cursor sequences off one shared bank.
+  local cursorSprites = showcase.cursorSprites
+  if type(cursorSprites) ~= "table" then
+    fail("the showcase carries its cursor sprites", {})
+  end
+  for seqNo = 0, 4 do
+    checkSequence(cursorSprites[seqNo], "showcase cursor sequence " .. seqNo)
+  end
+  local shadow = showcase.shadow
+  if type(shadow) ~= "table" then
+    fail("the showcase carries its detail shadow", {})
+  end
+  checkSequence(shadow[0], "showcase shadow sequence 0")
+  -- Party icons: per species/form/gender follower-model sequences in
+  -- normal and shiny palettes, with the model's size class.
+  local icons = showcase.icons
+  if type(icons) ~= "table" or next(icons) == nil then
+    fail("the showcase carries its party icons", {})
+  end
+  for speciesKey, byForm in pairs(icons) do
+    if type(byForm) ~= "table" or type(byForm[0]) ~= "table" then
+      fail("a showcase party icon carries form 0", { species = speciesKey })
+    end
+    for form, byGender in pairs(byForm) do
+      if type(byGender) ~= "table" then
+        fail("a showcase party icon entry is a record", { species = speciesKey, form = form })
+      end
+      for _, gender in ipairs({ "male", "female" }) do
+        local entry = byGender[gender]
+        if type(entry) ~= "table" or type(entry.large) ~= "boolean" then
+          fail(
+            "a showcase party icon entry names its size class",
+            { species = speciesKey, form = form, gender = gender }
+          )
+        end
+        checkSequence(entry.normal, "showcase icon " .. tostring(speciesKey) .. " normal")
+        checkSequence(entry.shiny, "showcase icon " .. tostring(speciesKey) .. " shiny")
+      end
+    end
+  end
   return showcase
 end
 

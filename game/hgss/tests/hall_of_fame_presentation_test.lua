@@ -1098,4 +1098,88 @@ function T.tests.showcase_header_requires_record_number_and_date()
   )
 end
 
+local function bakedSequence(prefix, frameCount, duration)
+  local frames = {}
+  for i = 1, frameCount do
+    frames[i] = {
+      path = prefix .. "-frame" .. i,
+      width = 32,
+      height = 32,
+      durationTicks = duration or 6,
+      origin = { x = 0, y = 0 },
+    }
+  end
+  return { playMode = "forward_loop", loopStart = 0, frames = frames }
+end
+
+-- The baked follower icons tick on the showcase clock, honor the shiny
+-- palette variant, and gate draw readiness until the open party's frames
+-- admit (only that party, never the whole species library).
+function T.tests.baked_showcase_icons_tick_and_gate_readiness()
+  local staged = bundle()
+  local function iconEntry(prefix)
+    return {
+      large = false,
+      normal = bakedSequence(prefix .. "-normal", 2, 6),
+      shiny = bakedSequence(prefix .. "-shiny", 2, 6),
+    }
+  end
+  staged.showcase.icons = {
+    TYPHLOSION = { [0] = { male = iconEntry("typhlosion"), female = iconEntry("typhlosion-f") } },
+    PIDGEOT = { [0] = { male = iconEntry("pidgeot"), female = iconEntry("pidgeot-f") } },
+  }
+  staged.showcase.cursorSprites = {
+    [0] = bakedSequence("prev", 1),
+    [1] = bakedSequence("next", 1),
+    [2] = bakedSequence("exit", 1),
+    [3] = bakedSequence("cursor-party", 2, 4),
+    [4] = bakedSequence("cursor-exit", 1),
+  }
+  staged.showcase.shadow = { [0] = bakedSequence("shadow", 1) }
+  local presentation = HallOfFamePresentation.new(staged)
+  local sink = { text = {}, windows = {} }
+  local resources = fakeResources(sink)
+  resources.monCatalog.species = function(_, key)
+    return { name = tostring(key), nativeId = 157, genderRatio = 0 }
+  end
+  local status = showcaseStatus()
+  status.party[1].otId = 0
+  status.party[1].personality = 0
+  local admitted, failure = presentation:admitImages(resources, { "showcase" })
+  Assert.isTrue(admitted, "showcase art admits: " .. tostring(failure))
+  local headerAdmitted, headerFailure = presentation:admitShowcaseHeader(status.recordNumber, status.date, resources)
+  Assert.isTrue(headerAdmitted, "showcase header admits: " .. tostring(headerFailure))
+  local partyAdmitted, partyFailure = presentation:admitParty(status.party, resources)
+  Assert.isTrue(partyAdmitted, "showcase party admits: " .. tostring(partyFailure))
+  presentation:notePortraitsAdmitted()
+  Assert.isFalse(presentation:isDrawReady({ "showcase" }), "cold baked icons hold the showcase")
+  local readPaths = {}
+  local originalRead = resources.cacheFs.read
+  resources.cacheFs.read = function(self, path)
+    readPaths[path] = true
+    return originalRead(self, path)
+  end
+  local iconsAdmitted, iconsFailure = presentation:admitShowcaseIcons(status.party, resources)
+  Assert.isTrue(iconsAdmitted, "the open party's icons admit: " .. tostring(iconsFailure))
+  Assert.isTrue(readPaths["typhlosion-shiny-frame1"] == true, "the shiny member's shiny frames admit")
+  Assert.isTrue(readPaths["pidgeot-normal-frame1"] == true, "the normal member's normal frames admit")
+  Assert.isNil(readPaths["typhlosion-normal-frame1"], "the unselected normal variant never admits")
+  Assert.isTrue(presentation:isDrawReady({ "showcase" }), "admitted baked icons release the showcase")
+  local function iconImages()
+    -- Draw order: main/sub backgrounds, then the two party icons, then
+    -- the cursor sprite (no portrait provider in this fake).
+    local images = sink.images or {}
+    return images[3] and images[3].image or nil, images[4] and images[4].image or nil
+  end
+  status.tick = 0
+  presentation:draw(resources, status)
+  local firstZero, secondZero = iconImages()
+  Assert.isTrue(firstZero ~= nil and secondZero ~= nil, "both party icons paint")
+  sink.images = {}
+  status.tick = 6
+  presentation:draw(resources, status)
+  local firstSix = iconImages()
+  Assert.isTrue(firstSix ~= nil and firstSix ~= firstZero, "the icon sequence ticks to its second frame")
+end
+
 return T

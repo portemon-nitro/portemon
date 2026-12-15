@@ -13,13 +13,12 @@
 -- ShowMon_LeftSide/ShowMon_RightSide subproc stages, WholeMonsSceneSubproc,
 -- sPicPosScaleAnimParams, the per-side reset positions, and the flash/fade
 -- frame counts. Background scrolls replicate the scheduled BG offsets,
--- including the source's own end-of-stage snaps. The follower sprite draws
--- the admitted species front portrait scaled as its 2D stand-in (a
--- documented adaptation: the source flattens the species 3D-model texture
--- over a generic sprite, which the port cannot rasterize, so the port
--- samples the correct mon's own portrait instead of a generic overworld
--- frame); whole-party shadows render dark throughout (the source tints
--- them with the mon palette after the flash).
+-- including the source's own end-of-stage snaps. The follower sprite plays
+-- the mon's own baked follower-model sequences (sequence 0/2 from load,
+-- switched to 1/3 at the anim stage, Krabby/Kingler sideways), falling
+-- back to the front portrait only for trackless headless compositions;
+-- whole-party shadows render dark throughout (the source tints them with
+-- the mon palette after the flash).
 --
 -- Pure state machine: no love, no I/O. Sprite placements are computed here
 -- so drawing consumes one snapshot; cry and sound cues are collected for
@@ -32,6 +31,8 @@ local PokepicAnim = require("libs.hgss.src.presentation.PokepicAnim")
 ---@field crySpecies string|nil
 ---@field form integer
 ---@field gender string
+---@field shiny boolean
+---@field owSequences table<integer, table<string, unknown>>|nil baked follower sequences by sequence number
 ---@field owLarge boolean
 ---@field cryDelayBack integer
 ---@field cryDelayFront integer
@@ -274,6 +275,75 @@ local function trackHeight(tracks, species, form, gender)
   return math.floor(tonumber(byForm[gender]) or 40)
 end
 
+-- The 1-based frame one baked sequence shows at a tick: looping
+-- sequences wrap at their loop start, forward sequences hold the last
+-- frame (the same cadence the presenter applies to baked sequences).
+---@param sequence table<string, unknown>
+---@param tick integer
+---@return integer frameIndex 1-based
+local function owFrameAt(sequence, tick)
+  local frames = assert(sequence.frames, "an overworld sequence carries its frames")
+  if tick < 0 then
+    tick = 0
+  end
+  if sequence.playMode == "forward_loop" or sequence.playMode == "reverse_loop" then
+    local total = 0
+    for _, frame in ipairs(frames) do
+      total = total + (frame.durationTicks or 0)
+    end
+    if total <= 0 then
+      return 1
+    end
+    local loopFrom = math.min(math.max(math.floor(tonumber(sequence.loopStart) or 0) + 1, 1), #frames)
+    local prefix = 0
+    for index = 1, loopFrom - 1 do
+      prefix = prefix + ((frames[index] or {}).durationTicks or 0)
+    end
+    if tick >= prefix then
+      tick = prefix + ((tick - prefix) % math.max(total - prefix, 1))
+    end
+  end
+  local elapsed = 0
+  for index, frame in ipairs(frames) do
+    elapsed = elapsed + (frame.durationTicks or 0)
+    if tick < elapsed then
+      return index
+    end
+  end
+  return #frames
+end
+
+local function isSidewaysSpecies(species)
+  return species == "KRABBY" or species == "KINGLER"
+end
+
+-- The baked follower sequences for one member, or nil when the bundle
+-- carries none (headless compositions keep the portrait stand-in).
+---@param tracks table<string, unknown>|nil
+---@param species string
+---@param form integer
+---@param gender string
+---@param shiny boolean
+---@return table<integer, table<string, unknown>>|nil sequences
+local function trackOwSequences(tracks, species, form, gender, shiny)
+  if type(tracks) ~= "table" then
+    return nil
+  end
+  local entry = tracks[species]
+  if type(entry) ~= "table" or type(entry.ow) ~= "table" then
+    return nil
+  end
+  local byGender = entry.ow[form] or entry.ow[0]
+  if type(byGender) ~= "table" or type(byGender[gender]) ~= "table" then
+    return nil
+  end
+  local variant = shiny and byGender[gender].shiny or byGender[gender].normal
+  if type(variant) ~= "table" then
+    return nil
+  end
+  return variant
+end
+
 -- Resolves one recorded member's scene facts from the bundle tracks.
 ---@param self RegistrationScene
 ---@param mon table<string, unknown>
@@ -283,11 +353,14 @@ function RegistrationScene:_resolveMember(mon)
   local species = assert(mon.species, "a recorded member names its species")
   local form = math.floor(tonumber(mon.form) or 0)
   local gender = mon.gender == "female" and "female" or "male"
+  local shiny = mon.shiny == true
   return {
     species = species,
     crySpecies = mon.crySpecies,
     form = form,
     gender = gender,
+    shiny = shiny,
+    owSequences = trackOwSequences(tracks, species, form, gender, shiny),
     owLarge = mon.owLarge == true,
     cryDelayBack = trackCryDelay(tracks, species, "back"),
     cryDelayFront = trackCryDelay(tracks, species, "front"),
@@ -416,6 +489,9 @@ function RegistrationScene:_animStep()
   for _, anim in pairs(self._anims) do
     anim:update()
   end
+  if self._phase == "indiv" then
+    self._owClock = (self._owClock or 0) + 1
+  end
 end
 
 -- Schedules one cry delay ticks after the current tick.
@@ -481,6 +557,15 @@ function RegistrationScene:_enterIndivStage(stageIdx)
     self:_resetIndivPositions()
   end
   local mon = self:_currentMember()
+  if stageIdx == 1 then
+    -- The follower starts its template sequence (Krabby/Kingler start
+    -- theirs at load), exactly like StartPicAnimSeq at party load.
+    self._owSeq = isSidewaysSpecies(mon.species) and 2 or 0
+    self._owClock = 0
+  elseif name == "anim_ow" then
+    self._owSeq = isSidewaysSpecies(mon.species) and 3 or 1
+    self._owClock = 0
+  end
   if name == "back_cry" then
     self:_scheduleCry(mon, mon.cryDelayBack)
     self._anims.back = PokepicAnim.new(mon.backSteps)
@@ -870,8 +955,19 @@ function RegistrationScene:_sprites(backFrame, frontFrame)
     frame = 0,
     palette = silhouetted and "red" or "black",
   })
+  -- The follower's baked sequence frame for the current anim clock;
+  -- frame 0 keeps the presenter's portrait stand-in for trackless
+  -- (headless) compositions.
+  local owFrame = 0
+  local current = self._members[self._monIndex + 1]
+  if current ~= nil and current.owSequences ~= nil then
+    local sequence = current.owSequences[self._owSeq or 0]
+    if sequence ~= nil then
+      owFrame = owFrameAt(sequence, self._owClock or 0)
+    end
+  end
   list[#list + 1] = sprite("ow", spr.ow.x, spr.ow.y, {
-    frame = 0,
+    frame = owFrame,
     palette = silhouetted and "black" or "normal",
   })
   list[#list + 1] = sprite("frontShadow", spr.frontShadow.x, spr.frontShadow.y, {
@@ -1026,6 +1122,7 @@ function RegistrationScene:status()
     tick = self._tick,
     done = self._done,
     photoWait = self._phase == "whole" and stageName == "wait_button",
+    owSeq = self._owSeq or 0,
     backFrame = backFrame,
     frontFrame = frontFrame,
     owLarge = mon ~= nil and mon.owLarge == true,
