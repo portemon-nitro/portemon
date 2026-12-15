@@ -62,7 +62,7 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
 
   local empty = State.restore(nil)
   local captured = empty:capture()
-  Assert.equal(captured.version, 2, "an absent bucket normalizes to the current version")
+  Assert.equal(captured.version, 3, "an absent bucket normalizes to the current version")
   Assert.deepEqual(captured.unlockedCourses, { 0, 1 }, "the first two courses start unlocked")
   Assert.equal(captured.lifetimeSteps, 0, "lifetime steps start at zero")
   Assert.equal(captured.lifetimeWatts, 0, "lifetime Watts start at zero")
@@ -108,13 +108,14 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
   Assert.deepEqual(world:reload(), before, "the corrupt record is preserved, never normalized away")
 end
 
-function T.full_v2_bucket_roundtrips_through_restore_and_capture()
+function T.full_bucket_roundtrips_through_restore_and_capture()
   local State = Fixture.stateModule()
   local encounter = Fixture.courses()[0].encounters[2]
   local catchRecord = Fixture.copy(encounter)
   catchRecord.receiptSeed = 24601
   local bucket = {
-    version = 2,
+    version = 3,
+    eventLog = {},
     unlockedCourses = { 0, 1, 2 },
     lifetimeSteps = 5000,
     lifetimeWatts = 120,
@@ -144,9 +145,9 @@ function T.full_v2_bucket_roundtrips_through_restore_and_capture()
     },
   }
   local captured = State.restore(bucket):capture()
-  Assert.deepEqual(captured, bucket, "every v2 economy and carry field roundtrips intact")
+  Assert.deepEqual(captured, bucket, "every economy and carry field roundtrips intact")
   local restored = State.restore(captured):capture()
-  Assert.deepEqual(restored, bucket, "a restored v2 bucket captures identically a second time")
+  Assert.deepEqual(restored, bucket, "a restored bucket captures identically a second time")
 end
 
 function T.settlement_caps_experience_friendship_and_unlocks_one_course()

@@ -796,6 +796,19 @@ local function clearEvents(events)
   end
 end
 
+function T.setState_retiring_the_walker_mode_clears_its_pointer()
+  withAppHarness({}, function()
+    return true
+  end, function()
+    local fakeMode = countingState()
+    App.setState(fakeMode)
+    App._walkerMode = fakeMode
+    App.setState(nil)
+    Assert.isNil(App._walkerMode, "retiring the walker mode through setState unpublishes it")
+    Assert.equal(fakeMode.disposed, 1, "the retired walker mode is disposed exactly once")
+  end)
+end
+
 function T.android_menu_entry_routes_controls_to_the_real_game_and_preserves_native_touch()
   withAppHarness({ dev = false }, function()
     return false

@@ -258,7 +258,7 @@ local function assertCatalog(versionId)
 
   local manifest = bundle.manifest
   Assert.notNil(manifest, "the compiled bundle publishes its manifest for " .. versionId)
-  Assert.equal(manifest.schema, "g4-pokewalker-assets-v3", "the walker family publishes the complete current schema")
+  Assert.equal(manifest.schema, "g4-pokewalker-assets-v5", "the walker family publishes the complete current schema")
   local lcd = manifest.lcd
   Assert.notNil(lcd, "the fixed LCD art compiles for " .. versionId)
   assert(lcd ~= nil)
@@ -347,9 +347,15 @@ T.both_supported_editions_are_required = function(context)
     end
   end
   if #missing > 0 then
-    context:skip(
-      "the walker catalog witness needs both canonical editions; unavailable: " .. table.concat(missing, "; ")
-    )
+    -- A plain run may skip the missing edition, but a strict
+    -- completion run (PORTEMON_REQUIRE_ROM_TESTS=1) must fail
+    -- loudly instead of reporting an unwitnessed edition as passed.
+    local message = "the walker catalog witness needs both canonical editions; unavailable: "
+      .. table.concat(missing, "; ")
+    if os.getenv("PORTEMON_REQUIRE_ROM_TESTS") == "1" then
+      error(message, 0)
+    end
+    context:skip(message)
   end
   for _, versionId in ipairs(GameVersion.ORDER) do
     assertCatalog(versionId)

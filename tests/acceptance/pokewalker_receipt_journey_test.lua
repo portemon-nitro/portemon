@@ -20,6 +20,7 @@ local T = {
       "map:7",
       "audio-bank:730",
       "pokewalker:global",
+      "mon-catalog:global",
     },
     tags = { "pokewalker", "receipt", "acceptance" },
   },

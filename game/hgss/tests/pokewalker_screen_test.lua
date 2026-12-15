@@ -1079,25 +1079,54 @@ end
 -- home actions until it is resumed, replaced, or declined. The
 -- session and store are production code over the synthetic fixture.
 
-local function openCatalogScreen(world, session, source)
+-- Fake graphics implementing the full presented-LCD contract the
+-- screen stages against: CPU image data with setPixel, and an image
+-- accepting replacePixels updates over that data.
+local function fakeLcdGraphics()
+  return {
+    newImageData = function(width, height, _, pixels)
+      local data = { width = width, height = height, pixels = pixels }
+      function data:setPixel()
+        return self
+      end
+      function data:release()
+        return self
+      end
+      return data
+    end,
+    newImage = function(data)
+      local image = { data = data }
+      function image:replacePixels(nextData)
+        self.data = nextData
+        return self
+      end
+      function image:setFilter()
+        return self
+      end
+      function image:release()
+        return self
+      end
+      return image
+    end,
+  }
+end
+
+local function openCatalogScreen(world, session, source, extra)
   local cacheFs = Fixture.walkerCacheFs()
-  local screen = PokewalkerComposition.open({
+  local opts = {
     session = session,
     stepSource = source,
     cacheFs = cacheFs,
     imagePool = SharedImagePoolFake.new(),
-    graphics = {
-      newImageData = function(_, _, _, pixels)
-        return { pixels = pixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
+    graphics = fakeLcdGraphics(),
     origin = "title",
     width = 640,
     height = 480,
-  })
+  }
+  for key, value in pairs(extra or {}) do
+    opts[key] = value
+  end
+  local screen = PokewalkerComposition.open(opts)
   screen:updateFixed({})
   return screen
 end
@@ -1182,6 +1211,628 @@ function T.dowsing_entry_waits_for_confirmation_and_publishes_the_lcd_frame()
   Assert.isNil(reopenedSession:view().active.activity, "the unfinished attempt is settled as abandoned")
   Assert.equal(reopenedSession:view().active.watts, 2, "the spent fee is never refunded")
   reopenedSession:close()
+end
+
+function T.small_pc_layout_keeps_targets_label_sized_and_carry_inspectable()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  session:close()
+  local catchRecord = Fixture.copy(Fixture.courses()[0].encounters[1])
+  catchRecord.receiptSeed = 42
+  Fixture.stageRewards(world, {
+    items = { "POTION", "ETHER" },
+    catches = { catchRecord },
+  })
+  local record = world:reload()
+  record.pokewalker.active.dayStart = false
+  world.store:save(record)
+  -- A snapshot without a trusted day never adopts one over the
+  -- recorded last-known identity.
+  world.source.dayStart = nil
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  screen:updateFixed({})
+  local status = screen:status()
+  -- At the real PC size the home actions form a bounded grid whose
+  -- rectangles never overlap and stay label-sized.
+  local rects = {}
+  for _, id in ipairs(status.actions) do
+    local rect = assert(status.targets[id], "every offered action publishes a target")
+    Assert.isTrue(rect.width >= 110, "action " .. id .. " keeps a label-sized hit width")
+    Assert.isTrue(rect.x >= 0 and rect.y >= 0 and rect.x + rect.width <= 256 and rect.y + rect.height <= 192, "action " .. id .. " stays on screen")
+    rects[#rects + 1] = rect
+  end
+  for i = 1, #rects do
+    for j = i + 1, #rects do
+      local a, b = rects[i], rects[j]
+      local overlap = a.x < b.x + b.width and b.x < a.x + a.width and a.y < b.y + b.height and b.y < a.y + a.height
+      Assert.isFalse(overlap, "action hit rectangles never overlap")
+    end
+  end
+  local function drawnRecords()
+    local records = {}
+    local textRenderer = {}
+    function textRenderer:drawText(value, x, y)
+      records[#records + 1] = { value = value, x = x, y = y }
+    end
+    local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+    screen:draw({ graphics = graphics, textRenderer = textRenderer })
+    return records
+  end
+  local function drawnTexts()
+    local values = {}
+    for _, record in ipairs(drawnRecords()) do
+      values[#values + 1] = record.value
+    end
+    return table.concat(values, "\n")
+  end
+  -- The bounded layout at the true PC size: every presented text
+  -- line sits inside the screen and above the action grid, the
+  -- essentials (Watts, daily freshness) survive, and the full
+  -- action list pages behind MORE instead of squeezing content.
+  local homeRecords = drawnRecords()
+  local actionsTop = 192
+  for _, id in ipairs(status.actions) do
+    actionsTop = math.min(actionsTop, status.targets[id].y)
+  end
+  Assert.equal(#status.actions, 5, "the small-host home pages its actions beside MORE and BACK")
+  Assert.isTrue(offeredActions(screen).more, "the first small-host page offers the page turn")
+  for _, record in ipairs(homeRecords) do
+    Assert.isTrue(record.y >= 0, "presented text never draws above the screen: " .. record.value)
+    if record.y < actionsTop then
+      Assert.isTrue(record.y + 16 <= actionsTop, "content and diagnostic text never crosses into the action grid: " .. record.value)
+    end
+  end
+  local homeText = drawnTexts()
+  Assert.isTrue(homeText:find("LAST KNOWN", 1, true) ~= nil, "a last-known sample is labeled as such at PC size")
+  Assert.isTrue(homeText:find("WATTS", 1, true) ~= nil, "the wallet fact stays readable at PC size")
+  act(screen, "more")
+  Assert.isTrue(offeredActions(screen).carry, "the second small-host page offers CARRY")
+  act(screen, "carry")
+  Assert.equal(screen:status().phase, "carry", "the CARRY action opens the inspection view")
+  local carryRecords = drawnRecords()
+  local backTop = screen:status().targets.back.y
+  local carryText = drawnTexts()
+  Assert.isTrue(carryText:find("ITEM 1:", 1, true) ~= nil, "the first carried item slot is listed")
+  Assert.isTrue(carryText:find("POTION", 1, true) ~= nil, "the carried item is named")
+  Assert.isTrue(carryText:find("CATCH 1:", 1, true) ~= nil, "the carried catch slot is listed")
+  Assert.isTrue(carryText:find("CATCH 3:", 1, true) ~= nil, "every carried slot fits the inspection view")
+  for _, record in ipairs(carryRecords) do
+    Assert.isTrue(record.y >= 0, "carry text never draws above the screen: " .. record.value)
+    if record.y < backTop then
+      Assert.isTrue(record.y + 16 <= backTop, "carry text never slides under the Back row: " .. record.value)
+    end
+  end
+  screen:dispose()
+  session:close()
+end
+
+function T.display_staging_failure_refuses_dowsing_before_the_fee()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local screen = openCatalogScreen(world, session, world.source, {
+    graphics = {
+      newImageData = function()
+        error("display allocation refused", 0)
+      end,
+      newImage = function()
+        error("display allocation refused", 0)
+      end,
+    },
+  })
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().phase, "home", "an unrealizable display never opens the attempt")
+  Assert.equal(session:view().active.watts, 5, "the balance is untouched when staging refuses")
+  Assert.isNil(session:view().active.activity, "no paid attempt exists behind the refusal")
+  Assert.isTrue(
+    type(screen:status().error) == "string" and screen:status().error:find("display", 1, true) ~= nil,
+    "the staging refusal is diagnosed"
+  )
+  screen:dispose()
+  session:close()
+end
+
+function T.post_admission_upload_failure_holds_input_score_and_time_until_the_retry_lands()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local failUploads = false
+  local graphics = {
+    newImageData = function(width, height)
+      local data = { width = width, height = height }
+      function data:setPixel()
+        return self
+      end
+      function data:release()
+        return self
+      end
+      return data
+    end,
+    newImage = function(data)
+      local image = { data = data }
+      function image:replacePixels()
+        if failUploads then
+          error("upload refused", 0)
+        end
+        return self
+      end
+      function image:setFilter()
+        return self
+      end
+      function image:release()
+        return self
+      end
+      return image
+    end,
+  }
+  local recording = { plays = 0, stops = 0 }
+  local audioHost = { audio = {}, sound = {} }
+  function audioHost.sound.newSoundData(frames)
+    local data = { frames = frames }
+    function data:setSample()
+      return self
+    end
+    function data:release()
+      return self
+    end
+    return data
+  end
+  function audioHost.audio.newSource(data)
+    local source = { data = data }
+    function source:setLooping()
+      return self
+    end
+    function source:play()
+      recording.plays = recording.plays + 1
+      return self
+    end
+    function source:stop()
+      recording.stops = recording.stops + 1
+      return self
+    end
+    function source:release()
+      return self
+    end
+    return source
+  end
+  -- Score zero becomes one long pitched note so the cue is still
+  -- sounding when the first refresh upload fails, many ticks later.
+  local scores = Fixture.lcdScores()
+  scores[0] = {
+    events = {
+      { durationNumerator = 200000, durationDenominator = 32768, periodTicks = 64, frequency = 512, legato = false },
+      { durationNumerator = 321, durationDenominator = 32768, periodTicks = 321, frequency = 0, legato = false },
+    },
+    repeatFrom = false,
+  }
+  local screen = openCatalogScreen(
+    world,
+    session,
+    world.source,
+    { graphics = graphics, audioHost = audioHost, scores = scores }
+  )
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  Assert.equal(screen:status().phase, "dowsing", "the paid attempt opened")
+  Assert.equal(session:view().active.watts, 2, "the fee landed exactly once before the failure")
+  local score = assert(screen._activityScore, "the open attempt owns its score")
+  score:play(0)
+  Assert.equal(recording.plays, 1, "a cue is sounding when the display fails")
+  failUploads = true
+  local suspended = tickUntil(screen, "the failed upload to suspend the attempt", function(s)
+    return type(s.error) == "string" and s.error:find("walker display is unavailable", 1, true) ~= nil
+  end, 300)
+  Assert.isTrue(recording.stops >= 1, "suspension holds the sounding output instead of leaving it droning")
+  local playsAtHold = recording.plays
+  local frozenElapsed = assert(score:position(), "the held score keeps its timeline position").elapsedTicks
+  local heldPatch = suspended.activity.selectedPatch
+  local heldAttempts = suspended.activity.attemptsLeft
+  -- Blind presses against the held display: accessory edges are
+  -- rejected outright, and the host cancel still opens (and backs
+  -- out of) the abandon question without releasing the hold.
+  for _ = 1, 3 do
+    screen:applyEvents({ { type = "confirm" } })
+    screen:applyEvents({ { type = "navigate", direction = "right" } })
+    for _ = 1, 5 do
+      screen:updateFixed({})
+    end
+  end
+  screen:applyEvents({ { type = "cancel" } })
+  Assert.equal(screen:status().phase, "confirm_abandon", "host cancel still reaches the abandon question while held")
+  screen:applyEvents({ { type = "cancel" } })
+  Assert.equal(screen:status().phase, "dowsing", "backing out returns to the still-held attempt")
+  local heldNow = screen:status().activity
+  Assert.equal(heldNow.selectedPatch, heldPatch, "no blind edge moved the selection while held")
+  Assert.equal(heldNow.attemptsLeft, heldAttempts, "no blind confirm spent an attempt while held")
+  Assert.equal(score:position().elapsedTicks, frozenElapsed, "logical score time stays frozen while held")
+  Assert.equal(recording.plays, playsAtHold, "no held note restarts while suspended")
+  Assert.equal(session:view().active.watts, 2, "the held attempt never re-charges")
+  failUploads = false
+  tickUntil(screen, "the retrying upload to land", function(s)
+    return s.error == nil and s.activity ~= nil
+  end, 300)
+  local recovered = screen:status().activity
+  Assert.equal(recovered.selectedPatch, heldPatch, "recovery replays no blind edge")
+  Assert.equal(recovered.attemptsLeft, heldAttempts, "recovery spends no attempt")
+  Assert.equal(session:view().active.watts, 2, "recovery never charges a second fee")
+  Assert.equal(recording.plays, playsAtHold + 1, "the held note resumes once at recovery")
+  screen:dispose()
+  session:close()
+end
+
+function T.radar_refuses_a_pending_effective_page_instead_of_taking_retail_art()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 2000)
+  local active = assert(session:view().active, "setup keeps the companion away")
+  local retailPixels = string.rep(string.char(200, 30, 30, 255), 4)
+  local moddedPixels = string.rep(string.char(30, 30, 200, 255), 4)
+  local selectors = {}
+  local function addSelector(record)
+    selectors[#selectors + 1] = MonCache.iconSelector(record.species, record.form or 0, record.isEgg == true)
+  end
+  addSelector(assert(active.mon, "setup names the companion"))
+  for _, record in ipairs(assert(active.encounters, "setup selects the trio")) do
+    addSelector(record)
+  end
+  local walkerIcons = {}
+  for _, selector in ipairs(selectors) do
+    walkerIcons[#walkerIcons + 1] = {
+      selector = selector,
+      iconFingerprint = djb2(djb2(retailPixels)),
+      frames = {
+        { image = "assets/generated/pokewalker/fixture-icon.g4im", width = 32, height = 24, durationTicks = 3 },
+        { image = "assets/generated/pokewalker/fixture-icon.g4im", width = 32, height = 24, durationTicks = 3 },
+      },
+    }
+  end
+  local pending = true
+  local provider = {}
+  function provider:decodedFrames()
+    if pending then
+      return nil
+    end
+    return {
+      frames = {
+        { width = 2, height = 2, durationTicks = 3, pixels = moddedPixels },
+        { width = 2, height = 2, durationTicks = 3, pixels = moddedPixels },
+      },
+    }
+  end
+  function provider:prepareKeys()
+    return true
+  end
+  local cacheFs, manifest = Fixture.walkerCacheFs()
+  local screen = screenModule().new({
+    session = session,
+    stepSource = world.source,
+    cacheFs = cacheFs,
+    imagePool = SharedImagePoolFake.new(),
+    graphics = fakeLcdGraphics(),
+    iconProvider = provider,
+    walkerIcons = walkerIcons,
+    lcd = manifest.lcd,
+    scores = manifest.scores,
+    catalog = manifest,
+    origin = "title",
+    width = 640,
+    height = 480,
+  })
+  screen:updateFixed({})
+  local wattsBefore = session:view().active.watts
+  act(screen, "radar")
+  act(screen, "confirm_radar")
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().phase, "home", "a pending effective page refuses Radar before the fee")
+  Assert.equal(session:view().active.watts, wattsBefore, "the pending page charges nothing")
+  Assert.isNil(session:view().active.activity, "no attempt opens behind the pending page")
+  Assert.isTrue(
+    type(screen:status().error) == "string" and screen:status().error:find("Radar art is unavailable", 1, true) ~= nil,
+    "the refusal is diagnosed as missing art"
+  )
+  pending = false
+  act(screen, "radar")
+  act(screen, "confirm_radar")
+  local opened = tickUntil(screen, "Radar to open on the arrived modded page", function(s)
+    return s.phase == "dowsing" and s.activity ~= nil
+  end, 120)
+  Assert.notNil(opened.activity, "the arrived effective page opens Radar")
+  Assert.equal(session:view().active.watts, wattsBefore - 10, "the arrived page charges the Radar fee exactly once")
+  Assert.notNil(session:view().active.activity, "the attempt is durable behind the opened Radar")
+  screen:dispose()
+  session:close()
+end
+
+function T.score_active_polls_follow_pitch_boundaries_and_muted_polls_follow_timer_b1()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  tickUntil(screen, "the Dowsing attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  local score = assert(screen._activityScore, "the open attempt owns its score")
+  score:play(0)
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  screen:updateFixed({})
+  Assert.equal(
+    screen:status().activity.selectedPatch,
+    1,
+    "one score-active poll at the 64-tick pitch boundary consumes the edge within a single host tick"
+  )
+  screen:dispose()
+  session:close()
+
+  local mutedWorld = Fixture.newWorld({ total = 0 })
+  local mutedSession = mutedWorld:openOffline()
+  Assert.isTrue(
+    mutedSession:depart(0, 0, 0, mutedSession:view().revision, { observation = mutedWorld.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(mutedWorld, mutedSession, 100)
+  local mutedScreen = openCatalogScreen(mutedWorld, mutedSession, mutedWorld.source, { audioMuted = true })
+  act(mutedScreen, "dowsing")
+  act(mutedScreen, "confirm_dowsing")
+  tickUntil(mutedScreen, "the muted Dowsing attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  mutedScreen:applyEvents({ { type = "navigate", direction = "right" } })
+  mutedScreen:updateFixed({})
+  Assert.equal(
+    mutedScreen:status().activity.selectedPatch,
+    0,
+    "no main-task poll is due before the 2048-tick Timer B1 boundary"
+  )
+  mutedScreen:updateFixed({})
+  Assert.equal(
+    mutedScreen:status().activity.selectedPatch,
+    1,
+    "the muted attempt polls on the main-task cadence and still steps"
+  )
+  mutedScreen:dispose()
+  mutedSession:close()
+end
+
+function T.rest_polls_follow_timer_b1_and_the_b1_phase_survives_a_score()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  tickUntil(screen, "the Dowsing attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  local score = assert(screen._activityScore, "the open attempt owns its score")
+  -- A long zero-compare rest first: its 1-tick Timer W compares are
+  -- buzzer ISR cadence only, never foreground wakes.
+  screen._scores[12] = {
+    events = {
+      { durationNumerator = 200000, durationDenominator = 32768, periodTicks = 1, frequency = 0, legato = false },
+      { durationNumerator = 321, durationDenominator = 32768, periodTicks = 321, frequency = 0, legato = false },
+    },
+    repeatFrom = false,
+  }
+  screen._pollAcc = 0
+  score:play(12)
+  Assert.isFalse(score:position().foregroundWakes, "the rest event carries a zero compare")
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  screen:updateFixed({})
+  Assert.equal(
+    screen:status().activity.selectedPatch,
+    0,
+    "one host tick inside a rest performs no poll: the 1-tick compare rate never reaches the foreground"
+  )
+  tickUntil(screen, "the rest to poll on the Timer B1 boundary", function(s)
+    return s.activity ~= nil and s.activity.selectedPatch == 1
+  end, 6)
+
+  -- Timer B1's counter is never gated or restarted by score
+  -- playback: with the phase parked 148 ticks before a boundary, a
+  -- 1345-tick pitched score plays straight through that boundary
+  -- (its interrupt stays gated off), and the next main-task poll is
+  -- still due on the original phase, 851 ticks after the score
+  -- ends -- not a fresh 2048.
+  screen._pollAcc = 1900
+  score:play(0)
+  local endGuard = 0
+  while score:active() do
+    endGuard = endGuard + 1
+    Assert.isTrue(endGuard <= 8, "the pitched score ends within a few host ticks")
+    screen:updateFixed({})
+  end
+  local patchAtScoreEnd = screen:status().activity.selectedPatch
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  screen:updateFixed({})
+  Assert.equal(
+    screen:status().activity.selectedPatch,
+    patchAtScoreEnd,
+    "no main-task poll is due one host tick after the score ends (851 ticks remain on the free-running phase)"
+  )
+  screen:updateFixed({})
+  Assert.equal(
+    screen:status().activity.selectedPatch,
+    patchAtScoreEnd + 1,
+    "the next poll lands on the original Timer B1 phase, not a restarted one"
+  )
+  screen:dispose()
+  session:close()
+end
+
+function T.explicit_mute_through_composition_selects_no_score()
+  for _, volume in ipairs({ 0, 80 }) do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline()
+    Assert.isTrue(
+      session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+      "setup departs"
+    )
+    earnSteps(world, session, 100)
+    local port = {}
+    function port.current()
+      return { volumePercent = volume }
+    end
+    local screen = openCatalogScreen(world, session, world.source, { devicePreferences = port })
+    act(screen, "dowsing")
+    act(screen, "confirm_dowsing")
+    tickUntil(screen, "the Dowsing attempt to open", function(s)
+      return s.phase == "dowsing"
+    end)
+    local score = assert(screen._activityScore, "the open attempt owns its score")
+    screen:applyEvents({ { type = "navigate", direction = "right" } })
+    tickUntil(screen, "the move edge to land", function(s)
+      return s.activity ~= nil and s.activity.selectedPatch == 1
+    end, 120)
+    if volume == 0 then
+      Assert.isFalse(score:active(), "committed volume zero maps to explicit mute: no logical score loads")
+    else
+      Assert.isTrue(score:active(), "a nonzero committed volume loads the move cue logically")
+    end
+    screen:dispose()
+    session:close()
+  end
+end
+
+function T.historical_day_is_labeled_last_known_until_a_fresh_sample_lands()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  session:close()
+  local todayStart = Fixture.dayStartOf(os.time())
+  local yesterdayStart = todayStart - 86400
+  local record = world:reload()
+  local stored = assert(record.pokewalker.active, "setup keeps the companion away")
+  stored.dayStart = yesterdayStart
+  stored.dailySteps = 777
+  world.store:save(record)
+  world.source.total = stored.checkpoint.total
+  world.source.status = "denied"
+  world.source.complete = true
+  world.source.dayStart = yesterdayStart
+  world.source.daySteps = 777
+  world.source.sampledAt = yesterdayStart + 3600
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  screen:updateFixed({})
+  local function drawnText()
+    local values = {}
+    local textRenderer = {}
+    function textRenderer:drawText(value)
+      values[#values + 1] = value
+    end
+    local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+    screen:draw({ graphics = graphics, textRenderer = textRenderer })
+    return table.concat(values, "\n")
+  end
+  Assert.isFalse(session:view().active.dailyFresh, "yesterday's count under a denied source is not fresh")
+  Assert.isTrue(
+    drawnText():find("LAST KNOWN 777", 1, true) ~= nil,
+    "a known historical day is labeled last known, never today"
+  )
+  world.source.status = "ready"
+  world.source.dayStart = todayStart
+  world.source.sampledAt = os.time()
+  screen:updateFixed({})
+  Assert.isTrue(session:view().active.dailyFresh, "today's trusted complete sample restores freshness")
+  Assert.isTrue(drawnText():find("TODAY 777", 1, true) ~= nil, "the fresh current day is labeled today")
+  screen:dispose()
+  session:close()
+end
+
+function T.abandon_modal_holds_and_resumes_the_sounding_note()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  earnSteps(world, session, 100)
+  local recording = { plays = 0, stops = 0 }
+  local audioHost = { audio = {}, sound = {} }
+  function audioHost.sound.newSoundData(frames)
+    local data = { frames = frames }
+    function data:setSample()
+      return self
+    end
+    function data:release()
+      return self
+    end
+    return data
+  end
+  function audioHost.audio.newSource(data)
+    local source = { data = data }
+    function source:setLooping()
+      return self
+    end
+    function source:play()
+      recording.plays = recording.plays + 1
+      return self
+    end
+    function source:stop()
+      recording.stops = recording.stops + 1
+      return self
+    end
+    function source:release()
+      return self
+    end
+    return source
+  end
+  local screen = openCatalogScreen(world, session, world.source, { audioHost = audioHost })
+  act(screen, "dowsing")
+  act(screen, "confirm_dowsing")
+  tickUntil(screen, "the Dowsing attempt to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  local score = assert(screen._activityScore, "the open attempt owns its score")
+  score:play(0)
+  Assert.equal(recording.plays, 1, "the cue sounds through the host output")
+  act(screen, "back")
+  Assert.equal(screen:status().phase, "confirm_abandon", "back opens the abandon question")
+  Assert.isTrue(recording.stops >= 1, "the modal silences the looping note")
+  local playsAtModal = recording.plays
+  act(screen, "back")
+  Assert.equal(screen:status().phase, "dowsing", "backing out returns to the live attempt")
+  Assert.equal(recording.plays, playsAtModal + 1, "returning resumes the held note")
+  screen:dispose()
+  session:close()
 end
 
 function T.dowsing_refusals_charge_nothing()
@@ -1425,6 +2076,405 @@ function T.cancelling_dowsing_asks_before_abandoning()
   end, 300)
   Assert.isNil(session:view().active.activity, "confirming abandons the unfinished attempt")
   Assert.equal(session:view().active.watts, wattsAfterFee, "abandoning never refunds the fee")
+  screen:dispose()
+  session:close()
+end
+
+-- A refused replace under a sounding move cue (and, in the muted
+-- half, under no cue at all): the frozen operation is attempted
+-- once, then only on the host's bounded retry cadence -- never at
+-- the accessory poll rate -- and the same operation lands exactly
+-- once when the store recovers.
+function T.failed_durable_retry_under_a_sounding_cue_is_bounded_by_the_host_cadence()
+  for _, muted in ipairs({ false, true }) do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = departForActivity(world)
+    earnSteps(world, session, 200)
+    session:close()
+    Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+    session = world:openOffline()
+    local descriptor = stagePendingItem(world, session, 1)
+    local offeredKey = world.courses[0].items[1].item
+    Assert.notNil(descriptor, "setup holds the paid attempt")
+    local screen = openCatalogScreen(world, session, world.source, muted and { audioMuted = true } or nil)
+    act(screen, "resume_reward")
+    tickUntil(screen, "the resumed overflow", function(s)
+      return s.activity ~= nil and s.activity.phase == "overflow"
+    end)
+    screen:applyEvents({ { type = "navigate", direction = "right" } })
+    tickUntil(screen, "the picker to reach the last slot", function(s)
+      return s.activity ~= nil and s.activity.slot == 2
+    end, 300)
+    if not muted then
+      Assert.isTrue(screen._activityScore:active(), "the move cue is sounding at the commit")
+    end
+    world.wrappedStore.failSave = true
+    local savesBefore = world.wrappedStore.saves
+    screen:applyEvents({ { type = "confirm" } })
+    tickUntil(screen, "the refused replace to freeze", function(s)
+      return s.activity ~= nil and s.activity.error ~= nil
+    end, 300)
+    Assert.equal(
+      world.wrappedStore.saves - savesBefore,
+      1,
+      "the refused replace attempts the durable save exactly once"
+    )
+    for _ = 1, 10 do
+      screen:updateFixed({})
+    end
+    Assert.equal(
+      world.wrappedStore.saves - savesBefore,
+      1,
+      "accessory polls inside the host retry interval perform no durable retry"
+    )
+    world.wrappedStore.failSave = false
+    tickUntil(screen, "the recovered replace to settle home", function(s)
+      return s.phase == "home" and s.activity == nil
+    end, 600)
+    Assert.isNil(session:view().active.pendingReward, "the recovered retry clears the pending result")
+    Assert.deepEqual(
+      session:view().active.items,
+      { "POTION", "ETHER", offeredKey },
+      "the original operation lands exactly once after recovery"
+    )
+    screen:dispose()
+    session:close()
+  end
+end
+
+-- In-activity geometry at the real PC size and the standalone size:
+-- the LCD, accessory buttons, abandon question, save-error line,
+-- diagnostics, and host action grid share one bounded region map,
+-- so no presented line crosses into the host controls in the
+-- normal, display-error, abandon-prompt, or failed-abandon states.
+function T.activity_layout_bounds_hold_at_pc_and_standalone_sizes()
+  for _, size in ipairs({ { 256, 192 }, { 640, 480 } }) do
+    local width, height = size[1], size[2]
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline()
+    Assert.isTrue(
+      session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+      "setup departs"
+    )
+    earnSteps(world, session, 100)
+    local screen = openCatalogScreen(world, session, world.source, { width = width, height = height })
+    act(screen, "dowsing")
+    act(screen, "confirm_dowsing")
+    tickUntil(screen, "the Dowsing attempt to open", function(s)
+      return s.phase == "dowsing"
+    end)
+    local function drawnRecords()
+      local records = {}
+      local textRenderer = {}
+      function textRenderer:drawText(value, x, y)
+        records[#records + 1] = { value = value, x = x, y = y }
+      end
+      local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+      screen:draw({ graphics = graphics, textRenderer = textRenderer })
+      return records
+    end
+    local function assertClean(label)
+      screen:updateFixed({})
+      local status = screen:status()
+      local layout = screen:_activityLayout()
+      local actionsTop = height
+      for _, id in ipairs(status.actions) do
+        actionsTop = math.min(actionsTop, status.targets[id].y)
+      end
+      Assert.equal(layout.actionsTop, actionsTop, label .. ": the activity layout shares the published action grid top")
+      local rect = layout.rect
+      Assert.isTrue(rect.x >= 0 and rect.y >= 0 and rect.x + rect.width <= width, label .. ": the LCD stays on screen")
+      Assert.isTrue(
+        rect.y + rect.height <= layout.buttons[1].y,
+        label .. ": the LCD never reaches the accessory buttons"
+      )
+      for _, button in ipairs(layout.buttons) do
+        Assert.isTrue(
+          button.x >= 0 and button.x + button.width <= width and button.y + button.height <= layout.modalTop,
+          label .. ": accessory buttons stay clear of the modal and diagnostic bands"
+        )
+        Assert.isTrue(
+          button.y + button.height <= actionsTop,
+          label .. ": accessory buttons never enter the host action grid"
+        )
+      end
+      for _, record in ipairs(drawnRecords()) do
+        if record.y < actionsTop then
+          Assert.isTrue(
+            record.y + 16 <= actionsTop,
+            label .. ": presented text never crosses into the action grid: " .. record.value
+          )
+        end
+      end
+    end
+    local function drawnText()
+      local values = {}
+      for _, record in ipairs(drawnRecords()) do
+        values[#values + 1] = record.value
+      end
+      return table.concat(values, "\n")
+    end
+    assertClean("normal activity")
+    -- A display diagnosis owns its reserved line above the action
+    -- grid; the whole activity stack must shrink clear of it.
+    screen._error = "The walker display is unavailable"
+    assertClean("display error")
+    Assert.isTrue(
+      drawnText():find("The walker display is unavailable", 1, true) ~= nil,
+      "the display diagnosis is presented"
+    )
+    screen._error = nil
+    act(screen, "back")
+    Assert.equal(screen:status().phase, "confirm_abandon", "setup reaches the abandon question")
+    assertClean("abandon prompt")
+    local promptText = drawnText()
+    Assert.isTrue(promptText:find("ABANDON THIS ATTEMPT?", 1, true) ~= nil, "the abandon question is presented")
+    Assert.isTrue(promptText:find("The entry fee is not refunded.", 1, true) ~= nil, "the fee warning is presented")
+    -- A refused abandon adds the diagnostic line on top of the
+    -- prompt; both must still fit clear of the host controls.
+    world.wrappedStore.failSave = true
+    act(screen, "confirm_abandon")
+    Assert.equal(screen:status().phase, "confirm_abandon", "a refused abandon keeps the question open")
+    assertClean("failed abandon")
+    local failedText = drawnText()
+    Assert.isTrue(failedText:find("ABANDON THIS ATTEMPT?", 1, true) ~= nil, "the abandon question survives the refusal")
+    Assert.isTrue(
+      failedText:find("The entry fee is not refunded.", 1, true) ~= nil,
+      "the fee warning survives the refusal"
+    )
+    world.wrappedStore.failSave = false
+    screen:dispose()
+    session:close()
+  end
+end
+
+-- Small-host menu layouts: the box-phase detail sits in the right
+-- panel clear of the slot grid, the records list scrolls so every
+-- course stays reachable, the result phase keeps its Level and
+-- New-course lines, and the title plate switches boxes with
+-- Left/Right (retail box selector) while Confirm does nothing.
+function T.small_host_menus_keep_every_line_reachable_at_pc_size()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  local function drawnRecords()
+    local records = {}
+    local textRenderer = {}
+    function textRenderer:drawText(value, x, y)
+      records[#records + 1] = { value = value, x = x, y = y }
+    end
+    local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+    screen:updateFixed({})
+    screen:draw({ graphics = graphics, textRenderer = textRenderer })
+    return records
+  end
+  local function drawnText()
+    local values = {}
+    for _, record in ipairs(drawnRecords()) do
+      values[#values + 1] = record.value
+    end
+    return table.concat(values, "\n")
+  end
+
+  act(screen, "depart")
+  Assert.equal(screen:status().phase, "box", "setup enters the box phase")
+  local detailRecord = nil
+  for _, record in ipairs(drawnRecords()) do
+    if record.value:sub(1, 9) == "Selected:" then
+      detailRecord = record
+    end
+  end
+  Assert.notNil(detailRecord, "the box phase draws the selected-companion detail")
+  assert(detailRecord ~= nil)
+  Assert.isTrue(detailRecord.x >= 168, "the detail line sits in the right panel, clear of the slot grid")
+
+  -- Title plate: Left/Right switch boxes; Confirm is a no-op.
+  local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
+  local titleNode = nil
+  for nodeIndex, node in ipairs(PcStorageGrid.layout("withdraw")) do
+    if node.kind == "title" then
+      titleNode = nodeIndex - 1
+    end
+  end
+  Assert.notNil(titleNode, "the withdraw layout carries a title plate")
+  screen._grid:setNode(assert(titleNode))
+  screen:applyEvents({ { type = "confirm" } })
+  Assert.equal(screen._selectedBox, 0, "confirming the title plate does not switch boxes")
+  screen._grid:setNode(assert(titleNode))
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  Assert.equal(screen._selectedBox, 1, "right on the title plate switches to the next box")
+  screen._grid:setNode(assert(titleNode))
+  screen:applyEvents({ { type = "navigate", direction = "left" } })
+  Assert.equal(screen._selectedBox, 0, "left on the title plate switches back a box")
+  act(screen, "back")
+
+  act(screen, "records")
+  Assert.equal(screen:status().phase, "records", "setup enters the records phase")
+  local topText = drawnText()
+  Assert.isFalse(topText:find("Course 19", 1, true) ~= nil, "the last course starts below the records window")
+  for _ = 1, 30 do
+    screen:applyEvents({ { type = "navigate", direction = "down" } })
+  end
+  Assert.isTrue(
+    drawnText():find("Course 19 - 1800 Watts", 1, true) ~= nil,
+    "scrolling records reaches the last course at PC size"
+  )
+  act(screen, "back")
+  screen:dispose()
+  session:close()
+
+  -- Result phase at PC size: with a diagnostic line reserved, the
+  -- Level and New-course lines still fit.
+  local world2 = Fixture.newWorld({ total = 0 })
+  local session2 = world2:openOffline()
+  Assert.isTrue(
+    session2:depart(0, 0, 0, session2:view().revision, { observation = world2.source:snapshot() }).ok,
+    "setup departs"
+  )
+  session2:close()
+  local seeded = world2:reload()
+  seeded.pokewalker.lifetimeWatts = 115
+  world2.store:save(seeded)
+  session2 = world2:openOffline()
+  earnSteps(world2, session2, 100)
+  session2:close()
+  world2.source.status = "unavailable"
+  session2 = world2:openOffline()
+  local screen2 = openCatalogScreen(world2, session2, world2.source, { width = 256, height = 192 })
+  act(screen2, "more")
+  act(screen2, "recall")
+  act(screen2, "recall_last_good")
+  tickUntil(screen2, "the recovery recall result", function(s)
+    return s.phase == "result"
+  end)
+  local records2 = {}
+  local textRenderer2 = {}
+  function textRenderer2:drawText(value, x, y)
+    records2[#records2 + 1] = { value = value, x = x, y = y }
+  end
+  local graphics2 = { rectangle = function() end, setColor = function() end, draw = function() end }
+  screen2:draw({ graphics = graphics2, textRenderer = textRenderer2 })
+  local resultText = table.concat((function()
+    local values = {}
+    for _, record in ipairs(records2) do
+      values[#values + 1] = record.value
+    end
+    return values
+  end)(), "\n")
+  Assert.isTrue(resultText:find("Level", 1, true) ~= nil, "the result phase keeps the Level line at PC size")
+  Assert.isTrue(resultText:find("New course", 1, true) ~= nil, "the result phase keeps the New-course line at PC size")
+  screen2:dispose()
+  session2:close()
+end
+
+-- A resumed pending reward whose attempt record is gone (no seed)
+-- refuses after staging: the staged LCD image is released on that
+-- path exactly like the other entry refusals.
+function T.failed_resume_releases_the_staged_lcd_image()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 1)
+
+  local screen = openCatalogScreen(world, session, world.source)
+  local modifiedView = Fixture.copy(session:view())
+  modifiedView.active.activity = nil
+  screen._view = function()
+    return modifiedView
+  end
+  act(screen, "resume_reward")
+  Assert.isTrue(
+    tostring(screen._error):find("pending reward is unavailable", 1, true) ~= nil,
+    "the seedless resume refuses with its diagnosis"
+  )
+  Assert.isNil(screen._lcdImage, "the failed resume releases the staged LCD image")
+  Assert.isNil(screen._lcdImageData, "the failed resume releases the staged LCD buffer")
+  screen:dispose()
+  session:close()
+end
+
+-- Send-mon-back, erase-records, and the event log are first-class
+-- home flows: send-back confirms then settles home with gifts
+-- retained, erase confirms then resets, and the log lists the
+-- recorded stroll lifecycle.
+function T.send_back_erase_and_event_log_phases()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  session:close()
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" } })
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  local function drawnText()
+    local values = {}
+    local textRenderer = {}
+    function textRenderer:drawText(value)
+      values[#values + 1] = value
+    end
+    local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+    screen:updateFixed({})
+    screen:draw({ graphics = graphics, textRenderer = textRenderer })
+    return table.concat(values, "\n")
+  end
+
+  act(screen, "event_log")
+  Assert.equal(screen:status().phase, "event_log", "the event log opens")
+  local logText = drawnText()
+  Assert.isTrue(logText:find("Stroll started", 1, true) ~= nil, "the log shows the stroll start")
+  act(screen, "back")
+
+  act(screen, "send_mon_back")
+  Assert.equal(screen:status().phase, "confirm_send_back", "send-back asks first")
+  Assert.isTrue(drawnText():find("SEND YOUR COMPANION BACK?", 1, true) ~= nil, "the confirmation is drawn")
+  act(screen, "confirm_send_back")
+  Assert.equal(screen:status().phase, "home", "send-back settles home")
+  local view = session:view()
+  Assert.isNil(view.active, "no stroll is away after send-back")
+  Assert.notNil(view.retained, "the gifts stay in the walker")
+  Assert.equal(view.retained.watts, 37, "the balance stays retained")
+
+  act(screen, "event_log")
+  Assert.isTrue(drawnText():find("Stroll ended", 1, true) ~= nil, "the log shows the stroll end")
+  act(screen, "back")
+
+  act(screen, "erase_records")
+  Assert.equal(screen:status().phase, "confirm_erase", "erase asks first")
+  act(screen, "confirm_erase")
+  Assert.equal(screen:status().phase, "home", "erase settles home")
+  local erased = session:view()
+  Assert.isNil(erased.retained, "erase drops the retained gifts")
+  Assert.equal(erased.lifetimeWatts, 0, "erase resets the counters")
+  Assert.deepEqual(erased.eventLog, {}, "erase clears the log")
+  screen:dispose()
+  session:close()
+end
+
+-- The box picker's party page (retail page 18) shows the party
+-- roster under the PARTY title with its occupant detail.
+function T.box_picker_party_page_shows_the_party()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  act(screen, "depart")
+  Assert.equal(screen:status().phase, "box", "setup enters the box phase")
+  screen:_switchToBox(screen:_view(), 18)
+  local values = {}
+  local textRenderer = {}
+  function textRenderer:drawText(value)
+    values[#values + 1] = value
+  end
+  local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
+  screen:updateFixed({})
+  screen:draw({ graphics = graphics, textRenderer = textRenderer })
+  local drawn = table.concat(values, "\n")
+  Assert.isTrue(drawn:find("PARTY", 1, true) ~= nil, "the party page titles itself PARTY")
+  Assert.isTrue(drawn:find("SPLASH", 1, true) ~= nil, "the party occupant detail is drawn")
   screen:dispose()
   session:close()
 end

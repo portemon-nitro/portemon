@@ -25,7 +25,8 @@ end
 
 -- Column-byte form of an index raster: per 8-row page, two plane bytes
 -- per column, plane bit = row within page (least significant bit top),
--- first byte the low plane, second the high plane.
+-- first byte the high plane, second the low plane (the hardware order:
+-- out[0] carries color >> 1, out[1] carries color & 1).
 local function toColumns(pixels, width, height)
   local cols = {}
   for page = 0, (height / 8) - 1 do
@@ -40,8 +41,8 @@ local function toColumns(pixels, width, height)
           high = high + 2 ^ row
         end
       end
-      cols[#cols + 1] = low
       cols[#cols + 1] = high
+      cols[#cols + 1] = low
     end
   end
   return cols
@@ -53,8 +54,8 @@ local function fromColumns(cols, width, height)
     local pageBase = math.floor(y / 8) * width * 2
     local bit = 2 ^ (y % 8)
     for x = 0, width - 1 do
-      local low = cols[pageBase + x * 2 + 1]
-      local high = cols[pageBase + x * 2 + 2]
+      local high = cols[pageBase + x * 2 + 1]
+      local low = cols[pageBase + x * 2 + 2]
       local value = (high % (bit * 2) >= bit and 2 or 0) + (low % (bit * 2) >= bit and 1 or 0)
       out[#out + 1] = string.char(value)
     end
@@ -222,16 +223,18 @@ function T.masked_blit_reproduces_the_column_mask_asymmetry()
       end
     end
   end
-  -- The all-zero ball mask preserves the destination low plane while
-  -- replacing the high plane with the source at an aligned origin.
+  -- The all-zero ball mask preserves the destination high plane while
+  -- replacing the low plane with the source at an aligned origin (the
+  -- first-page asymmetry applies its keep-mask to the high plane,
+  -- which is the first column byte in hardware order).
   lcd:clear()
   lcd:blit(0, 0, dest)
   lcd:masked(0, 0, src, catalog.lcd.masks.ballMask)
   local frame = lcd:frame()
   Assert.equal(
     pixel(frame, 0, 0),
-    rasterPixel(dest, 0, 0) % 2 + (rasterPixel(src, 0, 0) >= 2 and 2 or 0),
-    "zero mask keeps destination low plane"
+    (rasterPixel(dest, 0, 0) >= 2 and 2 or 0) + rasterPixel(src, 0, 0) % 2,
+    "zero mask keeps destination high plane"
   )
   Assert.isTrue(
     catalog.lcd.masks.ballMask == string.rep(string.char(0), 8),
@@ -324,6 +327,29 @@ function T.message_draws_borders_and_the_blinking_next_prompt()
   )
 end
 
+function T.name_frames_write_the_full_width_boundary()
+  local lcd = newLcd()
+  lcd:fillRect(1, 40, 94, 8, 1)
+  lcd:nameFrame(false)
+  local frame = lcd:frame()
+  Assert.equal(pixel(frame, 50, 32), 3, "the open frame writes its top row across the full width")
+  Assert.equal(pixel(frame, 95, 32), 3, "the open frame writes the far-right column")
+  Assert.equal(pixel(frame, 95, 47), 3, "the open frame right column reaches the band bottom")
+  Assert.equal(pixel(frame, 0, 40), 3, "the open frame left column is black")
+  Assert.equal(pixel(frame, 50, 33), 0, "the open frame clears the upper interior")
+  Assert.equal(pixel(frame, 50, 44), 1, "the open frame preserves the lower interior for the message junction")
+  lcd:clear()
+  lcd:fillRect(1, 56, 94, 8, 1)
+  lcd:nameFrame(true)
+  frame = lcd:frame()
+  Assert.equal(pixel(frame, 50, 48), 3, "the bottom frame writes its top row")
+  Assert.equal(pixel(frame, 50, 63), 3, "the bottom frame writes its bottom row")
+  Assert.equal(pixel(frame, 95, 63), 3, "the bottom frame writes the far-right column to the corner")
+  Assert.equal(pixel(frame, 0, 48), 3, "the bottom frame left column is black")
+  Assert.equal(pixel(frame, 50, 60), 0, "the bottom frame clears the lower interior")
+  Assert.equal(pixel(frame, 50, 49), 0, "the bottom frame clears the upper interior")
+end
+
 function T.name_strips_use_glyph_advance_transparency_and_clipping()
   local lcd, catalog = newLcd()
   local Lcd = Fixture.lcdModule()
@@ -331,8 +357,12 @@ function T.name_strips_use_glyph_advance_transparency_and_clipping()
   local function glyphOf(char)
     return catalog.lcd.font.glyphs[tostring(catalog.lcd.font.charmap[char])]
   end
+  -- LCD expectations go through the stroll printer's (3,1,0) mapping:
+  -- raw foreground 1 draws as ink 3, raw shadow 2 as 1, raw
+  -- background 3 as the 0 ground, raw 0 stays transparent.
   local function glyphPixel(glyph, x, y)
-    return string.byte(glyph.pixels, y * glyph.width + x + 1)
+    local raw = string.byte(glyph.pixels, y * glyph.width + x + 1)
+    return ({ 0, 3, 1, 0 })[raw + 1]
   end
 
   lcd:name(0, 32, "AB", 80, ALL)
@@ -375,6 +405,31 @@ function T.name_strips_use_glyph_advance_transparency_and_clipping()
   Assert.equal(pixel(frame, 9, 5), 3, "the right border closes a clipped strip at its width")
   Assert.equal(pixel(frame, 2, 1), glyphPixel(a, 0, 0), "the first glyph still draws in a clipped strip")
   Assert.equal(pixel(frame, 10, 5), 0, "glyphs past the strip width never draw")
+end
+
+function T.name_strips_map_every_glyph_role_through_the_stroll_colors()
+  local catalog = Fixture.lcdCatalog()
+  local Lcd = Fixture.lcdModule()
+  local code = catalog.lcd.font.charmap["A"]
+  local glyph = catalog.lcd.font.glyphs[tostring(code)]
+  -- Hand-authored witnesses: foreground, shadow, background, transparent.
+  glyph.pixels = Fixture.lcdRaster(2, 16, function(x, y)
+    if y == 0 then
+      return x == 0 and 1 or 2
+    end
+    if y == 1 then
+      return x == 0 and 3 or 0
+    end
+    return 0
+  end).pixels
+  glyph.width = 2
+  local lcd = Lcd.new(catalog.lcd)
+  lcd:name(0, 0, "A", 80, 0)
+  local frame = lcd:frame()
+  Assert.equal(pixel(frame, 2, 1), 3, "raw foreground draws as LCD ink 3")
+  Assert.equal(pixel(frame, 3, 1), 1, "raw shadow draws as LCD 1")
+  Assert.equal(pixel(frame, 2, 2), 0, "raw background draws as the LCD ground 0")
+  Assert.equal(pixel(frame, 3, 2), 0, "raw transparent stays ground")
 end
 
 function T.decimal_draws_right_aligned_digits_with_the_top_rule()

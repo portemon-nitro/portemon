@@ -26,7 +26,7 @@ local function v2Active(overrides)
     watts = 2,
     dayStart = 1704067200,
     dailySteps = 45,
-    encounters = false,
+    encounters = { Fixture.courses()[0].encounters[1], Fixture.courses()[0].encounters[1], Fixture.courses()[0].encounters[1] },
     encounterSeed = 123456789,
     nextActivityId = 1,
     items = {},
@@ -40,20 +40,12 @@ end
 
 local function validBucket(overrides)
   local bucket = {
-    version = 2,
+    version = 3,
     unlockedCourses = { 0, 1 },
     lifetimeSteps = 10,
     lifetimeWatts = 0,
+    eventLog = {},
   }
-  for key, value in pairs(overrides or {}) do
-    bucket[key] = value
-  end
-  return bucket
-end
-
-local function v1Bucket(overrides)
-  local bucket = validBucket({ version = 1 })
-  bucket.version = 1
   for key, value in pairs(overrides or {}) do
     bucket[key] = value
   end
@@ -103,6 +95,9 @@ function T.malformed_buckets_are_diagnosed_never_erased()
     "a non-boolean history-gap flag fails"
   )
   rejected(validBucket({ active = v2Active({ mon = {} }) }), "an empty away mon fails")
+  rejected(validBucket({ unlockedCourses = {} }), "an empty unlocked course set fails instead of soft-locking")
+  rejected(validBucket({ lifetimeWatts = 10000000 }), "lifetime Watts above the retail cumulative cap fail")
+  rejected(validBucket({ unlockedCourses = { 0, 27 } }), "an unlocked course past the retail catalog fails")
 end
 
 function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
@@ -116,6 +111,11 @@ function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
   rejectedActive(v2Active({ watts = -1 }), "a negative balance fails")
   rejectedActive(v2Active({ watts = 1.5 }), "a fractional balance fails")
   rejectedActive(v2Active({ dailySteps = -1 }), "a negative daily count fails")
+  rejectedActive(v2Active({ dailySteps = 100000 }), "a daily count above the retail daily cap fails")
+  rejectedActive(v2Active({ watts = 10000 }), "a native v2 balance above the retail Watt cap fails")
+  rejectedActive(v2Active({ steps = 10000000 }), "stroll steps above the retail step cap fail")
+  rejectedActive(v2Active({ courseId = 27 }), "a stroll course past the retail catalog fails")
+  rejectedActive(v2Active({ originalBox = 19 }), "an original box past the party page fails")
   rejectedActive(v2Active({ dayStart = DAY + 3600 }), "a day start off the UTC boundary fails")
   rejectedActive(v2Active({ dayStart = -86400 }), "a negative day start fails")
   rejectedActive(v2Active({ encounterSeed = -1 }), "a negative encounter seed fails")
@@ -151,14 +151,52 @@ function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
   )
 end
 
-function T.restore_preserves_unknown_extension_fields_through_capture()
-  local bucket = validBucket({
-    futureExtension = { schema = "probe-v2" },
-    active = v2Active({ originalBox = 2, courseId = 1, steps = 3, futureNote = "keep" }),
-  })
-  local captured = State.restore(bucket):capture()
-  Assert.deepEqual(captured.futureExtension, { schema = "probe-v2" }, "unknown bucket fields survive restore")
-  Assert.equal(captured.active.futureNote, "keep", "unknown active fields survive restore")
+-- Project-owned current schemas are strict: a bucket carrying a
+-- field this version does not define is malformed, never silently
+-- preserved through capture to be resurrected by a later version.
+function T.restore_rejects_unknown_fields_at_every_level()
+  rejected(
+    validBucket({ futureExtension = { schema = "probe-v3" } }),
+    "an unknown bucket field fails"
+  )
+  rejected(
+    validBucket({ active = v2Active({ originalBox = 2, courseId = 1, steps = 3, futureNote = "keep" }) }),
+    "an unknown active-stroll field fails"
+  )
+  rejected(
+    validBucket({ active = v2Active({ checkpoint = { streamId = "stream-a", total = 50, sampledAt = 1 } }) }),
+    "an unknown checkpoint field fails"
+  )
+  rejected(
+    validBucket({ version = 3, eventLog = { { kind = "bogus_event" } } }),
+    "an unknown event-log kind fails"
+  )
+  rejected(
+    validBucket({
+      version = 3,
+      retained = { items = { "POTION", "ETHER", "P1", "P2" }, catches = {}, watts = 0 },
+    }),
+    "a retained carry beyond the retail carry limit fails"
+  )
+  local entries = {}
+  for index = 1, 25 do
+    entries[index] = { kind = "stroll_start", courseId = 0 }
+  end
+  rejected(validBucket({ version = 3, eventLog = entries }), "an event log beyond the retail 24 entries fails")
+
+  -- The party page sentinel (originalBox 18) restores, and known
+  -- retained/event-log fields round-trip whole.
+  local captured = State.restore(validBucket({
+    version = 3,
+    unlockedCourses = { 0, 1 },
+    active = v2Active({ originalBox = 18 }),
+    eventLog = { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } },
+    retained = { items = { "ETHER" }, catches = {}, watts = 25 },
+  })):capture()
+  Assert.equal(captured.version, 3, "the current bucket version is three")
+  Assert.equal(captured.active.originalBox, 18, "the party-page origin sentinel survives restore")
+  Assert.deepEqual(captured.eventLog, { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } }, "event entries survive")
+  Assert.deepEqual(captured.retained, { items = { "ETHER" }, catches = {}, watts = 25 }, "retained gifts survive")
 end
 
 function T.reconcile_credits_delta_rebases_and_never_fabricates()
@@ -255,85 +293,48 @@ function T.settlement_caps_friendship_at_the_limit_and_level_100_experience()
   Assert.equal(settled.experience, Fixture.expFor(catalog, "CHIKORITA", 6), "experience caps at the next level")
   Assert.equal(settled.friendship, 255, "friendship never exceeds the limit")
 
+  -- Level-up settlement carries the retail health adjustment across
+  -- the raised maximum (CalcMonStats tail): a full-HP mon stays full
+  -- at the new maximum and a wounded mon gains exactly the delta,
+  -- while a fainted mon stays at zero.
+  local MonStats = require("libs.mons.src.gen4.MonStats")
+  local fullMax5 = MonStats.derive(mon, catalog).maxHp
+  Assert.equal(mon.condition.currentHp, fullMax5, "the fixture mon starts at full health for level five")
+  Assert.equal(
+    settled.condition.currentHp,
+    MonStats.derive(settled, catalog).maxHp,
+    "a full-health mon is full at the new maximum after leveling"
+  )
+  local wounded = Fixture.makeMon(catalog, "CHIKORITA", 5, "LEAF")
+  wounded.experience = Fixture.expFor(catalog, "CHIKORITA", 5) + 10
+  wounded.condition.currentHp = MonStats.derive(wounded, catalog).maxHp - 5
+  local settledWounded = State.settleMon(wounded, 6000, catalog)
+  Assert.equal(
+    settledWounded.condition.currentHp,
+    MonStats.derive(settledWounded, catalog).maxHp - 5,
+    "a wounded mon keeps its damage across the raised maximum"
+  )
+  local fainted = Fixture.makeMon(catalog, "CHIKORITA", 5, "LEAF")
+  fainted.experience = Fixture.expFor(catalog, "CHIKORITA", 5) + 10
+  fainted.condition.currentHp = 0
+  local settledFainted = State.settleMon(fainted, 6000, catalog)
+  Assert.equal(settledFainted.condition.currentHp, 0, "a fainted mon stays at zero across the raised maximum")
+
+  -- The retail level-up friendship modifier resolves against map
+  -- section 8, so a mon whose egg location is 8 earns the matching-
+  -- section bonus (MonApplyFriendshipMod(mon, 0, 8)).
+  local eggMon = Fixture.makeMon(catalog, "CHIKORITA", 5, "LEAF")
+  eggMon.friendship = 70
+  eggMon.experience = Fixture.expFor(catalog, "CHIKORITA", 5) + 10
+  eggMon.egg = { location = 8 }
+  local settledEgg = State.settleMon(eggMon, 1000, catalog)
+  Assert.equal(settledEgg.friendship, 76, "an egg-location-8 mon earns the level-up friendship bonus")
+
   local capped = Fixture.makeMon(catalog, "CHIKORITA", 100, "LEAF")
   local settledMax, beforeMax, afterMax = State.settleMon(capped, 6000, catalog)
   Assert.equal(beforeMax, 100, "the mon starts at the cap")
   Assert.equal(afterMax, 100, "level 100 never moves")
   Assert.equal(settledMax.experience, capped.experience, "level-100 experience is untouched")
-end
-
-function T.v1_active_bucket_migrates_without_loss_or_clipping()
-  local migrated = State.restore(v1Bucket({
-    lifetimeSteps = 260,
-    lifetimeWatts = 40,
-    unlockedCourses = { 0, 1, 2 },
-    active = {
-      mon = { species = "CHIKORITA", personality = 987654321 },
-      originalBox = 3,
-      courseId = 2,
-      steps = 250,
-      checkpoint = { streamId = "stream-x", total = 700 },
-      historyGap = true,
-    },
-  })):capture()
-  Assert.equal(migrated.version, 2, "the migrated bucket is version two")
-  Assert.equal(migrated.lifetimeSteps, 260, "lifetime steps survive migration")
-  Assert.equal(migrated.lifetimeWatts, 40, "received Watts survive migration")
-  Assert.deepEqual(migrated.unlockedCourses, { 0, 1, 2 }, "unlocked courses survive migration")
-  Assert.equal(migrated.active.steps, 250, "stroll steps survive migration")
-  Assert.equal(migrated.active.watts, 12, "the opening balance is the earned Watts floor(250/20)")
-  Assert.equal(migrated.active.originalBox, 3, "the original box survives migration")
-  Assert.equal(migrated.active.courseId, 2, "the course survives migration")
-  Assert.equal(migrated.active.checkpoint.streamId, "stream-x", "the checkpoint stream survives migration")
-  Assert.equal(migrated.active.checkpoint.total, 700, "the checkpoint total survives migration")
-  Assert.isTrue(migrated.active.historyGap, "the history gap survives migration")
-  Assert.isFalse(migrated.active.dayStart, "the migrated day is unknown, never fabricated")
-  Assert.equal(migrated.active.dailySteps, 0, "no daily steps are invented by migration")
-  Assert.isFalse(migrated.active.encounters, "the migrated trio waits for selection, never a guessed trio")
-  Assert.deepEqual(migrated.active.items, {}, "no carried items are invented by migration")
-  Assert.deepEqual(migrated.active.catches, {}, "no retained catches are invented by migration")
-  Assert.equal(migrated.active.nextActivityId, 1, "the first paid attempt id starts at one")
-  Assert.isNil(migrated.active.activity, "no paid attempt is invented by migration")
-  Assert.isNil(migrated.active.pendingReward, "no pending reward is invented by migration")
-  local seed = migrated.active.encounterSeed
-  Assert.isTrue(
-    type(seed) == "number" and seed % 1 == 0 and seed >= 0 and seed <= 4294967295,
-    "the migrated encounter seed is a stored u32"
-  )
-
-  -- The same legacy record restores to the same seed every time: the
-  -- migration identity is stable across restarts, never wall-clock.
-  local again = State.restore(v1Bucket({
-    lifetimeSteps = 260,
-    lifetimeWatts = 40,
-    unlockedCourses = { 0, 1, 2 },
-    active = {
-      mon = { species = "CHIKORITA", personality = 987654321 },
-      originalBox = 3,
-      courseId = 2,
-      steps = 250,
-      checkpoint = { streamId = "stream-x", total = 700 },
-      historyGap = true,
-    },
-  })):capture()
-  Assert.deepEqual(again, migrated, "migration is deterministic for the same legacy identity")
-
-  -- A grandfathered balance above the retail cap is preserved whole.
-  local rich = State.restore(v1Bucket({
-    active = {
-      mon = { species = "EEVEE", personality = 111 },
-      originalBox = 0,
-      courseId = 0,
-      steps = 200000,
-      checkpoint = { streamId = "stream-a", total = 9000 },
-      historyGap = false,
-    },
-  })):capture()
-  Assert.equal(rich.active.watts, 10000, "a legacy balance above the cap is never clipped by migration")
-
-  local idle = State.restore(v1Bucket()):capture()
-  Assert.equal(idle.version, 2, "an inactive legacy bucket migrates to version two")
-  Assert.isNil(idle.active, "migration invents no companion")
 end
 
 function T.reconcile_credits_the_balance_quotient_and_the_trusted_day()
@@ -446,7 +447,7 @@ function T.reconcile_caps_the_balance_and_rebases_foreign_days_without_credit()
   Assert.equal(credited.active.watts, 9999, "ordinary earning caps the spendable balance at the retail cap")
 
   local legacy = validBucket({
-    active = v2Active({ steps = 200000, watts = 10000, dayStart = DAY, dailySteps = 3 }),
+    active = v2Active({ steps = 200000, watts = 9999, dayStart = DAY, dailySteps = 3 }),
   })
   local kept = State.reconcile(legacy, {
     streamId = "stream-a",
@@ -457,8 +458,8 @@ function T.reconcile_caps_the_balance_and_rebases_foreign_days_without_credit()
     daySteps = 40,
     sampledAt = DAY + 3600,
   })
-  Assert.equal(kept.active.steps, 200090, "a legacy over-cap stroll still credits its steps")
-  Assert.equal(kept.active.watts, 10000, "earning never reduces or clips a grandfathered balance")
+  Assert.equal(kept.active.steps, 200090, "a capped stroll still credits its steps")
+  Assert.equal(kept.active.watts, 9999, "earning at the cap never exceeds it")
 
   -- A foreign stream rebases with no balance credit, and its valid day
   -- projection is the new source's own observed today.
@@ -471,7 +472,7 @@ function T.reconcile_caps_the_balance_and_rebases_foreign_days_without_credit()
     daySteps = 77,
     sampledAt = DAY + 86400 + 60,
   })
-  Assert.equal(rebased.active.watts, 10000, "a foreign stream total earns no balance")
+  Assert.equal(rebased.active.watts, 9999, "a foreign stream total earns no balance")
   Assert.equal(rebased.active.steps, 200090, "a foreign stream total credits no steps")
   Assert.equal(rebased.active.dailySteps, 77, "the new source's observed today is adopted whole")
   Assert.equal(rebased.active.dayStart, DAY + 86400, "the new source's day identity is adopted")

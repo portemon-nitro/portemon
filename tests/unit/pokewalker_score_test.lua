@@ -73,8 +73,11 @@ function T.large_steps_and_replacement_reset_the_timeline()
   Assert.equal(at.scoreId, 2, "replacement loads the new score")
   Assert.equal(at.eventIndex, 1, "replacement restarts at the first event")
   Assert.equal(at.elapsedTicks, 0, "replacement resets elapsed ticks")
-  Assert.equal(at.remainingTicks, 577, "the move score total is its note plus separator")
-  score:advance(577)
+  -- The replaced score's first record is interpreted only after the
+  -- retained 320 compare (the separator the first score ended on)
+  -- counts out: 321 initial ticks precede the 577-tick timeline.
+  Assert.equal(at.remainingTicks, 898, "the move score total follows the retained-compare first wake")
+  score:advance(898)
   Assert.isFalse(score:active(), "the replaced score runs its own course")
   score:close()
 end
@@ -101,7 +104,16 @@ function T.rests_legato_and_rational_durations_keep_their_pitches()
   Assert.isFalse(score:active(), "the legato score ends at its hand total")
 
   score:play(10)
-  Assert.equal(score:position().remainingTicks, 2, "a 1/16384 second duration is exactly two watch ticks")
+  -- The preceding rest event's fallback compare (49, from its
+  -- 50-tick duration) counts out before the rational note is
+  -- interpreted: 50 initial ticks precede its two sounding ticks.
+  Assert.equal(
+    score:position().remainingTicks,
+    52,
+    "a 1/16384 second duration is exactly two watch ticks after the first wake"
+  )
+  score:advance(50)
+  Assert.deepEqual(recording.notes, { 440, 880, 440 }, "the rational note sounds at its first wake")
   score:advance(1)
   Assert.isTrue(score:active(), "one tick into a two-tick note it still sounds")
   score:advance(1)
@@ -122,7 +134,15 @@ function T.repeat_scores_loop_from_the_marked_event()
   local at = score:position()
   Assert.equal(at.eventIndex, 1, "the repeat restarts at the marked event")
   Assert.equal(at.elapsedTicks, 662, "elapsed ticks keep counting across the loop")
-  Assert.deepEqual(recording.notes, { 440, 220, 440 }, "the looped first note sounds again")
+  -- The REPEAT record only rewires the pointer: the first record is
+  -- interpreted at the next compare, one last-event period (321)
+  -- after the pass end, exactly as BeepAdvance returns untouched.
+  Assert.deepEqual(recording.notes, { 440, 220 }, "the looped first note waits one compare period")
+  score:advance(320)
+  Assert.deepEqual(recording.notes, { 440, 220 }, "the looped note is still waiting one tick early")
+  score:advance(1)
+  Assert.deepEqual(recording.notes, { 440, 220, 440 }, "the looped first note sounds at the next compare")
+  Assert.equal(score:position().elapsedTicks, 983, "the loop period is the pass plus one compare period")
   score:advance(10)
   Assert.deepEqual(recording.notes, { 440, 220, 440 }, "the separator after the looped note stays silent")
   score:close()
@@ -165,6 +185,122 @@ function T.output_notes_follow_events_and_failures_stay_logical()
   logical:advance(1345)
   Assert.isFalse(logical:active(), "a failing output cannot stall logical completion")
   logical:close()
+end
+
+function T.explicit_mute_selects_no_score_and_hold_only_freezes_output()
+  local recording = Fixture.scoreOutput()
+  local score = newScore(nil, { output = recording.output, muted = true })
+  score:play(0)
+  Assert.deepEqual(recording.notes, {}, "a muted load sounds nothing")
+  Assert.isFalse(score:active(), "explicit mute means no logical score is selected")
+  Assert.isNil(score:position(), "a muted load has no timeline position")
+  score:advance(1345)
+  Assert.isFalse(score:active(), "advancing cannot start the score that never loaded")
+  score:setMuted(false)
+  Assert.isFalse(score:active(), "unmuting never resurrects a score that was never loaded")
+  score:play(0)
+  Assert.isTrue(score:active(), "a load after unmuting selects the score again")
+  Assert.deepEqual(recording.notes, { 512 }, "the unmuted load sounds its note")
+  Assert.equal(recording.stops, 0, "the muted load never stopped an output it never started")
+  -- Muting only stores the output mode on the device: the selected
+  -- score and its timeline keep running (still gating polls), the
+  -- emission alone is suppressed, and a load while muted does not
+  -- replace the selection.
+  score:setMuted(true)
+  Assert.isTrue(score:active(), "muting mid-note keeps the selected score")
+  Assert.equal(score:position().scoreId, 0, "the muted score keeps its position")
+  Assert.equal(recording.stops, 1, "muting mid-note silences the looping output once")
+  score:play(2)
+  Assert.equal(score:position().scoreId, 0, "a load while muted does not replace the selected score")
+  score:setMuted(false)
+  Assert.deepEqual(recording.notes, { 512, 512 }, "unmuting resumes the current pitched event")
+  score:setMuted(true)
+  Assert.equal(recording.stops, 2, "muting again silences the resumed output once")
+  score:advance(1344)
+  Assert.isTrue(score:active(), "the muted timeline is still running one tick from its end")
+  score:advance(1)
+  Assert.isFalse(score:active(), "the muted timeline finishes at its natural tick")
+  score:close()
+
+  local held = Fixture.scoreOutput()
+  local score2 = newScore(nil, { output = held.output })
+  score2:play(0)
+  Assert.deepEqual(held.notes, { 512 }, "the note sounds before the hold")
+  score2:setHeld(true)
+  Assert.equal(held.stops, 1, "holding silences the looping note at once")
+  Assert.isTrue(score2:active(), "holding keeps the logical timeline selected")
+  score2:setHeld(false)
+  Assert.deepEqual(held.notes, { 512, 512 }, "releasing resumes the current note")
+  score2:close()
+end
+
+function T.poll_boundaries_follow_timer_w_compare_periods()
+  local scores = Fixture.lcdScores()
+  scores[12] = {
+    events = {
+      { durationNumerator = 10, durationDenominator = 32768, periodTicks = 1, frequency = 0, legato = false },
+      { durationNumerator = 100, durationDenominator = 32768, periodTicks = 25, frequency = 1310.72, legato = false },
+      { durationNumerator = 321, durationDenominator = 32768, periodTicks = 321, frequency = 0, legato = false },
+    },
+    repeatFrom = false,
+  }
+  local score = newScore(scores)
+  score:play(0)
+  local at = score:position()
+  Assert.equal(at.periodTicks, 64, "the confirm note period is its 512 Hz compare step")
+  Assert.equal(at.pollInTicks, 64, "the first compare-A wake is one period out")
+  score:advance(63)
+  Assert.equal(score:position().pollInTicks, 1, "the wake lands on the period boundary")
+  score:advance(1)
+  Assert.equal(score:position().pollInTicks, 64, "the next wake is a fresh period out")
+  score:advance(960)
+  at = score:position()
+  Assert.equal(at.eventIndex, 2, "the separator follows the note")
+  Assert.equal(at.periodTicks, 321, "the separator period is its single 321-tick compare")
+  Assert.equal(at.pollInTicks, 321, "the separator wakes only at its end")
+  Assert.isTrue(at.foregroundWakes, "the separator's non-zero compare wakes the foreground")
+  score:close()
+
+  score = newScore(scores)
+  score:play(12)
+  at = score:position()
+  Assert.equal(at.periodTicks, 1, "a rest event compares every watch tick")
+  Assert.equal(at.pollInTicks, 1, "a rest wake is one tick out")
+  Assert.isFalse(at.foregroundWakes, "a zero-compare rest never sleeps the foreground, so it is no wake source")
+  score:advance(10)
+  at = score:position()
+  Assert.equal(at.eventIndex, 2, "the pitched event follows the rest")
+  Assert.equal(at.pollInTicks, 25, "the pitched wake is its compare period out")
+  score:advance(24)
+  Assert.equal(score:position().pollInTicks, 1, "the pitched wake lands on its boundary")
+  score:close()
+end
+
+function T.first_wake_counts_out_the_retained_compare_after_a_load()
+  local recording = Fixture.scoreOutput()
+  local score = newScore(nil, { output = recording.output })
+  score:play(0)
+  Assert.deepEqual(recording.notes, { 512 }, "with the boot compare at zero the first note is immediate")
+  score:advance(1345)
+  Assert.isFalse(score:active(), "the confirm score ends at its hand total")
+  -- The separator left GRA at 320; the next load's first record is
+  -- interpreted only when that compare counts out from TCNT=0,
+  -- 321 ticks later, and that boundary is the first foreground wake.
+  score:play(0)
+  Assert.deepEqual(recording.notes, { 512 }, "the reloaded note waits out the retained compare")
+  local at = assert(score:position())
+  Assert.equal(at.pollInTicks, 321, "the first wake is the retained compare period out")
+  Assert.equal(at.periodTicks, 321, "the first wake carries the retained compare")
+  Assert.isTrue(at.foregroundWakes, "the retained non-zero compare wakes the foreground")
+  Assert.equal(at.remainingTicks, 321 + 1345, "the initial wake precedes the whole timeline")
+  score:advance(320)
+  Assert.deepEqual(recording.notes, { 512 }, "one tick before the first wake nothing sounds yet")
+  score:advance(1)
+  Assert.deepEqual(recording.notes, { 512, 512 }, "the note sounds at the first wake")
+  Assert.equal(score:position().pollInTicks, 64, "then the note's own compare schedules the wakes")
+  score:advance(1345)
+  Assert.isFalse(score:active(), "the reloaded score ends after its full timeline")
+  score:close()
 end
 
 function T.misuse_is_diagnosed()

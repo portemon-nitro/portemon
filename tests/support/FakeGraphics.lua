@@ -143,6 +143,9 @@ function FakeGraphics.new(opts)
         setFilter = function(_, min, mag)
           image.filters[#image.filters + 1] = { min = min, mag = mag }
         end,
+        replacePixels = function(_, data)
+          image.replacedPixels = data
+        end,
         setWrap = function(_, horizontal, vertical)
           image.wrap = { horizontal, vertical }
         end,

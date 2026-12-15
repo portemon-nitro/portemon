@@ -21,6 +21,7 @@ local T = {
       "map:7",
       "audio-bank:730",
       "pokewalker:global",
+      "mon-catalog:global",
       "message-bank:546",
       "audio-bank:702",
       "message-bank:40",

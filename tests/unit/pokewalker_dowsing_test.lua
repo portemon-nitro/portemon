@@ -87,7 +87,11 @@ local function newDriver(world, session)
     offeredIndex = nil,
   }
   function driver:step(edges)
-    self.oracle = pwNext(self.oracle)
+    -- A frozen refusal boundary consumes no draw, in the oracle
+    -- exactly as in the controller.
+    if self.act:status().error == nil then
+      self.oracle = pwNext(self.oracle)
+    end
     return self.act:step(edges or {})
   end
   function driver:refresh()
@@ -96,6 +100,18 @@ local function newDriver(world, session)
   end
   function driver:advance(ticks)
     return self.act:advance(ticks)
+  end
+  -- A score loaded after another waits out the retained separator
+  -- compare before its first record, so cue totals alone no longer
+  -- bound the wait; advance until the gated score is done.
+  function driver:advancePastScore()
+    for _ = 1, 16 do
+      if not self.score:active() then
+        break
+      end
+      self:advance(512)
+    end
+    Assert.isFalse(self.score:active(), "the gated score finishes within the advance budget")
   end
   function driver:navigateTo(target)
     local guard = 0
@@ -114,8 +130,12 @@ local function newDriver(world, session)
     for _ = 1, 4 do
       self:refresh()
     end
-    self:advance(Fixture.SCORE_TICKS[0])
-    return self:step({})
+    self:advancePastScore()
+    local status = self:step({})
+    -- Publish the transition frame at the next refresh, as the
+    -- host LCD does; the poll itself never composes.
+    self:refresh()
+    return status
   end
   function driver:oracleItemIndex()
     local course = self.world.courses[0]
@@ -207,17 +227,19 @@ function T.first_miss_hints_by_distance_disables_the_patch_then_succeeds()
   for _ = 1, 3 do
     driver:refresh()
   end
-  driver:advance(Fixture.SCORE_TICKS[0])
+  driver:advancePastScore()
   driver:step({})
   local status = driver.act:status()
   Assert.equal(status.phase, "empty", "a wrong patch ends in the empty phase")
   Assert.equal(status.attemptsLeft, 1, "the miss spends one attempt")
   Assert.equal(status.emptyPatch, missPatch, "the first empty patch is recorded")
   Assert.isTrue(driver.score:position().scoreId == 4, "the failure score plays on the miss")
+  driver:refresh()
   Assert.equal(messageIdAt(driver.act:frame(), 49), 25, "the empty message fills the bottom strip")
 
   driver:step({ left = true })
   Assert.equal(driver.act:status().phase, "hint", "acknowledging the miss opens the hint")
+  driver:refresh()
   Assert.equal(
     messageIdAt(driver.act:frame(), 49),
     near and 26 or 27,
@@ -225,6 +247,7 @@ function T.first_miss_hints_by_distance_disables_the_patch_then_succeeds()
   )
   driver:step({ right = true })
   Assert.equal(driver.act:status().phase, "select", "acknowledging the hint returns to selection")
+  driver:refresh()
   frame = driver.act:frame()
   Assert.equal(pixel(frame, 16 * missPatch, 24), 3, "the disabled patch draws lit")
   Assert.equal(pixel(frame, 65, 1), 1, "the attempts digit drops to one")
@@ -308,7 +331,7 @@ function T.reveal_waits_for_both_frame_countdown_and_score()
   driver:advance(Fixture.SCORE_TICKS[0] - 1)
   driver:step({})
   Assert.equal(driver.act:status().phase, "reveal", "one score tick short still holds the reveal")
-  driver:advance(1)
+  driver:advancePastScore()
   driver:step({})
   Assert.equal(driver.act:status().phase, "found", "score completion releases the reveal")
 
@@ -323,7 +346,7 @@ function T.reveal_waits_for_both_frame_countdown_and_score()
 
   local second = newDriver(world, session)
   second:confirmPatch(second.hidden)
-  second:advance(Fixture.SCORE_TICKS[0])
+  second:advancePastScore()
   second:step({})
   Assert.equal(second.act:status().phase, "reveal", "the frame countdown holds even with the score done")
   for _ = 1, 3 do
@@ -357,6 +380,23 @@ function T.input_priority_and_simultaneous_edges_follow_source_order()
   session:close()
 end
 
+function T.polls_between_refreshes_never_publish_early()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = depart(world)
+  earn(world, session, 100)
+  local driver = newDriver(world, session)
+  local published = driver.act:frame()
+  driver:step({ right = true })
+  Assert.equal(driver.act:status().selectedPatch, 1, "the poll mutates controller state")
+  Assert.equal(driver.act:frame(), published, "the published frame is unchanged until a refresh")
+  driver:step({ right = true })
+  Assert.equal(driver.act:frame(), published, "further polls still publish nothing")
+  driver:refresh()
+  Assert.isTrue(driver.act:frame() ~= published, "the refresh publishes the accumulated state")
+  driver.act:close()
+  session:close()
+end
+
 function T.failed_offer_freezes_the_result_and_retries_without_rerolling()
   local world = Fixture.newWorld({ total = 0 })
   local session = depart(world)
@@ -366,26 +406,40 @@ function T.failed_offer_freezes_the_result_and_retries_without_rerolling()
   for _ = 1, 4 do
     driver:refresh()
   end
-  driver:advance(Fixture.SCORE_TICKS[0])
+  driver:advancePastScore()
   world.wrappedStore.failSave = true
   driver:step({})
   local index = driver:oracleItemIndex()
   local status = driver.act:status()
-  Assert.equal(status.phase, "found", "the failed offer freezes on the found boundary")
+  -- The refusal freezes on the last valid reveal frame: no found
+  -- phase, no pending kind, and the published frame still shows
+  -- the search message rather than a result that does not exist.
+  Assert.equal(status.phase, "reveal", "the failed offer freezes on the reveal boundary")
+  Assert.isFalse(status.pendingKind, "no result is acknowledged before the offer lands")
   Assert.equal(status.error, "save_error", "the refusal is diagnosed on the status")
   Assert.isNil(session:view().active.pendingReward, "the failed write persists no pending result")
   Assert.isTrue(
     not (driver.score:position() ~= nil and driver.score:position().scoreId == 5),
     "the found score does not claim success before the offer lands"
   )
+  Assert.equal(messageIdAt(driver.act:frame(), 49), 23, "the held frame still shows the search message")
+  local oracleAtFreeze = driver.oracle
+  driver:step({})
+  driver:step({})
+  Assert.equal(driver.oracle, oracleAtFreeze, "frozen retries consume no generator draws")
+  Assert.equal(driver.act:status().phase, "reveal", "repeated refusals stay frozen")
   world.wrappedStore.failSave = false
   driver:step({})
   Assert.isNil(driver.act:status().error, "the retry clears the diagnosed error")
+  Assert.equal(driver.act:status().phase, "found", "the committed retry enters the found phase")
   Assert.equal(
     session:view().active.pendingReward.index,
     index,
     "the retry offers the originally chosen row, never a reroll"
   )
+  driver:refresh()
+  Assert.equal(messageIdAt(driver.act:frame(), 49), 24, "the found frame publishes only after the commit")
+  Assert.isTrue(driver.score:position().scoreId == 5, "the found cue plays only after the commit")
   driver:step({ center = true })
   Assert.deepEqual(
     session:view().active.items,
@@ -421,6 +475,7 @@ function T.overflow_declines_rejects_beyond_last_and_replaces_by_slot()
   local status = driver.act:status()
   Assert.equal(status.phase, "overflow", "a full carry opens the overflow picker")
   Assert.equal(status.slot, 1, "the picker starts on the middle slot")
+  driver:refresh()
   local frame = driver.act:frame()
   Assert.equal(pixel(frame, 0, 0), 3, "the return arrow opens the overflow frame")
   Assert.equal(pixel(frame, 8, 0), 3, "the confirmation prompt follows the arrow")

@@ -5,7 +5,7 @@
 -- config; this module owns only the source formats. The 2bpp column
 -- layout follows the decomp PokewalkerApp_ConvertTo2bpp and the pinned
 -- firmware raster_column/resources layouts (two bytes per column per
--- eight-row page, plane 0 ahead of plane 1, LSB top); the walker font
+-- eight-row page, high plane ahead of low plane, LSB top); the walker font
 -- is graphic-font member 10 per the decomp font loader's font-id table;
 -- note timing follows the pinned firmware buzzer (32768 Hz watch
 -- clock, compare+1 ticks per period, tempo divisor, separator compare,
@@ -34,6 +34,7 @@ local PokewalkerLcdCompiler = {}
 ---@class PokewalkerLcdCompiler.NoteEvent
 ---@field durationNumerator integer
 ---@field durationDenominator integer
+---@field periodTicks integer
 ---@field frequency number
 ---@field legato boolean
 
@@ -131,7 +132,7 @@ end
 
 -- Decodes one walker 2bpp column frame into native 0..3 indices,
 -- row-major: bytes are stored per 8-pixel row band, two bytes per
--- column (bit plane 0 ahead of bit plane 1, LSB = top row of the
+-- column (high plane ahead of low plane, LSB = top row of the
 -- band), so pixel (x, y) reads both plane bytes of its column. This is
 -- the one implementation of the page layout; the shaded RGBA route and
 -- icon frames are a projection of these indices.
@@ -156,8 +157,8 @@ function PokewalkerLcdCompiler.decodeColumnIndices(bytes, offset, width, height,
     local bit = 2 ^ (y % 8)
     for x = 0, width - 1 do
       local base = offset + band + x * 2
-      local planeLow = string.byte(bytes, base + 1)
-      local planeHigh = string.byte(bytes, base + 2)
+      local planeHigh = string.byte(bytes, base + 1)
+      local planeLow = string.byte(bytes, base + 2)
       local color = (planeHigh % (bit * 2) >= bit and 2 or 0) + (planeLow % (bit * 2) >= bit and 1 or 0)
       out[#out + 1] = string.char(color)
     end
@@ -260,15 +261,25 @@ end
 -- arithmetic: at each record boundary an end command stops, one tempo
 -- command may replace the divisor, a repeat restarts the score, a rest
 -- is counted at compare 0 with the resident rest divisor, and a pitched
--- note counts floor(budget / compare) periods where the budget is
--- floor(81920 * duration / divisor), minus the separator compare for a
--- non-legato note. A non-legato pitched note is followed by one
--- explicit silent separator event of 321 ticks. A pitch change is
--- programmed only when the preceding record was not legato, so a note
--- after a legato note sounds at the retained compare while its period
--- count still divides by its own pitch compare, exactly as the
--- firmware schedules it. Durations are exact tick rationals over the
--- 32768 Hz watch clock.
+-- note counts floor(budget / compare) periods where the budget is the
+-- firmware's narrowed (uint) floor(81920 * duration / divisor), minus
+-- the separator compare for a non-legato note. A non-legato pitched
+-- note is followed by one explicit silent separator event of 321
+-- ticks. Each event carries its Timer W compare-A period (pitched
+-- compare+1, rest 1 with GRA 0, separator 321): a non-zero compare
+-- wakes the score-active task, while the zero-compare rest does not.
+-- A pitch change is programmed only when the preceding record was
+-- not legato, so a note after a legato note sounds at the retained
+-- compare while its period count still divides by its own pitch
+-- compare, exactly as the firmware schedules it. Durations are exact
+-- tick rationals over the 32768 Hz watch clock.
+--
+-- The divisor is device state initialized once by BeepInit and never
+-- reset by a score load, so per-score normalization is sound only
+-- when a tempo command precedes the first pitched or rest record
+-- (and therefore re-applies at every repeat restart, which returns
+-- to the first record). Bodies without that witness are refused
+-- here instead of silently assuming the boot divisor.
 ---@param body string even-length score bytes
 ---@param label string
 ---@param sourceError fun(message: string, context: Errors.Context?): nil
@@ -276,17 +287,33 @@ end
 local function normalizeScore(body, label, sourceError)
   local events = {}
   local divisor = INITIAL_TEMPO_DIVISOR
+  local tempoWitnessed = false
   local repeatFrom = false ---@type boolean|integer
   local ended = false
   local retainedCompare = nil
   local previousLegato = false
   local atFirstRecord = true
-  local function budgetedPeriods(duration, compare, legato)
-    local budget = math.floor(DURATION_CLOCK_SCALE * duration / divisor)
-    if legato then
-      return math.floor(budget / compare)
+  -- BeepAdvance narrows the divided clock budget through a (uint)
+  -- cast: for legato notes and rests the cast wraps the quotient
+  -- itself, but for a plain note it wraps the quotient minus the
+  -- separator compare. Mirror each cast exactly. Lua's floored %
+  -- agrees with the C-style wrap for these operands.
+  local function rawBudget(duration)
+    return math.floor(DURATION_CLOCK_SCALE * duration / divisor)
+  end
+  local function narrowedBudget(duration)
+    return rawBudget(duration) % 65536
+  end
+  local function requireTempo(record)
+    if not tempoWitnessed then
+      sourceError(label .. " sounds before any tempo command sets the divisor", { record = record })
     end
-    return math.floor((budget - SEPARATOR_COMPARE) / compare)
+  end
+  local function budgetedPeriods(duration, compare, legato)
+    if legato then
+      return math.floor(narrowedBudget(duration) / compare)
+    end
+    return math.floor(((rawBudget(duration) - SEPARATOR_COMPARE) % 65536) / compare)
   end
   for record = 0, (#body / 2) - 1 do
     local duration = string.byte(body, record * 2 + 1)
@@ -302,6 +329,7 @@ local function normalizeScore(body, label, sourceError)
         sourceError(label .. " tempo divisor is zero", { record = record })
       end
       divisor = duration
+      tempoWitnessed = true
     elseif masked == COMMAND_REPEAT then
       if #events < 1 then
         sourceError(label .. " repeats before any event sounds", { record = record })
@@ -310,20 +338,27 @@ local function normalizeScore(body, label, sourceError)
       ended = true
       break
     elseif masked == COMMAND_REST then
+      requireTempo(record)
       if duration < 1 then
         sourceError(label .. " rest duration is zero", { record = record })
       end
-      local periods = math.floor(math.floor(DURATION_CLOCK_SCALE * duration / divisor) / REST_DIVISOR)
+      local periods = math.floor(narrowedBudget(assert(duration)) / REST_DIVISOR)
       if periods < 1 then
         sourceError(label .. " rest duration underflows the clock budget", { record = record })
       end
+      -- A rest programs compare 0 (BeepSetPeriod(0)): a following
+      -- note whose pitch gate reads this record's legato bit
+      -- retains that zero compare instead of the last pitched one.
+      retainedCompare = 0
       events[#events + 1] = {
         durationNumerator = periods,
         durationDenominator = WATCH_CLOCK_HZ,
+        periodTicks = 1,
         frequency = 0,
         legato = legato,
       }
     else
+      requireTempo(record)
       local compare = PITCH_COMPARE[masked + 1]
       if compare == nil then
         sourceError(label .. " pitch index has no timer compare", { record = record, pitch = masked })
@@ -338,10 +373,10 @@ local function normalizeScore(body, label, sourceError)
       if atFirstRecord or not previousLegato then
         retainedCompare = compare
       end
-      retainedCompare = retainedCompare or compare
       events[#events + 1] = {
         durationNumerator = periods * (assert(retainedCompare) + 1),
         durationDenominator = WATCH_CLOCK_HZ,
+        periodTicks = assert(retainedCompare) + 1,
         frequency = WATCH_CLOCK_HZ / (assert(retainedCompare) + 1),
         legato = legato,
       }
@@ -349,6 +384,7 @@ local function normalizeScore(body, label, sourceError)
         events[#events + 1] = {
           durationNumerator = SEPARATOR_COMPARE + 1,
           durationDenominator = WATCH_CLOCK_HZ,
+          periodTicks = SEPARATOR_COMPARE + 1,
           frequency = 0,
           legato = false,
         }

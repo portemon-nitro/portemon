@@ -88,7 +88,7 @@ local function requireRaster(raster)
 end
 
 -- Column-byte form of an index raster: per 8-row page, two plane bytes
--- per column (low plane first, high plane second), bit 0 the top row.
+-- per column (high plane first, low plane second), bit 0 the top row.
 ---@param pixels string
 ---@param width integer
 ---@param height integer
@@ -107,8 +107,8 @@ local function toColumns(pixels, width, height)
           high = high + 2 ^ row
         end
       end
-      cols[page * width * 2 + x * 2 + 1] = low
-      cols[page * width * 2 + x * 2 + 2] = high
+      cols[page * width * 2 + x * 2 + 1] = high
+      cols[page * width * 2 + x * 2 + 2] = low
     end
   end
   return cols
@@ -124,8 +124,8 @@ local function fromColumns(cols, width, height)
     local pageBase = math.floor(y / 8) * width * 2
     local bitValue = 2 ^ (y % 8)
     for x = 0, width - 1 do
-      local low = cols[pageBase + x * 2 + 1] or 0
-      local high = cols[pageBase + x * 2 + 2] or 0
+      local high = cols[pageBase + x * 2 + 1] or 0
+      local low = cols[pageBase + x * 2 + 2] or 0
       local value = (high % (bitValue * 2) >= bitValue and 2 or 0) + (low % (bitValue * 2) >= bitValue and 1 or 0)
       out[y * width + x + 1] = string.char(value)
     end
@@ -327,7 +327,12 @@ local function applyStripBorders(pixels, width, edgeFlags)
   end
 end
 
--- A detached 16-row name strip: glyphs are copied with index 0
+-- Raw glyph classes from the font owner (0 transparent, 1 foreground,
+-- 2 shadow, 3 background) mapped through the stroll text printer's
+-- (3,1,0) color request: foreground ink 3, shadow 1, background 0.
+local GLYPH_LCD_INDEX = { 0, 3, 1, 0 }
+
+-- A detached 16-row name strip: glyphs are copied with raw index 0
 -- transparent over the blank strip at the (2,1) origin, advanced by
 -- each glyph record (plus the catalog letter spacing), clipped to
 -- the strip width; borders paint over the glyphs afterwards.
@@ -367,7 +372,7 @@ function PokewalkerLcd:strip(text, width, edgeFlags)
             if col < width then
               local value = string.byte(glyph.pixels, gy * glyph.width + gx + 1)
               if value ~= 0 then
-                pixels[row * width + col + 1] = value
+                pixels[row * width + col + 1] = GLYPH_LCD_INDEX[value + 1] or value
               end
             end
           end
@@ -397,6 +402,43 @@ function PokewalkerLcd:name(x, y, text, width, edgeFlags)
   x = requireInteger(x, "name x")
   y = requireInteger(y, "name y")
   self:blit(x, y, self:strip(text, width, edgeFlags))
+end
+
+-- The full-width name frame under an 80-pixel name strip, exactly as
+-- the display driver writes it: the top row and both side columns
+-- in black over the whole 96-pixel band, the upper page's interior
+-- cleared. The open (row 32) frame preserves the lower page's
+-- interior, where the message junction lands; the closed bottom
+-- (row 48) frame also clears the lower interior and writes the
+-- bottom row. Callers overlay the bordered strip afterwards.
+---@param bottom boolean true for the closed row-48 frame
+function PokewalkerLcd:nameFrame(bottom)
+  local top = bottom == true and 48 or 32
+  local function set(x, y, index)
+    self._pixels[y * WIDTH + x + 1] = index
+  end
+  for x = 0, WIDTH - 1 do
+    set(x, top, 3)
+  end
+  for y = top + 1, top + 7 do
+    for x = 1, WIDTH - 2 do
+      set(x, y, 0)
+    end
+  end
+  for y = top, top + 15 do
+    set(0, y, 3)
+    set(WIDTH - 1, y, 3)
+  end
+  if bottom == true then
+    for y = top + 8, top + 14 do
+      for x = 1, WIDTH - 2 do
+        set(x, y, 0)
+      end
+    end
+    for x = 0, WIDTH - 1 do
+      set(x, top + 15, 3)
+    end
+  end
 end
 
 -- A full-width message strip at row y: borders in column space, then

@@ -14,7 +14,8 @@ local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730", "pokewalker:global" },
+    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730", "mon-catalog:global",
+      "pokewalker:global" },
     tags = { "options", "pokewalker", "acceptance" },
   },
   tests = {},

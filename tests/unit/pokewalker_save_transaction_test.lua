@@ -38,7 +38,7 @@ function T.departure_moves_exactly_one_boxed_mon_and_preserves_unrelated_fields(
   Assert.deepEqual(boxSlot(record, 0, 1), world.secondBoxed, "the neighbouring boxed mon is untouched")
   Assert.deepEqual(record.mons.party.mons[1], world.partyMon, "the party is untouched")
   Assert.equal(record.extensionProbe.note, "preserve", "unrelated extension data survives the transaction")
-  Assert.equal(record.pokewalker.version, 2, "the walker bucket is born at the current version")
+  Assert.equal(record.pokewalker.version, 3, "the walker bucket is born at the current version")
   Assert.equal(record.pokewalker.active.watts, 0, "a new stroll opens with an empty spendable balance")
   Assert.equal(#record.pokewalker.active.encounters, 3, "a new stroll persists its selected trio")
   Assert.equal(
@@ -185,45 +185,6 @@ function T.receive_gifts_writes_the_whole_record_once_and_preserves_unrelated_fi
   Assert.equal(stale.reason, "stale", "the refusal names staleness")
   Assert.equal(world.wrappedStore.saves, savesAtStale, "the stale receipt writes nothing")
   staleSession:close()
-end
-
-function T.migration_publishes_once_through_refresh_and_never_rewrites()
-  local world = Fixture.newWorld({ total = 0 })
-  local session = world:openOffline()
-  Assert.isTrue(
-    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
-    "departure succeeds"
-  )
-  session:close()
-  local legacy = world:reload()
-  legacy.pokewalker = {
-    version = 1,
-    unlockedCourses = { 0, 1 },
-    lifetimeSteps = 0,
-    lifetimeWatts = 0,
-    active = {
-      mon = Fixture.copy(world.boxedMon),
-      originalBox = 0,
-      courseId = 0,
-      steps = 0,
-      checkpoint = { streamId = "stream-a", total = 0 },
-      historyGap = false,
-    },
-  }
-  world.store:save(legacy)
-
-  local migrant = world:openOffline()
-  local savesBefore = world.wrappedStore.saves
-  Assert.isTrue(migrant:refresh().ok, "the owning refresh migrates the legacy bucket")
-  Assert.equal(world.wrappedStore.saves, savesBefore + 1, "the migration publishes exactly one write")
-  migrant:close()
-  Assert.equal(world:reload().pokewalker.version, 2, "the durable bucket is migrated")
-
-  local settled = world:openOffline()
-  local savesAfter = world.wrappedStore.saves
-  Assert.isTrue(settled:refresh().ok, "an unchanged migrated record refreshes cleanly")
-  Assert.equal(world.wrappedStore.saves, savesAfter, "the migrated record is never rewritten without a change")
-  settled:close()
 end
 
 return { tests = T }

@@ -38,6 +38,8 @@ local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 ---@field catalog table<string, unknown>? full walker manifest (loaded from cacheFs when absent)
 ---@field names { monCatalog: table<string, unknown>?, itemCatalog: table<string, unknown>? }? localized name catalogs (loaded from cacheFs when absent)
 ---@field audioHost { audio: table<string, unknown>, sound: table<string, unknown> }? host audio namespaces for score output
+---@field audioMuted boolean? explicit no-score setting for activity scores
+---@field devicePreferences table<string, function>? borrowed installation-wide device port; a committed volume of zero maps to the explicit no-score setting when audioMuted is absent
 
 ---@class PokewalkerComposition
 local PokewalkerComposition = {}
@@ -110,6 +112,21 @@ local function openScreen(opts)
       names = resolved --[[@as table<string, unknown>]]
     end
   end
+  -- The one explicit-mute mapping: the host's committed device
+  -- volume at zero is the accessory's sound-off setting. It is read
+  -- at composition only (no walker surface can change it while an
+  -- attempt is open); an explicit audioMuted from the caller wins.
+  local audioMuted = opts.audioMuted
+  if
+    audioMuted == nil
+    and type(opts.devicePreferences) == "table"
+    and type(opts.devicePreferences.current) == "function"
+  then
+    local okCurrent, current = pcall(opts.devicePreferences.current)
+    if okCurrent and type(current) == "table" then
+      audioMuted = current.volumePercent == 0
+    end
+  end
   local audioHost = opts.audioHost
   if
     audioHost == nil
@@ -141,6 +158,7 @@ local function openScreen(opts)
     cacheFs = cacheFs,
     names = names,
     audioHost = audioHost,
+    audioMuted = audioMuted,
   })
 end
 

@@ -5,9 +5,11 @@
 -- battle frames, and score IDs loaded at the source transitions.
 -- The controller owns no durable state: every money/reward mutation
 -- goes through the session callback, which commits before reporting
--- success, and a refusal freezes the boundary in place until a
--- later poll retries exactly that operation (never a reroll).
--- Logical frames compose in refresh (the renderer), never in paint.
+-- success, and a refusal freezes the boundary (state and generator)
+-- in place until a later poll retries exactly that operation (never
+-- a reroll). Polls mutate only controller state; the published LCD
+-- frame composes exclusively in refresh, so a poll between refreshes
+-- is never visible early.
 
 local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 local U32 = require("libs.codec.src.U32")
@@ -234,12 +236,8 @@ function PokewalkerActivity.new(opts)
   assert(type(opts.catalog) == "table" and type(opts.catalog.lcd) == "table", "a walker activity needs the catalog")
   assert(type(opts.visuals) == "table", "a walker activity needs its prepared visuals")
   assert(
-    type(opts.visuals.motif) == "table"
-      and type(opts.visuals.itemStrip) == "table"
-      and type(opts.visuals.catchStrip) == "table"
-      and type(opts.visuals.slotStrips) == "table"
-      and type(opts.visuals.catchSlotStrips) == "table",
-    "a walker activity needs the full prepared strip set"
+    type(opts.visuals.slotStrips) == "table" or type(opts.visuals.catchSlotStrips) == "table",
+    "a walker activity needs its carried slot strips"
   )
   assert(
     type(opts.score) == "table" and type(opts.score.play) == "function" and type(opts.score.active) == "function",
@@ -317,7 +315,7 @@ function PokewalkerActivity.new(opts)
       self._phase = #self._items >= MAX_CARRY and "overflow" or "found"
     else
       self._selected = self._hidden
-      self._phase = #self._catches >= MAX_CARRY and "overflow" or "found"
+      self._phase = #self._catches >= MAX_CARRY and "overflow" or "caught"
     end
     if self._phase == "overflow" then
       self._slot = 1
@@ -342,8 +340,47 @@ function PokewalkerActivity.new(opts)
       self._phase = "select"
     end
   end
+  -- Only the strips the selected attempt can actually draw are
+  -- required: Dowsing draws the offered item strip, a resumed catch
+  -- draws its saved strip and catch slots, Radar draws its prepared
+  -- frames and catch slots (asserted at radar construction).
+  if self._kind == "radar" then
+    assert(type(self._visuals.catchSlotStrips) == "table", "a radar attempt needs the catch slot strips")
+  elseif self._pendingKind == "catch" then
+    assert(
+      type(self._visuals.catchStrip) == "table" and type(self._visuals.catchSlotStrips) == "table",
+      "a resumed catch needs its saved strip and catch slot strips"
+    )
+  else
+    assert(
+      type(self._visuals.motif) == "table" and type(self._visuals.itemStrip) == "table",
+      "a dowsing attempt needs its motif and offered item strip"
+    )
+  end
+  -- The one explicit first frame: published at construction, after
+  -- which only refresh composes.
   self._frame = self:_compose()
   return self
+end
+
+-- Holds or resumes score output without touching the logical
+-- timeline: a held score sounds nothing while logical time is
+-- frozen by the host, and resumes the current note on release.
+---@param held boolean
+function PokewalkerActivity:setOutputHeld(held)
+  if type(self._score.setHeld) == "function" then
+    self._score:setHeld(held)
+  end
+end
+
+-- Applies the explicit no-score setting: no logical score loads
+-- while muted (deliberate silence, distinct from device failure,
+-- which keeps the timeline running silently per note).
+---@param muted boolean
+function PokewalkerActivity:setMuted(muted)
+  if type(self._score.setMuted) == "function" then
+    self._score:setMuted(muted)
+  end
 end
 
 ---@return table<string, unknown>
@@ -550,6 +587,8 @@ function PokewalkerActivity:_retryFrozen()
   if operation.kind == "offer_item" then
     if self:_commit(operation) then
       self._pendingKind = "item"
+      self._offeredIndex = type(operation.index) == "number" and operation.index or nil
+      self._phase = "found"
       self._score:play(SCORE_FOUND)
     end
     return true
@@ -557,6 +596,7 @@ function PokewalkerActivity:_retryFrozen()
   if operation.kind == "offer_catch" then
     if self:_commit(operation) then
       self._pendingKind = "catch"
+      self._offeredIndex = type(operation.index) == "number" and operation.index or nil
       self._score:play(SCORE_CONFIRM)
       self:_enterBattlePhase("battle_capture_stars", 6)
     end
@@ -993,9 +1033,12 @@ function PokewalkerActivity:step(edges)
   local center = edges.center == true
   local right = edges.right == true
   -- One pre-dispatch draw per poll, consumed before routing, value
-  -- discarded (the firmware update does exactly this, reveal waits
-  -- and frozen retries included).
-  self._rng = nextDraw(self._rng)
+  -- discarded (the firmware update does exactly this). A frozen
+  -- refusal boundary is the exception: state and generator both
+  -- freeze until the retry lands, so no draw is consumed here.
+  if self._errorOp == nil then
+    self._rng = nextDraw(self._rng)
+  end
 
   if self._errorOp ~= nil then
     self:_retryFrozen()
@@ -1025,11 +1068,16 @@ function PokewalkerActivity:step(edges)
   elseif self._phase == "reveal" then
     if self._revealLeft == 0 and not self._score:active() then
       if self._selected == self._hidden then
+        -- The offer commits before anything is revealed: on refusal
+        -- the controller stays in reveal (the last valid frame)
+        -- with the chosen row frozen in the retry operation, and
+        -- the found frame, its exact strip, and the success cue
+        -- exist only after the session commits the pending record.
         local index = self:_chooseItemIndex()
-        self._offeredIndex = index
-        self._phase = "found"
         if self:_commit({ kind = "offer_item", index = index }) then
+          self._offeredIndex = index
           self._pendingKind = "item"
+          self._phase = "found"
           self._score:play(SCORE_FOUND)
         end
       else
@@ -1039,6 +1087,19 @@ function PokewalkerActivity:step(edges)
           self._empty = self._selected
         end
         self._attempts = self._attempts - 1
+      end
+    end
+  elseif self._phase == "caught" then
+    -- A resumed accepted catch shows its own captured result (saved
+    -- name and captured message), never the Dowsing found view; one
+    -- edge acknowledges into the carry or the overflow picker.
+    if left or center or right then
+      if #self._catches >= MAX_CARRY then
+        self._phase = "overflow"
+        self._slot = 1
+      elseif self:_commit({ kind = "resolve_reward", choice = "accept" }) then
+        self._score:play(SCORE_CONFIRM)
+        self:_complete()
       end
     end
   elseif self._phase == "found" then
@@ -1077,7 +1138,6 @@ function PokewalkerActivity:step(edges)
           self._score:play(SCORE_BACK)
           self:_complete()
         end
-        self._frame = self:_compose()
         return self:status()
       end
       self._slot = self._slot - 1
@@ -1086,7 +1146,6 @@ function PokewalkerActivity:step(edges)
     if right then
       if self._slot == 2 then
         self._score:play(SCORE_BACK)
-        self._frame = self:_compose()
         return self:status()
       end
       self._slot = self._slot + 1
@@ -1099,9 +1158,8 @@ function PokewalkerActivity:step(edges)
       end
     end
   end
-  if self._phase ~= "done" then
-    self._frame = self:_compose()
-  end
+  -- Polls never compose: the published frame changes only in
+  -- refresh, at the logical LCD refresh cadence.
   return self:status()
 end
 
@@ -1134,6 +1192,7 @@ function PokewalkerActivity:_composeOverflow(lcd)
   local strips = self._pendingKind == "catch" and visuals.catchSlotStrips or visuals.slotStrips
   local strip = strips[self._slot + 1]
   if type(strip) == "table" then
+    lcd:nameFrame(true)
     lcd:blit(0, 48, strip)
   end
 end
@@ -1332,6 +1391,13 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
     end
     return encounterStrip
   end
+  -- Every name strip rides on the driver's full-width name frame:
+  -- the frame writes the far-right column and top boundary before
+  -- the bordered 80-pixel strip overlays it.
+  local function nameStrip(strip)
+    lcd:nameFrame(false)
+    lcd:blit(0, 32, strip)
+  end
   local sideBorders = PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT
   if phase == "battle_opening" then
     if frame < 3 then
@@ -1341,7 +1407,7 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
     end
   elseif phase == "battle_encounter" then
     if frame >= self._battleLimit and not self._score:active() then
-      lcd:blit(0, 32, enemyStrip())
+      nameStrip(enemyStrip())
       lcd:message(48, MESSAGE_BATTLE_ENCOUNTER, sideBorders, true, self._uiFrame)
     end
   elseif phase == "battle_choose" then
@@ -1366,10 +1432,10 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
     end
     if frame >= 4 then
       if code == 0 then
-        lcd:blit(0, 32, visuals.companionStrip)
+        nameStrip(visuals.companionStrip)
         lcd:message(48, MESSAGE_BATTLE_ATTACK, sideBorders, false, self._uiFrame)
       elseif code == 1 then
-        lcd:blit(0, 32, enemyStrip())
+        nameStrip(enemyStrip())
         lcd:message(48, MESSAGE_BATTLE_DODGE, sideBorders, false, self._uiFrame)
       else
         lcd:message(
@@ -1395,17 +1461,18 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
     end
     if frame >= 4 then
       if self._playerAction == "attack" then
-        lcd:blit(0, 32, enemyStrip())
+        nameStrip(enemyStrip())
         lcd:message(48, MESSAGE_BATTLE_ATTACK, sideBorders, false, self._uiFrame)
       elseif self._playerAction == "evade" then
-        lcd:blit(0, 32, visuals.companionStrip)
+        nameStrip(visuals.companionStrip)
         lcd:message(48, MESSAGE_BATTLE_DODGE, sideBorders, false, self._uiFrame)
       end
     end
   elseif phase == "battle_defeated" then
-    lcd:blit(0, 32, enemyStrip())
+    nameStrip(enemyStrip())
     lcd:message(48, MESSAGE_BATTLE_DEFEAT, sideBorders, false, self._uiFrame)
   elseif phase == "battle_watts_lost" then
+    lcd:nameFrame(false)
     lcd:fillRect(1, 40, 94, 8, 0)
     lcd:decimal(10, 32, self._wattsLost)
     local watts = lcd:raster("watts")
@@ -1423,7 +1490,7 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
     lcd:message(48, MESSAGE_BATTLE_STARE, ALL_BORDERS, false, self._uiFrame)
   elseif phase == "battle_opponent_leaving" then
     if frame > 3 then
-      lcd:blit(0, 32, enemyStrip())
+      nameStrip(enemyStrip())
       lcd:message(48, MESSAGE_BATTLE_ESCAPE, sideBorders, true, self._uiFrame)
     end
   elseif phase == "battle_throw" then
@@ -1435,7 +1502,7 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
   elseif phase == "battle_ball_settle" or phase == "battle_capture_pause" or phase == "battle_capture_confirm" then
     lcd:blit(20, 12, lcd:raster("ball"))
     if phase == "battle_capture_confirm" then
-      lcd:blit(0, 32, enemyStrip())
+      nameStrip(enemyStrip())
       lcd:message(48, MESSAGE_BATTLE_CAPTURED, sideBorders, true, self._uiFrame)
     end
   elseif phase == "battle_capture_check" then
@@ -1450,12 +1517,30 @@ function PokewalkerActivity:_composeBattle(lcd, fromRefresh)
   end
 end
 
+-- The resumed-catch result: the settled ball, the saved catch's
+-- name strip, and the original captured message.
+---@param lcd PokewalkerLcd
+function PokewalkerActivity:_composeCaught(lcd)
+  lcd:blit(20, 12, lcd:raster("ball"))
+  lcd:nameFrame(false)
+  lcd:blit(0, 32, self._visuals.catchStrip)
+  lcd:message(
+    48,
+    MESSAGE_BATTLE_CAPTURED,
+    PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
+    true,
+    self._uiFrame
+  )
+end
+
 ---@param fromRefresh boolean?
 ---@return string
 function PokewalkerActivity:_compose(fromRefresh)
   local lcd = self._lcd
   lcd:clear()
-  if self._phase == "overflow" then
+  if self._phase == "caught" then
+    self:_composeCaught(lcd)
+  elseif self._phase == "overflow" then
     self:_composeOverflow(lcd)
   elseif self._phase:sub(1, 6) == "radar_" then
     self:_composeRadar(lcd)

@@ -392,6 +392,45 @@ function T.receive_gifts_transfers_rewards_and_keeps_the_stroll_offline()
   Assert.equal(settled.pokewalker.lifetimeWatts, 37, "the second receipt grants no Watts twice")
 end
 
+-- Retail evaluates the next course unlock only on the
+-- return-from-stroll link, never on receive-gifts; and gift catches
+-- are stored scanning from box 0, not from the companion's original
+-- box (ReceiveMons with useWalkerBox=false).
+function T.receive_gifts_neither_unlocks_nor_scans_from_the_original_box()
+  local world = Fixture.newWorld({ total = 0 })
+  local grown = Fixture.makeMon(world.catalog, "EEVEE", 5, "HOME")
+  local record = world:reload()
+  record.mons.boxes.boxes[2].slots[1] = Fixture.copy(grown)
+  world.store:save(record)
+  depart(world, 1, 0)
+  local firstCatch = Fixture.catchRecord(5, 555)
+  Fixture.stageRewards(world, { watts = 37, catches = { firstCatch } })
+  local seeded = world:reload()
+  seeded.pokewalker.lifetimeWatts = 80
+  world.store:save(seeded)
+
+  local session = world:openOffline()
+  local received = Fixture.receiveGifts(session, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "receive gifts succeeds: " .. tostring(received.reason))
+  Assert.isNil(received.result.unlockedCourse, "receive-only names no course unlock")
+  session:close()
+
+  local after = world:reload()
+  Assert.equal(after.pokewalker.lifetimeWatts, 117, "receive-only still banks the stroll Watts")
+  Assert.deepEqual(after.pokewalker.unlockedCourses, { 0, 1 }, "receive-only unlocks no course")
+  Assert.isFalse(boxSlot(after, 0, 3) == false, "the gift catch is stored from box 0, not the original box")
+  assertCaughtMon(world, boxSlot(after, 0, 3), firstCatch)
+  Assert.isTrue(boxSlot(after, 1, 0) == false, "the vacated original-box slot stays empty after gift receipt")
+  Assert.equal(countPersonalities(after, grown.personality), 1, "the companion stays away exactly once")
+
+  local returning = world:openOffline()
+  local recalled = returning:recall(returning:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "the recall succeeds: " .. tostring(recalled.reason))
+  Assert.equal(recalled.result.unlockedCourse, 2, "the recall evaluates the earned unlock exactly once")
+  returning:close()
+  Assert.deepEqual(world:reload().pokewalker.unlockedCourses, { 0, 1, 2 }, "one course unlocks on the recall")
+end
+
 function T.recall_transfers_rewards_companion_first_and_unlocks_once()
   local world = Fixture.newWorld({ total = 0 })
   depart(world, 0, 0)
@@ -545,6 +584,135 @@ function T.save_failures_are_atomic_and_false_is_a_refusal_offline()
   Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 1, "the retried receipt transfers once")
   Assert.equal(after.pokewalker.lifetimeWatts, 37, "the retried receipt banks the balance once")
   Assert.isTrue(Fixture.dexCaught(world.context, after, "CHIKORITA"), "the retried receipt registers once")
+end
+
+-- Send-mon-back (retail LINK_SEND_MON_BACK): the companion is
+-- settled home exactly once, but its gifts and balance stay on the
+-- device as retained gifts with no unlock and no lifetime credit;
+-- a later receive-only receipt collects them, and the next recall
+-- evaluates the earned unlock.
+function T.send_mon_back_retains_gifts_until_a_later_receipt()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  local firstCatch = Fixture.catchRecord(5, 555)
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" }, catches = { firstCatch } })
+  local seeded = world:reload()
+  seeded.pokewalker.lifetimeWatts = 80
+  world.store:save(seeded)
+  Assert.equal(world:openOffline():view().eventLog[1].kind, "stroll_start", "departure records the stroll start")
+
+  local session = world:openOffline()
+  local sent = session:sendMonBack(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(sent.ok, "send-mon-back succeeds: " .. tostring(sent.reason))
+  Assert.equal(sent.result.destination.box, 0, "the companion returns through its original box")
+  Assert.equal(sent.result.destination.slot, 0, "the companion takes the first free slot")
+  session:close()
+
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.active, "no stroll is away after send-mon-back")
+  Assert.equal(boxSlot(after, 0, 0).personality, world.boxedMon.personality, "the exact companion is home")
+  Assert.equal(after.pokewalker.lifetimeWatts, 80, "send-mon-back credits no lifetime Watts")
+  Assert.deepEqual(after.pokewalker.unlockedCourses, { 0, 1 }, "send-mon-back evaluates no unlock")
+  Assert.deepEqual(after.pokewalker.retained.items, { "POTION" }, "the item stays on the device")
+  Assert.equal(#after.pokewalker.retained.catches, 1, "the catch stays on the device")
+  Assert.equal(after.pokewalker.retained.watts, 37, "the balance stays on the device")
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 0, "nothing reaches the Bag yet")
+  Assert.equal(after.pokewalker.eventLog[#after.pokewalker.eventLog].kind, "stroll_end", "send-mon-back records the stroll end")
+  Assert.equal(countPersonalities(after, world.boxedMon.personality), 1, "the companion exists exactly once")
+
+  local collector = world:openOffline()
+  local received = Fixture.receiveGifts(collector, collector:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "the retained receipt succeeds: " .. tostring(received.reason))
+  collector:close()
+  local collected = world:reload()
+  Assert.isNil(collected.pokewalker.retained, "the retained gifts are collected")
+  Assert.equal(Fixture.bagQuantity(world.context, collected, "POTION"), 1, "the retained item reaches the Bag")
+  Assert.equal(collected.pokewalker.lifetimeWatts, 117, "the retained balance banks exactly once")
+  Assert.deepEqual(collected.pokewalker.unlockedCourses, { 0, 1 }, "receive-only still evaluates no unlock")
+  assertCaughtMon(world, boxSlot(collected, 0, 3), firstCatch)
+
+  depart(world, 0, 0)
+  local returning = world:openOffline()
+  local recalled = returning:recall(returning:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "the next recall succeeds: " .. tostring(recalled.reason))
+  Assert.equal(recalled.result.unlockedCourse, 2, "the recall finally evaluates the earned unlock")
+  returning:close()
+end
+
+-- Erase records (retail ERASE_RECORDS): the away mon comes home raw
+-- (no stroll settlement), lifetime counters and the event log
+-- reset, retained gifts are lost with the device erase, and the
+-- unlocked courses survive.
+function T.erase_records_returns_the_mon_raw_and_resets_the_counters()
+  local world = Fixture.newWorld({ total = 0, nearLevel = true })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" } })
+  world.source.total = 5000
+  world.source.daySteps = 5000
+  local walked = world:openOffline()
+  Assert.isTrue(walked:refresh().ok, "setup credits the walked steps")
+  walked:close()
+
+  local session = world:openOffline()
+  local erased = session:eraseRecords(session:view().revision)
+  Assert.isTrue(erased.ok, "erase succeeds: " .. tostring(erased.reason))
+  session:close()
+
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.active, "no stroll survives the erase")
+  Assert.isNil(after.pokewalker.retained, "the device gifts are erased with the records")
+  Assert.equal(after.pokewalker.lifetimeSteps, 0, "lifetime steps reset")
+  Assert.equal(after.pokewalker.lifetimeWatts, 0, "lifetime Watts reset")
+  Assert.deepEqual(after.pokewalker.eventLog, {}, "the event log is erased")
+  Assert.deepEqual(after.pokewalker.unlockedCourses, { 0, 1 }, "unlocked courses survive the erase")
+  Assert.equal(boxSlot(after, 0, 0).personality, world.boxedMon.personality, "the exact companion comes home")
+  Assert.equal(
+    boxSlot(after, 0, 0).experience,
+    world.boxedMon.experience,
+    "the erased companion gains no stroll experience"
+  )
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 0, "the staged item is lost with the erase")
+
+  local again = world:openOffline()
+  Assert.isTrue(again:eraseRecords(again:view().revision).ok, "erasing with nobody away still succeeds")
+  again:close()
+end
+
+-- Party-origin departure (retail selector party page): the mon
+-- leaves the party roster, and recall lands it in the first empty
+-- PC slot. The last party mon cannot depart.
+function T.party_departure_leaves_the_party_and_returns_to_a_box()
+  local world = Fixture.newWorld({ total = 0 })
+  local extra = Fixture.makeMon(world.catalog, "EEVEE", 5, "HOME")
+  local record = world:reload()
+  local service = Fixture.makeMonService(world.context, record.mons)
+  service:addMon(Fixture.copy(extra))
+  record.mons = service:capture()
+  world.store:save(record)
+
+  local solo = Fixture.newWorld({ total = 0 })
+  local soloSession = solo:openOffline()
+  local refused = soloSession:departParty(0, 0, soloSession:view().revision, { observation = solo.source:snapshot() })
+  Assert.isFalse(refused.ok, "the last party mon cannot depart")
+  soloSession:close()
+
+  local session = world:openOffline()
+  local departed = session:departParty(1, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "party departure succeeds: " .. tostring(departed.reason))
+  Assert.equal(session:view().active.originalBox, 18, "the party page is the recorded origin")
+  Assert.equal(session:view().active.mon.personality, extra.personality, "the exact party mon is away")
+  session:close()
+  local away = world:reload()
+  Assert.equal(#away.mons.party.mons, 1, "the party shrinks by the departed mon")
+  Assert.equal(away.mons.party.mons[1].personality, world.partyMon.personality, "the remaining party mon is untouched")
+
+  local returning = world:openOffline()
+  local recalled = returning:recall(returning:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "the party stroll recalls: " .. tostring(recalled.reason))
+  Assert.equal(recalled.result.destination.box, 0, "the mon returns through the PC boxes from box 0")
+  Assert.equal(recalled.result.destination.slot, 3, "the mon takes the first empty PC slot")
+  returning:close()
+  Assert.equal(countPersonalities(world:reload(), extra.personality), 1, "the party mon exists exactly once")
 end
 
 return { tests = T }

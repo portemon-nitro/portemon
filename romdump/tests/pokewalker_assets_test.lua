@@ -40,7 +40,7 @@ local MARKS = {
 }
 
 -- One column-bitplane frame payload: two bytes per column per 8-row band,
--- plane 0 ahead of plane 1.
+-- high plane ahead of low plane (out[0] = color >> 1, out[1] = color & 1).
 ---@param width integer
 ---@param height integer
 ---@param marks table[] {x, y, color} records
@@ -53,10 +53,10 @@ local function columnPayload(width, height, marks)
   for _, mark in ipairs(marks) do
     local base = math.floor(mark.y / 8) * width * 2 + mark.x * 2
     local bit = 2 ^ (mark.y % 8)
-    if mark.color % 2 == 1 then
+    if mark.color >= 2 then
       bytes[base + 1] = bytes[base + 1] + bit
     end
-    if mark.color >= 2 then
+    if mark.color % 2 == 1 then
       bytes[base + 2] = bytes[base + 2] + bit
     end
   end
@@ -381,7 +381,7 @@ end
 -- Synthetic cartridge reader: overlay course table and route pointers at
 -- the curated addresses relative to RAM_ADDRESS, plain (uncompressed)
 -- walker icon members, and a message archive carrying the course bank.
----@param opts { shortIconMember: integer?, routePointerBroken: boolean?, truncatedOverlay: boolean?, decreasingWatts: boolean?, badSpecies: boolean?, oddScoreSize: boolean?, unterminatedScore: boolean? }?
+---@param opts { shortIconMember: integer?, routePointerBroken: boolean?, truncatedOverlay: boolean?, decreasingWatts: boolean?, badSpecies: boolean?, oddScoreSize: boolean?, unterminatedScore: boolean?, tempoLessScore: boolean?, longNonLegatoScore: boolean?, legatoRestScore: boolean? }?
 ---@return table romFs fake cartridge reader
 local function fakeRomFs(opts)
   opts = opts or {}
@@ -478,6 +478,23 @@ local function fakeRomFs(opts)
   local scoreBody = string.char(120, 0x7B, 24, 0x0C, 12, 0x8E, 12, 0x10, 6, 0x7D, 24, 0x7F)
   if opts.unterminatedScore then
     scoreBody = scoreBody:sub(1, #scoreBody - 1) .. string.char(0x0C)
+  end
+  if opts.tempoLessScore then
+    -- No tempo command precedes the first note: the divisor the
+    -- device would use is whatever an earlier score left behind,
+    -- so the body cannot normalize standalone and must be refused.
+    scoreBody = scoreBody:sub(3)
+  end
+  if opts.longNonLegatoScore then
+    -- One plain pitch-0 note whose clock budget wraps the 16-bit
+    -- narrowing exactly (81920*96/120 = 65536).
+    scoreBody = string.char(120, 0x7B, 96, 0x00, 24, 0x7F)
+  end
+  if opts.legatoRestScore then
+    -- A plain note, a rest carrying the legato bit (0xFD), then a
+    -- plain note: the rest programs compare 0 on the device, and
+    -- the following note reads the rest's legato bit.
+    scoreBody = string.char(120, 0x7B, 24, 0x0C, 6, 0xFD, 24, 0x0C, 24, 0x7F)
   end
   local noteBase = 0x021F9000 - ram
   local pointerBase = sources.scorePointerTableAddress - ram
@@ -604,6 +621,24 @@ local function compileFake(opts)
   return PokewalkerAssets.compile(fakeRomFs(opts))
 end
 
+function T.column_bitplanes_are_high_plane_first()
+  local PokewalkerLcdCompiler = require("romdump.src.build.PokewalkerLcdCompiler")
+  -- Hand-authored one-column witnesses, independent of any encoder:
+  -- byte 0 is the high plane (color >> 1), byte 1 the low plane
+  -- (color & 1), bit 0 the top pixel of the band.
+  local function topPixel(highByte, lowByte)
+    local indices = PokewalkerLcdCompiler.decodeColumnIndices(string.char(highByte, lowByte), 0, 1, 8, "witness")
+    return string.byte(indices, 1)
+  end
+  Assert.equal(topPixel(0x01, 0x00), 2, "high plane only decodes to index 2")
+  Assert.equal(topPixel(0x00, 0x01), 1, "low plane only decodes to index 1")
+  Assert.equal(topPixel(0x01, 0x01), 3, "both planes decode to index 3")
+  Assert.equal(topPixel(0x00, 0x00), 0, "no planes decode to index 0")
+  local indices = PokewalkerLcdCompiler.decodeColumnIndices(string.char(0x02, 0x01), 0, 1, 8, "witness")
+  Assert.equal(string.byte(indices, 2), 2, "the second row reads bit 1 of both planes")
+  Assert.equal(string.byte(indices, 1), 1, "the top row reads bit 0 of both planes")
+end
+
 function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
   local bundle, err = compileFake()
   Assert.notNil(bundle, "the synthetic cartridge compiles: " .. tostring(err and err.message or err))
@@ -666,7 +701,7 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
     "the retail record carries the ordinary-icon fingerprint baseline"
   )
 
-  Assert.equal(manifest.schema, "g4-pokewalker-assets-v3", "the walker family publishes the complete current schema")
+  Assert.equal(manifest.schema, "g4-pokewalker-assets-v5", "the walker family publishes the complete current schema")
   local course0 = manifest.courses[0]
   Assert.equal(#course0.encounters, 6, "the first course carries six encounter rows")
   local encounter = course0.encounters[1]
@@ -813,6 +848,31 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
   PokewalkerCache.assertManifest(manifest)
 end
 
+function T.score_budgets_narrow_like_the_firmware_casts()
+  -- Non-legato: the (uint) cast wraps the subtraction, so the budget
+  -- is ((65536-320) % 65536) = 65216 and the pitch-0 note (compare
+  -- 244) counts floor(65216/244) = 267 periods of 245 ticks.
+  local longBundle, longErr = compileFake({ longNonLegatoScore = true })
+  Assert.notNil(longBundle, "the wrapping-budget score compiles: " .. tostring(longErr and longErr.message or longErr))
+  assert(longBundle ~= nil)
+  local longScore = longBundle.manifest.scores[0] --[[@as table]]
+  Assert.equal(#longScore.events, 2, "the long note carries its separator")
+  Assert.equal(longScore.events[1].durationNumerator, 267 * 245, "the wrapped budget counts 267 periods")
+  Assert.equal(longScore.events[1].frequency, 32768 / 245, "the long note sounds at pitch 0")
+
+  -- A legato-bit rest leaves GRA at 0, so the next note (whose pitch
+  -- gate reads the rest's legato bit) sounds at period 1.
+  local restBundle, restErr = compileFake({ legatoRestScore = true })
+  Assert.notNil(restBundle, "the legato-rest score compiles: " .. tostring(restErr and restErr.message or restErr))
+  assert(restBundle ~= nil)
+  local restScore = restBundle.manifest.scores[0] --[[@as table]]
+  Assert.equal(#restScore.events, 5, "the legato-rest score carries its separator events")
+  local afterRest = restScore.events[4]
+  Assert.equal(afterRest.periodTicks, 1, "the note after a legato rest keeps compare 0")
+  Assert.equal(afterRest.frequency, 32768, "the note after a legato rest sounds at the retained zero compare")
+  Assert.equal(afterRest.durationNumerator, 131, "the note after a legato rest counts its periods at one tick")
+end
+
 function T.malformed_fixture_sources_fail_compilation_typed()
   local variants = {
     { label = "a short icon member", opts = { shortIconMember = 7 } },
@@ -822,6 +882,7 @@ function T.malformed_fixture_sources_fail_compilation_typed()
     { label = "an encounter species the catalog does not know", opts = { badSpecies = true } },
     { label = "an odd-sized note score", opts = { oddScoreSize = true } },
     { label = "a note score without its terminal command", opts = { unterminatedScore = true } },
+    { label = "a note score sounding before any tempo command", opts = { tempoLessScore = true } },
   }
   for _, variant in ipairs(variants) do
     local bundle, err = compileFake(variant.opts)
@@ -905,7 +966,7 @@ local function syntheticManifest()
   for scoreId = 0, 15 do
     scores[scoreId] = {
       events = {
-        { durationNumerator = 1, durationDenominator = 4, frequency = 440, legato = false },
+        { durationNumerator = 1, durationDenominator = 4, periodTicks = 74, frequency = 440, legato = false },
       },
       repeatFrom = false,
     }
@@ -974,6 +1035,13 @@ function T.cache_manifest_validation()
     PokewalkerCache.assertManifest(withEvent)
   end)
   Assert.notNil(err, "event rows are rejected from the ordinary catalog")
+
+  local extraCourse = syntheticManifest()
+  extraCourse.courses[21] = { id = 21, name = "Extra", description = "Extra", requiredWatts = 0, scene = "x" }
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(extraCourse)
+  end)
+  Assert.notNil(err, "a twenty-first ordinary course is rejected")
 
   local duplicate = syntheticManifest()
   duplicate.walkerIcons[#duplicate.walkerIcons + 1] = {

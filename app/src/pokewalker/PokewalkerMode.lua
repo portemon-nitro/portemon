@@ -58,6 +58,7 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field width number?
 ---@field height number?
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback for the standalone screen
+---@field devicePreferences table<string, function>? borrowed installation-wide device port (its committed volume gates walker score loading)
 ---@field onResult fun(result: table<string, unknown>)
 
 ---@class PokewalkerMode
@@ -88,6 +89,7 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _lastSelectedSaveId string?
 ---@field private _pickerFocus string?
 ---@field private _audio { playMenuCue: fun(kind: string) }?
+---@field private _devicePreferences table<string, function>?
 ---@field private _derivedAssets table<string, unknown>?
 ---@field private _pickerPool table<string, unknown>?
 ---@field private _pickerText table<string, unknown>?
@@ -335,7 +337,11 @@ function PokewalkerMode:_openEntry(entry)
   self._saveId = entry.saveId
   self._lastSelectedSaveId = entry.saveId
   self._error = nil
-  self._screen = PokewalkerComposition.open({
+  -- Composition is a loud-failure seam (broken readiness asserts);
+  -- a throw here must close the just-opened session and stay in
+  -- the picker instead of crashing the route with a half-open
+  -- session no view owns.
+  local composeOk, screenOrError = pcall(PokewalkerComposition.open, {
     versionId = versionId,
     cacheFs = cacheFs,
     assetRuntime = assetRuntime,
@@ -348,6 +354,7 @@ function PokewalkerMode:_openEntry(entry)
     height = self._height,
     graphics = type(_G.love) == "table" and type(_G.love.graphics) == "table" and _G.love.graphics or nil,
     audio = self._audio,
+    devicePreferences = self._devicePreferences,
     onResult = function(result)
       if result.kind == "main_menu" then
         self:close()
@@ -365,6 +372,20 @@ function PokewalkerMode:_openEntry(entry)
       end
     end,
   })
+  if not composeOk then
+    local session = self._session
+    self._session = nil
+    self._loadedVersionId = nil
+    self._saveId = nil
+    self._error = "The companion screen is unavailable: " .. tostring(screenOrError)
+    if session ~= nil and type(session.close) == "function" then
+      pcall(function()
+        session:close()
+      end)
+    end
+    return false
+  end
+  self._screen = screenOrError
   self:_releasePickerText()
   if self._onSelection ~= nil then
     self._onSelection(entry.saveId)
@@ -419,6 +440,7 @@ function PokewalkerMode.new(opts)
     _height = opts.height or 480,
     _onResult = opts.onResult,
     _audio = opts.audio,
+    _devicePreferences = opts.devicePreferences,
     _pickerPool = nil,
     _pickerText = nil,
     _pickerPlan = nil,
@@ -569,8 +591,14 @@ function PokewalkerMode:update(dt)
   end
   if self._session ~= nil then
     local session = self._session --[[@as table<string, unknown>]]
-    local pendingUnlock = type(session.hasPendingUnlock) == "function" and session:hasPendingUnlock() == true
-    if not self._coursesReady or pendingUnlock then
+    -- Catalog-dependent durable work (a deferred unlock) retries
+    -- on this cadence independently of step observations; asset
+    -- readiness, not a new sample, is what unblocks it.
+    -- The production session always carries the catalog-work API by
+    -- construction; there is no compatibility ladder for test doubles
+    -- shaped like older sessions.
+    local pendingWork = session:hasPendingCatalogWork() == true
+    if not self._coursesReady or pendingWork then
       -- A recovery-only opening adopted no catalog: retry the semantic
       -- load on a bounded cadence and hand the complete catalog (courses
       -- plus walker icon records) to its owners when it lands. A refused
@@ -600,8 +628,8 @@ function PokewalkerMode:update(dt)
               screen:setLcdCatalog(catalog.lcd, catalog.scores, catalog)
             end
           end
-        elseif pendingUnlock and type(session.adoptPendingUnlock) == "function" then
-          local _ = session:adoptPendingUnlock()
+        elseif pendingWork then
+          local _ = session:adoptPendingCatalogWork()
         end
       end
     else
@@ -932,8 +960,9 @@ function PokewalkerMode:_semanticConfirm()
 end
 
 ---@param key string
-function PokewalkerMode:keypressed(key)
-  if self._closed then
+---@param isrepeat boolean? held-key autorepeat is not a semantic edge
+function PokewalkerMode:keypressed(key, _, isrepeat)
+  if self._closed or isrepeat == true then
     return
   end
   if HgssInputBindings.isCancelKey(key) then

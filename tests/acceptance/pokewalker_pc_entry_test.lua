@@ -1,8 +1,9 @@
 -- Live Pokecenter PC companion child through the booted field: root entry
--- and cancel preservation, bound live transfer with zero save writes,
--- ordinary-save publication, discard rollback, and the warm shortcut bound
--- to the same live save. Save writes are observed at the harness backend,
--- the exact boundary every durable publication crosses.
+-- and cancel preservation, bound live transfer published at child close
+-- (retail saves at stroll start and at return), discard rollback from a
+-- pre-transfer durable snapshot, and the warm shortcut bound to the same
+-- live save. Save writes are observed at the harness backend, the exact
+-- boundary every durable publication crosses.
 
 local Assert = require("tests.support.Assert")
 local Journey = require("tests.support.PokewalkerJourney")
@@ -23,6 +24,7 @@ local T = {
       "map:69",
       "pc:global",
       "pokewalker:global",
+      "mon-catalog:global",
     },
     tags = { "pokewalker", "pc", "acceptance" },
   },
@@ -108,13 +110,26 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
 
     source.total = 21
     closeWalkerToRoot(game)
-    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "closing the child writes nothing")
+    Journey.exitPcToField(game)
+    game:waitForFieldReady()
+    -- Retail saves at stroll start: once the child has closed and
+    -- the field is stable again, the departure is durable without
+    -- any manual Save.
+    Journey.advanceUntil(game, "the departure publication", function()
+      return game.lifecycle.saveWrites > baselineWrites
+    end, 480)
+    Assert.isTrue(game.lifecycle.saveWrites > baselineWrites, "closing the child publishes the departure")
+    local writesAfterDepart = game.lifecycle.saveWrites
+    local durableAway = assert(runtime.saveStore:load(assert(runtime.saveId)))
+    Assert.notNil(durableAway.pokewalker.active, "the durable record holds the away companion")
+    Assert.isTrue(durableAway.mons.boxes.boxes[1].slots[1] == false, "the durable record has the mon out of the box")
 
+    Journey.openPcRoot(game)
     Journey.selectMenuValue(game, 4)
     Journey.waitForWalkerChild(game)
     Journey.activateWalker(game, "recall")
     Journey.activateWalker(game, "confirm_recall")
-    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "live recall writes nothing")
+    Assert.equal(game.lifecycle.saveWrites, writesAfterDepart, "live recall writes nothing while the child is open")
     local returned = assert(runtime.monService:boxMon(0, 0), "recall returns the mon to its original box")
     Assert.equal(returned.species, "CHIKORITA", "the exact mon came home")
     bucket = runtime.pokewalkerState:capture()
@@ -125,8 +140,10 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
     closeWalkerToRoot(game)
     Journey.exitPcToField(game)
     game:waitForFieldReady()
-    runtime.saveCoordinator:save()
-    Assert.isTrue(game.lifecycle.saveWrites > baselineWrites, "ordinary Save publishes after the child closed")
+    Journey.advanceUntil(game, "the recall publication", function()
+      return game.lifecycle.saveWrites > writesAfterDepart
+    end, 480)
+    Assert.isTrue(game.lifecycle.saveWrites > writesAfterDepart, "closing the child publishes the recall")
     local durable = assert(runtime.saveStore:load(assert(runtime.saveId)))
     Assert.notNil(durable.mons.boxes.boxes[1].slots[1], "the durable record holds the returned mon")
     Assert.isNil(durable.pokewalker.active, "the durable bucket records the completed stroll")
@@ -146,7 +163,11 @@ function T.tests.discarded_live_changes_roll_back_with_the_whole_game()
     closeWalkerToRoot(game)
     Journey.exitPcToField(game)
     game:waitForFieldReady()
-    runtime.saveCoordinator:save()
+    -- The departure published itself at child close; this snapshot
+    -- is the pre-recall timeline the discard below reboots from.
+    Journey.advanceUntil(game, "the departure publication", function()
+      return runtime._walkerLiveDirty ~= true
+    end, 480)
     local durableAway = assert(runtime.saveStore:load(assert(runtime.saveId)))
     Assert.notNil(durableAway.pokewalker.active, "the saved timeline has the companion away")
 
@@ -155,12 +176,13 @@ function T.tests.discarded_live_changes_roll_back_with_the_whole_game()
     Journey.waitForWalkerChild(game)
     Journey.activateWalker(game, "recall")
     Journey.activateWalker(game, "confirm_recall")
-    Assert.notNil(runtime.monService:boxMon(0, 0), "unsaved recall is visible live")
+    Assert.notNil(runtime.monService:boxMon(0, 0), "recall is visible live")
     closeWalkerToRoot(game)
     Journey.exitPcToField(game)
 
-    -- Discard: reboot a fresh runtime from the durable record alone, the
-    -- same record a crash would leave behind.
+    -- Discard: reboot a fresh runtime from the pre-recall durable
+    -- snapshot alone, the same record a crash before the recall
+    -- publication would leave behind.
     local restored = Journey.bootPokecenter(
       { stepSource = source },
       Journey.copy(durableAway)
@@ -210,6 +232,21 @@ function T.tests.warm_shortcut_binds_current_save_when_idle_and_refuses_when_bus
     game:advanceUntil("the warm child returns to the same field", function(snapshot)
       return not game.runtime.pcApplicationHost:isActive() and not snapshot.fieldLocked
     end, 480)
+
+    -- A walking player is not a settled idle field: the warm launch
+    -- refuses instead of opening the child mid-motion, even though
+    -- no modal owner holds the field.
+    local player = game.runtime.session.player
+    local originalMotion = player.motion
+    player.motion = "walking"
+    local movingOutcome = requestWarmLaunch(game)
+    if type(movingOutcome) == "table" then
+      Assert.isFalse(movingOutcome.ok, "a moving player refuses the warm launch")
+      Assert.equal(movingOutcome.reason, "busy", "the moving refusal is the ordinary busy refusal")
+    end
+    Assert.isFalse(game.runtime.pcApplicationHost:isActive(), "the moving refusal opens no child")
+    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "the moving refusal writes nothing")
+    player.motion = originalMotion
 
     game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_SYS_MET_BILL })
     Journey.openPcRoot(game)

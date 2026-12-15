@@ -593,6 +593,7 @@ end
 ---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
 ---@field private _titleReturnError string? diagnostic of the last failed save-and-return
 ---@field private _walkerLaunchRefusal string? diagnostic of the last refused warm shortcut launch
+---@field private _walkerLiveDirty boolean? a live companion transfer awaits its retail-equivalent save
 ---@field private _walkerRefusalNoticeTick integer? field tick when the last warm refusal was published as a notice
 ---@field private _pendingTitleReturn { save: boolean }? explicit Options return awaiting modal closure
 ---@field private _walkerAvailable fun(): boolean? live companion eligibility query owned beside the PC host
@@ -2298,6 +2299,9 @@ function FieldRuntime:_composeFieldServices(boot)
       local now = assert(self.localClock, "the bound companion child borrows the field clock"):nowLocal()
       return { year = now.year, month = now.month, day = now.day }
     end
+    local function walkerLiveCommit()
+      self._walkerLiveDirty = true
+    end
     local session = PokewalkerSessionModule.openLive({
       monService = assert(self.monService, "the bound companion child borrows the live mon service"),
       pokewalkerState = assert(self.pokewalkerState, "the bound companion child borrows the live walker bucket"),
@@ -2310,6 +2314,7 @@ function FieldRuntime:_composeFieldServices(boot)
       nationalDex = walkerNationalDex,
       bagService = assert(self.bagService, "the bound companion child borrows the live Bag"),
       dexKnowledge = assert(self.dexKnowledge, "the bound companion child borrows the live Dex"),
+      onLiveCommit = walkerLiveCommit,
       receiptContext = {
         catalog = assert(self.monCatalog, "the bound companion child borrows the live mon catalog"),
         profile = assert(
@@ -2331,6 +2336,7 @@ function FieldRuntime:_composeFieldServices(boot)
       origin = "pc",
       width = 256,
       height = 192,
+      devicePreferences = self.devicePreferences,
     })
   end
   self.pcApplicationHost = PcApplicationHost.new({
@@ -3238,7 +3244,51 @@ function FieldRuntime:refreshPartyWarmup()
   self._partyPrefetchCooldown = 0
 end
 
+-- Retail saves at stroll start and again at return/receive
+-- (StartStroll_Save and LinkSave_Save): a live companion transfer
+-- is durable the moment it publishes, not at the player's next
+-- manual Save. The live session marks the field dirty on each
+-- owner publication; this hook writes the record once the child
+-- has closed and ordinary capture is stable again, retrying per
+-- tick while capture refuses (the PC child itself blocks capture).
+function FieldRuntime:_publishWalkerLiveIfStable()
+  if self._walkerLiveDirty ~= true or self.saveCoordinator == nil or self.saveStore == nil then
+    return
+  end
+  -- Publish only from a settled idle field (the manual-Save shape):
+  -- capturing mid-PC-task would serialize a script state a reboot
+  -- cannot resume. The dirty flag retries every tick until then.
+  local session = self.session
+  if
+    session == nil
+    or type(session.isRoamingFree) ~= "function"
+    or not session:isRoamingFree()
+    or type(session.player) ~= "table"
+    or session.player.motion ~= "idle"
+    or (type(session.player.isForcedMoving) == "function" and session.player:isForcedMoving())
+    or (session.transition ~= nil and session.transition.phase ~= "idle")
+  then
+    return
+  end
+  local record = self.saveCoordinator:capture(false)
+  if record == nil then
+    return
+  end
+  local ok = pcall(function()
+    if self.savePublished then
+      self.saveStore:save(record)
+    else
+      self.saveStore:publishFirst(record)
+      self.savePublished = true
+    end
+  end)
+  if ok then
+    self._walkerLiveDirty = false
+  end
+end
+
 function FieldRuntime:update(dt)
+  self:_publishWalkerLiveIfStable()
   local maxSemanticDt = FieldSession.FIXED_DT * FieldSession.MAX_CATCH_UP_TICKS
   local acceptedDt = math.min(dt, maxSemanticDt)
   if self.playTime then
@@ -4689,8 +4739,19 @@ function FieldRuntime:requestPokewalkerLaunch()
   -- Field stability has one authority: the session's roaming-free gate
   -- (dialogue, signpost, script menus/choices, foreground or
   -- input-owning scripts, pokegear, battle) plus an idle map transition.
+  -- Roaming-free alone admits a walking player, so the settled-idle
+  -- promise also requires the stationary half of the session's own
+  -- start-menu gate: no committed motion and no forced movement.
   local session = self.session
   if session == nil or type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
+    return refuse("busy")
+  end
+  local player = session.player
+  if
+    type(player) ~= "table"
+    or player.motion ~= "idle"
+    or (type(player.isForcedMoving) == "function" and player:isForcedMoving())
+  then
     return refuse("busy")
   end
   if session.transition ~= nil and session.transition.phase ~= "idle" then

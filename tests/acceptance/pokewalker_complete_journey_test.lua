@@ -23,6 +23,7 @@ local T = {
       "map:7",
       "audio-bank:730",
       "pokewalker:global",
+      "mon-catalog:global",
       "message-bank:546",
       "audio-bank:702",
       "message-bank:40",
@@ -290,7 +291,19 @@ local function playRadarBattle(io, earnMore)
     local opened = false
     local ok, result = pcall(function()
       io.activate("radar")
-      io.activate("confirm_radar")
+      -- Effective icon pages prepare asynchronously: a confirm that
+      -- lands before they arrive refuses without charging, so the
+      -- driver re-confirms until the attempt actually opens.
+      local attemptOpened = false
+      for _ = 1, 60 do
+        io.activate("confirm_radar")
+        if activityOf(io.status()) ~= nil then
+          attemptOpened = true
+          break
+        end
+        io.activate("radar")
+      end
+      Assert.isTrue(attemptOpened, "Radar opens once its effective art is ready")
       opened = true
       local outcome = playRadarAttempt(io)
       if outcome ~= "battle" then
@@ -489,6 +502,7 @@ local function walkerStatus(game)
 end
 
 local function walkerEvent(game, event)
+  Journey.prepareWalkerChild(game)
   local host, child = walkerChild(game)
   if type(child.applyEvents) == "function" then
     child:applyEvents({ event })
@@ -601,6 +615,13 @@ function T.tests.pc_route_radar_battle_capture_and_receive_without_writes()
     local durable = assert(runtime.saveStore:load(assert(runtime.saveId)))
     Assert.deepEqual(durable.pokewalker.active.catches, {}, "the durable carry is empty after receipt")
   end)
+end
+
+-- Radar admission proves the effective icon pages (companion plus
+-- encounter trio) before the fee, so the prepared snapshot must
+-- carry the mon icon atlas pages the composition reads.
+for pageId = 0, 33 do
+  T.metadata.derivedAssets[#T.metadata.derivedAssets + 1] = "mon-icon-page:" .. pageId
 end
 
 return T

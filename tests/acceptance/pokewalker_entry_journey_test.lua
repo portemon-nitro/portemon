@@ -18,6 +18,7 @@ local T = {
       "map:7",
       "audio-bank:730",
       "pokewalker:global",
+      "mon-catalog:global",
     },
     tags = { "pokewalker", "entry", "acceptance" },
   },
@@ -33,7 +34,7 @@ local function templateRecord(versionId)
   return Journey.copy(template)
 end
 
-local function withMainMenu(versionId, saveCount, pokewalkerAvailable, width, height, fn)
+local function withMainMenu(versionId, saveCount, width, height, fn)
   local store = Journey.isolatedStore()
   local saveIds = {}
   for index = 1, saveCount do
@@ -57,7 +58,6 @@ local function withMainMenu(versionId, saveCount, pokewalkerAvailable, width, he
       end,
       width = width or 640,
       height = height or 480,
-      pokewalkerAvailable = pokewalkerAvailable,
     })
   end, debug.traceback)
   SaveFs.global = originalGlobal
@@ -90,9 +90,9 @@ local function globalAction(view, id)
   return nil
 end
 
-function T.tests.title_entry_sits_beside_new_game_only_when_a_companion_is_reachable()
+function T.tests.title_entry_sits_beside_new_game_whenever_a_save_exists()
   local versionId = AcceptanceHarness.defaultVersion()
-  withMainMenu(versionId, 1, true, 640, 480, function(menu, _, results)
+  withMainMenu(versionId, 1, 640, 480, function(menu, _, results)
     local view = assert(menu:view(), "the menu publishes its view")
     local walker = globalAction(view, "pokewalker")
     Assert.notNil(walker, "an eligible save puts the companion entry beside New Game")
@@ -115,12 +115,7 @@ function T.tests.title_entry_sits_beside_new_game_only_when_a_companion_is_reach
     Assert.deepEqual(results, { { kind = "quit" } }, "escape at the root keeps the established quit route")
   end)
 
-  withMainMenu(versionId, 1, false, 640, 480, function(menu)
-    local view = assert(menu:view())
-    Assert.isNil(globalAction(view, "pokewalker"), "no reachable companion means no title entry")
-  end)
-
-  withMainMenu(versionId, 0, true, 320, 240, function(menu)
+  withMainMenu(versionId, 0, 320, 240, function(menu)
     local view = assert(menu:view())
     Assert.isNil(globalAction(view, "pokewalker"), "an empty catalog offers no entry to nowhere")
     local layout = assert(view.layout.global.actions)

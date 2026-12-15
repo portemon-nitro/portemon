@@ -14,7 +14,8 @@ local StepSource = require("app.src.pokewalker.StepSource")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map:7", "audio-bank:730", "pokewalker:global" },
+    derivedAssets = { "field-runtime", "map-data:7", "map:7", "audio-bank:730", "mon-catalog:global",
+      "pokewalker:global" },
     tags = { "pokewalker", "dev", "acceptance" },
   },
   tests = {},

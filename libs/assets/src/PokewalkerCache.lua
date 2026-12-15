@@ -213,8 +213,9 @@ local function assertLcd(lcd)
 end
 
 -- Validates the sixteen normalized note scores keyed 0..15: dense
--- ordered events with positive rational durations, nonnegative
--- frequencies, explicit legato flags, and a well-formed repeat mark.
+-- ordered events with positive rational durations, positive Timer W
+-- compare-A periods, nonnegative frequencies, explicit legato flags,
+-- and a well-formed repeat mark.
 ---@param scores unknown
 local function assertScores(scores)
   assert(type(scores) == "table", "walker manifest carries its note scores")
@@ -244,6 +245,7 @@ local function assertScores(scores)
         isInteger(event.durationDenominator) and event.durationDenominator >= 1,
         "note duration base is positive: " .. scoreId
       )
+      assert(isInteger(event.periodTicks) and event.periodTicks >= 1, "note period is present: " .. scoreId)
       assert(
         type(event.frequency) == "number" and event.frequency >= 0 and event.frequency == event.frequency,
         "note frequency is exact: " .. scoreId
@@ -319,7 +321,11 @@ function PokewalkerCache.assertManifest(manifest)
     end
     assertNoSourceKeys(course, "course " .. courseId)
   end
-  assert(courses[20] == nil, "event rows never join the ordinary catalog")
+  local courseCount = 0
+  for _ in pairs(courses) do
+    courseCount = courseCount + 1
+  end
+  assert(courseCount == 20, "the ordinary catalog carries exactly twenty courses")
   assert(courses[0].requiredWatts == 0, "the first ordinary course is available initially")
   -- Retail walker icons key by the canonical icon selector a mon
   -- resolves to (species key plus form, or the egg selector), never by a

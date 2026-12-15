@@ -213,6 +213,7 @@ function T.select_render_places_patches_cursor_and_hides_the_bubble_during_delay
   for _ = 1, 5 do
     driver:step({})
   end
+  driver:refresh()
   frame = driver.act:frame()
   Assert.equal(pixel(frame, ax + 15, ay + 15), 2, "the round-zero bubble draws once the delay expires")
   driver.act:close()
@@ -231,6 +232,7 @@ function T.confirmation_is_accepted_during_the_hidden_delay()
   local status = driver:status()
   Assert.equal(status.phase, "radar_reveal", "a correct confirmation inside the delay still reveals")
   Assert.isTrue(driver.score:position().scoreId == 3, "the radar response score marks the correct patch")
+  driver:refresh()
   Assert.equal(messageIdAt(driver.act:frame(), 49), 29, "the response message fills the bottom strip")
   local ax = PATCH_X[driver.activePatch + 1] + 16
   local ay = 24 * (driver.activePatch % 2)
@@ -264,6 +266,7 @@ function T.first_round_wrong_spends_no_counter_and_later_timeout_is_exact()
   status = driver:status()
   Assert.equal(status.phase, "radar_failure", "the response counter reaching zero escapes the search")
   Assert.isTrue(driver.score:position().scoreId == 14, "the escape score marks the failed search")
+  driver:refresh()
   Assert.equal(messageIdAt(driver.act:frame(), 49), 30, "the radar escape message fills the bottom strip")
   Assert.equal(pixel(driver.act:frame(), 0, 8), 0, "the failure frame draws no selection cursor")
   driver:step({ center = true })

@@ -114,6 +114,77 @@ function T.touch_and_gamepad_edges_reach_the_open_screen()
   mode:dispose()
 end
 
+-- Held-key autorepeat is not a semantic edge: retail acts on the
+-- new-press bitmask only, so a repeat arriving after a transition
+-- must never confirm the next prompt.
+function T.keyboard_autorepeat_never_reaches_the_screen_or_picker()
+  local mode = newMode()
+  local screen = recordingScreen()
+  mode._screen = screen
+
+  mode:keypressed("return", "return", true)
+  mode:keypressed("escape", "escape", true)
+  mode:keypressed("down", "down", true)
+  Assert.equal(#screen.events, 0, "held-key repeats produce no semantic events")
+
+  mode:keypressed("return", "return", false)
+  Assert.equal(#screen.events, 1, "a genuine press still confirms")
+  Assert.equal(screen.events[1].type, "confirm", "the genuine press maps to confirm")
+  mode:dispose()
+end
+
+-- A screen-composition failure after the session opened must return
+-- to the picker with the half-open session closed, not crash the
+-- route or leak an invisible live session.
+function T.composition_failure_closes_the_session_and_stays_in_the_picker()
+  local MonCache = require("libs.assets.src.MonCache")
+  local ItemCache = require("libs.assets.src.ItemCache")
+  local PokewalkerSession = require("game.hgss.src.pokewalker.PokewalkerSession")
+  local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
+  local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
+  local originalFontLoad = FieldFontLoader.load
+  local originalMonLoad = MonCache.loadCatalog
+  local originalItemLoad = ItemCache.loadCatalog
+  local originalOpenOffline = PokewalkerSession.openOffline
+  local originalCompose = PokewalkerComposition.open
+  local fakeSession = { closed = false }
+  function fakeSession:close()
+    self.closed = true
+  end
+  MonCache.loadCatalog = function()
+    return { species = {}, moves = {}, abilities = {}, growthCurves = {}, version = { language = "en" } }
+  end
+  ItemCache.loadCatalog = function()
+    return { items = {}, pockets = {}, pocketNames = {} }
+  end
+  FieldFontLoader.load = function()
+    return { charmap = {} }
+  end
+  PokewalkerSession.openOffline = function()
+    return fakeSession
+  end
+  PokewalkerComposition.open = function()
+    error("walker art pool exploded", 0)
+  end
+  local mode = newMode()
+  local opened = mode:_openEntry({ saveId = "save-1", versionId = "heartgold", active = true })
+  FieldFontLoader.load = originalFontLoad
+  MonCache.loadCatalog = originalMonLoad
+  ItemCache.loadCatalog = originalItemLoad
+  PokewalkerSession.openOffline = originalOpenOffline
+  PokewalkerComposition.open = originalCompose
+
+  Assert.isFalse(opened, "the failed composition does not open the screen")
+  Assert.isTrue(fakeSession.closed, "the just-opened session is closed on composition failure")
+  Assert.isNil(mode:selectedSaveId(), "no save stays selected after the failed open")
+  Assert.isNil(mode._session, "no half-open session leaks into the picker")
+  Assert.isTrue(
+    tostring(mode._error):find("walker art pool exploded", 1, true) ~= nil,
+    "the picker explains the composition failure"
+  )
+  mode:dispose()
+end
+
 function T.picker_touch_selects_rows_and_explains_disabled_saves()
   local mode = newMode()
   mode._entries = {
@@ -260,8 +331,10 @@ function T.recovery_only_source_offers_only_the_away_save()
   -- record body, exactly as a saved stroll would persist.
   local awayId = store:reserve()
   local awayRecord = Fixture.copy(world.record)
+  local trioEncounter = Fixture.courses()[0].encounters[1]
   local bucket = {
-    version = 1,
+    version = 3,
+    eventLog = {},
     unlockedCourses = { 0, 1 },
     lifetimeSteps = 5,
     lifetimeWatts = 0,
@@ -272,6 +345,14 @@ function T.recovery_only_source_offers_only_the_away_save()
       steps = 5,
       checkpoint = { streamId = "stream-mode-test", total = 0 },
       historyGap = false,
+      watts = 0,
+      dayStart = false,
+      dailySteps = 0,
+      encounters = { trioEncounter, trioEncounter, trioEncounter },
+      encounterSeed = 424242,
+      nextActivityId = 1,
+      items = {},
+      catches = {},
     },
   }
   awayRecord.pokewalker = Fixture.stateModule().validateBucket(bucket)

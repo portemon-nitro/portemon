@@ -57,6 +57,7 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field cacheFs table<string, unknown>? selected generated view for CPU raster decoding
 ---@field names { monCatalog: table<string, unknown>?, itemCatalog: table<string, unknown>? }? localized name catalogs
 ---@field audioHost { audio: table<string, unknown>, sound: table<string, unknown> }? host audio namespaces for score output
+---@field audioMuted boolean? explicit no-score setting for activity scores
 
 ---@class PokewalkerScreen
 ---@field private _session PokewalkerSession
@@ -79,6 +80,8 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _selectedSlot integer
 ---@field private _selectedCourseId integer?
 ---@field private _courseCursor integer index into the unlocked course list
+---@field private _recordsTop integer first visible records line
+---@field private _eventTop integer first visible event-log line
 ---@field private _focusIndex integer index into the current action list
 ---@field private _grid PcStorageGrid
 ---@field private _message string?
@@ -129,9 +132,17 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _activityItemStrips table<string, unknown>[]? per-row offered item strips for the open attempt
 ---@field private _activityCatchStrips table<string, unknown>[]? per-encounter offered catch strips for the open attempt
 ---@field private _lcdImage love.Image? reusable presented logical-frame image
+---@field private _lcdImageData love.ImageData? reusable backing pixels for the presented image
 ---@field private _lcdImageFrame string? logical frame the presented image carries
----@field private _pollAcc integer watch ticks accumulated toward the next input poll
----@field private _refreshAcc integer watch ticks accumulated toward the next LCD refresh
+---@field private _displaySuspended boolean true while a post-admission display upload failure holds the attempt
+---@field private _holdApplied boolean the effective activity hold currently applied to score and edges
+---@field private _suspendRetryTick integer next tick a suspended display upload may retry
+---@field private _homePage integer zero-based page of the small-host home action groups
+---@field private _audioMuted boolean explicit no-score setting applied to activity scores
+---@field private _pollAcc integer watch ticks since the last Timer B1 boundary (free-running phase)
+---@field private _refreshAcc integer watch ticks since the last RTC quarter boundary (free-running phase)
+---@field private _refreshPending boolean one coalesced RTC refresh bit awaiting the next foreground wake
+---@field private _activityRetryTick integer next host tick a frozen durable operation may retry
 ---@field private _watchNum integer rational watch-tick remainder numerator (per 60 fixed ticks)
 ---@field private _edgeQueue { left: boolean?, center: boolean?, right: boolean? }[] queued poll edge sets
 ---@field private _edgeBatch table<string, boolean>? edges latched by the current event batch
@@ -145,11 +156,34 @@ local COMMIT_TIMEOUT_TICKS = 600
 -- unavailable fallback, so later-arriving art is adopted without
 -- polling failed paths every frame.
 local FALLBACK_RETRY_TICKS = 120
+-- Accessory task cadences in watch ticks (32768 Hz), traced from the
+-- firmware: Timer B1 is started once and auto-reloads (2048 ticks);
+-- tasks gate its interrupt, never its counter, so its phase runs
+-- free across score playback and is never restarted at a score
+-- boundary. The RTC quarter-second interrupt independently sets one
+-- coalesced refresh pending bit every 8192 ticks, consumed at the
+-- next foreground wake. Timer W compare A wakes the score-active
+-- task only while GRA is non-zero (BeepTick sleeps conditionally);
+-- a zero-compare rest spins the firmware foreground without sleep,
+-- a cadence no fixed-tick host can reproduce poll-for-poll, so the
+-- host polls rests on the free-running Timer B1 cadence instead and
+-- never at the 1-tick compare rate. A suspended display upload and
+-- a frozen durable operation retry on bounded host-tick cadences,
+-- independent of every accessory cadence, and the accessory edge
+-- queue holds only the newest few poll payloads.
+local MAIN_POLL_TICKS = 2048
+local REFRESH_TICKS = 8192
+local SUSPEND_RETRY_TICKS = 12
+local ACTIVITY_RETRY_TICKS = 30
+local MAX_EDGE_QUEUE = 4
 
 local BUTTON_HEIGHT = 36
 local BUTTON_MARGIN = 8
 local BUTTON_GAP = 4
 local SLOT_COUNT = PcStorageGeometry.BOX_COLUMNS * PcStorageGeometry.BOX_ROWS
+-- The retail box selector's party page (BOX_MON_SELECTOR_PARTY_PAGE):
+-- one past the 18 PC boxes, addressed by the same 30-slot grid.
+local PARTY_PAGE = 18
 -- Withdraw-layout plate node ids, derived from the grid layout itself.
 local PLATE_NODES = {}
 for nodeIndex, node in ipairs(PcStorageGrid.layout("withdraw")) do
@@ -167,16 +201,23 @@ local ACTION_LABELS = {
   confirm_depart = "DEPART",
   recall = "RETURN",
   confirm_recall = "RECALL",
-  recall_last_good = "RECALL (LAST KNOWN)",
+  recall_last_good = "LAST KNOWN",
   dowsing = "DOWSING",
   confirm_dowsing = "START",
   radar = "POKE RADAR",
   confirm_radar = "START",
   receive_gifts = "RECEIVE GIFTS",
   confirm_receive_gifts = "RECEIVE",
+  send_mon_back = "SEND BACK",
+  confirm_send_back = "SEND BACK",
+  erase_records = "ERASE RECORDS",
+  confirm_erase = "ERASE",
+  event_log = "EVENT LOG",
   resume_reward = "RESUME REWARD",
   decline_reward = "DECLINE",
   confirm_abandon = "ABANDON",
+  more = "MORE",
+  carry = "CARRY",
   records = "RECORDS",
   permission = "PERMISSION",
   pin_shortcut = "ADD SHORTCUT",
@@ -198,9 +239,16 @@ local ACTION_KINDS = {
   "confirm_radar",
   "receive_gifts",
   "confirm_receive_gifts",
+  "send_mon_back",
+  "confirm_send_back",
+  "erase_records",
+  "confirm_erase",
+  "event_log",
   "resume_reward",
   "decline_reward",
   "confirm_abandon",
+  "more",
+  "carry",
   "records",
   "permission",
   "pin_shortcut",
@@ -284,6 +332,8 @@ function PokewalkerScreen.new(opts)
     _selectedSlot = 0,
     _selectedCourseId = nil,
     _courseCursor = 1,
+    _recordsTop = 1,
+    _eventTop = 1,
     _focusIndex = 1,
     _grid = PcStorageGrid.new("withdraw", 0),
     _message = nil,
@@ -332,10 +382,18 @@ function PokewalkerScreen.new(opts)
     _activityId = nil,
     _activityItemStrips = nil,
     _activityCatchStrips = nil,
+    _audioMuted = opts.audioMuted == true,
     _lcdImage = nil,
+    _lcdImageData = nil,
     _lcdImageFrame = nil,
+    _displaySuspended = false,
+    _holdApplied = false,
+    _suspendRetryTick = 0,
+    _homePage = 0,
     _pollAcc = 0,
     _refreshAcc = 0,
+    _refreshPending = false,
+    _activityRetryTick = 0,
     _watchNum = 0,
     _edgeQueue = {},
     _edgeBatch = nil,
@@ -404,8 +462,8 @@ function PokewalkerScreen:_activityReady()
 end
 
 ---@param view PokewalkerView
----@return string[] the semantic actions the current phase offers
-function PokewalkerScreen:_actions(view)
+---@return string[] every semantic action the current phase offers, before home paging
+function PokewalkerScreen:_allActions(view)
   local phase = self._phase
   if phase == "box" then
     return { "select_mon", "back" }
@@ -431,7 +489,7 @@ function PokewalkerScreen:_actions(view)
       return { "recall_last_good", "back" }
     end
     return { "confirm_recall", "back" }
-  elseif phase == "records" or phase == "result" then
+  elseif phase == "records" or phase == "result" or phase == "carry" or phase == "event_log" then
     return { "back" }
   elseif phase == "confirm_dowsing" then
     return { "confirm_dowsing", "back" }
@@ -441,6 +499,10 @@ function PokewalkerScreen:_actions(view)
     return { "back" }
   elseif phase == "confirm_receive_gifts" then
     return { "confirm_receive_gifts", "back" }
+  elseif phase == "confirm_send_back" then
+    return { "confirm_send_back", "back" }
+  elseif phase == "confirm_erase" then
+    return { "confirm_erase", "back" }
   elseif phase == "confirm_abandon" then
     return { "confirm_abandon", "back" }
   end
@@ -462,11 +524,33 @@ function PokewalkerScreen:_actions(view)
         actions[#actions + 1] = "receive_gifts"
       end
       actions[#actions + 1] = "recall"
+      if view.active.activity == nil then
+        actions[#actions + 1] = "send_mon_back"
+      end
     end
   else
     actions[#actions + 1] = "depart"
+    if view.retained ~= nil then
+      actions[#actions + 1] = "receive_gifts"
+    end
+  end
+  if
+    type(view.active) == "table"
+    and (
+      (type(view.active.items) == "table" and #view.active.items > 0)
+      or (type(view.active.catches) == "table" and #view.active.catches > 0)
+    )
+  then
+    actions[#actions + 1] = "carry"
   end
   actions[#actions + 1] = "records"
+  actions[#actions + 1] = "event_log"
+  -- Erase records (retail: top-menu item, or Down+X+L while a stroll
+  -- is away) is offered whenever no paid attempt or pending reward
+  -- owns the stroll; the session refuses busy states regardless.
+  if view.active == nil or (view.active.pendingReward == nil and view.active.activity == nil) then
+    actions[#actions + 1] = "erase_records"
+  end
   if view.mode ~= "live" then
     actions[#actions + 1] = "change_save"
   end
@@ -490,6 +574,62 @@ function PokewalkerScreen:_actions(view)
   return actions
 end
 
+-- How many small-host home pages the full action list needs when
+-- only three non-back actions ride each page beside MORE and BACK.
+---@param actions string[] the full home action list (back last)
+---@return integer pages
+local function homePageCount(actions)
+  return math.max(1, math.ceil(math.max(0, #actions - 1) / 3))
+end
+
+-- The semantic actions the current phase offers. On a small host the
+-- home grid would otherwise take most of the screen and squeeze the
+-- stroll facts and diagnostics off it, so the full list (back last)
+-- pages into stable groups of three activities plus MORE and BACK;
+-- every action keeps its identity and appears on exactly one page.
+-- Larger hosts show the full list unchanged.
+---@param view PokewalkerView
+---@return string[] the semantic actions the current phase offers
+function PokewalkerScreen:_actions(view)
+  local actions = self:_allActions(view)
+  if self._phase ~= "home" or #actions <= 5 then
+    return actions
+  end
+  if self._width >= 384 and self._height >= 320 then
+    return actions
+  end
+  local pages = homePageCount(actions)
+  local page = pages > 0 and (self._homePage % pages) or 0
+  local paged = {}
+  for index = page * 3 + 1, math.min(#actions - 1, page * 3 + 3) do
+    paged[#paged + 1] = actions[index]
+  end
+  paged[#paged + 1] = "more"
+  paged[#paged + 1] = "back"
+  return paged
+end
+
+-- Action-row grid geometry: up to three actions keep the single
+-- full-height row; more actions lay out in a bounded grid (two
+-- columns at narrow widths so full labels fit their hit rectangles,
+-- three at wide widths) with shorter rows, anchored to the bottom
+-- margin. The recall confirmation keeps its reserved single row.
+---@param width number
+---@param count integer
+---@return integer cols
+---@return integer rows
+---@return integer rowHeight
+local function actionGridLayout(width, count)
+  if count <= 1 then
+    return 1, 1, BUTTON_HEIGHT
+  end
+  if count <= 3 then
+    return count, 1, BUTTON_HEIGHT
+  end
+  local cols = width >= 384 and 3 or 2
+  return cols, math.ceil(count / cols), 28
+end
+
 ---@param actions string[]
 ---@return table<string, { x: number, y: number, width: number, height: number }> targets keyed by action id
 function PokewalkerScreen:_targets(actions)
@@ -505,10 +645,9 @@ function PokewalkerScreen:_targets(actions)
   -- that withdraws it, never moves the drawn targets under an
   -- incoming press. The reserved slot publishes no target while the
   -- choice is not offered.
-  local slots = count
-  local slotOf = {}
   if self._phase == "confirm_recall" then
-    slots = 3
+    local slots = 3
+    local slotOf = {}
     local offersFresh = false
     for _, id in ipairs(actions) do
       if id == "confirm_recall" then
@@ -524,19 +663,38 @@ function PokewalkerScreen:_targets(actions)
         slotOf[id] = 1
       end
     end
+    local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (slots - 1)
+    local each = math.max(1, math.floor(totalWidth / slots))
+    local y = self._height - BUTTON_MARGIN - BUTTON_HEIGHT
+    for _, id in ipairs(actions) do
+      local slot = slotOf[id]
+      local width = slot == slots and (self._width - BUTTON_MARGIN - (BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP)))
+        or each
+      targets[id] = {
+        x = BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP),
+        y = y,
+        width = math.max(1, width),
+        height = BUTTON_HEIGHT,
+      }
+    end
+    return targets
   end
-  local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (slots - 1)
-  local each = math.max(1, math.floor(totalWidth / slots))
-  local y = self._height - BUTTON_MARGIN - BUTTON_HEIGHT
+  local cols, rows, rowHeight = actionGridLayout(self._width, count)
+  local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (cols - 1)
+  local each = math.max(1, math.floor(totalWidth / cols))
+  local topY = self._height - BUTTON_MARGIN - (rows * rowHeight + (rows - 1) * BUTTON_GAP)
   for index, id in ipairs(actions) do
-    local slot = slotOf[id] or index
-    local width = slot == slots and (self._width - BUTTON_MARGIN - (BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP)))
-      or each
+    local col = (index - 1) % cols
+    local row = math.floor((index - 1) / cols)
+    local width = each
+    if rows == 1 and col == cols - 1 then
+      width = self._width - BUTTON_MARGIN - (BUTTON_MARGIN + col * (each + BUTTON_GAP))
+    end
     targets[id] = {
-      x = BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP),
-      y = y,
+      x = BUTTON_MARGIN + col * (each + BUTTON_GAP),
+      y = topY + row * (rowHeight + BUTTON_GAP),
       width = math.max(1, width),
-      height = BUTTON_HEIGHT,
+      height = rowHeight,
     }
   end
   return targets
@@ -609,6 +767,13 @@ end
 ---@param slot integer
 ---@return table<string, unknown>? the occupant summary at a box slot
 function PokewalkerScreen:_occupant(view, box, slot)
+  if box == PARTY_PAGE and type(view.party) == "table" then
+    local partyOccupant = view.party[slot + 1]
+    if type(partyOccupant) == "table" then
+      return partyOccupant
+    end
+    return nil
+  end
   local boxes = view.boxes
   if type(boxes) ~= "table" then
     return nil
@@ -627,10 +792,14 @@ end
 ---@param view PokewalkerView
 ---@return integer the session box count (18 in every supported save)
 function PokewalkerScreen:_boxCount(view)
+  local count = 18
   if type(view.boxes) == "table" and #view.boxes > 0 then
-    return #view.boxes
+    count = #view.boxes
   end
-  return 18
+  if type(view.party) == "table" then
+    count = count + 1
+  end
+  return count
 end
 
 ---@param view PokewalkerView
@@ -956,6 +1125,25 @@ function PokewalkerScreen:setLcdCatalog(lcd, scores, catalog)
   self._catalog = catalog
   self._lcdCompositor = nil
   self._lcdCatalogRevision = self._lcdCatalogRevision + 1
+  -- Catalog arrival is its own invalidation dimension: pending
+  -- catalog-dependent session work (a deferred unlock) must not
+  -- wait for the next step observation, so the acknowledged source
+  -- key no longer suppresses reconciliation.
+  self._acknowledgedSourceKey = nil
+  self._attemptedSourceKey = nil
+  self._refreshRetryTick = 0
+end
+
+-- Applies the explicit no-score setting to the open attempt (and to
+-- attempts opened later): while set, no score loads and the
+-- activity runs the main-task cadence, exactly as the device's
+-- sound-off mode behaves.
+---@param muted boolean
+function PokewalkerScreen:setAudioMuted(muted)
+  self._audioMuted = muted == true
+  if self._activity ~= nil then
+    self._activity:setMuted(self._audioMuted)
+  end
 end
 
 ---@return PokewalkerLcd?
@@ -1011,57 +1199,75 @@ function PokewalkerScreen:_speciesName(record)
   return record.species
 end
 
+-- The held companion's display name: its nickname when it has one
+-- (the stroll name strip prints the nickname), else its species name.
+---@param record { species: string?, form: integer?, nickname: string? }?
+---@return string localized display name (the semantic key when unresolvable)
+function PokewalkerScreen:_companionName(record)
+  if type(record) == "table" and type(record.nickname) == "string" and record.nickname ~= "" then
+    return record.nickname
+  end
+  return self:_speciesName(record)
+end
+
 -- Detached native rasters for one activity, prepared once before any
--- fee: the course motif, the offered item/catch name strips (every
--- course row and encounter, selected by the offer outcome), and the
--- three carried-slot strips of each kind. A resumed pending result
--- prepares its strips from the saved record, never a reroll.
+-- fee. Only the finite resources the selected attempt can actually
+-- draw are prepared: Dowsing gets the motif, every course row's
+-- offered item strip, and the item slot strips; Radar gets the
+-- companion/encounter frames and name strips plus the catch slot
+-- strips; a resumed result gets the strips its saved kind draws.
+-- A resumed pending result prepares from the saved record, never a
+-- reroll.
 ---@param view PokewalkerView
 ---@param pending table<string, unknown>?
+---@param need string? "dowsing"|"radar"|"item"|"catch" (defaults from pending, else dowsing)
 ---@return table<string, unknown>? visuals
 ---@return string? failure
-function PokewalkerScreen:_prepareActivityVisuals(view, pending)
+function PokewalkerScreen:_prepareActivityVisuals(view, pending, need)
   local compositor = self:_lcdCompositorInstance()
   if compositor == nil or view.active == nil then
     return nil, "walker LCD art is unavailable"
   end
-  local motif = nil
-  if self._visuals ~= nil and type(self._visuals.lcdMotif) == "function" then
-    local ok, prepared = pcall(function()
-      return self._visuals:lcdMotif(view.active.courseId)
-    end)
-    if ok then
-      motif = prepared
-    end
+  if need == nil then
+    need = pending ~= nil and tostring(pending.kind) or "dowsing"
   end
-  if motif == nil then
-    motif = PokewalkerVisuals.lcdMotifFrom(self._cacheFs, view.courses, view.active.courseId)
-  end
-  if motif == nil then
-    return nil, "the course motif is unavailable"
-  end
+  local active = view.active
+  assert(active ~= nil, "activity visuals prepare over an active stroll")
   local allBorders = PokewalkerLcd.BORDER_TOP
     + PokewalkerLcd.BORDER_BOTTOM
     + PokewalkerLcd.BORDER_LEFT
     + PokewalkerLcd.BORDER_RIGHT
   local foundBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT
   local catchBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT
-  local active = view.active
-  assert(active ~= nil, "activity visuals prepare over an active stroll")
   local function blankStrip(width, borders)
     return compositor:strip("", width, borders)
+  end
+  local motif = nil
+  if need == "dowsing" or need == "item" then
+    if self._visuals ~= nil and type(self._visuals.lcdMotif) == "function" then
+      local ok, prepared = pcall(function()
+        return self._visuals:lcdMotif(active.courseId)
+      end)
+      if ok then
+        motif = prepared
+      end
+    end
+    if motif == nil then
+      motif = PokewalkerVisuals.lcdMotifFrom(self._cacheFs, view.courses, active.courseId)
+    end
+    if motif == nil then
+      return nil, "the course motif is unavailable"
+    end
   end
   local itemStrip, catchStrip
   local itemStrips, catchStrips = {}, {}
   if pending ~= nil then
     if pending.kind == "catch" then
       catchStrip = compositor:strip(self:_speciesName(pending.catchDescriptor), 80, foundBorders)
-      itemStrip = blankStrip(96, foundBorders)
     else
       itemStrip = compositor:strip(self:_itemName(pending.itemKey), 96, foundBorders)
-      catchStrip = blankStrip(80, foundBorders)
     end
-  else
+  elseif need == "dowsing" then
     local course = view.courses[active.courseId]
     if type(course) == "table" and type(course.items) == "table" then
       for index = 1, 10 do
@@ -1069,36 +1275,47 @@ function PokewalkerScreen:_prepareActivityVisuals(view, pending)
         itemStrips[index] = compositor:strip(self:_itemName(type(row) == "table" and row.item or nil), 96, foundBorders)
       end
     end
+    itemStrip = itemStrips[1] or blankStrip(96, foundBorders)
+  elseif need == "radar" then
     local encounters = type(active.encounters) == "table" and active.encounters or nil
     for index = 1, 3 do
       catchStrips[index] =
         compositor:strip(self:_speciesName(encounters ~= nil and encounters[index] or nil), 80, foundBorders)
     end
-    itemStrip = itemStrips[1] or blankStrip(96, foundBorders)
     catchStrip = catchStrips[1] or blankStrip(80, foundBorders)
   end
-  local slotStrips, catchSlotStrips = {}, {}
-  for index = 1, 3 do
-    slotStrips[index] = compositor:strip(self:_itemName(active.items[index]), 96, allBorders)
-    catchSlotStrips[index] = compositor:strip(self:_speciesName(active.catches[index]), 80, catchBorders)
+  local slotStrips, catchSlotStrips = nil, nil
+  if need == "dowsing" or need == "item" then
+    slotStrips = {}
+    for index = 1, 3 do
+      slotStrips[index] = compositor:strip(self:_itemName(active.items[index]), 96, allBorders)
+    end
+  end
+  if need == "radar" or need == "catch" then
+    catchSlotStrips = {}
+    for index = 1, 3 do
+      catchSlotStrips[index] = compositor:strip(self:_speciesName(active.catches[index]), 80, catchBorders)
+    end
   end
   self._activityItemStrips = itemStrips
   self._activityCatchStrips = catchStrips
-  -- Radar/battle sprite and name preparation rides the same pass
-  -- (before any fee): the companion frames and held-name strip plus
-  -- every fixed encounter's frames and name strip, each borders
-  -- TOP|LEFT at 80x16. Fields stay absent when no effective frame
-  -- resolves; Radar entry gates on their completeness, Dowsing
-  -- never does.
-  local nameBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT
-  local companionStrip = compositor:strip(self:_speciesName(active.mon), 80, nameBorders)
-  local encounterStrips = {}
-  local encounterRows = type(active.encounters) == "table" and active.encounters or nil
-  for index = 1, 3 do
-    encounterStrips[index] =
-      compositor:strip(self:_speciesName(encounterRows ~= nil and encounterRows[index] or nil), 80, nameBorders)
+  local companionStrip, encounterStrips, sprites = nil, nil, nil
+  if need == "radar" then
+    -- Radar/battle sprite and name preparation rides the same pass
+    -- (before any fee): the companion frames and held-name strip plus
+    -- every fixed encounter's frames and name strip, each borders
+    -- TOP|LEFT at 80x16. Fields stay absent when no effective frame
+    -- resolves; Radar entry gates on their completeness.
+    local nameBorders = PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT
+    companionStrip = compositor:strip(self:_companionName(active.mon), 80, nameBorders)
+    encounterStrips = {}
+    local encounterRows = type(active.encounters) == "table" and active.encounters or nil
+    for index = 1, 3 do
+      encounterStrips[index] =
+        compositor:strip(self:_speciesName(encounterRows ~= nil and encounterRows[index] or nil), 80, nameBorders)
+    end
+    sprites = self:_prepareActivitySprites(view)
   end
-  local sprites = self:_prepareActivitySprites(view)
   return {
     motif = motif,
     itemStrip = itemStrip,
@@ -1122,81 +1339,129 @@ function PokewalkerScreen:_newActivityScore()
   if host ~= nil then
     output = PokewalkerScore.synthesizeOutput(host)
   end
-  local score = PokewalkerScore.new({ scores = self._scores, output = output })
+  local score = PokewalkerScore.new({ scores = self._scores, output = output, muted = self._audioMuted })
   return score, output
 end
 
--- Presentation rectangle of the logical LCD: uniformly scaled with
--- an exact width/height ratio, letterboxed in the content area
--- above the host edge buttons and the semantic action row.
+-- The one bounded activity layout, derived from the same region
+-- map the menu plan publishes: the host action grid owns the bottom
+-- rows, message/error diagnostics own the lines directly above it,
+-- and everything the activity paints (the LCD, the three accessory
+-- buttons, the abandon question or the save-error line) shares the
+-- content region above those, stacked bottom-up so no region can
+-- overlap at any host size. Paint, the published targets, and
+-- pointer routing all read this one calculation.
+---@return { rect: { x: number, y: number, width: number, height: number }, buttons: { x: number, y: number, width: number, height: number }[], modalTop: number, lineH: number, contentBottom: number, actionsTop: number }
+function PokewalkerScreen:_activityLayout()
+  local width, height = self._width, self._height
+  local sy = height / 192
+  local actionCount = self._phase == "confirm_abandon" and 2 or 1
+  local _, rows, rowHeight = actionGridLayout(width, actionCount)
+  local actionsTop = height - BUTTON_MARGIN - (rows * rowHeight + (rows - 1) * BUTTON_GAP)
+  local diagLineH = 18 * sy
+  local diagLines = (type(self._message) == "string" and 1 or 0) + (type(self._error) == "string" and 1 or 0)
+  local diagTop = actionsTop - 6 - diagLines * diagLineH
+  local contentBottom = diagLines > 0 and (diagTop - 6) or (actionsTop - 6)
+  local extraLines = 0
+  if self._phase == "confirm_abandon" then
+    extraLines = 2
+  elseif self._activity ~= nil and self._activity:status().error ~= nil then
+    extraLines = 1
+  end
+  local lineH = 18 * sy
+  local buttonH = 26
+  local modalTop = contentBottom - extraLines * lineH
+  local buttonsY = modalTop - (extraLines > 0 and 4 or 0) - buttonH
+  local lcdBottom = buttonsY - 6
+  local margin = 8
+  local availW = math.max(96, width - margin * 2)
+  local availH = math.max(16, lcdBottom - margin)
+  local scale = math.floor(math.min(availW / 96, availH / 64))
+  local lcdW, lcdH
+  if scale >= 1 then
+    lcdW, lcdH = 96 * scale, 64 * scale
+  else
+    lcdW, lcdH = availW, math.floor(availW * 2 / 3)
+    if lcdH > availH then
+      lcdH = availH
+      lcdW = math.floor(lcdH * 3 / 2)
+    end
+  end
+  local rect = {
+    x = math.floor((width - lcdW) / 2),
+    y = margin,
+    width = lcdW,
+    height = lcdH,
+  }
+  local gap = 4
+  local each = math.floor((rect.width - gap * 2) / 3)
+  local buttons = {}
+  for index = 1, 3 do
+    buttons[index] = {
+      x = rect.x + (index - 1) * (each + gap),
+      y = buttonsY,
+      width = each,
+      height = buttonH,
+    }
+  end
+  buttons[3].width = rect.width - (buttons[3].x - rect.x)
+  return {
+    rect = rect,
+    buttons = buttons,
+    modalTop = modalTop,
+    lineH = lineH,
+    contentBottom = contentBottom,
+    actionsTop = actionsTop,
+  }
+end
+
 ---@return { x: number, y: number, width: number, height: number }
 function PokewalkerScreen:_activityRect()
-  local margin = 8
-  local availW = math.max(96, self._width - margin * 2)
-  local availH = math.max(64, self._height - 44 - margin - 32)
-  local scale = math.floor(math.min(availW / 96, availH / 64))
-  local width, height
-  if scale >= 1 then
-    width, height = 96 * scale, 64 * scale
-  else
-    width, height = availW, math.floor(availW * 2 / 3)
-  end
-  return {
-    x = math.floor((self._width - width) / 2),
-    y = margin,
-    width = width,
-    height = height,
-  }
+  return self:_activityLayout().rect
 end
 
 ---@return { x: number, y: number, width: number, height: number }[]
 function PokewalkerScreen:_activityButtonRects()
-  local rect = self:_activityRect()
-  local y = rect.y + rect.height + 6
-  local gap = 4
-  local each = math.floor((rect.width - gap * 2) / 3)
-  local rects = {}
-  for index = 1, 3 do
-    rects[index] = { x = rect.x + (index - 1) * (each + gap), y = y, width = each, height = 26 }
-  end
-  rects[3].width = rect.width - (rects[3].x - rect.x)
-  return rects
+  return self:_activityLayout().buttons
 end
 
--- Uploads the logical frame to the one reusable presentation image
--- when (and only when) the committed frame changed. Runs in update,
--- never in paint; absent a graphics backend the CPU frame stands.
----@param frame string
-function PokewalkerScreen:_uploadLcdFrame(frame)
-  if frame == self._lcdImageFrame and self._lcdImage ~= nil then
-    return
-  end
-  -- GPU realization rides adopted presentation resources, exactly
-  -- like the companion visuals: with no pool adopted (a headless
-  -- child, or preparation that has not presented yet) the logical
-  -- frame still publishes and paint falls back to its plate.
-  if self._imagePool == nil then
-    return
-  end
+-- The host graphics namespace for the presented LCD, borrowed at
+-- composition or adopted with presentation resources.
+---@return table<string, unknown>?
+function PokewalkerScreen:_lcdGraphics()
   local graphics = self._graphics
   if graphics == nil and type(_G.love) == "table" and type(_G.love.graphics) == "table" then
     graphics = _G.love.graphics
   end
-  if graphics == nil or type(graphics.newImage) ~= "function" then
-    return
+  return graphics
+end
+
+-- Stages the one bounded reusable presentation image and its
+-- backing pixel buffer. Admission calls this before any fee on a
+-- graphics-capable host (a pool adopted): allocation failure there
+-- refuses the attempt with the balance untouched. With no pool
+-- adopted the host is the explicit headless capability (semantic
+-- tests, no GPU) and staging is a no-op success; a production
+-- graphics failure is never reclassified as headless.
+---@return boolean staged
+---@return string? failure
+function PokewalkerScreen:_stageLcdImage()
+  if self._lcdImage ~= nil and self._lcdImageData ~= nil then
+    return true
   end
-  local shades = { 255, 190, 118, 36 }
-  local rgba = {}
-  for index = 1, #frame do
-    local shade = shades[string.byte(frame, index) + 1]
-    rgba[#rgba + 1] = string.char(shade, shade, shade, 255)
+  if self._imagePool == nil then
+    return true
+  end
+  local graphics = self:_lcdGraphics()
+  if graphics == nil or type(graphics.newImage) ~= "function" then
+    return false, "the walker display is unavailable"
   end
   -- Realize through the same backend chain as the companion visuals:
   -- not every host graphics namespace carries newImageData, but the
   -- image namespace always can build the CPU frame.
   local data = nil
   if type(graphics.newImageData) == "function" then
-    local okData, created = pcall(graphics.newImageData, 96, 64, "rgba8", table.concat(rgba))
+    local okData, created = pcall(graphics.newImageData, 96, 64, "rgba8")
     if okData then
       data = created
     end
@@ -1207,30 +1472,140 @@ function PokewalkerScreen:_uploadLcdFrame(frame)
     and type(_G.love.image) == "table"
     and type(_G.love.image.newImageData) == "function"
   then
-    local okData, created = pcall(_G.love.image.newImageData, 96, 64, "rgba8", table.concat(rgba))
+    local okData, created = pcall(_G.love.image.newImageData, 96, 64, "rgba8")
     if okData then
       data = created
     end
   end
-  if data == nil then
-    return
+  if data == nil or type(data.setPixel) ~= "function" then
+    return false, "the walker display is unavailable"
   end
   local okImage, image = pcall(graphics.newImage, data)
   if not okImage or (type(image) ~= "table" and type(image) ~= "userdata") then
-    return
+    if type(data.release) == "function" then
+      pcall(function()
+        data:release()
+      end)
+    end
+    return false, "the walker display is unavailable"
   end
+  -- The presented image must also accept later uploads and the
+  -- nearest filter the exact-grayscale LCD relies on: an image that
+  -- cannot be updated is not staged at all, so the fee never commits
+  -- against an admission that only fails at the first frame.
+  local function releaseStaged()
+    if type(image.release) == "function" then
+      pcall(function()
+        image:release()
+      end)
+    end
+    if type(data.release) == "function" then
+      pcall(function()
+        data:release()
+      end)
+    end
+  end
+  if type(image.replacePixels) ~= "function" then
+    releaseStaged()
+    return false, "the walker display is unavailable"
+  end
+  if type(image.setFilter) == "function" then
+    local okFilter = pcall(function()
+      image:setFilter("nearest", "nearest")
+    end)
+    if not okFilter then
+      releaseStaged()
+      return false, "the walker display is unavailable"
+    end
+  end
+  self._lcdImage = image
+  self._lcdImageData = data
+  self._lcdImageFrame = nil
+  return true
+end
+
+-- Releases the staged presentation image and buffer exactly once.
+function PokewalkerScreen:_releaseLcdImage()
   if self._lcdImage ~= nil and type(self._lcdImage.release) == "function" then
     pcall(function()
       self._lcdImage:release()
     end)
   end
-  self._lcdImage = image
-  self._lcdImageFrame = frame
-  if type(image.setFilter) == "function" then
+  if self._lcdImageData ~= nil and type(self._lcdImageData.release) == "function" then
     pcall(function()
-      image:setFilter("nearest", "nearest")
+      self._lcdImageData:release()
     end)
   end
+  self._lcdImage = nil
+  self._lcdImageData = nil
+  self._lcdImageFrame = nil
+  self._displaySuspended = false
+end
+
+-- The one effective activity hold, owned here instead of by several
+-- independently toggled flags: a display-upload suspension or the
+-- host abandon modal freezes logical time, rejects accessory edges,
+-- and holds score output as a single boundary. Entering the hold
+-- discards every pending edge (nothing typed blind against a held
+-- display may replay on release); leaving it resumes the score from
+-- the held timeline position. Host cancel/recovery controls stay
+-- live in both states.
+---@return boolean
+function PokewalkerScreen:_activityHeld()
+  return self._activity ~= nil and (self._displaySuspended or self._phase == "confirm_abandon")
+end
+
+function PokewalkerScreen:_applyActivityHold()
+  local held = self:_activityHeld()
+  if held == self._holdApplied then
+    return
+  end
+  self._holdApplied = held
+  if held then
+    self._edgeQueue = {}
+    self._edgeBatch = nil
+  end
+  if self._activity ~= nil then
+    self._activity:setOutputHeld(held)
+  end
+end
+
+-- Uploads the logical frame into the staged reusable image when
+-- (and only when) the published frame changed. Runs in update,
+-- never in paint. Returns false when a graphics-capable host cannot
+-- realize the frame (the caller then suspends the attempt instead
+-- of publishing a stale or invisible game); the explicit headless
+-- capability (no pool adopted) always succeeds on the CPU frame.
+---@param frame string
+---@return boolean uploaded
+function PokewalkerScreen:_uploadLcdFrame(frame)
+  if frame == self._lcdImageFrame and self._lcdImage ~= nil then
+    return true
+  end
+  if self._imagePool == nil and self._lcdImage == nil then
+    self._lcdImageFrame = frame
+    return true
+  end
+  local image, data = self._lcdImage, self._lcdImageData
+  if image == nil or data == nil or type(data.setPixel) ~= "function" or type(image.replacePixels) ~= "function" then
+    return false
+  end
+  local shades = { 255, 190, 118, 36 }
+  local ok = pcall(function()
+    for y = 0, 63 do
+      local rowBase = y * 96
+      for x = 0, 95 do
+        local shade = shades[string.byte(frame, rowBase + x + 1) + 1] / 255
+        data:setPixel(x, y, shade, shade, shade, 1)
+      end
+    end
+    image:replacePixels(data)
+  end)
+  if not ok then
+    return false
+  end
+  self._lcdImageFrame = frame
+  return true
 end
 
 ---@param visuals table<string, unknown>
@@ -1277,19 +1652,13 @@ function PokewalkerScreen:_prepareActivitySprites(view)
     end
     return PokewalkerVisuals.lcdFramesFrom(self._cacheFs, appearance)
   end
-  -- With no icon provider at all there is no effective icon to
-  -- contradict the retail walker art (and no conversion source),
-  -- so the retail candidate stands; presented compositions with a
-  -- provider keep the fingerprint gate above.
-  local function retailFallback(appearance)
-    if self._iconProvider == nil and appearance.icon == nil and appearance.override == nil then
-      appearance.originalAppearance = appearance.retail ~= nil
-    end
-    return appearance
-  end
+  -- The one effective-appearance chain governs admission: a pending
+  -- or missing effective page is pending readiness, never proof the
+  -- retail fingerprint matches, so no retail fallback may stand in
+  -- for an icon that has not landed yet.
   local demand = self:_demand(view)
   local okCompanion, companion = pcall(function()
-    return framesFor(retailFallback(demand.appearance))
+    return framesFor(demand.appearance)
   end)
   if okCompanion and type(companion) == "table" then
     sprites.companionFrames = companion
@@ -1303,7 +1672,7 @@ function PokewalkerScreen:_prepareActivitySprites(view)
         local selector = MonCache.iconSelector(record.species, nonnegativeInteger(record.form) or 0, false)
         local appearance = self:_appearanceFor(selector, selector)
         local okFrames, frames = pcall(function()
-          return framesFor(retailFallback(appearance))
+          return framesFor(appearance)
         end)
         if okFrames and type(frames) == "table" then
           encounterFrames[index] = frames
@@ -1350,14 +1719,29 @@ function PokewalkerScreen:_openActivity(view, visuals, descriptor, pending, acti
   self._activityScore = score
   self._activityOutput = output
   self._activityId = activityId or (descriptor ~= nil and descriptor.id or nil) --[[@as integer?]]
+  -- Admission is the host's Timer B1 / RTC epoch for this attempt;
+  -- both phases then run free for the attempt's whole lifetime.
   self._pollAcc = 0
   self._refreshAcc = 0
+  self._refreshPending = false
+  self._activityRetryTick = 0
   self._watchNum = 0
   self._edgeQueue = {}
   self._edgeBatch = nil
   self._phase = "dowsing"
   self._error = nil
-  self:_uploadLcdFrame(controller:frame())
+  self._displaySuspended = false
+  self._holdApplied = false
+  if not self:_uploadLcdFrame(controller:frame()) then
+    -- Admission staged the image successfully, so this is a
+    -- post-admission device failure: the unified hold freezes
+    -- input, timing, and score output together until the upload
+    -- lands; nothing stale is presented as live.
+    self._displaySuspended = true
+    self._suspendRetryTick = self._tick + SUSPEND_RETRY_TICKS
+    self._error = "The walker display is unavailable"
+  end
+  self:_applyActivityHold()
   self:_publish()
 end
 
@@ -1395,59 +1779,186 @@ function PokewalkerScreen:_discardActivity(abandon)
     end)
   end
   self._activityOutput = nil
-  if self._lcdImage ~= nil and type(self._lcdImage.release) == "function" then
-    pcall(function()
-      self._lcdImage:release()
-    end)
-  end
-  self._lcdImage = nil
-  self._lcdImageFrame = nil
+  self:_releaseLcdImage()
+  self._holdApplied = false
   self._activityItemStrips = nil
   self._activityCatchStrips = nil
   self._edgeQueue = {}
   self._edgeBatch = nil
   self._pollAcc = 0
   self._refreshAcc = 0
+  self._refreshPending = false
+  self._activityRetryTick = 0
   self._watchNum = 0
 end
 
--- One fixed tick of logical accessory time: advance the score
--- timeline by this tick's watch ticks, run due input polls, then due
--- LCD refreshes (a poll transition renders in the same tick when a
--- refresh is due). Polls drain one queued edge set per poll; a poll
--- with no queued edges still consumes its pre-dispatch draw.
+-- One fixed tick of logical accessory time, processed in
+-- chronological watch-tick order under the firmware's two tasks.
+-- Timer B1 and the RTC quarter run free for the whole attempt:
+-- their phases are never restarted by a score starting or ending.
+-- With no score selected the main task polls on Timer B1
+-- boundaries (every 2048 ticks). While a score is active the beep
+-- task polls on each Timer W compare-A boundary whose GRA is
+-- non-zero; a zero-compare rest never sleeps the firmware
+-- foreground, so the host polls it on the Timer B1 cadence instead
+-- (a bounded approximation of the spin, never the 1-tick compare
+-- rate). The score's own first wake (the retained GRA counting out
+-- after a load) is a compare boundary like any other. Explicit
+-- mute selects no score, so it always runs the main task. At every
+-- wake the poll runs first (one accessory PRNG draw in the source,
+-- except a frozen refusal boundary, which draws nothing), then a
+-- pending quarter-second refresh is consumed once, however many
+-- quarters coalesced while waiting. The published LCD frame changes
+-- only at a refresh, and the host uploads only that published
+-- frame, so intervening polls are never visible early.
+--
+-- A refused durable operation freezes the attempt's game state and
+-- PRNG, but its retry cadence is the host's, never the accessory's:
+-- frozen polls perform no I/O and dispatch no step until the host
+-- retry tick arrives, so a sounding cue cannot amplify whole-record
+-- saves at the buzzer interrupt rate. The sounding cue itself is
+-- not held: it may finish while the error stands, consuming no new
+-- reward RNG and no blind edges. A completed attempt keeps
+-- advancing its score until the final cue finishes, then discards.
 function PokewalkerScreen:_advanceActivity()
   if self._activity == nil or self._phase ~= "dowsing" then
     return
   end
   local controller = self._activity
   assert(controller ~= nil, "advancing an open activity names its controller")
+  if self._displaySuspended then
+    if self._tick < self._suspendRetryTick then
+      return
+    end
+    self._suspendRetryTick = self._tick + SUSPEND_RETRY_TICKS
+    if not self:_uploadLcdFrame(controller:frame()) then
+      return
+    end
+    self._displaySuspended = false
+    self._error = nil
+    self:_applyActivityHold()
+  end
   self._watchNum = self._watchNum + 32768
   local ticks = math.floor(self._watchNum / 60)
   self._watchNum = self._watchNum % 60
-  if ticks > 0 then
-    controller:advance(ticks)
+  local function scoreActive()
+    local score = self._activityScore
+    return score ~= nil and type(score.active) == "function" and score:active() == true
   end
-  self._pollAcc = self._pollAcc + ticks
-  self._refreshAcc = self._refreshAcc + ticks
-  while self._pollAcc >= 2048 and self._activity ~= nil do
-    self._pollAcc = self._pollAcc - 2048
-    local payload = table.remove(self._edgeQueue, 1) or {}
-    local status = controller:step(payload)
-    if status.completed == true then
+  if controller:status().completed == true then
+    -- The reward transaction is already committed; only the final
+    -- acknowledgement cue may still be sounding. Let it finish
+    -- before the controller (and its output) is discarded.
+    if ticks > 0 then
+      controller:advance(ticks)
+    end
+    if not scoreActive() then
       self:_discardActivity(false)
       self._phase = "home"
-      return
+    end
+    return
+  end
+  local remaining = ticks
+  local guard = 0
+  while remaining > 0 and self._activity ~= nil do
+    guard = guard + 1
+    assert(guard <= 4096, "activity time advances in bounded event steps")
+    local score = self._activityScore
+    local position = nil
+    if score ~= nil and type(score.active) == "function" and score:active() == true then
+      if type(score.position) == "function" then
+        position = score:position()
+      end
+    end
+    -- Wake sources from here: the ever-running Timer B1 boundary
+    -- (a poll only when no waking compare is sounding; during a
+    -- zero-compare rest it is the host's bounded poll cadence) and
+    -- the sounding event's non-zero Timer W compare boundary.
+    local b1InTicks = MAIN_POLL_TICKS - self._pollAcc
+    local pollInTicks = b1InTicks
+    if
+      position ~= nil
+      and position.foregroundWakes == true
+      and type(position.pollInTicks) == "number"
+      and position.pollInTicks >= 1
+    then
+      -- While a non-zero compare sounds, Timer B1's interrupt is
+      -- gated off in the beep task: its phase keeps running (so the
+      -- main task resumes on it when the score ends) but its
+      -- boundary is not a wake.
+      pollInTicks = position.pollInTicks
+    end
+    local refreshInTicks = REFRESH_TICKS - self._refreshAcc
+    local stepTicks = math.min(remaining, pollInTicks, refreshInTicks)
+    local scoreEndInTicks = nil
+    if position ~= nil and type(position.remainingTicks) == "number" and position.remainingTicks >= 1 then
+      scoreEndInTicks = position.remainingTicks
+      stepTicks = math.min(stepTicks, scoreEndInTicks)
+    end
+    if stepTicks <= 0 then
+      stepTicks = remaining
+    end
+    local hitPoll = stepTicks == pollInTicks
+    controller:advance(stepTicks)
+    -- Both hardware phases advance with elapsed time, wrap at their
+    -- own boundaries, and survive every score transition. A
+    -- quarter boundary posts the one coalesced refresh pending bit
+    -- whether or not a wake is due at the same instant.
+    self._pollAcc = self._pollAcc + stepTicks
+    if self._pollAcc >= MAIN_POLL_TICKS then
+      self._pollAcc = self._pollAcc % MAIN_POLL_TICKS
+    end
+    self._refreshAcc = self._refreshAcc + stepTicks
+    if self._refreshAcc >= REFRESH_TICKS then
+      self._refreshAcc = self._refreshAcc % REFRESH_TICKS
+      self._refreshPending = true
+    end
+    remaining = remaining - stepTicks
+    if hitPoll then
+      local payload = table.remove(self._edgeQueue, 1) or {}
+      local status
+      if controller:status().error ~= nil and self._tick < self._activityRetryTick then
+        -- Frozen refusal boundary inside its host retry interval:
+        -- no step dispatch, no durable I/O, edges dropped. The
+        -- score timeline already advanced above; the cue may
+        -- finish while the error stands.
+        status = controller:status()
+      else
+        status = controller:step(payload)
+        if self._activity ~= nil and controller:status().error ~= nil then
+          self._activityRetryTick = self._tick + ACTIVITY_RETRY_TICKS
+        end
+      end
+      if self._activity == nil then
+        return
+      end
+      if self._refreshPending then
+        -- One pending refresh bit: quarters that coalesced during
+        -- the wait collapse into this single render.
+        self._refreshPending = false
+        controller:refresh()
+      end
+      if status.completed == true then
+        if scoreActive() then
+          -- Final cue still sounding: the grace branch above owns
+          -- the discard on a later tick.
+          return
+        end
+        self:_discardActivity(false)
+        self._phase = "home"
+        return
+      end
     end
   end
   if self._activity == nil then
     return
   end
-  while self._refreshAcc >= 8192 do
-    self._refreshAcc = self._refreshAcc - 8192
-    controller:refresh()
+  if not self:_uploadLcdFrame(controller:frame()) then
+    self._displaySuspended = true
+    self._suspendRetryTick = self._tick + SUSPEND_RETRY_TICKS
+    self._error = "The walker display is unavailable"
+    self:_applyActivityHold()
   end
-  self:_uploadLcdFrame(controller:frame())
 end
 
 function PokewalkerScreen:_beginDowsing()
@@ -1457,14 +1968,25 @@ function PokewalkerScreen:_beginDowsing()
     return
   end
   self:_prepareVisuals(nil)
-  local visuals, failure = self:_prepareActivityVisuals(view, nil)
+  local visuals, failure = self:_prepareActivityVisuals(view, nil, "dowsing")
   if visuals == nil then
     self._error = "Dowsing art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
     self._phase = "home"
     return
   end
+  -- The reusable presentation image stages before the fee commits:
+  -- on a graphics-capable host an unrealizable display refuses the
+  -- attempt with the balance untouched (headless hosts stage as a
+  -- no-op success on the CPU frame).
+  local staged, stageFailure = self:_stageLcdImage()
+  if not staged then
+    self._error = stageFailure or "The walker display is unavailable"
+    self._phase = "home"
+    return
+  end
   local outcome = self._session:beginActivity("dowsing", view.revision)
   if outcome.ok ~= true then
+    self:_releaseLcdImage()
     self._error = outcome.reason or "Dowsing refused"
     self._phase = "home"
     return
@@ -1485,7 +2007,7 @@ function PokewalkerScreen:_beginRadar()
     return
   end
   self:_prepareVisuals(nil)
-  local visuals, failure = self:_prepareActivityVisuals(view, nil)
+  local visuals, failure = self:_prepareActivityVisuals(view, nil, "radar")
   local function framePair(frames)
     return type(frames) == "table" and type(frames[1]) == "table" and type(frames[2]) == "table"
   end
@@ -1506,8 +2028,15 @@ function PokewalkerScreen:_beginRadar()
     self._phase = "home"
     return
   end
+  local staged, stageFailure = self:_stageLcdImage()
+  if not staged then
+    self._error = stageFailure or "The walker display is unavailable"
+    self._phase = "home"
+    return
+  end
   local outcome = self._session:beginActivity("radar", view.revision)
   if outcome.ok ~= true then
+    self:_releaseLcdImage()
     self._error = outcome.reason or "Radar refused"
     self._phase = "home"
     return
@@ -1533,10 +2062,16 @@ function PokewalkerScreen:_resumePendingReward()
     self._error = "Reward art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
     return
   end
+  local staged, stageFailure = self:_stageLcdImage()
+  if not staged then
+    self._error = stageFailure or "The walker display is unavailable"
+    return
+  end
   local attempt = type(activeRec.activity) == "table" and activeRec.activity or nil
   local activityId = pending.activityId or (attempt ~= nil and attempt.id or nil)
   local seed = attempt ~= nil and attempt.seed or nil
   if activityId == nil or seed == nil then
+    self:_releaseLcdImage()
     self._error = "The pending reward is unavailable"
     return
   end
@@ -1576,6 +2111,14 @@ end
 function PokewalkerScreen:_confirmAbandonActivity()
   if self._activity == nil then
     self._phase = "home"
+    return
+  end
+  if self._activity:status().completed == true then
+    -- Already settled: leaving discards the finished controller
+    -- without an abandon transaction against the cleared attempt.
+    self:_discardActivity(false)
+    self._phase = "home"
+    self._error = nil
     return
   end
   local view = self:_view()
@@ -1731,12 +2274,29 @@ function PokewalkerScreen:_back()
   -- live attempt untouched.
   if self._phase == "confirm_abandon" then
     self._phase = "dowsing"
-    self._error = nil
+    -- A display suspension outlives the modal detour: its diagnosis
+    -- returns with the still-held attempt instead of being cleared
+    -- by the modal's own error reset.
+    self._error = self._displaySuspended and "The walker display is unavailable" or nil
+    self:_applyActivityHold()
     return
   end
   if self._phase == "dowsing" then
+    if self._activity ~= nil and self._activity:status().completed == true then
+      -- The completed-cue grace period is a settled attempt, not an
+      -- unfinished one: leaving it never opens the abandon question
+      -- or replays an abandon transaction against a cleared attempt.
+      self:_discardActivity(false)
+      self._phase = "home"
+      self._error = nil
+      return
+    end
     self._phase = "confirm_abandon"
     self._error = nil
+    -- Logical time freezes while the modal is open under the same
+    -- unified hold as a display suspension (edges discarded, the
+    -- looping output note frozen with the timeline).
+    self:_applyActivityHold()
     return
   end
   self:_cancelSourceCommit()
@@ -1898,13 +2458,23 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
       self._error = "No companion can depart from that slot"
       return
     end
-    local outcome = self._session:depart(
-      self._selectedBox,
-      self._selectedSlot,
-      courseId,
-      view.revision,
-      observation ~= nil and { observation = observation } or nil
-    )
+    local outcome
+    if self._selectedBox == PARTY_PAGE then
+      outcome = self._session:departParty(
+        self._selectedSlot,
+        courseId,
+        view.revision,
+        observation ~= nil and { observation = observation } or nil
+      )
+    else
+      outcome = self._session:depart(
+        self._selectedBox,
+        self._selectedSlot,
+        courseId,
+        view.revision,
+        observation ~= nil and { observation = observation } or nil
+      )
+    end
     if outcome.ok then
       self._phase = "home"
       self._error = nil
@@ -1912,6 +2482,26 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
       self:_startFeedback("departed")
     else
       self._error = outcome.reason or "Departure failed"
+    end
+    return
+  end
+  if kind == "send_mon_back" then
+    local outcome = self._session:sendMonBack(view.revision, {
+      allowLastGood = allowLastGood == true,
+      observation = observation,
+    })
+    if outcome.ok then
+      self._phase = "home"
+      self._error = nil
+      local result = outcome.result
+      self._message = "Sent back. Items and catches stay in the walker."
+      if type(result) == "table" and type(result.destination) == "table" then
+        self._message = "Returned to Box "
+          .. tostring((result.destination.box or 0) + 1)
+          .. ". Gifts stay in the walker."
+      end
+    else
+      self._error = outcome.reason or "Sending the companion back failed"
     end
     return
   end
@@ -2122,9 +2712,51 @@ function PokewalkerScreen:_dispatch(actionId, action)
       self._grid:setNode(first)
     end
     return
+  elseif actionId == "carry" then
+    self._phase = "carry"
+    self._error = nil
+    return
   elseif actionId == "records" then
     self._phase = "records"
     self._error = nil
+    return
+  elseif actionId == "event_log" then
+    self._phase = "event_log"
+    self._error = nil
+    return
+  elseif actionId == "send_mon_back" then
+    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+      self._error = "Sending the companion back is unavailable right now"
+      return
+    end
+    self._phase = "confirm_send_back"
+    self._error = nil
+    return
+  elseif actionId == "confirm_send_back" then
+    self:_commitNow("send_mon_back", true, self:_screenSourceSnapshot())
+    return
+  elseif actionId == "erase_records" then
+    if view.active ~= nil and (view.active.pendingReward ~= nil or view.active.activity ~= nil) then
+      self._error = "Erasing records is unavailable right now"
+      return
+    end
+    self._phase = "confirm_erase"
+    self._error = nil
+    return
+  elseif actionId == "confirm_erase" then
+    local outcome = self._session:eraseRecords(view.revision)
+    if outcome.ok then
+      self._phase = "home"
+      self._error = nil
+      local result = outcome.result
+      if type(result) == "table" and type(result.destination) == "table" then
+        self._message = "Records erased. Returned to Box " .. tostring((result.destination.box or 0) + 1) .. "."
+      else
+        self._message = "Records erased."
+      end
+    else
+      self._error = outcome.reason or "Erasing records failed"
+    end
     return
   elseif actionId == "recall" then
     if view.active == nil then
@@ -2216,7 +2848,10 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self:_beginRadar()
     return
   elseif actionId == "receive_gifts" then
-    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
+    if
+      (view.active == nil and view.retained == nil)
+      or (view.active ~= nil and (view.active.pendingReward ~= nil or view.active.activity ~= nil))
+    then
       self._error = "Receiving gifts is unavailable right now"
       return
     end
@@ -2231,6 +2866,16 @@ function PokewalkerScreen:_dispatch(actionId, action)
     return
   elseif actionId == "decline_reward" then
     self:_declinePendingReward()
+    return
+  elseif actionId == "more" then
+    if self._phase ~= "home" then
+      self._error = "More actions are not on offer here"
+      return
+    end
+    local pages = homePageCount(self:_allActions(view))
+    self._homePage = (self._homePage + 1) % pages
+    self._focusIndex = 1
+    self._error = nil
     return
   elseif actionId == "confirm_abandon" then
     self:_confirmAbandonActivity()
@@ -2319,6 +2964,12 @@ function PokewalkerScreen:_navigate(direction)
   if self._phase == "box" then
     local view = self:_view()
     self:_syncGrid(view)
+    -- Retail box selector: Left/Right on the title (page panel)
+    -- switch boxes; the grid's own title links are self-loops.
+    if self._grid:kind() == "title" and (direction == "left" or direction == "right") then
+      self:_switchToBox(view, self._selectedBox + (direction == "right" and 1 or -1))
+      return
+    end
     local moved = self._grid:move(direction)
     if moved ~= nil and self._grid:kind() == "box" then
       self._selectedSlot = self._grid:index()
@@ -2335,6 +2986,18 @@ function PokewalkerScreen:_navigate(direction)
       self._courseCursor = self._courseCursor >= #unlocked and 1 or self._courseCursor + 1
     elseif direction == "up" or direction == "left" then
       self._courseCursor = self._courseCursor <= 1 and #unlocked or self._courseCursor - 1
+    end
+    return
+  end
+  if self._phase == "records" or self._phase == "event_log" then
+    -- The records and event-log lists scroll one line per
+    -- navigation edge; the draw clamps the window so every line
+    -- stays reachable.
+    local topField = self._phase == "records" and "_recordsTop" or "_eventTop"
+    if direction == "down" or direction == "right" then
+      self[topField] = self[topField] + 1
+    elseif direction == "up" or direction == "left" then
+      self[topField] = math.max(1, self[topField] - 1)
     end
     return
   end
@@ -2364,7 +3027,7 @@ function PokewalkerScreen:_confirmFocused()
         box = self._selectedBox,
         slot = self._grid:index(),
       }, "keyboard")
-    elseif kind == "next_box" or kind == "title" then
+    elseif kind == "next_box" then
       self:_switchToBox(view, self._selectedBox + 1)
     elseif kind == "prev_box" then
       self:_switchToBox(view, self._selectedBox - 1)
@@ -2405,6 +3068,27 @@ function PokewalkerScreen:_applyEvent(event)
   -- host abandon question. One batch never replays one edge across
   -- polls: each batch queues exactly one payload.
   if self._phase == "dowsing" and self._activity ~= nil then
+    if self:_activityHeld() then
+      -- A held attempt (display suspension) rejects every accessory
+      -- edge: nothing pressed blind against a held display may
+      -- replay when it recovers. Host controls outside the
+      -- activity affordances (cancel/back) fall through below.
+      if kind == "navigate" or kind == "confirm" then
+        return
+      end
+      if kind == "pointer_down" and type(event.x) == "number" and type(event.y) == "number" then
+        for _, rect in ipairs(self:_activityButtonRects()) do
+          if
+            event.x >= rect.x
+            and event.x < rect.x + rect.width
+            and event.y >= rect.y
+            and event.y < rect.y + rect.height
+          then
+            return
+          end
+        end
+      end
+    end
     if kind == "navigate" and type(event.direction) == "string" then
       if event.direction == "left" or event.direction == "right" then
         if self._edgeBatch == nil then
@@ -2507,7 +3191,12 @@ function PokewalkerScreen:applyEvents(events)
     end
   end
   if self._phase == "dowsing" and self._activity ~= nil and self._edgeBatch ~= nil then
-    self._edgeQueue[#self._edgeQueue + 1] = self._edgeBatch
+    if not self:_activityHeld() then
+      self._edgeQueue[#self._edgeQueue + 1] = self._edgeBatch
+      while #self._edgeQueue > MAX_EDGE_QUEUE do
+        table.remove(self._edgeQueue, 1)
+      end
+    end
     self._edgeBatch = nil
   end
   self:_publish()
@@ -2698,7 +3387,22 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     children[#children + 1] = node
   end
   add(fillNode("scene", { x = 0, y = 0, width = width, height = height }, color(0.85, 0.88, 0.82, 1)))
-  local contentBottom = height - BUTTON_MARGIN - BUTTON_HEIGHT - 6
+  local planActions = type(status.actions) == "table" and status.actions or {}
+  local gridCols, gridRows, gridRowHeight = actionGridLayout(width, #planActions)
+  if self._phase == "confirm_recall" then
+    gridRows, gridRowHeight = 1, BUTTON_HEIGHT
+  end
+  -- One bounded layout region map, derived once per plan: the action
+  -- grid owns the bottom rows, the message/error diagnostics own
+  -- the lines directly above it, and phase content owns everything
+  -- above those. Content lines are admitted only when their whole
+  -- box fits inside contentBottom, so facts, diagnostics, and
+  -- controls can never overlap at any host size.
+  local actionsTop = height - BUTTON_MARGIN - (gridRows * gridRowHeight + (gridRows - 1) * BUTTON_GAP)
+  local diagLineH = 18 * sy
+  local diagLines = (type(status.message) == "string" and 1 or 0) + (type(status.error) == "string" and 1 or 0)
+  local diagTop = actionsTop - 6 - diagLines * diagLineH
+  local contentBottom = diagLines > 0 and (diagTop - 6) or (actionsTop - 6)
 
   local function sceneAndSprite(rectX, rectY, rectW, rectH)
     if scenePath ~= nil then
@@ -2743,7 +3447,8 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     add(
       textNode(
         "scene",
-        "BOX " .. (self._selectedBox + 1) .. " / " .. self:_boxCount(view),
+        self._selectedBox == PARTY_PAGE and "PARTY"
+          or ("BOX " .. (self._selectedBox + 1) .. " / " .. self:_boxCount(view)),
         12,
         24 * sy,
         120 * sx,
@@ -2841,7 +3546,10 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     elseif occupant ~= nil then
       detail = "Eggs cannot depart yet"
     end
-    add(textNode("scene", detail, 12, contentBottom - 18 * sy, width - 24, 16 * sy))
+    -- The detail rides the right info panel (past the five-column
+    -- grid) so opaque slot fills can never paint over it.
+    local detailX = math.floor(168 * sx)
+    add(textNode("scene", detail, detailX, contentBottom - 18 * sy, width - detailX - 12, 16 * sy))
   elseif phase == "course" then
     add(textNode("scene", "CHOOSE A COURSE", 12, 8, width - 24, 18))
     sceneAndSprite(math.floor(width * 0.62), 30, math.floor(width * 0.34), math.floor(contentBottom * 0.4))
@@ -2879,7 +3587,13 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       }))
     end
     local selectedCourse = view.courses[unlocked[self._courseCursor] or 0]
-    if type(selectedCourse) == "table" and type(selectedCourse.description) == "string" then
+    local visibleRows = math.min(#unlocked, maxRows)
+    local lastRowBottom = visibleRows > 0 and (32 + (visibleRows - 1) * rowH + (rowH - 3)) or 32
+    if
+      type(selectedCourse) == "table"
+      and type(selectedCourse.description) == "string"
+      and lastRowBottom + 4 <= contentBottom - 18
+    then
       add(textNode("scene", selectedCourse.description, 12, contentBottom - 18, width - 24, 16))
     end
   elseif phase == "confirm_depart" then
@@ -2894,9 +3608,16 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       "Source: " .. tostring(view.sourceStatus),
     }
     for index, line in ipairs(lines) do
-      add(textNode("scene", line, math.floor(width * 0.46) + 8, 16 + (index - 1) * 20, width * 0.5, 18))
+      local lineY = 16 + (index - 1) * 20
+      if lineY + 18 <= contentBottom then
+        add(textNode("scene", line, math.floor(width * 0.46) + 8, lineY, width * 0.5, 18))
+      end
     end
-    if type(course) == "table" and type(course.description) == "string" then
+    if
+      type(course) == "table"
+      and type(course.description) == "string"
+      and 16 + 4 * 20 + 18 + 4 <= contentBottom - 18
+    then
       add(textNode("scene", course.description, 12, contentBottom - 18, width - 24, 16))
     end
   elseif phase == "confirm_recall" then
@@ -2930,7 +3651,42 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       end
     end
     for index, line in ipairs(lines) do
-      add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
+      local lineY = 16 + (index - 1) * 20
+      if lineY + 18 <= contentBottom then
+        add(textNode("scene", line, 12, lineY, width - 24, 18))
+      end
+    end
+  elseif phase == "carry" then
+    -- Carried-reward inspection: the three item and catch slots by
+    -- name, available at every host size (the home column only
+    -- carries the counts when they fit).
+    add(textNode("scene", "CARRIED GIFTS", 12, 8, width - 24, 18))
+    local carryActive = type(view.active) == "table" and view.active or nil
+    local carryItems = carryActive ~= nil and type(carryActive.items) == "table" and carryActive.items or {}
+    local carryCatches = carryActive ~= nil and type(carryActive.catches) == "table" and carryActive.catches or {}
+    -- Every carried slot fits inside the content region: lines step
+    -- at the text line height and are admitted only whole-box-first,
+    -- so the sixth slot never slides under the Back row.
+    local carryY = 30
+    local carryStep = 16 * sy
+    for index = 1, 3 do
+      local key = carryItems[index]
+      local label = type(key) == "string" and self:_itemName(key) or "-"
+      if carryY + carryStep <= contentBottom then
+        add(textNode("scene", "ITEM " .. index .. ": " .. label, 12, carryY, width - 24, carryStep))
+      end
+      carryY = carryY + carryStep
+    end
+    for index = 1, 3 do
+      local record = carryCatches[index]
+      local label = type(record) == "table" and self:_speciesName(record) or "-"
+      if label == "" then
+        label = "-"
+      end
+      if carryY + carryStep <= contentBottom then
+        add(textNode("scene", "CATCH " .. index .. ": " .. label, 12, carryY, width - 24, carryStep))
+      end
+      carryY = carryY + carryStep
     end
   elseif phase == "records" then
     add(textNode("scene", "RECORDS & COURSES", 12, 8, width - 24, 18))
@@ -2983,8 +3739,11 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     end
     local rowH = 16
     local maxRows = math.max(1, math.floor((contentBottom - 30) / rowH))
-    for index = 1, math.min(#lines, maxRows) do
-      add(textNode("scene", lines[index], 12, 30 + (index - 1) * rowH, width - 24, rowH - 2))
+    local firstVisible = math.min(math.max(1, self._recordsTop), math.max(1, #lines - maxRows + 1))
+    self._recordsTop = firstVisible
+    for visibleIndex = 1, math.min(#lines, maxRows) do
+      local index = firstVisible + visibleIndex - 1
+      add(textNode("scene", lines[index], 12, 30 + (visibleIndex - 1) * rowH, width - 24, rowH - 2))
     end
   elseif phase == "result" then
     local result = self._recallResult
@@ -3007,8 +3766,14 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
         lines[#lines + 1] = "New course: " .. tostring(type(course) == "table" and course.name or "unlocked")
       end
     end
+    -- Compact the step so every result line fits the content
+    -- region at small hosts instead of silently dropping the tail.
+    local step = math.max(12 * sy, math.min(20 * sy, math.floor((contentBottom - 16) / math.max(1, #lines))))
     for index, line in ipairs(lines) do
-      add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
+      local lineY = 16 + (index - 1) * step
+      if lineY + step - 2 <= contentBottom then
+        add(textNode("scene", line, 12, lineY, width - 24, step - 2))
+      end
     end
   elseif phase == "confirm_dowsing" then
     sceneAndSprite(12, 12, math.floor(width * 0.42), math.floor(contentBottom * 0.5))
@@ -3030,6 +3795,64 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     for index, line in ipairs(lines) do
       add(textNode("scene", line, math.floor(width * 0.48) + 8, 16 + (index - 1) * 20, width * 0.48, 18))
     end
+  elseif phase == "confirm_send_back" then
+    local lines = {
+      "SEND YOUR COMPANION BACK?",
+      "Your companion returns to a PC box.",
+      "Items, catches and Watts stay in the walker.",
+    }
+    for index, line in ipairs(lines) do
+      add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
+    end
+  elseif phase == "confirm_erase" then
+    local lines = {
+      "ERASE THE WALKER RECORDS?",
+      "Caution: step counts, Watts and the event log are erased.",
+      "Your companion returns home unchanged.",
+    }
+    for index, line in ipairs(lines) do
+      add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
+    end
+  elseif phase == "event_log" then
+    add(textNode("scene", "EVENT LOG", 12, 8, width - 24, 18))
+    local lines = {}
+    local log = type(view.eventLog) == "table" and view.eventLog or {}
+    for _, entry in ipairs(log) do
+      local course = type(entry.courseId) == "number" and view.courses[entry.courseId] or nil
+      local courseName = type(course) == "table" and course.name or nil
+      local label = nil
+      if entry.kind == "stroll_start" then
+        label = "Stroll started" .. (courseName ~= nil and (" - " .. courseName) or "")
+      elseif entry.kind == "stroll_end" then
+        label = "Stroll ended: "
+          .. tostring(entry.species or "COMPANION")
+          .. " "
+          .. tostring(entry.steps or 0)
+          .. " steps"
+      elseif entry.kind == "dowsing_item" then
+        label = "Dowsing found: " .. tostring(entry.itemKey or "ITEM")
+      elseif entry.kind == "radar_caught" then
+        label = "Radar caught: " .. tostring(entry.species or "POKEMON")
+      elseif entry.kind == "radar_fled" then
+        label = "Radar: escaped"
+      elseif entry.kind == "radar_lost" then
+        label = "Radar: lost"
+      end
+      if label ~= nil then
+        lines[#lines + 1] = label
+      end
+    end
+    if #lines == 0 then
+      lines[1] = "No events recorded yet."
+    end
+    local rowH = 16
+    local maxRows = math.max(1, math.floor((contentBottom - 30) / rowH))
+    local firstVisible = math.min(math.max(1, self._eventTop), math.max(1, #lines - maxRows + 1))
+    self._eventTop = firstVisible
+    for visibleIndex = 1, math.min(#lines, maxRows) do
+      local index = firstVisible + visibleIndex - 1
+      add(textNode("scene", lines[index], 12, 30 + (visibleIndex - 1) * rowH, width - 24, rowH - 2))
+    end
   elseif phase == "confirm_receive_gifts" then
     local lines = {
       "RECEIVE GIFTS?",
@@ -3040,78 +3863,98 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       add(textNode("scene", line, 12, 16 + (index - 1) * 20, width - 24, 18))
     end
   elseif phase == "dowsing" or phase == "confirm_abandon" then
-    local rect = self:_activityRect()
+    local layout = self:_activityLayout()
+    local rect = layout.rect
     add(MenuSurface.custom({
       layer = "scene",
       name = "walkerLcd",
       rect = rect,
       value = { rect = rect },
     }))
+    -- While the attempt is held (abandon question or display
+    -- suspension) the accessory controls are visibly disabled,
+    -- exactly as their edges are rejected.
+    local held = self:_activityHeld()
     local labels = { "LEFT", "OK", "RIGHT" }
-    for index, buttonRect in ipairs(self:_activityButtonRects()) do
-      add(fillNode("slots", buttonRect, color(0.75, 0.78, 0.72, 1)))
+    for index, buttonRect in ipairs(layout.buttons) do
+      add(fillNode("slots", buttonRect, held and color(0.5, 0.52, 0.48, 1) or color(0.75, 0.78, 0.72, 1)))
       add(textNode("slots", labels[index], buttonRect.x + 4, buttonRect.y + 5, buttonRect.width - 8, 16))
     end
     if phase == "confirm_abandon" then
-      add(textNode("scene", "ABANDON THIS ATTEMPT?", 12, rect.y + rect.height + 38, width - 24, 18))
-      add(textNode("scene", "The entry fee is not refunded.", 12, rect.y + rect.height + 58, width - 24, 18))
+      add(textNode("scene", "ABANDON THIS ATTEMPT?", 12, layout.modalTop, width - 24, layout.lineH))
+      add(
+        textNode(
+          "scene",
+          "The entry fee is not refunded.",
+          12,
+          layout.modalTop + layout.lineH,
+          width - 24,
+          layout.lineH
+        )
+      )
     elseif self._activity ~= nil and self._activity:status().error ~= nil then
       add(
         textNode(
           "scene",
           "Could not save: " .. tostring(self._activity:status().error),
           12,
-          rect.y + rect.height + 38,
+          layout.modalTop,
           width - 24,
-          18
+          layout.lineH
         )
       )
     end
   else
     -- Home: scene and sampled companion sprite over the stroll facts.
-    sceneAndSprite(12, 12, math.floor(width * 0.42), math.floor(contentBottom * 0.55))
+    -- Facts are admitted whole-box-first in priority order (wallet,
+    -- daily freshness, and steps before secondary counts), so a
+    -- small host keeps the essentials readable and drops only
+    -- trailing lines; the CARRY view names every carried slot.
+    local spriteH = math.floor(contentBottom * 0.55)
+    sceneAndSprite(12, 12, math.floor(width * 0.42), spriteH)
     local tx = math.floor(width * 0.48) + 8
     local active = view.active
-    if type(active) == "table" then
-      local mon = active.mon
-      local species = type(mon) == "table" and type(mon.species) == "string" and mon.species or "?"
-      add(textNode("scene", species, tx, 16, width - tx - 12, 18))
-      add(textNode("scene", "STEPS " .. tostring(active.steps or 0), tx, 38, width - tx - 12, 18))
-      add(textNode("scene", "WATTS " .. tostring(active.watts or 0), tx, 60, width - tx - 12, 18))
-      add(textNode("scene", "TODAY " .. tostring(active.dailySteps or 0), tx, 82, width - tx - 12, 18))
-      local showCarry = contentBottom > 178
-      if showCarry and type(active.items) == "table" and #active.items > 0 then
-        local names = {}
-        for index, key in ipairs(active.items) do
-          names[index] = self:_itemName(type(key) == "string" and key or nil)
-        end
-        add(textNode("scene", "ITEMS: " .. table.concat(names, ", "), tx, 104, width - tx - 12, 18))
+    local factY = 10 * sy
+    local leading = 16 * sy
+    if contentBottom < 110 * sy then
+      leading = 13 * sy
+    end
+    local function addFact(line)
+      if factY + 18 * sy <= contentBottom then
+        add(textNode("scene", line, tx, factY, width - tx - 12, 18 * sy))
       end
-      if showCarry and type(active.catches) == "table" and #active.catches > 0 then
-        local names = {}
-        for index, record in ipairs(active.catches) do
-          names[index] = self:_speciesName(type(record) == "table" and record or nil)
-        end
-        add(textNode("scene", "CATCHES: " .. table.concat(names, ", "), tx, 126, width - tx - 12, 18))
+      factY = factY + leading
+    end
+    if type(active) == "table" then
+      addFact(self:_companionName(active.mon))
+      addFact("WATTS " .. tostring(active.watts or 0))
+      -- The session derives daily freshness from today's trusted
+      -- complete sample; anything else is last-known data and says
+      -- so instead of claiming today.
+      local dayLabel = active.dailyFresh == true and "TODAY " or "LAST KNOWN "
+      addFact(dayLabel .. tostring(active.dailySteps or 0))
+      addFact("STEPS " .. tostring(active.steps or 0))
+      if type(active.items) == "table" and #active.items > 0 then
+        addFact("ITEMS " .. tostring(#active.items))
+      end
+      if type(active.catches) == "table" and #active.catches > 0 then
+        addFact("CATCHES " .. tostring(#active.catches))
       end
     else
-      add(textNode("scene", "NO COMPANION AWAY", tx, 16, width - tx - 12, 18))
+      addFact("NO COMPANION AWAY")
     end
-    add(
-      textNode(
-        "scene",
-        tostring(view.sourceStatus or ""),
-        tx,
-        type(active) == "table" and contentBottom > 178 and 148 or 104,
-        width - tx - 12,
-        18
-      )
-    )
+    if view.sourceStatus ~= "ready" then
+      addFact(tostring(view.sourceStatus or ""))
+    end
     if view.mode == "live" then
-      add(textNode("scene", "SAVED WITH YOUR GAME", tx, type(active) == "table" and 126 or 106, width - tx - 12, 18))
+      addFact("SAVED WITH YOUR GAME")
     end
+    -- Identity and the simulated-source note ride under the sprite
+    -- only when their whole line fits clear of it and the content
+    -- region; at small sizes they yield to the facts above.
+    local footerLines = {}
     if status.simulated == true then
-      add(textNode("scene", "DEV pedometer - Insert = 1 step", 12, contentBottom - 18, width - 24, 16))
+      footerLines[#footerLines + 1] = "DEV pedometer - Insert = 1 step"
     end
     local identity = {}
     if type(view.versionId) == "string" then
@@ -3121,14 +3964,26 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       identity[#identity + 1] = view.saveId
     end
     if #identity > 0 then
-      add(textNode("scene", table.concat(identity, " / "), 12, contentBottom - 38, width - 24, 16))
+      footerLines[#footerLines + 1] = table.concat(identity, " / ")
+    end
+    local footerY = contentBottom - #footerLines * 16 * sy
+    for _, line in ipairs(footerLines) do
+      if footerY >= 12 + spriteH + 2 and footerY + 16 * sy <= contentBottom then
+        add(textNode("scene", line, 12, footerY, width - 24, 16 * sy))
+      end
+      footerY = footerY + 16 * sy
     end
   end
+  -- Diagnostics own their reserved lines above the action grid:
+  -- message first, then error, never stacked on one another or on
+  -- content.
+  local diagY = diagTop
   if type(status.message) == "string" then
-    add(textNode("scene", status.message, 12, contentBottom - 58, width - 24, 16))
+    add(textNode("scene", status.message, 12, diagY, width - 24, 16 * sy))
+    diagY = diagY + diagLineH
   end
   if type(status.error) == "string" then
-    add(textNode("scene", status.error, 12, contentBottom - 58, width - 24, 16))
+    add(textNode("scene", status.error, 12, diagY, width - 24, 16 * sy))
   end
   local feedback = self._interaction:sampleFeedback(self._tick)
   if feedback ~= nil and feedback.active then
@@ -3143,11 +3998,16 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   for index, id in ipairs(actions) do
     local rect = targets[id]
     if type(rect) == "table" then
+      -- Grid neighbors: left/right wrap within the target's row,
+      -- up/down move by one grid row (staying put at the edges).
+      local cols = gridCols
+      local rowStart = math.floor((index - 1) / cols) * cols + 1
+      local rowEnd = math.min(rowStart + cols - 1, count)
       local neighbors = {
-        left = { "action:" .. actions[index > 1 and index - 1 or count] },
-        right = { "action:" .. actions[index < count and index + 1 or 1] },
-        up = { "action:" .. id },
-        down = { "action:" .. id },
+        left = { "action:" .. actions[index > rowStart and index - 1 or rowEnd] },
+        right = { "action:" .. actions[index < rowEnd and index + 1 or rowStart] },
+        up = { "action:" .. actions[index - cols >= 1 and index - cols or index] },
+        down = { "action:" .. actions[index + cols <= count and index + cols or index] },
       }
       add(MenuSurface.control({
         id = "action:" .. id,
@@ -3245,6 +4105,8 @@ function PokewalkerScreen:_planKey(view)
     tostring(self._selectedSlot),
     tostring(self._selectedCourseId),
     tostring(self._courseCursor),
+    tostring(self._recordsTop),
+    tostring(self._eventTop),
     tostring(self._grid:kind()),
     tostring(self._grid:index()),
     tostring(self._focusIndex),
@@ -3279,6 +4141,9 @@ function PokewalkerScreen:_planKey(view)
     tostring(active ~= nil and active.activity ~= nil),
     tostring(self:_activityReady()),
     tostring(self._lcdCatalogRevision),
+    tostring(self._displaySuspended),
+    tostring(self._homePage),
+    tostring(active ~= nil and active.dailyFresh == true or nil),
     activityKey,
   }, "|")
 end
@@ -3480,7 +4345,13 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
       end
     elseif op.name == "walkerLcd" then
       local image = self._lcdImage
-      if image ~= nil and type(graphics.draw) == "function" then
+      if self._displaySuspended then
+        -- A suspended display never presents its uninitialized or
+        -- stale image as the live attempt: an explicit plate stands
+        -- in until the retry upload lands (the error line below the
+        -- LCD names the failure).
+        paintPlate(rect)
+      elseif image ~= nil and type(graphics.draw) == "function" then
         if type(graphics.setColor) == "function" then
           graphics.setColor(1, 1, 1, 1)
         end

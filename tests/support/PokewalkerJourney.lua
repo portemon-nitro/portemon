@@ -243,10 +243,21 @@ function Journey.openScreen(opts)
   local Composition = Journey.compositionModule()
   local open = Composition.open or Composition.new
   Assert.isTrue(type(open) == "function", "the companion composition must open a screen over a session")
+  -- Production compositions hand the screen a derived-assets host
+  -- for icon-page demands; mirror that with the always-ready test
+  -- host so opened screens prepare pages exactly as production does.
+  local derivedAssets = opts.derivedAssets
+  if derivedAssets == nil then
+    local okPrepared, PreparedMonIcons = pcall(require, "tests.support.PreparedMonIcons")
+    if okPrepared and type(PreparedMonIcons.readyDerivedAssets) == "function" then
+      derivedAssets = PreparedMonIcons.readyDerivedAssets()
+    end
+  end
   return open({
     versionId = opts.versionId,
     cacheFs = opts.cacheFs,
     assetRuntime = opts.assetRuntime,
+    derivedAssets = derivedAssets,
     session = opts.session,
     stepSource = opts.source,
     nativeWalker = opts.native,
@@ -282,10 +293,17 @@ local ALLOWED_ACTIONS = {
   confirm_radar = true,
   receive_gifts = true,
   confirm_receive_gifts = true,
+  send_mon_back = true,
+  confirm_send_back = true,
+  erase_records = true,
+  confirm_erase = true,
+  event_log = true,
   resume_reward = true,
   accept_reward = true,
   decline_reward = true,
   confirm_abandon = true,
+  more = true,
+  carry = true,
   back = true,
 }
 
@@ -310,13 +328,37 @@ end
 -- selection payload fields directly (box/slot/courseId).
 function Journey.activate(screen, actionId, payload)
   local status = Journey.screenStatus(screen)
-  local offered = false
-  for _, id in ipairs(status.actions or {}) do
-    if id == actionId then
-      offered = true
+  local function offers(candidate)
+    for _, id in ipairs(candidate.actions or {}) do
+      if id == actionId then
+        return true
+      end
     end
+    return false
   end
-  Assert.isTrue(offered, "the companion screen offers the " .. actionId .. " action before it is activated")
+  -- Small-host home paging: turn MORE pages (the same presses a
+  -- player makes) until the named action is on the offered page.
+  local turns = 0
+  while not offers(status) and turns < 8 do
+    local hasMore = false
+    for _, id in ipairs(status.actions or {}) do
+      if id == "more" then
+        hasMore = true
+      end
+    end
+    if not hasMore then
+      break
+    end
+    if type(screen.activateAction) == "function" then
+      screen:activateAction("more", {})
+    else
+      screen:updateFixed({ { type = "action", action = "more" } })
+    end
+    Journey.tickScreen(screen, 3)
+    status = Journey.screenStatus(screen)
+    turns = turns + 1
+  end
+  Assert.isTrue(offers(status), "the companion screen offers the " .. actionId .. " action before it is activated")
   payload = payload or {}
   -- Back walks the staged flow one phase per press; the journey helper
   -- presses until the screen settles home (or closes) so a cancel
@@ -559,18 +601,84 @@ end
 
 -- Frozen live-child plumbing: semantic action events reach the child
 -- through PcApplicationHost:step like every other PC child event.
+-- The production PC child borrows the field presentation pool and
+-- its mon icon provider through preparePresentation on the field
+-- update; the harness drives the runtime fixed ticks directly, so
+-- the journey pumps that same preparation seam once with an
+-- equivalent borrowed pool/provider over the runtime cache view.
+-- Icon pages are part of the suite's prepared requirements.
+function Journey.prepareWalkerChild(game)
+  local runtime = game.runtime
+  local host = runtime.pcApplicationHost
+  if host == nil or not host:isActive() then
+    return
+  end
+  local child = host:activeChild()
+  if child == nil or child._iconProvider ~= nil then
+    return
+  end
+  local provider = runtime._journeyWalkerProvider
+  if provider == nil then
+    -- Only the provider's CPU decoded-frames path is borrowed here:
+    -- the shared fake pool keeps page enrollment GPU-free so the
+    -- PC acceptance still stops before rendering, exactly as the
+    -- production preparation seam behaves headlessly.
+    local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
+    local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+    local pool = SharedImagePoolFake.new()
+    provider = MonIconAssetProvider.new(runtime.cacheFs, {
+      imagePool = pool,
+      derivedAssets = runtime.derivedAssets,
+    })
+    runtime._journeyWalkerPool = pool
+    runtime._journeyWalkerProvider = provider
+  end
+  child:preparePresentation({ monIconProvider = provider })
+end
+
 function Journey.activateWalker(game, actionId, payload)
+  Journey.prepareWalkerChild(game)
   local host = assert(game.runtime.pcApplicationHost)
   Assert.isTrue(host:isActive(), "a PC child is active before activating " .. actionId)
   local status = host:status()
   Assert.equal(status.app, "pokewalker", "the active PC child is the bound companion screen")
-  local offered = false
-  for _, id in ipairs(status.actions or {}) do
-    if id == actionId then
-      offered = true
+  local function offers(candidate)
+    for _, id in ipairs(candidate.actions or {}) do
+      if id == actionId then
+        return true
+      end
     end
+    return false
   end
-  Assert.isTrue(offered, "the bound companion screen offers " .. actionId)
+  -- The PC child is the small host: turn its MORE pages until the
+  -- named action is offered, exactly as a player would.
+  local turns = 0
+  while not offers(status) and turns < 8 do
+    local hasMore = false
+    for _, id in ipairs(status.actions or {}) do
+      if id == "more" then
+        hasMore = true
+      end
+    end
+    if not hasMore then
+      break
+    end
+    local pageChild = host:activeChild()
+    Assert.isTrue(
+      pageChild ~= nil and type(pageChild.activateAction) == "function",
+      "the bound companion child accepts semantic actions"
+    )
+    pageChild:activateAction("more", {})
+    for _ = 1, 3 do
+      game:step()
+    end
+    if not host:isActive() then
+      break
+    end
+    status = host:status()
+    turns = turns + 1
+  end
+  Assert.isTrue(offers(status), "the bound companion screen offers " .. actionId)
   local handle = assert(host:activeHandle())
   host:setPresentationReady(handle, true)
   payload = payload or {}

@@ -21,6 +21,7 @@ local T = {
       "map:7",
       "audio-bank:730",
       "pokewalker:global",
+      "mon-catalog:global",
     },
     tags = { "pokewalker", "dowsing", "radar", "battle", "graphics" },
   },
@@ -209,7 +210,16 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
     })
     Journey.tickScreen(screen, 30)
     Journey.activate(screen, "radar")
-    Journey.activate(screen, "confirm_radar")
+    -- Effective icon pages prepare asynchronously: re-confirm until
+    -- the attempt actually opens instead of assuming instant art.
+    for _ = 1, 60 do
+      Journey.activate(screen, "confirm_radar")
+      Journey.tickScreen(screen, 30)
+      if screen:status().activity ~= nil then
+        break
+      end
+      Journey.activate(screen, "radar")
+    end
 
     local function tickUntil(label, predicate, maxTicks)
       for _ = 1, maxTicks or 6000 do
@@ -263,14 +273,28 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
           return s.activity == nil or s.activity.selectedPatch == target
         end, 600)
       end
-      edge({ type = "confirm" })
-      status = tickUntil("the round to resolve", function(s)
-        local a = s.activity
-        return a == nil
+      -- Re-issue the confirm edge periodically: a poll spent while
+      -- the move score still sounds consumes (and loses) one edge,
+      -- exactly as the source gates input during a score.
+      local resolvedStatus = nil
+      for iteration = 1, 6000 do
+        screen:updateFixed({})
+        local current = screen:status()
+        local a = current.activity
+        if a == nil
           or a.phase == "radar_transition"
           or a.phase == "battle_opening"
           or (a.phase == "radar_select" and (a.round or 0) > roundBefore)
-      end, 6000)
+        then
+          resolvedStatus = current
+          break
+        end
+        if iteration % 40 == 1 then
+          edge({ type = "confirm" })
+        end
+      end
+      Assert.notNil(resolvedStatus, "the round resolves after confirmation")
+      status = resolvedStatus
       local resolved = status.activity
       if resolved ~= nil and resolved.phase == "radar_transition" then
         tickUntil("the closing bands to finish", function(s)
@@ -309,6 +333,13 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
   if not ok then
     error(err, 0)
   end
+end
+
+-- Radar admission proves the effective icon pages (companion plus
+-- encounter trio) before the fee, so the prepared snapshot must
+-- carry the mon icon atlas pages the composition reads.
+for pageId = 0, 33 do
+  T.metadata.derivedAssets[#T.metadata.derivedAssets + 1] = "mon-icon-page:" .. pageId
 end
 
 return T

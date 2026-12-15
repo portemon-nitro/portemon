@@ -224,6 +224,30 @@ function T.historical_ranges_are_credited_once_across_correction_rollover_restar
   restarted:close()
 end
 
+-- A single absurd provider count must never poison the durable
+-- high-water ledger: credited ranges only ever move forward, so an
+-- unbounded count would inflate every downstream total forever.
+function T.absurd_provider_counts_never_publish_and_recover_cleanly()
+  local now = dayStart(0) + 12 * 3600
+  local function nowSeconds()
+    return now
+  end
+  local dayTotals = { [dayStart(0) / DAY_SECONDS] = 1000000000 }
+  local walker = fakeNativeWalker(dayTotals, nowSeconds, 10 * DAY_SECONDS)
+  local backend = controllableBackend()
+
+  local source = openSource(backend, walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 0, "an absurd one-day count publishes nothing")
+
+  dayTotals[dayStart(0) / DAY_SECONDS] = 100
+  now = now + 50
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 100, "a well-formed count after the absurd one credits exactly")
+  source:close()
+end
+
 function T.errored_middle_range_publishes_later_ranges_and_retries_on_recovery()
   local dayOne = dayStart(0) / DAY_SECONDS
   local dayTwo = dayStart(1) / DAY_SECONDS

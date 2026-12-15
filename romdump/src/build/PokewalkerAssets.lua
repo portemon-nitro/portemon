@@ -46,15 +46,6 @@ local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 ---@field walkerIconFrames integer
 ---@field walkerIconFrameBytes integer bytes per icon frame after decompression
 ---@field walkerIconPayloadBytes integer bytes per icon member after decompression
----@field pictureSymbol string
----@field pictureMemberCount integer
----@field pictureWidth integer
----@field pictureHeight integer
----@field pictureFrames integer
----@field pictureFrameBytes integer bytes per picture frame after decompression
----@field picturePayloadBytes integer bytes per picture member after decompression
----@field uiSymbol string
----@field uiMemberCount integer
 ---@field messageArchiveAlias string
 ---@field messageBank integer zero-based message member id
 ---@field courseNameMessageBase integer first ordinary course name message id
@@ -114,7 +105,7 @@ local function decompressMember(bytes, label)
 end
 
 -- Decodes one walker 2bpp column frame: bytes are stored per 8-pixel row
--- band, two bytes per column (bit plane 0 ahead of bit plane 1, the
+-- band, two bytes per column (high plane ahead of low plane, the
 -- layout the pinned decomp picture reader uses), so the byte offset of
 -- pixel (x, y) is band * width * 2 + x * 2 with the row bit selecting
 -- inside both plane bytes.
@@ -645,7 +636,6 @@ local function compileBundle(romFs)
     walkerIconBaseline = "ordinary-icon-raster-v1",
     walkerIconMemberCount = sources.walkerIconMemberCount,
     walkerIconFrameTicks = sources.walkerIconFrameTicks,
-    pictureArchive = sources.pictureSymbol,
     messageBank = sources.messageBank,
     lcd = lcdProvenance,
     dependencies = dependencies,

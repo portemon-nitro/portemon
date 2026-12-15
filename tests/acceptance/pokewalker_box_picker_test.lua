@@ -13,7 +13,8 @@ local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map:7", "audio-bank:730", "pokewalker:global" },
+    derivedAssets = { "field-runtime", "map-data:7", "map:7", "audio-bank:730", "mon-catalog:global",
+      "pokewalker:global" },
     tags = { "pokewalker", "acceptance" },
   },
   tests = {},
@@ -190,10 +191,11 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     press(screen, departRect.x + departRect.width / 2, departRect.y + departRect.height / 2)
     Assert.equal(Journey.screenStatus(screen).phase, "box", "pointer departure opens the box picker")
 
-    -- Keyboard: up to the title plate, confirm cycles to the next box,
-    -- a down/up walk returns to its first slot, confirm selects it.
+    -- Keyboard: up to the title plate, right cycles to the next box
+    -- (retail page-panel semantics), a down/up walk returns to its
+    -- first slot, confirm selects it.
     key(screen, { type = "navigate", direction = "up" })
-    key(screen, { type = "confirm" })
+    key(screen, { type = "navigate", direction = "right" })
     local inBoxTwo = Journey.screenStatus(screen)
     Assert.equal(inBoxTwo.selectedBox, 1, "keyboard navigation reaches the second box through the grid")
     -- Down walks the disabled column to the return plate; up walks back

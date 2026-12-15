@@ -899,10 +899,15 @@ DerivedAssetContract.pc = {
 -- fixed LCD rasters, masks, font glyphs, and normalized note scores the
 -- walker activities render and play. v3 adds the full encounter/item rows
 -- and the LCD and score families; a stale v2 catalog without them must
--- fail readiness.
+-- fail readiness. v4 corrects the 2bpp column plane order (high plane
+-- ahead of low plane), so catalogs decoded under the reversed order
+-- rebuild instead of serving swapped shades. v5 adds each score
+-- event's Timer W compare-A period, the score-active task's wake
+-- cadence, so catalogs without it rebuild instead of polling the
+-- score timeline at guessed boundaries.
 DerivedAssetContract.pokewalker = {
   cacheFormat = "pokewalker-cache-v1",
-  schema = "g4-pokewalker-assets-v3",
+  schema = "g4-pokewalker-assets-v5",
 }
 
 -- The Pokegear family carries the source-independent shell, Configure,

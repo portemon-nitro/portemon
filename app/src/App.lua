@@ -696,25 +696,6 @@ local function persistWalkerSelection(saveId)
   end)
 end
 
--- Whether the companion route is worth offering at all: any answering
--- source qualifies, including denied/error states, because an away
--- companion must stay recallable on a device that can no longer depart.
--- Only a wholly unavailable source hides the route.
----@return boolean
-local function walkerSourceReachable()
-  local source = App.stepSource
-  if source == nil then
-    return false
-  end
-  local ok, snapshot = pcall(function()
-    return source:snapshot()
-  end)
-  if not ok or type(snapshot) ~= "table" then
-    return false
-  end
-  return snapshot.status ~= "unavailable"
-end
-
 -- Consumes a published mode's one-shot foreign-edition request at
 -- the App state-transition boundary: the mode is retired through
 -- setState before the epoch owner tears anything down, and the
@@ -769,6 +750,7 @@ local function openWalkerMode(versionId, origin, initialSaveId, originVersionId)
     origin = origin,
     originVersionId = originVersionId,
     audio = startupAudioBorrow(versionId, App.epoch),
+    devicePreferences = App.devicePreferences,
     lastSelectedSaveId = walkerLastSelectedSaveId(),
     onSelection = persistWalkerSelection,
     width = App.drawableWidth,
@@ -943,7 +925,6 @@ local function stageMenu(versionId)
     assetRuntime = runtime,
     width = App.drawableWidth,
     height = App.drawableHeight,
-    pokewalkerAvailable = walkerSourceReachable(),
     audio = audio,
     onResult = function(result)
       if result.kind == "pokewalker" then
@@ -2289,6 +2270,9 @@ end
 -- bootstrap-state to game handoff must not retire it.
 function App.setState(nextState)
   local previous = App.state
+  if previous ~= nil and previous == App._walkerMode then
+    App._walkerMode = nil
+  end
   if previous ~= nextState and App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(nil)
   end

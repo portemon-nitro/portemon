@@ -603,8 +603,8 @@ function MainMenuState:_key(key)
   end
 end
 
-function MainMenuState:keypressed(key)
-  if self._disposed then
+function MainMenuState:keypressed(key, _, isrepeat)
+  if self._disposed or isrepeat == true then
     return
   end
   self:_withCueBatch(function()

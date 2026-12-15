@@ -24,6 +24,10 @@ local REFRESH_INTERVAL_SECONDS = 45
 -- is sealed as-is and the gap is diagnosed. Errors on older finished ranges
 -- (past the shorter bound) take the same path when the provider refuses one.
 local MAX_QUERY_AGE_SECONDS = 10 * DAY_SECONDS
+-- Generous sustained-cadence ceiling for one queried range: five
+-- steps per second around the clock is unreachable by a human, so
+-- anything above it is provider nonsense, not a long day.
+local MAX_STEPS_PER_SECOND = 5
 
 local REAL_PATH = "pokewalker-device.lua"
 local REAL_PENDING_PATH = "pokewalker-device.pending.lua"
@@ -591,6 +595,21 @@ function StepSource:_applyResponse(response)
     end
   elseif response.status == "ok" then
     if not isNonnegativeInteger(response.count) then
+      self:_abortBatch("malformed step query response")
+      return
+    end
+    -- Credited ranges are forward-only high-water marks, so one
+    -- absurd count would poison the ledger permanently. Reject
+    -- counts no human cadence could produce over the UTC days the
+    -- range touches (a generous five steps per second sustained
+    -- around the clock) as malformed; the batch publishes nothing
+    -- and the next refresh retries.
+    local lastQueriedDay = math.floor((math.max(awaiting.finish, awaiting.start + 1) - 1) / DAY_SECONDS)
+    local queriedDays = math.max(1, lastQueriedDay - awaiting.day + 1)
+    if
+      response.count --[[@as integer]]
+      > queriedDays * DAY_SECONDS * MAX_STEPS_PER_SECOND
+    then
       self:_abortBatch("malformed step query response")
       return
     end

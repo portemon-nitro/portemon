@@ -593,6 +593,7 @@ local function scoreEvent(ticks, frequency, legato)
   return {
     durationNumerator = ticks,
     durationDenominator = 32768,
+    periodTicks = frequency > 0 and math.max(1, math.floor(32768 / frequency + 0.5)) or ticks,
     frequency = frequency,
     legato = legato == true,
   }
@@ -984,7 +985,7 @@ end
 -- A detached LCD catalog copy carrying one replacement ball mask, for
 -- scenarios that must distinguish a masked source blit from drawing
 -- the ball over the sprite (the zero-column production mask keeps the
--- destination low plane, so overlap expectations stay computable).
+-- destination high plane, so overlap expectations stay computable).
 function Fixture.lcdCatalogWithBallMask(mask)
   local catalog = copy(Fixture.lcdCatalog())
   catalog.lcd.masks.ballMask = mask
@@ -1142,8 +1143,12 @@ function Fixture.newRadarDriver(opts)
   function driver:step(edges)
     local before = self.act:status()
     local scoreWasActive = self.score:active() == true
-    self.oracleState = Fixture.pwNext(self.oracleState)
-    self.polls = self.polls + 1
+    -- A frozen refusal boundary consumes no draw, in the oracle
+    -- exactly as in the controller.
+    if before.error == nil then
+      self.oracleState = Fixture.pwNext(self.oracleState)
+      self.polls = self.polls + 1
+    end
     local status = self.act:step(edges or {})
     if before.phase == "battle_choose" and not scoreWasActive then
       local draw = Fixture.pwNext(self.oracleState)

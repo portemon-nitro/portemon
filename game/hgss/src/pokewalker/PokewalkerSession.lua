@@ -66,7 +66,8 @@ local U32 = require("libs.codec.src.U32")
 ---@field remainder integer steps past the last whole earned Watt
 ---@field dayStart integer|false trusted day identity, or false when unknown
 ---@field dailySteps integer trusted daily count
----@field encounters PokewalkerEncounterRecord[]|false the selected trio, or false while unselected
+---@field dailyFresh boolean the count rests on today's trusted complete sample (derived per view, never persisted)
+---@field encounters PokewalkerEncounterRecord[] the selected trio, chosen at departure
 ---@field items string[] retained item keys
 ---@field catches PokewalkerCatchRecord[] retained catches
 ---@field activity PokewalkerActivityRecord? the unfinished paid attempt
@@ -92,6 +93,9 @@ local U32 = require("libs.codec.src.U32")
 ---@field saveId string?
 ---@field versionId string?
 ---@field boxes PokewalkerBoxView[] detached per-box slot occupants, slot order
+---@field party (PokewalkerBoxOccupant|false)[] detached party slot occupants, slot order
+---@field retained PokewalkerRetainedGifts? gifts left on the device by a send-mon-back
+---@field eventLog PokewalkerEventEntry[] chronological walker event log
 
 ---@class PokewalkerBoxOccupant
 ---@field species string
@@ -155,6 +159,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field dexKnowledge PokedexKnowledge? borrowed field Dex owner; required only to receive retained catches
 ---@field receiptContext PokewalkerReceiptContext? catch construction context; required only to receive retained catches
 ---@field dateProvider (fun(): { year: integer, month: integer, day: integer })? receipt date provider; required only to receive retained catches
+---@field onLiveCommit (fun())? notified after each live owner publication so the field can persist the transfer
 
 ---@class PokewalkerSession
 ---@field private _mode string
@@ -184,13 +189,21 @@ local U32 = require("libs.codec.src.U32")
 ---@field private _nationalDex (fun(): boolean)?
 ---@field private _boxesCache PokewalkerBoxView[]?
 ---@field private _boxesCacheKey string?
+---@field private _partyCache table<integer, table<string, unknown>|false>?
+---@field private _partyCacheKey string?
+---@field private _onLiveCommit (fun())? notified after each live owner publication (field durability hook)
 ---@field coursesReady fun(self: PokewalkerSession): boolean
 ---@field hasPendingUnlock fun(self: PokewalkerSession): boolean
 ---@field adoptPendingUnlock fun(self: PokewalkerSession): PokewalkerOutcome?
+---@field hasPendingCatalogWork fun(self: PokewalkerSession): boolean
+---@field adoptPendingCatalogWork fun(self: PokewalkerSession): PokewalkerOutcome?
 ---@field setCourses fun(self: PokewalkerSession, courses: table<integer, PokewalkerCourse>): PokewalkerOutcome?
 ---@field view fun(self: PokewalkerSession): PokewalkerView
 ---@field refresh fun(self: PokewalkerSession): PokewalkerOutcome
 ---@field depart fun(self: PokewalkerSession, box: unknown, slot: unknown, courseId: unknown, expectedRevision: integer, opts: { observation: PokewalkerStepSnapshot }?): PokewalkerOutcome
+---@field departParty fun(self: PokewalkerSession, slot: unknown, courseId: unknown, expectedRevision: integer, opts: { observation: PokewalkerStepSnapshot }?): PokewalkerOutcome
+---@field sendMonBack fun(self: PokewalkerSession, expectedRevision: integer, opts: { allowLastGood: boolean?, observation: PokewalkerStepSnapshot? }?): PokewalkerOutcome
+---@field eraseRecords fun(self: PokewalkerSession, expectedRevision: integer): PokewalkerOutcome
 ---@field recall fun(self: PokewalkerSession, expectedRevision: integer, opts: { allowLastGood: boolean?, observation: PokewalkerStepSnapshot? }?): PokewalkerOutcome
 ---@field receiveGifts fun(self: PokewalkerSession, expectedRevision: integer, opts: { allowLastGood: boolean?, observation: PokewalkerStepSnapshot? }?): PokewalkerOutcome
 ---@field beginActivity fun(self: PokewalkerSession, kind: string, expectedRevision: integer): PokewalkerOutcome
@@ -313,10 +326,34 @@ function PokewalkerSession:adoptPendingUnlock()
   return self:_evaluatePendingUnlock()
 end
 
+-- Whether catalog-dependent durable work still awaits adoption: a
+-- deferred earned unlock evaluated at recall while the catalog was
+-- unavailable. It depends on catalog readiness, never on a new step
+-- observation, so the catalog owner retries it on its own cadence.
+---@return boolean
+function PokewalkerSession:hasPendingCatalogWork()
+  return self:hasPendingUnlock()
+end
+
+-- Adopts all pending catalog work (the deferred earned unlock)
+-- through the ordinary commit path, independently of any source
+-- observation. Returns the failure outcome when a write refuses
+-- (the durable pending state stays for a bounded retry by the
+-- catalog owner), nil on success or when nothing is due.
+---@return PokewalkerOutcome? failure outcome, or nil when nothing is due or adoption succeeded
+function PokewalkerSession:adoptPendingCatalogWork()
+  if self._closed then
+    return self:_failure("stale")
+  end
+  return self:_evaluatePendingUnlock()
+end
+
 -- Adopts the semantic course catalog once it becomes available to a
 -- recovery-only opening, evaluating any deferred earned unlock.
--- The catalog itself is ready the moment it is adopted here; a
--- refused reward write is returned for the caller's bounded retry
+-- Asset readiness is its own invalidation dimension: evaluation
+-- runs here regardless of whether the step source ever publishes
+-- again. The catalog itself is ready the moment it is adopted
+-- here; a refused write is returned for the caller's bounded retry
 -- and never marks the catalog unready.
 ---@param courses table<integer, PokewalkerCourse>
 ---@return PokewalkerOutcome? failure outcome, or nil when nothing is due or adoption succeeded
@@ -325,7 +362,7 @@ function PokewalkerSession:setCourses(courses)
   self._courses = courses
   self._coursesReady = true
   self._catalogRevision = self._catalogRevision + 1
-  return self:_evaluatePendingUnlock()
+  return self:adoptPendingCatalogWork()
 end
 
 ---@return boolean
@@ -370,18 +407,15 @@ function PokewalkerSession:_publishedSnapshot()
 end
 
 ---@param bucket PokewalkerBucket
+---@param dailyFresh boolean whether the daily count rests on today's trusted sample
 ---@return PokewalkerActiveView?
-local function activeView(bucket)
+local function activeView(bucket, dailyFresh)
   local active = bucket.active
   if active == nil then
     return nil
   end
   local _, remainder = PokewalkerState.derived(active.steps)
-  ---@type PokewalkerEncounterRecord[]|false
-  local encounters = false
-  if active.encounters ~= false then
-    encounters = copy(active.encounters)
-  end
+  local encounters = copy(active.encounters)
   return {
     mon = copy(active.mon),
     originalBox = active.originalBox,
@@ -391,6 +425,7 @@ local function activeView(bucket)
     remainder = remainder,
     dayStart = active.dayStart,
     dailySteps = active.dailySteps,
+    dailyFresh = dailyFresh,
     encounters = encounters,
     items = copy(active.items),
     catches = copy(active.catches),
@@ -410,6 +445,23 @@ function PokewalkerSession:_makeView()
   end)
   if ok and type(sampled) == "table" then
     snapshot = sampled --[[@as PokewalkerStepSnapshot]]
+  end
+  -- Daily freshness is derived, never persisted: the trusted count is
+  -- today's only when the latest published sample is a trusted
+  -- complete observation of the current UTC day carrying this same
+  -- day identity. A historical or untrusted count keeps its ledger
+  -- and eligibility behavior, but the view must not claim it as today.
+  local dailyFresh = false
+  local bucketActive = bucket.active
+  if bucketActive ~= nil and bucketActive.dayStart ~= false then
+    local sample = PokewalkerState.usableSnapshot(snapshot)
+    if sample ~= nil then
+      local trustedDay = PokewalkerState.trustedDay(sample)
+      local nowSeconds = os.time() or 0
+      dailyFresh = trustedDay ~= nil
+        and trustedDay == bucketActive.dayStart
+        and trustedDay == math.floor(nowSeconds / 86400) * 86400
+    end
   end
   local courses = {}
   for courseId, course in pairs(self._courses) do
@@ -448,12 +500,34 @@ function PokewalkerSession:_makeView()
     self._boxesCache = boxes
     self._boxesCacheKey = boxesKey
   end
+  -- Party summaries (the selector's party page) cache under the
+  -- party revision the same way boxes cache under theirs.
+  local partyKey = tostring(self._monService) .. "|" .. tostring(self._monService:partyRevision())
+  local party = self._partyCache
+  if party == nil or self._partyCacheKey ~= partyKey then
+    party = {}
+    for slot0 = 0, self._monService:partyCount() - 1 do
+      local mon = self._monService:partyMon(slot0)
+      if type(mon) == "table" and type(mon.species) == "string" then
+        party[#party + 1] = {
+          species = mon.species,
+          nickname = type(mon.nickname) == "string" and mon.nickname or nil,
+          form = type(mon.form) == "number" and mon.form or 0,
+          isEgg = mon.isEgg == true,
+        }
+      else
+        party[#party + 1] = false
+      end
+    end
+    self._partyCache = party
+    self._partyCacheKey = partyKey
+  end
   return {
     catalogRevision = self._catalogRevision,
     coursesReady = self._coursesReady,
     mode = self._mode,
     eligible = bucket.active ~= nil or self:_isStoryEligible(),
-    active = activeView(bucket),
+    active = activeView(bucket, dailyFresh),
     lifetimeSteps = bucket.lifetimeSteps,
     lifetimeWatts = bucket.lifetimeWatts,
     revision = self._revision,
@@ -466,6 +540,9 @@ function PokewalkerSession:_makeView()
     saveId = self._saveId,
     versionId = self._versionId,
     boxes = boxes,
+    party = party,
+    retained = bucket.retained ~= nil and copy(bucket.retained) or nil,
+    eventLog = copy(bucket.eventLog),
   }
 end
 
@@ -574,6 +651,9 @@ function PokewalkerSession:_commitLive(preparations, candidateBucket)
   self._state:replace(candidateBucket)
   self._revision = self._revision + 1
   self:_syncTrackedRevisions()
+  if self._onLiveCommit ~= nil then
+    self._onLiveCommit()
+  end
 end
 
 -- Publishes a bucket-only change (activity entry, offer, resolution,
@@ -770,7 +850,14 @@ function PokewalkerSession.openOffline(opts)
   local state = PokewalkerState.restore(record.pokewalker)
   local active = state:active()
   if active ~= nil then
-    service:validateStoredMon(active.mon)
+    -- Adopt the canonical stored-mon copy (offline parity with the
+    -- field boot path): a half-valid away record fails at open,
+    -- never on a later settlement assert.
+    local validatedMon = service:validateStoredMon(active.mon)
+    local candidate = state:capture()
+    assert(candidate.active, "open adopts the away stroll it just read")
+    candidate.active.mon = validatedMon
+    state:replace(PokewalkerState.validateBucket(candidate))
   end
 
   local self = setmetatable({
@@ -835,6 +922,9 @@ function PokewalkerSession.openLive(opts)
   if opts.dateProvider ~= nil then
     assert(type(opts.dateProvider) == "function", "live walker date provider must be callable")
   end
+  if opts.onLiveCommit ~= nil then
+    assert(type(opts.onLiveCommit) == "function", "live walker commit hook must be callable")
+  end
 
   local self = setmetatable({
     _mode = "live",
@@ -854,9 +944,23 @@ function PokewalkerSession.openLive(opts)
     _dexKnowledge = opts.dexKnowledge,
     _receiptContext = opts.receiptContext,
     _dateProvider = opts.dateProvider,
+    _onLiveCommit = opts.onLiveCommit,
     _sessionActivityId = nil,
   }, PokewalkerSession)
   self:_syncTrackedRevisions()
+  -- Adopt the canonical stored-mon copy at open when the service
+  -- offers validation (offline parity): a half-valid away record
+  -- fails here, never on a later settlement assert.
+  if type(opts.monService.validateStoredMon) == "function" then
+    local liveActive = self._state:active()
+    if liveActive ~= nil then
+      local validatedMon = opts.monService:validateStoredMon(liveActive.mon)
+      local candidate = self._state:capture()
+      assert(candidate.active, "live open adopts the away stroll it just read")
+      candidate.active.mon = validatedMon
+      self._state:replace(PokewalkerState.validateBucket(candidate))
+    end
+  end
   self:_adoptPendingUnlockInMemory()
   return self
 end
@@ -867,30 +971,6 @@ function PokewalkerSession:view()
   -- at open and after a successful commit, so an external box change made
   -- after open still trips the stale gate at the next depart or recall.
   return self:_makeView()
-end
-
--- Selects a legacy stroll's fixed trio once from its stored seed and
--- the ready course catalog, or nil when the catalog cannot represent
--- the stroll yet. Refresh and paid entry share this one selection so
--- the trio can never be chosen two different ways.
----@param active PokewalkerActiveStroll
----@return PokewalkerEncounterRecord[]?
-function PokewalkerSession:_selectTrio(active)
-  if not self._coursesReady then
-    return nil
-  end
-  local course = self._courses[active.courseId]
-  if type(course) ~= "table" then
-    return nil
-  end
-  local ok, trio =
-    pcall(PokewalkerEncounter.choose, course, active.mon, self._monService:catalog(), active.encounterSeed)
-  if not ok or type(trio) ~= "table" then
-    return nil
-  end
-  ---@type PokewalkerEncounterRecord[]
-  local selected = trio
-  return selected
 end
 
 ---@return PokewalkerOutcome
@@ -915,16 +995,6 @@ function PokewalkerSession:refresh()
       active.activity = nil
       adjusted = true
     end
-    -- A legacy stroll's trio selects exactly once, when the catalog is
-    -- ready, from the seed stored at migration; the selection rides
-    -- this same candidate publication as any reconciliation.
-    if active.encounters == false then
-      local trio = self:_selectTrio(active)
-      if trio ~= nil then
-        active.encounters = trio
-        adjusted = true
-      end
-    end
   end
   if not changed and not adjusted then
     return { ok = true, view = self:_makeView() }
@@ -937,42 +1007,65 @@ function PokewalkerSession:refresh()
   return { ok = true, view = self:_makeView() }
 end
 
----@param box unknown
----@param slot unknown
----@param courseId unknown
+-- The shared departure gate: revision currency, no stroll away,
+-- and story eligibility, in the order every departure origin has
+-- always applied them.
 ---@param expectedRevision integer
----@param opts { observation: PokewalkerStepSnapshot }? the frozen fresh observation the caller proved against its commit boundary; absent or incomplete observations refuse
----@return PokewalkerOutcome
-function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
+---@return PokewalkerOutcome? failure outcome, or nil when the gate passes
+---@return PokewalkerBucket? captured bucket when the gate passes
+function PokewalkerSession:_departGate(expectedRevision)
   local stale = self:_staleGate(expectedRevision)
   if stale ~= nil then
-    return stale
+    return stale, nil
   end
   local unlockFailure = self:_evaluatePendingUnlock()
   if unlockFailure ~= nil then
-    return unlockFailure
+    return unlockFailure, nil
   end
   local bucket = self._state:capture()
   if bucket.active ~= nil then
-    return self:_failure("already_active")
+    return self:_failure("already_active"), nil
   end
   if not self:_isStoryEligible() then
-    return self:_failure("not_eligible")
+    return self:_failure("not_eligible"), nil
   end
-  if not isNonnegativeInteger(box) or not isNonnegativeInteger(slot) then
-    return self:_failure("invalid_selection")
+  return nil, bucket
+end
+
+-- Builds the staged party-roster removal for a party-origin
+-- departure: every remaining party mon and its custody row ride
+-- the one PC preparation, exactly like a PC party deposit.
+---@param service HgssMonService
+---@param partyRevision integer
+---@param boxRevision integer
+---@param removeSlot integer
+---@return table<string, unknown>?
+local function partyRemovalPreparation(service, partyRevision, boxRevision, removeSlot)
+  local roster, rows = {}, {}
+  for slot0 = 0, service:partyCount() - 1 do
+    if slot0 ~= removeSlot then
+      roster[#roster + 1] = assert(service:partyMon(slot0), "party removal reads every remaining party mon")
+      rows[#rows + 1] = service:partyAprijuice(slot0)
+    end
   end
-  local boxIndex = box --[[@as integer]]
-  local slotIndex = slot --[[@as integer]]
-  local ok, mon = pcall(function()
-    return self._monService:boxMon(boxIndex, slotIndex)
-  end)
-  if not ok or type(mon) ~= "table" then
-    return self:_failure("invalid_selection")
-  end
-  if mon.isEgg == true then
-    return self:_failure("invalid_selection")
-  end
+  return service:preparePcChanges(
+    { partyRevision = partyRevision, boxRevision = boxRevision },
+    { party = roster, partyAprijuice = rows }
+  )
+end
+
+-- The shared departure core once the origin mon is in hand: course
+-- and observation contracts, trio selection, candidate staging
+-- (including the stroll-start event), and mode publication through
+-- the caller's origin preparation builder.
+---@param bucket PokewalkerBucket
+---@param mon table<string, unknown>
+---@param originalBox integer
+---@param courseId unknown
+---@param opts { observation: PokewalkerStepSnapshot }?
+---@param makePreparation fun(service: HgssMonService, partyRevision: integer, boxRevision: integer): table<string, unknown>?
+---@return PokewalkerOutcome
+function PokewalkerSession:_departCore(bucket, mon, originalBox, courseId, opts, makePreparation)
   if not isNonnegativeInteger(courseId) then
     return self:_failure("locked_course")
   end
@@ -1012,9 +1105,10 @@ function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
   end
   local trustedDayStart, trustedDaySteps = PokewalkerState.trustedDay(ready)
   local candidate = copy(bucket)
+  PokewalkerState.recordEvent(candidate, { kind = "stroll_start", courseId = courseIndex })
   candidate.active = {
     mon = copy(mon),
-    originalBox = boxIndex,
+    originalBox = originalBox,
     courseId = courseIndex,
     steps = 0,
     checkpoint = { streamId = ready.streamId, total = ready.total },
@@ -1031,10 +1125,7 @@ function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
   local validated = PokewalkerState.validateBucket(candidate)
 
   if self._mode == "live" then
-    local preparation = self._monService:preparePcChanges(
-      { partyRevision = self._partyRevision, boxRevision = self._boxRevision },
-      { boxUpdates = { { box = boxIndex, slot = slotIndex, mon = false } } }
-    )
+    local preparation = makePreparation(self._monService, self._partyRevision, self._boxRevision)
     if preparation == nil then
       return self:_failure("stale")
     end
@@ -1043,10 +1134,8 @@ function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
   end
 
   local candidateService = self:_freshOfflineService()
-  local preparation = candidateService:preparePcChanges(
-    { partyRevision = candidateService:partyRevision(), boxRevision = candidateService:boxRevision() },
-    { boxUpdates = { { box = boxIndex, slot = slotIndex, mon = false } } }
-  )
+  local preparation =
+    makePreparation(candidateService, candidateService:partyRevision(), candidateService:boxRevision())
   if preparation == nil then
     return self:_failure("stale")
   end
@@ -1057,6 +1146,83 @@ function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
     return failed
   end
   return { ok = true, view = self:_makeView() }
+end
+
+---@param box unknown
+---@param slot unknown
+---@param courseId unknown
+---@param expectedRevision integer
+---@param opts { observation: PokewalkerStepSnapshot }?
+---@return PokewalkerOutcome
+function PokewalkerSession:depart(box, slot, courseId, expectedRevision, opts)
+  local failure, bucket = self:_departGate(expectedRevision)
+  if failure ~= nil then
+    return failure
+  end
+  bucket = assert(bucket, "departure gate supplies a bucket when it passes")
+  if not isNonnegativeInteger(box) or not isNonnegativeInteger(slot) then
+    return self:_failure("invalid_selection")
+  end
+  local boxIndex = box --[[@as integer]]
+  local slotIndex = slot --[[@as integer]]
+  local ok, mon = pcall(function()
+    return self._monService:boxMon(boxIndex, slotIndex)
+  end)
+  if not ok or type(mon) ~= "table" then
+    return self:_failure("invalid_selection")
+  end
+  if mon.isEgg == true then
+    return self:_failure("invalid_selection")
+  end
+  return self:_departCore(bucket, mon, boxIndex, courseId, opts, function(service, partyRevision, boxRevision)
+    return service:preparePcChanges(
+      { partyRevision = partyRevision, boxRevision = boxRevision },
+      { boxUpdates = { { box = boxIndex, slot = slotIndex, mon = false } } }
+    )
+  end)
+end
+
+-- Departs a party mon: the retail selector's party page (page 18).
+-- The mon leaves the party roster entirely and returns through the
+-- PC boxes on recall; the last party mon cannot depart (the party
+-- is never empty).
+---@param slot unknown
+---@param courseId unknown
+---@param expectedRevision integer
+---@param opts { observation: PokewalkerStepSnapshot }?
+---@return PokewalkerOutcome
+function PokewalkerSession:departParty(slot, courseId, expectedRevision, opts)
+  local failure, bucket = self:_departGate(expectedRevision)
+  if failure ~= nil then
+    return failure
+  end
+  bucket = assert(bucket, "departure gate supplies a bucket when it passes")
+  if not isNonnegativeInteger(slot) then
+    return self:_failure("invalid_selection")
+  end
+  local slotIndex = slot --[[@as integer]]
+  if self._monService:partyCount() < 2 then
+    return self:_failure("invalid_selection")
+  end
+  local ok, mon = pcall(function()
+    return self._monService:partyMon(slotIndex)
+  end)
+  if not ok or type(mon) ~= "table" then
+    return self:_failure("invalid_selection")
+  end
+  if mon.isEgg == true then
+    return self:_failure("invalid_selection")
+  end
+  return self:_departCore(
+    bucket,
+    mon,
+    PokewalkerState.PARTY_PAGE,
+    courseId,
+    opts,
+    function(service, partyRevision, boxRevision)
+      return partyRemovalPreparation(service, partyRevision, boxRevision, slotIndex)
+    end
+  )
 end
 
 -- Shared receipt path for receive-only and recall. Both freeze one source
@@ -1080,10 +1246,14 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     return unlockFailure
   end
   local bucket = self._state:capture()
-  if bucket.active == nil then
+  -- A receive-only receipt with no companion away collects the gifts
+  -- left on the device by an earlier send-mon-back (retail stroll
+  -- state 1: mon home, gifts still on the device).
+  local retainedOnly = not isRecall and bucket.active == nil and bucket.retained ~= nil
+  if bucket.active == nil and not retainedOnly then
     return self:_failure("no_active")
   end
-  if bucket.active.activity ~= nil or bucket.active.pendingReward ~= nil then
+  if bucket.active ~= nil and (bucket.active.activity ~= nil or bucket.active.pendingReward ~= nil) then
     return self:_failure("activity_busy")
   end
   -- Receipt settles against its proved frozen observation. Recall alone
@@ -1102,12 +1272,35 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     return self:_failure("source_incomplete")
   end
 
-  local candidate, _ = PokewalkerState.reconcile(bucket, published)
-  local active = assert(candidate.active, "receipt reads the away stroll from its candidate")
-  local transferredWatts = active.watts
-  local carriedItems = copy(active.items)
-  local carriedCatches = copy(active.catches)
-  local strollSteps = active.steps
+  local candidate
+  local active = nil
+  local transferredWatts = 0
+  local carriedItems = {}
+  local carriedCatches = {}
+  local strollSteps = 0
+  if retainedOnly then
+    candidate = copy(bucket)
+    local retained = assert(bucket.retained, "retained receipt reads the retained gifts")
+    transferredWatts = retained.watts
+    carriedItems = copy(retained.items)
+    carriedCatches = copy(retained.catches)
+  else
+    candidate = PokewalkerState.reconcile(bucket, published)
+    active = assert(candidate.active, "receipt reads the away stroll from its candidate")
+    transferredWatts = active.watts
+    carriedItems = copy(active.items)
+    carriedCatches = copy(active.catches)
+    strollSteps = active.steps
+    if bucket.retained ~= nil then
+      transferredWatts = transferredWatts + bucket.retained.watts
+      for _, itemKey in ipairs(bucket.retained.items) do
+        carriedItems[#carriedItems + 1] = itemKey
+      end
+      for _, catchRecord in ipairs(bucket.retained.catches) do
+        carriedCatches[#carriedCatches + 1] = copy(catchRecord)
+      end
+    end
+  end
 
   -- Resolve the owning services first: live borrowed owners, or private
   -- staged copies whose publication discards cleanly on any refusal.
@@ -1139,12 +1332,15 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     return self:_failure("not_ready")
   end
 
-  -- The full ordered free-slot list, wrapping from the original box;
+  -- The full ordered free-slot list: a recall returns the companion
+  -- through its original (walker) box, while receive-only gift
+  -- catches scan from box 0 (retail ReceiveMons useWalkerBox);
   -- nothing is allocated until every destination is known to fit.
   local boxCount = service:boxCount()
+  local scanStartBox = isRecall and assert(active, "recall scans from the companion's walker box").originalBox or 0
   local freeSlots = {}
   for offset = 0, boxCount - 1 do
-    local box = (active.originalBox + offset) % boxCount
+    local box = (scanStartBox + offset) % boxCount
     for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
       if service:boxMon(box, slot) == nil then
         freeSlots[#freeSlots + 1] = { box = box, slot = slot }
@@ -1169,7 +1365,9 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
       return self:_failure("storage_full")
     end
     local settled
-    settled, levelBefore, levelAfter = PokewalkerState.settleMon(active.mon, active.steps, service:catalog())
+    local recallActive = assert(active, "recall settles the away companion")
+    settled, levelBefore, levelAfter =
+      PokewalkerState.settleMon(recallActive.mon, recallActive.steps, service:catalog())
     returnedMon = service:validateStoredMon(settled)
     destination = { box = slot.box, slot = slot.slot }
     allocations[#allocations + 1] = { box = slot.box, slot = slot.slot, mon = returnedMon }
@@ -1225,19 +1423,43 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   end
 
   candidate.lifetimeWatts = candidate.lifetimeWatts + transferredWatts
+  if isRecall then
+    local away = assert(active, "recall records the stroll end of the away companion")
+    PokewalkerState.recordEvent(candidate, {
+      kind = "stroll_end",
+      courseId = away.courseId,
+      steps = strollSteps,
+      species = away.mon.species,
+      form = away.mon.form,
+      gender = type(away.mon.gender) == "string" and away.mon.gender or nil,
+    })
+  end
+  if isRecall or retainedOnly then
+    candidate.retained = nil
+  end
+  -- Retail evaluates the next course unlock only on the
+  -- return-from-stroll link; a receive-only receipt banks its Watts
+  -- and leaves any earned unlock to the recall (including a
+  -- previously deferred evaluation, which stays pending untouched).
   local unlockedCourse = nil
-  if self._coursesReady then
-    unlockedCourse = PokewalkerState.nextUnlock(candidate, self._courses, self:_hasNationalDex())
-  else
-    -- Missing semantic metadata is not an authoritative empty catalog:
-    -- the earned unlock stays deferred until the catalog is ready
-    -- instead of being silently dropped with this receipt.
-    candidate.unlockEvaluationPending = true
-    candidate.pendingUnlockNationalDex = self:_hasNationalDex()
+  if isRecall then
+    if self._coursesReady then
+      unlockedCourse = PokewalkerState.nextUnlock(candidate, self._courses, self:_hasNationalDex())
+      -- The evaluation happens now, so any deferred evaluation from
+      -- an earlier catalog-missing receipt is discharged by it.
+      candidate.unlockEvaluationPending = nil
+      candidate.pendingUnlockNationalDex = nil
+    else
+      -- Missing semantic metadata is not an authoritative empty catalog:
+      -- the earned unlock stays deferred until the catalog is ready
+      -- instead of being silently dropped with this receipt.
+      candidate.unlockEvaluationPending = true
+      candidate.pendingUnlockNationalDex = self:_hasNationalDex()
+    end
   end
   if isRecall then
     candidate.active = nil
-  else
+  elseif active ~= nil then
     active.watts = 0
     active.items = {}
     active.catches = {}
@@ -1290,49 +1512,17 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     receivedCatchMons = copy(builtCatches),
   }
 
-  if self._mode == "live" then
-    local bagPreparation = nil
-    if #carriedItems > 0 then
-      local bag = assert(bagOwner, "receipt item transfer requires the Bag owner")
-      local reason = nil
-      bagPreparation, reason = bag:prepareInventoryChanges(self._bagRevision, deltas)
-      if bagPreparation == nil then
-        return self:_failure(reason == "bag_full" and "bag_full" or "stale")
-      end
-    end
-    local dexPrep, dexReason = dexPreparation()
-    if dexReason ~= nil then
-      return self:_failure(dexReason)
-    end
-    local pcOk, pcPreparation = pcall(function()
-      return service:preparePcChanges(
-        { partyRevision = self._partyRevision, boxRevision = self._boxRevision },
-        { boxUpdates = allocations }
-      )
-    end)
-    if not pcOk then
-      return self:_failure("not_ready")
-    end
-    if pcPreparation == nil then
-      return self:_failure("stale")
-    end
-    local preparations = { pcPreparation }
-    if bagPreparation ~= nil then
-      preparations[#preparations + 1] = bagPreparation
-    end
-    if dexPrep ~= nil then
-      preparations[#preparations + 1] = dexPrep
-    end
-    self:_commitLive(preparations, validated)
-    return { ok = true, view = self:_makeView(), result = result }
-  end
-
-  local stagedService = assert(candidateService, "offline receipt staging requires the candidate service")
+  -- One preparation batch for both publication contexts: the owners
+  -- above already resolved to the live borrowed services (tracked
+  -- revisions) or the private staged copies (their own revisions),
+  -- so only the expected revisions and the final publication step
+  -- differ. Every refusal above leaves all owners untouched.
+  local isLive = self._mode == "live"
   local bagPreparation = nil
   if #carriedItems > 0 then
-    local stagedBag = assert(candidateBag, "receipt item transfer requires the staged Bag")
+    local bag = assert(bagOwner, "receipt item transfer requires the Bag owner")
     local reason = nil
-    bagPreparation, reason = stagedBag:prepareInventoryChanges(stagedBag:revision(), deltas)
+    bagPreparation, reason = bag:prepareInventoryChanges(isLive and self._bagRevision or bag:revision(), deltas)
     if bagPreparation == nil then
       return self:_failure(reason == "bag_full" and "bag_full" or "stale")
     end
@@ -1341,9 +1531,11 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   if dexReason ~= nil then
     return self:_failure(dexReason)
   end
+  local partyRevision = isLive and self._partyRevision or service:partyRevision()
+  local boxRevision = isLive and self._boxRevision or service:boxRevision()
   local pcOk, pcPreparation = pcall(function()
-    return stagedService:preparePcChanges(
-      { partyRevision = stagedService:partyRevision(), boxRevision = stagedService:boxRevision() },
+    return service:preparePcChanges(
+      { partyRevision = partyRevision, boxRevision = boxRevision },
       { boxUpdates = allocations }
     )
   end)
@@ -1360,6 +1552,11 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   if dexPrep ~= nil then
     preparations[#preparations + 1] = dexPrep
   end
+  if isLive then
+    self:_commitLive(preparations, validated)
+    return { ok = true, view = self:_makeView(), result = result }
+  end
+  local stagedService = assert(candidateService, "offline receipt staging requires the candidate service")
   for _, preparation in ipairs(preparations) do
     assert(preparation.isCurrent(), "offline receipt staging must be current")
   end
@@ -1388,6 +1585,212 @@ end
 ---@return PokewalkerOutcome
 function PokewalkerSession:receiveGifts(expectedRevision, opts)
   return self:_receipt(expectedRevision, opts, false)
+end
+
+-- Publishes a validated bucket whose only owner change is one staged
+-- PC preparation built by the caller-supplied builder: live through
+-- the borrowed owners, offline through a fresh staged service and
+-- one whole-record write. Returns the failure outcome, or nil.
+---@param validated PokewalkerBucket
+---@param makePreparation fun(service: HgssMonService, partyRevision: integer, boxRevision: integer): table<string, unknown>?
+---@return PokewalkerOutcome? failure outcome, or nil on adoption
+function PokewalkerSession:_publishWithPcPreparation(validated, makePreparation)
+  if self._mode == "live" then
+    local preparation = makePreparation(self._monService, self._partyRevision, self._boxRevision)
+    if preparation == nil then
+      return self:_failure("stale")
+    end
+    self:_commitLive({ preparation }, validated)
+    return nil
+  end
+  local candidateService = self:_freshOfflineService()
+  local preparation =
+    makePreparation(candidateService, candidateService:partyRevision(), candidateService:boxRevision())
+  if preparation == nil then
+    return self:_failure("stale")
+  end
+  assert(preparation.isCurrent(), "offline companion staging must be current")
+  preparation.publish()
+  return self:_commitOffline(candidateService, validated)
+end
+
+-- Finds the first empty PC slot scanning forward from a stroll
+-- origin box (the party page wraps to box 0), or nil when full.
+---@param service HgssMonService
+---@param originalBox integer
+---@return integer? box
+---@return integer? slot
+local function firstEmptySlotFrom(service, originalBox)
+  local boxCount = service:boxCount()
+  local seed = originalBox % boxCount
+  for offset = 0, boxCount - 1 do
+    local box = (seed + offset) % boxCount
+    for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
+      if service:boxMon(box, slot) == nil then
+        return box, slot
+      end
+    end
+  end
+  return nil, nil
+end
+
+-- Sends the companion home without its gifts (retail
+-- POKEWALKER_LINK_SEND_MON_BACK): the mon is settled exactly like a
+-- recall and stored, but its items, catches, and balance stay on
+-- the device as retained gifts, no course unlock is evaluated, and
+-- lifetime Watts are not credited until a later receipt collects
+-- them. The stroll-end event is still recorded.
+---@param expectedRevision integer
+---@param opts { allowLastGood: boolean?, observation: PokewalkerStepSnapshot? }?
+---@return PokewalkerOutcome
+function PokewalkerSession:sendMonBack(expectedRevision, opts)
+  local stale = self:_staleGate(expectedRevision)
+  if stale ~= nil then
+    return stale
+  end
+  local unlockFailure = self:_evaluatePendingUnlock()
+  if unlockFailure ~= nil then
+    return unlockFailure
+  end
+  local bucket = self._state:capture()
+  local away = bucket.active
+  if away == nil then
+    return self:_failure("no_active")
+  end
+  if away.activity ~= nil or away.pendingReward ~= nil then
+    return self:_failure("activity_busy")
+  end
+  local supplied = opts ~= nil and opts.observation or nil
+  local allowLastGood = opts ~= nil and opts.allowLastGood == true
+  if supplied == nil and not allowLastGood then
+    return self:_failure("source_incomplete")
+  end
+  local published = supplied ~= nil and supplied or self:_publishedSnapshot()
+  if published ~= nil and published.pending == true and not allowLastGood then
+    return self:_failure("source_pending")
+  end
+  if supplied ~= nil and supplied.complete ~= true and not allowLastGood then
+    return self:_failure("source_incomplete")
+  end
+
+  local service = self._mode == "live" and self._monService or self:_freshOfflineService()
+  local candidate = PokewalkerState.reconcile(bucket, published)
+  local active = assert(candidate.active, "send-back reads the away stroll from its candidate")
+  local box, slot = firstEmptySlotFrom(service, active.originalBox)
+  if box == nil then
+    return self:_failure("storage_full")
+  end
+  local settled, levelBefore, levelAfter = PokewalkerState.settleMon(active.mon, active.steps, service:catalog())
+  local returnedMon = service:validateStoredMon(settled)
+  if #active.items > 0 or #active.catches > 0 or active.watts > 0 then
+    candidate.retained = { items = copy(active.items), catches = copy(active.catches), watts = active.watts }
+  else
+    candidate.retained = nil
+  end
+  PokewalkerState.recordEvent(candidate, {
+    kind = "stroll_end",
+    courseId = active.courseId,
+    steps = active.steps,
+    species = active.mon.species,
+    form = active.mon.form,
+    gender = type(active.mon.gender) == "string" and active.mon.gender or nil,
+  })
+  local resultSteps = active.steps
+  local resultWatts = active.watts
+  candidate.active = nil
+  local validated = PokewalkerState.validateBucket(candidate)
+  local failed = self:_publishWithPcPreparation(validated, function(pcService, partyRevision, boxRevision)
+    return pcService:preparePcChanges(
+      { partyRevision = partyRevision, boxRevision = boxRevision },
+      { boxUpdates = { { box = box, slot = slot, mon = returnedMon } } }
+    )
+  end)
+  if failed ~= nil then
+    return failed
+  end
+  return {
+    ok = true,
+    view = self:_makeView(),
+    result = {
+      returnedMon = copy(returnedMon),
+      destination = { box = box, slot = slot },
+      steps = resultSteps,
+      watts = resultWatts,
+      levelBefore = levelBefore,
+      levelAfter = levelAfter,
+    },
+  }
+end
+
+-- Erases the walker's records (retail POKEWALKER_APP_MODE_ERASE_RECORDS):
+-- the away companion, if any, comes home exactly as stored (no stroll
+-- settlement: the device records, steps, and balance are wiped), the
+-- lifetime counters and event log reset, retained gifts are lost with
+-- the device erase, and unlocked courses are preserved.
+---@param expectedRevision integer
+---@return PokewalkerOutcome
+function PokewalkerSession:eraseRecords(expectedRevision)
+  local stale = self:_staleGate(expectedRevision)
+  if stale ~= nil then
+    return stale
+  end
+  local unlockFailure = self:_evaluatePendingUnlock()
+  if unlockFailure ~= nil then
+    return unlockFailure
+  end
+  local bucket = self._state:capture()
+  local away = bucket.active
+  if away ~= nil and (away.activity ~= nil or away.pendingReward ~= nil) then
+    return self:_failure("activity_busy")
+  end
+  local returnedMon = nil
+  local destination = nil
+  local destinationBox, destinationSlot = nil, nil
+  if away ~= nil then
+    local service = self._mode == "live" and self._monService or self:_freshOfflineService()
+    destinationBox, destinationSlot = firstEmptySlotFrom(service, away.originalBox)
+    if destinationBox == nil then
+      return self:_failure("storage_full")
+    end
+    local validateOk, validatedMon = pcall(function()
+      return service:validateStoredMon(copy(away.mon))
+    end)
+    if not validateOk then
+      return self:_failure("not_ready")
+    end
+    returnedMon = validatedMon
+    destination = { box = destinationBox, slot = destinationSlot }
+  end
+  local candidate = copy(bucket)
+  candidate.lifetimeSteps = 0
+  candidate.lifetimeWatts = 0
+  candidate.active = nil
+  candidate.retained = nil
+  candidate.eventLog = {}
+  candidate.unlockEvaluationPending = nil
+  candidate.pendingUnlockNationalDex = nil
+  local validated = PokewalkerState.validateBucket(candidate)
+  if returnedMon ~= nil then
+    local failed = self:_publishWithPcPreparation(validated, function(pcService, partyRevision, boxRevision)
+      return pcService:preparePcChanges(
+        { partyRevision = partyRevision, boxRevision = boxRevision },
+        { boxUpdates = { { box = destinationBox, slot = destinationSlot, mon = returnedMon } } }
+      )
+    end)
+    if failed ~= nil then
+      return failed
+    end
+  else
+    local failed = self:_commitBucketOnly(validated)
+    if failed ~= nil then
+      return failed
+    end
+  end
+  return {
+    ok = true,
+    view = self:_makeView(),
+    result = { returnedMon = returnedMon ~= nil and copy(returnedMon) or nil, destination = destination },
+  }
 end
 
 -- Begins one paid attempt. The fee, the attempt identity and seed, and
@@ -1423,13 +1826,6 @@ function PokewalkerSession:beginActivity(kind, expectedRevision)
   end
   local candidate = copy(bucket)
   local staged = assert(candidate.active, "paid entry stages on the away stroll")
-  if staged.encounters == false then
-    local trio = self:_selectTrio(staged)
-    if trio == nil then
-      return self:_failure("not_ready")
-    end
-    staged.encounters = trio
-  end
   local id = staged.nextActivityId
   local seed = mixU32(staged.encounterSeed, id)
   staged.watts = staged.watts - cost
@@ -1508,6 +1904,7 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
     local lost = math.min(amount --[[@as integer]], staged.watts, 10)
     attempt.lossApplied = true
     staged.watts = staged.watts - lost
+    PokewalkerState.recordEvent(candidate, { kind = "radar_lost", courseId = staged.courseId })
     lossResult = { lostWatts = lost }
   elseif operationKind == "offer_item" then
     if attempt.kind ~= "dowsing" or staged.pendingReward ~= nil then
@@ -1533,6 +1930,11 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       index = index,
       itemKey = offered.item,
     }
+    PokewalkerState.recordEvent(candidate, {
+      kind = "dowsing_item",
+      courseId = staged.courseId,
+      itemKey = offered.item,
+    })
   elseif operationKind == "offer_catch" then
     if attempt.kind ~= "radar" or staged.pendingReward ~= nil then
       return self:_failure("invalid_action")
@@ -1540,9 +1942,6 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
     local index = operation.index
     if not isNonnegativeInteger(index) or index < 1 or index > 3 then
       return self:_failure("invalid_action")
-    end
-    if staged.encounters == false then
-      return self:_failure("not_ready")
     end
     local descriptor = copy(staged.encounters[
       index --[[@as integer]]
@@ -1555,9 +1954,19 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       catchDescriptor = descriptor,
       receiptSeed = receiptSeed,
     }
+    PokewalkerState.recordEvent(candidate, {
+      kind = "radar_caught",
+      courseId = staged.courseId,
+      species = descriptor.species,
+      form = descriptor.form,
+      gender = descriptor.gender,
+    })
   elseif operationKind == "finish" or operationKind == "abandon" then
     if staged.pendingReward ~= nil then
       return self:_failure("invalid_action")
+    end
+    if operationKind == "finish" and attempt.kind == "radar" then
+      PokewalkerState.recordEvent(candidate, { kind = "radar_fled", courseId = staged.courseId })
     end
     staged.activity = nil
   elseif operationKind == "resolve_reward" then

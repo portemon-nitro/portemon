@@ -4,15 +4,17 @@
 -- encounter trio, paid activity, pending reward, and retained carry).
 -- The bucket is an additive field of the normal game-save record; an
 -- absent bucket in a pre-feature save is the empty stroll, while a present
--- malformed bucket fails instead of erasing the companion. A version-one
--- bucket migrates deterministically to version two in `validateBucket`
--- without losing any legacy field. Pure domain module: no device access,
+-- malformed bucket fails instead of erasing the companion. There is
+-- exactly one bucket version: the feature has never shipped a bucket,
+-- so no migration or legacy shape exists. Pure domain module: no device access,
 -- no save-store writes, no rendering.
 
 local Errors = require("libs.errors.src.Errors")
 local Experience = require("libs.mons.src.gen4.Experience")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local Friendship = require("libs.mons.src.gen4.Friendship")
+local MonStats = require("libs.mons.src.gen4.MonStats")
+local StorageConfig = require("libs.mons.src.gen4.StorageConfig")
 local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 local U32 = require("libs.codec.src.U32")
 
@@ -65,16 +67,30 @@ local U32 = require("libs.codec.src.U32")
 ---@field steps integer
 ---@field checkpoint PokewalkerCheckpoint
 ---@field historyGap boolean
----@field watts integer stored spendable balance; may exceed the retail cap only when grandfathered by migration
+---@field watts integer stored spendable balance, capped at the retail Watt cap
 ---@field dayStart integer|false UTC day start of the trusted daily count, or false when unknown
 ---@field dailySteps integer trusted daily step count
----@field encounters PokewalkerEncounterRecord[]|false dense selected trio, or false while a legacy stroll awaits selection
+---@field encounters PokewalkerEncounterRecord[] dense selected trio, chosen at departure
 ---@field encounterSeed integer u32 seed the trio was (or will be) selected from
 ---@field nextActivityId integer next paid attempt identity to assign
 ---@field items string[] dense retained item keys, at most three
 ---@field catches PokewalkerCatchRecord[] dense retained catches, at most three
 ---@field activity PokewalkerActivityRecord? the one unfinished paid attempt
 ---@field pendingReward PokewalkerPendingReward? the one durable unacknowledged reward
+
+---@class PokewalkerRetainedGifts
+---@field items string[] dense retained item keys, at most three
+---@field catches PokewalkerCatchRecord[] dense retained catches, at most three
+---@field watts integer retained spendable balance
+
+---@class PokewalkerEventEntry
+---@field kind string one of PokewalkerState.EVENT_KINDS
+---@field courseId integer? course the event happened on
+---@field steps integer? stroll steps for stroll-end entries
+---@field itemKey string? offered item key (dowsing finds)
+---@field species string? involved species key (radar and stroll-end entries)
+---@field form integer? involved form
+---@field gender string? involved semantic gender
 
 ---@class PokewalkerBucket
 ---@field version integer
@@ -84,6 +100,8 @@ local U32 = require("libs.codec.src.U32")
 ---@field unlockEvaluationPending boolean? a recall settled while the course catalog was unavailable; the earned unlock is evaluated once the catalog is ready
 ---@field pendingUnlockNationalDex boolean? National Dex scope held at that recall, retained so deferred evaluation reproduces the original entitlement; present exactly while unlockEvaluationPending is true
 ---@field active PokewalkerActiveStroll?
+---@field eventLog PokewalkerEventEntry[] dense chronological event log, at most 24 entries (the retail record count)
+---@field retained PokewalkerRetainedGifts? gifts left on the device after the companion was sent back alone
 
 ---@class PokewalkerState
 ---@field private _bucket PokewalkerBucket
@@ -94,7 +112,20 @@ local U32 = require("libs.codec.src.U32")
 local PokewalkerState = {}
 PokewalkerState.__index = PokewalkerState
 
-PokewalkerState.VERSION = 2
+PokewalkerState.VERSION = 3
+-- The retail box selector addresses the party as page 18 (one past
+-- the 18 PC boxes); a stroll departing from the party records that
+-- page as its origin and returns through the PC boxes from box 0.
+PokewalkerState.PARTY_PAGE = StorageConfig.BOX_COUNT
+PokewalkerState.MAX_EVENT_LOG = 24
+PokewalkerState.EVENT_KINDS = {
+  stroll_start = true,
+  stroll_end = true,
+  dowsing_item = true,
+  radar_caught = true,
+  radar_fled = true,
+  radar_lost = true,
+}
 PokewalkerState.STEPS_PER_WATT = 20
 PokewalkerState.WATT_CAP = 9999
 PokewalkerState.MAX_CARRY = 3
@@ -102,6 +133,14 @@ PokewalkerState.FRIENDSHIP_STEP_THRESHOLD = 5000
 PokewalkerState.COURSES_WITHOUT_DEX = 8
 PokewalkerState.COURSES_WITH_DEX = 20
 PokewalkerState.INITIAL_COURSES = { 0, 1 }
+-- Retail economy bounds: the firmware saturates its total/daily step
+-- counters and its Watt balance (tmp/pw save.h), the HGSS save caps
+-- cumulative Watts (pokewalker.c Pokewalker_SetStepsAddWatts), and
+-- course ids address the 27-record retail catalog (0..26).
+local LIFETIME_WATTS_CAP = 9999999
+local STROLL_STEPS_CAP = 9999999
+local DAILY_STEPS_CAP = 99999
+local COURSE_ID_MAX = 26
 
 ---@param message string
 ---@param context Errors.Context?
@@ -164,8 +203,8 @@ end
 -- add/multiply fold), built only from the exact U32 add/mul primitives.
 -- Equal inputs always yield the stored seed; distinct identities spread
 -- across the u32 range. Used wherever a durable seed must be derived
--- from stable persisted identity (the migration encounter seed here and
--- the session's paid-attempt and receipt seeds), so the derivation has
+-- from stable persisted identity (the session's paid-attempt and
+-- receipt seeds), so the derivation has
 -- exactly one implementation.
 ---@param seed integer u32
 ---@param value integer u32
@@ -179,30 +218,6 @@ local function mixU32(seed, value)
 end
 
 PokewalkerState.mixU32 = mixU32
-
--- The deterministic encounter seed for a migrated legacy stroll, derived
--- only from stable persisted identity: the away mon's personality, the
--- stroll's original box and course, its credited steps and lifetime
--- steps, and its checkpoint stream and total.
----@param bucket table<string, unknown>
----@param active table<string, unknown>
----@return integer u32
-local function migrationEncounterSeed(bucket, active)
-  local mon = active.mon --[[@as table<string, unknown>]]
-  local checkpoint = active.checkpoint --[[@as table<string, unknown>]]
-  local seed = 2166136261
-  local personality = mon.personality
-  seed = mixU32(seed, type(personality) == "number" and personality % U32.MOD or 0)
-  seed = mixU32(seed, active.originalBox --[[@as integer]])
-  seed = mixU32(seed, active.courseId --[[@as integer]])
-  seed = mixU32(seed, active.steps --[[@as integer]] % U32.MOD)
-  seed = mixU32(seed, bucket.lifetimeSteps --[[@as integer]] % U32.MOD)
-  seed = mixU32(seed, checkpoint.total --[[@as integer]] % U32.MOD)
-  for index = 1, #checkpoint.streamId --[[@as string]] do
-    seed = mixU32(seed, string.byte(checkpoint.streamId --[[@as string]], index))
-  end
-  return seed
-end
 
 ---@param value unknown
 ---@return table<string, unknown>
@@ -220,6 +235,80 @@ local function copyTable(value)
 end
 
 PokewalkerState.copy = copyTable
+
+-- Strict current-schema key sets: a record carrying a field its
+-- version does not define is malformed, never preserved through
+-- capture for a later version to resurrect.
+local BUCKET_KEYS = {
+  version = true,
+  unlockedCourses = true,
+  lifetimeSteps = true,
+  lifetimeWatts = true,
+  unlockEvaluationPending = true,
+  pendingUnlockNationalDex = true,
+  active = true,
+  eventLog = true,
+  retained = true,
+}
+local ACTIVE_KEYS = {
+  mon = true,
+  originalBox = true,
+  courseId = true,
+  steps = true,
+  checkpoint = true,
+  historyGap = true,
+  watts = true,
+  dayStart = true,
+  dailySteps = true,
+  encounters = true,
+  encounterSeed = true,
+  nextActivityId = true,
+  items = true,
+  catches = true,
+  activity = true,
+  pendingReward = true,
+}
+local CHECKPOINT_KEYS = { streamId = true, total = true }
+local ACTIVITY_KEYS = { id = true, kind = true, seed = true, lossApplied = true, dailySteps = true }
+local PENDING_KEYS =
+  { activityId = true, kind = true, index = true, itemKey = true, catchDescriptor = true, receiptSeed = true }
+local ENCOUNTER_KEYS = {
+  species = true,
+  level = true,
+  form = true,
+  gender = true,
+  heldItem = true,
+  moves = true,
+  minimumSteps = true,
+  chance = true,
+  fixedFacing = true,
+}
+local CATCH_KEYS = {
+  species = true,
+  level = true,
+  form = true,
+  gender = true,
+  heldItem = true,
+  moves = true,
+  minimumSteps = true,
+  chance = true,
+  fixedFacing = true,
+  receiptSeed = true,
+}
+local RETAINED_KEYS = { items = true, catches = true, watts = true }
+local EVENT_KEYS =
+  { kind = true, courseId = true, steps = true, itemKey = true, species = true, form = true, gender = true }
+
+---@param record table<string, unknown>
+---@param allowed table<string, boolean>
+---@param what string
+local function checkKeys(record, allowed, what)
+  for key in pairs(record) do
+    if allowed[key] ~= true then
+      fail("walker " .. what .. " carries an unknown field", { field = tostring(key) })
+    end
+  end
+end
 
 ---@param left unknown
 ---@param right unknown
@@ -282,6 +371,7 @@ local function validateEncounterRecord(record, what, isCatch)
     fail("walker " .. what .. " must be a record", {})
   end
   assert(type(record) == "table", "walker encounter validation reads the record")
+  checkKeys(record, isCatch and CATCH_KEYS or ENCOUNTER_KEYS, what)
   if type(record.species) ~= "string" or record.species == "" then
     fail("walker " .. what .. " species must be text", {})
   end
@@ -337,6 +427,9 @@ local function checkBucketScalars(bucket)
   if count ~= #unlocked then
     fail("walker unlocked courses must be a dense array", {})
   end
+  if count == 0 then
+    fail("walker unlocked courses must name at least the opening course", {})
+  end
   local previous = -1
   for index = 1, #unlocked do
     local rawCourseId = unlocked[index]
@@ -347,6 +440,9 @@ local function checkBucketScalars(bucket)
     if courseId <= previous then
       fail("walker unlocked courses must be sorted and unique", { courseId = tostring(courseId) })
     end
+    if courseId > COURSE_ID_MAX then
+      fail("walker unlocked course ids must address the retail course catalog", { courseId = tostring(courseId) })
+    end
     previous = courseId
   end
   if not isNonnegativeInteger(bucket.lifetimeSteps) then
@@ -354,6 +450,14 @@ local function checkBucketScalars(bucket)
   end
   if not isNonnegativeInteger(bucket.lifetimeWatts) then
     fail("walker lifetime Watts must be a nonnegative integer", { lifetimeWatts = tostring(bucket.lifetimeWatts) })
+  end
+  if
+    bucket.lifetimeWatts --[[@as integer]]
+    > LIFETIME_WATTS_CAP
+  then
+    fail("walker lifetime Watts exceed the retail cumulative cap", {
+      lifetimeWatts = tostring(bucket.lifetimeWatts),
+    })
   end
   if bucket.unlockEvaluationPending ~= nil and type(bucket.unlockEvaluationPending) ~= "boolean" then
     fail("walker pending-unlock flag must be boolean", { pending = tostring(bucket.unlockEvaluationPending) })
@@ -374,8 +478,8 @@ local function checkBucketScalars(bucket)
 end
 
 ---@param active table<string, unknown>
----@param legacy boolean whether the version-one active shape is being checked
-local function checkActiveIdentity(active, legacy)
+local function checkActiveIdentity(active)
+  checkKeys(active, ACTIVE_KEYS, "active stroll")
   if type(active.mon) ~= "table" or next(active.mon) == nil then
     fail("walker active stroll requires the complete away mon record", {})
   end
@@ -384,84 +488,163 @@ local function checkActiveIdentity(active, legacy)
       originalBox = tostring(active.originalBox),
     })
   end
+  if
+    active.originalBox --[[@as integer]]
+    > StorageConfig.BOX_COUNT
+  then
+    fail("walker active stroll original box must address a storage box or the party page", {
+      originalBox = tostring(active.originalBox),
+    })
+  end
   if not isNonnegativeInteger(active.courseId) then
     fail("walker active stroll course must be a nonnegative integer", { courseId = tostring(active.courseId) })
   end
+  if
+    active.courseId --[[@as integer]]
+    > COURSE_ID_MAX
+  then
+    fail("walker active stroll course must address the retail course catalog", {
+      courseId = tostring(active.courseId),
+    })
+  end
   if not isNonnegativeInteger(active.steps) then
     fail("walker active stroll steps must be a nonnegative integer", { steps = tostring(active.steps) })
+  end
+  if
+    active.steps --[[@as integer]]
+    > STROLL_STEPS_CAP
+  then
+    fail("walker active stroll steps exceed the retail step cap", { steps = tostring(active.steps) })
   end
   local checkpoint = active.checkpoint
   if type(checkpoint) ~= "table" then
     fail("walker active stroll requires a stream checkpoint", {})
   end
   assert(type(checkpoint) == "table", "walker checkpoint validation reads the record")
+  checkKeys(checkpoint, CHECKPOINT_KEYS, "checkpoint")
   if type(checkpoint.streamId) ~= "string" or checkpoint.streamId == "" then
     fail("walker checkpoint stream identity must be text", {})
   end
   if not isNonnegativeInteger(checkpoint.total) then
     fail("walker checkpoint total must be a nonnegative integer", { total = tostring(checkpoint.total) })
   end
-  if legacy then
-    if active.historyGap ~= nil and type(active.historyGap) ~= "boolean" then
-      fail("walker active stroll history-gap flag must be boolean", {})
-    end
-  elseif type(active.historyGap) ~= "boolean" then
+  if type(active.historyGap) ~= "boolean" then
     fail("walker active stroll history-gap flag must be boolean", {})
   end
 end
 
----@param bucket table<string, unknown> a strict version-one bucket
----@return table<string, unknown> the equivalent version-two bucket, validated by the caller path
-local function migrateV1(bucket)
-  checkBucketScalars(bucket)
-  local migrated = copyTable(bucket)
-  migrated.version = PokewalkerState.VERSION
-  local active = bucket.active
-  if active ~= nil then
-    if type(active) ~= "table" then
-      fail("walker active stroll must be a record", {})
-    end
-    local activeRecord = active --[[@as table<string, unknown>]]
-    checkActiveIdentity(activeRecord, true)
-    local carried = assert(migrated.active, "migration reads the copied stroll") --[[@as table<string, unknown>]]
-    carried.watts = PokewalkerState.derived(activeRecord.steps --[[@as integer]])
-    carried.dayStart = false
-    carried.dailySteps = 0
-    carried.encounters = false
-    carried.encounterSeed = migrationEncounterSeed(bucket, activeRecord)
-    carried.nextActivityId = 1
-    carried.items = {}
-    carried.catches = {}
-    carried.activity = nil
-    carried.pendingReward = nil
-    carried.historyGap = activeRecord.historyGap == true
+---@param eventLog unknown
+local function validateEventLog(eventLog)
+  if denseCount(eventLog, "event log") > PokewalkerState.MAX_EVENT_LOG then
+    fail("walker event log exceeds the retail 24-entry record", {})
   end
-  return migrated
+  local entries = eventLog --[[@as table<integer, unknown>]]
+  for index = 1, #entries do
+    local entry = entries[index]
+    if type(entry) ~= "table" then
+      fail("walker event log entries must be records", { index = index })
+    end
+    local record = entry --[[@as table<string, unknown>]]
+    checkKeys(record, EVENT_KEYS, "event log entry")
+    if
+      PokewalkerState.EVENT_KINDS[
+        record.kind --[[@as string]]
+      ] ~= true
+    then
+      fail("walker event log entry kind is unknown", { kind = tostring(record.kind) })
+    end
+    if
+      record.courseId ~= nil
+      and (
+        not isNonnegativeInteger(record.courseId)
+        or record.courseId --[[@as integer]]
+          > COURSE_ID_MAX
+      )
+    then
+      fail("walker event log course must address the retail catalog", { index = index })
+    end
+    if record.steps ~= nil and not isNonnegativeInteger(record.steps) then
+      fail("walker event log steps must be a nonnegative integer", { index = index })
+    end
+    if record.itemKey ~= nil and (type(record.itemKey) ~= "string" or record.itemKey == "") then
+      fail("walker event log item must be an item key", { index = index })
+    end
+    if record.species ~= nil and (type(record.species) ~= "string" or record.species == "") then
+      fail("walker event log species must be text", { index = index })
+    end
+    if record.form ~= nil and not isNonnegativeInteger(record.form) then
+      fail("walker event log form must be a nonnegative integer", { index = index })
+    end
+    if
+      record.gender ~= nil
+      and record.gender ~= "male"
+      and record.gender ~= "female"
+      and record.gender ~= "genderless"
+    then
+      fail("walker event log gender must be a semantic gender", { index = index })
+    end
+  end
 end
 
----@param bucket unknown
+---@param retained unknown
+local function validateRetained(retained)
+  if retained == nil then
+    return
+  end
+  if type(retained) ~= "table" then
+    fail("walker retained gifts must be a record", {})
+  end
+  local record = retained --[[@as table<string, unknown>]]
+  checkKeys(record, RETAINED_KEYS, "retained gifts")
+  if denseCount(record.items, "retained items") > PokewalkerState.MAX_CARRY then
+    fail("walker retained gifts hold at most three items", {})
+  end
+  local items = record.items --[[@as table<integer, unknown>]]
+  for index = 1, #items do
+    if type(items[index]) ~= "string" or items[index] == "" then
+      fail("walker retained items must be item keys", { index = index })
+    end
+  end
+  if denseCount(record.catches, "retained catches") > PokewalkerState.MAX_CARRY then
+    fail("walker retained gifts hold at most three catches", {})
+  end
+  local catches = record.catches --[[@as table<integer, unknown>]]
+  for index = 1, #catches do
+    validateEncounterRecord(catches[index], "retained catch", true)
+  end
+  if not isNonnegativeInteger(record.watts) then
+    fail("walker retained balance must be a nonnegative integer", { watts = tostring(record.watts) })
+  end
+end
+
+-- Validates the one current-version bucket shape. The feature has
+-- never shipped a bucket, so there is exactly one version to
+-- validate: no migration, no legacy shapes, no grandfathered state.
+---@param bucket table<string, unknown>
 ---@return PokewalkerBucket detached validated copy
-function PokewalkerState.validateBucket(bucket)
-  if type(bucket) ~= "table" then
-    fail("walker bucket must be a record", {})
-  end
-  assert(type(bucket) == "table", "walker validation reads the bucket")
-  if bucket.version == 1 then
-    return PokewalkerState.validateBucket(migrateV1(bucket --[[@as table<string, unknown>]]))
-  end
+local function validateCurrentBucket(bucket)
   if bucket.version ~= PokewalkerState.VERSION then
     fail("walker bucket version is unsupported", { version = tostring(bucket.version) })
   end
+  checkKeys(bucket, BUCKET_KEYS, "bucket")
   checkBucketScalars(bucket)
+  validateEventLog(bucket.eventLog)
+  validateRetained(bucket.retained)
   local active = bucket.active
   if active ~= nil then
     if type(active) ~= "table" then
       fail("walker active stroll must be a record", {})
     end
     local record = active --[[@as table<string, unknown>]]
-    checkActiveIdentity(record, false)
+    checkActiveIdentity(record)
     if not isNonnegativeInteger(record.watts) then
       fail("walker active stroll balance must be a nonnegative integer", { watts = tostring(record.watts) })
+    end
+    if
+      record.watts --[[@as integer]]
+      > PokewalkerState.WATT_CAP
+    then
+      fail("walker active stroll balance exceeds the retail Watt cap", { watts = tostring(record.watts) })
     end
     if record.dayStart ~= false then
       if
@@ -478,14 +661,20 @@ function PokewalkerState.validateBucket(bucket)
         dailySteps = tostring(record.dailySteps),
       })
     end
-    if record.encounters ~= false then
-      if denseCount(record.encounters, "active encounters") ~= 3 then
-        fail("walker selected encounters must be exactly three records", {})
-      end
-      local encounters = record.encounters --[[@as table<integer, unknown>]]
-      for index = 1, 3 do
-        validateEncounterRecord(encounters[index], "selected encounter", false)
-      end
+    if
+      record.dailySteps --[[@as integer]]
+      > DAILY_STEPS_CAP
+    then
+      fail("walker active stroll daily steps exceed the retail daily cap", {
+        dailySteps = tostring(record.dailySteps),
+      })
+    end
+    if denseCount(record.encounters, "active encounters") ~= 3 then
+      fail("walker selected encounters must be exactly three records", {})
+    end
+    local encounters = record.encounters --[[@as table<integer, unknown>]]
+    for index = 1, 3 do
+      validateEncounterRecord(encounters[index], "selected encounter", false)
     end
     if not isU32(record.encounterSeed) then
       fail("walker encounter seed must be a u32", { encounterSeed = tostring(record.encounterSeed) })
@@ -517,6 +706,7 @@ function PokewalkerState.validateBucket(bucket)
         fail("walker paid activity must be a record", {})
       end
       local attempt = activity --[[@as table<string, unknown>]]
+      checkKeys(attempt, ACTIVITY_KEYS, "paid activity")
       if not isPositiveInteger(attempt.id) then
         fail("walker paid activity id must be a positive integer", {})
       end
@@ -544,6 +734,7 @@ function PokewalkerState.validateBucket(bucket)
         fail("walker pending reward must be a record", {})
       end
       local reward = pending --[[@as table<string, unknown>]]
+      checkKeys(reward, PENDING_KEYS, "pending reward")
       if not isPositiveInteger(reward.activityId) then
         fail("walker pending reward must name its paid attempt", {})
       end
@@ -582,6 +773,29 @@ function PokewalkerState.validateBucket(bucket)
   return copy --[[@as PokewalkerBucket]]
 end
 
+---@param bucket unknown
+---@return PokewalkerBucket detached validated copy
+function PokewalkerState.validateBucket(bucket)
+  if type(bucket) ~= "table" then
+    fail("walker bucket must be a record", {})
+  end
+  assert(type(bucket) == "table", "walker validation reads the bucket")
+  return validateCurrentBucket(bucket --[[@as table<string, unknown>]])
+end
+
+-- Appends one event to a detached candidate bucket's log, dropping
+-- the oldest entries beyond the retail 24-record device log.
+---@param bucket table<string, unknown>
+---@param entry PokewalkerEventEntry
+function PokewalkerState.recordEvent(bucket, entry)
+  assert(PokewalkerState.EVENT_KINDS[entry.kind] == true, "walker event kind is known")
+  local log = assert(bucket.eventLog, "event recording reads the bucket log") --[[@as table<integer, table<string, unknown>>]]
+  log[#log + 1] = entry
+  while #log > PokewalkerState.MAX_EVENT_LOG do
+    table.remove(log, 1)
+  end
+end
+
 ---@return PokewalkerBucket
 local function emptyBucket()
   return {
@@ -589,6 +803,7 @@ local function emptyBucket()
     unlockedCourses = { PokewalkerState.INITIAL_COURSES[1], PokewalkerState.INITIAL_COURSES[2] },
     lifetimeSteps = 0,
     lifetimeWatts = 0,
+    eventLog = {},
   }
 end
 
@@ -761,8 +976,8 @@ end
 -- Folds one durable stream sample into a candidate bucket. A same-stream
 -- sample credits only the delta since this save's checkpoint, exactly
 -- once, and the spendable balance gains the earned-Watt quotient
--- difference (capped at the retail cap, never clipping a grandfathered
--- legacy balance); the trusted day takes the sample's same-ledger daily
+-- difference (capped at the retail cap); the trusted day takes the
+-- sample's same-ledger daily
 -- high-water on the same day and only its own count on a forward
 -- rollover. A foreign stream rebases the checkpoint with no credit and
 -- a history gap, adopting the new source's valid day projection whole.
@@ -866,8 +1081,11 @@ end
 -- stroll step capped at the next level (level 100 never moves, never more
 -- than one level), the ordinary level-up friendship modifier once when a
 -- level is crossed, and one extra friendship point at 5000+ steps, clamped
--- to the existing limits. Identity, moves, and every other field ride
--- untouched; no moves are learned and no evolution runs.
+-- to the existing limits, and current health follows the retail
+-- CalcMonStats tail across a raised maximum (a living mon gains the
+-- maximum delta, a fainted mon stays at zero). Identity, moves, and
+-- every other field ride untouched; no moves are learned and no
+-- evolution runs.
 ---@param mon table<string, unknown>
 ---@param steps integer
 ---@param catalog MonCatalog
@@ -894,15 +1112,25 @@ function PokewalkerState.settleMon(mon, steps, catalog)
   local friendship = settled.friendship --[[@as integer]]
   assert(type(friendship) == "number", "stroll settlement reads the stored friendship")
   if levelAfter > levelBefore then
+    local condition = settled.condition
+    assert(type(condition) == "table", "stroll settlement reads the stored health")
+    local currentHp = condition.currentHp --[[@as integer]]
+    condition.currentHp = MonStats.adjustHpForMaxChange(
+      MonStats.derive(mon, catalog).maxHp,
+      MonStats.derive(settled, catalog).maxHp,
+      currentHp
+    )
     local origin = settled.origin
     local egg = settled.egg
+    -- Retail resolves the level-up modifier against map section 8
+    -- (MonApplyFriendshipMod(mon, 0, 8) in AddStrollExp).
     friendship = Friendship.applyEvent({
       friendship = friendship,
       ball = type(origin) == "table" and origin.ball or nil,
       eggLocation = type(egg) == "table" and egg.location or nil,
       heldBoost = settled.heldItem == Friendship.SOOTHE_BELL,
       isEgg = settled.isEgg == true,
-    }, Friendship.EVENT.GROW_LEVEL, nil)
+    }, Friendship.EVENT.GROW_LEVEL, 8)
   end
   if steps >= PokewalkerState.FRIENDSHIP_STEP_THRESHOLD then
     friendship = math.min(Friendship.MAX, friendship + 1)
