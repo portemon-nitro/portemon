@@ -12,7 +12,6 @@ local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local BugContestSwapController = require("game.hgss.src.bugcontest.BugContestSwapController")
 local BugContestSwapMenuSurface = require("game.hgss.src.bugcontest.BugContestSwapMenuSurface")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
-local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 
 ---@class BugContestSwapScreenState
 ---@field _controller BugContestSwapController owned pure state machine
@@ -308,30 +307,17 @@ function BugContestSwapScreenState:_prebuildPaintQuads()
   local text0 = self._text0 or assets.text0
   local text1 = self._text1 or assets.text1
   local window = self._window or assets.window
+  -- Required frame preparation errors propagate: a failed frame
+  -- build faults preparation through the caller's failure channel
+  -- instead of painting with the quads missing.
   if type(window) == "table" and type(window.frameQuads) == "function" then
-    pcall(window.frameQuads, window, self._frameIndex or 0)
+    window:frameQuads(self._frameIndex or 0)
   end
   BugContestSwapMenuSurface.prepareTextQuads(assets, self._controller:view(), text0, text1)
-  -- The shared exact sampler creates its shader lazily on first
-  -- paint; realize it now on a discarded 1x1 canvas so steady draw
-  -- allocates nothing.
-  local preparedVisuals = assets.preparedVisuals
-  local graphics = love ~= nil and love.graphics or nil
-  if type(preparedVisuals) == "table" and graphics ~= nil and type(graphics.newCanvas) == "function" then
-    local first = nil
-    for _, prepared in pairs(preparedVisuals) do
-      first = prepared
-      break
-    end
-    if first ~= nil then
-      local canvas = graphics.newCanvas(1, 1)
-      local previousCanvas = graphics.getCanvas()
-      graphics.setCanvas(canvas)
-      PreparedMenuVisual.drawPrepared(graphics, first, { x = 0, y = 0 })
-      graphics.setCanvas(previousCanvas)
-      canvas:release()
-    end
-  end
+  -- No scratch-canvas warm-up: the shared exact sampler's one-time
+  -- lazy shader initialization on first paint is the sanctioned
+  -- exception (docs/menu-assets.md), and preparation never binds a
+  -- render target.
 end
 
 ---@param self BugContestSwapScreenState
@@ -394,7 +380,13 @@ function BugContestSwapScreenState:_stepPreparing()
     self:_failWith(iconFailure)
     return
   end
-  self:_prebuildPaintQuads()
+  local okPrebuild, prebuildFailure = pcall(function()
+    self:_prebuildPaintQuads()
+  end)
+  if not okPrebuild then
+    self:_failWith(prebuildFailure)
+    return
+  end
   self._phase = self._controller:phase()
 end
 

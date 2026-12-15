@@ -340,6 +340,32 @@ local function runVersion(versionId)
     drawnPixels > 500,
     versionId .. " the comparison child draws its source art inside the envelope"
   )
+
+  -- Complete the comparison through the envelope's own input lane:
+  -- confirm hurries the caught message, acknowledges keep-new, and
+  -- the launch restores, reveals, and publishes its receipt. The
+  -- session then holds the caught mon with one ball spent.
+  local completed = false
+  for _ = 1, 30000 do
+    local current = runtime:battleStatus(launchId)
+    if current ~= nil and current.phase == "complete" then
+      completed = true
+      break
+    end
+    if runtime.errorText ~= nil then
+      error(versionId .. " the contest journey faulted: " .. tostring(runtime.errorText), 0)
+    end
+    envelope:input({ { type = "confirm" } })
+    runtime:update(1 / 30)
+    envelope:updateFixed(TICK)
+  end
+  Assert.isTrue(completed, versionId .. " the completed comparison publishes the contest launch")
+  local held = session:heldMon()
+  Assert.notNil(held, versionId .. " the session holds the kept catch after the comparison")
+  Assert.equal(assert(held).species, "CATERPIE", versionId .. " the kept catch is the battled mon")
+  Assert.equal(session:sportBalls(), 19, versionId .. " exactly one sport ball was spent")
+  Assert.isNil(runtime:captureGameSave(), versionId .. " custody still blocks saving after the kept catch")
+  Assert.isNil(envelope._contestChild, versionId .. " the comparison child released with the launch")
 end
 
 function T.contest_catch_draws_the_comparison_child_inside_the_battle_envelope(context)

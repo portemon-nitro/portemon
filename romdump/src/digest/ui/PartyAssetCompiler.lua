@@ -24,6 +24,7 @@ local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
 local PartyUiAssets = require("romdump.src.build.recipes.PartyUiAssets")
+local NumericGlyphCompiler = require("romdump.src.digest.ui.NumericGlyphCompiler")
 
 ---@class PartyAssetCompiler
 local PartyAssetCompiler = {}
@@ -529,26 +530,6 @@ local function compilePanels(panelChar, panelScreen, mainPalette, geometry, asse
   return panels, templates.aux
 end
 
-local function bakeGlyphTile(tiles, tileIndex, widthTiles, fg, shadow)
-  local out = {}
-  for y = 0, 7 do
-    for tile = 0, widthTiles - 1 do
-      for x = 0, 7 do
-        local byte = string.byte(tiles, (tileIndex + tile) * 32 + y * 4 + math.floor(x / 2) + 1)
-        local value = x % 2 == 0 and byte % 16 or math.floor(byte / 16)
-        if value == 1 then
-          out[#out + 1] = string.char(fg.r, fg.g, fg.b, 255)
-        elseif value == 2 then
-          out[#out + 1] = string.char(shadow.r, shadow.g, shadow.b, 255)
-        else
-          out[#out + 1] = string.char(0, 0, 0, 0)
-        end
-      end
-    end
-  end
-  return table.concat(out)
-end
-
 -- Recolors the fixed numeric glyph masks through the resolved party text
 -- ink (roles carries the foreground/shadow pair): every opaque digit/slash/
 -- level pixel belongs to the ordinary nickname role, matching the source
@@ -567,40 +548,35 @@ local function compileNumeric(fontArchive, dependencies, assets, roles)
   if tileCount < 13 then
     sourceError("numeric font carries too few cells", { tiles = tileCount })
   end
-  local fg, shadow = roles.foreground, roles.shadow
-  local digits = {}
-  for digit = 0, 9 do
-    local pixels = bakeGlyphTile(font.tiles, digit, 1, fg, shadow)
-    local path = PartyCache.assetDir() .. "/digit-" .. digit .. ".g4im"
-    assets[path] = RasterEncoder.encode(8, 8, pixels)
-    digits[digit + 1] = { image = path, width = 8, height = 8 }
+  local function partyGlyphRecord(path, width, height)
+    return { image = path, width = width, height = height }
   end
-  local slashPath = PartyCache.assetDir() .. "/slash.g4im"
-  assets[slashPath] = RasterEncoder.encode(8, 8, bakeGlyphTile(font.tiles, 10, 1, fg, shadow))
-  local levelPath = PartyCache.assetDir() .. "/level.g4im"
-  assets[levelPath] = RasterEncoder.encode(16, 8, bakeGlyphTile(font.tiles, 11, 2, fg, shadow))
-  return {
-    advance = PartySources.numeric.digitWidth,
-    height = PartySources.numeric.digitHeight,
-    digits = digits,
-    slash = { image = slashPath, width = 8, height = 8 },
-    level = { image = levelPath, width = 16, height = 8 },
-    placement = {
-      level = {
-        x = PartySources.numeric.placement.level.x,
-        y = PartySources.numeric.placement.level.y,
-      },
-      current = {
-        x = PartySources.numeric.placement.current.x,
-        y = PartySources.numeric.placement.current.y,
-      },
-      slash = {
-        x = PartySources.numeric.placement.slash.x,
-        y = PartySources.numeric.placement.slash.y,
-      },
-      max = { x = PartySources.numeric.placement.max.x, y = PartySources.numeric.placement.max.y },
+  local glyphs = NumericGlyphCompiler.compile({
+    tiles = font.tiles,
+    directory = PartyCache.assetDir(),
+    assets = assets,
+    foreground = roles.foreground,
+    shadow = roles.shadow,
+    slashTile = math.floor(PartySources.numeric.slashOffset / 32),
+    levelTile = math.floor(PartySources.numeric.levelOffset / 32),
+    record = partyGlyphRecord,
+  })
+  glyphs.placement = {
+    level = {
+      x = PartySources.numeric.placement.level.x,
+      y = PartySources.numeric.placement.level.y,
     },
+    current = {
+      x = PartySources.numeric.placement.current.x,
+      y = PartySources.numeric.placement.current.y,
+    },
+    slash = {
+      x = PartySources.numeric.placement.slash.x,
+      y = PartySources.numeric.placement.slash.y,
+    },
+    max = { x = PartySources.numeric.placement.max.x, y = PartySources.numeric.placement.max.y },
   }
+  return glyphs
 end
 
 -- Lowers the six shared icon animation sequences into runtime timelines.

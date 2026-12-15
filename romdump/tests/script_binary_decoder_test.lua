@@ -458,4 +458,146 @@ T["restart keeps its abutting end"] = function()
   Assert.deepEqual(opcodes, { 26, 21, 2, 27 })
 end
 
+-- Orphan subroutines outside every ScrDef range (before the first
+-- entry): only a code-branch target justifies them, targets are
+-- range-checked before any FFI indexing, and nested orphan chains
+-- resolve without a pass bound. Members are hand-built here because
+-- the fixture builder only places declared entries.
+local function orphanU16(value)
+  return string.char(value % 256, math.floor(value / 256) % 256)
+end
+
+local function orphanU32(value)
+  local normalized = value % 0x100000000
+  return string.char(
+    normalized % 256,
+    math.floor(normalized / 256) % 256,
+    math.floor(normalized / 65536) % 256,
+    math.floor(normalized / 16777216) % 256
+  )
+end
+
+local function orphanInstruction(opcode, args, cursor)
+  local parts = { orphanU16(opcode) }
+  local size = 2
+  for _, arg in ipairs(args or {}) do
+    local width = arg.width or 4
+    local value = arg.value
+    if arg.target ~= nil then
+      value = arg.target - (cursor + size + width)
+    end
+    if width == 1 then
+      parts[#parts + 1] = string.char(value % 256)
+    elseif width == 2 then
+      parts[#parts + 1] = orphanU16(value % 65536)
+    else
+      parts[#parts + 1] = orphanU32(value)
+    end
+    size = size + width
+  end
+  return table.concat(parts), size
+end
+
+local function orphanMember(entryOffset, blobs)
+  local parts = { orphanU32(entryOffset - 4) .. orphanU16(0xFD13) .. orphanU16(0) }
+  local length = #table.concat(parts)
+  for _, blob in ipairs(blobs) do
+    local built = table.concat(parts)
+    if blob.offset > length then
+      parts[#parts + 1] = string.rep("\0", blob.offset - length)
+      length = blob.offset
+    end
+    parts[#parts + 1] = blob.bytes
+    length = length + #blob.bytes
+  end
+  return table.concat(parts)
+end
+
+local function instructionOffsets(script)
+  local offsets = {}
+  for _, ins in ipairs(script.instructions) do
+    offsets[ins.offset] = ins
+  end
+  return offsets
+end
+
+T["orphan subroutine before the first entry resolves through its call"] = function()
+  local orphan = orphanInstruction(27, {}, 0x10)
+  local call, callSize = orphanInstruction(26, { { target = 0x10, width = 4 } }, 0x40)
+  local tail = orphanInstruction(2, {}, 0x40 + callSize)
+  local bytes = orphanMember(0x40, {
+    { offset = 0x10, bytes = orphan },
+    { offset = 0x40, bytes = call .. tail },
+  })
+  local member = decode(bytes, 5)
+  local script = assert(member.scripts[0], "the planned script carries the orphan")
+  local offsets = instructionOffsets(script)
+  Assert.notNil(offsets[0x10], "the orphan subroutine materializes inside the planned script")
+  Assert.equal(offsets[0x10].opcode, 27)
+  Assert.equal(offsets[0x40].operands[1].raw, "_0010", "the call resolves to the orphan label")
+end
+
+T["object goto justifies an orphan instruction region"] = function()
+  local orphan = orphanInstruction(27, {}, 0x10)
+  local gotoIns, gotoSize = orphanInstruction(23, { { value = 1, width = 1 }, { target = 0x10, width = 4 } }, 0x40)
+  local tail = orphanInstruction(2, {}, 0x40 + gotoSize)
+  local bytes = orphanMember(0x40, {
+    { offset = 0x10, bytes = orphan },
+    { offset = 0x40, bytes = gotoIns .. tail },
+  })
+  local member = decode(bytes, 5)
+  local offsets = instructionOffsets(assert(member.scripts[0]))
+  Assert.notNil(offsets[0x10], "an ObjectGoTo target decodes as instructions, never movement data")
+  Assert.equal(offsets[0x40].operands[2].raw, "_0010")
+end
+
+T["out of range branch targets never index outside the member"] = function()
+  local call, callSize = orphanInstruction(26, { { target = -16, width = 4 } }, 0x40)
+  local call2, call2Size = orphanInstruction(26, { { target = 0x100, width = 4 } }, 0x40 + callSize)
+  local tail = orphanInstruction(2, {}, 0x40 + callSize + call2Size)
+  local bytes = orphanMember(0x40, { { offset = 0x40, bytes = call .. call2 .. tail } })
+  local member = decode(bytes, 5)
+  Assert.notNil(member.scripts[0], "invalid targets decode without touching memory outside the member")
+end
+
+T["apply movement targets stay movement data"] = function()
+  local movement = orphanU16(254) .. orphanU16(0)
+  local apply, applySize =
+    orphanInstruction(94, { { value = 0, width = 2 }, { target = 0x60, width = 4 } }, 0x40)
+  local tail = orphanInstruction(2, {}, 0x40 + applySize)
+  local bytes = orphanMember(0x40, {
+    { offset = 0x40, bytes = apply .. tail },
+    { offset = 0x60, bytes = movement },
+  })
+  local member = decode(bytes, 5)
+  local offsets = instructionOffsets(assert(member.scripts[0]))
+  Assert.isNil(offsets[0x60], "a movement target never decodes as an orphan instruction")
+  Assert.notNil(member.movements[0x60], "the movement block still registers")
+end
+
+T["nested orphan chains resolve past eight links"] = function()
+  local blobs = {}
+  local depth = 10
+  for index = 0, depth - 1 do
+    local offset = 0x10 + index * 8
+    local bytes
+    if index + 1 < depth then
+      local call, callSize = orphanInstruction(26, { { target = offset + 8, width = 4 } }, offset)
+      local ret = orphanInstruction(27, {}, offset + callSize)
+      bytes = call .. ret
+    else
+      bytes = orphanInstruction(27, {}, offset)
+    end
+    blobs[#blobs + 1] = { offset = offset, bytes = bytes }
+  end
+  local call, callSize = orphanInstruction(26, { { target = 0x10, width = 4 } }, 0x100)
+  local tail = orphanInstruction(2, {}, 0x100 + callSize)
+  blobs[#blobs + 1] = { offset = 0x100, bytes = call .. tail }
+  local member = decode(orphanMember(0x100, blobs), 5)
+  local offsets = instructionOffsets(assert(member.scripts[0]))
+  for index = 0, depth - 1 do
+    Assert.notNil(offsets[0x10 + index * 8], "orphan link " .. index .. " materializes")
+  end
+end
+
 return { tests = T }

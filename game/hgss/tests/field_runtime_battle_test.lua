@@ -1938,15 +1938,75 @@ function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
   Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside a hunt")
 end
 
--- Admission of a contest-prepared encounter freezes the admitted
--- session context and a detached held-catch snapshot into the launch
--- payload; an ordinary admission outside the live hunt carries no
--- contest context at all.
+-- Producer-prepared encounters for the admission lanes: the real
+-- encounter service owns the prepared record shape (the method rides
+-- `provenance`, never a top-level field), so admission is proven
+-- against the canonical producer contract on both launch lanes.
+local function producerContestEncounter()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local Catalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
+  local Service = require("libs.hgss.src.encounters.HgssEncounterService")
+  local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
+  local service = Service.new({
+    catalog = Catalog.new(EncounterFixture.vectorCatalog()),
+    wildFactory = WildMonFactory.new({
+      catalog = CatalogFixture.makeCatalog(),
+      items = ItemFixture.makeCatalog(),
+      charmap = CatalogFixture.CHARMAP,
+      games = CatalogFixture.GAMES,
+      languages = CatalogFixture.LANGUAGES,
+      game = "soulsilver",
+      language = "english",
+    }),
+  })
+  local slots = {}
+  for index = 1, 10 do
+    slots[index] = { species = "EEVEE", minLevel = 5, maxLevel = 5, rate = 100 - index * 10, score = 40 }
+  end
+  local context = EncounterFixture.context({ method = "bug_contest", movement = "field_move" })
+  context.modifiers = EncounterFixture.modifiers({ bugContest = { slots = slots } })
+  local result = service:attempt(context, EncounterFixture.spyStream(4242))
+  Assert.equal(result.kind, "prepared", "the producer prepares the forced contest encounter")
+  return assert(result.encounter, "the producer encounter rides the attempt")
+end
+
+local function producerGrassEncounter()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local Catalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
+  local Service = require("libs.hgss.src.encounters.HgssEncounterService")
+  local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
+  local service = Service.new({
+    catalog = Catalog.new(EncounterFixture.vectorCatalog()),
+    wildFactory = WildMonFactory.new({
+      catalog = CatalogFixture.makeCatalog(),
+      items = ItemFixture.makeCatalog(),
+      charmap = CatalogFixture.CHARMAP,
+      games = CatalogFixture.GAMES,
+      languages = CatalogFixture.LANGUAGES,
+      game = "soulsilver",
+      language = "english",
+    }),
+  })
+  EncounterFixture.pastGrace(service)
+  local result = service:attempt(EncounterFixture.context(), EncounterFixture.spyStream(0))
+  Assert.equal(result.kind, "prepared", "the producer prepares the ordinary grass encounter")
+  return assert(result.encounter, "the producer encounter rides the attempt")
+end
+
+-- Admission of a producer-prepared contest encounter freezes the
+-- admitted session context and a detached held-catch snapshot into
+-- the launch payload on both the step and forced launch lanes; an
+-- ordinary producer encounter carries no contest context, and a
+-- contest encounter outside the live hunt refuses instead of falling
+-- through to an ordinary capture.
 function T.contest_step_admission_freezes_the_session_context_and_held_snapshot()
   local flagState = contestLiveFlagState()
   local heldSnapshot = { species = "PICHU", level = 5, personality = 4242 }
   local admitted = { mode = "contest", sessionId = "contest-session-1", ballsRemainingBefore = 18 }
   local runtime = fakeRuntime({
+    monCatalog = CatalogFixture.makeCatalog(),
     eventState = flagState.eventState,
     bugContest = {
       canHunt = function()
@@ -1969,33 +2029,50 @@ function T.contest_step_admission_freezes_the_session_context_and_held_snapshot(
     launchPresentedBattle = function(_, launchId, request, method)
       launches[#launches + 1] = { launchId = launchId, request = request, method = method }
     end,
-  }
-  local encounter = {
-    id = 11,
-    method = "bug_contest",
-    mons = { { mon = { species = "EEVEE", level = 7 } } },
-    environment = { weather = "none" },
+    launchBattle = function(_, spec)
+      launches[#launches + 1] = { request = { payload = spec.details } }
+      return "wild#1"
+    end,
   }
   flagState.live = true
-  runtime:_admitStepEncounter(encounter, "grass", nil)
+  local contestEncounter = producerContestEncounter()
+  Assert.equal(contestEncounter.provenance.method, "bug_contest", "the producer records the contest method")
+  runtime:_admitStepEncounter(contestEncounter, "grass", nil)
   local launched = assert(launches[1], "the contest encounter reaches the presented launch")
-  Assert.deepEqual(launched.request.payload.captureContext, admitted, "the launch carries the admitted context")
-  Assert.deepEqual(launched.request.payload.contestHeldMon, heldSnapshot, "the launch freezes the held snapshot")
+  Assert.deepEqual(launched.request.payload.captureContext, admitted, "the step launch carries the admitted context")
+  Assert.deepEqual(launched.request.payload.contestHeldMon, heldSnapshot, "the step launch freezes the held snapshot")
   Assert.isFalse(
     rawequal(launched.request.payload.contestHeldMon, heldSnapshot),
     "the frozen held snapshot is detached from the session record"
   )
 
-  flagState.live = false
+  -- The forced (Sweet Scent) lane admits the same prepared record.
   launches = {}
-  runtime:_admitStepEncounter({
-    id = 12,
-    method = "grass",
-    mons = { { mon = { species = "EEVEE", level = 7 } } },
-    environment = { weather = "none" },
-  }, "grass", nil)
+  runtime.pendingEncounter = producerContestEncounter()
+  runtime:launchBattle({
+    kind = "wild",
+    details = { species = "EEVEE", level = 5, attemptId = runtime.pendingEncounter.id },
+  })
+  local forced = assert(launches[1], "the forced contest launch reaches the battle host")
+  Assert.deepEqual(forced.request.payload.captureContext, admitted, "the forced launch carries the admitted context")
+  Assert.deepEqual(forced.request.payload.contestHeldMon, heldSnapshot, "the forced launch freezes the held snapshot")
+  runtime.pendingEncounter = nil
+
+  -- An ordinary producer encounter never acquires a contest context,
+  -- even while the hunt flag stands.
+  launches = {}
+  runtime:_admitStepEncounter(producerGrassEncounter(), "grass", nil)
   Assert.isNil(assert(launches[1]).request.payload.captureContext, "an ordinary admission carries no contest context")
   Assert.isNil(assert(launches[1]).request.payload.contestHeldMon, "an ordinary admission freezes no held snapshot")
+
+  -- A contest-prepared encounter outside the live hunt refuses its
+  -- admission rather than launching as an ordinary capture.
+  flagState.live = false
+  launches = {}
+  Assert.throws(function()
+    runtime:_admitStepEncounter(producerContestEncounter(), "grass", nil)
+  end, "a stale contest admission refuses")
+  Assert.equal(#launches, 0, "the stale contest encounter never launches")
 end
 
 -- Inside a live safari visit the same scent routes to the native
@@ -3416,6 +3493,59 @@ function T.settled_roamer_battles_publish_one_lifecycle_word()
   Assert.equal(#writes, 0, "a stale or failed commit publishes no lifecycle word")
 end
 
+-- A contest settlement never takes the ordinary wild roamer relocation:
+-- the source contest encounter task has no Roamers_UpdateAfterBattle
+-- step, so not even its 30% gate draw leaves the world RNG. An ordinary
+-- wild settlement still draws the gate exactly once.
+function T.contest_settlement_never_draws_the_ordinary_roamer_relocation_gate()
+  local draws, relocations = 0, 0
+  local active = {}
+  local runtime = fakeRuntime({
+    bugContest = {
+      applyBattleReceipt = function()
+        return { kind = "continue" }
+      end,
+    },
+    roamerState = {
+      relocateFromMap = function()
+        relocations = relocations + 1
+      end,
+    },
+    scripts = {
+      worldState = {
+        rng = {
+          nextRaw = function()
+            draws = draws + 1
+            return 0
+          end,
+        },
+      },
+    },
+    session = {
+      tick = 0,
+      setBattleActive = function() end,
+      currentMap = { mapId = 487 },
+    },
+  })
+  runtime.battleCoordinator.battleRuntime = active
+  local launch = { request = { kind = "wild" } }
+  local function settle(receipt)
+    return runtime:acceptCommittedBattleStatus(launch, active, {
+      phase = "complete",
+      result = "win",
+      sourceResult = 1,
+      nativeOutcome = 1,
+      outcomeReceipt = receipt,
+    })
+  end
+  settle({ committed = true, rewards = {}, mode = "contest" })
+  Assert.equal(draws, 0, "a continuing contest settlement draws no relocation gate")
+  Assert.equal(relocations, 0, "a contest settlement relocates no roamers")
+  settle({ committed = true, rewards = {} })
+  Assert.equal(draws, 1, "an ordinary wild settlement still draws the relocation gate once")
+  Assert.equal(relocations, 1, "the ordinary gate still relocates co-located roamers")
+end
+
 -- A committed battle whose savings queued a Mom gift accelerates the
 -- incoming-call clock behind the source slot-12 trigger, exactly like
 -- the retail ringSoon that rides FieldSystem_DepositBattleMoneyToMomsSavings.
@@ -3685,11 +3815,25 @@ end
 -- field before the balls-up script dispatches exactly once. The battle
 -- settles through a fake runtime port; the coordinator and runtime
 -- continuation owners are the production ones.
-local function presentedContestLaunch(decision, resultWord, session)
+local function presentedContestLaunch(decision, resultWord, session, overrides)
+  overrides = overrides or {}
   local healed = 0
   local dispatches = {}
   local warps = {}
   local transitions = {}
+  local coveredStarts, ordinaryStarts = 0, 0
+  local transition = { phase = overrides.transitionPhase }
+  function transition:start(_, trigger)
+    ordinaryStarts = ordinaryStarts + 1
+    transitions[#transitions + 1] = trigger.warp
+  end
+  function transition:startCoveredSwap(_, trigger)
+    coveredStarts = coveredStarts + 1
+    transitions[#transitions + 1] = trigger.warp
+    if overrides.delayContestWarp then
+      self.phase = "load_destination"
+    end
+  end
   local runtime = fakeRuntime({
     input = {
       clearAll = function() end,
@@ -3752,13 +3896,15 @@ local function presentedContestLaunch(decision, resultWord, session)
       setBattleActive = function() end,
       setForegroundHold = function() end,
       currentMap = { mapId = 487, fieldData = { battleBackground = "general" } },
-      transition = {
-        start = function(_, _, warp)
-          transitions[#transitions + 1] = warp
-        end,
-      },
+      transition = transition,
     },
   })
+  if overrides.audio ~= nil then
+    runtime.audio = overrides.audio
+  end
+  if overrides.eventState ~= nil then
+    runtime.eventState = overrides.eventState
+  end
   runtime.resetEncounterStepCounters = function() end
   runtime.destinationWorldPresentable = function()
     return true
@@ -3785,6 +3931,11 @@ local function presentedContestLaunch(decision, resultWord, session)
     "grass"
   )
   local launch = assert(coordinator._battleLaunch, "the contest launch owns its record")
+  if overrides.audio ~= nil then
+    -- The presented envelope suspends the field policy at battle
+    -- music start; the claim must survive until the warp reveal.
+    overrides.audio:suspendFieldPolicy(launchId)
+  end
   launch.phase = "active"
   local disposed = 0
   coordinator.battleRuntime = {
@@ -3829,6 +3980,16 @@ local function presentedContestLaunch(decision, resultWord, session)
     dispatches = dispatches,
     warps = warps,
     transitions = transitions,
+    transition = transition,
+    coveredStarts = function()
+      return coveredStarts
+    end,
+    ordinaryStarts = function()
+      return ordinaryStarts
+    end,
+    setTransitionPhase = function(phase)
+      transition.phase = phase
+    end,
   }
 end
 
@@ -3914,6 +4075,8 @@ function T.contest_defeat_warps_covered_to_judging_after_one_heal_without_a_blac
   Assert.equal(fixture.healed(), 1, "the reduced party heals exactly once")
   Assert.equal(fixture.runtime.playerData.profile.money, 3000, "no blackout money is debited")
   Assert.isTrue(contestWarpStaged(fixture), "the covered warp stages the park judging destination")
+  Assert.equal(fixture.coveredStarts(), 1, "the judging warp is the covered swap under the battle envelope")
+  Assert.equal(fixture.ordinaryStarts(), 0, "no ordinary field fade runs under the retained cover")
   fixture.coordinator:updateBattle()
   fixture.coordinator:updateBattle()
   Assert.equal(fixture.healed(), 1, "repeated ticks never reheal the party")
@@ -3924,6 +4087,148 @@ function T.contest_missed_final_ball_warps_covered_without_a_heal()
   Assert.isTrue(fixture.launch.phase ~= "restoring", "a missed final ball never restores the hunt field")
   Assert.equal(fixture.healed(), 0, "a missed final ball never heals the party")
   Assert.isTrue(contestWarpStaged(fixture), "the covered warp stages the park judging destination")
+end
+
+-- A recording field-audio owner behind the real resume/suspend
+-- contract: one claim at a time, released only by its token.
+local function contestFakeAudio()
+  local audio = { suspendedBy = nil, resumed = {}, faded = nil, fades = {}, fadeActive = false, stops = 0 }
+  function audio:suspendFieldPolicy(token)
+    assert(self.suspendedBy == nil or self.suspendedBy == token, "field policy already suspended by another owner")
+    self.suspendedBy = token
+  end
+  function audio:resumeFieldPolicy(token, restoreMusic)
+    if self.suspendedBy ~= token then
+      return
+    end
+    self.suspendedBy = nil
+    self.resumed[#self.resumed + 1] = { token = token, restoreMusic = restoreMusic }
+  end
+  function audio:fadeMusicOut(spec)
+    self.faded = spec
+    self.fades[#self.fades + 1] = spec
+    self.fadeActive = true
+  end
+  function audio:isMusicFadeActive()
+    return self.fadeActive
+  end
+  function audio:stopMusic()
+    self.stops = self.stops + 1
+    self.fadeActive = false
+  end
+  return audio
+end
+
+function T.contest_final_miss_releases_the_audio_claim_once_at_reveal_before_publishing()
+  local audio = contestFakeAudio()
+  local fixture = presentedContestLaunch({ kind = "ended", reason = "balls" }, "win", {}, { audio = audio })
+  local coordinator = fixture.coordinator
+  Assert.equal(fixture.launch.phase, "contest_warp", "the missed final ball stages the judging warp")
+  Assert.equal(audio.suspendedBy, "contest#1", "the battle audio claim survives the warp staging")
+  Assert.equal(#audio.resumed, 0, "no audio release happens before destination readiness")
+
+  coordinator:updateBattle()
+  Assert.equal(fixture.launch.phase, "revealing", "the ready destination enters the reveal gate instead of publishing")
+  Assert.deepEqual(
+    audio.resumed,
+    { { token = "contest#1", restoreMusic = true } },
+    "the matching claim resumes field music exactly once at the reveal"
+  )
+  Assert.isNil(audio.suspendedBy, "the claim is released")
+  Assert.isTrue(coordinator._battleLaunch ~= nil, "the receipt does not publish before the reveal acknowledgement")
+  Assert.isNil(coordinator._battleReceipt, "no receipt is exposed under cover")
+  Assert.isNil(audio.faded, "a spent final ball never starts the defeat music fade")
+  Assert.equal(audio.stops, 0, "a spent final ball never stops the field music")
+
+  coordinator:updateBattle()
+  Assert.isTrue(coordinator._battleLaunch ~= nil, "ticks without the acknowledgement stay gated")
+  fixture.descriptor.host.notify("revealed")
+  coordinator:updateBattle()
+  Assert.isNil(coordinator._battleLaunch, "the reveal acknowledgement publishes the receipt")
+  Assert.equal(fixture.launch.phase, "complete")
+  Assert.equal(#audio.resumed, 1, "repeated ticks never release the claim twice")
+
+  -- A second presented battle after contest closure suspends cleanly.
+  audio:suspendFieldPolicy("contest#2")
+  Assert.equal(audio.suspendedBy, "contest#2", "the next battle owns the policy claim")
+end
+
+function T.contest_defeat_fades_music_clears_the_follower_and_reveals_white()
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local audio = contestFakeAudio()
+  local followerClears = {}
+  local eventState = {
+    isFlagSet = function()
+      return false
+    end,
+    clearFlag = function(_, flagId)
+      followerClears[#followerClears + 1] = { "clearFlag", flagId }
+    end,
+    setVar = function(_, varId, value)
+      followerClears[#followerClears + 1] = { "setVar", varId, value }
+    end,
+  }
+  local fixture = presentedContestLaunch(
+    { kind = "ended", reason = "loss" },
+    "loss",
+    {},
+    { audio = audio, eventState = eventState, delayContestWarp = true }
+  )
+  local coordinator = fixture.coordinator
+  Assert.equal(fixture.healed(), 1, "the reduced party heals exactly once")
+  Assert.deepEqual(
+    followerClears,
+    {
+      { "clearFlag", FieldScriptSymbols.flagsByName.FLAG_HAVE_FOLLOWER },
+      { "setVar", FieldScriptSymbols.variablesByName.VAR_FOLLOWER_TRAINER_NUM, 0 },
+    },
+    "the defeat warp clears the following-trainer state"
+  )
+  Assert.equal(fixture.coveredStarts(), 1, "the judging warp runs as one covered swap")
+  Assert.equal(fixture.ordinaryStarts(), 0, "no ordinary transition fade is duplicated under the cover")
+  Assert.equal(#fixture.warps, 1, "the native dynamic judging destination is recorded once")
+  Assert.isNil(audio.faded, "no music fade starts before the destination map change commits")
+  Assert.equal(audio.suspendedBy, "contest#1", "the claim stays held through the delayed destination")
+  Assert.equal(
+    coordinator:_presentedLaunchStatus(fixture.launchId).contestRevealColor,
+    "white",
+    "the defeat reveal is the source white fade"
+  )
+
+  coordinator:updateBattle()
+  Assert.equal(fixture.launch.phase, "contest_warp", "the warp waits for the delayed destination")
+  Assert.isNil(audio.faded, "a pending destination never starts the defeat fade")
+  Assert.equal(#audio.resumed, 0, "the claim is not released ahead of the destination commit")
+
+  fixture.setTransitionPhase("idle")
+  coordinator:updateBattle()
+  Assert.equal(#audio.fades, 1, "the committed destination starts exactly one defeat fade")
+  Assert.equal(assert(audio.faded).durationTicks, 20, "defeat starts the twenty-frame BGM fade")
+  Assert.equal(fixture.launch.phase, "contest_warp", "the warp waits out the music fade")
+  Assert.equal(audio.stops, 0, "the music does not stop mid-fade")
+  Assert.equal(audio.suspendedBy, "contest#1", "the claim stays held through the fade")
+
+  coordinator:updateBattle()
+  Assert.equal(#audio.fades, 1, "repeated ticks never restart the defeat fade")
+  Assert.equal(audio.stops, 0, "the music does not stop mid-fade")
+
+  audio.fadeActive = false
+  coordinator:updateBattle()
+  Assert.equal(audio.stops, 1, "the faded music stops exactly once")
+  Assert.deepEqual(
+    audio.resumed,
+    { { token = "contest#1", restoreMusic = false } },
+    "defeat releases the claim without restoring field music"
+  )
+  Assert.equal(fixture.launch.phase, "revealing", "the stopped warp enters the white reveal")
+  Assert.equal(fixture.runtime.playerData.profile.money, 3000, "no blackout money is debited")
+
+  fixture.descriptor.host.notify("revealed")
+  coordinator:updateBattle()
+  Assert.isNil(coordinator._battleLaunch, "the white reveal acknowledgement publishes the receipt")
+  Assert.equal(#audio.fades, 1, "the published warp never refades")
+  Assert.equal(#audio.resumed, 1, "the claim releases exactly once")
+  audio:suspendFieldPolicy("contest#2")
 end
 
 function T.contest_final_ball_catch_restores_then_dispatches_the_balls_up_script_once()
@@ -3966,6 +4271,155 @@ function T.contest_final_ball_catch_restores_then_dispatches_the_balls_up_script
   )
   coordinator:updateBattle()
   Assert.equal(#fixture.dispatches, 1, "repeated ticks never redispatch the balls-up script")
+end
+
+-- The forced Sweet Scent route: the runtime-owned script blocks its
+-- foreground environment on the battle task, and the judging map
+-- entry cannot run its on-transition lifecycle while that foreground
+-- exists. The contest terminal continuation settles the launching
+-- task internally before the warp, so the script retires, the real
+-- FieldMapEntryController advances, the cover reveals, and only then
+-- does the receipt publish -- for a defeat and for a missed final
+-- ball alike. The scent, battle tasks, scheduler, entry controller,
+-- and coordinator are the production owners; the battle itself settles
+-- through the presented fixture above and the scent host is a fake.
+function T.sweet_scent_contest_terminal_settles_its_task_before_the_judging_entry()
+  local cases = {
+    { decision = { kind = "ended", reason = "loss" }, result = "loss" },
+    { decision = { kind = "ended", reason = "balls" }, result = "win" },
+  }
+  for _, case in ipairs(cases) do
+    local audio = contestFakeAudio()
+    local fixture = presentedContestLaunch(case.decision, case.result, {}, { audio = audio })
+    local coordinator = fixture.coordinator
+    local runtime = fixture.runtime
+    Assert.equal(fixture.launch.phase, "contest_warp", "the terminal decision stages the judging warp")
+    local settled = coordinator:battleStatus(fixture.launchId)
+    Assert.isTrue(settled.committed, "the launching task settles before the destination lifecycle")
+    Assert.isNil(coordinator._battleReceipt, "no external receipt publishes before the real return")
+    Assert.isTrue(coordinator._battleLaunch ~= nil, "the launch stays owned through the warp")
+    Assert.equal(#audio.resumed, 0, "the audio claim stays held through the warp staging")
+    audio.fadeActive = false
+
+    local FakeServices = require("tests.support.script.FakeServices")
+    local services = FakeServices.new()
+    services.audio = { play = function() end }
+    services.sweetScent = {
+      startPrelude = function()
+        return nil
+      end,
+      weatherSuitable = function()
+        return true
+      end,
+      startTint = function() end,
+      tintDone = function()
+        return true
+      end,
+      hasWildEncounters = function()
+        return true
+      end,
+      encounter = function()
+        return true
+      end,
+      clearTint = function() end,
+    }
+    services.battle = {
+      launchBattle = function()
+        return fixture.launchId
+      end,
+      battleStatus = function(_, launchId)
+        return coordinator:battleStatus(launchId)
+      end,
+    }
+    local Registry = require("libs.script.src.Registry")
+    local Composition = require("libs.script.src.Composition")
+    local TaskRegistry = require("libs.script.src.TaskRegistry")
+    local Scheduler = require("libs.script.src.Scheduler")
+    local registry = Registry.new()
+    local composition = Composition.new(registry)
+    local taskRegistry = TaskRegistry.new()
+    taskRegistry:register("battle", 1, require("libs.hgss.src.script.tasks.BattleTask"))
+    taskRegistry:register("sweet_scent", 1, require("libs.hgss.src.script.tasks.SweetScentTask"))
+    local scheduler = Scheduler.new({
+      semantics = require("libs.hgss.src.script.RuntimeValues"),
+      services = services,
+      taskRegistry = taskRegistry,
+      resolveComposition = function(id)
+        return composition:effective(id)
+      end,
+    })
+    local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+    local resource = BuiltinScripts.all()[BuiltinScripts.SWEET_SCENT_SCRIPT]
+    registry:installBase(resource.id, resource, "generated")
+    scheduler:createForeground(assert(composition:effective(resource.id)), nil, 0)
+    Assert.notNil(scheduler:foregroundEnvironmentId(), "the Sweet Scent script owns the foreground")
+    Assert.equal(
+      scheduler:foregroundScriptId(),
+      BuiltinScripts.SWEET_SCENT_SCRIPT,
+      "the actual Sweet Scent script owns the foreground"
+    )
+
+    local FieldMapEntryController = require("libs.hgss.src.field.FieldMapEntryController")
+    local actorsEntered = 0
+    local entry = FieldMapEntryController.new({
+      scriptScheduler = scheduler,
+      initController = {
+        hasLifecycle = function(_, lifecycle)
+          return lifecycle == "on_transition"
+        end,
+        startLifecycle = function()
+          return true
+        end,
+        isLifecycleSettled = function()
+          return true
+        end,
+      },
+      enterMapActors = function()
+        actorsEntered = actorsEntered + 1
+      end,
+      autoAcknowledgePresentation = false,
+    })
+    entry:begin("full")
+    runtime.destinationWorldPresentable = function()
+      return entry:destinationWorldPresentable()
+    end
+    runtime.acknowledgeDestinationPresentation = function()
+      return entry:acknowledgeDestinationPresentation()
+    end
+    runtime.scripts.scheduler = scheduler
+
+    local blockedAtEntry = false
+    local tick = 0
+    while fixture.launch.phase ~= "complete" and tick < 400 do
+      tick = tick + 1
+      scheduler:step(tick, nil)
+      entry:advance(tick)
+      if entry:currentStage() == "transition" and scheduler:foregroundEnvironmentId() ~= nil then
+        blockedAtEntry = true
+      end
+      coordinator:updateBattle()
+      -- Source frames advance the defeat music fade between ticks.
+      audio.fadeActive = false
+      if fixture.launch.phase == "revealing" then
+        fixture.descriptor.host.notify("revealed")
+      end
+    end
+    Assert.isTrue(
+      blockedAtEntry,
+      "the judging entry waits while the launching script owns the foreground"
+    )
+    Assert.isNil(scheduler:foregroundEnvironmentId(), "the Sweet Scent foreground retires once its task settles")
+    Assert.equal(fixture.launch.phase, "complete", "the covered warp completes through the real entry")
+    Assert.isNil(coordinator._battleLaunch, "the reveal publishes and releases the launch")
+    Assert.notNil(coordinator._battleReceipt, "the receipt publishes only after the reveal")
+    Assert.equal(#audio.resumed, 1, "the audio claim releases exactly once at the real return")
+    Assert.equal(actorsEntered, 1, "the destination actors enter exactly once")
+    if case.decision.reason == "loss" then
+      Assert.equal(fixture.healed(), 1, "the defeat heal runs exactly once through the warp")
+    end
+    audio:suspendFieldPolicy("contest#next")
+    Assert.equal(audio.suspendedBy, "contest#next", "a later battle can acquire the audio claim")
+  end
 end
 
 return {

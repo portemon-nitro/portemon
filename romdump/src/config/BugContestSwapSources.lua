@@ -78,6 +78,25 @@ BugContestSwapSources.textInk = {
   panelFemale = { archive = "NARC_graphic_font", member = 7, foreground = 3, shadow = 4, background = 0 },
 }
 
+-- The native number printer font (message_printer.c loads
+-- NARC_graphic_font member 5): consecutive 8x8 digit cells, the slash
+-- glyph at tile 10 (8px wide) and the level glyph at tile 11 (16px
+-- wide). The printer draws a prefix at the window origin and begins
+-- the three-digit right-aligned field 16 pixels later, even for the
+-- narrower slash; current HP prints the unprefixed field at its origin.
+BugContestSwapSources.numeric = {
+  archive = "NARC_graphic_font",
+  member = 5,
+  digitWidth = 8,
+  digitHeight = 8,
+  slashTile = 10,
+  slashWidth = 8,
+  levelTile = 11,
+  levelWidth = 16,
+  prefixAdvance = 16,
+  fieldCells = 3,
+}
+
 -- Every sound cue the overlay plays, by complete source sequence
 -- symbol: the acknowledgement select cue and the choice prompt's
 -- decision cue.

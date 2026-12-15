@@ -32,6 +32,18 @@ local RELATIVE_OPERANDS = {
   [94] = 2, -- ApplyMovement (movement-block offset)
 }
 
+-- Code-relative operands among RELATIVE_OPERANDS: every relative branch
+-- except ApplyMovement jumps or calls instruction targets (scrcmd_c.c:
+-- ObjectGoTo/BGGoTo/DirectionGoTo all ScriptJump). Only opcode 94
+-- targets movement data. Derived from RELATIVE_OPERANDS so the two
+-- classifications can never drift apart.
+local CODE_RELATIVE_OPERANDS = {}
+for opcode, operandIndex in pairs(RELATIVE_OPERANDS) do
+  if opcode ~= 94 then
+    CODE_RELATIVE_OPERANDS[opcode] = operandIndex
+  end
+end
+
 -- Message-printing opcodes: operand indices carrying a message index in the
 -- map's bank (the bank itself never appears in the member).
 local MESSAGE_OPERANDS = {
@@ -707,7 +719,10 @@ local function canonicalizeLabels(state, scripts)
           if label ~= nil then
             operand.raw = label
           else
-            local owner = state.scriptStarts[target]
+            local owner = nil
+            if target >= 0 and target < state.bytes:length() then
+              owner = state.scriptStarts[target]
+            end
             if owner ~= nil and owner >= 0 then
               operand.raw = ("scr_seq_%04d_%03d"):format(state.member, owner)
             end
@@ -866,22 +881,29 @@ function ScriptBinaryDecoder.parseMember(bytes, member, sourcePath, opts)
   local scripts = materializeMember(state)
   -- Shared subroutines can sit outside every ScrDef range (before
   -- the first entry or in a gap): their callers justify the target
-  -- but no entry walks it. Decode each justified orphan region and
-  -- append its instructions after the first script's body, where
-  -- its stop makes them unreachable by fallthrough; cross-script
-  -- calls then resolve to that script at the subroutine label,
-  -- exactly like any other shared tail owned by a planned script.
-  -- Only genuine code branches justify an orphan region: movement
-  -- targets (ApplyMovement and the object/BG/direction gotos) point
-  -- at movement data, never at instructions.
-  local CODE_BRANCH_OPCODES = { [22] = 1, [26] = 1, [28] = 2, [29] = 2 }
-  for _ = 1, 8 do
+  -- but no entry walks it. This stays a separate post-materialization
+  -- phase because the compiler plan is derived from the ScrDef entry
+  -- table independently (ScriptCompiler.plan), so a discovered orphan
+  -- must materialize inside a planned script -- appended after the
+  -- first script's body, where its stop makes it unreachable by
+  -- fallthrough -- rather than as a new unplanned entry. Cross-script
+  -- calls then resolve to that script at the subroutine label, exactly
+  -- like any other shared tail owned by a planned script. Only genuine
+  -- code branches justify an orphan region: ApplyMovement (94) alone
+  -- targets movement data; GoTo/ObjectGoTo/BGGoTo/DirectionGoTo/Call
+  -- and their conditional forms all target instructions. Targets are
+  -- range-checked before any FFI indexing (a signed relative operand
+  -- can land anywhere), and the sweep repeats until no new orphan
+  -- starts remain: each pass marks at least one new in-member offset,
+  -- so the worklist is finite without an arbitrary pass bound.
+  local memberLength = state.bytes:length()
+  while true do
     local owned = {}
     local codeTargets = {}
     for _, script in ipairs(scripts) do
       for _, ins in ipairs(script.instructions) do
         owned[ins.offset] = true
-        local relIndex = CODE_BRANCH_OPCODES[ins.opcode]
+        local relIndex = CODE_RELATIVE_OPERANDS[ins.opcode]
         if relIndex ~= nil then
           local operand = ins.operands[relIndex]
           if operand ~= nil and type(operand.raw) == "number" then
@@ -892,7 +914,7 @@ function ScriptBinaryDecoder.parseMember(bytes, member, sourcePath, opts)
     end
     local orphans = {}
     for offset in pairs(codeTargets) do
-      if not owned[offset] and state.scriptStarts[offset] < 0 then
+      if not owned[offset] and offset >= 0 and offset + 1 < memberLength and state.scriptStarts[offset] < 0 then
         orphans[#orphans + 1] = offset
       end
     end

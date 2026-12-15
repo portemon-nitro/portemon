@@ -5079,6 +5079,87 @@ function T.native_palette_upload_failure_notifies_the_field_host_once()
   end
 end
 
+-- Contest comparison teardown: a returned or thrown child cleanup
+-- failure surfaces through the launch failure channel and never
+-- commits a keeper; a clean dispose delivers the stamped result
+-- exactly once.
+function T.contest_child_cleanup_failures_never_commit_a_keeper()
+  local versionId = readyVersions()[1]
+  local function envelopeWith(child)
+    return FieldBattlePresentation.new({
+      splRandomState = { state = 0 },
+      cacheFs = GeneratedCacheFixture.reader(versionId),
+      windows = recordingWindows(),
+      text = recordingText(),
+      contestChildFactory = function()
+        return child
+      end,
+      measureDisplay = function()
+        return dualMeasurement("contest-child-cleanup:dual")
+      end,
+    })
+  end
+  local stamped = { sessionId = "s", choiceId = "s:choice:1", choice = "keep_new" }
+  local function run(child)
+    local envelope = envelopeWith(child)
+    local completed, notifies = {}, {}
+    envelope._launchId = "contest#9"
+    envelope._descriptor = {
+      host = {
+        status = function()
+          return { phase = "contest_choice", contestChoice = { sessionId = "s", choiceId = "s:choice:1" } }
+        end,
+        completeContestChoice = function(result)
+          completed[#completed + 1] = result
+        end,
+        notify = function(event, reason)
+          notifies[#notifies + 1] = { event = event, reason = reason }
+        end,
+      },
+    }
+    envelope:_stepContestChild()
+    envelope:dispose()
+    return completed, notifies
+  end
+  local function completingChild(dispose)
+    return {
+      updateFixed = function() end,
+      status = function()
+        return { phase = "complete", result = stamped }
+      end,
+      takeResult = function()
+        return stamped
+      end,
+      dispose = dispose,
+    }
+  end
+
+  local returnedCompleted, returnedNotifies = run(completingChild(function()
+    return "injected cleanup failure"
+  end))
+  Assert.equal(#returnedCompleted, 0, "a returned cleanup failure commits no keeper")
+  Assert.isTrue(
+    #returnedNotifies == 1
+      and returnedNotifies[1].event == "screen-failed"
+      and tostring(returnedNotifies[1].reason):find("injected cleanup failure", 1, true) ~= nil,
+    "a returned cleanup failure reports through screen-failed"
+  )
+
+  local thrownCompleted, thrownNotifies = run(completingChild(function()
+    error("thrown cleanup failure", 0)
+  end))
+  Assert.equal(#thrownCompleted, 0, "a thrown cleanup failure commits no keeper")
+  Assert.isTrue(
+    #thrownNotifies == 1 and tostring(thrownNotifies[1].reason):find("thrown cleanup failure", 1, true) ~= nil,
+    "a thrown cleanup failure reports through screen-failed"
+  )
+
+  local cleanCompleted = run(completingChild(function()
+    return nil
+  end))
+  Assert.deepEqual(cleanCompleted, { stamped }, "a clean teardown delivers the stamped result once")
+end
+
 return {
   tests = T,
   metadata = {

@@ -126,6 +126,7 @@ FieldBattlePresentation.__index = FieldBattlePresentation
 FieldBattlePresentation.COVER_MAX = 16
 FieldBattlePresentation.COVER_STEP = 2
 FieldBattlePresentation.COVER_COLOR = 0
+FieldBattlePresentation.COVER_COLOR_WHITE = 1
 FieldBattlePresentation.SOURCE_FRAME = SourceTick.DT
 FieldBattlePresentation.SOURCE_EPSILON = 1e-12
 FieldBattlePresentation.MAX_CATCH_UP = 6
@@ -1198,6 +1199,7 @@ function FieldBattlePresentation.new(opts)
     _innerPort = nil,
     _lastStatus = nil,
     _cover = 0,
+    _coverWhite = false,
     _accumulator = 0,
     _revealingBattle = false,
     _entrySourceVisible = false,
@@ -5292,9 +5294,11 @@ function FieldBattlePresentation:liveScreen()
   return screen
 end
 
----@return { coefficient: integer, color: integer } opaque-black cover status, 16 fully opaque
+---@return { coefficient: integer, color: integer } cover status, 16 fully opaque; color 0 is black, 1 is the contest-defeat white
 function FieldBattlePresentation:cover()
-  return { coefficient = self._cover, color = FieldBattlePresentation.COVER_COLOR }
+  local color = self._coverWhite == true and FieldBattlePresentation.COVER_COLOR_WHITE
+    or FieldBattlePresentation.COVER_COLOR
+  return { coefficient = self._cover, color = color }
 end
 
 -- Read-only battle-scene projection: only the required scene demand still
@@ -5951,6 +5955,9 @@ function FieldBattlePresentation:_stepCover()
     return
   end
   self._lastStatus = status
+  -- The contest defeat route reveals through white; every other
+  -- launch keeps the ordinary black cover.
+  self._coverWhite = status.contestRevealColor == "white"
   local phase = status.phase
   if phase == nil or phase == "failed" or phase == "complete" then
     self:_dropLaunch()
@@ -6394,14 +6401,27 @@ function FieldBattlePresentation:_contestChildStatus()
 end
 
 -- Releases the comparison child exactly once and clears its slot.
+-- Cleanup failures are never suppressed: a thrown dispose and a
+-- returned cleanup failure both surface to the caller, which keeps
+-- the pending choice gated instead of committing a keeper over an
+-- incomplete teardown.
+---@return string? cleanup failure
 function FieldBattlePresentation:_disposeContestChild()
   local child = self._contestChild
   self._contestChild = nil
-  if child ~= nil then
-    pcall(function()
-      child:dispose()
-    end)
+  if child == nil then
+    return nil
   end
+  local ok, returned = pcall(function()
+    return child:dispose()
+  end)
+  if not ok then
+    return tostring(returned)
+  end
+  if returned ~= nil then
+    return tostring(returned)
+  end
+  return nil
 end
 
 -- Fails the mounted comparison child through the launch failure
@@ -6409,7 +6429,10 @@ end
 -- untouched, and no keeper is ever guessed.
 ---@param cause string failure context
 function FieldBattlePresentation:_failContestChild(cause)
-  self:_disposeContestChild()
+  local cleanupFailure = self:_disposeContestChild()
+  if cleanupFailure ~= nil then
+    cause = tostring(cause) .. "; cleanup also failed: " .. cleanupFailure
+  end
   local descriptor = self._descriptor
   local host = descriptor ~= nil and descriptor.host or nil
   if host ~= nil and type(host.notify) == "function" then
@@ -6440,7 +6463,10 @@ function FieldBattlePresentation:_stepContestChild()
   end)
   if not okStatus or type(status) ~= "table" or status.phase ~= "contest_choice" then
     if self._contestChild ~= nil then
-      self:_disposeContestChild()
+      local cleanupFailure = self:_disposeContestChild()
+      if cleanupFailure ~= nil then
+        self:_failContestChild("comparison cleanup failed")
+      end
     end
     return
   end
@@ -6484,19 +6510,21 @@ function FieldBattlePresentation:_stepContestChild()
   if childStatus.phase ~= "complete" then
     return
   end
-  local result = nil
-  if type(child.takeResult) == "function" then
-    local okResult, taken = pcall(function()
-      return child:takeResult()
-    end)
-    if okResult then
-      result = taken
-    end
+  -- The child's stamped result is the one authoritative channel:
+  -- a thrown or absent result fails the launch instead of guessing
+  -- a keeper from a status copy.
+  local okResult, result = pcall(function()
+    return child:takeResult()
+  end)
+  if not okResult or type(result) ~= "table" then
+    self:_failContestChild(tostring(result))
+    return
   end
-  if result == nil then
-    result = childStatus.result
+  local cleanupFailure = self:_disposeContestChild()
+  if cleanupFailure ~= nil then
+    self:_failContestChild("comparison cleanup failed: " .. cleanupFailure)
+    return
   end
-  self:_disposeContestChild()
   if type(host.completeContestChoice) ~= "function" then
     self:_failContestChild("the launch carries no contest completion callback")
     return
@@ -6512,7 +6540,18 @@ function FieldBattlePresentation:_stepContestChild()
 end
 
 function FieldBattlePresentation:_dropLaunch()
-  self:_disposeContestChild()
+  local cleanupFailure = self:_disposeContestChild()
+  if cleanupFailure ~= nil then
+    local descriptor = self._descriptor
+    local host = descriptor ~= nil and descriptor.host or nil
+    if host ~= nil and type(host.notify) == "function" then
+      local _, _ = pcall(
+        host.notify,
+        "screen-failed",
+        "contest comparison cleanup failed for launch " .. tostring(self._launchId) .. ": " .. cleanupFailure
+      )
+    end
+  end
   self:_disposeTransition()
   -- Required selected sample sources retained for the battle voice return
   -- with the launch: first use already owns its own source lease, so the
@@ -6610,6 +6649,7 @@ function FieldBattlePresentation:_dropLaunch()
   self._innerPort = nil
   self._lastStatus = nil
   self._revealingBattle = false
+  self._coverWhite = false
   self._entrySourceVisible = false
   self._musicStarted = false
   self._musicNote = nil

@@ -1063,7 +1063,7 @@ DerivedAssetContract.voltorbFlip = {
 -- from every other family.
 DerivedAssetContract.bugContestSwap = {
   cacheFormat = "g4-bug-contest-swap-cache-v1",
-  schema = "g4-bug-contest-swap-v1",
+  schema = "g4-bug-contest-swap-v2",
 }
 
 -- The summary class carries the source-independent native summary
