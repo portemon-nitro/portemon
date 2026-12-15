@@ -119,8 +119,15 @@ local function seededPhoto(slot)
     date = { year = 2010, month = 1, day = 2, weekday = 6 },
     hour = 11,
     minute = 24,
-    party = { false, false, false, false, false, false },
-    sourcePartyCount = 0,
+    party = {
+      { species = "CHIKORITA", form = 0, gender = 0, shiny = false },
+      false,
+      false,
+      false,
+      false,
+      false,
+    },
+    sourcePartyCount = 1,
     hiddenPropModels = { false, false },
   }
 end

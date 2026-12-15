@@ -1347,6 +1347,14 @@ local function startScene(loader, ctx)
     decoded = loader.decoded,
     acquireSource = loader.acquireSource,
   }
+  -- An initial time band rides the loader's scene options exactly like
+  -- the physical-coverage path forwards them below: a photo scene seeds
+  -- its private loader with the saved/capture band so clock-dependent
+  -- prop variants build for that band instead of the default. Absent an
+  -- explicit band the scene builder keeps its previous default.
+  if loader.sceneOptions ~= nil and loader.sceneOptions.timeBand ~= nil then
+    options.timeBand = loader.sceneOptions.timeBand
+  end
   if loader.imageAssets ~= nil then
     options.imageAssets = loader.imageAssets
   end

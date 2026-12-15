@@ -19,6 +19,7 @@ local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local TerrainFixture = require("tests.support.TerrainFixture")
 
 local T = {}
 
@@ -29,7 +30,7 @@ local function savedPhoto()
     playerName = "GOLD",
     playerGender = 0,
     leadNickname = "LEAF",
-    avatarState = "normal",
+    avatarState = "walking",
     mapSymbol = "MAP_PHOTO_TEST",
     fieldX = 5,
     fieldZ = 7,
@@ -76,6 +77,24 @@ local function sceneImplementation()
   local ok, scene = pcall(require, "game.hgss.src.pc.PhotoScene")
   Assert.isTrue(ok, "saved photo scene preparation and cancellation are implemented")
   return assert(scene)
+end
+
+-- The destination profile an ordinary construction inherits: the
+-- legacy photo clipping and zero base offset.
+local function defaultCameraProfiles()
+  return {
+    [0] = {
+      projectionType = "perspective",
+      distanceTiles = 10,
+      angleXRaw = 1,
+      angleYRaw = 2,
+      halfFovRadians = 0.3,
+      fullVerticalFovRadians = 0.6,
+      targetOffsetTiles = { x = 0, y = 0, z = 0 },
+      nearTiles = 0.1,
+      farTiles = 2048,
+    },
+  }
 end
 
 -- Image-shaped stand-in for seeded physicals: the scene under test borrows
@@ -163,6 +182,7 @@ function T.cancelled_location_demand_cannot_adopt_a_late_ready_photo()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = { followerSelection = function() end },
     fieldMapLoader = loader,
+    cameraProfiles = defaultCameraProfiles(),
   })
 
   scene:request(album:get(0))
@@ -182,13 +202,16 @@ function T.cancelled_location_demand_cannot_adopt_a_late_ready_photo()
   Assert.deepEqual(album:get(0), before, "failed or cancelled viewing retains the saved record")
 
   scene:dispose()
-  Assert.isTrue(loader.released, "disposing the photo releases its privately owned loader")
+  Assert.isFalse(loader.released, "disposing the photo leaves the borrowed live loader alive")
+  Assert.equal(loader:residentCount(), 0, "disposing the photo publishes no residency into the live loader")
   Assert.deepEqual(album:get(0), before, "scene cleanup leaves persisted photo data unchanged")
   scene:dispose()
-  Assert.isTrue(loader.released, "repeated disposal remains safe")
+  Assert.isFalse(loader.released, "repeated disposal remains safe")
 end
 
 local AVATAR_SPRITE = 11
+local FEMALE_AVATAR_SPRITE = 12
+local FEMALE_WALKING_SPRITE = 13
 
 local function strictMonCatalog()
   return {
@@ -260,11 +283,11 @@ end
 local function lonePhoto()
   local photo = savedPhoto()
   photo.subjectSprite = nil
-  photo.party = { false, false, false, false, false, false }
+  photo.party[1].shiny = false
   return photo
 end
 
-local function indoorCache()
+local function indoorCache(terrainArtifact)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(MapAssetCache.worldPath(), world())
   cache:writeLua(FieldCellCache.indexPath(), {
@@ -303,26 +326,35 @@ local function indoorCache()
     matrix = { worldOriginX = 100, worldOriginZ = 200 },
     collision = { file = "test/indoor.collision" },
   })
-  cache:writeLua(MapAssetCache.terrainPath(41), {
-    schema = MapAssetCache.TERRAIN_SCHEMA,
-    source = { bdhcSha1 = "photo-indoor-terrain" },
-    plates = {},
-  })
+  cache:writeLua(
+    MapAssetCache.terrainPath(41),
+    terrainArtifact or {
+      schema = MapAssetCache.TERRAIN_SCHEMA,
+      source = { bdhcSha1 = "photo-indoor-terrain" },
+      plates = TerrainFixture.build({}).plates,
+    }
+  )
   cache:write("test/indoor.collision", CollisionFixture.asset(32, 32))
   cache:writeLua(FieldActorCache.indexPath(), {
     schema = FieldActorCache.INDEX_SCHEMA,
-    spriteIds = { AVATAR_SPRITE },
+    spriteIds = { AVATAR_SPRITE, FEMALE_AVATAR_SPRITE, FEMALE_WALKING_SPRITE, 21 },
     runtime = {
       avatars = {
-        [1] = { states = { normal = AVATAR_SPRITE, walking = AVATAR_SPRITE } },
+        [1] = { states = { walking = AVATAR_SPRITE } },
+        [2] = { states = { walking = FEMALE_WALKING_SPRITE } },
       },
     },
   })
-  cache:writeLua(FieldActorCache.visualPath(AVATAR_SPRITE), FieldActorFixture.visual(AVATAR_SPRITE, { frameCount = 5 }))
-  cache:write(
-    FieldActorCache.atlasPath(AVATAR_SPRITE),
-    RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
-  )
+  for _, spriteId in ipairs({ AVATAR_SPRITE, FEMALE_AVATAR_SPRITE, FEMALE_WALKING_SPRITE, 21 }) do
+    cache:writeLua(
+      FieldActorCache.visualPath(spriteId),
+      FieldActorFixture.visual(spriteId, { frameCount = 5 })
+    )
+    cache:write(
+      FieldActorCache.atlasPath(spriteId),
+      RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+    )
+  end
   return cache
 end
 
@@ -352,7 +384,7 @@ local function indoorLoader(cache, pool)
   })
 end
 
-function T.viewers_release_only_the_loader_they_own()
+function T.viewers_never_release_the_live_loader_they_borrow_from()
   local PhotoScene = sceneImplementation()
   local cache = indoorCache()
   local borrowedPool = SharedImagePoolFake.new()
@@ -371,7 +403,7 @@ function T.viewers_release_only_the_loader_they_own()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = strictMonCatalog(),
     fieldMapLoader = liveLoader,
-    borrowFieldMapLoader = true,
+    cameraProfiles = defaultCameraProfiles(),
   })
   borrowed:request(album:get(0))
   Assert.equal(borrowed:status().phase, "pending", "the borrowed viewer waits on the live loader's closure")
@@ -390,16 +422,18 @@ function T.viewers_release_only_the_loader_they_own()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = strictMonCatalog(),
     fieldMapLoader = ownedLoader,
+    cameraProfiles = defaultCameraProfiles(),
   })
   owned:request(album:get(0))
   owned:cancel()
   owned:advance(64)
   Assert.isTrue(owned:status().phase ~= "ready", "a cancelled owned viewer publishes nothing late")
   owned:dispose()
-  Assert.isTrue(ownedLoader.released, "disposing the owned viewer releases its injected loader once")
+  Assert.isFalse(ownedLoader.released, "disposing the plain viewer leaves its injected loader alive")
+  Assert.equal(ownedLoader:residentCount(), 0, "the plain viewer publishes no residency into its injected loader")
   owned:dispose()
-  Assert.isTrue(ownedLoader.released, "repeated owned disposal remains safe")
-  Assert.isFalse(liveLoader.released, "owned disposal never touches the live loader")
+  Assert.isFalse(ownedLoader.released, "repeated disposal remains safe")
+  Assert.isFalse(liveLoader.released, "plain disposal never touches the other live loader")
   Assert.deepEqual(album:get(0), before, "owned cleanup leaves persisted photo data unchanged")
 end
 
@@ -427,10 +461,12 @@ function T.saved_subject_atlas_borrows_the_shared_image_owner()
   local loader = indoorLoader(cache, pool)
   do
     local sampler = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
-    local visual = assert(cache:loadLua(FieldActorCache.visualPath(AVATAR_SPRITE)))
-    local path = assert(visual.render.image)
-    local image = stubImage()
-    pool:seedPhysical(path, sampler, { image = image, width = image:getWidth(), height = image:getHeight() })
+    for _, spriteId in ipairs({ AVATAR_SPRITE, 21 }) do
+      local visual = assert(cache:loadLua(FieldActorCache.visualPath(spriteId)))
+      local path = assert(visual.render.image)
+      local image = stubImage()
+      pool:seedPhysical(path, sampler, { image = image, width = image:getWidth(), height = image:getHeight() })
+    end
   end
   local album = PhotoAlbum.new()
   local stored = assert(album:prepareChanges(0, { { slot = 0, value = lonePhoto() } }))
@@ -441,9 +477,13 @@ function T.saved_subject_atlas_borrows_the_shared_image_owner()
     cacheFs = cache,
     derivedAssets = readyDerivedAssets(),
     profile = { name = "GOLD", gender = 0 },
-    monCatalog = strictMonCatalog(),
+    monCatalog = {
+      followerSelection = function()
+        return { visualId = 21 }
+      end,
+    },
     fieldMapLoader = loader,
-    borrowFieldMapLoader = true,
+    cameraProfiles = defaultCameraProfiles(),
   })
 
   scene:request(album:get(0))
@@ -497,7 +537,8 @@ local function partyCatalog()
   }
 end
 
-local function multiSubjectCache()
+local function multiSubjectCache(opts)
+  opts = opts or {}
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(MapAssetCache.worldPath(), world())
   cache:writeLua(FieldCellCache.indexPath(), {
@@ -536,24 +577,34 @@ local function multiSubjectCache()
     matrix = { worldOriginX = 100, worldOriginZ = 200 },
     collision = { file = "test/indoor.collision" },
   })
-  cache:writeLua(MapAssetCache.terrainPath(41), {
-    schema = MapAssetCache.TERRAIN_SCHEMA,
-    source = { bdhcSha1 = "photo-indoor-terrain" },
-    plates = {},
-  })
+  cache:writeLua(
+    MapAssetCache.terrainPath(41),
+    opts.terrainArtifact or {
+      schema = MapAssetCache.TERRAIN_SCHEMA,
+      source = { bdhcSha1 = "photo-indoor-terrain" },
+      plates = TerrainFixture.build({}).plates,
+    }
+  )
   cache:write("test/indoor.collision", CollisionFixture.asset(32, 32))
   local spriteIds = { AVATAR_SPRITE, 21, 22, 23 }
+  local avatars = {
+    [1] = { states = { walking = AVATAR_SPRITE } },
+  }
+  if opts.femaleAvatar then
+    spriteIds[#spriteIds + 1] = FEMALE_AVATAR_SPRITE
+    spriteIds[#spriteIds + 1] = FEMALE_WALKING_SPRITE
+    avatars[2] = { states = { walking = FEMALE_WALKING_SPRITE } }
+  end
   cache:writeLua(FieldActorCache.indexPath(), {
     schema = FieldActorCache.INDEX_SCHEMA,
     spriteIds = spriteIds,
-    runtime = {
-      avatars = {
-        [1] = { states = { normal = AVATAR_SPRITE, walking = AVATAR_SPRITE } },
-      },
-    },
+    runtime = { avatars = avatars },
   })
   for _, spriteId in ipairs(spriteIds) do
-    cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 5 }))
+    cache:writeLua(
+      FieldActorCache.visualPath(spriteId),
+      FieldActorFixture.visual(spriteId, { frameCount = 5, shinyIdle = opts.shinyIdle == true })
+    )
     cache:write(
       FieldActorCache.atlasPath(spriteId),
       RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
@@ -676,7 +727,7 @@ function T.pending_subject_atlases_keep_advance_responsive_until_ready()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = partyCatalog(),
     fieldMapLoader = loader,
-    borrowFieldMapLoader = true,
+    cameraProfiles = defaultCameraProfiles(),
   })
 
   scene:request(album:get(0))
@@ -735,7 +786,7 @@ function T.pending_subject_atlases_keep_advance_responsive_until_ready()
   Assert.near(view.camera.profile.distanceTiles, 666.922119140625 / 16, 1e-12)
   Assert.equal(view.camera.profile.angleXRaw, 0xEE00, "camera X angle remains the source raw angle")
   Assert.equal(view.camera.profile.angleYRaw, 0, "camera Y angle remains the source raw angle")
-  Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 248, height = 185 })
+  Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 249, height = 186 })
   Assert.isTrue(#view.spriteItems >= 4, "the snapshot carries a draw item per saved subject")
   Assert.isTrue(#view.worldParts == 4, "the snapshot keeps the central scene lane layout")
 
@@ -772,7 +823,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      borrowFieldMapLoader = true,
+      cameraProfiles = defaultCameraProfiles(),
     })
     scene:request(album:get(0))
     for _ = 1, 3 do
@@ -817,7 +868,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      borrowFieldMapLoader = true,
+      cameraProfiles = defaultCameraProfiles(),
     })
     scene:request(album:get(0))
     for _ = 1, 3 do
@@ -873,7 +924,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      borrowFieldMapLoader = true,
+      cameraProfiles = defaultCameraProfiles(),
     })
     scene:request(album:get(0))
     for _ = 1, 8 do
@@ -927,7 +978,7 @@ function T.acquired_photo_opens_in_existing_viewer_after_save_round_trip()
   local token = assert(capture:prepare(0, {
     playerName = "GOLD",
     playerGender = 0,
-    avatarState = "normal",
+    avatarState = "walking",
     date = { year = 2010, month = 1, day = 2, weekday = 6 },
     hour = 18,
     minute = 37,
@@ -959,7 +1010,7 @@ function T.acquired_photo_opens_in_existing_viewer_after_save_round_trip()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = partyCatalog(),
     fieldMapLoader = loader,
-    borrowFieldMapLoader = true,
+    cameraProfiles = defaultCameraProfiles(),
   })
   scene:request(restored:get(0))
   for _ = 1, 16 do
@@ -985,6 +1036,324 @@ function T.acquired_photo_opens_in_existing_viewer_after_save_round_trip()
   Assert.isFalse(loader.released, "closing the viewer leaves the borrowed live loader alive")
   Assert.equal(pool:stats().outstandingLeases, 0, "closing the viewer returns its image leases exactly once")
   Assert.deepEqual(album:get(0), saved, "viewing leaves the acquired photo unchanged")
+end
+
+-- A distinctive destination camera profile: the photo camera must inherit
+-- its clipping planes and base look-at offset, replace only the source
+-- photo distance/angles/FOV, and leave the borrowed profile untouched.
+local function photoCameraProfiles()
+  return {
+    [0] = {
+      projectionType = "perspective",
+      distanceTiles = 10,
+      angleXRaw = 1,
+      angleYRaw = 2,
+      halfFovRadians = 0.3,
+      fullVerticalFovRadians = 0.6,
+      targetOffsetTiles = { x = 1, y = 2, z = 3 },
+      nearTiles = 0.5,
+      farTiles = 999,
+    },
+  }
+end
+
+local function driveScene(scene)
+  for _ = 1, 32 do
+    local status = scene:status()
+    if status.phase ~= "pending" then
+      return status
+    end
+    scene:advance(16)
+  end
+  return scene:status()
+end
+
+local function elevatedTerrainArtifact()
+  return {
+    schema = MapAssetCache.TERRAIN_SCHEMA,
+    source = { bdhcSha1 = "photo-elevated-terrain" },
+    plates = TerrainFixture.build({ heights = { TerrainFixture.heightRaw(2.5) } }).plates,
+  }
+end
+
+local function fullPartyPhoto()
+  local photo = savedPhoto()
+  photo.party = {
+    { species = "CHIKORITA", form = 0, gender = 1, shiny = false },
+    false,
+    { species = "CYNDAQUIL", form = 0, gender = 0, shiny = false },
+    { species = "TOTODILE", form = 0, gender = 1, shiny = false },
+    { species = "CHIKORITA", form = 0, gender = 1, shiny = false },
+    { species = "CYNDAQUIL", form = 0, gender = 0, shiny = false },
+  }
+  photo.sourcePartyCount = 6
+  photo.hiddenPropModels = { false, false }
+  return photo
+end
+
+-- Viewer and capture modes reconstruct the same record with the same
+-- inherited camera, formation and terrain-sampled subjects; only the
+-- clock policy and the viewport crop differ. The live loader borrowed
+-- for its collaborators keeps no residency from either mode.
+function T.viewer_and_capture_share_camera_formation_and_terrain_but_not_clock_or_crop()
+  local PhotoScene = sceneImplementation()
+  local cache = multiSubjectCache({ terrainArtifact = elevatedTerrainArtifact(), femaleAvatar = true })
+  local pool = SharedImagePoolFake.new()
+  for _, spriteId in ipairs({ FEMALE_WALKING_SPRITE, 21, 22, 23 }) do
+    seedSubjectAtlas(pool, cache, spriteId)
+  end
+  local loader = indoorLoader(cache, pool)
+  local profiles = photoCameraProfiles()
+  local photo = fullPartyPhoto()
+  local function newScene()
+    return PhotoScene.new({
+      versionId = "heartgold",
+      cacheFs = cache,
+      derivedAssets = readyDerivedAssets(),
+      profile = { name = "GOLD", gender = 1 },
+      monCatalog = partyCatalog(),
+      fieldMapLoader = loader,
+      cameraProfiles = profiles,
+    })
+  end
+
+  local viewer = newScene()
+  viewer:request(photo, "viewer")
+  local status = driveScene(viewer)
+  Assert.equal(status.phase, "ready", "the saved record reaches a ready viewer: " .. tostring(status.failure))
+  local view = viewer:takeReady()
+
+  local byActor = {}
+  for _, subject in ipairs(view.subjects) do
+    byActor[subject.actorId] = subject
+  end
+  Assert.equal(#view.subjects, 6, "the false party hole is omitted and every saved subject stands")
+  Assert.equal(
+    byActor["photo-player"].spriteId,
+    FEMALE_WALKING_SPRITE,
+    "the current profile gender selects the avatar visual for the saved costume"
+  )
+  local expectedOffsets = {
+    ["photo-player"] = { 5.5, 7.5 },
+    ["photo-party-1"] = { 7.5, 7.5 },
+    ["photo-party-3"] = { 4.5, 6.5 },
+    ["photo-party-4"] = { 8.5, 6.5 },
+    ["photo-party-5"] = { 5.5, 5.5 },
+    ["photo-party-6"] = { 7.5, 5.5 },
+  }
+  for actorId, expected in pairs(expectedOffsets) do
+    local subject = assert(byActor[actorId], actorId .. " stands in the photo")
+    Assert.deepEqual(
+      { subject.world.x, subject.world.z },
+      expected,
+      actorId .. " keeps its source formation offset"
+    )
+    Assert.isTrue(
+      math.abs(subject.world.y - 2.5) <= 2 / 16 + 1e-9,
+      actorId .. " stands on the sampled terrain surface, not a flattened plane"
+    )
+  end
+  local camera = view.camera
+  Assert.near(camera.profile.distanceTiles, 666.922119140625 / 16, 1e-12, "the source photo distance replaces the base distance")
+  Assert.equal(camera.profile.angleXRaw, 0xEE00, "the source photo pitch replaces the base pitch")
+  Assert.equal(camera.profile.angleYRaw, 0, "the source photo yaw replaces the base yaw")
+  Assert.near(camera.profile.halfFovRadians, 2 * math.pi * 0x230 / 65536, 1e-12)
+  Assert.near(camera.profile.fullVerticalFovRadians, 4 * math.pi * 0x230 / 65536, 1e-12)
+  Assert.equal(camera.profile.nearTiles, 0.5, "the destination profile clipping near plane is inherited")
+  Assert.equal(camera.profile.farTiles, 999, "the destination profile clipping far plane is inherited")
+  Assert.deepEqual(
+    camera.profile.targetOffsetTiles,
+    { x = 1 + 16.3125 / 16, y = 2, z = 3 - 47 / 16 },
+    "the source photo offset is added to the base look-at offset once"
+  )
+  Assert.deepEqual(
+    profiles[0].targetOffsetTiles,
+    { x = 1, y = 2, z = 3 },
+    "building the photo camera never mutates the borrowed destination profile"
+  )
+  Assert.deepEqual({ camera.sourceTarget.x, camera.sourceTarget.y, camera.sourceTarget.z }, { 5.5, 2.5, 7.5 })
+  Assert.equal(view.viewport.x, 4, "the viewer crop keeps the source inset origin")
+  Assert.equal(view.viewport.y, 3, "the viewer crop keeps the source inset origin")
+  Assert.equal(view.viewport.x + view.viewport.width - 1, 252, "the viewer crop ends at the source GX endpoint")
+  Assert.equal(view.viewport.y + view.viewport.height - 1, 188, "the viewer crop ends at the source GX endpoint")
+  Assert.equal(
+    view.renderEnvironment.fieldTimeSeconds,
+    18 * 3600 + 37 * 60,
+    "the viewer is lit by the saved hour and minute"
+  )
+  Assert.throws(function()
+    viewer:setCaptureTime(3600)
+  end, "a frozen viewer rejects capture-time updates")
+  viewer:dispose()
+  Assert.isFalse(loader.released, "viewer disposal leaves the borrowed live loader alive")
+  Assert.equal(loader:residentCount(), 0, "the viewer publishes no residency into the live loader")
+  Assert.isNil(loader:get(41), "the live loader never gains the photo map")
+
+  local capture = newScene()
+  capture:request(photo, "capture")
+  status = driveScene(capture)
+  Assert.equal(status.phase, "ready", "the same record reaches a ready capture scene: " .. tostring(status.failure))
+  capture:setCaptureTime(3 * 3600 + 4 * 60)
+  local captureView = capture:takeReady()
+  Assert.equal(
+    captureView.renderEnvironment.fieldTimeSeconds,
+    3 * 3600 + 4 * 60,
+    "capture lighting follows the capture-local clock sample"
+  )
+  capture:setCaptureTime(4 * 3600 + 5 * 60)
+  Assert.equal(
+    captureView.renderEnvironment.fieldTimeSeconds,
+    4 * 3600 + 5 * 60,
+    "capture lighting keeps following the clock after the caller adopts the ready view"
+  )
+  Assert.deepEqual(captureView.subjects, view.subjects, "both modes stand the same saved subjects")
+  Assert.deepEqual(
+    captureView.camera.profile.targetOffsetTiles,
+    view.camera.profile.targetOffsetTiles,
+    "both modes share the same photo camera"
+  )
+  Assert.deepEqual(captureView.viewport, { x = 0, y = 0, width = 256, height = 192 }, "capture uses the full frame")
+  capture:dispose()
+  Assert.isFalse(loader.released, "capture disposal leaves the borrowed live loader alive")
+  Assert.equal(loader:residentCount(), 0, "capture publishes no residency into the live loader")
+  Assert.equal(pool:stats().outstandingLeases, 0, "both modes return their atlas leases on disposal")
+end
+
+-- A saved avatar state with no visual for the current profile gender fails
+-- admission instead of substituting the walking visual.
+function T.unsupported_saved_avatar_state_fails_instead_of_walking_fallback()
+  local PhotoScene = sceneImplementation()
+  local cache = indoorCache()
+  local pool = SharedImagePoolFake.new()
+  seedSubjectAtlas(pool, cache, AVATAR_SPRITE)
+  local loader = indoorLoader(cache, pool)
+  local photo = lonePhoto()
+  photo.avatarState = "rocket"
+  local scene = PhotoScene.new({
+    versionId = "heartgold",
+    cacheFs = cache,
+    derivedAssets = readyDerivedAssets(),
+    profile = { name = "GOLD", gender = 0 },
+    monCatalog = strictMonCatalog(),
+    fieldMapLoader = loader,
+    cameraProfiles = photoCameraProfiles(),
+  })
+  scene:request(photo, "viewer")
+  local status = driveScene(scene)
+  Assert.equal(status.phase, "failed", "a saved avatar state without a visual fails admission")
+  Assert.isTrue(status.failure ~= nil, "the failed admission names its cause")
+  Assert.throws(function()
+    scene:takeReady()
+  end, "a failed scene publishes no view")
+  scene:dispose()
+  Assert.isFalse(loader.released, "failed admission leaves the borrowed live loader alive")
+end
+
+-- The saved shiny flag selects the alternate standing pose for that
+-- subject only; the player and ordinary subjects keep their poses and no
+-- draw item falls back to a substituted pose.
+function T.saved_shiny_subjects_select_the_alternate_standing_pose()
+  local PhotoScene = sceneImplementation()
+  local function sceneFor(shiny)
+    local cache = multiSubjectCache({ shinyIdle = true })
+    local pool = SharedImagePoolFake.new()
+    seedSubjectAtlas(pool, cache, AVATAR_SPRITE)
+    seedSubjectAtlas(pool, cache, 21)
+    local loader = indoorLoader(cache, pool)
+    local photo = partyPhoto()
+    photo.party[1].shiny = shiny
+    local scene = PhotoScene.new({
+      versionId = "heartgold",
+      cacheFs = cache,
+      derivedAssets = readyDerivedAssets(),
+      profile = { name = "GOLD", gender = 0 },
+      monCatalog = partyCatalog(),
+      fieldMapLoader = loader,
+      cameraProfiles = photoCameraProfiles(),
+    })
+    scene:request(photo, "viewer")
+    local status = driveScene(scene)
+    Assert.equal(status.phase, "ready", "the saved subject reaches a ready view: " .. tostring(status.failure))
+    local view = scene:takeReady()
+    scene:dispose()
+    return view
+  end
+
+  local normal = sceneFor(false)
+  local shiny = sceneFor(true)
+  local function subject(view, actorId)
+    for _, entry in ipairs(view.subjects) do
+      if entry.actorId == actorId then
+        return entry
+      end
+    end
+    error(actorId .. " is missing from the photo")
+  end
+  Assert.equal(subject(normal, "photo-party-1").pose, "idle", "an ordinary subject keeps the standing pose")
+  Assert.equal(subject(shiny, "photo-party-1").pose, "shiny_idle", "a shiny subject selects the alternate standing pose")
+  Assert.equal(subject(shiny, "photo-player").pose, "walking", "the player keeps its saved avatar pose")
+  for _, item in ipairs(shiny.spriteItems) do
+    Assert.isFalse(item.poseFellBack, "no saved subject draws through a substituted pose")
+  end
+end
+
+-- Replacing a pending generation, cancelling a ready generation, and
+-- disposing both publish nothing late and never touch the live loader or
+-- the persisted album.
+function T.generations_replace_and_cancel_without_touching_the_live_loader_or_album()
+  local PhotoScene = sceneImplementation()
+  local cache = indoorCache()
+  local pool = SharedImagePoolFake.new()
+  seedSubjectAtlas(pool, cache, AVATAR_SPRITE)
+  seedSubjectAtlas(pool, cache, 21)
+  local loader = indoorLoader(cache, pool)
+  local album = PhotoAlbum.new()
+  local morning = lonePhoto()
+  morning.hour = 9
+  local stored = assert(album:prepareChanges(0, { { slot = 0, value = morning } }))
+  stored.publish()
+  local before = album:get(0)
+  local scene = PhotoScene.new({
+    versionId = "heartgold",
+    cacheFs = cache,
+    derivedAssets = readyDerivedAssets(),
+    profile = { name = "GOLD", gender = 0 },
+    monCatalog = partyCatalog(),
+    fieldMapLoader = loader,
+    cameraProfiles = photoCameraProfiles(),
+  })
+
+  scene:request(album:get(0), "viewer")
+  scene:advance(16)
+  local evening = lonePhoto()
+  scene:request(evening, "viewer")
+  local status = driveScene(scene)
+  Assert.equal(status.phase, "ready", "the replacement generation reaches ready: " .. tostring(status.failure))
+  local view = assert(scene:takeReady())
+  Assert.equal(
+    view.renderEnvironment.fieldTimeSeconds,
+    18 * 3600 + 37 * 60,
+    "the replacement publishes its own saved time, never the superseded generation"
+  )
+  Assert.isFalse(loader.released, "replacement leaves the borrowed live loader alive")
+  Assert.equal(loader:residentCount(), 0, "replacement publishes no residency into the live loader")
+
+  scene:request(album:get(0), "viewer")
+  status = driveScene(scene)
+  Assert.equal(status.phase, "ready", "a repeated request for the same map reaches ready")
+  scene:cancel()
+  Assert.equal(scene:status().phase, "cancelled", "cancelling a ready generation discards its projection")
+  Assert.throws(function()
+    scene:takeReady()
+  end, "a cancelled ready generation has no view to transfer")
+  scene:advance(16)
+  Assert.equal(scene:status().phase, "cancelled", "a cancelled generation publishes nothing late")
+  scene:dispose()
+  scene:dispose()
+  Assert.isFalse(loader.released, "disposal leaves the borrowed live loader alive")
+  Assert.equal(loader:residentCount(), 0, "disposal leaves the live resident set untouched")
+  Assert.equal(pool:stats().outstandingLeases, 0, "cancellation returns every atlas lease exactly once")
+  Assert.deepEqual(album:get(0), before, "generation churn leaves the persisted photo unchanged")
 end
 
 return { tests = T }

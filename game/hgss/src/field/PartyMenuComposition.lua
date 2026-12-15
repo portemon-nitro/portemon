@@ -56,6 +56,7 @@ local PartyMenuComposition = {}
 ---@field pcManifest table<string, unknown> validated PC manifest (borrowed)
 ---@field profile table<string, unknown> live player profile (borrowed)
 ---@field fieldMapLoader table<string, unknown>? borrowed live field map loader behind Photo Album viewers
+---@field cameraProfiles table<string, unknown>? destination camera profile catalog behind Photo Album viewers
 ---@field versionId string selected game version
 ---@field cacheFs table<string, unknown>? selected version cache reader
 ---@field derivedAssets table<string, function> semantic asset host
@@ -163,6 +164,7 @@ function PartyMenuComposition.create(deps)
   local pcManifest = assert(deps.pcManifest, "the menu composition borrows the compiled PC manifest")
   local profile = assert(deps.profile, "the menu composition borrows the live player profile")
   local fieldMapLoader = deps.fieldMapLoader
+  local cameraProfiles = deps.cameraProfiles
   if fieldMapLoader ~= nil then
     assert(
       type(fieldMapLoader.requestLocation) == "function" and type(fieldMapLoader.beginLoad) == "function",
@@ -673,9 +675,8 @@ function PartyMenuComposition.create(deps)
       cacheFs = cacheFs,
       derivedAssets = derivedAssets,
       overrides = overrides and overrides.photoAlbum,
-      -- Photo viewers borrow the live field loader instead of building
-      -- a private one: a private loader owns no session image owner and
-      -- fails texture acquisition, besides starting a second worker.
+      -- Photo viewers borrow the live loader's collaborators and
+      -- build a private residency owner per scene generation.
       createScene = fieldMapLoader ~= nil and function(_)
         return PhotoScene.new({
           versionId = versionId,
@@ -684,7 +685,7 @@ function PartyMenuComposition.create(deps)
           monCatalog = monCatalog,
           cacheFs = cacheFs,
           fieldMapLoader = fieldMapLoader,
-          borrowFieldMapLoader = true,
+          cameraProfiles = cameraProfiles,
         })
       end or nil,
     })

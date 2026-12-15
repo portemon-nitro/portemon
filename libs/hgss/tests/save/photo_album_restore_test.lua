@@ -181,6 +181,106 @@ function T.negative_local_photo_round_trips_through_capture_and_restore()
   Assert.deepEqual(restored:capture(), snapshot, "capture and restore round-trip a negative local")
 end
 
+local function snapshotWith(record)
+  local slots = {}
+  for index = 1, PhotoAlbum.CAPACITY do
+    slots[index] = false
+  end
+  slots[1] = record
+  return { schema = "g4-photo-album-v2", slots = slots }
+end
+
+local function chikorita()
+  return { species = "CHIKORITA", form = 0, gender = 0, shiny = false }
+end
+
+-- A record whose stored party count, subjects, special-subject identity, or
+-- hidden model keys cannot describe a real capture is refused atomically:
+-- neither trusted restore nor a staged batch may publish it, and a legal
+-- egg-hole ordinary record stays valid beside the refused shapes.
+function T.impossible_party_and_subject_combinations_are_refused_atomically()
+  local function refused(record, message)
+    local err = Assert.throws(function()
+      PhotoAlbum.new(snapshotWith(record))
+    end, message)
+    Assert.isTrue(Errors.is(err), message .. " carries a structured save error")
+    Assert.equal(err.code, "GAME_SAVE_BUCKET_INVALID", message .. " names the bucket owner")
+    local album = PhotoAlbum.new()
+    local before = album:capture()
+    Assert.throws(function()
+      album:prepareChanges(album:revision(), { { slot = 0, value = record } })
+    end, message .. " cannot be staged")
+    Assert.deepEqual(album:capture(), before, message .. " leaves the album untouched")
+  end
+
+  local zeroCount = photoRecord("CHIKORITA")
+  zeroCount.sourcePartyCount = 0
+  refused(zeroCount, "a zero party count with a subject is impossible")
+
+  local emptyParty = photoRecord("CHIKORITA")
+  emptyParty.party = { false, false, false, false, false, false }
+  emptyParty.sourcePartyCount = 0
+  refused(emptyParty, "an ordinary record with no subject is impossible")
+
+  local outsideCount = photoRecord("CHIKORITA")
+  outsideCount.party[2] = chikorita()
+  outsideCount.sourcePartyCount = 1
+  refused(outsideCount, "a subject outside the recorded party count is impossible")
+
+  local twoLeads = photoRecord("CHIKORITA")
+  twoLeads.subjectSprite = "352"
+  twoLeads.sourcePartyCount = 2
+  refused(twoLeads, "a special-subject record carries exactly one party member")
+
+  local specialExtra = photoRecord("CHIKORITA")
+  specialExtra.subjectSprite = "352"
+  specialExtra.party[2] = chikorita()
+  refused(specialExtra, "a special-subject record rejects a second subject")
+
+  for _, subject in ipairs({ "0352", "352x", "0", "" }) do
+    local record = photoRecord("CHIKORITA")
+    record.subjectSprite = subject
+    refused(record, "special subject '" .. subject .. "' is not a canonical positive decimal sprite")
+  end
+
+  local emptyModel = photoRecord("CHIKORITA")
+  emptyModel.hiddenPropModels = { "", false }
+  refused(emptyModel, "an empty hidden model key is not a normalized model key")
+
+  local extraModel = photoRecord("CHIKORITA")
+  extraModel.hiddenPropModels = { false, false, "hidden-extra" }
+  refused(extraModel, "more than two hidden model selectors exceed the saved shape")
+
+  local extraParty = photoRecord("CHIKORITA")
+  extraParty.party[7] = chikorita()
+  extraParty.sourcePartyCount = 6
+  refused(extraParty, "a seventh party entry exceeds the fixed six-entry snapshot")
+
+  local eggHoles = photoRecord("CHIKORITA")
+  eggHoles.party = { chikorita(), false, chikorita(), false, false, false }
+  eggHoles.sourcePartyCount = 3
+  local album = PhotoAlbum.new(snapshotWith(eggHoles))
+  Assert.deepEqual(album:get(0), eggHoles, "false egg holes inside the recorded count stay valid")
+
+  local special = photoRecord("CHIKORITA")
+  special.subjectSprite = "352"
+  Assert.deepEqual(
+    PhotoAlbum.new(snapshotWith(special)):get(0),
+    special,
+    "a canonical special-subject record stays valid"
+  )
+
+  local mixed = PhotoAlbum.new()
+  local before = mixed:capture()
+  Assert.throws(function()
+    mixed:prepareChanges(mixed:revision(), {
+      { slot = 0, value = eggHoles },
+      { slot = 1, value = outsideCount },
+    })
+  end, "a batch holding an impossible record is refused whole")
+  Assert.deepEqual(mixed:capture(), before, "a refused batch publishes no member")
+end
+
 function T.stale_photo_preparations_still_refuse_without_publication()
   local album = PhotoAlbum.new(populatedSnapshot())
   local revision = album:revision()

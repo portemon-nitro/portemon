@@ -1733,6 +1733,7 @@ function FieldPresentationResources:pcApplicationResources(runtime)
     namingRenderer = self.namingRenderer,
     mailboxRenderer = assert(self.mailboxRenderer, "Mailbox borrows its owned renderer"),
     photoAlbumRenderer = assert(self.photoAlbumRenderer, "Photo Album borrows its owned renderer"),
+    fieldRenderer = assert(self.renderer, "PC applications borrow the presentation-owned field renderer"),
     partyScreenRenderer = assert(self.partyScreenRenderer, "Mailbox pickers borrow the shared party renderer"),
     monCatalog = assert(runtime.monCatalog, "Photo Album borrows the shared mon catalog"),
     monIconProvider = assert(self.monIconProvider, "Mailbox borrows the shared mon icon provider"),

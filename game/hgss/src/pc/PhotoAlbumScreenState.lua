@@ -1,7 +1,6 @@
 -- Owns the retained Photo Album selection and private viewer child.
 
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
-local PhotoScene = require("game.hgss.src.pc.PhotoScene")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local PhotoAlbumInterface = require("game.hgss.src.pc.PhotoAlbumInterface")
 
@@ -57,16 +56,9 @@ function PhotoAlbumScreenState.new(options)
     manifest = options.manifest,
     measureDisplay = options.measureDisplay,
     profile = options.profile,
-    createScene = options.createScene or function(_)
-      return PhotoScene.new({
-        versionId = options.versionId,
-        derivedAssets = options.derivedAssets,
-        profile = options.profile,
-        monCatalog = options.monCatalog,
-        cacheFs = options.cacheFs,
-        createScene = options.createScene,
-      })
-    end,
+    -- The production composition injects the fully wired scene
+    -- factory; there is no fallback factory for opening a viewer.
+    createScene = options.createScene,
     phase = "list",
     selectedSlot = occupied(options.album)[1],
     actionIndex = 1,
@@ -122,6 +114,7 @@ function PhotoAlbumScreenState:_moveViewer(direction)
 end
 
 function PhotoAlbumScreenState:_openViewer()
+  assert(self.createScene ~= nil, "Photo Album viewer requires its injected scene factory")
   local record = assert(self.album:get(assert(self.selectedSlot)))
   local scene = self.createScene(copyRecord(record), self.selectedSlot)
   scene:request(record)

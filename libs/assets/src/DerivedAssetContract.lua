@@ -389,7 +389,8 @@ DerivedAssetContract.fieldActors = {
   -- v5 adds Apricorn tree gesture clips and guarantees their colored source sprites.
   -- v6 loops the legendary-bird idle sequence, keeps it running under script locks, and adds their flap gesture.
   -- v7 adds the optional render.reflection: the map-object reflection geometry of visuals that cast one.
-  schema = "g4-field-actor-v7",
+  -- v8 adds the optional per-direction shiny_idle standing pose: follower visuals carry the source alternate-sequence standing frame beside identity.
+  schema = "g4-field-actor-v8",
   indexSchema = "g4-field-actor-index-v4",
 }
 

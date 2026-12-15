@@ -502,6 +502,22 @@ function T.actor_index_with_complete_avatar_state_maps_is_ready()
   Assert.isTrue(FieldActorCache.isReady(c, "m"), "complete gendered state maps must be ready")
 end
 
+-- The alternate standing pose a saved shiny subject stands in is validated
+-- like every other pose when present: well-formed frames admit, frames
+-- outside the atlas refuse, and a visual without the pose stays valid for
+-- its ordinary consumers.
+function T.actor_visual_alternate_standing_pose_is_validated_when_present()
+  local FieldActorFixture = require("tests.support.FieldActorFixture")
+  local withPose = FieldActorFixture.visual(5, { shinyIdle = true })
+  Assert.isTrue(FieldActorCache.isValidVisual(withPose), "a well-formed alternate standing pose is valid")
+  local broken = FieldActorFixture.visual(5, { shinyIdle = true })
+  broken.directions.south.shiny_idle.frames[1].frameIndex = 99
+  Assert.isFalse(FieldActorCache.isValidVisual(broken), "an alternate standing frame outside the atlas is invalid")
+  local torn = FieldActorFixture.visual(5, { shinyIdle = true })
+  torn.directions.west.shiny_idle.durationTicks = 2
+  Assert.isFalse(FieldActorCache.isValidVisual(torn), "an alternate standing timeline that disagrees with its frames is invalid")
+end
+
 function T.actor_visual_reflection_is_validated_when_present()
   local FieldActorFixture = require("tests.support.FieldActorFixture")
   Assert.isTrue(FieldActorCache.isValidVisual(FieldActorFixture.visual(5)), "a visual without reflection is valid")

@@ -402,6 +402,7 @@ local function storagePortraitFixture(hostBehavior, opts)
     windowRenderer = {},
     bagRenderer = {},
     heroRenderer = {},
+    renderer = {},
     applicationFrameIndex = 1,
   }, FieldPresentationResources)
   local selector = STORAGE_SELECTOR

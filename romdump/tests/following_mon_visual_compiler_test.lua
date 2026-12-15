@@ -81,10 +81,10 @@ end
 -- two-frame walk clip, all resident in an 8-frame strip.
 local function capableDirections()
   return {
-    north = { idle = idlePose(1, 5), walk = walkPose(1, 2) },
-    south = { idle = idlePose(3, 5), walk = walkPose(3, 4) },
-    west = { idle = idlePose(5, 5), walk = walkPose(5, 6) },
-    east = { idle = idlePose(7, 5), walk = walkPose(7, 8) },
+    north = { idle = idlePose(1, 5), walk = walkPose(1, 2), shiny_idle = idlePose(1, 1) },
+    south = { idle = idlePose(3, 5), walk = walkPose(3, 4), shiny_idle = idlePose(3, 1) },
+    west = { idle = idlePose(5, 5), walk = walkPose(5, 6), shiny_idle = idlePose(5, 1) },
+    east = { idle = idlePose(7, 5), walk = walkPose(7, 8), shiny_idle = idlePose(7, 1) },
   }
 end
 
@@ -264,6 +264,36 @@ function T.capable_atlas_visuals_compile_into_the_follower_range()
       Assert.isTrue(
         visual.directions[direction] ~= nil and visual.directions[direction].walk ~= nil,
         "visual " .. visualId .. " keeps a " .. direction .. " walk clip"
+      )
+    end
+  end
+end
+
+-- Every follower visual must also carry the alternate standing pose the
+-- source selects for a shiny saved subject in every cardinal direction;
+-- a visual that only compiles ordinary poses cannot stand in for it.
+function T.visuals_without_the_alternate_standing_pose_are_rejected()
+  local compiled, err = compileWith(function(spriteId)
+    local visual = capableAtlasVisual(spriteId)
+    visual.directions.south.shiny_idle = nil
+    return visual
+  end)
+  Assert.isTrue(compiled == nil, "followers without the alternate standing pose do not publish")
+  Assert.isTrue(Errors.is(err), "rejection carries a structured producer error")
+  assert(Errors.is(err))
+  Assert.equal(err.code, "MON_FOLLOWER_VISUAL_UNSUPPORTED", "rejection names the capability failure")
+
+  local compiledShiny
+  withStubbedPipeline(capableAtlasVisual, function()
+    compiledShiny = FollowingMonVisualCompiler.compile(stubRomFs())
+  end)
+  Assert.isTrue(compiledShiny ~= nil and #compiledShiny.visualIds > 0, "followers with the alternate standing pose compile")
+  for _, visualId in ipairs(assert(compiledShiny).visualIds) do
+    local visual = compiledShiny.visuals[visualId]
+    for _, direction in ipairs(CARDINAL_DIRECTIONS) do
+      Assert.isTrue(
+        visual.directions[direction].shiny_idle ~= nil,
+        "visual " .. visualId .. " keeps its " .. direction .. " alternate standing pose"
       )
     end
   end

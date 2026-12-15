@@ -54,8 +54,8 @@ local function capabilityFailure(visualId, spriteId, kind, detail)
 end
 
 -- Follower capability beyond structural validity: the visual must be an
--- atlas, every cardinal direction must carry both idle and walk clips, and
--- the clips must not all alias one frame. Structural validation already
+-- atlas, every cardinal direction must carry idle, walk, and the alternate
+-- standing clips, and the clips must not all alias one frame. Structural validation already
 -- proves present poses are well-formed with resident frames, so this
 -- predicate checks kind, clip presence, and the degenerate single-frame
 -- fallback. A visual may legitimately share frames across some poses; only
@@ -93,6 +93,9 @@ local function assertFollowerCapability(visual, visualId, spriteId)
       for _, segment in ipairs(pose.frames) do
         observed[segment.frameIndex] = true
       end
+    end
+    if set.shiny_idle == nil then
+      error(capabilityFailure(visualId, spriteId, render.kind, "missing " .. direction .. " shiny_idle pose"), 0)
     end
   end
   local distinct = 0
@@ -294,9 +297,10 @@ local function reachableParamIndexes()
 end
 
 -- Compile every reachable follower sprite into field-actor visuals keyed by
--- runtime visual ID. Shiny state needs no separate visual: the source
--- sprite selection ignores shininess (FollowMon_GetSpriteID takes no shiny
--- input) and carries it as runtime object state instead.
+-- runtime visual ID. Sprite selection ignores shininess
+-- (FollowMon_GetSpriteID takes no shiny input); the alternate standing
+-- pose compiles beside identity so a saved shiny subject keeps its
+-- source standing frame.
 ---@param romFs table<string, unknown>
 ---@return table<string, unknown>|nil, Errors.Error|string|nil
 function FollowingMonVisualCompiler.compile(romFs)
@@ -320,7 +324,7 @@ function FollowingMonVisualCompiler.compile(romFs)
         largeSpriteIds[spriteIds[position]] = true
       end
     end
-    local compiled = must(FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds))
+    local compiled = must(FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds, true))
     local visuals, atlases = {}, {}
     for position, paramIndex in ipairs(paramIndexes) do
       local spriteId = spriteIds[position]

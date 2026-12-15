@@ -9,6 +9,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local CollisionFixture = require("tests.support.CollisionFixture")
+local TerrainFixture = require("tests.support.TerrainFixture")
 local FakeCache = require("tests.support.FakeCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
@@ -187,7 +188,7 @@ local function photoRecord()
     playerName = "GOLD",
     playerGender = 0,
     leadNickname = "LEAF",
-    avatarState = "normal",
+    avatarState = "walking",
     mapSymbol = "MAP_PHOTO_TEST",
     fieldX = 5,
     fieldZ = 7,
@@ -204,6 +205,22 @@ local function photoRecord()
     },
     sourcePartyCount = 1,
     hiddenPropModels = { "hidden-center", "hidden-coverage" },
+  }
+end
+
+local function photoCameraProfiles()
+  return {
+    [0] = {
+      projectionType = "perspective",
+      distanceTiles = 10,
+      angleXRaw = 1,
+      angleYRaw = 2,
+      halfFovRadians = 0.3,
+      fullVerticalFovRadians = 0.6,
+      targetOffsetTiles = { x = 0, y = 0, z = 0 },
+      nearTiles = 0.1,
+      farTiles = 2048,
+    },
   }
 end
 
@@ -305,7 +322,7 @@ local function fixture(versionId, loaderOverrides)
     files[cell.terrain.file] = {
       schema = "g4-terrain-surfaces-v1",
       source = { bdhcSha1 = "photo-cell-" .. cell.index },
-      plates = {},
+      plates = TerrainFixture.build({}).plates,
     }
     bytes[cell.collision.file] = CollisionFixture.asset(32, 32)
   end
@@ -472,7 +489,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
       local actorIndex = assert(cacheFs:loadLua(FieldActorCache.indexPath()), "the ready cache has an actor index")
       local avatarEntry = assert(actorIndex.runtime.avatars[1], "the ready cache has the player avatar")
       local avatarSprite =
-        assert(avatarEntry.states[photo.avatarState] or avatarEntry.states.walking, "the saved avatar state resolves")
+        assert(avatarEntry.states[photo.avatarState], "the saved avatar state resolves")
       local seeded = {}
       for _, spriteId in ipairs({ avatarSprite, follower.visualId, npcSpriteId }) do
         if not seeded[spriteId] then
@@ -512,6 +529,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
       profile = { name = "GOLD", gender = 0 },
       monCatalog = catalog,
       fieldMapLoader = loader,
+      cameraProfiles = photoCameraProfiles(),
     })
 
     scene:request(photo)
@@ -522,6 +540,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
         break
       end
       scene:advance(16)
+      love.timer.sleep(0.01)
     end
     status = scene:status()
     Assert.equal(status.phase, "ready", "bounded loader work reaches a complete photo view")
@@ -590,12 +609,12 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     Assert.deepEqual(call.camera.profile.targetOffsetTiles, { x = 16.3125 / 16, y = 0, z = -47 / 16 })
     Assert.deepEqual(
       view.viewport,
-      { x = 4, y = 3, width = 248, height = 185 },
+      { x = 4, y = 3, width = 249, height = 186 },
       "the snapshot keeps native clipping separate"
     )
     Assert.deepEqual(
       call.viewport.worldViewport,
-      { x = 4, y = 3, width = 248, height = 185 },
+      { x = 4, y = 3, width = 249, height = 186 },
       "the render adapter uses an isolated native viewport"
     )
     Assert.isTrue(#call.spriteItems >= 3, "the snapshot carries the saved player, NPC subject and its Pokemon")
@@ -632,7 +651,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     end
     Assert.isNil(keys["hidden-center"], "the saved first model selector filters the center model")
     Assert.isNil(keys["hidden-coverage"], "the saved second selector filters a physical-coverage model")
-    Assert.isTrue(#call.worldParts >= 2, "outdoor snapshots combine central and physical-coverage draws")
+    Assert.equal(#call.worldParts, 1, "outdoor snapshots carry exactly the physical-coverage geometry lane")
     local rendered = photoTarget:newImageData()
     local changedPixels = 0
     for y = 0, rendered:getHeight() - 1 do
@@ -909,7 +928,8 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     scene:dispose()
     Assert.equal(releases.environment, 1, "disposing releases the private map environment once")
     Assert.isTrue(releases.cells >= 1, "disposing releases the owned physical cell presentation")
-    Assert.isTrue(loader.released, "disposing releases the private FieldMapLoader")
+    Assert.isFalse(loader.released, "disposing leaves the borrowed loader alive")
+    Assert.isNil(loader:get(41), "disposing publishes no residency into the borrowed loader")
     Assert.isFalse(liveLoader.released, "disposing the photo leaves the active field loader borrowed")
     Assert.isTrue(liveLoader:get(41) == liveMap, "disposing the photo preserves the active runtime-map identity")
     Assert.isTrue(liveMap.sceneRuntime == liveSceneRuntime, "disposing the photo preserves active scene ownership")
@@ -1051,7 +1071,7 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     local actorIndex = assert(cacheFs:loadLua(FieldActorCache.indexPath()), "the ready cache has an actor index")
     local avatarEntry = assert(actorIndex.runtime.avatars[1], "the ready cache has the player avatar")
     local avatarSprite = assert(
-      avatarEntry.states[photo.avatarState] or avatarEntry.states.walking,
+      avatarEntry.states[photo.avatarState],
       "the saved avatar state resolves to a sprite"
     )
     local npcSpriteId
@@ -1120,6 +1140,7 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
       pcManifest = PcCache.loadManifest(versionCache),
       profile = { name = "GOLD", gender = 0 },
       fieldMapLoader = loader,
+      cameraProfiles = photoCameraProfiles(),
       versionId = versionId,
       cacheFs = cacheFs,
       derivedAssets = derivedAssets,
@@ -1141,11 +1162,9 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     local child = composition.makePhotoAlbumChild()
     Assert.deepEqual(child:status().occupiedSlots, { 0 }, "the production album opens over the stored photo")
 
+    Assert.isNil(loader:get(41), "the live loader starts without the photo map resident")
     child:_openViewer()
-    local viewer = assert(child.viewer, "opening the stored photo borrows a viewer over the live loader")
-    Assert.isTrue(viewer.loader == loader, "the production viewer uses the live field loader, never a private one")
-    Assert.isTrue(viewer.borrowedLoader, "the production viewer marks the live loader as borrowed")
-    Assert.isTrue(viewer.queue == nil, "the borrowed viewer starts no private preparation worker")
+    local viewer = assert(child.viewer, "opening the stored photo opens a viewer over the live loader's collaborators")
     for _ = 1, 16 do
       local viewerStatus = viewer:status()
       if viewerStatus.phase == "failed" then
@@ -1155,9 +1174,11 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
         break
       end
       child:advance(16)
+      love.timer.sleep(0.01)
     end
     local status = viewer:status()
-    Assert.equal(status.phase, "ready", "the borrowed viewer reaches a ready saved photo")
+    Assert.equal(status.phase, "ready", "the production viewer reaches a ready saved photo")
+    Assert.isNil(loader:get(41), "the production viewer publishes no residency into the live loader")
     Assert.isNil(status.failure, "successful preparation carries no failure")
     Assert.isTrue(
       pool:stats().outstandingLeases >= 3,
@@ -1210,7 +1231,7 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     child:_closeViewer()
     Assert.isTrue(child.viewer == nil, "closing the viewer returns the album to its list")
     Assert.isFalse(loader.released, "closing the viewer leaves the live loader alive")
-    Assert.isTrue(loader:get(41) ~= nil, "closing the viewer keeps the live runtime map resident")
+    Assert.isNil(loader:get(41), "closing the viewer publishes no residency into the live loader")
     Assert.equal(pool:stats().outstandingLeases, 0, "closing the viewer returns its image leases exactly once")
     Assert.deepEqual(album:get(0), photo, "viewing leaves the persisted photo unchanged")
 
@@ -1224,6 +1245,7 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
         break
       end
       child:advance(16)
+      love.timer.sleep(0.01)
     end
     Assert.equal(child.viewer:status().phase, "ready", "reopening reuses the live loader for the same photo")
     Assert.isTrue(pool:stats().outstandingLeases >= 3, "the reopened viewer borrows the same shared atlas identities")
@@ -1318,7 +1340,7 @@ function T.slow_subject_atlases_keep_viewer_responsive_then_draw_source_scene(sc
     local actorIndex = assert(cacheFs:loadLua(FieldActorCache.indexPath()), "the ready cache has an actor index")
     local avatarEntry = assert(actorIndex.runtime.avatars[1], "the ready cache has the player avatar")
     local avatarSprite = assert(
-      avatarEntry.states[photo.avatarState] or avatarEntry.states.walking,
+      avatarEntry.states[photo.avatarState],
       "the saved avatar state resolves to a sprite"
     )
     local npcSpriteId
@@ -1353,12 +1375,13 @@ function T.slow_subject_atlases_keep_viewer_responsive_then_draw_source_scene(sc
       profile = { name = "GOLD", gender = 0 },
       monCatalog = catalog,
       fieldMapLoader = loader,
-      borrowFieldMapLoader = true,
+      cameraProfiles = photoCameraProfiles(),
     })
     scene:request(photo)
     Assert.equal(scene:status().phase, "pending", "request starts private saved-map preparation")
     for _ = 1, 4 do
       scene:advance(16)
+      love.timer.sleep(0.01)
       local status = scene:status()
       Assert.equal(status.phase, "pending", "withheld subject atlases keep the viewer pending without failing")
       Assert.isNil(status.failure, "pending preparation carries no failure")
@@ -1416,7 +1439,7 @@ function T.slow_subject_atlases_keep_viewer_responsive_then_draw_source_scene(sc
     Assert.equal(call.camera.profile.projectionType, "perspective", "the source camera uses perspective projection")
     Assert.near(call.camera.profile.distanceTiles, 666.922119140625 / 16, 1e-12)
     Assert.equal(call.camera.profile.angleXRaw, 0xEE00, "camera X angle remains the source raw angle")
-    Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 248, height = 185 })
+    Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 249, height = 186 })
     local positions = {}
     for _, item in ipairs(view.subjects) do
       positions[item.world.x .. ":" .. item.world.z] = true
@@ -1435,7 +1458,7 @@ function T.slow_subject_atlases_keep_viewer_responsive_then_draw_source_scene(sc
     end
     Assert.isNil(keys["hidden-center"], "the saved first model selector filters the center model")
     Assert.isNil(keys["hidden-coverage"], "the saved second selector filters a physical-coverage model")
-    Assert.isTrue(#call.worldParts >= 2, "outdoor snapshots combine central and physical-coverage draws")
+    Assert.equal(#call.worldParts, 1, "outdoor snapshots carry exactly the physical-coverage geometry lane")
     local rendered = photoTarget:newImageData()
     local changedPixels = 0
     for y = 0, rendered:getHeight() - 1 do

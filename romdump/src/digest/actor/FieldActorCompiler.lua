@@ -1,5 +1,5 @@
 -- Compiles every field-actor sprite referenced by the map catalog into normalized
--- `g4-field-actor-v7`
+-- `g4-field-actor-v8`
 -- visual definitions plus one private RGBA atlas each.
 --
 -- Ordinary actors use a shared camera-facing billboard and timeline. Static
@@ -563,13 +563,21 @@ end
 ---@param spriteId integer
 ---@param inputs table<string, unknown> the shared compile inputs (_loadInputs)
 ---@param large boolean the sprite presents a large following Pokemon
+---@param alternateStanding boolean compile the source alternate standing pose (follower sprites only)
 ---@return table<string, unknown>, table<string, unknown>
-local function compileSprite(romFs, spriteId, inputs, large)
+local function compileSprite(romFs, spriteId, inputs, large, alternateStanding)
   local graphics, archive, staticArchive = inputs.graphics, inputs.archive, inputs.staticArchive
   local context = { spriteId = spriteId, romVersion = romFs:version() } ---@type Errors.Context
   local resolved = must(FieldActorGraphics.resolve(graphics, spriteId))
   local record = resolved.record
   if resolved.staticModelMemberId then
+    if alternateStanding then
+      Errors.raise(
+        "FIELD_ACTOR_ALTERNATE_SEQUENCE_UNSUPPORTED",
+        "sprite " .. spriteId .. " is a static model and carries no alternate standing sequence",
+        { spriteId = spriteId, context = context }
+      )
+    end
     return compileStaticModel(spriteId, resolved.staticModelMemberId, staticArchive, context)
   end
   local descriptor = resolved.descriptor
@@ -613,6 +621,13 @@ local function compileSprite(romFs, spriteId, inputs, large)
   local pack = must(Nsbtx.decode(textureBytes, context))
   local drawMode = FieldActorModel.drawMode(modelBytes, context)
   if drawMode == PoseContract.STATIC then
+    if alternateStanding then
+      Errors.raise(
+        "FIELD_ACTOR_ALTERNATE_SEQUENCE_UNSUPPORTED",
+        "sprite " .. spriteId .. " is a static model and carries no alternate standing sequence",
+        { spriteId = spriteId, context = context }
+      )
+    end
     local compiled = FieldActorStaticModel.compile(modelBytes, context, pack, manifest.archive.path)
     return finishStaticModel(spriteId, compiled)
   end
@@ -631,8 +646,60 @@ local function compileSprite(romFs, spriteId, inputs, large)
   end
   local frameSet = FieldActorFrames.collect(timeline, ranges, #pack.textures, #pack.palettes, context)
   local frames, perRange = frameSet.frames, frameSet.perRange
+  -- The source alternate standing sequence (follower sprites): the alt
+  -- timeline member is the normal follower timeline with every palette
+  -- slot replaced by the alternate palette, and the standing pose is
+  -- its first frame in each facing range. Append those texture/palette
+  -- pairs deduplicated so existing normal frame indices stay put.
+  local alternateFrameByDirection
+  if alternateStanding then
+    local alternateMemberId = graphics.timelineMembers.byKey[22]
+    if alternateMemberId == nil then
+      Errors.raise(
+        "FIELD_ACTOR_ALTERNATE_SEQUENCE_MISSING",
+        "sprite " .. spriteId .. " has no alternate standing sequence in the source timeline table",
+        { spriteId = spriteId, context = context }
+      )
+    end
+    local alternateBytes = must(
+      archive:readMember(alternateMemberId),
+      Errors.new(
+        "FIELD_ACTOR_ALTERNATE_SEQUENCE_MISSING",
+        "alternate standing sequence member " .. alternateMemberId .. " is absent",
+        { memberId = alternateMemberId, context = context }
+      )
+    )
+    local alternateTimeline = must(FieldActorTimeline.decode(alternateBytes, context))
+    local frameIndexByPair = {}
+    for index, frame in ipairs(frames) do
+      frameIndexByPair[frame.textureSlot .. ":" .. frame.paletteSlot] = index
+    end
+    alternateFrameByDirection = {}
+    for index, direction in ipairs(manifest.directionOrder) do
+      local range = ranges[index] or ranges[1]
+      local textureSlot = FieldActorTimeline.at(alternateTimeline, range.startFrame)
+      local paletteSlot = 1
+      local pairKey = textureSlot .. ":" .. paletteSlot
+      local frameIndex = frameIndexByPair[pairKey]
+      if frameIndex == nil then
+        frames[#frames + 1] = { textureSlot = textureSlot, paletteSlot = paletteSlot }
+        frameIndex = #frames
+        frameIndexByPair[pairKey] = frameIndex
+      end
+      alternateFrameByDirection[direction] = frameIndex
+    end
+  end
   local atlas = decodeAtlas(pack, frames, context)
   local directions, idleProfile = buildPoses(perRange, ranges, idleMode, descriptor.modelKey, looping)
+  if alternateFrameByDirection ~= nil then
+    for direction, frameIndex in pairs(alternateFrameByDirection) do
+      directions[direction].shiny_idle = {
+        frames = { { frameIndex = frameIndex, ticks = 1, displayOffsetY = 0 } },
+        loop = true,
+        durationTicks = 1,
+      }
+    end
+  end
   local gestures = RIPE_APRICORN_TREE_SPRITES[spriteId] and {} or buildGestures(record, perRange, ranges, context)
 
   local placement = {
@@ -798,13 +865,19 @@ end
 ---@param romFs RomFs
 ---@param spriteIds integer[]
 ---@param largeSpriteIds table<integer, boolean>?
+---@param alternateStanding boolean? compile the source alternate standing pose for every sprite (follower compilation only)
 ---@return table<string, unknown>
-function FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds)
+function FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds, alternateStanding)
   local inputs = _loadInputs(romFs)
   local visuals, atlases = {}, {}
   for _, spriteId in ipairs(spriteIds) do
-    visuals[spriteId], atlases[spriteId] =
-      compileSprite(romFs, spriteId, inputs, largeSpriteIds ~= nil and largeSpriteIds[spriteId] == true)
+    visuals[spriteId], atlases[spriteId] = compileSprite(
+      romFs,
+      spriteId,
+      inputs,
+      largeSpriteIds ~= nil and largeSpriteIds[spriteId] == true,
+      alternateStanding == true
+    )
   end
   return {
     visuals = visuals,
@@ -820,7 +893,7 @@ local function _compile(romFs)
   local spriteIds, variableSprites = selectedSpriteIds(romFs, inputs.graphics)
   local visuals, atlases = {}, {}
   for _, spriteId in ipairs(spriteIds) do
-    visuals[spriteId], atlases[spriteId] = compileSprite(romFs, spriteId, inputs, false)
+    visuals[spriteId], atlases[spriteId] = compileSprite(romFs, spriteId, inputs, false, false)
   end
 
   local dependencies = _dependenciesFragment(inputs, romFs)

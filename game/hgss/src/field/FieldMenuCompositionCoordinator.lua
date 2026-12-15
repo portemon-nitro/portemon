@@ -920,6 +920,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
       "the menu composition requires the player profile"
     ),
     fieldMapLoader = assert(runtime.mapLoader, "the menu composition borrows the live field map loader"),
+    cameraProfiles = runtime.cameraProfiles,
     versionId = runtime.versionId,
     cacheFs = cacheFs,
     derivedAssets = assert(runtime.derivedAssets, "the menu composition requires semantic asset access"),

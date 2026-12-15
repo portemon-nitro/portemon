@@ -76,12 +76,35 @@ local function checkRecord(photo, context, schema, coordLow, coordHigh)
     or not integer(photo.hour, 0, 23)
     or not integer(photo.minute, 0, 59)
     or (photo.subjectSprite ~= nil and not nonEmptyString(photo.subjectSprite))
-    or not integer(photo.sourcePartyCount, 0, 6)
+    or not integer(photo.sourcePartyCount, 1, 6)
   then
     invalid("photo identity, location, or time is invalid")
   end
   if type(photo.party) ~= "table" or type(photo.hiddenPropModels) ~= "table" then
     invalid("photo party snapshot is invalid")
+  end
+  -- The saved snapshot is a fixed-shape record: exactly six party entries
+  -- (false for holes) and exactly two hidden-model selectors (false for
+  -- none). A missing or extra entry cannot describe a real capture.
+  local partyEntries = 0
+  for key in pairs(photo.party) do
+    partyEntries = partyEntries + 1
+    if not integer(key, 1, 6) then
+      invalid("photo party snapshot is invalid")
+    end
+  end
+  if partyEntries ~= 6 then
+    invalid("photo party snapshot is invalid")
+  end
+  local modelEntries = 0
+  for key in pairs(photo.hiddenPropModels) do
+    modelEntries = modelEntries + 1
+    if not integer(key, 1, 2) then
+      invalid("photo prop model is invalid")
+    end
+  end
+  if modelEntries ~= 2 then
+    invalid("photo prop model is invalid")
   end
   for index = 1, 6 do
     local mon = photo.party[index]
@@ -91,8 +114,39 @@ local function checkRecord(photo, context, schema, coordLow, coordHigh)
   end
   for index = 1, 2 do
     local model = photo.hiddenPropModels[index]
-    if model ~= false and type(model) ~= "string" then
+    if model ~= false and not nonEmptyString(model) then
       invalid("photo prop model is invalid")
+    end
+  end
+  -- The stored party count bounds the subjects a capture could carry: no
+  -- subject stands outside it, and an ordinary capture carries at least
+  -- one non-egg subject inside it. A named-subject capture carries
+  -- exactly the first living lead beside its subject sprite, which is a
+  -- canonical positive decimal actor identity.
+  if photo.subjectSprite ~= nil then
+    if type(photo.subjectSprite) ~= "string" or photo.subjectSprite:match("^[1-9][0-9]*$") == nil then
+      invalid("photo subject sprite is invalid")
+    end
+    if photo.sourcePartyCount ~= 1 or photo.party[1] == false then
+      invalid("photo party snapshot is invalid")
+    end
+    for index = 2, 6 do
+      if photo.party[index] ~= false then
+        invalid("photo party snapshot is invalid")
+      end
+    end
+  else
+    local subjects = 0
+    for index = 1, 6 do
+      if photo.party[index] ~= false then
+        if index > photo.sourcePartyCount then
+          invalid("photo party snapshot is invalid")
+        end
+        subjects = subjects + 1
+      end
+    end
+    if subjects == 0 then
+      invalid("photo party snapshot is invalid")
     end
   end
 end

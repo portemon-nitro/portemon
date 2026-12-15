@@ -762,6 +762,36 @@ function T.pokemon_routes_only_to_the_party_presenter()
   end
 end
 
+-- The PC application resources assembled by the production composition
+-- carry the field renderer itself, so a photo drawn through the real PC
+-- host reaches the shared renderer instead of a hand-injected substitute.
+function T.pc_application_resources_carry_the_field_renderer()
+  local sink, calls = {}, {}
+  local savedLove = rawget(_G, "love")
+  rawset(_G, "love", { graphics = require("tests.support.FakeGraphics").new({}) })
+  local runtime = compositionRuntime()
+  local ok, err = pcall(function()
+    withProductionComposition(sink, calls, runtime, function(resources)
+      local borrowed = resources:pcApplicationResources({
+        cacheFs = runtime.cacheFs,
+        versionId = "heartgold",
+        messageProvider = {},
+        monCatalog = {},
+      })
+      Assert.isTrue(
+        borrowed.fieldRenderer == resources.renderer,
+        "PC applications borrow the presentation-owned field renderer"
+      )
+      Assert.isTrue(borrowed.photoAlbumRenderer == resources.photoAlbumRenderer, "the album keeps its renderer")
+      resources:dispose()
+    end)
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- The Party menu's Mail read and confirmation leaves are Mailbox
 -- surfaces: their plan draws through the borrowed host bag the Mailbox
 -- renderer needs.
@@ -2665,6 +2695,7 @@ local function transitionPreparation(icons, renderer)
     windowRenderer = {},
     bagRenderer = {},
     heroRenderer = {},
+    renderer = {},
     applicationFrameIndex = 3,
   }, { __index = FieldPresentationResources })
 end

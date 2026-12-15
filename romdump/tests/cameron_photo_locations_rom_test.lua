@@ -7,6 +7,7 @@ local RomSuite = require("tests.rom.support.RomSuite")
 local PcAssetCompiler = require("romdump.src.digest.ui.PcAssetCompiler")
 local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
 local Maps = require("romdump.src.catalog.hgss.maps")
+local MapResolver = require("romdump.src.digest.map.MapResolver")
 
 local T = {}
 
@@ -106,6 +107,98 @@ function T.compiled_pc_family_resolves_every_source_photo_location(romFs, _)
   Assert.deepEqual({ interior.fieldX, interior.fieldZ }, { 12, 5 }, "the interior photo keeps its local position")
   Assert.equal(interior.subjectSprite, "352", "the department-store photo keeps its leader subject")
   Assert.isTrue(PcAssetSchema.isValidManifest(bundle.manifest), "the complete PC family passes its strict schema")
+end
+
+-- Every source row survives compilation field-for-field: the full archive
+-- counts, the special-subject split, the hidden selectors of every row
+-- (both selectors on the double-cull row), and outdoor locals that invert
+-- back to the raw global coordinates through the resolved map origin.
+function T.every_source_photo_row_survives_compilation_exactly(romFs, _)
+  local bundle = assert(PcAssetCompiler.compile(romFs), "the PC presentation bundle compiles")
+  local locations = assert(bundle.manifest.photoAlbum.photoLocations, "the compiled family carries photo locations")
+  Assert.isTrue(PcAssetSchema.isValidManifest(bundle.manifest), "the complete PC family passes its strict schema")
+
+  local archive = assert(romFs:openNarc("NARC_data_photo_data"))
+  Assert.equal(archive:memberCount(), 93, "the source photo archive carries every compiled row")
+  local ordinary, special, culled = 0, 0, 0
+  local negatives = 0
+  for index = 0, archive:memberCount() - 1 do
+    local bytes = assert(archive:readMember(index))
+    Assert.equal(#bytes, 16, "photo row " .. index .. " is one sixteen-byte source record")
+    Assert.equal(string.byte(bytes, 9), 1, "photo row " .. index .. " carries the source constant byte")
+    Assert.equal(string.byte(bytes, 10), 255, "photo row " .. index .. " carries the source constant byte")
+    local location = assert(locations[index], "photo row " .. index .. " compiles")
+    local mapId = u16le(bytes, 0)
+    local map = assert(Maps.byId[mapId], "photo row " .. index .. " names a catalogued map")
+    Assert.equal(location.mapSymbol, map.symbol, "photo row " .. index .. " keeps its semantic map")
+    Assert.equal(location.icon, u16le(bytes, 2), "photo row " .. index .. " keeps its source icon")
+    local resolved = MapResolver.resolve(romFs, mapId)
+    if resolved ~= nil and map.mapType ~= "INTERIOR" then
+      Assert.equal(
+        location.fieldX + resolved.worldOriginX,
+        u16le(bytes, 4),
+        "photo row " .. index .. " outdoor local X inverts to the raw global X"
+      )
+      Assert.equal(
+        location.fieldZ + resolved.worldOriginZ,
+        u16le(bytes, 6),
+        "photo row " .. index .. " outdoor local Z inverts to the raw global Z"
+      )
+    else
+      Assert.equal(location.fieldX, u16le(bytes, 4), "photo row " .. index .. " interior local X is unchanged")
+      Assert.equal(location.fieldZ, u16le(bytes, 6), "photo row " .. index .. " interior local Z is unchanged")
+    end
+    if location.fieldX < 0 or location.fieldZ < 0 then
+      negatives = negatives + 1
+    end
+    local subject = u16le(bytes, 10)
+    if subject == 0 then
+      ordinary = ordinary + 1
+      Assert.isNil(location.subjectSprite, "photo row " .. index .. " is an ordinary capture")
+    else
+      special = special + 1
+      Assert.equal(location.subjectSprite, tostring(subject), "photo row " .. index .. " keeps its special subject")
+    end
+    local selectorAny = false
+    for position, offset in ipairs({ 12, 14 }) do
+      local param = u16le(bytes, offset)
+      local model = location.hiddenPropModels[position]
+      if param == 0 then
+        Assert.isFalse(model, "photo row " .. index .. " selector " .. position .. " stays empty")
+      else
+        selectorAny = true
+        Assert.isTrue(
+          type(model) == "string" and model:match("^[^:]+:" .. param .. ":") ~= nil,
+          "photo row " .. index .. " selector " .. position .. " resolves its building model"
+        )
+      end
+    end
+    if selectorAny then
+      culled = culled + 1
+    end
+  end
+  Assert.equal(ordinary, 56, "ordinary source rows keep their count")
+  Assert.equal(special, 37, "special-subject source rows keep their count")
+  Assert.equal(culled, 9, "rows carrying a hidden-prop selector keep their count")
+  Assert.isTrue(negatives > 0, "chosen-cell locals past a cell edge stay negative")
+  Assert.deepEqual(
+    { locations[8].fieldX, locations[8].fieldZ },
+    { 11, -12 },
+    "the forest row keeps its negative chosen-cell local"
+  )
+  Assert.deepEqual(
+    { locations[18].fieldX, locations[18].fieldZ },
+    { 12, -4 },
+    "the cell-edge route row keeps its negative chosen-cell local"
+  )
+  local row53 = assert(locations[53], "the double-cull row compiles")
+  for position, param in ipairs({ 253, 252 }) do
+    local model = row53.hiddenPropModels[position]
+    Assert.isTrue(
+      type(model) == "string" and model:match("^[^:]+:" .. param .. ":") ~= nil,
+      "the double-cull row keeps selector " .. param .. " in slot " .. position
+    )
+  end
 end
 
 local suite = RomSuite.fromFacts(T)

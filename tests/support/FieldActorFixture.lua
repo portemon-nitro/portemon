@@ -199,6 +199,13 @@ function FieldActorFixture.visual(spriteId, opts)
     local set = {
       idle = { frames = { { frameIndex = index, ticks = 1, displayOffsetY = 0 } }, loop = true, durationTicks = 1 },
     }
+    if opts.shinyIdle then
+      set.shiny_idle = {
+        frames = { { frameIndex = index, ticks = 1, displayOffsetY = 0 } },
+        loop = true,
+        durationTicks = 1,
+      }
+    end
     if not opts.omitWalk then
       set.walk = {
         frames = {
@@ -273,7 +280,7 @@ function FieldActorFixture.visual(spriteId, opts)
   end
 
   return {
-    schema = "g4-field-actor-v7",
+    schema = "g4-field-actor-v8",
     spriteId = spriteId,
     render = {
       kind = "atlas",
