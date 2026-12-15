@@ -82,7 +82,7 @@ local function testEndingBundle(romFs)
     "the roll's last screen flip keeps its source frame"
   )
   Assert.equal(bundle.provenance.source.creditSprites.charMember, 1, "provenance names the dancing sprite char member")
-  Assert.equal(bundle.provenance.source.creditCutscenes.count, 16, "provenance names the source cutscene count")
+  Assert.equal(#credits.cutscenes, 16, "the roll keeps its sixteen source cutscenes")
 
   -- Registration application art: individual and whole-party backgrounds,
   -- overworld/follower and twinkle/player sprite frames, per-species

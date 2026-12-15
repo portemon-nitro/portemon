@@ -2189,6 +2189,7 @@ function FieldRuntime:_composeFieldServices(boot)
     return HallOfFameScreenState.new({ app = "hallOfFame" }, {
       hallOfFame = assert(self.hallOfFame, "the PC showcase needs the saved Hall of Fame history"),
       presentation = presentation,
+      audio = self.audio or (self.scriptHosts and self.scriptHosts.audio) or nil,
     })
   end
   -- The bound companion child: one live session over this runtime's own

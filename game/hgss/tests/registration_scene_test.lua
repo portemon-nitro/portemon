@@ -103,6 +103,43 @@ function T.tests.single_reveal_runs_exact_source_stage_timings()
   Assert.equal(scene:status().phase, "whole", "the last reveal hands over to the whole party")
 end
 
+-- The whole-party shadows blend in over the 80-frame animate-shadows
+-- stage (RegisterHallOfFame_BlendAlphaFadeStep) instead of popping in at
+-- their resting opacity when the flash requests them.
+function T.tests.whole_party_shadow_alpha_ramps_over_animate_shadows()
+  local scene = RegistrationScene.new({ party = party(1), tracks = tracksFor("SPECIES_1", 5, 7) })
+  local function shadowAlpha()
+    for _, spr in ipairs(scene:status().sprites) do
+      if spr.kind == "monShadow" then
+        return spr.alpha
+      end
+    end
+    return nil
+  end
+  for _ = 1, 2000 do
+    if scene:status().stage == "animate_shadows" then
+      break
+    end
+    step(scene)
+  end
+  Assert.equal(scene:status().stage, "animate_shadows", "the scene reaches animate_shadows")
+  local early = shadowAlpha()
+  Assert.isTrue(early ~= nil and early < 0.1, "shadows start near transparent, got " .. tostring(early))
+  for _ = 1, 40 do
+    step(scene)
+  end
+  local mid = shadowAlpha()
+  Assert.isTrue(mid ~= nil and mid > 0.15 and mid < 0.4, "shadow alpha ramps midway, got " .. tostring(mid))
+  for _ = 1, 200 do
+    if scene:status().stage == "wait_button" then
+      break
+    end
+    step(scene)
+  end
+  Assert.equal(scene:status().stage, "wait_button", "the scene reaches the photo wait")
+  Assert.equal(shadowAlpha(), 0.5, "shadows rest at full ramped opacity")
+end
+
 function T.tests.reveal_alternates_sides_and_advances_mon_index()
   local scene = RegistrationScene.new({ party = party(2), tracks = tracksFor("SPECIES_1", 5, 7) })
   Assert.equal(scene:status().side, "left", "the first reveal plays left")

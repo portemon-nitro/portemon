@@ -20,20 +20,6 @@ local EndingPresentationLoader = {}
 EndingPresentationLoader.SHOWCASE_SECTIONS = { "showcase" }
 EndingPresentationLoader.ENDING_SECTIONS = { "registration", "showcase", "credits" }
 
----@param sections string[]|nil
----@return boolean needsCredits
-local function needsCredits(sections)
-  if sections == nil then
-    return true
-  end
-  for _, name in ipairs(sections) do
-    if name == "credits" then
-      return true
-    end
-  end
-  return false
-end
-
 ---@param cacheFs table<string, unknown>
 ---@param path string
 ---@return boolean missing
@@ -44,34 +30,48 @@ local function missingImage(cacheFs, path)
   return not existsOk or not exists
 end
 
+-- The first published image record under one section whose file is absent,
+-- mirroring EndingAssetCache.isReady's walk: any table carrying a string
+-- `path` is an image the section draws.
+---@param value unknown
+---@param cacheFs table<string, unknown>
+---@param seen table<table<string, unknown>, boolean>
+---@return string? missing
+local function findMissingImage(value, cacheFs, seen)
+  if type(value) ~= "table" or seen[value] then
+    return nil
+  end
+  seen[value] = true
+  assert(type(value) == "table")
+  if type(value.path) == "string" then
+    if missingImage(cacheFs, value.path) then
+      return value.path
+    end
+    return nil
+  end
+  for _, child in pairs(value) do
+    local missing = findMissingImage(child, cacheFs, seen)
+    if missing ~= nil then
+      return missing
+    end
+  end
+  return nil
+end
+
 ---@param bundle table<string, unknown>
 ---@param cacheFs table<string, unknown>
 ---@param sections string[]|nil
 ---@return string? failure
 local function checkRequiredImages(bundle, cacheFs, sections)
-  if not needsCredits(sections) then
-    return nil
+  local required = sections
+  if required == nil then
+    required = { "registration", "showcase", "credits" }
   end
-  local credits = bundle.credits
-  if type(credits) ~= "table" or type(credits.scenes) ~= "table" then
-    return "League ending bundle failed: credit scenes are missing"
-  end
-  for _, scene in ipairs(credits.scenes) do
-    for _, layer in ipairs({ scene.lower, scene.upper }) do
-      if type(layer) ~= "table" or type(layer.path) ~= "string" then
-        return "League ending bundle failed: a credit scene names no image"
-      end
-      if missingImage(cacheFs, layer.path) then
-        return "League ending bundle failed: missing credit image " .. tostring(layer.path)
-      end
+  for _, name in ipairs(required) do
+    local missing = findMissingImage(bundle[name], cacheFs, {})
+    if missing ~= nil then
+      return "League ending bundle failed: missing required " .. name .. " image " .. missing
     end
-  end
-  local theEnd = credits.theEnd
-  if type(theEnd) ~= "table" or type(theEnd.path) ~= "string" then
-    return "League ending bundle failed: The End names no image"
-  end
-  if missingImage(cacheFs, theEnd.path) then
-    return "League ending bundle failed: missing The End image " .. tostring(theEnd.path)
   end
   return nil
 end
@@ -98,6 +98,9 @@ function EndingPresentationLoader.prepare(presentation, env)
   end
   local cacheFs = env.cacheFs
   if cacheFs == nil then
+    if demandReady then
+      return nil, "League ending bundle failed: the asset demand is ready but no asset cache is composed"
+    end
     return presentation, nil
   end
   local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")

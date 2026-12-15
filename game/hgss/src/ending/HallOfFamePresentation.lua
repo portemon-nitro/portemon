@@ -35,7 +35,7 @@ function HallOfFamePresentation.requiredSectionsForPhase(phase)
   if phase == "congratulations" then
     return { "registration" }
   end
-  if phase == "credits" or phase == "credits_fade" then
+  if phase == "credits" or phase == "credits_fade" or phase == "credits_blackout" or phase == "credits_fade_in" then
     return { "credits" }
   end
   if
@@ -572,9 +572,9 @@ local function monthAbbrev(self, resources, month)
     return requireCached(self, key, "monthAbbrev")
   end
   local provider = assert(resources.messageProvider, "the ending presentation borrows its message provider")
-  local m = math.floor(tonumber(month) or 1)
+  local m = math.floor(tonumber(month) or 0)
   if m < 1 or m > 12 then
-    m = 1
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending month is out of range", { month = month })
   end
   local acquired = provider:acquireBank(239)
   if type(acquired) ~= "table" then
@@ -606,23 +606,30 @@ local function speciesName(self, resources, speciesKey)
   end
   local catalog = resources.monCatalog
   if catalog == nil or type(catalog.species) ~= "function" then
-    return tostring(speciesKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending species catalog is unavailable", {
+      species = tostring(speciesKey),
+    })
   end
   local ok, definition = pcall(catalog.species, catalog, speciesKey)
   if not ok or type(definition) ~= "table" or type(definition.nativeId) ~= "number" then
-    return tostring(speciesKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending species is unavailable", {
+      species = tostring(speciesKey),
+    })
   end
-  local fallback = tostring(definition.name or speciesKey)
   local provider = resources.messageProvider
   if provider == nil or type(provider.acquireBank) ~= "function" then
-    return fallback
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending species bank is unavailable", {
+      species = tostring(speciesKey),
+    })
   end
   if not acquireAllowed(self) then
     return requireCached(self, key, "speciesName")
   end
   local acquired = provider:acquireBank(237)
   if type(acquired) ~= "table" then
-    return fallback
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending species bank is unavailable", {
+      species = tostring(speciesKey),
+    })
   end
   local template = provider:get(237, definition.nativeId)
   provider:releaseBank(237)
@@ -630,7 +637,10 @@ local function speciesName(self, resources, speciesKey)
     self._textCache[key] = template.text
     return template.text
   end
-  return fallback
+  Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending species name is unavailable", {
+    species = tostring(speciesKey),
+  })
+  return "" -- unreachable: the raise above always fires
 end
 
 -- One localized move name through message bank 750 (msg_0750), keyed by the
@@ -649,22 +659,30 @@ local function moveName(self, resources, moveKey)
   end
   local catalog = resources.monCatalog
   if catalog == nil or type(catalog.move) ~= "function" then
-    return tostring(moveKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending move catalog is unavailable", {
+      move = tostring(moveKey),
+    })
   end
   local ok, definition = pcall(catalog.move, catalog, moveKey)
   if not ok or type(definition) ~= "table" or type(definition.nativeId) ~= "number" then
-    return tostring(moveKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending move is unavailable", {
+      move = tostring(moveKey),
+    })
   end
   local provider = resources.messageProvider
   if provider == nil or type(provider.acquireBank) ~= "function" then
-    return tostring(moveKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending move bank is unavailable", {
+      move = tostring(moveKey),
+    })
   end
   if not acquireAllowed(self) then
     return requireCached(self, key, "moveName")
   end
   local acquired = provider:acquireBank(750)
   if type(acquired) ~= "table" then
-    return tostring(moveKey)
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending move bank is unavailable", {
+      move = tostring(moveKey),
+    })
   end
   local template = provider:get(750, definition.nativeId)
   provider:releaseBank(750)
@@ -672,7 +690,10 @@ local function moveName(self, resources, moveKey)
     self._textCache[key] = template.text
     return template.text
   end
-  return tostring(moveKey)
+  Errors.raise("FIELD_ENDING_ASSET_MISSING", "the League ending move name is unavailable", {
+    move = tostring(moveKey),
+  })
+  return "" -- unreachable: the raise above always fires
 end
 
 -- Derive the recorded member's gender from its personality and the
@@ -707,16 +728,21 @@ end
 local function showcaseIconKeys(resources, party)
   local catalog = resources.monCatalog
   if catalog == nil or type(catalog.iconSelection) ~= "function" then
-    return {}
+    Errors.raise("FIELD_ENDING_ASSET_MISSING", "the showcase icon catalog is unavailable", {})
   end
   local keys = {}
-  for _, mon in ipairs(party) do
-    if type(mon) == "table" and type(mon.species) == "string" then
-      local ok, key = pcall(catalog.iconSelection, catalog, mon)
-      if ok and type(key) == "string" and key ~= "" then
-        keys[#keys + 1] = key
-      end
+  for index, mon in ipairs(party) do
+    if type(mon) ~= "table" or type(mon.species) ~= "string" then
+      Errors.raise("FIELD_ENDING_ASSET_MISSING", "a showcase party member names no species", { slot = index })
     end
+    local ok, key = pcall(catalog.iconSelection, catalog, mon)
+    if not ok or type(key) ~= "string" or key == "" then
+      Errors.raise("FIELD_ENDING_ASSET_MISSING", "a showcase party icon is unavailable", {
+        slot = index,
+        species = mon.species,
+      })
+    end
+    keys[#keys + 1] = key
   end
   return keys
 end
@@ -807,6 +833,8 @@ local function drawIcons(resources, keys)
   end
 end
 
+local paintOverlay -- forward: the showcase fade envelope paints through it
+
 -- The source showcase grid: the expanded record header (bank 181:0 with
 -- record number/date), the 3x2 party icon set with the exit target, the
 -- selected member's front portrait (correct species/shiny/form/gender via
@@ -866,16 +894,18 @@ local function drawShowcaseGrid(self, resources, status)
   -- Expanded header with real record number/date (no separate unexpanded
   -- paints): warmed in admission, drawn from cache with no bank acquire.
   do
-    local recordNumber = tonumber(status.recordNumber) or 0
+    local recordNumber = tonumber(status.recordNumber)
     local date = status.date
-    local year = 0
-    local month = 1
-    local day = 1
-    if type(date) == "table" then
-      year = tonumber(date.year) or 0
-      month = tonumber(date.month) or 1
-      day = tonumber(date.day) or 1
+    if recordNumber == nil or type(date) ~= "table" then
+      Errors.raise("FIELD_ENDING_ASSET_MISSING", "the showcase header needs its record number and date", {})
     end
+    local year = tonumber(date.year)
+    local month = tonumber(date.month)
+    local day = tonumber(date.day)
+    if year == nil or month == nil or day == nil then
+      Errors.raise("FIELD_ENDING_ASSET_MISSING", "the showcase header record date is incomplete", {})
+    end
+    assert(recordNumber ~= nil and year ~= nil and month ~= nil and day ~= nil)
     local abbrev = monthAbbrev(self, resources, month)
     local slots = {
       [0] = tostring(math.floor(recordNumber)),
@@ -894,9 +924,10 @@ local function drawShowcaseGrid(self, resources, status)
   drawIcons(resources, keys)
   local cursor = math.floor(tonumber(status.cursor) or 0)
   local exitSelected = status.exitSelected == true
-  -- Cursor: the selected cell carries the marker so keyboard and touch
-  -- operate on the same visible control; empty slots show no marker.
-  if not exitSelected and party[cursor + 1] ~= nil then
+  -- Cursor: the selected cell always carries the marker (retail moves
+  -- the cursor sprite to every target, empty slots and exit included);
+  -- the exit cell carries its own marker at the exit anchor below.
+  if not exitSelected then
     local anchor = GRID_ANCHORS[cursor]
     if anchor ~= nil then
       paintText(resources, ">", math.max(0, anchor.x - 10), anchor.y + 8)
@@ -927,12 +958,15 @@ local function drawShowcaseGrid(self, resources, status)
   -- 10px rows (116/126/136) and all four moves paint in a two-column
   -- grid (148/158/168/178 split across x=8 and x=104) so long names and
   -- four-move sets never clip and never overlap the 3x2 icon grid above.
-  -- Empty slots and the exit target draw the Return line instead.
-  if not exitSelected and type(selected) == "table" then
+  -- Empty slots hide the detail entirely (retail HideMonDetail clears
+  -- the sub screen); the exit target retains the previous occupied
+  -- slot's detail, carried in the status. The Return line belongs to
+  -- the exit target below only.
+  if type(selected) == "table" then
     local mon = selected
     local name = tostring(mon.nickname or mon.species or "")
     local speciesLabel = type(mon.species) == "string" and speciesName(self, resources, mon.species) or ""
-    if name == "" or name == tostring(mon.species) then
+    if name == "" then
       name = speciesLabel
     end
     local gender = mon.gender
@@ -949,7 +983,12 @@ local function drawShowcaseGrid(self, resources, status)
         genderSuffix = " " .. messageLine(self, resources, 181, 4)
       end
     end
-    local lv = math.floor(tonumber(mon.level) or 0)
+    if type(mon.level) ~= "number" then
+      Errors.raise("FIELD_ENDING_ASSET_MISSING", "a showcase detail member names no level", {
+        species = tostring(mon.species),
+      })
+    end
+    local lv = math.floor(mon.level)
     local levelKey = "181:1:lv:" .. tostring(lv)
     local levelLine = formatDynamic(self, resources, 181, 1, { [0] = tostring(lv) }, levelKey)
     paintText(resources, name .. " " .. speciesLabel .. genderSuffix, 8, 116)
@@ -973,8 +1012,6 @@ local function drawShowcaseGrid(self, resources, status)
         end
       end
     end
-  else
-    paintText(resources, messageLine(self, resources, 181, 6), 8, 116)
   end
   -- Paint the exit target at its own anchor in both states (not only
   -- while selected) and the paging arrows only while a page exists that
@@ -997,6 +1034,12 @@ local function drawShowcaseGrid(self, resources, status)
     if hasNext then
       paintText(resources, ">", SHOWCASE_NEXT_HIT.x, SHOWCASE_NEXT_HIT.y)
     end
+  end
+  -- The source fade envelope: the 6-frame fade-in from black on open and
+  -- the 6-frame fade-out into black on exit paint over the whole grid.
+  local fadeAlpha = tonumber(status.fadeAlpha) or 0
+  if fadeAlpha > 0 then
+    paintOverlay(resources, 0, 0, 0, math.min(1, fadeAlpha))
   end
 end
 
@@ -1279,7 +1322,7 @@ end
 ---@param g number
 ---@param b number
 ---@param alpha number
-local function paintOverlay(resources, r, g, b, alpha)
+function paintOverlay(resources, r, g, b, alpha)
   local graphics = assert(resources.graphics, "the ending presentation borrows its host graphics namespace")
   assert(type(graphics.rectangle) == "function", "the ending graphics draws its overlays")
   local lg = love ~= nil and love.graphics or nil
@@ -2510,14 +2553,13 @@ function HallOfFamePresentation:admitShowcaseHeader(recordNumber, date, resource
     if resources.messageProvider == nil then
       return false, nil
     end
-    local year = 0
-    local month = 1
-    local day = 1
-    if type(date) == "table" then
-      year = tonumber(date.year) or 0
-      month = tonumber(date.month) or 1
-      day = tonumber(date.day) or 1
+    if type(date) ~= "table" then
+      -- No open record (an available-but-empty history): nothing to warm.
+      return false, nil
     end
+    local year = tonumber(date.year) or 0
+    local month = tonumber(date.month) or 1
+    local day = tonumber(date.day) or 1
     local abbrevOk, abbrev = pcall(monthAbbrev, self, resources, month)
     if not abbrevOk or type(abbrev) ~= "string" or abbrev == "" then
       self._admissionFailure = "League ending month failed: " .. tostring(abbrev)

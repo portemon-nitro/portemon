@@ -894,12 +894,21 @@ end
 function RegistrationScene:_wholeSprites()
   local list = {}
   local numMons = #self._members
+  -- BlendAlphaFadeStep over the 80-frame animate-shadows stage: the
+  -- shadows fade from transparent to their resting half opacity while
+  -- they fly in (register_hall_of_fame.c ANIMATE_MONS_SHADOWS).
+  local shadowAlpha = 0.5
+  if self._stage == 4 then
+    shadowAlpha = 0
+  elseif self._stage == 5 then
+    shadowAlpha = 0.5 * math.min(self._timer, 80) / 80
+  end
   local function addShadow(kind, slot, x, y, scale, visible)
     list[#list + 1] = sprite(kind, x, y, {
       slot = slot,
       scale = scale,
       palette = "white",
-      alpha = 0.5,
+      alpha = shadowAlpha,
       visible = visible,
     })
   end

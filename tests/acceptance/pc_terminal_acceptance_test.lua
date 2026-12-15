@@ -632,15 +632,15 @@ function T.tests.generated_pc_shell_uses_bill_photo_and_hall_of_fame_source_gate
 
     local previous = root
     selectMenuValue(game, 2)
-    local hofWarning = game:advanceUntil("the source missing-record Hall of Fame warning", function(snapshot)
-      return snapshot.dialogue.modal and snapshot.dialogue.messageId == 94
-    end, 240)
-    Assert.equal(hofWarning.dialogue.messageId, 94, "missing HOF data follows the source warning branch")
-    Assert.isFalse(game.runtime.pcApplicationHost:isActive(), "the warning does not start an unavailable HOF child")
-    pressAction(game)
+    -- ScrCmd_CheckHallOfFameSaveInvalid answers valid for an initialized
+    -- but record-less chunk (only an unreadable chunk warns), so the
+    -- showcase opens -- with no recorded clear to show it closes at once
+    -- and the shell resumes at a newly composed root menu. This fresh
+    -- save's chunk is valid-empty, exactly like a Red-cleared save's.
     nextSourcePcMenu(game, previous)
-    root = assert(activeMenuTask(game), "the source shell resumes its menu after the warning")
-    Assert.isTrue(root ~= previous, "the source warning returns to a newly composed root menu")
+    root = assert(activeMenuTask(game), "the source shell resumes its menu after the empty showcase")
+    Assert.isTrue(root ~= previous, "the empty showcase returns to a newly composed root menu")
+    Assert.isFalse(game.runtime.pcApplicationHost:isActive(), "the empty showcase leaves no child open")
 
     previous = root
     selectMenuValue(game, 1)

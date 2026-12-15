@@ -974,4 +974,128 @@ function T.tests.credits_overlay_applies_during_page_gaps()
   Assert.isTrue(#(sink.overlays or {}) >= 1, "the fade paints with no active page")
 end
 
+local function admittedShowcase(status)
+  local presentation = HallOfFamePresentation.new(bundle())
+  local sink = { text = {}, windows = {} }
+  local resources = fakeResources(sink)
+  local admitted, failure = presentation:admitImages(resources, { "showcase" })
+  Assert.isTrue(admitted, "showcase art admits: " .. tostring(failure))
+  local headerAdmitted, headerFailure = presentation:admitShowcaseHeader(status.recordNumber, status.date, resources)
+  Assert.isTrue(headerAdmitted, "showcase header admits: " .. tostring(headerFailure))
+  local partyAdmitted, partyFailure = presentation:admitParty(status.party, resources)
+  Assert.isTrue(partyAdmitted, "showcase party admits: " .. tostring(partyFailure))
+  return presentation, sink, resources
+end
+
+-- Retail hides the detail panel on empty slots and keeps it on exit
+-- (ShowMonDetail/HideMonDetail); the Return line belongs only to the exit
+-- target in the grid, never to the detail panel.
+function T.tests.empty_slot_hides_detail_and_keeps_cursor_marker()
+  local status = showcaseStatus()
+  status.cursor = 5
+  status.selectedMon = nil
+  local presentation, sink, resources = admittedShowcase(status)
+  presentation:draw(resources, status)
+  local returnLines = 0
+  local cursorPainted = false
+  for _, entry in ipairs(sink.text) do
+    if entry.text == "msg181:6" and entry.y == 116 then
+      returnLines = returnLines + 1
+    end
+    if entry.text == ">" and entry.x == 190 and entry.y == 76 then
+      cursorPainted = true
+    end
+  end
+  Assert.equal(returnLines, 0, "an empty slot paints no Return line in the detail panel")
+  Assert.isTrue(cursorPainted, "the cursor marker paints on the empty slot")
+end
+
+-- A mon whose icon cannot resolve fails the draw closed; it must never
+-- compact the party and shift later icons into earlier slots.
+function T.tests.unresolvable_icon_fails_instead_of_shifting_slots()
+  local status = showcaseStatus()
+  local presentation, sink, resources = admittedShowcase(status)
+  resources.monCatalog.iconSelection = function(_, mon)
+    if mon.species == "TYPHLOSION" then
+      error("no icon for slot zero", 0)
+    end
+    return "icon:" .. tostring(mon.species)
+  end
+  local ok, err = pcall(function()
+    presentation:draw(resources, status)
+  end)
+  Assert.isFalse(ok, "an unresolvable slot-zero icon faults the draw: " .. tostring(err))
+end
+
+-- Localized names come from the message banks; a species the catalog cannot
+-- resolve is a terminal asset fault, never the raw catalog key painted as
+-- plausible UI.
+function T.tests.unknown_species_name_fails_instead_of_painting_raw_key()
+  local presentation, sink, resources = admittedShowcase(showcaseStatus())
+  local status = showcaseStatus()
+  status.party = {
+    { species = "MISSINGNO", level = 60, form = 0, nickname = "MISSINGNO", otName = "OT", moves = { "", "", "", "" } },
+  }
+  status.mon = status.party[1]
+  resources.monCatalog.species = function(_, key)
+    if key == "MISSINGNO" then
+      return nil
+    end
+    return { name = tostring(key), nativeId = 157, genderRatio = 31 }
+  end
+  local ok, err = pcall(function()
+    presentation:draw(resources, status)
+  end)
+  Assert.isFalse(ok, "an unknown species faults instead of painting its raw key: " .. tostring(err))
+  Assert.isTrue(
+    tostring(err):find("MISSINGNO", 1, true) ~= nil,
+    "the fault names the unresolvable species, got: " .. tostring(err)
+  )
+end
+
+-- The recorded nickname prints verbatim (retail prints the nickname buffer
+-- on its own window); only an empty nickname falls back to the species
+-- name, never a mon nicknamed exactly its catalog key.
+function T.tests.recorded_nickname_paints_verbatim()
+  local status = showcaseStatus()
+  status.party = {
+    {
+      species = "TYPHLOSION",
+      level = 60,
+      form = 0,
+      nickname = "TYPHLOSION",
+      otName = "GOLD",
+      personality = 1,
+      otId = 1,
+      moves = { "", "", "", "" },
+    },
+  }
+  status.mon = status.party[1]
+  local presentation, sink, resources = admittedShowcase(status)
+  presentation:draw(resources, status)
+  local found = false
+  for _, entry in ipairs(sink.text) do
+    if entry.y == 116 and string.find(entry.text, "TYPHLOSION", 1, true) ~= nil then
+      found = true
+    end
+  end
+  Assert.isTrue(found, "the detail line paints the recorded nickname verbatim")
+end
+
+-- The header reads the record's own number and date; a status without them
+-- is a programming fault, never a fabricated page zero dated year 0.
+function T.tests.showcase_header_requires_record_number_and_date()
+  local status = showcaseStatus()
+  status.date = nil
+  local presentation, sink, resources = admittedShowcase(showcaseStatus())
+  local ok, err = pcall(function()
+    presentation:draw(resources, status)
+  end)
+  Assert.isFalse(ok, "a header without a date faults instead of inventing year 0: " .. tostring(err))
+  Assert.isTrue(
+    tostring(err):lower():find("date", 1, true) ~= nil,
+    "the fault names the missing record date, got: " .. tostring(err)
+  )
+end
+
 return T

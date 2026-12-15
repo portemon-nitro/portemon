@@ -16,6 +16,12 @@ local HallOfFamePresentationMapper = require("game.hgss.src.ending.HallOfFamePre
 ---@field private total integer recorded-clear sequence
 ---@field private recordIndex0 integer zero-based recency of the open clear
 ---@field private cursor0 integer selected grid cell 0..6
+---@field private detailIndex0 integer|nil last occupied slot whose detail shows
+---@field private audio table<string, unknown>|nil borrowed sound boundary
+---@field private transition string fade_in|input|press|fade_out
+---@field private transitionTimer integer ticks in the current transition
+---@field private pending string|nil press outcome: prev|next|exit
+---@field private pressedTarget integer|nil grid target flashing under press
 ---@field private closed boolean
 ---@field private resultTaken boolean
 ---@field private disposed boolean
@@ -33,6 +39,12 @@ HallOfFameScreenState.__index = HallOfFameScreenState
 -- inventing it.
 local EXIT_INDEX = 6
 HallOfFameScreenState.EXIT_INDEX = EXIT_INDEX
+-- hall_of_fame_showcase.c: BeginFadeIn/BeginFadeOut run 6 frames, and a
+-- button press animates 6 ticks before its page change or exit commits.
+local FADE_FRAMES = 6
+local PRESS_FRAMES = 6
+local SELECT_SOUND = "SEQ_SE_DP_SELECT"
+local LOGOFF_SOUND = "SEQ_SE_DP_PC_LOGOFF"
 local GRID_NEIGHBORS = {
   [0] = { up = 0, down = 3, left = 0, right = 1 },
   [1] = { up = 1, down = 4, left = 0, right = 2 },
@@ -109,7 +121,16 @@ function HallOfFameScreenState.new(request, options)
     -- cursor. Empty slots stay navigable with hidden detail, matching
     -- retail ShowMonDetail hiding when index >= numMons.
     cursor0 = 0,
-    closed = false,
+    detailIndex0 = nil,
+    audio = options.audio,
+    transition = "fade_in",
+    transitionTimer = 0,
+    pending = nil,
+    pressedTarget = nil,
+    -- An available-but-empty history (valid chunk, no clears recorded)
+    -- has no page to show: retail never opens it, so the child is born
+    -- closed instead of painting a fabricated record zero.
+    closed = #records == 0,
     resultTaken = false,
     disposed = false,
     presentation = assert(options.presentation, "the Hall of Fame showcase needs its presentation"),
@@ -126,10 +147,73 @@ function HallOfFameScreenState:_recordNumber()
   return self.total - self.recordIndex0
 end
 
+---@param sequence string
+function HallOfFameScreenState:_play(sequence)
+  local audio = self.audio
+  if audio ~= nil and type(audio.play) == "function" then
+    audio:play(sequence)
+  end
+end
+
+---@param pending string prev|next|exit
+---@param target integer
+function HallOfFameScreenState:_startPress(pending, target)
+  self.transition = "press"
+  self.transitionTimer = 0
+  self.pending = pending
+  self.pressedTarget = target
+  self:_play(SELECT_SOUND)
+end
+
+function HallOfFameScreenState:_completePress()
+  local pending = self.pending
+  self.pending = nil
+  self.pressedTarget = nil
+  self.transitionTimer = 0
+  if pending == "exit" then
+    self.transition = "fade_out"
+    self:_play(LOGOFF_SOUND)
+    return
+  end
+  if pending == "prev" and self.recordIndex0 > 0 then
+    self.recordIndex0 = self.recordIndex0 - 1
+    self:_invalidatePartyNames()
+  elseif pending == "next" and self.recordIndex0 < #self.records - 1 then
+    self.recordIndex0 = self.recordIndex0 + 1
+    self:_invalidatePartyNames()
+  end
+  self:_clampCursor()
+  self.transition = "input"
+end
+
 ---@param events table[] fixed-tick input events
 function HallOfFameScreenState:updateFixed(events)
   assert(not self.disposed, "disposed Hall of Fame showcase cannot update")
   if self.closed then
+    return
+  end
+  -- Source transitions gate input: the 6-frame fade-in, the 6-tick button
+  -- press animation, and the 6-frame fade-out each swallow their ticks.
+  if self.transition == "fade_in" then
+    self.transitionTimer = self.transitionTimer + 1
+    if self.transitionTimer >= FADE_FRAMES then
+      self.transition = "input"
+      self.transitionTimer = 0
+    end
+    return
+  end
+  if self.transition == "press" then
+    self.transitionTimer = self.transitionTimer + 1
+    if self.transitionTimer >= PRESS_FRAMES then
+      self:_completePress()
+    end
+    return
+  end
+  if self.transition == "fade_out" then
+    self.transitionTimer = self.transitionTimer + 1
+    if self.transitionTimer >= FADE_FRAMES then
+      self.closed = true
+    end
     return
   end
   -- Raw host pointer edges arrive untranslated through the PC host step;
@@ -138,15 +222,16 @@ function HallOfFameScreenState:updateFixed(events)
   -- release never activate, so paging fires exactly once per press.
   for _, event in ipairs(events) do
     if event.type == "cancel" then
-      -- Retail B cancels the application from any cursor, never walks back
-      -- to a team page: there is no page mode.
-      self.closed = true
+      -- Retail B cancels from any cursor through the exit press/fade-out;
+      -- there is no page mode to walk back to.
+      self:_startPress("exit", EXIT_INDEX)
       return
     elseif event.type == "confirm" then
-      -- Retail A on the exit target exits; A on a party slot keeps its
-      -- detail selected (detail already follows the cursor).
+      -- Retail A on the exit target exits through the same press;
+      -- A on a party slot keeps its detail selected (detail already
+      -- follows the cursor; retail plays no extra sound for it).
       if clampCursor(self.cursor0) == EXIT_INDEX then
-        self.closed = true
+        self:_startPress("exit", EXIT_INDEX)
         return
       end
     elseif event.type == "navigate" then
@@ -186,24 +271,22 @@ function HallOfFameScreenState:_navigate(direction)
   end
   if target ~= nil and target ~= self.cursor0 then
     self.cursor0 = target
+    self:_play(SELECT_SOUND)
     return
   end
   -- No grid movement: left at 0/3 pages to the newer record, right at
-  -- 2/5 pages to the older record (hall_of_fame_showcase.c HandleInput).
+  -- 2/5 pages to the older record, each through the source press
+  -- animation (hall_of_fame_showcase.c StartPrevPage/StartNextPage).
   -- Any other held edge keeps the cursor.
   if direction == "left" then
     if (self.cursor0 == 0 or self.cursor0 == 3) and self.recordIndex0 > 0 then
-      self.recordIndex0 = self.recordIndex0 - 1
-      self:_clampCursor()
-      self:_invalidatePartyNames()
+      self:_startPress("prev", 7)
     end
     return
   end
   if direction == "right" then
     if (self.cursor0 == 2 or self.cursor0 == 5) and self.recordIndex0 < #self.records - 1 then
-      self.recordIndex0 = self.recordIndex0 + 1
-      self:_clampCursor()
-      self:_invalidatePartyNames()
+      self:_startPress("next", 8)
     end
     return
   end
@@ -232,17 +315,13 @@ function HallOfFameScreenState:_touchSelect(target)
   end
   if target == 7 then
     if self.recordIndex0 > 0 then
-      self.recordIndex0 = self.recordIndex0 - 1
-      self:_clampCursor()
-      self:_invalidatePartyNames()
+      self:_startPress("prev", 7)
     end
     return
   end
   if target == 8 then
     if self.recordIndex0 < #self.records - 1 then
-      self.recordIndex0 = self.recordIndex0 + 1
-      self:_clampCursor()
-      self:_invalidatePartyNames()
+      self:_startPress("next", 8)
     end
     return
   end
@@ -251,7 +330,9 @@ function HallOfFameScreenState:_touchSelect(target)
   end
   self.cursor0 = math.floor(target)
   if self.cursor0 == EXIT_INDEX then
-    self.closed = true
+    self:_startPress("exit", EXIT_INDEX)
+  elseif self:_record() ~= nil and self.cursor0 < #self:_record().party then
+    self:_play(SELECT_SOUND)
   end
 end
 
@@ -298,13 +379,16 @@ function HallOfFameScreenState:preparePresentation(env)
     return false, "Hall of Fame showcase needs its shared icon owner"
   end
   local keys = {}
-  for _, mon in ipairs(record.party) do
-    if type(mon) == "table" and type(mon.species) == "string" then
-      local ok, key = pcall(catalog.iconSelection, catalog, mon)
-      if ok and type(key) == "string" and key ~= "" then
-        keys[#keys + 1] = key
-      end
+  for index, mon in ipairs(record.party) do
+    if type(mon) ~= "table" or type(mon.species) ~= "string" then
+      return false, "Hall of Fame showcase party member " .. index .. " names no species"
     end
+    local ok, key = pcall(catalog.iconSelection, catalog, mon)
+    if not ok or type(key) ~= "string" or key == "" then
+      return false,
+        "Hall of Fame icon selection failed for " .. mon.species .. " in slot " .. index .. ": " .. tostring(key)
+    end
+    keys[#keys + 1] = key
   end
   local ok, ready, failure = pcall(icons.prepareKeys, icons, keys)
   if not ok then
@@ -327,10 +411,19 @@ function HallOfFameScreenState:status()
   if not exitSelected and not emptySelected then
     selectedMon = cursor
   end
+  local fadeAlpha = 0
+  if self.transition == "fade_in" then
+    fadeAlpha = math.max(0, 1 - self.transitionTimer / FADE_FRAMES)
+  elseif self.transition == "fade_out" then
+    fadeAlpha = math.min(1, self.transitionTimer / FADE_FRAMES)
+  end
   local view = {
     app = "hallOfFame",
     section = "showcase",
     phase = self.closed and "closed" or "browsing",
+    transition = self.transition,
+    fadeAlpha = fadeAlpha,
+    pressedTarget = self.pressedTarget,
     recordNumber = self:_recordNumber(),
     total = self.total,
     retained = #self.records,
@@ -368,8 +461,17 @@ function HallOfFameScreenState:status()
       }
     end
   end
-  if record ~= nil and not exitSelected then
-    local mon = record.party[cursor + 1]
+  if record ~= nil and not emptySelected then
+    -- Occupied slots show their own detail; the exit target retains the
+    -- last occupied slot's detail (retail never calls ShowMonDetail for
+    -- exit, so the previous detail stays on screen beside it).
+    local detailMon = record.party[cursor + 1]
+    if exitSelected then
+      detailMon = self.detailIndex0 ~= nil and record.party[self.detailIndex0 + 1] or nil
+    elseif detailMon ~= nil then
+      self.detailIndex0 = cursor
+    end
+    local mon = detailMon
     if mon ~= nil then
       local moves = { "", "", "", "" }
       if type(mon.moves) == "table" then

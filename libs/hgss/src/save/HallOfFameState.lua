@@ -1,10 +1,11 @@
 -- Strict persisted Hall of Fame history: the source's ring of recorded clears
 -- with its own independent sequence number. The newest clear answers first, the
 -- retained window keeps the source capacity, and every record is a detached
--- by-value snapshot a later party can never rewrite. An entry that lost its
--- records is unavailable rather than plausible: its sequence restarts with the
--- next recorded clear, exactly like the source reinitializing an unreadable
--- history chunk. Pure domain code: no live party, no love dependency.
+-- by-value snapshot a later party can never rewrite. An unreadable chunk is
+-- unavailable rather than plausible (the source's `saveOk == 2`): the PC warns
+-- and the next recorded clear reinitializes it (`Save_HOF_Init`), while an
+-- initialized chunk with no clears yet stays available with no records.
+-- Pure domain code: no live party, no love dependency.
 --
 -- Retail sources: src/hall_of_fame.c Save_HOF_RecordParty snapshots every
 -- non-Egg party member by value (species, level, form, personality, OT id, four
@@ -18,6 +19,7 @@ local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 ---@class HallOfFameState
 ---@field private _records table<string, unknown>[] newest first
 ---@field private _total integer recorded clears, capped at the source ceiling
+---@field private _available boolean the chunk read cleanly (or was reinitialized)
 local HallOfFameState = {}
 HallOfFameState.__index = HallOfFameState
 
@@ -27,6 +29,8 @@ HallOfFameState.STATE_VERSION = 1
 HallOfFameState.CAPACITY = 30
 -- Save_HOF_RecordParty records nothing once num_total reached 9999.
 HallOfFameState.TOTAL_CAP = 9999
+-- HOFTEAM.party holds PARTY_SIZE members; the source copies at most six.
+HallOfFameState.PARTY_CAPACITY = 6
 
 local MOVE_SLOTS = 4
 local TOP_FIELDS = { schema = true, stateVersion = true, total = true, records = true }
@@ -96,10 +100,14 @@ local function checkDate(value)
   end
   assert(type(value) == "table")
   checkFields(value, DATE_FIELDS, "record date")
+  local year = checkBoundedInteger(value.year, "record year", 0, 9999)
+  local month = checkBoundedInteger(value.month, "record month", 1, 12)
+  local leap = year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)
+  local monthDays = { 31, leap and 29 or 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
   return {
-    year = checkBoundedInteger(value.year, "record year", 0, 9999),
-    month = checkBoundedInteger(value.month, "record month", 1, 12),
-    day = checkBoundedInteger(value.day, "record day", 1, 31),
+    year = year,
+    month = month,
+    day = checkBoundedInteger(value.day, "record day", 1, monthDays[month]),
   }
 end
 
@@ -120,7 +128,7 @@ local function checkMon(value, where)
     fail("hall of fame " .. where .. " names no species", {})
   end
   checkBoundedInteger(value.level, where .. " level", 1, 100)
-  checkBoundedInteger(value.form, where .. " form", 0, 0xFFFF)
+  checkBoundedInteger(value.form, where .. " form", 0, 0xFF)
   checkBoundedInteger(value.personality, where .. " personality", 0, 0xFFFFFFFF)
   checkBoundedInteger(value.otId, where .. " OT id", 0, 0xFFFFFFFF)
   local moves = value.moves
@@ -175,9 +183,11 @@ local function checkRecord(value, where)
     end
     count = count + 1
   end
-  if count == 0 then
-    fail("hall of fame " .. where .. " records no party member", {})
+  if count > HallOfFameState.PARTY_CAPACITY then
+    fail("hall of fame " .. where .. " party exceeds six members", { count = count })
   end
+  -- An all-Egg party records the source's zeroed team: still a recorded
+  -- clear, just with no members.
   for index = 1, count do
     if party[index] == nil then
       fail("hall of fame " .. where .. " party must be a dense array", {})
@@ -231,35 +241,56 @@ local function checkBucket(record)
   checkFields(record, TOP_FIELDS, "bucket")
   local total = checkBoundedInteger(record.total, "total", 0, HallOfFameState.TOTAL_CAP)
   local records = checkRecords(record.records, "records")
+  -- The ring retains exactly min(num_total, capacity) readable records
+  -- (Save_HOF_GetNumRecords); any other pairing lost or invented records.
+  if #records > 0 and #records ~= math.min(total, HallOfFameState.CAPACITY) then
+    fail("hall of fame total disagrees with its retained records", { total = total, count = #records })
+  end
   return { total = total, records = records }
 end
 
 ---@return HallOfFameState
 function HallOfFameState.empty()
-  return setmetatable({ _records = {}, _total = 0 }, HallOfFameState)
+  return setmetatable({ _records = {}, _total = 0, _available = true }, HallOfFameState)
+end
+
+---@return HallOfFameState
+local function unavailableState()
+  return setmetatable({ _records = {}, _total = 0, _available = false }, HallOfFameState)
 end
 
 -- Restores one stored bucket. A missing bucket is the source's missing history
--- chunk: unavailable, never a fabricated sequence. A bucket that kept its
--- sequence but lost its records is unavailable the same way, so a later clear
--- reinitializes it instead of continuing a sequence nothing backs.
+-- chunk: the initialized empty history. A malformed bucket -- or one that kept
+-- its sequence but lost its records -- restores unavailable, exactly like the
+-- source's unreadable extra chunk: the sequence restarts with the next
+-- recorded clear (`Save_HOF_Init`) instead of faulting the boot or ending.
+-- Records are never repaired into plausibility.
 ---@param bucket unknown
 ---@return HallOfFameState
 function HallOfFameState.restore(bucket)
   if bucket == nil then
     return HallOfFameState.empty()
   end
-  local checked = checkBucket(bucket --[[@as table<string, unknown>]])
-  local state = setmetatable({ _records = checked.records, _total = checked.total }, HallOfFameState)
-  if #state._records == 0 then
-    state._total = 0
+  local ok, checked = pcall(checkBucket, bucket)
+  if not ok or type(checked) ~= "table" then
+    return unavailableState()
   end
-  return state
+  if #checked.records == 0 then
+    if checked.total == 0 then
+      return HallOfFameState.empty()
+    end
+    return unavailableState()
+  end
+  return setmetatable({ _records = checked.records, _total = checked.total, _available = true }, HallOfFameState)
 end
 
+-- Whether the source chunk read cleanly: false only for the unreadable
+-- history (`ScrCmd_CheckHallOfFameSaveInvalid`). An available history with no
+-- records yet is a cleared save whose chunk is valid and empty -- distinct
+-- from unavailable, and the next clear records as total 1.
 ---@return boolean
 function HallOfFameState:isAvailable()
-  return #self._records > 0
+  return self._available == true
 end
 
 ---@return integer retained record count
@@ -296,6 +327,12 @@ end
 ---@param entry table<string, unknown>
 ---@return boolean
 function HallOfFameState:recordClear(entry)
+  if self._available ~= true then
+    -- Save_HOF_Init before recording into an unreadable chunk.
+    self._records = {}
+    self._total = 0
+    self._available = true
+  end
   if self._total >= HallOfFameState.TOTAL_CAP then
     return false
   end
@@ -325,6 +362,7 @@ end
 function HallOfFameState:reset()
   self._records = {}
   self._total = 0
+  self._available = true
 end
 
 ---@return table<string, unknown> detached canonical bucket

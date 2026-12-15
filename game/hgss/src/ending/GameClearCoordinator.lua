@@ -10,15 +10,19 @@
 --   * SetFlag966, SetGameClearFlag and the profile clear flag follow, and the
 --     League-win statistic is incremented only for a Johto (vsRed == 0) clear;
 --   * the first clear also stamps the first-clear moment and reinitializes the
---     recorded history before the new record.
+--     recorded history before the new record;
+--   * FLAG_UNK_25F is cleared only by the League script subroutine (_01B4),
+--     never by CallTask_GameClear -- the Red script sets it and it stays.
 --
 -- The native path writes two separate save blocks around the Hall of Fame
 -- entry. This owner adapts that to the project's atomic save contract: one
 -- complete candidate is staged once and published through GameSaveStore as
 -- the sole terminal authority. The suspended field is discarded at completion,
--- so no live owner is re-installed after publication. A failed
--- publication keeps the previous save, keeps the same staged candidate, and
--- exposes the source save-status retry; nothing before that point is installed.
+-- so no live owner is re-installed after publication. A failed publication
+-- keeps the previous save, keeps the same staged candidate, and waits for
+-- the player's retry -- a deliberate adaptation: retail reports the write
+-- status and proceeds into the credits regardless (game_clear.c state 4),
+-- while a failed atomic publication here would lose the whole clear.
 
 local Errors = require("libs.errors.src.Errors")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
@@ -168,7 +172,8 @@ function GameClearCoordinator.buildEntry(monService, date)
       copy.level = monService:partyMonDerived(slot0).level
       -- The source records the nickname buffer, which already holds the
       -- species name for a mon the player never renamed.
-      local displayName = mon.nickname or catalog:species(mon.species).name
+      local displayName = (mon.nickname ~= nil and mon.nickname ~= "") and mon.nickname
+        or catalog:species(mon.species).name
       party[#party + 1] = recordMon(copy, displayName)
     end
   end
@@ -331,7 +336,12 @@ function GameClearCoordinator:_stageCandidate()
   if not self._previouslyCleared then
     flags[FLAG_UNK_998] = true
   end
-  flags[FLAG_UNK_25F] = nil
+  -- The League script clears FLAG_UNK_25F in its _01B4 subroutine before
+  -- HOFCredits 0; the Red script sets it before HOFCredits 1 and
+  -- CallTask_GameClear never clears it, so only the League clear clears.
+  if nonRed then
+    flags[FLAG_UNK_25F] = nil
+  end
 
   -- The committed post-clear travel: the room destination and the
   -- outside-home special spawn, with the retained last-heal spawn.

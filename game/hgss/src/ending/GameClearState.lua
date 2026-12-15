@@ -13,7 +13,11 @@
 --   * "The End" accepts START/A/touch, and without input it plays the ending
 --     music-box track after MUSIC_BOX_WAIT_FRAMES and keeps waiting;
 --   * the save-status message waits WAIT_SE_SAVE_FRAMES after the save sound
---     before the screen darkens into the credits.
+--     before the screen darkens into the credits;
+--   * after the save fade the master volume ramps 127->0 and the screen
+--     holds black 32 frames before the credits app fades the roll in over
+--     30 frames; The End fades in over 1 frame (its 60-frame fade is the
+--     fade-out), and skipping the roll fades the ending BGM out over 26.
 -- A composition without the generated presentation bundle draws nothing, so
 -- its palette fades and text prints take no frames; the source timeline the
 -- roll and its gates own stays exact either way.
@@ -43,7 +47,17 @@ GameClearState.WAIT_SE_SAVE_FRAMES = 32
 -- The source's own fade lengths for the sequences this state drives.
 local SAVE_FADE_FRAMES = 8
 local CREDITS_FADE_FRAMES = 30
-local THE_END_FADE_FRAMES = 60
+-- credits.c fades the roll in over 30 frames before its timer starts.
+local CREDITS_FADE_IN_FRAMES = 30
+local THE_END_FADE_OUT_FRAMES = 60
+-- credits.c fades The End in over a single frame; 60 is its fade-out only.
+local THE_END_FADE_IN_FRAMES = 1
+-- game_clear.c ramps master volume 127->0 (StopBGM/StopAllSE at zero), then
+-- holds black SCREEN_FADEOUT_FRAMES before launching the credits app.
+local VOLUME_RAMP_FRAMES = 127
+local BLACK_HOLD_FRAMES = 32
+-- credits.c fades the BGM out over 26 frames when the roll is skipped.
+local SKIP_BGM_FADE_FRAMES = 26
 
 ---@param input table<string, unknown>|nil
 ---@return boolean started the source START key this tick
@@ -180,7 +194,7 @@ function GameClearState:_requiredSections()
   if phase == "congratulations" then
     return { "registration" }
   end
-  if phase == "credits" or phase == "credits_fade" then
+  if phase == "credits" or phase == "credits_fade" or phase == "credits_blackout" or phase == "credits_fade_in" then
     return { "credits" }
   end
   if
@@ -314,6 +328,17 @@ function GameClearState:_playMusic(music)
   local audio = self._audio
   if audio ~= nil and type(audio.playMusic) == "function" then
     audio:playMusic(music)
+  end
+end
+
+-- Fade the current BGM toward silence over the source frame count (the
+-- volume ramp into the credits blackout, the 26-frame fade on skip). A
+-- composition without a fade owner keeps its current track.
+---@param frames integer
+function GameClearState:_fadeMusicOut(frames)
+  local audio = self._audio
+  if audio ~= nil and type(audio.fadeMusicOut) == "function" then
+    audio:fadeMusicOut({ target = 0, durationTicks = frames })
   end
 end
 
@@ -528,6 +553,7 @@ function GameClearState:step(input)
     -- The first clear never skips; a later clear ends on START or a touch.
     if self._previouslyCleared and (pressedStart(input) or touched(input)) then
       self._skipped = true
+      self:_fadeMusicOut(SKIP_BGM_FADE_FRAMES)
       self:_beginFade("credits_fade", CREDITS_FADE_FRAMES)
       return "wait"
     end
@@ -562,7 +588,7 @@ function GameClearState:step(input)
     -- The End accepts START/A/touch (credits.c THE_END), unlike the
     -- registration's A/B/touch terminal acknowledgment.
     if pressedStart(input) or pressedAction(input) or touched(input) then
-      self:_beginFade("the_end_fade_out", THE_END_FADE_FRAMES)
+      self:_beginFade("the_end_fade_out", THE_END_FADE_OUT_FRAMES)
       return "wait"
     end
     if self._musicBoxTimer >= self:_musicBoxWaitFrames() then
@@ -578,7 +604,7 @@ function GameClearState:step(input)
       return "wait"
     end
     if pressedStart(input) or pressedAction(input) or touched(input) then
-      self:_beginFade("the_end_fade_out", THE_END_FADE_FRAMES)
+      self:_beginFade("the_end_fade_out", THE_END_FADE_OUT_FRAMES)
     end
     return "wait"
   end
@@ -595,16 +621,33 @@ function GameClearState:step(input)
       return "wait"
     end
   end
+  if phase == "credits_blackout" then
+    -- The volume ramp and black hold elapsed (game_clear.c states 6-7):
+    -- the credits app launches now and fades the roll in from black.
+    self._phase = "credits_fade_in"
+    self._timer = 0
+    self._fadeTarget = self:_fadeFrames(CREDITS_FADE_IN_FRAMES)
+    return "wait"
+  end
+  if phase == "credits_fade_in" then
+    self._phase = "credits"
+    self._timer = 0
+    self._fadeTarget = 0
+    return "wait"
+  end
   if phase == "save_fade" or phase == "credits_fade" then
     if phase == "credits_fade" then
       self._phase = "the_end_fade_in"
       self._timer = 0
-      self._fadeTarget = self:_fadeFrames(THE_END_FADE_FRAMES)
+      self._fadeTarget = self:_fadeFrames(THE_END_FADE_IN_FRAMES)
       return "wait"
     end
-    self._phase = "credits"
+    -- The save fade is black: ramp the volume out, hold black, and only
+    -- then launch the credits app (game_clear.c states 6-7).
+    self._phase = "credits_blackout"
     self._timer = 0
-    self._fadeTarget = 0
+    self._fadeTarget = VOLUME_RAMP_FRAMES + BLACK_HOLD_FRAMES
+    self:_fadeMusicOut(VOLUME_RAMP_FRAMES)
     return "wait"
   end
   if phase == "the_end_fade_in" then
@@ -653,7 +696,9 @@ function GameClearState:status()
     else
       fadeAlpha = 0
     end
-  elseif phase == "the_end_fade_in" then
+  elseif phase == "credits_blackout" then
+    fadeAlpha = 1
+  elseif phase == "the_end_fade_in" or phase == "credits_fade_in" then
     if target > 0 then
       fadeAlpha = 1 - math.min(1, math.max(0, self._timer / target))
     else

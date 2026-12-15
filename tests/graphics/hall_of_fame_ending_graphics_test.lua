@@ -214,18 +214,12 @@ function T.congratulations_paints_the_registered_party(scope)
   local firstReveal = render(scope, state)
   Assert.isTrue(differ(before, firstReveal), "the registration surface covers the live field")
   Assert.isTrue(paintedPixels(firstReveal) > 0, "the registration paints its framed surface")
-  Assert.isTrue(
-    paintedText(recorded):find("TYPHLOSION", 1, true) ~= nil,
-    "the registration paints the recorded party"
-  )
+  Assert.isTrue(paintedText(recorded):find("TYPHLOSION", 1, true) ~= nil, "the registration paints the recorded party")
   awaitHeldDetail(1)
   local secondReveal = render(scope, state)
   Assert.isTrue(differ(before, secondReveal), "the second reveal covers the live field")
   Assert.isTrue(paintedPixels(secondReveal) > 0, "the second reveal paints its framed surface")
-  Assert.isTrue(
-    paintedText(recorded):find("PIDGEOT", 1, true) ~= nil,
-    "the registration paints every recorded member"
-  )
+  Assert.isTrue(paintedText(recorded):find("PIDGEOT", 1, true) ~= nil, "the registration paints every recorded member")
   -- The prepared realization images behind the bundle are real GPU art, not
   -- placeholder paths: every published credit image uploads.
   local bundle = EndingAssetCache.load(GeneratedCacheFixture.reader(readyVersion()))
@@ -307,6 +301,10 @@ function T.pc_showcase_paints_record_pages(scope)
     end
   end
   Assert.isTrue(host:status().presentationReady, "the presented showcase admits its bundle and icons")
+  -- The source fade-in runs six ticks before input is read.
+  for _ = 1, 6 do
+    host:step(handle, {})
+  end
   recorded.text = {}
   local grid = render(scope, state)
   Assert.isTrue(paintedPixels(grid) > 0, "the showcase grid paints")
@@ -330,6 +328,11 @@ function T.pc_showcase_paints_record_pages(scope)
   -- the close result and closes the host; the test follows that same
   -- production close protocol.
   host:step(handle, { { type = "cancel" } })
+  -- The exit press animation and fade-out run six ticks each before the
+  -- closed result publishes.
+  for _ = 1, 12 do
+    host:step(handle, {})
+  end
   local result = host:result(handle)
   Assert.equal(assert(result, "the closed showcase publishes its result").kind, "closed", "the showcase closes")
   host:close(handle)

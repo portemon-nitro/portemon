@@ -187,7 +187,11 @@ local function checkCredits(section)
   local titles = checkRecord(credits.titleMessages, "credit title messages")
   checkInteger(titles.heartgold, "HeartGold title message", 0)
   checkInteger(titles.soulsilver, "SoulSilver title message", 0)
-  if type(credits.sceneTransitionTimings) ~= "table" or #credits.sceneTransitionTimings < #credits.scenes - 1 then
+  if
+    type(credits.sceneTransitionTimings) ~= "table"
+    or type(credits.scenes) ~= "table"
+    or #credits.sceneTransitionTimings ~= #credits.scenes - 1
+  then
     fail("the League ending bundle carries one scene transition per scene change", {})
   end
   for index, timing in ipairs(credits.sceneTransitionTimings) do
@@ -197,7 +201,7 @@ local function checkCredits(section)
   end
   -- The source display-swap timeline behind HandleSceneFlip rides with the
   -- transitions; a bundle without it cannot drive the display choreography.
-  if type(credits.screenFlipTimings) ~= "table" or #credits.screenFlipTimings == 0 then
+  if type(credits.screenFlipTimings) ~= "table" or #credits.screenFlipTimings ~= #credits.scenes - 1 then
     fail("the League ending bundle carries its screen flip timings", {})
   end
   for index, timing in ipairs(credits.screenFlipTimings) do
@@ -205,27 +209,14 @@ local function checkCredits(section)
       fail("a credit screen flip timing is invalid", { index = index })
     end
   end
-  local sprites = credits.spriteResources
-  if type(sprites) == "table" then
-    checkInteger(sprites.charMember, "credit sprite char member", 0)
-    checkInteger(sprites.paletteMember, "credit sprite palette member", 0)
-    checkInteger(sprites.cellMember, "credit sprite cell member", 0)
-    checkInteger(sprites.animMember, "credit sprite anim member", 0)
-  end
-  local cutsceneResources = credits.cutsceneResources
-  if type(cutsceneResources) == "table" then
-    checkInteger(cutsceneResources.charBaseMember, "credit cutscene char base member", 0)
-    checkInteger(cutsceneResources.paletteMember, "credit cutscene palette member", 0)
-    checkInteger(cutsceneResources.count, "credit cutscene count", 1)
-  end
-  if type(credits.scenes) ~= "table" or #credits.scenes == 0 then
-    fail("the League ending bundle carries its credit scenes", {})
+  if type(credits.scenes) ~= "table" or #credits.scenes ~= 6 then
+    fail("the League ending bundle carries its six credit scenes", {})
   end
   for index, scene in ipairs(credits.scenes) do
     checkScene(scene, index)
   end
-  if type(credits.pages) ~= "table" or #credits.pages == 0 then
-    fail("the League ending bundle carries its credit pages", {})
+  if type(credits.pages) ~= "table" or #credits.pages ~= 43 then
+    fail("the League ending bundle carries its 43 credit pages", {})
   end
   for index, page in ipairs(credits.pages) do
     checkPage(page, index)
@@ -292,6 +283,17 @@ local function checkCredits(section)
         fail("a placed cutscene sprite realizes its sequence", { sprite = spriteId, seq = param.animSeq })
       end
       checkSequence(entry.sequences[param.animSeq], "cutscene sprite " .. spriteId .. " seq " .. param.animSeq)
+      -- The player/friend slots (5/7) swap char/palette by gender at
+      -- runtime, so their female realizations are load-bearing too.
+      if spriteId == 5 or spriteId == 7 then
+        if type(entry.femaleSequences) ~= "table" or type(entry.femaleSequences[param.animSeq]) ~= "table" then
+          fail("a placed cutscene sprite realizes its female sequence", { sprite = spriteId, seq = param.animSeq })
+        end
+        checkSequence(
+          entry.femaleSequences[param.animSeq],
+          "cutscene sprite " .. spriteId .. " female seq " .. param.animSeq
+        )
+      end
     end
   end
   return credits
@@ -347,13 +349,41 @@ local function checkRegistration(section)
         fail("a species picture track carries its ten animation steps", { species = speciesKey, facing = facing })
       end
       for stepIndex, step in ipairs(entry.steps) do
-        if type(step) ~= "table" or type(step.next) ~= "number" or type(step.duration) ~= "number" then
+        if type(step) ~= "table" then
           fail("a picture animation step is a record", { species = speciesKey, step = stepIndex })
+        end
+        -- `next` is the source script's signed-byte jump/terminal code.
+        if not isInteger(step.next) or step.next < -128 or step.next > 127 then
+          fail("a picture animation step carries its signed next code", { species = speciesKey, step = stepIndex })
+        end
+        checkInteger(step.duration, speciesKey .. " step duration", 0)
+        if not isInteger(step.xOffset) then
+          fail("a picture animation step carries its x offset", { species = speciesKey, step = stepIndex })
         end
       end
     end
-    if type(track.heights) ~= "table" then
+    if type(track.heights) ~= "table" or type(track.heights[0]) ~= "table" then
       fail("a species picture track carries its heights", { species = speciesKey })
+    end
+    for form, byGender in pairs(track.heights) do
+      if type(byGender) ~= "table" then
+        fail("a species picture height entry is a record", { species = speciesKey, form = form })
+      end
+      -- Single-gender species carry only the applicable gender's byte;
+      -- every present height must be a byte and at least one must exist.
+      local present = 0
+      for _, gender in ipairs({ "male", "female" }) do
+        local height = byGender[gender]
+        if height ~= nil then
+          present = present + 1
+          if not isInteger(height) or height < 0 or height > 255 then
+            fail("a species picture height is a byte", { species = speciesKey, form = form, gender = gender })
+          end
+        end
+      end
+      if present == 0 then
+        fail("a species picture height entry carries a gender", { species = speciesKey, form = form })
+      end
     end
   end
   for _, key in ipairs({ "spotlightColors", "confettiColors" }) do

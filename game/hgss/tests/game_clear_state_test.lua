@@ -277,7 +277,7 @@ function T.tests.credits_steps_its_choreography_once_ready()
   state:saveSucceeded()
   admitCredits(presentation)
   presentation:noteCutsceneGender("male")
-  for _ = 1, 100 do
+  for _ = 1, 800 do
     if state:phase() == "credits" then
       break
     end
@@ -327,8 +327,19 @@ function T.tests.credits_wait_while_the_bundle_is_pending()
       "pending credits never skip"
     )
   end
-  Assert.equal(state:phase(), "credits", "the roll holds its phase until the bundle is ready")
+  Assert.isTrue(
+    state:phase() == "credits_blackout" or state:phase() == "credits_fade_in",
+    "the entry holds on the blackout/fade-in until the bundle is ready, got " .. state:phase()
+  )
+  Assert.isFalse(state:wasSkipped(), "pending entry never records a skip")
   admitCredits(presentation)
+  for _ = 1, 800 do
+    if state:phase() == "credits" then
+      break
+    end
+    state:step(nil)
+  end
+  Assert.equal(state:phase(), "credits", "the roll starts once the bundle admits")
   Assert.equal(
     state:step({ actionPressed = false, menuPressed = true, uiEvents = {} }),
     "wait",
@@ -400,7 +411,7 @@ function T.tests.fade_is_a_phase_owned_envelope_never_a_stale_timer()
   Assert.equal(state:step(nil), "wait", "headless arms the write")
   Assert.equal(state:step(nil), "publish", "headless publishes")
   state:saveSucceeded()
-  for _ = 1, 100 do
+  for _ = 1, 800 do
     state:step(nil)
     if state:phase() == "credits" then
       break
@@ -451,6 +462,113 @@ function T.tests.fade_is_a_phase_owned_envelope_never_a_stale_timer()
     Assert.equal(state:phase(), "the_end", "fade-in lands on The End")
     Assert.equal(state:status().fadeAlpha, 0, "steady The End publishes no fade")
   end
+end
+
+local function headlessChoreographyState(audio, previouslyCleared)
+  local presentation = HallOfFamePresentation.new(nil)
+  presentation:prepare(choreographyBundle())
+  local state = GameClearState.new({
+    vsRed = 1,
+    previouslyCleared = previouslyCleared == true,
+    presentation = presentation,
+    audio = audio,
+    headless = true,
+  })
+  Assert.equal(state:step(nil), "wait", "headless arms the write")
+  Assert.equal(state:step(nil), "publish", "headless publishes")
+  state:saveSucceeded()
+  return state
+end
+
+-- game_clear.c states 5-7: after the save fade the source ramps master
+-- volume 127->0 (stopping BGM/SE at zero), holds black 32 frames, and only
+-- then launches credits, which fade in over 30 frames before the roll
+-- timer or its BGM start. The End's own fade-in is a single frame
+-- (credits.c); only its fade-out runs 60.
+function T.tests.credits_enter_through_blackout_ramp_and_fade_in()
+  local musicFades = {}
+  local audio = {
+    playMusic = function() end,
+    play = function() end,
+    fadeMusicOut = function(_, spec)
+      musicFades[#musicFades + 1] = spec.durationTicks
+    end,
+  }
+  local state = headlessChoreographyState(audio, false)
+  local order = {}
+  local blackoutTicks = 0
+  local fadeInFirstAlpha = nil
+  for _ = 1, 800 do
+    local before = state:status()
+    if order[#order] ~= before.phase then
+      order[#order + 1] = before.phase
+    end
+    if before.phase == "credits_blackout" then
+      blackoutTicks = blackoutTicks + 1
+      Assert.equal(before.fadeAlpha, 1, "the blackout hold stays fully black")
+    end
+    if before.phase == "credits_fade_in" and fadeInFirstAlpha == nil then
+      fadeInFirstAlpha = before.fadeAlpha
+    end
+    state:step(nil)
+    if before.phase == "credits" then
+      break
+    end
+  end
+  Assert.equal(state:phase(), "credits", "the roll starts after the blackout and fade-in")
+  local seen = {}
+  for _, phase in ipairs(order) do
+    seen[phase] = true
+  end
+  Assert.isTrue(seen.credits_blackout == true, "the volume-ramp blackout plays before the roll")
+  Assert.isTrue(seen.credits_fade_in == true, "the credits fade in before the roll")
+  Assert.isTrue(
+    blackoutTicks >= 150 and blackoutTicks <= 170,
+    "the blackout holds the source ramp plus hold, got " .. blackoutTicks
+  )
+  Assert.isTrue(musicFades[#musicFades] == 127, "the master volume ramps out over the source 127 frames")
+  Assert.isTrue(fadeInFirstAlpha ~= nil and fadeInFirstAlpha > 0.9, "the roll fades in from black")
+end
+
+function T.tests.skipping_the_roll_fades_the_ending_bgm_out()
+  local musicFades = {}
+  local audio = {
+    playMusic = function() end,
+    play = function() end,
+    fadeMusicOut = function(_, spec)
+      musicFades[#musicFades + 1] = spec.durationTicks
+    end,
+  }
+  local state = headlessChoreographyState(audio, true)
+  for _ = 1, 800 do
+    if state:phase() == "credits" then
+      break
+    end
+    state:step(nil)
+  end
+  Assert.equal(state:phase(), "credits", "the roll starts")
+  state:step({ actionPressed = false, menuPressed = true, uiEvents = {} })
+  Assert.isTrue(state:wasSkipped(), "START skips a repeat roll")
+  Assert.equal(musicFades[#musicFades], 26, "the skip fades the ending BGM out over the source 26 frames")
+end
+
+function T.tests.the_end_fade_in_is_a_single_frame()
+  local state = headlessChoreographyState(nil, false)
+  for _ = 1, 800 do
+    if state:phase() == "credits" then
+      break
+    end
+    state:step(nil)
+  end
+  for _ = 1, 200 do
+    if state:phase() == "the_end_fade_in" then
+      break
+    end
+    state:step(nil)
+  end
+  Assert.equal(state:phase(), "the_end_fade_in", "the roll ends into The End fade-in")
+  state:step(nil)
+  Assert.equal(state:phase(), "the_end", "The End fade-in completes in one frame, not sixty")
 end
 
 return T

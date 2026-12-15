@@ -88,7 +88,6 @@ local SCREEN_FLIP_TIMINGS = { 890, 1780, 2615, 3030, 4295 }
 -- 149 plus per-sprite file IDs in sCutsceneSpriteGfxFileIds), realized
 -- below into per-sequence frame rasters the credit choreography consumes.
 local CREDIT_SPRITE_RESOURCES = { charMember = 1, paletteMember = 0, cellMember = 2, animMember = 3 }
-local CUTSCENE_RESOURCES = { charBaseMember = 20, paletteMember = 149, count = 16 }
 -- sCutsceneSpriteGfxFileIds (data.h): per-sprite {pal, char, cell, anim}.
 local CUTSCENE_SPRITE_FILE_IDS = {
   { paletteMember = 150, charMember = 23, cellMember = 24, animMember = 25 },
@@ -1119,6 +1118,9 @@ local function compileMonTracks(romFs)
           local sourceArchive = heightSymbol == MonSources.PICTURE_HEIGHT_NARC and heightArchive or otherHeightArchive
           local heightBytes =
             assert(sourceArchive:readMember(heightMember), "League ending picture height is unreadable")
+          -- The inapplicable gender's height member is short/absent for
+          -- single-gender species (e.g. Nidoran F): only the applicable
+          -- gender carries a byte, and the contract requires at least one.
           byGender[gender] = string.byte(heightBytes, 1)
         end
         heights[form] = byGender
@@ -1367,7 +1369,41 @@ function Compiler.compile(romFs)
   local metadata = assert(romFs:metadata(), "the League ending bundle needs its source identity")
   assert(type(metadata.sha1) == "string", "the League ending bundle needs the source ROM SHA-1")
   local dependencies = Compiler.dependencies()
-  local dependencyHash = Hashing.hashLua(dependencies)
+  -- The marker covers the transcribed source tables as well as the message
+  -- banks: editing a timing/member/color table must invalidate a stale
+  -- published bundle exactly like a changed source member does.
+  local dependencyHash = Hashing.hashLua({
+    dependencies = dependencies,
+    compilerTables = {
+      screenFlipTimings = SCREEN_FLIP_TIMINGS,
+      sceneTransitionTimings = SCENE_TRANSITION_TIMINGS,
+      cutsceneSpriteFileIds = CUTSCENE_SPRITE_FILE_IDS,
+      cutscenes = CUTSCENES,
+      pageTimings = PAGE_TIMINGS,
+      creditLines = CREDIT_LINES,
+      spotlightColors = SPOTLIGHT_COLORS,
+      confettiColors = CONFETTI_COLORS,
+      danceSeqsByScene = DANCE_SEQS_BY_SCENE,
+      cloudSeq = CLOUD_SEQ,
+      bgMembers = { BG_CHAR_MEMBER, BG_PALETTE_MEMBER, THE_END_CHAR_MEMBER, THE_END_SCREEN_MEMBER },
+      registrationMembers = {
+        REGISTRATION_INDIV_SCREENS,
+        REGISTRATION_INDIV_CHAR,
+        REGISTRATION_INDIV_PALETTE,
+        REGISTRATION_WHOLE_SCREENS,
+        REGISTRATION_WHOLE_CHAR,
+        REGISTRATION_WHOLE_PALETTE,
+        REGISTRATION_TWINKLE,
+        REGISTRATION_SHADOW,
+        TRAINER_CHAR_OFFSET,
+        TRAINER_PALETTE_OFFSET,
+        TRAINER_MEMBERS_PER_CLASS,
+        TRAINER_ETHAN_CLASS,
+        TRAINER_LYRA_CLASS,
+      },
+      showcaseBackgroundArchive = SHOWCASE_BACKGROUND_ARCHIVE,
+    },
+  })
   local archiveInfo = assert(romFs:resolvedNarc(Compiler.creditArchive.symbol), "the credit archive resolves")
   local registrationArchiveInfo =
     assert(romFs:resolvedNarc(REGISTRATION_ARCHIVE.symbol), "the registration archive resolves")
@@ -1433,7 +1469,6 @@ function Compiler.compile(romFs)
           backgroundMembers = { 0, 1, 2, 3, 4, 5 },
         },
         creditSprites = CREDIT_SPRITE_RESOURCES,
-        creditCutscenes = CUTSCENE_RESOURCES,
       },
       dependencies = dependencies,
     },

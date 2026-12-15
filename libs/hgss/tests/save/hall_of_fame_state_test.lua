@@ -64,6 +64,23 @@ function T.tests.empty_history_reports_an_unavailable_owner()
   Assert.equal(state:count(), 0, "a save with no history retains no record")
   Assert.equal(state:total(), 0, "a save with no history owns no recorded clear")
   Assert.isNil(state:record(0), "an unavailable history answers no record")
+  Assert.isTrue(state:isAvailable(), "a missing bucket is the initialized empty chunk, not a corrupt one")
+end
+
+function T.tests.valid_empty_bucket_is_available_but_recordless()
+  local state = HallOfFameState.restore({ schema = SCHEMA, stateVersion = 1, total = 0, records = {} })
+  Assert.isTrue(state:isAvailable(), "an initialized chunk with no clears yet stays available")
+  Assert.equal(state:count(), 0, "no clear recorded nothing yet")
+  Assert.isTrue(state:record(team()), "the first clear records")
+  Assert.equal(state:total(), 1, "the sequence starts at the first recorded clear")
+end
+
+function T.tests.all_egg_party_records_an_empty_team_like_the_source()
+  local state = HallOfFameState.restore(nil)
+  local entry = { date = date(2000, 1, 1), party = {} }
+  Assert.isTrue(state:record(entry), "the source records the zeroed team and still increments")
+  Assert.equal(state:total(), 1, "the empty-team clear still counts")
+  Assert.equal(#state:record(0).party, 0, "the recorded team is empty")
 end
 
 function T.tests.roundtrip_keeps_the_stored_records_and_sequence()
@@ -91,12 +108,12 @@ function T.tests.newest_record_lands_first_and_older_records_drop_at_the_capacit
 end
 
 function T.tests.sequence_cap_stops_recording()
-  local state = HallOfFameState.restore(bucket(1, TOTAL_CAP))
+  local state = HallOfFameState.restore(bucket(CAPACITY, TOTAL_CAP))
   local entry = team()
   entry.party[1].level = 99
   Assert.isFalse(state:record(entry), "a full sequence records nothing")
   Assert.equal(state:total(), TOTAL_CAP, "the sequence stays at its source ceiling")
-  Assert.equal(state:count(), 1, "a full sequence retains what it already stored")
+  Assert.equal(state:count(), CAPACITY, "a full sequence retains what it already stored")
   Assert.equal(state:record(0).party[1].level, 60, "a full sequence leaves its newest record untouched")
 end
 
@@ -122,6 +139,7 @@ end
 function T.tests.new_record_resets_an_unavailable_history_but_keeps_a_readable_one()
   local unreadable = HallOfFameState.restore({ schema = SCHEMA, stateVersion = 1, total = 4, records = {} })
   Assert.equal(unreadable:total(), 0, "a history that lost its records is unavailable, not plausible")
+  Assert.isFalse(unreadable:isAvailable(), "a history that lost its records reports unavailable")
   Assert.isTrue(unreadable:record(team()), "a new clear still records")
   Assert.equal(unreadable:total(), 1, "the unavailable sequence restarts at the first new clear")
 
@@ -131,16 +149,38 @@ function T.tests.new_record_resets_an_unavailable_history_but_keeps_a_readable_o
   Assert.equal(readable:count(), 3, "a readable history keeps its records")
 end
 
-function T.tests.malformed_buckets_fail_instead_of_repairing()
+-- The source isolates an unreadable history chunk: LoadHallOfFame reports
+-- it invalid, the PC warns, and the next clear reinitializes the chunk
+-- (Save_HOF_Init) instead of faulting the save. A malformed bucket restores
+-- as unavailable -- never repaired into plausible records, never raised
+-- into the boot or ending paths.
+function T.tests.malformed_buckets_restore_unavailable_and_reinitialize_on_record()
+  local oversized = team()
+  for index = 3, 7 do
+    oversized.party[index] = mon("PIDGEOT", 55)
+  end
+  local wideForm = team()
+  wideForm.party[1].form = 0x100
   local cases = {
     { schema = "hgss-hall-of-fame-v0", stateVersion = 1, total = 0, records = {} },
     { schema = SCHEMA, stateVersion = 1, total = -1, records = {} },
     { schema = SCHEMA, stateVersion = 1, total = TOTAL_CAP + 1, records = {} },
     { schema = SCHEMA, stateVersion = 1, total = 1, records = "none" },
+    { schema = SCHEMA, stateVersion = 1, total = 1, records = { team(), team() } },
+    { schema = SCHEMA, stateVersion = 1, total = 0, records = { team() } },
+    { schema = SCHEMA, stateVersion = 1, total = 1, records = { oversized } },
+    { schema = SCHEMA, stateVersion = 1, total = 1, records = { wideForm } },
+    "not a bucket",
   }
   for index, record in ipairs(cases) do
-    local ok = pcall(HallOfFameState.restore, record)
-    Assert.isFalse(ok, "malformed history bucket " .. index .. " is rejected instead of repaired")
+    local state = HallOfFameState.restore(record)
+    Assert.isFalse(state:isAvailable(), "malformed history bucket " .. index .. " restores unavailable")
+    Assert.equal(state:count(), 0, "malformed history bucket " .. index .. " keeps no records")
+    Assert.equal(state:total(), 0, "malformed history bucket " .. index .. " keeps no sequence")
+    Assert.isNil(state:record(0), "malformed history bucket " .. index .. " answers no record")
+    Assert.isTrue(state:record(team()), "malformed history bucket " .. index .. " reinitializes on the next clear")
+    Assert.equal(state:total(), 1, "malformed history bucket " .. index .. " restarts its sequence")
+    Assert.isTrue(state:isAvailable(), "malformed history bucket " .. index .. " is available after recording")
   end
 end
 

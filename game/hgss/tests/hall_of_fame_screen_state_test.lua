@@ -43,7 +43,13 @@ local function partyMon(species)
   }
 end
 
-local function screenWithParties(parties)
+local function settleTransitions(state, ticks)
+  for _ = 1, ticks or 40 do
+    state:updateFixed({})
+  end
+end
+
+local function screenWithParties(parties, audio)
   local history = HallOfFameState.empty()
   -- Build history newest-first via recordClear on a fake mon service? Use
   -- direct capture: empty then record via coordinator is heavy; instead use
@@ -68,9 +74,38 @@ local function screenWithParties(parties)
       return entry
     end,
   }
+  local state = HallOfFameScreenState.new({ app = "hallOfFame" }, {
+    hallOfFame = fakeHistory,
+    presentation = presentation(),
+    audio = audio,
+  })
+  -- Most navigation tests start past the source fade-in; the transition
+  -- tests below construct through this helper with audio and pump their
+  -- own ticks from a raw state instead.
+  settleTransitions(state, 6)
+  return state
+end
+
+local function rawScreen(parties, audio)
+  local records = {}
+  for _, party in ipairs(parties) do
+    records[#records + 1] = { date = { year = 2000, month = 1, day = 1 }, party = party }
+  end
+  local fakeHistory = {
+    count = function()
+      return #records
+    end,
+    total = function()
+      return #records
+    end,
+    record = function(_, index)
+      return records[index + 1]
+    end,
+  }
   return HallOfFameScreenState.new({ app = "hallOfFame" }, {
     hallOfFame = fakeHistory,
     presentation = presentation(),
+    audio = audio,
   })
 end
 
@@ -133,7 +168,9 @@ function T.tests.paging_only_at_native_edges()
   local before = state:status().recordNumber
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(state:status().cursor, 2, "cursor stays after paging")
-  Assert.isTrue(state:status().recordNumber ~= before, "right at 2 pages")
+  Assert.equal(state:status().recordNumber, before, "the press animation plays before the page changes")
+  settleTransitions(state, 6)
+  Assert.isTrue(state:status().recordNumber ~= before, "right at 2 pages after the press")
   -- Left at the native left edge (0) pages back to newer.
   state:updateFixed({ { type = "navigate", direction = "left" } })
   Assert.equal(state:status().cursor, 1, "left from 2 moves to 1")
@@ -141,7 +178,8 @@ function T.tests.paging_only_at_native_edges()
   Assert.equal(state:status().cursor, 0, "left from 1 moves to 0")
   local olderNumber = state:status().recordNumber
   state:updateFixed({ { type = "navigate", direction = "left" } })
-  Assert.isTrue(state:status().recordNumber ~= olderNumber, "left at 0 pages back")
+  settleTransitions(state, 6)
+  Assert.isTrue(state:status().recordNumber ~= olderNumber, "left at 0 pages back after the press")
 end
 
 function T.tests.touch_selects_grid_exit_and_pages()
@@ -155,8 +193,10 @@ function T.tests.touch_selects_grid_exit_and_pages()
   local paged = screenWithParties({ party, party })
   local firstRecord = paged:status().recordNumber
   paged:updateFixed({ { type = "touch", target = 8 } })
+  settleTransitions(paged, 6)
   Assert.isTrue(paged:status().recordNumber ~= firstRecord, "touch 8 pages to next record")
   paged:updateFixed({ { type = "touch", target = 7 } })
+  settleTransitions(paged, 6)
   Assert.equal(paged:status().recordNumber, firstRecord, "touch 7 pages back")
   -- Out-of-range touch never invents an index.
   local invalid = screenWithParties({ party })
@@ -185,6 +225,7 @@ function T.tests.raw_pointer_press_selects_through_the_shared_geometry()
   -- exactly once per press; motion and release between presses do nothing.
   local before = state:status().recordNumber
   state:updateFixed({ { type = "pointer_down", x = 240, y = 60 } })
+  settleTransitions(state, 6)
   Assert.isTrue(state:status().recordNumber ~= before, "a press on next pages to the older record")
   local paged = state:status().recordNumber
   state:updateFixed({ { type = "pointer_move", x = 240, y = 60 } })
@@ -193,11 +234,51 @@ function T.tests.raw_pointer_press_selects_through_the_shared_geometry()
   Assert.equal(state:status().recordNumber, paged, "release never pages")
   -- The prev paging box pages back to the newer record.
   state:updateFixed({ { type = "pointer_down", x = 12, y = 60 } })
+  settleTransitions(state, 6)
   Assert.equal(state:status().recordNumber, before, "a press on prev pages back")
   -- The exit anchor closes the application from any cursor.
   state:updateFixed({ { type = "pointer_down", x = 224, y = 176 } })
   Assert.isTrue(state:status().exitSelected, "a press on exit selects exit")
-  Assert.isTrue(state:status().phase == "closed", "exit closes the application")
+  settleTransitions(state, 12)
+  Assert.isTrue(state:status().phase == "closed", "exit closes the application after the press and fade-out")
+end
+
+-- The source fades in over 6 frames before input is read, plays SELECT on
+-- cursor moves and exit presses, then fades out with the PC logoff sound
+-- (hall_of_fame_showcase.c BeginFadeIn/HandleInput/BeginFadeOut).
+function T.tests.fade_in_gates_input_and_exit_plays_source_cues()
+  local sounds = {}
+  local audio = {
+    play = function(_, sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  }
+  local party = { partyMon("A"), partyMon("B") }
+  local state = rawScreen({ party }, audio)
+  Assert.isTrue(state:status().fadeAlpha >= 0.99, "the showcase opens fully black")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state:status().cursor, 0, "input during fade-in is discarded")
+  settleTransitions(state, 6)
+  Assert.equal(state:status().fadeAlpha, 0, "fade-in completes clear")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state:status().cursor, 1, "input lands after fade-in")
+  Assert.equal(sounds[#sounds], "SEQ_SE_DP_SELECT", "a cursor move plays SELECT")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.equal(sounds[#sounds], "SEQ_SE_DP_SELECT", "the exit press plays SELECT")
+  Assert.isTrue(state:status().phase ~= "closed", "the press animation plays before closing")
+  settleTransitions(state, 6)
+  Assert.equal(sounds[#sounds], "SEQ_SE_DP_PC_LOGOFF", "fade-out begins with the logoff sound")
+  Assert.isTrue(state:status().phase ~= "closed", "the fade-out plays before closing")
+  settleTransitions(state, 6)
+  Assert.equal(state:status().phase, "closed", "the showcase closes after the fade-out")
+  Assert.isTrue(state:takeResult() ~= nil, "the closed child answers its result once")
+end
+
+function T.tests.empty_history_is_born_closed()
+  local state = screenWithParties({})
+  Assert.equal(state:status().phase, "closed", "no records, no fabricated page")
+  local result = state:takeResult()
+  Assert.isTrue(result ~= nil and result.kind == "closed", "the empty showcase closes at once")
 end
 
 function T.tests.empty_slots_stay_navigable_with_hidden_detail()
