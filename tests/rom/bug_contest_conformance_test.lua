@@ -277,4 +277,78 @@ function T.compiled_contest_tables_match_the_dump_contest_files(romFs, versionId
   end
 end
 
+-- The compiled contest tables publish as one detached global record:
+-- mutating a returned record never reaches the catalog or a second
+-- read, and every source set's descending cutoffs keep all ten slots
+-- reachable at their source shares.
+function T.global_contest_tables_are_detached_and_every_slot_stays_reachable(romFs, versionId)
+  Assert.notNil(romFs, "the contest table oracle runs with its ready dump open")
+  local Catalog = requirePresent(
+    "libs.hgss.src.encounters.HgssEncounterCatalog",
+    "contest tables publish through the encounter catalog"
+  )
+  local EncounterCatalogCompiler = requirePresent(
+    "romdump.src.digest.encounters.EncounterCatalogCompiler",
+    "contest tables compile into the encounter catalog"
+  )
+  local expectedSets = decodeEncounterSets(romFs, versionId)
+  local compiled = assert(EncounterCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+  local catalog = Catalog.new(compiled)
+  Assert.isTrue(
+    type(catalog.bugContestData) == "function",
+    "the encounter catalog publishes its compiled contest tables as one global record"
+  )
+  local record = catalog:bugContestData()
+  Assert.isTrue(type(record) == "table", "the global contest record resolves as a table")
+  Assert.equal(record.context, "bug_contest", "the global contest record names its context")
+  local slots = {}
+  collectArrays(record, 0, {}, slots, isSlotArray)
+  Assert.isTrue(#slots >= 4, "the global contest record carries all four ten-slot encounter sets")
+  local ordered = setsInOrder(slots, expectedSets)
+
+  local firstSet = ordered[0]
+  firstSet[1].rate = 999
+  firstSet[1].species = "MUTATED"
+  local reread = catalog:bugContestData()
+  local rereadSlots = {}
+  collectArrays(reread, 0, {}, rereadSlots, isSlotArray)
+  local rereadOrdered = setsInOrder(rereadSlots, expectedSets)
+  Assert.equal(
+    rereadOrdered[0][1].rate,
+    expectedSets[0][1].rate,
+    "mutating a returned contest record never reaches the catalog"
+  )
+  Assert.equal(
+    rereadOrdered[0][1].species,
+    expectedSets[0][1].species,
+    "the catalog still publishes the source opening slot unchanged"
+  )
+
+  for set = 0, 3 do
+    local rates = {}
+    for position = 1, 10 do
+      rates[position] = expectedSets[set][position].rate
+    end
+    Assert.deepEqual(
+      rates,
+      { 80, 60, 50, 40, 30, 20, 15, 10, 5, 0 },
+      versionId .. " contest set " .. set .. " cutoffs descend to zero"
+    )
+    local counts = {}
+    for roll = 0, 99 do
+      for position, cutoff in ipairs(rates) do
+        if roll >= cutoff then
+          counts[position] = (counts[position] or 0) + 1
+          break
+        end
+      end
+    end
+    Assert.deepEqual(
+      counts,
+      { 20, 20, 10, 10, 10, 10, 5, 5, 5, 5 },
+      versionId .. " contest set " .. set .. " keeps every slot reachable at its source share"
+    )
+  end
+end
+
 return RomSuite.fromFacts(T)

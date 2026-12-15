@@ -42,6 +42,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _seen table<string, boolean> played event identities by launch and sequence
 ---@field _latest table<string, unknown>? newest after view for name and move facts
 ---@field _presentedSafariBalls integer? event-time safari counter as last drained, nil outside safari launches
+---@field _presentedSportBalls integer? event-time contest counter as last drained, nil outside contest launches
 ---@field _openingPresentation table<string, unknown>? detached opening-stage presentation facts
 ---@field _trainerSlideTracks table<integer, table<string, unknown>> source animation and slide tracks
 ---@field _trainerPictures table<string, table<string, unknown>> staged trainer frame and throw metadata
@@ -370,6 +371,7 @@ function BattleTimeline.new(opts)
     _seen = {},
     _latest = nil,
     _presentedSafariBalls = nil,
+    _presentedSportBalls = nil,
     _openingPresentation = nil,
     _trainerSlideTracks = {},
     _recallOpens = {},
@@ -633,6 +635,7 @@ function BattleTimeline:reset(view)
   installActive(view.foes)
   indexFacts(self, view)
   self._presentedSafariBalls = self:_viewBalls(view)
+  self._presentedSportBalls = self:_viewSportBalls(view)
   self._latest = view
   checkSlotClaims(self)
   self._queue = {}
@@ -668,6 +671,7 @@ end
 -- cancelled launch never publishes a pending admission into a new one.
 function BattleTimeline:dispose()
   self._presentedSafariBalls = nil
+  self._presentedSportBalls = nil
   releaseAllFormChangeOverrides(self)
   self._queue = {}
   self._active = nil
@@ -2190,6 +2194,25 @@ function BattleTimeline:_viewBalls(view)
     return nil
   end
   assert(type(balls) == "number" and balls % 1 == 0 and balls >= 0, "safari presentation carries a whole ball counter")
+  return balls --[[@as integer]]
+end
+
+-- The detached whole contest counter a view carries, when it carries
+-- one: contest views always do, other views never invent one.
+---@param view table<string, unknown>? detached view under reading
+---@return integer? presented counter carried by the view
+function BattleTimeline:_viewSportBalls(view)
+  if type(view) ~= "table" then
+    return nil
+  end
+  local balls = (view --[[@as table<string, unknown>]]).sportBalls
+  if balls == nil then
+    return nil
+  end
+  assert(
+    type(balls) == "number" and balls % 1 == 0 and balls >= 0,
+    "contest presentation carries a whole sport-ball counter"
+  )
   return balls --[[@as integer]]
 end
 
@@ -5815,6 +5838,7 @@ function BattleTimeline:present(packet, sourceMessages)
     self._seen = {}
     self._sourceBindings = {}
     self._presentedSafariBalls = self:_viewBalls(packet.before)
+    self._presentedSportBalls = self:_viewSportBalls(packet.before)
   end
   local events = {} ---@type table<integer, table<string, unknown>>
   if type(packet.events) == "table" then
@@ -5962,11 +5986,31 @@ function BattleTimeline:present(packet, sourceMessages)
       spendQueued = true
     end
   end
+  -- The contest counter spends on the same throw boundary as the
+  -- safari counter, through its own mode-exclusive cue.
+  local sportBefore = self:_viewSportBalls(packet.before)
+  local sportAfter = self:_viewSportBalls(packet.after)
+  local sportSpend = nil
+  if sportBefore ~= nil and sportAfter ~= nil then
+    local sportDelta = sportBefore - sportAfter
+    assert(sportDelta == 0 or sportDelta == 1, "a contest action spends at most one sport ball")
+    if sportDelta == 1 then
+      sportSpend = sportAfter
+    end
+  end
+  local sportQueued = false
+  local function queueSportSpend()
+    if sportSpend ~= nil and sportQueued ~= true then
+      enqueue(self, { kind = "sport-balls", balls = sportSpend })
+      sportQueued = true
+    end
+  end
   for _, event in ipairs(fresh) do
     if type(event.kind) == "string" then
       local kind = event.kind --[[@as string]]
       if kind == "throw" then
         queueSpend()
+        queueSportSpend()
       end
       if kind == "struck" then
         translateStruck(self, event, packet, narrated)
@@ -5982,6 +6026,13 @@ function BattleTimeline:present(packet, sourceMessages)
     end
   end
   queueSpend()
+  queueSportSpend()
+  -- A packet that spends nothing reconciles the presented contest
+  -- counter to its after view, so a counter-only delivery still
+  -- settles; spending packets move it only at the throw cue above.
+  if sportSpend == nil and sportBefore ~= nil and sportAfter ~= nil then
+    self._presentedSportBalls = sportAfter
+  end
   self._batchRequests = nil
   self._batchDrained = nil
   self._batchHitEffects = nil
@@ -6013,6 +6064,7 @@ function BattleTimeline:intro(view, wild)
   assert(type(view) == "table", "the opening needs its view")
   indexFacts(self, view)
   self._presentedSafariBalls = self:_viewBalls(view)
+  self._presentedSportBalls = self:_viewSportBalls(view)
   self._latest = view
   local foeName = nil
   local openingFoes = view.foes
@@ -7238,6 +7290,12 @@ local function startCue(self, cue)
       rotation = 0,
       visible = true,
     }
+  elseif cue.kind == "sport-balls" then
+    assert(
+      type(cue.balls) == "number" and cue.balls % 1 == 0 and cue.balls >= 0,
+      "contest counter cues carry a whole count"
+    )
+    self._presentedSportBalls = cue.balls --[[@as integer]]
   elseif cue.kind == "safari-balls" then
     -- The counter cue drains at the spend boundary: the presented
     -- count moves here and nowhere else, so admission of a packet
@@ -9405,6 +9463,14 @@ end
 ---@return integer? presented safari ball counter
 function BattleTimeline:safariBalls()
   return self._presentedSafariBalls
+end
+
+-- The event-time contest counter exactly as last drained: the
+-- opening stock until the spend cue runs, then each spent count in
+-- delivery order. Nil outside contest launches.
+---@return integer? presented sport-ball counter
+function BattleTimeline:sportBalls()
+  return self._presentedSportBalls
 end
 
 ---@return table<integer, table<string, unknown>> displayed battler facts, player side first

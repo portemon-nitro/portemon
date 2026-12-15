@@ -11,6 +11,7 @@
 
 local Boxes = require("libs.mons.src.Boxes")
 local Errors = require("libs.errors.src.Errors")
+local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
 local CONTEST_WEEKDAYS = { [2] = true, [4] = true, [6] = true }
 local SPORT_BALLS = 20
@@ -60,6 +61,7 @@ local NEXT_SESSION_ID = 0
 ---@field private _consumed table<string, boolean>
 ---@field private _choiceCounter integer
 ---@field private _result table<string, unknown>?
+---@field private _endReason string?
 local BugContest = {}
 BugContest.__index = BugContest
 
@@ -214,9 +216,6 @@ local function normalizeSets(data)
   local normalized = {}
   for set = 0, ENCOUNTER_SET_COUNT - 1 do
     local source = sets[set]
-    if source == nil then
-      source = sets[set + 1]
-    end
     if type(source) ~= "table" then
       fail("BUG_CONTEST_INVALID", "contest encounters miss source set " .. set, { set = set })
     end
@@ -245,9 +244,6 @@ local function normalizeOpponents(data)
   local normalized = {}
   for id = 0, OPPONENT_TABLE_COUNT - 1 do
     local source = opponents[id]
-    if source == nil then
-      source = opponents[id + 1]
-    end
     if type(source) ~= "table" then
       fail("BUG_CONTEST_INVALID", "contest opponents miss source list " .. id, { opponent = id })
     end
@@ -314,6 +310,7 @@ function BugContest.new(args)
     _consumed = {},
     _choiceCounter = 0,
     _result = nil,
+    _endReason = nil,
   }, BugContest)
 end
 
@@ -375,12 +372,63 @@ function BugContest:admitBattle()
       state = self._state,
     })
   end
+  if self._pending ~= nil then
+    fail("BUG_CONTEST_INVALID", "contest battle launches wait for the candidate choice", {})
+  end
   if self._sportBalls < 1 then
     fail("BUG_CONTEST_INVALID", "contest battle launches need a remaining sport ball", {
       sportBalls = self._sportBalls,
     })
   end
   return { mode = "contest", sessionId = self._sessionId, ballsRemainingBefore = self._sportBalls }
+end
+
+-- True only while the hunt itself is live: an active session with
+-- sport balls remaining and no candidate choice awaiting its keeper.
+---@return boolean
+function BugContest:canHunt()
+  return self._state == "active" and self._pending == nil and self._sportBalls > 0
+end
+
+-- The detached held catch, or nil when the session holds none (before
+-- the first catch and after finishing or cancelling). Callers may
+-- mutate the returned record freely; the session record never moves.
+---@return table<string, unknown>?
+function BugContest:heldMon()
+  if self._held == nil then
+    return nil
+  end
+  return copyValue(self._held)
+end
+
+-- The detached pending candidate choice awaiting its keeper, or nil
+-- when no choice pends. Reading it consumes nothing.
+---@return table<string, unknown>?
+function BugContest:pendingChoice()
+  local pending = self._pending
+  if pending == nil then
+    return nil
+  end
+  assert(type(pending) == "table")
+  return {
+    sessionId = self._sessionId,
+    choiceId = pending.choiceId,
+    previous = copyValue(pending.previous),
+    new = copyValue(pending.new),
+    sportBalls = self._sportBalls,
+  }
+end
+
+-- The party size the session backed up at registration, readable for
+-- as long as custody is owned.
+---@return integer
+function BugContest:originalPartyCount()
+  local originals = self._originalMons
+  if originals == nil then
+    fail("BUG_CONTEST_INVALID", "no contest party is backed up", { state = self._state })
+  end
+  assert(type(originals) == "table")
+  return #originals
 end
 
 ---@return integer minutes showing, never below one
@@ -502,6 +550,7 @@ function BugContest:begin(expectedPartyRevision, expectedBoxRevision)
   self._consumed = {}
   self._choiceCounter = 0
   self._result = nil
+  self._endReason = nil
   self._state = "active"
   return {
     sessionId = self._sessionId,
@@ -525,8 +574,16 @@ function BugContest:advanceMinutes(minutes)
   if self._elapsedMinutes >= TIME_LIMIT_MINUTES then
     if self._state == "active" then
       self._state = "ended"
+      self._endReason = "time"
     end
-    return { kind = "ended", reason = "time", sportBalls = self._sportBalls, timeLeft = self:timeLeft() }
+    -- A session that already ended keeps its earlier terminal reason;
+    -- a late clock observation never overwrites it.
+    return {
+      kind = "ended",
+      reason = self._endReason or "time",
+      sportBalls = self._sportBalls,
+      timeLeft = self:timeLeft(),
+    }
   end
   return { kind = "continue", sportBalls = self._sportBalls, timeLeft = self:timeLeft() }
 end
@@ -568,6 +625,9 @@ function BugContest:applyBattleReceipt(receipt)
     fail("BUG_CONTEST_INVALID", "battle receipts carry their held candidates", {})
   end
   assert(type(receipt.candidates) == "table", "battle receipts read their candidates")
+  if #receipt.candidates > 1 then
+    fail("BUG_CONTEST_INVALID", "battle receipts carry at most one held candidate", {})
+  end
   local caught = nil
   local candidate = receipt.candidates[1]
   if candidate ~= nil then
@@ -591,9 +651,11 @@ function BugContest:applyBattleReceipt(receipt)
     self._pending = { choiceId = choiceId, previous = copyValue(self._held), new = copyValue(caught) }
     if self._sportBalls == 0 then
       self._state = "ended"
+      self._endReason = "final_ball_caught"
     end
     return {
       kind = "candidate_choice",
+      sessionId = self._sessionId,
       choiceId = choiceId,
       previous = previous,
       new = copyValue(caught),
@@ -603,10 +665,12 @@ function BugContest:applyBattleReceipt(receipt)
   local result = receipt.result
   if result == "loss" or result == "draw" then
     self._state = "ended"
+    self._endReason = "loss"
     return { kind = "ended", reason = "loss", sportBalls = self._sportBalls }
   end
   if self._sportBalls == 0 then
     self._state = "ended"
+    self._endReason = "balls"
     return { kind = "ended", reason = "balls", sportBalls = self._sportBalls }
   end
   return { kind = "continue", sportBalls = self._sportBalls }
@@ -638,7 +702,12 @@ function BugContest:resolveCandidate(choiceId, choice)
   end
   self._pending = nil
   if self._state == "ended" then
-    return { kind = "ended", choice = choice, sportBalls = self._sportBalls }
+    return {
+      kind = "ended",
+      choice = choice,
+      reason = self._endReason or "final_ball_caught",
+      sportBalls = self._sportBalls,
+    }
   end
   return { kind = "continue", choice = choice, sportBalls = self._sportBalls }
 end
@@ -749,6 +818,74 @@ function BugContest:judge()
   self._result = copyValue(result)
   self._state = "judged"
   return result
+end
+
+-- The judged placement record at a zero-based podium rank: the source
+-- opponent identity and species for an opponent, or the player with
+-- no opponent identity and the held species (nil without a catch).
+-- Published only after judging; every read is a fresh detached record.
+---@param rank integer zero-based placement rank 0..2
+---@return table<string, unknown>
+function BugContest:winner(rank)
+  local result = self._result
+  if result == nil then
+    fail("BUG_CONTEST_INVALID", "contest winners publish only after judging", { state = self._state })
+  end
+  assert(type(result) == "table")
+  if not isInteger(rank) or rank < 0 or rank > 2 then
+    fail("BUG_CONTEST_INVALID", "contest winner ranks run from zero to two", { rank = rank })
+  end
+  local ranking = result.ranking --[[@as integer[] ]]
+  local sourceIndex = ranking[rank + 1] --[[@as integer]]
+  if sourceIndex == OPPONENT_COUNT then
+    return {
+      isPlayer = true,
+      species = result.species,
+      score = result.score,
+    }
+  end
+  local contestant = self._contestants[sourceIndex + 1]
+  assert(type(contestant) == "table", "judged winners name their contestant")
+  return {
+    isPlayer = false,
+    id = contestant.id,
+    species = contestant.species,
+    score = contestant.score,
+  }
+end
+
+-- Renames the judged held catch under the native ten-glyph nickname
+-- rule: an empty name restores the unnamed record. Only the judged
+-- session owning the exact personality may rename, and a refusal
+-- changes nothing.
+---@param sessionId string
+---@param personality integer
+---@param nickname string
+---@return table<string, unknown> detached held record after renaming
+function BugContest:renameHeld(sessionId, personality, nickname)
+  local held = self._held
+  if self._state ~= "judged" or held == nil then
+    fail("BUG_CONTEST_INVALID", "only a judged held catch renames", { state = self._state })
+  end
+  assert(type(held) == "table")
+  if tostring(sessionId) ~= tostring(self._sessionId) then
+    fail("BUG_CONTEST_STALE", "held renames name another contest session", {})
+  end
+  if personality ~= held.personality then
+    fail("BUG_CONTEST_STALE", "held renames name another personality", {})
+  end
+  if type(nickname) ~= "string" then
+    fail("BUG_CONTEST_INVALID", "held nicknames arrive as text", {})
+  end
+  local glyphs = 0
+  for _ in Utf8Glyphs.iter(nickname) do
+    glyphs = glyphs + 1
+  end
+  if glyphs > 10 then
+    fail("BUG_CONTEST_INVALID", "held nicknames run to ten glyphs", { glyphs = glyphs })
+  end
+  held.nickname = glyphs > 0 and nickname or nil
+  return copyValue(held)
 end
 
 ---@return table<string, unknown>[] restored mons with the used lead at its original slot

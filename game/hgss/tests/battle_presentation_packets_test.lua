@@ -446,6 +446,38 @@ function T.safari_views_carry_the_ball_counter_and_ordinary_views_carry_none()
   end, "a safari view with a fractional counter fails loudly")
 end
 
+-- A contest view carries the detached snapshot sport-ball counter at
+-- event time, packets keep each side's count through projection,
+-- ordinary and safari views carry no sport-ball counter, and a contest
+-- snapshot without an integer counter fails loudly.
+function T.contest_views_carry_the_sport_ball_counter_and_other_views_carry_none()
+  local function viewFor(mode, balls)
+    return Model.view({
+      combatants = {},
+      combatantOrder = {},
+      participants = {},
+      mode = mode,
+      sportBalls = balls,
+      safariBalls = mode == "safari" and 30 or nil,
+    }, {}, nil)
+  end
+  Assert.equal(viewFor("contest", 20).sportBalls, 20, "a contest opening view carries the snapshot counter")
+  Assert.equal(viewFor("contest", 0).sportBalls, 0, "an exhausted contest counter stays visible as zero")
+  Assert.isNil(viewFor(nil, 20).sportBalls, "an ordinary view carries no sport-ball counter")
+  Assert.isNil(viewFor("safari", 20).sportBalls, "a safari view carries no sport-ball counter")
+  local before = viewFor("contest", 20)
+  local after = viewFor("contest", 19)
+  local packet = Model.packet(before, { events = {} }, after, { launchId = "launch-desk", packetId = 4 })
+  Assert.equal(packet.before.sportBalls, 20, "the before view keeps the pre-throw counter")
+  Assert.equal(packet.after.sportBalls, 19, "the after view keeps the post-throw counter")
+  Assert.throws(function()
+    viewFor("contest", nil)
+  end, "a contest view without its counter fails loudly")
+  Assert.throws(function()
+    viewFor("contest", 19.5)
+  end, "a contest view with a fractional counter fails loudly")
+end
+
 ---@param specs table[] lead/reserve descriptions under test preparation
 ---@return table live party owner holding the described members
 local function makeParty(specs)

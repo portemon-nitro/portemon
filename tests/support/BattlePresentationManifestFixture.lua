@@ -409,7 +409,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v24",
+    schema = "g4-battle-presentation-v25",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -418,6 +418,8 @@ local function fullManifest()
       ["assets/generated/battle/menu-command-1.g4im"] = { width = 256, height = 256 },
       ["assets/generated/battle/menu-frontier-layout.g4im"] = { width = 256, height = 256 },
       ["assets/generated/battle/menu-vs-recorder-layout.g4im"] = { width = 256, height = 256 },
+      ["assets/generated/battle/menu-bug-contest-bug-net.g4im"] = { width = 32, height = 32 },
+      ["assets/generated/battle/menu-bug-contest-sport-ball.g4im"] = { width = 32, height = 32 },
       ["assets/generated/battle/evolution-cursor-idle-0.g4im"] = { width = 256, height = 48 },
       ["assets/generated/battle/evolution-cursor-select-0.g4im"] = { width = 1, height = 1 },
       ["assets/generated/battle/evolution-cursor-select-1.g4im"] = { width = 256, height = 48 },
@@ -1121,6 +1123,45 @@ local function fullManifest()
             },
           },
         },
+        ["ball:SPORT_BALL"] = {
+          fadeColor = 0x7ADF,
+          frames = {
+            {
+              drawableKey = "battle-ball:SPORT_BALL:0",
+              image = "assets/generated/battle/battle-ball-SPORT_BALL-0.g4im",
+              width = 16,
+              height = 16,
+              durationTicks = 2,
+            },
+          },
+          opening = {
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+            frames = {
+              {
+                drawableKey = "battle-ball-open:SPORT_BALL:0",
+                image = "assets/generated/battle/balls/SPORT_BALL-open-0.g4im",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:SPORT_BALL:1",
+                image = "assets/generated/battle/balls/SPORT_BALL-open-1.g4im",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:SPORT_BALL:2",
+                image = "assets/generated/battle/balls/SPORT_BALL-open-2.g4im",
+                width = 32,
+                height = 32,
+                durationTicks = 50,
+              },
+            },
+          },
+        },
       },
     },
     evolutionParticles = {
@@ -1229,8 +1270,26 @@ local function fullManifest()
           cell = "menu/layout/bug-contest/cell",
           animation = "menu/layout/bug-contest/animation",
           sprites = {
-            sportBall = { x = 208, y = 16, palette = 5, animation = 0 },
-            bugNet = { x = 88, y = 8, palette = 4, animation = 1 },
+            sportBall = {
+              x = 208,
+              y = 16,
+              palette = 5,
+              animation = 0,
+              image = "assets/generated/battle/menu-bug-contest-sport-ball.g4im",
+              width = 32,
+              height = 32,
+              offset = { x = -16, y = -16 },
+            },
+            bugNet = {
+              x = 88,
+              y = 8,
+              palette = 4,
+              animation = 1,
+              image = "assets/generated/battle/menu-bug-contest-bug-net.g4im",
+              width = 32,
+              height = 32,
+              offset = { x = -16, y = -14 },
+            },
           },
         },
       },
@@ -2368,8 +2427,8 @@ local function fullManifest()
         ["evolution/1202"] = messageRecord({ false, " learned ", false, "!" }),
         ["label/forget-move"] = menuLabel("Forget a move!"),
         ["label/recorder-stop"] = { tokens = {} },
-        ["template/bug-contest-level"] = { tokens = {} },
-        ["template/bug-contest-remaining-balls"] = { tokens = {} },
+        ["template/bug-contest-level"] = messageRecord({ false }),
+        ["template/bug-contest-remaining-balls"] = messageRecord({ false }),
         ["template/mon-male-level"] = { tokens = {} },
         ["template/mon-female-level"] = { tokens = {} },
         ["template/mon-neutral-level"] = { tokens = {} },

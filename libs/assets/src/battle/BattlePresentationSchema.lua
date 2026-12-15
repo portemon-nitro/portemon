@@ -3123,17 +3123,28 @@ local function checkBugContestLayout(bugContest, resources, context)
   for _, role in ipairs({ "sportBall", "bugNet" }) do
     local sprite = bugContest.sprites[role]
     local field = "manifest Bug Contest " .. role
-    SchemaCheck.checkRecord(
-      sprite,
-      { x = true, y = true, palette = true, animation = true },
-      context,
-      CODE_MANIFEST,
-      field
-    )
+    SchemaCheck.checkRecord(sprite, {
+      x = true,
+      y = true,
+      palette = true,
+      animation = true,
+      image = true,
+      width = true,
+      height = true,
+      offset = true,
+    }, context, CODE_MANIFEST, field)
     checkInt(sprite.x, 0, 255, context, CODE_MANIFEST, field .. ".x")
     checkInt(sprite.y, 0, 191, context, CODE_MANIFEST, field .. ".y")
     checkInt(sprite.palette, 0, 15, context, CODE_MANIFEST, field .. ".palette")
     checkInt(sprite.animation, 0, nil, context, CODE_MANIFEST, field .. ".animation")
+    -- The staged single-frame raster paints at the sprite anchor plus the
+    -- cell offset, so the offset can legitimately leave the screen.
+    checkImagePath(sprite.image, context, CODE_MANIFEST, field .. ".image")
+    checkInt(sprite.width, 1, 128, context, CODE_MANIFEST, field .. ".width")
+    checkInt(sprite.height, 1, 128, context, CODE_MANIFEST, field .. ".height")
+    SchemaCheck.checkRecord(sprite.offset, { x = true, y = true }, context, CODE_MANIFEST, field .. ".offset")
+    checkInt(sprite.offset.x, -256, 255, context, CODE_MANIFEST, field .. ".offset.x")
+    checkInt(sprite.offset.y, -256, 255, context, CODE_MANIFEST, field .. ".offset.y")
   end
 end
 

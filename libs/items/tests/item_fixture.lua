@@ -46,6 +46,8 @@ local KNOWN = {
   -- replaces an unreferenced placeholder (production catalogs carry
   -- the retail identity), like the Master Ball entry above.
   SAFARI_BALL = { nativeId = 14, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
+  -- Bug-catching contest captures stock this ball at its retail identity.
+  SPORT_BALL = { nativeId = 499, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },
   -- Apricorn and Park balls carry their retail item identities; the boxed
   -- codec projects them onto the BALL_* storage bytes (17-24 and 25).
   FAST_BALL = { nativeId = 492, pocket = "balls", isBall = true, battlePocket = 1, battleUseFunc = 1 },

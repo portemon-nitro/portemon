@@ -1022,10 +1022,12 @@ end
 
 -- Contest attempts draw from the active session's ten source slots: a
 -- step attempt first stages the standing land tile's opportunity rolls,
--- then the slot roll walks the cumulative rate thresholds to the first
--- slot whose rate exceeds the roll, then the level roll resolves inside
--- that slot's window. Repel suppression reads the rolled level with no
--- further draw, exactly like the native contest generation.
+-- then the slot roll walks the descending native cutoffs to the first
+-- slot whose cutoff is at or below the roll, then the level roll
+-- resolves inside that slot's window. Generation keeps the bounded
+-- perfect-individual candidate retry. Repel suppression reads the
+-- rolled level with no further draw, exactly like the native contest
+-- generation.
 ---@param self HgssEncounterService
 ---@param context table<string, unknown>
 ---@param stream table<string, unknown>
@@ -1053,12 +1055,11 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
       return self:_miss(context, attemptId, missReason)
     end
   end
-  assert(type(stream.nextU16) == "function", "contest attempts consult the labeled stream")
-  local draw = stream.nextU16
-  local cause = { kind = "encounter", method = "bug_contest" }
-  local roll = draw(stream, "slot", cause) % 100
-  local chosen = slots[#slots]
-  for _, slot in ipairs(slots) do
+  -- The whole descending cutoff sequence validates before any draw:
+  -- every slot carries a species and a level window, cutoffs never
+  -- rise, and the closing slot sits at zero so every roll resolves.
+  local previousCutoff = 100
+  for index, slot in ipairs(slots) do
     if type(slot) ~= "table" then
       Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slots must be records", {})
     end
@@ -1070,17 +1071,62 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
     if threshold == nil then
       threshold = slot.weight
     end
+    local slotMin = slot.lvlmin
+    if slotMin == nil then
+      slotMin = slot.minLevel
+    end
+    local slotMax = slot.lvlmax
+    if slotMax == nil then
+      slotMax = slot.maxLevel
+    end
     if
       type(slot.species) ~= "string"
+      or slot.species == ""
       or type(threshold) ~= "number"
       or threshold % 1 ~= 0
       or threshold < 0
-      or threshold > 100
+      or threshold > previousCutoff
+      or type(slotMin) ~= "number"
+      or slotMin % 1 ~= 0
+      or type(slotMax) ~= "number"
+      or slotMax % 1 ~= 0
+      or slotMin < 0
+      or slotMax < slotMin
+      or slotMax > 255
     then
-      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries invalid facts", {})
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter slot carries invalid facts", { slot = index })
     end
     assert(type(threshold) == "number")
-    if roll < threshold then
+    previousCutoff = threshold --[[@as integer]]
+  end
+  local closing = slots[#slots]
+  assert(type(closing) == "table", "contest slot selection reads its slots")
+  local closingCutoff = closing.rate
+  if closingCutoff == nil then
+    closingCutoff = closing.cumulativeRate
+  end
+  if closingCutoff == nil then
+    closingCutoff = closing.weight
+  end
+  if closingCutoff ~= 0 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter cutoffs descend to zero", {})
+  end
+  assert(type(stream.nextU16) == "function", "contest attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "bug_contest" }
+  local roll = draw(stream, "slot", cause) % 100
+  local chosen = nil
+  for _, slot in ipairs(slots) do
+    assert(type(slot) == "table", "contest slot selection reads its slots")
+    local threshold = slot.rate
+    if threshold == nil then
+      threshold = slot.cumulativeRate
+    end
+    if threshold == nil then
+      threshold = slot.weight
+    end
+    assert(type(threshold) == "number", "contest slot selection reads its cutoffs")
+    if roll >= threshold then
       chosen = slot
       break
     end
@@ -1128,6 +1174,9 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
     options.leadAbility = "cute_charm"
     options.leadGender = modifiers.leadGender
   end
+  -- Native contest generation asks for the bounded perfect-individual
+  -- candidate retry just like safari generation does.
+  options.forceOnePerfectIV = true
   local mon = self._factory:create(chosen.species, level, stream, options)
   return self:_prepare(mon, context, attemptId, "triggered")
 end

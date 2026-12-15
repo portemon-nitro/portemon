@@ -23,9 +23,11 @@ local T = {}
 ---@param record table readiness owned by the test
 ---@return table headless five-operation presentation port
 local function headlessPort(record)
+  record.plans = record.plans or {}
   return {
-    enter = function(_plan)
+    enter = function(plan)
       record.enters = record.enters + 1
+      record.plans[#record.plans + 1] = plan
       return true
     end,
     present = function(packet)
@@ -627,6 +629,241 @@ function T.full_storage_safari_throw_spends_a_ball_and_ends_the_battle()
   Assert.equal(receipt.ballsRemaining, 2, "the no-room throw spends exactly one safari ball")
   Assert.equal(#receipt.placements, 0, "the no-room throw stores nothing")
   Assert.equal(bag:quantity("POKE_BALL"), 5, "the no-room throw spends no ordinary stock")
+end
+
+-- A contest session begun over the live party, holding one resolved
+-- catch through the real committer receipt route.
+local function contestSessionWithHeldCatch(party, catalog, factory)
+  local BugContest = require("libs.hgss.src.field.BugContest")
+  local HgssBattleCommitter = require("libs.hgss.src.battle.HgssBattleCommitter")
+  local sets = {}
+  for set = 0, 3 do
+    sets[set] = {}
+    for position = 1, 10 do
+      sets[set][position] = {
+        species = "EEVEE",
+        minLevel = 5,
+        maxLevel = 12,
+        lvlmin = 5,
+        lvlmax = 12,
+        rate = 100,
+        weight = 100,
+        score = 40,
+      }
+    end
+  end
+  local opponents = {}
+  for id = 0, 9 do
+    opponents[id] = {}
+    for _ = 1, 8 do
+      opponents[id][#opponents[id] + 1] =
+        { species = "CHIKORITA", score = 10 * (id + 1), randmod = 1, national = false, day = 7 }
+    end
+  end
+  local values = {}
+  for id = 0, 4 do
+    values[#values + 1] = id
+    values[#values + 1] = 0
+    values[#values + 1] = 1
+  end
+  local stream = { values = values, index = 1 }
+  function stream:nextU16()
+    local value = self.values[self.index]
+    Assert.isTrue(value ~= nil, "the scripted contest draw stream is not exhausted")
+    self.index = self.index + 1
+    return value
+  end
+  local session = BugContest.new({
+    mons = party,
+    encounterData = { sets = sets },
+    opponentData = { opponents = opponents },
+    stream = stream,
+    weekday = 2,
+    nationalDex = false,
+  })
+  local begun = session:begin(party:partyRevision(), party:boxRevision())
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "PICHU", level = 7 }))
+  local prepared = HgssBattleCommitter.prepare({
+    outcome = {
+      id = "contest-launch-catch",
+      result = "capture",
+      captureContext = { mode = "contest", sessionId = begun.sessionId, ballsRemaining = 19 },
+    },
+    partyOwner = party,
+    partyUpdates = { { slot = 0, mon = party:partyMon(0) } },
+    captures = { { captureId = "contest-launch-catch", success = true, mon = caught } },
+  })
+  local applied = session:applyBattleReceipt(HgssBattleCommitter.commit(prepared))
+  Assert.equal(applied.kind, "candidate_choice", "the held catch pends its choice")
+  session:resolveCandidate(applied.choiceId, "keep_new")
+  return session, caught
+end
+
+-- Launches a wild battle over the given payload through the real
+-- runtime with a headless recording port.
+local function startPayloadBattle(party, bag, payload, launchId, seed)
+  local BattleRuntime = require("game.hgss.src.battle.BattleRuntime")
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0x51A17A03, catalog)
+  local foe = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE", level = 4 }))
+  foe.moves = { { move = "GROWL", pp = 40, ppUps = 0 } }
+  local scenario = ScenarioFactory.fromEncounter({ attemptId = launchId .. "-attempt", mon = foe }, {
+    party = party,
+    bag = bag,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
+  local portRecord = { enters = 0, packets = {}, leaves = 0, disposed = 0 }
+  local battle = BattleRuntime.new({
+    request = { id = launchId, kind = "wild", payload = payload },
+    scenario = scenario,
+    party = party,
+    bag = bag,
+    presentation = headlessPort(portRecord),
+    seed = seed or 0x5AF411,
+  })
+  return battle, portRecord
+end
+
+local function latestPacketWithSportBalls(portRecord)
+  local found = nil
+  for _, packet in ipairs(portRecord.packets) do
+    if type(packet.after) == "table" and packet.after.sportBalls ~= nil then
+      found = packet.after.sportBalls
+    end
+  end
+  return found
+end
+
+-- A contest launch admitted by the real session freezes the held
+-- display facts and the event-time ball counter into presentation:
+-- the entry plan names the contest surface with the held species,
+-- form, gender, level, and icon, packets carry the remaining balls
+-- before and after a throw, and no ordinary stock or storage moves.
+function T.contest_launch_freezes_the_held_snapshot_and_ball_counter()
+  local party, bag, catalog = makeOwners()
+  catalog:species("TOTODILE").catchRate = 0
+  local factory = CatalogFixture.makeFactory(0x51A17A07, catalog)
+  local session, caught = contestSessionWithHeldCatch(party, catalog, factory)
+  Assert.isTrue(type(session.heldMon) == "function", "the session publishes its held catch for the launch")
+  local heldSnapshot = session:heldMon()
+  local Personality = require("libs.mons.src.gen4.Personality")
+  local expectedHeld = {
+    species = "PICHU",
+    form = 0,
+    gender = Personality.gender(catalog:species("PICHU").genderRatio, caught.personality),
+    level = party:derive(caught).level,
+    iconKey = "PICHU/f0",
+  }
+  local battle, portRecord = startPayloadBattle(party, bag, {
+    attemptId = "contest-launch-attempt",
+    species = "TOTODILE",
+    form = 0,
+    level = 4,
+    captureContext = session:admitBattle(),
+    contestHeldMon = heldSnapshot,
+  }, "contest-launch")
+  local opening = driveToDecision(battle, 400)
+  Assert.isTrue(opening.phase == "running" and opening.request ~= nil, "the contest decision opens")
+  Assert.equal(#portRecord.plans, 1, "the launch enters presentation exactly once")
+  Assert.equal(portRecord.plans[1].kind, "bug-contest", "the admitted contest context presents its own surface")
+  Assert.deepEqual(
+    portRecord.plans[1].contestHeld,
+    expectedHeld,
+    "the launch plan freezes the held species, form, gender, level, and icon"
+  )
+  Assert.equal(latestPacketWithSportBalls(portRecord), 19, "the opening packet carries the admitted ball counter")
+  heldSnapshot.species = "MUTATED"
+  Assert.deepEqual(portRecord.plans[1].contestHeld, expectedHeld, "the frozen plan survives caller mutation")
+
+  local accepted, err = throwBall(battle, "SPORT_BALL")
+  Assert.isTrue(accepted, "the direct sport-ball throw binds: " .. tostring(err))
+  local counter = nil
+  for _ = 1, 600 do
+    battle:update()
+    counter = latestPacketWithSportBalls(portRecord)
+    if counter == 18 then
+      break
+    end
+    local current = battle:status()
+    if current.phase == "running" and current.request ~= nil then
+      break
+    end
+    Assert.isTrue(current.phase == "running" or current.phase == "complete", "the contest battle never fails")
+  end
+  Assert.equal(counter, 18, "a spent sport ball drops the presented counter at its event")
+  Assert.equal(bag:quantity("POKE_BALL"), 5, "contest throws never debit ordinary bag stock")
+  Assert.equal(party:partyCount(), 1, "the held catch stays out of the live party during the launch")
+end
+
+-- A launch with no held catch freezes no held display facts, and a
+-- held snapshot outside a contest context, or a malformed one inside
+-- it, refuses before any presentation enters.
+function T.contest_launch_without_a_held_catch_and_malformed_held_facts()
+  local party, bag, catalog = makeOwners()
+  local factory = CatalogFixture.makeFactory(0x51A17A08, catalog)
+  local session = contestSessionWithHeldCatch(party, catalog, factory)
+  local heldSnapshot = nil
+  if type(session.heldMon) == "function" then
+    heldSnapshot = session:heldMon()
+  end
+  Assert.isTrue(heldSnapshot ~= nil, "the session publishes its held catch for the launch variants")
+
+  local plain, plainRecord = startPayloadBattle(party, bag, {
+    attemptId = "contest-empty-attempt",
+    species = "TOTODILE",
+    form = 0,
+    level = 4,
+    captureContext = session:admitBattle(),
+  }, "contest-empty")
+  driveToDecision(plain, 400)
+  Assert.isNil(plainRecord.plans[1].contestHeld, "a contest launch with no held catch freezes no held facts")
+  Assert.equal(latestPacketWithSportBalls(plainRecord), 19, "the empty-held launch still carries its counter")
+
+  local function launchRefused(payload, launchId)
+    local ok, battleOrErr = pcall(startPayloadBattle, party, bag, payload, launchId, 0x5AF411)
+    if not ok then
+      return true
+    end
+    for _ = 1, 120 do
+      battleOrErr:update()
+      if battleOrErr:status().phase == "failed" then
+        return true
+      end
+    end
+    return battleOrErr:status().phase == "failed"
+  end
+  Assert.isTrue(
+    launchRefused({
+      attemptId = "ordinary-held-attempt",
+      species = "TOTODILE",
+      form = 0,
+      level = 4,
+      contestHeldMon = heldSnapshot,
+    }, "ordinary-held"),
+    "a held snapshot on an ordinary launch refuses"
+  )
+  Assert.isTrue(
+    launchRefused({
+      attemptId = "safari-held-attempt",
+      species = "TOTODILE",
+      form = 0,
+      level = 4,
+      captureContext = { mode = "safari", sessionId = "safari-held-test", ballsRemainingBefore = 10 },
+      contestHeldMon = heldSnapshot,
+    }, "safari-held"),
+    "a held snapshot on a safari launch refuses"
+  )
+  Assert.isTrue(
+    launchRefused({
+      attemptId = "malformed-held-attempt",
+      species = "TOTODILE",
+      form = 0,
+      level = 4,
+      captureContext = session:admitBattle(),
+      contestHeldMon = { species = "PICHU" },
+    }, "malformed-held"),
+    "a malformed held snapshot refuses before presenting wrong facts"
+  )
 end
 
 return { tests = T }

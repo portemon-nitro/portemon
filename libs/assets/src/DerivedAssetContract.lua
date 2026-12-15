@@ -7,6 +7,12 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 25/cache v17: each bug-contest menu sprite
+-- also carries its staged single-frame raster (image, width, height,
+-- and cell offset) beside the anchor/palette/animation facts. Stale v24
+-- manifests without the sprite images must fail readiness and rebuild;
+-- only the identities change.
+--
 -- battlePresentation schema 23/cache v15: the global manifest also
 -- carries the two non-item safari throw projectiles beside the ball
 -- counter HUD. Stale v22 manifests without the projectile family must
@@ -710,8 +716,8 @@ DerivedAssetContract.trainerCatalog = {
 -- bank and source-index maps: projectiles draw their staged color
 -- cells directly and never enroll in the encounter palette.
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v16",
-  schema = "g4-battle-presentation-v24",
+  cacheFormat = "battle-presentation-cache-v17",
+  schema = "g4-battle-presentation-v25",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",

@@ -1579,12 +1579,12 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   local Contract = require("libs.assets.src.DerivedAssetContract")
   Assert.equal(
     Contract.battlePresentation.schema,
-    "g4-battle-presentation-v24",
+    "g4-battle-presentation-v25",
     "the global battle presentation contract advances past the projectile palette revision"
   )
   Assert.equal(
     Contract.battlePresentation.cacheFormat,
-    "battle-presentation-cache-v16",
+    "battle-presentation-cache-v17",
     "the global battle presentation cache advances with the projectile family"
   )
   local function projectileClip(key, clipName, playMode)
@@ -1615,7 +1615,7 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   end
   local function candidateWithProjectiles()
     local candidate = manifest()
-    candidate.schema = "g4-battle-presentation-v24"
+    candidate.schema = "g4-battle-presentation-v25"
     candidate.safariProjectiles = { bait = projectileRecord("bait"), mud = projectileRecord("mud") }
     for _, record in pairs(candidate.safariProjectiles) do
       for _, clip in pairs({ flight = record.flight, landed = record.landed }) do
