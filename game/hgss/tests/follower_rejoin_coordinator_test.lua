@@ -213,12 +213,28 @@ local function world(mode)
       camera:setZoom(1)
     end,
     playerAvatar = {
-      currentSpriteId = function()
-        return 101
+      currentSpriteId = function(self)
+        return self:visualState() == "ladder" and 1009 or 101
       end,
       durableState = function()
         return "walking"
       end,
+      visualState = function(self)
+        return self._visual
+      end,
+      queueTransition = function(self, name)
+        self._pending = name
+      end,
+      applyTransitions = function(self)
+        local before = self:currentSpriteId()
+        if self._pending ~= nil then
+          self._visual = self._pending
+          self._pending = nil
+        end
+        local spriteId = self:currentSpriteId()
+        return { spriteId = spriteId, spriteChanged = spriteId ~= before, sounds = {} }
+      end,
+      _visual = "walking",
     },
     residency = {
       prepareTransition = function()
@@ -256,6 +272,13 @@ local function world(mode)
   FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   function runtime:_playerOccupantAt()
     return nil
+  end
+  function runtime:applyAvatarTransitions()
+    local result = self.playerAvatar:applyTransitions()
+    if result.spriteChanged and self.playerVisual ~= nil then
+      self.playerVisual:setAvatar(result.spriteId)
+    end
+    return result
   end
   built.runtime = runtime
   local svc = service()

@@ -905,6 +905,9 @@ function T.visual_hot_reads_use_caller_owned_player_outputs()
     return out
   end
   local avatar = {
+    visualState = function()
+      return "walking"
+    end,
     presentationState = function()
       error("visual hot reads must not allocate an avatar presentation snapshot", 2)
     end,
@@ -920,6 +923,36 @@ function T.visual_hot_reads_use_caller_owned_player_outputs()
   local record = visual:drawRecord(0.5)
   Assert.deepEqual(record.world, { x = 9, y = 14, z = 14 })
   Assert.equal(record.pose, "walk")
+end
+
+function T.ladder_avatar_loops_its_climb_clip_while_the_transition_stops_locomotion()
+  local subject = player()
+  subject.motion = "transition"
+  local avatar = {
+    state = "ladder",
+    visualState = function(self)
+      return self.state
+    end,
+  }
+  local presentation = FieldPlayerVisual.new({
+    player = subject,
+    spriteId = 1009,
+    playerAvatar = avatar,
+  })
+  presentation:updateFixed(false)
+  Assert.equal(presentation.pose, "walk", "the ladder sprite's climb range is its walk clip")
+  Assert.equal(presentation.poseTick, 1, "the climb clip advances even though the player is not walking")
+  presentation:updateFixed(false)
+  Assert.equal(presentation.poseTick, 2, "the climb clip keeps advancing one frame per fixed tick")
+
+  subject.facing = "north"
+  presentation:updateFixed(false)
+  Assert.equal(presentation.poseTick, 1, "a facing change restarts the ladder sequence and advances once")
+
+  avatar.state = "walking"
+  presentation:updateFixed(false)
+  Assert.equal(presentation.pose, "idle", "leaving the ladder state restores the ordinary standing pose")
+  Assert.equal(presentation.poseTick, 0)
 end
 
 return { tests = T }

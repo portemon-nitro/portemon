@@ -1443,6 +1443,9 @@ local function runSession(overrides)
       durableState = function()
         return overrides.avatar
       end,
+      visualState = function()
+        return overrides.avatar
+      end,
     }
   end
   local session = FieldSession.new(options)
@@ -1470,6 +1473,9 @@ function T.an_idle_player_rides_while_the_avatar_cycles()
     options.playerAvatar = {
       updateFixed = function() end,
       durableState = function()
+        return case.avatar
+      end,
+      visualState = function()
         return case.avatar
       end,
     }
@@ -1575,6 +1581,9 @@ function T.action_snapshot_carries_the_surfing_state_and_surf_permission()
     options.playerAvatar = {
       updateFixed = function() end,
       durableState = function()
+        return avatarState
+      end,
+      visualState = function()
         return avatarState
       end,
     }
@@ -2878,6 +2887,51 @@ function T.plain_locked_transition_stays_frozen()
   Assert.equal(visualSteps, 0, "no locomotion: the pose clock stays frozen")
   Assert.equal(cameraSteps, 1, "the camera still samples every locked tick")
   Assert.equal(animatedSteps, 1, "the scene clock advances on every locked tick")
+end
+
+
+-- The ladder avatar animates its climb clip for the whole locked transition:
+-- the transition owns the vertical motion and the ladder sprite advances on
+-- every field update even on ticks that report no player step completion.
+function T.locked_transition_keeps_the_ladder_clip_running()
+  local avatar = {
+    state = "ladder",
+    updateFixed = function() end,
+    visualState = function(self)
+      return self.state
+    end,
+  }
+  local player = defaultPlayer()
+  player.renderPositionInto = function(self, out)
+    out.x, out.y, out.z = self.worldX, self.worldY, self.worldZ
+    return out
+  end
+  local visual = FieldPlayerVisual.new({
+    player = player,
+    spriteId = 1009,
+    playerAvatar = avatar,
+  })
+  local transition = {
+    phase = "fade_out",
+    locked = true,
+    updateFixed = function()
+      return false
+    end,
+    start = function() end,
+  }
+  local session = FieldSession.new(baseOptions({
+    currentMap = { mapId = 61, cameraType = 4, updateAnimated = function() end },
+    player = player,
+    camera = { updateFixed = function() end },
+    transition = transition,
+    playerAvatar = avatar,
+    playerVisual = visual,
+  }))
+  session:updateFixed({})
+  Assert.equal(visual.pose, "walk", "the ladder sprite selects its climb clip under the locked transition")
+  Assert.equal(visual.poseTick, 1, "the climb clip advances on the first locked tick")
+  session:updateFixed({})
+  Assert.equal(visual.poseTick, 2, "the climb clip advances even while the transition reports no step")
 end
 
 -- The visual shake regression: during choreo_hold there is no player step, so
@@ -5508,6 +5562,9 @@ function T.supplied_avatar_state_advances_once_per_fixed_tick_in_every_branch()
     function fake:durableState()
       return "walking"
     end
+    function fake:visualState()
+      return "walking"
+    end
     return fake
   end
   local function sessionWithAvatar(overrides)
@@ -5861,6 +5918,9 @@ local function disembarkSession(overrides)
       return { durableState = self.durable }
     end,
     durableState = function(self)
+      return self.durable
+    end,
+    visualState = function(self)
       return self.durable
     end,
   }

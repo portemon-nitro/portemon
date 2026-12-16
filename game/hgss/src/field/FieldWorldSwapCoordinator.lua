@@ -6,6 +6,7 @@ local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+local FieldTransitionProfile = require("libs.hgss.src.transition.FieldTransitionProfile")
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 
@@ -130,6 +131,18 @@ function FieldWorldSwapCoordinator:prepare(resolution, facing)
       localZ = localZ + FieldCoordinates.TILE_CENTER_OFFSET,
     })
     surfaceId, worldY = surface.surfaceId, surface.worldY
+  end
+  -- Ladder placement keeps the destination floor surface while the arriving
+  -- player starts two tiles off it; the vertical return owns the height.
+  local activeTransition = runtime.transition
+  if
+    activeTransition ~= nil
+    and (
+      activeTransition.profileId == FieldTransitionProfile.LADDER
+      or activeTransition.profileId == FieldTransitionProfile.LADDER_DOWN
+    )
+  then
+    worldY = resolution.worldY
   end
   local function occupancy(candidate)
     return runtime:_playerOccupantAt(candidate)
@@ -423,6 +436,45 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
     return travel:dynamicWarp()
   end
   local transition ---@type FieldTransition
+
+  local function isLadderProfile(profile)
+    return profile == FieldTransitionProfile.LADDER or profile == FieldTransitionProfile.LADDER_DOWN
+  end
+  local ladderAvatarActive = false
+  local function requireAvatarTransitionOwner()
+    local avatar = assert(runtime.playerAvatar, "ladder transition requires the player avatar owner")
+    assert(type(avatar.queueTransition) == "function", "ladder transition requires an avatar transition owner")
+    assert(type(runtime.applyAvatarTransitions) == "function", "ladder transition requires the avatar applier")
+    return avatar
+  end
+  local function beginLadderAvatar()
+    if ladderAvatarActive then
+      return
+    end
+    local avatar = requireAvatarTransitionOwner()
+    ladderAvatarActive = true
+    avatar:queueTransition("ladder")
+    runtime:applyAvatarTransitions()
+  end
+  local function finishLadderAvatar()
+    if not ladderAvatarActive then
+      return
+    end
+    local avatar = requireAvatarTransitionOwner()
+    ladderAvatarActive = false
+    avatar:queueTransition("walking")
+    runtime:applyAvatarTransitions()
+  end
+  local function abortLadderAvatar()
+    if not ladderAvatarActive then
+      return
+    end
+    local avatar = requireAvatarTransitionOwner()
+    ladderAvatarActive = false
+    avatar:queueTransition(avatar:durableState())
+    runtime:applyAvatarTransitions()
+  end
+
   local function onStart(sourceMap, trigger)
     -- Start destination compilation under the emerging cover. Readiness stays
     -- gated at load_destination, so this early demand never blocks or commits.
@@ -468,7 +520,22 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
   end
   local function onProfile(profile, phase)
     assert(type(profile) == "number", "field transition profile required")
-    runtime.player.facing = phase == "enter" and runtime.transition.destinationFacing or runtime.transition.facing
+    if phase == "exit" and isLadderProfile(profile) then
+      beginLadderAvatar()
+    end
+    if phase == "enter" then
+      runtime.player.facing = runtime.transition.destinationFacing
+    elseif profile == FieldTransitionProfile.LADDER_DOWN then
+      -- ExitSinking faces the avatar north before the descent animation.
+      runtime.player.facing = "north"
+    else
+      runtime.player.facing = runtime.transition.facing
+    end
+  end
+  local function onProfileMotionComplete(profile, phase)
+    if phase == "enter" and isLadderProfile(profile) then
+      finishLadderAvatar()
+    end
   end
   local function cameraAdjust(profile, adjustment, player)
     assert(runtime.camera and type(runtime.camera.adjustTransition) == "function", "field transition camera required")
@@ -546,9 +613,11 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
     resolveDestination = resolveDestination,
     dynamicWarp = savedDynamicWarp,
     onStart = onStart,
+    onProfile = onProfile,
+    onProfileMotionComplete = onProfileMotionComplete,
+    onAbort = abortLadderAvatar,
     playSound = playSound,
     stopSound = stopSound,
-    onProfile = onProfile,
     cameraAdjust = cameraAdjust,
     onPanel = onPanel,
     selectPreview = selectPreview,

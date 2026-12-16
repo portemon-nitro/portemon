@@ -123,6 +123,20 @@ function FieldPlayerVisual:updateFixed(locomotionAtTickStart, ordinaryStepSpeedA
     self.lastFacing = self.player.facing
     return
   end
+  -- The ladder avatar has no locomotion state: its sprite's walk range is
+  -- the ladder climb loop (retail PlayerDraw_UpdateLadder), advancing one
+  -- frame per field update regardless of the player's step state.
+  local avatar = self.playerAvatar
+  if avatar ~= nil and avatar:visualState() == "ladder" then
+    local facing = self.player.facing
+    if self.lastFacing ~= facing then
+      self.poseTick = 0
+    end
+    self.lastFacing = facing
+    self.pose = "walk"
+    self.poseTick = self.poseTick + NORMAL_POSE_DELTA
+    return
+  end
   local snapshot = self.player:presentationStateInto(self._playerPresentation)
   -- A slide freezes the animation (retail MAPOBJECTFLAG_UNK8) on the
   -- standing frame its walk step ended on.

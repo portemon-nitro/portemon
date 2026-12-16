@@ -93,6 +93,8 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field stopSound fun(soundId: string)?
 ---@field onStart fun(sourceMap: table<string, unknown>, trigger: table<string, unknown>, facing: FieldDirection)? -- invoked once per transition start, before ownership changes
 ---@field onProfile fun(profile: integer, phase: "exit"|"enter", family: string)? -- source-specific semantic hook
+---@field onProfileMotionComplete fun(profile: integer, phase: "exit"|"enter", family: string)? -- invoked after a profile's authored motion finishes, before the destination step-off
+---@field onAbort fun()? -- releases presentation state acquired by an aborted pre-commit transition
 ---@field cameraAdjust fun(...: unknown)? -- routes transition camera requests to the live camera and hands it back for timed choreography
 ---@field escalatorAt fun(runtimeMap: table<string, unknown>, fieldX: integer, fieldZ: integer): table<string, unknown>?
 ---@field onPanel fun(...: unknown)?
@@ -222,6 +224,8 @@ function FieldTransition.new(options)
     stopSound = options.stopSound,
     onStart = options.onStart, -- invoked once per transition start, before ownership changes
     onProfile = options.onProfile,
+    onProfileMotionComplete = options.onProfileMotionComplete,
+    onAbort = options.onAbort,
     cameraAdjust = options.cameraAdjust,
     escalatorAt = options.escalatorAt,
     onPanel = options.onPanel,
@@ -315,6 +319,16 @@ local function invokeProfile(self, phase)
   if self.onProfile then
     self.onProfile(profileId, phase, family)
   end
+end
+
+---@param self FieldTransition
+---@param phase "exit"|"enter"
+local function notifyProfileMotionComplete(self, phase)
+  if not self.onProfileMotionComplete then
+    return
+  end
+  local family = profileFamily(self)[phase]
+  self.onProfileMotionComplete(assert(self.profileId), phase, family)
 end
 
 -- Retail panel-warp teleport spin (the retail ROM's panel warp spin pair): 20 fixed ticks per side, the
@@ -463,7 +477,10 @@ local function beginProfileMotion(self, phase)
       local method = self.profileId == FieldTransitionProfile.LADDER and self.player.beginTransitionLadderExit
         or self.player.beginTransitionLadderDownExit
       assert(self.player and type(method) == "function", "ladder exit motion required")
-      return method(self.player, self.facing)
+      -- ExitSinking faces north before sinking; the ascent keeps its
+      -- trigger facing.
+      local exitFacing = self.profileId == FieldTransitionProfile.LADDER_DOWN and "north" or self.facing
+      return method(self.player, exitFacing)
     end
     assert(self.player and type(self.player.beginTransitionVerticalReturn) == "function", "ladder return required")
     return self.player:beginTransitionVerticalReturn(self.destinationAnchorY)
@@ -690,12 +707,14 @@ local function adjustHorizontalStairDestination(self, resolution)
   self.destinationWarpZ = resolution.destinationWarp.z
 end
 
--- Door arrivals stand on the floor immediately before the destination door;
--- the warp record itself is the door anchor used for destination choreography.
+-- Ladder arrivals are placed off the floor at the destination anchor and
+-- always face north until their step-off: retail PlaceBelowFloor and
+-- PlaceAboveFloor replace the location direction with DIR_NORTH.
 local function adjustVerticalDestination(self, resolution)
   self.destinationAnchorY = resolution.worldY
   local offset = self.profileId == FieldTransitionProfile.LADDER and -2 or 2
   resolution.worldY = resolution.worldY + offset
+  self.destinationFacing = "north"
 end
 
 -- The destination map profile selection asks about. A dynamic anchor's 0x100
@@ -906,11 +925,13 @@ local function advanceSourceChoreo(self)
         if propFinished and self.fadeAlpha == 1 then
           resumeOwnedPlayerAnimation(self)
           stopProfileSound(self)
+          notifyProfileMotionComplete(self, "exit")
           self.sourceChoreo = "done"
         end
         return
       end
       if not self.escalator or self.escalator:isFinished() ~= false then
+        notifyProfileMotionComplete(self, "exit")
         self.sourceChoreo = "done"
       end
     end
@@ -997,6 +1018,7 @@ local function advanceDestinationChoreo(self)
         end
         resumeOwnedPlayerAnimation(self)
       end
+      notifyProfileMotionComplete(self, "enter")
       if self.profileId == FieldTransitionProfile.LADDER or self.profileId == FieldTransitionProfile.LADDER_DOWN then
         local direction = self.profileId == FieldTransitionProfile.LADDER and "north" or "south"
         assert(self.player and type(self.player.beginTransitionStep) == "function", "ladder destination step required")
@@ -1321,6 +1343,9 @@ function FieldTransition:_abort(err)
   if self.disposePrepared and (self.resolution or self.prepared) then
     self.disposePrepared(self.resolution, self.prepared)
   end
+  if self.onAbort then
+    self.onAbort()
+  end
   local context
   if self.sourceMap and self.sourceWarp then
     context = {
@@ -1389,6 +1414,7 @@ local function advancePreviewArrival(self)
   end
   local advanced = advanceProfileMotion(self)
   if not self.player or self.player.motion ~= "transition" then
+    notifyProfileMotionComplete(self, "enter")
     assert(self.player and type(self.player.turn) == "function", "the preview arrival requires the player turn")
     self.player:turn("south")
     self.previewArrival = "done"
@@ -1601,6 +1627,19 @@ function FieldTransition:updateFixed(inputSnapshot)
     if self.selectPreview then
       local selected = self.selectPreview(self.sourceMap, self.resolution.destinationMap, self.profileId)
       if selected ~= nil then
+        -- The preview replaces the destination enter routine. A ladder-up
+        -- placement has no preview-owned vertical return, so collapse its
+        -- off-floor placement back onto the anchor before the reveal.
+        if
+          self.profileId == FieldTransitionProfile.LADDER
+          and self.player ~= nil
+          and self.destinationAnchorY ~= nil
+        then
+          self.player.worldY = self.destinationAnchorY
+          if self.player.previousWorldY ~= nil then
+            self.player.previousWorldY = self.destinationAnchorY
+          end
+        end
         beginPreview(self, selected)
         return false
       end
@@ -1682,6 +1721,9 @@ function FieldTransition:updateSourceFrame()
     local preview = assert(self.preview, "an active preview substate owns its controller")
     preview:updateSourceFrame()
     if preview:isComplete() and previewArrivalReady(self) then
+      if self.profileId ~= nil and self.previewArrival ~= "done" then
+        notifyProfileMotionComplete(self, "enter")
+      end
       if self.previewArrival ~= "done" then
         -- Non-profile-8 previews have no preview-owned arrival step, so the
         -- completion itself rejoins: the preview uniformly replaces the

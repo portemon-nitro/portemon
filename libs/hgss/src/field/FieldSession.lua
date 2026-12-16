@@ -2764,7 +2764,10 @@ function FieldSession:updateFixed(inputSnapshot)
       self.player:collapseRenderInterpolation()
     end
     self.currentMap:updateAnimated()
-    if playerAdvanced and self.playerVisual then
+    -- The ladder avatar keeps its climb loop running through the locked
+    -- transition even on ticks where the player reports no step completion.
+    local ladderActive = self.playerAvatar ~= nil and self.playerAvatar:visualState() == "ladder"
+    if (playerAdvanced or ladderActive) and self.playerVisual then
       self.playerVisual:updateFixed(locomotionAtTickStart)
     end
     self.camera:updateFixed(cameraTargetInto(self))
