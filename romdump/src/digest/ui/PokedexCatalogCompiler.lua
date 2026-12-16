@@ -574,12 +574,20 @@ local function sortKeys(sortTable, member)
   return sortTable[member]
 end
 
-local function ratingFor(required)
+local function ratingFor(mode)
+  local source = assert(PokedexSources.evaluation[mode], "pokedex evaluation names its source policy")
+  local bands = {}
+  for index, band in ipairs(source.bands) do
+    bands[index] = { max = band.max, messageId = band.messageId }
+  end
   return {
-    bands = { { max = required - 1, messageId = 0 } },
-    complete = { maleMessageId = 0, femaleMessageId = 0 },
-    incompleteMusicId = 0,
-    completeMusicId = 0,
+    bands = bands,
+    complete = {
+      maleMessageId = source.complete.maleMessageId,
+      femaleMessageId = source.complete.femaleMessageId,
+    },
+    incompleteMusicId = source.incompleteMusicId,
+    completeMusicId = source.completeMusicId,
   }
 end
 
@@ -649,10 +657,15 @@ local function _compile(romFs, versionId, monCatalog, sink)
     types[name] = readKeyList(baseArchive, 61 + index, "type list " .. name, monCatalog)
   end
 
-  local shapeLists = {}
-  for index, name in ipairs(PokedexSources.shapeOrder) do
-    shapeLists[name] = readKeyList(baseArchive, 78 + index, "shape list " .. name, monCatalog)
+  local function readShapeLists(archive, label)
+    local lists = {}
+    for index, name in ipairs(PokedexSources.shapeOrder) do
+      lists[name] = readKeyList(archive, 78 + index, "shape list " .. label .. " " .. name, monCatalog)
+    end
+    return lists
   end
+  local baseShapeLists = readShapeLists(baseArchive, "base")
+  local originShapeLists = readShapeLists(originArchive, "origin")
 
   local sliderBytes = readMember(sliderArchive, 0, "slider rows")
   if #sliderBytes ~= 153 * 4 then
@@ -675,20 +688,21 @@ local function _compile(romFs, versionId, monCatalog, sink)
   end
 
   local areas = { johto = {}, kanto = {}, unknown = {} }
+  local maskBits = PokedexSources.maskBits
+  local function hasMaskBit(mask, bit)
+    return math.floor(mask / bit) % 2 == 1
+  end
   for id = 1, 493 do
     local key = MonSources.speciesKeys[id]
     if key ~= nil and monCatalog.species[key] ~= nil then
       local mask = maskFor(id, maskBytes)
-      -- One bit per search scope in the source's criteria order:
-      -- bit0 unknown, bit1 Johto, bit2 Kanto. Bit3 is always set in the
-      -- shipped table and carries no scope meaning.
-      if math.floor(mask / 2) % 2 == 1 then
+      if hasMaskBit(mask, maskBits.johto) then
         areas.johto[#areas.johto + 1] = key
       end
-      if math.floor(mask / 4) % 2 == 1 then
+      if hasMaskBit(mask, maskBits.kanto) then
         areas.kanto[#areas.kanto + 1] = key
       end
-      if mask % 2 == 1 then
+      if hasMaskBit(mask, maskBits.unknown) then
         areas.unknown[#areas.unknown + 1] = key
       end
     end
@@ -720,30 +734,43 @@ local function _compile(romFs, versionId, monCatalog, sink)
   -- keep the zero placeholder and never invent a label. The bank-279
   -- range side of the native fallback is guarded by ROM conformance
   -- over the compiled catalog instead of a second message-archive read.
-  for id = 1, 70 do
-    local baseOffset = (id - 1) * 36 + 1
+  -- Geometry records are entry-indexed: record 0 is the source sentinel
+  -- and valid area id v reads record v.
+  for id = 1, 68 do
+    local baseOffset = id * 36 + 1
     local x = byteAt(outdoorGeometry, baseOffset)
     local y = byteAt(outdoorGeometry, baseOffset + 1)
+    local width = byteAt(outdoorGeometry, baseOffset + 2)
+    local height = byteAt(outdoorGeometry, baseOffset + 3)
+    local symbol = areaMapSymbols.outdoor[id]
+    if symbol == "MAP_ROUTE_2" or symbol == "MAP_ROUTE_2_EAST" then
+      x, y, width, height = 32, 4, 1, 3
+    elseif symbol == "MAP_ROUTE_10" then
+      width, height = 1, 2
+    elseif symbol == "MAP_ROUTE_16" or symbol == "MAP_ROUTE_16_EAST" then
+      x, y, width, height = 35, 8, 2, 1
+    end
     local markerMask = {}
     for index = 1, 32 do
       markerMask[index] = byteAt(outdoorGeometry, baseOffset + 3 + index)
     end
+    local rawX = byteAt(outdoorGeometry, baseOffset)
     areaGeometry[outdoorKey(id)] = {
       kind = "outdoor",
-      region = x < 22 and "johto" or "kanto",
+      region = rawX < 22 and "johto" or "kanto",
       mapKey = outdoorKey(id),
       name = resolveAreaName("outdoor", id, outdoorKey(id), areaMapSymbols, landmarkBanks),
       rect = {
         x = x,
         y = y,
-        width = byteAt(outdoorGeometry, baseOffset + 2),
-        height = byteAt(outdoorGeometry, baseOffset + 3),
+        width = width,
+        height = height,
       },
       markerMask = markerMask,
     }
   end
-  for id = 1, 26 do
-    local baseOffset = (id - 1) * 4 + 1
+  for id = 1, 25 do
+    local baseOffset = id * 4 + 1
     local x = byteAt(dungeonGeometry, baseOffset)
     local y = byteAt(dungeonGeometry, baseOffset + 1)
     local symbol = areaMapSymbols.dungeon[id]
@@ -956,6 +983,7 @@ local function _compile(romFs, versionId, monCatalog, sink)
   local measurementProfiles = {
     base = {
       measurements = baseMeasurements,
+      shapes = baseShapeLists,
       sorts = {
         heaviest = sortKeys(baseSorts, 14),
         lightest = sortKeys(baseSorts, 15),
@@ -965,6 +993,7 @@ local function _compile(romFs, versionId, monCatalog, sink)
     },
     giratina_origin = {
       measurements = originMeasurements,
+      shapes = originShapeLists,
       sorts = {
         heaviest = sortKeys(originSorts, 14),
         lightest = sortKeys(originSorts, 15),
@@ -974,12 +1003,37 @@ local function _compile(romFs, versionId, monCatalog, sink)
     },
   }
 
-  local areaOrder = {}
-  for id = 1, 26 do
-    areaOrder[#areaOrder + 1] = dungeonKey(id)
+  -- The area list sorts by the retail alphabetical map order, mixing
+  -- overworld and dungeon rows instead of grouping by namespace.
+  local keyBySymbol = {}
+  for id, symbol in pairs(areaMapSymbols.outdoor) do
+    keyBySymbol[symbol] = outdoorKey(id)
   end
-  for id = 1, 70 do
-    areaOrder[#areaOrder + 1] = outdoorKey(id)
+  for id, symbol in pairs(areaMapSymbols.dungeon) do
+    keyBySymbol[symbol] = dungeonKey(id)
+  end
+  local areaOrder = {}
+  local orderedKeys = {}
+  for _, symbol in ipairs(PokedexSources.areaAlphabeticalSymbols) do
+    local key = keyBySymbol[symbol]
+    if key == nil then
+      raise(
+        PokedexCatalogCompiler.ERROR.ILLEGAL_AREA,
+        "pokedex area order names no habitat geometry: " .. symbol,
+        { symbol = symbol }
+      )
+    end
+    ---@cast key string
+    if orderedKeys[key] then
+      raise(PokedexCatalogCompiler.ERROR.DUPLICATE_ORDER, "pokedex area order repeats " .. key, { key = key })
+    end
+    orderedKeys[key] = true
+    areaOrder[#areaOrder + 1] = key
+  end
+  for key in pairs(areaGeometry) do
+    if orderedKeys[key] ~= true then
+      raise(PokedexCatalogCompiler.ERROR.ILLEGAL_AREA, "pokedex area order leaves out " .. key, { key = key })
+    end
   end
 
   -- The generated criterion option order. Uses copies, not shared config mutation.
@@ -989,7 +1043,7 @@ local function _compile(romFs, versionId, monCatalog, sink)
   end
   typeOptionOrder[#typeOptionOrder + 1] = "unrestricted"
   local shapeOptionOrder = {}
-  for index, name in ipairs(PokedexSources.shapeOrder) do
+  for index, name in ipairs(PokedexSources.shapeOptionOrder) do
     shapeOptionOrder[index] = name
   end
   shapeOptionOrder[#shapeOptionOrder + 1] = "unrestricted"
@@ -1006,7 +1060,6 @@ local function _compile(romFs, versionId, monCatalog, sink)
     criteria = {
       letters = letters,
       types = types,
-      shapes = shapeLists,
       areas = areas,
       typeOptionOrder = typeOptionOrder,
       shapeOptionOrder = shapeOptionOrder,
@@ -1017,8 +1070,8 @@ local function _compile(romFs, versionId, monCatalog, sink)
     habitats = habitats,
     allAreaSets = allAreaSets,
     evaluation = {
-      johto = ratingFor(#completionSets.johto),
-      national = ratingFor(#completionSets.national),
+      johto = ratingFor("johto"),
+      national = ratingFor("national"),
     },
     pictures = { backYOffset = backYOffset },
     textBindings = PokedexSources.textBindings(versionId),

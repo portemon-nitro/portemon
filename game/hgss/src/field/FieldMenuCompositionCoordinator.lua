@@ -402,7 +402,6 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
   local runtime = self.runtime
   local world = runtime.scripts.worldState
   local flags = FieldScriptSymbols.flagsByName
-  local dex = assert(runtime.dexKnowledge, "the start menu requires the composed dex knowledge")
 
   -- The safari context fact: the native mask applies only while the
   -- live visit owner and the safari system flag agree, exactly the
@@ -421,7 +420,7 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
 
   -- Source policy: returns all present actions (regardless of implementation)
   local sourceEntries = StartMenuPolicy.actions({
-    hasPokedex = dex:hasPokedex() == true,
+    hasPokedex = world:isFlagSet(flags.FLAG_GOT_POKEDEX) == true,
     hasStarter = world:isFlagSet(flags.FLAG_GOT_STARTER),
     bagUnlocked = world:isFlagSet(flags.FLAG_GOT_BAG),
     hasPokegear = world:isFlagSet(flags.FLAG_GOT_POKEGEAR),

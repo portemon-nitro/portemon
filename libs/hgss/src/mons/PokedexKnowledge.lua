@@ -254,11 +254,21 @@ local function resolveVariantId(policy, form, gender)
     return nil
   end
   local variants = policy.variants --[[@as table[] ]]
+  local formMatch, formMatches = nil, 0
   for _, variant in ipairs(variants) do
     local entry = variant --[[@as table<string, unknown>]]
-    if entry.form == form and (entry.gender == nil or entry.gender == gender) then
-      return entry.id --[[@as integer]]
+    if entry.form == form then
+      if entry.gender == nil or entry.gender == gender then
+        return entry.id --[[@as integer]]
+      end
+      formMatch = entry.id --[[@as integer]]
+      formMatches = formMatches + 1
     end
+  end
+  -- Form-only families such as Pichu resolve any nonzero form without a
+  -- gender gate, matching Pokedex_TryAppendSeenForm.
+  if formMatches == 1 then
+    return formMatch
   end
   return nil
 end
@@ -653,6 +663,16 @@ function PokedexKnowledge:isNationalDexComplete()
 end
 
 ---@param key string
+---@return string display gender used when no observation recorded a gender
+function PokedexKnowledge:fallbackGender(key)
+  checkKey(self._allowed, key)
+  if genderRatioOf(self._monCatalog, key) == 255 then
+    return "genderless"
+  end
+  return "male"
+end
+
+---@param key string
 ---@return string[] detached ordered genders, empty when provenance is unknown
 function PokedexKnowledge:observedGenders(key)
   checkKey(self._allowed, key)
@@ -866,6 +886,7 @@ function PokedexKnowledge:prepareChanges(changes)
   end
   local function applyObservation(kind, descriptor)
     local speciesKey = descriptor.species --[[@as string]]
+    local wasSeen = scratchSeen[speciesKey] == true
     markSeen(speciesKey)
     if kind == "caught" then
       markCaught(speciesKey)
@@ -896,7 +917,7 @@ function PokedexKnowledge:prepareChanges(changes)
         end
       end
     end
-    if policy.rememberFirstPersonality == true and row.firstPersonality == nil then
+    if policy.rememberFirstPersonality == true and wasSeen ~= true and row.firstPersonality == nil then
       row.firstPersonality = descriptor.personality
       changed = true
     end

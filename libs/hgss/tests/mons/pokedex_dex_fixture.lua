@@ -306,8 +306,17 @@ local function measurementProfile(keys, heights, weights)
     end)
     return ordered
   end
+  local shapes = {}
+  for _, shape in ipairs(PokedexSources.shapeOrder) do
+    local members = {}
+    for _, key in ipairs(keys) do
+      members[#members + 1] = key
+    end
+    shapes[shape] = members
+  end
   return {
     measurements = measurements,
+    shapes = shapes,
     sorts = {
       heaviest = sortedBy(weights, true),
       lightest = sortedBy(weights, false),
@@ -394,7 +403,6 @@ function PokedexDexFixture.buildPokedexCatalog()
     criteria = {
       letters = letters,
       types = { normal = national },
-      shapes = { quadruped = national },
       areas = { johto = national, kanto = {}, unknown = {} },
     },
     sliderSteps = sliderSteps,

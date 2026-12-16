@@ -30,8 +30,8 @@ local REGISTRATION_TOUCH_NATIVE = { id = "registrationTouch", width = NATIVE_WID
 -- Source list geometry on the controls pane: five 40px columns from x27
 -- and three 40px rows from y4, transcribed from the native list hitboxes.
 local NATIVE_LIST = { x = 27, y = 4, step = 40, columns = 5, rows = 3 }
-local NATIVE_LIST_X1 = 227
-local NATIVE_LIST_Y1 = 124
+local NATIVE_LIST_X1 = 226
+local NATIVE_LIST_Y1 = 123
 
 -- Native page arrows beside the list. The vertical scrollbar band
 -- between the two arrows pages nothing and keeps its own gesture.
@@ -151,8 +151,8 @@ local NATIVE_AREA_CIRCLES = {
 
 -- Native area region tabs: the two source bands over the map header.
 local NATIVE_AREA_REGIONS = {
-  { box = { top = 6, bottom = 24, left = 70, right = 128 }, value = "johto" },
-  { box = { top = 6, bottom = 24, left = 190, right = 246 }, value = "kanto" },
+  { box = { top = 6, bottom = 25, left = 70, right = 129 }, value = "johto" },
+  { box = { top = 6, bottom = 25, left = 190, right = 247 }, value = "kanto" },
 }
 
 -- Native area/form list scroll bands: the two rows above and the two
@@ -174,18 +174,19 @@ local NATIVE_FORMS_ROWS = {
   { box = { top = 5, bottom = 20, left = 231, right = 252 }, delta = -1 },
   { box = { top = 107, bottom = 122, left = 231, right = 252 }, delta = 1 },
 }
+local NATIVE_FORMS_COMPARE = { box = { top = 134, bottom = 154, left = 134, right = 255 } }
 
 -- Native comparison targets: four cycle labels, the right-side flip and
 -- close buttons, and the two picture zones that select their side.
 local NATIVE_COMPARE = {
-  { box = { top = 56, bottom = 71, left = 48, right = 63 }, action = "compare-cycle", side = 0, delta = -1 },
-  { box = { top = 56, bottom = 71, left = 120, right = 136 }, action = "compare-cycle", side = 0, delta = 1 },
-  { box = { top = 184, bottom = 199, left = 48, right = 63 }, action = "compare-cycle", side = 1, delta = -1 },
-  { box = { top = 184, bottom = 199, left = 120, right = 136 }, action = "compare-cycle", side = 1, delta = 1 },
-  { box = { top = 8, bottom = 118, left = 160, right = 183 }, action = "compare-flip" },
-  { box = { top = 128, bottom = 254, left = 160, right = 183 }, action = "compare-back" },
-  { box = { top = 2, bottom = 114, left = 67, right = 116 }, action = "compare-side", value = 0 },
-  { box = { top = 130, bottom = 253, left = 67, right = 116 }, action = "compare-side", value = 1 },
+  { box = { top = 48, bottom = 63, left = 56, right = 71 }, action = "compare-cycle", side = 0, delta = -1 },
+  { box = { top = 120, bottom = 136, left = 56, right = 71 }, action = "compare-cycle", side = 0, delta = 1 },
+  { box = { top = 48, bottom = 63, left = 184, right = 199 }, action = "compare-cycle", side = 1, delta = -1 },
+  { box = { top = 120, bottom = 136, left = 184, right = 199 }, action = "compare-cycle", side = 1, delta = 1 },
+  { box = { top = 160, bottom = 183, left = 8, right = 119 }, action = "compare-flip" },
+  { box = { top = 160, bottom = 183, left = 128, right = 255 }, action = "compare-back" },
+  { box = { top = 67, bottom = 116, left = 2, right = 114 }, action = "compare-side", value = 0 },
+  { box = { top = 67, bottom = 116, left = 130, right = 253 }, action = "compare-side", value = 1 },
 }
 
 -- Native height/weight slider geometry on the controls pane: the upper
@@ -427,26 +428,33 @@ local function scrollDrag(event, view, page)
     return nil
   end
   local x, y = event.x, event.y
-  if x < 231 or x > 252 then
+  if x < 231 or x >= 252 then
     return nil
   end
   local scrollbar = nil
   local family = nil
+  local yTop, yBottom = nil, nil
   if page == "grid" or page == "results" then
     if type(view) == "table" and type(view.grid) == "table" then
       scrollbar = view.grid.scrollbar
     end
     family = "grid-scroll"
+    yTop, yBottom = 21, 130
   elseif page == "area" then
     if type(view) == "table" and type(view.area) == "table" then
       scrollbar = view.area.scrollbar
     end
     family = "area-scroll"
+    yTop, yBottom = 53, 138
   elseif page == "forms" then
     if type(view) == "table" and type(view.forms) == "table" then
       scrollbar = view.forms.scrollbar
     end
     family = "forms-scroll"
+    yTop, yBottom = 21, 106
+  end
+  if yTop == nil or y < yTop or y >= yBottom then
+    return nil
   end
   if type(scrollbar) ~= "table" or type(scrollbar.top) ~= "number" or type(scrollbar.bottom) ~= "number" then
     return nil
@@ -679,7 +687,7 @@ end
 local function nativeTypeIndex(x, y)
   local column = nil
   for position, range in ipairs(NATIVE_TYPE_COLUMNS) do
-    if x >= range[1] and x <= range[2] then
+    if x >= range[1] and x < range[2] then
       column = position - 1
     end
   end
@@ -687,11 +695,11 @@ local function nativeTypeIndex(x, y)
     return nil
   end
   for position, range in ipairs(NATIVE_TYPE_ROWS) do
-    if y >= range[1] and y <= range[2] then
+    if y >= range[1] and y < range[2] then
       return (position - 1) * 4 + column
     end
   end
-  if y >= NATIVE_TYPE_LAST_ROW.top and y <= NATIVE_TYPE_LAST_ROW.bottom and column <= 1 then
+  if y >= NATIVE_TYPE_LAST_ROW.top and y < NATIVE_TYPE_LAST_ROW.bottom and column <= 1 then
     return 16 + column
   end
   return nil
@@ -705,7 +713,7 @@ end
 local function nativeShapeIndex(x, y)
   local column = nil
   for position, range in ipairs(NATIVE_SHAPE_COLUMNS) do
-    if x >= range[1] and x <= range[2] then
+    if x >= range[1] and x < range[2] then
       column = position - 1
     end
   end
@@ -713,7 +721,7 @@ local function nativeShapeIndex(x, y)
     return nil
   end
   for position, range in ipairs(NATIVE_SHAPE_ROWS) do
-    if y >= range[1] and y <= range[2] then
+    if y >= range[1] and y < range[2] then
       return (position - 1) * 5 + column
     end
   end
@@ -731,7 +739,7 @@ end
 local function nativeLetterValue(x, y)
   local column = nil
   for position, range in ipairs(NATIVE_LETTER_COLUMNS) do
-    if x >= range[1] and x <= range[2] then
+    if x >= range[1] and x < range[2] then
       column = position - 1
     end
   end
@@ -740,12 +748,12 @@ local function nativeLetterValue(x, y)
   end
   local index = nil
   for position, range in ipairs(NATIVE_LETTER_ROWS) do
-    if y >= range[1] and y <= range[2] then
+    if y >= range[1] and y < range[2] then
       index = (position - 1) * 7 + column
     end
   end
   if index == nil then
-    if y < NATIVE_LETTER_LAST_ROW.top or y > NATIVE_LETTER_LAST_ROW.bottom then
+    if y < NATIVE_LETTER_LAST_ROW.top or y >= NATIVE_LETTER_LAST_ROW.bottom then
       return nil
     end
     if column == 5 then
@@ -907,6 +915,30 @@ local function entryInput(event, view, page)
     return nil
   end
   local x, y = event.x, event.y
+  if page == "forms" then
+    local forms = nil
+    if type(view) == "table" then
+      forms = view.forms
+    end
+    if type(forms) == "table" and forms.comparison ~= nil then
+      for _, target in ipairs(NATIVE_COMPARE) do
+        if insideSourceRect(x, y, target.box) then
+          local command = { type = "activate", action = target.action }
+          if target.side ~= nil then
+            command.side = target.side
+          end
+          if target.delta ~= nil then
+            command.delta = target.delta
+          end
+          if target.value ~= nil then
+            command.value = target.value
+          end
+          return command
+        end
+      end
+      return nil
+    end
+  end
   local tabbed = nativeTabCommand(x, y)
   if tabbed ~= nil then
     return tabbed
@@ -935,32 +967,13 @@ local function entryInput(event, view, page)
     return { type = "activate", action = "size-restart" }
   end
   if page == "forms" then
-    local forms = nil
-    if type(view) == "table" then
-      forms = view.forms
-    end
-    if type(forms) == "table" and forms.comparison ~= nil then
-      for _, target in ipairs(NATIVE_COMPARE) do
-        if insideSourceRect(x, y, target.box) then
-          local command = { type = "activate", action = target.action }
-          if target.side ~= nil then
-            command.side = target.side
-          end
-          if target.delta ~= nil then
-            command.delta = target.delta
-          end
-          if target.value ~= nil then
-            command.value = target.value
-          end
-          return command
-        end
-      end
-      return nil
-    end
     for _, band in ipairs(NATIVE_FORMS_ROWS) do
       if insideSourceRect(x, y, band.box) then
         return { type = "activate", action = "forms-scroll", value = band.delta }
       end
+    end
+    if insideSourceRect(x, y, NATIVE_FORMS_COMPARE.box) then
+      return { type = "activate", action = "compare" }
     end
     return nil
   end

@@ -213,10 +213,11 @@ local function runReceiptJourney(versionId)
       versionId .. " executes the dex grant"
     )
     Assert.isTrue(owner:hasPokedex(), versionId .. " enables the dex through the grant")
-    Assert.isTrue(
+    Assert.isFalse(
       first.eventState:isFlagSet(107),
-      versionId .. " writes the story compatibility flag through the grant"
+      versionId .. " leaves the separate story flag to its script SetFlag"
     )
+    first.eventState:setFlag(107)
     Assert.equal(
       Runtime.executeNode({ op = "national_pokedex", action = "enable", result = var("VAR_RESULT") }, run),
       Runtime.OUTCOME_CONTINUE,

@@ -197,7 +197,14 @@ function T.tests.full_party_refuses_without_dex_rng_or_party_side_effects()
     local repeated = mons:partyMon(5)
     Assert.equal(repeated.species, "PICHU", "the repeat gift publishes the event species")
     Assert.isTrue(dex:isCaught("PICHU"), "the repeat gift keeps the catch")
-    Assert.equal(dex:revision(), knownRevision, "a repeat gift over known knowledge advances no dex revision")
+    Assert.equal(
+      dex:revision(),
+      knownRevision + 1,
+      "the repeat gift records the received specimen's missing dex history once"
+    )
+    Assert.deepEqual(dex:observedVariants("PICHU"), { 2 }, "the repeat gift records its spiky-eared variant")
+    Assert.deepEqual(dex:observedGenders("PICHU"), { "female" }, "the repeat gift records its caught gender")
+    Assert.deepEqual(dex:caughtLanguages("PICHU"), { "english" }, "the repeat gift records its caught language")
   end)
 end
 

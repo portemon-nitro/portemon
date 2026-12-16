@@ -128,6 +128,25 @@ local SHAPE_KEYS = {
   "multiple bodies",
 }
 
+-- Search-screen body-shape grid order (the filter value and body-icon
+-- animation index): the option order is distinct from the file order.
+local SHAPE_OPTION_KEYS = {
+  "head only",
+  "head/arms",
+  "head/legs",
+  "tentacles",
+  "multiple wings",
+  "serpentine",
+  "head/torso",
+  "quadruped",
+  "multiple bodies",
+  "insectoid",
+  "fins",
+  "bipedal with tail",
+  "two wings",
+  "bipedal without tail",
+}
+
 local FORM_POLICY_KINDS = { ordinary = true, ordered = true, automatic = true }
 
 local ASSET_PREFIX = "assets/generated/pokedex/"
@@ -651,8 +670,29 @@ local function checkProfiles(catalog)
     if type(profile.sorts) ~= "table" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "profile carries no sorts", { profile = name })
     end
+    if type(profile.shapes) ~= "table" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "profile carries no shape lists", { profile = name })
+    end
     local function resolve(key)
-      return profile.measurements[key] ~= nil
+      return measured[key] == true
+    end
+    local profileShapeSet = {}
+    for _, shape in ipairs(SHAPE_KEYS) do
+      profileShapeSet[shape] = true
+      local shapeErr =
+        checkKeyList(profile.shapes[shape], "measurementProfiles." .. name .. ".shapes." .. shape, resolve)
+      if shapeErr then
+        return shapeErr
+      end
+    end
+    for field in pairs(profile.shapes) do
+      if not profileShapeSet[field] then
+        return fail(
+          PokedexAssetSchema.ERROR.SHAPE_INVALID,
+          "profile shape lists carry an unknown shape",
+          { profile = name, field = field }
+        )
+      end
     end
     for _, sort in ipairs({ "heaviest", "lightest", "tallest", "shortest" }) do
       local list = profile.sorts[sort]
@@ -687,7 +727,7 @@ local function checkProfiles(catalog)
       end
     end
     for field in pairs(profile) do
-      if field ~= "measurements" and field ~= "sorts" then
+      if field ~= "measurements" and field ~= "sorts" and field ~= "shapes" then
         return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "profile carries an unexpected field", { field = field })
       end
     end
@@ -744,7 +784,7 @@ local function checkCriteria(catalog)
   end
   expectedTypes[#expectedTypes + 1] = "unrestricted"
   local expectedShapes = {}
-  for index, name in ipairs(SHAPE_KEYS) do
+  for index, name in ipairs(SHAPE_OPTION_KEYS) do
     expectedShapes[index] = name
   end
   expectedShapes[#expectedShapes + 1] = "unrestricted"
@@ -764,14 +804,28 @@ local function checkCriteria(catalog)
   if type(criteria.letters) ~= "table" then
     return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "criteria carry no letter lists", {})
   end
+  local letterCount = 0
   for letter, list in pairs(criteria.letters) do
     if type(letter) ~= "string" or #letter ~= 1 or letter < "a" or letter > "z" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "letter lists carry an invalid letter", { letter = letter })
     end
+    letterCount = letterCount + 1
     local err = checkKeyList(list, "criteria.letters." .. letter, resolve)
     if err then
       return err
     end
+  end
+  for code = string.byte("a"), string.byte("z") do
+    if criteria.letters[string.char(code)] == nil then
+      return fail(
+        PokedexAssetSchema.ERROR.SHAPE_INVALID,
+        "criteria letter lists miss " .. string.char(code),
+        { letter = string.char(code) }
+      )
+    end
+  end
+  if letterCount ~= 26 then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "criteria letter lists carry unexpected entries", {})
   end
   local typeSet = {}
   for _, name in ipairs(TYPE_KEYS) do
@@ -785,22 +839,6 @@ local function checkCriteria(catalog)
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "type lists carry an unknown type", { type = name })
     end
     local err = checkKeyList(list, "criteria.types." .. name, resolve)
-    if err then
-      return err
-    end
-  end
-  local shapeSet = {}
-  for _, name in ipairs(SHAPE_KEYS) do
-    shapeSet[name] = true
-  end
-  if type(criteria.shapes) ~= "table" then
-    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "criteria carry no shape lists", {})
-  end
-  for name, list in pairs(criteria.shapes) do
-    if not shapeSet[name] then
-      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "shape lists carry an unknown shape", { shape = name })
-    end
-    local err = checkKeyList(list, "criteria.shapes." .. name, resolve)
     if err then
       return err
     end
@@ -823,7 +861,6 @@ local function checkCriteria(catalog)
     if
       field ~= "letters"
       and field ~= "types"
-      and field ~= "shapes"
       and field ~= "areas"
       and field ~= "typeOptionOrder"
       and field ~= "shapeOptionOrder"
@@ -1102,35 +1139,69 @@ local function checkSearchText(search)
   if type(search) ~= "table" then
     return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "catalog carries no search text", {})
   end
+  local letterKeys = {}
+  for code = string.byte("A"), string.byte("Z") do
+    letterKeys[#letterKeys + 1] = string.char(code)
+  end
+  letterKeys[#letterKeys + 1] = "unrestricted"
+  local typeKeys = {}
+  for _, name in ipairs(TYPE_KEYS) do
+    typeKeys[#typeKeys + 1] = name
+  end
+  typeKeys[#typeKeys + 1] = "unrestricted"
   local groups = {
-    { name = "criteria", expected = 7 },
-    { name = "orders", expected = 6 },
-    { name = "letters", expected = 27 },
-    { name = "types", expected = 18 },
-    { name = "areas", expected = 4 },
-    { name = "buttons", expected = 3 },
-    { name = "editorButtons", expected = 2 },
-    { name = "list", expected = 5 },
-    { name = "help", expected = 14 },
+    { name = "criteria", keys = { "order", "letter", "type", "height", "weight", "area", "shape" } },
+    { name = "orders", keys = { "numerical", "alphabetical", "heaviest", "lightest", "tallest", "shortest" } },
+    { name = "letters", keys = letterKeys },
+    { name = "types", keys = typeKeys },
+    { name = "areas", keys = { "johto", "kanto", "unknown", "unrestricted" } },
+    { name = "buttons", keys = { "run", "reset", "back" } },
+    { name = "editorButtons", keys = { "ok", "cancel" } },
+    { name = "list", keys = { "seen", "caught", "info", "heightMark", "weightMark" } },
+    {
+      name = "help",
+      keys = {
+        "title",
+        "criteria",
+        "resultsTitle",
+        "resultsCount",
+        "order",
+        "name",
+        "type",
+        "height",
+        "weight",
+        "area",
+        "shape",
+        "searching",
+        "noResultsTitle",
+        "noResultsDetail",
+      },
+    },
   }
   for _, group in ipairs(groups) do
     local records = search[group.name]
     if type(records) ~= "table" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "search text misses its " .. group.name, {})
     end
-    local count = 0
-    for key, id in pairs(records) do
-      if type(key) ~= "string" or key == "" or not isNonNegativeInteger(id) then
+    local expected = {}
+    for _, key in ipairs(group.keys) do
+      expected[key] = true
+      if not isNonNegativeInteger(records[key]) then
         return fail(
           PokedexAssetSchema.ERROR.SHAPE_INVALID,
-          "search text carries a malformed " .. group.name .. " entry",
-          {}
+          "search text misses its " .. group.name .. " entry " .. key,
+          { group = group.name, key = key }
         )
       end
-      count = count + 1
     end
-    if count ~= group.expected then
-      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "search text carries an incomplete " .. group.name, {})
+    for key, id in pairs(records) do
+      if type(key) ~= "string" or key == "" or not expected[key] or not isNonNegativeInteger(id) then
+        return fail(
+          PokedexAssetSchema.ERROR.SHAPE_INVALID,
+          "search text carries an unexpected " .. group.name .. " entry",
+          { group = group.name, key = tostring(key) }
+        )
+      end
     end
   end
   for _, field in ipairs({ "timeBase", "returnCancel", "returnAction" }) do
@@ -2343,8 +2414,8 @@ local function checkSpinda(manifest)
       return err
     end
   end
-  if genders == 0 then
-    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "spinda eligibility covers no gender", {})
+  if genders ~= 2 or spinda.eligibility.male == nil or spinda.eligibility.female == nil then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "spinda eligibility must cover both genders", {})
   end
   for _, field in ipairs({ "normal", "shiny" }) do
     local colors = spinda.replacementColors and spinda.replacementColors[field]

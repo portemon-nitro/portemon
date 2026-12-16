@@ -410,7 +410,7 @@ local function statsStub(calls, counted)
   }
 end
 
-function T.pichu_gift_publishes_dex_and_first_receipt_stats()
+function T.pichu_gift_delegates_to_the_mon_service()
   local calls = {}
   local monsCalls = 0
   local gift = drivePichuGift(dexCaptureStub(calls, false), statsStub(calls, false), {
@@ -421,27 +421,11 @@ function T.pichu_gift_publishes_dex_and_first_receipt_stats()
   })
   Assert.isTrue(gift:giveSpikyEarPichu(), "a roomy-party gift succeeds")
   Assert.equal(monsCalls, 1, "the gift inserts through the mon service")
-  Assert.equal(calls.species, "PICHU", "the gift records the event species")
-  Assert.isTrue(calls.dexPublished, "success publishes the staged catch")
-  Assert.equal(calls.queriedDex, "PICHU", "the gift checks the dex flag before staging")
-  Assert.deepEqual(calls.staged.observations, statsStub({}, false).expected, "first receipt stages the score only")
-  Assert.isTrue(calls.statsPublished, "success publishes the staged score")
+  Assert.isNil(calls.dexPublished, "the composition stages no separate dex write")
+  Assert.isNil(calls.staged, "the composition stages no separate stats write")
 end
 
-function T.pichu_gift_duplicate_stages_no_counts()
-  local calls = {}
-  local gift = drivePichuGift(dexCaptureStub(calls, true), statsStub(calls, true), {
-    giveSpikyEarPichu = function()
-      return true
-    end,
-  })
-  Assert.isTrue(gift:giveSpikyEarPichu(), "a duplicate-species gift still succeeds")
-  Assert.isTrue(calls.dexPublished, "the duplicate gift still publishes the staged catch")
-  Assert.isNil(calls.staged, "an already-caught species stages no stats candidate")
-  Assert.isNil(calls.statsPublished, "an already-caught species publishes no score")
-end
-
-function T.pichu_gift_full_party_publishes_neither_owner()
+function T.pichu_gift_propagates_the_full_party_refusal()
   local calls = {}
   local gift = drivePichuGift(dexCaptureStub(calls, false), statsStub(calls, false), {
     giveSpikyEarPichu = function()
@@ -451,17 +435,6 @@ function T.pichu_gift_full_party_publishes_neither_owner()
   Assert.isFalse(gift:giveSpikyEarPichu(), "a full party reports the refusal")
   Assert.isNil(calls.dexPublished, "the refused gift publishes no catch")
   Assert.isNil(calls.statsPublished, "the refused gift publishes no counts")
-end
-
-function T.pichu_gift_without_stats_owner_publishes_dex_only()
-  local calls = {}
-  local gift = drivePichuGift(dexCaptureStub(calls, false), nil, {
-    giveSpikyEarPichu = function()
-      return true
-    end,
-  })
-  Assert.isTrue(gift:giveSpikyEarPichu(), "a gift without a stats owner still succeeds")
-  Assert.isTrue(calls.dexPublished, "the gift still publishes the staged catch")
 end
 
 return { tests = T }

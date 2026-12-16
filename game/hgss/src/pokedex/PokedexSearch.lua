@@ -750,7 +750,9 @@ function PokedexSearch:choose(choice)
     if choice == "unrestricted" then
       self._criteria.shape = nil
     else
-      local shapes = checkTable(self._catalog.criteria.shapes, "shape lists")
+      local profiles = checkTable(self._catalog.measurementProfiles, "measurement profiles")
+      local profile = checkTable(profiles[self._profileName], "the frozen profile")
+      local shapes = checkTable(profile.shapes, "shape lists")
       if shapes[choice] == nil then
         fail("search shapes name a declared class", { shape = choice })
       end
@@ -880,6 +882,7 @@ end
 ---@param criterion string "height" or "weight"
 ---@param endpoint string "min" or "max"
 ---@param direction integer -1 or 1
+---@return boolean accepted whether the press started an arrow step
 function PokedexSearch:stepSlider(criterion, endpoint, direction)
   if self._editor == nil or (self._editor.kind ~= "height" and self._editor.kind ~= "weight") then
     fail("search steps inside an open slider editor", {})
@@ -894,17 +897,37 @@ function PokedexSearch:stepSlider(criterion, endpoint, direction)
   if direction ~= 1 and direction ~= -1 then
     fail("search slider steps move by signed direction", { direction = direction })
   end
-  self._editor.endpoint = endpoint
-  if self._sliderOpCount < PokedexSearch.SLIDER_OP_CAP then
-    self._sliderOpCount = self._sliderOpCount + 1
+  if self._sliderAnim > 0 then
+    return false
   end
-  local step = arrowStep(self._sliderOpCount)
   local bounds = self._criteria[criterion]
   assert(type(bounds) == "table", "search reads its slider bounds")
   local other = bounds[endpoint == "min" and "max" or "min"]
   assert(type(other) == "number", "search reads the opposing endpoint")
   local value = bounds[endpoint]
   assert(type(value) == "number", "search reads the active endpoint")
+  if endpoint == "max" then
+    if direction == 1 then
+      if value == PokedexSearch.SLIDER_MAX then
+        return false
+      end
+    elseif value <= other then
+      return false
+    end
+  else
+    if direction == 1 then
+      if value >= other then
+        return false
+      end
+    elseif value == PokedexSearch.SLIDER_MIN then
+      return false
+    end
+  end
+  self._editor.endpoint = endpoint
+  if self._sliderOpCount < PokedexSearch.SLIDER_OP_CAP then
+    self._sliderOpCount = self._sliderOpCount + 1
+  end
+  local step = arrowStep(self._sliderOpCount)
   value = value + step * direction
   if value < PokedexSearch.SLIDER_MIN then
     value = PokedexSearch.SLIDER_MIN
@@ -920,6 +943,7 @@ function PokedexSearch:stepSlider(criterion, endpoint, direction)
   end
   bounds[endpoint] = value
   self._sliderAnim = PokedexSearch.SLIDER_ANIM_TICKS
+  return true
 end
 
 function PokedexSearch:resetOpCount()
@@ -1146,8 +1170,7 @@ function PokedexSearch:run()
         end
       end
       if eligible == true and self._criteria.shape ~= nil then
-        local shapes = criteriaLists.shapes
-        assert(type(shapes) == "table", "search reads shape memberships")
+        local shapes = checkTable(profile.shapes, "the frozen profile shape lists")
         if not listHas(shapes[self._criteria.shape], key) then
           eligible = false
         end
@@ -1165,7 +1188,14 @@ function PokedexSearch:run()
             eligible = false
           end
         elseif scope == "unknown" then
-          if not listHas(areas.unknown, key) then
+          if self._nationalUnlocked == true then
+            if not listHas(areas.unknown, key) then
+              eligible = false
+            end
+          elseif not ((listHas(areas.kanto, key) or listHas(areas.unknown, key)) and not listHas(areas.johto, key)) then
+            -- Before the national unlock the source widens the Unknown
+            -- choice to Kanto-or-Unknown species that are not Johto
+            -- members.
             eligible = false
           end
         else

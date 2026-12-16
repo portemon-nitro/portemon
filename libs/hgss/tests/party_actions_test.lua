@@ -10,6 +10,8 @@ local MonCatalog = require("libs.mons.src.MonCatalog")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
+local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
+local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
 
 -- Source item identities used below (include/constants/items.h): the flame
 -- plate is 298, the plate run ends at the iron plate 313, and the griseous
@@ -134,12 +136,12 @@ local function monRoot()
   return root
 end
 
-local function openServices()
+local function openServices(extra)
   local items = itemRoot()
   local ItemCatalog = require("libs.items.src.ItemCatalog")
   local itemCatalog = ItemCatalog.new(items)
   local catalog = MonCatalog.new(monRoot(), itemCatalog)
-  local mons = require("libs.hgss.src.mons.HgssMonService").new({
+  local opts = {
     catalog = catalog,
     bucket = MonsSave.capture(Party.new():capture(), Lcrng.new(0x11111111):capture()),
     profile = CatalogFixture.profile(),
@@ -152,7 +154,11 @@ local function openServices()
     balls = CatalogFixture.BALLS,
     mapSection = 7,
     date = CatalogFixture.metDate(),
-  })
+  }
+  for key, value in pairs(extra or {}) do
+    opts[key] = value
+  end
+  local mons = require("libs.hgss.src.mons.HgssMonService").new(opts)
   local bag = require("libs.hgss.src.items.HgssBagService").new({ catalog = itemCatalog })
   local factory = CatalogFixture.makeFactory(0x22222222, catalog)
   return mons, bag, factory, catalog
@@ -310,6 +316,26 @@ function T.held_item_changes_update_form_and_preserve_fields()
   Assert.equal(takeOutcome.kind, "changed")
   Assert.equal(mons:partyMon(1).form, 0, "removing the orb restores the altered form")
   Assert.equal(mons:partyMon(1).heldItem, "NONE")
+end
+
+function T.griseous_orb_changes_register_the_giratina_variant_variants_history()
+  local dexMonCatalog = PokedexDexFixture.makeCatalog()
+  local dex = PokedexKnowledge.new(PokedexDexFixture.refs(dexMonCatalog, PokedexDexFixture.buildPokedexCatalog()))
+  dex:prepareChanges({ flags = { dexEnabled = true } }):publish()
+  local mons, bag, factory = openServices({ dex = dex })
+  addGifted(mons, factory, "GIRATINA", 0, "NONE")
+  Assert.isTrue(bag:add(GRISEOUS_ORB, 1))
+  local actions = PartyActions.new({ mons = mons, bag = bag })
+  Assert.equal(
+    actions:commit(giveRequest(mons, bag, 0, GRISEOUS_ORB, true)).kind,
+    "changed",
+    "giving the orb changes form"
+  )
+  Assert.equal(mons:partyMon(0).form, 1, "the orb puts Giratina in its origin form")
+  Assert.deepEqual(dex:observedVariants("GIRATINA"), { 1 }, "giving the orb registers the origin variant")
+  Assert.equal(actions:commit(takeRequest(mons, bag, 0)).kind, "changed", "taking the orb changes form back")
+  Assert.equal(mons:partyMon(0).form, 0, "taking the orb restores the altered form")
+  Assert.deepEqual(dex:observedVariants("GIRATINA"), { 1, 0 }, "taking the orb registers the altered variant")
 end
 
 local function firstMedicineKeyExcept(bag, excluded)

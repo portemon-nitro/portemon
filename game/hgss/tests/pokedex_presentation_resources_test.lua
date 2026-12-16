@@ -208,10 +208,44 @@ end
 function T.registration_demand_prepares_before_any_battle_state_exists()
   local Owner = requirePresent("detached registration preparation")
   local pool = SharedImagePoolFake.new()
-  local owner = Owner.new(ownerArgs(pool))
   local monCatalog, catalog = Fixture.catalogs()
   local dexOwner = Fixture.ownerWithHistory(monCatalog, catalog)
   local snapshot = Fixture.registrationSnapshot(dexOwner, monCatalog, "TOTODILE", 0)
+  local nativeId = assert(monCatalog:species("TOTODILE")).nativeId
+  local provider = {
+    acquires = {},
+    releases = {},
+    banks = {
+      [197] = { [871] = "{STRVAR_1 1, 0, 0}'s data was added." },
+      [802] = { [144] = "Pokedex registration completed." },
+      [237] = { [nativeId] = "Totodile" },
+      [816] = { [nativeId] = "Big Jaw" },
+      [803] = { [nativeId] = "It bites." },
+      [815] = { [nativeId] = "0.6m" },
+      [813] = { [nativeId] = "9.5kg" },
+    },
+  }
+  function provider:acquireBank(bankId)
+    self.acquires[bankId] = (self.acquires[bankId] or 0) + 1
+    if self.banks[bankId] == nil then
+      return nil, "message bank " .. tostring(bankId) .. " is unavailable"
+    end
+    return { bankId = bankId }
+  end
+  function provider:get(bankId, messageId)
+    local bank = self.banks[bankId]
+    local text = bank and bank[messageId]
+    if text == nil then
+      return nil, "message " .. tostring(messageId) .. " not in bank " .. tostring(bankId)
+    end
+    return { text = text }
+  end
+  function provider:releaseBank(bankId)
+    self.releases[bankId] = (self.releases[bankId] or 0) + 1
+  end
+  local args = ownerArgs(pool)
+  args.messages = provider
+  local owner = Owner.new(args)
   local lease = owner:acquire({ purpose = "registration" })
   local ready = nil
   for _ = 1, 64 do
@@ -802,7 +836,7 @@ function T.unknown_text_bank_fails_without_silent_fallback()
   local lease = owner:acquire({ purpose = "browser" })
   local demand = pageDemand("grid", "pokedex-foreign")
   demand.text = {
-    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "english" },
+    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "french" },
   }
   local failed = nil
   for _ = 1, 64 do
@@ -815,7 +849,7 @@ function T.unknown_text_bank_fails_without_silent_fallback()
   end
   Assert.notNil(failed, "an unbound language bank cannot publish")
   Assert.isTrue(
-    type(failed.error) == "string" and failed.error:find("english", 1, true) ~= nil,
+    type(failed.error) == "string" and failed.error:find("french", 1, true) ~= nil,
     "the failure names its unknown language"
   )
   local acquired = 0
@@ -1730,7 +1764,7 @@ local function withPublishedOptionOrder(catalog)
   typeOrder[#typeOrder + 1] = "unrestricted"
   criteria.typeOptionOrder = typeOrder
   local shapeOrder = {}
-  for _, name in ipairs(PokedexSources.shapeOrder) do
+  for _, name in ipairs(PokedexSources.shapeOptionOrder) do
     shapeOrder[#shapeOrder + 1] = name
   end
   shapeOrder[#shapeOrder + 1] = "unrestricted"
@@ -1755,10 +1789,10 @@ function T.shape_pages_prepare_while_invalid_subjects_still_fail()
   settle(controller, 6)
   drive(controller, { { type = "activate", action = "editor-choice", value = "quadruped" } })
   drive(controller, { { type = "activate", action = "editor-ok" } })
-  -- The editor-ok flash owns its 4-tick interval and keeps the editor
+  -- The editor-ok flash owns its 6-tick interval and keeps the editor
   -- alive: observe the real flash interval, then wait for the public
   -- criteria-root state before capturing intents.
-  settle(controller, 6)
+  settle(controller, 10)
   for _ = 1, 8 do
     if controller:view().search.editor == nil then
       break
@@ -1992,6 +2026,18 @@ end
 ---@param pool table shared image pool double under test
 ---@param graphics table fake graphics namespace recording canvas construction
 ---@return table owner construction arguments over the common-role closure
+local function permissiveMessageProvider()
+  return {
+    acquireBank = function(_, bankId)
+      return { bankId = bankId }
+    end,
+    get = function()
+      return { text = "message" }
+    end,
+    releaseBank = function() end,
+  }
+end
+
 local function idleOwnerArgs(pool, graphics)
   local args = ownerArgs(pool)
   local manifest = idleClosureManifest()
@@ -2001,6 +2047,7 @@ local function idleOwnerArgs(pool, graphics)
     end,
   }
   args.graphics = graphics
+  args.messages = args.messages or permissiveMessageProvider()
   return args
 end
 
@@ -2718,6 +2765,7 @@ local function portraitOwnerArgs(pool, entries, pageControl, manifest)
     end,
   }
   pageControl.calls = pageControl.calls or {}
+  args.messages = args.messages or permissiveMessageProvider()
   args.derivedAssets = {
     requestPokedex = function(_)
       return true
@@ -2796,12 +2844,14 @@ function T.dynamic_portrait_demand_gates_replaces_and_retires_through_the_whole_
     [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
     [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
   }
-  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageA, pageB, pageC =
+    MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
   local iconPath = "pokedex/icons/CHIKORITA/f0"
   local pageControl = { pages = { [21] = { state = "pending" } } }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local lease = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("dyn-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("dyn-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   for _ = 1, 2 do
     Assert.equal(lease:prepare(demandA).kind, "pending", "a compiling portrait page stays pending")
   end
@@ -2832,7 +2882,11 @@ function T.dynamic_portrait_demand_gates_replaces_and_retires_through_the_whole_
   Assert.isTrue(readyA.assets.pictures.main.handle == handleA, "the displayed bundle keeps its portrait handle")
   -- Superseding B with disjoint C returns B-only borrows at once; the
   -- committed A borrow stays pinned until C whole bundle publishes.
-  local demandC = pictureDemand("dyn-c", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  local demandC = pictureDemand(
+    "dyn-c",
+    { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } },
+    { "CHIKORITA/f0" }
+  )
   Assert.equal(lease:prepare(demandC).kind, "pending", "the superseding generation stays pending")
   Assert.equal(tallyOf(state, "releases", pageB), 1, "supersession returns the candidate-only portrait borrow at once")
   Assert.equal(tallyOf(state, "releases", pageA), 0, "supersession never retires the committed portrait")
@@ -2854,10 +2908,13 @@ function T.dynamic_portrait_demand_gates_replaces_and_retires_through_the_whole_
   Assert.isNil(readyEmpty.assets.pictures.main, "the empty demand publishes no portrait slot")
   -- Distinct slots resolving to one path share one scoped borrow.
   local pageABefore = tallyOf(state, "requests", pageA)
-  local readyShared = pumpReady(lease, pictureDemand("dyn-shared", {
-    { slot = "one", specimen = chikorita, facing = "front", mode = "portrait" },
-    { slot = "two", specimen = chikorita, facing = "front", mode = "portrait" },
-  }))
+  local readyShared = pumpReady(
+    lease,
+    pictureDemand("dyn-shared", {
+      { slot = "one", specimen = chikorita, facing = "front", mode = "portrait" },
+      { slot = "two", specimen = chikorita, facing = "front", mode = "portrait" },
+    })
+  )
   Assert.equal(tallyOf(state, "requests", pageA) - pageABefore, 1, "slots sharing a path enroll one borrow")
   Assert.isTrue(
     readyShared.assets.pictures.one.handle == readyShared.assets.pictures.two.handle,
@@ -2914,7 +2971,8 @@ function T.spinda_personalization_waits_for_its_ready_portrait_base()
   args.graphics = graphics
   local owner = Owner.new(args)
   local lease = owner:acquire({ purpose = "browser" })
-  local demand = pictureDemand("spinda-base", { { slot = "main", specimen = spinda, facing = "front", mode = "portrait" } })
+  local demand =
+    pictureDemand("spinda-base", { { slot = "main", specimen = spinda, facing = "front", mode = "portrait" } })
   for _ = 1, 3 do
     local outcome = lease:prepare(demand)
     Assert.equal(outcome.kind, "pending", "a compiling Spinda page stays pending: " .. tostring(outcome.error))
@@ -2972,7 +3030,11 @@ function T.portrait_requests_and_acquisitions_share_the_round_allowance()
     "acquisitions spend the same allowance as requests"
   )
   local ready = pumpReady(lease, demand)
-  Assert.equal(tallyOf(state, "acquires", pageA) + tallyOf(state, "acquires", pageB), 2, "later rounds acquire the remainder")
+  Assert.equal(
+    tallyOf(state, "acquires", pageA) + tallyOf(state, "acquires", pageB),
+    2,
+    "later rounds acquire the remainder"
+  )
   Assert.notNil(ready.assets.pictures.one.handle, "the converged bundle carries the first portrait")
   Assert.notNil(ready.assets.pictures.two.handle, "the converged bundle carries the second portrait")
   lease:release()
@@ -2996,14 +3058,17 @@ function T.portrait_gate_and_acquire_failures_preserve_the_committed_set()
     [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
     [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
   }
-  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageA, pageB, pageC =
+    MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
   local pageControl = { pages = {} }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local lease = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("fail-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("fail-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   local readyA = pumpReady(lease, demandA)
   pageControl.pages[22] = { state = "failed", cause = "injected portrait page failure" }
-  local demandB = pictureDemand("fail-b", { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } })
+  local demandB =
+    pictureDemand("fail-b", { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } })
   local gateFailure = pumpFailed(lease, demandB)
   Assert.isTrue(
     type(gateFailure.error) == "string" and gateFailure.error:find("injected portrait page failure", 1, true) ~= nil,
@@ -3055,24 +3120,26 @@ function T.nonportrait_failure_after_portraits_ready_discards_the_candidate()
     [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
     [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
   }
-  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageA, pageB, pageC =
+    MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
   local pageControl = { pages = {} }
   local args = portraitOwnerArgs(pool, entries, pageControl)
   args.messages = stubMessageProvider({})
   local owner = Owner.new(args)
   local lease = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("late-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("late-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   local readyA = pumpReady(lease, demandA)
   local demandB = pictureDemand("late-b", {
     { slot = "one", specimen = totodile, facing = "front", mode = "portrait" },
     { slot = "two", specimen = eevee, facing = "front", mode = "portrait" },
   })
   demandB.text = {
-    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "english" },
+    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "french" },
   }
   local failed = pumpFailed(lease, demandB)
   Assert.isTrue(
-    type(failed.error) == "string" and failed.error:find("english", 1, true) ~= nil,
+    type(failed.error) == "string" and failed.error:find("french", 1, true) ~= nil,
     "the failure names its nonportrait cause"
   )
   Assert.equal(tallyOf(state, "acquires", pageB), 1, "the candidate portrait acquired before the failure")
@@ -3104,7 +3171,8 @@ function T.overlapping_leases_keep_independent_portrait_interests()
   local pageControl = { pages = {} }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local browser = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("overlap-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("overlap-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   local readyA = pumpReady(browser, demandA)
   local monCatalog2, catalog2 = Fixture.catalogs()
   local dexOwner = Fixture.ownerWithHistory(monCatalog2, catalog2)
@@ -3145,19 +3213,29 @@ function T.supersession_cleanup_failure_stops_preparation_without_new_enrollment
     [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
     [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
   }
-  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageA, pageB, pageC =
+    MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
   local iconPath = "pokedex/icons/CHIKORITA/f0"
   local pageControl = { pages = {} }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local lease = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("clean-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("clean-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   pumpReady(lease, demandA)
   state.pending[iconPath] = true
-  local demandB = pictureDemand("clean-b", { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  local demandB = pictureDemand(
+    "clean-b",
+    { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } },
+    { "CHIKORITA/f0" }
+  )
   Assert.equal(lease:prepare(demandB).kind, "pending", "the candidate generation stays pending behind icons")
   Assert.equal(tallyOf(state, "acquires", pageB), 1, "the candidate portrait acquired before supersession")
   state.failRelease[pageB] = true
-  local demandC = pictureDemand("clean-c", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  local demandC = pictureDemand(
+    "clean-c",
+    { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } },
+    { "CHIKORITA/f0" }
+  )
   local failed = lease:prepare(demandC)
   Assert.equal(failed.kind, "failed", "a cleanup failure stops the superseding preparation")
   Assert.isTrue(
@@ -3190,7 +3268,8 @@ function T.lease_close_surfaces_portrait_cleanup_failure_after_draining_the_rest
   local pageControl = { pages = {} }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local lease = owner:acquire({ purpose = "browser" })
-  local demandA = pictureDemand("close-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local demandA =
+    pictureDemand("close-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
   pumpReady(lease, demandA)
   state.failRelease[pageA] = true
   local ok, failure = pcall(function()
@@ -3203,8 +3282,16 @@ function T.lease_close_surfaces_portrait_cleanup_failure_after_draining_the_rest
   )
   Assert.equal(state.inner:stats().outstandingLeases, 1, "only the failed portrait borrow remains outstanding")
   Assert.equal(tallyOf(state, "releases", "pokedex/chrome/numbers"), 1, "the number chrome drained despite the failure")
-  Assert.equal(tallyOf(state, "releases", "pokedex/chrome/count-label"), 1, "the label chrome drained despite the failure")
-  Assert.equal(tallyOf(state, "releases", "pokedex/chrome/count-number"), 1, "the count chrome drained despite the failure")
+  Assert.equal(
+    tallyOf(state, "releases", "pokedex/chrome/count-label"),
+    1,
+    "the label chrome drained despite the failure"
+  )
+  Assert.equal(
+    tallyOf(state, "releases", "pokedex/chrome/count-number"),
+    1,
+    "the count chrome drained despite the failure"
+  )
   Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "the failed borrow was attempted once")
   state.failRelease[pageA] = false
   local repeatedOk = pcall(function()
@@ -3234,7 +3321,8 @@ function T.post_adoption_retirement_failure_reports_the_committed_bundle()
     [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
     [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
   }
-  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageA, pageB, pageC =
+    MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
   local pageControl = { pages = {} }
   local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
   local lease = owner:acquire({ purpose = "browser" })
@@ -3245,7 +3333,8 @@ function T.post_adoption_retirement_failure_reports_the_committed_bundle()
   local readyA = pumpReady(lease, demandA)
   local handleA = assert(readyA.assets.pictures.main.handle, "the first bundle carries its portrait")
   state.failRelease[pageA] = true
-  local demandB = pictureDemand("retire-b", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } })
+  local demandB =
+    pictureDemand("retire-b", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } })
   local readyB = pumpReady(lease, demandB)
   Assert.isTrue(
     type(readyB.retirementError) == "string" and readyB.retirementError:find("injected release failure", 1, true) ~= nil,
@@ -3265,6 +3354,90 @@ function T.post_adoption_retirement_failure_reports_the_committed_bundle()
   lease:release()
   Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "close never retries the settled retirement borrow")
   Assert.equal(tallyOf(state, "releases", pageC), 1, "close returns the committed replacement borrow")
+  owner:release()
+end
+
+-- Native browser text resolves the native entry banks even when the
+-- slot names the catalog's own language key (production uses "english").
+function T.native_language_selection_reads_the_native_entry_banks()
+  local Owner = requirePresent("native language bank resolution")
+  local pool = SharedImagePoolFake.new()
+  local monCatalog = Fixture.catalogs()
+  local nativeId = assert(monCatalog:species("CHIKORITA")).nativeId
+  local provider = stubMessageProvider({
+    [237] = { [nativeId] = "NATIVE NAME" },
+    [816] = { [nativeId] = "NATIVE CATEGORY" },
+    [817] = { [nativeId] = "FOREIGN NAME" },
+    [823] = { [nativeId] = "FOREIGN CATEGORY" },
+  })
+  local args = closureOwnerArgs(pool)
+  args.messages = provider
+  local manifest = args.cacheFs.loadLua()
+  manifest.text.entryByLanguage.english = {
+    nameBankId = 817,
+    categoryBankId = 823,
+    flavorBankId = 805,
+  }
+  local owner = Owner.new(args)
+  local lease = owner:acquire({ purpose = "browser" })
+  local demand = pageDemand("grid", "pokedex-native-english")
+  demand.text = {
+    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "english" },
+    { role = "entry.category", kind = "category", species = "CHIKORITA", language = "english" },
+  }
+  local ready = pumpReady(lease, demand)
+  Assert.equal(ready.assets.messages["grid.selected-name"], "NATIVE NAME", "native names read bank 237")
+  Assert.equal(ready.assets.messages["entry.category"], "NATIVE CATEGORY", "native categories read bank 816")
+  Assert.equal(provider.acquires[237], 1, "the native name bank is acquired")
+  Assert.isNil(provider.acquires[817], "the foreign English bank is not read for a native selection")
+  lease:release()
+  owner:release()
+end
+
+-- Back-height correction comes from the authored manifest table, never
+-- from portrait atlas cell coordinates.
+function T.back_picture_uses_the_authored_back_height_correction()
+  local Owner = requirePresent("back height correction")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local frontSelector = browserSelectorFor(monCatalog, chikorita, "front")
+  local backSelector = browserSelectorFor(monCatalog, chikorita, "back")
+  local front = portraitEntry(41)
+  local back = portraitEntry(41)
+  front.y = 0
+  back.y = 80
+  local entries = { [frontSelector] = front, [backSelector] = back }
+  local pageControl = { pages = { [41] = { state = "ready" } } }
+  local manifest = ownerArgs(pool).cacheFs.loadLua()
+  manifest.pictures = { backYOffset = { [backSelector] = 4 } }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl, manifest))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demand = pictureDemand("back-correction", {
+    { slot = "front", specimen = chikorita, facing = "front", mode = "portrait" },
+    { slot = "back", specimen = chikorita, facing = "back", mode = "portrait" },
+  })
+  local ready = pumpReady(lease, demand)
+  Assert.equal(ready.assets.pictures.back.backYOffset, 4, "back slots carry the authored correction")
+  Assert.equal(ready.assets.pictures.front.backYOffset, 0, "front slots carry no correction")
+  lease:release()
+  owner:release()
+  local _ = state
+end
+
+function T.registration_missing_message_provider_fails_with_attribution()
+  local Owner = requirePresent("registration provider requirement")
+  local pool = SharedImagePoolFake.new()
+  local owner = Owner.new(ownerArgs(pool))
+  local monCatalog, catalog = Fixture.catalogs()
+  local dexOwner = Fixture.ownerWithHistory(monCatalog, catalog)
+  local snapshot = Fixture.registrationSnapshot(dexOwner, monCatalog, "TOTODILE", 0)
+  local lease = owner:acquire({ purpose = "registration" })
+  local failed = pumpFailed(lease, Fixture.registrationDemand(snapshot, "card-no-provider"))
+  Assert.isTrue(
+    type(failed.error) == "string" and failed.error:find("message provider", 1, true) ~= nil,
+    "missing provider fails with attribution instead of fabricating text"
+  )
+  lease:release()
   owner:release()
 end
 

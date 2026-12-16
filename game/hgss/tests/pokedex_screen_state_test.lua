@@ -226,14 +226,17 @@ end
 ---@param screen table<string, unknown> live presented screen under test
 local function openAndCancelEntry(screen)
   screen:updateFixed({ { type = "confirm" } })
-  for _ = 1, 20 do
+  for _ = 1, 40 do
     screen:updateFixed({})
   end
   screen:updateFixed({ { type = "confirm" } })
-  for _ = 1, 12 do
+  for _ = 1, 24 do
     screen:updateFixed({})
   end
   screen:updateFixed({ { type = "cancel" } })
+  for _ = 1, 24 do
+    screen:updateFixed({})
+  end
 end
 
 function T.first_demand_needs_no_prepared_animation_metadata()
@@ -293,7 +296,7 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   -- displayed grid triplet together.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
-  -- The Y flash defers the criteria open to its 4-tick edge: pump the
+  -- The Y flash defers the criteria open to its 6-tick edge: pump the
   -- live browser until its generation advances instead of assuming the
   -- press lands immediately.
   local candidateKey = live:view().key
@@ -305,7 +308,7 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
     candidateKey = live:view().key
   end
   Assert.isTrue(candidateKey ~= gridKey, "the search request advances the live browser generation")
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     screen:updateFixed({})
     local pending = screen:status()
     Assert.equal(pending.view.page, "grid", "a pending search keeps displaying the committed grid")
@@ -551,6 +554,7 @@ function T.search_editors_and_comparison_resolve_their_own_page_roles()
       key = #views + 1,
       mode = "johto",
       page = page,
+      measureProfile = "base",
       selection = { language = "english" },
       pictures = {},
       text = {},
@@ -584,6 +588,10 @@ function T.search_editors_and_comparison_resolve_their_own_page_roles()
     },
   }, "entry.compare")
   scriptView("return", nil, "entry.return")
+  scriptView("search", {
+    measureProfile = "giratina_origin",
+    search = { criteria = {} },
+  }, "search.criteria")
   local controller = { index = 1, views = views }
   function controller:view()
     return self.views[self.index]
@@ -622,7 +630,7 @@ function T.search_editors_and_comparison_resolve_their_own_page_roles()
   for index, demand in ipairs(lease.prepared) do
     Assert.equal(demand.pageRole, expected[index], "projection " .. index .. " demands its own source page role")
     Assert.equal(demand.language, "english", "the demand carries the selected language")
-    Assert.equal(demand.profile, "base", "the demand carries its measurement profile")
+    Assert.equal(demand.profile, views[index].measureProfile or "base", "the demand carries its measurement profile")
   end
   screen:dispose()
 end
@@ -690,16 +698,15 @@ function T.captured_slider_release_outside_bands_settles_under_pending_assets()
   openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   screen:updateFixed({ { type = "y" } })
-  -- The Y edge owns a 4-tick flash before the deferred search page commits.
-  for _ = 1, 4 do
+  -- The Y edge owns a 6-tick flash before the deferred search page commits.
+  for _ = 1, 6 do
     screen:updateFixed({})
   end
   Assert.equal(live:view().page, "search", "grid Y reaches the search root")
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
-  screen:updateFixed({})
-  screen:updateFixed({})
-  screen:updateFixed({})
-  screen:updateFixed({})
+  for _ = 1, 6 do
+    screen:updateFixed({})
+  end
   Assert.notNil(live:view().search.editor, "the height editor opens")
   local origin = controlsOrigin(screen:status())
   -- The press captures the minimum endpoint; the following generation
@@ -777,14 +784,13 @@ function T.display_reflow_cancels_the_active_drag_exactly_once()
   })
   openAndCancelEntry(screen)
   screen:updateFixed({ { type = "y" } })
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     screen:updateFixed({})
   end
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
-  screen:updateFixed({})
-  screen:updateFixed({})
-  screen:updateFixed({})
-  screen:updateFixed({})
+  for _ = 1, 6 do
+    screen:updateFixed({})
+  end
   Assert.notNil(live:view().search.editor, "the height editor opens")
   local origin = controlsOrigin(screen:status())
   gate.open = false
@@ -974,7 +980,7 @@ function T.held_input_cancels_once_across_a_display_reflow()
   -- displayed grid before the display reflows underneath it.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     screen:updateFixed({})
   end
   Assert.equal(live:view().page, "search", "the search request advances the live browser")
@@ -1012,7 +1018,8 @@ function T.failed_candidate_plans_fail_without_committing_the_candidate()
   local PokedexInterface = require("game.hgss.src.pokedex.PokedexInterface")
   local defaults = PokedexInterface.browser()
   local gate = { open = true }
-  local lease = gateableLease(gate, { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} })
+  local lease =
+    gateableLease(gate, { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} })
   local args = screenArgs({
     lease = lease,
     measureDisplay = function()
@@ -1111,7 +1118,8 @@ function T.retirement_error_installs_the_new_bundle_before_failing()
   local failed = screen:status()
   Assert.equal(failed.phase, "failed", "the cleanup fault surfaces through the failure phase")
   Assert.isTrue(
-    type(failed.preparationError) == "string" and failed.preparationError:find("injected retirement failure", 1, true) ~= nil,
+    type(failed.preparationError) == "string"
+      and failed.preparationError:find("injected retirement failure", 1, true) ~= nil,
     "the failure keeps the retirement cause"
   )
   Assert.isTrue(
@@ -1163,7 +1171,7 @@ function T.missing_measurement_defers_adoption_and_retains_the_presented_generat
   measured = nil
   local preparedBefore = #lease.prepared
   screen:updateFixed({ { type = "y" } })
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     screen:updateFixed({})
   end
   local held = screen:status()

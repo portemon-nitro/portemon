@@ -184,7 +184,7 @@ function T.area_geometry_and_habitat_groups_conform(romFs, versionId)
   for _ in pairs(catalog.areaGeometry) do
     geometryCount = geometryCount + 1
   end
-  Assert.equal(geometryCount, 96, versionId .. " carries all dungeon and outdoor geometry records")
+  Assert.equal(geometryCount, 93, versionId .. " carries all dungeon and outdoor geometry records")
 
   local habitat = openArchive(romFs, HABITAT_PATH, versionId)
   Assert.equal(habitat:memberCount(), 3962, versionId .. " carries the full habitat closure")
@@ -193,6 +193,39 @@ function T.area_geometry_and_habitat_groups_conform(romFs, versionId)
     versionId .. " compiles habitat rows for resolved species"
   ).morning
   Assert.isTrue(#morning.outdoor + #morning.dungeon >= 0, versionId .. " morning encounters decode")
+  local areas = catalog.criteria.areas
+  local function contains(list, key)
+    for _, item in ipairs(list) do
+      if item == key then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isTrue(contains(areas.johto, "MAREEP"), versionId .. " Mareep carries the Johto mask bit")
+  Assert.isFalse(contains(areas.kanto, "MAREEP"), versionId .. " Mareep carries no Kanto mask bit")
+  Assert.isTrue(contains(areas.kanto, "PIKACHU"), versionId .. " Pikachu carries the Kanto mask bit")
+  Assert.isFalse(contains(areas.johto, "PIKACHU"), versionId .. " Pikachu carries no Johto mask bit")
+  Assert.isTrue(contains(areas.unknown, "BULBASAUR"), versionId .. " Bulbasaur carries the Unknown mask bit")
+  Assert.isFalse(contains(areas.kanto, "BULBASAUR"), versionId .. " Bulbasaur carries no Kanto mask bit")
+  Assert.isTrue(
+    contains(areas.johto, "PIDGEY") and contains(areas.kanto, "PIDGEY"),
+    versionId .. " Pidgey carries both regional bits"
+  )
+  local dungeon1 = assert(catalog.areaGeometry["dex-dungeon-1"], versionId .. " publishes the Sprout Tower geometry")
+  Assert.deepEqual(dungeon1.position, { x = 15, y = 7 }, versionId .. " dungeon id 1 reads record 1")
+  local route2 = assert(catalog.areaGeometry["dex-outdoor-44"], versionId .. " publishes Route 2 geometry")
+  Assert.deepEqual(
+    route2.rect,
+    { x = 32, y = 4, width = 1, height = 3 },
+    versionId .. " Route 2 uses its fixed marker rect"
+  )
+  local route16 = assert(catalog.areaGeometry["dex-outdoor-68"], versionId .. " publishes Route 16 geometry")
+  Assert.deepEqual(
+    route16.rect,
+    { x = 35, y = 8, width = 2, height = 1 },
+    versionId .. " Route 16 uses its fixed marker rect"
+  )
 end
 
 -- The 28 version-differing mask species need both dumps for the full
@@ -777,10 +810,7 @@ function T.presentation_pages_bind_distinct_source_families(romFs, versionId)
     Assert.isTrue(not hasCoverScroll, "results omits the cover scroll plane")
     Assert.isTrue(hasResultsCells, "results scrolls via its own cells")
   end
-  Assert.isTrue(
-    #resultsInfo == #coverInfo,
-    "results swaps the cover scroll for its own cells (same count)"
-  )
+  Assert.isTrue(#resultsInfo == #coverInfo, "results swaps the cover scroll for its own cells (same count)")
   Assert.deepEqual(
     chromeRoles("grid", "information"),
     chromeRoles("cover", "information"),
@@ -799,11 +829,7 @@ function T.presentation_pages_bind_distinct_source_families(romFs, versionId)
   -- their layer 2 cells instead; grid retains the cover MAIN0 scroll.
   -- The implementation correctly composes results without a MAIN0 plane.
   Assert.isNil(roleAt("results", "controls", 0), "results omits the MAIN0 scroll plane")
-  Assert.equal(
-    roleAt("grid", "controls", 0),
-    "bg-cover-controls-l0",
-    "grid retains the cover MAIN0 scroll plane"
-  )
+  Assert.equal(roleAt("grid", "controls", 0), "bg-cover-controls-l0", "grid retains the cover MAIN0 scroll plane")
   Assert.equal(
     roleAt("results", "controls", 3),
     roleAt("grid", "controls", 3),
@@ -1217,20 +1243,20 @@ local SOURCE_TYPE_OPTION_ORDER = {
   "unrestricted",
 }
 local SOURCE_SHAPE_OPTION_ORDER = {
-  "quadruped",
-  "bipedal without tail",
-  "bipedal with tail",
-  "serpentine",
-  "multiple wings",
-  "two wings",
-  "insectoid",
-  "head/torso",
+  "head only",
   "head/arms",
   "head/legs",
   "tentacles",
-  "fins",
-  "head only",
+  "multiple wings",
+  "serpentine",
+  "head/torso",
+  "quadruped",
   "multiple bodies",
+  "insectoid",
+  "fins",
+  "bipedal with tail",
+  "two wings",
+  "bipedal without tail",
   "unrestricted",
 }
 local NARROW_MARKER_MAPS = {
@@ -1272,13 +1298,13 @@ function T.compiled_catalog_carries_source_editor_orders_templates_and_dungeon_m
   local geometry = assert(habitat:readMember(0), versionId .. " exposes its dungeon geometry member")
   Assert.equal(#geometry, 26 * 4, versionId .. " carries all dungeon geometry records")
   local symbols = PokedexSources.areaMapSymbols().dungeon
-  for id = 1, 26 do
+  for id = 1, 25 do
     local key = "dex-dungeon-" .. id
     local record = assert(catalog.areaGeometry[key], versionId .. " publishes " .. key)
     Assert.deepEqual(
       record.position,
-      { x = string.byte(geometry, (id - 1) * 4 + 1), y = string.byte(geometry, (id - 1) * 4 + 2) },
-      versionId .. " " .. key .. " keeps its unshifted source position"
+      { x = string.byte(geometry, id * 4 + 1), y = string.byte(geometry, id * 4 + 2) },
+      versionId .. " " .. key .. " keeps its source position"
     )
     local nativeMapId = nil
     if symbols[id] ~= nil then

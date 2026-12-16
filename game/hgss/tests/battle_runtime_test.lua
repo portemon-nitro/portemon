@@ -1428,8 +1428,8 @@ function T.internal_opponent_answers_advance_the_session_stream()
   local foe = foeRecord("TOTODILE", 20, 0x5EED0001)
   local launch = { id = "launch-unified-stream", kind = "wild", payload = { species = "TOTODILE", level = 20 } }
   local scenario = ScenarioFactory.fromEncounter({ attemptId = "attempt-unified-stream", mon = foe }, { party = party })
--- Seed 15 fixes the shared-stream damage after native opening sorts,
--- request ordering, and remainder-mapped damage.
+  -- Seed 15 fixes the shared-stream damage after native opening sorts,
+  -- request ordering, and remainder-mapped damage.
   scenario.random.seed = 15
   local portRecord = { ready = true, enters = 0, frames = {}, leaves = 0, disposed = 0 }
   local battle = BattleRuntime.new({
@@ -1960,6 +1960,17 @@ function T.dex_arrival_side_policy_keeps_burmy_exception()
     1,
     "the staged copy carries the checkpoint form, not the base identity"
   )
+  projector._dexPartnerBattle = true
+  projector:_recordDexArrival({
+    combatantId = 5,
+    activation = 13,
+    form = 0,
+    side = 1,
+    mon = { species = "TOTODILE", form = 0 },
+  })
+  Assert.equal(#projector._dexObservations, 3, "a partner battle records its same-side ally sighting")
+  Assert.equal(projector._dexObservations[3].kind, "seen", "the ally sighting is a seen observation")
+  Assert.equal(projector._dexObservations[3].specimen.species, "TOTODILE", "the ally species is recorded")
 end
 
 -- A switch checkpoint without its activation errors loudly and never

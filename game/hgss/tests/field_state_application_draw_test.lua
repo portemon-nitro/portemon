@@ -1093,6 +1093,7 @@ function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
   }
   Assert.isFalse(FieldRuntime.closedHudMenuUnlocked(locked), "no progression fact keeps the MENU button hidden")
   for _, name in ipairs({
+    "FLAG_GOT_POKEDEX",
     "FLAG_GOT_BAG",
     "FLAG_GOT_TRAINER_CARD",
     "FLAG_GOT_SAVE_BUTTON",
@@ -1110,15 +1111,15 @@ function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
     }
     Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(self), name .. " unlocks the MENU button")
   end
-  local dexOnly = {
-    scripts = { worldState = worldWith({}) },
+  local dexFlag = {
+    scripts = { worldState = worldWith({ flags.FLAG_GOT_POKEDEX }) },
     dexKnowledge = {
       hasPokedex = function()
-        return true
+        return false
       end,
     },
   }
-  Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(dexOnly), "the Pokedex gate unlocks the MENU button")
+  Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(dexFlag), "the Pokedex story flag unlocks the MENU button")
 end
 
 return { tests = T }

@@ -9,6 +9,8 @@ local Lcrng = require("libs.mons.src.gen4.Lcrng")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
 local Personality = require("libs.mons.src.gen4.Personality")
+local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
+local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
 
 local T = {}
 
@@ -62,6 +64,26 @@ function T.full_party_reports_false_without_consuming_draws_or_changing_state()
     partyBefore[slot] = service:partyMon(slot)
   end
 
+  local dex = PokedexKnowledge.new(
+    PokedexDexFixture.refs(PokedexDexFixture.makeCatalog(), PokedexDexFixture.buildPokedexCatalog())
+  )
+  local serviceWithDex = openService(catalog, 0x77770000, { dex = dex })
+  for _ = 1, Party.MAX do
+    Assert.isTrue(
+      serviceWithDex:giveMon({
+        species = "CHIKORITA",
+        level = 5,
+        heldItem = "NONE",
+        form = 0,
+        location = 7,
+        date = CatalogFixture.metDate(),
+      }),
+      "setup fills"
+    )
+  end
+  Assert.isFalse(serviceWithDex:giveSpikyEarPichu(context()), "the full-party dex gift refuses")
+  Assert.isFalse(dex:isSeen("PICHU"), "the refused gift records no sighting")
+  Assert.isFalse(dex:isCaught("PICHU"), "the refused gift records no catch")
   Assert.isFalse(service:giveSpikyEarPichu(context()), "the seventh gift reports the source refusal")
   Assert.equal(service:partyCount(), 6, "a full party never overflows into storage")
   Assert.equal(service:partyRevision(), revisionBefore, "the refused gift bumps no revision")
@@ -73,7 +95,9 @@ end
 
 function T.roomy_party_receives_the_event_distribution()
   local catalog = CatalogFixture.makeCatalog()
-  local service = openService(catalog, 0x5151ED)
+  local dexMonCatalog = PokedexDexFixture.makeCatalog()
+  local dex = PokedexKnowledge.new(PokedexDexFixture.refs(dexMonCatalog, PokedexDexFixture.buildPokedexCatalog()))
+  local service = openService(catalog, 0x5151ED, { dex = dex })
   Assert.isTrue(service:giveSpikyEarPichu(context()), "the gift publishes into the roomy party")
   Assert.equal(service:partyCount(), 1, "exactly the gift is published")
   local mon = service:partyMon(0)
@@ -83,6 +107,9 @@ function T.roomy_party_receives_the_event_distribution()
   Assert.equal(mon.heldItem, "ZAP_PLATE")
   Assert.equal(Personality.nature(mon.personality), 4)
   Assert.equal(Personality.gender(127, mon.personality), "female")
+  Assert.deepEqual(dex:observedVariants("PICHU"), { 2 }, "the gift records the spiky-eared variant")
+  Assert.deepEqual(dex:observedGenders("PICHU"), { "female" }, "the gift records the caught gender")
+  Assert.deepEqual(dex:caughtLanguages("PICHU"), { "english" }, "the gift records the caught language")
 end
 
 function T.bare_call_uses_the_configured_meeting_point()

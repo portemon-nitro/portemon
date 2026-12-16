@@ -25,6 +25,7 @@ local Errors = require("libs.errors.src.Errors")
 ---@field _thrownIndex integer? which figure left the beam
 ---@field _restartTick integer progress through the restart rebuild
 ---@field _sound string? pending authored sound role
+---@field _bucketSound string? contact sound emitted on the first animation update
 local PokedexSize = {}
 PokedexSize.__index = PokedexSize
 
@@ -163,6 +164,7 @@ function PokedexSize.new(args)
     _thrownIndex = nil,
     _restartTick = 0,
     _sound = nil,
+    _bucketSound = nil,
   }, PokedexSize)
   return self
 end
@@ -222,7 +224,7 @@ end
 
 function PokedexSize:_finishDrop()
   local bucket = PokedexSize.CLASSES[self._class + 1]
-  self._sound = bucket.sound
+  self._bucketSound = bucket.sound
   if bucket.tilt == true then
     if bucket.speed == 0 then
       self._phase = "even"
@@ -282,15 +284,13 @@ function PokedexSize:_updateBeam()
     end
     local thrown = self:_highSide()
     self._thrownIndex = thrown
+    local figure = self._figures[thrown]
     if bucket.escape == true then
-      for _, figure in ipairs(self._figures) do
-        figure.y = figure.y + bucket.vy
-      end
+      figure.y = figure.y + bucket.vy
       self._throwVelocity = bucket.vy
       self._phase = "escape"
       return
     end
-    local figure = self._figures[thrown]
     figure.y = figure.y + bucket.vy
     self._throwVelocity = bucket.vy + bucket.ay
     self._phase = "thrown"
@@ -352,6 +352,10 @@ function PokedexSize:_updateMotion()
 end
 
 function PokedexSize:update()
+  if self._bucketSound ~= nil and (self._phase == "tilt" or self._phase == "beam" or self._phase == "even") then
+    self._sound = self._bucketSound
+    self._bucketSound = nil
+  end
   if self._phase == "restart" then
     self:_updateMotion()
     self._restartTick = self._restartTick + 1
@@ -363,6 +367,7 @@ function PokedexSize:update()
       self._speed = 0
       self._throwVelocity = nil
       self._thrownIndex = nil
+      self._bucketSound = nil
       self._restartTick = 0
       for _, figure in ipairs(self._figures) do
         figure.y = PokedexSize.DROP_START_Y

@@ -239,7 +239,10 @@ local function fixtureManifest(catalog)
       },
     },
     spinda = {
-      eligibility = { male = { frames = { spindaRows(), spindaRows() } } },
+      eligibility = {
+        male = { frames = { spindaRows(), spindaRows() } },
+        female = { frames = { spindaRows(), spindaRows() } },
+      },
       replacementColors = {
         normal = { rgba(255, 0, 0, 255), rgba(0, 255, 0, 255), rgba(0, 0, 255, 255) },
         shiny = { rgba(255, 255, 0, 255), rgba(0, 255, 255, 255), rgba(255, 0, 255, 255) },
@@ -597,6 +600,13 @@ function T.spinda_masks_accept_semantic_slots_and_reject_native_residue()
   badIndex.spinda.eligibility.male.frames[1][1] = string.rep("0", 79) .. "4"
   Assert.isNil(PokedexAssetSchema.validateManifest(badIndex, catalog), "native residue outside 0..3 must not validate")
 
+  local missingGender = fixtureManifest(catalog)
+  missingGender.spinda.eligibility.female = nil
+  Assert.isNil(
+    PokedexAssetSchema.validateManifest(missingGender, catalog),
+    "Spinda eligibility with one gender must not validate"
+  )
+
   local shortRow = fixtureManifest(catalog)
   shortRow.spinda.eligibility.male.frames[2][1] = string.rep("1", 79)
   Assert.isNil(PokedexAssetSchema.validateManifest(shortRow, catalog), "a short eligibility row must not validate")
@@ -720,12 +730,14 @@ function T.producer_results_keep_search_summary_without_cover_planes()
   local criteria = assert(layer("results", "information", 2), "results retain the search criteria layer")
   Assert.equal(criteria.char, 58, "the criteria layer uses the search character data")
   Assert.equal(criteria.screen, 60, "the criteria layer keeps the search summary tilemap")
-  local bottomCriteria = assert(
-    layer("search.criteria", "controls", 2),
-    "the criteria page binds its lower-screen background"
-  )
+  local bottomCriteria =
+    assert(layer("search.criteria", "controls", 2), "the criteria page binds its lower-screen background")
   local resultDetails = assert(layer("results", "information", 3), "results retain their entry details plane")
-  Assert.equal(resultDetails.screenSummary, bottomCriteria.screen, "the return tile copies the lower-screen criteria map")
+  Assert.equal(
+    resultDetails.screenSummary,
+    bottomCriteria.screen,
+    "the return tile copies the lower-screen criteria map"
+  )
   Assert.equal(resultDetails.charSummary, bottomCriteria.char, "the return tile uses the lower-screen character data")
   Assert.equal(resultDetails.paletteSummary, bottomCriteria.palette, "the return tile uses the lower-screen palette")
   local footer = assert(layer("results", "controls", 2), "results retain their button footer")

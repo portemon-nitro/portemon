@@ -59,8 +59,13 @@ local function measurementProfile(heightDm, weightHg)
   for _, key in ipairs(SPECIES_KEYS) do
     measurements[key] = measurementEntry(heightDm, weightHg)
   end
+  local shapes = {}
+  for _, shape in ipairs(PokedexSources.shapeOrder) do
+    shapes[shape] = { "custom.alpha", "custom.beta" }
+  end
   return {
     measurements = measurements,
+    shapes = shapes,
     sorts = {
       heaviest = { "custom.alpha", "custom.beta" },
       lightest = { "custom.beta", "custom.alpha" },
@@ -116,7 +121,7 @@ local function fixtureCatalog()
   end
   typeOptionOrder[#typeOptionOrder + 1] = "unrestricted"
   local shapeOptionOrder = {}
-  for index, name in ipairs(PokedexSources.shapeOrder) do
+  for index, name in ipairs(PokedexSources.shapeOptionOrder) do
     shapeOptionOrder[index] = name
   end
   shapeOptionOrder[#shapeOptionOrder + 1] = "unrestricted"
@@ -130,9 +135,14 @@ local function fixtureCatalog()
     sortOrders = { alphabetical = ordered },
     measurementProfiles = { base = measurementProfile(45, 7500), giratina_origin = measurementProfile(69, 6500) },
     criteria = {
-      letters = { a = ordered },
+      letters = (function()
+        local letters = {}
+        for code = string.byte("a"), string.byte("z") do
+          letters[string.char(code)] = ordered
+        end
+        return letters
+      end)(),
       types = { normal = ordered },
-      shapes = { quadruped = ordered },
       areas = { johto = ordered, kanto = {}, unknown = {} },
       typeOptionOrder = typeOptionOrder,
       shapeOptionOrder = shapeOptionOrder,
@@ -319,7 +329,10 @@ local function fixtureManifest(catalog)
       },
     },
     spinda = {
-      eligibility = { male = { frames = { spindaRows, spindaRows } } },
+      eligibility = {
+        male = { frames = { spindaRows, spindaRows } },
+        female = { frames = { spindaRows, spindaRows } },
+      },
       replacementColors = {
         normal = { rgba(255, 0, 0, 255), rgba(0, 255, 0, 255), rgba(0, 0, 255, 255) },
         shiny = { rgba(255, 255, 0, 255), rgba(0, 255, 255, 255), rgba(255, 0, 255, 255) },
@@ -591,20 +604,20 @@ local SOURCE_TYPE_OPTION_ORDER = {
   "unrestricted",
 }
 local SOURCE_SHAPE_OPTION_ORDER = {
-  "quadruped",
-  "bipedal without tail",
-  "bipedal with tail",
-  "serpentine",
-  "multiple wings",
-  "two wings",
-  "insectoid",
-  "head/torso",
+  "head only",
   "head/arms",
   "head/legs",
   "tentacles",
-  "fins",
-  "head only",
+  "multiple wings",
+  "serpentine",
+  "head/torso",
+  "quadruped",
   "multiple bodies",
+  "insectoid",
+  "fins",
+  "bipedal with tail",
+  "two wings",
+  "bipedal without tail",
   "unrestricted",
 }
 

@@ -491,7 +491,7 @@ function PokedexSave.migrate(bucket, refs)
   end
   assert(type(bucket) == "table", "migration reads the bucket record")
   if bucket.schema == PokedexSave.SCHEMA and bucket.stateVersion == PokedexSave.STATE_VERSION then
-    return canonicalize(bucket, refs)
+    return PokedexSave.validate(bucket, refs)
   end
   if bucket.schema ~= LEGACY_SCHEMA or bucket.stateVersion ~= LEGACY_STATE_VERSION then
     fail("dex bucket carries an unsupported schema", { schema = bucket.schema })

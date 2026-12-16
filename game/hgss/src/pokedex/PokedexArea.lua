@@ -35,10 +35,11 @@ PokedexArea.REFRESH_TOP = 16
 PokedexArea.REGION_TRAVEL_TICKS = 22
 PokedexArea.PULSE_PERIOD = 30
 PokedexArea.PULSE_TOP = 15
--- Only these authored pairs coalesce; no other neighboring areas merge.
+-- Only the authored Kanto route-pair variants coalesce into their base
+-- route rows; no other neighboring areas merge.
 PokedexArea.COALESCED_PAIRS = {
-  ["custom.route-2-east"] = "custom.route-2",
-  ["custom.route-16-east"] = "custom.route-16",
+  ["dex-outdoor-64"] = "dex-outdoor-44",
+  ["dex-outdoor-57"] = "dex-outdoor-68",
 }
 
 -- Extra fixed markers behind dungeons drawn without their own rectangle
@@ -161,8 +162,7 @@ function PokedexArea:_rebuild()
     ---@param kind string
     ---@param timedMember boolean
     ---@param otherMember boolean
-    ---@param filterRegion boolean
-    local function append(keys, kind, timedMember, otherMember, filterRegion)
+    local function append(keys, kind, timedMember, otherMember)
       local seen = {}
       local merged = {}
       for _, key in ipairs(keys) do
@@ -171,7 +171,7 @@ function PokedexArea:_rebuild()
           local geo = geometry[representative] or geometry[key]
           if type(geo) == "table" then
             local geoRecord = geo
-            if filterRegion == false or geoRecord.region == self._region then
+            if geoRecord.region == self._region then
               seen[representative] = { mapKey = representative, timed = false, other = false }
               merged[#merged + 1] = seen[representative]
             end
@@ -198,12 +198,11 @@ function PokedexArea:_rebuild()
     local timedDungeon = copyKeys(checkTable(timed, "the timed habitat set").dungeon)
     local otherOutdoor = copyKeys(checkTable(other, "the other habitat set").outdoor)
     local otherDungeon = copyKeys(checkTable(other, "the other habitat set").dungeon)
-    -- Timed namespaces follow the viewed region; the other-season
-    -- namespaces stay visible regardless of region.
-    append(timedOutdoor, "outdoor", true, false, true)
-    append(otherOutdoor, "outdoor", false, true, false)
-    append(timedDungeon, "dungeon", true, false, true)
-    append(otherDungeon, "dungeon", false, true, false)
+    -- Every namespace follows the viewed region, timed and other alike.
+    append(timedOutdoor, "outdoor", true, false)
+    append(otherOutdoor, "outdoor", false, true)
+    append(timedDungeon, "dungeon", true, false)
+    append(otherDungeon, "dungeon", false, true)
   end
   self._rows = rows
   if self._row > #rows - 1 then
@@ -335,7 +334,9 @@ function PokedexArea:update()
       self._phase = "rest"
       self._refreshQ = 0
       self._pulseTick = 0
+      self._blinkPhase = 0
     end
+    return changed
   end
   self._pulseTick = self._pulseTick + 1
   if self._pulseTick % PokedexArea.PULSE_PERIOD == 0 then
@@ -351,7 +352,7 @@ function PokedexArea:alpha()
   if step <= PokedexArea.PULSE_TOP then
     return step
   end
-  return PokedexArea.PULSE_PERIOD - 1 - step
+  return PokedexArea.PULSE_PERIOD - step
 end
 
 ---@param mapKey string
@@ -384,25 +385,29 @@ function PokedexArea:_markerFor(mapKey, row)
       y = 8 * rect.y + 4 * rect.height + 40,
     }
   end
-  local visible = (self._blinkPhase == 0 and row.timed == true) or (self._blinkPhase == 1 and row.other == true)
+  local visible = self._phase ~= "refresh"
+    and ((self._blinkPhase == 0 and row.timed == true) or (self._blinkPhase == 1 and row.other == true))
   return { shape = "area", palette = self._blinkPhase, position = position, visible = visible }
 end
 
 ---@return { x: integer, y: integer, visible: boolean } detached player marker projection
 function PokedexArea:playerView()
-  local x = self._playerX
-  if self._region == "kanto" then
-    x = x - 22
+  local column = self._playerX
+  local x = column
+  if column >= 23 then
+    x = column - 22
   end
   -- The source keeps the player marker visible only when the viewed
-  -- region matches the player's block column: Johto hides it from block
-  -- 23 onward, Kanto shows it only from block 23 onward.
-  local blockColumn = math.floor(self._playerX / 32)
+  -- region matches the player's block column, and hides it through the
+  -- refresh transition until the new region settles.
   local visible
   if self._region == "kanto" then
-    visible = blockColumn >= 23
+    visible = column >= 23
   else
-    visible = blockColumn < 23
+    visible = column < 23
+  end
+  if self._phase == "refresh" then
+    visible = false
   end
   return { x = x, y = self._playerY, visible = visible }
 end
@@ -435,7 +440,8 @@ function PokedexArea:view()
             shape = "area",
             palette = self._blinkPhase,
             position = { x = spot.x, y = spot.y },
-            visible = (self._blinkPhase == 0 and row.timed == true) or (self._blinkPhase == 1 and row.other == true),
+            visible = self._phase ~= "refresh"
+              and ((self._blinkPhase == 0 and row.timed == true) or (self._blinkPhase == 1 and row.other == true)),
             mapKey = row.mapKey,
           }
         end

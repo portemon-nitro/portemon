@@ -216,13 +216,13 @@ function T.grant_publishes_before_the_story_notification()
     "the grant continues the same tick"
   )
   Assert.isTrue(world.owner:hasPokedex(), "the grant enables the owner")
-  Assert.isTrue(seenAtNotify, "listeners observe the completed grant at notification time")
-  Assert.isTrue(world.eventState:isFlagSet(107), "the grant writes the story compatibility flag")
+  Assert.isNil(seenAtNotify, "the grant writes no story flag of its own")
+  Assert.isFalse(world.eventState:isFlagSet(107), "the story flag stays a separate script SetFlag")
   Runtime.executeNode({ op = "has_pokedex", result = var("VAR_HAS") }, run)
   Assert.equal(run.services.world.vars.VAR_HAS, 1, "the query observes the grant")
 
-  world.eventState:clearFlag(107)
-  Assert.isTrue(world.owner:hasPokedex(), "a generic story clear never revokes the owner")
+  world.eventState:setFlag(107)
+  Assert.isTrue(world.owner:hasPokedex(), "the story flag grant keeps the owner enabled")
 end
 
 function T.national_enable_syncs_the_profile_and_check_reads_the_owner()

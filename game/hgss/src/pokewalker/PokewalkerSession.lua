@@ -1481,13 +1481,20 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   end
 
   local function dexPreparation()
-    if #builtCatches == 0 then
+    local registered = {}
+    for _, mon in ipairs(builtCatches) do
+      registered[#registered + 1] = mon
+    end
+    if isRecall and returnedMon ~= nil and returnedMon.isEgg ~= true then
+      registered[#registered + 1] = returnedMon
+    end
+    if #registered == 0 then
       return nil, nil
     end
     local dex = assert(dexOwner, "receipt catch registration requires the Dex owner")
     local prepOk, preparation = pcall(function()
       local observations = {}
-      for _, mon in ipairs(builtCatches) do
+      for _, mon in ipairs(registered) do
         observations[#observations + 1] = { kind = "caught", specimen = dex:describe(mon) }
       end
       return dex:prepareChanges({ observations = observations })

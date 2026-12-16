@@ -225,7 +225,7 @@ local function sliderArchive(maskOverrides)
   end
   -- The mask member is entry-indexed: byte 1 is the padding slot and
   -- species s carries byte s + 1.
-  for id, bits in pairs(maskOverrides or { [1] = 0x02, [25] = 0x04, [151] = 0x01, [2] = 0x08 }) do
+  for id, bits in pairs(maskOverrides or { [1] = 0x01, [25] = 0x02, [151] = 0x04, [2] = 0x08 }) do
     masks[id + 1] = string.char(bits)
   end
   return NarcBuilder.build({ table.concat(rows), table.concat(masks) })
@@ -438,8 +438,8 @@ function T.outdoor_and_dungeon_namespaces_stay_distinct_and_all_area_sets_stay_s
   for _ in pairs(catalog.areaGeometry) do
     geometryCount = geometryCount + 1
   end
-  Assert.equal(geometryCount, 96, "all dungeon and outdoor geometry records survive")
-  Assert.equal(#catalog.areaOrder, 96, "the area order covers every geometry record")
+  Assert.equal(geometryCount, 93, "all dungeon and outdoor geometry records survive")
+  Assert.equal(#catalog.areaOrder, 93, "the area order covers every geometry record")
   local showAll = catalog.allAreaSets.morning.outdoor
   Assert.isTrue(#showAll >= 1, "the show-everything row compiles its own area set")
   local found = false
@@ -631,15 +631,11 @@ function T.dungeon_records_carry_source_marker_shapes_and_offsets_without_shifti
   local symbols = PokedexSources.areaMapSymbols().dungeon
   for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
     local catalog = assert(compileFixture(nil, versionId))
-    for id = 1, 26 do
+    for id = 1, 25 do
       local key = "dex-dungeon-" .. id
       local record = assert(catalog.areaGeometry[key], versionId .. " publishes " .. key)
       Assert.equal(record.kind, "dungeon", versionId .. " " .. key .. " stays a dungeon record")
-      Assert.deepEqual(
-        record.position,
-        { x = id - 1, y = id },
-        versionId .. " " .. key .. " keeps its unshifted source position"
-      )
+      Assert.deepEqual(record.position, { x = id, y = id + 1 }, versionId .. " " .. key .. " keeps its source position")
       local nativeMapId = nil
       if symbols[id] ~= nil then
         nativeMapId = MapCatalog.idForSymbol(symbols[id])

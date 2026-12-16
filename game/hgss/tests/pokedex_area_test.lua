@@ -24,20 +24,20 @@ end
 local function catalogs()
   local monCatalog = PokedexDexFixture.makeCatalog()
   local catalog = PokedexDexFixture.buildPokedexCatalog()
-  catalog.areaGeometry["custom.route-2"] = {
+  catalog.areaGeometry["dex-outdoor-44"] = {
     kind = "outdoor",
-    region = "johto",
-    mapKey = "custom.route-2",
+    region = "kanto",
+    mapKey = "dex-outdoor-44",
     name = { bankId = 1, messageId = 3 },
-    rect = { x = 24, y = 0, width = 4, height = 4 },
+    rect = { x = 32, y = 4, width = 1, height = 3 },
     markerMask = {},
   }
-  catalog.areaGeometry["custom.route-2-east"] = {
+  catalog.areaGeometry["dex-outdoor-64"] = {
     kind = "outdoor",
-    region = "johto",
-    mapKey = "custom.route-2-east",
+    region = "kanto",
+    mapKey = "dex-outdoor-64",
     name = { bankId = 1, messageId = 4 },
-    rect = { x = 28, y = 0, width = 2, height = 4 },
+    rect = { x = 32, y = 4, width = 1, height = 3 },
     markerMask = {},
   }
   catalog.areaGeometry["custom.kanto-road"] = {
@@ -48,13 +48,13 @@ local function catalogs()
     rect = { x = 24, y = 0, width = 4, height = 4 },
     markerMask = {},
   }
-  catalog.areaOrder = { "custom.route-29", "custom.dark-cave", "custom.route-2", "custom.route-2-east" }
+  catalog.areaOrder = { "custom.route-29", "custom.dark-cave", "dex-outdoor-44", "dex-outdoor-64", "custom.kanto-road" }
   catalog.habitats["EEVEE"] = {
     morning = {
-      outdoor = { "custom.route-29", "custom.route-2", "custom.route-2-east" },
+      outdoor = { "custom.route-29", "dex-outdoor-44", "dex-outdoor-64" },
       dungeon = { "custom.dark-cave" },
     },
-    day = { outdoor = {}, dungeon = {} },
+    day = { outdoor = { "custom.route-29" }, dungeon = { "custom.dark-cave" } },
     night = { outdoor = {}, dungeon = { "custom.dark-cave" } },
     other = { outdoor = { "custom.kanto-road" }, dungeon = {} },
   }
@@ -166,15 +166,24 @@ function T.area_starts_at_morning_johto_and_merges_namespaces_in_order()
   end
   Assert.deepEqual(kinds, {
     "outdoor:custom.route-29",
-    "outdoor:custom.route-2",
-    "outdoor:custom.kanto-road",
     "dungeon:custom.dark-cave",
-  }, "namespaces merge outdoor timed, outdoor other, dungeon timed, dungeon other")
-  Assert.equal(area.rows[5].timed, true, "the dungeon row carries its timed membership")
-  Assert.equal(area.rows[5].other, false, "the dungeon row carries no other membership")
+  }, "johto lists only its own timed and other-season rows")
+  Assert.equal(area.rows[3].timed, true, "the dungeon row carries its timed membership")
+  Assert.equal(area.rows[3].other, false, "the dungeon row carries no other membership")
+  tick(controller, { { type = "r" } })
+  idle(controller, 60)
+  local kanto = controller:view().area
+  local kantoKeys = {}
+  for index = 2, #kanto.rows do
+    kantoKeys[#kantoKeys + 1] = kanto.rows[index].mapKey
+  end
+  Assert.deepEqual(kantoKeys, {
+    "dex-outdoor-44",
+    "custom.kanto-road",
+  }, "only the authored route pair coalesces in the kanto view")
   local routeTwos = 0
-  for _, row in ipairs(area.rows) do
-    if row.mapKey == "custom.route-2" or row.mapKey == "custom.route-2-east" then
+  for _, row in ipairs(kanto.rows) do
+    if row.mapKey == "dex-outdoor-44" or row.mapKey == "dex-outdoor-64" then
       routeTwos = routeTwos + 1
     end
   end
@@ -275,8 +284,8 @@ function T.refresh_rebuilds_markers_and_restores_with_pulse()
       anyVisible = true
     end
   end
-  Assert.isTrue(anyVisible, "the current-time marker set stays drawn through the refresh")
-  Assert.isTrue(refreshed.area.player.visible, "the region-matching player marker stays drawn through the refresh")
+  Assert.isFalse(anyVisible, "the markers hide through the refresh transition")
+  Assert.isFalse(refreshed.area.player.visible, "the player marker hides through the refresh transition")
   local refresh = refreshed.visual.blend.controls
   Assert.equal(refresh.eva + refresh.evb, 31, "the refresh blend preserves the hardware complement")
   Assert.isTrue(refresh.eva ~= 6 or refresh.evb ~= 10, "the refresh blend leaves the normal controls coefficients")
@@ -382,6 +391,29 @@ function T.area_content_swaps_publish_a_new_resource_generation()
   controller:dispose()
 end
 
+function T.marker_pulse_alpha_traces_the_source_triangle()
+  local PokedexArea = require("game.hgss.src.pokedex.PokedexArea")
+  local monCatalog, catalog = catalogs()
+  local owner = enabledOwner(monCatalog, catalog, true)
+  local area = PokedexArea.new({
+    catalog = catalog,
+    dex = owner,
+    species = "EEVEE",
+    nationalUnlocked = true,
+    playerPosition = { mapX = 10, mapY = 10 },
+  })
+  Assert.equal(area:alpha(), 0, "the pulse starts at zero")
+  local trace = {}
+  for tick = 1, 30 do
+    area:update()
+    trace[tick] = area:alpha()
+  end
+  Assert.equal(trace[15], 15, "the pulse reaches its peak at tick fifteen")
+  Assert.equal(trace[16], 14, "the descending half starts one below the peak")
+  Assert.equal(trace[29], 1, "the penultimate tick is one")
+  Assert.equal(trace[30], 0, "the thirties tick returns to zero")
+end
+
 function T.player_and_habitat_thresholds_stay_distinct()
   local PokedexController = requirePresent("typed area lists and region/time travel")
   local monCatalog, catalog = catalogs()
@@ -392,6 +424,7 @@ function T.player_and_habitat_thresholds_stay_distinct()
   idle(johto, 60)
   Assert.equal(johto:view().area.player.x, 22, "column twenty-two stays on the johto side for the player")
   Assert.equal(johto:view().area.player.y, 5, "the johto player row projects unchanged")
+  Assert.isTrue(johto:view().area.player.visible, "column twenty-two shows the player marker in johto")
   johto:dispose()
   local kanto = newBrowser(PokedexController, owner, monCatalog, catalog, { mapX = 23, mapY = 5 })
   openArea(kanto, "EEVEE")
@@ -400,6 +433,7 @@ function T.player_and_habitat_thresholds_stay_distinct()
   Assert.equal(kanto:view().area.region, "kanto", "the kanto leg views the kanto map")
   Assert.equal(kanto:view().area.player.x, 1, "column twenty-three subtracts twenty-two into kanto space")
   Assert.equal(kanto:view().area.player.y, 5, "the kanto player row projects unchanged")
+  Assert.isTrue(kanto:view().area.player.visible, "column twenty-three shows the player marker in kanto")
   kanto:dispose()
 end
 
@@ -486,14 +520,12 @@ function T.dungeon_markers_apply_their_own_shape_and_pixel_shift_in_both_regions
     "custom.tall-hollow",
     "custom.shifted-hall",
     "custom.plain-burrow",
-    "custom.kanto-shaft",
-  }, "the fixture rows order the road, the three johto hollows and the other-season shaft")
+  }, "the johto leg orders the road and the three johto hollows")
   local expectedJohto = {
     { x = 112, y = 64 },
     { x = 156, y = 96 },
     { x = 176, y = 96 },
     { x = 188, y = 92 },
-    { x = 308, y = 104 },
   }
   for index, want in ipairs(expectedJohto) do
     local marker = area.markers[index]
@@ -509,17 +541,13 @@ function T.dungeon_markers_apply_their_own_shape_and_pixel_shift_in_both_regions
       markers[#markers + 1] = intent
     end
   end
-  Assert.equal(#markers, 5, "every fixture row paints its marker")
+  Assert.equal(#markers, 4, "every johto fixture row paints its marker")
   local choices = {}
   for _, marker in ipairs(markers) do
     choices[#choices + 1] = markerShape(marker)
     Assert.equal(marker.pane, "information", "markers paint on the upper pane")
   end
-  Assert.deepEqual(
-    choices,
-    { "shape3", "shape6", "shape0", "shape0", "shape6" },
-    "each marker paints its own silhouette"
-  )
+  Assert.deepEqual(choices, { "shape3", "shape6", "shape0", "shape0" }, "each marker paints its own silhouette")
   for index, want in ipairs(expectedJohto) do
     Assert.equal(markers[index].x, want.x, "painted marker " .. index .. " matches its projected column")
     Assert.equal(markers[index].y, want.y, "painted marker " .. index .. " matches its projected row")

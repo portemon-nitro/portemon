@@ -601,7 +601,7 @@ local function graphicsRig(versionId, pool, scope)
     typeOrder[#typeOrder + 1] = "unrestricted"
     criteria.typeOptionOrder = typeOrder
     local shapeOrder = {}
-    for _, name in ipairs(PokedexSources.shapeOrder) do
+    for _, name in ipairs(PokedexSources.shapeOptionOrder) do
       shapeOrder[#shapeOrder + 1] = name
     end
     shapeOrder[#shapeOrder + 1] = "unrestricted"
@@ -1021,18 +1021,11 @@ function T.grid_sprites_keep_their_source_background_priority(scope)
   local pool = SharedImagePoolFake.new()
   withPool(pool, function()
     local rig = graphicsRig(versionId, pool, scope)
-    local subjects = assert(
-      rig.manifest.pages.grid.spriteSubjects,
-      "the grid page binds its live subjects"
-    )
+    local subjects = assert(rig.manifest.pages.grid.spriteSubjects, "the grid page binds its live subjects")
     for _, subject in ipairs({ "cursor", "scrollbar", "type-1" }) do
       local choices = assert(subjects[subject], "the grid binds " .. subject)
       for choice, binding in pairs(choices) do
-        Assert.equal(
-          binding.priority,
-          3,
-          subject .. "/" .. tostring(choice) .. " keeps its priority-3 OBJ mode"
-        )
+        Assert.equal(binding.priority, 3, subject .. "/" .. tostring(choice) .. " keeps its priority-3 OBJ mode")
       end
     end
     rig.owner:release()
@@ -1154,7 +1147,15 @@ function T.list_scrollbar_thumb_covers_its_center_rail(scope)
     -- caught-count panel ends at x240 and the thumb art edges its own
     -- white outline, so the pinned columns stay clear of both.
     for _, x in ipairs({ 241, 243, 245, 247, 249 }) do
-      assertPixel(data, placement.origin.x + x, placement.origin.y + 76, 0x5A, 0x73, 0xFF, "the thumb covers its rail at x " .. x)
+      assertPixel(
+        data,
+        placement.origin.x + x,
+        placement.origin.y + 76,
+        0x5A,
+        0x73,
+        0xFF,
+        "the thumb covers its rail at x " .. x
+      )
     end
     lease:release()
     controller:dispose()
@@ -1959,7 +1960,7 @@ function T.spinda_spots_match_the_authored_masks(scope)
     for _ in pairs(lease._spindaCanvases) do
       liveSpinda = liveSpinda + 1
     end
-    Assert.equal(liveSpinda, 2, "the entry keeps exactly its front and baseline canvases")
+    Assert.equal(liveSpinda, 1, "the entry keeps exactly its front Spinda canvas")
     Assert.isTrue(liveSpinda <= 4, "transient Spinda pictures stay within the four-canvas bound")
     local policy = assert(rig.manifest.spinda, "the compiled manifest carries the Spinda personalization")
     local seenSlots = 0
@@ -1967,72 +1968,72 @@ function T.spinda_spots_match_the_authored_masks(scope)
     for _, picture in ipairs(demand.pictures) do
       specimenBySlot[picture.slot] = picture.specimen
     end
-    for _, slot in ipairs({ 0, 1 }) do
-      local record = assets.pictures[slot]
-      if type(record) == "table" and type(record.spinda) == "table" and record.spinda.canvas ~= nil then
-        seenSlots = seenSlots + 1
-        local specimen = assert(specimenBySlot[slot], "every prepared slot carries its detached specimen")
-        local frame = slot == 1 and 1 or 0
-        -- The independent reference replays the authored policy from the
-        -- compiled records: eligibility classes, spot union, replacement
-        -- colors, and the second-frame offset with clipping.
-        local frames = policy.eligibility[specimen.gender].frames
-        local plane = frames[frame + 1]
-        local offset = frame == 1 and policy.secondFrameXOffset or 0
-        local colors = policy.replacementColors.normal
-        local expected = {}
-        for _, spot in ipairs(policy.spots) do
-          for _, point in ipairs(spot) do
-            local x = point.x + offset
-            if x >= 0 and x < 80 then
-              local class = tonumber(plane[point.y + 1]:sub(x + 1, x + 1))
-              if class ~= nil and class >= 1 and class <= 3 then
-                expected[point.y * 80 + x] = colors[class]
-              end
+    local frontRecord = assert(assets.pictures[0], "the entry carries its front Spinda picture")
+    Assert.isNil(
+      assert(assets.pictures[1], "the entry carries its back picture").spinda,
+      "back Spinda carries no spots"
+    )
+    if type(frontRecord.spinda) == "table" and frontRecord.spinda.canvas ~= nil then
+      seenSlots = seenSlots + 1
+      local specimen = assert(specimenBySlot[0], "the prepared front slot carries its detached specimen")
+      local plane = policy.eligibility[specimen.gender].frames[1]
+      local colors = policy.replacementColors.normal
+      local expected = {}
+      for spotIndex, spot in ipairs(policy.spots) do
+        local byte = math.floor(specimen.personality / (256 ^ (spotIndex - 1))) % 256
+        local dx = (byte % 16) - 8
+        local dy = (math.floor(byte / 16) % 16) - 8
+        for _, point in ipairs(spot) do
+          local x = point.x + dx
+          local y = point.y + dy
+          if x >= 0 and x < 80 and y >= 0 and y < 80 then
+            local class = tonumber(plane[y + 1]:sub(x + 1, x + 1))
+            if class ~= nil and class >= 1 and class <= 3 then
+              expected[y * 80 + x] = colors[class]
             end
           end
         end
-        local runs = Renderer.spotRunsFor(policy, specimen.gender, frame)
-        Assert.isTrue(#runs > 0, "slot " .. slot .. " composes a nonempty authored run set")
-        local covered = {}
-        for _, run in ipairs(runs) do
-          for x = run.x0, run.x1 do
-            covered[run.y * 80 + x] = run.class
-          end
-        end
-        for key, triple in pairs(expected) do
-          Assert.notNil(covered[key], "the composed runs cover every authored eligible pixel")
-          local _ = triple
-        end
-        for key, class in pairs(covered) do
-          Assert.notNil(expected[key], "the composed runs add no pixel outside the authored masks")
-          local _ = class
-        end
-        local canvasData = record.spinda.canvas:newImageData()
-        local selector = portraitSelectorFor(rig.monCatalog, specimen, frame == 1 and "back" or "front", true)
-        local baseData = decodePage(rig.cacheFs, assert(pageBySelector[selector], "the slot base resolves its page"))
-        local qx, qy = record.quad:getViewport()
-        local mismatched = 0
-        for y = 0, 79 do
-          for x = 0, 79 do
-            local key = y * 80 + x
-            local triple = expected[key]
-            local er, eg, eb
-            if triple ~= nil then
-              er, eg, eb = triple.r, triple.g, triple.b
-            else
-              er, eg, eb, _ = pixel(baseData, qx + x, qy + y)
-            end
-            local ar, ag, ab = pixel(canvasData, x, y)
-            if math.abs(ar - er) + math.abs(ag - eg) + math.abs(ab - eb) > 2 then
-              mismatched = mismatched + 1
-            end
-          end
-        end
-        Assert.equal(mismatched, 0, "slot " .. slot .. " canvas pixels equal the authored composition")
       end
+      local runs = Renderer.spotRunsFor(policy, specimen.gender, 0, specimen.personality)
+      Assert.isTrue(#runs > 0, "slot 0 composes a nonempty authored run set")
+      local covered = {}
+      for _, run in ipairs(runs) do
+        for x = run.x0, run.x1 do
+          covered[run.y * 80 + x] = run.class
+        end
+      end
+      for key, triple in pairs(expected) do
+        Assert.notNil(covered[key], "the composed runs cover every authored eligible pixel")
+        local _ = triple
+      end
+      for key, class in pairs(covered) do
+        Assert.notNil(expected[key], "the composed runs add no pixel outside the authored masks")
+        local _ = class
+      end
+      local canvasData = frontRecord.spinda.canvas:newImageData()
+      local selector = portraitSelectorFor(rig.monCatalog, specimen, "front", true)
+      local baseData = decodePage(rig.cacheFs, assert(pageBySelector[selector], "the slot base resolves its page"))
+      local qx, qy = frontRecord.quad:getViewport()
+      local mismatched = 0
+      for y = 0, 79 do
+        for x = 0, 79 do
+          local key = y * 80 + x
+          local triple = expected[key]
+          local er, eg, eb
+          if triple ~= nil then
+            er, eg, eb = triple.r, triple.g, triple.b
+          else
+            er, eg, eb, _ = pixel(baseData, qx + x, qy + y)
+          end
+          local ar, ag, ab = pixel(canvasData, x, y)
+          if math.abs(ar - er) + math.abs(ag - eg) + math.abs(ab - eb) > 2 then
+            mismatched = mismatched + 1
+          end
+        end
+      end
+      Assert.equal(mismatched, 0, "slot 0 canvas pixels equal the authored composition")
     end
-    Assert.equal(seenSlots, 2, "the entry prepares both the front and the baseline back Spinda")
+    Assert.equal(seenSlots, 1, "the entry prepares only the front Spinda with spots")
     -- Overlapping authored masks merge into one run: a second blend
     -- would double-paint the shared pixel.
     local overlapRows = {}
@@ -2051,7 +2052,7 @@ function T.spinda_spots_match_the_authored_masks(scope)
       },
       eligibility = { male = { frames = { overlapRows } } },
       secondFrameXOffset = -14,
-    }, "male", 0)
+    }, "male", 0, 0x88888888)
     Assert.equal(#overlap, 3, "overlapping masks merge into one run per row")
     Assert.equal(overlap[1].x0, 5, "the merged run starts at the first mask pixel")
     Assert.equal(overlap[1].x1, 7, "the merged run ends at the last mask pixel")
@@ -2068,7 +2069,7 @@ function T.spinda_spots_match_the_authored_masks(scope)
       frame = 0,
     })
     Assert.notNil(shinyRecord.canvas, "the shiny composition realizes its canvas")
-    local shinyRuns = Renderer.spotRunsFor(policy, "female", 0)
+    local shinyRuns = Renderer.spotRunsFor(policy, "female", 0, 16)
     Assert.isTrue(#shinyRuns > 0, "the shiny composition reuses the authored runs")
     local shinyData = shinyRecord.canvas:newImageData()
     local first = shinyRuns[1]
@@ -3514,7 +3515,7 @@ function T.native_pages_paint_authored_backgrounds_and_window_glyphs(scope)
     end
     -- Leaving the criteria returns to the grid the entry journey needs.
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 6)
     Assert.equal(controller:view().page, "grid", "cancelling search criteria returns to the grid")
     -- A caught entry draws its portrait excluded from the background
     -- probes, with the species window inked over the area screen.
@@ -4033,10 +4034,11 @@ function T.forms_comparison_paints_both_selected_variants(scope)
         )
         local dx, dy = opaqueOffset(baseData, qx, qy, qw, qh)
         local er, eg, eb = pixel(baseData, qx + dx, qy + dy)
+        local yShift = facing == "back" and (record.backYOffset or 0) or 0
         assertPixel(
           data,
           info.origin.x + rect.x + dx,
-          info.origin.y + rect.y + dy,
+          info.origin.y + rect.y + yShift + dy,
           er,
           eg,
           eb,
@@ -4696,13 +4698,13 @@ function T.native_search_and_entry_text_paints_source_glyphs(scope)
       end
     end
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 6)
     -- Smoke keeps the criteria/order/entry spine: the letter, type,
     -- area, height, weight, and shape pages exercise the same
     -- draw/bundle path at full render cost, so they are covered by
     -- message-identity unit tests instead of full-frame draws here.
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 6)
     Assert.equal(controller:view().page, "grid", "cancelling the criteria returns to the grid")
     selectSpecies(controller, "TOTODILE")
     openEntry(controller)
@@ -5013,7 +5015,8 @@ function T.caught_results_paint_their_prepared_mark(scope)
       summaryView.visual[key] = value
     end
     summaryView.visual.priorityVariant = "summary"
-    local summaryData = drawPlan(scope, plan, resources, { view = summaryView, assets = assets }, measurement.width, measurement.height)
+    local summaryData =
+      drawPlan(scope, plan, resources, { view = summaryView, assets = assets }, measurement.width, measurement.height)
     local controlsPaneRecord, informationPaneRecord = nil, nil
     for _, pane in ipairs(plan.panes) do
       if pane.id == "controls" then
@@ -5030,14 +5033,8 @@ function T.caught_results_paint_their_prepared_mark(scope)
     end
     isolatedPlan.panes = { controlsPaneRecord }
     local enabledControlsView = { view = view, assets = assets }
-    local enabledControls = drawPlan(
-      scope,
-      isolatedPlan,
-      resources,
-      enabledControlsView,
-      measurement.width,
-      measurement.height
-    )
+    local enabledControls =
+      drawPlan(scope, isolatedPlan, resources, enabledControlsView, measurement.width, measurement.height)
     local disabledControls = drawPlan(
       scope,
       isolatedPlan,
@@ -5058,7 +5055,8 @@ function T.caught_results_paint_their_prepared_mark(scope)
     end
     Assert.isTrue(changedFooterPixels > 0, "the special return slot dims Cry/Detail while a known result enables them")
     isolatedPlan.panes = { informationPaneRecord }
-    local knownTop = drawPlan(scope, isolatedPlan, resources, enabledControlsView, measurement.width, measurement.height)
+    local knownTop =
+      drawPlan(scope, isolatedPlan, resources, enabledControlsView, measurement.width, measurement.height)
     local summaryTop = drawPlan(
       scope,
       isolatedPlan,
@@ -5093,11 +5091,8 @@ function T.caught_results_paint_their_prepared_mark(scope)
         local _, _, _, criteriaAlpha = pixel(criteriaBackgroundData, x, y)
         if alpha == 255 and criteriaAlpha == 0 then
           local expectedR, expectedG, expectedB = pixel(summaryBackgroundData, x, y)
-          local actualR, actualG, actualB = pixel(
-            summaryTop,
-            informationPane.origin.x + x,
-            informationPane.origin.y + y
-          )
+          local actualR, actualG, actualB =
+            pixel(summaryTop, informationPane.origin.x + x, informationPane.origin.y + y)
           if expectedR == actualR and expectedG == actualG and expectedB == actualB then
             matchesCriteriaBackground = true
             break
@@ -5119,7 +5114,10 @@ function T.caught_results_paint_their_prepared_mark(scope)
         end
       end
     end
-    Assert.isTrue(changedTopPixels > 0, "the return slot shows search criteria while a known result shows entry details")
+    Assert.isTrue(
+      changedTopPixels > 0,
+      "the return slot shows search criteria while a known result shows entry details"
+    )
     local infoPane = informationPane
     local metadataCanvas = scope:own(love.graphics.newCanvas(256, 192))
     local informationPane = nil
@@ -5276,7 +5274,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
       )
     end
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 10)
     press(controller, { { type = "activate", action = "criterion", value = "weight" } })
     waitForEditor(controller, "weight")
     idle(controller, 6)
@@ -5294,9 +5292,9 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
       Assert.notNil(found["digit-min-5"], "a tiny weight keeps its tenths on the production rig")
     end
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 6)
     press(controller, { { type = "cancel" } })
-    idle(controller, 2)
+    idle(controller, 6)
     selectSpecies(controller, "TOTODILE")
     openEntry(controller)
     do
@@ -6233,7 +6231,7 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
     local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
     openGrid(controller)
     press(controller, { { type = "y" } })
-    idle(controller, 6)
+    idle(controller, 10)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "search.criteria")
     local measurement = measurementFor("dualDisplay")
@@ -6334,7 +6332,8 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
           for _, row in ipairs(compact.rows) do
             if type(row.rect) == "table" then
               exclusions[#exclusions + 1] = row.rect
-              exclusions[#exclusions + 1] = { x = row.rect.x, y = row.rect.y + dy, width = row.rect.width, height = row.rect.height }
+              exclusions[#exclusions + 1] =
+                { x = row.rect.x, y = row.rect.y + dy, width = row.rect.width, height = row.rect.height }
             end
           end
         end
@@ -6342,13 +6341,16 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
           for _, button in ipairs(compact.footer.buttons) do
             if type(button.x) == "number" then
               exclusions[#exclusions + 1] = { x = button.x, y = button.y, width = button.width, height = button.height }
-              exclusions[#exclusions + 1] = { x = button.x, y = button.y + dy, width = button.width, height = button.height }
+              exclusions[#exclusions + 1] =
+                { x = button.x, y = button.y + dy, width = button.width, height = button.height }
             end
           end
         end
         if type(compact.sliders) == "table" then
           for _, slider in ipairs(compact.sliders) do
-            local rect = type(slider.rect) == "table" and slider.rect or type(slider.track) == "table" and slider.track or nil
+            local rect = type(slider.rect) == "table" and slider.rect
+              or type(slider.track) == "table" and slider.track
+              or nil
             if type(rect) == "table" then
               exclusions[#exclusions + 1] = rect
               exclusions[#exclusions + 1] = { x = rect.x, y = rect.y + dy, width = rect.width, height = rect.height }
@@ -6400,10 +6402,7 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
                 -- rasterized movement, not a settled copy) rather than
                 -- freezing an exact flash factor.
                 local mr, mg, mb, _ = pixel(movedData, origin.x + x, origin.y + y)
-                Assert.isTrue(
-                  mr ~= r0 or mg ~= g0 or mb ~= b0,
-                  "the retract moves settled art at " .. x .. "," .. y
-                )
+                Assert.isTrue(mr ~= r0 or mg ~= g0 or mb ~= b0, "the retract moves settled art at " .. x .. "," .. y)
                 shifted = shifted + 1
               end
             end

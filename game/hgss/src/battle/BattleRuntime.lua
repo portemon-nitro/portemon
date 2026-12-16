@@ -152,6 +152,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _partyRevision integer?
 ---@field _bagRevision integer?
 ---@field _dexPlayerSide integer?
+---@field _dexPartnerBattle boolean?
 ---@field _dexOpened boolean
 ---@field _dexIdentities table<integer, table<string, unknown>>
 ---@field _dexArrivals table<string, boolean>
@@ -609,6 +610,7 @@ function BattleRuntime.new(args)
     _evolutionReceipts = {},
     _partyRevision = nil,
     _dexPlayerSide = nil,
+    _dexPartnerBattle = false,
     _dexOpened = false,
     _dexIdentities = {},
     _dexArrivals = {},
@@ -2339,14 +2341,13 @@ function BattleRuntime:_recordDexArrival(facts)
   if self._dexArrivals[key] == true then
     return
   end
-  if facts.side == self._dexPlayerSide then
-    -- Only the player's own Burmy registers on appearance; every other
-    -- own-side combatant is already possessed, never newly observed, and
-    -- stays undescribed.
-    if mon.species ~= "BURMY" then
-      self._dexArrivals[key] = true
-      return
-    end
+  local ownSide = facts.side == self._dexPlayerSide
+  local burmy = mon.species == "BURMY"
+  if ownSide and not burmy and self._dexPartnerBattle ~= true then
+    -- In ordinary battles only the player's own Burmy registers on
+    -- appearance; partner/multi battles also record same-side sightings.
+    self._dexArrivals[key] = true
+    return
   end
   local descriptor = self._dexIdentities[combatantId]
   if type(descriptor) ~= "table" then
@@ -2364,7 +2365,7 @@ function BattleRuntime:_recordDexArrival(facts)
     self._dexArrivals[key] = true
     return
   end
-  if facts.side == self._dexPlayerSide then
+  if ownSide and burmy then
     self._dexObservations[#self._dexObservations + 1] = { kind = "caught", specimen = copyValue(record) }
     self._dexPendingCaught[
       record.species --[[@as string]]
@@ -2400,7 +2401,15 @@ function BattleRuntime:_projectDexOpening(snapshot)
   if type(playerSide) ~= "number" then
     error("battle dex facts need their declared player side", 0)
   end
+  local partnerBattle = false
+  for _, entry in pairs(participants) do
+    local record = entry --[[@as table<string, unknown>]]
+    if record.side == playerSide and record.controller ~= BattleRuntime.PLAYER_CONTROLLER then
+      partnerBattle = true
+    end
+  end
   self._dexPlayerSide = playerSide --[[@as integer]]
+  self._dexPartnerBattle = partnerBattle
   local positions = snapshot.positions --[[@as table<integer, table<string, unknown>>?]]
   local order = snapshot.positionOrder --[[@as table<integer, integer>?]]
   if type(positions) ~= "table" or type(order) ~= "table" then

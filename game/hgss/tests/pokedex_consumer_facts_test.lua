@@ -155,17 +155,17 @@ local function hasMenuEntry(status, id)
   return false
 end
 
-function T.menu_visibility_follows_the_owner_not_the_story_flag()
+function T.menu_visibility_follows_the_story_flag_not_the_owner()
   local owner = openOwner()
   owner:prepareChanges({ flags = { dexEnabled = true } }):publish()
 
   local enabled = FieldMenuCompositionCoordinator.new(menuSelf({
-    worldState = worldWith({}),
+    worldState = worldWith({ "FLAG_GOT_TRAINER_CARD" }),
     dexKnowledge = owner,
   })):composeStartMenu()
-  Assert.isTrue(
+  Assert.isFalse(
     hasMenuEntry(enabled:status(), "vanilla.pokedex"),
-    "an enabled owner shows the dex entry without the story flag"
+    "the owner flag alone hides the dex entry without the story flag"
   )
 
   local locked = openOwner()
@@ -173,9 +173,9 @@ function T.menu_visibility_follows_the_owner_not_the_story_flag()
     worldState = worldWith({ "FLAG_GOT_POKEDEX", "FLAG_GOT_TRAINER_CARD" }),
     dexKnowledge = locked,
   })):composeStartMenu()
-  Assert.isFalse(
+  Assert.isTrue(
     hasMenuEntry(flagged:status(), "vanilla.pokedex"),
-    "a locked owner hides the dex entry despite the story flag"
+    "the story flag shows the dex entry even with a locked owner"
   )
 end
 

@@ -124,11 +124,7 @@ function T.later_observations_initialize_unknown_provenance()
   local specimen =
     owner:describe(PokedexDexFixture.makeMon(monCatalog, { species = "SPINDA", personality = 305420031 }))
   owner:prepareChanges({ observations = { { kind = "caught", specimen = specimen } } }):publish()
-  Assert.equal(
-    owner:firstPersonality("SPINDA"),
-    305420031,
-    "the first actual observation initializes the unknown provenance"
-  )
+  Assert.isNil(owner:firstPersonality("SPINDA"), "a later observation never becomes the first Spinda")
   Assert.deepEqual(
     owner:observedGenders("SPINDA"),
     { "male" },
@@ -222,6 +218,16 @@ function T.bucket_shape_violations_fail_with_attribution()
   assertInvalid(function()
     PokedexSave.validate(nil, refs)
   end, "a nil bucket is rejected by direct validation")
+  assertInvalid(function()
+    PokedexSave.migrate(
+      (function()
+        local bucket = validBucket()
+        bucket.extra = true
+        return bucket
+      end)(),
+      refs
+    )
+  end, "current-schema migration rejects unknown fields")
 end
 
 function T.reference_and_consistency_violations_fail_with_attribution()

@@ -91,6 +91,24 @@ local function firstGenderOf(dex, key)
   return genders[1] --[[@as string?]]
 end
 
+---@param dex table<string, unknown>
+---@param key string
+---@return string display gender when the history carries none
+local function missingGenderOf(dex, key)
+  local seen = dex.isSeen
+  if type(seen) == "function" and seen(dex, key) == true then
+    local reader = dex.fallbackGender
+    if type(reader) == "function" then
+      local gender = reader(dex, key)
+      if gender == "male" or gender == "female" or gender == "genderless" then
+        return gender --[[@as string]]
+      end
+    end
+    return "male"
+  end
+  return "genderless"
+end
+
 function PokedexForms:_build()
   local catalog = self._catalog
   assert(type(catalog) == "table", "forms reads its borrowed catalog")
@@ -104,7 +122,7 @@ function PokedexForms:_build()
     -- Every declared form is listed unconditionally (pokedex_screen_setup.c
     -- hard-codes Castform = 4 and Cherrim = 2); form rows keep the first
     -- recorded gender for their artwork.
-    local gender = firstGenderOf(dex, self._species) or "genderless"
+    local gender = firstGenderOf(dex, self._species) or missingGenderOf(dex, self._species)
     for _, entry in ipairs(entries) do
       variants[#variants + 1] = { id = entry.id, form = entry.form, gender = gender }
     end
@@ -113,7 +131,7 @@ function PokedexForms:_build()
     for _, entry in ipairs(entries) do
       byId[entry.id] = entry
     end
-    local gender = firstGenderOf(dex, self._species) or "genderless"
+    local gender = firstGenderOf(dex, self._species) or missingGenderOf(dex, self._species)
     for _, id in ipairs(dexList(dex, self._species, "observedVariants")) do
       local entry = byId[id]
       if entry ~= nil then
@@ -137,7 +155,7 @@ function PokedexForms:_build()
       variants[#variants + 1] = { id = defaultId, form = defaultForm, gender = gender }
     end
     if #variants == 0 then
-      variants[#variants + 1] = { id = defaultId, form = defaultForm, gender = "genderless" }
+      variants[#variants + 1] = { id = defaultId, form = defaultForm, gender = missingGenderOf(dex, self._species) }
     end
   end
   self._variants = variants
@@ -230,6 +248,9 @@ function PokedexForms:setActiveSide(side)
   if side ~= 0 and side ~= 1 then
     fail("comparison sides are zero or one", { side = side })
   end
+  if #self._variants < 3 then
+    return false
+  end
   if self._comparison.activeSide == side then
     return false
   end
@@ -250,9 +271,10 @@ function PokedexForms:cycle(side, delta)
   if delta ~= 1 and delta ~= -1 then
     fail("comparison cycles move by signed direction", { delta = delta })
   end
-  if #self._variants <= 2 then
+  if #self._variants < 3 then
     return false
   end
+  self._comparison.activeSide = side
   local other = self._comparison.indices[side == 0 and 2 or 1]
   local next = self._comparison.indices[side + 1]
   for _ = 1, #self._variants do
@@ -336,7 +358,7 @@ function PokedexForms:scrollbarPosition()
   local center = PokedexForms.SCROLLBAR_CENTER
   local minY = center - math.floor(track / 2) + half
   local maxY = center + math.floor(track / 2) - half
-  if count <= 1 then
+  if count <= 1 or self._row == count - 1 then
     return maxY
   end
   local step = math.floor((maxY - minY) * 256 / (count - 1))

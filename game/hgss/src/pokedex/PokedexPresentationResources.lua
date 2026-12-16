@@ -1522,6 +1522,17 @@ local function dexDisplayNumber(owner, dexMode, slot)
   return nil, "prepared text names a species outside the " .. tostring(dexMode) .. " order: " .. tostring(slot.species)
 end
 
+---@param owner PokedexPresentationResources
+---@param language string manifest entry language key
+---@return string entry bank language key
+local function nativeLanguageKey(owner, language)
+  local catalog = owner._catalog
+  if type(catalog) == "table" and catalog.nativeLanguage == language then
+    return "native"
+  end
+  return language
+end
+
 -- Resolves the entry bank and species entry behind one species-named
 -- slot: the requested language entry bank by stable catalog species
 -- identity, never by display number.
@@ -1541,7 +1552,7 @@ local function speciesBankEntry(manifest, owner, slot, bankKey)
   if type(slot.language) ~= "string" or slot.language == "" then
     return nil, nil, "text slot " .. tostring(slot.role) .. " names no language"
   end
-  local banks = bindings.entryByLanguage[slot.language]
+  local banks = bindings.entryByLanguage[nativeLanguageKey(owner, slot.language)]
   if type(banks) ~= "table" then
     return nil, nil, "prepared text names an unknown language " .. tostring(slot.language)
   end
@@ -1616,6 +1627,7 @@ local function messageBankEntry(manifest, owner, slot, profile)
   end
   if kind == "category_placeholder" then
     local language = type(slot.language) == "string" and slot.language or "native"
+    language = nativeLanguageKey(owner, language)
     local bindings = manifest.text
     local entries = type(bindings) == "table" and bindings.entryByLanguage or nil
     local entry = type(entries) == "table" and entries[language] or nil
@@ -1968,7 +1980,7 @@ local function prepareMessages(lease, demand)
     end
     local provider = lease._owner._messages
     if provider == nil or type(provider.acquireBank) ~= "function" then
-      return { registrationAnnouncement = snapshot.displayName }, {}
+      return nil, nil, "prepared text needs its borrowed message provider for bank " .. tostring(bankId)
     end
     local slotMessages, slotBanks, slotFailure =
       prepareSlotMessages(lease, manifest, owner, demand.dexMode, cardSlots, profile)
@@ -2118,26 +2130,20 @@ local function pictureQuadFor(owner, selector, handle)
   return quad
 end
 
--- Derives the authored back vertical correction from the resolved
--- portrait entries: the back source viewport minus its front viewport,
--- defaulting to zero wherever no authored pair resolves.
+-- Reads the authored back vertical correction from the presentation
+-- manifest, defaulting to zero wherever no authored entry resolves.
 ---@param owner PokedexPresentationResources
 ---@param selector string canonical back portrait selector
----@return integer back vertical correction in source pixels
+---@return number back vertical correction in source pixels
 local function backYOffsetFor(owner, selector)
-  local back = portraitEntry(owner, selector)
-  if back == nil or type(back.y) ~= "number" then
+  local manifest = owner._manifest
+  local pictures = type(manifest) == "table" and manifest.pictures or nil
+  local offsets = type(pictures) == "table" and pictures.backYOffset or nil
+  local offset = type(offsets) == "table" and offsets[selector] or nil
+  if type(offset) ~= "number" then
     return 0
   end
-  local frontSelector = selector:gsub("/back$", "")
-  if frontSelector == selector then
-    return 0
-  end
-  local front = portraitEntry(owner, frontSelector)
-  if front == nil or type(front.y) ~= "number" then
-    return 0
-  end
-  return back.y - front.y
+  return offset
 end
 
 ---@param picture table<string, unknown> demanded picture slot
@@ -2147,6 +2153,9 @@ local function needsSpinda(picture)
     return false
   end
   if picture.specimen.species ~= "SPINDA" then
+    return false
+  end
+  if picture.facing ~= "front" then
     return false
   end
   return picture.mode ~= "silhouette"
@@ -2186,9 +2195,6 @@ local function prepareSpindaPictures(owner, lease, demand, allowance, portraitIm
       local specimen = picture.specimen
       local facing = picture.facing
       local frame = 0
-      if facing == "back" then
-        frame = 1
-      end
       local selector = pictureSelector(owner, specimen, facing, demand.purpose == "browser")
       if selector == nil then
         return false, "spinda pictures need their declared portrait variant"

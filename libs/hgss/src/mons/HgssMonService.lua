@@ -705,6 +705,50 @@ function HgssMonService:preparePartyChanges(expectedRevision, updates)
   return self:preparePartyBatch(expectedRevision, updates, {})
 end
 
+-- Stages party updates that may transform a held mon (the party-menu
+-- Griseous Orb give/take path) together with one caught observation for
+-- each non-egg mon whose form changed, so the transformed variant enters
+-- Dex history exactly like Pokedex_SetMonCaughtFlag after a form-change
+-- animation.
+---@param expectedRevision integer
+---@param updates { slot: integer, mon: table<string, unknown>, aprijuice?: table<string, integer> }[]
+---@return PartyPreparation|nil, string|nil
+function HgssMonService:preparePartyFormChanges(expectedRevision, updates)
+  local partyPrep, stale = self:preparePartyBatch(expectedRevision, updates, {})
+  if partyPrep == nil then
+    return nil, stale
+  end
+  local dexPrep = nil
+  local dex = self._dex
+  if dex ~= nil then
+    local observations = {}
+    for _, update in ipairs(updates) do
+      local current = self._party:get(update.slot)
+      if
+        type(current) == "table"
+        and current.isEgg ~= true
+        and update.mon.isEgg ~= true
+        and update.mon.form ~= current.form
+      then
+        observations[#observations + 1] = { kind = "caught", specimen = dex:describe(update.mon) }
+      end
+    end
+    if #observations > 0 then
+      dexPrep = dex:prepareChanges({ observations = observations })
+    end
+  end
+  local function isCurrent()
+    return partyPrep.isCurrent() and (dexPrep == nil or dexPrep.isCurrent())
+  end
+  local function publish()
+    partyPrep.publish()
+    if dexPrep ~= nil then
+      dexPrep.publish()
+    end
+  end
+  return { isCurrent = isCurrent, publish = publish }
+end
+
 ---@param mon table<string, unknown>
 ---@return boolean
 function HgssMonService:_isOwned(mon)
@@ -1004,6 +1048,7 @@ end
 -- the first specimen personality and gender. Reads no history for the
 -- query path; the query below consumes no draws.
 ---@param species string|integer semantic species key or native identity
+---@return boolean true after the sighting publishes
 function HgssMonService:markSpeciesSeen(species)
   local key = self:_speciesKey(species)
   local dex = self:_dexOwner()
@@ -1022,6 +1067,7 @@ function HgssMonService:markSpeciesSeen(species)
   })
   assert(prep.isCurrent(), "dex changed during synthetic observation")
   prep.publish()
+  return true
 end
 
 -- Answers whether the dex owner holds the species sighting. Resolves
@@ -1404,12 +1450,12 @@ function HgssMonService:createBredEgg(request)
   })
 end
 
--- Field-script Spiky-Ear Pichu gift in source order:
--- the party-full refusal reports before any
--- creation, so unlike the ordinary script gift no generator draws run
--- when the party is full. The mon service owns party insertion only;
--- Pokedex registration happens through game-side script composition
--- after a successful insertion.
+-- Field-script Spiky-Ear Pichu gift in source order: the party-full
+-- refusal reports before any creation, so unlike the ordinary script
+-- gift no generator draws run when the party is full. On success the
+-- inserted Pichu publishes its caught observation (form 1 female, its
+-- ordered variant, language) together with the party append and the
+-- fresh receipt score in one synchronous step.
 ---@param metContext { location: integer?, date: MonDate|(fun(): MonDate)|nil }?
 ---@return boolean
 function HgssMonService:giveSpikyEarPichu(metContext)
@@ -1423,7 +1469,28 @@ function HgssMonService:giveSpikyEarPichu(metContext)
     location = self:_metLocation(context),
     date = self:_metDate(context),
   })
-  return self._party:add(mon)
+  local dexPrep = nil
+  if self._dex ~= nil then
+    local dex = self:_dexOwner()
+    dexPrep = dex:prepareChanges({
+      observations = { { kind = "caught", specimen = dex:describe(mon) } },
+    })
+  end
+  local statsPrep = nil
+  local statsObservations = self:_statsObservations(mon)
+  if statsObservations ~= nil then
+    local stats = self._stats
+    assert(type(stats) == "table", "mon service stats is the game-stats owner")
+    statsPrep = stats:prepareChanges({ observations = statsObservations })
+  end
+  local partyPrep, stale = self:preparePartyBatch(self._party:revision(), {}, { mon })
+  if partyPrep == nil then
+    assert(stale == "stale", "party preparation reports its staleness")
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "party changed during the Spiky-Ear Pichu gift", {})
+  end
+  assert(partyPrep ~= nil, "the Spiky-Ear Pichu gift stages its party append")
+  publishStaged(partyPrep, dexPrep, statsPrep)
+  return true
 end
 
 ---@param slot0 integer

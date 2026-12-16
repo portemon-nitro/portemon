@@ -1335,7 +1335,8 @@ function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_m
   local nextPointer = 700
   local function realBegin(lx, ly)
     nextPointer = nextPointer + 1
-    local mapped = session:mapInput({ hostTap(plan, "controls", "pointer_down", lx, ly, nextPointer) }, sessionView(slider))
+    local mapped =
+      session:mapInput({ hostTap(plan, "controls", "pointer_down", lx, ly, nextPointer) }, sessionView(slider))
     session:mapInput({ hostTap(plan, "controls", "pointer_up", lx, ly, nextPointer) }, sessionView(slider))
     return mapped
   end
@@ -1344,24 +1345,27 @@ function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_m
   -- drives MAX, lower drives MIN), independent of the production
   -- tables: the recipe must admit exactly the points the real mapper
   -- captures, and capture the same endpoint.
-  local surface = MenuSurface.build({ "controls" }, MenuSurface.group({
-    children = {
-      MenuSurface.control({
-        id = "height-max",
-        layer = "controls",
-        hitRect = { x = 26, y = 46, width = 203, height = 27 },
-        action = { kind = "slider", endpoint = "max" },
-        gesture = "drag",
-      }),
-      MenuSurface.control({
-        id = "height-min",
-        layer = "controls",
-        hitRect = { x = 26, y = 118, width = 203, height = 27 },
-        action = { kind = "slider", endpoint = "min" },
-        gesture = "drag",
-      }),
-    },
-  }))
+  local surface = MenuSurface.build(
+    { "controls" },
+    MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "height-max",
+          layer = "controls",
+          hitRect = { x = 26, y = 46, width = 203, height = 27 },
+          action = { kind = "slider", endpoint = "max" },
+          gesture = "drag",
+        }),
+        MenuSurface.control({
+          id = "height-min",
+          layer = "controls",
+          hitRect = { x = 26, y = 118, width = 203, height = 27 },
+          action = { kind = "slider", endpoint = "min" },
+          gesture = "drag",
+        }),
+      },
+    })
+  )
   for _, point in ipairs({
     { 52, 60 },
     { 128, 60 },
@@ -1375,11 +1379,7 @@ function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_m
     Assert.equal(#real, 1, "the real mapper captures this track point")
     local target = MenuSurface.hitTest(surface, point[1], point[2])
     Assert.notNil(target, "the recipe admits the same track point")
-    Assert.equal(
-      "height-" .. target.action.endpoint,
-      real[1].target,
-      "both owners capture the same slider endpoint"
-    )
+    Assert.equal("height-" .. target.action.endpoint, real[1].target, "both owners capture the same slider endpoint")
     local _, beginEvents = MenuGesture.down(nil, target, { pointerId = "p", x = point[1], y = point[2] })
     Assert.equal(#beginEvents, 1)
     Assert.equal(beginEvents[1].type, "begin")
@@ -1420,8 +1420,7 @@ function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_m
     })
   end
   Assert.equal(#compactElements, 2, "the compact record carries both slider tracks")
-  local compactSurface =
-    MenuSurface.build({ "controls" }, MenuSurface.group({ children = compactElements }))
+  local compactSurface = MenuSurface.build({ "controls" }, MenuSurface.group({ children = compactElements }))
   for _, trackRecord in ipairs(compact.sliders) do
     local r = trackRecord.rect
     local center = MenuSurface.hitTest(compactSurface, r.x + math.floor(r.width / 2), r.y + math.floor(r.height / 2))
@@ -1432,6 +1431,90 @@ function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_m
       "the compact far corner stays outside (half-open)"
     )
   end
+end
+
+-- Native compare, forms compare button, area region tabs and list grid
+-- boundaries follow the source half-open hitboxes verbatim.
+function T.native_controls_match_source_half_open_bounds()
+  local Interface = requirePresent("native control bounds")
+  local set = Interface.browser()
+  local session = ApplicationPresentation.new(set)
+  local nextPointer = 200
+  local function tap(view, lx, ly)
+    local plan = session:resolve(measurementFor("wide"), sessionView(view))
+    nextPointer = nextPointer + 1
+    local mapped =
+      session:mapInput({ hostTap(plan, "controls", "pointer_down", lx, ly, nextPointer) }, sessionView(view))
+    session:mapInput({ hostTap(plan, "controls", "pointer_up", lx, ly, nextPointer) }, sessionView(view))
+    return mapped
+  end
+  local compare = viewOn(stubView(), "forms")
+  compare.forms = {
+    variants = {},
+    row = 0,
+    scrollbar = {},
+    comparison = { indices = { 0, 1 }, activeSide = 0, facing = "front" },
+  }
+  local leftCycle = tap(compare, 60, 55)
+  Assert.equal(#leftCycle, 1, "the left upper compare cycle maps")
+  Assert.equal(leftCycle[1].action, "compare-cycle", "the left upper compare cycle action")
+  Assert.equal(leftCycle[1].side, 0, "the left upper compare cycle side")
+  Assert.equal(leftCycle[1].delta, -1, "the left upper compare cycle direction")
+  local rightCycle = tap(compare, 190, 130)
+  Assert.equal(#rightCycle, 1, "the right lower compare cycle maps")
+  Assert.equal(rightCycle[1].side, 1, "the right lower compare cycle side")
+  Assert.equal(rightCycle[1].delta, 1, "the right lower compare cycle direction")
+  Assert.equal(#tap(compare, 71, 55), 0, "the exclusive compare cycle right edge stays inert")
+  Assert.equal(#tap(compare, 60, 63), 0, "the exclusive compare cycle bottom edge stays inert")
+  local flip = tap(compare, 60, 170)
+  Assert.equal(flip[1].action, "compare-flip", "the bottom-left compare band flips")
+  local back = tap(compare, 200, 170)
+  Assert.equal(back[1].action, "compare-back", "the bottom-right compare band backs out")
+  Assert.equal(#tap(compare, 100, 20), 0, "the transposed old side box stays inert")
+  local leftSide = tap(compare, 60, 90)
+  Assert.equal(leftSide[1].action, "compare-side", "the left picture zone selects its side")
+  Assert.equal(leftSide[1].value, 0, "the left picture zone selects side zero")
+  local rightSide = tap(compare, 200, 90)
+  Assert.equal(rightSide[1].value, 1, "the right picture zone selects side one")
+
+  local forms = viewOn(stubView(), "forms")
+  forms.forms = { variants = {}, row = 0, scrollbar = {} }
+  local compareButton = tap(forms, 200, 144)
+  Assert.equal(#compareButton, 1, "the forms compare button maps")
+  Assert.equal(compareButton[1].action, "compare", "the forms compare button opens comparison")
+  Assert.equal(#tap(forms, 134, 134), 1, "the forms compare button open corner maps")
+  Assert.equal(#tap(forms, 255, 154), 0, "the forms compare button exclusive corner stays inert")
+
+  local area = viewOn(stubView(), "area")
+  area.area = {}
+  local johtoEdge = tap(area, 128, 24)
+  Assert.equal(johtoEdge[1].value, "johto", "the johto tab includes its right/bottom edge")
+  local kantoEdge = tap(area, 246, 24)
+  Assert.equal(kantoEdge[1].value, "kanto", "the kanto tab includes its right/bottom edge")
+  Assert.equal(#tap(area, 129, 24), 0, "the pixel past the johto tab stays inert")
+  Assert.equal(#tap(area, 247, 24), 0, "the pixel past the kanto tab stays inert")
+
+  local grid = viewOn(stubView(), "grid")
+  local farSlot = tap(grid, 225, 122)
+  Assert.equal(farSlot[1].action, "grid-slot", "the far grid corner selects a slot")
+  Assert.equal(farSlot[1].value, 14, "the far grid corner selects the last slot")
+  Assert.equal(#tap(grid, 226, 50), 0, "one pixel past the grid right edge stays inert")
+  Assert.equal(#tap(grid, 100, 123), 0, "one pixel past the grid bottom edge stays inert")
+
+  local types = {}
+  for index = 0, 16 do
+    types[#types + 1] = "type-" .. string.format("%02d", index)
+  end
+  types[#types + 1] = "unrestricted"
+  local editor = viewOn(stubView(), "search")
+  editor.search = {
+    criteria = {},
+    focus = "type",
+    previousColumn = "criteria",
+    editor = { criterion = "type", kind = "type", focus = nil, options = types },
+  }
+  Assert.equal(#tap(editor, 60, 47), 0, "a type editor right-edge gap stays inert")
+  Assert.equal(#tap(editor, 31, 55), 0, "a type editor bottom-edge gap stays inert")
 end
 
 return { tests = T }

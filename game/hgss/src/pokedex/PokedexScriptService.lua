@@ -7,14 +7,12 @@
 -- libs/script.
 
 local Errors = require("libs.errors.src.Errors")
-local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local ScriptErrors = require("libs.script.src.errors")
 
 ---@class PokedexScriptService
 ---@field private _dex table<string, unknown> borrowed authoritative dex knowledge
 ---@field private _catalog table<string, unknown> borrowed generated dex catalog behind counts and evaluation
 ---@field private _profile table<string, unknown> borrowed player profile behind gender and national compatibility
----@field private _eventState table<string, unknown> borrowed field event state behind story compatibility
 local PokedexScriptService = {}
 PokedexScriptService.__index = PokedexScriptService
 
@@ -38,20 +36,16 @@ function PokedexScriptService.new(args)
   local dex = assert(args.dex, "dex script service requires dex knowledge")
   local catalog = assert(args.catalog, "dex script service requires the generated dex catalog")
   local profile = assert(args.profile, "dex script service requires the player profile")
-  local eventState = assert(args.eventState, "dex script service requires the field event state")
   assert(type(dex) == "table", "dex script service borrows dex knowledge")
   assert(type(catalog) == "table", "dex script service borrows the generated dex catalog")
   assert(type(profile) == "table", "dex script service borrows the player profile")
-  assert(type(eventState) == "table", "dex script service borrows the field event state")
   assert(type(dex.countSeen) == "function", "dex script service needs the seen count")
   assert(type(dex.countCaught) == "function", "dex script service needs the caught count")
   assert(type(dex.prepareChanges) == "function", "dex script service needs staged grants")
-  assert(type(eventState.setFlag) == "function", "dex script service needs the story flag write")
   return setmetatable({
     _dex = dex,
     _catalog = catalog,
     _profile = profile,
-    _eventState = eventState,
   }, PokedexScriptService)
 end
 
@@ -116,16 +110,13 @@ function PokedexScriptService:hasPokedex()
   return self._dex:hasPokedex() == true
 end
 
--- Semantic dex grant: publishes the owner before writing story flag 107
--- last, so synchronous flag listeners observe the completed grant. A
--- repeated grant repairs the story flag without rewriting history, and
--- a generic story clear never revokes the owner.
+-- Semantic dex grant: enables the Pokedex owner only, like
+-- ScrCmd_GivePokedex/Pokedex_Enable. The story flag 107 that drives the
+-- Start Menu entry is a separate script SetFlag.
 function PokedexScriptService:givePokedex()
   local prep = self._dex:prepareChanges({ flags = { dexEnabled = true } })
   assert(prep.isCurrent(), "dex changed during the pokedex grant")
   prep.publish()
-  local flags = FieldScriptSymbols.flagsByName
-  self._eventState:setFlag(assert(flags.FLAG_GOT_POKEDEX, "the dex grant writes its story flag"))
 end
 
 ---@param mode string "johto" or "national"

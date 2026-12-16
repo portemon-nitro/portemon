@@ -546,11 +546,16 @@ end
 ---@param policy table<string, unknown> compiled Spinda personalization
 ---@param gender string male or female eligibility
 ---@param frame integer 0 for the front frame, 1 for the offset second frame
+---@param personality integer? personality driving the four spot offsets
 ---@return { y: integer, x0: integer, x1: integer, class: integer }[] merged spot runs
-function PokedexRenderer.spotRunsFor(policy, gender, frame)
+function PokedexRenderer.spotRunsFor(policy, gender, frame, personality)
   assert(type(policy) == "table", "spot composition reads the authored policy")
   assert(gender == "male" or gender == "female", "spot composition reads a declared gender")
   assert(frame == 0 or frame == 1, "spot composition reads the front or second frame")
+  if personality == nil then
+    personality = 0
+  end
+  assert(type(personality) == "number", "spot composition reads a numeric personality")
   local spots = assert(policy.spots, "the authored policy carries its four spot arrays")
   assert(type(spots) == "table" and #spots == 4, "the authored policy carries four spot arrays")
   local eligibility = assert(policy.eligibility, "the authored policy carries its eligibility rows")
@@ -567,13 +572,16 @@ function PokedexRenderer.spotRunsFor(policy, gender, frame)
     assert(type(offset) == "number", "the second-frame offset stays numeric")
   end
   local claimed = {}
-  for _, spot in ipairs(spots) do
+  for spotIndex, spot in ipairs(spots) do
     assert(type(spot) == "table" and #spot > 0, "spot arrays stay nonempty")
+    local byte = math.floor(personality / (256 ^ (spotIndex - 1))) % 256
+    local dx = (byte % 16) - 8
+    local dy = (math.floor(byte / 16) % 16) - 8
     for _, point in ipairs(spot) do
       assert(type(point) == "table", "spot points stay records")
       assert(type(point.x) == "number" and type(point.y) == "number", "spot points carry coordinates")
-      local x = point.x + offset
-      local y = point.y
+      local x = point.x + dx + offset
+      local y = point.y + dy
       if x >= 0 and x < 80 and y >= 0 and y < 80 then
         local row = plane[y + 1]
         assert(type(row) == "string", "eligibility rows stay 80-wide strings")
@@ -3770,7 +3778,7 @@ function PokedexRenderer:prepareSpindaPicture(spec)
   local graphics = self._graphics
   local released = false
   local record = { canvas = nil, width = 80, height = 80 }
-  local runs = PokedexRenderer.spotRunsFor(spec.policy, gender, frame)
+  local runs = PokedexRenderer.spotRunsFor(spec.policy, gender, frame, spec.personality)
   if graphics ~= nil and type(graphics.newCanvas) == "function" then
     local ok, canvas = pcall(graphics.newCanvas, 80, 80)
     if ok then

@@ -1081,11 +1081,13 @@ PokedexSources.areaSlots = 495
 -- zero terminator; slot 0 is the show-everything row, slot 494 is unused.
 PokedexSources.habitatBases = { 2, 497, 992, 1487, 1982, 2477, 2972, 3467 }
 
--- Search mask bits of file 204 member 1 (one byte per species slot).
+-- Search mask bits of file 204 member 1 (one byte per species slot):
+-- bit 0 Johto, bit 1 Kanto, bit 2 Unknown, bit 3 the always-set scope
+-- marker. The UI criteria order is Johto, Kanto, Unknown, All.
 PokedexSources.maskBits = {
-  unknown = 0x01,
-  johto = 0x02,
-  kanto = 0x04,
+  johto = 0x01,
+  kanto = 0x02,
+  unknown = 0x04,
 }
 
 -- Type lists of file 203/343 members 62..78 in source order (mystery has
@@ -1128,6 +1130,26 @@ PokedexSources.shapeOrder = {
   "multiple bodies",
 }
 
+-- Body-shape grid order of the search screen (PokedexApp_FilterByBodyType
+-- cases 0..13): the grid position doubles as the filter value and as the
+-- body-icon animation index.
+PokedexSources.shapeOptionOrder = {
+  "head only",
+  "head/arms",
+  "head/legs",
+  "tentacles",
+  "multiple wings",
+  "serpentine",
+  "head/torso",
+  "quadruped",
+  "multiple bodies",
+  "insectoid",
+  "fins",
+  "bipedal with tail",
+  "two wings",
+  "bipedal without tail",
+}
+
 -- Letter lists of members 18..43 (A..Z) in source order.
 PokedexSources.letterOrder = {
   "a",
@@ -1164,6 +1186,56 @@ PokedexSources.letterOrder = {
 PokedexSources.completionExclusions = {
   national = { "MEW", "CELEBI", "JIRACHI", "DEOXYS", "PHIONE", "MANAPHY", "DARKRAI", "SHAYMIN", "ARCEUS" },
   johto = { "MEW", "CELEBI" },
+}
+
+-- Oak dex evaluation ladders (GetOakJohtoDexRating /
+-- GetOakNationalDexRating): incomplete ceilings map to msg_0666 entries,
+-- full completion uses the gendered message pair and the completion
+-- fanfare. SEQ_ME_HYOUKA1 is 1194 and SEQ_ME_HYOUKA6 is 1199.
+PokedexSources.evaluation = {
+  johto = {
+    bands = {
+      { max = 9, messageId = 28 },
+      { max = 19, messageId = 29 },
+      { max = 34, messageId = 30 },
+      { max = 49, messageId = 31 },
+      { max = 64, messageId = 32 },
+      { max = 79, messageId = 33 },
+      { max = 94, messageId = 34 },
+      { max = 109, messageId = 35 },
+      { max = 124, messageId = 36 },
+      { max = 139, messageId = 37 },
+      { max = 154, messageId = 38 },
+      { max = 169, messageId = 39 },
+      { max = 184, messageId = 40 },
+      { max = 199, messageId = 41 },
+      { max = 214, messageId = 42 },
+      { max = 229, messageId = 43 },
+      { max = 244, messageId = 44 },
+      { max = 253, messageId = 45 },
+    },
+    complete = { maleMessageId = 22, femaleMessageId = 23 },
+    incompleteMusicId = 1194,
+    completeMusicId = 1199,
+  },
+  national = {
+    bands = {
+      { max = 100, messageId = 46 },
+      { max = 150, messageId = 47 },
+      { max = 200, messageId = 48 },
+      { max = 250, messageId = 49 },
+      { max = 300, messageId = 50 },
+      { max = 350, messageId = 51 },
+      { max = 400, messageId = 52 },
+      { max = 435, messageId = 53 },
+      { max = 465, messageId = 54 },
+      { max = 475, messageId = 55 },
+      { max = 483, messageId = 56 },
+    },
+    complete = { maleMessageId = 24, femaleMessageId = 25 },
+    incompleteMusicId = 1194,
+    completeMusicId = 1199,
+  },
 }
 
 -- Native ordered form families (fixed logical variant IDs). Unown alone
@@ -1551,6 +1623,105 @@ function PokedexSources.areaMapSymbols()
   return { outdoor = outdoor, dungeon = dungeon }
 end
 
+-- The retail area sort order (sMapIDs_Alphabetical) filtered to the map
+-- identities that appear in the habitat geometry tables. Every entry is
+-- one of areaMapSymbols()'s outdoor or dungeon symbols.
+PokedexSources.areaAlphabeticalSymbols = {
+  "MAP_ROUTE_1",
+  "MAP_ROUTE_2",
+  "MAP_ROUTE_2_EAST",
+  "MAP_ROUTE_3",
+  "MAP_ROUTE_4",
+  "MAP_ROUTE_5",
+  "MAP_ROUTE_6",
+  "MAP_ROUTE_7",
+  "MAP_ROUTE_8",
+  "MAP_ROUTE_9",
+  "MAP_ROUTE_10",
+  "MAP_ROUTE_11",
+  "MAP_ROUTE_12",
+  "MAP_ROUTE_13",
+  "MAP_ROUTE_14",
+  "MAP_ROUTE_15",
+  "MAP_ROUTE_16_EAST",
+  "MAP_ROUTE_16",
+  "MAP_ROUTE_17",
+  "MAP_ROUTE_18",
+  "MAP_ROUTE_19",
+  "MAP_ROUTE_20",
+  "MAP_ROUTE_21",
+  "MAP_ROUTE_22",
+  "MAP_ROUTE_24",
+  "MAP_ROUTE_25",
+  "MAP_ROUTE_26",
+  "MAP_ROUTE_27",
+  "MAP_ROUTE_28",
+  "MAP_ROUTE_29",
+  "MAP_ROUTE_30",
+  "MAP_ROUTE_31",
+  "MAP_ROUTE_32",
+  "MAP_ROUTE_33",
+  "MAP_ROUTE_34",
+  "MAP_ROUTE_35",
+  "MAP_ROUTE_36",
+  "MAP_ROUTE_37",
+  "MAP_ROUTE_38",
+  "MAP_ROUTE_39",
+  "MAP_ROUTE_40",
+  "MAP_ROUTE_41",
+  "MAP_ROUTE_42",
+  "MAP_ROUTE_43",
+  "MAP_ROUTE_44",
+  "MAP_ROUTE_45",
+  "MAP_ROUTE_46",
+  "MAP_ROUTE_47",
+  "MAP_ROUTE_48",
+  "MAP_AZALEA",
+  "MAP_BELL_TOWER_2F",
+  "MAP_BLACKTHORN",
+  "MAP_BURNED_TOWER_1F",
+  "MAP_CELADON",
+  "MAP_CERULEAN_CAVE_1F",
+  "MAP_CERULEAN",
+  "MAP_CHERRYGROVE",
+  "MAP_CIANWOOD",
+  "MAP_CINNABAR_ISLAND",
+  "MAP_CLIFF_CAVE",
+  "MAP_CLIFF_EDGE_GATE",
+  "MAP_DIGLETT_CAVE",
+  "MAP_DARK_CAVE_ROUTE_31_SIDE",
+  "MAP_DRAGONS_DEN",
+  "MAP_ECRUTEAK",
+  "MAP_FUCHSIA",
+  "MAP_ICE_PATH_1F",
+  "MAP_ILEX_FOREST",
+  "MAP_LAKE_OF_RAGE",
+  "MAP_MOUNT_MOON_SQUARE",
+  "MAP_MOUNT_MORTAR_1F_ENTRANCE",
+  "MAP_MOUNT_SILVER",
+  "MAP_MOUNT_SILVER_CAVE_MOLTRES_CHAMBER",
+  "MAP_NATIONAL_PARK",
+  "MAP_NEW_BARK",
+  "MAP_SS_AQUA_OLIVINE_PORT_INTERIOR",
+  "MAP_OLIVINE",
+  "MAP_PALLET",
+  "MAP_PEWTER",
+  "MAP_ROCK_TUNNEL_1F",
+  "MAP_RUINS_OF_ALPH",
+  "MAP_SLOWPOKE_WELL_B1F",
+  "MAP_SAFARI_ZONE_GATE",
+  "MAP_SEAFOAM_ISLANDS_1F",
+  "MAP_SPROUT_TOWER_2F",
+  "MAP_TOHJO_FALLS",
+  "MAP_UNION_CAVE_1F",
+  "MAP_VERMILION",
+  "MAP_VICTORY_ROAD_1F",
+  "MAP_VIOLET",
+  "MAP_VIRIDIAN",
+  "MAP_VIRIDIAN_FOREST",
+  "MAP_WHIRL_ISLANDS_1F",
+}
+
 ---@return integer[]
 function PokedexSources.messageBankIds()
   local seen, ids = {}, {}
@@ -1752,36 +1923,441 @@ PokedexSources.windows = {
     nil,
     { member = 2, bank = 9, fg = 15, sh = 8 }
   ),
-  ["grid.selected-number"] = dexWindow("information", 1, 121, 24, 31, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
-  ["grid.selected-name"] = dexWindow("information", 1, 152, 24, 72, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
-  ["grid.info-label"] = dexWindow("information", 1, 16, 0, 64, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
-  ["grid.category"] = dexWindow("information", 1, 104, 40, 140, 16, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
-  ["grid.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["grid.height-mark"] = dexWindow("information", 1, 144, 88, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["grid.height"] = dexWindow("information", 1, 188, 88, 64, 16, 0, "left", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["grid.weight-mark"] = dexWindow("information", 1, 144, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["grid.weight"] = dexWindow("information", 1, 188, 104, 64, 16, 0, "left", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["grid.name-bar"] = dexWindow("controls", 1, 80, 128, 88, 16, 0, "center", 0, nil, nil, nil, nil, { member = 2, bank = 0, fg = 2, sh = 1 }),
-  ["entry.species-name"] = dexWindow("information", 1, 0, 128, 72, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["entry.dex-number"] = dexWindow("information", 1, 121, 24, 31, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
-  ["entry.category"] = dexWindow("information", 1, 104, 40, 140, 16, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
-  ["entry.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["entry.height"] = dexWindow("information", 1, 56, 168, 64, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["grid.selected-number"] = dexWindow(
+    "information",
+    1,
+    121,
+    24,
+    31,
+    16,
+    4,
+    "left",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["grid.selected-name"] = dexWindow(
+    "information",
+    1,
+    152,
+    24,
+    72,
+    16,
+    4,
+    "left",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["grid.info-label"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    64,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["grid.category"] = dexWindow(
+    "information",
+    1,
+    104,
+    40,
+    140,
+    16,
+    4,
+    "right",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["grid.flavor"] = dexWindow(
+    "information",
+    1,
+    16,
+    136,
+    224,
+    48,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["grid.height-mark"] = dexWindow(
+    "information",
+    1,
+    144,
+    88,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["grid.height"] = dexWindow(
+    "information",
+    1,
+    188,
+    88,
+    64,
+    16,
+    0,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["grid.weight-mark"] = dexWindow(
+    "information",
+    1,
+    144,
+    104,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["grid.weight"] = dexWindow(
+    "information",
+    1,
+    188,
+    104,
+    64,
+    16,
+    0,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["grid.name-bar"] = dexWindow(
+    "controls",
+    1,
+    80,
+    128,
+    88,
+    16,
+    0,
+    "center",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["entry.species-name"] = dexWindow(
+    "information",
+    1,
+    0,
+    128,
+    72,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["entry.dex-number"] = dexWindow(
+    "information",
+    1,
+    121,
+    24,
+    31,
+    16,
+    4,
+    "left",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["entry.category"] = dexWindow(
+    "information",
+    1,
+    104,
+    40,
+    140,
+    16,
+    4,
+    "right",
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["entry.flavor"] = dexWindow(
+    "information",
+    1,
+    16,
+    136,
+    224,
+    48,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["entry.height"] = dexWindow(
+    "information",
+    1,
+    56,
+    168,
+    64,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
   -- Compact-inspector-only weight slot (host-adapted; no native list
   -- window uses this rect, and no native page list paints it). The ink
   -- is deliberate host-adapted white over black, not a native print.
-  ["entry.weight"] = dexWindow("controls", 1, 56, 184, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 2 }),
-  ["search.criteria"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 }),
-  ["search.feedback"] = dexWindow("information", 1, 16, 158, 224, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
-  ["search.feedback-detail"] = dexWindow("information", 1, 16, 174, 224, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
-  ["search.results"] = dexWindow("information", 1, 16, 0, 64, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
-  ["area.time"] = dexWindow("information", 1, 8, 24, 56, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["area.location"] = dexWindow("controls", 2, 80, 40, 144, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 }),
-  ["size.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
-  ["forms.selected"] = dexWindow("information", 1, 104, 40, 120, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
-  ["forms.compare-left"] = dexWindow("controls", 1, 0, 96, 128, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 }),
-  ["forms.compare-right"] = dexWindow("controls", 1, 128, 96, 128, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 }),
-  ["return.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["entry.weight"] = dexWindow(
+    "controls",
+    1,
+    56,
+    184,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 2 }
+  ),
+  ["search.criteria"] = dexWindow(
+    "controls",
+    0,
+    128,
+    8,
+    88,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["search.feedback"] = dexWindow(
+    "information",
+    1,
+    16,
+    158,
+    224,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["search.feedback-detail"] = dexWindow(
+    "information",
+    1,
+    16,
+    174,
+    224,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["search.results"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    64,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["area.time"] = dexWindow(
+    "information",
+    1,
+    8,
+    24,
+    56,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["area.location"] = dexWindow(
+    "controls",
+    2,
+    80,
+    40,
+    144,
+    16,
+    4,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  ),
+  ["size.title"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    72,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["forms.selected"] = dexWindow(
+    "information",
+    1,
+    104,
+    40,
+    120,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["forms.compare-left"] = dexWindow(
+    "controls",
+    1,
+    0,
+    96,
+    128,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  ),
+  ["forms.compare-right"] = dexWindow(
+    "controls",
+    1,
+    128,
+    96,
+    128,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  ),
+  ["return.title"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    72,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
   -- Registration popup windows transcribed from the native popup window
   -- templates and print calls (sEntryPopupWindowTemplates,
   -- pokedex_entry_popup.c): the header centers on local x 112 in bank 2,
@@ -1955,62 +2531,643 @@ PokedexSources.windows = {
 do
   -- Menu labels (search templates 20-26, MAIN BG0; prints font 0,
   -- color (2,1,0), centered on the print x).
-  PokedexSources.windows["search.caption-order"] = dexWindow("controls", 0, 32, 8, 72, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-letter"] = dexWindow("controls", 0, 8, 32, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-type"] = dexWindow("controls", 0, 8, 56, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-height"] = dexWindow("controls", 0, 8, 80, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-weight"] = dexWindow("controls", 0, 8, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-area"] = dexWindow("controls", 0, 8, 128, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.caption-shape"] = dexWindow("controls", 0, 200, 32, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-order"] = dexWindow(
+    "controls",
+    0,
+    32,
+    8,
+    72,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-letter"] = dexWindow(
+    "controls",
+    0,
+    8,
+    32,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-type"] = dexWindow(
+    "controls",
+    0,
+    8,
+    56,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-height"] = dexWindow(
+    "controls",
+    0,
+    8,
+    80,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-weight"] = dexWindow(
+    "controls",
+    0,
+    8,
+    104,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-area"] = dexWindow(
+    "controls",
+    0,
+    8,
+    128,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.caption-shape"] = dexWindow(
+    "controls",
+    0,
+    200,
+    32,
+    48,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   -- Menu values (templates 27-35; order/letter/height/weight/area print
   -- centered in font 4, types print at x=29 in font 4).
-  PokedexSources.windows["search.value-order"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-letter"] = dexWindow("controls", 0, 56, 32, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-type-1"] = dexWindow("controls", 0, 56, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-type-2"] = dexWindow("controls", 0, 120, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-height-min"] = dexWindow("controls", 0, 56, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-height-max"] = dexWindow("controls", 0, 120, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-weight-min"] = dexWindow("controls", 0, 56, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-weight-max"] = dexWindow("controls", 0, 144, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.value-area"] = dexWindow("controls", 0, 56, 128, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-order"] = dexWindow(
+    "controls",
+    0,
+    128,
+    8,
+    88,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-letter"] = dexWindow(
+    "controls",
+    0,
+    56,
+    32,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-type-1"] = dexWindow(
+    "controls",
+    0,
+    56,
+    56,
+    58,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-type-2"] = dexWindow(
+    "controls",
+    0,
+    120,
+    56,
+    58,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-height-min"] = dexWindow(
+    "controls",
+    0,
+    56,
+    80,
+    48,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-height-max"] = dexWindow(
+    "controls",
+    0,
+    120,
+    80,
+    48,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-weight-min"] = dexWindow(
+    "controls",
+    0,
+    56,
+    104,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-weight-max"] = dexWindow(
+    "controls",
+    0,
+    144,
+    104,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.value-area"] = dexWindow(
+    "controls",
+    0,
+    56,
+    128,
+    56,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   -- Menu and editor commit buttons (templates 17-19, MAIN BG1, palette
   -- slot 4; labels centered in font 4 over the 8-tile button frame).
   -- The window tiles travel in the sliding bottom-button cell settled
   -- at tile y20, so the inventory carries the settled screen rect
   -- (cell y160 plus the template y8): reset/OK left, run center,
   -- back/cancel right.
-  PokedexSources.windows["search.button-run"] = dexWindow("controls", 1, 96, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
-  PokedexSources.windows["search.button-reset"] = dexWindow("controls", 1, 8, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
-  PokedexSources.windows["search.button-back"] = dexWindow("controls", 1, 184, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
-  PokedexSources.windows["search.button-ok"] = dexWindow("controls", 1, 8, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
-  PokedexSources.windows["search.button-cancel"] = dexWindow("controls", 1, 184, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
+  PokedexSources.windows["search.button-run"] = dexWindow(
+    "controls",
+    1,
+    96,
+    168,
+    64,
+    16,
+    4,
+    "center",
+    4,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 4, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.button-reset"] = dexWindow(
+    "controls",
+    1,
+    8,
+    168,
+    64,
+    16,
+    4,
+    "center",
+    4,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 4, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.button-back"] = dexWindow(
+    "controls",
+    1,
+    184,
+    168,
+    64,
+    16,
+    4,
+    "center",
+    4,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 4, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.button-ok"] = dexWindow(
+    "controls",
+    1,
+    8,
+    168,
+    64,
+    16,
+    4,
+    "center",
+    4,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 4, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.button-cancel"] = dexWindow(
+    "controls",
+    1,
+    184,
+    168,
+    64,
+    16,
+    4,
+    "center",
+    4,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 4, fg = 2, sh = 1 }
+  )
   -- Return-slot summary captions (templates 1-7, SUB BG1; same tiles as
   -- the menu labels, same font 0 centered prints).
-  PokedexSources.windows["search.summary-caption-order"] = dexWindow("information", 1, 32, 8, 72, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-letter"] = dexWindow("information", 1, 8, 32, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-type"] = dexWindow("information", 1, 8, 56, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-height"] = dexWindow("information", 1, 8, 80, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-weight"] = dexWindow("information", 1, 8, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-area"] = dexWindow("information", 1, 8, 128, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-caption-shape"] = dexWindow("information", 1, 200, 32, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-order"] = dexWindow(
+    "information",
+    1,
+    32,
+    8,
+    72,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-letter"] = dexWindow(
+    "information",
+    1,
+    8,
+    32,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-type"] = dexWindow(
+    "information",
+    1,
+    8,
+    56,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-height"] = dexWindow(
+    "information",
+    1,
+    8,
+    80,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-weight"] = dexWindow(
+    "information",
+    1,
+    8,
+    104,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-area"] = dexWindow(
+    "information",
+    1,
+    8,
+    128,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-caption-shape"] = dexWindow(
+    "information",
+    1,
+    200,
+    32,
+    48,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
   -- Return-slot summary values (templates 8-16; same content as the
   -- menu values, SUB BG1 rects).
-  PokedexSources.windows["search.summary-value-order"] = dexWindow("information", 1, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-letter"] = dexWindow("information", 1, 56, 32, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-type-1"] = dexWindow("information", 1, 56, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-type-2"] = dexWindow("information", 1, 120, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-height-min"] =
-    dexWindow("information", 1, 56, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-height-max"] =
-    dexWindow("information", 1, 120, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-weight-min"] =
-    dexWindow("information", 1, 56, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-weight-max"] =
-    dexWindow("information", 1, 144, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.summary-value-area"] = dexWindow("information", 1, 56, 128, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-value-order"] = dexWindow(
+    "information",
+    1,
+    128,
+    8,
+    88,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-letter"] = dexWindow(
+    "information",
+    1,
+    56,
+    32,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-type-1"] = dexWindow(
+    "information",
+    1,
+    56,
+    56,
+    58,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-type-2"] = dexWindow(
+    "information",
+    1,
+    120,
+    56,
+    58,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-height-min"] = dexWindow(
+    "information",
+    1,
+    56,
+    80,
+    48,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-height-max"] = dexWindow(
+    "information",
+    1,
+    120,
+    80,
+    48,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-weight-min"] = dexWindow(
+    "information",
+    1,
+    56,
+    104,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-weight-max"] = dexWindow(
+    "information",
+    1,
+    144,
+    104,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.summary-value-area"] = dexWindow(
+    "information",
+    1,
+    56,
+    128,
+    56,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
   -- Order editor: title 36, current value 37, six options 38-43.
-  PokedexSources.windows["search.title-order"] = dexWindow("controls", 0, 24, 8, 88, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-order"] = dexWindow("controls", 0, 144, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-order"] = dexWindow(
+    "controls",
+    0,
+    24,
+    8,
+    88,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-order"] = dexWindow(
+    "controls",
+    0,
+    144,
+    8,
+    88,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   local orderNames = { "numerical", "alphabetical", "heaviest", "lightest", "tallest", "shortest" }
   local orderRects = {
     { 24, 48 },
@@ -2022,8 +3179,22 @@ do
   }
   for index, name in ipairs(orderNames) do
     local rect = orderRects[index]
-    PokedexSources.windows["search.option-order-" .. name] =
-      dexWindow("controls", 0, rect[1], rect[2], 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+    PokedexSources.windows["search.option-order-" .. name] = dexWindow(
+      "controls",
+      0,
+      rect[1],
+      rect[2],
+      88,
+      16,
+      4,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 2, fg = 2, sh = 1 }
+    )
   end
   -- Letter editor: title 65, current value 66, and the 27 marks sharing
   -- window 67 (origin (8,40)). Each mark prints at column*32+24,
@@ -2031,74 +3202,521 @@ do
   -- sLetterGridCells (identity except the empty mark at cell 27); the
   -- logical cell (24+column*32, 40+row*32, 16, 16) matches both the
   -- print center and the 2x2-tile highlight rect.
-  PokedexSources.windows["search.title-letter"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-letter"] = dexWindow("controls", 0, 120, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-letter"] = dexWindow(
+    "controls",
+    0,
+    56,
+    8,
+    48,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-letter"] = dexWindow(
+    "controls",
+    0,
+    120,
+    8,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   for position = 0, 26 do
     local label = position < 26 and string.char(string.byte("A") + position) or "unrestricted"
     local cell = position < 26 and position or 27
     local column, row = cell % 7, math.floor(cell / 7)
-    PokedexSources.windows["search.option-letter-" .. label] =
-      dexWindow("controls", 0, 24 + column * 32, 40 + row * 32, 16, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+    PokedexSources.windows["search.option-letter-" .. label] = dexWindow(
+      "controls",
+      0,
+      24 + column * 32,
+      40 + row * 32,
+      16,
+      16,
+      4,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 2, fg = 2, sh = 1 }
+    )
   end
   -- Type editor: title 44, current values 45-46, and the 18 marks in a
   -- 4-column grid (windows 47-64 in `typeOrder` sequence with the empty
   -- mark last, per `sSearchTypeMsgIds`).
-  PokedexSources.windows["search.title-type"] = dexWindow("controls", 0, 24, 8, 56, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-type-1"] = dexWindow("controls", 0, 104, 8, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-type-2"] = dexWindow("controls", 0, 168, 8, 70, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-type"] = dexWindow(
+    "controls",
+    0,
+    24,
+    8,
+    56,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-type-1"] = dexWindow(
+    "controls",
+    0,
+    104,
+    8,
+    58,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-type-2"] = dexWindow(
+    "controls",
+    0,
+    168,
+    8,
+    70,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   for index, name in ipairs(PokedexSources.typeOrder) do
     local column, row = (index - 1) % 4, math.floor((index - 1) / 4)
-    PokedexSources.windows["search.option-type-" .. name] =
-      dexWindow("controls", 0, column * 64, 40 + row * 24, 64, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+    PokedexSources.windows["search.option-type-" .. name] = dexWindow(
+      "controls",
+      0,
+      column * 64,
+      40 + row * 24,
+      64,
+      16,
+      4,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 2, fg = 2, sh = 1 }
+    )
   end
-  PokedexSources.windows["search.option-type-unrestricted"] = dexWindow("controls", 0, 64, 136, 64, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.option-type-unrestricted"] = dexWindow(
+    "controls",
+    0,
+    64,
+    136,
+    64,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   -- Height/weight editors: titles 68/71 plus the staged min/max bounds
   -- (69-70, 72-73; the native integer slider values).
-  PokedexSources.windows["search.title-height"] = dexWindow("controls", 0, 24, 8, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-height-min"] = dexWindow("controls", 0, 80, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-height-max"] = dexWindow("controls", 0, 152, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.title-weight"] = dexWindow("controls", 0, 8, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-weight-min"] = dexWindow("controls", 0, 64, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-weight-max"] = dexWindow("controls", 0, 152, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-height"] = dexWindow(
+    "controls",
+    0,
+    24,
+    8,
+    40,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-height-min"] = dexWindow(
+    "controls",
+    0,
+    80,
+    8,
+    56,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-height-max"] = dexWindow(
+    "controls",
+    0,
+    152,
+    8,
+    56,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.title-weight"] =
+    dexWindow("controls", 0, 8, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-weight-min"] = dexWindow(
+    "controls",
+    0,
+    64,
+    8,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-weight-max"] = dexWindow(
+    "controls",
+    0,
+    152,
+    8,
+    72,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   -- Area editor: title 74, staged value 75, four scopes 76-79.
-  PokedexSources.windows["search.title-area"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["search.current-area"] = dexWindow("controls", 0, 128, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-area"] = dexWindow(
+    "controls",
+    0,
+    56,
+    8,
+    48,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["search.current-area"] = dexWindow(
+    "controls",
+    0,
+    128,
+    8,
+    56,
+    16,
+    4,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   local areaEditorNames = { "johto", "kanto", "unknown", "unrestricted" }
   local areaEditorRects = { { 48, 64 }, { 152, 64 }, { 48, 120 }, { 152, 120 } }
   for index, name in ipairs(areaEditorNames) do
     local rect = areaEditorRects[index]
-    PokedexSources.windows["search.option-area-" .. name] =
-      dexWindow("controls", 0, rect[1], rect[2], 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+    PokedexSources.windows["search.option-area-" .. name] = dexWindow(
+      "controls",
+      0,
+      rect[1],
+      rect[2],
+      56,
+      16,
+      4,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 2, fg = 2, sh = 1 }
+    )
   end
   -- Shape editor: the title window 80 only; the 14 silhouettes are OBJ
   -- art (see `spriteAnchors`) and the source prints no option labels.
-  PokedexSources.windows["search.title-shape"] = dexWindow("controls", 0, 64, 8, 48, 24, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-shape"] = dexWindow(
+    "controls",
+    0,
+    64,
+    8,
+    48,
+    24,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 2, fg = 2, sh = 1 }
+  )
   -- Area screen: title 0 (msg 142), daypart 1, unknown banner 3
   -- (msg 128, shown when the list holds only the region entry), caption
   -- 4 (msg 132), region tabs (5/7 national, 6 solo), rows 8-13.
   -- `area.time` and `area.location` keep their oracle records above;
   -- `area.location` is the first visible row window.
-  PokedexSources.windows["area.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["area.unknown"] = dexWindow("information", 1, 104, 96, 112, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["area.caption"] = dexWindow("controls", 1, 8, 40, 48, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
-  PokedexSources.windows["area.tab-johto"] = dexWindow("controls", 1, 72, 8, 56, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
-  PokedexSources.windows["area.tab-kanto"] = dexWindow("controls", 1, 192, 8, 56, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
-  PokedexSources.windows["area.tab-johto-solo"] = dexWindow("controls", 1, 144, 8, 56, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
+  PokedexSources.windows["area.title"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    72,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["area.unknown"] = dexWindow(
+    "information",
+    1,
+    104,
+    96,
+    112,
+    16,
+    0,
+    "center",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["area.caption"] = dexWindow(
+    "controls",
+    1,
+    8,
+    40,
+    48,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  )
+  PokedexSources.windows["area.tab-johto"] = dexWindow(
+    "controls",
+    1,
+    72,
+    8,
+    56,
+    16,
+    4,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
+  PokedexSources.windows["area.tab-kanto"] = dexWindow(
+    "controls",
+    1,
+    192,
+    8,
+    56,
+    16,
+    4,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
+  PokedexSources.windows["area.tab-johto-solo"] = dexWindow(
+    "controls",
+    1,
+    144,
+    8,
+    56,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  )
   for row = 2, 6 do
-    PokedexSources.windows["area.row-" .. row] =
-      dexWindow("controls", 2, 80, 40 + (row - 1) * 24, 144, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+    PokedexSources.windows["area.row-" .. row] = dexWindow(
+      "controls",
+      2,
+      80,
+      40 + (row - 1) * 24,
+      144,
+      16,
+      4,
+      "center",
+      1,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 1, fg = 15, sh = 12 }
+    )
   end
   -- Size screen: title 0 (143), species name 1, player name 2, height
   -- caption 3 (136), height marks 4/6 (10), gender height 7 (138/139),
   -- weight caption 8 (137), weight marks 9/11 (11), gender weight 12
   -- (140/141). `entry.height` is the species height window 5;
   -- `entry.weight` keeps its oracle record.
-  PokedexSources.windows["size.species-name"] = dexWindow("information", 1, 32, 24, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["size.player-name"] = dexWindow("information", 1, 160, 24, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["size.caption-height"] = dexWindow("information", 1, 80, 48, 96, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["size.mark-height-left"] = dexWindow("information", 1, 16, 168, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["size.mark-height-right"] = dexWindow("information", 1, 136, 168, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["size.gender-height"] = dexWindow("information", 1, 176, 168, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["size.species-name"] = dexWindow(
+    "information",
+    1,
+    32,
+    24,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["size.player-name"] = dexWindow(
+    "information",
+    1,
+    160,
+    24,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["size.caption-height"] = dexWindow(
+    "information",
+    1,
+    80,
+    48,
+    96,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["size.mark-height-left"] = dexWindow(
+    "information",
+    1,
+    16,
+    168,
+    32,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["size.mark-height-right"] = dexWindow(
+    "information",
+    1,
+    136,
+    168,
+    32,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["size.gender-height"] = dexWindow(
+    "information",
+    1,
+    176,
+    168,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
   -- The weight caption prints on the MAIN engine (template 8, bank 1)
   -- alongside the weight figures and readouts.
   PokedexSources.windows["size.caption-weight"] = dexWindow(
@@ -2117,27 +3735,176 @@ do
     nil,
     { member = 2, bank = 1, fg = 5, sh = 9 }
   )
-  PokedexSources.windows["size.mark-weight-left"] = dexWindow("controls", 1, 16, 136, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
-  PokedexSources.windows["size.mark-weight-right"] = dexWindow("controls", 1, 136, 136, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
+  PokedexSources.windows["size.mark-weight-left"] = dexWindow(
+    "controls",
+    1,
+    16,
+    136,
+    32,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 5 }
+  )
+  PokedexSources.windows["size.mark-weight-right"] = dexWindow(
+    "controls",
+    1,
+    136,
+    136,
+    32,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 5 }
+  )
   -- Species weight on the size page is its own lower-pane window 10;
   -- the entry-page `entry.weight` rect would overflow the lower screen.
-  PokedexSources.windows["size.species-weight"] = dexWindow("controls", 1, 56, 136, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
-  PokedexSources.windows["size.gender-weight"] = dexWindow("controls", 1, 176, 136, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
+  PokedexSources.windows["size.species-weight"] = dexWindow(
+    "controls",
+    1,
+    56,
+    136,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 5 }
+  )
+  PokedexSources.windows["size.gender-weight"] = dexWindow(
+    "controls",
+    1,
+    176,
+    136,
+    64,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 5 }
+  )
   -- Forms screen: title 0 (170), species header 1 (167 + species name),
   -- selected form 2, caption 4 (168, only above one form), six list
   -- rows 10-15. `forms.selected` keeps its oracle record above.
-  PokedexSources.windows["forms.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
-  PokedexSources.windows["forms.header"] = dexWindow("information", 1, 32, 40, 72, 16, 0, "right", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["forms.caption"] = dexWindow("controls", 1, 168, 136, 80, 16, 4, "left", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+  PokedexSources.windows["forms.title"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    72,
+    16,
+    4,
+    "left",
+    2,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["forms.header"] = dexWindow(
+    "information",
+    1,
+    32,
+    40,
+    72,
+    16,
+    0,
+    "right",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["forms.caption"] = dexWindow(
+    "controls",
+    1,
+    168,
+    136,
+    80,
+    16,
+    4,
+    "left",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
   for row = 1, 6 do
-    PokedexSources.windows["forms.row-" .. row] =
-      dexWindow("controls", 2, 64, 8 + (row - 1) * 24, 144, 16, 4, "left", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+    PokedexSources.windows["forms.row-" .. row] = dexWindow(
+      "controls",
+      2,
+      64,
+      8 + (row - 1) * 24,
+      144,
+      16,
+      4,
+      "left",
+      1,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 2, bank = 1, fg = 15, sh = 12 }
+    )
   end
   -- Compare screen: title 0 (170, shared with `forms.title`), species
   -- header 3 (169 + species name), caption 5 (170), side labels 8-9
   -- (171/172). `forms.compare-left/right` keep their oracle records.
-  PokedexSources.windows["forms.compare-header"] = dexWindow("information", 1, 56, 40, 144, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
-  PokedexSources.windows["forms.compare-caption"] = dexWindow("controls", 1, 104, 16, 48, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
+  PokedexSources.windows["forms.compare-header"] = dexWindow(
+    "information",
+    1,
+    56,
+    40,
+    144,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  )
+  PokedexSources.windows["forms.compare-caption"] = dexWindow(
+    "controls",
+    1,
+    104,
+    16,
+    48,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  )
   PokedexSources.windows["forms.compare-label-left"] = dexWindow(
     "controls",
     1,
@@ -2172,17 +3939,122 @@ do
   )
   -- Back tab: title 0 (173); the message 1 (174) replaces the invented
   -- cancel/action split with the single authored return-to-list line.
-  PokedexSources.windows["return.action"] = dexWindow("controls", 1, 80, 80, 120, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+  PokedexSources.windows["return.action"] = dexWindow(
+    "controls",
+    1,
+    80,
+    80,
+    120,
+    16,
+    4,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
   -- Compact inspector detail slots (host-adapted; no native window
   -- paints them). The ink is deliberate host-adapted white over black,
   -- not a native print.
   local detailWindows = {
-    ["compact.detail-number"] = dexWindow("information", 1, 120, 80, 32, 14, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
-    ["compact.detail-name"] = dexWindow("information", 1, 152, 80, 72, 14, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
-    ["compact.detail-category"] = dexWindow("information", 1, 104, 96, 120, 14, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
-    ["compact.detail-flavor"] = dexWindow("information", 1, 16, 130, 224, 48, 0, "left", 1, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
-    ["compact.detail-height"] = dexWindow("information", 1, 56, 112, 64, 14, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
-    ["compact.detail-weight"] = dexWindow("information", 1, 136, 112, 64, 14, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-number"] = dexWindow(
+      "information",
+      1,
+      120,
+      80,
+      32,
+      14,
+      4,
+      "left",
+      0,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
+    ["compact.detail-name"] = dexWindow(
+      "information",
+      1,
+      152,
+      80,
+      72,
+      14,
+      4,
+      "left",
+      0,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
+    ["compact.detail-category"] = dexWindow(
+      "information",
+      1,
+      104,
+      96,
+      120,
+      14,
+      4,
+      "right",
+      0,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
+    ["compact.detail-flavor"] = dexWindow(
+      "information",
+      1,
+      16,
+      130,
+      224,
+      48,
+      0,
+      "left",
+      1,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
+    ["compact.detail-height"] = dexWindow(
+      "information",
+      1,
+      56,
+      112,
+      64,
+      14,
+      0,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
+    ["compact.detail-weight"] = dexWindow(
+      "information",
+      1,
+      136,
+      112,
+      64,
+      14,
+      0,
+      "center",
+      2,
+      nil,
+      nil,
+      nil,
+      nil,
+      { member = 18, bank = 6, fg = 14, sh = 15 }
+    ),
   }
   for role, record in pairs(detailWindows) do
     PokedexSources.windows[role] = record
@@ -2599,7 +4471,7 @@ end
 -- shape classes one for one.
 local function bodyIconSubjects()
   local choices = {}
-  for index, name in ipairs(PokedexSources.shapeOrder) do
+  for index, name in ipairs(PokedexSources.shapeOptionOrder) do
     choices[name] = { cells = 73, anims = 74, seq = index, pane = "controls" }
   end
   return { ["body-icon"] = choices }

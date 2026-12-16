@@ -32,6 +32,13 @@ local function assertInvalid(fn, what)
   Assert.equal(err.code, "POKEDEX_INVALID", "rejections carry the dex error identity")
 end
 
+function T.nonzero_pichu_form_resolves_without_a_gender_gate()
+  local owner, monCatalog = newOwner()
+  local descriptor = observe(owner, monCatalog, { species = "PICHU", form = 1, personality = 127 }, "caught")
+  Assert.equal(descriptor.gender, "male", "the form-one descriptor projects the derived male gender")
+  Assert.deepEqual(owner:observedVariants("PICHU"), { 2 }, "form one maps to the spiky-eared variant")
+end
+
 function T.describe_returns_a_detached_specimen_projection()
   local owner, monCatalog = newOwner()
   local mon =
@@ -151,11 +158,7 @@ function T.sparse_restored_rows_accept_later_catches()
     "a post-reload catch records its language bank"
   )
   Assert.deepEqual(restored:caughtVariants("UNOWN"), { 5 }, "a post-reload catch records its caught letter")
-  Assert.deepEqual(
-    restored:observedVariants("UNOWN"),
-    { 5 },
-    "a post-reload catch keeps the pre-reload seen letter"
-  )
+  Assert.deepEqual(restored:observedVariants("UNOWN"), { 5 }, "a post-reload catch keeps the pre-reload seen letter")
 end
 
 function T.gender_ratio_classes_derive_without_mutation()

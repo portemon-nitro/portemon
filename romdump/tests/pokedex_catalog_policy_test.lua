@@ -351,20 +351,20 @@ local SOURCE_TYPE_SEQUENCE = {
   "unrestricted",
 }
 local SOURCE_SHAPE_SEQUENCE = {
-  "quadruped",
-  "bipedal without tail",
-  "bipedal with tail",
-  "serpentine",
-  "multiple wings",
-  "two wings",
-  "insectoid",
-  "head/torso",
+  "head only",
   "head/arms",
   "head/legs",
   "tentacles",
-  "fins",
-  "head only",
+  "multiple wings",
+  "serpentine",
+  "head/torso",
+  "quadruped",
   "multiple bodies",
+  "insectoid",
+  "fins",
+  "bipedal with tail",
+  "two wings",
+  "bipedal without tail",
   "unrestricted",
 }
 
@@ -381,7 +381,7 @@ function T.editor_option_arrays_follow_source_declaration_order_with_unrestricte
     "the shape editor keeps the source declaration order"
   )
   Assert.equal(catalog.criteria.typeOptionOrder[1], "normal", "the type editor does not sort alphabetically")
-  Assert.equal(catalog.criteria.shapeOptionOrder[1], "quadruped", "the shape editor does not sort alphabetically")
+  Assert.equal(catalog.criteria.shapeOptionOrder[1], "head only", "the shape editor keeps its grid order")
   for index = 1, 17 do
     Assert.notNil(
       catalog.criteria.types[SOURCE_TYPE_SEQUENCE[index]],
@@ -390,7 +390,7 @@ function T.editor_option_arrays_follow_source_declaration_order_with_unrestricte
   end
   for index = 1, 14 do
     Assert.notNil(
-      catalog.criteria.shapes[SOURCE_SHAPE_SEQUENCE[index]],
+      catalog.measurementProfiles.base.shapes[SOURCE_SHAPE_SEQUENCE[index]],
       "every ordered shape stays a search member: " .. SOURCE_SHAPE_SEQUENCE[index]
     )
   end
@@ -447,6 +447,36 @@ function T.closed_catalog_rejects_unknown_fields_and_holes()
     catalog.textBindings.ui.bankId = nil
   end)
   Assert.isNil(PokedexAssetSchema.validateCatalog(withBadBank, monCatalog), "a missing UI bank must not validate")
+  local renamedText = compileCatalog()
+  renamedText.searchText.criteria.wrong = renamedText.searchText.criteria.shape
+  renamedText.searchText.criteria.shape = nil
+  Assert.isNil(
+    PokedexAssetSchema.validateCatalog(renamedText, monCatalog),
+    "a renamed search text key must not validate"
+  )
+  local missingLetter = compileCatalog()
+  missingLetter.criteria.letters.z = nil
+  Assert.isNil(PokedexAssetSchema.validateCatalog(missingLetter, monCatalog), "a missing letter list must not validate")
+  local missingShapes = compileCatalog()
+  missingShapes.measurementProfiles.base.shapes = nil
+  Assert.isNil(
+    PokedexAssetSchema.validateCatalog(missingShapes, monCatalog),
+    "a profile missing its shape lists must not validate"
+  )
+end
+
+function T.evaluation_tables_carry_the_source_rating_ladders()
+  local catalog = compileCatalog()
+  local johto = catalog.evaluation.johto
+  local national = catalog.evaluation.national
+  Assert.deepEqual(johto.bands[1], { max = 9, messageId = 28 }, "johto opens with the 9 ceiling")
+  Assert.deepEqual(johto.bands[#johto.bands], { max = 253, messageId = 45 }, "johto ends at 253")
+  Assert.deepEqual(johto.complete, { maleMessageId = 22, femaleMessageId = 23 }, "johto complete messages")
+  Assert.equal(johto.incompleteMusicId, 1194, "johto incomplete fanfare")
+  Assert.equal(johto.completeMusicId, 1199, "johto complete fanfare")
+  Assert.deepEqual(national.bands[1], { max = 100, messageId = 46 }, "national opens with the 100 ceiling")
+  Assert.deepEqual(national.bands[#national.bands], { max = 483, messageId = 56 }, "national ends at 483")
+  Assert.deepEqual(national.complete, { maleMessageId = 24, femaleMessageId = 25 }, "national complete messages")
 end
 
 return { tests = T }

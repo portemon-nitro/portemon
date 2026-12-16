@@ -249,6 +249,11 @@ function T.historyless_known_species_fall_back_without_mutating_history()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openForms(controller, "CHIKORITA")
   Assert.equal(#formsOf(controller).variants, 1, "the historyless fallback presents a single legal variant")
+  Assert.equal(
+    formsOf(controller).variants[1].gender,
+    "male",
+    "a migrated seen gendered species falls back to the source male default"
+  )
   Assert.deepEqual(owner:observedGenders("CHIKORITA"), {}, "presenting the fallback persists no invented observation")
   Assert.deepEqual(owner:bucket().history, migrated.history, "the saved history is untouched by browsing")
   controller:dispose()
@@ -429,6 +434,8 @@ function T.two_form_comparison_reports_no_change_when_nothing_moves()
   Assert.equal(forms:comparison().facing, "front", "the quiet cycles keep the facing")
   Assert.isFalse(forms:setActiveSide(0), "reselecting the active side changes nothing")
   Assert.equal(forms:comparison().activeSide, 0, "the quiet reselect keeps the active side")
+  Assert.isFalse(forms:setActiveSide(1), "two-variant side switching is gated at three forms")
+  Assert.equal(forms:comparison().activeSide, 0, "the gated side switch keeps the active side")
   forms:closeComparison()
   Assert.isFalse(forms:cycle(0, 1), "cycling a closed comparison changes nothing")
   Assert.isFalse(forms:setActiveSide(1), "selecting into a closed comparison changes nothing")
@@ -453,6 +460,21 @@ function T.wide_comparison_reports_each_real_change()
   Assert.equal(forms:comparison().activeSide, 1, "the switch moves the active side")
   Assert.isTrue(forms:cycle(1, -1), "stepping the other side reports its change")
   Assert.deepEqual(forms:comparison().indices, { 2, 0 }, "the other step advances past the first index")
+  Assert.isTrue(forms:cycle(0, 1), "cycling the previously inactive side steps it")
+  Assert.equal(forms:comparison().activeSide, 0, "cycling a side makes it the active side")
+  Assert.deepEqual(forms:comparison().indices, { 1, 0 }, "the step skips the other side index")
+end
+
+function T.form_scrollbar_last_row_sits_on_the_track_bottom()
+  local monCatalog, catalog = catalogs()
+  local owner = enabledOwner(monCatalog, catalog)
+  for form = 0, 3 do
+    record(owner, monCatalog, "UNOWN", 0, form, "seen")
+  end
+  local forms = PokedexForms.new({ catalog = catalog, dex = owner, species = "UNOWN" })
+  Assert.equal(forms:count(), 4, "the fixture carries four logical variants")
+  Assert.isTrue(forms:goRow(3), "the cursor reaches the last row")
+  Assert.equal(forms:scrollbarPosition(), forms:view().scrollbar.bottom, "the last row rests on the track bottom")
 end
 
 -- A species with no dex history still lists what the source declares: an

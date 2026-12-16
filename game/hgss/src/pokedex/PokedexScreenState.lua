@@ -273,7 +273,7 @@ local function buildDemand(view)
     pageRole = pageRoleFor(view),
     dexMode = dexMode,
     language = language,
-    profile = "base",
+    profile = view.measureProfile,
     iconKeys = iconKeys,
     pictures = pictures,
     nearPictures = nearPictures,

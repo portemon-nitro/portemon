@@ -40,7 +40,7 @@ local function withPublishedOptionOrder(catalog)
   end
   typeOrder[#typeOrder + 1] = "unrestricted"
   local shapeOrder = {}
-  for _, name in ipairs(PokedexSources.shapeOrder) do
+  for _, name in ipairs(PokedexSources.shapeOptionOrder) do
     shapeOrder[#shapeOrder + 1] = name
   end
   shapeOrder[#shapeOrder + 1] = "unrestricted"
@@ -52,10 +52,13 @@ local function withPublishedOptionOrder(catalog)
       types[name] = { "CHIKORITA" }
     end
   end
-  local shapes = assert(criteria.shapes, "the synthetic catalog carries its shape lists")
-  for _, name in ipairs(PokedexSources.shapeOrder) do
-    if shapes[name] == nil then
-      shapes[name] = { "CHIKORITA" }
+  for _, profileName in ipairs({ "base", "giratina_origin" }) do
+    local profile = assert(catalog.measurementProfiles[profileName], "the synthetic catalog carries its profiles")
+    local shapes = assert(profile.shapes, "the synthetic profile carries its shape lists")
+    for _, name in ipairs(PokedexSources.shapeOrder) do
+      if shapes[name] == nil then
+        shapes[name] = { "CHIKORITA" }
+      end
     end
   end
   return catalog
@@ -177,11 +180,11 @@ function T.seen_only_members_survive_permitted_filters_and_vanish_from_caught_on
   local narrowed = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(narrowed)
   tick(narrowed, { { type = "activate", action = "criterion", value = "order" } })
-  idle(narrowed, 5)
+  idle(narrowed, 10)
   tick(narrowed, { { type = "activate", action = "editor-choice", value = "heaviest" } })
-  idle(narrowed, 5)
+  idle(narrowed, 10)
   tick(narrowed, { { type = "activate", action = "editor-ok" } })
-  idle(narrowed, 5)
+  idle(narrowed, 10)
   runSearch(narrowed)
   Assert.deepEqual(resultSpecies(resultEntries(narrowed)), { "TOTODILE" }, "measurement orders require caught members")
   narrowed:dispose()
@@ -203,11 +206,11 @@ function T.type_criteria_match_either_original_type_without_slot_bias()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "type" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "dual" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-ok" } })
-  idle(controller, 5)
+  idle(controller, 10)
   runSearch(controller)
   Assert.deepEqual(
     resultSpecies(resultEntries(controller)),
@@ -231,24 +234,24 @@ function T.type_editor_shifts_full_slots_and_treats_second_as_noop()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "type" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "first" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "second" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "third" } })
-  idle(controller, 5)
+  idle(controller, 10)
   local editor = controller:view().search.editor
   Assert.deepEqual(editor.types, { "second", "third" }, "a full editor shifts first out before placing the new type")
   tick(controller, { { type = "activate", action = "editor-choice", value = "third" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.deepEqual(
     controller:view().search.editor.types,
     { "second", "third" },
     "selecting the already-second type is a no-op"
   )
   tick(controller, { { type = "activate", action = "editor-cancel" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.isNil(controller:view().search.editor, "cancel leaves the type editor")
   runSearch(controller)
   Assert.deepEqual(
@@ -267,19 +270,54 @@ function T.editor_ok_retains_and_cancel_restores_the_backup()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "order" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "tallest" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-ok" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.criteria.order, "tallest", "editor-ok retains its choice")
   tick(controller, { { type = "activate", action = "criterion", value = "order" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-choice", value = "shortest" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-cancel" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.criteria.order, "tallest", "editor cancel restores the exact pre-entry backup")
+  controller:dispose()
+end
+
+function T.slider_steps_are_gated_by_bounds_and_arrow_animation()
+  local PokedexController = requirePresent("complete search and editor behavior")
+  local monCatalog, catalog = catalogs()
+  local owner = enabledOwner(monCatalog, catalog)
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 31 })
+  local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
+  openSearch(controller)
+  tick(controller, { { type = "activate", action = "criterion", value = "height" } })
+  idle(controller, 10)
+  Assert.notNil(controller:view().search.editor, "the height editor opens")
+  tick(
+    controller,
+    { { type = "activate", action = "slider-step", criterion = "height", endpoint = "max", direction = 1 } }
+  )
+  Assert.equal(controller:view().search.slider.value, 152, "a step past the slider maximum is a no-op")
+  Assert.equal(controller:view().search.slider.operationCount, 0, "a rejected bound press does not accelerate")
+  tick(
+    controller,
+    { { type = "activate", action = "slider-step", criterion = "height", endpoint = "min", direction = 1 } }
+  )
+  Assert.equal(controller:view().search.slider.value, 1, "a legal arrow step applies once")
+  tick(
+    controller,
+    { { type = "activate", action = "slider-step", criterion = "height", endpoint = "min", direction = 1 } }
+  )
+  Assert.equal(controller:view().search.slider.value, 1, "a repeat press during the arrow animation is ignored")
+  idle(controller, 10)
+  tick(
+    controller,
+    { { type = "activate", action = "slider-step", criterion = "height", endpoint = "min", direction = 1 } }
+  )
+  Assert.equal(controller:view().search.slider.value, 2, "the next press applies after the arrow animation")
   controller:dispose()
 end
 
@@ -295,18 +333,18 @@ function T.unknown_area_matches_only_the_unknown_mask_before_national()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "area" } })
-  idle(controller, 5)
+  idle(controller, 10)
   local editor = controller:view().search.editor
   Assert.isFalse(editor.choices.kanto.enabled, "kanto stays disabled before the national unlock")
   tick(controller, { { type = "activate", action = "editor-choice", value = "unknown" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "activate", action = "editor-ok" } })
-  idle(controller, 5)
+  idle(controller, 10)
   runSearch(controller)
   Assert.deepEqual(
     resultSpecies(resultEntries(controller)),
-    { "CUSTOM_IN" },
-    "unknown matches only the unknown mask members"
+    { "TOTODILE", "CUSTOM_IN" },
+    "pre-national unknown matches Kanto-or-Unknown members outside Johto"
   )
   controller:dispose()
 end
@@ -319,7 +357,7 @@ function T.slider_arrow_operations_accelerate_and_reset_on_release()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "height" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, {
     { type = "activate", action = "slider-step", criterion = "height", endpoint = "min", direction = 1 },
   })
@@ -335,7 +373,7 @@ function T.slider_arrow_operations_accelerate_and_reset_on_release()
   local eighth = controller:view().search.slider
   Assert.equal(eighth.value - first.value, 14, "the eighth consecutive operation steps by eight")
   tick(controller, { { type = "held", left = false, right = false, touch = false } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, {
     { type = "activate", action = "slider-step", criterion = "height", endpoint = "min", direction = 1 },
   })
@@ -346,7 +384,7 @@ function T.slider_arrow_operations_accelerate_and_reset_on_release()
     "a genuinely released idle poll resets the acceleration"
   )
   tick(controller, { { type = "activate", action = "editor-cancel" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(
     controller:view().search.criteria.height.min,
     0,
@@ -363,12 +401,12 @@ function T.slider_drag_may_cross_but_invalid_release_restores_its_endpoint()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "weight" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "drag", target = "weight-min", phase = "begin", value = 10 } })
   tick(controller, { { type = "drag", target = "weight-min", phase = "move", value = 140 } })
   Assert.equal(controller:view().search.slider.value, 140, "a drag may cross the other endpoint while held")
   tick(controller, { { type = "drag", target = "weight-min", phase = "cancel", value = 140 } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.slider.value, 0, "capture cancellation restores the committed endpoint")
   controller:dispose()
 end
@@ -410,6 +448,7 @@ function T.fifteen_results_gain_a_return_page_and_keep_filtered_origin()
   Assert.isFalse(firstEntries[16].returnToSearch, "the second page first slot is a genuine specimen")
   controller:drainEffects()
   tick(controller, { { type = "r" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 1, "page-next reaches the second results page")
   Assert.equal(controller:view().selection.species, "BURMY", "the second page cursor selects its match")
   controller:drainEffects()
@@ -428,9 +467,10 @@ function T.fifteen_results_gain_a_return_page_and_keep_filtered_origin()
   Assert.equal(controller:view().grid.page, 1, "the origin keeps its second page")
   Assert.equal(controller:view().grid.cursor, 0, "the origin keeps its first-column cursor")
   tick(controller, { { type = "l" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 0, "page-prev returns to the first results page")
-  tick(controller, { { type = "confirm" } })
-  idle(controller, 40)
+  tick(controller, { { type = "activate", action = "grid-slot", value = 0 } })
+  idle(controller, 10)
   Assert.equal(controller:view().page, "search", "only the global first slot restores criteria")
   controller:dispose()
 end
@@ -462,25 +502,25 @@ function T.slider_drag_restores_the_committed_bound_on_cancel_and_invalid_releas
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "height" } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "drag", target = "height-max", phase = "begin", value = 120 } })
   tick(controller, { { type = "drag", target = "height-max", phase = "end", value = 120 } })
-  idle(controller, 5)
+  idle(controller, 10)
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 12 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 12 } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.criteria.height.min, 12, "a released drag commits its bound")
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 45 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 130 } })
   Assert.equal(controller:view().search.slider.value, 130, "a drag may cross the other endpoint while held")
   tick(controller, { { type = "drag", target = "height-min", phase = "cancel", value = 130 } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.slider.value, 12, "cancelling restores the committed bound, not the touch-down")
   Assert.equal(controller:view().search.criteria.height.min, 12, "cancelling never mutates the committed criteria")
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 45 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 130 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 130 } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(
     controller:view().search.criteria.height.min,
     12,
@@ -489,10 +529,10 @@ function T.slider_drag_restores_the_committed_bound_on_cancel_and_invalid_releas
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 45 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 60 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 60 } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.criteria.height.min, 60, "a legal release commits its bound")
   tick(controller, { { type = "activate", action = "editor-cancel" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.equal(controller:view().search.criteria.height.min, 0, "cancelling the editor still rolls back both endpoints")
   controller:dispose()
 end
@@ -509,13 +549,13 @@ function T.open_editors_project_their_kind_alongside_the_criterion()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
   openSearch(controller)
   tick(controller, { { type = "activate", action = "criterion", value = "height" } })
-  idle(controller, 5)
+  idle(controller, 10)
   local editor = controller:view().search.editor
   Assert.notNil(editor, "activating a criterion opens its editor")
   Assert.equal(editor.criterion, "height", "the projected editor keeps its criterion spelling")
   Assert.equal(editor.kind, "height", "the projected editor names its kind spelling")
   tick(controller, { { type = "activate", action = "editor-cancel" } })
-  idle(controller, 5)
+  idle(controller, 10)
   Assert.isNil(controller:view().search.editor, "cancel leaves the height editor")
   controller:dispose()
 end
@@ -544,7 +584,7 @@ function T.editor_option_lists_follow_the_published_option_order()
   types[1] = "tampered"
   Assert.equal(search:editorOptions("type")[1], "normal", "the type options detach from the borrowed catalog")
   local expectedShapes = {}
-  for _, name in ipairs(PokedexSources.shapeOrder) do
+  for _, name in ipairs(PokedexSources.shapeOptionOrder) do
     expectedShapes[#expectedShapes + 1] = name
   end
   expectedShapes[#expectedShapes + 1] = "unrestricted"

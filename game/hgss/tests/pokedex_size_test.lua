@@ -399,6 +399,13 @@ function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
       end
     end
     if gone == 1 and standing == 1 then
+      local pans = escape:view().size.pans
+      for _, figure in ipairs(figures) do
+        if figure.visible ~= false and figure.thrown ~= true then
+          local pan = pans[figure.side == "trainer" and 2 or 1]
+          Assert.equal(figure.y, pan.y - 16, "the standing partner stays on its own pan during the escape")
+        end
+      end
       escaped = true
       break
     end

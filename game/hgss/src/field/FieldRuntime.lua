@@ -4692,6 +4692,7 @@ function FieldRuntime:closedHudMenuUnlocked()
   end
   local flags = FieldScriptSymbols.flagsByName
   local unlockIds = {
+    flags.FLAG_GOT_POKEDEX,
     flags.FLAG_GOT_BAG,
     flags.FLAG_GOT_TRAINER_CARD,
     flags.FLAG_GOT_SAVE_BUTTON,
@@ -4703,10 +4704,6 @@ function FieldRuntime:closedHudMenuUnlocked()
     if type(id) == "number" and world:isFlagSet(id) then
       return true
     end
-  end
-  local dex = self.dexKnowledge
-  if dex ~= nil and type(dex.hasPokedex) == "function" and dex:hasPokedex() == true then
-    return true
   end
   return false
 end
@@ -6248,14 +6245,10 @@ function FieldRuntime:_composeMonPictureWindow(cacheFs)
   )
   assert(MonAssetSchema.isValidPortraitManifest(portraits), "the portrait manifest satisfies its current schema")
   local catalog = assert(self.monCatalog, "the picture window resolves source species through the mon catalog")
-  local dex = assert(self.dexKnowledge, "the picture window publishes sightings through the dex owner")
+  assert(self.dexKnowledge, "the picture window publishes sightings through the dex owner")
+  local mons = assert(self.monService, "the picture window stages synthetic sightings through the mon service")
   local function markSeen(species)
-    local receipt = dex:prepareChanges({ seen = { species } })
-    if receipt.isCurrent() ~= true then
-      return false
-    end
-    receipt.publish()
-    return true
+    return mons:markSpeciesSeen(species) == true
   end
   local function speciesKeyByNativeId(nativeId)
     return catalog:speciesKeyByNativeId(nativeId)

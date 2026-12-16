@@ -501,7 +501,7 @@ function PartyActions:commit(request)
       self._mons:prepareEvolution(request.partyRevision, request.slot, evolution.mon, evolution.additionalMons)
   else
     assert(decision.updates ~= nil, "a ready decision carries its party updates")
-    monChange, monReason = self._mons:preparePartyChanges(request.partyRevision, decision.updates)
+    monChange, monReason = self._mons:preparePartyFormChanges(request.partyRevision, decision.updates)
   end
   if monChange == nil then
     assert(type(monReason) == "string", "a rejected mon preparation names its reason")
