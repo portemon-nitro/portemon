@@ -45,6 +45,7 @@ local Errors = require("libs.errors.src.Errors")
 ---@field private _battlePointsSpent integer requested points the scripts charged
 ---@field private _caughtTotal integer stored catches (GAME_STAT_CAUGHT_MON)
 ---@field private _wildFled integer wild foes that fled (GAME_STAT_WILD_MON_FLED)
+---@field private _berriesPlanted integer berries planted in pots (extra-wide statistic)
 ---@field private _revision integer
 local GameStats = {}
 GameStats.__index = GameStats
@@ -102,6 +103,10 @@ GameStats.BATTLE_POINTS_REQUEST_MAX = 0xFFFF
 -- (subscript_0230_RunAwayWildMon) with no score attached.
 GameStats.CAUGHT_TOTAL_CAP = 999999
 GameStats.WILD_FLED_CAP = 9999
+
+-- The planted-berry total is an extra-wide word statistic (source stat 5),
+-- so it saturates at the extra-wide ceiling rather than a u16 cap.
+GameStats.BERRIES_PLANTED_CAP = 999999999
 
 -- The source's sScoreMods table (src/game_stats.c), indexed by the
 -- ScrCmd_AddSpecialGameStat operand. It stays private: the score an event
@@ -267,6 +272,7 @@ function GameStats.new(args)
     _battlePointsSpent = 0,
     _caughtTotal = 0,
     _wildFled = 0,
+    _berriesPlanted = 0,
     _revision = 0,
   }, GameStats)
 end
@@ -298,6 +304,7 @@ function GameStats.restore(bucket, refs)
   stats._battlePointsSpent = valid.battlePointsSpent
   stats._caughtTotal = valid.caughtTotal
   stats._wildFled = valid.wildFled
+  stats._berriesPlanted = valid.berriesPlanted
   return stats
 end
 
@@ -406,6 +413,11 @@ end
 ---@return integer wild-fled total under its source ceiling
 function GameStats:wildFled()
   return self._wildFled
+end
+
+---@return integer planted-berry total under its extra-wide ceiling
+function GameStats:berriesPlanted()
+  return self._berriesPlanted
 end
 
 -- Stages an ordered observation batch without touching live stats. Each
@@ -534,6 +546,15 @@ function GameStats:prepareChanges(changes)
         end
       end
       observations[index] = { kind = staged.kind }
+    elseif staged.kind == "berry_planted" then
+      -- One berry planted in a pot increments the source planted-berry
+      -- statistic: kind-only, no score, no species registration.
+      for key in pairs(staged) do
+        if key ~= "kind" then
+          fail("stats observations carry kind and payload records", { field = key })
+        end
+      end
+      observations[index] = { kind = "berry_planted" }
     elseif staged.kind == "league_win" then
       -- One completed League ending awards the source League-win statistic
       -- (src/game_clear.c::CallTask_GameClear). It earns no score and marks
@@ -574,6 +595,7 @@ function GameStats:prepareChanges(changes)
   local scratchBattlePointsSpent = self._battlePointsSpent
   local scratchCaughtTotal = self._caughtTotal
   local scratchWildFled = self._wildFled
+  local scratchBerriesPlanted = self._berriesPlanted
   local changed = false
   for _, observation in ipairs(observations) do
     if observation.kind == "unique_caught" then
@@ -632,6 +654,11 @@ function GameStats:prepareChanges(changes)
         scratchWildFled = scratchWildFled + 1
         changed = true
       end
+    elseif observation.kind == "berry_planted" then
+      if scratchBerriesPlanted < GameStats.BERRIES_PLANTED_CAP then
+        scratchBerriesPlanted = scratchBerriesPlanted + 1
+        changed = true
+      end
     elseif observation.kind == "script_score_event" then
       local total = cappedScore(scratchScore, observation.points)
       if total ~= scratchScore then
@@ -671,6 +698,7 @@ function GameStats:prepareChanges(changes)
     self._battlePointsSpent = scratchBattlePointsSpent
     self._caughtTotal = scratchCaughtTotal
     self._wildFled = scratchWildFled
+    self._berriesPlanted = scratchBerriesPlanted
     if changed then
       self._revision = self._revision + 1
     end
@@ -727,6 +755,7 @@ function GameStats:bucket()
     battlePointsSpent = self._battlePointsSpent,
     caughtTotal = self._caughtTotal,
     wildFled = self._wildFled,
+    berriesPlanted = self._berriesPlanted,
   }
 end
 

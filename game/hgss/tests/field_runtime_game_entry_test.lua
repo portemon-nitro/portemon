@@ -250,6 +250,22 @@ local function captureRuntime(overrides)
         return require("libs.hgss.src.save.BagSave").empty()
       end,
     },
+    -- The pot owner joins the capture when its module is composed; the
+    -- fixture borrows a real Bag and stats owner like production does.
+    berryPots = (function()
+      local ok, BerryPots = pcall(require, "libs.hgss.src.field.BerryPots")
+      if not ok then
+        return nil
+      end
+      local ItemFixture = require("libs.items.tests.item_fixture")
+      local HgssBagService = require("libs.hgss.src.items.HgssBagService")
+      local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
+      return BerryPots.new(
+        BerryPotsSave.initial(),
+        HgssBagService.new({ catalog = ItemFixture.makeCatalog() }),
+        require("libs.hgss.src.mons.GameStats").new({ species = { CHIKORITA = true } })
+      )
+    end)(),
     martService = {
       capture = function()
         return require("libs.hgss.src.save.MartSave").empty()
@@ -354,6 +370,23 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.deepEqual(valid.fieldFriendship, FieldFriendshipSave.initial(), "every save captures the friendship counter")
   Assert.equal(valid.pokedex.schema, "hgss-pokedex-v2", "every save captures the dex bucket")
   Assert.equal(valid.gameStats.schema, GameStatsSave.SCHEMA, "every save captures the stats bucket")
+  local clearedPot = {
+    berryKey = false,
+    stage = 0,
+    minutesToNextStage = 0,
+    drainMinutes = 0,
+    yield = 0,
+    regrowthCount = 0,
+    moisture = 0,
+    health = 0,
+    mulchKey = false,
+  }
+  Assert.deepEqual(valid.berryPots, {
+    schema = "hgss-berry-pots-v1",
+    stateVersion = 1,
+    lastRtcSeconds = false,
+    pots = { clearedPot, clearedPot, clearedPot, clearedPot },
+  }, "every save captures the live pot bucket")
   Assert.equal(valid.daycare.schema, "hgss-daycare-v1", "every save captures the Day Care bucket")
   Assert.equal(valid.pokegear.schema, "hgss-pokegear-v3", "every save captures the companion bucket")
   Assert.equal(valid.easyChat.schema, "hgss-easy-chat-v1", "every save captures the word bucket")
@@ -980,6 +1013,7 @@ local function statsBucket(uniqueCaught, uniqueTotal, score)
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }
 end
 

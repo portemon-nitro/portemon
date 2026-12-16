@@ -552,6 +552,8 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     legacy.schema = LEGACY_GAME_SCHEMA
     legacy.safari = nil
     legacy.pokeathlon = nil
+    -- The Berry Pots bucket arrives with v24, after this envelope.
+    legacy.berryPots = nil
     legacy.sysInfo = { schema = LEGACY_SYS_INFO_SCHEMA, mysteryGiftActive = false }
     legacy.gameStats.schema = LEGACY_GAME_STATS_SCHEMA
     legacy.gameStats.stateVersion = LEGACY_GAME_STATS_STATE_VERSION
@@ -564,6 +566,9 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     legacy.gameStats.battlePointsSpent = nil
     legacy.gameStats.caughtTotal = nil
     legacy.gameStats.wildFled = nil
+    -- The planted-berry counter arrives with the v8 statistics release,
+    -- after this envelope.
+    legacy.gameStats.berriesPlanted = nil
     legacy.hallOfFame = nil
     -- The saved coin balance arrives with the later envelope, so this
     -- predecessor carries no coin field.

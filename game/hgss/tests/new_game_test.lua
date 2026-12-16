@@ -243,4 +243,35 @@ function T.finalize_addresses_rival_mail_to_male_player()
   Assert.equal(letter.author.game, 8)
 end
 
+function T.finalize_adds_the_untouched_pot_bucket()
+  local service = reservationService()
+  local candidate = newCandidate(service)
+  local finalized = assert(NewGame.finalize(candidate, {
+    name = "GOLD",
+    gender = 0,
+  }, {
+    randomU32 = function()
+      return 0x12345678
+    end,
+    playerDataContext = playerDataContext(),
+  }))
+  local cleared = {
+    berryKey = false,
+    stage = 0,
+    minutesToNextStage = 0,
+    drainMinutes = 0,
+    yield = 0,
+    regrowthCount = 0,
+    moisture = 0,
+    health = 0,
+    mulchKey = false,
+  }
+  Assert.deepEqual(finalized.berryPots, {
+    schema = "hgss-berry-pots-v1",
+    stateVersion = 1,
+    lastRtcSeconds = false,
+    pots = { cleared, cleared, cleared, cleared },
+  }, "a new game starts with four untouched pots and no clock reference")
+end
+
 return { tests = T }

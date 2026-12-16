@@ -142,6 +142,7 @@ local HISTORICAL_SCHEMAS = {
   "g4-game-save-v20",
   "g4-game-save-v21",
   "g4-game-save-v22",
+  "g4-game-save-v23",
 }
 local MIGRATION_STEPS = {
   { name = "migrateV3", migrate = GameSave.migrateV3 },
@@ -164,13 +165,14 @@ local MIGRATION_STEPS = {
   { name = "migrateV20", migrate = GameSave.migrateV20 },
   { name = "migrateV21", migrate = GameSave.migrateV21 },
   { name = "migrateV22", migrate = GameSave.migrateV22 },
+  { name = "migrateV23", migrate = GameSave.migrateV23 },
 }
 
 -- One representative valid record per supported schema, built by walking
 -- the chain from a v3 fixture so each entry keeps the shape its own
 -- release wrote.
 local function historicalFixtures()
-  Assert.equal(GameSave.SCHEMA, "g4-game-save-v23", "the pinned current schema")
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v24", "the pinned current schema")
   Assert.equal(#MIGRATION_STEPS, #HISTORICAL_SCHEMAS, "one migration step per historical schema")
   local fixtures = { v3record() }
   for _, step in ipairs(MIGRATION_STEPS) do
@@ -1485,10 +1487,10 @@ function T.normalize_dispatches_each_migration_once_in_order()
   )
   Assert.deepEqual(
     recordingDispatch(function()
-      Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS - 3])).schema, GameSave.SCHEMA)
+      Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS - 4])).schema, GameSave.SCHEMA)
     end),
-    { "migrateV19", "migrateV20", "migrateV21", "migrateV22" },
-    "a v19 record runs the friendship, custody, safari and achievements migrations"
+    { "migrateV19", "migrateV20", "migrateV21", "migrateV22", "migrateV23" },
+    "a v19 record runs the friendship, custody, safari, achievements and berry pot migrations"
   )
   Assert.deepEqual(
     recordingDispatch(function()
@@ -1503,7 +1505,7 @@ end
 -- chain, never a silent skip or a loop: normalization reports it.
 function T.normalize_rejects_a_migration_that_misses_its_successor()
   local fixtures = historicalFixtures()
-  local v19 = fixtures[#HISTORICAL_SCHEMAS - 3]
+  local v19 = fixtures[#HISTORICAL_SCHEMAS - 4]
   local original = GameSave.migrateV19
   local function withBrokenMigration(replacement)
     GameSave.migrateV19 = replacement
@@ -1536,7 +1538,7 @@ end
 function T.v19_payload_migrates_and_its_friendship_counter_persists()
   local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
   local fixtures = historicalFixtures()
-  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS - 3])
+  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS - 4])
   v19.playerData.profile.coins = 12
   v19.playerData.profile.money = 7777
   v19.mons = {
@@ -1656,9 +1658,9 @@ function T.v20_migration_carries_a_legacy_v1_mart_bucket_through_v2_to_v3()
   Assert.equal(source.mart.schema, "g4-mart-save-v1", "the source bucket is never relabelled in place")
 end
 
-function T.historical_steps_pin_their_successors_and_the_chain_reaches_v23()
+function T.historical_steps_pin_their_successors_and_the_chain_reaches_the_current_schema()
   local record = v3record()
-  for index = 1, #MIGRATION_STEPS - 4 do
+  for index = 1, #MIGRATION_STEPS - 5 do
     record = MIGRATION_STEPS[index].migrate(record)
   end
   Assert.equal(record.schema, "g4-game-save-v19", "the walked chain reaches the v19 envelope")
@@ -1670,7 +1672,7 @@ function T.historical_steps_pin_their_successors_and_the_chain_reaches_v23()
   )
 
   local normalized = assert(GameSave.normalize(record))
-  Assert.equal(normalized.schema, "g4-game-save-v23", "normalization carries v19 records to the current envelope")
+  Assert.equal(normalized.schema, "g4-game-save-v24", "normalization carries v19 records to the current envelope")
   Assert.equal(normalized.safari.schema, "g4-safari-zone-v1", "normalization seeds the safari bucket")
   Assert.equal(normalized.mons.schema, "g4-mons-save-v4")
   Assert.equal(normalized.mart.schema, "g4-mart-save-v3")
@@ -1742,13 +1744,81 @@ function T.current_v21_rows_and_juice_round_trip_and_malformed_rows_are_refused(
   record.schema = "g4-game-save-v21"
   record.safari = nil
   record.pokeathlon = nil
+  record.berryPots = nil
   record.mons = bucket
   record.mart = martBucket
   local normalized = assert(GameSave.normalize(record), "a v21 envelope normalizes into the current schema")
-  Assert.equal(normalized.schema, "g4-game-save-v23")
+  Assert.equal(normalized.schema, "g4-game-save-v24")
   Assert.deepEqual(normalized.mons.party.aprijuiceBySlot, { nonzero, zero }, "live rows survive the envelope")
   Assert.deepEqual(normalized.mart.aprijuice, juice, "live juice survives the envelope")
   Assert.equal(normalized.mart.apricorns.RED_APRICORN, 3)
+end
+
+local function clearedPotRecord()
+  return {
+    berryKey = false,
+    stage = 0,
+    minutesToNextStage = 0,
+    drainMinutes = 0,
+    yield = 0,
+    regrowthCount = 0,
+    moisture = 0,
+    health = 0,
+    mulchKey = false,
+  }
+end
+
+local function initialPotBucket()
+  return {
+    schema = "hgss-berry-pots-v1",
+    stateVersion = 1,
+    lastRtcSeconds = false,
+    pots = { clearedPotRecord(), clearedPotRecord(), clearedPotRecord(), clearedPotRecord() },
+  }
+end
+
+local function walkedRecord(steps)
+  local record = v3record()
+  for index = 1, steps do
+    record = MIGRATION_STEPS[index].migrate(record)
+  end
+  return record
+end
+
+-- The v22 step keeps its historical successor instead of the moving current,
+-- and the v23 step adds only the untouched pot bucket: every other field
+-- and bucket passes through copied and the source is never mutated. A
+-- predecessor that already carries a pot bucket is malformed.
+function T.v23_migration_adds_only_the_untouched_pot_bucket()
+  local v22 = walkedRecord(#MIGRATION_STEPS - 2)
+  Assert.equal(v22.schema, "g4-game-save-v22", "the walked chain reaches the v22 envelope")
+  local v23 = GameSave.migrateV22(v22)
+  Assert.equal(v23.schema, "g4-game-save-v23", "the v22 step keeps its historical successor")
+  Assert.isFalse(v23.schema == GameSave.SCHEMA, "the v22 successor is not the moving current schema")
+  Assert.isNil(v23.berryPots, "v23 records carry no pot bucket yet")
+
+  v23.world = { flags = { [10] = true }, variables = { [3] = 9 }, objects = {}, rng = { seed = 7 } }
+  local migrated = GameSave.migrateV23(v23)
+  Assert.equal(migrated.schema, "g4-game-save-v24", "the v23 step advances the envelope to its successor")
+  Assert.equal(GameSave.LEGACY_V23_SCHEMA, "g4-game-save-v23", "the predecessor schema is named explicitly")
+  Assert.equal(v23.schema, "g4-game-save-v23", "migration leaves its input untouched")
+  Assert.isNil(v23.berryPots, "migration never mutates its source record")
+  Assert.deepEqual(migrated.berryPots, initialPotBucket(), "a pre-pot save starts with untouched pots")
+  Assert.deepEqual(migrated.world, v23.world, "migration preserves world state exactly")
+  Assert.deepEqual(migrated.bag, v23.bag, "migration preserves the bag exactly")
+  Assert.deepEqual(migrated.pokeathlon, v23.pokeathlon, "migration preserves the achievements bucket")
+  Assert.deepEqual(migrated.safari, v23.safari, "migration preserves the safari bucket")
+
+  local normalized = assert(GameSave.normalize(v23))
+  Assert.equal(normalized.schema, "g4-game-save-v24", "normalization chains v23 through the pot step")
+  Assert.deepEqual(normalized.berryPots, initialPotBucket(), "normalization installs untouched pots")
+
+  local carried = deepCopy(v23)
+  carried.berryPots = initialPotBucket()
+  local err = Assert.throws(function()
+    GameSave.migrateV23(carried)
+  end)
+  Assert.isTrue(Errors.is(err), "a v23 record carrying a pot bucket is malformed, not re-migrated")
 end
 
 return { tests = T }

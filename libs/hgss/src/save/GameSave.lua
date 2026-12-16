@@ -18,10 +18,12 @@ local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local DaycareState = require("libs.hgss.src.save.DaycareState")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
+local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v23"
+GameSave.SCHEMA = "g4-game-save-v24"
+GameSave.LEGACY_V23_SCHEMA = "g4-game-save-v23"
 GameSave.LEGACY_V22_SCHEMA = "g4-game-save-v22"
 GameSave.LEGACY_V21_SCHEMA = "g4-game-save-v21"
 GameSave.LEGACY_V20_SCHEMA = "g4-game-save-v20"
@@ -49,6 +51,7 @@ local TOP_LEVEL_FIELDS = {
   auxiliaryUi = true,
   bag = true,
   battlePoints = true,
+  berryPots = true,
   daycare = true,
   encounters = true,
   facing = true,
@@ -776,8 +779,29 @@ function GameSave.migrateV22(record)
     Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v22 save cannot contain a pokeathlon bucket", {})
   end
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V23_SCHEMA
   migrated.pokeathlon = PokeathlonSave.initial()
+  return migrated
+end
+
+-- Pure v23 -> v24 conversion. Only the berry pot delta is applied: v23
+-- records predate the four-pot domain, so they receive its untouched
+-- initial bucket and every other field and bucket passes through copied,
+-- including the achievements and safari buckets. The source record is
+-- never mutated, and a predecessor that already carries a pot bucket is
+-- malformed rather than silently re-migrated. The nested statistics
+-- bucket keeps its stored shape until its own owner migrates it on
+-- restore.
+---@param record table<string, unknown> a v23 save record
+---@return table<string, unknown> the migrated v24 record
+function GameSave.migrateV23(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V23_SCHEMA, "GameSave.migrateV23 requires v23")
+  if record.berryPots ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v23 save cannot contain a berry pot bucket", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.SCHEMA
+  migrated.berryPots = BerryPotsSave.initial()
   return migrated
 end
 
@@ -813,6 +837,7 @@ local MIGRATIONS = {
   { schema = GameSave.LEGACY_V20_SCHEMA, migrate = "migrateV20" },
   { schema = GameSave.LEGACY_V21_SCHEMA, migrate = "migrateV21" },
   { schema = GameSave.LEGACY_V22_SCHEMA, migrate = "migrateV22" },
+  { schema = GameSave.LEGACY_V23_SCHEMA, migrate = "migrateV23" },
 }
 
 local MIGRATION_BY_SCHEMA = {}

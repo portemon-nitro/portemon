@@ -20,8 +20,8 @@ end
 
 local function validBucket()
   return {
-    schema = "hgss-stats-v7",
-    stateVersion = 7,
+    schema = "hgss-stats-v8",
+    stateVersion = 8,
     uniqueCaught = { "TOTODILE", "CHIKORITA" },
     uniqueTotal = 3,
     score = 40,
@@ -34,6 +34,7 @@ local function validBucket()
     battlePointsSpent = 64,
     caughtTotal = 41,
     wildFled = 17,
+    berriesPlanted = 13,
   }
 end
 
@@ -43,6 +44,7 @@ local function v6Bucket()
   bucket.stateVersion = 6
   bucket.caughtTotal = nil
   bucket.wildFled = nil
+  bucket.berriesPlanted = nil
   return bucket
 end
 -- The v7 step adds the caught-mon and wild-fled totals at zero and
@@ -133,7 +135,7 @@ end
 
 function T.valid_buckets_canonicalize_deterministically()
   local canonical = GameStatsSave.validate(validBucket(), refs())
-  Assert.equal(canonical.schema, "hgss-stats-v7", "validation publishes the current schema")
+  Assert.equal(canonical.schema, "hgss-stats-v8", "validation publishes the current schema")
   Assert.equal(canonical.stateVersion, GameStatsSave.STATE_VERSION, "validation publishes the current state version")
   Assert.deepEqual(canonical.uniqueCaught, { "CHIKORITA", "TOTODILE" }, "validation sorts its registrations")
   Assert.equal(canonical.uniqueTotal, 3, "validation keeps the blind total")
@@ -147,6 +149,7 @@ function T.valid_buckets_canonicalize_deterministically()
   Assert.equal(canonical.battlePointsSpent, 64, "validation keeps the spent-point total")
   Assert.equal(canonical.caughtTotal, 41, "validation keeps the caught-mon total")
   Assert.equal(canonical.wildFled, 17, "validation keeps the wild-fled total")
+  Assert.equal(canonical.berriesPlanted, 13, "validation keeps the planted-berry total")
   local again = GameStatsSave.validate(canonical, refs())
   Assert.deepEqual(again, canonical, "canonical buckets validate idempotently")
 end
@@ -549,4 +552,53 @@ function T.battle_point_counters_are_bounded()
     )
   end
 end
+local function shallowBucketCopy(bucket)
+  local copy = {}
+  for key, value in pairs(bucket) do
+    copy[key] = value
+  end
+  return copy
+end
+
+-- The v8 step adds the planted-berry total at zero and keeps every earlier
+-- statistic; no historical planting count can be inferred.
+function T.exact_v7_buckets_migrate_with_a_zero_planted_total()
+  local bucket = validBucket()
+  bucket.schema = "hgss-stats-v7"
+  bucket.stateVersion = 7
+  bucket.berriesPlanted = nil
+  local migrated = GameStatsSave.migrate(bucket, refs())
+  Assert.equal(migrated.schema, "hgss-stats-v8", "migration publishes the current schema")
+  Assert.equal(migrated.stateVersion, 8, "migration publishes the current state version")
+  Assert.equal(GameStatsSave.SCHEMA, "hgss-stats-v8", "the current stats schema is v8")
+  Assert.equal(migrated.berriesPlanted, 0, "migration invents no planted berries")
+  Assert.equal(migrated.score, 40, "migration keeps the score")
+  Assert.equal(migrated.caughtTotal, 41, "migration keeps the caught-mon total")
+  Assert.equal(migrated.wildFled, 17, "migration keeps the wild-fled total")
+  local owner = GameStats.restore(bucket, refs())
+  Assert.equal(owner:bucket().berriesPlanted, 0, "a v7 bucket restores no planted berries")
+  Assert.deepEqual(GameStats.restore(migrated, refs()):bucket(), migrated, "v7 migration output round-trips")
+  local carried = shallowBucketCopy(bucket)
+  carried.berriesPlanted = 5
+  assertInvalid(function()
+    GameStatsSave.migrate(carried, refs())
+  end, "a v7 bucket carrying a planted total never migrates")
+end
+
+-- The planted-berry total is an extra-wide statistic: it bounds at
+-- 999999999, and a current bucket missing it never validates.
+function T.planted_total_is_bounded_and_required()
+  Assert.equal(GameStatsSave.initial().berriesPlanted, 0, "a fresh bucket starts at zero planted berries")
+  for _, value in ipairs({ -1, 1000000000, 1.5, "3", nil }) do
+    local bucket = validBucket()
+    bucket.berriesPlanted = value
+    assertInvalid(function()
+      GameStatsSave.validate(bucket, refs())
+    end, "the stats bucket bounds the planted total to its source range")
+  end
+  local bucket = validBucket()
+  bucket.berriesPlanted = 999999999
+  Assert.equal(GameStatsSave.validate(bucket, refs()).berriesPlanted, 999999999, "the source ceiling validates")
+end
+
 return { tests = T }

@@ -141,6 +141,8 @@ local function earlierEnvelope(captured, schema)
   legacy.safari = nil
   legacy.pokeathlon = nil
   legacy.daycare = nil
+  -- The Berry Pots bucket arrives with v24, after this envelope.
+  legacy.berryPots = nil
   -- The wallet arrives with v18 and the saved coin balance with v19; every
   -- earlier envelope predates both.
   legacy.battlePoints = nil
@@ -160,6 +162,9 @@ local function earlierEnvelope(captured, schema)
     legacy.gameStats.battlePointsSpent = nil
     legacy.gameStats.caughtTotal = nil
     legacy.gameStats.wildFled = nil
+    -- The planted-berry counter arrives with the v8 statistics release,
+    -- after this envelope.
+    legacy.gameStats.berriesPlanted = nil
   else
     -- v15 predates the Hall of Fame history and the League-win counter, so its
     -- statistics release stops at the steps-biked total.
@@ -173,6 +178,9 @@ local function earlierEnvelope(captured, schema)
     legacy.gameStats.battlePointsSpent = nil
     legacy.gameStats.caughtTotal = nil
     legacy.gameStats.wildFled = nil
+    -- The planted-berry counter arrives with the v8 statistics release,
+    -- after this envelope.
+    legacy.gameStats.berriesPlanted = nil
   end
   return legacy
 end

@@ -17,6 +17,7 @@ local Mailbox = require("libs.hgss.src.save.Mailbox")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MonBucket = require("tests.support.MonBucket")
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
+local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
 local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 local PlayTime = require("libs.hgss.src.save.PlayTime")
@@ -82,6 +83,7 @@ function FinalizedGameFixture.build(versionId, options)
     photoAlbum = PhotoAlbum.new():capture(),
     safari = SafariZoneSave.initial(profile.trainerId),
     pokeathlon = PokeathlonSave.initial(),
+    berryPots = BerryPotsSave.initial(),
     sysInfo = SysInfoState.empty(),
     fieldPoison = FieldPoisonSave.initial(),
     fieldFriendship = FieldFriendshipSave.initial(),

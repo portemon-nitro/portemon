@@ -46,6 +46,7 @@ function Fixture.new(saveId, versionId)
     encounters = require("libs.hgss.src.save.EncounterSave").initial(),
     pokedex = require("libs.hgss.src.save.PokedexSave").initial(),
     mons = require("libs.mons.src.MonsSave").empty(7),
+    berryPots = require("libs.hgss.src.save.BerryPotsSave").initial(),
     auxiliaryUi = { requested = "shown", state = "shown" },
     audio = {},
   }

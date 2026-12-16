@@ -650,6 +650,7 @@ end
 ---@field pokedexCatalog table<string, unknown>? the borrowed generated dex catalog behind knowledge (nil after teardown)
 ---@field dexKnowledge table<string, unknown>? the owned dex knowledge
 ---@field gameStats table<string, unknown>? the owned game-stats owner
+---@field berryPots table<string, unknown>? the owned four-pot domain (nil before composition)
 ---@field pokegearState table<string, unknown> the owned companion state, calendar checkpoint, and persisted draw seeds
 ---@field pokegearRandom table<string, unknown>? the live companion draw pair (nil after teardown)
 ---@field pokegearCalendar table<string, unknown>? the companion-local civil calendar adapter (nil after teardown)
@@ -1776,6 +1777,17 @@ function FieldRuntime:_composeFieldServices(boot)
   self:_composePokegear(boot.loadedGame, boot.cacheFs)
   self:_composePokegearFeature(boot)
   self:_composeBag(boot.activeGame, boot.loadedGame)
+  -- The one live berry pot owner composes beside the Bag and stats it
+  -- transacts against, restored from the admitted record's required
+  -- bucket; no clock sample is taken until the pots application opens.
+  local BerryPots = require("libs.hgss.src.field.BerryPots")
+  local potGame = boot.loadedGame or boot.activeGame
+  assert(potGame ~= nil, "field boot requires an admitted game record for berry pots")
+  self.berryPots = BerryPots.new(
+    assert(potGame.berryPots, "the admitted game record carries its berry pot bucket"),
+    assert(self.bagService, "berry pots compose after the live Bag"),
+    assert(self.gameStats, "berry pots compose after the live stats owner")
+  )
   -- Encounter and trainer data load once during boot from the same cache:
   -- a missing or invalid payload fails the boot instead of leaving
   -- the battle owners absent. The roamer owner reads the source roamer graph
@@ -9724,6 +9736,7 @@ function FieldRuntime:_releaseAll()
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
+  self.berryPots = nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
   self.dailyEvents = nil

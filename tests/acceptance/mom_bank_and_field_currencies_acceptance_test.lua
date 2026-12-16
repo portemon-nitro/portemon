@@ -791,6 +791,8 @@ function T.tests.the_previous_envelope_gains_an_empty_coin_owner()
     legacy.fieldFriendship = nil
     legacy.safari = nil
     legacy.pokeathlon = nil
+    -- The Berry Pots bucket arrives with v24, after this envelope.
+    legacy.berryPots = nil
     Assert.isTrue(writePayload(first, legacy), "the earlier envelope is written")
 
     migrated = assert(store:load(captured.saveId), "the published save loads through the production store")
@@ -810,7 +812,7 @@ function T.tests.the_previous_envelope_gains_an_empty_coin_owner()
     end
     Assert.deepEqual(
       added,
-      { "fieldFriendship", "pokeathlon", "safari" },
+      { "berryPots", "fieldFriendship", "pokeathlon", "safari" },
       "the only new top-level owners are the buckets the current envelope carries past v18"
     )
     Assert.equal(migrated.fieldFriendship.steps, 0, "the friendship counter initializes on phase zero")

@@ -107,6 +107,7 @@ local function record(saveId)
     mailbox = require("libs.hgss.src.save.Mailbox").new():capture(),
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
     avatar = { state = "cycling" },
+    berryPots = require("libs.hgss.src.save.BerryPotsSave").initial(),
     weatherId = 2,
   }
 end

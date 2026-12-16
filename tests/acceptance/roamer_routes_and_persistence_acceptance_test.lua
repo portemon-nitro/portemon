@@ -211,6 +211,8 @@ local function publishedNativeJourney(lifecycles)
     native.hallOfFame = nil
     native.daycare = nil
     native.battlePoints = nil
+    -- The Berry Pots bucket arrives with v24, after this envelope.
+    native.berryPots = nil
     -- The walking-friendship counter arrives with v20, after this envelope.
     native.fieldFriendship = nil
     native.playerData.profile.coins = nil
@@ -223,6 +225,9 @@ local function publishedNativeJourney(lifecycles)
     native.gameStats.battlePointsSpent = nil
     native.gameStats.caughtTotal = nil
     native.gameStats.wildFled = nil
+    -- The planted-berry counter arrives with the v8 statistics release,
+    -- after this envelope.
+    native.gameStats.berriesPlanted = nil
     assert(
       love.filesystem.createDirectory(payloadDirectory(game)),
       "the acceptance save root holds its payload directory"

@@ -357,6 +357,7 @@ function T.tests.supported_legacy_party_normalizes_before_session_entry()
   legacy.fashionCase = nil
   legacy.mailbox = nil
   legacy.photoAlbum = nil
+  legacy.berryPots = nil
   legacy.mons = {
     schema = MonsSave.LEGACY_SCHEMA,
     catalogFingerprint = "legacy-catalog",

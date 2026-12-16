@@ -178,6 +178,8 @@ function T.tests.legacy_custom_roamer_survives_migration_without_invented_native
     legacy.hallOfFame = nil
     legacy.daycare = nil
     legacy.battlePoints = nil
+    -- The Berry Pots bucket arrives with v24, after this envelope.
+    legacy.berryPots = nil
     -- The walking-friendship counter arrives with v20, after this envelope.
     legacy.fieldFriendship = nil
     legacy.playerData.profile.coins = nil
@@ -190,6 +192,9 @@ function T.tests.legacy_custom_roamer_survives_migration_without_invented_native
     legacy.gameStats.battlePointsSpent = nil
     legacy.gameStats.caughtTotal = nil
     legacy.gameStats.wildFled = nil
+    -- The planted-berry counter arrives with the v8 statistics release,
+    -- after this envelope.
+    legacy.gameStats.berriesPlanted = nil
     assert(
       love.filesystem.createDirectory(payloadDirectory(first)),
       "the acceptance save root holds its payload directory"

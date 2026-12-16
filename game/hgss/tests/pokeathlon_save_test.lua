@@ -231,7 +231,7 @@ function T.v22_record_migrates_with_only_the_achievements_bucket_added()
     type(GameSave.migrateV22) == "function",
     "a v22-to-v23 migration step exists adding the achievements bucket"
   )
-  Assert.equal(GameSave.SCHEMA, "g4-game-save-v23", "the current save schema advances exactly once")
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v24", "the current save schema advances exactly once")
 
   local before = deepCopy(input)
   local migrated = GameSave.migrateV22(input)
@@ -255,7 +255,7 @@ function T.v22_record_migrates_with_only_the_achievements_bucket_added()
   end
   Assert.notNil(GameSave.normalize(migrated), "the migrated record normalizes under the new schema")
   local normalized = assert(GameSave.normalize(input))
-  Assert.equal(normalized.schema, "g4-game-save-v23", "normalization chains the predecessor envelope forward")
+  Assert.equal(normalized.schema, "g4-game-save-v24", "normalization chains the predecessor envelope forward")
   Assert.deepEqual(normalized.pokeathlon, migrated.pokeathlon, "normalization installs the same empty achievements")
   Assert.deepEqual(normalized.safari, input.safari, "normalization keeps the safari bucket")
 end

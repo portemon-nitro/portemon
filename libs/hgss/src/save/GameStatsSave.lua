@@ -1,6 +1,6 @@
--- Persisted game-stats bucket: strict v7 shape, canonical detached
+-- Persisted game-stats bucket: strict v8 shape, canonical detached
 -- output, and evidence-preserving migration from a missing bucket or an
--- exact earlier bucket. v7 keeps the sorted registration set (freshness
+-- exact earlier bucket. v8 keeps the sorted registration set (freshness
 -- authority), the blind unique-registration total (retail increments per
 -- evolution publish, even for re-registrations), the bounded trainer-card
 -- score, the bounded written-Mail total, the bounded steps-biked total
@@ -9,7 +9,8 @@
 -- statistics, and the caught-mon and wild-fled totals. Each counter group
 -- owns its own schema identity because the saved envelope released them
 -- in separate steps: v5 is the Day Care shape a v17 save carries, v6 adds
--- only the Battle Point counters of v18, and v7 adds the two catch totals.
+-- only the Battle Point counters of v18, v7 adds the two catch totals, and
+-- v8 adds the planted-berry total.
 -- Migration never invents historical counts; each exact earlier bucket
 -- receives zeroes for statistics it did not track.
 -- Pure data owner: no live state, no love dependency.
@@ -29,8 +30,10 @@ local Errors = require("libs.errors.src.Errors")
 ---@class GameStatsSave
 local GameStatsSave = {}
 
-GameStatsSave.SCHEMA = "hgss-stats-v7"
-GameStatsSave.STATE_VERSION = 7
+GameStatsSave.SCHEMA = "hgss-stats-v8"
+GameStatsSave.STATE_VERSION = 8
+GameStatsSave.V7_SCHEMA = "hgss-stats-v7"
+GameStatsSave.V7_STATE_VERSION = 7
 GameStatsSave.V6_SCHEMA = "hgss-stats-v6"
 GameStatsSave.V6_STATE_VERSION = 6
 GameStatsSave.V5_SCHEMA = "hgss-stats-v5"
@@ -73,6 +76,10 @@ GameStatsSave.BATTLE_POINTS_CAP = 999999999
 GameStatsSave.CAUGHT_TOTAL_CAP = 999999
 GameStatsSave.WILD_FLED_CAP = 9999
 
+-- The planted-berry total is an extra-wide word statistic, so it
+-- saturates at 999999999 like the other extra-wide totals.
+GameStatsSave.BERRIES_PLANTED_CAP = 999999999
+
 local TOP_FIELDS = {
   schema = true,
   stateVersion = true,
@@ -88,6 +95,7 @@ local TOP_FIELDS = {
   battlePointsSpent = true,
   caughtTotal = true,
   wildFled = true,
+  berriesPlanted = true,
 }
 
 ---@param message string
@@ -305,6 +313,12 @@ local function canonicalize(bucket, refs)
       "caughtTotal"
     ),
     wildFled = checkBoundedTotal(bucket.wildFled, GameStatsSave.WILD_FLED_CAP, "wild-fled total", "wildFled"),
+    berriesPlanted = checkBoundedTotal(
+      bucket.berriesPlanted,
+      GameStatsSave.BERRIES_PLANTED_CAP,
+      "planted-berry total",
+      "berriesPlanted"
+    ),
   }
 end
 
@@ -363,6 +377,34 @@ function GameStatsSave.migrate(bucket, refs)
   assert(type(bucket) == "table", "migration reads the bucket record")
   if bucket.schema == GameStatsSave.SCHEMA and bucket.stateVersion == GameStatsSave.STATE_VERSION then
     return canonicalize(bucket, refs)
+  end
+  if bucket.schema == GameStatsSave.V7_SCHEMA and bucket.stateVersion == GameStatsSave.V7_STATE_VERSION then
+    -- The catch-total shape: every counter is real and rides along; only
+    -- the planted-berry total this step introduces arrives at zero.
+    local v7Fields = {}
+    for key in pairs(TOP_FIELDS) do
+      if key ~= "berriesPlanted" then
+        v7Fields[key] = true
+      end
+    end
+    checkLegacyFields(bucket, v7Fields)
+    return canonicalize({
+      schema = GameStatsSave.SCHEMA,
+      stateVersion = GameStatsSave.STATE_VERSION,
+      uniqueCaught = bucket.uniqueCaught,
+      uniqueTotal = bucket.uniqueTotal,
+      score = bucket.score,
+      mailWritten = bucket.mailWritten,
+      stepsBiked = bucket.stepsBiked,
+      leagueWins = bucket.leagueWins,
+      daycareDeposits = bucket.daycareDeposits,
+      eggsHatched = bucket.eggsHatched,
+      battlePointsReceived = bucket.battlePointsReceived,
+      battlePointsSpent = bucket.battlePointsSpent,
+      caughtTotal = bucket.caughtTotal,
+      wildFled = bucket.wildFled,
+      berriesPlanted = 0,
+    }, refs)
   end
   -- Exact legacy buckets migrate with zero counts for the totals they
   -- never tracked: no historical count can be inferred. Malformed current
@@ -443,6 +485,7 @@ function GameStatsSave.migrate(bucket, refs)
     battlePointsSpent = battlePointsSpent,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs)
 end
 
@@ -463,6 +506,7 @@ function GameStatsSave.initial()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }
 end
 

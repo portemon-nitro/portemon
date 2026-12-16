@@ -215,6 +215,7 @@ function T.score_accumulates_per_registration_and_caps_at_the_retail_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   local clamped = nearCap:prepareChanges({ observations = registerObservations("CHIKORITA") })
   Assert.isTrue(clamped.changed, "a registration below the ceiling still reports a change")
@@ -235,6 +236,7 @@ function T.score_accumulates_per_registration_and_caps_at_the_retail_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = { scoreObservation("CHIKORITA") } })
@@ -261,6 +263,7 @@ function T.restore_rebuilds_from_a_bucket_and_missing_starts_empty()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   Assert.isTrue(restored:isCounted("CHIKORITA"), "every saved registration survives restore")
   Assert.isTrue(restored:isCounted("TOTODILE"), "every saved registration survives restore")
@@ -311,6 +314,7 @@ function T.biked_steps_count_once_each_up_to_the_retail_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   local cappedRevision = capped:revision()
   capped:countBikedStep()
@@ -345,6 +349,7 @@ function T.written_mail_caps_at_its_retail_ceiling_without_resetting_score()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   owner:prepareChanges({ observations = { { kind = "mail_written" } } }):publish()
   Assert.equal(owner:mailWrittenCount(), 999999, "writes stop at the retail count ceiling")
@@ -364,6 +369,7 @@ function T.written_mail_caps_at_its_retail_ceiling_without_resetting_score()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = registerObservations("CHIKORITA") })
@@ -476,6 +482,7 @@ function T.script_score_event_saturates_at_the_retail_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   local revision = nearCap:revision()
   nearCap:awardScriptScoreEvent(21)
@@ -496,6 +503,7 @@ function T.script_score_event_saturates_at_the_retail_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   revision = capped:revision()
   capped:awardScriptScoreEvent(21)
@@ -544,6 +552,7 @@ function T.league_win_counts_once_per_clear_and_caps_at_the_source_ceiling()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
   }, refs())
   Assert.equal(capped:leagueWins(), GameStats.LEAGUE_WINS_CAP, "the saved total restores")
   local cappedRevision = capped:revision()
@@ -594,8 +603,10 @@ function T.caught_and_wild_fled_totals_count_under_their_source_ceilings()
     battlePointsSpent = 0,
     caughtTotal = 0,
     wildFled = 0,
+    berriesPlanted = 0,
     caughtTotal = GameStats.CAUGHT_TOTAL_CAP,
     wildFled = GameStats.WILD_FLED_CAP,
+    berriesPlanted = 0,
   }, refs())
   local revision = capped:revision()
   capped:prepareChanges({ observations = { { kind = "caught_total" }, { kind = "wild_fled" } } }):publish()
@@ -730,6 +741,48 @@ function T.battle_point_observations_validate_their_requested_amount()
     })
   end, "a point observation carries no species")
   Assert.equal(owner:battlePointsSpent(), 0, "a refused observation leaves the counter untouched")
+end
+
+-- One planted berry adds one to the planted total under its extra-wide
+-- ceiling, earns no score, and marks no species as counted. The
+-- observation carries no payload.
+function T.planted_berries_count_once_each_without_scoring()
+  local owner = newOwner()
+  Assert.equal(owner:berriesPlanted(), 0, "a fresh owner records no planting")
+  local revision = owner:revision()
+  local prepared = owner:prepareChanges({ observations = { { kind = "berry_planted" } } })
+  Assert.isTrue(prepared.changed, "a planting reports a change")
+  Assert.equal(owner:berriesPlanted(), 0, "staging never mutates the live total")
+  prepared.publish()
+  Assert.equal(owner:berriesPlanted(), 1, "one planting adds exactly one")
+  Assert.equal(owner:score(), 0, "planting earns no score")
+  Assert.equal(owner:uniqueCount(), 0, "planting registers no species")
+  Assert.equal(owner:revision(), revision + 1, "one planting advances the revision exactly once")
+  Assert.throws(function()
+    prepared.publish()
+  end, "a repeated publication is a programming error")
+  Assert.equal(owner:berriesPlanted(), 1, "a duplicate publish never counts twice")
+
+  local bucket = owner:bucket()
+  Assert.equal(bucket.berriesPlanted, 1, "the bucket carries the planted total")
+  Assert.deepEqual(GameStats.restore(bucket, refs()):bucket(), bucket, "the total round-trips")
+  assertInvalid(function()
+    owner:prepareChanges({ observations = { { kind = "berry_planted", species = "CHIKORITA" } } })
+  end, "a planting observation carries no payload")
+end
+
+function T.planted_berries_saturate_at_the_extra_wide_ceiling()
+  local bucket = GameStatsSave.initial()
+  bucket.berriesPlanted = 999999999
+  local owner = GameStats.restore(bucket, refs())
+  Assert.equal(owner:berriesPlanted(), 999999999, "the saved total restores")
+  local revision = owner:revision()
+  local prepared = owner:prepareChanges({ observations = { { kind = "berry_planted" } } })
+  Assert.isFalse(prepared.changed, "a planting at the ceiling reports no change")
+  prepared.publish()
+  Assert.equal(owner:berriesPlanted(), 999999999, "the total never exceeds its ceiling")
+  Assert.equal(owner:revision(), revision, "a capped planting publishes nothing")
+  Assert.equal(owner:bucket().berriesPlanted, 999999999, "the bucket carries the capped total")
 end
 
 return { tests = T }
