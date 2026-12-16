@@ -271,6 +271,42 @@ function T.field_unown_report_offers_use_without_a_party_target()
   Assert.isTrue(has(stocked, "use"), "the Report offers Use with a party too")
 end
 
+-- The Berry Pots key item is a direct in-place application like the
+-- Report: it offers Use with no party target and no party effect,
+-- even with an empty party, at the source slot zero, and it is never
+-- offered as Give. This is the ordinary field Bag route only; the
+-- restricted planter excursion has its own choice rows.
+function T.field_berry_pots_offers_use_without_a_party_target()
+  local empty = BagActionPolicy.actionsForField(fieldFacts({
+    itemKey = "BERRY_POTS",
+    useKind = "none",
+    fieldUseFunc = 0,
+    canHold = false,
+    pocket = "key_items",
+    registerable = true,
+    partyEmpty = true,
+  }))
+  Assert.isTrue(has(empty, "use"), "the planter key item offers Use with an empty party")
+  local slot = nil
+  for _, action in ipairs(empty) do
+    if action.id == "use" then
+      slot = action.slot
+    end
+  end
+  Assert.equal(slot, 0, "the planter Use rides the source slot zero")
+  Assert.isFalse(has(empty, "give"), "the planter key item is never offered as Give")
+  local stocked = BagActionPolicy.actionsForField(fieldFacts({
+    itemKey = "BERRY_POTS",
+    useKind = "none",
+    fieldUseFunc = 0,
+    canHold = false,
+    pocket = "key_items",
+    registerable = true,
+    partyEmpty = false,
+  }))
+  Assert.isTrue(has(stocked, "use"), "the planter offers Use with a party too")
+end
+
 function T.field_escape_rope_offers_use_without_party_targets()
   Assert.isTrue(has(BagActionPolicy.actionsForField(fieldFacts({ itemKey = "ESCAPE_ROPE", useKind = "none" })), "use"))
   Assert.isTrue(

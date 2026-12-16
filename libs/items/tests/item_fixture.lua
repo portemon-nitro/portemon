@@ -117,6 +117,12 @@ local KNOWN = {
   },
   -- Retail embargo exception (battle_bag_menu.c TryUseItem): guard spec
   -- bypasses embargo even though its battle use-function is 0.
+  -- The four retail mulches ride the Items pocket: the planter's
+  -- restricted Items excursion lists them beside ordinary items.
+  GROWTH_MULCH = { nativeId = 95, pocket = "items", battlePocket = 0 },
+  DAMP_MULCH = { nativeId = 96, pocket = "items", battlePocket = 0 },
+  STABLE_MULCH = { nativeId = 97, pocket = "items", battlePocket = 0 },
+  GOOEY_MULCH = { nativeId = 98, pocket = "items", battlePocket = 0 },
   GUARD_SPEC = { nativeId = 55, pocket = "items", name = "Guard Spec.", battlePocket = 2, battleUseFunc = 0 },
   -- Retail battle-only stat serving (battle_system.c battle use): the
   -- X Attack raises one attack stage through battleUse and applies the
@@ -241,6 +247,16 @@ local KNOWN = {
     selectable = true,
     battlePocket = 0,
     fieldUseFunc = 4,
+  },
+  -- The Route 36 planter key item (retail native 470): registrable,
+  -- never tossed, and field-usable with no party target.
+  BERRY_POTS = {
+    nativeId = 470,
+    pocket = "key_items",
+    preventToss = true,
+    selectable = true,
+    battlePocket = 0,
+    fieldUseFunc = 24,
   },
   -- The Spiky-Ear Pichu gift hold item (retail ROM): a real
   -- plate identity, carrying the shared plate form effect explicitly

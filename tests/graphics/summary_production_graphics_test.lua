@@ -650,7 +650,10 @@ local function fprRuntime(versionId)
   -- identity so a stale unbind can never drop a replacement owner.
   runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
     assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
-    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
+    assert(
+      runtime._safariAreaCustomizerPreparation == nil,
+      "one customizer preparation binding owns the presented lifetime"
+    )
     runtime._safariAreaCustomizerPreparation = { id = 1, acquire = acquire }
     return runtime._safariAreaCustomizerPreparation.id
   end
@@ -662,7 +665,10 @@ local function fprRuntime(versionId)
   end
   runtime.bindSafariDecorationPreparation = function(_, acquire)
     assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
-    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
+    assert(
+      runtime._safariDecorationPreparation == nil,
+      "one decoration preparation binding owns the presented lifetime"
+    )
     runtime._safariDecorationPreparation = { id = 1, acquire = acquire }
     return runtime._safariDecorationPreparation.id
   end
@@ -719,6 +725,57 @@ local function fprRuntime(versionId)
     local current = runtime._easyChatPreparation
     if current ~= nil and current.id == binding then
       runtime._easyChatPreparation = nil
+    end
+  end
+  runtime.bindAlphInscriptionPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "inscription preparation binding requires its acquire function")
+    assert(
+      runtime._alphInscriptionPreparation == nil,
+      "one inscription preparation binding owns the presented lifetime"
+    )
+    runtime._alphInscriptionPreparation = { id = 1, acquire = acquire }
+    return runtime._alphInscriptionPreparation.id
+  end
+  runtime.unbindAlphInscriptionPreparation = function(_, binding)
+    local current = runtime._alphInscriptionPreparation
+    if current ~= nil and current.id == binding then
+      runtime._alphInscriptionPreparation = nil
+    end
+  end
+  runtime.bindAlphPuzzlePreparation = function(_, acquire)
+    assert(type(acquire) == "function", "puzzle preparation binding requires its acquire function")
+    assert(runtime._alphPuzzlePreparation == nil, "one puzzle preparation binding owns the presented lifetime")
+    runtime._alphPuzzlePreparation = { id = 1, acquire = acquire }
+    return runtime._alphPuzzlePreparation.id
+  end
+  runtime.unbindAlphPuzzlePreparation = function(_, binding)
+    local current = runtime._alphPuzzlePreparation
+    if current ~= nil and current.id == binding then
+      runtime._alphPuzzlePreparation = nil
+    end
+  end
+  runtime.bindUnownReportPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "report preparation binding requires its acquire function")
+    assert(runtime._unownReportPreparation == nil, "one report preparation binding owns the presented lifetime")
+    runtime._unownReportPreparation = { id = 1, acquire = acquire }
+    return runtime._unownReportPreparation.id
+  end
+  runtime.unbindUnownReportPreparation = function(_, binding)
+    local current = runtime._unownReportPreparation
+    if current ~= nil and current.id == binding then
+      runtime._unownReportPreparation = nil
+    end
+  end
+  runtime.bindBerryPotsPreparation = function(_, acquire)
+    assert(type(acquire) == "function", "planter preparation binding requires its acquire function")
+    assert(runtime._berryPotsPreparation == nil, "one planter preparation binding owns the presented lifetime")
+    runtime._berryPotsPreparation = { id = 1, acquire = acquire }
+    return runtime._berryPotsPreparation.id
+  end
+  runtime.unbindBerryPotsPreparation = function(_, binding)
+    local current = runtime._berryPotsPreparation
+    if current ~= nil and current.id == binding then
+      runtime._berryPotsPreparation = nil
     end
   end
   runtime.bindVoltorbFlipPreparation = function(_, acquire)

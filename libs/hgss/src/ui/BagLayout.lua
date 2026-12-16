@@ -121,6 +121,7 @@ end
 ---@field state string?
 ---@field visibleSlots table<integer, BagLayout.VisibleSlot>?
 ---@field quantityMax integer?
+---@field singlePocket string?
 
 ---@class BagLayout.Hit
 ---@field kind "description"|"pocket"|"item"|"cancel"|"action"|"quantity_delta"|"confirm"
@@ -276,9 +277,11 @@ function BagLayout.resolve(spec)
       end
       return nil
     end
+    local singlePocket = type(controllerState) == "table" and controllerState.singlePocket or nil
     for index, tab in ipairs(tabs) do
-      if LayoutGeometry.containsPoint(tab, logicalX, logicalY) then
-        return { kind = "pocket", pocket = BagSave.POCKET_ORDER[index] }
+      local pocket = BagSave.POCKET_ORDER[index]
+      if (singlePocket == nil or pocket == singlePocket) and LayoutGeometry.containsPoint(tab, logicalX, logicalY) then
+        return { kind = "pocket", pocket = pocket }
       end
     end
     -- Plain browsing exposes every visible cell to the pointer, occupied

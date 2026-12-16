@@ -66,7 +66,8 @@ local pressInsidePane
 ---@field _overlay boolean
 ---@field _state "browsing"|"item_select"|"action_menu"|"toss_quantity"|"toss_confirm"|"toss_ack"|"move_select"|"sale_quantity"|"sale_offer"|"sale_result"|"sale_refusal"|"sale_ack"|"refusal"
 ---@field _playerName string? borrowed profile name for refusal templates that carry it
----@field _context "inventory"|"field"|"pick_held"|"sell" the selection context for intent emission
+---@field _context "inventory"|"field"|"pick_held"|"sell"|"battle"|"berry_pots" the selection context for intent emission
+---@field _berryPotsPocket string? the singleton native pocket of the restricted planter context
 ---@field _saleSession table<string, unknown>?
 ---@field _salePrompt { x: integer, y: integer, shape: string, initialSelection: string }?
 ---@field _saleQuote table<string, unknown>?
@@ -123,7 +124,8 @@ BagController.__index = BagController
 ---@field messages table<string, unknown>? the generated lower-message templates; direct unit construction falls back to the equivalent semantic defaults
 ---@field feedbackTicks integer? the generated activation-feedback total; direct unit construction falls back to a small positive total
 ---@field moveTransition table<string, unknown>? the generated move commit-clip totals; direct unit construction falls back to small positive totals
----@field context "inventory"|"field"|"pick_held"|"sell"|"battle"? the selection context (defaults to inventory)
+---@field context "inventory"|"field"|"pick_held"|"sell"|"battle"|"berry_pots"? the selection context (defaults to inventory)
+---@field berryPotsPocket string? required for the berry_pots context: the singleton pocket ("items" or "berries")
 ---@field saleSession table<string, unknown>? required for sell context
 ---@field salePrompt { x: integer, y: integer, shape: string, initialSelection: string }? required for sell context
 ---@field isPickable (fun(itemKey: string): boolean)? the held-item eligibility probe, required for pick_held
@@ -315,9 +317,23 @@ function BagController.new(opts)
   assert(type(opts.resolveActions) == "function", "the bag controller needs its action policy")
   local context = opts.context or "inventory"
   assert(
-    context == "inventory" or context == "field" or context == "pick_held" or context == "sell" or context == "battle",
-    "the bag controller needs a named inventory, field, pick_held, sell, or battle context"
+    context == "inventory"
+      or context == "field"
+      or context == "pick_held"
+      or context == "sell"
+      or context == "battle"
+      or context == "berry_pots",
+    "the bag controller needs a named inventory, field, pick_held, sell, battle, or berry_pots context"
   )
+  local berryPotsPocket = opts.berryPotsPocket
+  if context == "berry_pots" then
+    assert(
+      berryPotsPocket == "items" or berryPotsPocket == "berries",
+      "the restricted planter context requires its singleton native pocket"
+    )
+  else
+    assert(berryPotsPocket == nil, "only the restricted planter context carries a singleton pocket")
+  end
   local isPickable = opts.isPickable
   if context == "pick_held" then
     assert(type(isPickable) == "function", "the held-item picker needs its eligibility probe")
@@ -399,6 +415,12 @@ function BagController.new(opts)
     opts.playerName == nil or (type(opts.playerName) == "string" and opts.playerName ~= ""),
     "the bag controller's player name is a borrowed nonempty string when carried"
   )
+  if context == "berry_pots" then
+    assert(
+      type(templates.berryPotsCannotChoose) == "table",
+      "the restricted planter context needs its cannot-choose template"
+    )
+  end
   if context == "sell" then
     assert(type(templates.sale) == "table", "the selling bag needs its sale message templates")
     for _, key in ipairs({ "notSellable", "quantity", "offer", "result" }) do
@@ -424,6 +446,7 @@ function BagController.new(opts)
     _commands = opts.commands,
     _resolveActions = opts.resolveActions,
     _context = context,
+    _berryPotsPocket = berryPotsPocket,
     _saleSession = opts.saleSession,
     _salePrompt = opts.salePrompt,
     _saleQuote = nil,
@@ -483,6 +506,11 @@ function BagController.new(opts)
   -- cell also becomes the borrowed selection.
   local pocket = self:_pocket()
   local start = self._cursor:scroll(pocket)
+  if context == "berry_pots" then
+    -- The planter parent owns this cursor across visits: focus resumes
+    -- on its retained cell instead of snapping to the window top-left.
+    start = math.min(self._cursor:position(pocket), math.max(self:_count() - 1, 0))
+  end
   self._focusNode = slotNode(start)
   self._lastSlot = start
   if start < self:_count() then
@@ -572,6 +600,9 @@ end
 -- selection instead of the window top-left diverging from it.
 ---@param pocketKey string
 function BagController:_enterPocket(pocketKey)
+  if self._context == "berry_pots" then
+    assert(pocketKey == self._berryPotsPocket, "the restricted picker never leaves its singleton pocket")
+  end
   self._cursor:setPocket(pocketKey)
   self:_refresh()
   self:_reconcile()
@@ -614,12 +645,24 @@ function BagController:_browseGraph()
   for position, pocketKey in ipairs(order) do
     local previous = order[((position - 2) % #order) + 1]
     local following = order[(position % #order) + 1]
-    graph[tabNode(pocketKey)] = {
-      left = { tabNode(previous) },
-      right = { tabNode(following) },
-      up = { remembered },
-      down = { remembered },
-    }
+    if self._context == "berry_pots" then
+      -- The restricted planter Bag owns one native pocket: tab travel
+      -- never leaves it, in either direction.
+      local singleton = tabNode(assert(self._berryPotsPocket, "the restricted planter context carries its pocket"))
+      graph[tabNode(pocketKey)] = {
+        left = { singleton },
+        right = { singleton },
+        up = { remembered },
+        down = { remembered },
+      }
+    else
+      graph[tabNode(pocketKey)] = {
+        left = { tabNode(previous) },
+        right = { tabNode(following) },
+        up = { remembered },
+        down = { remembered },
+      }
+    end
   end
   graph[CANCEL_NODE] = { up = { remembered }, down = {}, left = {}, right = {} }
   return graph
@@ -1106,6 +1149,10 @@ function BagController:_chooseActionNode(node)
     return
   end
   self:_play(EFFECT.select)
+  if id == "berry_pots_choose" then
+    self:_startFeedback("action:" .. node, { kind = "intent", intent = "berry_pots_choose" })
+    return
+  end
   if id == "use" or id == "give" then
     self:_startFeedback("action:" .. node, { kind = "intent", intent = id })
     return
@@ -1889,6 +1936,13 @@ function BagController:_confirm()
     self._closed = true
   elseif parseTab(self._focusNode) ~= nil then
     local candidate = assert(parseTab(self._focusNode), "tab focus carries a pocket")
+    if self._context == "berry_pots" then
+      -- The singleton tab is decoration: confirming it opens the
+      -- retained item cell, exactly as confirming the grid does.
+      self._focusNode = slotNode(self._lastSlot)
+      self:_openActionMenu()
+      return
+    end
     if candidate ~= self:_pocket() then
       self:_enterPocket(candidate)
     end
@@ -2263,7 +2317,19 @@ function BagController:_stepItemSelect(uiInput)
       self._state = "action_menu"
       local selected = assert(self._view.selected, "the action menu needs its selected item")
       local name = assert(selected.name, "lower messages need the selected display name")
-      self:_startMessage(self:_formatMessage(self._templates.selectedItem, name), true)
+      local template = self._templates.selectedItem
+      if self._context == "berry_pots" then
+        local choosable = false
+        for _, action in ipairs(self._actions) do
+          if action.slot == 0 then
+            choosable = true
+          end
+        end
+        if not choosable then
+          template = assert(self._templates.berryPotsCannotChoose, "the planter refusal carries its template")
+        end
+      end
+      self:_startMessage(self:_formatMessage(template, name), true)
     end
   end
 end
@@ -2491,7 +2557,18 @@ end
 -- caller so overlay and per-state visibility never change.
 ---@param record table<string, unknown>
 function BagController:_presentActionMenu(record)
-  record.actions = self._actions
+  if self._context == "berry_pots" then
+    -- The restricted menu presents its implicit Cancel as the
+    -- physical slot-four entry beside any offered choice.
+    local actions = {}
+    for index, action in ipairs(self._actions) do
+      actions[index] = action
+    end
+    actions[#actions + 1] = { id = "cancel", enabled = true, slot = 4 }
+    record.actions = actions
+  else
+    record.actions = self._actions
+  end
   record.actionNode = self._actionNode
 end
 
@@ -2619,6 +2696,7 @@ function BagController:status()
     selected = selected,
     focusedAbsoluteIndex = focusedAbsolute,
     focusedVisibleIndex = focusedVisible,
+    singlePocket = view.singlePocket,
   }
   -- The value-only lower message for pure rendering: the visible prefix
   -- plus the full formatted text. The renderer never recomputes reveal.

@@ -189,11 +189,14 @@ local function isClip(clip)
     return false
   end
   local record = clip --[[@as table<string, unknown>]]
-  if not PLAYBACKS[record.playback] or record.loopFrom ~= 1 then
+  if not PLAYBACKS[record.playback] then
     return false
   end
   local frames = record.frames
   if type(frames) ~= "table" or not Validate.isArray(frames) or #frames == 0 then
+    return false
+  end
+  if not isInteger(record.loopFrom) or record.loopFrom < 1 or record.loopFrom > #frames then
     return false
   end
   local totalTicks = 0
@@ -239,6 +242,20 @@ local function isInk(ink)
   return isColor(record.foreground) and isColor(record.shadow) and isColor(record.background)
 end
 
+---@param token table<string, unknown>
+---@return boolean
+local function isSubstitutionToken(token)
+  local control = token.control
+  local args = token.args
+  return type(control) == "number"
+    and control % 1 == 0
+    and control >= 0
+    and control <= 0xFFFF
+    and Validate.isArray(args)
+    and type(args[1]) == "number"
+    and args[1] % 1 == 0
+end
+
 ---@param tokens unknown
 ---@return boolean
 local function isMessageTokens(tokens)
@@ -247,6 +264,9 @@ local function isMessageTokens(tokens)
   end
   for _, token in ipairs(tokens) do
     if type(token) ~= "table" or type(token.kind) ~= "string" or token.kind == "" then
+      return false
+    end
+    if token.kind == "substitution" and not isSubstitutionToken(token) then
       return false
     end
   end

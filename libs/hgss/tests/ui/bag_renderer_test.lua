@@ -5152,4 +5152,39 @@ function T.sale_offer_keeps_zero_padded_digits_for_single_unit_stacks()
   draw:release()
 end
 
+-- The restricted planter Bag draws the generated single-pocket strip
+-- rather than a normal pocket strip, and enrolls that strip as demand.
+function T.restricted_planter_bag_demands_its_single_pocket_strip()
+  local graphics = FakeGraphics({ imageSizes = IMAGE_SIZES })
+  local requested = {}
+  local manifested = stripManifest()
+  manifested.interactive.pocketTabs.singlePocketStrips = {
+    items = { image = "bag/single-strip-items.png", width = 256, height = 32 },
+    berries = { image = "bag/single-strip-berries.png", width = 256, height = 32 },
+  }
+  local cache = seedStripCache()
+  cache:write("bag/single-strip-items.png", "png-bytes")
+  cache:write("bag/single-strip-berries.png", "png-bytes")
+  local draw = BagRenderer.new({
+    cacheFs = cache,
+    manifest = manifested,
+    promptManifest = promptManifest(),
+    text = text(),
+    graphics = graphics,
+    heroRenderer = heroSpy(nil),
+    imagePool = observingPool(requested),
+  })
+  local record = status({ pocket = "items", focus = "items", singlePocket = "items" })
+  record.selected = nil
+  admitted(draw, record, singlePane(), { icons = icons() })
+  local strip = assert(draw._images["singleStrip:items"], "the restricted context binds its single-pocket strip")
+  Assert.isTrue(wasDrawn(graphics, strip), "the restricted context draws its single-pocket strip")
+  Assert.equal(#readPathsContaining(requested, "bag/strip-"), 0, "the restricted demand enrolls no normal pocket strip")
+  Assert.isTrue(
+    #readPathsContaining(requested, "bag/single-strip-items.png") > 0,
+    "the restricted demand enrolls its single-pocket strip"
+  )
+  draw:release()
+end
+
 return { tests = T }

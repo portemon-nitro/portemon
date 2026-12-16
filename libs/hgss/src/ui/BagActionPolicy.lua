@@ -221,6 +221,7 @@ function BagActionPolicy.actionsForField(facts)
     -- Use even when their party record is medicinal.
     if
       facts.itemKey == "APRICORN_BOX"
+      or facts.itemKey == "BERRY_POTS"
       or facts.itemKey == "UNOWN_REPORT"
       or facts.itemKey == "ESCAPE_ROPE"
       or FieldMovePolicy.hasKeyItemCheck(facts.itemKey)
@@ -294,6 +295,39 @@ function BagActionPolicy.forField(service, partyEmpty)
     facts.pocketCount = type(view.slots) == "table" and #view.slots or 0
     facts.partyEmpty = partyEmpty
     return BagActionPolicy.actionsForField(facts)
+  end
+  return resolveForView
+end
+
+-- The restricted planter Bag's choice row: in the Items pocket only the
+-- four mulches (catalog native 95..98) may be chosen; in the Berries
+-- pocket every berry (149..212) may. Membership resolves through the
+-- catalog's native identities, the same authority the pot domain
+-- uses. Ineligible rows offer no action at all (Cancel stays implicit
+-- at slot four), and eligible rows offer the one semantic choice at
+-- slot zero. No other inventory action ever appears in this context.
+---@param service HgssBagService
+---@param pocket string "items" or "berries"
+---@return fun(view: table<string, unknown>): { id: string, enabled: boolean, slot: integer }[]
+function BagActionPolicy.forBerryPots(service, pocket)
+  assert(type(service) == "table", "the planter choice binding needs the live bag service")
+  assert(type(service.catalog) == "function", "the planter choice binding needs the item catalog")
+  assert(pocket == "items" or pocket == "berries", "the planter choice binding names its one native pocket")
+  local function resolveForView(view)
+    assert(type(view) == "table", "the planter choice binding needs the refreshed browse view")
+    local selected = view.selected
+    if selected == nil then
+      return {}
+    end
+    local itemKey = assert(selected.item, "selected slots carry their item key")
+    local nativeId = service:catalog():item(itemKey).nativeId
+    assert(type(nativeId) == "number", "catalog items carry their native identity")
+    local eligible = pocket == "items" and nativeId >= 95 and nativeId <= 98
+      or pocket == "berries" and nativeId >= 149 and nativeId <= 212
+    if eligible then
+      return { { id = "berry_pots_choose", enabled = true, slot = 0 } }
+    end
+    return {}
   end
   return resolveForView
 end

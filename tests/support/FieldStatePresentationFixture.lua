@@ -643,6 +643,10 @@ function FieldStatePresentationFixture.iconHost()
       note("unown-report", urgency)
       return true
     end,
+    requestBerryPots = function(urgency)
+      note("berry-pots", urgency)
+      return true
+    end,
     status = function()
       return { bootstrap = "ready" }
     end,

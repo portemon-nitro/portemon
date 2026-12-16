@@ -1,0 +1,340 @@
+-- Production field presentation with the Berry Pots planter open
+-- through its registered slot: the prepared native panes replace the
+-- field pixels, a context confirmation opens the real restricted Bag
+-- over the same field, cancelling the excursion returns to the pots,
+-- and a warm reopen presents again with no fault. This layer owns
+-- the GPU and prepared-artifact evidence; the headless acceptance
+-- suites own the flow rules.
+
+local Assert = require("tests.support.Assert")
+local BagCache = require("libs.assets.src.BagCache")
+local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
+local Drive = require("tests.support.BerryPotsDrive")
+local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
+local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
+local GameVersion = require("romdump.src.source.GameVersion")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local GraphicsSmoke = require("tests.support.GraphicsSmoke")
+local RomImporter = require("romdump.src.source.RomImporter")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
+
+local T = {}
+
+local MAP = "MAP_BURNED_TOWER_1F"
+local PLANTER = "BERRY_POTS"
+
+local function readyVersions()
+  local versions = {}
+  for _, versionId in ipairs(GameVersion.ORDER) do
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
+      if cacheFs:exists(BerryPotsCache.manifestPath()) then
+        versions[#versions + 1] = versionId
+      end
+    end
+  end
+  return versions
+end
+
+-- The demand recorded for one request kind in the fixture host log.
+local function demandCount(host, kind)
+  local count = 0
+  for _, demand in ipairs(host.demands) do
+    if demand.kind == kind then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+-- The presented demand host: the shared fixture demands plus a
+-- planter demand that answers ready only when the prepared cache
+-- really stages the whole family (marker, provenance, and every
+-- referenced payload), never by assertion alone.
+local function presentedHost(cacheFs)
+  local host = FieldStatePresentationFixture.iconHost()
+  local fixtureDemand = host.derivedAssets.requestBerryPots
+  host.derivedAssets.requestBerryPots = function(urgency)
+    fixtureDemand(urgency)
+    local provenance = cacheFs:loadLua(BerryPotsCache.provenancePath())
+    if type(provenance) ~= "table" then
+      return nil, "berry pots provenance is unavailable"
+    end
+    local marker = BerryPotsCache.marker(provenance.versionRomSha1, provenance.dependencyHash)
+    if BerryPotsCache.isReady(cacheFs, marker) then
+      return true
+    end
+    return nil, "berry pots artifacts are not staged in the prepared cache"
+  end
+  return host
+end
+
+local function render(scope, state, width, height)
+  local graphics = love.graphics
+  local canvas = scope:own(graphics.newCanvas(width, height))
+  graphics.setCanvas(canvas)
+  graphics.clear(0, 0, 0, 0)
+  state:draw()
+  graphics.setCanvas()
+  return scope:own(canvas:newImageData())
+end
+
+local function advanceUntil(state, predicate, label, budget)
+  for _ = 1, budget or 1200 do
+    if predicate() then
+      return
+    end
+    local runtime = state.runtime
+    if runtime ~= nil and runtime.errorText ~= nil then
+      error(label .. ": the field faulted: " .. tostring(runtime.errorText), 0)
+    end
+    state:update(1 / 60)
+    local rt = state.runtime
+    if rt ~= nil and rt.session ~= nil and rt.session.mapEntryStage == "await_presentation" then
+      state:draw()
+    end
+  end
+  error(label .. ": the condition never held", 0)
+end
+
+local function changedPixels(before, after)
+  Assert.equal(before:getWidth(), after:getWidth(), "compared frames share a width")
+  Assert.equal(before:getHeight(), after:getHeight(), "compared frames share a height")
+  local changed = 0
+  for y = 0, before:getHeight() - 1 do
+    for x = 0, before:getWidth() - 1 do
+      local r1, g1, b1, a1 = before:getPixel(x, y)
+      local r2, g2, b2, a2 = after:getPixel(x, y)
+      if r1 ~= r2 or g1 ~= g2 or b1 ~= b2 or a1 ~= a2 then
+        changed = changed + 1
+      end
+    end
+  end
+  return changed
+end
+
+local function childOf(runtime)
+  local status = assert(runtime.applicationHost, "the presented field owns its application host"):status()
+  Assert.equal(status.phase, "application", "the planter owns the presented field")
+  return assert(status.application, "the planter publishes its presented status"), status
+end
+
+local function inputKeyOf(runtime)
+  local child = childOf(runtime)
+  local plan = child.presentation
+  if type(plan) == "table" and type(plan.inputKey) == "string" then
+    return plan.inputKey
+  end
+  return nil
+end
+
+local function waitPlan(runtime, state, wanted, label)
+  advanceUntil(state, function()
+    local key = inputKeyOf(runtime)
+    return key == wanted or key == wanted .. "-inactive"
+  end, label)
+end
+
+local function pressRegisteredPlanter(state)
+  state:keypressed("y")
+  state:update(1 / 60)
+  state:keyreleased("y")
+end
+
+local function confirmEdge(runtime, state)
+  runtime:pressAction()
+  state:update(1 / 60)
+  runtime:releaseAction()
+  state:update(1 / 60)
+end
+
+local function cancelEdge(runtime, state)
+  runtime:pressCancel()
+  state:update(1 / 60)
+  runtime:releaseCancel()
+  state:update(1 / 60)
+end
+
+function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
+  local versions = readyVersions()
+  Assert.isTrue(#versions > 0, "the planter presentation needs a ready user-owned dump with staged planter assets")
+  for _, versionId in ipairs(versions) do
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+
+    -- The staged families themselves: the planter manifest validates
+    -- whole, and the Bag family carries both single-pocket strips
+    -- plus the cannot-choose refusal template.
+    local berryManifest = BerryPotsCache.loadManifest(cacheFs)
+    local valid, reason = BerryPotsCache.validateManifest(berryManifest)
+    Assert.isTrue(valid, "the staged planter manifest validates: " .. tostring(reason))
+    local growthCount = 0
+    for _ in pairs(berryManifest.growth) do
+      growthCount = growthCount + 1
+    end
+    Assert.equal(growthCount, 64, "the staged planter carries every berry's growth record")
+    Assert.equal(berryManifest.backgrounds.top.width, 256, "the top pane is native width")
+    Assert.equal(berryManifest.backgrounds.bottom.height, 192, "the bottom pane is native height")
+    local bagManifest = BagCache.loadManifest(cacheFs)
+    local strips = bagManifest.interactive.pocketTabs.singlePocketStrips
+    Assert.isTrue(
+      type(strips) == "table" and type(strips.items) == "table" and type(strips.berries) == "table",
+      "the staged Bag carries both single-pocket strips"
+    )
+    Assert.isTrue(strips.items.image ~= strips.berries.image, "the two strips are the distinct pocket variants")
+    Assert.isTrue(
+      type(bagManifest.interactive.text.berryPotsCannotChoose) == "table",
+      "the staged Bag carries the cannot-choose refusal template"
+    )
+
+    local host = presentedHost(cacheFs)
+    local state = FieldState.new(
+      FinalizedGameFixture.build(versionId, {
+        location = { mapSymbol = MAP, fieldX = 10, fieldZ = 10, facing = "south" },
+      }),
+      {
+        derivedAssets = host.derivedAssets,
+        cacheFs = cacheFs,
+        assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope),
+      }
+    )
+    local ok, err = xpcall(function()
+      local runtime = assert(state.runtime, "the presented field owns a runtime")
+      advanceUntil(state, function()
+        return runtime.session.mapEntryStage == nil and runtime.transition.phase == "idle"
+      end, "the tower presentation settles")
+      local bag = assert(runtime.bagService, "the presented field owns its Bag")
+      Assert.isTrue(bag:add(PLANTER, 1), "setup stocks the planter through the live Bag owner")
+      Assert.isTrue(bag:add("CHERI_BERRY", 1), "setup stocks a berry through the live Bag owner")
+      Assert.isTrue(bag:add("GROWTH_MULCH", 1), "setup stocks a mulch through the live Bag owner")
+      Assert.notNil(bag:tryRegister(PLANTER), "the planter occupies a registered slot")
+      local width, height = love.graphics.getDimensions()
+      local before = render(scope, state, width, height)
+
+      pressRegisteredPlanter(state)
+      advanceUntil(state, function()
+        return Drive.applicationOpen(runtime)
+      end, "the registered planter host opens over the presented field")
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        return child.preparing ~= true and inputKeyOf(runtime) ~= nil
+      end, "the presented planter preparation commits")
+      local key = inputKeyOf(runtime)
+      Assert.isTrue(
+        key == "berry-pots" or key == "berry-pots-inactive",
+        "the planter plan names its input geometry, got " .. tostring(key)
+      )
+      Assert.isTrue(
+        demandCount(host, "berry-pots") >= 1,
+        "opening demands the planter family through the semantic host"
+      )
+      local pots = render(scope, state, width, height)
+      Assert.isTrue(changedPixels(before, pots) >= 500, "the presented pots replace the field pixels")
+
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        local screen = {
+          status = function()
+            return child
+          end,
+        }
+        return Drive.isIdlePhase(screen)
+      end, "the presented planter accepts input")
+      confirmEdge(runtime, state)
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        local screen = {
+          status = function()
+            return child
+          end,
+        }
+        return #Drive.menuRowsOf(screen) == 3
+      end, "the presented context menu opens")
+      confirmEdge(runtime, state)
+      waitPlan(runtime, state, "bag", "the restricted Bag excursion presents over the planter")
+      local excursion = render(scope, state, width, height)
+      Assert.isTrue(changedPixels(pots, excursion) >= 300, "the real Bag excursion replaces the pots pixels")
+
+      -- Drive plumbing: edges sent during the Bag child's opening
+      -- gate are consumed there; step until it settles interactive.
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        return type(child.child) ~= "table" or child.child.phase ~= "opening"
+      end, "the Bag child's opening settles")
+      cancelEdge(runtime, state)
+      waitPlan(runtime, state, "berry-pots", "cancelling the excursion returns to the pots")
+      local returned = render(scope, state, width, height)
+      Assert.isTrue(changedPixels(excursion, returned) >= 300, "the returned pots replace the excursion pixels")
+
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        local screen = {
+          status = function()
+            return child
+          end,
+        }
+        return Drive.isIdlePhase(screen)
+      end, "the returned planter accepts input")
+      cancelEdge(runtime, state)
+      advanceUntil(state, function()
+        return not Drive.applicationOpen(runtime)
+      end, "closing the presented planter returns to the field")
+      Assert.isNil(runtime.errorText, "the presented field stays healthy after the planter")
+      Assert.equal(bag:quantity(PLANTER), 1, "the presented visit consumes no key item")
+
+      -- Warm reopen: the staged family presents again through the
+      -- same lane with no fault and no further preparation failure.
+      pressRegisteredPlanter(state)
+      advanceUntil(state, function()
+        return Drive.applicationOpen(runtime)
+      end, "the warm reopen opens the planter again")
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        return child.preparing ~= true and inputKeyOf(runtime) ~= nil
+      end, "the warm reopen commits its prepared plan")
+      local warmKey = inputKeyOf(runtime)
+      Assert.isTrue(
+        warmKey == "berry-pots" or warmKey == "berry-pots-inactive",
+        "the warm plan names the same geometry"
+      )
+      local warm = render(scope, state, width, height)
+      Assert.isTrue(changedPixels(before, warm) >= 500, "the warm pots replace the field pixels again")
+      render(scope, state, width, height)
+      -- Drive plumbing: settle out of the entry fade before the
+      -- cancel edge, exactly as the first close above does.
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        local screen = {
+          status = function()
+            return child
+          end,
+        }
+        return Drive.isIdlePhase(screen)
+      end, "the warm planter accepts input")
+      cancelEdge(runtime, state)
+      advanceUntil(state, function()
+        return not Drive.applicationOpen(runtime)
+      end, "closing the warm planter returns to the field")
+      Assert.isNil(runtime.errorText, "the presented field stays healthy after the warm visit")
+    end, debug.traceback)
+    state:dispose()
+    if not ok then
+      error(err, 0)
+    end
+  end
+end
+
+local suite = GraphicsSmoke.suite(T)
+suite.metadata.capabilities = { "graphics", "rom_dump" }
+suite.metadata.derivedAssets = {
+  "field-runtime",
+  "map:7",
+  "map-data:7",
+  "audio-bank:1",
+  "audio-bank:700",
+  "audio-bank:730",
+  "audio-bank:734",
+  "message-bank:1",
+  "berry-pots:global",
+}
+return suite

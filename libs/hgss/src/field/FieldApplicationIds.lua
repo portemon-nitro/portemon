@@ -12,6 +12,7 @@ local FieldApplicationIds = {
   POKEGEAR = "pokegear",
   TRAINER_CARD = "trainer_card",
   OPTIONS = "options",
+  BERRY_POTS = "berry_pots",
 }
 
 return FieldApplicationIds

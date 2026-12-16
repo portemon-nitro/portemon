@@ -269,6 +269,17 @@ function T.a_complete_manifest_validates_and_reads_back_only_when_whole()
   Assert.isFalse(Cache.isReady(cacheFs, marker), "one missing referenced image revokes readiness")
 end
 
+function T.substitution_tokens_carry_their_source_field_slot()
+  local manifest = validManifest()
+  manifest.messages.hasBerries = {
+    { kind = "substitution", control = 0x0133, args = { 1, 0 } },
+    { kind = "glyph", code = 87, text = "W", raw = { 87 } },
+    { kind = "substitution", control = 0x0108, args = { 0, 0 } },
+  }
+  local valid, why = isValid(manifest)
+  Assert.isTrue(valid, "a message with slotted substitutions must pass the schema" .. (why and ": " .. why or ""))
+end
+
 function T.malformed_manifests_are_rejected()
   local function assertInvalid(mutate, why)
     local manifest = validManifest()
@@ -314,6 +325,12 @@ function T.malformed_manifests_are_rejected()
   assertInvalid(function(manifest)
     manifest.messages = {}
   end, "an empty message set must fail")
+  assertInvalid(function(manifest)
+    manifest.messages.hasBerries = { { kind = "substitution", control = 0x0133, args = {} } }
+  end, "a substitution token without its source field slot must fail")
+  assertInvalid(function(manifest)
+    manifest.messages.hasBerries = { { kind = "substitution", args = { 0, 0 } } }
+  end, "a substitution token without its control code must fail")
   assertInvalid(function(manifest)
     manifest.backgrounds.top.width = 255
   end, "a background narrower than the native pane must fail")

@@ -30,6 +30,7 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local AlphPuzzlePresentationResources = require("game.hgss.src.alph.AlphPuzzlePresentationResources")
 local UnownReportPresentationResources = require("game.hgss.src.alph.UnownReportPresentationResources")
 local BugContestSwapPresentationResources = require("game.hgss.src.bugcontest.BugContestSwapPresentationResources")
+local BerryPotsPresentationResources = require("game.hgss.src.berrypots.BerryPotsPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
@@ -88,6 +89,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias PhotoCapturePreparationAcquire fun(): table<string, unknown>
 ---@alias AlphPuzzlePreparationAcquire fun(puzzleId: integer): table<string, unknown>
 ---@alias UnownReportPreparationAcquire fun(projection: table<string, unknown>): table<string, unknown>
+---@alias BerryPotsPreparationAcquire fun(projection: table<string, unknown>): table<string, unknown>
 
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
@@ -119,6 +121,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindAlphPuzzlePreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime puzzle preparation unbinding in presented composition
 ---@field bindUnownReportPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: UnownReportPreparationAcquire): integer runtime report preparation binding in presented composition
 ---@field unbindUnownReportPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime report preparation unbinding in presented composition
+---@field bindBerryPotsPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: BerryPotsPreparationAcquire): integer runtime planter preparation binding in presented composition
+---@field unbindBerryPotsPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime planter preparation unbinding in presented composition
 ---@field bindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: fun(status: table<string, unknown>): boolean, string?): integer runtime Mail preparation binding in presented composition
 ---@field unbindMailPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime Mail preparation unbinding in presented composition
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
@@ -209,6 +213,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _unownReportBinding integer? installed report preparation binding identity
 ---@field unownReportResources UnownReportPresentationResources? the one lazily owned field report preparation leaf
 ---@field bugContestSwapResources BugContestSwapPresentationResources? the one lazily owned catch comparison preparation leaf
+---@field _berryPotsBinding integer? installed planter preparation binding identity
+---@field berryPotsResources BerryPotsPresentationResources? the one lazily owned field planter preparation leaf
 ---@field _pokemonCareBinding integer? installed care presentation binding identity
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
@@ -572,6 +578,8 @@ local function buildPresenters(owner)
       owner:drawAlphPuzzle(status)
     elseif inputKey == "unown-report" or inputKey == "unown-report-inactive" then
       owner:drawUnownReport(status)
+    elseif inputKey == "berry-pots" or inputKey == "berry-pots-inactive" then
+      owner:drawBerryPots(status)
     elseif inputKey == "safari-area-customizer" or inputKey == "safari-area-customizer-inactive" then
       owner:drawSafariAreaCustomizer(status)
     elseif inputKey == "safari-decoration" or inputKey == "safari-decoration-inactive" then
@@ -599,6 +607,9 @@ local function buildPresenters(owner)
   end
   local function drawBag(presentation, runtime)
     drawMenuFlow(presentation, FieldApplicationIds.BAG, runtime)
+  end
+  local function drawBerryPots(presentation, runtime)
+    drawMenuFlow(presentation, FieldApplicationIds.BERRY_POTS, runtime)
   end
   -- The pokedex presenter draws the committed whole bundle through the
   -- resolved plan: pending initial state keeps the existing host cover
@@ -645,6 +656,7 @@ local function buildPresenters(owner)
     [FieldApplicationIds.POKEMON] = drawPokemon,
     [FieldApplicationIds.TRAINER_CARD] = drawTrainerCard,
     [FieldApplicationIds.BAG] = drawBag,
+    [FieldApplicationIds.BERRY_POTS] = drawBerryPots,
     [FieldApplicationIds.POKEDEX] = drawPokedex,
     [FieldApplicationIds.OPTIONS] = drawOptions,
   }
@@ -916,6 +928,13 @@ function FieldPresentationResources.new(runtime)
     )
     self._unownReportBinding = bindUnownReportPreparation(runtime, function(projection)
       return self:unownReport():acquire(projection)
+    end)
+    -- The planter acquisition binding stays late-bound the same way:
+    -- installing it acquires no images and loads no graphics.
+    local bindBerryPotsPreparation =
+      assert(runtime.bindBerryPotsPreparation, "presented planter preparation requires the runtime preparation binding")
+    self._berryPotsBinding = bindBerryPotsPreparation(runtime, function(projection)
+      return self:berryPots():acquire(projection)
     end)
     -- The care presentation binding is installed by the presented field so a
     -- headless runtime keeps running the hatch scene without a renderer.
@@ -3328,6 +3347,7 @@ function FieldPresentationResources:dispose()
   local photoCaptureBinding = self._photoCaptureBinding
   local alphPuzzleBinding = self._alphPuzzleBinding
   local unownReportBinding = self._unownReportBinding
+  local berryPotsBinding = self._berryPotsBinding
   local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
@@ -3342,6 +3362,7 @@ function FieldPresentationResources:dispose()
   self._photoCaptureBinding = nil
   self._alphPuzzleBinding = nil
   self._unownReportBinding = nil
+  self._berryPotsBinding = nil
   self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
@@ -3422,6 +3443,13 @@ function FieldPresentationResources:dispose()
     )
     unbindUnownReport(presentationRuntime, unownReportBinding)
   end
+  if berryPotsBinding ~= nil and presentationRuntime ~= nil then
+    local unbindBerryPots = assert(
+      presentationRuntime.unbindBerryPotsPreparation,
+      "the installed planter binding requires its runtime unbinding"
+    )
+    unbindBerryPots(presentationRuntime, berryPotsBinding)
+  end
   if careBinding ~= nil and presentationRuntime ~= nil then
     local unbindCare = assert(
       presentationRuntime.unbindPokemonCarePresentation,
@@ -3474,6 +3502,10 @@ function FieldPresentationResources:dispose()
   if self.bugContestSwapResources then
     self.bugContestSwapResources:release()
     self.bugContestSwapResources = nil
+  end
+  if self.berryPotsResources then
+    self.berryPotsResources:release()
+    self.berryPotsResources = nil
   end
   if self.pokemonCareResources then
     self.pokemonCareResources:release()
@@ -3957,6 +3989,32 @@ function FieldPresentationResources:bugContestSwap()
   return created
 end
 
+-- The lazily owned planter preparation leaf: one per-open lease over
+-- the generated planter family, constructed against the presented
+-- runtime's cache, the shared image owner, the pooled Font1/Font4
+-- renderers, the shared window renderer, and the item icon provider.
+---@return BerryPotsPresentationResources
+function FieldPresentationResources:berryPots()
+  local owned = self.berryPotsResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "planter preparation borrows the presented runtime")
+  local created = BerryPotsPresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = love and love.graphics,
+    imagePool = assert(self._imagePool, "planter preparation borrows the shared image owner"),
+    derivedAssets = runtime.derivedAssets or {},
+    text1 = assert(self.textRenderer, "planter preparation borrows the Font1 renderer"),
+    text4 = assert(self.battleTextRenderers.menu, "planter preparation borrows the Font4 renderer"),
+    window = assert(self.windowRenderer, "planter preparation borrows the window renderer"),
+    frameIndex = self.applicationFrameIndex,
+    itemIcons = assert(self.itemIconProvider, "planter preparation borrows the shared item icon provider"),
+  })
+  self.berryPotsResources = created
+  return created
+end
+
 -- The lazily owned hatch presentation leaf: one per-open lease over the
 -- generated hatch family, constructed against the presented runtime's cache
 -- and the shared image owner.
@@ -4102,6 +4160,35 @@ function FieldPresentationResources:drawUnownReport(status)
   if assets == nil then
     if status.preparationError ~= nil then
       error("unown report preparation failed: " .. tostring(status.preparationError), 0)
+    end
+    for _, pane in ipairs(plan.panes or {}) do
+      LogicalSurface.draw(hostGraphics, pane.placement, function()
+        hostGraphics.setColor(0, 0, 0, 1)
+        hostGraphics.rectangle("fill", 0, 0, 256, 192)
+        hostGraphics.setColor(1, 1, 1, 1)
+      end)
+    end
+    return
+  end
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    images = assets.images,
+  }, status, plan)
+end
+
+-- Draws the Berry Pots planter through its committed bundle: pending
+-- preparation draws black over the panes and the failed state
+-- surfaces its cause.
+---@param status table<string, unknown> committed planter screen status
+function FieldPresentationResources:drawBerryPots(status)
+  assert(type(status) == "table", "the planter application presents its status")
+  local plan = assert(status.presentation, "the planter application presents its plan")
+  local assets = status.assets
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "planter drawing requires its host graphics namespace")
+  if assets == nil then
+    if status.preparationError ~= nil then
+      error("berry pots preparation failed: " .. tostring(status.preparationError), 0)
     end
     for _, pane in ipairs(plan.panes or {}) do
       LogicalSurface.draw(hostGraphics, pane.placement, function()

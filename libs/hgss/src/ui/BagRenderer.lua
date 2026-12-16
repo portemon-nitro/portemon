@@ -291,6 +291,15 @@ local function buildPathMap(manifest, moveIcons)
   for _, pocket in ipairs(BagSave.POCKET_ORDER) do
     add("strip:" .. pocket, assert(strips[pocket], "the bag manifest carries the " .. pocket .. " strip"))
   end
+  local singleStrips = interactive.pocketTabs.singlePocketStrips
+  if singleStrips ~= nil then
+    for _, pocket in ipairs({ "items", "berries" }) do
+      add(
+        "singleStrip:" .. pocket,
+        assert(singleStrips[pocket], "the bag manifest carries the single " .. pocket .. " strip")
+      )
+    end
+  end
   local focus = assert(interactive.focus, "the bag manifest must carry its focus visuals")
   add("focus:tabs", assert(focus.tabs.visual, "the bag manifest carries its tab focus"))
   add("focus:items", assert(focus.items.visual, "the bag manifest carries its item focus"))
@@ -797,16 +806,20 @@ local function collectEntries(paths, presentation)
   for _, key in ipairs(backgroundKeys(pocket, targetPocketOrigin(presentation, pocket, pocket))) do
     add(key)
   end
-  add("strip:" .. pocket)
-  local ahead = nextPocket(pocket)
-  for _, key in ipairs(backgroundKeys(ahead, "none")) do
-    -- The origin-absent prefetch enrolls the base and overlay layers only;
-    -- marker patches resolve on demand when a move origin is visible.
-    if key:sub(1, 11) ~= "moveMarker:" then
-      softKeys[#softKeys + 1] = key
+  if presentation.singlePocket ~= nil then
+    add("singleStrip:" .. pocket)
+  else
+    add("strip:" .. pocket)
+    local ahead = nextPocket(pocket)
+    for _, key in ipairs(backgroundKeys(ahead, "none")) do
+      -- The origin-absent prefetch enrolls the base and overlay layers only;
+      -- marker patches resolve on demand when a move origin is visible.
+      if key:sub(1, 11) ~= "moveMarker:" then
+        softKeys[#softKeys + 1] = key
+      end
     end
+    softKeys[#softKeys + 1] = "strip:" .. ahead
   end
-  softKeys[#softKeys + 1] = "strip:" .. ahead
   local selected = presentation.selected
   if type(selected) == "table" and type(selected.moveSummary) == "table" then
     local facts = assert(selected.moveSummary)
@@ -1683,7 +1696,16 @@ function BagRenderer:_drawInteractive(presentation, icons, content, palettes)
     and state ~= "sale_refusal"
     and state ~= "sale_ack"
   then
-    drawVisual(graphics, assert(self._visuals["strip:" .. pocket]), 0, 0)
+    if presentation.singlePocket ~= nil then
+      drawVisual(
+        graphics,
+        assert(self._visuals["singleStrip:" .. pocket], "the restricted context draws its single-pocket strip"),
+        0,
+        0
+      )
+    else
+      drawVisual(graphics, assert(self._visuals["strip:" .. pocket]), 0, 0)
+    end
   end
   self:_drawTabFocus(presentation)
   -- The movable item cursor draws beneath the cell content it frames, so
@@ -1779,14 +1801,19 @@ function BagRenderer:_drawActionFaces(presentation)
   local slots = self:_actionSlots()
   local feedbackKind = type(presentation.feedback) == "table" and presentation.feedback.kind or nil
   for _, action in ipairs(actions) do
-    assert(type(action.slot) == "number" and action.slot >= 0 and action.slot <= 3, "actions carry physical slots")
-    local slot = assert(slots[action.slot + 1], "the action maps to a generated slot")
-    local center = assert(slot.center, "action slots carry centers")
-    local key = "actionFace"
-    if feedbackKind == "action:" .. action.slot then
-      key = "feedback:action:selected"
+    if action.slot == 4 then
+      -- The implicit Cancel entry presents no action face; its
+      -- retained Cancel chrome already stands in the overlay.
+    else
+      assert(type(action.slot) == "number" and action.slot >= 0 and action.slot <= 3, "actions carry physical slots")
+      local slot = assert(slots[action.slot + 1], "the action maps to a generated slot")
+      local center = assert(slot.center, "action slots carry centers")
+      local key = "actionFace"
+      if feedbackKind == "action:" .. action.slot then
+        key = "feedback:action:selected"
+      end
+      drawVisual(self._graphics, assert(self._visuals[key]), center.x, center.y)
     end
-    drawVisual(self._graphics, assert(self._visuals[key]), center.x, center.y)
   end
   if feedbackKind == "cancel" then
     local focus = assert(self._manifest.interactive.focus, "the bag manifest must carry its focus visuals")
@@ -1810,16 +1837,21 @@ function BagRenderer:_drawActionLabels(presentation)
   )
   local palette = self:_palettes().description
   for _, action in ipairs(actions) do
-    assert(type(action.slot) == "number" and action.slot >= 0 and action.slot <= 3, "actions carry physical slots")
-    local slot = assert(slots[action.slot + 1], "the action maps to a generated slot")
-    assert(type(action.id) == "string", "menu actions carry a semantic id")
-    local label = labels[action.id]
-    assert(type(label) == "string" and label ~= "", "every offered action carries a generated label")
-    setColor(self._graphics, WHITE)
-    local rect = assert(slot.textRect, "action slots carry label rectangles")
-    local content = plainText(label)
-    local width = self._text:textWidth(content)
-    self._text:drawTextWithPalette(content, rect.x + (rect.width - width) / 2, rect.y, palette)
+    if action.slot ~= 4 then
+      assert(type(action.slot) == "number" and action.slot >= 0 and action.slot <= 3, "actions carry physical slots")
+      local slot = assert(slots[action.slot + 1], "the action maps to a generated slot")
+      assert(type(action.id) == "string", "menu actions carry a semantic id")
+      local label = labels[action.id]
+      if label == nil and action.id == "berry_pots_choose" then
+        label = labels.use
+      end
+      assert(type(label) == "string" and label ~= "", "every offered action carries a generated label")
+      setColor(self._graphics, WHITE)
+      local rect = assert(slot.textRect, "action slots carry label rectangles")
+      local content = plainText(label)
+      local width = self._text:textWidth(content)
+      self._text:drawTextWithPalette(content, rect.x + (rect.width - width) / 2, rect.y, palette)
+    end
   end
 end
 

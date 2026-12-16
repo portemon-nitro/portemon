@@ -1855,4 +1855,168 @@ function T.stale_and_disabled_pointer_releases_change_nothing()
   state:dispose()
 end
 
+-- The restricted planter Bag: one native pocket of the real field Bag,
+-- every row visible, an ordinary contextual action menu whose
+-- slot-zero choice emits one intent only after its feedback, and no
+-- inventory mutation on any path. The manifest gains the two
+-- single-pocket strips and the cannot-choose template the context
+-- reads; every other field is the shared fixture manifest.
+local function berryManifest()
+  local manifested = manifest()
+  local strips = {}
+  for _, pocket in ipairs(POCKETS) do
+    strips[pocket] = { image = "test/bag/tabs-" .. pocket .. ".png", width = 256, height = 32 }
+  end
+  manifested.interactive.pocketTabs = {
+    rects = manifested.interactive.pocketTabs.rects,
+    strips = strips,
+    singlePocketStrips = {
+      items = { image = "test/bag/tabs-single-items.png", width = 256, height = 32 },
+      berries = { image = "test/bag/tabs-single-berries.png", width = 256, height = 32 },
+    },
+  }
+  manifested.interactive.text.berryPotsCannotChoose = {
+    segments = {
+      { kind = "text", value = "You cannot choose " },
+      { kind = "item" },
+      { kind = "text", value = "." },
+    },
+  }
+  return manifested
+end
+
+local function berryOptions(pocket, stock)
+  local options, _, bag = composition({ manifest = berryManifest() })
+  stock(bag)
+  options.context = "berry_pots"
+  options.berryPotsPocket = pocket
+  options.cursor:setPocket(pocket)
+  return options, bag
+end
+
+local function settleToActionMenu(state)
+  state:updateFixed({ { type = "confirm" } })
+  for _ = 1, 32 do
+    if state:status().state == "action_menu" then
+      return state:status()
+    end
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().state, "action_menu", "the selection entry completes into the action menu")
+end
+
+function T.restricted_items_context_locks_its_pocket_and_refuses_ineligible_rows()
+  local options, bag = berryOptions("items", function(service)
+    Assert.isTrue(service:add("SMOKE_BALL", 1), "setup stocks an ordinary item")
+    Assert.isTrue(service:add("GROWTH_MULCH", 1), "setup stocks an eligible mulch")
+  end)
+  local state = interactiveBagState(options)
+  state:updateFixed({})
+  local status = state:status()
+  Assert.equal(status.pocket, "items", "the restricted context browses only Items")
+  Assert.equal(selectedKey(status), "SMOKE_BALL", "every ordinary Items row stands visible, ineligible first")
+  state:updateFixed({ { type = "navigate", direction = "up" } })
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  status = state:status()
+  Assert.equal(status.pocket, "items", "tab travel cannot leave the singleton pocket")
+  Assert.equal(status.tabFocusPocket, "items", "the focused tab stays on the singleton pocket")
+
+  local revision = bag:revision()
+  status = settleToActionMenu(state)
+  local slotZero = false
+  for _, action in ipairs(status.actions or {}) do
+    if action.slot == 0 then
+      slotZero = true
+    end
+  end
+  Assert.isFalse(slotZero, "an ordinary item offers no slot-zero choice in the restricted context")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.notNil(state:status().feedback, "cancelling the action menu latches its source feedback")
+  settleFeedback(state)
+  Assert.equal(state:status().state, "browsing", "cancelling the action menu returns to browse")
+  Assert.isNil(state:takeIntent(), "the refusal emits no intent")
+  Assert.equal(bag:revision(), revision, "the refusal mutates no inventory")
+  Assert.equal(bag:quantity("SMOKE_BALL"), 1, "the refused row keeps its stock")
+  state:dispose()
+end
+
+function T.restricted_items_choice_emits_one_intent_after_feedback_without_mutation()
+  local options, bag = berryOptions("items", function(service)
+    Assert.isTrue(service:add("SMOKE_BALL", 1), "setup stocks an ordinary item")
+    Assert.isTrue(service:add("GROWTH_MULCH", 1), "setup stocks an eligible mulch")
+  end)
+  options.cursor:setPosition("items", 1)
+  local state = interactiveBagState(options)
+  state:updateFixed({})
+  Assert.equal(selectedKey(state:status()), "GROWTH_MULCH", "setup focuses the eligible mulch")
+  local revision = bag:revision()
+  local status = settleToActionMenu(state)
+  local choice = nil
+  for _, action in ipairs(status.actions or {}) do
+    if action.slot == 0 then
+      choice = action
+    end
+  end
+  Assert.notNil(choice, "an eligible mulch offers the slot-zero choice")
+  Assert.equal(status.actionNode, 0, "the choice row holds initial action focus")
+  Assert.isNil(state:takeIntent(), "opening the menu emits nothing")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.isNil(state:takeIntent(), "the intent waits out the action feedback")
+  settleFeedback(state)
+  local intent = state:takeIntent()
+  Assert.notNil(intent, "the confirmed choice emits its intent after the feedback")
+  Assert.equal(intent.kind, "berry_pots_choose", "the intent names the planter choice")
+  Assert.equal(intent.item, "GROWTH_MULCH", "the intent snapshots the chosen mulch")
+  Assert.equal(intent.bagRevision, revision, "the intent snapshots the live Bag revision")
+  Assert.isNil(state:takeIntent(), "the intent is delivered exactly once")
+  Assert.equal(bag:quantity("GROWTH_MULCH"), 1, "the choice itself consumes nothing")
+  Assert.equal(bag:revision(), revision, "the whole choice mutates no inventory")
+  state:dispose()
+end
+
+function T.restricted_berries_context_validates_its_pocket_and_chooses_a_berry()
+  local mismatched, mismatchedBag = berryOptions("berries", function(service)
+    Assert.isTrue(service:add("CHERI_BERRY", 2), "setup stocks a berry")
+  end)
+  mismatched.berryPotsPocket = "items"
+  Assert.throws(function()
+    interactiveBagState(mismatched)
+  end, "a cursor outside the restricted pocket fails the open")
+  _ = mismatchedBag
+
+  local options, bag = berryOptions("berries", function(service)
+    Assert.isTrue(service:add("CHERI_BERRY", 2), "setup stocks a berry")
+  end)
+  options.berryPotsPocket = nil
+  Assert.throws(function()
+    interactiveBagState(options)
+  end, "the restricted context requires its pocket")
+  options.berryPotsPocket = "berries"
+
+  local state = interactiveBagState(options)
+  state:updateFixed({})
+  Assert.equal(state:status().pocket, "berries", "the restricted context browses only Berries")
+  Assert.equal(selectedKey(state:status()), "CHERI_BERRY", "the stocked berry stands selected")
+  state:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(state:status().pocket, "berries", "the singleton Berries pocket never switches away")
+  local placement = interactivePlacement(state)
+  local tabX = placement.frame.x + 16 * placement.scale
+  local tabY = placement.frame.y + 16 * placement.scale
+  state:updateFixed({ { type = "pointer_down", pointerId = "touch:0", x = tabX, y = tabY } })
+  state:updateFixed({ { type = "pointer_up", pointerId = "touch:0", x = tabX, y = tabY } })
+  Assert.equal(state:status().pocket, "berries", "tapping an inactive pocket tab leaves the singleton pocket")
+  local revision = bag:revision()
+  settleToActionMenu(state)
+  state:updateFixed({ { type = "confirm" } })
+  settleFeedback(state)
+  local intent = state:takeIntent()
+  Assert.notNil(intent, "the berry choice emits its intent after the feedback")
+  Assert.equal(intent.kind, "berry_pots_choose", "the intent names the planter choice")
+  Assert.equal(intent.item, "CHERI_BERRY", "the intent snapshots the chosen berry")
+  Assert.equal(intent.bagRevision, revision, "the intent snapshots the live Bag revision")
+  Assert.equal(bag:quantity("CHERI_BERRY"), 2, "the choice itself consumes nothing")
+  state:dispose()
+end
+
 return { tests = T }

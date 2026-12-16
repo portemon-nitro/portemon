@@ -402,6 +402,10 @@ function BagPresentationFixture.manifest()
       pocketTabs = {
         rects = tabs,
         strips = tabStrips,
+        singlePocketStrips = {
+          items = { image = "assets/generated/bag/tabs-single-items.g4im", width = 256, height = 32 },
+          berries = { image = "assets/generated/bag/tabs-single-berries.g4im", width = 256, height = 32 },
+        },
       },
       focus = {
         tabs = {
@@ -502,6 +506,13 @@ function BagPresentationFixture.manifest()
             { kind = "text", value = "The " },
             { kind = "item" },
             { kind = "text", value = " is selected." },
+          },
+        },
+        berryPotsCannotChoose = {
+          segments = {
+            { kind = "text", value = "You cannot choose " },
+            { kind = "item" },
+            { kind = "text", value = "." },
           },
         },
       },

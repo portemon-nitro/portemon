@@ -121,7 +121,11 @@ local function animData(sequences)
   local seqs, frames, props = {}, {}, {}
   local frameIndex, propIndex = 0, 0
   for _, seq in ipairs(sequences) do
-    seqs[#seqs + 1] = u16(#seq.frames) .. u16(0) .. u32(0x00010000) .. u32(seq.playMode) .. u32(frameIndex * 8)
+    seqs[#seqs + 1] = u16(#seq.frames)
+      .. u16(seq.loopStartFrameIdx or 0)
+      .. u32(0x00010000)
+      .. u32(seq.playMode)
+      .. u32(frameIndex * 8)
     for _, frame in ipairs(seq.frames) do
       frames[#frames + 1] = u32(propIndex * 2) .. u16(frame.duration) .. u16(0)
       props[#props + 1] = u16(frame.cell)
@@ -200,6 +204,7 @@ local function growthArchive(opts)
       bytes[5] = expected.intervalMinutes / 60
       bytes[6] = expected.drainPerHour
     end
+    bytes[1] = opts.firstByte or 0
     local chars = {}
     for index, byte in ipairs(bytes) do
       chars[index] = string.char(byte)
@@ -229,7 +234,8 @@ local PLANT_SEQUENCES = {
 }
 
 ---@return string archive bytes
-local function graphicsArchive()
+local function graphicsArchive(opts)
+  opts = opts or {}
   local members = {}
   for memberId = 0, 139 do
     members[memberId + 1] = paletteData(2)
@@ -248,7 +254,7 @@ local function graphicsArchive()
   members[5 + 1] = screenData()
   members[8 + 1] = cellData(23)
   members[10 + 1] = cellData(6)
-  members[9 + 1] = animData(COMMON_SEQUENCES)
+  members[9 + 1] = animData(opts.commonSequences or COMMON_SEQUENCES)
   members[11 + 1] = animData(PLANT_SEQUENCES)
   return narc(members)
 end
@@ -298,10 +304,18 @@ end
 local function fakeRomFs(tamper)
   tamper = tamper or {}
   local archives = {
-    { path = "a/2/1/6", bytes = graphicsArchive(), needles = { "2_1_6", "a/2/1/6" } },
+    {
+      path = "a/2/1/6",
+      bytes = graphicsArchive({ commonSequences = tamper.commonSequences }),
+      needles = { "2_1_6", "a/2/1/6" },
+    },
     {
       path = "a/0/6/6",
-      bytes = growthArchive({ count = tamper.growthCount, width = tamper.growthWidth }),
+      bytes = growthArchive({
+        count = tamper.growthCount,
+        width = tamper.growthWidth,
+        firstByte = tamper.growthFirstByte,
+      }),
       needles = { "0_6_6", "a/0/6/6" },
     },
     { path = "a/0/2/7", bytes = messagesArchive(), needles = { "msgdata", "messages", "a/0/2/7" } },
@@ -457,6 +471,49 @@ function T.malformed_growth_archives_never_produce_a_bundle()
     Assert.isNil(bundle, label .. " must not compile")
     Assert.isTrue(Errors.is(err), label .. " fails with a structured compiler error: " .. errText(err))
   end
+end
+
+function T.raw_growth_records_are_not_mistaken_for_compressed_members()
+  local Compiler = requireFeature(
+    "romdump.src.digest.ui.BerryPotsCompiler",
+    "the Berry Pots asset compiler does not exist yet: raw growth records cannot be compiled"
+  )
+  local bundle, err = Compiler.compile(fakeRomFs({ growthFirstByte = 0x10 }), "heartgold")
+  Assert.notNil(bundle, "a raw growth record starting with 0x10 must compile: " .. errText(err))
+  assert(bundle ~= nil, "compiled bundle asserted above")
+  local key = assert(ItemSources.itemKeys[149], "the first berry key resolves")
+  Assert.deepEqual(
+    bundle.manifest.growth[key],
+    expectedGrowth(0),
+    "the raw record keeps its fields even when its first byte resembles an LZ marker"
+  )
+end
+
+function T.reverse_loop_clips_publish_their_reversed_loop_origin()
+  local Compiler = requireFeature(
+    "romdump.src.digest.ui.BerryPotsCompiler",
+    "the Berry Pots asset compiler does not exist yet: reverse clips cannot be compiled"
+  )
+  local sequences = {}
+  for index, sequence in ipairs(COMMON_SEQUENCES) do
+    sequences[index] = sequence
+  end
+  sequences[2] = {
+    frames = {
+      { cell = 14, duration = 2 },
+      { cell = 13, duration = 2 },
+      { cell = 14, duration = 2 },
+      { cell = 13, duration = 2 },
+    },
+    playMode = 4,
+    loopStartFrameIdx = 1,
+  }
+  local bundle, err = Compiler.compile(fakeRomFs({ commonSequences = sequences }), "heartgold")
+  Assert.notNil(bundle, "a reverse-loop sequence must compile: " .. errText(err))
+  assert(bundle ~= nil, "compiled bundle asserted above")
+  local clip = assert(bundle.manifest.common.cancelPressed, "the common cancelPressed clip resolves")
+  Assert.equal(clip.playback, "loop", "reverse_loop publishes looping playback")
+  Assert.equal(clip.loopFrom, 3, "the loop origin maps to the reversed frame index")
 end
 
 -- A syntactically complete synthetic bundle for the publication

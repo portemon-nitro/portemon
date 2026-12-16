@@ -18,7 +18,8 @@ local BagModel = require("libs.hgss.src.ui.BagModel")
 ---@class BagScreenState
 ---@field _service HgssBagService
 ---@field _cursor BagCursor
----@field _context "inventory"|"field"|"pick_held"|"sell"|"battle" the selection context for intent emission
+---@field _context "inventory"|"field"|"pick_held"|"sell"|"battle"|"berry_pots" the selection context for intent emission
+---@field _berryPotsPocket string? the singleton native pocket of the restricted planter context
 ---@field _manifest table<string, unknown>
 ---@field _heroGender "male"|"female"
 ---@field _measureDisplay fun(): DisplayMeasurement the live display facts
@@ -77,7 +78,8 @@ end
 ---@field uiManifest table<string, unknown> the validated field-UI manifest carrying the prompt section
 ---@field monCatalog table<string, unknown> the borrowed compiled mon catalog
 ---@field heroGender "male"|"female" the profile-selected hero backdrop
----@field context "inventory"|"field"|"pick_held"|"sell"|"battle"? the selection context (defaults to inventory)
+---@field context "inventory"|"field"|"pick_held"|"sell"|"battle"|"berry_pots"? the selection context (defaults to inventory)
+---@field berryPotsPocket string? required for the berry_pots context: the singleton pocket ("items" or "berries")
 ---@field battlePolicy BattleSelectionPolicy? the native selection policy, required for battle
 ---@field saleSession table<string, unknown>? required for sell context
 ---@field partyEmpty boolean? true when no party member exists to target (field contexts hide Use/Give)
@@ -113,9 +115,27 @@ function BagScreenState.new(opts)
   local tossPrompt = assert(bagOverlays.tossPrompt, "the bag manifest carries its toss prompt placement")
   local context = opts.context or "inventory"
   assert(
-    context == "inventory" or context == "field" or context == "pick_held" or context == "sell" or context == "battle",
-    "the bag screen needs a named inventory, field, pick_held, sell, or battle context"
+    context == "inventory"
+      or context == "field"
+      or context == "pick_held"
+      or context == "sell"
+      or context == "battle"
+      or context == "berry_pots",
+    "the bag screen needs a named inventory, field, pick_held, sell, battle, or berry_pots context"
   )
+  local berryPotsPocket = opts.berryPotsPocket
+  if context == "berry_pots" then
+    assert(
+      berryPotsPocket == "items" or berryPotsPocket == "berries",
+      "the restricted planter context requires its singleton native pocket"
+    )
+    assert(
+      cursor:currentPocket() == berryPotsPocket,
+      "the restricted planter cursor must already sit in its singleton pocket"
+    )
+  else
+    assert(berryPotsPocket == nil, "only the restricted planter context carries a singleton pocket")
+  end
   local battlePolicy = opts.battlePolicy
   if context == "battle" then
     assert(battlePolicy ~= nil, "the battle bag needs its native options")
@@ -185,6 +205,7 @@ function BagScreenState.new(opts)
     _service = service,
     _cursor = cursor,
     _context = context,
+    _berryPotsPocket = berryPotsPocket,
     _manifest = manifest,
     _heroGender = heroGender,
     _measureDisplay = opts.measureDisplay,
@@ -198,7 +219,7 @@ function BagScreenState.new(opts)
   }, BagScreenState)
   self._hero = BagHeroPresenter.new({ manifest = manifest, gender = heroGender })
   local function refreshModel()
-    return BagModel.build(service, cursor, monCatalog)
+    return BagModel.build(service, cursor, monCatalog, berryPotsPocket)
   end
   local wrapper = self
   local function resolveLayout()
@@ -250,11 +271,27 @@ function BagScreenState.new(opts)
     register = registerItem,
     unregister = unregisterItem,
   }
+  -- The restricted planter context selects only, like battle: its
+  -- choice intent carries the snapshot to the planter parent, which
+  -- owns the sole inventory write through the pot domain.
+  local function deniedPlanterTake(_, _)
+    error("the restricted planter bag never calls take", 2)
+  end
+  local planterCommands = {
+    toss = deniedPlanterTake,
+    move = deniedMove,
+    register = deniedRegister,
+    unregister = deniedUnregister,
+  }
   local commands = fieldCommands
   local resolveActions = BagActionPolicy.forService(service)
   if context == "battle" then
     commands = battleCommands
     resolveActions = noBattleActions
+  elseif context == "berry_pots" then
+    commands = planterCommands
+    resolveActions =
+      BagActionPolicy.forBerryPots(service, assert(berryPotsPocket, "the planter binding names its pocket"))
   elseif context ~= "inventory" then
     resolveActions = BagActionPolicy.forField(service, opts.partyEmpty)
   end
@@ -290,6 +327,7 @@ function BagScreenState.new(opts)
       model = { refresh = refreshModel },
       cursor = cursor,
       context = context,
+      berryPotsPocket = berryPotsPocket,
       resolveLayout = resolveLayout,
       promptShape = promptShape,
       tossPrompt = tossPrompt,

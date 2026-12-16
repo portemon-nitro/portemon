@@ -66,6 +66,14 @@ function RecordingPreparationBinding.installAlph(runtime)
     "_photoCaptureBindingId",
     "capture"
   )
+  installOne(
+    runtime,
+    "bindBerryPotsPreparation",
+    "unbindBerryPotsPreparation",
+    "_berryPotsPreparation",
+    "_berryPotsBindingId",
+    "planter"
+  )
 end
 
 return RecordingPreparationBinding

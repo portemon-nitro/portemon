@@ -39,6 +39,7 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 ---@field makePhotoAlbumChild fun(): table<string, unknown>
 ---@field makeApricornBox (fun(mode: string): table<string, unknown>)? shared browse/Kurt Box factory
 ---@field makeUnownReport (fun(): table<string, unknown>)? shared Report child factory
+---@field makeBerryPots (fun(): table<string, unknown>)? shared planter child factory
 ---@field pcManifest table<string, unknown> validated PC manifest borrowed by leaf owners
 ---@field mailboxCount fun(): integer
 ---@field dispose fun()
@@ -92,6 +93,7 @@ local PartyMenuComposition = {}
 ---@field acquireSummaryPreparation fun(): table<string, unknown>? the per-open summary lease factory
 ---@field makeApricornBox (fun(mode: string): table<string, unknown>)? the shared Box child factory
 ---@field makeUnownReport (fun(): table<string, unknown>)? the shared Report child factory
+---@field makeBerryPots (fun(): table<string, unknown>)? the shared planter child factory
 ---@field evolutionWorld fun(): table<string, unknown>? the sampled clock and map facts behind evolution checks
 ---@field makeEvolutionScene fun(request: table<string, unknown>): table<string, unknown> the field evolution scene factory
 
@@ -216,6 +218,9 @@ function PartyMenuComposition.create(deps)
   end
   if deps.makeUnownReport ~= nil then
     assert(type(deps.makeUnownReport) == "function", "the menu composition carries its Unown Report factory")
+  end
+  if deps.makeBerryPots ~= nil then
+    assert(type(deps.makeBerryPots) == "function", "the menu composition carries its Berry Pots factory")
   end
 
   -- Fresh Mail composition borrows the shared word catalog, the C02
@@ -443,6 +448,7 @@ function PartyMenuComposition.create(deps)
       acquireSummaryPreparation = deps.acquireSummaryPreparation,
       makeApricornBox = deps.makeApricornBox,
       makeUnownReport = deps.makeUnownReport,
+      makeBerryPots = deps.makeBerryPots,
       mons = mons,
       bag = bag,
       bagCursor = bagCursor,
@@ -750,6 +756,7 @@ function PartyMenuComposition.create(deps)
     makePhotoAlbumChild = makePhotoAlbumChild,
     makeApricornBox = deps.makeApricornBox,
     makeUnownReport = deps.makeUnownReport,
+    makeBerryPots = deps.makeBerryPots,
     pcManifest = pcManifest,
     mailboxCount = mailboxCount,
     dispose = dispose,

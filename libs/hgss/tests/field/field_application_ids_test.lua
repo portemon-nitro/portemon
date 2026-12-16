@@ -28,7 +28,7 @@ function T.tests.the_id_table_carries_exactly_the_implemented_destination_set()
     ids[#ids + 1] = id
   end
   table.sort(ids)
-  Assert.deepEqual(ids, { "bag", "options", "pokedex", "pokegear", "pokemon", "trainer_card" })
+  Assert.deepEqual(ids, { "bag", "berry_pots", "options", "pokedex", "pokegear", "pokemon", "trainer_card" })
 end
 
 -- Every destination the policy routes is drawn from the centralized table:

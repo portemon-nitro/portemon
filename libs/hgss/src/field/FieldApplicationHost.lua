@@ -26,6 +26,8 @@
 -- never holds a placement record and never drops scroll events on the
 -- menu's behalf. Pure module: no love, no I/O.
 
+local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+
 ---@class FieldApplicationHostOptions
 ---@field registry FieldApplicationRegistry the immutable per-runtime child-application catalogue
 ---@field menuFactory fun(rememberedActionId: string?): table<string, unknown>? the Start Menu composition step (nil = menu currently unavailable)
@@ -184,6 +186,38 @@ function FieldApplicationHost:takeReopen(tick)
   end
   self._reopenPending = false
   return self:_openMenu(tick, nil)
+end
+
+-- The direct registered launch: admits one registry destination with no
+-- retained Start Menu (the registered-slot route opens the planter
+-- straight over the field). The child stages through the registry
+-- before the modal lifetime begins, exactly like a menu launch, and
+-- publishes on the opening tick without receiving its input. Returns
+-- false only when the host already owns the tick; a factory failure
+-- enters the same terminal failed state a menu-origin launch enters
+-- and still consumes the tick. Closing a direct child returns
+-- straight to the closed field: no menu is constructed or rebuilt.
+---@param tick integer
+---@param applicationId string
+---@return boolean consumed
+function FieldApplicationHost:requestLaunch(tick, applicationId)
+  assert(type(applicationId) == "string" and applicationId ~= "", "a direct launch names its destination")
+  assert(tick == math.floor(tick) and tick >= 0, "a direct launch requires a non-negative tick")
+  if self._phase ~= FieldApplicationHost.PHASES.closed then
+    return false
+  end
+  local ok, child = pcall(self._registry.create, self._registry, applicationId)
+  if not ok then
+    self:_fail(child)
+    return true
+  end
+  assert(type(child) == "table", "a direct launch stages its destination controller")
+  self._applicationController = child
+  self._applicationId = applicationId
+  self._input:beginUi(tick)
+  self._uiHeld = true
+  self._phase = FieldApplicationHost.PHASES.application
+  return true
 end
 
 -- The menu construction shared by open and reopen. The controller is built
@@ -464,17 +498,26 @@ end
 -- that same tick and no stale menu returns as the semantic menu.
 ---@param uiInput table[]
 function FieldApplicationHost:_stepApplication(uiInput)
-  local menu = assert(self._menuController, "the application phase requires the retained menu controller")
+  local menu = self._menuController
   local controller = assert(self._applicationController, "the application phase requires the destination controller")
-  local menuStepped, menuFailure = pcall(menu.updateFixed, menu, {})
-  if not menuStepped then
-    self:_fail(menuFailure)
-    return
+  if menu ~= nil then
+    local menuStepped, menuFailure = pcall(menu.updateFixed, menu, {})
+    if not menuStepped then
+      self:_fail(menuFailure)
+      return
+    end
   end
   local stepped, stepFailure = pcall(controller.updateFixed, controller, uiInput)
   if not stepped then
     self:_fail(stepFailure)
     return
+  end
+  if self._applicationId == FieldApplicationIds.BERRY_POTS then
+    local childStatus = controller:status()
+    if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+      self:_fail(childStatus.preparationError)
+      return
+    end
   end
   local result = controller:takeResult()
   if result == nil then
@@ -510,6 +553,20 @@ function FieldApplicationHost:_stepApplication(uiInput)
     return
   end
   assert(result.kind == "close", "a destination controller only returns close")
+  if menu == nil then
+    local failure = self:_disposeApplicationController()
+    local releaseFailure = self:_releaseUi()
+    if failure == nil then
+      failure = releaseFailure
+    end
+    if failure ~= nil then
+      self:_fail(failure)
+      return
+    end
+    self._applicationId = nil
+    self._phase = FieldApplicationHost.PHASES.closed
+    return
+  end
   local remembered = self._rememberedActionId
   local ok, replacement = pcall(self._menuFactory, remembered)
   if not ok then

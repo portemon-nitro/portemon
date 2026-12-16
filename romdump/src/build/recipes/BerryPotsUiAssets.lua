@@ -218,7 +218,8 @@ local function clipRecord(result, family, stem)
   if #frames == 1 then
     playback = "static"
   end
-  return { playback = playback, loopFrom = result.loopStartFrameIdx + 1, totalTicks = totalTicks, frames = frames }
+  local loopFrom = reverse and (#frames - result.loopStartFrameIdx) or (result.loopStartFrameIdx + 1)
+  return { playback = playback, loopFrom = loopFrom, totalTicks = totalTicks, frames = frames }
 end
 
 -- Palette projection colors keyed by entry index, in bank order.

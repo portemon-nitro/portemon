@@ -94,8 +94,9 @@ end
 ---@param service HgssBagService
 ---@param cursor BagCursor
 ---@param monCatalog table<string, unknown>?
+---@param singletonPocket string? the one native pocket a restricted context admits; nil browses every pocket
 ---@return table<string, unknown>
-function BagModel.build(service, cursor, monCatalog)
+function BagModel.build(service, cursor, monCatalog, singletonPocket)
   assert(type(service) == "table", "the bag view needs the live bag service")
   assert(type(cursor) == "table", "the bag view needs the runtime bag cursor")
   assert(type(service.pocketItems) == "function", "the bag view needs pocket reads")
@@ -103,7 +104,12 @@ function BagModel.build(service, cursor, monCatalog)
   assert(type(service.registeredItems) == "function", "the bag view needs registration reads")
   assert(type(service.revision) == "function", "the bag view needs the service revision")
   assert(type(cursor.currentPocket) == "function", "the bag view needs the cursor pocket")
+  assert(
+    singletonPocket == nil or singletonPocket == "items" or singletonPocket == "berries",
+    "a singleton bag projection names the items or berries pocket"
+  )
   local pocket = cursor:currentPocket()
+  assert(singletonPocket == nil or pocket == singletonPocket, "a singleton bag projection browses only its pocket")
   local catalog = service:catalog()
   local pocketSlots = service:pocketItems(pocket)
   local count = #pocketSlots
@@ -140,6 +146,7 @@ function BagModel.build(service, cursor, monCatalog)
   end
   return {
     revision = service:revision(),
+    singlePocket = singletonPocket,
     pocket = pocket,
     pocketNativeId = catalog:pocket(pocket).nativeId,
     pocketName = catalog:pocketName(pocket),

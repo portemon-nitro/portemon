@@ -1143,6 +1143,88 @@ function T.tests.a_throwing_menu_disposal_on_a_registered_item_publishes_no_slot
   Assert.deepEqual(input.registeredLatches, {}, "no registered slot edge publishes after a failed retirement")
 end
 
+-- The direct registered launch: the host admits the destination with
+-- no retained Start Menu, begins the modal lifetime once, never
+-- delivers the opening tick to the child, and returns straight to
+-- the closed field on close with no menu ever constructed. The
+-- existing menu-origin round trip above is unchanged beside it.
+function T.tests.a_direct_launch_opens_without_a_retained_menu_and_closes_to_the_field()
+  local host, input, registry = fixture()
+  local child = fakeController()
+  registry.controllers.berry_pots = child
+  local consumed = host:requestLaunch(20, "berry_pots")
+  Assert.equal(consumed, true, "the direct launch consumes its opening tick")
+  Assert.deepEqual(registry.created, { "berry_pots" }, "the registry stages the direct destination")
+  Assert.equal((registry.menuControllers and #registry.menuControllers or 0), 0, "no Start Menu is constructed for a direct launch")
+  Assert.equal(input.beginUiTicks[#input.beginUiTicks], 20, "the launch begins the modal lifetime once")
+  local status = host:status()
+  Assert.equal(status.phase, "application", "the direct child owns the tick")
+  Assert.equal(status.applicationId, "berry_pots", "the host names the direct destination")
+  Assert.isNil(status.menu, "no retained menu publishes under a direct child")
+  Assert.equal(child.updateFixedCalls, 0, "the opening tick delivers no input to the child")
+
+  child.result = { kind = "close", inputMode = "buttons" }
+  host:updateFixed({ { type = "cancel" } })
+  Assert.equal(child.disposeCount, 1, "the direct child disposes exactly once on close")
+  Assert.equal(host:status().phase, "closed", "a direct close returns straight to the field")
+  Assert.isNil(host:status().menu, "no synthetic menu rebuilds after a direct close")
+  Assert.equal(input.clearUiCalls, 1, "the modal lifetime releases exactly once")
+  Assert.equal((registry.menuControllers and #registry.menuControllers or 0), 0, "no Start Menu was ever constructed")
+end
+
+-- A direct launch is inadmissible while the host already owns the
+-- tick: nothing launches and the current owner stands untouched.
+function T.tests.a_direct_launch_while_active_launches_nothing()
+  local host, input, registry = fixture()
+  Assert.equal(type(host.requestLaunch), "function", "the host offers the direct launch entry")
+  local menu = openMenu(host, input, registry)
+  local before = #registry.menuControllers
+  local ok, consumed = pcall(function()
+    return host:requestLaunch(30, "berry_pots")
+  end)
+  Assert.isTrue(not ok or consumed == false, "an active host refuses the direct launch")
+  Assert.equal(host:status().phase, "menu", "the retained menu keeps the tick")
+  Assert.deepEqual(registry.created, {}, "nothing was staged by the refused launch")
+  Assert.equal(#registry.menuControllers, before, "no second menu was constructed")
+  Assert.equal(menu.disposeCount, 0, "the retained menu was not retired")
+end
+
+-- A factory failure during direct launch enters the same terminal
+-- failure state as a menu-origin launch: the primary cause is
+-- retained, no menu is fabricated in its place, and the lifetime
+-- the launch began is released exactly once.
+function T.tests.a_failed_direct_launch_never_fabricates_a_menu()
+  local host, input, registry = fixture()
+  registry.controllers.berry_pots = function()
+    error("injected direct launch failure", 0)
+  end
+  local consumed = host:requestLaunch(40, "berry_pots")
+  Assert.equal(consumed, true, "the failed launch still owns its tick terminally")
+  Assert.equal(host:status().phase, "failed", "the launch failure enters the failed phase")
+  Assert.isTrue(tostring(host:error()):find("injected direct launch failure", 1, true) ~= nil, "the primary cause is retained")
+  Assert.isNil(host:status().menu, "no Start Menu replaces the failed direct child")
+  Assert.equal((registry.menuControllers and #registry.menuControllers or 0), 0, "no Start Menu was constructed")
+  Assert.equal(input.clearUiCalls, (#input.beginUiTicks > 0 and 1 or 0), "any begun lifetime releases exactly once")
+end
+
+-- A disposal failure while retiring a direct child keeps the
+-- primary diagnostic and still ends the modal lifetime exactly once.
+function T.tests.a_disposal_failure_during_direct_close_surfaces_once()
+  local host, input, registry = fixture()
+  local child = fakeController()
+  child.dispose = function(self)
+    self.disposeCount = self.disposeCount + 1
+    error("injected direct disposal failure", 0)
+  end
+  registry.controllers.berry_pots = child
+  Assert.equal(host:requestLaunch(50, "berry_pots"), true)
+  child.result = { kind = "close", inputMode = "touch" }
+  host:updateFixed({})
+  Assert.equal(child.disposeCount, 1, "the failing child disposes exactly once")
+  Assert.equal(input.clearUiCalls, 1, "the modal lifetime releases exactly once")
+  Assert.isTrue(host:status().phase ~= "application", "the failed close never leaves the child owning the tick")
+end
+
 function T.tests.a_destination_launch_result_is_a_programming_invariant()
   local host, _, registry = fixture()
   local menu = openMenu(host, _, registry)

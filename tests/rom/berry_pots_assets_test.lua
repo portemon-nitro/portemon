@@ -515,8 +515,8 @@ function T.compiled_art_matches_the_source_rasters_clips_text_and_inks(romFs, ve
   local textColors = assert(manifest.textColors, versionId .. " manifest carries its text colors")
   Assert.deepEqual(
     textColors.status,
-    triple(fontPal, 1, 2, 0),
-    versionId .. " status ink is the font palette (1,2,0)"
+    triple(fontPal, 1, 2, 15),
+    versionId .. " status ink is the font palette (1,2,15)"
   )
   Assert.deepEqual(
     textColors.close,

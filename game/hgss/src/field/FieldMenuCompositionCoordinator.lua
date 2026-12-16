@@ -353,7 +353,14 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     end
     return dispatchWithRingReset
   end
+  local function berryPotsFactory()
+    return require("game.hgss.src.berrypots.BerryPotsComposition").open(runtime, { origin = "registered" })
+  end
   return {
+    {
+      id = FieldApplicationIds.BERRY_POTS,
+      factory = berryPotsFactory,
+    },
     {
       id = FieldApplicationIds.TRAINER_CARD,
       factory = resettingRing(trainerCardFactory),
@@ -809,6 +816,10 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function makeUnownReport()
     return UnownReportComposition.open(runtime, { origin = "bag" })
   end
+  local BerryPotsComposition = require("game.hgss.src.berrypots.BerryPotsComposition")
+  local function makeBerryPots()
+    return BerryPotsComposition.open(runtime, { origin = "bag" })
+  end
   local apricornBoxManifest
   local function makeApricornBox(mode)
     if apricornBoxManifest == nil then
@@ -910,6 +921,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     acquireSummaryPreparation = acquireSummaryPreparation,
     makeApricornBox = makeApricornBox,
     makeUnownReport = makeUnownReport,
+    makeBerryPots = makeBerryPots,
     mons = assert(runtime.monService, "the menu composition requires the live mon service"),
     bag = assert(runtime.bagService, "the menu composition requires the live bag service"),
     mailbox = assert(runtime.mailbox, "the menu composition requires the live Mailbox"),

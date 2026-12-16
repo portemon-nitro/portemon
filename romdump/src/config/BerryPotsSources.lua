@@ -133,7 +133,7 @@ BerryPotsSources.fontPalette = {
 
 -- Text ink roles as { foreground, shadow, background } slots in the
 -- role's palette member (and bank, where the member carries several):
--- status rides FontPal1 (1,2,0); the close label rides lower pane
+-- status rides FontPal1 (1,2,15); the close label rides lower pane
 -- palette member 3 bank 9 (1,2,0) over a transparent background; the
 -- list rows ride the sbox palette member 0, normal (1,2,3) and
 -- selected (4,5,6).
@@ -144,7 +144,7 @@ BerryPotsSources.textInk = {
     bank = 0,
     foreground = 1,
     shadow = 2,
-    background = 0,
+    background = 15,
   },
   close = {
     archive = "NARC_a_2_1_6",

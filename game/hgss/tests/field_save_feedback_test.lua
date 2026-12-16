@@ -101,7 +101,16 @@ local function build()
     end,
   }
   local stores = { publishes = 0, updates = 0 }
+  local battleCoordinator = {
+    activeBattle = function()
+      return nil
+    end,
+    hasLaunch = function()
+      return false
+    end,
+  }
   local runtime = setmetatable({
+    battleCoordinator = battleCoordinator,
     savePublished = false,
     saveStore = {
       publishFirst = function(_, _)
@@ -215,6 +224,81 @@ function T.manual_save_holds_the_saving_pose_until_the_jingle_ends()
     "the pose must restore only after the jingle ends"
   )
   Assert.isNil(runtime.saveFeedback, "the feedback owner must release with the jingle")
+end
+
+-- The direct planter route through the same gate: while the host
+-- owns a direct application (no retained menu), manual capture
+-- refuses before any snapshot owner runs; the refusal lifts only
+-- when the host returns to the field. The gate reads the host's
+-- active phase, so neither the Bag excursion nor the registered
+-- direct route can describe a half-open planter in a save.
+function T.manual_capture_is_refused_while_a_direct_application_owns_the_field()
+  local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
+  local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+  local child = { disposeCount = 0 }
+  function child:updateFixed() end
+  function child:status()
+    return { open = true }
+  end
+  function child:takeResult()
+    return nil
+  end
+  function child:dispose()
+    self.disposeCount = self.disposeCount + 1
+  end
+  local registry = {}
+  function registry:create(id)
+    Assert.equal(id, FieldApplicationIds.BERRY_POTS, "the direct launch stages the planter destination")
+    return child
+  end
+  local begun, cleared = 0, 0
+  local input = {
+    beginUi = function()
+      begun = begun + 1
+    end,
+    clearUi = function()
+      cleared = cleared + 1
+    end,
+  }
+  local host = FieldApplicationHost.new({
+    registry = registry,
+    menuFactory = function()
+      error("a direct launch must never construct a Start Menu", 0)
+    end,
+    input = input,
+    fieldAction = function() end,
+  })
+  local session = {
+    player = { motion = "idle" },
+    transition = { phase = "idle" },
+    mapEntryController = {
+      isActive = function()
+        return false
+      end,
+    },
+    applicationHost = host,
+  }
+  local runtime = {
+    session = session,
+    battleCoordinator = {
+      activeBattle = function()
+        return nil
+      end,
+      hasLaunch = function()
+        return false
+      end,
+    },
+  }
+  local coordinator = FieldSaveCoordinator.new(runtime)
+  Assert.equal(host:requestLaunch(10, FieldApplicationIds.BERRY_POTS), true, "the direct launch consumes its tick")
+  Assert.equal(begun, 1, "the direct launch begins the modal lifetime once")
+  local snapshot, reason = coordinator:captureManual()
+  Assert.isNil(snapshot, "no manual save captures under the direct planter")
+  Assert.equal(reason, "Save deferred: the field is not stable", "the refusal names field stability")
+  local snapshot2, reason2 = coordinator:capture(true)
+  Assert.isNil(snapshot2, "no menu-allowed capture admits the direct application phase either")
+  Assert.equal(reason2, "Save deferred: movement, transition, map entry, or modal state is active")
+  Assert.equal(cleared, 0, "the modal lifetime stays held while the planter runs")
 end
 
 return { tests = T }

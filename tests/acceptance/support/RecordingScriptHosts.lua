@@ -36,6 +36,13 @@ function RecordingScriptHosts.new(options)
     end
   end
 
+  function audio:stopSequenceWithFade(sound, fade)
+    effects[#effects + 1] = "stopSequenceWithFade:" .. tostring(sound) .. ":" .. tostring(fade)
+    if self.current == sound then
+      self.current = nil
+    end
+  end
+
   function audio:moveSequenceVolume(sound, target, durationFrames)
     effects[#effects + 1] = "volume:" .. sound .. ":" .. target .. ":" .. durationFrames
   end

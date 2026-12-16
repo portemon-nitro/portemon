@@ -306,6 +306,7 @@ function T.message_selection_names_the_audited_banks_and_indexes()
     escapeRopeHaveFollower = { bank = 10, index = 118 },
     escapeRopeNotNow = { bank = 10, index = 119 },
     escapeRopeNotHere = { bank = 40, index = 37 },
+    berryPotsCannotChoose = { bank = 10, index = 106 },
   })
   Assert.deepEqual(BagSources.saleQuantity.moneyLabelAt, { x = 4, y = 0 })
 end

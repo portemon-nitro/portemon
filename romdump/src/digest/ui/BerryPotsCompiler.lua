@@ -130,6 +130,9 @@ local function plainGrowthMember(archive, memberId, dependencies)
     role = "growth",
     sha1 = Hashing.sha1hex(bytes),
   }
+  if #bytes == BerryPotsSources.growth.recordBytes then
+    return bytes
+  end
   local marker = string.byte(bytes, 1)
   if marker == 0x10 or marker == 0x11 then
     local decode = marker == 0x10 and Lz10.decode or Lz11.decode

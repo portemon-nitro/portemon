@@ -1,0 +1,1050 @@
+-- The planter parent at the composition seam: one open owns the pots
+-- screens and their real Bag excursions, the context menus and their
+-- eight-tick feedback, the source growth and watering tasks, the
+-- harvest flights and their final commit, and the preparation lease.
+-- The live four-pot domain, the live Bag, and the stats owner are the
+-- real production owners; only the clock sample, the audio recorder,
+-- and the headless preparation lease are test seams. Tick counts are
+-- asserted only where the retail task counters are the behavior.
+
+local Assert = require("tests.support.Assert")
+local BerryPots = require("libs.hgss.src.field.BerryPots")
+local Drive = require("tests.support.BerryPotsDrive")
+
+local T = {
+  metadata = {
+    capabilities = {},
+    tags = { "field", "berry_pots" },
+  },
+  tests = {},
+}
+
+local function growingPot(world, overrides)
+  local pot = Drive.potRecord({
+    berryKey = world.cheri,
+    stage = 1,
+    minutesToNextStage = 100,
+    drainMinutes = 0,
+    yield = 0,
+    regrowthCount = 0,
+    moisture = 100,
+    health = 5,
+    mulchKey = false,
+  })
+  for key, value in pairs(overrides or {}) do
+    pot[key] = value
+  end
+  return pot
+end
+
+local function ripePot(world, overrides)
+  local pot = growingPot(world, {
+    stage = 5,
+    minutesToNextStage = 400,
+    yield = 4,
+    moisture = 40,
+  })
+  for key, value in pairs(overrides or {}) do
+    pot[key] = value
+  end
+  return pot
+end
+
+-- Rebuilds a world's domain over a record with the given pot overrides
+-- (the makeWorld pots option is dense-indexed, so stage fixtures that
+-- need the world's own keys rebuild through this owner).
+local function withPots(world, pots)
+  local record = Drive.recordWith(pots, Drive.BASE_SECONDS)
+  world.pots = BerryPots.new(record, world.bag, world.stats)
+  return world
+end
+
+local function openWorld(world, origin)
+  local screen = Drive.openScreen(world, origin)
+  Drive.waitIdle(screen)
+  return screen
+end
+
+-- The empty planter opens on the first pot with the generic idle
+-- prompt; B closes through exactly one result carrying the input
+-- mode, and disposal releases the preparation lease exactly once.
+function T.tests.opens_on_empty_pots_and_b_closes_with_one_result()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Assert.equal(Drive.selectedIndexOf(screen), 0, "a fresh open selects the first pot")
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "a fresh open reads the generic idle prompt")
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "no context menu stands open at idle")
+  Assert.isTrue(world.requestCount >= 1, "opening demands the planter assets before it shows")
+  Drive.pressCancel(screen)
+  local result = Drive.waitResult(screen)
+  Assert.equal(result.kind, "close", "B publishes the close result")
+  Assert.equal(result.inputMode, "buttons", "the B close reports buttons mode")
+  Assert.isNil(screen:takeResult(), "the close result is delivered exactly once")
+  screen:dispose()
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the lease releases exactly once across repeated disposal")
+end
+
+-- The close hitbox touch closes from idle and reports touch mode.
+function T.tests.the_close_touch_closes_from_idle_with_touch_mode()
+  local world = Drive.makeWorld()
+  local screen = Drive.openScreen(world, "bag")
+  Drive.waitIdle(screen)
+  Drive.tapLogical(screen, Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y)
+  local result = Drive.waitResult(screen)
+  Assert.equal(result.kind, "close", "the close touch publishes the close result")
+  Assert.equal(result.inputMode, "touch", "the touch close reports touch mode")
+  screen:dispose()
+end
+
+-- Context rows follow the pot snapshot: empty soil offers fertilize,
+-- plant, exit; mulched soil drops fertilize; a growing plant offers
+-- water; a ripe pot offers take. The exit row returns to idle without
+-- closing, and B in the menu cancels straight back to idle.
+function T.tests.context_rows_follow_each_pot_snapshot()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [2] = growingPot(world, { stage = 3, minutesToNextStage = 200 }),
+  })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(
+    Drive.menuRowsOf(screen),
+    { "fertilize", "plant", "exit" },
+    "empty unmulched soil offers fertilize, plant, exit"
+  )
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.selectedIndexOf(screen), 0, "cancelling the menu preserves the selection")
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "cancelling restores the generic idle prompt")
+
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "right selects the next pot")
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "water", "exit" }, "a growing plant offers water, exit")
+  Assert.equal(Drive.messageRoleOf(screen), "growing", "the growing pot names its stage at the menu")
+  Drive.navigate(screen, "down")
+  Assert.equal(Drive.focusedRowOf(screen), 1, "down focuses the exit row")
+  Drive.confirmContextRow(screen, "exit")
+  Drive.waitIdle(screen)
+  Assert.isNil(screen:takeResult(), "the exit row never closes the application")
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "the exit row preserves the selection")
+  screen:dispose()
+
+  local mulched = Drive.makeWorld()
+  withPots(mulched, {
+    [1] = Drive.potRecord({ mulchKey = mulched.growthMulch, moisture = 0 }),
+  })
+  local mulchedScreen = openWorld(mulched)
+  Drive.pressConfirm(mulchedScreen)
+  Assert.deepEqual(Drive.menuRowsOf(mulchedScreen), { "plant", "exit" }, "mulched soil drops the fertilize row")
+  Assert.equal(Drive.messageRoleOf(mulchedScreen), "mulchLaid", "mulched soil names the laid mulch")
+  Drive.pressCancel(mulchedScreen)
+  Drive.waitIdle(mulchedScreen)
+  mulchedScreen:dispose()
+
+  local ripe = Drive.makeWorld()
+  withPots(ripe, { [1] = ripePot(ripe) })
+  local ripeScreen = openWorld(ripe)
+  Drive.pressConfirm(ripeScreen)
+  Assert.deepEqual(Drive.menuRowsOf(ripeScreen), { "take", "exit" }, "a ripe pot offers take, exit")
+  Assert.equal(Drive.messageRoleOf(ripeScreen), "hasBerries", "the ripe pot names its yield at the menu")
+  Drive.pressCancel(ripeScreen)
+  ripeScreen:dispose()
+end
+
+-- A confirmed context row blinks for eight ticks before it
+-- dispatches: nothing observable changes during the feedback, and a
+-- touch sharing the confirm's tick wins the whole batch (selecting
+-- its pot in the same event) with no double dispatch.
+function T.tests.menu_feedback_holds_eight_ticks_and_touch_wins_the_batch()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "fertilize", "plant", "exit" }, "the menu opens on empty soil")
+  Drive.navigate(screen, "down")
+  Drive.navigate(screen, "down")
+  Assert.equal(Drive.focusedRowOf(screen), 2, "the exit row holds focus")
+  local ticks = Drive.confirmContextRow(screen, "exit")
+  Assert.isTrue(
+    ticks >= 7 and ticks <= 9,
+    "the exit dispatch waits out the eight-tick feedback, took " .. ticks
+  )
+  Drive.waitIdle(screen)
+
+  -- Touch-first arbitration: a new touch on pot 2 and a confirm key in
+  -- the same batch select and open pot 2 exactly once.
+  Drive.batch(screen, {
+    Drive.touch("down", "touch:berry-pots", 80, 100),
+    { type = "confirm" },
+  })
+  Assert.equal(Drive.selectedIndexOf(screen), 2, "the touch selects its pot in the idle event")
+  Assert.deepEqual(
+    Drive.menuRowsOf(screen),
+    { "fertilize", "plant", "exit" },
+    "the touch opens the newly selected pot once, with no key double dispatch"
+  )
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- Pot hitboxes are the retail rectangles, not the sprite spacing:
+-- x [16+28i, 38+28i), y [88,112) below the threshold stage and
+-- [72,104) at or above it. The two thresholds differ on purpose.
+function T.tests.pot_hitboxes_use_the_half_open_source_rectangles()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1 }),
+    [2] = growingPot(world, { stage = 3, minutesToNextStage = 200 }),
+  })
+  local screen = openWorld(world)
+
+  local function expectOpen(x, y, label)
+    Drive.tapLogical(screen, x, y)
+    Assert.isTrue(#Drive.menuRowsOf(screen) > 0, label .. " opens its pot context")
+    Drive.pressCancel(screen)
+    Drive.waitIdle(screen)
+  end
+  local function expectMiss(x, y, label)
+    Drive.tapLogical(screen, x, y)
+    Drive.step(screen, 2)
+    Assert.deepEqual(Drive.menuRowsOf(screen), {}, label .. " opens nothing")
+  end
+
+  expectOpen(16, 88, "the top-left corner of pot 0 hits")
+  expectMiss(38, 100, "x=38 is pot 0's exclusive edge and the gap before pot 1")
+  expectOpen(44, 100, "x=44 is pot 1's left edge")
+  expectMiss(20, 80, "above the low-stage rectangle misses pot 0")
+  expectOpen(50, 72, "the tall-stage rectangle starts at y=72 for pot 1")
+  expectMiss(50, 104, "y=104 is the tall-stage exclusive edge for pot 1")
+  expectMiss(20, 112, "y=112 is the low-stage exclusive edge for pot 0")
+  expectOpen(80, 100, "pot 2's interior hits")
+  Assert.equal(Drive.selectedIndexOf(screen), 2, "a touching hit selects its pot")
+  screen:dispose()
+end
+
+-- Left/right wrap modulo four and keep working while tasks run; the
+-- clock is sampled only at idle, so a context menu freezes growth.
+function T.tests.selection_wraps_and_the_clock_waits_outside_idle()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, minutesToNextStage = 100 }) })
+  local screen = openWorld(world)
+  Drive.navigate(screen, "left")
+  Assert.equal(Drive.selectedIndexOf(screen), 3, "left from the first pot wraps to the last")
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.selectedIndexOf(screen), 0, "right from the last pot wraps to the first")
+
+  Drive.setClockMinutes(world, 180)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "water", "exit" }, "the planted pot offers water")
+  Drive.step(screen, 24)
+  Assert.equal(world.pots:pot(0).stage, 1, "the clock does not advance growth inside the context menu")
+  Drive.pressCancel(screen)
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).stage == 2
+  end, "idle catch-up after the menu closes", 120)
+  screen:dispose()
+end
+
+-- Simultaneous stage changes sparkle once per pot on independent
+-- counters: the visible plant switches at the fifteenth task tick,
+-- the effect ends at the thirtieth, confirmed keys and the close
+-- touch are blocked meanwhile, and left/right still move. A pot
+-- whose stage stands still sparkles never, even when its soil turns.
+function T.tests.growth_effects_switch_at_fifteen_and_end_at_thirty()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, minutesToNextStage = 100 }),
+    [2] = growingPot(world, { stage = 2, minutesToNextStage = 100 }),
+    [3] = growingPot(world, { stage = 1, minutesToNextStage = 999, moisture = 60 }),
+  })
+  local screen = openWorld(world)
+  Assert.deepEqual(Drive.growthEffectsOf(screen), {}, "entry catch-up sparkles nothing")
+  Drive.setClockMinutes(world, 180)
+  screen:updateFixed({})
+  local effects = Drive.growthEffectsOf(screen)
+  Assert.isTrue(effects[0] == true, "the first changed pot sparkles on the catch-up tick")
+  Assert.isTrue(effects[1] == true, "the second changed pot sparkles independently")
+  Assert.isTrue(effects[2] ~= true, "the stage-still pot sparkles never")
+  Assert.equal(Drive.cueCount(world.audio.played, Drive.GROWTH_CUE), 2, "one growth cue per changed pot")
+  Assert.equal(Drive.potStageOf(screen, 0), 1, "the old plant stays visible when the effect starts")
+  Assert.equal(Drive.potStageOf(screen, 1), 2, "the second old plant stays visible")
+
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "confirm is blocked during the growth task")
+  Drive.tapLogical(screen, Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y)
+  Assert.isNil(screen:takeResult(), "the close touch is blocked during the growth task")
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "left/right still move during the growth task")
+
+  local switchTick = 0
+  for tick = 1, 20 do
+    screen:updateFixed({})
+    if Drive.potStageOf(screen, 0) == 2 then
+      switchTick = tick
+      break
+    end
+  end
+  Assert.isTrue(switchTick >= 13 and switchTick <= 16, "the visible plant switches at the fifteenth tick, took " .. switchTick)
+  Assert.isTrue(Drive.growthEffectsOf(screen)[0] == true, "the effect still runs right after the switch")
+
+  Drive.waitFor(screen, function(candidate)
+    return Drive.growthEffectsOf(candidate)[0] ~= true
+  end, "the growth effect ends", 24)
+  Assert.equal(Drive.potStageOf(screen, 1), 3, "the second pot settles at its new stage")
+  Assert.equal(Drive.potStageOf(screen, 2), 1, "the stage-still pot never changed visible stage")
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- Entry catch-up shows no sparkle: a clock that advanced before the
+-- open lands the pots at their final stages silently.
+function T.tests.entry_catchup_lands_final_stages_without_sparkle()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, minutesToNextStage = 100 }) })
+  Drive.setClockMinutes(world, 180)
+  local screen = openWorld(world)
+  Assert.equal(world.pots:pot(0).stage, 2, "the entry sample advances the planted pot")
+  Assert.equal(Drive.potStageOf(screen, 0), 2, "the screen shows the final stage at entry")
+  Assert.deepEqual(Drive.growthEffectsOf(screen), {}, "no growth effect runs for the entry catch-up")
+  Assert.equal(Drive.cueCount(world.audio.played, Drive.GROWTH_CUE), 0, "entry catch-up voices no growth cue")
+  screen:dispose()
+end
+
+-- The watering chain: a fifteen-tick rest-in, one watering on the
+-- first dwell tick, a single queued destination per dwell, four
+-- pixels of can travel per tick with crossed pots watered as the
+-- can passes, a wrapped return leg, and the fade-two stop before
+-- the watered acknowledgement.
+function T.tests.the_watering_chain_dwells_transits_and_crosses_pots()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, moisture = 10 }),
+    [2] = Drive.potRecord({ moisture = 10 }),
+    [3] = ripePot(world, { moisture = 10 }),
+    [4] = growingPot(world, { stage = 2, moisture = 10 }),
+  })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "water", "exit" }, "the planted pot offers water")
+  Drive.confirmContextRow(screen, "water")
+  Assert.equal(Drive.messageRoleOf(screen), "wateringHelp", "the chain opens with the watering help")
+  local canX, canVisible = Drive.canOf(screen)
+  Assert.isTrue(canVisible, "the can rests at the selected pot")
+  Assert.equal(canX, 31, "the can rests at the first pot's rest anchor")
+
+  for _ = 1, 12 do
+    screen:updateFixed({})
+  end
+  Assert.equal(world.pots:pot(0).moisture, 10, "the rest-in waters nothing yet")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the first dwell tick waters the selected pot", 12)
+  Assert.equal(Drive.audioCueCount(world.audio, Drive.WATER_CUE), 1, "the pour voices the watering cue once")
+
+  -- Queue the wrapped destination in this dwell; later presses in the
+  -- same dwell latch nothing more.
+  Drive.navigate(screen, "left")
+  Assert.equal(Drive.selectedIndexOf(screen), 3, "the queued destination takes the cursor")
+  Drive.navigate(screen, "right")
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.selectedIndexOf(screen), 3, "only the first queued destination latches per dwell")
+
+  -- Crossed pots wet as the can passes over them: pot 1 (empty) at
+  -- transit tick seven, pot 2 (ripe) at tick fourteen.
+  local transitTicks = 0
+  local crossedEmptyAt, crossedRipeAt = nil, nil
+  local previousX = select(1, Drive.canOf(screen))
+  for _ = 1, 120 do
+    local before = world.pots:pot(1).moisture
+    local beforeRipe = world.pots:pot(2).moisture
+    screen:updateFixed({})
+    local x = select(1, Drive.canOf(screen))
+    if x ~= nil and previousX ~= nil and x ~= previousX then
+      transitTicks = transitTicks + 1
+      Assert.isTrue(
+        x - previousX == 4 or (x == 112 and previousX == 107),
+        "the can travels four pixels per task tick and snaps on arrival, moved " .. tostring(x - previousX)
+      )
+      previousX = x
+    end
+    if crossedEmptyAt == nil and before == 10 and world.pots:pot(1).moisture == 100 then
+      crossedEmptyAt = transitTicks
+    end
+    if crossedRipeAt == nil and beforeRipe == 10 and world.pots:pot(2).moisture == 100 then
+      crossedRipeAt = transitTicks
+    end
+    if crossedRipeAt ~= nil and x == 112 then
+      break
+    end
+  end
+  Assert.isTrue(crossedEmptyAt ~= nil and crossedEmptyAt >= 6 and crossedEmptyAt <= 8, "the empty crossed pot wets at transit tick seven, took " .. tostring(crossedEmptyAt))
+  Assert.isTrue(crossedRipeAt ~= nil and crossedRipeAt >= 13 and crossedRipeAt <= 15, "the ripe crossed pot wets at transit tick fourteen, took " .. tostring(crossedRipeAt))
+  Assert.equal(select(1, Drive.canOf(screen)), 112, "the can snaps to the destination anchor on arrival")
+
+  -- The destination dwell waters its pot, accepts one wrap back to
+  -- the first pot, and refuses cancellation mid-chain.
+  Drive.waitFor(screen, function()
+    return world.pots:pot(3).moisture == 100
+  end, "the destination dwell waters its pot", 40)
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.selectedIndexOf(screen), 0, "the wrapped queue takes the cursor")
+  Drive.pressCancel(screen)
+  Assert.isNil(screen:takeResult(), "B cannot cancel the chain mid-transit")
+  Drive.waitFor(screen, function()
+    return select(1, Drive.canOf(screen)) == 31
+  end, "the can returns across the row to the first pot", 160)
+
+  -- With nothing queued at the last dwell, the cue stops with fade
+  -- two, the can hides after its rest-out wait, and the watered
+  -- message acknowledges back to idle.
+  Drive.waitFor(screen, function()
+    return #world.audio.stops > 0
+  end, "the watering cue stops at the chain end", 160)
+  Assert.equal(world.audio.stops[1].sequence, Drive.WATER_CUE, "the chain stops its own watering cue")
+  Assert.equal(world.audio.stops[1].fade, 2, "the stop carries the source fade argument")
+  Drive.waitFor(screen, function()
+    return Drive.messageRoleOf(screen) == "watered"
+  end, "the watered message follows the rest-out", 120)
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(world.pots:pot(0).moisture, 100, "the chain leaves every crossed pot wet")
+  Assert.equal(Drive.audioCueCount(world.audio, Drive.WATER_CUE), 1, "the whole chain voices the watering cue once")
+  screen:dispose()
+end
+
+-- The full harvest: one icon every eight ticks at the source launch
+-- anchor, each voicing the decide cue, all flights landed before the
+-- fanfare, and no inventory movement until the put-away message is
+-- acknowledged — then exactly one publication of the whole yield.
+function T.tests.harvest_flights_fanfare_and_the_final_commit()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = ripePot(world, { yield = 4 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "take", "exit" }, "the ripe pot offers take")
+  Drive.confirmContextRow(screen, "take")
+
+  local firstAt, secondAt = nil, nil
+  local previousCount = 0
+  local firstFlight = nil
+  for tick = 1, 80 do
+    screen:updateFixed({})
+    local flights = Drive.flightsOf(screen)
+    if #flights > previousCount then
+      if firstAt == nil then
+        firstAt = tick
+        firstFlight = flights[1]
+      elseif secondAt == nil then
+        secondAt = tick
+      end
+      previousCount = #flights
+    end
+    Assert.equal(world.bag:quantity(world.cheri), 0, "no fruit lands during the flights")
+    Assert.equal(world.pots:pot(0).stage, 5, "the pot stands ripe during the flights")
+    if secondAt ~= nil and tick > secondAt + 40 then
+      break
+    end
+  end
+  Assert.isTrue(firstFlight ~= nil, "a harvest icon launches")
+  Assert.equal(firstFlight.index, 0, "the flight belongs to the harvested pot")
+  Assert.equal(firstFlight.x, 35, "the flight launches at the source anchor x")
+  Assert.equal(firstFlight.y, 80, "the flight launches at the source anchor y")
+  Assert.isTrue(secondAt ~= nil and secondAt - firstAt >= 7 and secondAt - firstAt <= 9, "the next icon launches eight ticks later, took " .. tostring(secondAt and firstAt and secondAt - firstAt))
+  Assert.isTrue(Drive.audioCueCount(world.audio, Drive.DECIDE_CUE) >= 2, "each launch voices the decide cue")
+
+  Drive.waitFor(screen, function(candidate)
+    return Drive.messageRoleOrNil(candidate) == "picked"
+  end, "the picked message after the last flight lands", 240)
+  Assert.equal(Drive.audioCueCount(world.audio, Drive.PICK_CUE), 1, "the picked message voices the fanfare once")
+  Assert.deepEqual(Drive.flightsOf(screen), {}, "every flight has landed before the fanfare")
+  Drive.step(screen, 24)
+  Assert.equal(world.bag:quantity(world.cheri), 0, "the fanfare wait awards nothing yet")
+  world.audio.fanfarePlaying = false
+  Drive.waitFor(screen, function(candidate)
+    return Drive.messageRoleOrNil(candidate) == "putAway"
+  end, "the put-away message after the fanfare", 240)
+  Assert.equal(world.bag:quantity(world.cheri), 0, "the put-away acknowledgement is the commit point")
+  Assert.equal(world.pots:pot(0).stage, 5, "the pot still stands before the acknowledgement")
+  Drive.pressConfirm(screen)
+  Drive.waitFor(screen, function()
+    return world.bag:quantity(world.cheri) == 4
+  end, "the acknowledged harvest publishes the whole yield", 240)
+  Assert.equal(world.pots:pot(0).stage, 0, "the harvest clears the pot")
+  Assert.equal(world.stats:score(), 1, "the harvest scores exactly once")
+  Assert.equal(Drive.audioCueCount(world.audio, Drive.DECIDE_CUE), 4, "one decide cue per fruit in the yield")
+  screen:dispose()
+end
+
+-- The put-away wait times out on the sixty-first poll without input
+-- and commits then, exactly once.
+function T.tests.harvest_commit_lands_on_the_message_timeout()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = ripePot(world, { yield = 2 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "take")
+  Drive.waitFor(screen, function(candidate)
+    return Drive.messageRoleOrNil(candidate) == "picked"
+  end, "the picked message", 300)
+  world.audio.fanfarePlaying = false
+  Drive.waitFor(screen, function(candidate)
+    return Drive.messageRoleOrNil(candidate) == "putAway"
+  end, "the put-away message", 300)
+  local committedAt = nil
+  for poll = 1, 80 do
+    screen:updateFixed({})
+    if world.bag:quantity(world.cheri) == 2 and committedAt == nil then
+      committedAt = poll
+      break
+    end
+  end
+  Assert.isTrue(committedAt ~= nil and committedAt >= 59 and committedAt <= 63, "the timeout commits on the sixty-first poll, took " .. tostring(committedAt))
+  Assert.equal(world.pots:pot(0).stage, 0, "the timed-out harvest clears the pot")
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- A yield that cannot fit the matching stack refuses all-or-nothing:
+-- the bag-full message waits, and neither inventory nor pot moves.
+function T.tests.harvest_refuses_when_the_yield_cannot_fit()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 997)
+  withPots(world, { [1] = ripePot(world, { yield = 5 }) })
+  local screen = openWorld(world)
+  local revision = world.bag:revision()
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "take")
+  Assert.equal(Drive.messageRoleOf(screen), "bagFull", "the refusal prints the bag-full message")
+  Assert.deepEqual(Drive.flightsOf(screen), {}, "a refused harvest launches nothing")
+  Assert.equal(world.bag:quantity(world.cheri), 997, "the refusal takes nothing")
+  Assert.equal(world.bag:revision(), revision, "the refusal mutates no inventory")
+  Assert.equal(world.pots:pot(0).stage, 5, "the refusal leaves the pot ripe")
+  Assert.equal(world.stats:score(), 0, "the refusal scores nothing")
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- The restricted Items excursion: every row stands visible, an
+-- ineligible row offers only Cancel and the cannot-choose refusal,
+-- an eligible mulch offers the slot-zero choice behind the ordinary
+-- action feedback, and the valid return consumes exactly one mulch
+-- under the scattered message.
+function T.tests.the_items_excursion_refuses_ineligible_and_applies_mulch()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.smokeBall, 1)
+  Drive.stock(world, world.growthMulch, 1)
+  local screen = openWorld(world)
+  Assert.equal(world.pots:pot(0).stage, 0, "the excursion starts on empty soil")
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Assert.isTrue(Drive.isBagChild(screen), "fertilize opens the real restricted Bag")
+  local child = Drive.bagChildOf(screen)
+  Assert.equal(child.pocket, "items", "the excursion shows only the Items pocket")
+
+  local revision = world.bag:revision()
+  Drive.focusBagItem(screen, world.smokeBall)
+  local actions = Drive.openBagActionMenu(screen)
+  Assert.equal(#actions, 1, "an ineligible row offers only the way out")
+  Assert.equal(actions[1].slot, 4, "the only offered row is the cancel slot")
+  Assert.equal(world.bag:revision(), revision, "opening the refusal menu mutates nothing")
+  Drive.pressCancel(screen)
+  for _ = 1, 16 do
+    child = Drive.bagChildOf(screen)
+    if child.state == "browsing" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  child = Drive.bagChildOf(screen)
+  Assert.equal(child.state, "browsing", "B in the action menu returns to browse, not out of the Bag")
+  Assert.equal(world.bag:quantity(world.smokeBall), 1, "the ineligible visit consumes nothing")
+
+  Drive.focusBagItem(screen, world.growthMulch)
+  actions = Drive.openBagActionMenu(screen)
+  local slotZero = nil
+  for _, action in ipairs(actions) do
+    if action.slot == 0 then
+      slotZero = action
+    end
+  end
+  Assert.notNil(slotZero, "an eligible mulch offers the slot-zero choice")
+  Assert.isTrue(
+    slotZero.label == "USE" or slotZero.id == "use" or slotZero.id == "berry_pots_choose",
+    "the slot-zero choice carries the source Use label"
+  )
+  Assert.equal(world.bag:quantity(world.growthMulch), 1, "selecting the row alone consumes nothing")
+  Drive.chooseBagAction(screen, 0)
+  Assert.equal(world.bag:quantity(world.growthMulch), 0, "the valid return consumes exactly one mulch")
+  Assert.equal(world.pots:pot(0).mulchKey, world.growthMulch, "the chosen mulch lands on the selected pot")
+  Assert.equal(Drive.messageRoleOf(screen), "mulchScattered", "the return prints the scattered message")
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "the applied-message acknowledgement returns to idle")
+  screen:dispose()
+end
+
+-- Cancellation paths and private cursors: leaving the Items excursion
+-- and the Berries excursion by B consumes nothing and keeps each
+-- pocket's cursor for the next visit within the same open, while a
+-- fresh open starts both cursors over.
+function T.tests.bag_cancellation_keeps_each_private_cursor_for_the_open()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.growthMulch, 1)
+  Drive.stock(world, world.dampMulch, 1)
+  Drive.stock(world, world.cheri, 1)
+  Drive.stock(world, world.pecha, 1)
+  local screen = openWorld(world)
+
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Drive.focusBagItem(screen, world.dampMulch)
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.isTrue(world.pots:pot(0).mulchKey == false, "a cancelled excursion applies no mulch")
+  Assert.equal(world.bag:quantity(world.dampMulch), 1, "a cancelled excursion consumes nothing")
+
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  Assert.equal(Drive.bagChildOf(screen).pocket, "berries", "the excursion shows only the Berries pocket")
+  Drive.focusBagItem(screen, world.pecha)
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(world.bag:quantity(world.pecha), 1, "a cancelled planting consumes nothing")
+
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Assert.equal(Drive.bagChildOf(screen).selected.item, world.dampMulch, "the Items cursor survives within the open")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.equal(Drive.bagChildOf(screen).selected.item, world.pecha, "the Berries cursor survives independently")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+
+  local reopened = openWorld(world)
+  Drive.pressConfirm(reopened)
+  Drive.confirmContextRow(reopened, "fertilize")
+  local child = Drive.bagChildOf(reopened)
+  Assert.equal(child.selectedAbsoluteIndex, 0, "a fresh open starts the Items cursor over")
+  Drive.pressCancel(reopened)
+  reopened:dispose()
+end
+
+-- With no stock to choose, fertilize and plant refuse through their
+-- source messages and never open the Bag.
+function T.tests.empty_stock_refuses_without_opening_the_bag()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Assert.isFalse(Drive.isBagChild(screen), "no mulch means no excursion")
+  Assert.equal(Drive.messageRoleOf(screen), "noFertilizer", "the empty mulch stock names itself")
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isFalse(Drive.isBagChild(screen), "no berries means no excursion")
+  Assert.equal(Drive.messageRoleOf(screen), "noBerries", "the empty berry stock names itself")
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- Returning from the Bag applies the chosen item before the clock
+-- catch-up: a berry planted after a long excursion ages immediately,
+-- the planted message still describes the chosen item, the cursor
+-- keeps its pre-catch-up shape for one refresh, and no sparkle runs.
+function T.tests.bag_return_applies_before_catchup_with_the_entry_cursor_shape()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Drive.focusBagItem(screen, world.cheri)
+  Drive.setClockMinutes(world, 540)
+  local actions = Drive.openBagActionMenu(screen)
+  local slotZero = nil
+  for _, action in ipairs(actions) do
+    if action.slot == 0 then
+      slotZero = action
+    end
+  end
+  Assert.notNil(slotZero, "a berry row offers the slot-zero choice")
+  Drive.chooseBagAction(screen, 0)
+  Assert.equal(world.pots:pot(0).stage, 4, "the newly planted berry ages by the whole Bag visit at once")
+  Assert.equal(world.pots:pot(0).berryKey, world.cheri, "the chosen berry is the planted one")
+  Assert.deepEqual(Drive.growthEffectsOf(screen), {}, "re-entry catch-up sparkles nothing")
+  Assert.isFalse(Drive.cursorTallOf(screen), "the cursor keeps its pre-catch-up short shape on return")
+  Assert.equal(Drive.messageRoleOf(screen), "berryPlanted", "the return immediately shows the applied-item message")
+  Drive.waitFor(screen, function(candidate)
+    return Drive.phaseOf(candidate) == "itemUsed"
+  end, "the item-used message wait after the entry fade", 120)
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "acknowledging the item-used message returns to the idle prompt")
+  Assert.isFalse(Drive.cursorTallOf(screen), "the pre-catch-up cursor shape persists until a selection refresh")
+  Drive.navigate(screen, "right")
+  Drive.navigate(screen, "left")
+  Assert.isTrue(Drive.cursorTallOf(screen), "the next selection refresh takes the caught-up tall shape")
+  Assert.equal(Drive.audioCueCount(world.audio, Drive.ITEM_USED_CUE), 1, "the valid application voices the item-used cue once")
+  Assert.equal(world.stats:bucket().berriesPlanted, 1, "the planting stat lands once")
+  screen:dispose()
+end
+
+-- The idle prompt stays generic across selection changes and returns to
+-- generic after a context menu; only the open menu names the selected
+-- pot's stage or soil.
+function T.tests.idle_prompt_stays_generic_across_selection_and_menu_returns()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, minutesToNextStage = 200 }),
+    [2] = ripePot(world, { yield = 4 }),
+  })
+  local screen = openWorld(world)
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "the fresh open shows the generic prompt")
+  Drive.navigate(screen, "right")
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "moving selection keeps the generic prompt")
+  Drive.pressConfirm(screen)
+  Assert.equal(Drive.messageRoleOf(screen), "hasBerries", "the open menu names the ripe pot")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "closing the menu restores the generic prompt")
+  screen:dispose()
+end
+
+-- Returning from the Bag keeps the applied-item message and its combo
+-- even when the re-entry catch-up clears the newly planted pot.
+function T.tests.applied_item_message_survives_a_clearing_catchup()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Drive.focusBagItem(screen, world.cheri)
+  Drive.setClockMinutes(world, 13000)
+  local actions = Drive.openBagActionMenu(screen)
+  local slotZero = nil
+  for _, action in ipairs(actions) do
+    if action.slot == 0 then
+      slotZero = action
+    end
+  end
+  Assert.notNil(slotZero, "a berry row offers the slot-zero choice")
+  Drive.chooseBagAction(screen, 0)
+  Assert.equal(world.pots:pot(0).stage, 0, "the catch-up clears the newly planted pot after its lifetime")
+  Assert.equal(world.pots:pot(0).berryKey, false, "the cleared pot carries no berry")
+  local view = Drive.viewOf(screen:status())
+  Assert.equal(view.messageRole, "berryPlanted", "the applied-item message describes the chosen berry")
+  Assert.equal(view.messageKey, "berryPlanted|" .. world.cheri, "the message combo key keeps the applied berry")
+  Drive.waitIdle(screen)
+  Assert.equal(Drive.messageRoleOf(screen), "idle", "the acknowledgement returns to the generic prompt")
+  Assert.equal(world.stats:bucket().berriesPlanted, 1, "the planting stat still lands once")
+  screen:dispose()
+end
+
+-- Message templates resolve substitution tokens by their source
+-- MessageFormat field slot, not by positional order of appearance.
+function T.tests.message_templates_bind_substitutions_by_source_field_slot()
+  local Surface = require("game.hgss.src.berrypots.BerryPotsSurface")
+  local fontDef = {
+    charmap = { ["2"] = 2, [" "] = 32, C = 3, H = 4, E = 5, R = 6, I = 7 },
+  }
+  local tokens = {
+    { kind = "substitution", control = 0x0133, args = { 1, 0 } },
+    { kind = "glyph", code = fontDef.charmap[" "], text = " " },
+    { kind = "substitution", control = 0x0108, args = { 0, 0 } },
+  }
+  local expanded = Surface.formatTemplate(tokens, { [0] = "CHERI", [1] = "2 " }, fontDef)
+  local codes = {}
+  for _, token in ipairs(expanded) do
+    codes[#codes + 1] = token.code
+  end
+  Assert.deepEqual(
+    codes,
+    { 2, 32, 32, 3, 4, 5, 6, 7 },
+    "the quantity token binds slot 1 before the berry name slot 0"
+  )
+end
+
+-- The registered route publishes the taken close result's shared input
+-- modality on disposal, matching the Bag route.
+function T.tests.registered_touch_close_publishes_touch_modality()
+  local world = Drive.makeWorld()
+  local screen, runtime = Drive.openScreen(world, "registered")
+  Drive.waitIdle(screen)
+  Drive.tapLogical(screen, Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y)
+  local result = Drive.waitResult(screen)
+  Assert.equal(result.kind, "close", "the touch close publishes its close result")
+  Assert.equal(result.inputMode, "touch", "the touch close reports touch modality")
+  screen:dispose()
+  Assert.equal(runtime.menuInputMode, "touch", "disposal publishes the shared field modality")
+end
+
+-- Touch input inside the restricted Bag updates the shared modality the
+-- planter returns to and reports.
+function T.tests.restricted_bag_touch_propagates_its_modality_to_the_planter()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the restricted Bag child")
+  for _ = 1, 80 do
+    if Drive.bagChildOf(screen).phase ~= "opening" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  local child = Drive.bagChildOf(screen)
+  local placement = nil
+  for _, pane in ipairs(assert(child.presentation.panes, "the Bag publishes its panes")) do
+    if pane.interactive then
+      placement = pane.placement
+    end
+  end
+  Assert.notNil(placement, "the Bag has an interactive pane")
+  local x = placement.frame.x + 224 * placement.scale
+  local y = placement.frame.y + 180 * placement.scale
+  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:0", x = x, y = y } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:0", x = x, y = y } })
+  Drive.waitIdle(screen)
+  local view = Drive.viewOf(screen:status())
+  Assert.equal(view.inputMode, "touch", "the Bag's touch input becomes the planter's shared modality")
+  Assert.equal(world.bag:quantity(world.cheri), 1, "cancelling the restricted Bag consumes nothing")
+  screen:dispose()
+end
+
+-- A prerequisite failure after the per-open lease is acquired releases
+-- that lease before raising.
+function T.tests.composition_prerequisite_failure_releases_its_lease()
+  local world = Drive.makeWorld()
+  local runtime = Drive.makeRuntime(world)
+  runtime.cacheFs = nil
+  local Composition = Drive.requireComposition()
+  local ok = pcall(Composition.open, runtime, { origin = "registered" })
+  Assert.isFalse(ok, "a missing prerequisite fails the open")
+  Assert.equal(world.lease.releases, 1, "the acquired preparation lease releases exactly once")
+end
+
+-- A refused context action keeps its clip clocks frozen until the
+-- refusal wait is acknowledged.
+function T.tests.context_refusal_holds_clip_clocks_until_acknowledgement()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Assert.equal(Drive.messageRoleOf(screen), "noFertilizer", "the zero-stock refusal stands")
+  local before = Drive.viewOf(screen:status()).elapsed
+  for _ = 1, 3 do
+    screen:updateFixed({})
+  end
+  Assert.equal(Drive.viewOf(screen:status()).elapsed, before, "the refusal wait holds the clip clocks")
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- A refused harvest shot keeps its clip clocks frozen through the
+-- put-away/refusal wait rather than animating the cursor and plants.
+function T.tests.harvest_refusal_holds_clip_clocks_until_acknowledgement()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 997)
+  withPots(world, { [1] = ripePot(world, { yield = 5 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "take")
+  Assert.equal(Drive.messageRoleOf(screen), "bagFull", "the full-bag refusal stands")
+  local before = Drive.viewOf(screen:status()).elapsed
+  for _ = 1, 3 do
+    screen:updateFixed({})
+  end
+  Assert.equal(Drive.viewOf(screen:status()).elapsed, before, "the refusal wait holds the clip clocks")
+  Drive.pressConfirm(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- The fanfare-to-put-away transition falls through into the first
+-- acknowledgement poll on the same tick, as the source WaitMessageInput
+-- does.
+function T.tests.harvest_fanfare_end_accepts_the_same_tick_acknowledgement()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = ripePot(world, { yield = 2 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "take")
+  Drive.waitFor(screen, function(candidate)
+    return Drive.phaseOf(candidate) == "harvestFanfare"
+  end, "the fanfare wait", 240)
+  world.audio.fanfarePlaying = false
+  screen:updateFixed({ { type = "confirm" } })
+  Assert.equal(world.bag:quantity(world.cheri), 2, "the same-tick acknowledgement commits the harvest")
+  screen:dispose()
+end
+
+-- The watering rest-out transition falls through into the first
+-- acknowledgement poll on the same tick.
+function T.tests.watering_rest_out_accepts_the_same_tick_acknowledgement()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  local settled = false
+  for _ = 1, 240 do
+    screen:updateFixed({ { type = "confirm" } })
+    local view = Drive.viewOf(screen:status())
+    if view.can == nil then
+      Assert.equal(view.phase, "idle", "the same-tick acknowledgement closes the watered wait")
+      settled = true
+      break
+    end
+  end
+  Assert.isTrue(settled, "the watering chain settled out of the can rest")
+  screen:dispose()
+end
+
+-- A refused watering touch (the already-selected pot) must not suppress
+-- keyboard destination selection in the same tick.
+function T.tests.refused_watering_touch_does_not_suppress_keyboard_queueing()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, moisture = 10 }),
+    [2] = growingPot(world, { stage = 1, moisture = 10 }),
+  })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the first dwell waters the selected pot", 120)
+  screen:updateFixed({
+    {
+      type = "touch",
+      phase = "down",
+      pointerId = "touch:0",
+      x = 20,
+      y = 100,
+    },
+    { type = "navigate", direction = "right" },
+  })
+  Assert.equal(
+    Drive.selectedIndexOf(screen),
+    1,
+    "the keyboard direction queues the next pot when the touch refuses"
+  )
+  screen:dispose()
+end
+
+-- Returning from a cancelled Bag excursion unfreezes the ambient clip
+-- clocks for the entry fade, matching InitDisplay's appliedItemAction 0
+-- SetAnimsActive(TRUE).
+function T.tests.cancelled_bag_return_unfreezes_ambient_clips_for_entry()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  for _ = 1, 80 do
+    if Drive.bagChildOf(screen).phase ~= "opening" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  Drive.pressCancel(screen)
+  local view = Drive.viewOf(screen:status())
+  Assert.equal(view.phase, "enter", "the cancelled excursion returns through the entry fade")
+  local before = view.elapsed
+  screen:updateFixed({})
+  Assert.isTrue(
+    Drive.viewOf(screen:status()).elapsed > before,
+    "the cancelled return animates the ambient clips during the entry fade"
+  )
+  screen:dispose()
+end
+
+-- Preparation gates every input until the lease commits, and a
+-- failed preparation surfaces its diagnostic, publishes no result,
+-- and still releases exactly once.
+function T.tests.preparation_pending_gates_input_and_failure_releases_once()
+  local pending = Drive.makeWorld({ leaseKind = "pending" })
+  local screen = Drive.openScreen(pending)
+  Assert.isTrue(Drive.isPreparing(screen), "the planter prepares before it shows")
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "a press during preparation opens nothing")
+  Assert.isNil(screen:takeResult(), "a press during preparation closes nothing")
+  Drive.waitIdle(screen)
+  Assert.isTrue(pending.requestCount >= 1, "preparation demands the planter assets")
+  screen:dispose()
+  Assert.equal(pending.lease.releases, 1, "the pending lease releases once")
+
+  local failing = Drive.makeWorld({ leaseKind = "failed" })
+  local failed = Drive.openScreen(failing)
+  Drive.step(failed, 6)
+  Assert.isTrue(Drive.preparationErrorOf(failed) ~= nil, "the failed preparation surfaces its diagnostic")
+  Assert.isNil(failed:takeResult(), "a failed preparation publishes no result")
+  failed:dispose()
+  failed:dispose()
+  Assert.equal(failing.lease.releases, 1, "the failed lease releases exactly once")
+end
+
+-- Disposal mid-watering stops only the chain's own cue and commits
+-- nothing more; disposal mid-harvest leaves the ripe pot and the Bag
+-- exactly as they stood.
+function T.tests.disposal_mid_task_stops_own_cue_and_commits_nothing()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the dwell waters before disposal", 120)
+  screen:dispose()
+  Assert.equal(#world.audio.stops, 1, "disposal stops the watering cue once")
+  Assert.equal(world.audio.stops[1].sequence, Drive.WATER_CUE, "disposal stops only its own cue")
+  Assert.equal(world.audio.stops[1].fade, 2, "the disposal stop carries the source fade")
+  Assert.equal(world.lease.releases, 1, "the watering lease releases once")
+
+  local harvest = Drive.makeWorld()
+  withPots(harvest, { [1] = ripePot(harvest, { yield = 3 }) })
+  local harvestScreen = openWorld(harvest)
+  Drive.pressConfirm(harvestScreen)
+  Drive.confirmContextRow(harvestScreen, "take")
+  Drive.waitFor(harvestScreen, function(candidate)
+    return #Drive.flightsOf(candidate) > 0
+  end, "a harvest flight launches before disposal", 120)
+  harvestScreen:dispose()
+  Assert.equal(harvest.pots:pot(0).stage, 5, "disposal before the commit leaves the pot ripe")
+  Assert.equal(harvest.bag:quantity(harvest.cheri), 0, "disposal before the commit awards nothing")
+  Assert.equal(harvest.lease.releases, 1, "the harvest lease releases once")
+  Assert.isNil(harvestScreen:takeResult(), "disposal publishes no fake close")
+end
+
+-- The sixty-one-poll message wait: a no-stock refusal acknowledged
+-- by neither key nor touch times out back to idle on the source
+-- poll count, not on wall time.
+function T.tests.message_wait_times_out_on_the_sixty_first_poll()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "fertilize")
+  Assert.equal(Drive.messageRoleOf(screen), "noFertilizer", "the refusal message waits")
+  local idleAt = nil
+  for poll = 1, 80 do
+    screen:updateFixed({})
+    if Drive.isIdlePhase(screen) and idleAt == nil then
+      idleAt = poll
+      break
+    end
+  end
+  Assert.isTrue(idleAt ~= nil and idleAt >= 59 and idleAt <= 63, "idle returns on the sixty-first poll, took " .. tostring(idleAt))
+  screen:dispose()
+end
+
+return T

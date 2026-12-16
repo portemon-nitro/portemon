@@ -103,7 +103,7 @@ end
 ---@param runtime table<string, unknown>
 ---@return string? busy reason, or nil when no battle owns the field
 local function battleBusyReason(runtime)
-  local coordinator = runtime.battleCoordinator
+  local coordinator = assert(runtime.battleCoordinator, "the field save gate requires the battle coordinator")
   local battle = coordinator:activeBattle() --[[@as BattleSaveGate?]]
   if battle ~= nil then
     local saveable, reason = battle:canSave()
@@ -112,14 +112,14 @@ local function battleBusyReason(runtime)
       return "Save deferred: battle " .. tostring(phase) .. " owns the field"
     end
   end
-  if runtime.pendingEncounterId ~= nil then
-    return "Save deferred: a prepared encounter owns the field"
-  end
   -- An admitted battle launch owns the field from cover through battle,
   -- settlement, restoration, and reveal: no shutdown or manual save may
   -- publish a half-battle field record before the safe field returns.
   if coordinator:hasLaunch() then
     return "Save deferred: a battle launch owns the field"
+  end
+  if runtime.pendingEncounterId ~= nil then
+    return "Save deferred: a prepared encounter owns the field"
   end
   return nil
 end

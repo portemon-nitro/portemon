@@ -4351,6 +4351,29 @@ function FieldRuntime:unbindUnownReportPreparation(binding)
   end
 end
 
+-- Installs the field Berry Pots preparation factory for the
+-- presented lifetime, mirroring the report binding.
+---@param acquire fun(): table<string, unknown> per-open planter lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindBerryPotsPreparation(acquire)
+  assert(type(acquire) == "function", "planter preparation binding requires its acquire function")
+  assert(self._berryPotsPreparation == nil, "one planter preparation binding owns the presented lifetime")
+  self._berryPotsBindingId = (self._berryPotsBindingId or 0) + 1
+  self._berryPotsPreparation = { id = self._berryPotsBindingId, acquire = acquire }
+  return self._berryPotsBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and planter factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindBerryPotsPreparation
+function FieldRuntime:unbindBerryPotsPreparation(binding)
+  local current = self._berryPotsPreparation
+  if current ~= nil and current.id == binding then
+    self._berryPotsPreparation = nil
+  end
+end
+
 -- The standing-cell presentation and model keys a safari object
 -- candidate touches: the one area whose records differ from the
 -- live personal set, and every model that area's candidate records
@@ -8420,6 +8443,22 @@ local ROD_BY_ITEM = { OLD_ROD = "old_rod", GOOD_ROD = "good_rod", SUPER_ROD = "s
 ---@param registered boolean whether the use came from a registered slot
 ---@return boolean true when the use claimed the field
 function FieldRuntime:useKeyItem(itemKey, registered)
+  -- The Berry Pots key item is a direct registered-slot application
+  -- behind the same safe arbitration as every registered edge: an
+  -- owned registration asks the application host for the direct
+  -- launch (no retained Start Menu, no script lane), and the item
+  -- is never consumed. The Bag route never reaches here; it nests
+  -- the same planter inside PartyMenuFlow.
+  if itemKey == "BERRY_POTS" then
+    local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+    local bag = assert(self.bagService, "planter use requires the bag service")
+    if bag:quantity(itemKey) <= 0 then
+      return false
+    end
+    local session = assert(self.session, "planter use requires the field session")
+    local host = assert(self.applicationHost, "planter use requires the application host")
+    return host:requestLaunch(session.tick + 1, FieldApplicationIds.BERRY_POTS)
+  end
   -- The Unown Report is a direct registered-slot application with
   -- no source item check, target, consumption, or map restriction:
   -- an owned registration claims the private report builtin, and a
@@ -9735,6 +9774,7 @@ function FieldRuntime:_releaseAll()
   self._photoCapturePreparation, self._photoCaptureBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
+  self._berryPotsPreparation, self._berryPotsBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.berryPots = nil
   self.bagService, self.bagCursor = nil, nil
@@ -9835,6 +9875,7 @@ function FieldRuntime:dispose()
   self._photoCapturePreparation, self._photoCaptureBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
+  self._berryPotsPreparation, self._berryPotsBindingId = nil, nil
   self.safariObjectData = nil
   if self.voltorbFlipScriptHost ~= nil then
     local failure = self.voltorbFlipScriptHost:dispose()

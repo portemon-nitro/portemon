@@ -34,6 +34,7 @@ local PAGE = {
   PARTY_GIVE_TARGET = "party_give_target",
   APRICORN_BOX = "apricorn_box",
   UNOWN_REPORT = "unown_report",
+  BERRY_POTS = "berry_pots",
   SUMMARY = "summary",
   MOVE_PICK = "move_pick",
   MAIL_READ = "mail_read",
@@ -69,6 +70,7 @@ local PAGE = {
 ---@field private _acquireSummaryPreparation fun(): table<string, unknown>? the per-open summary lease factory
 ---@field private _makeApricornBox (fun(mode: string): table<string, unknown>)? the shared Box child factory
 ---@field private _makeUnownReport (fun(): table<string, unknown>)? the shared Report child factory
+---@field private _makeBerryPots (fun(): table<string, unknown>)? the shared planter child factory
 ---@field private _overrides table<string, unknown>?
 ---@field private _page string
 ---@field private _child table<string, unknown>?
@@ -373,6 +375,9 @@ function PartyMenuFlow.new(opts)
   if opts.makeUnownReport ~= nil then
     assert(type(opts.makeUnownReport) == "function", "the menu flow carries its Unown Report factory")
   end
+  if opts.makeBerryPots ~= nil then
+    assert(type(opts.makeBerryPots) == "function", "the menu flow carries its Berry Pots factory")
+  end
   local self = setmetatable({
     _root = opts.root,
     _mons = mons,
@@ -394,6 +399,7 @@ function PartyMenuFlow.new(opts)
     _acquireSummaryPreparation = opts.acquireSummaryPreparation,
     _makeApricornBox = opts.makeApricornBox,
     _makeUnownReport = opts.makeUnownReport,
+    _makeBerryPots = opts.makeBerryPots,
     _evolutionWorld = assert(opts.evolutionWorld, "the menu flow samples the evolution world facts"),
     _makeEvolutionScene = assert(opts.makeEvolutionScene, "the menu flow borrows the evolution scene factory"),
     _levelUp = nil,
@@ -455,6 +461,10 @@ function PartyMenuFlow:_openPage(page, continuation)
   if page == PAGE.UNOWN_REPORT then
     local makeUnownReport = assert(self._makeUnownReport, "Unown Report Use requires its composed screen factory")
     return makeUnownReport()
+  end
+  if page == PAGE.BERRY_POTS then
+    local makeBerryPots = assert(self._makeBerryPots, "Berry Pots Use requires its composed screen factory")
+    return makeBerryPots()
   end
   if page == PAGE.BAG_PICK_HELD then
     local cont = assert(continuation, "the held picker opens for a captured mon")
@@ -892,6 +902,10 @@ function PartyMenuFlow:_routeBagIntent(intent)
   end
   if intent.kind == "use" and itemKey == "UNOWN_REPORT" then
     self:_replace(PAGE.UNOWN_REPORT, nil)
+    return
+  end
+  if intent.kind == "use" and itemKey == "BERRY_POTS" then
+    self:_replace(PAGE.BERRY_POTS, nil)
     return
   end
   if intent.kind == "use" and itemKey == ESCAPE_ROPE then
@@ -2643,6 +2657,15 @@ function PartyMenuFlow:_routeResult(result)
     self:_replace(PAGE.BAG_BROWSE, nil)
     return
   end
+  if self._page == PAGE.BERRY_POTS then
+    assert(result.kind == "close", "the nested planter closes back to the Bag")
+    assert(
+      result.inputMode == "touch" or result.inputMode == "buttons",
+      "the nested planter reports its input modality"
+    )
+    self:_replace(PAGE.BAG_BROWSE, nil)
+    return
+  end
   if self._page == PAGE.MAIL_READ then
     assert(result.kind == "closed", "the read-only letter view closes without mutation")
     local continuation = assert(self._continuation, "the Mail read view retains its party context")
@@ -2926,6 +2949,9 @@ function PartyMenuFlow:updateFixed(uiInput)
   self._lastChildStatus = child:status()
   child:updateFixed(uiInput)
   local currentChildStatus = child:status()
+  if self._page == PAGE.BERRY_POTS and currentChildStatus.preparationError ~= nil then
+    error("berry pots preparation failed: " .. tostring(currentChildStatus.preparationError), 0)
+  end
   if self._page == PAGE.UNOWN_REPORT and currentChildStatus.preparationError ~= nil then
     -- The nested Report is a flow child, not the runtime's dedicated
     -- script host, so its preparation failure must surface here, in
