@@ -309,10 +309,11 @@ local function showcaseIconEntry(section, resources, mon)
   local shiny = false
   local otId = tonumber(mon.otId)
   local personality = tonumber(mon.personality)
-  if otId ~= nil and personality ~= nil then
+  if otId ~= nil and personality ~= nil and otId % 1 == 0 and personality % 1 == 0 then
+    local trainerId, personalityWord = math.floor(otId), math.floor(personality)
     local okShiny, derived = pcall(function()
       local Personality = require("libs.mons.src.gen4.Personality")
-      return Personality.shiny(otId, personality)
+      return Personality.shiny(trainerId, personalityWord)
     end)
     shiny = okShiny and derived == true
   end
@@ -1068,7 +1069,7 @@ local function drawShowcaseGrid(self, resources, status)
           slot = index,
         })
       end
-      assert(sequence ~= nil and type(sequence.frames) == "table")
+      assert(entry ~= nil and sequence ~= nil and type(sequence.frames) == "table")
       local frameIndex = HallOfFamePresentation.frameAt(sequence, tick)
       local frame = sequence.frames[frameIndex]
       if type(frame) == "table" and frame.blank ~= true then

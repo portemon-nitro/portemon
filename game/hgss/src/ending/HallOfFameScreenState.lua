@@ -102,7 +102,7 @@ end
 -- The source's own record paging: the team page, then one page per recorded
 -- party member.
 ---@param request table<string, unknown> the host request
----@param options { hallOfFame: HallOfFameState, presentation: HallOfFamePresentation }
+---@param options { hallOfFame: HallOfFameState, presentation: HallOfFamePresentation, audio: table<string, unknown>? }
 ---@return HallOfFameScreenState
 function HallOfFameScreenState.new(request, options)
   assert(type(request) == "table", "Hall of Fame child request is a record")

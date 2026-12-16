@@ -1033,6 +1033,7 @@ local function decodeMmodel(archive, symbol, memberId, role)
       cause = tostring(err),
     })
   end
+  assert(pack ~= nil)
   -- The texture dict carries one unit per frame (GX format 3 = 16-color
   -- palette, 4bpp); concatenated in texel-offset order they are exactly
   -- the tile chunks the retail char replacement copies frame by frame.
@@ -1125,7 +1126,7 @@ local function followerRealizer(romFs, images, smallGroup, largeGroup, seqNos, r
     end
     return largeCache[offset]
   end
-  return function(speciesId, form, gender, bankIndex)
+  local function realizeMember(speciesId, form, gender, bankIndex)
     local paramIndex = MonSources.followerParamIndex(speciesId, form, gender == "female")
     if paramIndex == nil then
       Errors.raise("ENDING_SOURCE_INVALID", "a species has no follower model", { species = speciesId })
@@ -1151,6 +1152,7 @@ local function followerRealizer(romFs, images, smallGroup, largeGroup, seqNos, r
     cache[key] = sequences
     return sequences, large
   end
+  return realizeMember
 end
 
 -- The credit roll's dancing/cloud sprite sequences and cutscene sprites:
