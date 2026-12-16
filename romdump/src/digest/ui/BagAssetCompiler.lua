@@ -452,42 +452,47 @@ local function effectiveTabPalette(baseColors, stateColors, pocketIndex)
   return { colors = effective }
 end
 
--- Composite the eight realized normal frames into one transparent 256x32
--- strip at the canonical tab anchors: each frame draws at its tab-rect
--- center plus its own raster offset, in pocket order, with alpha-zero
--- pixels preserving the strip beneath. Out-of-bounds placement fails
--- instead of clipping silently. Rasterized sprite pixels carry binary
--- alpha, so opaque pixels copy verbatim.
+-- Composite realized tab frames indexed by canonical tab position into
+-- one transparent 256x32 strip at the canonical tab anchors: each
+-- present frame draws at its tab-rect center plus its own raster
+-- offset, in pocket order, with alpha-zero pixels preserving the
+-- strip beneath; an absent frame contributes nothing, which is exactly
+-- the one-pocket presentation. Out-of-bounds placement fails instead
+-- of clipping silently. Rasterized sprite pixels carry binary alpha,
+-- so opaque pixels copy verbatim.
 local function compositeTabStrip(frames, rects, pocket)
   local width, height = 256, 32
   local buffer = {}
   for index = 1, width * height * 4 do
     buffer[index] = 0
   end
-  for position, frame in ipairs(frames) do
-    local rect = rects[position]
-    if type(rect) ~= "table" then
-      sourceError("tab strip is missing its canonical placement", { pocket = pocket, tab = position })
-    end
-    local destX = rect.x + rect.width / 2 + frame.offset.x
-    local destY = rect.y + rect.height / 2 + frame.offset.y
-    if
-      destX % 1 ~= 0
-      or destY % 1 ~= 0
-      or destX < 0
-      or destY < 0
-      or destX + frame.width > width
-      or destY + frame.height > height
-    then
-      sourceError("tab strip placement escapes the canonical strip", { pocket = pocket, tab = position })
-    end
-    for y = 0, frame.height - 1 do
-      for x = 0, frame.width - 1 do
-        local sourceOffset = (y * frame.width + x) * 4 + 1
-        if string.byte(frame.pixels, sourceOffset + 3) ~= 0 then
-          local targetOffset = ((destY + y) * width + (destX + x)) * 4
-          buffer[targetOffset + 1], buffer[targetOffset + 2], buffer[targetOffset + 3], buffer[targetOffset + 4] =
-            string.byte(frame.pixels, sourceOffset, sourceOffset + 3)
+  for position = 1, #rects do
+    local frame = frames[position]
+    if frame ~= nil then
+      local rect = rects[position]
+      if type(rect) ~= "table" then
+        sourceError("tab strip is missing its canonical placement", { pocket = pocket, tab = position })
+      end
+      local destX = rect.x + rect.width / 2 + frame.offset.x
+      local destY = rect.y + rect.height / 2 + frame.offset.y
+      if
+        destX % 1 ~= 0
+        or destY % 1 ~= 0
+        or destX < 0
+        or destY < 0
+        or destX + frame.width > width
+        or destY + frame.height > height
+      then
+        sourceError("tab strip placement escapes the canonical strip", { pocket = pocket, tab = position })
+      end
+      for y = 0, frame.height - 1 do
+        for x = 0, frame.width - 1 do
+          local sourceOffset = (y * frame.width + x) * 4 + 1
+          if string.byte(frame.pixels, sourceOffset + 3) ~= 0 then
+            local targetOffset = ((destY + y) * width + (destX + x)) * 4
+            buffer[targetOffset + 1], buffer[targetOffset + 2], buffer[targetOffset + 3], buffer[targetOffset + 4] =
+              string.byte(frame.pixels, sourceOffset, sourceOffset + 3)
+          end
         end
       end
     end
@@ -533,6 +538,7 @@ local function compileSprites(archive, dependencies, assets)
     sourceError("tab strips carry no eight canonical placements", {})
   end
   local strips = {}
+  local singlePocketStrips = {}
   for _, pocketState in ipairs(BagSources.hero.states) do
     if
       type(pocketState.slot) ~= "number"
@@ -573,6 +579,21 @@ local function compileSprites(archive, dependencies, assets)
     local path = BagCache.assetDir() .. "/tabs-" .. pocketState.pocket .. ".g4im"
     assets[path] = RasterEncoder.encode(strip.width, strip.height, strip.pixels)
     strips[pocketState.pocket] = { image = path, width = strip.width, height = strip.height }
+    -- The one-pocket presentation admits exactly the Items and Berries
+    -- pockets: the same authored backdrop and selected-pocket palette
+    -- state as the full strip, with only the active native tab's
+    -- sprite contribution present at its canonical placement.
+    if pocketState.pocket == "items" or pocketState.pocket == "berries" then
+      assert(
+        type(pocketState.slot) == "number" and frames[pocketState.slot + 1] ~= nil,
+        "single-pocket strip frame is realized"
+      )
+      local single =
+        compositeTabStrip({ [pocketState.slot + 1] = frames[pocketState.slot + 1] }, placements, pocketState.pocket)
+      local singlePath = BagCache.assetDir() .. "/tabs-single-" .. pocketState.pocket .. ".g4im"
+      assets[singlePath] = RasterEncoder.encode(single.width, single.height, single.pixels)
+      singlePocketStrips[pocketState.pocket] = { image = singlePath, width = single.width, height = single.height }
+    end
   end
   local focusStates = BagSources.spriteStates.focus
   local actionFace = compileVisual(tabsData, BagSources.spriteStates.actionFace, "action-face", assets)
@@ -600,6 +621,7 @@ local function compileSprites(archive, dependencies, assets)
   end
   return {
     strips = strips,
+    singlePocketStrips = singlePocketStrips,
     selectionEntry = compileSelectionEntry(tabsData, BagSources.spriteStates.itemSelect, assets, "selection-entry"),
     focus = {
       tabs = compileVisual(tabsData, focusStates.tabs, "focus-tabs", assets),
@@ -1201,6 +1223,7 @@ local function compileText(messageArchive, dependencies)
     "tossConfirm",
     "tossResult",
     "selectedItem",
+    "berryPotsCannotChoose",
     "escapeRopeHaveFollower",
     "escapeRopeNotNow",
     "escapeRopeNotHere",
@@ -1224,6 +1247,7 @@ local function compileText(messageArchive, dependencies)
     tossConfirm = templates.tossConfirm,
     tossResult = templates.tossResult,
     selectedItem = templates.selectedItem,
+    berryPotsCannotChoose = templates.berryPotsCannotChoose,
     escapeRopeHaveFollower = templates.escapeRopeHaveFollower,
     escapeRopeNotNow = templates.escapeRopeNotNow,
     escapeRopeNotHere = templates.escapeRopeNotHere,
@@ -1712,6 +1736,7 @@ local function _compile(romFs)
       pocketTabs = {
         rects = geometry.tabs,
         strips = sprites.strips,
+        singlePocketStrips = sprites.singlePocketStrips,
       },
       itemSlots = {
         slots = geometry.slots,

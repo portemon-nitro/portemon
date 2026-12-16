@@ -1856,6 +1856,64 @@ local function dependenciesUnownReport(key)
   }), true
 end
 
+-- The Berry Pots presentation prepares its complete bounded closure
+-- on demand only: it waits for the shared field UI/font families its
+-- windows print through, the item and Bag families its icons and
+-- pockets borrow, the audio catalog, and the exact effect banks the
+-- six planter cues resolve through. It is never part of a field boot
+-- roster.
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validateBerryPots(check)
+  local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
+  return BerryPotsCache.isReady(check.cacheFs, check.marker)
+end
+
+---@param key string
+---@param plans ArtifactJobs.Plans
+---@return { kind: string, key: string }[], boolean
+local function dependenciesBerryPots(key, plans)
+  assert(key == "global", "berry-pots family only has the global job")
+  assert(type(plans) == "table", "dependency edges require the session plans")
+  local BerryPotsSources = require("romdump.src.config.BerryPotsSources")
+  local jobs = {
+    { kind = "field-ui", key = "global" },
+    { kind = "field-font", key = "global" },
+    { kind = "items", key = "global" },
+    { kind = "bag", key = "global" },
+    { kind = "audio-catalog", key = "global" },
+  }
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return sortedJobs(jobs), false
+  end
+  local index = assert(audioPlan.index, "berry pots audio closure requires the adopted audio index")
+  local seen = {}
+  for _, reference in ipairs(BerryPotsSources.audio.sequences) do
+    local sequenceId = index.sequenceBySymbol[reference]
+    assert(sequenceId ~= nil, "berry pots audio reference has no adopted sequence: " .. reference)
+    local sequence = assert(index.sequences[sequenceId], "berry pots audio reference has no sequence record")
+    local bankId = assert(sequence.bankId, "berry pots audio sequence has no bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
+    end
+  end
+  return sortedJobs(jobs), true
+end
+
+local function executeBerryPots(artifact, context)
+  local BerryPotsCompiler = require("romdump.src.digest.ui.BerryPotsCompiler")
+  local BerryPotsCacheWriter = require("romdump.src.digest.ui.BerryPotsCacheWriter")
+  local romFs = assert(context.romFs, "berry-pots jobs require a source reader")
+  local versionId = assert(context.versionId, "berry-pots jobs require a version")
+  local bundle, bundleErr = BerryPotsCompiler.compile(romFs, versionId)
+  if bundle == nil then
+    error(bundleErr, 0)
+  end
+  return BerryPotsCacheWriter.stage(artifact, bundle)
+end
+
 local function executeUnownReport(artifact, context)
   local UnownReportCompiler = require("romdump.src.digest.ui.UnownReportCompiler")
   local UnownReportCacheWriter = require("romdump.src.digest.ui.UnownReportCacheWriter")
@@ -2677,6 +2735,14 @@ DESCRIPTORS = {
     execute = executeBugContestSwap,
     validate = validateBugContestSwap,
   },
+  -- The Berry Pots presentation: one on-demand global bundle apart
+  -- from every field boot roster.
+  ["berry-pots"] = {
+    size = "normal",
+    dependencies = dependenciesBerryPots,
+    execute = executeBerryPots,
+    validate = validateBerryPots,
+  },
   -- Pokedex scopes: semantic data for field boot plus on-demand
   -- application presentation. Each owns its exact payload and marker
   -- files, so one scope never erases the other.
@@ -2956,6 +3022,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "safari-object-models",
   "safari-decoration",
   "voltorb-flip",
+  "berry-pots",
   "alph-inscription",
   "bug-contest-swap",
   "mart",

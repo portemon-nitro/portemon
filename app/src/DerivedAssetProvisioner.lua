@@ -226,6 +226,16 @@ function DerivedAssetProvisioner.new(options)
       end
       return nil, failure
     end,
+    -- The single bounded Berry Pots presentation demand: the planter
+    -- lease requests presentation through this one semantic method
+    -- (dot call), never a job selector.
+    requestBerryPots = function(urgency)
+      local ready, failure = ask("berry-pots", urgency)
+      if ready then
+        return true
+      end
+      return nil, failure
+    end,
     requestSafariAreaCustomizer = function(urgency)
       local ready, failure = ask("safari-area-customizer", urgency)
       if ready then

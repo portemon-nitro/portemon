@@ -314,6 +314,7 @@ local function syntheticMessageBanks()
   bank10[91] = messageUnits({ "POWER" })
   bank10[92] = messageUnits({ "ACCURACY" })
   bank10[26] = messageUnits({ "---" })
+  bank10[107] = messageUnits({ ITEM_SUBSTITUTION, " cannot be chosen." })
   bank10[119] = messageUnits({ "with you" })
   bank10[120] = messageUnits({ "not now" })
   local bank40 = {}
@@ -848,7 +849,7 @@ local function syntheticBundle(marker)
     tabs[#tabs + 1] = { x = i * 32, y = 0, width = 32, height = 32 }
   end
   local manifest = {
-    schema = "g4-bag-assets-v21",
+    schema = "g4-bag-assets-v22",
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
@@ -1002,6 +1003,10 @@ local function syntheticBundle(marker)
           battle_items = { image = "assets/generated/bag/tabs-battle_items.g4im", width = 256, height = 32 },
           key_items = { image = "assets/generated/bag/tabs-key_items.g4im", width = 256, height = 32 },
         },
+        singlePocketStrips = {
+          items = { image = "assets/generated/bag/tabs-single-items.g4im", width = 256, height = 32 },
+          berries = { image = "assets/generated/bag/tabs-single-berries.g4im", width = 256, height = 32 },
+        },
       },
       itemSlots = {
         slots = {
@@ -1137,6 +1142,9 @@ local function syntheticBundle(marker)
             { kind = "item" },
             { kind = "text", value = " is selected." },
           },
+        },
+        berryPotsCannotChoose = {
+          segments = { { kind = "item" }, { kind = "text", value = " cannot be chosen." } },
         },
         escapeRopeHaveFollower = { segments = { { kind = "text", value = "with you" } } },
         escapeRopeNotNow = { segments = { { kind = "text", value = "not now" } } },
@@ -1290,7 +1298,7 @@ function T.writer_publishes_the_class_and_reports_ready()
   end))
   Assert.isTrue(BagCacheWriter.isReady(cacheFs, bundle.marker))
   local loaded = BagCache.loadManifest(cacheFs)
-  Assert.equal(loaded.schema, "g4-bag-assets-v21")
+  Assert.equal(loaded.schema, "g4-bag-assets-v22")
   Assert.equal(loaded.hero.presentation.lights.count, 4)
   Assert.deepEqual(loaded.hero.presentation.lights.color, { r = 31, g = 31, b = 31 })
   Assert.equal(#loaded.hero.presentation.lights.vectors, 4)

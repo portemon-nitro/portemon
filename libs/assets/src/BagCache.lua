@@ -111,6 +111,9 @@ function BagCache.referencedPaths(manifest)
   for _, pocket in ipairs(BagAssetSchema.POCKETS) do
     addVisual(interactive.pocketTabs.strips[pocket])
   end
+  for _, pocket in ipairs({ "items", "berries" }) do
+    addVisual(interactive.pocketTabs.singlePocketStrips[pocket])
+  end
   addVisual(interactive.focus.tabs.visual)
   addVisual(interactive.focus.items.visual)
   addVisual(interactive.focus.cancel.visual)

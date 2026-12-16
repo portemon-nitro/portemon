@@ -47,6 +47,7 @@ local VALID_KINDS = {
   ["alph-puzzle"] = true,
   ["unown-report"] = true,
   ["bug-contest-swap"] = true,
+  ["berry-pots"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -309,6 +310,7 @@ local function selectorKey(selector)
     or kind == "alph-inscription"
     or kind == "alph-puzzle"
     or kind == "unown-report"
+    or kind == "berry-pots"
   then
     assert(selector.pageId == nil, kind .. " request carries no page selector")
     assert(selector.name == nil, kind .. " request carries no milestone selector")
@@ -610,6 +612,7 @@ function CacheService:request(epoch, selector)
     or selector.requestKind == "alph-inscription"
     or selector.requestKind == "alph-puzzle"
     or selector.requestKind == "unown-report"
+    or selector.requestKind == "berry-pots"
   then
     -- The selector-free safari demands carry no job, source, page, or
     -- map identity: kind and urgency only.

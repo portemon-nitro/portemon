@@ -286,6 +286,110 @@ function T.apricorn_box_job_requires_its_message_bank_member()
   })
 end
 
+-- The Berry Pots presentation is one bounded on-demand global job:
+-- it waits for the shared field UI/font families, the item and Bag
+-- families its chrome and pockets borrow, the audio catalog, and
+-- exactly the deduplicated banks behind its six real effect cues.
+-- It never joins the eager field-runtime roster, the complete
+-- inventory enumerates it exactly once, and a cold cache never reads
+-- ready for it. The retail planter cues are SEQ_SE_DP_SELECT,
+-- SEQ_SE_DP_DECIDE, SEQ_SE_PL_EFF05, SEQ_SE_GS_KP01, SEQ_SE_GS_MIZU,
+-- and SEQ_ME_KINOMI (sound_system.c secondary planter bank, loaded
+-- through the named-sequence audio plan, never as a bare scene id).
+function T.berry_pots_job_resolves_its_bounded_on_demand_closure()
+  local symbols = {
+    "SEQ_SE_DP_SELECT",
+    "SEQ_SE_DP_DECIDE",
+    "SEQ_SE_PL_EFF05",
+    "SEQ_SE_GS_KP01",
+    "SEQ_SE_GS_MIZU",
+    "SEQ_ME_KINOMI",
+  }
+  local banks = { 10, 10, 11, 12, 11, 10 }
+  local sequences, sequenceBySymbol = {}, {}
+  for position, symbol in ipairs(symbols) do
+    local sequenceId = 2000 + position
+    sequences[sequenceId] = { id = sequenceId, symbol = symbol, bankId = banks[position] }
+    sequenceBySymbol[symbol] = sequenceId
+  end
+  local plan = { index = { sequences = sequences, sequenceBySymbol = sequenceBySymbol } }
+
+  local dependencies, complete = ArtifactJobs.dependencies("berry-pots", "global", { audioPlan = plan })
+  Assert.isTrue(complete, "the Berry Pots closure is final once every real cue resolves")
+  local seen, bankEdges = {}, 0
+  for _, job in ipairs(assert(dependencies, "Berry Pots dependencies asserted above")) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isNil(seen[jobKey], "Berry Pots dependencies carry no duplicate: " .. jobKey)
+    seen[jobKey] = true
+    if job.kind == "audio-bank" then
+      bankEdges = bankEdges + 1
+    end
+  end
+  for _, expected in ipairs({
+    "field-ui:global",
+    "field-font:global",
+    "items:global",
+    "bag:global",
+    "audio-catalog:global",
+    "audio-bank:10",
+    "audio-bank:11",
+    "audio-bank:12",
+  }) do
+    Assert.isTrue(seen[expected] == true, "Berry Pots dependencies carry exactly " .. expected)
+  end
+  Assert.equal(bankEdges, 3, "the six cues deduplicate onto their three distinct banks with no unrelated bank")
+  Assert.isNil(seen["audio-summary:global"], "Berry Pots dependencies never enroll the full audio summary")
+
+  local absent, absentComplete = ArtifactJobs.dependencies("berry-pots", "global", {})
+  Assert.isFalse(absentComplete, "without the adopted audio index the Berry Pots closure cannot read ready")
+  for _, job in ipairs(absent) do
+    Assert.isTrue(job.kind ~= "audio-bank", "an unresolved closure demands no bank before adoption")
+  end
+
+  local missingPlan = { index = { sequences = sequences, sequenceBySymbol = {} } }
+  for symbol, sequenceId in pairs(sequenceBySymbol) do
+    missingPlan.index.sequenceBySymbol[symbol] = sequenceId
+  end
+  missingPlan.index.sequenceBySymbol.SEQ_ME_KINOMI = nil
+  local ok, err = pcall(ArtifactJobs.dependencies, "berry-pots", "global", { audioPlan = missingPlan })
+  Assert.isFalse(ok, "a missing real harvest cue fails the closure instead of reading ready")
+  Assert.isTrue(
+    tostring(err):find("SEQ_ME_KINOMI", 1, true) ~= nil,
+    "the failure names the missing real cue: " .. tostring(err)
+  )
+
+  for _, job in ipairs(ArtifactJobs.fieldRuntimeJobs()) do
+    Assert.isTrue(
+      job.kind ~= "berry-pots",
+      "the Berry Pots job is on demand only and never part of the eager field-runtime roster"
+    )
+  end
+
+  local plans = {
+    messageBankIds = {},
+    audioBankIds = {},
+    scriptMemberIds = {},
+    iconPageIds = { 0 },
+    portraitPageIds = { 0 },
+    mapDataIds = {},
+    indexBundle = { index = { matrices = {} } },
+    mapIds = {},
+  }
+  local berryPotsJobs = 0
+  for _, job in ipairs(ArtifactJobs.completeJobs(plans)) do
+    if job.jobKey == "berry-pots:global" then
+      berryPotsJobs = berryPotsJobs + 1
+    end
+  end
+  Assert.equal(berryPotsJobs, 1, "the complete inventory enumerates the Berry Pots global job exactly once")
+
+  local cache = newCache()
+  Assert.isFalse(
+    ArtifactJobs.validate(cache, facts, "berry-pots", "global", {}),
+    "a cold cache must not read ready for the Berry Pots job"
+  )
+end
+
 -- A cold leaf plus an injected staging failure keeps the previous live
 -- bytes, receipts and attestation untouched; nothing partial publishes.
 function T.failed_leaf_repair_keeps_the_last_good_publication()
@@ -1822,6 +1926,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
   recordFact("alph-inscription", "global", "separately-validated-alph-inscription-family")
   recordFact("alph-puzzle", "global", "separately-validated-alph-puzzle-family")
   recordFact("unown-report", "global", "separately-validated-unown-report-family")
+  recordFact("berry-pots", "global", "separately-validated-berry-pots-family")
   -- The complete inventory also enumerates the finite battle leaf
   -- families (shared core, evolution bundle, and one trainer/ball leaf
   -- per source selector) ahead of the summaries. This audit isolates
@@ -1853,13 +1958,14 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
       or kind == "alph-inscription"
       or kind == "alph-puzzle"
       or kind == "unown-report"
+      or kind == "berry-pots"
       or kind == "ending"
       or kind == "pokemon-care"
     then
       -- Apricorn Box readiness has its own source-backed cache contract
       -- tests; field effects and bag readiness stay with their family tests, the battle
       -- leaf families stay with the battle compiler/worker tests, the
-      -- Easy Chat and Ruins of Alph families stay with their compiler/worker tests, and the
+      -- Easy Chat, Ruins of Alph, and Berry Pots families stay with their compiler/worker tests, and the
       -- League ending and Pokémon care bundles have their own schema and
       -- readiness tests; this audit isolates completeness of the field-map
       -- inventory.

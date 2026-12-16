@@ -842,9 +842,20 @@ DerivedAssetContract.mart = {
 -- move variants are gone. A stale pre-change cache must fail readiness.
 DerivedAssetContract.bag = {
   -- v21 selects the hero models' native model/texture banks instead of
-  -- expanded meshes and per-texture PNGs.
-  cacheFormat = "bag-cache-v3",
-  schema = "g4-bag-assets-v21",
+  -- expanded meshes and per-texture PNGs. v22 adds the two single-pocket
+  -- tab strips and the one-pocket refusal template, so a stale
+  -- pre-change cache must fail readiness.
+  cacheFormat = "bag-cache-v4",
+  schema = "g4-bag-assets-v22",
+}
+
+-- The Berry Pots family carries the planter application's own closure:
+-- both native panes, the common and per-berry plant clips, the growth
+-- tuples, bank-248 texts, the shared list-menu tiles and window inks,
+-- published apart from every other family as one on-demand bundle.
+DerivedAssetContract.berryPots = {
+  cacheFormat = "berry-pots-cache-v1",
+  schema = "g4-berry-pots-v1",
 }
 
 -- The move-icons class carries the type and damage-category icon sprites

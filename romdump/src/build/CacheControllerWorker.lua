@@ -105,6 +105,7 @@ local VALID_KINDS = {
   ["safari-object-models"] = true,
   ["voltorb-flip"] = true,
   ["bug-contest-swap"] = true,
+  ["berry-pots"] = true,
   ["battle-effect"] = true,
   ["battle-presentation"] = true,
   ["battle-trainer-picture"] = true,
@@ -528,6 +529,24 @@ end
 
 ---@param params table<string, unknown>
 ---@return string? selector error
+local function checkBerryPots(params)
+  -- The selector-free berry pots demand carries no job, source, page, or
+  -- map identity: urgency alone rides the registered global job.
+  return rejectExtraSelectors(params, "berry-pots", {
+    "name",
+    "mapId",
+    "matrixMemberId",
+    "index",
+    "pageId",
+    "sceneKey",
+    "bankId",
+    "trainerSelector",
+    "ballSelector",
+  })
+end
+
+---@param params table<string, unknown>
+---@return string? selector error
 local function checkVoltorbFlip(params)
   -- The selector-free voltorb flip demand carries no job, source, page, or
   -- map identity: urgency alone rides the registered global job.
@@ -717,6 +736,7 @@ local SELECTOR_CHECKS = {
   ["safari-object-models"] = checkSafariSelectorFree,
   ["voltorb-flip"] = checkVoltorbFlip,
   ["bug-contest-swap"] = checkSafariSelectorFree,
+  ["berry-pots"] = checkBerryPots,
   ["battle-effect"] = checkBattleEffect,
   ["battle-presentation"] = checkBattlePresentation,
   ["battle-trainer-picture"] = checkBattleTrainerPicture,
@@ -778,6 +798,8 @@ function Worker:_invoke(params)
     return session:requestJob("voltorb-flip", "global", urgency)
   elseif kind == "bug-contest-swap" then
     return session:requestJob("bug-contest-swap", "global", urgency)
+  elseif kind == "berry-pots" then
+    return session:requestJob("berry-pots", "global", urgency)
   elseif kind == "battle-scene" then
     return session:requestJob("battle-scene", params.sceneKey, urgency)
   elseif kind == "battle-effect" then

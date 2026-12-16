@@ -463,6 +463,10 @@ BagSources.messages = {
     tossConfirm = { bank = 10, index = 55 },
     tossResult = { bank = 10, index = 54 },
     selectedItem = { bank = 10, index = 43 },
+    -- The one-pocket selection refusal (mode 6): the selected berry
+    -- names itself through the item slot, as selectedItem does for
+    -- eligible rows.
+    berryPotsCannotChoose = { bank = 10, index = 106 },
     -- The Escape Rope refusal answers (GetItemUseErrorMessage):
     -- the escort and costume lines from the bag bank, and the cave
     -- rule's Oak words from bank 40 with the player placeholder.

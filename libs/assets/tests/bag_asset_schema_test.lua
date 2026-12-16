@@ -715,6 +715,13 @@ local function validFocusManifest()
   manifest.interactive.pocketTabs = {
     rects = manifest.interactive.pocketTabs.rects,
     strips = strips,
+    singlePocketStrips = {
+      items = { image = "assets/generated/bag/tabs-single-items.g4im", width = 256, height = 32 },
+      berries = { image = "assets/generated/bag/tabs-single-berries.g4im", width = 256, height = 32 },
+    },
+  }
+  manifest.interactive.text.berryPotsCannotChoose = {
+    segments = { { kind = "item" }, { kind = "text", value = " cannot be chosen." } },
   }
   local targets = focusTargets()
   manifest.interactive.focus = {
@@ -908,7 +915,11 @@ end
 function T.semantic_focus_contract_validates_with_exact_target_counts()
   local manifest = validFocusManifest()
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), "the focus manifest must pass the schema")
-  Assert.keySet(manifest.interactive.pocketTabs, "rects,strips", "pocket tabs carry only rects and strips")
+  Assert.keySet(
+    manifest.interactive.pocketTabs,
+    "rects,singlePocketStrips,strips",
+    "pocket tabs carry only rects, full strips, and single-pocket strips"
+  )
   Assert.keySet(manifest.interactive.focus, "actions,cancel,items,tabs", "focus carries exactly four classes")
   Assert.equal(#manifest.interactive.focus.tabs.targets, 8, "eight tab targets are required")
   Assert.equal(#manifest.interactive.focus.items.targets, 6, "six item targets are required")
@@ -1034,13 +1045,17 @@ end
 -- The strip contract is the current focus-manifest shape above.
 
 function T.pocket_strips_and_edge_colors_validate_as_the_current_contract()
-  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v21")
-  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v21")
-  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v21")
-  Assert.equal(BagCache.FORMAT, "bag-cache-v3")
+  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v22")
+  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v22")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v22")
+  Assert.equal(BagCache.FORMAT, "bag-cache-v4")
   local manifest = validStripManifest()
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), "the pocket-strip manifest must pass the schema")
-  Assert.keySet(manifest.interactive.pocketTabs, "rects,strips", "pocket tabs carry only rects and strips")
+  Assert.keySet(
+    manifest.interactive.pocketTabs,
+    "rects,singlePocketStrips,strips",
+    "pocket tabs carry only rects, full strips, and single-pocket strips"
+  )
 end
 
 function T.quantity_cancel_and_label_origins_are_required()
@@ -1142,6 +1157,56 @@ function T.path_enumeration_lists_referenced_files_without_reauditing_the_contra
     end
   end
   Assert.isTrue(found, "traversal still reaches the tab images")
+end
+
+-- The one-pocket selection presentation: the current Bag manifest
+-- carries exactly two singleton tab strips (Items and Berries, at
+-- their native tab placements beside the eight full strips) and the
+-- refusal template for ineligible selections, so a manifest without
+-- either required field is stale and must fail the bumped contract.
+function T.single_pocket_strips_and_refusal_template_are_required()
+  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v22", "the Bag schema bumps exactly one version")
+  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v22", "the contract schema matches the validator")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v22", "the cache reader matches the validator")
+  Assert.equal(DerivedAssetContract.bag.cacheFormat, "bag-cache-v4", "the Bag cache format bumps exactly one version")
+  Assert.equal(BagCache.FORMAT, "bag-cache-v4", "the cache format identity matches the contract")
+
+  local function withSinglePocketStrips()
+    local manifest = validFocusManifest()
+    manifest.interactive.pocketTabs.singlePocketStrips = {
+      items = { image = "assets/generated/bag/tabs-single-items.g4im", width = 256, height = 32 },
+      berries = { image = "assets/generated/bag/tabs-single-berries.g4im", width = 256, height = 32 },
+    }
+    manifest.interactive.text.berryPotsCannotChoose = {
+      segments = { { kind = "item" }, { kind = "text", value = " cannot be chosen." } },
+    }
+    return manifest
+  end
+
+  Assert.isTrue(
+    BagAssetSchema.isValidManifest(withSinglePocketStrips()),
+    "a manifest carrying both single-pocket strips and the refusal template must pass"
+  )
+
+  local withoutStrips = withSinglePocketStrips()
+  withoutStrips.interactive.pocketTabs.singlePocketStrips = nil
+  assertInvalid(withoutStrips, "a manifest without the single-pocket strips must fail")
+  local withoutItems = withSinglePocketStrips()
+  withoutItems.interactive.pocketTabs.singlePocketStrips.items = nil
+  assertInvalid(withoutItems, "a manifest without the Items single-pocket strip must fail")
+  local withoutBerries = withSinglePocketStrips()
+  withoutBerries.interactive.pocketTabs.singlePocketStrips.berries = nil
+  assertInvalid(withoutBerries, "a manifest without the Berries single-pocket strip must fail")
+  local extraStrip = withSinglePocketStrips()
+  extraStrip.interactive.pocketTabs.singlePocketStrips.medicine = {
+    image = "assets/generated/bag/tabs-single-medicine.g4im",
+    width = 256,
+    height = 32,
+  }
+  assertInvalid(extraStrip, "a third single-pocket strip outside the two admitted pockets must fail")
+  local withoutRefusal = withSinglePocketStrips()
+  withoutRefusal.interactive.text.berryPotsCannotChoose = nil
+  assertInvalid(withoutRefusal, "a manifest without the refusal template must fail")
 end
 
 return { tests = T }

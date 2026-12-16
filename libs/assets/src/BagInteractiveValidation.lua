@@ -105,6 +105,7 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
       tossConfirm = true,
       tossResult = true,
       selectedItem = true,
+      berryPotsCannotChoose = true,
       escapeRopeHaveFollower = true,
       escapeRopeNotNow = true,
       escapeRopeNotHere = true,
@@ -122,6 +123,7 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     checkTemplate(text.tossConfirm, schemaContext, "interactive.text.tossConfirm", quantityKinds)
     checkTossResult(text.tossResult, schemaContext)
     checkTemplate(text.selectedItem, schemaContext, "interactive.text.selectedItem", itemKinds)
+    checkTemplate(text.berryPotsCannotChoose, schemaContext, "interactive.text.berryPotsCannotChoose", itemKinds)
     local refusalKinds = { text = true }
     checkTemplate(text.escapeRopeHaveFollower, schemaContext, "interactive.text.escapeRopeHaveFollower", refusalKinds)
     checkTemplate(text.escapeRopeNotNow, schemaContext, "interactive.text.escapeRopeNotNow", refusalKinds)
@@ -380,8 +382,15 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     end
   end
 
+  local SINGLE_POCKETS = { items = true, berries = true }
+
   local function checkPocketTabs(pocketTabs, schemaContext)
-    Checks.checkRecord(pocketTabs, { rects = true, strips = true }, schemaContext, "interactive.pocketTabs")
+    Checks.checkRecord(
+      pocketTabs,
+      { rects = true, strips = true, singlePocketStrips = true },
+      schemaContext,
+      "interactive.pocketTabs"
+    )
     Checks.checkFixedArray(
       pocketTabs.rects,
       constantsForValidation.TAB_COUNT,
@@ -398,6 +407,24 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     for _, pocket in ipairs(constantsForValidation.POCKETS) do
       local visual = pocketTabs.strips[pocket]
       local what = "interactive.pocketTabs.strips." .. pocket
+      Checks.checkVisual(visual, schemaContext, what)
+      if visual.width ~= 256 or visual.height ~= 32 then
+        Checks.reject(what .. " must be exactly 256x32", schemaContext)
+      end
+    end
+    -- The one-pocket selection presentation: exactly the Items and
+    -- Berries singleton strips, each carrying only its active native
+    -- tab contribution at the canonical strip size.
+    Checks.checkRecord(
+      pocketTabs.singlePocketStrips,
+      SINGLE_POCKETS,
+      schemaContext,
+      "interactive.pocketTabs.singlePocketStrips",
+      "a pocket record"
+    )
+    for _, pocket in ipairs({ "items", "berries" }) do
+      local visual = pocketTabs.singlePocketStrips[pocket]
+      local what = "interactive.pocketTabs.singlePocketStrips." .. pocket
       Checks.checkVisual(visual, schemaContext, what)
       if visual.width ~= 256 or visual.height ~= 32 then
         Checks.reject(what .. " must be exactly 256x32", schemaContext)

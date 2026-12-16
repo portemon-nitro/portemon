@@ -104,6 +104,8 @@ ArtifactState.KINDS = {
   -- bundle carrying the complete overlay 111 artifact, never demanded
   -- by field boot.
   ["bug-contest-swap"] = true,
+  -- The on-demand Berry Pots presentation manifest.
+  ["berry-pots"] = true,
   -- Two independently published Pokedex scopes: the semantic data catalog
   -- (field-runtime prerequisite) and the on-demand presentation manifest.
   -- Each owns its exact payload and marker files, never the shared data
@@ -235,6 +237,10 @@ local function checkKey(kind, key)
   end
   if kind == "bug-contest-swap" then
     assert(key == "global", "catch comparison artifacts require the global key")
+    return
+  end
+  if kind == "berry-pots" then
+    assert(key == "global", "berry pots artifacts require the global key")
     return
   end
   if kind == "ending" then
