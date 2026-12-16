@@ -319,6 +319,22 @@ function T.logical_zone_crossing_can_require_a_detour_away_from_the_target()
   Assert.isTrue(#result.steps > 0, "the route includes the required detour before its seam")
 end
 
+function T.physical_only_cells_inherit_the_current_zone_instead_of_crossing()
+  local map = fakeMap()
+  map.coverage = {
+    containsGlobal = function(_, x, z)
+      return x >= 0 and x < 32 and z >= 0 and z < 32
+    end,
+    mapHeaderAt = function()
+      return 0
+    end,
+  }
+  local result = FieldRoutePlanner.plan(contextFor(map, 4, 4), tileGoal(8, 4, 0), {})
+  Assert.equal(result.status, "exact", "headerless physical-only terrain expands ordinarily")
+  Assert.equal(result.finalState.fieldX, 8)
+  Assert.equal(result.finalState.fieldZ, 4)
+end
+
 function T.parent_links_reconstruct_without_copying_routes_per_neighbor()
   -- A branching open field forces many equal-cost candidates through the
   -- heap; the exact route must still be optimal and deterministic.

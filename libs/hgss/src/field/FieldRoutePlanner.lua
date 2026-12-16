@@ -19,6 +19,7 @@
 -- deterministic via (g + h, h, insertion sequence).
 
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
+local FieldZoneIdentity = require("libs.hgss.src.world.FieldZoneIdentity")
 
 local FieldRoutePlanner = {}
 
@@ -168,9 +169,23 @@ local function surfaceKeyOf(map, destination)
   return nil
 end
 
+-- The logical zone owning a coordinate, classified through
+-- FieldZoneIdentity: a physical-only (headerless) cell inherits the
+-- searched map, so it never reads as a foreign zone.
+---@param map FieldRoutePlannerMap
+---@param fieldX integer
+---@param fieldZ integer
+---@return integer?
+local function logicalZoneAt(map, fieldX, fieldZ)
+  if not map.coverage or type(map.coverage.mapHeaderAt) ~= "function" or map.mapId == nil then
+    return nil
+  end
+  return FieldZoneIdentity.logicalZoneAt(map.coverage, fieldX, fieldZ, map.mapId)
+end
+
 -- A step that lands in a cell already resident in the coverage window can
 -- still cross into a different logical map (`FieldNavigationBoundary`'s own
--- `crossesLogicalZone` concept): the destination cell's own `mapHeaderId`
+-- `crossesLogicalZone` concept): the destination cell's logical zone
 -- differs from the map the search started on. Committing that step rebinds
 -- the player's surface identity onto the destination map's own composite
 -- terrain, so its real surfaceId cannot be predicted from this search's
@@ -178,11 +193,8 @@ end
 -- driven and observed like a beyond-resident-region boundary crossing, never
 -- asserted against a planned surfaceId.
 local function crossesLogicalZone(map, destination)
-  if not map.coverage or type(map.coverage.mapHeaderAt) ~= "function" then
-    return false
-  end
-  local destinationHeader = map.coverage:mapHeaderAt(destination.fieldX, destination.fieldZ)
-  return destinationHeader ~= nil and destinationHeader ~= map.mapId
+  local destinationZone = logicalZoneAt(map, destination.fieldX, destination.fieldZ)
+  return destinationZone ~= nil and destinationZone ~= map.mapId
 end
 
 -- A disposable production `FieldPlayer` standing at the given node, sharing
@@ -591,7 +603,7 @@ function FieldRoutePlanner.plan(context, goal, limits)
   local partial = nil
   local targetX = goal.kind == "tile" and goal.fieldX or goal.targetX
   local targetZ = goal.kind == "tile" and goal.fieldZ or goal.targetZ
-  local targetHeader = map.coverage ~= nil and map.coverage:mapHeaderAt(targetX, targetZ) or nil
+  local targetHeader = logicalZoneAt(map, targetX, targetZ)
   local targetInsideCurrentMap = targetHeader == map.mapId
 
   while #open > 0 do
@@ -655,9 +667,7 @@ function FieldRoutePlanner.plan(context, goal, limits)
               local distance = distanceForProgress(destination, goal, cells)
               local sourceDistance = distanceForProgress(node, goal, cells)
               local entersTargetMap = targetHeader ~= nil
-                and map.coverage ~= nil
-                and type(map.coverage.mapHeaderAt) == "function"
-                and map.coverage:mapHeaderAt(destination.fieldX, destination.fieldZ) == targetHeader
+                and logicalZoneAt(map, destination.fieldX, destination.fieldZ) == targetHeader
               local preferBoundary = boundary == nil
               if boundary ~= nil then
                 local previousEntersTargetMap = boundary.entersTargetMap == true
