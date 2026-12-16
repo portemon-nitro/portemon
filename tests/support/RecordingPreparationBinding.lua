@@ -58,6 +58,14 @@ function RecordingPreparationBinding.installAlph(runtime)
     "_unownReportBindingId",
     "report"
   )
+  installOne(
+    runtime,
+    "bindPhotoCapturePreparation",
+    "unbindPhotoCapturePreparation",
+    "_photoCapturePreparation",
+    "_photoCaptureBindingId",
+    "capture"
+  )
 end
 
 return RecordingPreparationBinding

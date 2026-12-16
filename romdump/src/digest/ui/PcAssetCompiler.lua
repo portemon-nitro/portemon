@@ -1497,6 +1497,10 @@ local function _compile(romFs)
   promptArchive, archives.touch_subwindow = openSource(romFs, "touch_subwindow", dependencies)
   local photoDataArchive
   photoDataArchive, archives.photoData = openSource(romFs, "photoData", dependencies)
+  local viewfinderArchive
+  viewfinderArchive, archives.viewfinder = openSource(romFs, "viewfinder", dependencies)
+  local touchChoiceArchive
+  touchChoiceArchive, archives.touchChoice = openSource(romFs, "touchChoice", dependencies)
 
   local storageUi = {} ---@type table<string, unknown>
   for _, role in ipairs({
@@ -1703,6 +1707,57 @@ local function _compile(romFs)
     )
     albumUi.viewerBackground = encodeVisual(viewerImage, "photo-album-viewer", assets)
   end
+  -- Capture chrome beside the album: the viewfinder screen (MAIN BG2,
+  -- a 32x24 tilemap) and the idle choice background (SUB BG2). Both
+  -- publish their visible 256x192 band exactly as authored.
+  local function renderCaptureVisual(archive, source, role, dependencyRole)
+    local decoded = decodeAlbumScreen(archive, source, dependencyRole, dependencies)
+    local screen = decoded.screen
+    local columns = screen.width / 8
+    local visible = {}
+    for row = 0, 23 do
+      for column = 1, columns do
+        visible[#visible + 1] = screen.entries[row * columns + column]
+      end
+    end
+    local image = G2dRasterizer.renderScreen(
+      decoded.character,
+      decoded.palette,
+      { width = screen.width, height = 192, entries = visible },
+      { role = role }
+    )
+    return encodeVisual(image, role, assets)
+  end
+  local captureViewfinder = PcSources.photoCaptureViewfinder
+  selections["photoAlbum.capture.viewfinder"] = {
+    path = PcSources.archives.viewfinder.path,
+    fileId = archives.viewfinder.fileId,
+    members = {
+      character = captureViewfinder.character,
+      palette = captureViewfinder.palette,
+      screen = captureViewfinder.screen,
+    },
+  }
+  local captureIdle = PcSources.photoCaptureIdleChoice
+  selections["photoAlbum.capture.idleChoiceBackground"] = {
+    path = PcSources.archives.touchChoice.path,
+    fileId = archives.touchChoice.fileId,
+    members = { character = captureIdle.character, palette = captureIdle.palette, screen = captureIdle.screen },
+  }
+  local captureVisuals = {
+    viewfinder = renderCaptureVisual(
+      viewfinderArchive,
+      captureViewfinder,
+      "photo-capture-viewfinder",
+      "photoAlbum.capture.viewfinder"
+    ),
+    idleChoiceBackground = renderCaptureVisual(
+      touchChoiceArchive,
+      captureIdle,
+      "photo-capture-idle-choice",
+      "photoAlbum.capture.idleChoiceBackground"
+    ),
+  }
 
   local text, boxNames, expansionNameFormat = compileText(romFs, dependencies)
   local sequences = mergeSequences(albumSequences, mailboxSequences)
@@ -1737,6 +1792,7 @@ local function _compile(romFs)
     photoAlbum = {
       ui = albumUi,
       photoLocations = photoLocations,
+      capture = captureVisuals,
     },
     text = text,
     sequences = sequences,

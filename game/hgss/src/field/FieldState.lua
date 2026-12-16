@@ -14,6 +14,8 @@ local FieldPresentationResources = require("game.hgss.src.field.FieldPresentatio
 local FieldMenuCompositionCoordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
+local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
 local StandardFade = require("libs.hgss.src.presentation.StandardFade")
@@ -2120,6 +2122,10 @@ function FieldState:resize(width, height)
   if alphInscriptionHost ~= nil then
     alphInscriptionHost:cancelPointerCapture()
   end
+  local photoCaptureHost = self.runtime.photoCaptureHost
+  if photoCaptureHost ~= nil then
+    photoCaptureHost:cancelPointerCapture()
+  end
   local alphPuzzleHost = self.runtime.alphPuzzleHost
   if alphPuzzleHost ~= nil then
     alphPuzzleHost:cancelPointerCapture()
@@ -2974,6 +2980,68 @@ function FieldState:_retentionInputForFrame(worldParts)
   return input
 end
 
+-- The capture panes mirror the photo album's one-display and dual
+-- topology pair: the scene pane above, the idle choice pane below,
+-- resolved from the measured display surfaces so a single display
+-- still carries two distinct rects (stacked or side-by-side) instead
+-- of one rect anchored inside the main surface. A sub-1x single
+-- display falls back to the alph puzzle's fractional envelope pair.
+local CAPTURE_UPPER = { id = "upper", width = 256, height = 192 }
+local CAPTURE_LOWER = { id = "lower", width = 256, height = 192 }
+
+---@param context table<string, unknown> measured layout context
+---@param horizontal boolean side-by-side when true, stacked otherwise
+---@return table<string, unknown> upper placement
+---@return table<string, unknown> lower placement
+local function fractionalCapturePair(context, horizontal)
+  local primary = assert(context.primary, "the capture pair requires its primary surface")
+  local usable = assert(primary.usableBounds, "the capture pair requires drawable space")
+  local envelopeWidth = horizontal and 512 or 256
+  local envelopeHeight = horizontal and 192 or 384
+  local envelope = LayoutGeometry.centeredFit(usable, envelopeWidth, envelopeHeight, {
+    pixelRatio = context.measurement.pixelRatio,
+  })
+  local upperRect = { x = 0, y = 0, width = 256, height = 192 }
+  local lowerRect = horizontal and { x = 256, y = 0, width = 256, height = 192 }
+    or { x = 0, y = 192, width = 256, height = 192 }
+  return assert(LayoutGeometry.subPlacement(envelope, upperRect), "the capture upper pane fits its envelope"),
+    assert(LayoutGeometry.subPlacement(envelope, lowerRect), "the capture lower pane fits its envelope")
+end
+
+---@param runtime FieldRuntime the presented field runtime
+---@return table<string, unknown> upper placement carrying the capture scene
+---@return table<string, unknown> lower placement carrying the idle background
+local function capturePanePlacements(runtime)
+  local measurement = assert(runtime.presentationDisplay, "the capture panes require the measured display")
+  local configuration = ApplicationLayout.classify(measurement)
+  local selection = ApplicationLayout.selectSurfaces(measurement)
+  local context = {
+    measurement = measurement,
+    configuration = configuration,
+    primary = selection.primary,
+    secondary = selection.secondary,
+  }
+  local geometry
+  if configuration == "dualDisplay" then
+    geometry = ApplicationLayout.nativeDual(context, CAPTURE_UPPER, CAPTURE_LOWER, {
+      lower = { maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 } },
+    })
+  elseif configuration == "wide" then
+    geometry = ApplicationLayout.sideBySide(context, CAPTURE_UPPER, CAPTURE_LOWER)
+    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
+      return fractionalCapturePair(context, true)
+    end
+  else
+    geometry = ApplicationLayout.stacked(context, CAPTURE_UPPER, CAPTURE_LOWER)
+    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
+      return fractionalCapturePair(context, false)
+    end
+  end
+  local upper = assert(geometry.placements[CAPTURE_UPPER.id], "the capture scene needs its upper pane")
+  local lower = assert(geometry.placements[CAPTURE_LOWER.id], "the idle background needs its lower pane")
+  return upper, lower
+end
+
 function FieldState:draw()
   local lg = love.graphics
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
@@ -3480,6 +3548,19 @@ function FieldState:draw()
   local unownReportHost = self.runtime.unownReportHost
   if unownReportHost ~= nil and unownReportHost:isActive() then
     resources:drawUnownReport(assert(unownReportHost:status(), "active report host publishes its status"))
+  end
+  -- The photographer capture is the same faded-field takeover: the
+  -- inviting script fades the field out before the launch, so the
+  -- private capture scene and its own covers paint after the screen
+  -- fade. This site never prepares or steps the child.
+  local photoCaptureHost = self.runtime.photoCaptureHost
+  if photoCaptureHost ~= nil and photoCaptureHost:isActive() then
+    local mainPlacement, lowerPlacement = capturePanePlacements(self.runtime)
+    resources:drawPhotoCapture(
+      assert(photoCaptureHost:status(), "active capture host publishes its status"),
+      mainPlacement,
+      lowerPlacement
+    )
   end
   -- The script-owned party selection draws over the faded field: the source
   -- opens it after fading the overworld to black, so it paints after the

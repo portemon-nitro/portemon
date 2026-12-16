@@ -383,6 +383,11 @@ function M.voltorbFlip(spec)
   return op("voltorb_flip", spec)
 end
 
+function M.cameronPhoto(spec)
+  assert(type(spec) == "table", "photographer spec must be a table")
+  return op("cameron_photo", spec)
+end
+
 function M.pcCount(spec)
   assert(type(spec) == "table", "PC count spec must be a table")
   return op("pc_count", spec)

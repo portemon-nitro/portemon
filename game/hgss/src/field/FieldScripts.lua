@@ -577,6 +577,7 @@ end
 ---@field safariDecorationScriptHost table<string, unknown>? the script-owned decoration child host
 ---@field voltorbFlip table<string, unknown>? the script-owned card game child host
 ---@field alphInscriptionHost table<string, unknown>? the script-owned inscription overlay host
+---@field photoCapture table<string, unknown>? the script-owned photo capture host
 ---@field alphPuzzleHost table<string, unknown>? the script-owned picture-puzzle child host
 ---@field unownReportHost table<string, unknown>? the script-owned Unown Report child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
@@ -1157,6 +1158,7 @@ function FieldScripts.new(opts)
       safariDecorationScriptHost = opts.safariDecorationScriptHost,
       voltorbFlip = opts.voltorbFlip,
       alphInscriptionHost = opts.alphInscriptionHost,
+      photoCapture = opts.photoCapture,
       alphPuzzleScriptHost = opts.alphPuzzleHost,
       unownReportScriptHost = opts.unownReportHost,
       advanceAsync = advanceAsync,

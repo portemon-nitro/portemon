@@ -74,6 +74,7 @@ local BLOCKING_OPS = {
   follower_interact = true,
   pc_open = true,
   voltorb_flip = true,
+  cameron_photo = true,
   pc_hof_open = true,
   pokegear_open = true,
   phone_run_call = true,

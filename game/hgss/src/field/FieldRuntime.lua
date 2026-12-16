@@ -2388,6 +2388,11 @@ function FieldRuntime:_composeFieldServices(boot)
   -- over the live field (no world leave or restore).
   local AlphInscriptionHost = require("game.hgss.src.alph.AlphInscriptionHost")
   self.alphInscriptionHost = AlphInscriptionHost.new({ runtime = self })
+  -- The one script-owned photographer capture host beside it: the 615
+  -- task owns the source wait, this host owns the single transaction,
+  -- its private scene and visual lease, and the exposure choreography.
+  local PhotoCaptureHost = require("game.hgss.src.pc.PhotoCaptureHost")
+  self.photoCaptureHost = PhotoCaptureHost.new({ runtime = self })
   -- The one script-owned Alph picture-puzzle host beside it: the 713
   -- task owns the world lifecycle, this host owns the single child
   -- and the solved-flag publication after close and restore.
@@ -3032,6 +3037,7 @@ function FieldRuntime:_startFieldSession(boot)
     safariAreaCustomizerScriptHost = self.safariAreaCustomizerScriptHost,
     safariDecorationScriptHost = self.safariDecorationScriptHost,
     alphInscriptionHost = self.alphInscriptionHost,
+    photoCaptureHost = self.photoCaptureHost,
     alphPuzzleHost = self.alphPuzzleHost,
     unownReportHost = self.unownReportHost,
     safariInteractionFacts = safariInteractionFacts,
@@ -3525,6 +3531,18 @@ function FieldRuntime:update(dt)
       if type(childStatus) == "table" and childStatus.preparationError ~= nil then
         self:failAlphInscriptionPresentation(
           "alph inscription preparation failed: " .. tostring(childStatus.preparationError)
+        )
+      end
+    end
+    -- The photographer capture child advances only its bounded
+    -- preparation here; its source phases advance on the task poll.
+    local photoCaptureHost = self.photoCaptureHost
+    if photoCaptureHost ~= nil and photoCaptureHost:isActive() then
+      photoCaptureHost:prepare()
+      local childStatus = photoCaptureHost:status()
+      if type(childStatus) == "table" and childStatus.preparationError ~= nil then
+        self:failPhotoCapturePresentation(
+          "photographer capture preparation failed: " .. tostring(childStatus.preparationError)
         )
       end
     end
@@ -4251,6 +4269,29 @@ function FieldRuntime:unbindAlphInscriptionPreparation(binding)
   end
 end
 
+-- Installs the field photographer capture preparation factory for the
+-- presented lifetime, mirroring the inscription binding.
+---@param acquire fun(): table<string, unknown> per-open capture lease factory
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindPhotoCapturePreparation(acquire)
+  assert(type(acquire) == "function", "capture preparation binding requires its acquire function")
+  assert(self._photoCapturePreparation == nil, "one capture preparation binding owns the presented lifetime")
+  self._photoCaptureBindingId = (self._photoCaptureBindingId or 0) + 1
+  self._photoCapturePreparation = { id = self._photoCaptureBindingId, acquire = acquire }
+  return self._photoCaptureBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a
+-- replacement owner, and capture factories created after disposal
+-- fail at launch instead of presenting without preparation.
+---@param binding integer binding identity from bindPhotoCapturePreparation
+function FieldRuntime:unbindPhotoCapturePreparation(binding)
+  local current = self._photoCapturePreparation
+  if current ~= nil and current.id == binding then
+    self._photoCapturePreparation = nil
+  end
+end
+
 -- Installs the field Alph picture-puzzle preparation factory for
 -- the presented lifetime, mirroring the inscription binding.
 ---@param acquire fun(): table<string, unknown> per-open puzzle lease factory
@@ -4855,7 +4896,7 @@ end
 -- application host itself when no environment does) before publishing the
 -- terminal error.
 ---@param reason string
----@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|SafariDecorationScriptHost|VoltorbFlipScriptHost|AlphInscriptionHost|AlphPuzzleScriptHost|UnownReportScriptHost|nil
+---@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|SafariAreaCustomizerScriptHost|SafariDecorationScriptHost|VoltorbFlipScriptHost|AlphInscriptionHost|PhotoCaptureHost|AlphPuzzleScriptHost|UnownReportScriptHost|nil
 function FieldRuntime:_failApplicationPresentation(reason, host)
   assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
@@ -4890,6 +4931,11 @@ end
 ---@param reason string
 function FieldRuntime:failAlphInscriptionPresentation(reason)
   self:_failApplicationPresentation(reason, self.alphInscriptionHost)
+end
+
+---@param reason string
+function FieldRuntime:failPhotoCapturePresentation(reason)
+  self:_failApplicationPresentation(reason, self.photoCaptureHost)
 end
 
 ---@param reason string
@@ -9510,6 +9556,10 @@ function FieldRuntime:_releaseAll()
     local failure = self.alphInscriptionHost:dispose()
     applicationFailure = applicationFailure or failure
   end
+  if self.photoCaptureHost ~= nil then
+    local failure = self.photoCaptureHost:dispose()
+    applicationFailure = applicationFailure or failure
+  end
   if self.alphPuzzleHost ~= nil then
     local failure = self.alphPuzzleHost:dispose()
     applicationFailure = applicationFailure or failure
@@ -9539,6 +9589,7 @@ function FieldRuntime:_releaseAll()
   self.safariDecorationScriptHost = nil
   self.voltorbFlipScriptHost = nil
   self.alphInscriptionHost = nil
+  self.photoCaptureHost = nil
   self.alphPuzzleHost = nil
   self.unownReportHost = nil
   self.martHost = nil
@@ -9668,6 +9719,7 @@ function FieldRuntime:_releaseAll()
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self._voltorbFlipPreparation, self._voltorbFlipBindingId = nil, nil
   self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
+  self._photoCapturePreparation, self._photoCaptureBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
@@ -9748,6 +9800,11 @@ function FieldRuntime:dispose()
     applicationFailure = self.alphInscriptionHost:dispose()
     self.alphInscriptionHost = nil
   end
+  if self.photoCaptureHost ~= nil then
+    local failure = self.photoCaptureHost:dispose()
+    applicationFailure = applicationFailure or failure
+    self.photoCaptureHost = nil
+  end
   if self.alphPuzzleHost ~= nil then
     local failure = self.alphPuzzleHost:dispose()
     applicationFailure = applicationFailure or failure
@@ -9761,6 +9818,7 @@ function FieldRuntime:dispose()
   self._safariAreaCustomizerPreparation, self._safariAreaCustomizerBindingId = nil, nil
   self._safariDecorationPreparation, self._safariDecorationBindingId = nil, nil
   self._alphInscriptionPreparation, self._alphInscriptionBindingId = nil, nil
+  self._photoCapturePreparation, self._photoCaptureBindingId = nil, nil
   self._alphPuzzlePreparation, self._alphPuzzleBindingId = nil, nil
   self._unownReportPreparation, self._unownReportBindingId = nil, nil
   self.safariObjectData = nil

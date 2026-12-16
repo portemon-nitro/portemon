@@ -79,7 +79,8 @@ function PcPresentationFixture.manifest()
   end
   local wallpaperNameColors = {}
   for wallpaperId in pairs(wallpapers) do
-    wallpaperNameColors[wallpaperId] = { ink = { r = wallpaperId, g = 2, b = 2 }, shadow = { r = wallpaperId, g = 1, b = 1 } }
+    wallpaperNameColors[wallpaperId] =
+      { ink = { r = wallpaperId, g = 2, b = 2 }, shadow = { r = wallpaperId, g = 1, b = 1 } }
   end
   local boxNames = {}
   for box = 1, 18 do
@@ -386,6 +387,10 @@ function PcPresentationFixture.manifest()
           fieldZ = 7,
           hiddenPropModels = { false, false },
         },
+      },
+      capture = {
+        viewfinder = visual("photo-capture-viewfinder"),
+        idleChoiceBackground = visual("photo-capture-idle-choice-background"),
       },
     },
     text = { banks = textBanks },

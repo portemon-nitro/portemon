@@ -1857,6 +1857,24 @@ function FieldWindowLowering.pcPhotoFull(ins)
   return { op = "pc_photo_full", result = Operands.varRef(ins.operands[1]) }
 end
 
+-- ScrCmd_CameronPhoto reads one literal halfword photo index and waits
+-- for the native capture with no result; an index no authored photo row
+-- carries (or a variable-shaped operand) is unsupported, never a capture.
+function FieldWindowLowering.cameronPhoto(ins)
+  local photoId = Operands.operandValue(ins.operands[1])
+  if type(photoId) ~= "number" or photoId % 1 ~= 0 or photoId < 0 or photoId > 92 then
+    return {
+      op = "unsupported",
+      command = 615,
+      originalName = "ScrCmd_CameronPhoto",
+      arguments = { photoId },
+      sourceOffset = ins.offset,
+      reason = "ScrCmd_CameronPhoto needs a literal photo index in 0..92",
+    }
+  end
+  return { op = "cameron_photo", photoId = photoId }
+end
+
 local FieldHandlers = {
   [44] = nonNpcMessage,
   [45] = npcMessage,
@@ -2028,6 +2046,7 @@ local FieldHandlers = {
   [500] = pcTerminalStart,
   [501] = pcTerminalOn,
   [502] = pcTerminalOff,
+  [615] = FieldWindowLowering.cameronPhoto,
   [616] = countPcPhotos,
   [617] = openPcPhotoAlbum,
   [618] = FieldWindowLowering.pcPhotoFull,

@@ -22,6 +22,11 @@ local SafariAreaCustomizerPresentationResources =
 local SafariDecorationPresentationResources = require("game.hgss.src.safari.SafariDecorationPresentationResources")
 local VoltorbFlipPresentationResources = require("game.hgss.src.voltorbflip.VoltorbFlipPresentationResources")
 local AlphInscriptionPresentationResources = require("game.hgss.src.alph.AlphInscriptionPresentationResources")
+local PhotoScene = require("game.hgss.src.pc.PhotoScene")
+local PhotoSceneRenderer = require("libs.hgss.src.presentation.PhotoSceneRenderer")
+local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
+local MenuVisual = require("libs.assets.src.MenuVisual")
+local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local AlphPuzzlePresentationResources = require("game.hgss.src.alph.AlphPuzzlePresentationResources")
 local UnownReportPresentationResources = require("game.hgss.src.alph.UnownReportPresentationResources")
 local BugContestSwapPresentationResources = require("game.hgss.src.bugcontest.BugContestSwapPresentationResources")
@@ -80,6 +85,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@alias SafariDecorationPreparationAcquire fun(): table<string, unknown>
 ---@alias VoltorbFlipPreparationAcquire fun(): table<string, unknown>
 ---@alias AlphInscriptionPreparationAcquire fun(): table<string, unknown>
+---@alias PhotoCapturePreparationAcquire fun(): table<string, unknown>
 ---@alias AlphPuzzlePreparationAcquire fun(puzzleId: integer): table<string, unknown>
 ---@alias UnownReportPreparationAcquire fun(projection: table<string, unknown>): table<string, unknown>
 
@@ -107,6 +113,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field unbindVoltorbFlipPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime card game preparation unbinding in presented composition
 ---@field bindAlphInscriptionPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: AlphInscriptionPreparationAcquire): integer runtime inscription preparation binding in presented composition
 ---@field unbindAlphInscriptionPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime inscription preparation unbinding in presented composition
+---@field bindPhotoCapturePreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: PhotoCapturePreparationAcquire): integer runtime capture preparation binding in presented composition
+---@field unbindPhotoCapturePreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime capture preparation unbinding in presented composition
 ---@field bindAlphPuzzlePreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: AlphPuzzlePreparationAcquire): integer runtime puzzle preparation binding in presented composition
 ---@field unbindAlphPuzzlePreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime puzzle preparation unbinding in presented composition
 ---@field bindUnownReportPreparation fun(runtime: FieldPresentationResourcesRuntime, acquire: UnownReportPreparationAcquire): integer runtime report preparation binding in presented composition
@@ -116,6 +124,9 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind Mail reads
 ---@field monService table<string, unknown>? the live party mon service behind idle selector prediction
 ---@field monCatalog table<string, unknown>? the resolved mon catalog borrowed by pokedex composition
+---@field versionId string? the selected game version behind the private photo scene
+---@field mapLoader FieldMapLoader? the live field map loader borrowed by the private photo scene
+---@field cameraProfiles table<string, unknown>? the destination camera profiles borrowed by the private photo scene
 ---@field pokedexCatalog table<string, unknown>? the borrowed generated dex catalog behind pokedex composition
 ---@field messageProvider table<string, unknown>? the borrowed field message provider
 ---@field audio table<string, unknown>? the borrowed field audio owner
@@ -191,6 +202,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field voltorbFlipResources VoltorbFlipPresentationResources? the one lazily owned field card game preparation leaf
 ---@field _alphInscriptionBinding integer? installed inscription preparation binding identity
 ---@field alphInscriptionResources AlphInscriptionPresentationResources? the one lazily owned field inscription preparation leaf
+---@field _photoCaptureBinding integer? installed capture preparation binding identity
+---@field _photoCaptureLease table<string, unknown>? the one active capture lease
 ---@field _alphPuzzleBinding integer? installed puzzle preparation binding identity
 ---@field alphPuzzleResources AlphPuzzlePresentationResources? the one lazily owned field puzzle preparation leaf
 ---@field _unownReportBinding integer? installed report preparation binding identity
@@ -878,6 +891,15 @@ function FieldPresentationResources.new(runtime)
     )
     self._alphInscriptionBinding = bindAlphInscriptionPreparation(runtime, function()
       return self:alphInscription():acquire()
+    end)
+    -- The capture acquisition binding stays late-bound the same way:
+    -- installing it acquires no scene and loads no graphics.
+    local bindPhotoCapturePreparation = assert(
+      runtime.bindPhotoCapturePreparation,
+      "presented capture preparation requires the runtime preparation binding"
+    )
+    self._photoCaptureBinding = bindPhotoCapturePreparation(runtime, function()
+      return self:photoCaptureAcquire()
     end)
     -- The puzzle acquisition binding stays late-bound the same way:
     -- installing it acquires no images and loads no graphics.
@@ -3303,6 +3325,7 @@ function FieldPresentationResources:dispose()
   local safariDecorationBinding = self._safariDecorationBinding
   local voltorbFlipBinding = self._voltorbFlipBinding
   local alphInscriptionBinding = self._alphInscriptionBinding
+  local photoCaptureBinding = self._photoCaptureBinding
   local alphPuzzleBinding = self._alphPuzzleBinding
   local unownReportBinding = self._unownReportBinding
   local careBinding = self._pokemonCareBinding
@@ -3316,6 +3339,7 @@ function FieldPresentationResources:dispose()
   self._safariDecorationBinding = nil
   self._voltorbFlipBinding = nil
   self._alphInscriptionBinding = nil
+  self._photoCaptureBinding = nil
   self._alphPuzzleBinding = nil
   self._unownReportBinding = nil
   self._pokemonCareBinding = nil
@@ -3377,6 +3401,13 @@ function FieldPresentationResources:dispose()
     )
     unbindAlphInscription(presentationRuntime, alphInscriptionBinding)
   end
+  if photoCaptureBinding ~= nil and presentationRuntime ~= nil then
+    local unbindPhotoCapture = assert(
+      presentationRuntime.unbindPhotoCapturePreparation,
+      "the installed capture binding requires its runtime unbinding"
+    )
+    unbindPhotoCapture(presentationRuntime, photoCaptureBinding)
+  end
   if alphPuzzleBinding ~= nil and presentationRuntime ~= nil then
     local unbindAlphPuzzle = assert(
       presentationRuntime.unbindAlphPuzzlePreparation,
@@ -3426,6 +3457,11 @@ function FieldPresentationResources:dispose()
   if self.alphInscriptionResources then
     self.alphInscriptionResources:release()
     self.alphInscriptionResources = nil
+  end
+  if self._photoCaptureLease ~= nil then
+    local lease = assert(self._photoCaptureLease, "the retained capture lease is present")
+    self._photoCaptureLease = nil
+    lease:release()
   end
   if self.alphPuzzleResources then
     self.alphPuzzleResources:release()
@@ -4168,6 +4204,210 @@ function FieldPresentationResources:drawVoltorbFlip(status)
     graphics = hostGraphics,
     images = assets.images,
   }, status, plan)
+end
+
+-- Acquires the one active capture lease: a fresh private photo scene
+-- over the live loader's collaborators plus the compiled capture
+-- chrome (viewfinder and idle choice background) through one image
+-- scope. Preparation advances both only in bounded work; release
+-- returns the scene and every scoped image exactly once.
+---@return table<string, unknown> lease with scene, prepare, status, and release
+function FieldPresentationResources:photoCaptureAcquire()
+  assert(self._photoCaptureLease == nil, "one capture lease owns the presented lifetime")
+  local runtime = assert(self._presentationRuntime, "capture preparation borrows the presented runtime")
+  local manifest = assert(self.pcManifest, "capture preparation borrows the PC manifest")
+  local photoAlbum = assert(manifest.photoAlbum, "capture preparation borrows the PC manifest")
+  local captureSection = assert(photoAlbum.capture, "capture chrome is compiled beside the album")
+  local viewfinderVisual = assert(captureSection.viewfinder, "capture chrome carries its viewfinder")
+  local idleVisual = assert(captureSection.idleChoiceBackground, "capture chrome carries its idle background")
+  local scene = PhotoScene.new({
+    versionId = runtime.versionId,
+    derivedAssets = runtime.derivedAssets,
+    monCatalog = runtime.monCatalog,
+    profile = runtime.playerData.profile,
+    cacheFs = runtime.cacheFs,
+    fieldMapLoader = runtime.mapLoader,
+    cameraProfiles = runtime.cameraProfiles,
+  })
+  local owner = self
+  local lease = {
+    scene = scene,
+    _released = false,
+    _scope = MenuImageScope.new(owner._imagePool),
+    _paths = { viewfinderVisual.image, idleVisual.image },
+    _prepared = nil,
+    _failure = nil,
+    _viewfinderPrepared = nil,
+    _idlePrepared = nil,
+  }
+  local viewfinderImage = viewfinderVisual.image
+  local idleImage = idleVisual.image
+  function lease:status()
+    if self._failure ~= nil then
+      return { phase = "failed", failure = self._failure }
+    end
+    local sceneStatus = self.scene:status()
+    if sceneStatus.phase == "failed" then
+      return { phase = "failed", failure = sceneStatus.failure }
+    end
+    if self._prepared ~= nil and sceneStatus.phase == "ready" then
+      return { phase = "ready" }
+    end
+    return { phase = "pending" }
+  end
+  function lease:prepare(workUnits)
+    if self._released then
+      return { phase = "failed", failure = "capture lease is released" }
+    end
+    if self._failure ~= nil then
+      return { phase = "failed", failure = self._failure }
+    end
+    local budget = workUnits or 16
+    local sceneStatus = self.scene:status()
+    if sceneStatus.phase == "failed" then
+      self._failure = tostring(sceneStatus.failure)
+      return { phase = "failed", failure = self._failure }
+    end
+    self.scene:advance(budget)
+    sceneStatus = self.scene:status()
+    if sceneStatus.phase == "failed" then
+      self._failure = tostring(sceneStatus.failure)
+      return { phase = "failed", failure = self._failure }
+    end
+    if self._prepared ~= nil then
+      return self:status()
+    end
+    local result = self._scope:prepare(self._paths, { remaining = budget })
+    if result.kind == "failed" then
+      self._failure = assert(result.error, "a failed capture preparation names its cause")
+      return { phase = "failed", failure = self._failure }
+    end
+    if result.kind ~= "ready" then
+      return { phase = "pending" }
+    end
+    local candidate = assert(result.candidate, "a ready capture preparation carries its candidate")
+    -- The candidate map holds pool leases verbatim ({image, palette, kind,
+    -- width, height}); PreparedMenuVisual binds that lease through to
+    -- ImageSampling, so the palette must travel with the image or an
+    -- indexed capture chrome paints raw palette indices.
+    local images = candidate.images
+    local function prepared(imagePath, width, height)
+      return PreparedMenuVisual.prepare(
+        images,
+        MenuVisual.visual({
+          image = imagePath,
+          width = width,
+          height = height,
+          offsetX = 0,
+          offsetY = 0,
+        })
+      )
+    end
+    local built, builtError = pcall(function()
+      self._viewfinderPrepared = prepared(viewfinderImage, viewfinderVisual.width, viewfinderVisual.height)
+      self._idlePrepared = prepared(idleImage, idleVisual.width, idleVisual.height)
+    end)
+    if not built then
+      self._failure = tostring(builtError)
+      return { phase = "failed", failure = self._failure }
+    end
+    local retire = self._scope:adopt(candidate)
+    self._prepared = true
+    local retireFailure = retire()
+    if retireFailure ~= nil then
+      self._failure = tostring(retireFailure)
+      return { phase = "failed", failure = self._failure }
+    end
+    return self:status()
+  end
+  function lease:release()
+    if self._released then
+      return nil
+    end
+    self._released = true
+    if owner._photoCaptureLease == self then
+      owner._photoCaptureLease = nil
+    end
+    local firstFailure = nil
+    local okScene, sceneFailure = pcall(self.scene.dispose, self.scene)
+    if not okScene then
+      firstFailure = tostring(sceneFailure)
+    elseif sceneFailure ~= nil and firstFailure == nil then
+      firstFailure = tostring(sceneFailure)
+    end
+    local scope = self._scope
+    self._scope = nil
+    if scope ~= nil then
+      local okScope, scopeFailure
+      if self._prepared ~= nil then
+        okScope, scopeFailure = pcall(scope.release, scope)
+      else
+        okScope, scopeFailure = pcall(scope.discard, scope)
+      end
+      if not okScope then
+        firstFailure = firstFailure or tostring(scopeFailure)
+      elseif scopeFailure ~= nil and firstFailure == nil then
+        firstFailure = tostring(scopeFailure)
+      end
+    end
+    self._viewfinderPrepared = nil
+    self._idlePrepared = nil
+    return firstFailure
+  end
+  self._photoCaptureLease = lease
+  return lease
+end
+
+-- Paints the active capture over the covered field: the private scene
+-- with the source viewfinder on the main surface, the idle choice
+-- background on the lower surface, then the shutter wipe and the
+-- host's local cover above both. Draws only prepared work; a pending
+-- lease paints its cover over black.
+---@param status table<string, unknown> live capture host status
+---@param mainPlacement table<string, unknown> resolved main logical placement
+---@param lowerPlacement table<string, unknown> resolved lower logical placement
+function FieldPresentationResources:drawPhotoCapture(status, mainPlacement, lowerPlacement)
+  assert(type(status) == "table", "the capture application presents its status")
+  local graphics = assert(love and love.graphics, "capture drawing requires its host graphics namespace")
+  local lease = self._photoCaptureLease
+  local cover = status.coverAlpha or 0
+  LogicalSurface.draw(graphics, mainPlacement, function()
+    graphics.setColor(1, 1, 1, 1)
+    if status.view ~= nil then
+      PhotoSceneRenderer.draw(status.view, {}, { fieldRenderer = self.renderer })
+      if lease ~= nil and lease._viewfinderPrepared ~= nil then
+        PreparedMenuVisual.drawPrepared(graphics, lease._viewfinderPrepared, { x = 0, y = 0 })
+      end
+    end
+    if status.shutterDirection ~= nil then
+      local step = status.shutterStep or 0
+      local bar = 16 * step
+      if status.shutterDirection == "open" then
+        bar = 96 - bar
+      end
+      if bar > 0 then
+        graphics.setColor(0, 0, 0, 1)
+        graphics.rectangle("fill", 0, 0, 256, bar)
+        graphics.rectangle("fill", 0, 192 - bar, 256, bar)
+      end
+    end
+    if cover > 0 then
+      graphics.setColor(0, 0, 0, cover)
+      graphics.rectangle("fill", 0, 0, 256, 192)
+    end
+    graphics.setColor(1, 1, 1, 1)
+  end)
+  LogicalSurface.draw(graphics, lowerPlacement, function()
+    graphics.setColor(1, 1, 1, 1)
+    if lease ~= nil and lease._idlePrepared ~= nil then
+      PreparedMenuVisual.drawPrepared(graphics, lease._idlePrepared, { x = 0, y = 0 })
+    end
+    if cover > 0 then
+      graphics.setColor(0, 0, 0, cover)
+      graphics.rectangle("fill", 0, 0, 256, 192)
+    end
+    graphics.setColor(1, 1, 1, 1)
+  end)
 end
 
 -- Draws the inscription overlay inside the native field pane placement:

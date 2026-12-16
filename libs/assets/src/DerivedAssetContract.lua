@@ -516,9 +516,12 @@ DerivedAssetContract.scripts = {
   -- sidecars, and selects the generation with one active index carrying the
   -- logical resource mapping and per-member closures; v6 of the index keys
   -- each resource by member and source script slot and carries no hashes.
+  -- Member v2 lowers the photographer command (615) to its blocking
+  -- capture operation, so a member bundle generated while 615 was
+  -- unsupported rebuilds instead of serving the stale node.
   cacheFormat = "script-cache-v8",
   indexSchema = "g4-script-index-v6",
-  memberSchema = "g4-script-member-v1",
+  memberSchema = "g4-script-member-v2",
 }
 
 DerivedAssetContract.fieldWeather = {
@@ -894,9 +897,11 @@ DerivedAssetContract.party = {
 -- stale v7 cache with containing-cell coordinates must fail readiness.
 -- v9 carries the native album location/blank icons, page art variants and
 -- viewer sub-screen art, so a stale v8 cache without them must fail readiness.
+-- v10 carries the capture viewfinder and idle choice background beside the
+-- album, so a stale v9 cache without the capture chrome must fail readiness.
 DerivedAssetContract.pc = {
   cacheFormat = "pc-cache-v1",
-  schema = "g4-pc-v9",
+  schema = "g4-pc-v10",
 }
 
 -- The walker family carries the source-independent ordinary course catalog

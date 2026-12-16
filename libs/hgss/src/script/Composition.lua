@@ -70,6 +70,7 @@ local TASK_MODULES = {
   "libs.hgss.src.script.tasks.UnownReportTask",
   "libs.hgss.src.script.tasks.SafariDecorationTask",
   "libs.hgss.src.script.tasks.VoltorbFlipTask",
+  "libs.hgss.src.script.tasks.CameronPhotoTask",
   "libs.hgss.src.script.tasks.BankTransactionTask",
 }
 

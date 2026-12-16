@@ -2888,6 +2888,11 @@ function HANDLERS.voltorb_flip(node, run)
   requireService(run, "voltorbFlip")
   return blockOnTask(run, "voltorb_flip", { machine = node.machine, city = node.city }, nil)
 end
+function HANDLERS.cameron_photo(node, run)
+  requireForeground(run, "cameron_photo")
+  requireService(run, "photoCapture")
+  return blockOnTask(run, "cameron_photo", { photoId = node.photoId }, nil)
+end
 function HANDLERS.pc_count(node, run)
   local count = requireService(run, "pcTerminal"):count(node.kind)
   semanticsFor(run).writeRef(node.result, count, run)

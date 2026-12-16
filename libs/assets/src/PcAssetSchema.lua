@@ -814,7 +814,7 @@ function PcAssetSchema.assertManifest(manifest)
   end
 
   local photoAlbum = root.photoAlbum --[[@as table<string, unknown>]]
-  exactKeys(photoAlbum, { ui = true, photoLocations = true }, "photoAlbum")
+  exactKeys(photoAlbum, { ui = true, photoLocations = true, capture = true }, "photoAlbum")
   checkPhotoLocations(photoAlbum.photoLocations)
   exactKeys(photoAlbum.ui, {
     sprites = true,
@@ -892,6 +892,15 @@ function PcAssetSchema.assertManifest(manifest)
     end
   end
   checkAnimationMap(photoAlbum.ui.animations, "photoAlbum.ui.animations", 10)
+  exactKeys(photoAlbum.capture, { viewfinder = true, idleChoiceBackground = true }, "photoAlbum.capture")
+  checkVisual(photoAlbum.capture.viewfinder, "photoAlbum.capture.viewfinder")
+  if photoAlbum.capture.viewfinder.width ~= 256 or photoAlbum.capture.viewfinder.height ~= 192 then
+    fail("photoAlbum.capture.viewfinder must be a full 256x192 surface")
+  end
+  checkVisual(photoAlbum.capture.idleChoiceBackground, "photoAlbum.capture.idleChoiceBackground")
+  if photoAlbum.capture.idleChoiceBackground.width ~= 256 or photoAlbum.capture.idleChoiceBackground.height ~= 192 then
+    fail("photoAlbum.capture.idleChoiceBackground must be a full 256x192 surface")
+  end
   exactKeys(root.text, { banks = true }, "text")
   checkTextBanks(root.text.banks)
   checkSequences(root.sequences, "sequences")

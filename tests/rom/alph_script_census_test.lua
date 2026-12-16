@@ -1,8 +1,8 @@
 -- ROM conformance census for the Ruins of Alph script banks: every
 -- compiled script in the outside, lab, chamber, hidden-room, hall,
 -- hall-entrance, and second-room banks lowers and verifies cleanly,
--- apart from the photo-button scripts, which are intentionally
--- unsupported pending a dedicated photo implementation. The four
+-- including the photo-button scripts, whose command lowers to the
+-- blocking capture operation. The four
 -- inscription commands and the four picture-puzzle launches appear
 -- exactly once each, in their chamber scripts.
 
@@ -45,9 +45,8 @@ local CLUE_OPERANDS = {
   ["43:1"] = 2,
   ["45:1"] = 3,
 }
--- The photo-button scripts are intentionally unsupported pending a
--- dedicated photo implementation; these are their only authored sites
--- in this graph.
+-- The photo-button scripts carry the photographer command; these are
+-- their only authored sites in this graph.
 local PHOTO_SITES = {
   ["37:4"] = true,
   ["37:5"] = true,
@@ -62,7 +61,7 @@ local INSCRIPTION_SITES = {
   ["45:1"] = true,
 }
 
-function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
+function T.alph_banks_lower_cleanly(romFs)
   local archive, memberIrs = FieldScripts.decodeMembers(romFs, MEMBERS)
   local problems = {}
   local inscriptionSites = {}
@@ -96,23 +95,19 @@ function T.alph_banks_lower_cleanly_apart_from_the_photo_command(romFs)
       end
     end
     for _, node in ipairs(lowered.unsupported or {}) do
-      local allowedPhoto = node.command == PHOTO_COMMAND and PHOTO_SITES[label] == true
-      if not allowedPhoto then
-        problems[#problems + 1] = label
-          .. " unsupported command "
-          .. tostring(node.command)
-          .. " ("
-          .. tostring(node.op or node.name or "?")
-          .. ")"
-      end
+      problems[#problems + 1] = label
+        .. " unsupported command "
+        .. tostring(node.command)
+        .. " ("
+        .. tostring(node.op or node.name or "?")
+        .. ")"
     end
   end)
   Assert.isTrue(scriptCount > 30, "the census decodes the Alph script banks, got " .. scriptCount)
   Assert.deepEqual(
     problems,
     {},
-    "reachable Alph scripts must lower and verify cleanly apart from the photo-button commands: "
-      .. table.concat(problems, " | ")
+    "reachable Alph scripts must lower and verify cleanly: " .. table.concat(problems, " | ")
   )
   for label in pairs(INSCRIPTION_SITES) do
     Assert.equal(inscriptionSites[label], 1, "script " .. label .. " carries exactly one inscription command")

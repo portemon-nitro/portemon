@@ -4765,6 +4765,9 @@ return {
       },
     },
     [615] = {
+      feature = "pc",
+      disposition = "supported",
+      classification = "native_wait",
       name = "ScrCmd_CameronPhoto",
       widths = {
         [1] = 2,

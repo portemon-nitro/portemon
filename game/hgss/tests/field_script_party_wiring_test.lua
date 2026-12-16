@@ -96,6 +96,40 @@ local function stubRuntime()
     safariDecorationScriptHost = {},
     voltorbFlipScriptHost = {},
     alphInscriptionHost = {},
+    -- Inert capture child: completes composition only; these scenarios
+    -- never dispatch the photographer command.
+    photoCaptureHost = {
+      active = nil,
+      open = function(self)
+        self.active = {}
+        return self.active
+      end,
+      activeHandle = function(self)
+        return self.active
+      end,
+      step = function() end,
+      result = function()
+        return nil
+      end,
+      close = function(self)
+        self.active = nil
+        return nil
+      end,
+      cancel = function(self)
+        self.active = nil
+        return nil
+      end,
+      isActive = function(self)
+        return self.active ~= nil
+      end,
+      status = function()
+        return nil
+      end,
+      activeUiInput = function()
+        return nil
+      end,
+      cancelPointerCapture = function() end,
+    },
     alphPuzzleHost = {},
     unownReportHost = {},
   }

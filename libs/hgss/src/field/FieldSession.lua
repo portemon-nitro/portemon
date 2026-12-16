@@ -73,6 +73,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host; absent sessions route no customizer lane
 ---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host; absent sessions route no decoration lane
 ---@field alphInscriptionHost FieldSession.EasyChatHost? script-owned inscription host; absent sessions route no inscription lane
+---@field photoCaptureHost FieldSession.EasyChatHost? script-owned capture host; absent sessions route no capture lane
 ---@field alphPuzzleHost FieldSession.EasyChatHost? script-owned picture-puzzle host; absent sessions route no puzzle lane
 ---@field unownReportHost FieldSession.EasyChatHost? script-owned Unown Report host; absent sessions route no report lane
 ---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
@@ -176,6 +177,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field safariAreaCustomizerScriptHost FieldSession.EasyChatHost? script-owned area customizer host behind editor commands
 ---@field safariDecorationScriptHost FieldSession.EasyChatHost? script-owned decoration host behind arrangement commands
 ---@field alphInscriptionHost FieldSession.EasyChatHost? script-owned inscription host behind inscription commands
+---@field photoCaptureHost FieldSession.EasyChatHost? script-owned capture host behind the photographer command
 ---@field alphPuzzleHost FieldSession.EasyChatHost? script-owned picture-puzzle host behind puzzle commands
 ---@field unownReportHost FieldSession.EasyChatHost? script-owned Unown Report host behind the registered report command
 ---@field safariInteractionFacts (fun(): { placeEligible: boolean, removeEligible: boolean }?)? safari admission facts for interaction snapshots
@@ -567,6 +569,16 @@ function FieldSession.new(options)
       "field session inscription host needs its active and input operations"
     )
   end
+  if options.photoCaptureHost ~= nil then
+    assert(
+      type(options.photoCaptureHost) == "table"
+        and type(options.photoCaptureHost.isActive) == "function"
+        and type(options.photoCaptureHost.activeHandle) == "function"
+        and type(options.photoCaptureHost.activeUiInput) == "function"
+        and type(options.photoCaptureHost.cancelPointerCapture) == "function",
+      "field session capture host needs its active and input operations"
+    )
+  end
   if options.alphPuzzleHost ~= nil then
     assert(
       type(options.alphPuzzleHost) == "table"
@@ -664,6 +676,7 @@ function FieldSession.new(options)
     safariAreaCustomizerScriptHost = options.safariAreaCustomizerScriptHost,
     safariDecorationScriptHost = options.safariDecorationScriptHost,
     alphInscriptionHost = options.alphInscriptionHost,
+    photoCaptureHost = options.photoCaptureHost,
     alphPuzzleHost = options.alphPuzzleHost,
     unownReportHost = options.unownReportHost,
     safariInteractionFacts = options.safariInteractionFacts,
@@ -1452,6 +1465,9 @@ function FieldSession:admitsTrainerSight()
   if self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() then
     return false
   end
+  if self.photoCaptureHost ~= nil and self.photoCaptureHost:isActive() then
+    return false
+  end
   if self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() then
     return false
   end
@@ -1588,6 +1604,10 @@ function FieldSession:_phoneClaimed()
   end
   local alphInscriptionHost = self.alphInscriptionHost
   if alphInscriptionHost ~= nil and hostModal(alphInscriptionHost) then
+    return true
+  end
+  local photoCaptureHost = self.photoCaptureHost
+  if photoCaptureHost ~= nil and hostModal(photoCaptureHost) then
     return true
   end
   local alphPuzzleHost = self.alphPuzzleHost
@@ -2164,6 +2184,7 @@ end
 ---@field safariDecoration boolean script-owned decoration child
 ---@field voltorbFlip boolean script-owned card game child
 ---@field alphInscription boolean script-owned inscription child
+---@field photoCapture boolean script-owned photographer capture child
 ---@field alphPuzzle boolean script-owned picture-puzzle child
 ---@field unownReport boolean script-owned Unown Report child
 ---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
@@ -2202,6 +2223,7 @@ local function snapshotModalStatus(self)
     safariDecoration = self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive() or false,
     voltorbFlip = self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() or false,
     alphInscription = self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() or false,
+    photoCapture = self.photoCaptureHost ~= nil and self.photoCaptureHost:isActive() or false,
     alphPuzzle = self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() or false,
     unownReport = self.unownReportHost ~= nil and self.unownReportHost:isActive() or false,
     care = careHost ~= nil and careHost:isActive() or false,
@@ -2268,6 +2290,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.care
           or status.alphInscription
+          or status.photoCapture
           or status.alphPuzzle
           or status.unownReport
         )
@@ -2291,6 +2314,7 @@ local function snapshotModalStatus(self)
           or status.care
           or status.voltorbFlip
           or status.alphInscription
+          or status.photoCapture
           or status.alphPuzzle
           or status.unownReport
         )
@@ -2314,6 +2338,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.voltorbFlip
           or status.alphInscription
+          or status.photoCapture
           or status.alphPuzzle
           or status.unownReport
         )
@@ -2337,6 +2362,7 @@ local function snapshotModalStatus(self)
           or status.care
           or status.voltorbFlip
           or status.alphInscription
+          or status.photoCapture
           or status.alphPuzzle
           or status.unownReport
         )
@@ -2383,6 +2409,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.care
           or status.alphInscription
+          or status.photoCapture
           or status.unownReport
         )
       ),
@@ -2405,6 +2432,7 @@ local function snapshotModalStatus(self)
           or status.safariDecoration
           or status.care
           or status.alphInscription
+          or status.photoCapture
           or status.alphPuzzle
         )
       ),
@@ -2456,6 +2484,9 @@ local function captureOwner(status)
   end
   if status.alphInscription then
     return "alphInscription"
+  end
+  if status.photoCapture then
+    return "photoCapture"
   end
   if status.alphPuzzle then
     return "alphPuzzle"
@@ -2513,6 +2544,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.safariDecoration
     or before.voltorbFlip
     or before.alphInscription
+    or before.photoCapture
     or before.alphPuzzle
     or before.unownReport
     or before.care
@@ -2543,6 +2575,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.safariDecoration
     or before.voltorbFlip
     or before.alphInscription
+    or before.photoCapture
     or before.alphPuzzle
     or before.unownReport
     or before.care
@@ -2560,6 +2593,8 @@ local function runScriptPhase(self, inputSnapshot)
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.safariDecorationScriptHost:activeUiInput())
     elseif before.alphInscription and self.alphInscriptionHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.alphInscriptionHost:activeUiInput())
+    elseif before.photoCapture then
+      uiEvents = {}
     elseif before.alphPuzzle and self.alphPuzzleHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, self.alphPuzzleHost:activeUiInput())
     elseif before.unownReport and self.unownReportHost ~= nil then
@@ -2612,6 +2647,7 @@ local function runScriptPhase(self, inputSnapshot)
         or before.safariDecoration
         or before.voltorbFlip
         or before.alphInscription
+        or before.photoCapture
         or before.alphPuzzle
         or before.unownReport
       )

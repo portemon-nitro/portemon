@@ -988,6 +988,7 @@ function FieldScriptComposition.compose(runtime, options)
     ),
     voltorbFlip = assert(runtime.voltorbFlipScriptHost, "card game scripts require the script-owned card game host"),
     alphInscriptionHost = assert(runtime.alphInscriptionHost, "alph scripts require the script-owned inscription host"),
+    photoCapture = assert(runtime.photoCaptureHost, "photographer scripts require the script-owned capture host"),
     alphPuzzleHost = assert(runtime.alphPuzzleHost, "alph scripts require the script-owned picture-puzzle host"),
     unownReportHost = assert(runtime.unownReportHost, "registered report use requires the script-owned report host"),
     battle = options.battle,

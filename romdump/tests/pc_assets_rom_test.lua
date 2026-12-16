@@ -88,9 +88,12 @@ function T.real_source_compiles_all_wallpaper_and_stationery_variants(romFs, _)
   Assert.isTrue(type(bundle.provenance) == "table", "the compiled family returns source provenance")
   local archives = assert(bundle.provenance.archives)
   local selections = assert(bundle.provenance.selections)
+  -- viewfinder (a/2/6/1) and touchChoice (a/2/3/7) are the retained
+  -- capture archives: the viewfinder chrome and the idle choice
+  -- background beside the photo album.
   Assert.keySet(
     archives,
-    "font,mailbox,photoAlbum,photoData,stationery,storage,touch_subwindow",
+    "font,mailbox,photoAlbum,photoData,stationery,storage,touchChoice,touch_subwindow,viewfinder",
     "retained source archive inventory"
   )
   for _, expected in ipairs({
@@ -99,6 +102,8 @@ function T.real_source_compiles_all_wallpaper_and_stationery_variants(romFs, _)
     { key = "stationery", path = "a/0/7/9", memberCount = 37, selectedMemberCount = 37 },
     { key = "photoAlbum", path = "a/1/7/1", memberCount = 13, selectedMemberCount = 13 },
     { key = "photoData", path = "a/2/5/4", memberCount = 93, selectedMemberCount = 93 },
+    { key = "viewfinder", path = "a/2/6/1", memberCount = 3, selectedMemberCount = 3 },
+    { key = "touchChoice", path = "a/2/3/7", memberCount = 18, selectedMemberCount = 18 },
   }) do
     local archive = assert(archives[expected.key], "the compiler records " .. expected.key .. " archive provenance")
     Assert.equal(archive.path, expected.path, expected.key .. " uses the expected source archive")

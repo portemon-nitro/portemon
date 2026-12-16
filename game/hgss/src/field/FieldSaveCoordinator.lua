@@ -186,6 +186,18 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
       return nil, "Save deferred: an alph inscription is active"
     end
   end
+  -- The photographer capture owns the field the same way while it
+  -- blocks: no save may capture mid-exposure or during the owning
+  -- script's post-photo return tail before its foreground releases.
+  local photoCaptureHost = runtime.photoCaptureHost
+  if photoCaptureHost ~= nil then
+    local scheduler = runtime.session and runtime.session.scriptScheduler or nil
+    local blocked = type(photoCaptureHost.blocksSave) == "function" and photoCaptureHost:blocksSave(scheduler)
+      or photoCaptureHost:isActive()
+    if blocked then
+      return nil, "Save deferred: a photographer capture is active"
+    end
+  end
   -- The picture puzzle owns the field the same way while it blocks:
   -- no save may capture mid-puzzle, nor during the owning script's
   -- post-puzzle tail before its foreground releases.

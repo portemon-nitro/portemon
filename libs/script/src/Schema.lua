@@ -432,6 +432,14 @@ Schema.OPERATIONS = {
       city = { type = "integer", required = true },
     },
   },
+  -- ScrCmd_CameronPhoto carries one literal photo index (0..92) and
+  -- publishes no result; the range is enforced at lowering and by the
+  -- blocking task's creation validation.
+  cameron_photo = {
+    fields = {
+      photoId = { type = "integer", required = true },
+    },
+  },
   pc_count = {
     fields = {
       kind = { type = "enum:pc_count_kind", required = true },
@@ -3058,6 +3066,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.voltorbFlip(spec)",
         canonical = "op=voltorb_flip",
         notes = "spec={machine,city}; blocks on the card game application and publishes no result.",
+      },
+      {
+        signature = "S.cameronPhoto(spec)",
+        canonical = "op=cameron_photo",
+        notes = "spec={photoId}; blocks on the native photograph capture and publishes no result.",
       },
       {
         signature = "S.pcCount(spec)",
