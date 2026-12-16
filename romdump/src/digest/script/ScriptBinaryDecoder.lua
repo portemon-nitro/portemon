@@ -314,20 +314,24 @@ local function spanningMovementAt(state, cursor)
   return nil
 end
 
-local function skipTerminatedRegion(state, cursor)
+local function skipTerminatedRegion(state, cursor, limit)
   -- A justified position (some instruction's own resolved jump/call target)
   -- is unambiguous regardless of distance: GoTo's dead zone is the source's
   -- own loop-condition idiom (`goto check; body: ...; check: compare; goto_if
   -- body`) as often as it is a few bytes of padding, so the search cannot
   -- stop at a small fixed window the way movement-shape recovery does.
+  -- A following script entry is still a hard ownership boundary: later
+  -- scripts may have their own justified targets, but they are never part
+  -- of the terminated script being decoded.
   local length = state.bytes:length()
-  for lookahead = 1, length - cursor - 1 do
+  local boundary = limit ~= nil and math.min(length, limit) or length
+  for lookahead = 1, boundary - cursor - 1 do
     if state.justified[cursor + lookahead] ~= 0 then
       return cursor + lookahead, true
     end
   end
   local candidate, shapeSize = movementShapeAt(state, cursor, 0)
-  if candidate == nil then
+  if candidate == nil or (limit ~= nil and candidate + shapeSize > limit) then
     return nil, false
   end
   registerMovement(state, candidate)
@@ -560,7 +564,7 @@ local function decodeAbuttingEnd(state, script, cursor)
   return cursor + 2
 end
 
-local function decodeCursor(state, script, cursor, terminated, tailRun, terminatedBy)
+local function decodeCursor(state, script, cursor, terminated, tailRun, terminatedBy, limit)
   local block = state.movements[cursor]
   if block ~= nil then
     return cursor + block.size, terminated, false, terminatedBy
@@ -592,7 +596,7 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
         return endCursor, true, false, nil
       end
     end
-    local nextCursor, nextTailRun = skipTerminatedRegion(state, cursor)
+    local nextCursor, nextTailRun = skipTerminatedRegion(state, cursor, limit)
     if nextCursor == nil then
       return nil, false, false, nil
     end
@@ -615,6 +619,16 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
   return nextCursor, terminated, tailRun, terminatedBy
 end
 
+local function nextScriptStart(state, label)
+  local nextStart = nil
+  for _, entry in ipairs(state.entries) do
+    if entry.label > label and (nextStart == nil or entry.label < nextStart) then
+      nextStart = entry.label
+    end
+  end
+  return nextStart
+end
+
 local function decodeScriptPass(state)
   local scripts = {}
   for scriptIndex, entry in ipairs(state.entries) do
@@ -623,6 +637,7 @@ local function decodeScriptPass(state)
       index = scriptIndex - 1,
       instructions = {},
     }
+    local limit = nextScriptStart(state, entry.label)
     local cursor = entry.label
     local terminated = false
     local tailRun = false
@@ -634,8 +649,11 @@ local function decodeScriptPass(state)
         break
       end
       local nextCursor, nextTerminated, nextTailRun, nextTerminatedBy =
-        decodeCursor(state, script, cursor, terminated, tailRun, terminatedBy)
+        decodeCursor(state, script, cursor, terminated, tailRun, terminatedBy, limit)
       if nextCursor == nil then
+        break
+      end
+      if limit ~= nil and nextCursor > limit then
         break
       end
       cursor = nextCursor

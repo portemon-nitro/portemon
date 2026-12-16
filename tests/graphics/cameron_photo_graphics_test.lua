@@ -241,7 +241,6 @@ function T.the_capture_paints_viewfinder_and_idle_lower_screen(scope)
       local placed = false
       for _, side in ipairs(sides) do
         local targetX, targetZ = committed.fieldX + side.dx, committed.fieldZ + side.dz
-        local occupant = runtime.actors:getById("map:" .. runtime.runtimeMap.mapId .. ":object:0")
         local blocked = false
         for _, other in ipairs(runtime.actors:actorsOf(runtime.runtimeMap.mapId)) do
           local pos = other:getFieldPosition()
@@ -249,7 +248,7 @@ function T.the_capture_paints_viewfinder_and_idle_lower_screen(scope)
             blocked = true
           end
         end
-        if not blocked and occupant == nil or not blocked then
+        if not blocked then
           runtime.player:setScriptPosition({ fieldX = targetX, fieldZ = targetZ })
           runtime.player:turn(side.face)
           placed = true

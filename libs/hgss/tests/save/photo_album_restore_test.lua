@@ -237,7 +237,7 @@ function T.impossible_party_and_subject_combinations_are_refused_atomically()
   specialExtra.party[2] = chikorita()
   refused(specialExtra, "a special-subject record rejects a second subject")
 
-  for _, subject in ipairs({ "0352", "352x", "0", "" }) do
+  for _, subject in ipairs({ "0352", "352x", "0", "", "65536" }) do
     local record = photoRecord("CHIKORITA")
     record.subjectSprite = subject
     refused(record, "special subject '" .. subject .. "' is not a canonical positive decimal sprite")
@@ -279,6 +279,57 @@ function T.impossible_party_and_subject_combinations_are_refused_atomically()
     })
   end, "a batch holding an impossible record is refused whole")
   Assert.deepEqual(mixed:capture(), before, "a refused batch publishes no member")
+end
+
+function T.record_field_domains_match_source_storage_and_catalog_rejects_unknown_species()
+  local tooLargeIcon = photoRecord("CHIKORITA")
+  tooLargeIcon.icon = 128
+  local err = Assert.throws(function()
+    PhotoAlbum.new(snapshotWith(tooLargeIcon))
+  end, "a gallery icon above the source seven-bit field is rejected")
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, "GAME_SAVE_BUCKET_INVALID")
+
+  local maxIcon = photoRecord("CHIKORITA")
+  maxIcon.icon = 127
+  Assert.deepEqual(PhotoAlbum.new(snapshotWith(maxIcon)):get(0), maxIcon, "the largest seven-bit icon stays valid")
+
+  local maxSubject = photoRecord("CHIKORITA")
+  maxSubject.subjectSprite = "65535"
+  Assert.deepEqual(
+    PhotoAlbum.new(snapshotWith(maxSubject)):get(0),
+    maxSubject,
+    "the largest source u16 subject sprite stays valid"
+  )
+
+  local function catalog()
+    local self = {}
+    function self:form(species, form)
+      if species ~= "CHIKORITA" or form ~= 0 then
+        error("unknown species or form", 0)
+      end
+      return { species = species, form = form }
+    end
+    return self
+  end
+  local unknown = photoRecord("CHIKORITA")
+  unknown.party[1].species = "MISSINGNO"
+  local catalogErr = Assert.throws(function()
+    PhotoAlbum.new(snapshotWith(unknown), { monCatalog = catalog() })
+  end, "restore rejects a party subject outside the current catalog")
+  Assert.isTrue(Errors.is(catalogErr))
+  Assert.equal(catalogErr.code, "GAME_SAVE_BUCKET_INVALID")
+  Assert.deepEqual(
+    PhotoAlbum.new(snapshotWith(unknown)):get(0),
+    unknown,
+    "trusted restore without a catalog context still copies the record"
+  )
+  local known = photoRecord("CHIKORITA")
+  Assert.deepEqual(
+    PhotoAlbum.new(snapshotWith(known), { monCatalog = catalog() }):get(0),
+    known,
+    "a catalogued party subject restores"
+  )
 end
 
 function T.stale_photo_preparations_still_refuse_without_publication()

@@ -4,8 +4,9 @@
 -- Admission snapshots the live profile, avatar, party, and clock
 -- through the existing owners and prepares a detached record through
 -- PhotoCapture; a full album or a party with no living lead refuses
--- with no staging, shutter, or write. The private scene stages behind
--- the retained cover while prepare() advances bounded preparation;
+-- with no staging, shutter, or write (the latter deliberately replaces
+-- the retail GetFirstAliveMonInParty_CrashIfNone assert). The private
+-- scene stages behind the retained cover while prepare() advances bounded preparation;
 -- step() alone advances the source evaluations (placement waits,
 -- reveal and final brightness fades, the pre- and post-shutter holds,
 -- and the two six-step main-screen shutter wipes) and samples the
@@ -275,12 +276,15 @@ local function isRefused(active)
 end
 
 -- Source placement sequence: ordinary rows iterate every party slot up
--- to the source count (egg holes included); special rows stage the
--- subject first, then the living lead.
+-- to the source count (egg holes included); special rows evaluate two
+-- placement groups, the subject then the living lead.
 ---@param active table<string, unknown>
----@return integer slot count in placement order
-local function placementSlots(active)
+---@return integer placement group count
+local function placementGroups(active)
   local record = assert(active.record, "an admitted capture carries its prepared record")
+  if record.subjectSprite ~= nil then
+    return 2
+  end
   return assert(record.sourcePartyCount, "the prepared record carries its source party count")
 end
 
@@ -329,6 +333,7 @@ function PhotoCaptureHost:open(request)
         },
         exposed = false,
         phase = "done",
+        coverAlpha = 0,
         preparationError = nil,
       }
       self._last = nil
@@ -510,7 +515,7 @@ function PhotoCaptureHost:step(handle, _)
     if done then
       active.counter = 0
       active.slot = active.slot + 1
-      if active.slot >= placementSlots(active) then
+      if active.slot >= placementGroups(active) then
         active.phase = "props"
       else
         active.phase = "place"

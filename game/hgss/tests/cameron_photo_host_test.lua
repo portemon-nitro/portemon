@@ -303,21 +303,8 @@ end
 --- Drive one opened capture to its terminal result, advancing the
 --- private scene once per tick as the field preparation cadence would.
 local function driveToTerminal(host, handle, world, maxTicks)
-  local scene = nil
   for _ = 1, maxTicks or 2400 do
-    if type(world.runtime._photoCapturePreparation.acquire) == "function" then
-      -- The lease scene is owned by the host; advance every scene the
-      -- world handed out through its record by stepping the host.
-    end
     stepHost(host, handle, world)
-    scene = world.sceneRecord
-    if scene.phase == "pending" then
-      scene.progress = scene.progress + 1
-      if scene.progress >= 3 then
-        scene.phase = "ready"
-        scene.readyTick = world.tick
-      end
-    end
     observeWrite(world)
     local result = readResult(host, handle)
     if result ~= nil then
@@ -350,13 +337,6 @@ function T.tests.a_capture_exposes_once_at_the_first_fade_completion()
   local result = nil
   for _ = 1, 2400 do
     stepHost(host, handle, world)
-    if world.sceneRecord.phase == "pending" then
-      world.sceneRecord.progress = world.sceneRecord.progress + 1
-      if world.sceneRecord.progress >= 3 then
-        world.sceneRecord.phase = "ready"
-        world.sceneRecord.readyTick = world.tick
-      end
-    end
     observeWrite(world)
     if not crossed and #shutterPlays(world) == 1 then
       world.clock = { year = 2026, month = 12, day = 16, hour = 0, minute = 0, second = 5 }
@@ -459,6 +439,13 @@ function T.tests.a_special_capture_stages_only_the_subject_and_the_living_lead()
   Assert.deepEqual(record.party[2], false, "the special row leaves the remaining slots empty")
   Assert.notNil(record.subjectSprite, "the special row keeps its source subject")
   Assert.equal(world.sceneRecord.requests[1].photo.subjectSprite, "101", "the scene stages the source subject")
+  -- The special row evaluates the subject and living-lead placement
+  -- groups separately: 14 evaluations instead of an ordinary row's 21
+  -- for three party slots, so its source timeline is 58 ticks from
+  -- scene readiness to the shutter sound.
+  local stageTicks = assert(shutterPlays(world)[1], "the special capture plays its shutter").tick
+    - assert(world.sceneRecord.readyTick, "the special scene became ready")
+  Assert.equal(stageTicks, 58, "a special row runs both source placement groups, got " .. tostring(stageTicks))
 end
 
 local function seedFullAlbum(album)
@@ -486,6 +473,9 @@ function T.tests.a_full_album_refuses_without_staging_or_writing()
   local handle = host:open({ photoId = 0, scriptId = "test-script" })
   local result = driveToTerminal(host, handle, world, 60)
   Assert.notNil(result, "a full album reaches its refusal terminal promptly")
+  local refusedStatus = host:status()
+  Assert.equal(refusedStatus.coverAlpha, 0, "a refused capture paints no black cover frame")
+  Assert.isNil(refusedStatus.view, "a refused capture stages no view")
   closeHost(host, handle)
   Assert.equal(album:usedCount(), 36, "the refusal writes no thirty-seventh photograph")
   Assert.equal(#world.sceneRecord.requests, 0, "the refusal stages no scene")
@@ -499,6 +489,7 @@ function T.tests.a_party_with_no_living_lead_refuses_without_staging()
   local handle = host:open({ photoId = 0, scriptId = "test-script" })
   local result = driveToTerminal(host, handle, world, 60)
   Assert.notNil(result, "a party with no living lead reaches its refusal terminal promptly")
+  Assert.equal(host:status().coverAlpha, 0, "a leadless refusal paints no black cover frame")
   closeHost(host, handle)
   Assert.equal(world.album:usedCount(), 0, "the refusal writes nothing")
   Assert.equal(#world.sceneRecord.requests, 0, "the refusal stages no scene")
@@ -551,13 +542,6 @@ function T.tests.cancellation_after_exposure_keeps_the_committed_record()
   local result = nil
   for _ = 1, 2400 do
     stepHost(host, handle, world)
-    if world.sceneRecord.phase == "pending" then
-      world.sceneRecord.progress = world.sceneRecord.progress + 1
-      if world.sceneRecord.progress >= 3 then
-        world.sceneRecord.phase = "ready"
-        world.sceneRecord.readyTick = world.tick
-      end
-    end
     observeWrite(world)
     if world.album:usedCount() == 1 then
       break
@@ -613,6 +597,7 @@ function T.tests.the_save_gate_holds_through_the_owning_scripts_return_tail()
   Assert.notNil(result, "the capture completes")
   closeHost(host, handle)
   Assert.isTrue(host:blocksSave(scheduler), "the save gate holds while the owning script still runs its return tail")
+  Assert.equal(world.screenRecord.lease, 7, "a normal close leaves the retained opening cover for the script")
   foreground = nil
   Assert.isFalse(host:blocksSave(scheduler), "the gate releases when the foreground script ends")
 end

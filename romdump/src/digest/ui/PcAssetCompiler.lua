@@ -1285,15 +1285,17 @@ local function openSource(romFs, key, dependencies)
 end
 
 -- Retail Cameron photo locations (decomp photo_album.h PhotoData): one
--- sixteen-byte row per photo-data member. Outdoor rows carry global
--- matrix coordinates, so the compiled record subtracts the world origin
--- of the map record's chosen cell -- the same origin the field loader
--- adds back to a local coordinate -- keeping the loader-consistent
--- chosen-cell local even when it is negative; interior rows already
--- carry local coordinates. A nonzero hidden-prop selector
--- is a building-model member of the map area's archive, compiled through
--- the shared selected-model path so the published key is the identity
--- the field scene places. A zero subject records no special subject.
+-- sixteen-byte row per photo-data member. Source rows carry matrix
+-- coordinates, so the compiled record subtracts the world origin of the
+-- map record's chosen cell -- the same origin the field loader adds back
+-- to a local coordinate -- keeping the loader-consistent chosen-cell
+-- local even when it is negative. An unrooted source row (the unused
+-- placeholder whose map has no matrix cell) keeps its raw coordinates
+-- because no chosen-cell origin exists for that map. A nonzero
+-- hidden-prop selector is a building-model member of the map area's
+-- archive, compiled through the shared selected-model path so the
+-- published key is the identity the field scene places. A zero subject
+-- records no special subject.
 local function compilePhotoLocations(romFs, photoDataArchive, dependencies)
   local function u16le(bytes, offset)
     return string.byte(bytes, offset + 1) + string.byte(bytes, offset + 2) * 256
@@ -1366,13 +1368,19 @@ local function compilePhotoLocations(romFs, photoDataArchive, dependencies)
       error("photo data row " .. index .. " is not one sixteen-byte PhotoData record", 0)
     end
     local mapId = u16le(bytes, 0)
-    local resolved = MapResolver.resolve(romFs, mapId)
+    local resolved, resolveError = MapResolver.resolve(romFs, mapId)
     local mapSymbol, originX, originZ, areaDataMemberId, landDataMemberId
     if resolved ~= nil then
       mapSymbol = resolved.map.symbol
       originX, originZ = resolved.worldOriginX, resolved.worldOriginZ
       areaDataMemberId, landDataMemberId = resolved.areaDataMemberId, resolved.landDataMemberId
     else
+      local unrootedPlaceholder = resolveError ~= nil
+        and Errors.is(resolveError)
+        and resolveError.code == "MAP_RESOLVE_NO_MATCHING_CELL"
+      if not unrootedPlaceholder then
+        error(resolveError or ("photo data row " .. index .. " names an unknown map " .. mapId), 0)
+      end
       local record = Maps.byId[mapId]
       if record == nil then
         error("photo data row " .. index .. " names unknown map " .. mapId, 0)
@@ -1381,12 +1389,8 @@ local function compilePhotoLocations(romFs, photoDataArchive, dependencies)
       originX, originZ = 0, 0
       areaDataMemberId, landDataMemberId = record.areaDataMemberId, nil
     end
-    local area = areaFor(areaDataMemberId)
-    local indoor = area.areaType == "indoor"
     local fieldX, fieldZ = u16le(bytes, 4), u16le(bytes, 6)
-    if not indoor then
-      fieldX, fieldZ = fieldX - originX, fieldZ - originZ
-    end
+    fieldX, fieldZ = fieldX - originX, fieldZ - originZ
     local subject = u16le(bytes, 10)
     locations[index] = {
       icon = u16le(bytes, 2),

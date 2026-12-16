@@ -710,10 +710,6 @@ function PartyMenuComposition.create(deps)
       promptShape = assert(promptShapes.compact, "the field-UI manifest carries the compact prompt shape"),
       landmarkFor = landmarkFor,
       audio = deps.effect,
-      versionId = versionId,
-      monCatalog = monCatalog,
-      cacheFs = cacheFs,
-      derivedAssets = derivedAssets,
       overrides = overrides and overrides.photoAlbum,
       -- Photo viewers borrow the live loader's collaborators and
       -- build a private residency owner per scene generation.

@@ -435,10 +435,13 @@ local function checkPhotoLocations(locations)
     end
     count = count + 1
   end
-  if count == 0 then
-    fail("photoAlbum.photoLocations must carry the source photo rows")
+  if count ~= 93 then
+    fail("photoAlbum.photoLocations must carry the 93 source photo rows")
   end
-  for index = 0, count - 1 do
+  for index = 0, 92 do
+    if locations[index] == nil then
+      fail("photoAlbum.photoLocations is missing source photo " .. index)
+    end
     local label = "photoAlbum.photoLocations[" .. index .. "]"
     local location = locations[index]
     if type(location) ~= "table" then
@@ -462,8 +465,8 @@ local function checkPhotoLocations(locations)
         fail(label .. " is missing " .. key)
       end
     end
-    if type(location.icon) ~= "number" or location.icon % 1 ~= 0 or location.icon < 0 or location.icon > 255 then
-      fail(label .. ".icon must be a byte")
+    if type(location.icon) ~= "number" or location.icon % 1 ~= 0 or location.icon < 0 or location.icon > 127 then
+      fail(label .. ".icon must be a 7-bit icon id")
     end
     if type(location.mapSymbol) ~= "string" or location.mapSymbol == "" then
       fail(label .. ".mapSymbol must be a semantic map symbol")
@@ -475,19 +478,38 @@ local function checkPhotoLocations(locations)
       end
     end
     local hidden = location.hiddenPropModels
-    if type(hidden) ~= "table" or #hidden ~= 2 then
+    if type(hidden) ~= "table" then
+      fail(label .. ".hiddenPropModels must carry both source selectors")
+    end
+    local hiddenEntries = 0
+    for key in pairs(hidden) do
+      hiddenEntries = hiddenEntries + 1
+      if key ~= 1 and key ~= 2 then
+        fail(label .. ".hiddenPropModels has an unexpected selector index")
+      end
+    end
+    if hiddenEntries ~= 2 or hidden[1] == nil or hidden[2] == nil then
       fail(label .. ".hiddenPropModels must carry both source selectors")
     end
     for position = 1, 2 do
       local model = hidden[position]
-      if model ~= false and (type(model) ~= "string" or model:match("^[^:]+:%d+:") == nil) then
-        fail(label .. ".hiddenPropModels[" .. position .. "] must be a building model identity or false")
+      if model ~= false then
+        local kind, digest
+        if type(model) == "string" then
+          kind, digest = model:match("^(indoor):%d+:([0-9a-f]+)$")
+          if kind == nil then
+            kind, digest = model:match("^(outdoor):%d+:([0-9a-f]+)$")
+          end
+        end
+        if kind == nil or digest == nil or #digest ~= 12 then
+          fail(label .. ".hiddenPropModels[" .. position .. "] must be a building model identity or false")
+        end
       end
     end
     if location.subjectSprite ~= nil then
       local subject = location.subjectSprite
-      if type(subject) ~= "string" or subject:match("^%d+$") == nil or tonumber(subject) == 0 then
-        fail(label .. ".subjectSprite must be a decimal sprite id")
+      if type(subject) ~= "string" or subject:match("^[1-9][0-9]*$") == nil or tonumber(subject) > 65535 then
+        fail(label .. ".subjectSprite must be a canonical u16 sprite id")
       end
     end
   end

@@ -72,7 +72,8 @@ end
 -- already-read projections of the profile, avatar, party, and clock
 -- owners in native party slot order. Returns a single-use token or a
 -- refusal reason; a full album and a missing living lead refuse without
--- touching the album.
+-- touching the album (the latter replaces the retail
+-- GetFirstAliveMonInParty_CrashIfNone assert with a refusal).
 function PhotoCapture:prepare(photoId, facts)
   local location = self._photoLocations[photoId]
   if location == nil then

@@ -202,6 +202,16 @@ function PcPresentationFixture.manifest()
       },
     }
   end
+  local photoLocations = {}
+  for photoId = 0, 92 do
+    photoLocations[photoId] = {
+      icon = 1,
+      mapSymbol = "MAP_PHOTO_TEST",
+      fieldX = 5,
+      fieldZ = 7,
+      hiddenPropModels = { false, false },
+    }
+  end
   return {
     schema = PcCache.SCHEMA,
     storage = {
@@ -379,15 +389,7 @@ function PcPresentationFixture.manifest()
         },
         viewerBackground = visual("photo-viewer-background"),
       },
-      photoLocations = {
-        [0] = {
-          icon = 1,
-          mapSymbol = "MAP_PHOTO_TEST",
-          fieldX = 5,
-          fieldZ = 7,
-          hiddenPropModels = { false, false },
-        },
-      },
+      photoLocations = photoLocations,
       capture = {
         viewfinder = visual("photo-capture-viewfinder"),
         idleChoiceBackground = visual("photo-capture-idle-choice-background"),

@@ -50,6 +50,8 @@ local PHOTO_DISTANCE_TILES = 666.922119140625 / 16
 local PHOTO_ANGLE_X_RAW = 0xEE00
 local PHOTO_HALF_FOV_RADIANS = 2 * math.pi * 0x230 / 65536
 local PHOTO_TARGET_DELTA = { x = 16.3125 / 16, y = 0, z = -47 / 16 }
+-- PhotoMon.gender is the source mon gender value (HgssMonService.GENDER_FEMALE).
+local PHOTO_GENDER_FEMALE = 1
 -- The source capture shifts every placed subject's draw position down
 -- by two model units (one eighth of a tile); the camera anchor keeps
 -- the sampled terrain height itself.
@@ -303,7 +305,13 @@ local function planSubjects(self)
     if mon == false then
       return
     end
-    local selection = monCatalog:followerSelection({ species = mon.species, form = mon.form, gender = mon.gender })
+    local selection = assert(
+      monCatalog:followerSelection({ species = mon.species, form = mon.form, gender = mon.gender }),
+      "saved photo mon has a follower visual"
+    )
+    if mon.gender == PHOTO_GENDER_FEMALE and type(selection.female) == "table" then
+      selection = selection.female
+    end
     local record = add(selection.visualId, actorId, fieldX, fieldZ, mon.shiny and "shiny_idle" or "idle")
     records[#records + 1] = record
   end

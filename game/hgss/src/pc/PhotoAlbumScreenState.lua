@@ -97,7 +97,6 @@ function PhotoAlbumScreenState.new(options)
     flip = nil,
     moveSourceOrdinal = nil,
     moveDoneTimer = 0,
-    resultMessageId = nil,
     failure = nil,
     closed = false,
     resultTaken = false,
@@ -235,7 +234,6 @@ function PhotoAlbumScreenState:_confirmMoveTarget()
   self.moveSourceOrdinal = nil
   if target == source then
     self.phase = "list"
-    self.resultMessageId = nil
     return
   end
   self.draft[source + 1], self.draft[target + 1] = self.draft[target + 1], self.draft[source + 1]
@@ -375,7 +373,6 @@ function PhotoAlbumScreenState:_advanceTimers()
     self.moveDoneTimer = self.moveDoneTimer - 1
     if self.moveDoneTimer <= 0 then
       self.phase = "list"
-      self.resultMessageId = 5
       playSound(self, "SEQ_SE_DP_SELECT")
     end
     return
@@ -418,9 +415,6 @@ function PhotoAlbumScreenState:updateFixed(events)
     return
   end
   self.animationTick = self.animationTick + 1
-  if #events > 0 and self.phase == "list" then
-    self.resultMessageId = nil
-  end
   local view = self:_view()
   view.presentation = self.presentation:resolve(self.measureDisplay(), view)
   events = self.presentation:mapInput(events, view)
@@ -612,8 +606,7 @@ function PhotoAlbumScreenState:_view()
       or self.phase == "actions" and 6
       or self.phase == "move_target" and 7
       or self.phase == "delete_confirm" and 9
-      or self.phase == "list" and self.resultMessageId
-      or self.phase == "list" and #self.draft == 0 and 5
+      or self.phase == "list" and 5
       or nil,
     viewer = viewer,
     deleteChoice = self.phase == "delete_confirm" and promptStatus.selected or nil,

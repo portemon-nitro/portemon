@@ -72,8 +72,38 @@ function T.photo_locations_require_signed_coordinates_and_model_identities()
     location.subjectSprite = "0"
   end), "a zero subject is absent, never a sprite zero")
   Assert.isFalse(mutated(function(location)
+    location.subjectSprite = "0352"
+  end), "a non-canonical subject sprite identity is refused")
+  Assert.isFalse(mutated(function(location)
+    location.subjectSprite = "65536"
+  end), "a subject sprite above the source u16 field is refused")
+  local maxSubject = PcPresentationFixture.manifest()
+  maxSubject.photoAlbum.photoLocations[0].subjectSprite = "65535"
+  Assert.isTrue(
+    PcAssetSchema.isValidManifest(maxSubject),
+    "a canonical u16 subject sprite stays valid"
+  )
+  Assert.isFalse(mutated(function(location)
+    location.hiddenPropModels = { "outdoor:22:", false }
+  end), "a malformed building model identity is refused")
+  Assert.isFalse(mutated(function(location)
+    location.hiddenPropModels.extra = false
+  end), "a non-source hidden prop key is refused")
+  Assert.isFalse(mutated(function(location)
+    location.hiddenPropModels = { [2] = false }
+  end), "a hidden prop selector hole is refused")
+  Assert.isFalse(mutated(function(location)
     location.sourceMember = 22
   end), "a physical source selector never enters the compiled location")
+  Assert.isFalse(mutated(function(location)
+    location.icon = 128
+  end), "a location icon above the source seven-bit field is refused")
+  local missing = PcPresentationFixture.manifest()
+  missing.photoAlbum.photoLocations[92] = nil
+  Assert.isFalse(PcAssetSchema.isValidManifest(missing), "a manifest missing a source photo row is refused")
+  local extra = PcPresentationFixture.manifest()
+  extra.photoAlbum.photoLocations[93] = extra.photoAlbum.photoLocations[0]
+  Assert.isFalse(PcAssetSchema.isValidManifest(extra), "a manifest with a non-source extra photo row is refused")
 end
 
 function T.readiness_accepts_generic_provenance_without_source_archive_knowledge()

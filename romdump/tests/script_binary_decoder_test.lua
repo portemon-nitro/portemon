@@ -266,6 +266,32 @@ T["walk terminates at an unconditional GoTo"] = function()
   Assert.isNil(member.scripts[0].decodeNote)
 end
 
+-- A terminated script's dead-region skip must not cross the next script
+-- entry into a later script's justified branch target: each script owns
+-- only its own body before the following entry start.
+T["terminated script walk cannot cross the next script start"] = function()
+  local bytes = ScriptFixture.member({
+    scripts = {
+      {
+        offset = 0x20,
+        instructions = { { op = 2, args = {} } },
+      },
+      {
+        offset = 0x40,
+        instructions = {
+          { op = 28, args = { { value = 1, width = 1 }, { target = 0x47, width = 4 } } },
+          { op = 2, args = {} },
+        },
+      },
+    },
+  })
+  local member = decode(bytes, 5)
+  Assert.equal(#member.scripts[0].instructions, 1, "the terminated script keeps only its own End")
+  Assert.equal(member.scripts[0].instructions[1].opcode, 2)
+  Assert.equal(#member.scripts[1].instructions, 2, "the following script keeps its targeted instruction")
+  Assert.equal(member.scripts[1].instructions[1].operands[2].raw, "_0047")
+end
+
 -- 7. A truncated trailing instruction is recorded as a decode note instead
 -- of raising.
 T["truncated instructions record a note"] = function()

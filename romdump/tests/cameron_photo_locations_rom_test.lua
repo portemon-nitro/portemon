@@ -2,7 +2,6 @@
 -- source map, sprite, and building-model identities.
 
 local Assert = require("tests.support.Assert")
-local Narc = require("libs.nds.src.nitro.Narc")
 local RomSuite = require("tests.rom.support.RomSuite")
 local PcAssetCompiler = require("romdump.src.digest.ui.PcAssetCompiler")
 local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
@@ -17,20 +16,19 @@ local function u16le(bytes, offset)
 end
 
 local function sourceRows(romFs)
-  local archive = assert(Narc.open(assert(romFs:read("a/2/5/4"))))
-  local bytes = assert(archive:readMember(0))
-  Assert.equal(#bytes % 16, 0, "the source photo table is a dense row array")
+  local archive = assert(romFs:openNarc("NARC_data_photo_data"))
   local rows = {}
-  for index = 0, #bytes / 16 - 1 do
-    local base = index * 16
+  for index = 0, archive:memberCount() - 1 do
+    local bytes = assert(archive:readMember(index))
+    Assert.equal(#bytes, 16, "source photo member " .. index .. " is one PhotoData row")
     rows[index] = {
-      mapId = u16le(bytes, base),
-      icon = u16le(bytes, base + 2),
-      x = u16le(bytes, base + 4),
-      y = u16le(bytes, base + 6),
-      subject = u16le(bytes, base + 10),
-      param1 = u16le(bytes, base + 12),
-      param2 = u16le(bytes, base + 14),
+      mapId = u16le(bytes, 0),
+      icon = u16le(bytes, 2),
+      x = u16le(bytes, 4),
+      y = u16le(bytes, 6),
+      subject = u16le(bytes, 10),
+      param1 = u16le(bytes, 12),
+      param2 = u16le(bytes, 14),
     }
   end
   return rows
@@ -61,9 +59,21 @@ function T.compiled_pc_family_resolves_every_source_photo_location(romFs, _)
         "photo index " .. index .. " carries a signed local " .. axis
       )
     end
-    if map.mapType == "INTERIOR" then
-      Assert.equal(location.fieldX, row.x, "photo index " .. index .. " keeps its interior local X")
-      Assert.equal(location.fieldZ, row.y, "photo index " .. index .. " keeps its interior local Z")
+    local resolved = MapResolver.resolve(romFs, row.mapId)
+    if resolved == nil then
+      Assert.equal(location.fieldX, row.x, "photo index " .. index .. " keeps raw X without a chosen-cell origin")
+      Assert.equal(location.fieldZ, row.y, "photo index " .. index .. " keeps raw Z without a chosen-cell origin")
+    else
+      Assert.equal(
+        location.fieldX + resolved.worldOriginX,
+        row.x,
+        "photo index " .. index .. " chosen-cell local X inverts to the source coordinate"
+      )
+      Assert.equal(
+        location.fieldZ + resolved.worldOriginZ,
+        row.y,
+        "photo index " .. index .. " chosen-cell local Z inverts to the source coordinate"
+      )
     end
     Assert.isTrue(
       type(location.hiddenPropModels) == "table" and #location.hiddenPropModels == 2,
@@ -111,8 +121,8 @@ end
 
 -- Every source row survives compilation field-for-field: the full archive
 -- counts, the special-subject split, the hidden selectors of every row
--- (both selectors on the double-cull row), and outdoor locals that invert
--- back to the raw global coordinates through the resolved map origin.
+-- (both selectors on the double-cull row), and chosen-cell locals that invert
+-- back to the raw matrix coordinates through the resolved map origin.
 function T.every_source_photo_row_survives_compilation_exactly(romFs, _)
   local bundle = assert(PcAssetCompiler.compile(romFs), "the PC presentation bundle compiles")
   local locations = assert(bundle.manifest.photoAlbum.photoLocations, "the compiled family carries photo locations")
@@ -133,20 +143,20 @@ function T.every_source_photo_row_survives_compilation_exactly(romFs, _)
     Assert.equal(location.mapSymbol, map.symbol, "photo row " .. index .. " keeps its semantic map")
     Assert.equal(location.icon, u16le(bytes, 2), "photo row " .. index .. " keeps its source icon")
     local resolved = MapResolver.resolve(romFs, mapId)
-    if resolved ~= nil and map.mapType ~= "INTERIOR" then
+    if resolved ~= nil then
       Assert.equal(
         location.fieldX + resolved.worldOriginX,
         u16le(bytes, 4),
-        "photo row " .. index .. " outdoor local X inverts to the raw global X"
+        "photo row " .. index .. " chosen-cell local X inverts to the raw global X"
       )
       Assert.equal(
         location.fieldZ + resolved.worldOriginZ,
         u16le(bytes, 6),
-        "photo row " .. index .. " outdoor local Z inverts to the raw global Z"
+        "photo row " .. index .. " chosen-cell local Z inverts to the raw global Z"
       )
     else
-      Assert.equal(location.fieldX, u16le(bytes, 4), "photo row " .. index .. " interior local X is unchanged")
-      Assert.equal(location.fieldZ, u16le(bytes, 6), "photo row " .. index .. " interior local Z is unchanged")
+      Assert.equal(location.fieldX, u16le(bytes, 4), "unrooted photo row " .. index .. " keeps its raw X")
+      Assert.equal(location.fieldZ, u16le(bytes, 6), "unrooted photo row " .. index .. " keeps its raw Z")
     end
     if location.fieldX < 0 or location.fieldZ < 0 then
       negatives = negatives + 1
@@ -190,6 +200,11 @@ function T.every_source_photo_row_survives_compilation_exactly(romFs, _)
     { locations[18].fieldX, locations[18].fieldZ },
     { 12, -4 },
     "the cell-edge route row keeps its negative chosen-cell local"
+  )
+  Assert.deepEqual(
+    { locations[45].fieldX, locations[45].fieldZ },
+    { 11, -28 },
+    "the interior gym row at a nonzero chosen-cell origin keeps its relative local"
   )
   local row53 = assert(locations[53], "the double-cull row compiles")
   for position, param in ipairs({ 253, 252 }) do

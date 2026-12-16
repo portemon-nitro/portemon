@@ -323,6 +323,59 @@ local function albumMinutes(game)
   return minutes
 end
 
+local function seededPhoto(minute)
+  return {
+    schema = "g4-photo-v2",
+    icon = 5,
+    playerName = "GOLD",
+    playerGender = 0,
+    leadNickname = "LEAF",
+    avatarState = "normal",
+    mapSymbol = TOWN,
+    fieldX = 10,
+    fieldZ = 12,
+    date = { year = 2024, month = 2, day = 27, weekday = 2 },
+    hour = 12,
+    minute = minute,
+    party = {
+      { species = "CHIKORITA", form = 0, gender = 0, shiny = false },
+      false,
+      false,
+      false,
+      false,
+      false,
+    },
+    sourcePartyCount = 1,
+    hiddenPropModels = { false, false },
+  }
+end
+
+function T.tests.a_full_album_answers_the_source_full_message_without_a_capture()
+  local game = bootTown({ minute = 10 })
+  local ok, err = xpcall(function()
+    local album = assert(game.runtime.photoAlbum, "the field runtime owns the photo album")
+    local updates = {}
+    for slot = 0, 35 do
+      updates[#updates + 1] = { slot = slot, value = seededPhoto(slot) }
+    end
+    local prepared = assert(album:prepareChanges(album:revision(), updates), "the full album seeds")
+    prepared:publish()
+    Assert.equal(album:usedCount(), 36, "the seeded album is at source capacity")
+
+    local _, scriptId = talkToPhotographer(game)
+    driveToScriptEnd(game, scriptId, false)
+    settleToIdle(game)
+    Assert.equal(album:usedCount(), 36, "the full-album branch saves no thirty-seventh photograph")
+    Assert.equal(shutterEffectCount(game), 0, "the full-album branch plays no shutter")
+    Assert.isFalse(game.runtime.photoCaptureHost:isActive(), "the full-album branch stages no capture host")
+    Assert.equal(game:renderAttempts(), 0, "the journey stops before GPU rendering")
+  end, debug.traceback)
+  game:close()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 function T.tests.an_accepted_offer_captures_saves_and_returns_to_the_field()
   local clockState = { minute = 10 }
   local game = bootTown(clockState)

@@ -50,7 +50,10 @@ local function checkMon(mon, context)
     invalid("photo party subject is invalid")
   end
   if context and context.monCatalog then
-    context.monCatalog:form(mon.species, mon.form)
+    local ok = pcall(context.monCatalog.form, context.monCatalog, mon.species, mon.form)
+    if not ok then
+      invalid("photo party subject is invalid")
+    end
   end
 end
 
@@ -60,7 +63,7 @@ local function checkRecord(photo, context, schema, coordLow, coordHigh)
   end
   local date = photo.date
   if
-    not integer(photo.icon, 0, 255)
+    not integer(photo.icon, 0, 127)
     or type(photo.playerName) ~= "string"
     or type(photo.leadNickname) ~= "string"
     or not integer(photo.playerGender, 0, 1)
@@ -124,7 +127,11 @@ local function checkRecord(photo, context, schema, coordLow, coordHigh)
   -- exactly the first living lead beside its subject sprite, which is a
   -- canonical positive decimal actor identity.
   if photo.subjectSprite ~= nil then
-    if type(photo.subjectSprite) ~= "string" or photo.subjectSprite:match("^[1-9][0-9]*$") == nil then
+    if
+      type(photo.subjectSprite) ~= "string"
+      or photo.subjectSprite:match("^[1-9][0-9]*$") == nil
+      or tonumber(photo.subjectSprite) > 65535
+    then
       invalid("photo subject sprite is invalid")
     end
     if photo.sourcePartyCount ~= 1 or photo.party[1] == false then
@@ -194,14 +201,14 @@ local function validate(snapshot, context)
   return result
 end
 
-function PhotoAlbum.new(snapshot)
+function PhotoAlbum.new(snapshot, context)
   local slots = {}
   if snapshot == nil then
     for index = 1, PhotoAlbum.CAPACITY do
       slots[index] = false
     end
   else
-    slots = validate(snapshot)
+    slots = validate(snapshot, context)
   end
   return setmetatable({ _slots = slots, _revision = 0 }, PhotoAlbum)
 end

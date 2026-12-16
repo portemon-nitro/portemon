@@ -49,7 +49,6 @@ local CLUE_OPERANDS = {
 -- their only authored sites in this graph.
 local PHOTO_SITES = {
   ["37:4"] = true,
-  ["37:5"] = true,
   ["48:2"] = true,
   ["48:4"] = true,
 }

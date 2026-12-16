@@ -1038,6 +1038,74 @@ function T.acquired_photo_opens_in_existing_viewer_after_save_round_trip()
   Assert.deepEqual(album:get(0), saved, "viewing leaves the acquired photo unchanged")
 end
 
+local function genderedPartyCatalog()
+  return {
+    followerSelection = function(_, mon)
+      if mon.species == "CHIKORITA" then
+        return { visualId = 21, female = { visualId = 22 } }
+      end
+      if mon.species == "CYNDAQUIL" then
+        return { visualId = 23, female = { visualId = 21 } }
+      end
+      error("unexpected saved party species " .. tostring(mon.species), 0)
+    end,
+  }
+end
+
+-- The saved mon gender selects the female follower variant when the
+-- catalog carries one, while male and genderless mons keep the base visual.
+function T.saved_subject_gender_selects_female_follower_visual()
+  local PhotoScene = sceneImplementation()
+  local cache = multiSubjectCache()
+  local pool = SharedImagePoolFake.new()
+  for _, spriteId in ipairs({ 21, 22, 23 }) do
+    seedSubjectAtlas(pool, cache, spriteId)
+  end
+  local loader = indoorLoader(cache, pool)
+  local album = PhotoAlbum.new()
+  local photo = savedPhoto()
+  photo.party = {
+    { species = "CHIKORITA", form = 0, gender = 1, shiny = false },
+    { species = "CYNDAQUIL", form = 0, gender = 0, shiny = false },
+    false,
+    false,
+    false,
+    false,
+  }
+  photo.sourcePartyCount = 2
+  local stored = assert(album:prepareChanges(0, { { slot = 0, value = photo } }))
+  stored.publish()
+  local scene = PhotoScene.new({
+    versionId = "heartgold",
+    cacheFs = cache,
+    derivedAssets = readyDerivedAssets(),
+    profile = { name = "GOLD", gender = 0 },
+    monCatalog = genderedPartyCatalog(),
+    fieldMapLoader = loader,
+    cameraProfiles = defaultCameraProfiles(),
+  })
+  scene:request(album:get(0))
+  for _ = 1, 16 do
+    if scene:status().phase ~= "pending" then
+      break
+    end
+    scene:advance(16)
+  end
+  local status = scene:status()
+  Assert.equal(status.phase, "ready", "the gendered saved photo reaches a ready view")
+  Assert.isNil(status.failure, "successful preparation carries no failure")
+  local view = scene:takeReady()
+  local byActor = {}
+  for _, subject in ipairs(view.subjects) do
+    byActor[subject.actorId] = subject
+  end
+  Assert.equal(byActor["photo-party-1"].spriteId, 22, "a female saved party mon uses the female follower visual")
+  Assert.equal(byActor["photo-party-2"].spriteId, 23, "a male saved party mon uses the base follower visual")
+  scene:dispose()
+  Assert.isFalse(loader.released, "closing the viewer leaves the borrowed live loader alive")
+  Assert.equal(pool:stats().outstandingLeases, 0, "closing the viewer returns its image leases exactly once")
+end
+
 -- A distinctive destination camera profile: the photo camera must inherit
 -- its clipping planes and base look-at offset, replace only the source
 -- photo distance/angles/FOV, and leave the borrowed profile untouched.

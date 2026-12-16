@@ -269,6 +269,20 @@ function T.tests.a_step_failure_cancels_the_child_and_propagates()
   Assert.isNil(record.active, "no live child survives the failure")
 end
 
+function T.tests.normal_completion_keeps_the_borrowed_opening_cover_for_the_script_tail()
+  local Task = requireTask()
+  local screen, screenRecord = fakeScreen(true)
+  local host, record = fakeHost(screen, screenRecord)
+  local ctx = context(host, screen)
+  local state = Task.create({ photoId = 0 }, ctx)
+  Task.poll(state, ctx)
+  record.terminal = capturedTerminal()
+  local done = Task.poll(state, ctx)
+  Assert.isTrue(done.complete, "the captured child completes the blocking command")
+  Assert.equal(screenRecord.lease, 7, "normal completion leaves the script's opening cover generation intact")
+  Assert.equal(#screenRecord.cleared, 0, "normal completion never clears the retained fade cover")
+end
+
 function T.tests.cancel_releases_the_child_and_the_borrowed_cover_exactly_once()
   local Task = requireTask()
   local screen, screenRecord = fakeScreen(true)

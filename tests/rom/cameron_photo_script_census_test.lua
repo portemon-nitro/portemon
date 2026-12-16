@@ -17,25 +17,27 @@ local EXPECTED_OPERANDS = {
   [5] = { 86 },
   [22] = { 20 },
   [25] = { 7, 16, 17 },
-  [94] = { 10, 10 },
+  [37] = { 3 },
+  [48] = { 4, 4 },
+  [94] = { 10 },
   [122] = { 13, 14 },
   [153] = { 88 },
   [249] = { 28, 80 },
   [785] = { 57, 81 },
   [815] = { 85, 92 },
   [827] = { 52, 53 },
-  [842] = { 0, 0 },
+  [842] = { 0 },
   [919] = { 25, 89 },
 }
 
--- The Ruins of Alph photo-button scripts carry the command too; their
--- authored indices are pinned by shape (exactly one per listed script)
--- rather than by value here.
+-- Authored single-site scripts: each carries its photographer command
+-- at exactly this script index.
 local PHOTO_SITES = {
   ["37:4"] = true,
-  ["37:5"] = true,
   ["48:2"] = true,
   ["48:4"] = true,
+  ["94:6"] = true,
+  ["842:17"] = true,
 }
 
 local function sorted(values)
@@ -69,8 +71,6 @@ function T.photographer_sites_lower_with_their_literal_indices(romFs)
   for memberId in pairs(EXPECTED_OPERANDS) do
     members[#members + 1] = memberId
   end
-  members[#members + 1] = 37
-  members[#members + 1] = 48
   table.sort(members)
   local archive, memberIrs = FieldScripts.decodeMembers(romFs, members)
   local operandsByMember = {}
@@ -159,6 +159,9 @@ function T.photographer_sites_lower_with_their_literal_indices(romFs)
   for label in pairs(PHOTO_SITES) do
     Assert.equal(sitesWithPhoto[label], 1, "script " .. label .. " carries its photo command")
   end
+  Assert.isNil(sitesWithPhoto["37:5"], "the Ruins of Alph outside init script authors no photo command")
+  Assert.isNil(sitesWithPhoto["94:5"], "the Rocket costume prelude script authors no duplicate photo command")
+  Assert.isNil(sitesWithPhoto["842:16"], "the New Bark init script authors no duplicate photo command")
 end
 
 return require("tests.rom.support.RomSuite").fromFacts(T)

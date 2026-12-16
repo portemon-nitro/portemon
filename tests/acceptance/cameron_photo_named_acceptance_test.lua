@@ -203,10 +203,10 @@ end
 -- An egg ahead of the living lead: the special rows stage only the
 -- first living non-egg party member, so the saved party proves the
 -- lead search skipped the egg slot.
-local function giveEggThenLivingLead(game, species)
+local function giveEggThenLivingLead(game, eggSpecies, leadSpecies)
   local mons = assert(game.runtime.monService, "the field runtime owns the live party service")
-  Assert.isTrue(mons:giveEgg({ species = species, locationOffset = 14 }), "the party gains an egg in the first slot")
-  Assert.isTrue(mons:giveMon({ species = species, level = 12 }), "the party gains its living lead behind the egg")
+  Assert.isTrue(mons:giveEgg({ species = eggSpecies, locationOffset = 14 }), "the party gains an egg in the first slot")
+  Assert.isTrue(mons:giveMon({ species = leadSpecies, level = 12 }), "the party gains its living lead behind the egg")
 end
 
 local function contactKeyByPhoneId(game, phoneId)
@@ -422,7 +422,7 @@ function T.tests.morty_registered_friday_captures_the_special_row_with_the_livin
     flags = { FLAG_GAME_CLEAR },
   })
   runJourney(game, function()
-    giveEggThenLivingLead(game, "CYNDAQUIL")
+    giveEggThenLivingLead(game, "TOGEPI", "CYNDAQUIL")
     registerAndReinit(game, PHONE_MORTY, "vanilla.hgss.scr_seq.0022.script_000")
     clock.day = 1
     clock.month = 3
@@ -554,7 +554,7 @@ function T.tests.sabrina_registered_monday_captures_the_special_row()
   local clock = { year = 2024, month = 2, day = 26, hour = 12, minute = 10 }
   local game = bootJourney("MAP_SS_AQUA_OLIVINE_PORT_EXTERIOR", { fieldX = 18, fieldZ = 23 }, clock, {})
   runJourney(game, function()
-    giveEggThenLivingLead(game, "CHIKORITA")
+    giveEggThenLivingLead(game, "TOGEPI", "CHIKORITA")
     registerAndReinit(game, PHONE_SABRINA, "vanilla.hgss.scr_seq.0153.script_005")
     Assert.isFalse(
       game.runtime.scripts.worldState:isFlagSet(FLAG_SABRINA_HIDDEN),

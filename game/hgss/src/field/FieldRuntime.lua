@@ -1752,7 +1752,8 @@ function FieldRuntime:_composeFieldServices(boot)
   )
   self.photoAlbum = PhotoAlbum.new(
     boot.loadedGame and boot.loadedGame.photoAlbum
-      or assert(boot.activeGame.photoAlbum, "finalized game photo album bucket is required")
+      or assert(boot.activeGame.photoAlbum, "finalized game photo album bucket is required"),
+    { monCatalog = self.monCatalog }
   )
   -- The overworld poison step phase restores from the loaded bucket and
   -- falls back to the finalized game (pre-poison saves resume on phase
