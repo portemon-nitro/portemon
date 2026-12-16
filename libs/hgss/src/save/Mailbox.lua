@@ -59,6 +59,21 @@ local function validate(snapshot, context)
   return result
 end
 
+-- Cheap structural shape trusted restore demands before a slot keeps
+-- its bytes: a nonempty record on a known schema whose v2 stationery
+-- type is in range. Full Mail validation stays with explicit admission.
+---@param value unknown
+---@return boolean
+local function trustedSlot(value)
+  if type(value) ~= "table" or next(value) == nil then
+    return false
+  end
+  if value.schema == Mail.SCHEMA then
+    return type(value.type) == "number" and value.type % 1 == 0 and value.type >= 0 and value.type <= 11
+  end
+  return value.schema == Mail.LEGACY_SCHEMA
+end
+
 ---@param snapshot table<string, unknown>?
 ---@param context table<string, unknown>? icon catalog context for explicit legacy admission
 ---@return Mailbox
@@ -83,8 +98,17 @@ function Mailbox.new(snapshot, context)
       -- context the snapshot copies through verbatim and explicit
       -- admission migrates it later.
       slots[index] = Mail.normalize(value, context)
-    else
+    elseif trustedSlot(value) then
       slots[index] = copy(value)
+    else
+      -- Retail treats any record whose mail type is invalid as an
+      -- empty, reusable slot (Mail_TypeIsValid gates slot scans).
+      -- A corrupt persisted slot (non-table, empty record, unknown
+      -- schema without a migration context, or a v2 record whose
+      -- stationery type is outside 0..11) therefore restores as
+      -- empty instead of wedging custody code on a phantom record
+      -- that explicit validation would reject anyway.
+      slots[index] = false
     end
   end
   return setmetatable({ _slots = slots, _revision = 0 }, Mailbox)

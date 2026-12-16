@@ -235,11 +235,10 @@ local function mailboxSprites(manifest, status, geometry)
   return sprites
 end
 
--- The exact generated paths one status draws: the list background plus
--- the stationery backgrounds behind its visible rows and the compiled
--- sprite frames behind the cursor, the static close target, and the page
--- arrows, or the single stationery background behind a read letter. Confirmation views draw
--- text only and enroll nothing.
+-- The exact generated paths one status draws: the list background and
+-- the compiled sprite frames behind the cursor, the static close target,
+-- and the page arrows, or the single stationery background behind a read
+-- letter. Confirmation views draw text only and enroll nothing.
 ---@param manifest table<string, unknown>
 ---@param status table<string, unknown>
 ---@return string[] paths
@@ -265,10 +264,10 @@ local function requiredPaths(manifest, status)
       end
     end
   elseif status.mode == "mailbox" then
+    -- Only the compiled list background draws behind the rows: the
+    -- per-row stationery backgrounds are never drawn on the list, so
+    -- enrolling them leased images nothing uses.
     add(assert(manifest.mailbox.background.main, "Mailbox background is compiled").image)
-    for _, row in ipairs(status.rows or {}) do
-      add(assert(manifest.mail.stationery[row.letter.type]).background.image)
-    end
     for _, frame in pairs(mailboxSpriteFrames(manifest, status)) do
       add(assert(frame.image, "Mailbox sprites carry compiled paths"))
     end
@@ -344,18 +343,20 @@ function MailboxRenderer:_prepared(visual)
   return lease
 end
 
--- Draws the Yes / No pair beside a confirmation box, mirroring the
--- Storage message pair: one standard window per choice with the same
--- geometry the interface hit-tests.
-local function drawYesNo(window, text, yesNo, fill)
+-- Draws the Yes / No pair beside a confirmation box: one standard
+-- window per choice with the geometry the interface hit-tests. The
+-- prompt cursor's button takes the highlighted window (the source
+-- selected-button screen); the other stays plain.
+local function drawYesNo(window, text, yesNo, fill, cursor)
   for _, choice in ipairs({
-    { rect = yesNo.yes, label = "YES" },
-    { rect = yesNo.no, label = "NO" },
+    { rect = yesNo.yes, label = "YES", name = "yes" },
+    { rect = yesNo.no, label = "NO", name = "no" },
   }) do
     local rect = choice.rect
+    local buttonFill = cursor == choice.name and FieldMenuTheme.colors.selected or fill
     window:drawStandardWindow(
       { x = rect.x + 8, y = rect.y + 8, width = rect.width - 16, height = rect.height - 16 },
-      fill
+      buttonFill
     )
     text:drawText(choice.label, rect.x + 12, rect.y + 8)
   end
@@ -369,7 +370,8 @@ end
 ---@param geometry table<string, unknown>
 ---@param prompt table<string, unknown>
 ---@param withChoices boolean
-local function drawConfirm(self, resources, geometry, prompt, withChoices)
+---@param cursor string? erase/hold prompt cursor, yes or no
+local function drawConfirm(self, resources, geometry, prompt, withChoices, cursor)
   local text = assert(resources.textRenderer, "confirmation text borrows the field text renderer")
   local window = assert(resources.windowRenderer, "confirmation borrows the shared field-window renderer")
   local box = assert(geometry.confirmation, "confirmations use the source box geometry")
@@ -388,7 +390,8 @@ local function drawConfirm(self, resources, geometry, prompt, withChoices)
       window,
       text,
       assert(geometry.yesNo, "confirmations hit-test the Yes/No pair"),
-      text:windowBackgroundColor()
+      text:windowBackgroundColor(),
+      cursor
     )
   end
 end
@@ -406,9 +409,24 @@ local function drawListChrome(self, resources, status, geometry)
   local graphics = self.graphics
   local text = assert(resources.textRenderer, "mailbox chrome borrows the field text renderer")
   local bank = assert(self.manifest.text.banks[232], "Mailbox chrome comes from source bank 232")
-  text:drawLine(assert(bank[TITLE_MESSAGE_ID], "the Mailbox title has a compiled source label"), 100, 4)
+  -- Source windows center their text: title tile(1,1) 11x2 centered at
+  -- local 44 -> screen x 52, y 8; CANCEL/CLOSE tile(25,21) 6x2 centered
+  -- at local 24 -> screen x 224, y 168 (mailbox_app_text.c).
+  local function tokensText(tokens)
+    local parts = {}
+    for _, token in ipairs(tokens) do
+      if token.kind == "glyph" then
+        parts[#parts + 1] = token.text
+      end
+    end
+    return table.concat(parts)
+  end
+  local function centeredX(tokens, centerX)
+    return centerX - math.floor(text:textWidth(tokensText(tokens)) / 2)
+  end
+  local titleTokens = assert(bank[TITLE_MESSAGE_ID], "the Mailbox title has a compiled source label")
+  text:drawLine(titleTokens, centeredX(titleTokens, 52), 8)
   local lastPage = status.lastPage or 0
-  local controls = assert(geometry.pageControls, "mailbox chrome uses the source geometry")
   graphics.setColor(1, 1, 1, 1)
   local sprites = mailboxSprites(self.manifest, status, geometry)
   if lastPage > 0 then
@@ -437,12 +455,17 @@ local function drawListChrome(self, resources, status, geometry)
     ImageSampling.draw(graphics, self:_prepared(frame), nil, sprite.cx + frame.anchorX, sprite.cy + frame.anchorY)
     graphics.setColor(1, 1, 1, 1)
   end
-  local pagerX = controls.next.x + controls.next.width + 4
-  text:drawText(left, pagerX, 168)
-  local slashX = pagerX + text:textWidth(left) + 2
-  text:drawLine(assert(bank[PAGER_SLASH_MESSAGE_ID], "the pager slash has a compiled source label"), slashX, 168)
-  text:drawText(right, slashX + 8, 168)
-  text:drawLine(assert(bank[CANCEL_MESSAGE_ID], "the Mailbox cancel button has a compiled source label"), 200, 168)
+  -- The pager window tile(10,21) 5x2 centers its slash at local 20 ->
+  -- screen x 100; the current page right-aligns before the slash and
+  -- the last page starts after it (mailbox_app_text.c PrintPageNumber).
+  local slashTokens = assert(bank[PAGER_SLASH_MESSAGE_ID], "the pager slash has a compiled source label")
+  local slashWidth = text:textWidth(tokensText(slashTokens))
+  local slashX = 100 - math.floor(slashWidth / 2)
+  text:drawText(left, slashX - 2 - text:textWidth(left), 168)
+  text:drawLine(slashTokens, slashX, 168)
+  text:drawText(right, 100 + math.floor(slashWidth / 2) + 2, 168)
+  local cancelTokens = assert(bank[CANCEL_MESSAGE_ID], "the Mailbox cancel button has a compiled source label")
+  text:drawLine(cancelTokens, centeredX(cancelTokens, 224), 168)
 end
 
 -- Draws the retail action menu: the framed message box with the source
@@ -531,11 +554,25 @@ function MailboxRenderer:draw(status, resources, geometry)
       end
       text:drawText(row.letter.author.name, plateX + NAMEPLATE_TEXT_DX, plateY + NAMEPLATE_TEXT_DY)
     end
+    -- From the mail prompt onward the source dims the list plate layer
+    -- (blend BG2/BG3 4/12) and hides the cursor sprite while the action
+    -- menu, confirmations, and results own the screen; the windows and
+    -- chrome above the plates stay at full brightness.
+    local dimmed = status.phase == "action"
+      or status.phase == "confirm"
+      or status.phase == "holdMail"
+      or status.phase == "erased"
+      or status.phase == "result"
+    if dimmed then
+      graphics.setColor(0, 0, 0, 0.45)
+      graphics.rectangle("fill", 0, 0, 256, 192)
+      graphics.setColor(1, 1, 1, 1)
+    end
     -- The compiled list-cursor flash rides the selected row (anim 5)
     -- or parks on CLOSE at (224,176) when no row is selected (anim 4);
     -- the selection rectangle stays as the legibility mark.
     local sprites = mailboxSprites(self.manifest, status, geometry)
-    if sprites.cursor ~= nil then
+    if sprites.cursor ~= nil and not dimmed then
       local sprite = sprites.cursor
       local frame = sprite.frame
       graphics.setColor(1, 1, 1, 1)
@@ -551,7 +588,8 @@ function MailboxRenderer:draw(status, resources, geometry)
         resources,
         geometry,
         assert(status.prompt, "destructive Mail operations carry their source prompt"),
-        true
+        true,
+        status.yesNoCursor
       )
     elseif status.phase == "erased" then
       drawConfirm(self, resources, geometry, { bank = 232, id = ERASED_MESSAGE_ID }, false)
@@ -569,7 +607,8 @@ function MailboxRenderer:draw(status, resources, geometry)
       resources,
       geometry,
       assert(status.prompt, "destructive Mail operations carry their source prompt"),
-      true
+      true,
+      status.yesNoCursor
     )
   end
 end
@@ -594,9 +633,13 @@ function MailboxRenderer:drawMailPane(view, paneId, resources)
   local write = assert(self.manifest.mail.stationery[stationeryType], "stationery panes draw compiled types").write
   assert(type(write) == "table", "stationery panes draw compiled write chrome")
   if paneId == "upper" then
-    local backdrop = assert(write.backdrop, "the top pane draws the write backdrop")
+    -- The top display always carries the stationery screen; the write
+    -- backdrop composite is the write mode's own top raster.
+    local visual = view.mode == "read"
+        and assert(self.manifest.mail.stationery[stationeryType], "stationery panes draw compiled types").background
+      or assert(write.backdrop, "the top pane draws the write backdrop")
     graphics.setColor(1, 1, 1, 1)
-    ImageSampling.draw(graphics, self:_prepared(backdrop), nil, backdrop.anchorX, backdrop.anchorY)
+    ImageSampling.draw(graphics, self:_prepared(visual), nil, visual.anchorX, visual.anchorY)
     return
   end
   if view.mode == "read" then
@@ -711,10 +754,21 @@ function MailboxRenderer:_drawMailPaneWrite(view, resources, geometry)
     local quit = view.quit
     local cursor = assert(quit.cursor, "the quit prompt carries its cursor")
     assert(cursor == "yes" or cursor == "no", "the quit cursor answers yes or no")
-    text:drawText("YES", 192, 88)
-    text:drawText("NO", 192, 112)
-    local markerY = cursor == "yes" and 88 or 112
-    text:drawText(">", 180, markerY)
+    -- The source prompt draws two 48x32 buttons at (192,80)/(192,112)
+    -- with the selected button highlighted; there is no text cursor.
+    local window = assert(resources.windowRenderer, "write modals borrow the shared field-window renderer")
+    for _, choice in ipairs({
+      { name = "yes", label = "YES", x = 192, y = 80 },
+      { name = "no", label = "NO", x = 192, y = 112 },
+    }) do
+      if cursor == choice.name then
+        window:drawStandardWindow(
+          { x = choice.x + 8, y = choice.y + 8, width = 32, height = 16 },
+          FieldMenuTheme.colors.selected
+        )
+      end
+      text:drawText(choice.label, choice.x + 12, choice.y + 8)
+    end
   end
 end
 

@@ -1,5 +1,5 @@
--- Owns the mailbox child, sparse persistent-slot projection, the native
--- read leaf, and the erased-stationery follow-up. Erase commits first at
+-- Owns the mailbox child, the compacted persistent-slot projection, the
+-- native read leaf, and the erased-stationery follow-up. Erase commits first at
 -- its own boundary; the hold follow-up then composes a genuinely new
 -- letter (current author, three blank lines, current icon snapshot)
 -- through the shared composer and the existing Party give controller.
@@ -27,9 +27,12 @@ local Mon = require("libs.mons.src.Mon")
 ---@field createPartyPicker fun(role: string, facts: table<string, unknown>?): table<string, unknown>? parked Party picker factory
 ---@field prepareIcons fun(iconKeys: string[]): boolean, string? borrowed icon preparation
 ---@field prepareMail fun(status: table<string, unknown>): boolean, string? borrowed Mail preparation
----@field page number visible ten-slot page
+---@field page number visible ten-slot page of the compacted mail order
 ---@field selectedSlot number? persistent selected slot or nil on CLOSE/empty
 ---@field cursorInput number? retail grid cursor 0..10
+---@field orderedSlots integer[] occupied persistent slots in slot order (mailOrder)
+---@field returnInput integer? forced-return origin recorded when CLOSE was entered from row 8/9
+---@field yesNoCursor string? erase/hold prompt cursor, yes or no
 ---@field visibleSlots integer[] occupied slots on the visible page
 ---@field closeFlash { ticks: integer, kind: string }? quit palette-flash stage
 ---@field phase string list, viewer, confirm, action, picker, compose, erased, holdMail, or result
@@ -59,98 +62,62 @@ MailboxScreenState.__index = MailboxScreenState
 
 -- Retail close/quit path runs a palette flash on sprite 3 before
 -- reporting closed (StartSpriteFlash -> PALETTE_FLASH -> QUIT/CLOSE_MAIL:
--- 1 tick on the first palette, 4 ticks on the second, 2 ticks to settle).
-local CLOSE_FLASH_TICKS = 8
+-- RunPaletteFlash takes 1 setup call, 4 calls on the first palette, and
+-- 2 calls on the second before it reports done: 7 state calls total).
+local CLOSE_FLASH_TICKS = 7
 
 -- Decoded gMailboxGridBoxes neighbor links (buttonUp/Down/Left/Right per
 -- input). Edges link to themselves except the bottom row, whose down link
--- is CLOSE (10); CLOSE links to itself except up, which the task pins to
--- row 8 (the 0x89 up link is the forced return to the origin row).
+-- is CLOSE (10); CLOSE links to itself except up, whose decoded link
+-- carries the forced bit (0x89): the grid handler returns to the recorded
+-- return input when CLOSE was entered by stepping down from row 8/9, and
+-- to input 9 otherwise (GridInputHandler_HandleDpad).
 local GRID_NEIGHBOR = {
-  up = { [0] = 0, [1] = 1, [2] = 0, [3] = 1, [4] = 2, [5] = 3, [6] = 4, [7] = 5, [8] = 6, [9] = 7, [10] = 8 },
+  up = { [0] = 0, [1] = 1, [2] = 0, [3] = 1, [4] = 2, [5] = 3, [6] = 4, [7] = 5, [8] = 6, [9] = 7, [10] = 9 },
   down = { [0] = 2, [1] = 3, [2] = 4, [3] = 5, [4] = 6, [5] = 7, [6] = 8, [7] = 9, [8] = 10, [9] = 10, [10] = 10 },
   left = { [0] = 0, [1] = 0, [2] = 2, [3] = 2, [4] = 4, [5] = 4, [6] = 6, [7] = 6, [8] = 8, [9] = 8, [10] = 10 },
   right = { [0] = 1, [1] = 1, [2] = 3, [3] = 3, [4] = 5, [5] = 5, [6] = 7, [7] = 7, [8] = 9, [9] = 9, [10] = 10 },
 }
 
-local function occupiedInput(self, input)
-  return input >= 0 and input <= 9 and self.mailbox:get(self.page * 10 + input) ~= nil
+-- The persistent slot behind one page-relative grid input: the compact
+-- mailOrder ordinal page*10+input, or nil when that ordinal has no mail.
+-- Retail pages slice the compacted order (MailboxApp_LoadMail/DrawPage),
+-- never ranges of persistent slots.
+local function slotAtInput(self, input)
+  if input < 0 or input > 9 then
+    return nil
+  end
+  local ordered = self.orderedSlots or {}
+  return ordered[self.page * 10 + input + 1]
 end
 
--- Moves the grid cursor one retail neighbor step, skipping empty cells:
--- left/right take a single column step onto occupied mail; up/down walk
--- the column past empty cells, then fall back to the nearest occupied
--- cell in the movement direction. The bottom row downs to CLOSE and
--- CLOSE ups back to row 8; every edge otherwise holds the cursor.
+-- Moves the grid cursor one retail neighbor step. Every cell stays
+-- enabled in retail (the grid handler never clears a flag), so the cursor
+-- walks the decoded neighbor links positionally, onto empty cells
+-- included; occupancy only decides whether confirming the cell opens
+-- mail. Up from CLOSE follows the forced link back to the recorded
+-- return input, else input 9. Returns true only when the cursor moved.
 local function moveCursor(self, direction)
   local cursor = assert(self.cursorInput, "grid navigation carries a resolved cursor")
-  if direction == "left" or direction == "right" then
-    if cursor ~= 10 then
-      local target = GRID_NEIGHBOR[direction][cursor]
-      if occupiedInput(self, target) then
-        self.cursorInput = target
-      end
-    end
-    self:_resolveCursor()
-    return
-  end
-  if cursor == 10 then
-    if direction ~= "up" then
-      return
-    end
-    -- Up from CLOSE returns to row 8 per the decoded return link;
-    -- only a sparse row 8 falls through to the upward scan.
-    if occupiedInput(self, 8) then
-      self.cursorInput = 8
-      self:_resolveCursor()
-      return
-    end
-    if occupiedInput(self, 9) then
-      self.cursorInput = 9
-      self:_resolveCursor()
-      return
-    end
-    cursor = 8
-  end
-  if direction == "up" then
-    if cursor <= 1 then
-      return
-    end
-    for input = cursor - 2, 0, -2 do
-      if occupiedInput(self, input) then
-        self.cursorInput = input
-        self:_resolveCursor()
-        return
-      end
-    end
-    for input = cursor - 1, 0, -1 do
-      if occupiedInput(self, input) then
-        self.cursorInput = input
-        self:_resolveCursor()
-        return
-      end
-    end
+  local target
+  if cursor == 10 and direction == "up" then
+    target = self.returnInput or 9
   else
-    if cursor >= 8 then
-      self.cursorInput = 10
-      self:_resolveCursor()
-      return
-    end
-    for input = cursor + 2, 9, 2 do
-      if occupiedInput(self, input) then
-        self.cursorInput = input
-        self:_resolveCursor()
-        return
-      end
-    end
-    for input = cursor + 1, 9 do
-      if occupiedInput(self, input) then
-        self.cursorInput = input
-        self:_resolveCursor()
-        return
-      end
-    end
+    target = GRID_NEIGHBOR[direction][cursor]
   end
+  if target == cursor then
+    return false
+  end
+  -- Stepping down into the forced CLOSE box records the origin row;
+  -- every other successful move clears it (HandleDpad).
+  if direction == "down" and target == 10 then
+    self.returnInput = cursor
+  else
+    self.returnInput = nil
+  end
+  self.cursorInput = target
+  self:_resolveCursor()
+  return true
 end
 
 local function copy(value)
@@ -204,6 +171,9 @@ function MailboxScreenState.new(opts)
     -- source of truth; the selected persistent slot derives from it and
     -- stays nil on CLOSE or while pointing at an empty cell.
     cursorInput = nil,
+    orderedSlots = {},
+    returnInput = nil,
+    yesNoCursor = nil,
     visibleSlots = {},
     -- Quit/close palette-flash stage ({ ticks, kind }): while set, the
     -- sprite-3 flash plays and no other transition runs; closed (with
@@ -236,8 +206,10 @@ function MailboxScreenState.new(opts)
     _intent = nil,
     uiInput = nil,
   }, MailboxScreenState)
-  state.presentation = ApplicationPresentation.new(MailboxInterface.defaults())
+  -- Refresh before creating the presentation so a mailbox read failure
+  -- leaves no half-built presentation leases behind.
   state:_refresh()
+  state.presentation = ApplicationPresentation.new(MailboxInterface.defaults())
   return state
 end
 
@@ -253,47 +225,42 @@ function MailboxScreenState:_refresh()
     self.visibleSlots, self.selectedSlot = {}, nil
     return
   end
-  local highestPage = 0
+  -- mailOrder: occupied persistent slots compacted in slot order;
+  -- pages and lastPage slice that order ten at a time.
+  local ordered = {}
   for slot = 0, self.mailbox:count() - 1 do
     if self.mailbox:get(slot) ~= nil then
-      highestPage = math.max(highestPage, math.floor(slot / 10))
+      ordered[#ordered + 1] = slot
     end
   end
-  self.lastPage = highestPage
-  self.page = math.min(self.page, highestPage)
+  self.orderedSlots = ordered
+  self.lastPage = #ordered == 0 and 0 or math.floor((#ordered - 1) / 10)
+  if self.page > self.lastPage then
+    -- Retail clamps the page and resets the cursor home when the list
+    -- shrinks past the visible page (CreateGridInput after EraseMail).
+    self.page = self.lastPage
+    self.cursorInput = 0
+    self.returnInput = nil
+  end
   self.visibleSlots = {}
-  for slot = self.page * 10, math.min(self.page * 10 + 9, self.mailbox:count() - 1) do
-    if self.mailbox:get(slot) ~= nil then
-      self.visibleSlots[#self.visibleSlots + 1] = slot
-    end
+  for ordinal = self.page * 10, math.min(self.page * 10 + 9, #ordered - 1) do
+    self.visibleSlots[#self.visibleSlots + 1] = ordered[ordinal + 1]
   end
   self:_resolveCursor()
 end
 
--- Pins the list selection to the grid cursor: an unset cursor takes the
--- first visible row (CLOSE on an empty page), a cursor on a removed mail
--- falls back to the last visible row (CLOSE when none remains), and an
--- explicit CLOSE focus survives while rows are present.
+-- Derives the selection from the positional grid cursor: an unset cursor
+-- starts at input 0 (retail zero-initializes it), the cursor survives
+-- page changes and erasures at the same input, and selectedSlot is the
+-- compacted ordinal's persistent slot (nil on CLOSE or an empty cell).
 function MailboxScreenState:_resolveCursor()
   if self.cursorInput == nil then
-    if #self.visibleSlots > 0 then
-      self.cursorInput = self.visibleSlots[1] - self.page * 10
-    else
-      self.cursorInput = 10
-    end
-  elseif self.cursorInput ~= 10 then
-    if self.mailbox:get(self.page * 10 + self.cursorInput) == nil then
-      if #self.visibleSlots > 0 then
-        self.cursorInput = self.visibleSlots[#self.visibleSlots] - self.page * 10
-      else
-        self.cursorInput = 10
-      end
-    end
+    self.cursorInput = 0
   end
   if self.cursorInput == 10 then
     self.selectedSlot = nil
   else
-    self.selectedSlot = self.page * 10 + self.cursorInput
+    self.selectedSlot = slotAtInput(self, self.cursorInput)
   end
 end
 
@@ -601,10 +568,14 @@ function MailboxScreenState:updateFixed(events)
   events = self.presentation:mapInput(events, self:status())
   if self.mode == "read" then
     for _, event in ipairs(events) do
-      -- The read leaf draws no controls: any new press closes the letter.
-      if event.type == "close" or event.type == "confirm" or event.type == "cancel" then
+      -- Standalone MailView read: any fresh key or touch closes the
+      -- letter (MailView_HandleReadInput), held repeats do not.
+      if
+        (event.type == "close" or event.type == "confirm" or event.type == "cancel")
+        or (event["repeat"] ~= true and (event.type == "navigate" or event.type == "button"))
+      then
         self:_beginClose("closed")
-        cue(self, "SEQ_SE_DP_DECIDE")
+        cue(self, "SEQ_SE_DP_PIRORIRO2")
         break
       end
     end
@@ -623,7 +594,17 @@ function MailboxScreenState:updateFixed(events)
   end
   self:_refresh()
   for _, event in ipairs(events) do
-    if event.type == "cancel" then
+    if event.type == "cancel" and event["repeat"] == true then
+      -- Held-button repeats arrive as fresh events in this host; retail
+      -- reads B through newKeys only, so repeats never act.
+    elseif event.type == "close" then
+      -- Touching the embedded viewer's CLOSE rectangle closes the
+      -- letter back to the list (IsCloseMailInput).
+      if self.phase == "viewer" then
+        self.phase = "list"
+        cue(self, "SEQ_SE_DP_DECIDE")
+      end
+    elseif event.type == "cancel" then
       if self.phase == "viewer" then
         self.phase = "list"
         self.outcome = nil
@@ -634,6 +615,7 @@ function MailboxScreenState:updateFixed(events)
       elseif self.phase == "confirm" then
         self.mailActions:commit(assert(self.pending), false)
         self.phase, self.pending = "action", nil
+        self.yesNoCursor = nil
       elseif self.phase == "result" then
         self.phase, self.outcome, self.holdMail = "list", nil, nil
       elseif self.phase == "holdMail" then
@@ -643,21 +625,22 @@ function MailboxScreenState:updateFixed(events)
         cue(self, "SEQ_SE_DP_DECIDE")
       end
     elseif event.type == "page" then
+      -- Page arrows are inert at the page ends (and on a single page):
+      -- no cue, no cursor reset. A real page turn keeps the cursor
+      -- input (ChangePage only redraws) and cues SELECT.
+      local targetPage
       if event.direction == "next" then
-        self.page = math.min(1, self.page + 1)
+        targetPage = math.min(self.lastPage, self.page + 1)
       elseif event.direction == "previous" then
-        self.page = math.max(0, self.page - 1)
+        targetPage = math.max(0, self.page - 1)
       else
         error("mailbox page direction is invalid", 0)
       end
-      self:_refresh()
-      if #self.visibleSlots > 0 then
-        self.cursorInput = self.visibleSlots[1] - self.page * 10
-      else
-        self.cursorInput = 10
+      if targetPage ~= self.page then
+        self.page = targetPage
+        self:_refresh()
+        cue(self, "SEQ_SE_DP_SELECT")
       end
-      self:_resolveCursor()
-      cue(self, "SEQ_SE_DP_SELECT")
     elseif event.type == "grid" then
       if self.phase == "list" then
         local input = event.input
@@ -669,11 +652,13 @@ function MailboxScreenState:updateFixed(events)
           self:_beginClose("closed")
           cue(self, "SEQ_SE_DP_DECIDE")
         else
-          local slot = self.page * 10 + input
-          if self.mailbox:get(slot) ~= nil then
-            -- Retail touch both moves the cursor there and confirms it.
-            self.cursorInput = input
-            self.selectedSlot = slot
+          -- Retail touch always moves the cursor to the touched cell
+          -- (occupied or empty) and confirms it only when mail sits
+          -- there; touching empty mail is a silent dead press.
+          self.cursorInput = input
+          self.returnInput = nil
+          self:_resolveCursor()
+          if self.selectedSlot ~= nil then
             self.phase, self.actionIndex, self.outcome = "action", 1, nil
             cue(self, "SEQ_SE_DP_DECIDE")
           end
@@ -684,14 +669,59 @@ function MailboxScreenState:updateFixed(events)
         event.direction == "up" or event.direction == "down" or event.direction == "left" or event.direction == "right",
         "mailbox navigation uses the four controller directions"
       )
+      local repeated = event["repeat"] == true
       if self.phase == "action" then
-        local delta = event.direction == "down" and 1 or -1
-        self.actionIndex = math.max(1, math.min(#self.menuActions, self.actionIndex + delta))
-        cue(self, "SEQ_SE_DP_SELECT")
-      else
-        moveCursor(self, event.direction)
-        cue(self, "SEQ_SE_DP_SELECT")
+        -- The source list menu walks up/down only and cues on movement.
+        if not repeated and (event.direction == "down" or event.direction == "up") then
+          local delta = event.direction == "down" and 1 or -1
+          local nextIndex = math.max(1, math.min(#self.menuActions, self.actionIndex + delta))
+          if nextIndex ~= self.actionIndex then
+            self.actionIndex = nextIndex
+            cue(self, "SEQ_SE_DP_SELECT")
+          end
+        end
+      elseif self.phase == "confirm" or self.phase == "holdMail" then
+        -- The source Yes/No prompt toggles on up/down only.
+        if not repeated and (event.direction == "up" or event.direction == "down") then
+          self.yesNoCursor = self.yesNoCursor == "yes" and "no" or "yes"
+          cue(self, "SEQ_SE_DP_SELECT")
+        end
+      elseif self.phase == "viewer" then
+        -- ReadMail ignores the d-pad; the list cursor does not move
+        -- behind the letter.
+      elseif self.phase == "list" then
+        -- Cursor moves read fresh keys only (HandleInput_NoHold), but
+        -- pushing past a column edge flips the page on fresh and held
+        -- repeats alike (newAndRepeatedKeys in SELECT_MAIL).
+        local moved = false
+        if not repeated then
+          moved = moveCursor(self, event.direction)
+        end
+        if not moved then
+          local cursor = assert(self.cursorInput, "grid navigation carries a resolved cursor")
+          if
+            event.direction == "right"
+            and (cursor == 1 or cursor == 3 or cursor == 5 or cursor == 7 or cursor == 9)
+            and self.page < self.lastPage
+          then
+            self.page = self.page + 1
+            self:_refresh()
+            cue(self, "SEQ_SE_DP_SELECT")
+          elseif
+            event.direction == "left"
+            and (cursor == 0 or cursor == 2 or cursor == 4 or cursor == 6 or cursor == 8)
+            and self.page > 0
+          then
+            self.page = self.page - 1
+            self:_refresh()
+            cue(self, "SEQ_SE_DP_SELECT")
+          end
+        elseif not repeated then
+          cue(self, "SEQ_SE_DP_SELECT")
+        end
       end
+    elseif event.type == "confirm" and event["repeat"] == true then
+      -- Held A repeats never act (retail reads newKeys).
     elseif event.type == "confirm" then
       if self.phase == "list" then
         if self.cursorInput == 10 then
@@ -706,48 +736,62 @@ function MailboxScreenState:updateFixed(events)
         cue(self, "SEQ_SE_DP_DECIDE")
       elseif self.phase == "action" then
         self:_activateAction()
-      elseif self.phase == "viewer" then
-        self.phase = "list"
-        cue(self, "SEQ_SE_DP_DECIDE")
       elseif self.phase == "confirm" then
         local pending = assert(self.pending, "erase confirmation carries its intent")
-        -- The committed erase precedes the hold question: canceling the
-        -- recipient or the fresh draft never resurrects erased content.
-        -- Only the erased stationery key rides the follow-up; the erased
-        -- author and lines never do.
-        local erasedItemKey = assert(pending.itemKey, "erase intents carry their stationery")
-        self.outcome = self.mailActions:commit(pending, true)
-        self.pending = nil
-        cue(self, "SEQ_SE_DP_DECIDE")
-        if type(self.outcome) == "table" and self.outcome.kind == "changed" then
-          self.phase = "erased"
-          self.holdMail = { itemKey = erasedItemKey }
+        if self.yesNoCursor == "no" then
+          -- A on NO answers exactly like the B decline.
+          self.mailActions:commit(pending, false)
+          self.phase, self.pending = "action", nil
+          self.yesNoCursor = nil
+          cue(self, "SEQ_SE_DP_DECIDE")
         else
-          self.phase = "list"
+          -- The committed erase precedes the hold question: canceling the
+          -- recipient or the fresh draft never resurrects erased content.
+          -- Only the erased stationery key rides the follow-up; the erased
+          -- author and lines never do.
+          local erasedItemKey = assert(pending.itemKey, "erase intents carry their stationery")
+          self.outcome = self.mailActions:commit(pending, true)
+          self.pending = nil
+          self.yesNoCursor = nil
+          cue(self, "SEQ_SE_DP_DECIDE")
+          if type(self.outcome) == "table" and self.outcome.kind == "changed" then
+            self.phase = "erased"
+            self.holdMail = { itemKey = erasedItemKey }
+          else
+            self.phase = "list"
+          end
+          self:_refresh()
         end
-        self:_refresh()
       elseif self.phase == "erased" then
         -- Source bank-232 msg 12: "Let a Pokémon hold this Mail?"
         self.prompt = { bank = 232, id = 12 }
         self.phase = "holdMail"
+        self.yesNoCursor = "yes"
         cue(self, "SEQ_SE_DP_DECIDE")
       elseif self.phase == "holdMail" then
-        local revisions = self.mailActions:revisionSnapshot()
-        local held = assert(self.holdMail, "the hold follow-up carries its erased stationery")
-        self.captured = {
-          kind = "hold",
-          mailboxRevision = revisions.mailboxRevision,
-          partyRevision = revisions.partyRevision,
-          bagRevision = revisions.bagRevision,
-        }
-        assert(type(self.createPartyPicker) == "function", "holding Mail requires the composed party picker")
-        self.picker = self.createPartyPicker("compose", {
-          itemKey = assert(held.itemKey, "the hold follow-up carries its erased stationery"),
-          bagRevision = revisions.bagRevision,
-        })
-        self.pickerRole = "compose"
-        self.phase = "picker"
-        cue(self, "SEQ_SE_DP_DECIDE")
+        if self.yesNoCursor == "no" then
+          self.phase = "result"
+          self.yesNoCursor = nil
+          cue(self, "SEQ_SE_DP_DECIDE")
+        else
+          local revisions = self.mailActions:revisionSnapshot()
+          local held = assert(self.holdMail, "the hold follow-up carries its erased stationery")
+          self.captured = {
+            kind = "hold",
+            mailboxRevision = revisions.mailboxRevision,
+            partyRevision = revisions.partyRevision,
+            bagRevision = revisions.bagRevision,
+          }
+          assert(type(self.createPartyPicker) == "function", "holding Mail requires the composed party picker")
+          self.picker = self.createPartyPicker("compose", {
+            itemKey = assert(held.itemKey, "the hold follow-up carries its erased stationery"),
+            bagRevision = revisions.bagRevision,
+          })
+          self.pickerRole = "compose"
+          self.phase = "picker"
+          self.yesNoCursor = nil
+          cue(self, "SEQ_SE_DP_DECIDE")
+        end
       elseif self.phase == "result" then
         self.phase, self.outcome, self.holdMail = "list", nil, nil
         cue(self, "SEQ_SE_DP_DECIDE")
@@ -844,6 +888,7 @@ function MailboxScreenState:_activateAction()
       -- Source bank-232 msg 10: "The message will be lost. Is that OK?"
       self.prompt = { bank = 232, id = 10 }
       self.phase = "confirm"
+      self.yesNoCursor = "yes"
     else
       self.outcome, self.phase = self.pending, "action"
     end
@@ -884,12 +929,13 @@ function MailboxScreenState:status()
     end
   end
   local projectedRows = {}
-  for _, row in ipairs(rows) do
+  for position, row in ipairs(rows) do
     local stationery = assert(self.manifest.mail.stationery[row.letter.type])
-    -- Page-relative retail grid input (0-9) behind the row.
+    -- Page-relative retail grid input (0-9): the compacted ordinal's
+    -- place on this page, never the persistent slot's page offset.
     projectedRows[#projectedRows + 1] = {
       slot = row.slot,
-      input = row.slot - self.page * 10,
+      input = position - 1,
       letter = row.letter,
       selected = row.selected,
       stationeryKey = stationery.itemKey,
@@ -918,6 +964,10 @@ function MailboxScreenState:status()
     preparing = self.preparing,
     preparationError = self.preparationError,
     uiInput = self.compose ~= nil and "mail-view" or nil,
+    -- Standalone MailView reads accept any press; the embedded mailbox
+    -- viewer closes only on its CLOSE rectangle (see MailboxInterface).
+    standaloneRead = self.mode == "read" or nil,
+    yesNoCursor = (self.phase == "confirm" or self.phase == "holdMail") and (self.yesNoCursor or "yes") or nil,
     page = self.page,
     lastPage = self.lastPage,
     visibleSlots = copy(self.visibleSlots),

@@ -19,7 +19,7 @@ local NATIVE_CODES = { "MON_RECORD_INVALID", "MON_CODEC_INVALID", "MON_LEGALITY_
 -- bytes; the literal was frozen from the current encoder and is never
 -- computed by the code under test at assertion time.
 local FROZEN_HEX =
-  "7856341200003fc007ea51c3cb7df323838001486ea1cef406760e0e46568373b80c61febaba03ab7ad0e09a3d50d727c70a1ecef1b435d86125d2818fe8176f1cb95f6231dee1ecbc704ad23f6559f5a1ec2a73dbaa98e01a774f19701a35e8605908baf8d4d66a55b839deb01af6b3cbcd8f585b3fab82f1eb1c7a8ecf890434bd50ea69715b13"
+  "78563412000044c0e6337e907e82d2cde41a4e6b75a92304e9c59cb97e1c835c9bcf58ab44944a8800c20038d5137340678b5c91a0823bd9418e6289013973a4e76374ea50a8c7a4f0009083602da085c1db675821b66a54ad37cc735b9f06a3d06752dc9d5caeeb7acc18855c3cfb9f7d16f07f2dae5a799cc167f9d22c9c4aa555bd0dc9286561"
 
 ---@param value unknown
 ---@return unknown

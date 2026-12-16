@@ -51,11 +51,14 @@ local function testItemCatalog()
     record.heldBehavior = heldBehavior
     root.items[key] = record
   end
-  renamePlaceholder(500, "EVERSTONE", {
+  -- Native ids 501/502 are unclaimed placeholders in the shared item
+  -- fixture (500 is PARK_BALL there); the held behavior keys off the
+  -- renamed record, so the synthetic identities stay coherent.
+  renamePlaceholder(501, "EVERSTONE", {
     key = "prevents_evolution",
-    params = { nativeId = 500, holdEffect = 64 },
+    params = { nativeId = 501, holdEffect = 64 },
   })
-  renamePlaceholder(501, "KINGS_ROCK")
+  renamePlaceholder(502, "KINGS_ROCK")
   return ItemCatalog.new(root)
 end
 

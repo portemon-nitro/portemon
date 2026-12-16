@@ -77,6 +77,51 @@ local function checkIcon(icon)
   end
 end
 
+-- One persisted line must be readable back through the semantic
+-- adapter: template keys spell mail-template:BANK:NUMBER with bank
+-- 0..4 and number 0..19, and each word field is false or a decimal
+-- u16 string. This duplicates the MailTemplate parser's shape (that
+-- module requires this one) so admission in Mailbox.prepareChanges and
+-- GameSave normalization rejects letters the reader would error on.
+---@param line table<string, unknown>
+local function checkLine(line)
+  keys(line, { template = true, words = true }, "mail line")
+  local bankText, numberText = nil, nil
+  if type(line.template) == "string" then
+    bankText, numberText = line.template:match("^mail%-template:(%d+):(%d+)$")
+  end
+  local bank, number = tonumber(bankText), tonumber(numberText)
+  if bank == nil or number == nil or bank < 0 or bank > 4 or number < 0 or number > 19 then
+    fail("mail template is invalid")
+  end
+  array(line.words, 2, "mail words")
+  for _, word in ipairs(line.words) do
+    if word ~= false then
+      local id = tonumber(word)
+      if type(word) ~= "string" or id == nil or id % 1 ~= 0 or id < 0 or id > 0xFFFF then
+        fail("mail word is invalid")
+      end
+    end
+  end
+end
+
+-- The author name fits the eight-glyph source field counted without a
+-- charmap; a charmap context additionally rejects unencodable glyphs.
+---@param name string
+---@param context table<string, unknown>?
+local function checkAuthorName(name, context)
+  local glyphs = 0
+  for glyph in Utf8Glyphs.iter(name) do
+    if context ~= nil and context.charmap ~= nil and context.charmap[glyph] == nil then
+      fail("mail author name has an unencodable glyph")
+    end
+    glyphs = glyphs + 1
+  end
+  if glyphs > 8 then
+    fail("mail author name exceeds eight glyphs")
+  end
+end
+
 ---@param value table<string, unknown>
 ---@param context table<string, unknown>?
 ---@return table<string, unknown>
@@ -91,18 +136,7 @@ local function checkCurrent(value, context)
   if type(value.author.name) ~= "string" or value.author.name == "" then
     fail("mail author name is invalid")
   end
-  if context and context.charmap then
-    local glyphs = 0
-    for glyph in Utf8Glyphs.iter(value.author.name) do
-      if context.charmap[glyph] == nil then
-        fail("mail author name has an unencodable glyph")
-      end
-      glyphs = glyphs + 1
-    end
-    if glyphs > 8 then
-      fail("mail author name exceeds eight glyphs")
-    end
-  end
+  checkAuthorName(value.author.name, context)
   integer(value.author.gender, 0, 1, "mail author gender")
   integer(value.author.language, 1, 8, "mail author language")
   integer(value.author.game, 1, 8, "mail author game")
@@ -113,16 +147,7 @@ local function checkCurrent(value, context)
   array(value.lines, 3, "mail lines")
   for _, line in ipairs(value.lines) do
     if line ~= false then
-      keys(line, { template = true, words = true }, "mail line")
-      if type(line.template) ~= "string" or line.template == "" then
-        fail("mail template is invalid")
-      end
-      array(line.words, 2, "mail words")
-      for _, word in ipairs(line.words) do
-        if word ~= false and (type(word) ~= "string" or word == "") then
-          fail("mail word is invalid")
-        end
-      end
+      checkLine(line)
     end
   end
   return copy(value)
@@ -173,21 +198,10 @@ local function normalizeLegacy(value, context)
   if type(value.author.name) ~= "string" or value.author.name == "" then
     fail("mail author name is invalid")
   end
-  if context and context.charmap then
-    local glyphs = 0
-    for glyph in Utf8Glyphs.iter(value.author.name) do
-      if context.charmap[glyph] == nil then
-        fail("mail author name has an unencodable glyph")
-      end
-      glyphs = glyphs + 1
-    end
-    if glyphs > 8 then
-      fail("mail author name exceeds eight glyphs")
-    end
-  end
   integer(value.author.gender, 0, 1, "mail author gender")
   integer(value.author.language, 1, 8, "mail author language")
   integer(value.author.game, 1, 8, "mail author game")
+  checkAuthorName(value.author.name, context)
   array(value.icons, 3, "mail icons")
   local icons = {}
   for index, icon in ipairs(value.icons) do
@@ -199,16 +213,9 @@ local function normalizeLegacy(value, context)
     if line == false then
       lines[index] = false
     else
-      keys(line, { template = true, words = true }, "mail line")
-      if type(line.template) ~= "string" or line.template == "" then
-        fail("mail template is invalid")
-      end
-      array(line.words, 2, "mail words")
+      checkLine(line)
       local words = {}
       for position, word in ipairs(line.words) do
-        if word ~= false and (type(word) ~= "string" or word == "") then
-          fail("mail word is invalid")
-        end
         words[position] = word
       end
       lines[index] = { template = line.template, words = words }

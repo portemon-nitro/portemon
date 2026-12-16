@@ -16,7 +16,7 @@ local function mailRecord()
     type = 2,
     author = { trainerId = 1, name = "GOLD", gender = 0, language = 2, game = 7 },
     icons = { "CHIKORITA/f0", false, false },
-    lines = { { template = "GREET", words = { "HELLO", false } }, false, false },
+    lines = { { template = "mail-template:1:7", words = { "1349", false } }, false, false },
   }
 end
 
@@ -64,7 +64,7 @@ function T.mailbox_and_album_round_trip_nested_copies_and_holes()
   photoRead.party[1].species = "EEVEE"
   photoRead.date.month = 1
   Assert.equal(mailbox:get(7).author.name, "GOLD")
-  Assert.equal(mailbox:get(7).lines[1].words[1], "HELLO")
+  Assert.equal(mailbox:get(7).lines[1].words[1], "1349")
   Assert.equal(album:get(35).party[1].species, "CHIKORITA")
   Assert.equal(album:get(35).date.month, 10)
 

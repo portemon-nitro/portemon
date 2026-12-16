@@ -76,11 +76,12 @@ MailboxInterface.geometry = {
   -- (empty party) starts at tile row 11. Retail highlights only the frame
   -- at the cursor.
   actionMenu = { x = 18, y = 5, width = 11, emptyPartyY = 11 },
-  -- The Yes / No pair beside the confirmation box, mirroring the
-  -- Storage YES/NO rects beside its message window.
+  -- The Yes / No pair (YesNoPrompt shape 0: 6x4 tiles = 48x32 px per
+  -- button at tile (25,10), i.e. YES (200,80), NO (200,112); the same
+  -- component sits at tile (24,10) in the MailView quit prompt).
   yesNo = {
-    yes = { x = 184, y = 116, width = 56, height = 24 },
-    no = { x = 184, y = 144, width = 56, height = 24 },
+    yes = { x = 200, y = 80, width = 48, height = 32 },
+    no = { x = 200, y = 112, width = 48, height = 32 },
   },
 }
 
@@ -101,7 +102,9 @@ end
 
 -- Projects one already-placed logical press: the confirmation pair
 -- answers on the prompt, page arrows page, the mail grid selects its cell
--- (CLOSE reports input 10), and the read leaf closes on any press.
+-- (CLOSE reports input 10). The standalone MailView read closes on any
+-- press; the embedded mailbox viewer closes only inside its CLOSE
+-- rectangle (MailboxApp_IsCloseMailInput: y160-191, x192-255).
 ---@param event table<string, unknown>
 ---@param view table<string, unknown>
 ---@param plan table<string, unknown>
@@ -114,10 +117,16 @@ local function mapInput(event, view, plan)
   if event.outside == true or type(event.x) ~= "number" or type(event.y) ~= "number" then
     return nil
   end
-  if view.viewMode == "read" then
-    return { type = "close", source = "touch" }
-  end
   local x, y = event.x, event.y
+  if view.viewMode == "read" then
+    if view.standaloneRead == true then
+      return { type = "close", source = "touch" }
+    end
+    if hitRect(geometry.closeButton, x, y) then
+      return { type = "close", source = "touch" }
+    end
+    return nil
+  end
   if view.phase == "confirm" then
     if hitRect(geometry.yesNo.yes, x, y) then
       return { type = "confirm" }

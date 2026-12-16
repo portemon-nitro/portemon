@@ -39,7 +39,10 @@ end
 -- of the real door pair build_anim members 1/2): the cache key embeds the
 -- resource sha1, so the two maps must reference identical bytes.
 local function sharedResources()
-  return { [0] = AnimationFixture.jntDoor(), [1] = AnimationFixture.jntFull() }
+  -- The full clip targets node 0: the fixture building model has that one
+  -- node, so the clip binds and survives into the descriptor (a clip
+  -- targeting a node the model lacks is omitted as zero-binding).
+  return { [0] = AnimationFixture.jntDoor(), [1] = AnimationFixture.jntFull(nil, nil, nil, nil, nil, 0) }
 end
 
 -- One fixture map whose building model references the given resource subset.

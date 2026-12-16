@@ -132,6 +132,10 @@ function PcApplicationTask.cancel(state, reason, ctx)
   if state.completed or ctx == nil then
     return
   end
+  -- A cancelled task is complete: a later poll must not resurrect the
+  -- application it just released (poll reopens when no child is active
+  -- for restored states, which is the only legitimate reopen).
+  state.completed = true
   if state.kind == "terminal_wait" then
     terminal(ctx):releaseEffect()
   else

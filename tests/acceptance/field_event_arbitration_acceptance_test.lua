@@ -14,7 +14,30 @@ local SignpostTrace = require("tests.acceptance.support.SignpostTrace")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:60", "map-data:62", "map:60", "map:62" },
+    derivedAssets = {
+      "field-runtime",
+      "audio-bank:700",
+      "audio-bank:702",
+      "audio-bank:709",
+      "map-data:31",
+      "map-data:33",
+      "map-data:34",
+      "map-data:47",
+      "map-data:48",
+      "map-data:60",
+      "map-data:61",
+      "map-data:62",
+      "map-data:67",
+      "map:31",
+      "map:33",
+      "map:34",
+      "map:47",
+      "map:48",
+      "map:60",
+      "map:61",
+      "map:62",
+      "map:67",
+    },
     tags = { "field", "events", "warps", "interaction" },
   },
   tests = {},
@@ -258,13 +281,21 @@ end
 
 function T.tests.passive_script_handoff_settles_the_player_visual()
   withGame(TOWN, function(game)
+    OpeningLifecycle.settleNewBarkFriendScene(game)
     local typeOne = assert(backgroundCell(game, 1), "a scripted type-one background event is required")
     game:moveTo({ fieldX = typeOne.x, fieldZ = typeOne.z + 2 })
-    game.runtime.player.facing = "north"
+    game:face("north")
+    local startsBefore = #game:recordsNamed("script.started")
     game:step({ direction = "north" })
 
+    -- The passive DirectionSignpostEx script starts and completes
+    -- within the arrival tick, so no tick-boundary snapshot ever
+    -- observes the scheduler lock; synchronize on its start record
+    -- instead, which is the handoff moment the visual must settle at.
     local handoff = game:advanceUntil("passive interaction ownership", function(snapshot)
-      return snapshot.player.fieldX == typeOne.x and snapshot.player.fieldZ == typeOne.z + 1 and snapshot.fieldLocked
+      return snapshot.player.fieldX == typeOne.x
+        and snapshot.player.fieldZ == typeOne.z + 1
+        and #game:recordsNamed("script.started") > startsBefore
     end, 120)
     Assert.equal(handoff.playerVisual.pose, "idle")
     Assert.equal(handoff.playerVisual.poseTick, 0)

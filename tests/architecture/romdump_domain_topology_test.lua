@@ -182,6 +182,7 @@ local DOMAINS = {
     "LegacyUiAssets",
     "SafariAreaCustomizerCacheWriter",
     "SafariAreaCustomizerCompiler",
+    "SafariAreaCustomizerExitMask",
     "SafariDecorationCacheWriter",
     "SafariDecorationCompiler",
     "VoltorbFlipCacheWriter",

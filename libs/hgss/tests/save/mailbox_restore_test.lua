@@ -15,7 +15,7 @@ local function writtenMail(authorName)
     type = 2,
     author = { trainerId = 1, name = authorName, gender = 0, language = 2, game = 7 },
     icons = { "CHIKORITA/f0", false, false },
-    lines = { { template = "GREET", words = { "HELLO", false } }, false, false },
+    lines = { { template = "mail-template:1:7", words = { "1349", false } }, false, false },
   }
 end
 
@@ -28,7 +28,7 @@ local function legacyMail(authorName)
     type = 2,
     author = { trainerId = 1, name = authorName, gender = 0, language = 2, game = 7 },
     icons = { { species = "CHIKORITA", form = 0, palette = 9 }, false, { species = "TOTODILE", form = 1, palette = 3 } },
-    lines = { { template = "GREET", words = { "HELLO", false } }, false, false },
+    lines = { { template = "mail-template:1:7", words = { "1349", false } }, false, false },
   }
 end
 
@@ -94,6 +94,66 @@ function T.legacy_letters_migrate_icons_through_the_catalog_without_rewriting_co
   Assert.equal(migrated.icons[3], "TOTODILE/f9", "migration honors the catalog form override")
   Assert.equal(snapshot.slots[1].icons[1].palette, before, "migration leaves its input immutable")
   Assert.deepEqual(restored:capture(), Mailbox.new(restored:capture()):capture(), "migrated mail restores stably")
+end
+
+-- Trusted restore keeps well-formed v2 bytes untouched but degrades
+-- corrupt slots (empty record, non-table, out-of-range stationery
+-- type, missing slot) to reusable empty slots, mirroring retail's
+-- Mail_TypeIsValid emptiness rule, instead of wedging the slot.
+function T.trusted_restore_degrades_corrupt_slots_to_empty()
+  local snapshot = populatedSnapshot()
+  snapshot.slots[3] = {}
+  snapshot.slots[4] = "junk"
+  local broken = writtenMail("BROKEN")
+  broken.type = 99
+  snapshot.slots[5] = broken
+  snapshot.slots[6] = nil
+  local restored = Mailbox.new(snapshot)
+  Assert.equal(restored:usedCount(), 2, "only the two authored slots count as used")
+  Assert.isNil(restored:get(2), "an empty record restores as an empty slot")
+  Assert.isNil(restored:get(3), "a non-record slot restores as empty")
+  Assert.isNil(restored:get(4), "an out-of-range stationery type restores as empty")
+  Assert.isNil(restored:get(5), "a missing slot restores as empty")
+  Assert.equal(restored:get(0).author.name, "GOLD", "well-formed slots survive untouched")
+  Assert.isTrue(Mailbox.validate(restored:capture()), "the restored mailbox validates explicitly")
+end
+
+-- Explicit admission rejects letters the reader cannot expand: unknown
+-- template identities, out-of-range banks/numbers, and non-decimal or
+-- out-of-range word fields, exactly at the Mail boundary.
+function T.explicit_admission_rejects_unreadable_letters()
+  local function rejected(mutator, label)
+    local letter = writtenMail("GOLD")
+    mutator(letter)
+    Assert.throws(function()
+      Mail.validate(letter)
+    end, label)
+  end
+  rejected(function(letter)
+    letter.lines[1].template = "GREET"
+  end, "unknown template identities are rejected")
+  rejected(function(letter)
+    letter.lines[1].template = "mail-template:5:0"
+  end, "template banks above four are rejected")
+  rejected(function(letter)
+    letter.lines[1].template = "mail-template:0:20"
+  end, "template numbers above nineteen are rejected")
+  rejected(function(letter)
+    letter.lines[1].words[1] = "HELLO"
+  end, "non-decimal word fields are rejected")
+  rejected(function(letter)
+    letter.lines[1].words[1] = "65536"
+  end, "word fields above the u16 range are rejected")
+  rejected(function(letter)
+    letter.author.name = "NINECHARSX"
+  end, "author names past eight glyphs are rejected without a charmap")
+  Assert.throws(function()
+    local box = Mailbox.new()
+    box:prepareChanges(box:revision(), { { slot = 0, value = writtenMail("GOLD") } })
+    local letter = writtenMail("GOLD")
+    letter.lines[1].template = "GREET"
+    box:prepareChanges(box:revision(), { { slot = 1, value = letter } })
+  end, "mailbox preparation rejects unreadable letters at its boundary")
 end
 
 function T.explicit_validation_admits_legacy_letters_without_mutating_them()

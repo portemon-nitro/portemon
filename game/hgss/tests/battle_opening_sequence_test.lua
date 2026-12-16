@@ -278,10 +278,12 @@ function T.trainer_player_throw_draws_from_the_backpic_anchor_and_ticks_the_thro
   Assert.notNil(first, "the trainer throw appears at the settled backpic anchor")
   Assert.equal(firstX, 64, "the ball follows the settled backpic x anchor")
   Assert.equal(firstY, 240, "the ball follows the staged backpic y anchor")
+  -- The tracked window opens at the release-frame anchor appearance:
+  -- the release tick itself plus the arc and open phases.
   Assert.equal(
     last - first + 1,
-    15 + BattleTimelineCore.THROW_ARC_TICKS + BattleTimelineCore.THROW_OPEN_TICKS,
-    "the ball winds up to its release frame, arcs, and opens"
+    1 + BattleTimelineCore.THROW_ARC_TICKS + BattleTimelineCore.THROW_OPEN_TICKS,
+    "the ball appears at its release anchor, arcs, and opens"
   )
   Assert.equal(lastX, 64, "the arc lands on the player's mon spot")
   Assert.equal(lastY, 144, "the arc lands 32 pixels below the mon anchor")
@@ -292,25 +294,26 @@ function T.trainer_player_throw_draws_from_the_backpic_anchor_and_ticks_the_thro
   end
 end
 
--- The trainer's own throw runs the capture state machine, whose kind-15
--- ball opens with BallBurstEffect; the foe trainer's kind 1/3/5 ball
--- opens with the source cell and palette blend instead.
-function T.trainer_player_throw_bursts_at_its_open()
+-- Trainer throws open like the in-place sends: the opened tick seals
+-- and sounds, with no burst anywhere in the intro (bursts belong to
+-- the capture and recall opens only).
+function T.trainer_player_throw_seals_without_bursting_at_its_open()
   local timeline = BattleTimelineFixture.new({})
   local view = openingView()
   timeline:reset(view)
   timeline:intro(view, false)
   drain(timeline, 3000)
   Assert.isTrue(timeline:settled(), "the trainer intro drains fully")
-  local bursts = {}
+  local bursts, seals = 0, 0
   for _, start in ipairs(timeline:takeBallParticleStarts()) do
     if type(start) == "table" and start.effect == "burst" then
-      bursts[#bursts + 1] = start
+      bursts = bursts + 1
+    elseif type(start) == "table" and start.effect == "seal" then
+      seals = seals + 1
     end
   end
-  Assert.equal(#bursts, 1, "only the trainer's own throw uses BallBurstEffect")
-  Assert.equal(bursts[1].x, 64, "the player ball bursts at its arc landing")
-  Assert.equal(bursts[1].y, 144, "the player ball bursts 32 below the mon spot")
+  Assert.equal(bursts, 0, "no trainer-intro ball open bursts")
+  Assert.isTrue(seals >= 1, "the trainer opens seal at their opened tick")
 end
 
 -- The foe trainer's own throw walks off while the pre-created kind-1

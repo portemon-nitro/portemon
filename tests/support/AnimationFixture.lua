@@ -222,7 +222,10 @@ end
 -- limit == numFrame; a caller passing a smaller value authors the malformed
 -- shape the compiler must reject). `anmFlags` enables fractional
 -- interpolation (bit 0) and final-frame wrap (bit 1), as on `jntDoor`.
-function AnimationFixture.jntFull(rateFlag, keyCount, numFrame, limit, anmFlags)
+-- `nodeIndex` is the authored joint target (default 3); a caller compiling
+-- the clip onto a model must name a node that model actually has, or the
+-- dynamic compiler omits the zero-binding clip.
+function AnimationFixture.jntFull(rateFlag, keyCount, numFrame, limit, anmFlags, nodeIndex)
   keyCount = keyCount or 8
   numFrame = numFrame or 8
   local flag = (rateFlag or 0) + (limit or numFrame) * 0x10000
@@ -252,7 +255,7 @@ function AnimationFixture.jntFull(rateFlag, keyCount, numFrame, limit, anmFlags)
     anmFlags = anmFlags,
     targets = {
       {
-        nodeIndex = 3,
+        nodeIndex = nodeIndex or 3,
         flag = 0,
         channels = {
           trans = {

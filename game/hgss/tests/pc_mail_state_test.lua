@@ -6,6 +6,7 @@ local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local Mailbox = require("libs.hgss.src.save.Mailbox")
 local MailComposeState = require("game.hgss.src.pc.MailComposeState")
 local MailboxScreenState = require("game.hgss.src.pc.MailboxScreenState")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {}
@@ -198,7 +199,7 @@ local function settle(compose)
   error("the composer never settles into its write screen", 0)
 end
 
-local function openMailbox(slots, partyHasMembers, measure, createPartyPicker)
+local function openMailbox(slots, partyHasMembers, measure, createPartyPicker, mailActions)
   local values = {}
   for slot = 0, Mailbox.CAPACITY - 1 do
     values[slot + 1] = slots[slot] or false
@@ -208,7 +209,7 @@ local function openMailbox(slots, partyHasMembers, measure, createPartyPicker)
     mode = "mailbox",
     partyHasMembers = partyHasMembers,
     mailbox = mailbox,
-    mailActions = {
+    mailActions = mailActions or {
       preview = function() end,
       commit = function() end,
       revisionSnapshot = function()
@@ -229,6 +230,16 @@ local function openMailbox(slots, partyHasMembers, measure, createPartyPicker)
     end,
   }),
     mailbox
+end
+
+-- Taps one logical mailbox point through the fitted pane placement.
+-- The press releases in its own tick pair so the presentation session's
+-- pointer capture never swallows the next tap.
+local function tapMailbox(state, logicalX, logicalY)
+  local placement = assert(state:status().presentation.panes[1].placement, "the mailbox pane is placed")
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, logicalX, logicalY)
+  state:updateFixed({ { type = "pointer_down", x = hostX, y = hostY } })
+  state:updateFixed({ { type = "pointer_up", x = hostX, y = hostY } })
 end
 
 function T.mailbox_actions_follow_party_presence()
@@ -381,13 +392,22 @@ function T.mailbox_mode_requires_party_presence_snapshot()
 end
 
 function T.sparse_list_rows_retain_their_source_slots_and_read_view_is_copy_only()
+  -- Retail pages slice the compacted mail order, so slots 0, 4, and 19
+  -- all sit on page zero at inputs 0, 1, and 2.
   local state, mailbox = openMailbox({ [0] = letter("MISTY"), [4] = letter("BROCK"), [19] = letter("DAWN") }, true)
   local status = state:status()
   Assert.equal(status.page, 0)
-  Assert.deepEqual(status.visibleSlots, { 0, 4 }, "page zero maps rows to exact persisted slots")
+  Assert.equal(status.lastPage, 0, "three compacted letters fit one page")
+  Assert.deepEqual(status.visibleSlots, { 0, 4, 19 }, "page zero holds the compacted occupied slots")
+  Assert.deepEqual(
+    { status.rows[1].input, status.rows[2].input, status.rows[3].input },
+    { 0, 1, 2 },
+    "rows carry their compacted page inputs, not persistent slot offsets"
+  )
   Assert.equal(status.selectedSlot, 0, "initial focus is the first occupied persistent slot")
+  Assert.equal(status.cursorInput, 0, "the grid cursor starts at input zero")
   state:updateFixed({ { type = "navigate", direction = "down" } })
-  Assert.equal(state:status().selectedSlot, 4, "navigation follows the occupied source-slot order")
+  Assert.equal(state:status().selectedSlot, 19, "down walks the positional grid onto the third compacted letter")
 
   local before = mailbox:capture()
   local projected = status.rows[1].letter
@@ -399,20 +419,177 @@ function T.sparse_list_rows_retain_their_source_slots_and_read_view_is_copy_only
   state:updateFixed({ { type = "confirm" } })
   local viewer = state:status()
   Assert.equal(viewer.viewMode, "read", "the first action opens the authored letter")
-  Assert.deepEqual(viewer.letter.lines, letter("BROCK").lines, "reading follows the selected persistent slot")
+  Assert.deepEqual(viewer.letter.lines, letter("DAWN").lines, "reading follows the selected persistent slot")
   Assert.deepEqual(viewer.icons, { { iconKey = "CHIKORITA/f0" } }, "the read view carries stored icon selectors")
   viewer.letter.author.name = "EDITED"
   Assert.deepEqual(mailbox:get(0).author.name, "MISTY", "the read projection is copied from the owner")
   Assert.equal(mailbox:revision(), revision, "reading does not publish a mailbox revision")
   state:updateFixed({ { type = "cancel" } })
   Assert.equal(state:status().phase, "list", "backing out of the viewer returns to the list")
+  Assert.equal(state:status().selectedSlot, 19, "closing the letter restores the grid cursor to its cell")
   state:updateFixed({ { type = "cancel" } })
   Assert.isNil(state:result(), "quit plays the sprite-3 flash before reporting closed")
   Assert.isTrue(state:isActive(), "the list stays active while the quit flash runs")
-  for _ = 1, 8 do
+  for _ = 1, 6 do
     state:updateFixed({})
   end
-  Assert.equal(state:result().kind, "closed")
+  Assert.isNil(state:result(), "the seven-call palette flash has not completed at six ticks")
+  state:updateFixed({})
+  Assert.equal(state:result().kind, "closed", "the palette flash completes on its seventh call")
+  state:dispose()
+end
+
+-- The retail grid cursor is purely positional: it walks onto empty
+-- cells, pages when pushed past a column edge, keeps its input across
+-- page turns, and returns from CLOSE to the row it entered from.
+function T.retail_grid_cursor_pages_compacts_and_returns_from_close()
+  -- Only high persistent slots occupied: both letters compact to page zero.
+  local packed, _ = openMailbox({ [10] = letter("MISTY"), [11] = letter("BROCK") }, true)
+  local packedStatus = packed:status()
+  Assert.equal(packedStatus.page, 0, "letters in slots 10-11 open on page zero")
+  Assert.equal(packedStatus.lastPage, 0)
+  Assert.deepEqual(packedStatus.visibleSlots, { 10, 11 })
+  Assert.equal(packedStatus.selectedSlot, 10)
+  Assert.equal(packedStatus.cursorInput, 0)
+  packed:dispose()
+
+  -- Sparse occupancy: the cursor traverses empty cells positionally.
+  local sparse = openMailbox({ [0] = letter("MISTY"), [9] = letter("BROCK") }, true)
+  sparse:updateFixed({ { type = "navigate", direction = "down" } })
+  sparse:updateFixed({ { type = "navigate", direction = "down" } })
+  local traversing = sparse:status()
+  Assert.equal(traversing.cursorInput, 4, "down twice from input 0 parks on input 4")
+  Assert.isNil(traversing.selectedSlot, "an empty cell selects nothing")
+  sparse:updateFixed({ { type = "confirm" } })
+  Assert.equal(sparse:status().phase, "list", "confirming an empty cell is a no-op")
+  -- Touching an empty cell (input 5; slot 9 compacted onto input 1)
+  -- moves the cursor there and opens nothing.
+  tapMailbox(sparse, 192, 80)
+  local touched = sparse:status()
+  Assert.equal(touched.cursorInput, 5, "touch moves the cursor onto the empty cell")
+  Assert.equal(touched.phase, "list", "touching empty mail opens no action pane")
+  sparse:dispose()
+
+  -- Edge paging and cursor preservation across pages, with eleven letters.
+  local slots = {}
+  for slot = 0, 10 do
+    slots[slot] = letter("T" .. slot)
+  end
+  local paged = openMailbox(slots, true)
+  Assert.equal(paged:status().lastPage, 1)
+  paged:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(paged:status().cursorInput, 1)
+  paged:updateFixed({ { type = "navigate", direction = "right" } })
+  local flipped = paged:status()
+  Assert.equal(flipped.page, 1, "pushing right at the right column flips the page")
+  Assert.equal(flipped.cursorInput, 1, "the cursor input survives the page flip")
+  Assert.isNil(flipped.selectedSlot, "page two holds its only letter at input 0")
+  paged:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(paged:status().page, 1, "left from input 1 only moves the cursor to input 0")
+  Assert.equal(paged:status().cursorInput, 0)
+  paged:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(paged:status().page, 0, "pushing left at the left column flips back")
+  -- D-pad paging also answers held repeats; cursor moves do not.
+  paged:updateFixed({ { type = "navigate", direction = "right" } })
+  paged:updateFixed({ { type = "navigate", direction = "right", ["repeat"] = true } })
+  Assert.equal(paged:status().page, 1, "a held repeat still edge-pages")
+  Assert.equal(paged:status().cursorInput, 1, "a held repeat never moves the cursor")
+  paged:updateFixed({ { type = "navigate", direction = "down", ["repeat"] = true } })
+  Assert.equal(paged:status().cursorInput, 1, "held down repeats do not move the cursor")
+  paged:dispose()
+
+  -- Touching a page arrow at the end of a single page is inert.
+  local single = openMailbox({ [0] = letter("MISTY") }, true)
+  for _ = 1, 5 do
+    single:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(single:status().cursorInput, 10, "the cursor parks on CLOSE")
+  tapMailbox(single, 56, 176)
+  Assert.equal(single:status().cursorInput, 10, "a dead page arrow never resets the cursor")
+  Assert.equal(single:status().page, 0)
+  single:dispose()
+
+  -- Up from CLOSE returns to the row the cursor entered CLOSE from.
+  local full = {}
+  for slot = 0, 9 do
+    full[slot] = letter("T" .. slot)
+  end
+  local returning = openMailbox(full, true)
+  for _ = 1, 4 do
+    returning:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  returning:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(returning:status().cursorInput, 9)
+  returning:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(returning:status().cursorInput, 10)
+  returning:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(returning:status().cursorInput, 9, "up from CLOSE returns to input 9, the entry row")
+  Assert.equal(returning:status().selectedSlot, 9)
+  returning:dispose()
+end
+
+-- The embedded viewer ignores the d-pad and closes only on its CLOSE
+-- rectangle; the standalone read closes on any fresh key.
+function T.embedded_viewer_closes_only_on_its_close_rectangle()
+  local state = openMailbox({ [0] = letter("MISTY"), [4] = letter("BROCK") }, true)
+  state:updateFixed({ { type = "confirm" } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().viewMode, "read")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().phase, "viewer", "d-pad input behind the letter does nothing")
+  Assert.equal(state:status().cursorInput, 0, "the list cursor does not move behind the letter")
+  tapMailbox(state, 30, 30)
+  Assert.equal(state:status().phase, "viewer", "a touch outside CLOSE does not close the letter")
+  tapMailbox(state, 220, 176)
+  Assert.equal(state:status().phase, "list", "touching CLOSE returns to the list")
+  Assert.equal(state:status().selectedSlot, 0, "the cell cursor is restored after the letter")
+  state:dispose()
+
+  local standalone = MailboxScreenState.new({
+    mode = "read",
+    letter = letter("MISTY"),
+    manifest = manifest(),
+    measureDisplay = measurement,
+    audio = { play = function() end },
+  })
+  standalone:updateFixed({ { type = "navigate", direction = "down" } })
+  for _ = 1, 7 do
+    standalone:updateFixed({})
+  end
+  Assert.equal(standalone:result().kind, "closed", "any fresh key closes the standalone read")
+  standalone:dispose()
+end
+
+-- The erase confirmation prompt carries the source YES/NO cursor:
+-- up/down toggle it, left/right ignore it, and A on NO declines.
+function T.erase_confirmation_cursor_toggles_and_no_declines()
+  local commits = {}
+  local state = openMailbox({ [0] = letter("MISTY") }, true, nil, nil, {
+    preview = function(_, request)
+      return { kind = "confirm", token = 1, request = request, letter = letter("MISTY"), itemKey = "MAIL_0", operation = "erase" }
+    end,
+    commit = function(_, intent, confirmation)
+      commits[#commits + 1] = { intent = intent, confirmation = confirmation }
+      return { kind = "changed", outcome = "returned", itemKey = "MAIL_0" }
+    end,
+    revisionSnapshot = function()
+      return { mailboxRevision = 0, partyRevision = 0, bagRevision = 0 }
+    end,
+  })
+  state:updateFixed({ { type = "confirm" } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().action, "erase")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().phase, "confirm")
+  Assert.equal(state:status().yesNoCursor, "yes", "the prompt starts on YES")
+  state:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(state:status().yesNoCursor, "yes", "left never toggles the prompt cursor")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().yesNoCursor, "no", "down toggles the prompt cursor")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().phase, "action", "answering NO returns to the action menu")
+  Assert.equal(#commits, 1)
+  Assert.isFalse(commits[1].confirmation, "answering NO declines without erasing")
   state:dispose()
 end
 
@@ -576,9 +753,9 @@ function T.all_blank_submit_warns_and_quit_confirms_then_reports_once()
 end
 
 function T.quit_touch_answers_the_drawn_yes_no_pair()
-  -- Hitboxes mirror the drawn YES/NO labels in MailboxRenderer: YES at
-  -- (184,80,64x24), NO at (184,104,64x24). Centers keep the contract
-  -- readable; a renderer layout move updates these two points only.
+  -- Hitboxes are the source YesNoPrompt buttons: YES (192,80,48x32),
+  -- NO (192,112,48x32). The boundary row y110 still belongs to YES and
+  -- y130 to NO; x191 is outside both.
   local YES_CENTER = { x = 216, y = 92 }
   local NO_CENTER = { x = 216, y = 116 }
   local function tap(compose, point)
@@ -603,6 +780,13 @@ function T.quit_touch_answers_the_drawn_yes_no_pair()
   compose:updateFixed({ { type = "pointer_down", x = 192, y = 160 } })
   Assert.notNil(compose:status().quit, "the write-screen Cancel mask stays inactive behind the modal")
   Assert.equal(compose:status().phase, "quit", "a masked touch never exits the modal")
+  -- Boundary taps: the lower edge of YES still answers YES territory is
+  -- avoided here by resuming through NO's lower rows first.
+  tap(compose, { x = 216, y = 130 })
+  Assert.equal(compose:status().phase, "write", "a tap in NO's lower rows resumes writing")
+  compose:updateFixed({ { type = "cancel" } })
+  compose:updateFixed({ { type = "pointer_down", x = 191, y = 92 } })
+  Assert.notNil(compose:status().quit, "a tap just left of YES is outside the prompt")
   -- Tapping the visible YES label discards the draft with one result.
   tap(compose, YES_CENTER)
   local result = nil
@@ -735,6 +919,125 @@ function T.held_touch_is_not_another_new_tap()
   Assert.isTrue(compose:status().lines[2] == false, "the held touch opens no second line")
   Assert.isTrue(editor._ticks >= ticks, "the composer keeps stepping its settled child")
   compose:updateFixed({ { type = "pointer_up" } })
+  compose:dispose()
+end
+
+-- Start homes the keyboard cursor to Confirm and plays the select cue
+-- only: submitting still takes pressing A on Confirm afterwards.
+function T.start_button_homes_to_confirm_without_submitting()
+  local compose = MailComposeState.new(composerOpts())
+  settle(compose)
+  compose:updateFixed({ { type = "navigate", direction = "start" } })
+  local homed = compose:status()
+  Assert.equal(homed.phase, "write", "Start never submits or leaves the write screen")
+  Assert.equal(homed.focusPos, 3, "Start parks the cursor on Confirm")
+  Assert.isFalse(homed.warning, "Start on a blank letter opens no warning")
+  Assert.isNil(compose:takeResult(), "Start publishes no result")
+  compose:updateFixed({ { type = "confirm" } })
+  Assert.isTrue(compose:status().warning, "A on the homed Confirm warns on the blank letter")
+  compose:dispose()
+end
+
+-- Touching a line reseeds the keyboard cursor on that line, and the
+-- all-blank warning adopts the dismissing input's modality.
+function T.touch_line_reseeds_focus_and_warning_adopts_modality()
+  local editor = fakeEditor({
+    result = { cancelled = true, changed = false, inputMode = "touch" },
+  })
+  local compose = MailComposeState.new(composerOpts({
+    openEasyChat = function(_)
+      return editor
+    end,
+  }))
+  settle(compose)
+  -- Touch line two (its mask spans y64-96); after the cancelled edit the
+  -- keyboard cursor sits on line two.
+  compose:updateFixed({ { type = "pointer_down", x = 100, y = 80 } })
+  for _ = 1, 40 do
+    compose:updateFixed({})
+    if compose:status().child == nil and compose:status().phase == "write" then
+      break
+    end
+  end
+  Assert.equal(compose:status().focusPos, 1, "touching line two reseeds the cursor there")
+  -- Blank Confirm by touch warns; a touch dismissal resumes in touch
+  -- modality with the pulse reset.
+  compose:updateFixed({ { type = "pointer_up" } })
+  compose:updateFixed({ { type = "pointer_down", x = 56, y = 160 } })
+  Assert.isTrue(compose:status().warning, "touching Confirm on a blank letter warns")
+  compose:updateFixed({ { type = "pointer_down", x = 128, y = 40 } })
+  local dismissed = compose:status()
+  Assert.isFalse(dismissed.warning, "a touch dismisses the warning")
+  Assert.equal(dismissed.inputMode, "touch", "the dismissal adopts touch modality")
+  Assert.equal(dismissed.pulseLevel, 0, "the dismissal resets the pulse")
+  compose:dispose()
+end
+
+-- The quit prompt toggles only on up/down, resets the pulse on entry,
+-- and a key answer returns the composer to buttons modality.
+function T.quit_prompt_toggles_only_vertically_and_keys_adopt_buttons()
+  local compose = MailComposeState.new(composerOpts({ inputMode = "touch" }))
+  settle(compose)
+  compose:updateFixed({ { type = "pointer_down", x = 192, y = 160 } })
+  Assert.notNil(compose:status().quit, "touching Cancel opens the quit prompt")
+  Assert.equal(compose:status().pulseLevel, 0, "opening quit resets the pulse")
+  compose:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(compose:status().quit.cursor, "yes", "left never toggles the quit cursor")
+  compose:updateFixed({ { type = "navigate", direction = "start" } })
+  Assert.equal(compose:status().quit.cursor, "yes", "Start never toggles the quit cursor")
+  compose:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(compose:status().quit.cursor, "no", "down toggles the quit cursor")
+  compose:updateFixed({ { type = "confirm" } })
+  local resumed = compose:status()
+  Assert.equal(resumed.phase, "write", "answering NO by key resumes writing")
+  Assert.equal(resumed.inputMode, "buttons", "a key answer adopts buttons modality")
+  compose:dispose()
+end
+
+-- A child whose dispose throws must not strand the composer behind a
+-- nil child: it recovers to preparation with the draft intact.
+function T.child_dispose_failure_recovers_instead_of_stranding_the_composer()
+  local editor = fakeEditor({
+    result = {
+      cancelled = false,
+      changed = true,
+      inputMode = "buttons",
+      message = { bank = 0, number = 0, words = { 0, 1 } },
+    },
+  })
+  editor.dispose = function(self)
+    self.disposed = true
+    error("editor release failed", 0)
+  end
+  local compose = MailComposeState.new(composerOpts({
+    openEasyChat = function(_)
+      return editor
+    end,
+  }))
+  settle(compose)
+  compose:updateFixed({ { type = "confirm" } })
+  local failure = nil
+  for _ = 1, 40 do
+    local ok, err = pcall(function()
+      compose:updateFixed({})
+    end)
+    if not ok then
+      failure = err
+      break
+    end
+    if compose:status().child == nil and compose:status().phase == "write" then
+      break
+    end
+  end
+  Assert.isTrue(failure ~= nil and tostring(failure):find("editor release failed", 1, true) ~= nil,
+    "the dispose failure surfaces once")
+  for _ = 1, 30 do
+    compose:updateFixed({})
+    if compose:status().phase == "write" then
+      break
+    end
+  end
+  Assert.equal(compose:status().phase, "write", "the composer recovers to its write screen")
   compose:dispose()
 end
 

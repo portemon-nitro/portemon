@@ -171,8 +171,13 @@ function PcApplicationHost:close(handle)
     return
   end
   assert(handle == active.handle, "PC application handle is stale or foreign")
-  disposeChild(active.child)
+  -- Clear the active slot before disposal: a child whose dispose throws
+  -- must not wedge the host with a stale owner blocking every later open.
   self._active = nil
+  local ok, failure = pcall(disposeChild, active.child)
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 function PcApplicationHost:status()

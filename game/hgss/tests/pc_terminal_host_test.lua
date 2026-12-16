@@ -156,6 +156,42 @@ function T.invalid_child_factory_result_is_cleaned_up()
   Assert.isFalse(owner:isActive())
 end
 
+-- A child whose dispose throws during close must not wedge the host:
+-- the active slot clears first, the failure still surfaces, and the
+-- next open succeeds.
+function T.close_clears_the_active_child_even_when_dispose_throws()
+  local state = calls()
+  local throwing = child(state)
+  throwing.dispose = function()
+    error("child release failed", 0)
+  end
+  local owner = PcApplicationHost.new({
+    createStorage = function()
+      return throwing
+    end,
+    createMailbox = function()
+      return child(state)
+    end,
+    createPhotoAlbum = function()
+      return child(state)
+    end,
+    createHallOfFame = function()
+      return child(state)
+    end,
+    createPokewalker = function()
+      return child(state)
+    end,
+  })
+  local handle = owner:open({ app = "storage", mode = 0 })
+  Assert.throws(function()
+    owner:close(handle)
+  end)
+  Assert.isFalse(owner:isActive(), "a throwing dispose cannot leave a stale active child")
+  local reopened = owner:open({ app = "mailbox" })
+  Assert.equal(owner:activeHandle(), reopened, "the host accepts a new child after the failed close")
+  owner:cancel("test")
+end
+
 local function gatedChild(calls)
   local child = child(calls)
   child.drawn = 0

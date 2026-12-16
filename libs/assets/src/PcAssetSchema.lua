@@ -725,9 +725,10 @@ function PcAssetSchema.assertManifest(manifest)
   checkVisualMap(mailbox.background, "mailbox.background", 1)
   local mailboxUi = mailbox.ui --[[@as table<string, unknown>]]
   exactKeys(mailboxUi, { animations = true, backgrounds = true, listMenu = true }, "mailbox.ui")
-  for _, role in ipairs({ "animations", "backgrounds" }) do
-    checkVisualMap(mailboxUi[role], "mailbox.ui." .. role)
-  end
+  -- The mailbox UI carries exactly one background (the sub-screen BG7);
+  -- a manifest missing it must fail here, not at render time.
+  checkVisualMap(mailboxUi.backgrounds, "mailbox.ui.backgrounds", 1)
+  checkVisualMap(mailboxUi.animations, "mailbox.ui.animations")
   local listMenu = mailboxUi.listMenu --[[@as table<string, unknown>]]
   exactKeys(listMenu, { tiles = true, palette = true }, "mailbox.ui.listMenu")
   checkVisual({

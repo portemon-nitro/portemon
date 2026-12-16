@@ -382,7 +382,9 @@ function T.mailbox_list_renders_rows_and_action_feedback(scope)
       return scope:own(canvas:newImageData()):getString()
     end
     local focusedPixels = drawMailbox()
-    mailboxState:updateFixed({ { type = "navigate", direction = "down" } })
+    -- The retail cursor walks positionally: right lands on the second
+    -- letter; down would park on the empty input below it.
+    mailboxState:updateFixed({ { type = "navigate", direction = "right" } })
     Assert.isTrue(
       drawMailbox() ~= focusedPixels,
       "list cursor movement changes the focused source row on the shared icon/text path"

@@ -334,8 +334,9 @@ end
 
 -- Every row cursor draws its cell-anim flash on the decoded grid cell
 -- center and highlights that nameplate: both columns, the last cell, and
--- an open action menu keep the cell anim, while the static CLOSE target
--- stays parked at its own anchor on every list frame.
+-- an open action menu hides the cursor sprite while the source dims
+-- the plate layer, while the static CLOSE target stays parked at its
+-- own anchor on every list frame.
 function T.row_cursors_anchor_each_retail_grid_cell()
   local cases = {
     { label = "the first column", input = 0, x = 64, y = 16, plateX = 8, plateY = 0 },
@@ -377,8 +378,9 @@ function T.row_cursors_anchor_each_retail_grid_cell()
     )
     Assert.equal(#drawnSince(lg, PATHS.arrowNext, draws), 0, case.label .. " draws no next arrow on a single page")
   end
-  -- The open action menu covers the list without changing its cursor: the
-  -- selected row keeps the cell anim instead of switching to the CLOSE anim.
+  -- The open action menu dims the plate layer and hides the cursor
+  -- sprite (ShowMailPrompt hides sprite 2): no cursor anim draws while
+  -- the menu owns the screen.
   local action = listStatus({
     phase = "action",
     rows = { row(0, true, 0) },
@@ -389,10 +391,18 @@ function T.row_cursors_anchor_each_retail_grid_cell()
     actionIndex = 1,
   })
   prepare(renderer, action)
-  local draws = #lg.draws
+  local draws, rectangles = #lg.draws, #lg.rectangles
   renderer:draw(action, resources({}), GEOMETRY)
-  Assert.equal(#drawnSince(lg, PATHS.cursorCell, draws), 1, "the open action menu keeps the cell-anim cursor")
-  Assert.equal(#drawnSince(lg, PATHS.cursorClose, draws), 0, "the open action menu never draws the CLOSE anim")
+  Assert.equal(#drawnSince(lg, PATHS.cursorCell, draws), 0, "the dimmed action menu hides the cell-anim cursor")
+  Assert.equal(#drawnSince(lg, PATHS.cursorClose, draws), 0, "the dimmed action menu draws no CLOSE anim either")
+  local dimmed = false
+  for index = rectangles + 1, #lg.rectangles do
+    local rect = lg.rectangles[index]
+    if rect.mode == "fill" and rect.w == 256 and rect.h == 192 then
+      dimmed = true
+    end
+  end
+  Assert.isTrue(dimmed, "the action phase dims the whole plate layer")
   renderer:release()
 end
 
@@ -511,6 +521,10 @@ function T.interface_geometry_carries_the_retail_cursor_geometry()
     { x = 16, y = 152, width = 216, height = 32 },
     "prompts use the source message box"
   )
+  -- YesNoPrompt shape 0 at tile (25,10): 48x32 buttons at (200,80) and
+  -- (200,112), the same rects the renderer draws.
+  Assert.deepEqual(plan.yesNo.yes, { x = 200, y = 80, width = 48, height = 32 }, "YES uses the source prompt rect")
+  Assert.deepEqual(plan.yesNo.no, { x = 200, y = 112, width = 48, height = 32 }, "NO uses the source prompt rect")
 end
 
 function T.producer_roles_carry_the_cursor_grid_and_static_close()

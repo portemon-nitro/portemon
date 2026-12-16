@@ -11,12 +11,14 @@ local MailTemplate = require("libs.hgss.src.field.MailTemplate")
 local MailViewInterface = require("game.hgss.src.pc.MailViewInterface")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
--- Quit-prompt YES/NO hitboxes in native 256x192 logical coordinates,
--- matching the drawn labels (YES at 192,88 and NO at 192,112 in
--- MailboxRenderer:_drawMailPaneWrite). The modal owns interaction while
--- open: touches here never fall through to the write-screen controls.
-local QUIT_YES = { x = 184, y = 80, width = 64, height = 24 }
-local QUIT_NO = { x = 184, y = 104, width = 64, height = 24 }
+-- Quit-prompt YES/NO hitboxes in native 256x192 logical coordinates:
+-- the source YesNoPrompt (shape 0 = 6x4 tiles = 48x32 px per button)
+-- at tile (24,10) gives YES (192,80) and NO (192,112), half-open
+-- (yes_no_prompt.c SetupTouchHitboxesController). The modal owns
+-- interaction while open: touches here never fall through to the
+-- write-screen controls.
+local QUIT_YES = { x = 192, y = 80, width = 48, height = 32 }
+local QUIT_NO = { x = 192, y = 112, width = 48, height = 32 }
 
 ---@param rect table<string, integer>
 ---@param x number
@@ -283,7 +285,8 @@ function MailComposeState:_stepPulse()
 end
 
 -- Moves the keyboard focus: up/down wrap the four source rows, left/right
--- toggle the button pair only on the button row, Start selects Confirm.
+-- toggle the button pair only on the button row. Start is handled by the
+-- caller: it homes the cursor to Confirm without activating it.
 ---@param self MailComposeState
 ---@param direction string
 function MailComposeState:_moveFocus(direction)
@@ -403,11 +406,14 @@ function MailComposeState:_finishChild(finished)
   self._child = nil
   self._pendingLine = nil
   self.uiInput = nil
+  cue(self, "SEQ_SE_DP_DECIDE")
+  -- Settle back into preparation before surfacing a dispose failure so
+  -- the composer recovers instead of stranding in the child phase
+  -- asserting a child that no longer exists.
+  self._phase = "prepare"
   if not ok then
     error(failure, 0)
   end
-  cue(self, "SEQ_SE_DP_DECIDE")
-  self._phase = "prepare"
 end
 
 -- Submits the whole letter: at least one initialized complete line must
@@ -435,6 +441,9 @@ end
 function MailComposeState:_quit()
   self._phase = "quit"
   self._quitCursor = "yes"
+  -- Opening the quit prompt prints its text and resets the focus
+  -- highlight; resuming restarts the pulse from zero.
+  self:_resetPulse()
   cue(self, "SEQ_SE_DP_DECIDE")
 end
 
@@ -444,22 +453,30 @@ end
 ---@param action table<string, unknown>
 function MailComposeState:_activate(action)
   if action.type == "line" then
-    self:_beginLineEdit(assert(action.index, "line actions name their line"))
+    -- Touching a line writes mailMessageIdx before the editor opens, so
+    -- the recreated screen (and the pulse highlight after it) resumes
+    -- on that line; the button choice is kept.
+    self._focusPos = assert(action.index, "line actions name their line") - 1
+    self:_beginLineEdit(action.index)
   elseif action.type == "confirm" then
-    self._focusPos, self._focusButton = 3, 0
+    -- The in-place modals keep the pre-touch keyboard cursor; only the
+    -- line-edit recreation reseeds it (mail_view.c touch handling).
     self:_submit()
   else
     assert(action.type == "cancel", "write controls answer line, confirm, or cancel")
-    self._focusPos, self._focusButton = 4, 1
     self:_quit()
   end
 end
 
 -- Routes one buttons-mode key: A activates the focused row, B asks quit,
--- Start selects Confirm, arrows move the source cursor.
+-- Start moves the cursor to Confirm without activating it, arrows move
+-- the source cursor. Held repeats never act (retail reads newKeys).
 ---@param self MailComposeState
 ---@param event table<string, unknown>
 function MailComposeState:_handleKey(event)
+  if event["repeat"] == true then
+    return
+  end
   if event.type == "confirm" then
     if self._focusPos <= 2 then
       self:_beginLineEdit(self._focusPos + 1)
@@ -473,9 +490,12 @@ function MailComposeState:_handleKey(event)
   elseif event.type == "navigate" then
     local direction = assert(event.direction, "navigation carries its direction")
     if direction == "start" then
+      -- Start only homes the cursor to Confirm (mail_view.c: the select
+      -- cue plays and the key handler returns unconsumed); submitting
+      -- still takes a separate A press on Confirm.
       self._focusPos, self._focusButton = 3, 0
       self:_resetPulse()
-      self:_submit()
+      cue(self, "SEQ_SE_DP_SELECT")
     else
       assert(
         direction == "up" or direction == "down" or direction == "left" or direction == "right",
@@ -558,10 +578,14 @@ function MailComposeState:updateFixed(events)
   local plan = self:_plan()
   local mapped = MailViewInterface.events(plan, events, self._hitMasks)
   if self._phase == "warning" then
-    local dismiss = false
+    -- The warning screen keeps the focus pulse cycling in buttons mode
+    -- (the blink task is not paused here); it freezes in touch mode.
+    self:_stepPulse()
+    local dismiss, dismissTouch = false, false
     for _, event in ipairs(mapped) do
       if event.type == "confirm" or event.type == "cancel" or event.type == "line" then
         dismiss = true
+        dismissTouch = event.source == "touch"
         break
       end
     end
@@ -569,11 +593,21 @@ function MailComposeState:updateFixed(events)
       for _, event in ipairs(events) do
         if event.type == "pointer_down" or event.type == "touch" then
           dismiss = true
+          dismissTouch = true
           break
         end
       end
     end
     if dismiss then
+      -- Dismissal adopts the dismissing input's modality and resets
+      -- the highlight (MailView_ShowEmptyMailWarning).
+      if dismissTouch then
+        self._inputMode = "touch"
+        self._touchHeld = true
+      else
+        self._inputMode = "buttons"
+      end
+      self:_resetPulse()
       self._phase = "write"
       cue(self, "SEQ_SE_DP_DECIDE")
     end
@@ -633,10 +667,13 @@ function MailComposeState:updateFixed(events)
         -- and never reaches the write controls behind it.
         break
       elseif event.type == "cancel" or event.type == "close" then
+        -- B answers NO; answering with keys adopts buttons modality.
+        self._inputMode = "buttons"
         self._phase = "write"
         cue(self, "SEQ_SE_DP_DECIDE")
         break
       elseif event.type == "confirm" or event.type == "line" then
+        self._inputMode = "buttons"
         if self._quitCursor == "yes" then
           self._pendingResult = { kind = "cancelled", inputMode = self._inputMode }
           self._phase = "exit"
@@ -647,9 +684,13 @@ function MailComposeState:updateFixed(events)
           cue(self, "SEQ_SE_DP_DECIDE")
         end
         break
-      elseif event.type == "navigate" then
-        self._quitCursor = self._quitCursor == "yes" and "no" or "yes"
-        cue(self, "SEQ_SE_DP_SELECT")
+      elseif event.type == "navigate" and event["repeat"] ~= true then
+        -- The source prompt toggles only on up/down; left/right/start
+        -- do nothing while it is open.
+        if event.direction == "up" or event.direction == "down" then
+          self._quitCursor = self._quitCursor == "yes" and "no" or "yes"
+          cue(self, "SEQ_SE_DP_SELECT")
+        end
       end
     end
     return

@@ -2211,12 +2211,16 @@ end
 local function captureCover()
   local lg = assert(love.graphics, "cover capture needs the host graphics namespace")
   local realSetColor, realRectangle = lg.setColor, lg.rectangle
-  local calls = { colors = {}, rectangles = {} }
+  local calls = { colors = {}, rectangles = {}, events = {} }
   lg.setColor = function(r, g, b, a)
-    calls.colors[#calls.colors + 1] = { r = r, g = g, b = b, a = a }
+    local color = { r = r, g = g, b = b, a = a }
+    calls.colors[#calls.colors + 1] = color
+    calls.events[#calls.events + 1] = { kind = "color", color = color }
   end
   lg.rectangle = function(mode, x, y, w, h)
-    calls.rectangles[#calls.rectangles + 1] = { mode = mode, x = x, y = y, width = w, height = h }
+    local rectangle = { mode = mode, x = x, y = y, width = w, height = h }
+    calls.rectangles[#calls.rectangles + 1] = rectangle
+    calls.events[#calls.events + 1] = { kind = "rectangle", rectangle = rectangle }
   end
   return calls, function()
     lg.setColor = realSetColor
@@ -2556,8 +2560,23 @@ function T.first_destination_frame_waits_for_the_complete_actor_set()
       { 0, 0, 640, 480 },
       "the cover spans the current host viewport"
     )
-    local heldColor = cover.colors[#cover.colors]
-    Assert.deepEqual({ heldColor.r, heldColor.g, heldColor.b, heldColor.a }, { 0, 0, 0, 1 })
+    -- The cover paints black, then the draw restores the caller's tint;
+    -- the held color is the one in effect at the rectangle, not the
+    -- last color recorded after the restore.
+    local heldColor
+    for index, event in ipairs(cover.events) do
+      if event.kind == "rectangle" and event.rectangle.width == 640 and event.rectangle.height == 480 then
+        local previous = cover.events[index - 1]
+        Assert.isTrue(previous ~= nil and previous.kind == "color", "the cover rectangle follows its setColor")
+        heldColor = assert(previous.color, "the cover color is set before painting")
+        break
+      end
+    end
+    Assert.deepEqual(
+      { (assert(heldColor)).r, heldColor.g, heldColor.b, heldColor.a },
+      { 0, 0, 0, 1 },
+      "the held cover is opaque black"
+    )
     state:update(0.016)
     state:draw()
     Assert.equal(#drawCalls, 1, "the admitted destination draws exactly one first frame")

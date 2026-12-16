@@ -59,9 +59,9 @@ local function authoredMail()
       { species = "TOTODILE", form = 0, palette = 1 },
     },
     lines = {
-      { template = "mail.line.1", words = { "word.water", false } },
-      { template = "mail.line.2", words = { "word.friend", "word.hello" } },
-      { template = "mail.line.3", words = { "word.goodbye", false } },
+      { template = "mail-template:0:0", words = { "1", false } },
+      { template = "mail-template:0:1", words = { "2", "3" } },
+      { template = "mail-template:0:2", words = { "4", false } },
     },
   }
 end
