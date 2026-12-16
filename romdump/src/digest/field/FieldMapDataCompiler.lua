@@ -8,6 +8,7 @@ local Errors = require("libs.errors.src.Errors")
 local ZoneEvents = require("romdump.src.digest.map.ZoneEvents")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapSources = require("romdump.src.config.MapSources")
 local AreaData = require("romdump.src.digest.map.AreaData")
 local HgssFieldLighting = require("romdump.src.digest.field.HgssFieldLighting")
 local HgssFieldLightProfile = require("romdump.src.digest.field.HgssFieldLightProfile")
@@ -26,7 +27,6 @@ local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 local FieldMoveEncounterData = require("romdump.src.digest.field.FieldMoveEncounterData")
 local ApricornSources = require("romdump.src.config.ApricornSources")
 local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
-local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
 local HiddenItemParams = require("romdump.src.digest.field.HiddenItemParams")
 
 local FieldMapDataCompiler = {}
@@ -51,30 +51,17 @@ local NO_SCRIPT_ID = 0xFFFF
 -- entry at LAST_TRAINER_INDEX is the approach scene, and a trainer's native
 -- identity is its own offset plus FIRST_TRAINER_INDEX. The two groups differ
 -- only in which engagement slot of a native double pair the object fills.
-local FIRST_TRAINER_INDEX = 1
-local LAST_TRAINER_INDEX = 740
-local TRAINER_RANGES = {
-  { rangeStart = 3000, partner = "first" },
-  { rangeStart = 5000, partner = "second" },
-}
-local TRAINER_SCRIPT_MEMBER = 953
-local TRAINER_TALK_SCRIPT_INDEX = 738
-local TRAINER_APPROACH_SCRIPT_INDEX = 739
+local FIRST_TRAINER_INDEX = MapSources.FIRST_TRAINER_INDEX
+local LAST_TRAINER_INDEX = MapSources.LAST_TRAINER_INDEX
+local TRAINER_RANGES = MapSources.TRAINER_RANGES
+local TRAINER_SCRIPT_MEMBER = MapSources.TRAINER_SCRIPT_MEMBER
+local TRAINER_TALK_SCRIPT_INDEX = MapSources.TRAINER_TALK_SCRIPT_INDEX
+local TRAINER_APPROACH_SCRIPT_INDEX = MapSources.TRAINER_APPROACH_SCRIPT_INDEX
 
 -- src/map_object_behavior.c::MapObject_GetTrainerSightType: object types 4..8
 -- see along their facing like type 1, while types 0 and 3 never sight. The
 -- sight reach is the object's own param0.
-local TRAINER_SIGHT_TYPES = {
-  [0] = 0,
-  [1] = 1,
-  [2] = 2,
-  [3] = 3,
-  [4] = 1,
-  [5] = 1,
-  [6] = 1,
-  [7] = 1,
-  [8] = 1,
-}
+local TRAINER_SIGHT_TYPES = MapSources.TRAINER_SIGHT_TYPES
 
 -- The public identity of one shared trainer script. Runtime composition reads
 -- these ids; no consumer re-derives them from a source number.
@@ -307,10 +294,7 @@ end
 -- These catalog entries are source-header placeholders without field-data
 -- members. Direct compilation remains strict, while the complete producer
 -- omits records that have no field data to publish.
-local NON_FIELD_MAP_SYMBOLS = {
-  MAP_NOTHING = true,
-  MAP_UNDERGROUND = true,
-}
+local NON_FIELD_MAP_SYMBOLS = MapSources.NON_FIELD_MAP_SYMBOLS
 
 -- The source-defined eligibility for lightweight field records: every map
 -- header except the two placeholder symbols carries field data. Pure catalog
@@ -331,13 +315,7 @@ function FieldMapDataCompiler.supportedMapIds()
   return ids
 end
 
-local TRANSITION_ENVIRONMENT_BY_MAP_TYPE = {
-  CAVE = "cave",
-  CITY_TOWN = "outdoors",
-  ROUTE = "outdoors",
-  INTERIOR = "building",
-  POKEMON_CENTER = "building",
-}
+local TRANSITION_ENVIRONMENT_BY_MAP_TYPE = MapSources.TRANSITION_ENVIRONMENT_BY_MAP_TYPE
 
 ---@param map table<string, unknown>
 ---@return string
@@ -593,10 +571,7 @@ local function compileRenderEnvironment(romFs, map, sha1hex)
     provenance
 end
 
-local BATTLE_BACKGROUNDS = {}
-for _, background in ipairs(BattlePresentationCache.BACKGROUNDS) do
-  BATTLE_BACKGROUNDS[background] = true
-end
+local BATTLE_BACKGROUNDS = MapSources.BATTLE_BACKGROUNDS
 
 -- The semantic battle background backing presented-battle scene selection:
 -- the frozen catalog fact lowered to the runtime scene key the

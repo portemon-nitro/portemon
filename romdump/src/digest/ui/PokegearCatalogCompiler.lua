@@ -25,8 +25,8 @@ PokegearCatalogCompiler.ERROR = {
   SOURCE_UNAVAILABLE = "POKEGEAR_SOURCE_UNAVAILABLE",
 }
 
-local SENTINEL_U32 = 4294967294
-local PHONE_SCRIPT_COUNT = 455
+local SENTINEL_U32 = PokegearSources.resdatSentinelU32
+local PHONE_SCRIPT_COUNT = PokegearPhoneScriptSources.scriptCount
 
 local function phoneClassReference(trainerClass)
   local source = PokegearSources.phoneClassLabels
@@ -373,6 +373,12 @@ local function compileRegionMap()
     }
   end
   return { locations = locations, flypoints = flypoints }
+end
+
+-- The compiled region-map records (locations and flypoints joined with
+-- their map-header section entries) for producer recipes.
+function PokegearCatalogCompiler.regionMapRecords()
+  return compileRegionMap()
 end
 
 local function readU32Field(reader, offset, label)
@@ -726,7 +732,8 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
     return nil, narcErr
   end
   local bindings = {}
-  for setName, binding in pairs(PokegearSources.spriteBindings) do
+  for _, setName in ipairs(PokegearSources.spriteBindingOrder) do
+    local binding = PokegearSources.spriteBindings[setName]
     local lists = {}
     for _, role in ipairs({ "char", "palette", "cell", "anim" }) do
       local memberId = binding[role]

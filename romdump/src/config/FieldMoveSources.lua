@@ -487,4 +487,6 @@ function FieldMoveSources.obstacleKindForSprite(spriteId)
   return SPRITE_OBSTACLE_KINDS[spriteId]
 end
 
+FieldMoveSources.SPRITE_OBSTACLE_KINDS = SPRITE_OBSTACLE_KINDS
+
 return FieldMoveSources

@@ -3,7 +3,13 @@ set(PORTEMON_RUNTIME_TEST_SOURCES
     test_main.cpp
     producer_session_test.cpp
     producer_operation_test.cpp
+    g2d_palette_bank_test.cpp
+    mon_catalog_test.cpp
+    audio_sbnk_test.cpp
     codec_test.cpp
+    nitro_g3d_test.cpp
+    nitro_g2d_test.cpp
+    nitro_spl_test.cpp
     rom_source_test.cpp
     producer_scheduler_test.cpp
     storage_store_test.cpp
@@ -46,6 +52,15 @@ add_test(NAME portemon_runtime_producer_operation
 )
 add_test(NAME portemon_runtime_codec
     COMMAND portemon_runtime_tests codec
+)
+add_test(NAME portemon_runtime_nitro_g3d
+    COMMAND portemon_runtime_tests nitro_g3d
+)
+add_test(NAME portemon_runtime_nitro_g2d
+    COMMAND portemon_runtime_tests nitro_g2d
+)
+add_test(NAME portemon_runtime_nitro_spl
+    COMMAND portemon_runtime_tests nitro_spl
 )
 add_test(NAME portemon_runtime_rom_source
     COMMAND portemon_runtime_tests rom_source

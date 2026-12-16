@@ -29,6 +29,75 @@ PokedexSources.provenance = {
 
 PokedexSources.versions = { heartgold = true, soulsilver = true }
 
+-- Presentation pages the compiler must close, in staging order.
+PokedexSources.requiredPages = {
+  "cover",
+  "grid",
+  "results",
+  "search.criteria",
+  "search.order",
+  "search.name",
+  "search.type",
+  "search.height",
+  "search.weight",
+  "search.area",
+  "search.shape",
+  "entry.area",
+  "entry.size",
+  "entry.forms",
+  "entry.compare",
+  "entry.return",
+  "registration",
+}
+
+-- Count caption/quantity backings: CHAR member 1 tile 1 repeated over
+-- the label frame (12 columns, 2 rows) and tiles 24 over 1 over the
+-- number frame (3 columns, 2 rows), all under graphics palette member
+-- 2 bank 9 (DrawCountLabel/DrawCountNumber).
+PokedexSources.countBacking = {
+  char = 1,
+  palette = 2,
+  bank = 9,
+  labelTile = 1,
+  labelColumns = 12,
+  labelRows = 2,
+  numberTopTile = 24,
+  numberBottomTile = 1,
+  numberColumns = 3,
+  -- Window keys painted over each backing kind.
+  backingWindows = {
+    ["grid.seen-caption"] = "label",
+    ["grid.caught-caption"] = "label",
+    ["grid.seen-count"] = "number",
+    ["grid.caught-count"] = "number",
+  },
+}
+
+-- Synthesized subject geometry: type icons borrow the cells 33 /
+-- animations 34 geometry under palette member 35; size-check trainers
+-- borrow cells 106 / animations 107; standing trainers borrow
+-- animations 113 over their configured standing cells.
+PokedexSources.subjectGeometry = {
+  type = { cells = 33, anims = 34, palette = 35 },
+  trainer = { cells = 106, anims = 107 },
+  standingAnims = 113,
+}
+
+-- Area-map presentation extent: settled crop of the pannable region
+-- plane and the fallback extent when a region carries no outdoor rects.
+PokedexSources.areaMapCrop = { x = 56, y = 40, width = 200, height = 136 }
+PokedexSources.areaMapFallback = { x = 0, y = 0, width = 256, height = 192 }
+
+-- Spinda personalization portrait: species 327 form 0 front pictures;
+-- replacement colors read palette slots base+0..2.
+PokedexSources.spinda = {
+  speciesId = 327,
+  form = 0,
+  facing = 2,
+  replacementSlotBase = 7,
+  secondFrameXOffset = -14,
+}
+
 -- Native background layer priorities transcribed from the retail BG
 -- templates (`.priority` per MAIN/SUB layer): MAIN layers render
 -- 2/0/1/3, SUB layers 0/1/2/3. MAIN feeds the lower/touch `controls`
@@ -931,6 +1000,60 @@ PokedexSources.objPalettes = {
   [119] = 122,
 }
 
+-- Frozen OBJ character tile counts and per-cell-bank maximum scaled
+-- tile references (mapping 1 VRAM units), measured from the retail
+-- archive. The generic cell staging pairs each cell bank with the
+-- first covering character whose tiles cover the bank's references;
+-- every bank except the type-icon cells (33) is already covered by
+-- its by-id cover, whose tile count exactly equals the bank maximum.
+PokedexSources.objCharTiles = {
+  [12] = 422,
+  [23] = 292,
+  [26] = 64,
+  [29] = 4,
+  [36] = 12,
+  [37] = 12,
+  [38] = 12,
+  [39] = 12,
+  [40] = 12,
+  [41] = 12,
+  [42] = 12,
+  [43] = 12,
+  [44] = 12,
+  [45] = 12,
+  [46] = 12,
+  [47] = 12,
+  [48] = 12,
+  [49] = 12,
+  [50] = 12,
+  [51] = 12,
+  [52] = 12,
+  [53] = 72,
+  [72] = 102,
+  [77] = 4,
+  [105] = 16,
+  [109] = 16,
+  [111] = 100,
+  [114] = 100,
+  [115] = 12,
+  [119] = 20,
+}
+
+PokedexSources.cellMaxTiles = {
+  [13] = 422,
+  [24] = 292,
+  [27] = 64,
+  [30] = 4,
+  [33] = 12,
+  [54] = 72,
+  [73] = 102,
+  [78] = 4,
+  [106] = 16,
+  [112] = 100,
+  [116] = 12,
+  [120] = 20,
+}
+
 -- Source sprite palette banks per page animation member. `default` is the
 -- sequence bank, and numeric keys override individual sequences (the exact
 -- `template->pal` / explicit `SetPaletteOverride` slot for that family).
@@ -1072,6 +1195,7 @@ PokedexSources.archives = {
 PokedexSources.measureProfiles = { base = "a/2/1/4", giratina_origin = "a/0/7/4" }
 
 PokedexSources.sliderRows = 153
+PokedexSources.johtoCount = 256
 PokedexSources.speciesSlots = 494
 PokedexSources.areaSlots = 495
 

@@ -4,6 +4,7 @@
 -- Pure data; no love dependency.
 return {
   schema = 1,
+  version = "hgss-script-member-banks-v1",
   banks = {
     [0] = 14,
     [1] = 20,

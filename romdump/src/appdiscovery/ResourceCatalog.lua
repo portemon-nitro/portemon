@@ -711,8 +711,9 @@ end
 ---@param rom ResourceCatalog.RomSource
 ---@param romImage RomImage
 ---@param resourceDetails ResourceCatalog.DetailSelection[]|nil
+---@param inspectNative (fun(query: table<string, unknown>): table<string, unknown>, table<string, unknown>?)|nil
 ---@return ResourceCatalog.Evidence
-function ResourceCatalog.scan(rom, romImage, resourceDetails)
+function ResourceCatalog.scan(rom, romImage, resourceDetails, inspectNative)
   assert(rom, "ResourceCatalog.scan requires an NdsRom")
   assert(romImage, "ResourceCatalog.scan requires a RomImage")
   local selections, selectionSet = normalizeSelections(resourceDetails or {})
@@ -731,39 +732,140 @@ function ResourceCatalog.scan(rom, romImage, resourceDetails)
   local narcMemberCount, decodedMemberCount, unknownMemberCount, failedMemberCount, unsupportedMemberCount =
     0, 0, 0, 0, 0
 
+  local function appendMember(fileId, _, members, member, detail, memberError)
+    members[member.memberId + 1] = member
+    narcMemberCount = narcMemberCount + 1
+    if member.status == "decoded" then
+      decodedMemberCount = decodedMemberCount + 1
+    elseif member.status == "unknown" then
+      unknownMemberCount = unknownMemberCount + 1
+    elseif member.status == "decode-failed" then
+      failedMemberCount = failedMemberCount + 1
+    elseif member.status == "compression-unsupported" then
+      unsupportedMemberCount = unsupportedMemberCount + 1
+    else
+      error("unrecognized resource member status: " .. tostring(member.status))
+    end
+
+    local key = selectionKey(fileId, member.memberId)
+    if selectionSet[key] then
+      if detail then
+        details[#details + 1] = detail
+      else
+        Errors.raise(
+          "APPDISCOVERY_RESOURCE_DETAIL_NOT_FOUND",
+          "native inspection omitted a requested resource detail",
+          { fileId = fileId, memberId = member.memberId }
+        )
+      end
+      matchedSelections[key] = true
+    end
+
+    if inspectNative then
+      if member.compressionCandidate == "lz10" then
+        gaps[#gaps + 1] = {
+          kind = "decode_failed",
+          fileId = fileId,
+          memberId = member.memberId,
+          format = "lz10",
+          compressionCandidate = "lz10",
+          error = memberError,
+        }
+      elseif member.status == "compression-unsupported" then
+        gaps[#gaps + 1] = { kind = "unsupported_lz11", fileId = fileId, memberId = member.memberId }
+      elseif member.status == "decode-failed" then
+        gaps[#gaps + 1] = {
+          kind = "decode_failed",
+          fileId = fileId,
+          memberId = member.memberId,
+          format = member.kind,
+          error = memberError,
+        }
+      end
+    end
+  end
+
   for _, fileId in ipairs(fileIds) do
     local path = named[fileId]
-    local bytes = rom:readFatFile(fileId)
-    local size, sha1 = #bytes, Hashing.sha1hex(bytes)
-    local magic = bytes:sub(1, math.min(4, #bytes))
+    local size, sha1, magic
+    if inspectNative then
+      local inspected = assert(inspectNative({ kind = "file", fileId = fileId }))
+      size, sha1, magic = inspected.size, inspected.sha1, inspected.magic
+    else
+      local bytes = rom:readFatFile(fileId)
+      size, sha1 = #bytes, Hashing.sha1hex(bytes)
+      magic = bytes:sub(1, math.min(4, #bytes))
+    end
 
     local kind = "file"
-    if bytes:sub(1, 4) == "NARC" then
-      local narc = Narc.open(bytes, path)
+    if magic == "NARC" then
+      local narc, narcErr
+      if inspectNative then
+        narc, narcErr = inspectNative({ kind = "narc", fileId = fileId })
+      else
+        local bytes = rom:readFatFile(fileId)
+        narc = Narc.open(bytes, path)
+      end
       if narc then
         kind = "narc"
-        local memberCount = narc:memberCount()
+        local memberCount = inspectNative and narc.memberCount or narc:memberCount()
         local members = {}
         for memberId = 0, memberCount - 1 do
-          local raw = assert(narc:readMember(memberId))
-          local member, normalized, decoded = classifyMember(fileId, memberId, raw, gaps)
-          members[memberId + 1] = member
-          local key = selectionKey(fileId, memberId)
-          if selectionSet[key] then
-            details[#details + 1] = buildDetail(fileId, memberId, path, raw, member, normalized, decoded)
-            matchedSelections[key] = true
-          end
-          narcMemberCount = narcMemberCount + 1
-          if member.status == "decoded" then
-            decodedMemberCount = decodedMemberCount + 1
-          elseif member.status == "unknown" then
-            unknownMemberCount = unknownMemberCount + 1
-          elseif member.status == "decode-failed" then
-            failedMemberCount = failedMemberCount + 1
-          elseif member.status == "compression-unsupported" then
-            unsupportedMemberCount = unsupportedMemberCount + 1
+          if inspectNative then
+            local inspected = assert(inspectNative({
+              kind = "member",
+              fileId = fileId,
+              memberId = memberId,
+              detail = false,
+            }))
+            local member = {
+              memberId = memberId,
+              rawSize = inspected.rawSize,
+              rawSha1 = inspected.rawSha1,
+              compression = inspected.compression,
+              compressionCandidate = inspected.compressionCandidate,
+              decodedSize = inspected.decodedSize,
+              decodedSha1 = inspected.decodedSha1,
+              kind = inspected.kind,
+              status = inspected.status,
+              summary = inspected.summary,
+            }
+            local detail
+            if selectionSet[selectionKey(fileId, memberId)] then
+              local detailResult = assert(inspectNative({
+                kind = "member",
+                fileId = fileId,
+                memberId = memberId,
+                detail = true,
+              }))
+              detail = {
+                fileId = fileId,
+                memberId = memberId,
+                narcPath = detailResult.narcPath,
+                kind = detailResult.kind,
+                status = detailResult.status,
+                compression = detailResult.compression,
+                compressionCandidate = detailResult.compressionCandidate,
+                rawSize = detailResult.rawSize,
+                rawSha1 = detailResult.rawSha1,
+                decodedSize = detailResult.decodedSize,
+                decodedSha1 = detailResult.decodedSha1,
+                payloadBasis = detailResult.payloadBasis,
+                payload = detailResult.payload:getString(),
+                payloadSize = detailResult.payloadSize,
+                payloadSha1 = detailResult.payloadSha1,
+                structure = detailResult.structure,
+              }
+            end
+            appendMember(fileId, path, members, member, detail, inspected.error)
           else
-            error("unrecognized resource member status: " .. tostring(member.status))
+            local raw = assert(narc:readMember(memberId))
+            local member, normalized, decoded = classifyMember(fileId, memberId, raw, gaps)
+            local detail
+            if selectionSet[selectionKey(fileId, memberId)] then
+              detail = buildDetail(fileId, memberId, path, raw, member, normalized, decoded)
+            end
+            appendMember(fileId, path, members, member, detail)
           end
         end
         narcs[#narcs + 1] = {
@@ -778,7 +880,12 @@ function ResourceCatalog.scan(rom, romImage, resourceDetails)
       else
         kind = "malformed-narc"
         enumerationComplete = false
-        gaps[#gaps + 1] = { kind = "malformed_narc", fileId = fileId, path = path }
+        gaps[#gaps + 1] = {
+          kind = "malformed_narc",
+          fileId = fileId,
+          path = path,
+          error = narcErr and narcErr.message,
+        }
       end
     end
 

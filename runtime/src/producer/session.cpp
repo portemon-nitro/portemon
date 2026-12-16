@@ -5,6 +5,7 @@
 #include "runtime/src/storage/snapshot.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <map>
 #include <new>
@@ -26,6 +27,278 @@ Error copy_error_or_allocation_failure(const Error& error) noexcept {
     }
 }
 
+Result<InputValue> selector_value(std::string_view canonical) {
+    if (canonical.empty())
+        return InputValue::table({}, {});
+    const auto parse_u32 = [](std::string_view value, std::uint32_t& output) {
+        const auto [end, error] =
+            std::from_chars(value.data(), value.data() + value.size(), output);
+        return error == std::errc{} && end == value.data() + value.size();
+    };
+    if (canonical.starts_with("map:")) {
+        std::uint32_t map_id = 0;
+        if (!parse_u32(canonical.substr(4), map_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(map_id);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("mapId")}}, std::move(values));
+    }
+    if (canonical.starts_with("message-bank:")) {
+        std::uint32_t bank_id = 0;
+        if (!parse_u32(canonical.substr(13), bank_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(bank_id);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("bankId")}}, std::move(values));
+    }
+    if (canonical.starts_with("audio-bank:")) {
+        std::uint32_t bank_id = 0;
+        if (!parse_u32(canonical.substr(11), bank_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(bank_id);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("bankId")}}, std::move(values));
+    }
+    if (canonical.starts_with("mon-icon-visual:")) {
+        const std::string_view rest = canonical.substr(16);
+        const std::size_t separator = rest.find(':');
+        std::uint32_t naix = 0;
+        std::uint32_t palette = 0;
+        if (separator == std::string_view::npos || !parse_u32(rest.substr(0, separator), naix) ||
+            !parse_u32(rest.substr(separator + 1), palette))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto naix_value = InputValue::number(naix);
+        auto palette_value = InputValue::number(palette);
+        if (!naix_value)
+            return Result<InputValue>::failure(naix_value.error());
+        if (!palette_value)
+            return Result<InputValue>::failure(palette_value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(naix_value).value());
+        values.push_back(std::move(palette_value).value());
+        return InputValue::table({InputKey{std::string("naix")}, InputKey{std::string("palette")}},
+                                 std::move(values));
+    }
+    if (canonical.starts_with("pokedex.spinda-")) {
+        const std::size_t family_end = canonical.find(':');
+        if (family_end == std::string_view::npos)
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        const std::string_view rest = canonical.substr(family_end + 1);
+        const std::size_t first = rest.find(':');
+        const std::size_t second =
+            first == std::string_view::npos ? first : rest.find(':', first + 1);
+        std::uint32_t archive_id = 0;
+        std::uint32_t character_member_id = 0;
+        std::uint32_t palette_member_id = 0;
+        if (first == std::string_view::npos || second == std::string_view::npos ||
+            rest.find(':', second + 1) != std::string_view::npos ||
+            !parse_u32(rest.substr(0, first), archive_id) ||
+            !parse_u32(rest.substr(first + 1, second - first - 1), character_member_id) ||
+            !parse_u32(rest.substr(second + 1), palette_member_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto archive_value = InputValue::number(archive_id);
+        auto character_value = InputValue::number(character_member_id);
+        auto palette_value = InputValue::number(palette_member_id);
+        if (!archive_value)
+            return Result<InputValue>::failure(archive_value.error());
+        if (!character_value)
+            return Result<InputValue>::failure(character_value.error());
+        if (!palette_value)
+            return Result<InputValue>::failure(palette_value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(archive_value).value());
+        values.push_back(std::move(character_value).value());
+        values.push_back(std::move(palette_value).value());
+        return InputValue::table({InputKey{std::string("archiveId")},
+                                  InputKey{std::string("characterMemberId")},
+                                  InputKey{std::string("paletteMemberId")}},
+                                 std::move(values));
+    }
+    if (canonical.starts_with("mon-portrait-visual:")) {
+        const std::string_view rest = canonical.substr(20);
+        const std::size_t first = rest.find(':');
+        const std::size_t second =
+            first == std::string_view::npos ? first : rest.find(':', first + 1);
+        std::uint32_t archive_id = 0;
+        std::uint32_t character_member_id = 0;
+        std::uint32_t palette_member_id = 0;
+        if (first == std::string_view::npos || second == std::string_view::npos ||
+            !parse_u32(rest.substr(0, first), archive_id) ||
+            !parse_u32(rest.substr(first + 1, second - first - 1), character_member_id) ||
+            !parse_u32(rest.substr(second + 1), palette_member_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto archive_value = InputValue::number(archive_id);
+        auto character_value = InputValue::number(character_member_id);
+        auto palette_value = InputValue::number(palette_member_id);
+        if (!archive_value)
+            return Result<InputValue>::failure(archive_value.error());
+        if (!character_value)
+            return Result<InputValue>::failure(character_value.error());
+        if (!palette_value)
+            return Result<InputValue>::failure(palette_value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(archive_value).value());
+        values.push_back(std::move(character_value).value());
+        values.push_back(std::move(palette_value).value());
+        return InputValue::table({InputKey{std::string("archiveId")},
+                                  InputKey{std::string("characterMemberId")},
+                                  InputKey{std::string("paletteMemberId")}},
+                                 std::move(values));
+    }
+    if (canonical.starts_with("mon-icon-page:") || canonical.starts_with("mon-portrait-page:") ||
+        canonical.starts_with("mon-icon-page.pack:") ||
+        canonical.starts_with("mon-portrait-page.pack:")) {
+        const std::size_t colon = canonical.rfind(':');
+        const std::size_t prefix_size = colon == std::string_view::npos ? 0U : colon + 1U;
+        std::uint32_t page_id = 0;
+        if (!parse_u32(canonical.substr(prefix_size), page_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(page_id);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("pageId")}}, std::move(values));
+    }
+    if (canonical.starts_with("battle-ball:")) {
+        const std::string_view item_key = canonical.substr(12);
+        const auto valid_key = [](std::string_view key) {
+            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
+                return false;
+            return std::all_of(key.begin(), key.end(), [](char character) {
+                return (character >= 'A' && character <= 'Z') ||
+                       (character >= '0' && character <= '9') || character == '_';
+            });
+        };
+        if (!valid_key(item_key))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        std::vector<InputValue> values;
+        values.push_back(InputValue::string(std::string(item_key)));
+        return InputValue::table({InputKey{std::string("itemKey")}}, std::move(values));
+    }
+    if (canonical.starts_with("battle-scene.program:") || canonical.starts_with("battle-scene:")) {
+        const std::string_view key = canonical.substr(canonical.find(':') + 1U);
+        const std::size_t first = key.find('/');
+        const std::size_t second =
+            first == std::string_view::npos ? first : key.find('/', first + 1U);
+        if (first == std::string_view::npos || first == 0U || second == std::string_view::npos ||
+            second == first + 1U || second + 1U >= key.size() ||
+            key.find('/', second + 1U) != std::string_view::npos || key.size() > 128U ||
+            key.find(':') != std::string_view::npos)
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        std::vector<InputValue> values;
+        values.push_back(InputValue::string(std::string(key)));
+        return InputValue::table({InputKey{std::string("sceneKey")}}, std::move(values));
+    }
+    if (canonical.starts_with("battle-effect.program:") ||
+        canonical.starts_with("battle-effect:")) {
+        const std::string_view key = canonical.substr(canonical.find(':') + 1U);
+        if (key.empty() || key.size() > 128U || key.find('/') != std::string_view::npos ||
+            key.find(':') != std::string_view::npos)
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        std::vector<InputValue> values;
+        values.push_back(InputValue::string(std::string(key)));
+        return InputValue::table({InputKey{std::string("effectKey")}}, std::move(values));
+    }
+    if (canonical.starts_with("opening-scene:")) {
+        std::uint32_t scene_number = 0;
+        if (!parse_u32(canonical.substr(14), scene_number) || scene_number < 1U ||
+            scene_number > 5U)
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(scene_number);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("sceneNumber")}}, std::move(values));
+    }
+    if (canonical.starts_with("battle-trainer-picture:")) {
+        const std::string_view rest = canonical.substr(23);
+        const std::size_t separator = rest.find(':');
+        if (separator == std::string_view::npos ||
+            rest.find(':', separator + 1) != std::string_view::npos)
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        const std::string_view side = rest.substr(0, separator);
+        const std::string_view class_key = rest.substr(separator + 1);
+        const auto valid_key = [](std::string_view key) {
+            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
+                return false;
+            return std::all_of(key.begin(), key.end(), [](char character) {
+                return (character >= 'A' && character <= 'Z') ||
+                       (character >= '0' && character <= '9') || character == '_';
+            });
+        };
+        if ((side != "front" && side != "back") || !valid_key(class_key))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        std::vector<InputValue> values;
+        values.push_back(InputValue::string(std::string(side)));
+        values.push_back(InputValue::string(std::string(class_key)));
+        return InputValue::table({InputKey{std::string("side")}, InputKey{std::string("classKey")}},
+                                 std::move(values));
+    }
+    if (canonical.starts_with("script-member:")) {
+        std::uint32_t member_id = 0;
+        if (!parse_u32(canonical.substr(14), member_id))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto value = InputValue::number(member_id);
+        if (!value)
+            return Result<InputValue>::failure(value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(value).value());
+        return InputValue::table({InputKey{std::string("memberId")}}, std::move(values));
+    }
+    if (!canonical.starts_with("cell:"))
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+    const std::string_view parts = canonical.substr(5);
+    const std::size_t separator = parts.find(':');
+    if (separator == std::string_view::npos ||
+        parts.find(':', separator + 1) != std::string_view::npos)
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+    std::uint32_t matrix_member_id = 0;
+    std::uint32_t index = 0;
+    if (!parse_u32(parts.substr(0, separator), matrix_member_id) ||
+        !parse_u32(parts.substr(separator + 1), index))
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+    auto matrix_value = InputValue::number(matrix_member_id);
+    auto index_value = InputValue::number(index);
+    if (!matrix_value || !index_value)
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector is invalid"});
+    std::vector<InputValue> values;
+    values.push_back(std::move(matrix_value).value());
+    values.push_back(std::move(index_value).value());
+    return InputValue::table(
+        {InputKey{std::string("matrixMemberId")}, InputKey{std::string("index")}},
+        std::move(values));
+}
+
 std::shared_ptr<const Error> own_snapshot_error(std::optional<Error> error) noexcept {
     if (!error)
         return nullptr;
@@ -34,6 +307,190 @@ std::shared_ptr<const Error> own_snapshot_error(std::optional<Error> error) noex
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
+}
+
+Result<std::vector<DependencyArtifact>>
+resolve_dependency_artifacts(const storage::GenerationStore::State& state,
+                             const std::vector<JobRef>& dependencies) {
+    std::vector<DependencyArtifact> resolved;
+    resolved.reserve(dependencies.size());
+    for (const JobRef& ref : dependencies) {
+        const auto fact_entry = state.facts.find(ref);
+        if (fact_entry == state.facts.end())
+            return Result<std::vector<DependencyArtifact>>::failure(
+                Error{ErrorCode::terminal, "admitted job dependency has no committed fact"});
+        const auto& fact = fact_entry->second;
+        DependencyArtifact dependency{
+            ref, std::shared_ptr<const OperationResult>(fact, &fact->result), {}};
+        dependency.outputs.reserve(fact->paths.size());
+        for (const std::string& path : fact->paths) {
+            const auto output = state.entries.find(path);
+            if (output == state.entries.end())
+                return Result<std::vector<DependencyArtifact>>::failure(
+                    Error{ErrorCode::terminal, "committed dependency output is missing"});
+            dependency.outputs.push_back({path, output->second.blob});
+        }
+        resolved.push_back(std::move(dependency));
+    }
+    return Result<std::vector<DependencyArtifact>>::success(std::move(resolved));
+}
+
+Result<std::monostate> validate_restored_operations(const storage::GenerationStore::State& state,
+                                                    const std::vector<Family>& families) {
+    for (const auto& [ref, fact] : state.facts) {
+        const auto family =
+            std::find_if(families.begin(), families.end(),
+                         [&ref](const Family& item) { return item.name == ref.family; });
+        if (family == families.end())
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::codec, "snapshot job family is absent from selected profile"});
+        auto selector_input = selector_value(ref.selector);
+        if (!selector_input)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::codec, "snapshot job selector is invalid"});
+        auto selector = validate_selector(family->operation, selector_input.value());
+        if (!selector)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::codec, "snapshot selector does not match selected operation"});
+        auto valid_result =
+            validate_operation_result(family->operation, selector.value(), fact->result);
+        if (!valid_result)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::codec, "snapshot result does not match selected operation"});
+        auto valid_paths = validate_operation_result_paths(fact->result, fact->paths);
+        if (!valid_paths)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::codec, "snapshot result references an uncommitted file"});
+    }
+    return Result<std::monostate>::success();
+}
+
+bool bundle_reference_path_valid(std::string_view path) noexcept {
+    if (!(path.starts_with("data/generated/") || path.starts_with("assets/generated/")) ||
+        path.empty() || path.back() == '/' || path.find('\\') != std::string_view::npos)
+        return false;
+    std::size_t start = 0;
+    while (start < path.size()) {
+        const std::size_t end = path.find('/', start);
+        const std::string_view component =
+            path.substr(start, (end == std::string_view::npos ? path.size() : end) - start);
+        if (component.empty() || component == "." || component == "..")
+            return false;
+        if (end == std::string_view::npos)
+            break;
+        start = end + 1;
+    }
+    return true;
+}
+
+Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
+                                                const JobDefinition& definition,
+                                                const storage::GenerationStore& store) {
+    const auto invalid = [](const char* context) {
+        return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    std::set<std::string> roles;
+    for (const BundleOutput& output : bundle.outputs)
+        roles.insert(output.role);
+    std::set<std::string> record_roles;
+    for (const BundleRecord& record : definition.finalize->records) {
+        if (!record_roles.insert(record.role).second)
+            return invalid("finalize records contain a duplicate role");
+        if (record.bytes_kind) {
+            if (record.bytes == nullptr || record.bytes->size() > 4096U ||
+                !std::all_of(record.bytes->bytes().begin(), record.bytes->bytes().end(),
+                             [](std::byte value) {
+                                 const auto character = static_cast<unsigned char>(value);
+                                 return character >= 0x20U && character <= 0x7eU;
+                             }))
+                return invalid("finalize bytes record is outside the marker bounds");
+        }
+    }
+    if (record_roles != roles)
+        return invalid("finalize records do not cover the frozen output roles");
+    if (!std::is_sorted(definition.finalize->references.begin(),
+                        definition.finalize->references.end()) ||
+        std::adjacent_find(definition.finalize->references.begin(),
+                           definition.finalize->references.end()) !=
+            definition.finalize->references.end())
+        return invalid("finalize references must be sorted and unique");
+    for (const JobRef& dependency : definition.depends) {
+        if (store.lookup(dependency) == nullptr)
+            return invalid("finalize dependencies must be committed before admission");
+    }
+    std::set<std::string> resolvable;
+    for (const BundleOutput& output : bundle.outputs) {
+        if (output.id_binding) {
+            const std::string& canonical = definition.ref.selector;
+            if (canonical.starts_with("battle-trainer-picture:")) {
+                const std::string_view rest = std::string_view(canonical).substr(23);
+                const std::size_t separator = rest.find(':');
+                if (separator == std::string_view::npos ||
+                    rest.find(':', separator + 1) != std::string_view::npos ||
+                    (rest.substr(0, separator) != "front" && rest.substr(0, separator) != "back"))
+                    return invalid("finalize id output requires a trainer picture selector");
+                resolvable.insert(
+                    output.id_binding->directory + std::string(rest.substr(0, separator)) + "-" +
+                    std::string(rest.substr(separator + 1)) + output.id_binding->suffix);
+            } else if (canonical.starts_with("battle-ball:")) {
+                const std::string_view rest = std::string_view(canonical).substr(12);
+                if (rest.empty() || rest.find(':') != std::string_view::npos)
+                    return invalid("finalize id output requires a battle ball selector");
+                resolvable.insert(output.id_binding->directory + std::string(rest) +
+                                  output.id_binding->suffix);
+            } else if (canonical.starts_with("battle-effect:")) {
+                const std::string key = canonical.substr(14);
+                resolvable.insert(output.id_binding->directory + key + output.id_binding->suffix);
+            } else if (canonical.starts_with("battle-scene:")) {
+                const std::string key = canonical.substr(13);
+                std::string stem = key;
+                std::replace(stem.begin(), stem.end(), '/', '-');
+                resolvable.insert(output.id_binding->directory + stem + output.id_binding->suffix);
+            } else if (canonical.starts_with("opening-scene:")) {
+                const std::string_view rest = std::string_view(canonical).substr(14);
+                std::uint32_t scene_number = 0;
+                const auto [end, error] =
+                    std::from_chars(rest.data(), rest.data() + rest.size(), scene_number);
+                if (error != std::errc{} || end != rest.data() + rest.size() || scene_number < 1U ||
+                    scene_number > 5U)
+                    return invalid("finalize id output requires an opening scene selector");
+                resolvable.insert(output.id_binding->directory + std::to_string(scene_number) +
+                                  output.id_binding->suffix);
+            } else {
+                const std::size_t separator = canonical.rfind(':');
+                std::uint32_t page_id = 0;
+                const auto* begin =
+                    separator == std::string::npos ? "" : canonical.data() + separator + 1;
+                const auto [end, error] =
+                    std::from_chars(begin, canonical.data() + canonical.size(), page_id);
+                if (separator == std::string::npos || error != std::errc{} ||
+                    end != canonical.data() + canonical.size())
+                    return invalid("finalize id output requires a page selector");
+                resolvable.insert(output.id_binding->directory + std::to_string(page_id) +
+                                  output.id_binding->suffix);
+            }
+        } else {
+            resolvable.insert(output.path);
+        }
+    }
+    std::set<JobRef> visited;
+    std::vector<JobRef> pending(definition.depends.begin(), definition.depends.end());
+    while (!pending.empty()) {
+        const JobRef ref = pending.back();
+        pending.pop_back();
+        if (!visited.insert(ref).second)
+            continue;
+        const auto* fact = store.lookup(ref);
+        if (fact == nullptr)
+            return invalid("finalize dependencies must be committed before admission");
+        resolvable.insert(fact->paths.begin(), fact->paths.end());
+        pending.insert(pending.end(), fact->depends.begin(), fact->depends.end());
+    }
+    for (const std::string& reference : definition.finalize->references) {
+        if (!bundle_reference_path_valid(reference) || !resolvable.contains(reference))
+            return invalid("finalize reference is not confined to the committed closure");
+    }
+    return Result<std::monostate>::success();
 }
 
 } // namespace
@@ -46,7 +503,9 @@ Session::Session(rom::SourceOwner source)
 }
 
 Session::Session(GenerationIdentity identity)
-    : accounting_(std::make_shared<storage::ByteAccounting>()), identity_(std::move(identity)) {}
+    : accounting_(std::make_shared<storage::ByteAccounting>()), identity_(std::move(identity)),
+      producer_fingerprint_(std::make_shared<const std::string>(identity_.producer_id)),
+      version_id_(std::make_shared<const std::string>(identity_.version_id)) {}
 
 Session::Session(std::shared_ptr<HostIo> host, Profile profile, GenerationIdentity identity,
                  std::optional<SourceBinding> binding,
@@ -58,7 +517,9 @@ Session::Session(std::shared_ptr<HostIo> host, Profile profile, GenerationIdenti
                                         : std::make_shared<storage::ByteAccounting>()),
       executor_(std::move(executor)), mode_(mode), families_(std::move(profile.families)),
       binding_(binding ? std::make_shared<const SourceBinding>(std::move(*binding)) : nullptr),
-      restore_(std::move(restore)), epoch_{epoch}, identity_(std::move(identity)) {}
+      restore_(std::move(restore)), epoch_{epoch}, identity_(std::move(identity)),
+      producer_fingerprint_(std::make_shared<const std::string>(identity_.producer_id)),
+      version_id_(std::make_shared<const std::string>(identity_.version_id)) {}
 
 Session::~Session() = default;
 
@@ -158,12 +619,18 @@ void Session::process_completion(IoCompletion completion) noexcept {
                 if (!hydrated) {
                     failure = hydrated.error();
                 } else {
-                    auto omitted = hydrated.value().store.omit(restore_.omit);
-                    if (!omitted) {
-                        failure = omitted.error();
+                    auto valid = validate_restored_operations(*hydrated.value().store.state_owner(),
+                                                              families_);
+                    if (!valid) {
+                        failure = valid.error();
                     } else {
-                        omitted_facts = omitted.value();
-                        candidate = std::move(hydrated).value();
+                        auto omitted = hydrated.value().store.omit(restore_.omit);
+                        if (!omitted) {
+                            failure = omitted.error();
+                        } else {
+                            omitted_facts = omitted.value();
+                            candidate = std::move(hydrated).value();
+                        }
                     }
                 }
             }
@@ -456,10 +923,15 @@ void Session::process_open_read(OpenReadCompletion completion) noexcept {
                     failure = SourceStatus{"failed", std::move(verified.error())};
                 std::lock_guard control_lock(control_mutex_);
                 std::lock_guard lock(mutex_);
-                if (verified)
-                    pending_verified_source_ = rom::SourceOwner(
+                if (verified) {
+                    auto indexed_owner = std::shared_ptr<rom::VerifiedSource>(
                         new rom::VerifiedSource(std::move(verified).value(), identity_.rom_sha1));
-                else
+                    if (auto indexed = rom::index_verified_source(indexed_owner); !indexed) {
+                        source_status_ = SourceStatus{"failed", indexed.error()};
+                    } else {
+                        pending_verified_source_ = std::move(indexed_owner);
+                    }
+                } else
                     source_status_ = std::move(failure);
             } catch (...) {
                 SourceStatus failure{
@@ -629,11 +1101,17 @@ void Session::process_read_range(ReadRangeCompletion completion) noexcept {
             std::lock_guard lock(mutex_);
             source_status_ = std::move(failure);
         } else {
-            auto source = rom::SourceOwner(
+            auto indexed_owner = std::shared_ptr<rom::VerifiedSource>(
                 new rom::VerifiedSource(std::move(verified).value(), identity_.rom_sha1));
-            std::lock_guard control_lock(control_mutex_);
-            std::lock_guard lock(mutex_);
-            pending_verified_source_ = std::move(source);
+            if (auto indexed = rom::index_verified_source(indexed_owner); !indexed) {
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                source_status_ = SourceStatus{"failed", indexed.error()};
+            } else {
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                pending_verified_source_ = std::move(indexed_owner);
+            }
         }
     } catch (const std::bad_alloc&) {
         SourceStatus failure{"failed",
@@ -768,6 +1246,14 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
     }
     if (plan.roots.empty())
         return Result<Ticket>::failure(Error{ErrorCode::invalid_input, "request has no roots"});
+    // Dependencies are a set: canonicalize once at admission so live facts,
+    // snapshot serialization, and restored-fact definition equality all
+    // share the sorted-unique order the snapshot reader requires.
+    for (JobDefinition& definition : plan.jobs) {
+        std::sort(definition.depends.begin(), definition.depends.end());
+        definition.depends.erase(std::unique(definition.depends.begin(), definition.depends.end()),
+                                 definition.depends.end());
+    }
     if (next_ticket_ == 0)
         return Result<Ticket>::failure(Error{ErrorCode::overflow, "ticket identity overflow"});
 
@@ -785,6 +1271,27 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 (fact != nullptr && fact->depends != definition.depends))
                 return Result<Ticket>::failure(
                     Error{ErrorCode::conflict, "request definition conflicts with existing job"});
+            if (definition.finalize.has_value()) {
+                const std::string digest =
+                    bundle_definition_digest(definition.depends, *definition.finalize);
+                const auto bundle_conflict = [&digest](const JobDefinition& other) {
+                    return other.finalize.has_value() &&
+                           bundle_definition_digest(other.depends, *other.finalize) != digest;
+                };
+                if ((!inserted && bundle_conflict(found->second)) ||
+                    (existing != definitions_.end() && bundle_conflict(existing->second)))
+                    return Result<Ticket>::failure(
+                        Error{ErrorCode::conflict, "request finalize definition conflicts"});
+                if (fact != nullptr) {
+                    const auto* restored = std::get_if<BundleDefinitionResult>(&fact->result);
+                    if (restored == nullptr || restored->definition_digest != digest)
+                        return Result<Ticket>::failure(
+                            Error{ErrorCode::conflict, "request finalize definition conflicts"});
+                }
+            } else if (!inserted && found->second.finalize.has_value()) {
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::conflict, "request finalize definition conflicts"});
+            }
         }
         for (const JobRef& root : plan.roots) {
             if (!request_definitions.contains(root) && !definitions_.contains(root) &&
@@ -806,12 +1313,27 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             if (family == families_.end())
                 return Result<Ticket>::failure(
                     Error{ErrorCode::invalid_input, "request references an unknown family"});
-            auto empty = InputValue::table({}, {});
-            if (!empty)
-                return Result<Ticket>::failure(empty.error());
-            auto selector = validate_selector(family->operation, empty.value());
+            auto selector_input = selector_value(definition.ref.selector);
+            if (!selector_input)
+                return Result<Ticket>::failure(selector_input.error());
+            auto selector = validate_selector(family->operation, selector_input.value());
             if (!selector)
                 return Result<Ticket>::failure(selector.error());
+            const bool is_bundle = std::holds_alternative<EmitBundle>(family->operation);
+            if (definition.finalize.has_value() != is_bundle)
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
+            if (is_bundle) {
+                auto bundle_valid = validate_bundle_finalize(
+                    std::get<EmitBundle>(family->operation), definition, store_);
+                if (!bundle_valid)
+                    return Result<Ticket>::failure(bundle_valid.error());
+            }
+            std::vector<AssetRef> asset_refs;
+            collect_asset_refs(family->operation, asset_refs);
+            auto asset_refs_valid = validate_asset_refs(asset_refs, definition.depends);
+            if (!asset_refs_valid)
+                return Result<Ticket>::failure(asset_refs_valid.error());
         }
 
         std::vector<JobRef> resolved;
@@ -984,19 +1506,66 @@ void Session::schedule_jobs() {
         try {
             const JobRef ref = started->ref;
             Operation operation = family->operation;
-            std::vector<JobRef> depends = definition->second.depends;
-            std::weak_ptr<Session> weak = weak_from_this();
-            {
-                std::lock_guard lock(mutex_);
-                ++active_job_tasks_;
+            auto selector_input = selector_value(ref.selector);
+            if (!selector_input) {
+                const Error& error = selector_input.error();
+                std::unique_lock lock(mutex_);
+                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+                terminal_error_ = error;
+                update_ticket_states(lock);
+                continue;
             }
+            auto selected = validate_selector(operation, selector_input.value());
+            if (!selected) {
+                const Error& error = selected.error();
+                std::unique_lock lock(mutex_);
+                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+                terminal_error_ = error;
+                update_ticket_states(lock);
+                continue;
+            }
+            OperationSelector selector = std::move(selected).value();
+            std::vector<JobRef> depends = definition->second.depends;
+            std::vector<DependencyArtifact> dependency_artifacts;
+            std::optional<Error> dependency_error;
+            for (;;) {
+                std::shared_ptr<const storage::GenerationStore::State> basis;
+                {
+                    std::lock_guard lock(mutex_);
+                    basis = store_.state_owner();
+                }
+                auto resolved = resolve_dependency_artifacts(*basis, depends);
+                if (!resolved) {
+                    std::unique_lock lock(mutex_);
+                    if (store_.working_owner() != basis)
+                        continue;
+                    dependency_error = resolved.error();
+                    auto scheduler_result = Result<PreparedArtifact>::failure(*dependency_error);
+                    static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
+                    terminal_error_ = *dependency_error;
+                    update_ticket_states(lock);
+                    break;
+                }
+                std::lock_guard lock(mutex_);
+                if (store_.working_owner() != basis)
+                    continue;
+                dependency_artifacts = std::move(resolved).value();
+                ++active_job_tasks_;
+                break;
+            }
+            if (dependency_error)
+                continue;
+            std::weak_ptr<Session> weak = weak_from_this();
             control_lock.unlock();
             auto queued = executor_->submit(
-                ref, std::move(operation), std::move(depends), accounting_,
+                ref, std::move(operation), std::move(depends), source_,
+                std::move(dependency_artifacts), accounting_,
                 [weak](JobRef completed_ref, Result<PreparedArtifact> result) mutable {
                     if (auto session = weak.lock())
                         session->complete_job(std::move(completed_ref), std::move(result));
-                });
+                },
+                std::move(selector), producer_fingerprint_, version_id_,
+                definition->second.finalize);
             control_lock.lock();
             if (!queued) {
                 Error terminal_error = queued.error();
@@ -1259,6 +1828,9 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
     Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
     Error closed_error{ErrorCode::closed, "session is retired"};
     Error invalid_error{ErrorCode::invalid_input, "lookup references an invalid job"};
+    auto selector_input = selector_value(ref.selector);
+    if (!selector_input)
+        return Result<LookupResult>::failure(std::move(invalid_error));
     std::shared_ptr<const storage::ArtifactFact> fact;
     {
         std::lock_guard lock(mutex_);
@@ -1269,7 +1841,8 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
         const auto family =
             std::find_if(families_.begin(), families_.end(),
                          [&ref](const Family& value) { return value.name == ref.family; });
-        if (family == families_.end() || !ref.selector.empty())
+        if (family == families_.end() ||
+            !validate_selector(family->operation, selector_input.value()))
             return Result<LookupResult>::failure(std::move(invalid_error));
         fact = store_.lookup_owner(ref);
     }
@@ -1452,6 +2025,7 @@ void Session::begin_source_check_locked(SourceStatus missing_binding_status) {
         source_status_ = SourceStatus{"ready", std::nullopt};
         return;
     }
+
     if (scope_status_.sealed && scope_status_.complete == "ready") {
         source_status_ = SourceStatus{"not_needed", std::nullopt};
         return;

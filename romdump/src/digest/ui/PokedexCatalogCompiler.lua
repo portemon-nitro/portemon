@@ -629,7 +629,7 @@ local function _compile(romFs, versionId, monCatalog, sink)
   local originMeasurements = profileMeasurements(origin, monCatalog)
 
   local national = readOrderList(baseArchive, 11, 493, "national order", monCatalog)
-  local johto = readOrderList(baseArchive, 12, 256, "johto order", monCatalog)
+  local johto = readOrderList(baseArchive, 12, PokedexSources.johtoCount, "johto order", monCatalog)
   local alphabetical = readOrderList(baseArchive, 13, 493, "alphabetical order", monCatalog)
 
   local baseSorts = resolveSorts(baseSortIds, "base", monCatalog)
@@ -840,7 +840,7 @@ local function _compile(romFs, versionId, monCatalog, sink)
       nonzero = nonzero + 1
     end
   end
-  if nonzero ~= 256 then
+  if nonzero ~= PokedexSources.johtoCount then
     raise(
       PokedexCatalogCompiler.ERROR.INVERSE_MISMATCH,
       "pokedex johto inverse carries " .. nonzero .. " nonzero entries, expected 256",

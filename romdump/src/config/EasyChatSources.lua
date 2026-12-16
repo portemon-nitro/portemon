@@ -3901,11 +3901,56 @@ EasyChatSources.greetingLanguageBits = {
 EasyChatSources.trendyBase = 1440
 EasyChatSources.trendyCount = 32
 
+-- Eligibility boundaries over word identities: words up to the seen
+-- bound join species keys, words up to the game-clear bound need game
+-- clear, then greeting/trendy bits, then always available.
+EasyChatSources.seenMaxWordId = 495
+EasyChatSources.gameClearMaxWordId = 963
+
 -- Source graphics archive behind the editor presentation.
 EasyChatSources.graphics = {
   path = "a/0/7/6",
   memberCount = 17,
   narcSha1 = "37597f1e881777bbaf5817c5d598ca8b450a414f",
+}
+
+-- Editor presentation selections: the LZ10-compressed graphics
+-- members (overlay102 source packing), the semantic sprite roles by
+-- source animation index (src/application/easy_chat_app_panels.c
+-- cursor setup; unmapped sequences never reach the manifest), and
+-- the native plane bindings with their palette engine (member 0/1
+-- is the sentence plane shared by both displays, SUB scrolls it;
+-- member 2/3 is the 512-wide category plane; member 4/5 is the
+-- persistent backdrop; member 11/12 is the information page). The
+-- informationSentence layer reuses the sentence plane on SUB.
+EasyChatSources.presentation = {
+  compressedMembers = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 11, 12 },
+  sequenceCount = 28,
+  sequences = {
+    { sequenceId = 0, role = "wordSlotCursorActive" },
+    { sequenceId = 1, role = "wordSlotCursorInactive" },
+    { sequenceId = 2, role = "mainButtonCursorActive" },
+    { sequenceId = 3, role = "mainButtonCursorInactive" },
+    { sequenceId = 4, role = "categoryCursorActive" },
+    { sequenceId = 6, role = "initialCursorActive" },
+    { sequenceId = 8, role = "listWordCursorActive" },
+    { sequenceId = 14, role = "sentenceCursorActive" },
+    { sequenceId = 15, role = "sentenceCursorInactive" },
+    { sequenceId = 16, role = "backCursor" },
+    { sequenceId = 18, role = "sliderThumb" },
+    { sequenceId = 19, role = "templateArrowLeft" },
+    { sequenceId = 21, role = "templateArrowRight" },
+    { sequenceId = 23, role = "sliderBar" },
+    { sequenceId = 24, role = "listArrowUp" },
+    { sequenceId = 26, role = "listArrowDown" },
+  },
+  layers = {
+    { role = "controlsSentence", screenMember = 0, charMember = 1, engine = "main" },
+    { role = "categoryPlane", screenMember = 2, charMember = 3, engine = "main", layout = "hardware-blocks" },
+    { role = "controlsBackdrop", screenMember = 4, charMember = 5, engine = "main" },
+    { role = "informationPage", screenMember = 11, charMember = 12, engine = "sub" },
+    { role = "informationSentence", screenMember = 0, charMember = 1, engine = "sub" },
+  },
 }
 
 -- Shared shell frame archive behind the editor chrome.

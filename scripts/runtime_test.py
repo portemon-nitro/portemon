@@ -69,7 +69,7 @@ def initialize_runtime_repo(root: Path) -> None:
         "scripts/runtime_test.py": b"native tool test",
         "scripts/packaging/pins.json": b"dependency pins",
         "scripts/packaging/runtime.patch": b"engine patch",
-        "libs/assets/src/DerivedAssetContract.lua": b"schema bytes",
+        "libs/assets/src/NativeAssetContract.lua": b"schema bytes",
     }
     for relative, contents in files.items():
         target = root / relative
@@ -282,7 +282,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             producer_module.loader.exec_module(producer_inputs)
             producer_digest = producer_inputs.producer_digest(fixture_root)
             asset_digest = hashlib.sha256(
-                (fixture_root / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
+                (fixture_root / "libs/assets/src/NativeAssetContract.lua").read_bytes()
             ).hexdigest()
             manifest, archive, _ = runtime_artifact_fixture(
                 root / "artifacts",
@@ -568,7 +568,7 @@ class RuntimeArtifactTests(unittest.TestCase):
             second = module.input_digest(root, view="worktree")
             self.assertNotEqual(second, first)
 
-            (root / "libs/assets/src/DerivedAssetContract.lua").write_bytes(b"schema changed")
+            (root / "libs/assets/src/NativeAssetContract.lua").write_bytes(b"schema changed")
             self.assertNotEqual(module.input_digest(root, view="worktree"), second)
 
     def test_native_index_worktree_and_base_views_are_distinct(self) -> None:
@@ -751,7 +751,7 @@ class RuntimeBuildSourceTests(unittest.TestCase):
             runtime_source = repository / "runtime"
             runtime_source.mkdir(parents=True)
             (repository / "libs/assets/src").mkdir(parents=True)
-            (repository / "libs/assets/src/DerivedAssetContract.lua").write_text("contract")
+            (repository / "libs/assets/src/NativeAssetContract.lua").write_text("contract")
             (runtime_source / "CMakeLists.txt").write_text("runtime target")
 
             love_source = root / "love-source"

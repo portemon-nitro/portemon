@@ -10,9 +10,15 @@ void buffer_tests();
 void host_tests();
 void value_tests();
 void codec_tests();
+void nitro_g3d_tests();
+void nitro_spl_tests();
+void nitro_g2d_tests();
 void rom_source_tests();
 void producer_session_tests();
 void producer_operation_tests();
+void g2d_palette_bank_tests();
+void audio_sbnk_tests();
+void mon_catalog_tests();
 void producer_scheduler_tests();
 void storage_store_tests();
 void storage_snapshot_tests();
@@ -22,11 +28,17 @@ void storage_blob_tests();
 int main(int argc, char** argv) {
     using namespace portemon::runtime::tests;
     const std::array suites = {
+        std::pair<std::string_view, void (*)()>{"nitro_spl", nitro_spl_tests},
+        std::pair<std::string_view, void (*)()>{"audio_sbnk", audio_sbnk_tests},
+        std::pair<std::string_view, void (*)()>{"nitro_g3d", nitro_g3d_tests},
+        std::pair<std::string_view, void (*)()>{"nitro_g2d", nitro_g2d_tests},
+        std::pair<std::string_view, void (*)()>{"mon_catalog", mon_catalog_tests},
         std::pair<std::string_view, void (*)()>{"buffer", buffer_tests},
         std::pair<std::string_view, void (*)()>{"host", host_tests},
         std::pair<std::string_view, void (*)()>{"value", value_tests},
         std::pair<std::string_view, void (*)()>{"codec", codec_tests},
         std::pair<std::string_view, void (*)()>{"rom_source", rom_source_tests},
+        std::pair<std::string_view, void (*)()>{"g2d_palette_bank", g2d_palette_bank_tests},
         std::pair<std::string_view, void (*)()>{"producer_operation", producer_operation_tests},
         std::pair<std::string_view, void (*)()>{"producer_session", producer_session_tests},
         std::pair<std::string_view, void (*)()>{"producer_scheduler", producer_scheduler_tests},

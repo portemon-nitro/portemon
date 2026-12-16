@@ -187,13 +187,16 @@ local function compileAll(romFs, sha1hex, hashLua)
   local spriteCharBytes = decodeMember(archive, spriteMembers.char, "scroll sprite char")
   local spriteCellBytes = decodeMember(archive, spriteMembers.cell, "scroll sprite cell")
   local spriteAnimationBytes = decodeMember(archive, spriteMembers.animation, "scroll sprite animation")
-  local spritePaletteBytes = decodeMember(archive, 6, "scroll sprite palette")
-  for memberId, bytes in pairs({
-    [spriteMembers.char] = spriteCharBytes,
-    [spriteMembers.cell] = spriteCellBytes,
-    [spriteMembers.animation] = spriteAnimationBytes,
-    [6] = spritePaletteBytes,
-  }) do
+  local spritePaletteBytes = decodeMember(archive, spriteMembers.palette, "scroll sprite palette")
+  local spriteMemberBytes = {
+    char = spriteCharBytes,
+    cell = spriteCellBytes,
+    animation = spriteAnimationBytes,
+    palette = spritePaletteBytes,
+  }
+  for _, role in ipairs(BannerSources.SCROLL_SPRITE_HASH_ORDER) do
+    local memberId = assert(spriteMembers[role], "scroll sprite hash role has a selected member")
+    local bytes = assert(spriteMemberBytes[role], "scroll sprite hash role has decoded bytes")
     deps[#deps + 1] = {
       archive = BannerSources.ARCHIVE_ALIAS,
       memberId = memberId,

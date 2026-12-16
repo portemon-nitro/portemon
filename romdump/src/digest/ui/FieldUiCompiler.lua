@@ -1000,27 +1000,27 @@ local function compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
   local callerBubble = compileCallerBubble(cfg, subChar, subPalette, assets, manifestAssets)
 
   -- The label roles are source palette slots, not font colors: the label
-  -- windows live on the SUB background's palette bank 4, so foreground 14,
-  -- shadow 2, and background 0 resolve through that bank of the SUB palette
-  -- resource (colors is 1-based, so bank b slot s sits at b*16+s+1). The
+  -- windows live on the SUB background's palette bank selected in the start
+  -- menu config (colors is 1-based, so bank b slot s sits at b*16+s+1). The
   -- background keeps its source RGB but carries zero alpha: at runtime the
   -- glyph background-class pixels reveal the already-rendered chrome
   -- instead of repainting it.
+  local labelRoles = assert(cfg.labelPalette, "the start menu config must select the label palette roles")
   local function labelSlot(slot)
-    local color = subPalette.colors[4 * 16 + slot + 1]
+    local color = subPalette.colors[labelRoles.bank * 16 + slot + 1]
     if color == nil then
       Errors.raise(FieldUiCompiler.ERROR.SOURCE_INVALID, "start menu SUB palette does not contain the label bank", {
         member = cfg.subBackgroundPaletteMember,
-        bank = 4,
+        bank = labelRoles.bank,
         slot = slot,
         available = #subPalette.colors,
       })
     end
     return assert(color)
   end
-  local labelForeground = labelSlot(14)
-  local labelShadow = labelSlot(2)
-  local labelBackground = labelSlot(0)
+  local labelForeground = labelSlot(labelRoles.foreground)
+  local labelShadow = labelSlot(labelRoles.shadow)
+  local labelBackground = labelSlot(labelRoles.background)
   local labelPalette = {
     foreground = { r = labelForeground.r, g = labelForeground.g, b = labelForeground.b, a = 1 },
     shadow = { r = labelShadow.r, g = labelShadow.g, b = labelShadow.b, a = 1 },

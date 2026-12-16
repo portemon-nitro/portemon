@@ -1945,6 +1945,28 @@ function OpeningMovieCompiler.compile(romFs, versionId, sceneNumber)
   return bundle
 end
 
+-- The per-scene event program over already-compiled clips and layers:
+-- authored Lua policy (source state-machine timings keyed by engine,
+-- BG slot, sprite instance, and step tick), shared verbatim by the
+-- retired compiler and the production recipe finalizer.
+---@param sceneNumber integer
+---@param clips table<string, unknown>[] compiled sprite clips
+---@param layers table<string, unknown> compiled engine layers
+---@param versionId string
+---@return table<string, unknown>[], table<string, unknown>[] steps and events
+function OpeningMovieCompiler.program(sceneNumber, clips, layers, versionId)
+  if sceneNumber == 1 then
+    return scene1Program(clips, layers)
+  elseif sceneNumber == 2 then
+    return scene2Program(clips)
+  elseif sceneNumber == 3 then
+    return scene3Program(clips, layers)
+  elseif sceneNumber == 4 then
+    return scene4Program(clips, layers)
+  end
+  return scene5Program(versionId)
+end
+
 ---@param romFs table<string, unknown>
 ---@param versionId string
 ---@param sceneNumber integer
@@ -2001,18 +2023,7 @@ function OpeningMovieCompiler.compileScene(romFs, versionId, sceneNumber)
       sha1 = particleBundle.dependencies.particleMemberHash,
     }
   end
-  local steps, events
-  if sceneNumber == 1 then
-    steps, events = scene1Program(clips, layers)
-  elseif sceneNumber == 2 then
-    steps, events = scene2Program(clips)
-  elseif sceneNumber == 3 then
-    steps, events = scene3Program(clips, layers)
-  elseif sceneNumber == 4 then
-    steps, events = scene4Program(clips, layers)
-  else
-    steps, events = scene5Program(versionId)
-  end
+  local steps, events = OpeningMovieCompiler.program(sceneNumber, clips, layers, versionId)
   local manifest = {
     schema = SceneSources.SCHEMA,
     versionId = versionId,

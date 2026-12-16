@@ -11,93 +11,40 @@ local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local LegendAppearanceCompiler = require("romdump.src.digest.field.LegendAppearanceCompiler")
 
 local Compiler = {}
-local ARCHIVE = "NARC_demo_legend"
-local CINEMATIC_ARCHIVE = "NARC_a_2_4_3"
-local MODELS = {
-  {
-    id = "bellRising",
-    memberId = 18,
-    animations = {
-      { memberId = 19, format = "NSBCA", id = "bell.rise.joint", category = "joint", kind = "trs" },
-      { memberId = 20, format = "NSBTP", id = "bell.rise.pattern", category = "material", kind = "pattern" },
-      { memberId = 21, format = "NSBTA", id = "bell.rise.srt", category = "material", kind = "texsrt" },
-      { memberId = 22, format = "NSBCA", id = "bell.loop.joint", category = "joint", kind = "trs" },
-      { memberId = 23, format = "NSBTP", id = "bell.loop.pattern", category = "material", kind = "pattern" },
-      { memberId = 24, format = "NSBTA", id = "bell.loop.srt", category = "material", kind = "texsrt" },
-    },
-  },
-  {
-    id = "bellShimmer",
-    memberId = 25,
-    animations = {
-      { memberId = 26, format = "NSBCA", id = "bell.shimmer.joint", category = "joint", kind = "trs" },
-      { memberId = 27, format = "NSBTA", id = "bell.shimmer.srt", category = "material", kind = "texsrt" },
-    },
-  },
-  {
-    id = "cornerBells",
-    memberId = 32,
-    animations = {
-      { memberId = 33, format = "NSBTA", id = "corner_bells.srt", category = "material", kind = "texsrt" },
-    },
-  },
-  {
-    id = "birdApproach",
-    memberId = 34,
-    animations = {
-      { memberId = 35, format = "NSBCA", id = "bird.joint", category = "joint", kind = "trs" },
-      { memberId = 36, format = "NSBMA", id = "bird.color", category = "material", kind = "color" },
-      { memberId = 37, format = "NSBTP", id = "bird.pattern", category = "material", kind = "pattern" },
-    },
-  },
-  {
-    id = "wavesEffect",
-    memberId = 38,
-    animations = {
-      { memberId = 39, format = "NSBCA", id = "waves.joint", category = "joint", kind = "trs" },
-      { memberId = 40, format = "NSBTA", id = "waves.srt", category = "material", kind = "texsrt" },
-    },
-  },
-}
-local LEAF_MEMBERS = {
-  { name = "bg2", members = { 41, 42, 43, 44, 45, 46 } },
-  { name = "bg3", members = { 47, 48, 49, 50, 51, 52 } },
-}
+local function animationKind(format)
+  if format == "NSBCA" then
+    return "joint", "trs"
+  elseif format == "NSBMA" then
+    return "material", "color"
+  elseif format == "NSBTP" then
+    return "material", "pattern"
+  end
+  assert(format == "NSBTA", "unknown Ho-Oh animation format")
+  return "material", "texsrt"
+end
 
-local CINEMATIC_MODELS = {
-  {
-    scene = "first",
-    modelMembers = { 0, 5, 10 },
-    animationFormats = { "NSBCA", "NSBMA", "NSBTA", "NSBTP" },
-  },
-  {
-    scene = "second",
-    modelMembers = { 15, 19, 23 },
-    animationFormats = { "NSBCA", "NSBMA", "NSBTA" },
-  },
-}
-
-local function cinematicModelList()
+local function cinematicModelList(config)
   local models = {}
-  for _, source in ipairs(MODELS) do
-    local entry = { id = source.id, memberId = source.memberId, animations = source.animations }
+  for _, source in ipairs(config.models) do
+    local animations = {}
+    for _, animation in ipairs(source.animations) do
+      local category, kind = animationKind(animation.format)
+      animations[#animations + 1] = {
+        memberId = animation.memberId,
+        format = animation.format,
+        id = animation.id,
+        category = category,
+        kind = kind,
+      }
+    end
+    local entry = { id = source.id, memberId = source.memberId, animations = animations }
     models[#models + 1] = entry
   end
-  for _, scene in ipairs(CINEMATIC_MODELS) do
+  for _, scene in ipairs(config.cinematicScenes) do
     for variant, memberId in ipairs(scene.modelMembers) do
       local animations = {}
       for index, format in ipairs(scene.animationFormats) do
-        local category, kind
-        if format == "NSBCA" then
-          category, kind = "joint", "trs"
-        elseif format == "NSBMA" then
-          category, kind = "material", "color"
-        elseif format == "NSBTP" then
-          category, kind = "material", "pattern"
-        else
-          assert(format == "NSBTA", "unknown Ho-Oh cinematic animation format")
-          category, kind = "material", "texsrt"
-        end
+        local category, kind = animationKind(format)
         animations[#animations + 1] = {
           memberId = memberId + index,
           format = format,
@@ -117,10 +64,10 @@ local function cinematicModelList()
   return models
 end
 
-local function readMember(archive, memberId)
+local function readMember(archive, archiveName, memberId)
   if memberId < 0 or memberId >= archive:memberCount() then
     Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "Ho-Oh legend model member is unavailable", {
-      archive = ARCHIVE,
+      archive = archiveName,
       memberId = memberId,
       count = archive:memberCount(),
     })
@@ -128,7 +75,7 @@ local function readMember(archive, memberId)
   local bytes, err = archive:readMember(memberId)
   if bytes == nil then
     Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "Ho-Oh legend model member could not be read", {
-      archive = ARCHIVE,
+      archive = archiveName,
       memberId = memberId,
       error = tostring(err),
     })
@@ -136,11 +83,11 @@ local function readMember(archive, memberId)
   return assert(bytes)
 end
 
-local function decodeG2d(archive, memberId, decoder, label)
-  local value, err = decoder(readMember(archive, memberId), { label = ARCHIVE .. ":" .. memberId })
+local function decodeG2d(archive, archiveName, memberId, decoder, label)
+  local value, err = decoder(readMember(archive, archiveName, memberId), { label = archiveName .. ":" .. memberId })
   if value == nil then
     Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "Ho-Oh leaf resource could not be decoded", {
-      archive = ARCHIVE,
+      archive = archiveName,
       memberId = memberId,
       role = label,
       error = tostring(err),
@@ -149,20 +96,28 @@ local function decodeG2d(archive, memberId, decoder, label)
   return assert(value)
 end
 
-local function compileLeaves(archive, textures, hashes)
-  local charData = decodeG2d(archive, 53, G2dDecoder.decodeChar, "character tiles")
-  local palette = decodeG2d(archive, 54, G2dDecoder.decodePalette, "palette")
-  hashes[#hashes + 1] = { archive = ARCHIVE, memberId = 53, sha1 = Hashing.sha1hex(readMember(archive, 53)) }
-  hashes[#hashes + 1] = { archive = ARCHIVE, memberId = 54, sha1 = Hashing.sha1hex(readMember(archive, 54)) }
+local function compileLeaves(archive, textures, hashes, config, archiveName)
+  local charData = decodeG2d(archive, archiveName, config.charMemberId, G2dDecoder.decodeChar, "character tiles")
+  local palette = decodeG2d(archive, archiveName, config.paletteMemberId, G2dDecoder.decodePalette, "palette")
+  hashes[#hashes + 1] = {
+    archive = archiveName,
+    memberId = config.charMemberId,
+    sha1 = Hashing.sha1hex(readMember(archive, archiveName, config.charMemberId)),
+  }
+  hashes[#hashes + 1] = {
+    archive = archiveName,
+    memberId = config.paletteMemberId,
+    sha1 = Hashing.sha1hex(readMember(archive, archiveName, config.paletteMemberId)),
+  }
   local layers = {}
-  for _, layerSource in ipairs(LEAF_MEMBERS) do
+  for _, layerSource in ipairs(config.layers) do
     local layerName, memberIds = layerSource.name, layerSource.members
     local frames = {}
     for frameIndex, memberId in ipairs(memberIds) do
-      local screen = decodeG2d(archive, memberId, G2dDecoder.decodeScreen, layerName .. " tilemap")
+      local screen = decodeG2d(archive, archiveName, memberId, G2dDecoder.decodeScreen, layerName .. " tilemap")
       if screen.width ~= 256 or screen.height ~= 256 then
         Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "Ho-Oh leaf tilemap is not a 32 by 32 screen", {
-          archive = ARCHIVE,
+          archive = archiveName,
           memberId = memberId,
           width = screen.width,
           height = screen.height,
@@ -174,7 +129,7 @@ local function compileLeaves(archive, textures, hashes)
         entry.palette = 0
       end
       local image = G2dRasterizer.renderScreen(charData, palette, screen, {
-        asset = ARCHIVE,
+        asset = archiveName,
         member = memberId,
         role = layerName,
       })
@@ -182,9 +137,9 @@ local function compileLeaves(archive, textures, hashes)
       local sha1 = Hashing.sha1hex(raster)
       textures[sha1] = { data = raster, width = image.width, height = image.height }
       hashes[#hashes + 1] = {
-        archive = ARCHIVE,
+        archive = archiveName,
         memberId = memberId,
-        sha1 = Hashing.sha1hex(readMember(archive, memberId)),
+        sha1 = Hashing.sha1hex(readMember(archive, archiveName, memberId)),
       }
       frames[frameIndex] = { path = FieldEffectAssetCache.imagePath(sha1), width = image.width, height = image.height }
     end
@@ -197,17 +152,17 @@ end
 -- leaf overlay and the clip summary), and per cinematic shot one shared part
 -- plus one overlay per variant. Variants that differ beyond the stored
 -- strings fail the build (HoOhCinematicParts.split).
-local function buildParts(models, leaves)
+local function buildParts(models, leaves, config)
   local coreModels, frames = {}, {}
-  for index = 1, #MODELS do
+  for index = 1, #config.models do
     coreModels[index] = models[index]
     for _, clip in ipairs(models[index].animations) do
       frames[clip.id] = clip.frameCount
     end
   end
   local definitions, cinematic = {}, {}
-  local cursor = #MODELS
-  for _, scene in ipairs(CINEMATIC_MODELS) do
+  local cursor = #config.models
+  for _, scene in ipairs(config.cinematicScenes) do
     local variantModels = {}
     for variant = 1, #scene.modelMembers do
       cursor = cursor + 1
@@ -230,27 +185,30 @@ local function buildParts(models, leaves)
   return definitions
 end
 
-function Compiler.compile(romFs)
+function Compiler.compile(romFs, config)
   assert(romFs and romFs.openNarc, "Ho-Oh appearance compiler requires RomFs")
+  assert(config and config.archive and config.cinematicArchive, "Ho-Oh appearance source selection is required")
   local models, meshes, textures, hashes = LegendAppearanceCompiler.compileModels(romFs, {
-    archive = ARCHIVE,
-    cinematicArchive = CINEMATIC_ARCHIVE,
+    archive = config.archive,
+    cinematicArchive = config.cinematicArchive,
     label = "Ho-Oh",
     role = "field-effect-ho-oh-appearance",
     keyPrefix = "field-effect:ho-oh-appearance:",
-    models = cinematicModelList(),
+    models = cinematicModelList(config),
   })
-  local archive, err = romFs:openNarc(ARCHIVE)
+  local archive, err = romFs:openNarc(config.archive)
   if archive == nil then
     Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "Ho-Oh legend source archive is unavailable", {
-      archive = ARCHIVE,
+      archive = config.archive,
       error = tostring(err),
     })
   end
-  local leaves = romFs.version and romFs:version() == "heartgold" and compileLeaves(assert(archive), textures, hashes)
+  local leaves = romFs.version
+      and romFs:version() == "heartgold"
+      and compileLeaves(assert(archive), textures, hashes, config.leaf, config.archive)
     or nil
   return {
-    definitions = buildParts(models, leaves),
+    definitions = buildParts(models, leaves, config),
     meshes = meshes,
     textures = textures,
     memberHashes = hashes,

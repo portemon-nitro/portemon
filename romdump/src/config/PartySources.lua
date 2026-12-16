@@ -66,6 +66,10 @@ PartySources.panelPalette = {
   firstColor = 0x60 / 2,
   stateBanks = { normal = 0, fainted = 2, selected = 4, selectedFainted = 6, switchSelection = 7 },
   emptyBank = 1,
+  hpBarOrder = { "green", "yellow", "red" },
+  stateOrder = { "normal", "fainted", "selected", "selectedFainted", "switchSelection" },
+  hpBarWidth = 48,
+  hpBarHeight = 4,
   hpBars = {
     green = { bank = 0, edge = 10, body = 9 },
     yellow = { bank = 1, edge = 10, body = 9 },
@@ -144,7 +148,46 @@ PartySources.subResourceSets = {
 -- Resource-header members verifying the set relationships above. The
 -- animation/cell/char/palette header lists plus the graphics header list
 -- resolve each set's indices to concrete NARC 21 members at compile time.
-PartySources.headers = { animation = 48, cell = 49, char = 50, palette = 51, graphics = 84 }
+PartySources.headers = {
+  animation = 48,
+  cell = 49,
+  char = 50,
+  palette = 51,
+  graphics = 84,
+  animationRecords = 16,
+  cellRecords = 16,
+  charRecords = 26,
+  paletteRecords = 12,
+  graphicsBytes = 416,
+}
+
+-- Animation play-mode lowering shared by every compiled sequence.
+PartySources.playbacks = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
+
+-- Sprite groups inside the party archive (zero-based members), in compile
+-- order; each group's palette bank is local to its decoded palette member.
+PartySources.spriteGroups = {
+  { name = "ball", char = 2, palette = 8, cell = 1, anim = 0, sequences = { 0, 1 }, paletteBank = 0 },
+  { name = "cursor", char = 7, palette = 8, cell = 6, anim = 5, sequences = { 0, 1, 2, 3 }, paletteBank = 0 },
+  { name = "button", char = 11, palette = 8, cell = 10, anim = 9, sequences = { 0, 1, 2, 3 }, paletteBank = 0 },
+  { name = "held", char = 20, palette = 21, cell = 19, anim = 18, sequences = { 0, 1, 2 }, paletteBank = 0 },
+}
+
+-- Screen members inside the party archive (zero-based), in compile order.
+PartySources.screens = {
+  mainChar = 15,
+  mainPalette = 16,
+  subChar = 12,
+  subPalette = 13,
+  detailChar = 24,
+  backdropMain = 17,
+  backdropSub = 14,
+  detailSub = 25,
+  panelScreen = 22,
+}
+
+-- Decoration tile sheet inside the party archive.
+PartySources.decoration = { member = 26, columns = 16, tileCount = 32 }
 
 -- Shared icon selectors (NARC 20 members 0/3/4) and the expected sequence
 -- periods: the species-selected icon graphics resolve through the existing
@@ -165,6 +208,8 @@ PartySources.status = {
   charMember = 64,
   paletteMember = 65,
   paletteBank = 0,
+  labelWidth = 24,
+  labelHeight = 8,
   -- PartyMonStatusIconId maps PRZ/FRZ/SLP/PSN/BRN/FNT to sequences 1..6.
   semanticSequences = {
     { key = "paralysis", sequence = 1 },
@@ -175,11 +220,19 @@ PartySources.status = {
     { key = "faint", sequence = 6 },
   },
 }
--- The palette resource is local to this marker. Source OBJ allocator slots
--- are not bank indices within the decoded member 21 palette.
-PartySources.heldItemPaletteBank = 0
-PartySources.feedback =
-  { animationMember = 27, cellMember = 28, charMember = 29, paletteMember = 23, sequence = 0, durations = { 3, 2, 1 } }
+-- The held palette resource is local to its marker. Source OBJ allocator
+-- slots are not bank indices within the decoded member 21 palette; the
+-- group's paletteBank in spriteGroups carries the local bank.
+PartySources.feedback = {
+  animationMember = 27,
+  cellMember = 28,
+  charMember = 29,
+  paletteMember = 23,
+  sequence = 0,
+  durations = { 3, 2, 1 },
+  frameCount = 2,
+  hideAtFrame = 3,
+}
 
 -- Fixed numeric font: NARC 16 member 5 holds consecutive 8x8 4bpp digit
 -- cells at byte offsets digit*32, the slash glyph at 0x140 (width 8) and
@@ -195,6 +248,11 @@ PartySources.numeric = {
   member = 5,
   digitWidth = 8,
   digitHeight = 8,
+  digitCount = 10,
+  slashTile = 10,
+  levelTile = 11,
+  levelTiles = 2,
+  minTiles = 13,
   slashOffset = 0x140,
   slashWidth = 8,
   levelOffset = 0x160,
@@ -294,6 +352,11 @@ PartySources.contextRoles = {
 -- palette selector 2, resolved against the bank below.
 PartySources.contextFrames = {
   member = 26,
+  shapes = {
+    { name = "standard", width = 128, height = 32 },
+    { name = "cancel", width = 56, height = 40 },
+  },
+  states = { "raised", "selected", "pressed" },
   tileBases = { raised = 0, selected = 9, pressed = 18 },
   tileOffsets = { 0, 2, 6, 8, 3, 5, 1, 7 },
   paletteBank = 2,
@@ -406,12 +469,42 @@ PartySources.contextButtons = {
     { top = 112, bottom = 144, left = 128, right = 0 },
     { top = 152, bottom = 192, left = 200, right = 0 },
   },
+  topCounts = { 2, 3, 4, 5, 6, 7, 8 },
+  subCounts = { 2, 3, 4, 5 },
+  cancelButton = 7,
+  commandStyleLimit = 4,
 }
 -- never through map-script reachability. Labels carry display text only;
 -- templates carry the closed substitution vocabulary below.
 PartySources.messages = {
   archiveSymbol = "NARC_msgdata_msg",
   bank = 300,
+  labelOrder = {
+    "switch", "summary", "item", "mail",
+    "read", "take", "store", "quit",
+    "enter", "noEntry", "give", "takeBack",
+    "set", "confirm", "cancel", "male",
+    "female", "compatAltAble", "compatAltUnable", "compatAltLearned",
+    "compatAble", "compatUnable", "statMaxHp", "statAttack",
+    "statDefense", "statSpecialAttack", "statSpecialDefense", "statSpeed",
+    "statPlus"
+  },
+  templateOrder = {
+    "chooseMon", "moveTarget", "giveTarget", "useTarget",
+    "teachTarget", "confirmChoice", "itemAction", "restoreMove",
+    "boostPp", "setBall", "sendMail", "learnMove",
+    "stopTeach", "didNotLearn", "forgetMove", "noEffect",
+    "transferDonorLow", "transferTargetInvalid", "takeNoItem", "takeHeldItem",
+    "bagFull", "heldMail", "switchHeldPrompt", "switchHeldResult",
+    "giveHeldItem", "cannotHold", "hpRestored", "revived",
+    "statusCured", "ppRestored", "ppBoosted", "learned",
+    "teachKnown", "teachIncompatible", "levelUp", "levelUpLearned",
+    "forgotMove", "fieldMoveConfirm", "fieldMoveNotHere", "fieldMoveNeedBadge",
+    "fieldMoveHaveFollower", "fieldMoveAlreadySurfing", "fieldMoveNotNow", "levelTotal",
+    "eggSelect"
+  },
+  itemSubstitutionRoles = { "giveHeldItem", "switchHeldPrompt", "switchHeldResult", "takeHeldItem", "cannotHold" },
+  substitutions = { name = 0x0101, item = 0x0108, move = 0x0106, quantity = 0x0134 },
   labels = {
     switch = { bank = 300, index = 128 },
     summary = { bank = 300, index = 129 },

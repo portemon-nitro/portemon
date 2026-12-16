@@ -3,6 +3,8 @@
 
 local PokegearPhoneScriptSources = {}
 
+PokegearPhoneScriptSources.scriptCount = 455
+
 PokegearPhoneScriptSources.definitions = {
   {
     id = 1,

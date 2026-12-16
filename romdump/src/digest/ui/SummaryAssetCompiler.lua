@@ -193,8 +193,6 @@ local function renderChromeFrame(charData, paletteColors, cellData, sequence, fr
   return rendered
 end
 
-local CHROME_PLAYBACKS = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
-
 local function kebabName(name)
   return name:gsub("%u", "-%0"):lower()
 end
@@ -210,7 +208,7 @@ local function compileChromeSequence(charData, paletteColors, cellData, animatio
     sourceError(role .. " selects a missing animation sequence", { sequence = sequenceNo })
   end
   assert(sequence ~= nil, "missing animation sequences fail above")
-  local playback = CHROME_PLAYBACKS[sequence.playMode]
+  local playback = SummarySources.chromePlaybacks[sequence.playMode]
   if playback == nil then
     sourceError(role .. " carries an unsupported play mode", { sequence = sequenceNo, playMode = sequence.playMode })
   end
@@ -494,207 +492,6 @@ local function rasterizeScreen(charData, paletteColors, screen, role)
   return image
 end
 
--- The 302 message names in bank order. Every non-blank message of the
--- summary bank carries exactly one of these roles; blank window fillers
--- carry no text and are skipped by the lowering below.
-local SUMMARY_NAMES = {
-  "nickname",
-  "genderMale",
-  "genderFemale",
-  "levelNumber",
-  "itemLabel",
-  "itemName",
-  "noItem",
-  "info",
-  "dexNoLabel",
-  "dexNumber",
-  "nameLabel",
-  "speciesName",
-  "typeLabel",
-  "otLabel",
-  "otName",
-  "idNoLabel",
-  "idNumber",
-  "expPointsLabel",
-  "expPoints",
-  "toNextLabel",
-  nil,
-  "expToNext",
-  "unknownValue",
-  "trainerMemo",
-  "natureHardy",
-  "natureLonely",
-  "natureBrave",
-  "natureAdamant",
-  "natureNaughty",
-  "natureBold",
-  "natureDocile",
-  "natureRelaxed",
-  "natureImpish",
-  "natureLax",
-  "natureTimid",
-  "natureHasty",
-  "natureSerious",
-  "natureJolly",
-  "natureNaive",
-  "natureModest",
-  "natureMild",
-  "natureQuiet",
-  "natureBashful",
-  "natureRash",
-  "natureCalm",
-  "natureGentle",
-  "natureSassy",
-  "natureCareful",
-  "natureQuirky",
-  "memoWildEncounter",
-  "memoWildEncounterTraded",
-  "memoWildGift",
-  "memoEggHatched",
-  "memoEggHatchedTraded",
-  "memoEggHatchedGift",
-  "memoEggHatchedGiftTraded",
-  "memoFatefulEncounter",
-  "memoFatefulEncounterTraded",
-  "memoFatefulEggHatched",
-  "memoFatefulEggHatchedTraded",
-  "memoFatefulEggHatchedArrived",
-  "memoFatefulEggHatchedArrivedTraded",
-  "memoFatefulEggHatchedGift",
-  "memoFatefulEggHatchedGiftTraded",
-  "memoMigrated",
-  "flavorSpicy",
-  "flavorDry",
-  "flavorSweet",
-  "flavorBitter",
-  "flavorSour",
-  "characteristicBase",
-  "characteristicHp0",
-  "characteristicHp1",
-  "characteristicHp2",
-  "characteristicHp3",
-  "characteristicHp4",
-  "characteristicAttack0",
-  "characteristicAttack1",
-  "characteristicAttack2",
-  "characteristicAttack3",
-  "characteristicAttack4",
-  "characteristicDefense0",
-  "characteristicDefense1",
-  "characteristicDefense2",
-  "characteristicDefense3",
-  "characteristicDefense4",
-  "characteristicSpeed0",
-  "characteristicSpeed1",
-  "characteristicSpeed2",
-  "characteristicSpeed3",
-  "characteristicSpeed4",
-  "characteristicSpAttack0",
-  "characteristicSpAttack1",
-  "characteristicSpAttack2",
-  "characteristicSpAttack3",
-  "characteristicSpAttack4",
-  "characteristicSpDefense0",
-  "characteristicSpDefense1",
-  "characteristicSpDefense2",
-  "characteristicSpDefense3",
-  "characteristicSpDefense4",
-  "memoEgg",
-  "memoEggTraded",
-  "memoFatefulEgg",
-  "memoFatefulEggArrived",
-  "eggWatchSoon",
-  "eggWatchClose",
-  "eggWatchDistant",
-  "eggWatchFar",
-  "skills",
-  "hpLabel",
-  "attackLabel",
-  "defenseLabel",
-  "spAttackLabel",
-  "spDefenseLabel",
-  "speedLabel",
-  "abilityLabel",
-  "slashSeparator",
-  "hpCurrent",
-  "hpMax",
-  "attackValue",
-  "defenseValue",
-  "spAttackValue",
-  "spDefenseValue",
-  "speedValue",
-  "abilityName",
-  nil,
-  nil,
-  "battleMoves",
-  nil,
-  "moveName0",
-  "moveName1",
-  "moveName2",
-  "moveName3",
-  "ppNumber0",
-  "ppLabel",
-  "ppNumber1",
-  "ppNumber2",
-  "ppNumber3",
-  "ppNumber4",
-  "ppNumber5",
-  "ppNumber6",
-  "ppNumber7",
-  "ppNumber8",
-  "ppNumber9",
-  "ppNumber10",
-  "cancelButton",
-  "powerLabel",
-  "accuracyLabel",
-  "categoryLabel",
-  "powerValue",
-  "accuracyValue",
-  "switchButton",
-  "dashes",
-  "dashesLong",
-  nil,
-  "hmWarning",
-  "performance",
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  nil,
-  "ribbons",
-  nil,
-  nil,
-  "ribbonsCountLabel",
-  "ribbonsCount",
-  nil,
-  nil,
-  nil,
-  "speedName",
-  "powerName",
-  "skillName",
-  "staminaName",
-  "jumpName",
-  "shinyLeaf",
-  "forgetButton",
-  "switchMoveButton",
-}
-
 -- Lowers one tokenized message into label text or template segments.
 -- Glyph runs become text; control records keep their source color slots,
 -- alignment, and substitution roles. Any other source control is
@@ -827,12 +624,12 @@ end
 local function compileSummaryText(messageArchive, dependencies)
   local bank = readMessageBank(messageArchive, SummarySources.textBanks.summary, "message-bank-302", dependencies)
   local tokens = tokenizeBank(bank, SummarySources.textBanks.summary, "message-bank-302")
-  if SUMMARY_NAMES[#tokens + 1] ~= nil then
+  if SummarySources.summaryNames[#tokens + 1] ~= nil then
     sourceError("the summary bank carries an unexpected message census", { messages = #tokens })
   end
   local labels, templates = {}, {}
   for index, stream in ipairs(tokens) do
-    local name = SUMMARY_NAMES[index]
+    local name = SummarySources.summaryNames[index]
     local record, _ = lowerMessage(stream, SummarySources.textBanks.summary, index - 1)
     if record == nil or isBlankRecord(record) then
       if name ~= nil then
@@ -1673,12 +1470,12 @@ end
 local function templateNameByMsgId(count)
   local names = {}
   for index = 1, count do
-    local name = SUMMARY_NAMES[index]
+    local name = SummarySources.summaryNames[index]
     if name ~= nil then
       names[index - 1] = name
     end
   end
-  if SUMMARY_NAMES[count + 1] ~= nil then
+  if SummarySources.summaryNames[count + 1] ~= nil then
     sourceError("the summary names carry an unexpected message census", { messages = count })
   end
   return names

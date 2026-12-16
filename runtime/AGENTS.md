@@ -5,6 +5,9 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
 
 - Keep Lua, LÖVE, and platform APIs under `src/bridge`; semantic modules use the closed
   `producer` values and do not include engine headers.
+- Native code owns Nintendo format mechanics and computation; Lua recipes own asset
+  composition, selections, manifests, and finalization. Do not add native app-family
+  compilers or assemblers that encode product asset sets in C++.
 - Every byte allocation has one builder until sealing and one immutable shared owner after
   sealing. Every engine reference remains inside the bridge and is released after its users
   join.

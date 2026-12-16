@@ -273,7 +273,6 @@ Result<std::monostate> JobExecutor::submit_source_admission(
     std::shared_ptr<rom::SourceAdmissionState> state, storage::ImmutableBuffer bytes,
     std::vector<rom::CartridgeVersion> catalog, std::optional<std::string> expected_version_id,
     std::string display_name, std::string format, std::optional<std::string> zip_entry,
-    std::optional<std::string> descriptor_path,
     std::shared_ptr<storage::ByteAccounting> accounting) {
     if (state == nullptr || bytes == nullptr ||
         (expected_version_id && expected_version_id->empty()) || display_name.empty())
@@ -286,10 +285,10 @@ Result<std::monostate> JobExecutor::submit_source_admission(
         return Result<std::monostate>::failure(
             Error{ErrorCode::out_of_range, "job executor queue is full"});
     try {
-        tasks_.push_back(SourceAdmissionTask{
-            std::move(state), std::move(bytes), std::move(catalog), std::move(expected_version_id),
-            std::move(display_name), std::move(format), std::move(zip_entry),
-            std::move(descriptor_path), std::move(accounting)});
+        tasks_.push_back(SourceAdmissionTask{std::move(state), std::move(bytes), std::move(catalog),
+                                             std::move(expected_version_id),
+                                             std::move(display_name), std::move(format),
+                                             std::move(zip_entry), std::move(accounting)});
     } catch (const std::bad_alloc&) {
         return Result<std::monostate>::failure(
             Error{ErrorCode::allocation_failed, "could not queue source admission"});
@@ -452,8 +451,6 @@ void JobExecutor::worker_loop() noexcept {
                 result = Result<rom::VerifiedCartridge>::failure(
                     terminal("source admission threw an exception"));
             }
-            if (result && source_task->descriptor_path)
-                result.value().descriptor.path = source_task->descriptor_path;
             publish_finished(
                 SourceAdmissionFinished{std::move(source_task->state), std::move(result)});
             continue;

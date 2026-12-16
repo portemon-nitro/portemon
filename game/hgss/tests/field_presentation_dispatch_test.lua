@@ -28,7 +28,6 @@ local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
 local RasterEncoder = require("tests.support.RasterEncoder")
-local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
@@ -266,38 +265,15 @@ local function buildDoubles(sink, calls)
         function pool:build(prepare)
           return prepare()
         end
-        function pool:admit(prepare)
-          return prepare()
+        function pool:admit(acquire)
+          return acquire()
         end
         function pool:meshFor(_)
-          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
-        end
-        function pool:tryMeshFor(_)
           return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
         end
         function pool:sharedImage(_, _, _)
           return {}
         end
-        function pool:trySharedImage(_, _, _)
-          return {}
-        end
-        function pool:heldImage(_, _, _)
-          return {}
-        end
-        function pool:prefetchGeometry(_) end
-        function pool:prefetchShared(_, _, _) end
-        function pool:checkpoint()
-          return {
-            meshes = 0,
-            triangles = 0,
-            leases = 0,
-            meshKeys = {},
-            pooledKeys = {},
-            imageTokens = {},
-            prefetch = {},
-          }
-        end
-        function pool:rollbackTo(_) end
         return pool
       end,
     },
@@ -577,61 +553,6 @@ local function compositionRuntime()
       runtime.easyChatPreparation = nil
     end
   end
-  -- The area customizer preparation binding follows the same
-  -- late-bound shape the presented field installs for the editor.
-  runtime.safariAreaCustomizerBindCalls = {}
-  runtime.safariAreaCustomizerUnbindCalls = {}
-  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
-    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
-    runtime.safariAreaCustomizerBindCalls[#runtime.safariAreaCustomizerBindCalls + 1] = acquire
-    runtime._safariAreaCustomizerPreparation = { id = #runtime.safariAreaCustomizerBindCalls, acquire = acquire }
-    return runtime._safariAreaCustomizerPreparation.id
-  end
-  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
-    runtime.safariAreaCustomizerUnbindCalls[#runtime.safariAreaCustomizerUnbindCalls + 1] = binding
-    local current = runtime._safariAreaCustomizerPreparation
-    if current ~= nil and current.id == binding then
-      runtime._safariAreaCustomizerPreparation = nil
-    end
-  end
-  -- The decoration preparation binding follows the same late-bound
-  -- shape the presented field installs for the customizer.
-  runtime.safariDecorationBindCalls = {}
-  runtime.safariDecorationUnbindCalls = {}
-  runtime.bindSafariDecorationPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
-    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
-    runtime.safariDecorationBindCalls[#runtime.safariDecorationBindCalls + 1] = acquire
-    runtime._safariDecorationPreparation = { id = #runtime.safariDecorationBindCalls, acquire = acquire }
-    return runtime._safariDecorationPreparation.id
-  end
-  runtime.unbindSafariDecorationPreparation = function(_, binding)
-    runtime.safariDecorationUnbindCalls[#runtime.safariDecorationUnbindCalls + 1] = binding
-    local current = runtime._safariDecorationPreparation
-    if current ~= nil and current.id == binding then
-      runtime._safariDecorationPreparation = nil
-    end
-  end
-  runtime.voltorbFlipBindCalls = {}
-  runtime.voltorbFlipUnbindCalls = {}
-  runtime.bindVoltorbFlipPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
-    assert(runtime.voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")
-    runtime.voltorbFlipBindCalls[#runtime.voltorbFlipBindCalls + 1] = acquire
-    runtime.voltorbFlipPreparation = { id = #runtime.voltorbFlipBindCalls, acquire = acquire }
-    return runtime.voltorbFlipPreparation.id
-  end
-  runtime.unbindVoltorbFlipPreparation = function(_, binding)
-    runtime.voltorbFlipUnbindCalls[#runtime.voltorbFlipUnbindCalls + 1] = binding
-    local current = runtime.voltorbFlipPreparation
-    if current ~= nil and current.id == binding then
-      runtime.voltorbFlipPreparation = nil
-    end
-  end
-  -- The Alph trio preparations follow the production late-bound
-  -- shape (see RecordingPreparationBinding.installAlph).
-  RecordingPreparationBinding.installAlph(runtime)
   -- The care presentation binding follows the same late-bound shape the
   -- presented field installs for the hatch scene.
   runtime.pokemonCareBindCalls = {}
@@ -753,36 +674,6 @@ function T.pokemon_routes_only_to_the_party_presenter()
       Assert.equal(sink[1][3], presentation.presentation, "the party presenter draws through the application plan")
       Assert.equal(sink[1][4], resources.monIconProvider, "the party presenter borrows the shared icon provider")
       Assert.isNil(calls.icons, "drawing never releases the borrowed icon provider")
-      resources:dispose()
-    end)
-  end)
-  rawset(_G, "love", savedLove)
-  if not ok then
-    error(err, 0)
-  end
-end
-
--- The PC application resources assembled by the production composition
--- carry the field renderer itself, so a photo drawn through the real PC
--- host reaches the shared renderer instead of a hand-injected substitute.
-function T.pc_application_resources_carry_the_field_renderer()
-  local sink, calls = {}, {}
-  local savedLove = rawget(_G, "love")
-  rawset(_G, "love", { graphics = require("tests.support.FakeGraphics").new({}) })
-  local runtime = compositionRuntime()
-  local ok, err = pcall(function()
-    withProductionComposition(sink, calls, runtime, function(resources)
-      local borrowed = resources:pcApplicationResources({
-        cacheFs = runtime.cacheFs,
-        versionId = "heartgold",
-        messageProvider = {},
-        monCatalog = {},
-      })
-      Assert.isTrue(
-        borrowed.fieldRenderer == resources.renderer,
-        "PC applications borrow the presentation-owned field renderer"
-      )
-      Assert.isTrue(borrowed.photoAlbumRenderer == resources.photoAlbumRenderer, "the album keeps its renderer")
       resources:dispose()
     end)
   end)
@@ -2659,9 +2550,6 @@ local function hostForTransitionChild(child)
     createHallOfFame = function()
       error("Hall of Fame is unused", 0)
     end,
-    createPokewalker = function()
-      error("companion is unused", 0)
-    end,
   })
 end
 
@@ -2687,15 +2575,14 @@ local function transitionPreparation(icons, renderer)
     monIconProvider = icons,
     itemIconProvider = {},
     storageRenderer = renderer,
-    summaryRenderer = {},
     mailboxRenderer = {},
     photoAlbumRenderer = {},
     partyScreenRenderer = {},
+    summaryRenderer = {},
     textRenderer = {},
     windowRenderer = {},
     bagRenderer = {},
     heroRenderer = {},
-    renderer = {},
     applicationFrameIndex = 3,
   }, { __index = FieldPresentationResources })
 end
@@ -3558,64 +3445,6 @@ function T.menu_flow_easy_chat_routes_to_the_shared_editor_draw()
   if not ok then
     error(err, 0)
   end
-end
-
--- The PC host exposes a narrow presentation snapshot for the per-tick
--- preparation path: the child owns the lightweight facts, while the
--- public status still publishes the full read-only child status.
-function T.pc_application_host_prefers_the_child_presentation_snapshot()
-  local fullCalls, presentationCalls = 0, 0
-  local visualView = { mode = 2 }
-  local child = {
-    updateFixed = function() end,
-    takeResult = function()
-      return nil
-    end,
-    status = function()
-      fullCalls = fullCalls + 1
-      return { heavy = true, mode = 2 }
-    end,
-    presentationStatus = function()
-      presentationCalls = presentationCalls + 1
-      return { childKind = "summary", visualView = visualView, editor = nil }
-    end,
-    dispose = function() end,
-  }
-  local host = PcApplicationHost.new({
-    createStorage = function()
-      return child
-    end,
-    createMailbox = function()
-      error("mailbox unused", 0)
-    end,
-    createPhotoAlbum = function()
-      error("photo album unused", 0)
-    end,
-    createHallOfFame = function()
-      error("Hall of Fame is unused", 0)
-    end,
-    createPokewalker = function()
-      error("companion is unused", 0)
-    end,
-  })
-  Assert.isTrue(type(host.presentationStatus) == "function", "the PC host publishes a presentation snapshot")
-  local handle = host:open({ app = "storage", mode = 2 })
-  local presentation = assert(host:presentationStatus(), "the open host publishes its presentation snapshot")
-  Assert.equal(presentation.app, "storage", "the snapshot names the active application")
-  Assert.isFalse(presentation.presentationReady, "the snapshot carries host readiness")
-  Assert.isTrue(presentation.visualView == visualView, "the snapshot borrows the child's published view")
-  Assert.equal(presentation.childKind, "summary", "the snapshot carries the active child kind")
-  Assert.isNil(presentation.heavy, "the presentation path never copies the full child status")
-  Assert.equal(presentationCalls, 1, "the snapshot delegates to the child presentation path")
-  Assert.equal(fullCalls, 0, "the presentation path never calls the full child status")
-  host:setPresentationReady(handle, true)
-  Assert.isTrue(assert(host:presentationStatus()).presentationReady, "the snapshot reflects ready admission")
-  local public = assert(host:status(), "the public host status still publishes")
-  Assert.isTrue(public.heavy == true, "public host status carries the full child status")
-  Assert.equal(public.app, "storage", "public host status names the active application")
-  Assert.equal(fullCalls, 1, "public host status reads the full child status once")
-  host:close(handle)
-  Assert.isNil(host:presentationStatus(), "a closed host publishes no presentation snapshot")
 end
 
 return { tests = T }

@@ -31,6 +31,10 @@ PokegearSources.spriteBindings = {
   radio = { char = 38, palette = 39, cell = 37, anim = 36, header = 81 },
 }
 
+-- Ordered binding names for the descriptor sweep: the provenance entry
+-- order and the producer's validation reads follow this list.
+PokegearSources.spriteBindingOrder = { "map", "configure", "phone", "radio" }
+
 PokegearSources.phonebook = { path = "tel/pmtel_book.dat", hgBytes = 1504, recordBytes = 20 }
 
 -- Native caller class labels use message bank 0730 for standard trainer
@@ -78,6 +82,7 @@ PokegearSources.phonebookFields = {
 -- eight-word -2 sentinel.
 PokegearSources.resdatListWords = 6
 PokegearSources.resdatHeaderWords = 8
+PokegearSources.resdatSentinelU32 = 4294967294
 
 -- Observed HeartGold header transfer modes use CPU transfer; the small
 -- transfer-mode domain rejects garbage without enumerating every Nintendo
@@ -99,7 +104,7 @@ function PokegearSources.shellInformation(skin)
   return { char = 36 + skin, screen = 42 + skin, palette = 24 + skin }
 end
 
-PokegearSources.shellCursor = { cell = 12, anim = 13 }
+PokegearSources.shellCursor = { cell = 12, anim = 13, characterBase = 6, paletteBase = 0 }
 
 function PokegearSources.configureForeground(skin)
   return { char = 10 + skin, screen = 16 + skin, palette = 4 + skin }
@@ -185,6 +190,16 @@ function PokegearSources.mapPreviews(skin)
   return { char = 12, screen = 13, palette = 14 + skin }
 end
 
+-- Ordered map planes compiled per skin; `selector` names the
+-- PokegearSources function producing that plane's member triple.
+PokegearSources.mapPlanes = {
+  { role = "world", name = "map-world", selector = "mapWorld" },
+  { role = "markingPanel", name = "map-marking-panel", selector = "mapMarkingPanel" },
+  { role = "markingBackdrop", name = "map-marking-backdrop", selector = "mapMarkingBackdrop" },
+  { role = "upper", name = "map-upper", selector = "mapUpper" },
+  { role = "previews", name = "map-previews", selector = "mapPreviews" },
+}
+
 -- The message bank behind the region map's panel strings, location flavor
 -- text, and Fly prompts (landmark names read from the phone landmark bank).
 PokegearSources.regionMapMessageBank = 273
@@ -219,6 +234,9 @@ PokegearSources.fly = {
   previews = { char = 12, screen = 13, palette = 62 },
 }
 
+-- Ordered Fly plane roles in compile order.
+PokegearSources.flyRoleOrder = { "world", "foreground", "top", "upper", "previews" }
+
 -- Map-app OBJ sprite sets of a/1/4/4, every set drawn with the shared OBJ
 -- palette member 0 (11 banks). The set names follow the retail object
 -- resource lists (sprite resource sets 0, 1, and 2 are members 4-6, 1-3,
@@ -234,6 +252,8 @@ PokegearSources.mapSprites = {
   mapObjects = { char = 1, cell = 2, anim = 3, banks = { [6] = 2, [7] = 2, [8] = 2, [9] = 2 } },
   wordPlate = { char = 7, cell = 8, anim = 9, banks = { [1] = 3 } },
 }
+
+PokegearSources.mapSpriteOrder = { "markers", "mapObjects", "wordPlate" }
 
 -- Card-app OBJ sprite sets of the setup archive a/1/4/5 and the phone
 -- archive a/1/4/6, every set drawn with its card palette member 0. The
@@ -264,6 +284,8 @@ PokegearSources.configureSprites = {
   configure = { char = 1, cell = 2, anim = 3, banks = {} },
 }
 
+PokegearSources.configureSpriteOrder = { "configure" }
+
 PokegearSources.phoneSprites = {
   phone = {
     char = 1,
@@ -272,6 +294,23 @@ PokegearSources.phoneSprites = {
     banks = { [1] = 3, [2] = 3, [3] = 2, [4] = 2, [5] = 2, [6] = 2, [7] = 3 },
     paletteMode1 = { [9] = true },
   },
+}
+
+PokegearSources.phoneSpriteOrder = { "phone" }
+
+-- In-call dimming policy: zero-based palette banks darkened toward black
+-- with the source blend (factor 8 over 16) for the foreground, the
+-- choice variant (banks 1 and 10 restored), the shared shell strip, the
+-- contact-list palette bank, and the phone OBJ banks that land inside
+-- the OBJ palette member.
+PokegearSources.dimPolicy = {
+  foregroundDimBanks = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 },
+  foregroundDimChoiceBanks = { 0, 2, 3, 4, 5, 6, 7, 8, 9 },
+  shellDimBanks = { 14, 15 },
+  listPaletteDimBank = 2,
+  spriteDimBanks = { 2, 3 },
+  blendNumerator = 8,
+  blendDivisor = 16,
 }
 
 -- Native radio broadcast programs in source program order with the

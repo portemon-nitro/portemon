@@ -107,6 +107,20 @@ local UNSCAN_INCREMENT = 24691
 local PORTRAIT_ROW_BYTES = 80
 local PORTRAIT_FRAME_ROW_BYTES = 40
 
+function MonPresentationCompiler.layoutPolicy()
+  return {
+    iconRepresentatives = { unpack(ICON_REPRESENTATIVES) },
+    portraitRepresentatives = { unpack(PLAN_PORTRAIT_REPRESENTATIVES) },
+    iconPage = { width = ICON_PAGE_WIDTH, height = ICON_PAGE_HEIGHT, cell = ICON_CELL },
+    portraitPage = { width = PORTRAIT_PAGE_WIDTH, height = PORTRAIT_PAGE_HEIGHT, cell = PORTRAIT_CELL },
+    visualsPerPage = VISUALS_PER_PAGE,
+    spinda = {
+      spotRows = MonSources.SPINDA_SPOT_ROWS,
+      secondFrameXOffset = MonSources.SPINDA_SECOND_FRAME_X_OFFSET,
+    },
+  }
+end
+
 ---@generic T
 ---@param value T?
 ---@param err unknown?

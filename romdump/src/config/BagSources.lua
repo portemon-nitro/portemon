@@ -159,6 +159,25 @@ BagSources.screens = {
   saleQuantity = 53,
 }
 
+-- Ordered screen-role inventory selecting assets inside the bag compiler.
+-- Each row names the realized role, the bag_ui member carrying its NSCR,
+-- and whether it renders on the upper pane (upper char/palette pair) or
+-- the lower pane (lower char/palette pair). The compiler reads this owner;
+-- no role/member/pane selection lives in the computational module.
+BagSources.screenRoles = {
+  { role = "upper-base", member = 54, upper = true },
+  { role = "upper-alternate", member = 9, upper = true },
+  { role = "upper-backdrop-male", member = 94, upper = true },
+  { role = "upper-backdrop-female", member = 93, upper = true },
+  { role = "list-slots", member = 43, upper = false },
+  { role = "list-wash", member = 39, upper = false },
+  { role = "move-slots", member = 44, upper = false },
+  { role = "move-wash", member = 42, upper = false },
+  { role = "action-overlay", member = 45, upper = false },
+  { role = "quantity-overlay", member = 52, upper = false },
+  { role = "sale-quantity", member = 53, upper = false },
+}
+
 -- Character (NCGR) members by semantic role. The registration marker source
 -- is the bitmap the retail registration blit copies its two slot regions
 -- from; see `BagSources.registration` for the audited crop facts.

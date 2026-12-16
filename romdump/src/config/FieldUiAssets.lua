@@ -65,6 +65,10 @@ return {
     subBackgroundCharMember = 8,
     subBackgroundScreenMember = 9,
     subBackgroundPaletteMember = 7,
+    -- The entry-label roles are source palette slots, not font colors: the
+    -- label windows live on the SUB background's palette bank 4, so
+    -- foreground 14, shadow 2, and background 0 resolve through that bank.
+    labelPalette = { bank = 4, foreground = 14, shadow = 2, background = 0 },
     -- The shared icon OBJ bank: eleven 20-tile 4bpp sprite chars, the shared
     -- icon cell/anim banks every icon sprite is built from, and the shared
     -- OBJ palette image whose second 16-color bank is the selection
@@ -441,6 +445,17 @@ return {
     cc0Source = "assets/ui/input/tilemap_white_packed.png",
     xCell = { x = 6, y = 0 },
     yCell = { x = 7, y = 0 },
+    psMasks = {
+      psCircle = {
+        "..####..", ".#....#.", "#......#", "#......#", "#......#", "#......#", ".#....#.", "..####..",
+      },
+      psSquare = {
+        "........", ".######.", ".#....#.", ".#....#.", ".#....#.", ".#....#.", ".######.", "........",
+      },
+      psTriangle = {
+        "...##...", "...##...", "..#..#..", "..#..#..", ".#....#.", ".#....#.", "########", "........",
+      },
+    },
     keyCrops = {
       keyEscape = { x = 17, y = 0, columns = 1, rows = 1 },
       keyTab = { x = 19, y = 5, columns = 2, rows = 1 },

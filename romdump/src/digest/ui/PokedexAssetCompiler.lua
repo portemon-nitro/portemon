@@ -20,25 +20,7 @@ local PokedexSources = require("romdump.src.config.PokedexSources")
 
 local PokedexAssetCompiler = {}
 
-local REQUIRED_PAGES = {
-  "cover",
-  "grid",
-  "results",
-  "search.criteria",
-  "search.order",
-  "search.name",
-  "search.type",
-  "search.height",
-  "search.weight",
-  "search.area",
-  "search.shape",
-  "entry.area",
-  "entry.size",
-  "entry.forms",
-  "entry.compare",
-  "entry.return",
-  "registration",
-}
+local REQUIRED_PAGES = PokedexSources.requiredPages
 
 -- OBJ tiles are 1D-mapped Nitro runs: each object's tiles are contiguous
 -- from its base tile with stride tilesPerRow, scaled by the cell bank's
@@ -1658,15 +1640,15 @@ local function _compile(romFs, versionId, catalog, sink)
     return name .. "-img", copiedCells, copiedAnimRole
   end
 
-  local typeGeometryAnims = animRolesByMember[34]
+  local typeGeometryAnims = animRolesByMember[PokedexSources.subjectGeometry.type.anims]
   if typeGeometryAnims == nil or #typeGeometryAnims ~= 1 then
     error("pokedex type icon geometry needs its single animation sequence", 0)
   end
-  local trainerGeometryAnims = animRolesByMember[107]
+  local trainerGeometryAnims = animRolesByMember[PokedexSources.subjectGeometry.trainer.anims]
   if trainerGeometryAnims == nil or #trainerGeometryAnims ~= 1 then
     error("pokedex trainer geometry needs its single animation sequence", 0)
   end
-  local standingGeometryAnims = animRolesByMember[113]
+  local standingGeometryAnims = animRolesByMember[PokedexSources.subjectGeometry.standingAnims]
   if standingGeometryAnims == nil or #standingGeometryAnims ~= 1 then
     error("pokedex standing trainer geometry needs its single animation sequence", 0)
   end
@@ -1676,12 +1658,18 @@ local function _compile(romFs, versionId, catalog, sink)
     if art == nil then
       error("pokedex type icon art misses the " .. typeName .. " class", 0)
     end
-    local typePalette = palettes[35]
+    local typePalette = palettes[PokedexSources.subjectGeometry.type.palette]
     if typePalette == nil then
       error("pokedex type icon palette is unavailable: " .. typeName, 0)
     end
-    local _, _, animRole =
-      synthesizeArt("type-" .. typeName, art.char, typePalette, art.paletteBank, 33, typeGeometryAnims[1])
+    local _, _, animRole = synthesizeArt(
+      "type-" .. typeName,
+      art.char,
+      typePalette,
+      art.paletteBank,
+      PokedexSources.subjectGeometry.type.cells,
+      typeGeometryAnims[1]
+    )
     for pageRole in pairs(typePages) do
       local spriteRole = "sprite-" .. pageSlug(pageRole) .. "-type-" .. typeName
       sprites[spriteRole] = {
@@ -1708,8 +1696,14 @@ local function _compile(romFs, versionId, catalog, sink)
     if trainerPalette == nil then
       error("pokedex trainer palette is unavailable: " .. tostring(gender), 0)
     end
-    local _, _, animRole =
-      synthesizeArt("trainer-figure-" .. gender, art.char, trainerPalette, 0, 106, trainerGeometryAnims[1])
+    local _, _, animRole = synthesizeArt(
+      "trainer-figure-" .. gender,
+      art.char,
+      trainerPalette,
+      0,
+      PokedexSources.subjectGeometry.trainer.cells,
+      trainerGeometryAnims[1]
+    )
     local spriteRole = "sprite-entry-size-trainer-figure-" .. gender
     sprites[spriteRole] = {
       pane = "information",
@@ -1989,7 +1983,8 @@ local function _compile(romFs, versionId, catalog, sink)
       end
     end
     if not found then
-      return { x = 0, y = 0, width = 256, height = 192 }
+      local fallback = PokedexSources.areaMapFallback
+      return { x = fallback.x, y = fallback.y, width = fallback.width, height = fallback.height }
     end
     return { x = x0, y = y0, width = x1 - x0, height = y1 - y0 }
   end
@@ -2001,7 +1996,12 @@ local function _compile(romFs, versionId, catalog, sink)
       role = "map",
       extent = extent,
       scrollBounds = { x = extent.x, y = extent.y, width = extent.width, height = extent.height },
-      crop = { x = 56, y = 40, width = 200, height = 136 },
+      crop = {
+        x = PokedexSources.areaMapCrop.x,
+        y = PokedexSources.areaMapCrop.y,
+        width = PokedexSources.areaMapCrop.width,
+        height = PokedexSources.areaMapCrop.height,
+      },
     }
   end
 
@@ -2076,20 +2076,21 @@ local function _compile(romFs, versionId, catalog, sink)
   -- the bottom row (3 tiles wide), all under the count palette bank, so
   -- staged captions and quantities never float over the bare grid.
   local countBacking = (function()
-    local charRecord = assert(chars[1], "count backing character member resolves")
+    local backingSpec = PokedexSources.countBacking
+    local charRecord = assert(chars[backingSpec.char], "count backing character member resolves")
     if charRecord.depth ~= 3 then
       error("count backing character is not 4bpp", 0)
     end
-    local paletteRecord = assert(palettes[2], "count backing palette member resolves")
-    if #paletteRecord < 10 * 16 then
+    local paletteRecord = assert(palettes[backingSpec.palette], "count backing palette member resolves")
+    if #paletteRecord < (backingSpec.bank + 1) * 16 then
       error("count backing palette misses its bank", 0)
     end
     local colors = {}
     for index = 1, 16 do
-      colors[index] = paletteRecord[9 * 16 + index]
+      colors[index] = paletteRecord[backingSpec.bank * 16 + index]
     end
     local tiles = {}
-    for _, tileIndex in ipairs({ 1, 24 }) do
+    for _, tileIndex in ipairs({ backingSpec.labelTile, backingSpec.numberTopTile }) do
       if (tileIndex + 1) * TILE_BYTES > #charRecord.tiles then
         error("count backing names an unavailable tile: " .. tostring(tileIndex), 0)
       end
@@ -2104,12 +2105,20 @@ local function _compile(romFs, versionId, catalog, sink)
       end
       return table.concat(rows)
     end
-    local labelPixels = rowsOf(assert(tiles[1], "count label backing resolves its tile"), 12)
-      .. rowsOf(assert(tiles[1], "count label backing resolves its tile"), 12)
-    stageImage("count-label-backing", labelPixels, 96, 16)
-    local numberPixels = rowsOf(assert(tiles[24], "count number backing resolves its tile"), 3)
-      .. rowsOf(assert(tiles[1], "count number backing resolves its tile"), 3)
-    stageImage("count-number-backing", numberPixels, 24, 16)
+    local labelTile = assert(tiles[backingSpec.labelTile], "count label backing resolves its tile")
+    local labelPixels = ""
+    for _ = 1, backingSpec.labelRows do
+      labelPixels = labelPixels .. rowsOf(labelTile, backingSpec.labelColumns)
+    end
+    stageImage("count-label-backing", labelPixels, backingSpec.labelColumns * 8, backingSpec.labelRows * 8)
+    local numberPixels = rowsOf(
+      assert(tiles[backingSpec.numberTopTile], "count number backing resolves its tile"),
+      backingSpec.numberColumns
+    ) .. rowsOf(
+      assert(tiles[backingSpec.labelTile], "count number backing resolves its tile"),
+      backingSpec.numberColumns
+    )
+    stageImage("count-number-backing", numberPixels, backingSpec.numberColumns * 8, backingSpec.labelRows * 8)
     return { label = "count-label-backing", number = "count-number-backing" }
   end)()
 
@@ -2117,15 +2126,9 @@ local function _compile(romFs, versionId, catalog, sink)
   -- the label backing sits behind the right-aligned caption while the
   -- number backing sits behind the three count-font digits.
   do
-    local backingByWindow = {
-      ["grid.seen-caption"] = countBacking.label,
-      ["grid.caught-caption"] = countBacking.label,
-      ["grid.seen-count"] = countBacking.number,
-      ["grid.caught-count"] = countBacking.number,
-    }
-    for key, role in pairs(backingByWindow) do
+    for key, backingKind in pairs(PokedexSources.countBacking.backingWindows) do
       local record = assert(windows[key], "count windows carry their inventory record: " .. key)
-      record.backing = role
+      record.backing = countBacking[backingKind]
     end
   end
 
@@ -2225,7 +2228,9 @@ end
 ---@return table<string, unknown>
 function compileSpinda(romFs)
   local MonPresentationCompiler = require("romdump.src.digest.mons.MonPresentationCompiler")
-  local variants, variantsErr = MonPresentationCompiler.portraitVariants(romFs, 327, 0, 2)
+  local spindaSpec = PokedexSources.spinda
+  local variants, variantsErr =
+    MonPresentationCompiler.portraitVariants(romFs, spindaSpec.speciesId, spindaSpec.form, spindaSpec.facing)
   if not variants then
     error(variantsErr, 0)
   end
@@ -2242,7 +2247,8 @@ function compileSpinda(romFs)
   local eligibility = {}
   local firstPlanes = nil
   for _, gender in ipairs(genders) do
-    local indexed, indexedErr = MonPresentationCompiler.compileFrontIndexedFrames(romFs, 327, 0, gender, false)
+    local indexed, indexedErr =
+      MonPresentationCompiler.compileFrontIndexedFrames(romFs, spindaSpec.speciesId, spindaSpec.form, gender, false)
     if not indexed then
       error(indexedErr, 0)
     end
@@ -2268,16 +2274,18 @@ function compileSpinda(romFs)
       firstPlanes = indexed.frames[1]
     end
   end
-  local normal, normalErr = MonPresentationCompiler.compileFrontIndexedFrames(romFs, 327, 0, genders[1], false)
+  local normal, normalErr =
+    MonPresentationCompiler.compileFrontIndexedFrames(romFs, spindaSpec.speciesId, spindaSpec.form, genders[1], false)
   if not normal then
     error(normalErr, 0)
   end
-  local shiny, shinyErr = MonPresentationCompiler.compileFrontIndexedFrames(romFs, 327, 0, genders[1], true)
+  local shiny, shinyErr =
+    MonPresentationCompiler.compileFrontIndexedFrames(romFs, spindaSpec.speciesId, spindaSpec.form, genders[1], true)
   if not shiny then
     error(shinyErr, 0)
   end
   local function replacementColor(indexed, slot)
-    local entry = indexed.palette[slot + 7]
+    local entry = indexed.palette[slot + spindaSpec.replacementSlotBase]
     assert(type(entry) == "table", "pokedex spinda palette carries no replacement entry")
     return rgba(entry.r or 0, entry.g or 0, entry.b or 0, 255)
   end
@@ -2339,7 +2347,7 @@ function compileSpinda(romFs)
     eligibility = eligibility,
     replacementColors = replacementColors,
     spots = spots,
-    secondFrameXOffset = -14,
+    secondFrameXOffset = spindaSpec.secondFrameXOffset,
   }
 end
 

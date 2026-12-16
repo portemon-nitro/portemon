@@ -437,6 +437,10 @@ BattlePresentationSources.HUD_COMPONENTS = {
   }, ""),
 }
 
+-- The evidenced player arrow: six cells with durations 0, 4, 4, 4, 16, 6.
+-- The authored zero opening frame is preserved, never rewritten.
+BattlePresentationSources.ARROW_DURATIONS = { 0, 4, 4, 4, 16, 6 }
+
 -- Terrain recipes by native ordinal: the two 4bpp cell members plus the
 -- day/evening/night palette members. Every member below lives in the scene
 -- archive. The unknown recipe reuses the great-marsh daylight with puddle
@@ -1051,6 +1055,45 @@ BattlePresentationSources.BATTLE_CURSOR = {
   palette = 80,
   cell = 251,
   animation = 252,
+}
+
+-- Managed-sprite template slot order behind source sprite-reference
+-- operands (manager, unused, then six resource identities). Nitro's
+-- signed -1 resource ID means the sprite has no MCEL/MANM.
+BattlePresentationSources.MANAGED_SPRITE_TEMPLATE_SLOTS =
+  { "character", "palette", "cell", "animation", "multiCell", "multiAnimation" }
+
+-- Sprite-loading input roles recorded under their manager slot and typed
+-- identity so later templates and configured actions resolve them.
+BattlePresentationSources.MANAGED_SPRITE_SLOT_BY_ROLE = {
+  ["sprite-character"] = "character",
+  ["sprite-palette"] = "palette",
+  ["sprite-cell"] = "cell",
+  ["sprite-animation"] = "animation",
+}
+
+-- Root display policy behind one feedback member: source
+-- MoveAnim_GetDisplayFlags arms for the auxiliary archive members
+-- (src/battle/battle_controller_opponent.c). Weather continuations,
+-- nightmare, leech seed, wrap, fire spin, clamp, and sand tomb
+-- suspend healthbar updates without battler G3 updates; magma storm
+-- and whirlpool suspend with G3 updates; every other feedback member
+-- (including follower entry/recall) changes neither. Runtime reads
+-- only the two named booleans, never member IDs.
+BattlePresentationSources.FEEDBACK_DISPLAY_POLICY = {
+  [18] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [19] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [20] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [21] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [22] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [31] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [32] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [34] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [35] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [36] = { suspendHealthbarUpdates = true, updateBattlerG3 = true },
+  [37] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
+  [38] = { suspendHealthbarUpdates = true, updateBattlerG3 = true },
+  [39] = { suspendHealthbarUpdates = true, updateBattlerG3 = false },
 }
 
 -- Retail battle-bag button faces (battle_bag_menu.c
@@ -1798,6 +1841,36 @@ BattlePresentationSources.MENU_TEXT_FONT_ID = 4
 BattlePresentationSources.HUD_MESSAGE_FONT_ID = 0
 BattlePresentationSources.RECORDER_FEEDBACK_FONT_ID = 0
 BattlePresentationSources.BUG_CONTEST_FONT_ID = 0
+-- EvolutionScene text records tokenized into the global message entries.
+-- Moved here from BattlePresentationCompiler so the Lua recipe owns the
+-- source selection; native implements tokenization only.
+BattlePresentationSources.EVOLUTION_MESSAGE_IDS = {
+  4,
+  915,
+  916,
+  917,
+  918,
+  919,
+  1181,
+  1182,
+  1186,
+  1187,
+  1193,
+  1194,
+  1195,
+  1197,
+  1198,
+  1199,
+  1200,
+  1201,
+  1202,
+}
+-- Menu font roles behind semantic coverage identities. Moved here from
+-- BattlePresentationCompiler so the Lua recipe owns the selection.
+BattlePresentationSources.MENU_FONT_IDS = {
+  bugContest = BattlePresentationSources.BUG_CONTEST_FONT_ID,
+  recorderFeedback = BattlePresentationSources.RECORDER_FEEDBACK_FONT_ID,
+}
 -- Source palettes behind each battle text printer, as leading sixteen-color
 -- banks: Battle_BattleInit loads graphic/font member 8 into the narration
 -- window's palette; health-box names and digits print in the HUD OBJ
@@ -3548,10 +3621,76 @@ BattlePresentationSources.MENU_PLANES = {
   twoOption = { 0, 2 },
 }
 
+-- Per-composition screen-buffer template ids and per-plane priorities
+-- pinned by the battle-input menu composition (sBattleMenuTemplates);
+-- the fourth plane stays unused. Order matches each menu's role members.
+BattlePresentationSources.MENU_TEMPLATES = {
+  command = { templates = { 1, 2, 0 }, priorities = { 2, 3, 3 } },
+  moves = { templates = { 3, 0 }, priorities = { 2, 3 } },
+  target = { templates = { 4, 5, 0 }, priorities = { 2, 1, 3 } },
+  twoOption = { templates = { 6, 0 }, priorities = { 2, 3 } },
+}
+
+-- Optional source message route fields and their normalized names.
+BattlePresentationSources.MESSAGE_SOURCE_ROUTE_FIELDS = {
+  programContext = "programContext",
+  placeholderPlan = "placeholderPlan",
+  mailExpansion = "expansion",
+  mailCase = "selectionCase",
+  placeholders = "placeholderInputs",
+  buffers = "bufferPlan",
+  selection = "selection",
+  recordSelection = "recordSelection",
+  resources = "resources",
+  routes = "routes",
+  reachable = "reachableCases",
+  unresolved = "unresolvedCases",
+}
+
+-- Transition resource-set kinds never stage BG maps.
+BattlePresentationSources.TRANSITION_SET_KINDS = { palette = true, texture = true, cell = true, animation = true }
+
+BattlePresentationSources.TRANSITION_INTERNAL_KINDS =
+  { palette = "palette", character = "texture", cell = "cell", animation = "animation" }
+
+BattlePresentationSources.TRANSITION_KIND_BY_ROLE = {
+  palette = "palette",
+  character = "texture",
+  characters = "texture",
+  cell = "cell",
+  animation = "animation",
+  map = "map",
+  maps = "map",
+}
+
 -- NARC-109 loads whose complete resource-kind/member tuples are source-
 -- confirmed by overlay_01_021EFB38.s and overlays 114/117. These tuples are
 -- producer-only; runtime descriptors use semantic resource keys and hashes.
 BattlePresentationSources.TRANSITION_ARCHIVE = "NARC_a_1_0_9"
+
+-- Transition resource-set traversal order behind one semantic route: each
+-- group stages its route resources under `<set>/<resource>` keys. Sets
+-- never stage BG maps.
+BattlePresentationSources.TRANSITION_ROUTE_GROUPS = {
+  "sprite",
+  "record",
+  "fixedSprite",
+  "extraSprite",
+  "opponent",
+  "nameplate",
+  "spriteVariants",
+  "background",
+  "nameWindow",
+  "sceneAssets",
+  "wildCellOrders",
+}
+
+-- Context inputs by semantic route family, matched by key prefix.
+BattlePresentationSources.TRANSITION_FAMILY_CONTEXT = {
+  { prefix = "^fallback/", inputs = { "battleType", "terrain", "timeOfDay" } },
+  { prefix = "^wild/", inputs = { "wildSpecies", "battleType" } },
+  { prefix = "^trainer/", inputs = { "trainerClass", "battleType" } },
+}
 BattlePresentationSources.TRANSITION_SELECTOR_FAMILIES = {}
 local function assignTransitionFamily(first, last, family)
   for selector = first, last do
@@ -4770,6 +4909,59 @@ function BattlePresentationSources.listSemanticRoots()
     return left.key < right.key
   end)
   return roots
+end
+
+-- Menu text sets: the message entries, routes, and fonts each menu text
+-- set draws, with the mode-rule labels folded into the main and
+-- pal-park sets. Builds fresh tables per call.
+function BattlePresentationSources.MENU_TEXT_SETS()
+  local textSets = {
+    none = { entries = {}, routes = {}, fonts = {} },
+    main = { entries = { "label/cancel", "label/run" }, routes = {}, fonts = { "menu" } },
+    ["pal-park"] = { entries = {}, routes = {}, fonts = { "menu" } },
+    fight = {
+      entries = { "label/pp", "label/pp-max", "label/target-cancel" },
+      routes = { "menu/give-up-move" },
+      fonts = { "menu" },
+    },
+    target = {
+      entries = {
+        "label/target-cancel",
+        "label/target-gender-male",
+        "label/target-gender-female",
+        "label/target-gender-unknown",
+      },
+      routes = {},
+      fonts = { "menu" },
+    },
+    ["yes-no"] = { entries = { "label/yes", "label/no" }, routes = {}, fonts = { "menu" } },
+    ["keep-forget"] = { entries = { "label/keep-move", "label/forget-move" }, routes = {}, fonts = { "menu" } },
+    ["give-up"] = { entries = {}, routes = { "menu/give-up-move" }, fonts = { "menu" } },
+    ["switch-or-flee"] = {
+      entries = { "label/switch", "label/use-next-mon", "label/flee" },
+      routes = {},
+      fonts = { "menu" },
+    },
+    ["switch-or-keep"] = {
+      entries = { "label/switch", "label/keep-battling-switch" },
+      routes = {},
+      fonts = { "menu" },
+    },
+    ["vs-recorder"] = {
+      entries = { "label/recorder-stop" },
+      routes = { "menu/vs-recorder-feedback" },
+      fonts = { "menu", "recorderFeedback" },
+    },
+  }
+  for _, rule in pairs(BattlePresentationSources.MENU_MODE_RULES) do
+    for _, key in pairs(rule.labels) do
+      textSets.main.entries[#textSets.main.entries + 1] = key
+    end
+  end
+  for _, key in pairs(BattlePresentationSources.MENU_MODE_RULES["pal-park"].labels) do
+    textSets["pal-park"].entries[#textSets["pal-park"].entries + 1] = key
+  end
+  return textSets
 end
 
 return BattlePresentationSources

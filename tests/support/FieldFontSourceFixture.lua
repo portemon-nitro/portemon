@@ -257,10 +257,18 @@ function FieldFontSourceFixture.build(opts)
   end
   return romFs, sha1, function()
     return "dependency-sha"
-  end, { focusA = focusA, focusB = focusB }
+  end, { focusA = focusA, focusB = focusB }, {
+    [0] = glyphMember,
+    [1] = font1Member,
+    [4] = font4Member,
+    [6] = focusA,
+    [7] = paletteMember,
+  }
 end
 
 FieldFontSourceFixture.buildFontMember = buildFontMember
+FieldFontSourceFixture.buildPalette = buildPalette
+FieldFontSourceFixture.buildFocusMember = buildFocusMember
 FieldFontSourceFixture.glyph64 = glyph64
 
 return FieldFontSourceFixture

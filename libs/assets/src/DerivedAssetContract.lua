@@ -354,11 +354,12 @@
 -- the identities change.
 
 local DerivedAssetContract = {}
+local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 
 DerivedAssetContract.revision = 28
 
 DerivedAssetContract.map = {
-  cacheFormat = "map-cache-v8",
+  cacheFormat = NativeAssetContract.map.cacheFormat,
   -- v9: neighboring matrix cells carry required normalized X/Y/Z placement;
   -- runtime consumers preserve the source-relative vertical placement.
   -- v6: render-state extension over v5 — scenes carry the real HGSS field
@@ -375,40 +376,20 @@ DerivedAssetContract.map = {
   -- v15 carries the optional second-dungeon lighting records on dungeon
   -- areas (raw light type 2): the second dungeon profile the lighthouse
   -- light switch swaps in for the current map visit.
-  sceneSchema = "g4-map-scene-v15",
-  terrainSchema = "g4-terrain-surfaces-v1",
+  sceneSchema = NativeAssetContract.map.sceneSchema,
+  terrainSchema = NativeAssetContract.map.terrainSchema,
   collisionVersion = 1,
 }
 
 -- One generated model descriptor per source model, embedded by the map, cell,
 -- field-effect, field-emote, bag, starter-choice, title, and opening families.
-DerivedAssetContract.model = {
-  -- v7: a batch selects one draw out of a native `g4gx` model bank
-  -- (`{ file, drawIndex }`), a material selects a named `g4tx` texture and
-  -- palette (`{ file, textureName, paletteName }`), and a static material
-  -- carries its own alphaUsage instead of inheriting it from a compiled
-  -- texture record.
-  schema = "g4-model-v7",
-}
+DerivedAssetContract.model = NativeAssetContract.model
 
-DerivedAssetContract.world = {
   -- v2 adds each map header's phone coverage (outgoingCalls,
   -- incomingCalls) and Mother's call intro parameter.
-  schema = "g4-world-v2",
-}
+DerivedAssetContract.world = NativeAssetContract.world
 
-DerivedAssetContract.fieldCells = {
-  -- v3 adds independently published cell roots, dependency attestations, and
-  -- the calibration needed by both physical and logical scene consumers.
-  -- v4 keeps the v3 payload shape but serializes the physical-cell Y
-  -- origin through the canonical matrix-altitude conversion, so a stale
-  -- v3 cell with the old origin scale must rebuild.
-  -- v5 selects native model and texture banks from the cell's batches and
-  -- materials, and the shared cell assets are published as those banks.
-  cacheFormat = "field-cell-cache-v4",
-  indexSchema = "g4-field-cell-index-v3",
-  cellSchema = "g4-field-cell-v5",
-}
+DerivedAssetContract.fieldCells = NativeAssetContract.fieldCells
 
 DerivedAssetContract.fieldActors = {
   cacheFormat = "field-actor-cache-v2",
@@ -420,13 +401,10 @@ DerivedAssetContract.fieldActors = {
   indexSchema = "g4-field-actor-index-v4",
 }
 
-DerivedAssetContract.fieldCamera = {
-  cacheFormat = "g4-field-camera-cache-v1",
-  schema = "g4-field-camera-profiles-v1",
-}
+DerivedAssetContract.fieldCamera = NativeAssetContract.fieldCamera
 
 DerivedAssetContract.fieldMapData = {
-  cacheFormat = "g4-field-map-cache-v2",
+  cacheFormat = NativeAssetContract.fieldMapData.cacheFormat,
   -- The generated field record carries the day/night map-header music block
   -- as canonical audio sequence references (never bare source suffixes), so
   -- the runtime field-music policy reads it directly and never decorates
@@ -470,7 +448,7 @@ DerivedAssetContract.fieldMapData = {
   -- v20 carries the optional second-dungeon lighting records on dungeon
   -- areas (raw light type 2): the second dungeon profile the lighthouse
   -- light switch swaps in for the current map visit.
-  fieldSchema = "g4-field-map-v20",
+  fieldSchema = NativeAssetContract.fieldMapData.fieldSchema,
   -- The teleport landing index is a separate family-level record carrying
   -- cited spawn-keyed outdoor arrival destinations (never source numeric
   -- identities); the runtime return planner reads it, never producer data.
@@ -512,7 +490,6 @@ DerivedAssetContract.font = {
   schema = "g4-field-font-v6",
 }
 
-DerivedAssetContract.scripts = {
   -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
   -- event-default facing writer (341) into distinct operations, so stale
   -- script data rebuilds instead of reading an immediate refresh as a
@@ -545,15 +522,9 @@ DerivedAssetContract.scripts = {
   -- Member v2 lowers the photographer command (615) to its blocking
   -- capture operation, so a member bundle generated while 615 was
   -- unsupported rebuilds instead of serving the stale node.
-  cacheFormat = "script-cache-v8",
-  indexSchema = "g4-script-index-v6",
-  memberSchema = "g4-script-member-v2",
-}
+DerivedAssetContract.scripts = NativeAssetContract.scripts
 
-DerivedAssetContract.fieldWeather = {
-  cacheFormat = "field-weather-cache-v1",
-  schema = "g4-field-weather-v1",
-}
+DerivedAssetContract.fieldWeather = NativeAssetContract.fieldWeather
 
 DerivedAssetContract.newGameInit = {
   cacheFormat = "g4-new-game-init-cache-v1",
@@ -591,13 +562,7 @@ DerivedAssetContract.ending = {
   indexSchema = "g4-ending-index-v4",
 }
 
-DerivedAssetContract.fieldEmotes = {
-  -- v2 drops the anchor offset: the runtime overhead-emote mechanism owns it.
-  -- v3 selects the emote model's native model/texture banks and stages them
-  -- under the field-emote asset root.
-  cacheFormat = "field-emotes-cache-v4",
-  schema = "g4-field-emote-v3",
-}
+DerivedAssetContract.fieldEmotes = NativeAssetContract.fieldEmotes
 
 -- fieldUi schema 21: the Start Menu section carries the incoming-call
 -- notification projection (the source caller-window tile geometry plus the
@@ -704,15 +669,15 @@ DerivedAssetContract.starterChoice = {
 -- must fail readiness. v8 (cacheFormat v6) requires the per-species Great
 -- Marsh flee byte, so a stale v7 catalog without it must fail readiness.
 DerivedAssetContract.mons = {
-  cacheFormat = "mon-cache-v6",
-  catalogSchema = "g4-mon-catalog-v8",
+  cacheFormat = NativeAssetContract.mons.cacheFormat,
+  catalogSchema = NativeAssetContract.mons.catalogSchema,
   -- v2 replaces the whole-atlas index with a page inventory: the index binds
   -- the catalog hash to one marker per icon/portrait page.
   indexSchema = "g4-mon-index-v2",
   -- v2 replaces the single global image with per-page records: each selector
   -- entry carries its zero-based page id and page-local rectangles.
-  iconManifestSchema = "g4-mon-icon-manifest-v2",
-  portraitManifestSchema = "g4-mon-portrait-manifest-v3",
+  iconManifestSchema = NativeAssetContract.mons.iconManifestSchema,
+  portraitManifestSchema = NativeAssetContract.mons.portraitManifestSchema,
 }
 
 -- The battle input class carries the source-independent native battle,
@@ -720,19 +685,13 @@ DerivedAssetContract.mons = {
 -- family stages its whole semantic payload plus a completion marker under
 -- its own cache format, so one family rebuilds without disturbing the
 -- others or any unrelated cache job.
-DerivedAssetContract.battleData = {
-  cacheFormat = "battle-data-cache-v5",
-  schema = "g4-battle-data-v5",
-}
+DerivedAssetContract.battleData = NativeAssetContract.battleData
 
 -- v3 names each trainer's battle speeches by one speechSelector instead of
 -- the lose-only selector, and an ordinary trainer's name reference carries
 -- its decoded display name instead of a bank index, so a stale v2 catalog
 -- must fail readiness.
-DerivedAssetContract.trainerCatalog = {
-  cacheFormat = "trainer-catalog-cache-v3",
-  schema = "g4-trainer-catalog-v3",
-}
+DerivedAssetContract.trainerCatalog = NativeAssetContract.trainerCatalog
 
 -- The battle presentation class carries the source-backed ordinary battle
 -- UI: shared menu/HUD definitions, persistent scene variants, and exact
@@ -770,10 +729,7 @@ DerivedAssetContract.battlePresentation = {
 -- placement bit and each object's semantic model identity (with
 -- gendered variants) beside footprint and affinity, so a v4 catalog
 -- without them must fail readiness.
-DerivedAssetContract.encounterCatalog = {
-  cacheFormat = "encounter-catalog-cache-v5",
-  schema = "g4-encounter-catalog-v5",
-}
+DerivedAssetContract.encounterCatalog = NativeAssetContract.encounterCatalog
 
 -- The item class carries the source-independent item catalog (definitions,
 -- pockets, pocket names) plus the item-icon atlas with its manifest. The
@@ -793,7 +749,7 @@ DerivedAssetContract.encounterCatalog = {
 -- stale v6 catalog without those field-use facts must fail readiness.
 DerivedAssetContract.items = {
   cacheFormat = "item-cache-v7",
-  catalogSchema = "g4-item-catalog-v7",
+  catalogSchema = NativeAssetContract.items.catalogSchema,
   indexSchema = "g4-item-index-v1",
   iconManifestSchema = "g4-item-icons-v1",
 }
@@ -817,8 +773,10 @@ DerivedAssetContract.followerInteractions = {
 DerivedAssetContract.pokemonCare = {
   -- v7 carries the hatch picture motion programs and per-species motion
   -- headers beside the frame animation scripts.
+  -- v6 adds the Frontier move-tutor inventory and its per-species
+  -- compatibility lists to the same care catalog.
   cacheFormat = "pokemon-care-cache-v7",
-  catalogSchema = "g4-pokemon-care-catalog-v2",
+  catalogSchema = NativeAssetContract.pokemonCare.catalogSchema,
   hatchSchema = "g4-pokemon-care-hatch-v3",
   tradeSchema = "g4-pokemon-care-trade-v4",
   reminderSchema = "g4-pokemon-care-reminder-v1",
@@ -1137,22 +1095,7 @@ DerivedAssetContract.summary = {
   schema = "g4-summary-manifest-v4",
 }
 
-DerivedAssetContract.audio = {
-  cacheFormat = "g4-audio-cache-v1",
-  -- The index carries the per-class symbol maps sequenceBySymbol and
-  -- bankBySymbol (wave-archive symbols are not indexed), per-player entries
-  -- with only runtime-relevant fields (the parser keeps source facts such as
-  -- the heap budget), and no stored payload path on sequence/bank records:
-  -- every path derives from the numeric id (AudioCache.sequencePath/bankPath),
-  -- so a redundant `file` field is malformed index data.
-  indexSchema = "g4-audio-index-v5",
-  -- The sequence asset carries a closed semantic instruction vocabulary and
-  -- the NNS initial-volume domain; v9 rejects values above 0x7F.
-  sequenceSchema = "g4-audio-sequence-v9",
-  -- v5 includes exact silent DUMMY leaves and the 0xFF release sentinel.
-  bankSchema = "g4-audio-bank-v5",
-  sampleSchema = "g4-audio-sample-v4",
-}
+DerivedAssetContract.audio = NativeAssetContract.audio
 
 DerivedAssetContract.startupLoader = {
   schema = "g4-startup-loader-v1",

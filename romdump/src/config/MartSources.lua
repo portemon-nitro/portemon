@@ -838,6 +838,15 @@ MartSources.stockTables = {
     BUIZEL_DOLL = 120,
     CHATOT_DOLL = 121,
   },
+  apricornKeys = {
+    "RED_APRICORN",
+    "BLU_APRICORN",
+    "YLW_APRICORN",
+    "GRN_APRICORN",
+    "PNK_APRICORN",
+    "WHT_APRICORN",
+    "BLK_APRICORN",
+  },
   expectedCounts = { normalTiers = 19, special = 30, athlete = 14, dataCard = 5, seals = 7, decorations = 2 },
 }
 
@@ -856,6 +865,16 @@ MartSources.controls = {
   invisible = { cell = 19 },
   confirm = { cell = 20 },
   quantityCancel = { cell = 22 },
+  -- Normal/selected visual pairs with the feedback-palette flag per pair.
+  visualPairs = {
+    pagePrevious = { normal = 2, selected = 2, feedback = true },
+    pageNext = { normal = 3, selected = 3, feedback = true },
+    cancel = { normal = 6, selected = 6, feedback = true },
+    increment = { normal = 12, selected = 13 },
+    decrement = { normal = 14, selected = 15 },
+    confirm = { normal = 20, selected = 20, feedback = true },
+    quantityCancel = { normal = 22, selected = 22, feedback = true },
+  },
   -- Hardware OBJ palette slots from the source sprite task: the SUB control
   -- palette (a060:22) occupies VRAM slots 6-7, so the compiler maps slot 6
   -- to file bank 0 (restored) and slot 7 to file bank 1 (focus/selected).

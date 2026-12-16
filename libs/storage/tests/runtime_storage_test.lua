@@ -3,6 +3,7 @@
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
+local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 local ResidentCache = require("libs.storage.src.ResidentCache")
 local Schema = require("libs.script.src.Schema")
 
@@ -90,8 +91,8 @@ profile = function(runtime, luaDigest, bytes, literalValue, names)
     assetContract = {
       revision = DerivedAssetContract.revision,
       scriptApi = Schema.API_VERSION,
-      sourceDigest = runtime.info().assetContractSourceDigest,
-      definitions = DerivedAssetContract,
+      sourceDigest = require("portemon.runtime").info().assetContractSourceDigest,
+      definitions = NativeAssetContract,
     },
     families = {
       {

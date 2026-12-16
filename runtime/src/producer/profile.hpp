@@ -8,7 +8,13 @@
 #include <variant>
 #include <vector>
 
+namespace portemon::runtime::codec {
+class Sha256;
+} // namespace portemon::runtime::codec
+
 namespace portemon::runtime::producer {
+
+void hash_literal(codec::Sha256& context, const LiteralValue& literal);
 
 struct AssetContract final {
     std::uint64_t revision = 0;

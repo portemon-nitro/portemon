@@ -27,9 +27,63 @@
 
 namespace portemon::runtime::producer {
 
+storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes) {
+    auto created = storage::BufferBuilder::create(bytes.size());
+    PORTEMON_CHECK(created);
+    if (!created)
+        return nullptr;
+    auto builder = std::move(created).value();
+    PORTEMON_CHECK(builder.append(bytes));
+    auto sealed = std::move(builder).seal();
+    PORTEMON_CHECK(sealed);
+    return sealed ? std::move(sealed).value() : nullptr;
+}
+
 struct ProducerTestAccess final {
     static Result<std::shared_ptr<Session>> select(Producer& producer, rom::SourceOwner source) {
         return producer.select_for_test(std::move(source));
+    }
+
+    static SourceTicket staged_ticket(Producer& producer) {
+        auto state = std::make_shared<rom::SourceAdmissionState>();
+        state->state = "staged";
+        producer.live_source_admission_ = state;
+        return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_, 91,
+                            producer.permit_revision_);
+    }
+
+    static SourceTicket verified_source_ticket(Producer& producer, std::span<const std::byte> bytes,
+                                               std::uint64_t ticket_id) {
+        auto state = std::make_shared<rom::SourceAdmissionState>();
+        state->state = "verified";
+        state->stage = "verified";
+        rom::SourceOwner source(new rom::VerifiedSource(source_buffer(bytes)));
+        state->verified = rom::VerifiedCartridge{
+            source,
+            rom::SourceDescriptor{"stage-cancel-fixture", std::string(40, 'a'), "nds", std::nullopt,
+                                  "stage-cancel.nds", std::nullopt, bytes.size()},
+            std::nullopt, std::nullopt};
+        producer.live_source_admission_ = state;
+        return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_,
+                            ticket_id, producer.permit_revision_);
+    }
+
+    static SourceTicket managed_icon_ticket(Producer& producer, storage::ImmutableBuffer icon_png) {
+        auto state = std::make_shared<rom::SourceAdmissionState>();
+        state->state = "verified";
+        state->stage = "verified";
+        rom::SourceOwner source(new rom::VerifiedSource(
+            source_buffer(std::as_bytes(std::span("verified ROM", std::size_t{12})))));
+        state->verified = rom::VerifiedCartridge{
+            source,
+            rom::SourceDescriptor{"icon-fixture", std::string(40, 'a'), "nds", std::nullopt,
+                                  "icon.nds", std::nullopt, 12},
+            std::nullopt, std::nullopt};
+        state->icon_png = std::move(icon_png);
+        state->icon_ready = true;
+        producer.live_source_admission_ = state;
+        return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_, 92,
+                            producer.permit_revision_);
     }
 };
 
@@ -57,7 +111,7 @@ struct SessionTestAccess final {
 namespace portemon::runtime::tests {
 namespace {
 
-storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes);
+using producer::source_buffer;
 
 static_assert(std::is_move_constructible_v<producer::PreparedArtifact>);
 static_assert(std::is_move_constructible_v<storage::SnapshotCut>);
@@ -82,6 +136,428 @@ class ControlledHostIo final : public producer::HostIo {
     }
 
     std::size_t close_count = 0;
+};
+
+class FailedSourceReadHostIo final : public producer::HostIo {
+  public:
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                completions_.emplace_back(producer::OpenReadCompletion{
+                    token, open->owner, Result<producer::ReadLease>::success({9, 8})});
+            } else if (const auto* read = std::get_if<producer::ReadIntoBuilder>(&request)) {
+                completions_.emplace_back(producer::ReadIntoBuilderCompletion{
+                    token, read->owner,
+                    Result<storage::BufferBuilder>::failure(
+                        Error{ErrorCode::io, "synthetic range read failed"})});
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count_;
+                completions_.emplace_back(
+                    producer::CloseReadCompletion{token, close->owner,
+                                                  Result<std::monostate>::failure(Error{
+                                                      ErrorCode::io, "synthetic close failed"})});
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected source-read command"});
+            }
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t) override {
+        std::lock_guard lock(mutex_);
+        std::vector<producer::IoCompletion> result;
+        result.swap(completions_);
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+    std::size_t close_count() const {
+        std::lock_guard lock(mutex_);
+        return close_count_;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    producer::IoToken next_token_ = 1;
+    std::vector<producer::IoCompletion> completions_;
+    std::function<void()> notifier_;
+    std::size_t close_count_ = 0;
+};
+
+class HeldOpenReadHostIo final : public producer::HostIo {
+  public:
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (auto* open = std::get_if<producer::OpenRead>(&request)) {
+                pending_open_ = std::pair{token, open->owner};
+                changed_.notify_all();
+                return Result<producer::IoToken>::success(token);
+            }
+            if (auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count_;
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+                notify = notifier_;
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected held source request"});
+            }
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
+        std::lock_guard lock(mutex_);
+        const std::size_t count = std::min(maximum_completions, completions_.size());
+        std::vector<producer::IoCompletion> result;
+        result.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            result.push_back(std::move(completions_.front()));
+            completions_.erase(completions_.begin());
+        }
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_open() {
+        std::unique_lock lock(mutex_);
+        changed_.wait_for(lock, std::chrono::seconds(1),
+                          [this] { return pending_open_.has_value(); });
+        return std::exchange(pending_open_, std::nullopt);
+    }
+
+    void complete_open(producer::IoToken token, producer::OperationOwner owner) {
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            completions_.emplace_back(producer::OpenReadCompletion{
+                token, owner, Result<producer::ReadLease>::success({7, 4})});
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+    }
+
+    std::size_t close_count() const {
+        std::lock_guard lock(mutex_);
+        return close_count_;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    producer::IoToken next_token_ = 1;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
+    std::vector<producer::IoCompletion> completions_;
+    std::function<void()> notifier_;
+    std::size_t close_count_ = 0;
+};
+
+class CorruptManagedStageHostIo final : public producer::HostIo {
+  public:
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto* write = std::get_if<producer::WriteOwned>(&request)) {
+                std::uint64_t size = 0;
+                for (;;) {
+                    auto next = write->stream->next(64U * 1024U);
+                    if (!next)
+                        return Result<producer::IoToken>::failure(next.error());
+                    size += next.value().bytes.size();
+                    if (next.value().end)
+                        break;
+                }
+                stage_path = write->relative_path;
+                last_stage_size_ = size;
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, write->owner,
+                    Result<producer::ClosedStage>::success({write->relative_path, size})});
+            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                completions_.emplace_back(producer::OpenReadCompletion{
+                    token, open->owner,
+                    Result<producer::ReadLease>::success({21, last_stage_size_})});
+            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
+                std::string corrupt(read->length, 'x');
+                const auto bytes = source_buffer(std::as_bytes(std::span(corrupt)));
+                completions_.emplace_back(producer::ReadRangeCompletion{
+                    token, read->owner, Result<storage::ImmutableBuffer>::success(bytes)});
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count;
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+            } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
+                ++remove_count;
+                removed_path = remove->relative_path;
+                completions_.emplace_back(producer::RemoveOwnedCompletion{
+                    token, remove->owner, Result<std::monostate>::success()});
+            } else if (std::holds_alternative<producer::RotateOwned>(request)) {
+                ++rotate_count;
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "stage verification must not publish"});
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected managed-stage host request"});
+            }
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t) override {
+        std::lock_guard lock(mutex_);
+        std::vector<producer::IoCompletion> result;
+        result.swap(completions_);
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    std::string stage_path;
+    std::string removed_path;
+    std::uint64_t last_stage_size_ = 0;
+    std::size_t close_count = 0;
+    std::size_t remove_count = 0;
+    std::size_t rotate_count = 0;
+
+  private:
+    mutable std::mutex mutex_;
+    producer::IoToken next_token_ = 1;
+    std::vector<producer::IoCompletion> completions_;
+    std::function<void()> notifier_;
+};
+
+class HeldManagedStageHostIo final : public producer::HostIo {
+  public:
+    explicit HeldManagedStageHostIo(bool hold_write, bool hold_remove, bool hold_read = false)
+        : hold_write_(hold_write), hold_remove_(hold_remove), hold_read_(hold_read) {}
+
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        if (auto* write = std::get_if<producer::WriteOwned>(&request)) {
+            std::vector<std::byte> bytes;
+            for (;;) {
+                auto next = write->stream->next(64U * 1024U);
+                if (!next)
+                    return Result<producer::IoToken>::failure(next.error());
+                bytes.insert(bytes.end(), next.value().bytes.begin(), next.value().bytes.end());
+                if (next.value().end)
+                    break;
+            }
+            std::lock_guard lock(mutex_);
+            requests_.push_back("write:" + write->relative_path);
+            stage_path_ = write->relative_path;
+            stage_bytes_ = std::move(bytes);
+            pending_write_ = std::pair{token, write->owner};
+            if (!hold_write_) {
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, write->owner,
+                    Result<producer::ClosedStage>::success(
+                        {write->relative_path, stage_bytes_.size()})});
+                pending_write_.reset();
+                notify = notifier_;
+            }
+        } else {
+            std::lock_guard lock(mutex_);
+            if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                const auto* temporary = std::get_if<producer::OwnedTemporary>(&open->source);
+                requests_.push_back(temporary ? "open:" + temporary->relative_path
+                                              : "open:external");
+                if (temporary == nullptr || temporary->relative_path != stage_path_) {
+                    completions_.emplace_back(producer::OpenReadCompletion{
+                        token, open->owner,
+                        Result<producer::ReadLease>::failure(
+                            Error{ErrorCode::io, "synthetic external source unavailable"})});
+                } else {
+                    completions_.emplace_back(producer::OpenReadCompletion{
+                        token, open->owner,
+                        Result<producer::ReadLease>::success({77, stage_bytes_.size()})});
+                }
+                notify = notifier_;
+            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
+                requests_.push_back("read");
+                if (read->offset > stage_bytes_.size() ||
+                    read->length > stage_bytes_.size() - read->offset)
+                    return Result<producer::IoToken>::failure(
+                        Error{ErrorCode::io, "synthetic stage range is invalid"});
+                if (hold_read_) {
+                    pending_read_ = std::pair{token, *read};
+                } else {
+                    complete_read_locked(token, *read);
+                    notify = notifier_;
+                }
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                requests_.push_back("close");
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+                notify = notifier_;
+            } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
+                requests_.push_back("remove:" + remove->relative_path);
+                pending_remove_ = std::pair{token, remove->owner};
+                if (!hold_remove_) {
+                    completions_.emplace_back(producer::RemoveOwnedCompletion{
+                        token, remove->owner, Result<std::monostate>::success()});
+                    pending_remove_.reset();
+                    notify = notifier_;
+                }
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected managed-stage request"});
+            }
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t maximum) override {
+        std::lock_guard lock(mutex_);
+        const std::size_t count = std::min(maximum, completions_.size());
+        std::vector<producer::IoCompletion> result;
+        result.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            result.push_back(std::move(completions_.front()));
+            completions_.erase(completions_.begin());
+        }
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    bool wait_for_write() const {
+        return wait_for([this] { return pending_write_.has_value(); });
+    }
+
+    bool wait_for_remove() const {
+        return wait_for([this] { return pending_remove_.has_value(); });
+    }
+
+    bool wait_for_read() const {
+        return wait_for([this] { return pending_read_.has_value(); });
+    }
+
+    void complete_write() { complete_pending(true); }
+    void complete_remove() { complete_pending(false); }
+
+    void complete_read() {
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (!pending_read_)
+                return;
+            const auto [token, request] = *pending_read_;
+            pending_read_.reset();
+            complete_read_locked(token, request);
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+    }
+
+    std::vector<std::string> requests() const {
+        std::lock_guard lock(mutex_);
+        return requests_;
+    }
+
+  private:
+    void complete_read_locked(producer::IoToken token, const producer::ReadRange& read) {
+        const auto begin = stage_bytes_.begin() + static_cast<std::ptrdiff_t>(read.offset);
+        const auto bytes =
+            std::span<const std::byte>(read.length == 0 ? nullptr : &*begin, read.length);
+        completions_.emplace_back(producer::ReadRangeCompletion{
+            token, read.owner, Result<storage::ImmutableBuffer>::success(source_buffer(bytes))});
+    }
+
+    template <typename Predicate> bool wait_for(Predicate predicate) const {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard lock(mutex_);
+                if (predicate())
+                    return true;
+            }
+            std::this_thread::yield();
+        }
+        return false;
+    }
+
+    void complete_pending(bool write) {
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (write && pending_write_) {
+                const auto [token, owner] = *pending_write_;
+                pending_write_.reset();
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, owner,
+                    Result<producer::ClosedStage>::success({stage_path_, stage_bytes_.size()})});
+            } else if (!write && pending_remove_) {
+                const auto [token, owner] = *pending_remove_;
+                pending_remove_.reset();
+                completions_.emplace_back(producer::RemoveOwnedCompletion{
+                    token, owner, Result<std::monostate>::success()});
+            }
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+    }
+
+    const bool hold_write_;
+    const bool hold_remove_;
+    const bool hold_read_;
+    mutable std::mutex mutex_;
+    producer::IoToken next_token_ = 1;
+    std::function<void()> notifier_;
+    std::vector<producer::IoCompletion> completions_;
+    std::vector<std::string> requests_;
+    std::vector<std::byte> stage_bytes_;
+    std::string stage_path_;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_write_;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_remove_;
+    std::optional<std::pair<producer::IoToken, producer::ReadRange>> pending_read_;
 };
 
 class RecordingHostIo final : public producer::HostIo {
@@ -124,8 +600,6 @@ class RecordingHostIo final : public producer::HostIo {
     std::size_t close_count = 0;
     std::function<void()> completion_notifier_;
 };
-
-storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes);
 
 // Holds selected requests and completions; Session state remains production-owned.
 class HeldRequestHostIo final : public producer::HostIo {
@@ -382,11 +856,130 @@ class HeldRequestHostIo final : public producer::HostIo {
     std::size_t notifier_install_count_ = 0;
 };
 
-producer::LiteralValue empty_definitions() {
-    producer::LiteralValue value;
-    value.value = std::make_shared<const producer::LiteralValue::Table>();
-    return value;
-}
+class OptionalIconFailureHostIo final : public producer::HostIo {
+  public:
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        std::function<void()> notify;
+        const producer::IoToken token = next_token_++;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto* write = std::get_if<producer::WriteOwned>(&request)) {
+                ++write_count_;
+                std::vector<std::byte> bytes;
+                for (;;) {
+                    auto chunk = write->stream->next(4096);
+                    if (!chunk)
+                        return Result<producer::IoToken>::failure(chunk.error());
+                    bytes.insert(bytes.end(), chunk.value().bytes.begin(),
+                                 chunk.value().bytes.end());
+                    if (chunk.value().end)
+                        break;
+                }
+                files_[write->relative_path] = std::move(bytes);
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, write->owner,
+                    Result<producer::ClosedStage>::success(
+                        {write->relative_path, files_[write->relative_path].size()})});
+            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                const std::string* path = nullptr;
+                if (const auto* managed = std::get_if<producer::ManagedArchive>(&open->source))
+                    path = &managed->relative_path;
+                else if (const auto* temporary =
+                             std::get_if<producer::OwnedTemporary>(&open->source))
+                    path = &temporary->relative_path;
+                if (path == nullptr)
+                    return Result<producer::IoToken>::failure(
+                        Error{ErrorCode::io, "unexpected synthetic stage source"});
+                const auto found = files_.find(*path);
+                if (found == files_.end())
+                    return Result<producer::IoToken>::failure(
+                        Error{ErrorCode::io, "synthetic stage is missing"});
+                staged_bytes_ = found->second;
+                completions_.emplace_back(producer::OpenReadCompletion{
+                    token, open->owner,
+                    Result<producer::ReadLease>::success({31, staged_bytes_.size()})});
+            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
+                const auto range = std::span(staged_bytes_)
+                                       .subspan(static_cast<std::size_t>(read->offset),
+                                                static_cast<std::size_t>(read->length));
+                completions_.emplace_back(producer::ReadRangeCompletion{
+                    token, read->owner,
+                    Result<storage::ImmutableBuffer>::success(source_buffer(range))});
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count_;
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+            } else if (const auto* rotate = std::get_if<producer::RotateOwned>(&request)) {
+                ++rotate_count_;
+                bool published = false;
+                if (rotate->canonical_path == "managed/game.zip") {
+                    const auto stage = files_.find(rotate->stage_path);
+                    if (stage != files_.end()) {
+                        files_[rotate->canonical_path] = std::move(stage->second);
+                        files_.erase(stage);
+                        published = true;
+                    }
+                }
+                completions_.emplace_back(producer::RotateOwnedCompletion{
+                    token, rotate->owner, Result<producer::RotationResult>::success({published})});
+            } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
+                ++remove_count_;
+                removed_paths_.push_back(remove->relative_path);
+                files_.erase(remove->relative_path);
+                completions_.emplace_back(producer::RemoveOwnedCompletion{
+                    token, remove->owner, Result<std::monostate>::success()});
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected optional-icon host request"});
+            }
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t maximum) override {
+        std::lock_guard lock(mutex_);
+        const std::size_t count = std::min(maximum, completions_.size());
+        std::vector<producer::IoCompletion> result;
+        result.reserve(count);
+        auto end = completions_.begin() + static_cast<std::ptrdiff_t>(count);
+        std::move(completions_.begin(), end, std::back_inserter(result));
+        completions_.erase(completions_.begin(), end);
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    std::size_t close_count() const { return close_count_; }
+    std::size_t remove_count() const { return remove_count_; }
+    std::size_t rotate_count() const { return rotate_count_; }
+    std::size_t write_count() const { return write_count_; }
+    bool has_file(std::string_view path) const { return files_.contains(std::string(path)); }
+    bool removed_once(std::string_view path) const {
+        return std::count(removed_paths_.begin(), removed_paths_.end(), path) == 1;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::function<void()> notifier_;
+    producer::IoToken next_token_ = 1;
+    std::map<std::string, std::vector<std::byte>> files_;
+    std::vector<std::byte> staged_bytes_;
+    std::vector<producer::IoCompletion> completions_;
+    std::vector<std::string> removed_paths_;
+    std::size_t close_count_ = 0;
+    std::size_t remove_count_ = 0;
+    std::size_t rotate_count_ = 0;
+    std::size_t write_count_ = 0;
+};
 
 storage::ImmutableBuffer source_bytes() {
     auto created = storage::BufferBuilder::create(1);
@@ -411,6 +1004,75 @@ storage::ImmutableBuffer source_bytes() {
     return sealed ? std::move(sealed).value() : nullptr;
 }
 
+// Minimal valid cartridge (one NARC file at "matrix.bin") so the
+// binding-acquired source can be indexed exactly like a retail dump.
+std::string binding_cartridge_bytes() {
+    constexpr std::size_t fnt_offset = 0x300;
+    constexpr std::size_t fat_offset = 0x340;
+    constexpr std::size_t narc_offset = 0x400;
+    std::vector<std::byte> narc(60);
+    const auto put_magic = [&narc](std::size_t offset, std::string_view value) {
+        for (std::size_t index = 0; index < value.size(); ++index)
+            narc[offset + index] = static_cast<std::byte>(value[index]);
+    };
+    const auto put_u16 = [&narc](std::size_t offset, std::uint16_t value) {
+        narc[offset] = static_cast<std::byte>(value & 0xffU);
+        narc[offset + 1] = static_cast<std::byte>(value >> 8U);
+    };
+    const auto put_u32 = [&narc](std::size_t offset, std::uint32_t value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            narc[offset + index] = static_cast<std::byte>((value >> (index * 8U)) & 0xffU);
+    };
+    put_magic(0, "NARC");
+    put_u16(4, 0xfffeU);
+    put_u16(6, 0x0100U);
+    put_u32(8, static_cast<std::uint32_t>(narc.size()));
+    put_u16(12, 16);
+    put_u16(14, 2);
+    put_magic(16, "BTAF");
+    put_u32(20, 28);
+    put_u16(24, 1);
+    put_u16(26, 0);
+    put_u32(28, 0);
+    put_u32(32, 3);
+    put_u32(36, 4);
+    put_u32(40, 8);
+    put_magic(44, "GMIF");
+    put_u32(48, 16);
+    for (std::size_t index = 0; index < 8; ++index)
+        narc[52 + index] = static_cast<std::byte>("abcWXYZ!"[index]);
+
+    std::vector<std::byte> bytes(narc_offset + narc.size());
+    const auto header_u32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            bytes[offset + index] = static_cast<std::byte>((value >> (index * 8U)) & 0xffU);
+    };
+    header_u32(0x40, static_cast<std::uint32_t>(fnt_offset));
+    header_u32(0x44, 29);
+    header_u32(0x48, static_cast<std::uint32_t>(fat_offset));
+    header_u32(0x4c, 8);
+    header_u32(0x80, static_cast<std::uint32_t>(bytes.size()));
+    header_u32(fnt_offset, 8);
+    bytes[fnt_offset + 4] = std::byte{0};
+    bytes[fnt_offset + 5] = std::byte{0};
+    bytes[fnt_offset + 6] = std::byte{1};
+    bytes[fnt_offset + 7] = std::byte{0};
+    bytes[fnt_offset + 8] = std::byte{10};
+    constexpr std::string_view fname = "matrix.bin";
+    for (std::size_t index = 0; index < fname.size(); ++index)
+        bytes[fnt_offset + 9 + index] = static_cast<std::byte>(fname[index]);
+    bytes[fnt_offset + 19] = std::byte{0};
+    header_u32(fat_offset, static_cast<std::uint32_t>(narc_offset));
+    header_u32(fat_offset + 4, static_cast<std::uint32_t>(bytes.size()));
+    for (std::size_t index = 0; index < narc.size(); ++index)
+        bytes[narc_offset + index] = narc[index];
+    std::string result;
+    result.reserve(bytes.size());
+    for (const std::byte byte : bytes)
+        result.push_back(static_cast<char>(byte));
+    return result;
+}
+
 std::vector<std::byte> source_archive(std::string_view payload, std::string_view entry) {
     const auto logical = std::as_bytes(std::span(payload.data(), payload.size()));
     const std::vector<std::byte> packed(logical.begin(), logical.end());
@@ -427,18 +1089,6 @@ std::vector<std::byte> source_archive(std::string_view payload, std::string_view
     codec::append_zip_end_record(archive, 1, static_cast<std::uint32_t>(central.size()),
                                  central_offset);
     return archive;
-}
-
-storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes) {
-    auto created = storage::BufferBuilder::create(bytes.size());
-    PORTEMON_CHECK(created);
-    if (!created)
-        return nullptr;
-    auto builder = std::move(created).value();
-    PORTEMON_CHECK(builder.append(bytes));
-    auto sealed = std::move(builder).seal();
-    PORTEMON_CHECK(sealed);
-    return sealed ? std::move(sealed).value() : nullptr;
 }
 
 storage::ImmutableBuffer snapshot_buffer(storage::SnapshotCut cut) {
@@ -482,13 +1132,32 @@ storage::StoredBlob packed(std::string_view value) {
     return stored ? std::move(stored).value() : storage::StoredBlob{};
 }
 
+producer::FieldCellResult field_cell_result_fixture() {
+    producer::FieldCellResult result;
+    result.schema = "g4-field-cell-v5";
+    result.matrix_member_id = 11;
+    result.index = 3;
+    result.x = 1;
+    result.z = 1;
+    result.map_header_id = 61;
+    result.origin = {32, -1.0, 32};
+    result.altitude = 0;
+    result.land_data_member_id = 9;
+    result.area_data_member_id = 4;
+    result.collision = {32, 32, "data/generated/field/cells/11/3/collision.g4collision"};
+    result.terrain = {"g4-terrain-surfaces-v1", "data/generated/field/cells/11/3/terrain.lua"};
+    result.terrain_animations.texture_srt = false;
+    result.calibration = {1.0, 1.0, 0.0625};
+    return result;
+}
+
 producer::Profile restore_profile() {
     producer::Profile profile;
     profile.version_id = "restore-version";
     profile.rom_sha1 = codec::sha1_hex(source_bytes()->bytes());
     profile.lua_digest = "d" + std::string(64, '1');
     profile.asset_contract =
-        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, empty_definitions()};
+        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     profile.families = {
         producer::Family{
             "restore.prerequisite",
@@ -583,7 +1252,7 @@ void lookup_during_hydration_returns_not_ready() {
     profile.rom_sha1 = std::string(40, 'a');
     profile.lua_digest = "d" + std::string(64, '1');
     profile.asset_contract =
-        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, empty_definitions()};
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     profile.families.push_back(producer::Family{
         "fixture.bytes",
         producer::EmitBytes{source_bytes(), producer::FileOutput{"data/generated/lookup.bin"}},
@@ -614,6 +1283,201 @@ void lookup_during_hydration_returns_not_ready() {
     PORTEMON_CHECK(owner.shutdown());
 }
 
+void source_cancellation_keeps_admission_until_the_read_lease_closes() {
+    auto host = std::make_shared<HeldOpenReadHostIo>();
+    producer::Producer owner(host);
+    auto ticket = owner.begin_source(producer::ExternalPath{"cancel.nds"}, {}, std::nullopt,
+                                     "cancel.nds", "nds", std::nullopt);
+    PORTEMON_CHECK(ticket);
+    if (!ticket)
+        return;
+    const auto open = host->wait_for_open();
+    PORTEMON_CHECK(open.has_value());
+    if (!open) {
+        static_cast<void>(owner.shutdown());
+        return;
+    }
+    auto cancelled = ticket.value().cancel();
+    PORTEMON_CHECK(cancelled);
+    const auto pending = ticket.value().status();
+    PORTEMON_CHECK(pending.state == "reading");
+    PORTEMON_CHECK(pending.stage == "cancelling");
+    PORTEMON_CHECK(!pending.can_cancel);
+    auto busy = owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt,
+                                   "second.nds", "nds", std::nullopt);
+    PORTEMON_CHECK(!busy);
+    PORTEMON_CHECK(busy.error().code == ErrorCode::source_busy);
+
+    host->complete_open(open->first, open->second);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (ticket.value().status().state != "cancelled" &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    PORTEMON_CHECK(ticket.value().status().state == "cancelled");
+    PORTEMON_CHECK(host->close_count() == 1);
+    auto admitted = owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt,
+                                       "second.nds", "nds", std::nullopt);
+    PORTEMON_CHECK(admitted);
+    static_cast<void>(owner.shutdown());
+}
+
+void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
+    const auto source = std::as_bytes(std::span("stage cancellation", std::size_t{18}));
+    const producer::ManagedStagePaths paths{
+        "managed/rom.zip", "managed/rom.stage", "managed/rom.backup", "game.nds",
+        std::nullopt,      std::nullopt,        std::nullopt};
+
+    {
+        auto host = std::make_shared<HeldManagedStageHostIo>(true, true);
+        producer::Producer owner(host);
+        auto ticket = producer::ProducerTestAccess::verified_source_ticket(owner, source, 93);
+        auto staged = ticket.stage_managed(paths);
+        PORTEMON_CHECK(staged);
+        PORTEMON_CHECK(host->wait_for_write());
+
+        auto cancelled = ticket.cancel();
+        PORTEMON_CHECK(cancelled);
+        PORTEMON_CHECK(ticket.status().state == "cancelling");
+        auto busy_before_write =
+            owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt, "second.nds",
+                               "nds", std::nullopt);
+        PORTEMON_CHECK(!busy_before_write);
+        if (!busy_before_write)
+            PORTEMON_CHECK(busy_before_write.error().code == ErrorCode::source_busy);
+        PORTEMON_CHECK(host->requests() == std::vector<std::string>{"write:managed/rom.stage"});
+
+        host->complete_write();
+        PORTEMON_CHECK(host->wait_for_remove());
+        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{"write:managed/rom.stage",
+                                                                     "remove:managed/rom.stage"}));
+        auto busy_before_remove =
+            owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt, "second.nds",
+                               "nds", std::nullopt);
+        PORTEMON_CHECK(!busy_before_remove);
+        if (!busy_before_remove)
+            PORTEMON_CHECK(busy_before_remove.error().code == ErrorCode::source_busy);
+
+        host->complete_remove();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket.status().state != "cancelled" && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        PORTEMON_CHECK(ticket.status().state == "cancelled");
+        PORTEMON_CHECK(!owner.source_permit(ticket, nullptr));
+        auto admitted = owner.begin_source(producer::ExternalPath{"after.nds"}, {}, std::nullopt,
+                                           "after.nds", "nds", std::nullopt);
+        PORTEMON_CHECK(admitted);
+        static_cast<void>(owner.shutdown());
+    }
+
+    {
+        auto host = std::make_shared<HeldManagedStageHostIo>(false, true, true);
+        producer::Producer owner(host);
+        auto ticket = producer::ProducerTestAccess::verified_source_ticket(owner, source, 95);
+        auto staged = ticket.stage_managed(paths);
+        PORTEMON_CHECK(staged);
+        PORTEMON_CHECK(host->wait_for_read());
+        auto cancelled = ticket.cancel();
+        PORTEMON_CHECK(cancelled);
+        host->complete_read();
+        PORTEMON_CHECK(host->wait_for_remove());
+        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{
+                                               "write:managed/rom.stage", "open:managed/rom.stage",
+                                               "read", "close", "remove:managed/rom.stage"}));
+        auto busy = owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt,
+                                       "second.nds", "nds", std::nullopt);
+        PORTEMON_CHECK(!busy);
+        if (!busy)
+            PORTEMON_CHECK(busy.error().code == ErrorCode::source_busy);
+        host->complete_remove();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket.status().state != "cancelled" && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        PORTEMON_CHECK(ticket.status().state == "cancelled");
+        static_cast<void>(owner.shutdown());
+    }
+
+    {
+        auto host = std::make_shared<HeldManagedStageHostIo>(false, true);
+        producer::Producer owner(host);
+        auto ticket = producer::ProducerTestAccess::verified_source_ticket(owner, source, 94);
+        auto staged = ticket.stage_managed(paths);
+        PORTEMON_CHECK(staged);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket.status().state != "staged" && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        PORTEMON_CHECK(ticket.status().state == "staged");
+        auto permit = owner.source_permit(ticket, nullptr);
+        PORTEMON_CHECK(permit);
+        if (!permit) {
+            static_cast<void>(owner.shutdown());
+            return;
+        }
+
+        auto cancelled = ticket.cancel();
+        PORTEMON_CHECK(cancelled);
+        PORTEMON_CHECK(ticket.status().state == "cancelling");
+        auto stale_commit = ticket.commit(std::move(permit).value());
+        PORTEMON_CHECK(!stale_commit);
+        if (!stale_commit)
+            PORTEMON_CHECK(stale_commit.error().code == ErrorCode::stale_permit);
+        PORTEMON_CHECK(host->wait_for_remove());
+        auto busy_before_remove =
+            owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt, "second.nds",
+                               "nds", std::nullopt);
+        PORTEMON_CHECK(!busy_before_remove);
+        if (!busy_before_remove)
+            PORTEMON_CHECK(busy_before_remove.error().code == ErrorCode::source_busy);
+
+        host->complete_remove();
+        const auto cleanup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket.status().state != "cancelled" &&
+               std::chrono::steady_clock::now() < cleanup_deadline)
+            std::this_thread::yield();
+        PORTEMON_CHECK(ticket.status().state == "cancelled");
+        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{
+                                               "write:managed/rom.stage", "open:managed/rom.stage",
+                                               "read", "close", "remove:managed/rom.stage"}));
+        auto admitted = owner.begin_source(producer::ExternalPath{"after.nds"}, {}, std::nullopt,
+                                           "after.nds", "nds", std::nullopt);
+        PORTEMON_CHECK(admitted);
+        static_cast<void>(owner.shutdown());
+    }
+}
+
+void source_permit_waits_for_retired_physical_users() {
+    auto host = std::make_shared<ControlledHostIo>();
+    producer::Producer owner(host);
+    auto first = producer::ProducerTestAccess::select(
+        owner, rom::SourceOwner(
+                   new rom::VerifiedSource(source_buffer(std::as_bytes(std::span("source", 6))))));
+    PORTEMON_CHECK(first);
+    if (!first)
+        return;
+    const auto& retired = first.value();
+    producer::SessionTestAccess::source_task_started(*retired);
+    auto second = producer::ProducerTestAccess::select(
+        owner, rom::SourceOwner(
+                   new rom::VerifiedSource(source_buffer(std::as_bytes(std::span("source", 6))))));
+    PORTEMON_CHECK(second);
+    if (!second) {
+        static_cast<void>(owner.shutdown());
+        return;
+    }
+    auto barrier = retired->retire();
+    PORTEMON_CHECK(barrier);
+    if (!barrier) {
+        static_cast<void>(owner.shutdown());
+        return;
+    }
+    auto ticket = producer::ProducerTestAccess::staged_ticket(owner);
+    auto pending = owner.source_permit(ticket, &barrier.value());
+    PORTEMON_CHECK(!pending);
+    producer::SessionTestAccess::source_task_finished(*retired);
+    auto settled = owner.source_permit(ticket, &barrier.value());
+    PORTEMON_CHECK(settled);
+    static_cast<void>(owner.shutdown());
+}
+
 producer::SnapshotStatus await_snapshot_state(producer::Session& session,
                                               producer::SnapshotState expected) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -628,8 +1492,784 @@ producer::SnapshotStatus await_snapshot_state(producer::Session& session,
 
 } // namespace
 
+void dependency_job_handoff_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    producer::Profile profile;
+    profile.version_id = "dependency-handoff";
+    profile.rom_sha1 = std::string(40, 'b');
+    profile.lua_digest = "d" + std::string(64, '2');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    profile.families = {
+        producer::Family{
+            "dependency.parent",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("parent", 6))),
+                                producer::FileOutput{"data/generated/dependency/parent.bin"}},
+            producer::JobSize::normal},
+        producer::Family{
+            "dependency.child",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("child", 5))),
+                                producer::FileOutput{"data/generated/dependency/child.bin"}},
+            producer::JobSize::normal},
+    };
+    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        PORTEMON_CHECK(producer.shutdown());
+        return;
+    }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const producer::JobRef parent{"dependency.parent", ""};
+    const producer::JobRef child{"dependency.child", ""};
+    auto parent_ticket =
+        session->request(producer::RequestPlan{{parent}, {producer::JobDefinition{parent, {}}}},
+                         producer::Urgency::required);
+    PORTEMON_CHECK(parent_ticket);
+    if (parent_ticket) {
+        auto observation = session->observe(parent_ticket.value());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session->observe(parent_ticket.value());
+        }
+        PORTEMON_CHECK(observation.state == "ready");
+        auto child_ticket = session->request(
+            producer::RequestPlan{{child}, {producer::JobDefinition{child, {parent}}}},
+            producer::Urgency::required);
+        PORTEMON_CHECK(child_ticket);
+        if (child_ticket) {
+            observation = session->observe(child_ticket.value());
+            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                observation = session->observe(child_ticket.value());
+            }
+            PORTEMON_CHECK(observation.state == "ready");
+            const auto lookup = session->lookup(child);
+            PORTEMON_CHECK(lookup);
+            if (lookup && lookup.value().fact) {
+                PORTEMON_CHECK(lookup.value().fact->depends ==
+                               std::vector<producer::JobRef>{parent});
+                PORTEMON_CHECK(lookup.value().fact->paths ==
+                               std::vector<std::string>{"data/generated/dependency/child.bin"});
+            }
+        }
+    }
+    PORTEMON_CHECK(producer.shutdown());
+    PORTEMON_CHECK(host->close_count == 1);
+}
+
+void dependency_order_snapshot_restore_tests() {
+    // Admission canonicalizes dependency order: a root job declared with
+    // unsorted, duplicated dependencies commits a fact whose depends are
+    // sorted and unique, so the snapshot the session flushes hydrates in a
+    // fresh session instead of being rejected as malformed.
+    const auto make_profile = []() {
+        producer::Profile profile;
+        profile.version_id = "dependency-order-restore";
+        profile.rom_sha1 = std::string(40, 'd');
+        profile.lua_digest = "d" + std::string(64, '3');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            producer::Family{"dep.a",
+                             producer::EmitBytes{source_buffer(std::as_bytes(std::span("a", 1))),
+                                                 producer::FileOutput{"data/generated/dep/a.bin"}},
+                             producer::JobSize::normal},
+            producer::Family{"dep.b",
+                             producer::EmitBytes{source_buffer(std::as_bytes(std::span("b", 1))),
+                                                 producer::FileOutput{"data/generated/dep/b.bin"}},
+                             producer::JobSize::normal},
+            producer::Family{
+                "dep.root",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("root", 4))),
+                                    producer::FileOutput{"data/generated/dep/root.bin"}},
+                producer::JobSize::normal},
+        };
+        return profile;
+    };
+    const auto await_ready = [](producer::Session& session, producer::Ticket ticket) {
+        auto observation = session.observe(ticket);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session.observe(ticket);
+        }
+        PORTEMON_CHECK(observation.state == "ready");
+    };
+    const producer::JobRef dep_a{"dep.a", ""};
+    const producer::JobRef dep_b{"dep.b", ""};
+    const producer::JobRef dep_root{"dep.root", ""};
+    const std::vector<producer::JobRef> canonical_deps{dep_a, dep_b};
+    auto host = std::make_shared<HeldRequestHostIo>();
+    uint64_t revision = 0;
+    {
+        producer::Producer producer(host);
+        auto selected = producer.select(make_profile(), std::nullopt, producer::Mode::interactive,
+                                        producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        for (const producer::JobRef& leaf : {dep_a, dep_b}) {
+            auto ticket =
+                session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
+                                 producer::Urgency::required);
+            PORTEMON_CHECK(ticket);
+            if (ticket)
+                await_ready(*session, ticket.value());
+        }
+        auto root_ticket = session->request(
+            producer::RequestPlan{{dep_root},
+                                  {producer::JobDefinition{dep_root, {dep_b, dep_a, dep_b}}}},
+            producer::Urgency::required);
+        PORTEMON_CHECK(root_ticket);
+        if (root_ticket)
+            await_ready(*session, root_ticket.value());
+        const auto lookup = session->lookup(dep_root);
+        PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
+        if (lookup && lookup.value().fact)
+            PORTEMON_CHECK(lookup.value().fact->depends == canonical_deps);
+        auto flushed = session->flush();
+        PORTEMON_CHECK(flushed);
+        if (!flushed) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        revision = flushed.value();
+        auto write = host->wait_for_request<producer::WriteOwned>(1);
+        PORTEMON_CHECK(write.has_value());
+        if (!write) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        host->complete_write(write->first, write->second);
+        auto rotation = host->wait_for_request<producer::RotateOwned>(1);
+        PORTEMON_CHECK(rotation.has_value());
+        if (!rotation) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        host->complete_rotate(rotation->first, rotation->second, true);
+        auto status = session->snapshot_status();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (status.durable_revision != revision && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            status = session->snapshot_status();
+        }
+        PORTEMON_CHECK(status.durable_revision == revision);
+        PORTEMON_CHECK(producer.shutdown());
+    }
+    {
+        producer::Producer producer(host);
+        auto selected = producer.select(make_profile(), std::nullopt, producer::Mode::interactive,
+                                        producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        const auto status = session->snapshot_status();
+        PORTEMON_CHECK(status.state == producer::SnapshotState::clean);
+        PORTEMON_CHECK(status.durable_revision == revision);
+        const auto lookup = session->lookup(dep_root);
+        PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
+        if (lookup && lookup.value().fact)
+            PORTEMON_CHECK(lookup.value().fact->depends == canonical_deps);
+        PORTEMON_CHECK(producer.shutdown());
+    }
+}
+
+void field_cell_profile_restore_tests() {
+    const auto run_restore = [](producer::Profile profile, bool expect_ready) {
+        auto identity = producer::validate_profile(profile);
+        PORTEMON_CHECK(identity);
+        if (!identity)
+            return;
+        const producer::JobRef ref{"primary-cell", "cell:11:3"};
+        storage::GenerationStore store;
+        auto committed = store.commit(producer::PreparedArtifact{
+            ref,
+            {},
+            {producer::PreparedOutput{"data/generated/field/cells/11/3/cell.lua", packed("cell")},
+             producer::PreparedOutput{"data/generated/field/cells/11/3/collision.g4collision",
+                                      packed("collision")},
+             producer::PreparedOutput{"data/generated/field/cells/11/3/terrain.lua",
+                                      packed("terrain")}},
+            producer::OperationResult{field_cell_result_fixture()}});
+        PORTEMON_CHECK(committed);
+        if (!committed)
+            return;
+        storage::SnapshotCut cut = store.capture();
+        cut.identity = identity.value();
+        auto archive = snapshot_buffer(std::move(cut));
+        PORTEMON_CHECK(archive != nullptr);
+        if (archive == nullptr)
+            return;
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file(profile.version_id + "/cache.zip", bytes_of(archive));
+        producer::Producer producer(host);
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (selected) {
+            auto session = std::move(selected).value();
+            await_hydrated(*session);
+            const auto status = session->snapshot_status();
+            PORTEMON_CHECK(status.state == (expect_ready ? producer::SnapshotState::clean
+                                                         : producer::SnapshotState::failed));
+            if (expect_ready) {
+                auto restored_store = session->store();
+                PORTEMON_CHECK(
+                    restored_store->resolve_asset("data/generated/field/cells/11/3/cell.lua")
+                        .has_value());
+            }
+        }
+        PORTEMON_CHECK(producer.shutdown());
+    };
+
+    producer::Profile matching;
+    matching.version_id = "field-cell-profile";
+    matching.rom_sha1 = std::string(40, 'c');
+    matching.lua_digest = "d" + std::string(64, '3');
+    matching.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    matching.families.push_back(producer::Family{"primary-cell", producer::FieldCellOperation{},
+                                                 producer::JobSize::normal});
+    run_restore(matching, true);
+
+    producer::Profile mismatched = matching;
+    mismatched.version_id = "field-cell-profile-mismatch";
+    mismatched.families[0].operation =
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("unused", 6))),
+                            producer::FileOutput{"data/generated/unused.bin"}};
+    run_restore(std::move(mismatched), false);
+}
+
+producer::MonPagePackResult mon_page_pack_result_fixture() {
+    producer::MonPagePackResult result;
+    result.page_id = 0;
+    result.width = 256;
+    result.height = 128;
+    result.portraits = false;
+    result.palette_count = 0;
+    return result;
+}
+
+void mon_page_pack_restore_tests() {
+    const auto run_restore = [](producer::Profile profile, bool expect_ready) {
+        auto identity = producer::validate_profile(profile);
+        PORTEMON_CHECK(identity);
+        if (!identity)
+            return;
+        const producer::JobRef ref{"icon-page-zero", "mon-icon-page:0"};
+        storage::GenerationStore store;
+        auto committed = store.commit(producer::PreparedArtifact{
+            ref,
+            {},
+            {producer::PreparedOutput{"assets/generated/mon/icons/0.g4im", packed("icon")}},
+            producer::OperationResult{mon_page_pack_result_fixture()}});
+        PORTEMON_CHECK(committed);
+        if (!committed)
+            return;
+        storage::SnapshotCut cut = store.capture();
+        cut.identity = identity.value();
+        auto archive = snapshot_buffer(std::move(cut));
+        PORTEMON_CHECK(archive != nullptr);
+        if (archive == nullptr)
+            return;
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file(profile.version_id + "/cache.zip", bytes_of(archive));
+        producer::Producer producer(host);
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (selected) {
+            auto session = std::move(selected).value();
+            await_hydrated(*session);
+            const auto status = session->snapshot_status();
+            PORTEMON_CHECK(status.state == (expect_ready ? producer::SnapshotState::clean
+                                                         : producer::SnapshotState::failed));
+            if (expect_ready) {
+                auto restored_store = session->store();
+                PORTEMON_CHECK(
+                    restored_store->resolve_asset("assets/generated/mon/icons/0.g4im").has_value());
+                const auto restored = session->lookup(ref);
+                PORTEMON_CHECK(restored);
+                if (restored) {
+                    PORTEMON_CHECK(restored.value().state == "ready");
+                    PORTEMON_CHECK(restored.value().metadata != nullptr);
+                    if (restored.value().metadata != nullptr)
+                        PORTEMON_CHECK(*restored.value().metadata ==
+                                       producer::OperationResult{mon_page_pack_result_fixture()});
+                }
+            }
+        }
+        PORTEMON_CHECK(producer.shutdown());
+    };
+
+    producer::Profile matching;
+    matching.version_id = "mon-icon-page-profile";
+    matching.rom_sha1 = std::string(40, 'c');
+    matching.lua_digest = "d" + std::string(64, '3');
+    matching.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    producer::MonPagePackOperation icon_operation;
+    icon_operation.portraits = false;
+    icon_operation.images = {"assets/generated/mon/icons/", ".g4im"};
+    matching.families.push_back(
+        producer::Family{"icon-page-zero", std::move(icon_operation), producer::JobSize::normal});
+    run_restore(matching, true);
+
+    producer::Profile mismatched = matching;
+    mismatched.version_id = "mon-icon-page-profile-mismatch";
+    mismatched.families[0].operation =
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("unused", 6))),
+                            producer::FileOutput{"data/generated/unused.bin"}};
+    run_restore(std::move(mismatched), false);
+}
+
+producer::MonPagePackResult mon_portrait_pack_result_fixture() {
+    producer::MonPagePackResult result;
+    result.page_id = 1;
+    result.width = 640;
+    result.height = 320;
+    result.portraits = true;
+    result.palette_count = 3;
+    return result;
+}
+
+void mon_portrait_pack_restore_tests() {
+    const auto run_restore = [](producer::Profile profile, bool expect_ready) {
+        auto identity = producer::validate_profile(profile);
+        PORTEMON_CHECK(identity);
+        if (!identity)
+            return;
+        const producer::JobRef ref{"portrait-page-one", "mon-portrait-page:1"};
+        storage::GenerationStore store;
+        auto committed = store.commit(producer::PreparedArtifact{
+            ref,
+            {},
+            {producer::PreparedOutput{"assets/generated/mon/portraits/1.g4im", packed("portrait")},
+             producer::PreparedOutput{"assets/generated/mon/portraits/1.indices.r8",
+                                      packed("portrait-indices")},
+             producer::PreparedOutput{"assets/generated/mon/portraits/1.palettes.rgb555",
+                                      packed("portrait-palettes")}},
+            producer::OperationResult{mon_portrait_pack_result_fixture()}});
+        PORTEMON_CHECK(committed);
+        if (!committed)
+            return;
+        storage::SnapshotCut cut = store.capture();
+        cut.identity = identity.value();
+        auto archive = snapshot_buffer(std::move(cut));
+        PORTEMON_CHECK(archive != nullptr);
+        if (archive == nullptr)
+            return;
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file(profile.version_id + "/cache.zip", bytes_of(archive));
+        producer::Producer producer(host);
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (selected) {
+            auto session = std::move(selected).value();
+            await_hydrated(*session);
+            const auto status = session->snapshot_status();
+            PORTEMON_CHECK(status.state == (expect_ready ? producer::SnapshotState::clean
+                                                         : producer::SnapshotState::failed));
+            if (expect_ready) {
+                auto restored_store = session->store();
+                PORTEMON_CHECK(
+                    restored_store->resolve_asset("assets/generated/mon/portraits/1.g4im")
+                        .has_value());
+                PORTEMON_CHECK(
+                    restored_store->resolve_asset("assets/generated/mon/portraits/1.indices.r8")
+                        .has_value());
+                PORTEMON_CHECK(
+                    restored_store
+                        ->resolve_asset("assets/generated/mon/portraits/1.palettes.rgb555")
+                        .has_value());
+                const auto restored = session->lookup(ref);
+                PORTEMON_CHECK(restored);
+                if (restored) {
+                    PORTEMON_CHECK(restored.value().state == "ready");
+                    PORTEMON_CHECK(restored.value().metadata != nullptr);
+                    if (restored.value().metadata != nullptr)
+                        PORTEMON_CHECK(
+                            *restored.value().metadata ==
+                            producer::OperationResult{mon_portrait_pack_result_fixture()});
+                }
+            }
+        }
+        PORTEMON_CHECK(producer.shutdown());
+    };
+
+    producer::Profile matching;
+    matching.version_id = "mon-portrait-page-profile";
+    matching.rom_sha1 = std::string(40, 'c');
+    matching.lua_digest = "d" + std::string(64, '3');
+    matching.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    producer::MonPagePackOperation portrait_operation;
+    portrait_operation.portraits = true;
+    portrait_operation.images = {"assets/generated/mon/portraits/", ".g4im"};
+    portrait_operation.indices = {"assets/generated/mon/portraits/", ".indices.r8"};
+    portrait_operation.palettes = {"assets/generated/mon/portraits/", ".palettes.rgb555"};
+    matching.families.push_back(producer::Family{"portrait-page-one", std::move(portrait_operation),
+                                                 producer::JobSize::normal});
+    run_restore(matching, true);
+
+    producer::Profile mismatched = matching;
+    mismatched.version_id = "mon-portrait-page-profile-mismatch";
+    mismatched.families[0].operation =
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("unused", 6))),
+                            producer::FileOutput{"data/generated/unused.bin"}};
+    run_restore(std::move(mismatched), false);
+}
+
+void bundle_finalizer_session_tests() {
+    const producer::JobRef leaf{"bundle.leaf", ""};
+    const producer::JobRef root{"bundle.root", ""};
+    const auto manifest_literal = [](std::string_view text) {
+        auto table = std::make_shared<producer::LiteralValue::Table>();
+        table->entries.push_back({producer::LiteralKey{std::string("schema")},
+                                  producer::LiteralValue{std::string(text)}});
+        return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))};
+    };
+    const auto marker_buffer = [] {
+        return source_buffer(std::as_bytes(std::span("bundle-complete", 15)));
+    };
+    const auto make_finalize = [&](std::string_view text) {
+        producer::BundleFinalize finalize;
+        finalize.records.push_back(
+            producer::BundleRecord{"manifest", false, manifest_literal(text), {}});
+        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, marker_buffer()});
+        finalize.references = {"data/generated/bundle/leaf.bin"};
+        return finalize;
+    };
+    const auto bundle_profile = [] {
+        producer::Profile profile;
+        profile.version_id = "bundle-finalizer";
+        profile.rom_sha1 = std::string(40, 'd');
+        profile.lua_digest = "d" + std::string(64, '4');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            producer::Family{
+                "bundle.leaf",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("leaf-body", 9))),
+                                    producer::FileOutput{"data/generated/bundle/leaf.bin"}},
+                producer::JobSize::normal},
+            producer::Family{
+                "bundle.other",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("other-body", 10))),
+                                    producer::FileOutput{"data/generated/bundle/other.bin"}},
+                producer::JobSize::normal},
+            producer::Family{
+                "bundle.root",
+                producer::EmitBundle{{{"complete", "data/generated/bundle/complete"},
+                                      {"manifest", "data/generated/bundle/manifest.lua"}}},
+                producer::JobSize::normal},
+        };
+        return profile;
+    };
+    {
+        auto host = std::make_shared<RecordingHostIo>();
+        producer::Producer producer(host);
+        auto selected = producer.select(bundle_profile(), std::nullopt, producer::Mode::interactive,
+                                        producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        const auto await_ready = [&session](producer::Ticket ticket) {
+            auto observation = session->observe(ticket);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                observation = session->observe(ticket);
+            }
+            return observation;
+        };
+        const auto request_root = [&session, &root](std::optional<producer::BundleFinalize> fin) {
+            producer::JobDefinition definition;
+            definition.ref = root;
+            definition.depends = {{"bundle.leaf", ""}};
+            definition.finalize = std::move(fin);
+            return session->request(producer::RequestPlan{{root}, {definition}},
+                                    producer::Urgency::required);
+        };
+        const auto root_absent = [&session, &root] {
+            auto lookup = session->lookup(root);
+            return lookup && lookup.value().state == "absent";
+        };
+        // The finalizer cannot be admitted before its dependency commits.
+        PORTEMON_CHECK(!request_root(make_finalize("synthetic-bundle-v1")));
+        PORTEMON_CHECK(root_absent());
+        auto leaf_ticket =
+            session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
+                             producer::Urgency::required);
+        PORTEMON_CHECK(leaf_ticket);
+        if (leaf_ticket)
+            PORTEMON_CHECK(await_ready(leaf_ticket.value()).state == "ready");
+        {
+            auto missing_role = make_finalize("synthetic-bundle-v1");
+            missing_role.records.erase(missing_role.records.begin() + 1);
+            PORTEMON_CHECK(!request_root(std::move(missing_role)));
+            auto extra_role = make_finalize("synthetic-bundle-v1");
+            extra_role.records.push_back(
+                producer::BundleRecord{"extra", true, {}, marker_buffer()});
+            PORTEMON_CHECK(!request_root(std::move(extra_role)));
+            auto duplicate_role = make_finalize("synthetic-bundle-v1");
+            duplicate_role.records[1].role = "manifest";
+            PORTEMON_CHECK(!request_root(std::move(duplicate_role)));
+            auto unsorted_refs = make_finalize("synthetic-bundle-v1");
+            unsorted_refs.references = {"data/generated/bundle/leaf.bin",
+                                        "data/generated/bundle/complete"};
+            PORTEMON_CHECK(!request_root(std::move(unsorted_refs)));
+            auto missing_ref = make_finalize("synthetic-bundle-v1");
+            missing_ref.references = {"data/generated/bundle/missing.bin"};
+            PORTEMON_CHECK(!request_root(std::move(missing_ref)));
+            auto escaped_ref = make_finalize("synthetic-bundle-v1");
+            escaped_ref.references = {"data/generated/../escape.lua"};
+            PORTEMON_CHECK(!request_root(std::move(escaped_ref)));
+            auto non_ascii = make_finalize("synthetic-bundle-v1");
+            const std::array<std::byte, 5> non_ascii_bytes{
+                std::byte{'m'}, std::byte{'a'}, std::byte{'r'}, std::byte{'k'}, std::byte{0x80}};
+            non_ascii.records[1].bytes = source_buffer(non_ascii_bytes);
+            PORTEMON_CHECK(!request_root(std::move(non_ascii)));
+            auto oversized = make_finalize("synthetic-bundle-v1");
+            const std::vector<std::byte> oversized_bytes(4097, std::byte{'a'});
+            oversized.records[1].bytes = source_buffer(oversized_bytes);
+            PORTEMON_CHECK(!request_root(std::move(oversized)));
+            PORTEMON_CHECK(!request_root(std::nullopt));
+            producer::JobDefinition leaf_with_finalize;
+            leaf_with_finalize.ref = leaf;
+            leaf_with_finalize.finalize = make_finalize("synthetic-bundle-v1");
+            PORTEMON_CHECK(!session->request(producer::RequestPlan{{leaf}, {leaf_with_finalize}},
+                                             producer::Urgency::required));
+            PORTEMON_CHECK(root_absent());
+        }
+        auto finalize = make_finalize("synthetic-bundle-v1");
+        auto root_ticket = request_root(finalize);
+        PORTEMON_CHECK(root_ticket);
+        if (root_ticket) {
+            auto observation = await_ready(root_ticket.value());
+            PORTEMON_CHECK(observation.state == "ready");
+            const auto* digest =
+                observation.metadata == nullptr
+                    ? nullptr
+                    : std::get_if<producer::BundleDefinitionResult>(observation.metadata.get());
+            PORTEMON_CHECK(digest != nullptr);
+            if (digest != nullptr)
+                PORTEMON_CHECK(digest->definition_digest ==
+                               producer::bundle_definition_digest({leaf}, finalize));
+            auto lookup = session->lookup(root);
+            PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
+            if (lookup && lookup.value().fact) {
+                auto paths = lookup.value().fact->paths;
+                std::sort(paths.begin(), paths.end());
+                const std::vector<std::string> expected_paths{"data/generated/bundle/complete",
+                                                              "data/generated/bundle/manifest.lua"};
+                PORTEMON_CHECK(paths == expected_paths);
+            }
+            auto repeated = request_root(finalize);
+            PORTEMON_CHECK(repeated);
+            if (repeated)
+                PORTEMON_CHECK(await_ready(repeated.value()).state == "ready");
+            PORTEMON_CHECK(!request_root(make_finalize("synthetic-bundle-v2")));
+            auto lookup_after_conflict = session->lookup(root);
+            PORTEMON_CHECK(lookup_after_conflict && lookup_after_conflict.value().fact.has_value());
+        }
+        PORTEMON_CHECK(producer.shutdown());
+    }
+    {
+        auto profile = bundle_profile();
+        profile.version_id = "bundle-finalizer-restore";
+        auto identity = producer::validate_profile(profile);
+        PORTEMON_CHECK(identity);
+        if (!identity)
+            return;
+        auto finalize = make_finalize("synthetic-bundle-v1");
+        const std::string digest = producer::bundle_definition_digest({leaf}, finalize);
+        storage::GenerationStore store;
+        PORTEMON_CHECK(store.commit(producer::PreparedArtifact{
+            leaf,
+            {},
+            {producer::PreparedOutput{"data/generated/bundle/leaf.bin", packed("leaf-body")}},
+            {}}));
+        PORTEMON_CHECK(store.commit(producer::PreparedArtifact{
+            root,
+            {leaf},
+            {producer::PreparedOutput{"data/generated/bundle/manifest.lua", packed("manifest")},
+             producer::PreparedOutput{"data/generated/bundle/complete", packed("complete")}},
+            producer::OperationResult{producer::BundleDefinitionResult{digest}}}));
+        storage::SnapshotCut cut = store.capture();
+        cut.identity = identity.value();
+        auto archive = snapshot_buffer(std::move(cut));
+        PORTEMON_CHECK(archive != nullptr);
+        if (archive == nullptr)
+            return;
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file(profile.version_id + "/cache.zip", bytes_of(archive));
+        producer::Producer producer(host);
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            PORTEMON_CHECK(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        auto restored = session->lookup(root);
+        PORTEMON_CHECK(restored && restored.value().fact.has_value());
+        producer::JobDefinition definition;
+        definition.ref = root;
+        definition.depends = {leaf};
+        definition.finalize = make_finalize("synthetic-bundle-v2");
+        PORTEMON_CHECK(!session->request(producer::RequestPlan{{root}, {definition}},
+                                         producer::Urgency::required));
+        definition.finalize = make_finalize("synthetic-bundle-v1");
+        auto repeated = session->request(producer::RequestPlan{{root}, {definition}},
+                                         producer::Urgency::required);
+        PORTEMON_CHECK(repeated);
+        if (repeated) {
+            auto observation = session->observe(repeated.value());
+            PORTEMON_CHECK(observation.state == "ready");
+        }
+        PORTEMON_CHECK(producer.shutdown());
+    }
+}
+
 void producer_session_tests() {
+    bundle_finalizer_session_tests();
+    dependency_job_handoff_tests();
+    dependency_order_snapshot_restore_tests();
+    field_cell_profile_restore_tests();
+    mon_page_pack_restore_tests();
+    mon_portrait_pack_restore_tests();
     lookup_during_hydration_returns_not_ready();
+    source_permit_waits_for_retired_physical_users();
+    source_cancellation_keeps_admission_until_the_read_lease_closes();
+    managed_stage_cancellation_waits_for_ordered_physical_cleanup();
+
+    {
+        auto host = std::make_shared<OptionalIconFailureHostIo>();
+        producer::Producer owner(host);
+        auto icon = source_buffer(std::as_bytes(std::span("synthetic PNG", std::size_t{13})));
+        auto ticket = producer::ProducerTestAccess::managed_icon_ticket(owner, std::move(icon));
+        auto stage = ticket.stage_managed(producer::ManagedStagePaths{
+            "managed/game.zip", "managed/game.stage", "managed/game.backup", "game.nds",
+            "managed/icon.png", "managed/icon.stage", "managed/icon.backup"});
+        PORTEMON_CHECK(stage);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (ticket.status().state != "staged" && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        PORTEMON_CHECK(ticket.status().state == "staged");
+        auto permit = owner.source_permit(ticket, nullptr);
+        PORTEMON_CHECK(permit);
+        if (permit) {
+            auto committed = ticket.commit(std::move(permit.value()));
+            PORTEMON_CHECK(committed);
+        }
+        while (ticket.status().state != "complete" && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto status = ticket.status();
+        PORTEMON_CHECK(status.state == "complete");
+        PORTEMON_CHECK(status.diagnostic.has_value());
+        PORTEMON_CHECK(host->write_count() == 2);
+        PORTEMON_CHECK(host->rotate_count() == 2);
+        PORTEMON_CHECK(host->close_count() == 1);
+        PORTEMON_CHECK(host->remove_count() == 1);
+        PORTEMON_CHECK(host->removed_once("managed/icon.stage"));
+        PORTEMON_CHECK(host->has_file("managed/game.zip"));
+        PORTEMON_CHECK(!host->has_file("managed/icon.png"));
+        PORTEMON_CHECK(owner.shutdown());
+    }
+
+    {
+        auto corrupt_host = std::make_shared<CorruptManagedStageHostIo>();
+        auto coordinator = std::make_shared<producer::HostIoCoordinator>(corrupt_host);
+        auto state = std::make_shared<rom::SourceAdmissionState>();
+        state->state = "verified";
+        state->stage = "verified";
+        rom::SourceOwner verified(new rom::VerifiedSource(source_bytes()));
+        state->verified = rom::VerifiedCartridge{
+            verified,
+            rom::SourceDescriptor{"stage-fixture", "fixture-sha1", "nds", std::nullopt, "stage.nds",
+                                  std::nullopt, 1},
+            std::nullopt, std::nullopt};
+        producer::SourceTicket ticket(state, corrupt_host, coordinator,
+                                      std::make_shared<storage::ByteAccounting>(), 91,
+                                      std::make_shared<producer::ImportPermitRevision>());
+        auto stage = ticket.stage_managed(producer::ManagedStagePaths{
+            "managed/rom.zip", "managed/rom.stage", "managed/rom.backup", "game.nds", std::nullopt,
+            std::nullopt, std::nullopt});
+        PORTEMON_CHECK(stage);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket.status().state != "failed" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        PORTEMON_CHECK(ticket.status().state == "failed");
+        PORTEMON_CHECK(corrupt_host->close_count == 1);
+        PORTEMON_CHECK(corrupt_host->remove_count == 1);
+        PORTEMON_CHECK(corrupt_host->removed_path == "managed/rom.stage");
+        PORTEMON_CHECK(corrupt_host->rotate_count == 0);
+        coordinator->shutdown();
+    }
+
+    {
+        auto failed_host = std::make_shared<FailedSourceReadHostIo>();
+        producer::Producer failed_source_producer(failed_host);
+        auto ticket = failed_source_producer.begin_source(producer::ExternalPath{"unused.nds"}, {},
+                                                          std::nullopt, "read-error.nds", "nds",
+                                                          std::nullopt);
+        PORTEMON_CHECK(ticket);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (ticket && ticket.value().status().state != "failed" &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        PORTEMON_CHECK(ticket && ticket.value().status().state == "failed");
+        PORTEMON_CHECK(failed_host->close_count() == 1);
+        auto stopped = failed_source_producer.shutdown();
+        PORTEMON_CHECK(stopped);
+    }
+
+    {
+        auto intake_host = std::make_shared<RecordingHostIo>();
+        producer::HostIoCoordinator coordinator(intake_host);
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool routed = false;
+        auto registered = coordinator.register_intake(88, [&](producer::IoCompletion completion) {
+            const auto* read = std::get_if<producer::ReadOwnedCompletion>(&completion);
+            std::lock_guard lock(mutex);
+            routed = read != nullptr && std::get<producer::IntakeTicket>(read->owner).value == 88;
+            changed.notify_one();
+        });
+        PORTEMON_CHECK(registered);
+        auto submitted = intake_host->submit(
+            producer::ReadOwned{producer::IntakeTicket{88}, "intake/source.nds"});
+        PORTEMON_CHECK(submitted);
+        {
+            std::unique_lock lock(mutex);
+            changed.wait_for(lock, std::chrono::seconds(1), [&] { return routed; });
+        }
+        PORTEMON_CHECK(routed);
+        coordinator.unregister_intake(88);
+    }
 
     {
         producer::Session independent_work(producer::GenerationIdentity{});
@@ -783,7 +2423,7 @@ void producer_session_tests() {
     profile.rom_sha1 = std::string(40, 'a');
     profile.lua_digest = "d" + std::string(64, '1');
     profile.asset_contract =
-        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, empty_definitions()};
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     const storage::ImmutableBuffer fixture_input = source_bytes();
     profile.families.push_back(producer::Family{
         "fixture.bytes",
@@ -898,7 +2538,7 @@ void producer_session_tests() {
 
     auto source_host = std::make_shared<HeldRequestHostIo>();
     producer::Producer source_producer(source_host);
-    constexpr std::string_view source_payload = "verified ROM bytes";
+    const std::string source_payload = binding_cartridge_bytes();
     constexpr std::string_view source_entry = "nested/game.nds";
     const auto payload_span =
         std::as_bytes(std::span(source_payload.data(), source_payload.size()));
@@ -908,7 +2548,7 @@ void producer_session_tests() {
     source_profile.rom_sha1 = codec::sha1_hex(payload_span);
     source_profile.lua_digest = "d" + std::string(64, '3');
     source_profile.asset_contract =
-        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, empty_definitions()};
+        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     auto source_selected =
         source_producer.select(std::move(source_profile),
                                producer::SourceBinding{producer::ExternalPathBinding{
@@ -958,7 +2598,7 @@ void producer_session_tests() {
     controlled_profile.rom_sha1 = std::string(40, 'c');
     controlled_profile.lua_digest = "d" + std::string(64, '2');
     controlled_profile.asset_contract =
-        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, empty_definitions()};
+        producer::AssetContract{23, 1, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     auto controlled_selection = controlled_producer.select(
         std::move(controlled_profile),
         producer::SourceBinding{producer::ExternalPathBinding{"synthetic.nds", false}},
@@ -1370,6 +3010,47 @@ void producer_session_tests() {
             PORTEMON_CHECK(rotation_host->request_count<producer::WriteOwned>() == 1);
         }
         PORTEMON_CHECK(rotation_producer.shutdown());
+    }
+
+    {
+        auto inventory_profile = restore_profile();
+        auto checked_identity = producer::validate_profile(inventory_profile);
+        PORTEMON_CHECK(checked_identity);
+        if (checked_identity) {
+            const producer::JobRef ref{"hgss.source_plan", ""};
+            producer::SourceInventory inventory;
+            inventory.map_ids = {2, 7};
+            inventory.message_bank_ids = {13, 219};
+            inventory.map_data_ids = {2, 7};
+            inventory.cells = {{11, 0}, {11, 3}};
+            inventory.cell_index = {
+                {11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4}, {{11, 3}, 1, 1, 7, 0, 9, 4}}}};
+            inventory.map_cells = {{2, {{11, 0}}}, {7, {{11, 3}}}};
+            inventory.script_member_ids = {4, 9};
+            inventory.script_members = {{4, {{0, "vanilla.hgss.scr_seq.0004.script_000"}}},
+                                        {9, {{0, "vanilla.hgss.scr_seq.0009.script_000"}}}};
+            inventory.skipped_script_member_ids = {5};
+            inventory.audio_bank_ids = {1, 6};
+            inventory.audio_sequences = {{3, std::string("MUS_TEST"), 1}, {8, std::nullopt, 6}};
+            inventory.excluded_maps = {{12, "unsupported layout"}};
+            storage::GenerationStore store;
+            PORTEMON_CHECK(store.commit(
+                producer::PreparedArtifact{ref, {}, {}, producer::OperationResult{inventory}}));
+            storage::SnapshotCut cut;
+            cut.identity = checked_identity.value();
+            cut.store_owner = store.state_owner();
+            auto inventory_archive = snapshot_buffer(std::move(cut));
+            PORTEMON_CHECK(inventory_archive != nullptr);
+            auto restored = storage::hydrate_candidate(inventory_archive, checked_identity.value());
+            PORTEMON_CHECK(restored);
+            if (restored) {
+                const auto fact = restored.value().store.state_owner()->facts.find(ref);
+                PORTEMON_CHECK(fact != restored.value().store.state_owner()->facts.end());
+                if (fact != restored.value().store.state_owner()->facts.end())
+                    PORTEMON_CHECK(std::get<producer::SourceInventory>(fact->second->result) ==
+                                   inventory);
+            }
+        }
     }
 }
 

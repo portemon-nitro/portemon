@@ -8,6 +8,7 @@
 local Errors = require("libs.errors.src.Errors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 local FieldWeatherCache = require("libs.assets.src.field.FieldWeatherCache")
+local FieldWeatherSources = require("romdump.src.config.FieldWeatherSources")
 local Hashing = require("romdump.src.digest.Hashing")
 
 local FieldWeatherCompiler = {}
@@ -17,17 +18,6 @@ FieldWeatherCompiler.ERROR = {
 }
 
 -- The eight Diamond Dust calendar dates (retail ROM).
-local DIAMOND_DUST_DATES = {
-  { month = 1, day = 1 },
-  { month = 1, day = 31 },
-  { month = 2, day = 1 },
-  { month = 2, day = 29 },
-  { month = 3, day = 15 },
-  { month = 10, day = 10 },
-  { month = 12, day = 3 },
-  { month = 12, day = 31 },
-}
-
 local function resolveMapId(symbol, fallback)
   local ok, MapCatalog = pcall(require, "romdump.src.digest.map.MapCatalog")
   if ok and MapCatalog and MapCatalog.idForSymbol then
@@ -54,10 +44,11 @@ local function buildCatalog()
     presets[id] = HgssFieldFog.runtimePreset(full)
   end
 
-  local mtSilverSummit = resolveMapId("MAP_MOUNT_SILVER_CAVE_SUMMIT", 465)
-  local lakeOfRage = resolveMapId("MAP_LAKE_OF_RAGE", 88)
-  local flagDefog = resolveFlag("FLAG_SYS_DEFOG", 2420)
-  local flagFlash = resolveFlag("FLAG_SYS_FLASH", 2419)
+  local mtSilverSummit =
+    resolveMapId(FieldWeatherSources.mtSilverSummitMapSymbol, FieldWeatherSources.mtSilverSummitMapId)
+  local lakeOfRage = resolveMapId(FieldWeatherSources.lakeOfRageMapSymbol, FieldWeatherSources.lakeOfRageMapId)
+  local flagDefog = resolveFlag(FieldWeatherSources.defogFlagName, FieldWeatherSources.defogFlagId)
+  local flagFlash = resolveFlag(FieldWeatherSources.flashFlagName, FieldWeatherSources.flashFlagId)
 
   local rules = {
     {
@@ -65,7 +56,7 @@ local function buildCatalog()
       mapId = mtSilverSummit,
       weatherId = 8,
       requireNoPenalty = true,
-      dates = DIAMOND_DUST_DATES,
+      dates = FieldWeatherSources.diamondDustDates,
     },
     {
       kind = "map_var_equals",

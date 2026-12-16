@@ -18,69 +18,13 @@ local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokeniz
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
+local StartupSources = require("romdump.src.config.StartupSources")
 
 local TitleScreenCompiler = {}
 
-local ARCHIVE = "NARC_demo_title_titledemo"
----@class TitleSurfaceSource
----@field char integer
----@field screen integer
----@field palette integer
-
----@class TitleSparkleSource
----@field model integer
----@field joint integer
----@field pattern integer
-
----@alias TitleClipField "joint"|"srt"|"color"|"pattern"
-
----@class TitleClipSpec
----@field field TitleClipField
----@field format string
----@field category string
----@field kind string
-
----@class TitleResources
----@field model integer
----@field clips table<TitleClipField, integer>
----@field sparkle TitleSparkleSource
----@field surfaces table<string, TitleSurfaceSource>
----@field crySpeciesId integer
----@field legendary string
-
----@type table<string, TitleResources>
-local RESOURCES = {
-  heartgold = {
-    model = 25,
-    clips = { joint = 26, srt = 27, color = 28, pattern = 29 },
-    sparkle = { model = 38, joint = 39, pattern = 40 },
-    surfaces = {
-      editionLogo = { char = 34, screen = 35, palette = 4 },
-      subscreenLower = { char = 3, screen = 0, palette = 4 },
-    },
-    crySpeciesId = 250,
-    legendary = "ho-oh",
-  },
-  soulsilver = {
-    model = 20,
-    clips = { joint = 21, srt = 22, pattern = 23, color = 24 },
-    sparkle = { model = 41, joint = 42, pattern = 43 },
-    surfaces = {
-      editionLogo = { char = 36, screen = 37, palette = 2 },
-      subscreenLower = { char = 1, screen = 0, palette = 2 },
-    },
-    crySpeciesId = 249,
-    legendary = "lugia",
-  },
-}
-
----@type TitleClipSpec[]
-local CLIPS = {
-  { field = "joint", format = "NSBCA", category = "joint", kind = "trs" },
-  { field = "srt", format = "NSBTA", category = "material", kind = "texsrt" },
-  { field = "pattern", format = "NSBTP", category = "material", kind = "pattern" },
-  { field = "color", format = "NSBMA", category = "material", kind = "color" },
-}
+local ARCHIVE = StartupSources.TITLE_ARCHIVE
+local RESOURCES = StartupSources.TITLE_RESOURCES
+local CLIPS = StartupSources.TITLE_CLIPS
 
 ---@param message string
 ---@param context Errors.Context
@@ -260,7 +204,8 @@ local function compilePrompt(romFs, versionId, dependencies)
     sourceError("title prompt message archive is unavailable", { error = tostring(err) })
   end
   archive = assert(archive)
-  local bytes = readMember(archive, 719, "touch-to-start-message", dependencies, "messages")
+  local bytes =
+    readMember(archive, StartupSources.TITLE_MESSAGE_BANK, "touch-to-start-message", dependencies, "messages")
   local bank, decodeError = FieldMessageBank.decode(bytes, { label = "title-message-bank-719" })
   if bank == nil then
     sourceError("title prompt message bank is malformed", { error = tostring(decodeError) })
@@ -268,10 +213,11 @@ local function compilePrompt(romFs, versionId, dependencies)
   bank = assert(bank)
   local message = bank.messages[1]
   if message == nil then
-    sourceError("title prompt message is missing", { bankId = 719, messageId = 0 })
+    sourceError("title prompt message is missing", { bankId = StartupSources.TITLE_MESSAGE_BANK, messageId = 0 })
   end
   message = assert(message)
-  local tokens, tokenizeError = FieldMessageTokenizer.tokenize(message.raw, charmap, { bankId = 719, messageId = 0 })
+  local tokens, tokenizeError =
+    FieldMessageTokenizer.tokenize(message.raw, charmap, { bankId = StartupSources.TITLE_MESSAGE_BANK, messageId = 0 })
   if tokens == nil then
     sourceError("title prompt message could not be tokenized", { error = tostring(tokenizeError) })
   end
@@ -284,126 +230,17 @@ local function compilePrompt(romFs, versionId, dependencies)
   -- not a retyped literal: the retail wording flows through untouched.
   local displayText = parsedText:sub(#"{ALN_CENTER}" + 1)
   assert(displayText ~= "", "title prompt carries no display text after its alignment tag")
-  -- The retail prompt ink is an edition-specific text-palette entry
-  -- (src/title_screen.c, TitleScreenAnim_Load2dBgGfx): HeartGold prints
-  -- with foreground index 1 over RGB(27, 8, 0), SoulSilver with
-  -- foreground index 2 over RGB(0, 28, 31). Both are DS RGB555 literals
-  -- compiled here to 0..1 floats; the shadow index matches the
-  -- foreground index per edition, so both passes share one RGB.
-  local promptRgb = versionId == "heartgold" and { 27 / 31, 8 / 31, 0 } or { 0, 28 / 31, 1 }
   return {
     text = displayText,
     alignment = "center",
     tokens = tokens,
-    color = versionId == "heartgold" and {
-      foreground = 1,
-      shadow = 1,
-      background = 0,
-      foregroundRgb = { promptRgb[1], promptRgb[2], promptRgb[3] },
-      shadowRgb = { promptRgb[1], promptRgb[2], promptRgb[3] },
-    } or {
-      foreground = 2,
-      shadow = 2,
-      background = 0,
-      foregroundRgb = { promptRgb[1], promptRgb[2], promptRgb[3] },
-      shadowRgb = { promptRgb[1], promptRgb[2], promptRgb[3] },
-    },
-    flash = {
-      initialDelayFrames = 30,
-      initialPhaseFrame = 30,
-      cycleFrames = 45,
-      visibleFrames = 30,
-      hiddenFrames = 15,
-    },
+    color = StartupSources.titlePromptColor(versionId),
+    flash = StartupSources.titlePromptFlash(),
   }
 end
 
-local CAMERA = {
-  heartgold = {
-    endPosition = { 625, 152, 256 },
-    points = {
-      { position = { 180, 177, 301 }, durationSeconds = 10 },
-      { position = { 335, -293, 296 }, durationSeconds = 5 },
-      { position = { 180, 177, 301 }, durationSeconds = 5 },
-      { position = { 625, 152, 256 }, durationSeconds = 10 },
-    },
-  },
-  soulsilver = {
-    endPosition = { 420, 87, 331 },
-    points = {
-      { position = { 105, 162, 291 }, durationSeconds = 10 },
-      { position = { 395, 432, 191 }, durationSeconds = 5 },
-      { position = { 105, 162, 291 }, durationSeconds = 5 },
-      { position = { 420, 87, 331 }, durationSeconds = 10 },
-    },
-  },
-}
-
--- The retail title camera uses Nitro perspective with half-angle 0xB60 on a
--- 4:3 source frame and a near/far clip pair of (0, 0.5). The source near
--- plane is not representable to a host depth projection, so the manifest
--- keeps the raw source clip facts while the runtime maps them onto a
--- stable positive GPU range that contains the whole camera script.
-local function titleProjection()
-  return {
-    nitroHalfAngleIndex = 0xB60,
-    sourceAspect = { width = 4, height = 3 },
-    sourceNear = 0,
-    sourceFar = 0.5,
-  }
-end
-
--- The retail title screen enables exactly two white directional lights whose
--- source vectors normalize to straight up: (0, 0.635498, 0) and
--- (0, 0.476807, 0). Slots 2 and 3 stay disabled. Material registers are the
--- constant title profile: a white diffuse key over a mid ambient floor with
--- specular and emission off, so upward faces shade while the model can
--- never render unlit. Each slot carries the packed RGB555 register the GPU
--- upload reads plus the normalized float aliases the scene lighting record
--- exposes to the shared field-lighting selection.
-local WHITE_RGB555 = 31 + 31 * 32 + 31 * 1024
-local AMBIENT_RGB555 = 10 + 10 * 32 + 10 * 1024
-local FX12_ONE = 4096
-local function titleLighting()
-  local function slot(enabled, x, y, z)
-    local color = enabled and { 1, 1, 1 } or { 0, 0, 0 }
-    return {
-      enabled = enabled,
-      colorRgb555 = enabled and WHITE_RGB555 or 0,
-      color = color,
-      vectorFx12 = { x, y, z },
-      direction = { x / FX12_ONE, y / FX12_ONE, z / FX12_ONE },
-    }
-  end
-  return {
-    records = {
-      {
-        endHalfSeconds = 43200,
-        lights = {
-          slot(true, 0, FX12_ONE, 0),
-          slot(true, 0, FX12_ONE, 0),
-          slot(false, 0, 0, 0),
-          slot(false, 0, 0, 0),
-        },
-        diffuseRgb555 = WHITE_RGB555,
-        ambientRgb555 = AMBIENT_RGB555,
-        specularRgb555 = 0,
-        emissionRgb555 = 0,
-      },
-    },
-  }
-end
-
-local function cameraTimeline(versionId)
-  local source = assert(CAMERA[versionId])
-  return {
-    start = { position = { 0, 65, 72 }, target = { 0, 90, 0 } },
-    target = { -2, 124, -38 },
-    endPosition = source.endPosition,
-    points = source.points,
-    movement = { unitsPerFrame = 5, tolerance = 1, waitFramesPerSecond = 30 },
-  }
-end
+local titleProjection = StartupSources.titleProjection
+local titleLighting = StartupSources.titleLighting
 
 local function baseTexturePack(model, modelPack)
   local missing = {}
@@ -621,22 +458,7 @@ local function compile(romFs, versionId)
       clips = clips,
       surfaces = surfaces,
       sparkle = { model = sparkleModel, clips = sparkleClips },
-      timeline = {
-        camera = cameraTimeline(versionId),
-        animation = { startFrame = 0, framesPerUpdate = 1 },
-        titleReveal = { delayFrames = 3, durationFrames = 32 },
-        start = { initialDelayFrames = 30, activeDurationFrames = 2340 },
-        glow = {
-          fadeInSteps = 61,
-          fadeOutSteps = 61,
-          pauseFrames = 21,
-          color = { 12, 12, 12 },
-        },
-        attachments = {
-          model = { framesPerUpdate = 1, endFrame = "wrap-to-zero" },
-          sparkle = { framesPerUpdate = 1, endFrame = "wrap-to-zero" },
-        },
-      },
+      timeline = StartupSources.titleTimeline(versionId),
       prompt = prompt,
       projection = titleProjection(),
       lighting = titleLighting(),

@@ -2,11 +2,14 @@
 #include "runtime/src/codec/deflate.hpp"
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
+#include "runtime/src/codec/lz.hpp"
+#include "runtime/src/codec/reader.hpp"
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -52,7 +55,8 @@ void lua_large_table_and_invalid_number() {
     std::vector<producer::LiteralEntry> entries;
     entries.reserve(129);
     for (std::int64_t index = 1; index <= 129; ++index) {
-        entries.push_back({producer::LiteralKey{index}, producer::LiteralValue{index * 2.0}});
+        entries.push_back({producer::LiteralKey{index},
+                           producer::LiteralValue{static_cast<double>(index) * 2.0}});
     }
     const auto encoded = codec::encode_lua_data(table(std::move(entries)));
     PORTEMON_CHECK(encoded);
@@ -122,6 +126,52 @@ void zip32_records_use_little_endian_fields() {
     PORTEMON_CHECK(codec::read_zip_u32(end, 16) == 24);
 }
 
+void checked_reader_uses_borrowed_little_endian_ranges() {
+    const std::array<std::byte, 8> data{std::byte{'N'},  std::byte{'S'},  std::byte{0x34},
+                                        std::byte{0x12}, std::byte{0x78}, std::byte{0x56},
+                                        std::byte{0x34}, std::byte{0x12}};
+    const codec::Reader reader(data);
+    const auto magic = reader.ascii(0, 2);
+    const auto word = reader.u16le(2);
+    const auto dword = reader.u32le(4);
+    PORTEMON_CHECK(magic && magic.value() == "NS");
+    PORTEMON_CHECK(word && word.value() == 0x1234U);
+    PORTEMON_CHECK(dword && dword.value() == 0x12345678U);
+    const auto view = reader.bytes(2, 2);
+    PORTEMON_CHECK(view && view.value().data() == data.data() + 2);
+    PORTEMON_CHECK(!reader.u32le(5));
+    PORTEMON_CHECK(!reader.bytes(std::numeric_limits<std::size_t>::max(), 1));
+}
+
+void lz10_decodes_literals_and_rejects_truncated_backreferences() {
+    const std::array<std::byte, 8> literal_stream{std::byte{0x10}, std::byte{3},  std::byte{0},
+                                                  std::byte{0},    std::byte{0},  std::byte{'A'},
+                                                  std::byte{'B'},  std::byte{'C'}};
+    const auto decoded = codec::decode_lz10(literal_stream);
+    PORTEMON_CHECK(decoded);
+    if (decoded) {
+        PORTEMON_CHECK(decoded.value().size() == 3U);
+        PORTEMON_CHECK(decoded.value()[0] == std::byte{'A'});
+        PORTEMON_CHECK(decoded.value()[1] == std::byte{'B'});
+        PORTEMON_CHECK(decoded.value()[2] == std::byte{'C'});
+    }
+    const std::array<std::byte, 9> overlapping_backref{
+        std::byte{0x10}, std::byte{8},   std::byte{0},    std::byte{0}, std::byte{0x20},
+        std::byte{'A'},  std::byte{'B'}, std::byte{0x30}, std::byte{1}};
+    const auto repeated = codec::decode_lz10(overlapping_backref);
+    PORTEMON_CHECK(repeated);
+    if (repeated) {
+        PORTEMON_CHECK(repeated.value().size() == 8U);
+        PORTEMON_CHECK(repeated.value()[0] == std::byte{'A'});
+        PORTEMON_CHECK(repeated.value()[1] == std::byte{'B'});
+        for (std::size_t index = 2; index < repeated.value().size(); ++index)
+            PORTEMON_CHECK(repeated.value()[index] == repeated.value()[index - 2U]);
+    }
+    const std::array<std::byte, 6> truncated_backref{
+        std::byte{0x10}, std::byte{3}, std::byte{0}, std::byte{0}, std::byte{0x80}, std::byte{0}};
+    PORTEMON_CHECK(!codec::decode_lz10(truncated_backref));
+}
+
 } // namespace
 
 void codec_tests() {
@@ -130,5 +180,7 @@ void codec_tests() {
     raw_deflate_bounds_and_roundtrip();
     known_hash_and_crc_vectors();
     zip32_records_use_little_endian_fields();
+    checked_reader_uses_borrowed_little_endian_ranges();
+    lz10_decodes_literals_and_rejects_truncated_backreferences();
 }
 } // namespace portemon::runtime::tests

@@ -8,6 +8,8 @@
 -- category palette overrides (sub_02077818); the shared palette/cell/
 -- animation members and the NARC 8 archive identity come from the
 -- sub_02077690, sub_02077694, sub_02077698, and sub_020776B4 selectors.
+-- Animation sequence 0 carries one type-0 frame (no transform) referencing
+-- cell 0 of the cell bank, so the shared frame renders as that cell.
 -- Resource kinds and source compression state come from
 -- the retail ROM's resource data (animation member 243,
 -- compressed), resdat_00000025.json (cell member 242, compressed),
@@ -19,7 +21,7 @@ local MoveIconSources = {}
 
 MoveIconSources.archive = { alias = "NARC_a_0_0_8", symbol = "NARC_a_0_0_8" }
 
-MoveIconSources.shared = { palette = 74, cell = 242, animation = 243, frame = 0 }
+MoveIconSources.shared = { palette = 74, cell = 242, animation = 243, frame = 0, frameCell = 0 }
 
 -- Character member by type id.
 MoveIconSources.typeChars = {

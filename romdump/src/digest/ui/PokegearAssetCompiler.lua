@@ -119,7 +119,8 @@ end
 
 local function dimChannel(expanded)
   local source = toSourceChannel(expanded)
-  local blended = source + math.floor(((0 - source) * 8) / 16)
+  local policy = PokegearSources.dimPolicy
+  local blended = source + math.floor(((0 - source) * policy.blendNumerator) / policy.blendDivisor)
   return math.floor((blended * 255 + 15) / 31)
 end
 
@@ -209,8 +210,8 @@ local function compileCursorSkinAnimations(archive, assets)
   local perSkin = {}
   for _, skin in ipairs(PokegearSources.skins) do
     local role = "shell.cursor.skin" .. skin
-    local charBytes = unpackMember(archive, 6 + skin, role .. ".character")
-    local paletteBytes = unpackMember(archive, 0 + skin, role .. ".palette")
+    local charBytes = unpackMember(archive, PokegearSources.shellCursor.characterBase + skin, role .. ".character")
+    local paletteBytes = unpackMember(archive, PokegearSources.shellCursor.paletteBase + skin, role .. ".palette")
     local character = decode("decodeChar", charBytes, role .. ".character")
     local palette = decode("decodePalette", paletteBytes, role .. ".palette")
     local map = {}
@@ -255,8 +256,8 @@ local function compileCursorSkinAnimations(archive, assets)
 end
 
 local function compileCursorAnimation(archive, assets)
-  local charBytes = unpackMember(archive, 6, "shell.cursor.character")
-  local paletteBytes = unpackMember(archive, 0, "shell.cursor.palette")
+  local charBytes = unpackMember(archive, PokegearSources.shellCursor.characterBase + 0, "shell.cursor.character")
+  local paletteBytes = unpackMember(archive, PokegearSources.shellCursor.paletteBase + 0, "shell.cursor.palette")
   local cellBytes = unpackMember(archive, PokegearSources.shellCursor.cell, "shell.cursor.cell")
   local animBytes = unpackMember(archive, PokegearSources.shellCursor.anim, "shell.cursor.animation")
   local character = decode("decodeChar", charBytes, "shell.cursor.character")
@@ -454,9 +455,13 @@ local function _compile(romFs, versionId)
     -- with it. All variants render from nonmutating palette copies so
     -- the bright planes sharing each member stay exact.
     local phoneFgPalette = decodePaletteMember(phoneArchive, phoneFg.palette, "phone.foregroundPalette.skin" .. skin)
-    local dimBanks = {}
-    for bank = 0, 10 do
-      dimBanks[bank] = true
+    local dimPolicy = PokegearSources.dimPolicy
+    local function bankSet(banks)
+      local set = {}
+      for _, bank in ipairs(banks) do
+        set[bank] = true
+      end
+      return set
     end
     phoneForegroundDim[skin] = renderTriple(
       phoneArchive,
@@ -464,28 +469,23 @@ local function _compile(romFs, versionId)
       "phone.foregroundDim.skin" .. skin,
       assets,
       "phone-foreground-dim-skin-" .. skin,
-      withDimmedBanks(phoneFgPalette, dimBanks)
+      withDimmedBanks(phoneFgPalette, bankSet(dimPolicy.foregroundDimBanks))
     )
-    local choiceBanks = {}
-    for bank = 0, 10 do
-      choiceBanks[bank] = true
-    end
-    choiceBanks[1] = nil
-    choiceBanks[10] = nil
     phoneForegroundDimChoice[skin] = renderTriple(
       phoneArchive,
       phoneFg,
       "phone.foregroundDimChoice.skin" .. skin,
       assets,
       "phone-foreground-dim-choice-skin-" .. skin,
-      withDimmedBanks(phoneFgPalette, choiceBanks)
+      withDimmedBanks(phoneFgPalette, bankSet(dimPolicy.foregroundDimChoiceBanks))
     )
-    if phoneFgPalette.colors[2 * 16 + 16] == nil then
+    local listDimBase = dimPolicy.listPaletteDimBank * 16
+    if phoneFgPalette.colors[listDimBase + 16] == nil then
       error("pokegear palette bank is out of range: phone.listPaletteDim.skin" .. skin, 0)
     end
     local dimList = {}
     for index = 1, 16 do
-      dimList[index] = dimColor(phoneFgPalette.colors[2 * 16 + index])
+      dimList[index] = dimColor(phoneFgPalette.colors[listDimBase + index])
     end
     phoneListPaletteDim[skin] = dimList
     local shellFgPalette = decodePaletteMember(shellArchive, shellFg.palette, "shell.foregroundPalette.skin" .. skin)
@@ -498,7 +498,7 @@ local function _compile(romFs, versionId)
       "phone.dimShellForeground.skin" .. skin,
       assets,
       "phone-dim-shell-foreground-skin-" .. skin,
-      withDimmedBanks(shellFgPalette, { [14] = true, [15] = true })
+      withDimmedBanks(shellFgPalette, bankSet(dimPolicy.shellDimBanks))
     )
 
     local radioMainSel = PokegearSources.radioMain(skin)
@@ -518,27 +518,18 @@ local function _compile(romFs, versionId)
     selections["map.foreground.skin" .. skin] = { path = PokegearSources.archives.map.path, members = mapFg }
     mapForeground[skin] =
       renderTriple(mapArchive, mapFg, "map.foreground.skin" .. skin, assets, "map-foreground-skin-" .. skin)
-    for _, plane in ipairs({
-      { target = mapWorld, role = "world", name = "map-world", selector = PokegearSources.mapWorld },
-      {
-        target = mapMarkingPanel,
-        role = "markingPanel",
-        name = "map-marking-panel",
-        selector = PokegearSources.mapMarkingPanel,
-      },
-      {
-        target = mapMarkingBackdrop,
-        role = "markingBackdrop",
-        name = "map-marking-backdrop",
-        selector = PokegearSources.mapMarkingBackdrop,
-      },
-      { target = mapUpper, role = "upper", name = "map-upper", selector = PokegearSources.mapUpper },
-      { target = mapPreviews, role = "previews", name = "map-previews", selector = PokegearSources.mapPreviews },
-    }) do
-      local selection = plane.selector(skin)
+    local planeTargets = {
+      world = mapWorld,
+      markingPanel = mapMarkingPanel,
+      markingBackdrop = mapMarkingBackdrop,
+      upper = mapUpper,
+      previews = mapPreviews,
+    }
+    for _, plane in ipairs(PokegearSources.mapPlanes) do
+      local selection = PokegearSources[plane.selector](skin)
       selections["map." .. plane.role .. ".skin" .. skin] =
         { path = PokegearSources.archives.map.path, members = selection }
-      plane.target[skin] = renderTriple(
+      planeTargets[plane.role][skin] = renderTriple(
         mapArchive,
         selection,
         "map." .. plane.role .. ".skin" .. skin,
@@ -600,13 +591,15 @@ local function _compile(romFs, versionId)
       fly.menuPalette[index] = { r = color.r, g = color.g, b = color.b }
     end
   end
-  for role, selection in pairs(PokegearSources.fly) do
+  for _, role in ipairs(PokegearSources.flyRoleOrder) do
+    local selection = PokegearSources.fly[role]
     selections["fly." .. role] = { path = PokegearSources.archives.map.path, members = selection }
     fly[role] = renderTriple(mapArchive, selection, "fly." .. role, assets, "fly-" .. role)
   end
 
   local mapSprites = {}
-  for setName, selection in pairs(PokegearSources.mapSprites) do
+  for _, setName in ipairs(PokegearSources.mapSpriteOrder) do
+    local selection = PokegearSources.mapSprites[setName]
     selections["map.sprites." .. setName] = {
       path = PokegearSources.archives.map.path,
       members = {
@@ -630,7 +623,8 @@ local function _compile(romFs, versionId)
   -- The setup and phone OBJ sets follow the map sprite shape exactly:
   -- one named set per card from its own card archive and palette.
   local configureSprites = {}
-  for setName, selection in pairs(PokegearSources.configureSprites) do
+  for _, setName in ipairs(PokegearSources.configureSpriteOrder) do
+    local selection = PokegearSources.configureSprites[setName]
     selections["configure.sprites." .. setName] = {
       path = PokegearSources.archives.configure.path,
       members = {
@@ -652,7 +646,8 @@ local function _compile(romFs, versionId)
   end
 
   local phoneSprites = {}
-  for setName, selection in pairs(PokegearSources.phoneSprites) do
+  for _, setName in ipairs(PokegearSources.phoneSpriteOrder) do
+    local selection = PokegearSources.phoneSprites[setName]
     selections["phone.sprites." .. setName] = {
       path = PokegearSources.archives.phone.path,
       members = {
@@ -682,7 +677,12 @@ local function _compile(romFs, versionId)
   -- set under distinct staged paths.
   local phoneObjPalette =
     decodePaletteMember(phoneArchive, PokegearSources.phoneSpritePalette, "phone.spritesDim.palette")
-  for setName, selection in pairs(PokegearSources.phoneSprites) do
+  local spriteDimBanks = {}
+  for _, bank in ipairs(PokegearSources.dimPolicy.spriteDimBanks) do
+    spriteDimBanks[bank] = true
+  end
+  for _, setName in ipairs(PokegearSources.phoneSpriteOrder) do
+    local selection = PokegearSources.phoneSprites[setName]
     phoneSpritesDim[setName] = compileSpriteSet(
       phoneArchive,
       assets,
@@ -690,7 +690,7 @@ local function _compile(romFs, versionId)
       "phone-sprite-dim-" .. setName,
       selection,
       PokegearSources.phoneSpritePalette,
-      withDimmedBanks(phoneObjPalette, { [2] = true, [3] = true })
+      withDimmedBanks(phoneObjPalette, spriteDimBanks)
     )
   end
 
@@ -715,7 +715,8 @@ local function _compile(romFs, versionId)
   if spriteArchive:memberCount() ~= PokegearSources.spriteArchive.memberCount then
     error("pokegear sprite archive has an unexpected member count: " .. PokegearSources.spriteArchive.path, 0)
   end
-  for _, binding in pairs(PokegearSources.spriteBindings) do
+  for _, setName in ipairs(PokegearSources.spriteBindingOrder) do
+    local binding = PokegearSources.spriteBindings[setName]
     for _, memberId in ipairs({ binding.char, binding.palette, binding.cell, binding.anim, binding.header }) do
       local member, memberErr = spriteArchive:readMember(memberId)
       if member == nil then

@@ -8,7 +8,7 @@
 -- 17x4 grid from source tiles 1..68. Every archive alias and member number
 -- lives here and in the compiler dependencies; the generated manifest never
 -- carries them. Member numbers are zero-based per the repository convention.
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.config.MapSources").catalog
 
 local FieldEntrySources = {}
 

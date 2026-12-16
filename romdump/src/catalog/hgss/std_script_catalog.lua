@@ -4,6 +4,7 @@
 -- Pure data; no love dependency.
 return {
   schema = 1,
+  version = "hgss-std-script-catalog-v1",
   namesById = {
     [2000] = "signpost",
     [2001] = "hidden_item_fanfare",

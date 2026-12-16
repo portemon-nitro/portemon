@@ -33,6 +33,7 @@ local Swav = require("libs.nds.src.nitro.sound.Swav")
 local AudioCompiler = {}
 
 local SDAT_PATH = "data/sound/gs_sound_data.sdat"
+AudioCompiler.SOURCE_PATH = SDAT_PATH
 
 ---@class AudioCompiler.BankPlan
 ---@field bankId integer

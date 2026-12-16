@@ -140,7 +140,7 @@ function NewGameInitCompiler.compileFromRom(romFs, sha1hex, hashLua)
       romFs and romFs.read and romFs.openNarc and romFs.resolvedNarc,
       "compileFromRom requires a RomFs-shaped object"
     )
-    local ScriptBinaryDecoder = require("romdump.src.digest.script.ScriptBinaryDecoder")
+    local ScriptBinaryDecoder = require("romdump.src.build.recipes.StartupScriptDecoder")
     local ScriptMembers = require("romdump.src.catalog.hgss.script_members")
     local SourceCatalog = require("romdump.src.digest.script.SourceCatalog")
 

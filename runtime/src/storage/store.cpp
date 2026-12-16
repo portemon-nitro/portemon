@@ -114,6 +114,9 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
         }
         std::sort(paths.begin(), paths.end());
         paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+        auto valid_paths = producer::validate_operation_result_paths(artifact.result, paths);
+        if (!valid_paths)
+            return Result<PreparedCommit>::failure(valid_paths.error());
         auto fact = std::make_shared<const ArtifactFact>(
             ArtifactFact{std::move(artifact.job), std::move(artifact.depends), std::move(paths),
                          artifact.result});

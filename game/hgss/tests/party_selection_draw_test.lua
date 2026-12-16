@@ -20,7 +20,6 @@ local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
-local RecordingPreparationBinding = require("tests.support.RecordingPreparationBinding")
 
 local HOST_MODULE = "game.hgss.src.field.PartySelectionHost"
 local TARGET_MODULE = "game.hgss.src.field.FieldPresentationResources"
@@ -201,38 +200,15 @@ local function buildDoubles(sink, calls)
         function pool:build(prepare)
           return prepare()
         end
-        function pool:admit(prepare)
-          return prepare()
+        function pool:admit(acquire)
+          return acquire()
         end
         function pool:meshFor()
-          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
-        end
-        function pool:tryMeshFor()
           return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
         end
         function pool:sharedImage()
           return {}
         end
-        function pool:trySharedImage()
-          return {}
-        end
-        function pool:heldImage()
-          return {}
-        end
-        function pool:prefetchGeometry(_) end
-        function pool:prefetchShared(_, _, _) end
-        function pool:checkpoint()
-          return {
-            meshes = 0,
-            triangles = 0,
-            leases = 0,
-            meshKeys = {},
-            pooledKeys = {},
-            imageTokens = {},
-            prefetch = {},
-          }
-        end
-        function pool:rollbackTo(_) end
         return pool
       end,
     },
@@ -380,33 +356,6 @@ local function compositionRuntime()
       runtime.summaryPreparation = nil
     end
   end
-  -- The recording Safari seams mirror the production runtime bindings:
-  -- one live acquire callback with an identity, removed only by its own
-  -- identity so a stale unbind can never drop a replacement owner.
-  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
-    assert(runtime._safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
-    runtime._safariAreaCustomizerPreparation = { id = 1, acquire = acquire }
-    return runtime._safariAreaCustomizerPreparation.id
-  end
-  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
-    local current = runtime._safariAreaCustomizerPreparation
-    if current ~= nil and current.id == binding then
-      runtime._safariAreaCustomizerPreparation = nil
-    end
-  end
-  runtime.bindSafariDecorationPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
-    assert(runtime._safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
-    runtime._safariDecorationPreparation = { id = 1, acquire = acquire }
-    return runtime._safariDecorationPreparation.id
-  end
-  runtime.unbindSafariDecorationPreparation = function(_, binding)
-    local current = runtime._safariDecorationPreparation
-    if current ~= nil and current.id == binding then
-      runtime._safariDecorationPreparation = nil
-    end
-  end
   -- The recording care seam mirrors the production runtime binding: the
   -- presented field installs the per-open care lease factory and a headless
   -- runtime installs none. This suite draws the party picker only, so the
@@ -423,9 +372,6 @@ local function compositionRuntime()
       runtime.carePreparation = nil
     end
   end
-  -- The Alph trio preparations follow the production late-bound
-  -- shape (see RecordingPreparationBinding.installAlph).
-  RecordingPreparationBinding.installAlph(runtime)
   -- The recording pokedex seam mirrors the production runtime binding:
   -- one live acquire callback with an identity, removed only by its own
   -- identity so a stale unbind can never drop a replacement owner.
@@ -451,42 +397,6 @@ local function compositionRuntime()
     local current = runtime.easyChatPreparation
     if current ~= nil and current.id == binding then
       runtime.easyChatPreparation = nil
-    end
-  end
-  runtime.bindSafariAreaCustomizerPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "customizer preparation binding requires its acquire function")
-    assert(runtime.safariAreaCustomizerPreparation == nil, "one customizer preparation binding owns the presented lifetime")
-    runtime.safariAreaCustomizerPreparation = { id = 1, acquire = acquire }
-    return runtime.safariAreaCustomizerPreparation.id
-  end
-  runtime.unbindSafariAreaCustomizerPreparation = function(_, binding)
-    local current = runtime.safariAreaCustomizerPreparation
-    if current ~= nil and current.id == binding then
-      runtime.safariAreaCustomizerPreparation = nil
-    end
-  end
-  runtime.bindSafariDecorationPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "decoration preparation binding requires its acquire function")
-    assert(runtime.safariDecorationPreparation == nil, "one decoration preparation binding owns the presented lifetime")
-    runtime.safariDecorationPreparation = { id = 1, acquire = acquire }
-    return runtime.safariDecorationPreparation.id
-  end
-  runtime.unbindSafariDecorationPreparation = function(_, binding)
-    local current = runtime.safariDecorationPreparation
-    if current ~= nil and current.id == binding then
-      runtime.safariDecorationPreparation = nil
-    end
-  end
-  runtime.bindVoltorbFlipPreparation = function(_, acquire)
-    assert(type(acquire) == "function", "card game preparation binding requires its acquire function")
-    assert(runtime.voltorbFlipPreparation == nil, "one card game preparation binding owns the presented lifetime")
-    runtime.voltorbFlipPreparation = { id = 1, acquire = acquire }
-    return runtime.voltorbFlipPreparation.id
-  end
-  runtime.unbindVoltorbFlipPreparation = function(_, binding)
-    local current = runtime.voltorbFlipPreparation
-    if current ~= nil and current.id == binding then
-      runtime.voltorbFlipPreparation = nil
     end
   end
   runtime.bindMailPreparation = function(_, prepare)

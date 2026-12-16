@@ -11,6 +11,7 @@
 
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local Errors = require("libs.errors.src.Errors")
+local GameVersion = require("romdump.src.source.GameVersion")
 local MonSources = require("romdump.src.config.MonSources")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
@@ -20,7 +21,8 @@ local BattleDataCompiler = {}
 
 BattleDataCompiler.MOVE_ENTRY_SIZE = 16
 
-local SUPPORTED_VERSIONS = { heartgold = true, soulsilver = true }
+-- Edition support is owned once by GameVersion.VERSIONS; there is no
+-- compiler-local supported-version table.
 
 ---@param indexed table<integer, string>
 ---@return table<string, boolean>
@@ -191,7 +193,7 @@ end
 function BattleDataCompiler.compile(nativeInput, opts)
   local inventory = inventoryFor(opts and opts.inventory)
   local versionId = nativeInput.versionId
-  if SUPPORTED_VERSIONS[versionId] ~= true then
+  if GameVersion.VERSIONS[versionId] == nil then
     return nil,
       Errors.new("BATTLE_VERSION_UNSUPPORTED", "battle data has no source contract for " .. tostring(versionId), {
         versionId = versionId,
@@ -315,7 +317,7 @@ end
 function BattleDataCompiler.compileFromDump(romFs, opts)
   opts = opts or {}
   local versionId = opts.versionId or romFs:version()
-  if SUPPORTED_VERSIONS[versionId] ~= true then
+  if GameVersion.VERSIONS[versionId] == nil then
     return nil,
       Errors.new("BATTLE_VERSION_UNSUPPORTED", "battle data has no source contract for " .. tostring(versionId), {
         versionId = versionId,

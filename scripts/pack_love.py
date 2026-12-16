@@ -185,7 +185,7 @@ def build(
     captured_producer = {source: producer_captured[source] for source in producer_captured}
     lua_digest = producer_inputs.producer_digest_from_captured(captured_producer)
     asset_contract_digest = producer_inputs.source_digest(
-        captured_producer, "libs/assets/src/DerivedAssetContract.lua"
+        captured_producer, "libs/assets/src/NativeAssetContract.lua"
     )
     if asset_contract_digest != asset_contract_source_digest:
         raise ValueError("asset-contract source digest does not match captured payload bytes")

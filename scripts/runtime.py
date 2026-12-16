@@ -49,7 +49,7 @@ NATIVE_PATHS = frozenset(
         "scripts/runtime.py",
         "scripts/packaging/pins.json",
         "scripts/packaging/runtime.patch",
-        "libs/assets/src/DerivedAssetContract.lua",
+        "libs/assets/src/NativeAssetContract.lua",
     }
 )
 GATE_PATHS = frozenset(
@@ -639,6 +639,12 @@ def _target_id() -> str:
     raise ValueError(f"unsupported runtime target: {platform.system()} {platform.machine()}")
 
 
+def _asset_contract_digest(repository_root: Path) -> str:
+    return hashlib.sha256(
+        (repository_root / "libs/assets/src/NativeAssetContract.lua").read_bytes()
+    ).hexdigest()
+
+
 def _producer_receipts(repository_root: Path) -> tuple[str, str]:
     module_path = repository_root / "scripts/packaging/producer_inputs.py"
     spec = importlib.util.spec_from_file_location("portemon_producer_inputs", module_path)
@@ -647,9 +653,7 @@ def _producer_receipts(repository_root: Path) -> tuple[str, str]:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     producer_digest = module.producer_digest(repository_root)
-    asset_digest = hashlib.sha256(
-        (repository_root / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
-    ).hexdigest()
+    asset_digest = _asset_contract_digest(repository_root)
     return producer_digest, asset_digest
 
 
@@ -1104,9 +1108,7 @@ def _build_linux_runtime(
     dependencies = _stage_runtime_dependencies(repository_root, target=target)
     love_source = _stage_love_source(repository_root)
     digest = runtime_digest or input_digest(repository_root)
-    asset_digest = hashlib.sha256(
-        (repository_root / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
-    ).hexdigest()
+    asset_digest = _asset_contract_digest(repository_root)
     build_root = _cache_root() / "build" / (build_identity or digest) / target
     source_copy = build_root / "source"
     build_dir = build_root / (
@@ -1332,9 +1334,7 @@ def _publish_static_runtime(
     build_identity: str,
 ) -> Path:
     runtime_digest = input_digest(repository_root)
-    asset_digest = hashlib.sha256(
-        (repository_root / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
-    ).hexdigest()
+    asset_digest = _asset_contract_digest(repository_root)
     build_root = _cache_root() / "build" / build_identity / target
     archive_path = build_root / f"runtime-{target}.zip"
     archive_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1407,7 +1407,7 @@ def _build_android_runtime(repository_root: Path, *, target: str) -> Path:
         f"-DPORTEMON_LOVE_SOURCE_DIR={love_source}",
         f"-DPORTEMON_LUA_INCLUDE_DIR={lua_include}",
         f"-DPORTEMON_RUNTIME_INPUT_DIGEST={runtime_digest}",
-        f"-DPORTEMON_ASSET_CONTRACT_SOURCE_DIGEST={hashlib.sha256((repository_root / 'libs/assets/src/DerivedAssetContract.lua').read_bytes()).hexdigest()}",
+        f"-DPORTEMON_ASSET_CONTRACT_SOURCE_DIGEST={_asset_contract_digest(repository_root)}",
         f"-DPORTEMON_RUNTIME_TARGET={target}",
         f"-DPORTEMON_MBEDTLS_SOURCE_DIR={dependencies['mbedtls_digest']}",
         f"-DPORTEMON_JSON_INCLUDE_DIR={dependencies['nlohmann_json'].parent}",
@@ -1497,7 +1497,7 @@ def _build_apple_runtime(repository_root: Path, *, target: str) -> Path:
             f"-DPORTEMON_LOVE_SOURCE_DIR={love_source}",
             f"-DPORTEMON_LUA_INCLUDE_DIR={lua_include}",
             f"-DPORTEMON_RUNTIME_INPUT_DIGEST={runtime_digest}",
-            f"-DPORTEMON_ASSET_CONTRACT_SOURCE_DIGEST={hashlib.sha256((repository_root / 'libs/assets/src/DerivedAssetContract.lua').read_bytes()).hexdigest()}",
+            f"-DPORTEMON_ASSET_CONTRACT_SOURCE_DIGEST={_asset_contract_digest(repository_root)}",
             f"-DPORTEMON_RUNTIME_TARGET={target}",
             f"-DPORTEMON_MBEDTLS_SOURCE_DIR={dependencies['mbedtls_digest']}",
             f"-DPORTEMON_JSON_INCLUDE_DIR={dependencies['nlohmann_json'].parent}",
@@ -1573,9 +1573,7 @@ def _build_windows_runtime(repository_root: Path) -> Path:
     love_source = _stage_love_source(repository_root)
     megasource = _stage_windows_megasource(repository_root, dependencies["love_windows_megasource"])
     runtime_digest = input_digest(repository_root)
-    asset_digest = hashlib.sha256(
-        (repository_root / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
-    ).hexdigest()
+    asset_digest = _asset_contract_digest(repository_root)
     build_identity = _mapping_digest(native_inputs(repository_root))
     build_root = _cache_root() / "build" / build_identity / target
     source_copy = build_root / "source"

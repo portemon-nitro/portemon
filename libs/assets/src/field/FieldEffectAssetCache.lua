@@ -1178,6 +1178,21 @@ end
 function FieldEffectAssetCache.indexPath()
   return INDEX
 end
+
+-- The compiler and reader share this fixed inventory so their index contract
+-- cannot drift as effects are added or retired.
+function FieldEffectAssetCache.newIndex()
+  local effects = {}
+  for _, spec in ipairs(FIELD_EFFECT_INVENTORY) do
+    effects[spec.key] = {
+      kind = spec.entryKind,
+      definition = spec.key,
+      path = FieldEffectAssetCache.definitionPath(spec.key),
+    }
+  end
+  return { schema = Contract.fieldEffects.indexSchema, effects = effects }
+end
+
 function FieldEffectAssetCache.definitionPath(kind)
   assert(type(kind) == "string" and kind ~= "", "field-effect kind required")
   return DIR .. "/" .. kind .. ".lua"

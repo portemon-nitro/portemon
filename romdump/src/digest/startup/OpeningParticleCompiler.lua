@@ -4,31 +4,13 @@
 -- group: grass {6,7,8} for Chikorita, fire {3,4,5} for Cyndaquil, water
 -- {0,1,2} for Totodile (src/intro_movie_scene_4.c sStarterParticleResIds).
 -- This module owns only the starter assignment and the scene texture root;
--- emitter compilation is SplEmitterCompiler's.
+-- emitter compilation is SplEmitterCompiler's. The starter assignment
+-- itself lives in the shared opening source selections config.
 
 local SplEmitterCompiler = require("romdump.src.digest.particle.SplEmitterCompiler")
+local OpeningSources = require("romdump.src.config.OpeningMovieSources")
 
 local OpeningParticleCompiler = {}
-
-local STARTER_EMITTER_COUNT = 9
-
-local EMITTER_GROUPS = {
-  [0] = "water",
-  [1] = "water",
-  [2] = "water",
-  [3] = "fire",
-  [4] = "fire",
-  [5] = "fire",
-  [6] = "grass",
-  [7] = "grass",
-  [8] = "grass",
-}
-
----@param emitterId integer
----@return string|nil
-local function starterGroup(emitterId)
-  return EMITTER_GROUPS[emitterId]
-end
 
 -- Compile the starter emitter set from the raw scene 4 SPL member. The
 -- member must carry exactly the nine retail starter emitters; their
@@ -46,9 +28,9 @@ function OpeningParticleCompiler.compile(memberBytes, sceneRoot)
     return sceneRoot .. "/particles/texture" .. textureId .. ".g4im"
   end
   return SplEmitterCompiler.compile(memberBytes, {
-    emitterCount = STARTER_EMITTER_COUNT,
+    emitterCount = OpeningSources.PARTICLE_EMITTER_COUNT,
     texturePath = texturePath,
-    group = starterGroup,
+    group = OpeningSources.emitterGroup,
   })
 end
 

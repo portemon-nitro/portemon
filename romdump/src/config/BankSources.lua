@@ -119,4 +119,23 @@ BankSources.sprites = {
 -- NumberEntry_UpdateBlink: the first frame holds four ticks, the second two.
 BankSources.blink = { firstTicks = 4, secondTicks = 2, width = 6, height = 6 }
 
+-- The ordered sprite frames the keypad atlas packs: the pad roles first
+-- (cursor, its action-row variant, underline and the three action buttons),
+-- then one digit glyph per value from the digit set.
+BankSources.spriteFrames = {
+  { role = "cursor", set = "pad", animation = BankSources.sprites.cursor.animation },
+  { role = "cursorButton", set = "pad", animation = BankSources.sprites.cursorButton.animation },
+  { role = "underline", set = "pad", animation = BankSources.sprites.underline.animation },
+  { role = "back", set = "pad", animation = BankSources.sprites.back.animation },
+  { role = "confirm", set = "pad", animation = BankSources.sprites.confirm.animation },
+  { role = "quit", set = "pad", animation = BankSources.sprites.quit.animation },
+}
+for digit = 0, 9 do
+  BankSources.spriteFrames[#BankSources.spriteFrames + 1] = {
+    role = "digit" .. tostring(digit),
+    set = "digit",
+    animation = BankSources.sprites.digitFirstAnimation + digit,
+  }
+end
+
 return BankSources

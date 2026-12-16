@@ -552,6 +552,25 @@ function T.pages_hold_at_most_sixteen_visuals_with_shared_alias_slots()
   Assert.isTrue((counts.decodeChar or 0) <= VISUALS_PER_PAGE, "one page decodes at most sixteen visuals")
   Assert.isTrue((counts.decodeChar or 0) > 0, "page compilation decodes its own visuals")
   local whole = assert(MonPresentationCompiler.compileIcons(romFs, catalog))
+  local pageZeroPlan = pagePlanFor(planned, "icons", 0)
+  Assert.equal(pageZeroPlan.pageId, 0, "the first icon page keeps its zero-based identity")
+  Assert.isTrue(#pageZeroPlan.combos <= VISUALS_PER_PAGE, "page zero selects at most sixteen visuals")
+  local pageZero = assert(MonPresentationCompiler.compilePage(romFs, "icons", pageZeroPlan))
+  Assert.equal(pageZero.width, ICON_PAGE_WIDTH, "page zero keeps the icon page width")
+  Assert.equal(pageZero.height, ICON_PAGE_HEIGHT, "page zero keeps the icon page height")
+  local pageZeroSelectors = 0
+  for selector, entry in pairs(planned.icons.entries) do
+    if entry.pageId == 0 then
+      pageZeroSelectors = pageZeroSelectors + 1
+      local wholeEntry = assert(whole.manifest.entries[selector], selector .. " keeps its whole-atlas entry")
+      Assert.equal(
+        subRect(pageZero.pixels, pageZero.width, entry.x, entry.y, entry.width, entry.height),
+        subRect(whole.image.pixels, whole.image.width, wholeEntry.x, wholeEntry.y, wholeEntry.width, wholeEntry.height),
+        selector .. " keeps its source pixels on page zero"
+      )
+    end
+  end
+  Assert.isTrue(pageZeroSelectors > 0, "page zero covers its planned selectors")
   for _, selector in ipairs({ "CHIKORITA/f0", "CHIKORITA/egg" }) do
     local wanted = assert(planned.icons.entries[selector], selector .. " stays planned")
     -- Distinct visuals live on their own pages by construction (aliases

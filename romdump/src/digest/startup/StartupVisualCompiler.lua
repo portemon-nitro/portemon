@@ -3,12 +3,9 @@
 local Errors = require("libs.errors.src.Errors")
 local FieldActorCompiler = require("romdump.src.digest.actor.FieldActorCompiler")
 local Hashing = require("romdump.src.digest.Hashing")
-local MonSources = require("romdump.src.config.MonSources")
-local PlayerAvatar = require("romdump.src.catalog.hgss.player_avatar")
+local StartupSources = require("romdump.src.config.StartupSources")
 
 local StartupVisualCompiler = {}
-
-local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 
 local function assertEastWalk(visual, spriteId)
   local render = visual and visual.render
@@ -35,38 +32,22 @@ local function assertEastWalk(visual, spriteId)
 end
 
 local function selectedSpriteIds()
-  local heroSprites = {
-    ethan = PlayerAvatar.statesForGender(0).walking,
-    lyra = PlayerAvatar.statesForGender(1).walking,
-  }
-  local followerSpecies = {}
-  for pairIndex = 1, StartupAssetCache.walkerPairCount() do
-    local choice = StartupAssetCache.walkerChoice(pairIndex)
-    followerSpecies[choice.followerSpeciesId] = true
-  end
-  local orderedSpecies = {}
-  for speciesId in pairs(followerSpecies) do
-    orderedSpecies[#orderedSpecies + 1] = speciesId
-  end
-  table.sort(orderedSpecies)
+  local heroSprites = {}
   local followerSprites = {}
-  for _, speciesId in ipairs(orderedSpecies) do
-    local spriteId = MonSources.followerSpriteId(speciesId, 0, false)
-    assert(spriteId ~= nil, "walking follower has no source sprite")
-    followerSprites[speciesId] = spriteId
-  end
+  local orderedSpecies = {}
   local seen = {}
   local spriteIds = {}
-  local function include(spriteId)
-    if not seen[spriteId] then
-      seen[spriteId] = true
-      spriteIds[#spriteIds + 1] = spriteId
+  for _, subject in ipairs(StartupSources.loaderSubjects()) do
+    if subject.heroId ~= nil then
+      heroSprites[subject.heroId] = subject.spriteId
+    else
+      followerSprites[subject.speciesId] = subject.spriteId
+      orderedSpecies[#orderedSpecies + 1] = subject.speciesId
     end
-  end
-  include(heroSprites.ethan)
-  include(heroSprites.lyra)
-  for _, speciesId in ipairs(orderedSpecies) do
-    include(followerSprites[speciesId])
+    if not seen[subject.spriteId] then
+      seen[subject.spriteId] = true
+      spriteIds[#spriteIds + 1] = subject.spriteId
+    end
   end
   return spriteIds, heroSprites, followerSprites, orderedSpecies
 end

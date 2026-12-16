@@ -4132,4 +4132,22 @@ Schema.CONSTRUCTORS = {
   },
 }
 
+-- Production reads only fixed asset declarations. Step-dependent rules remain
+-- attached to their owning operation until a native lowering consumes them.
+function Schema.productionNeeds()
+  local records = {}
+  for operation, spec in pairs(Schema.OPERATIONS) do
+    if type(spec.assets) == "table" then
+      records[#records + 1] = {
+        operation = operation,
+        needs = { { kind = spec.assets.kind, id = spec.assets.id } },
+      }
+    end
+  end
+  table.sort(records, function(left, right)
+    return left.operation < right.operation
+  end)
+  return records
+end
+
 return Schema

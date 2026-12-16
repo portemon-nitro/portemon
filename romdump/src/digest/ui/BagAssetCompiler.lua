@@ -85,20 +85,9 @@ end
 
 -- Upper-pane screens share one char/palette pair; lower-pane screens share
 -- another. Every screen renders with native entry palette indices, matching
--- the retail layer binding the audit recovered.
-local SCREEN_ROLES = {
-  { role = "upper-base", member = BagSources.screens.upperBase, upper = true },
-  { role = "upper-alternate", member = BagSources.screens.upperAlternate, upper = true },
-  { role = "upper-backdrop-male", member = BagSources.screens.upperBackdropMale, upper = true },
-  { role = "upper-backdrop-female", member = BagSources.screens.upperBackdropFemale, upper = true },
-  { role = "list-slots", member = BagSources.screens.listSlots, upper = false },
-  { role = "list-wash", member = BagSources.screens.listWash, upper = false },
-  { role = "move-slots", member = BagSources.screens.moveSlots, upper = false },
-  { role = "move-wash", member = BagSources.screens.moveWash, upper = false },
-  { role = "action-overlay", member = BagSources.screens.actionOverlay, upper = false },
-  { role = "quantity-overlay", member = BagSources.screens.quantityOverlay, upper = false },
-  { role = "sale-quantity", member = BagSources.screens.saleQuantity, upper = false },
-}
+-- the retail layer binding the audit recovered. Role selection lives in
+-- BagSources.screenRoles; this module only decodes and rasterizes.
+local SCREEN_ROLES = assert(BagSources.screenRoles, "bag screen roles must come from BagSources.screenRoles")
 
 local function compileScreens(archive, dependencies, assets)
   local upperChar =

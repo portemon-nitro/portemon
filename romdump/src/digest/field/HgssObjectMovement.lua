@@ -79,4 +79,6 @@ function HgssObjectMovement.semanticType(rawMovement)
   return SOURCE_TYPES[rawMovement + 1]
 end
 
+HgssObjectMovement.SOURCE_TYPES = SOURCE_TYPES
+
 return HgssObjectMovement

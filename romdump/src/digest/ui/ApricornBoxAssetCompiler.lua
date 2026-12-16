@@ -21,7 +21,6 @@ ApricornBoxAssetCompiler.ERROR = { SOURCE_INVALID = "APRICORN_BOX_SOURCE_INVALID
 local BACKGROUNDS = ApricornBoxSources.backgroundArchive
 local RESDAT = ApricornBoxSources.resdatArchive
 local ACTION_MENU = ApricornBoxSources.actionMenuArchive
-local PANE_ORDER = { "upper", "lower" }
 local ROW_COUNT = 7
 
 ---@noreturn
@@ -284,7 +283,7 @@ end
 -- same states map so the renderer addresses them by source sequence.
 local function compileSelectionCursor(char, palette, cell, animation, assets, dependencies)
   local states = {}
-  for _, sequenceId in ipairs({ 0, 1, 2, 3, 4, 5, 24, 25, 26, 27, 28, 29, 30, 31 }) do
+  for _, sequenceId in ipairs(ApricornBoxSources.selectionSequences) do
     local sequence = animation.anims[sequenceId + 1]
     if type(sequence) ~= "table" or type(sequence.frames) ~= "table" or #sequence.frames == 0 then
       sourceError("selection cursor animation sequence is missing frames", { animation = sequenceId })
@@ -481,7 +480,7 @@ function ApricornBoxAssetCompiler.compile(romFs)
   local assets = {}
   local panes = {}
   local lowerTiles = nil
-  for _, paneName in ipairs(PANE_ORDER) do
+  for _, paneName in ipairs(ApricornBoxSources.paneOrder) do
     local members = BACKGROUNDS.members[paneName]
     local palette = decode(
       "decodePalette",

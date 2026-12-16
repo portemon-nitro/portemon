@@ -7,7 +7,8 @@
 --   gameCode=, title=, makerCode=, unitCode=, romVersion=,
 --   overlays9 = { "content", ... },   -- arm9 overlays, fileIds 0..
 --     entries may also be tables: { content=, ramAddress=, ramSize=,
---     bssSize=, staticInitStart=, staticInitEnd=, flags= }
+--     bssSize=, staticInitStart=, staticInitEnd=, flags=, fileId= }
+--   overlays7 = { "content", ... },   -- arm7 overlays, after arm9 overlay IDs
 --   unmapped  = { "content", ... },   -- unreferenced FAT entries, next ids
 --   tree = { files = { {name=, content=} }, dirs = { ... } },  -- named files
 --   corrupt = { fatNotDiv8=, sectionOutOfRange= },
@@ -51,11 +52,12 @@ end
 function NdsBuilder.build(spec)
   spec = spec or {}
   local overlays9 = spec.overlays9 or {}
+  local overlays7 = spec.overlays7 or {}
   local unmapped = spec.unmapped or {}
   local tree = spec.tree or { files = {}, dirs = {} }
   local corrupt = spec.corrupt or {}
 
-  local reserved = #overlays9 + #unmapped
+  local reserved = #overlays9 + #overlays7 + #unmapped
   local fntBytes, byFileId = FntWriter.encode(tree, reserved)
 
   -- Payloads keyed by zero-based fileId.
@@ -65,8 +67,11 @@ function NdsBuilder.build(spec)
   for i = 1, #overlays9 do
     payloads[i - 1] = overlayContent(overlays9[i])
   end
+  for i = 1, #overlays7 do
+    payloads[#overlays9 + i - 1] = overlayContent(overlays7[i])
+  end
   for i = 1, #unmapped do
-    payloads[#overlays9 + i - 1] = unmapped[i]
+    payloads[#overlays9 + #overlays7 + i - 1] = unmapped[i]
   end
   local namedCount = 0
   for id, path in pairs(byFileId) do
@@ -79,10 +84,18 @@ function NdsBuilder.build(spec)
   -- Overlay tables.
   local ov9Parts = {}
   for i = 1, #overlays9 do
-    ov9Parts[i] = overlayEntry(i - 1, i - 1, overlays9[i])
+    local entry = overlays9[i]
+    local fileId = type(entry) == "table" and entry.fileId or nil
+    ov9Parts[i] = overlayEntry(i - 1, fileId or i - 1, entry)
   end
   local ov9Bytes = table.concat(ov9Parts)
-  local ov7Bytes = ""
+  local ov7Parts = {}
+  for i = 1, #overlays7 do
+    local entry = overlays7[i]
+    local fileId = type(entry) == "table" and entry.fileId or nil
+    ov7Parts[i] = overlayEntry(i - 1, fileId or #overlays9 + i - 1, entry)
+  end
+  local ov7Bytes = table.concat(ov7Parts)
 
   local arm9 = spec.arm9 or "ARM9STUB"
   local arm7 = spec.arm7 or "ARM7STUB"

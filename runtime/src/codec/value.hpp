@@ -28,6 +28,11 @@ struct LiteralEntry final {
     LiteralValue value;
 };
 
+// Deep value equality for literal trees (variant equality over
+// OperationResult requires every alternative to be comparable).
+[[nodiscard]] bool operator==(const LiteralValue& left, const LiteralValue& right);
+[[nodiscard]] bool operator==(const LiteralEntry& left, const LiteralEntry& right);
+
 struct LiteralValue::Table final {
     std::vector<LiteralEntry> entries;
 };

@@ -127,7 +127,8 @@ local function compileStoragePlates(archive, fileId, assets, dependencies, selec
   local palettes = {}
   local character
   local plates = {}
-  for roleName, role in pairs(PcSources.storagePlateRoles) do
+  for _, roleName in ipairs(PcSources.storagePlateRoleOrder) do
+    local role = PcSources.storagePlateRoles[roleName]
     local paletteKey = "storage.plates." .. roleName .. ".palette"
     local characterKey = "storage.plates." .. roleName .. ".character"
     if palettes[role.palette] == nil then
@@ -193,7 +194,8 @@ end
 -- the label window) resolved through the palette each printing window uses.
 local function compileStorageLabelColors(archive, palettes, dependencies)
   local colors = {}
-  for roleName, role in pairs(PcSources.storageLabelColors) do
+  for _, roleName in ipairs(PcSources.storageLabelColorOrder) do
+    local role = PcSources.storageLabelColors[roleName]
     local label = "storage.labelColors." .. roleName
     local palette = paletteMember(archive, palettes, role.palette, label .. ".palette", dependencies)
     colors[roleName] = {
@@ -339,18 +341,13 @@ local function compileStorageYesNo(promptArchive, fileId, assets, dependencies, 
   local palette = decode("decodePalette", paletteBytes, "storage.yesNo.palette")
   local character = decode("decodeChar", characterBytes, "storage.yesNo.character")
   local buttons = {}
-  for _, button in ipairs({
-    { key = "yesNormal", member = source.yesNormalScreen, bank = source.paletteBanks[1] },
-    { key = "yesSelected", member = source.yesSelectedScreen, bank = source.paletteBanks[1] },
-    { key = "noNormal", member = source.noNormalScreen, bank = source.paletteBanks[2] },
-    { key = "noSelected", member = source.noSelectedScreen, bank = source.paletteBanks[2] },
-  }) do
-    local screenBytes, screenHash = unpackMember(promptArchive, button.member)
+  for _, button in ipairs(source.buttons) do
+    local screenBytes, screenHash = unpackMember(promptArchive, button.screen)
     dependencies[#dependencies + 1] = { role = "storage.yesNo." .. button.key, sha1 = screenHash }
     local screen = decode("decodeScreen", screenBytes, "storage.yesNo." .. button.key)
     local entries = {}
     for index, entry in ipairs(screen.entries) do
-      entries[index] = { tile = entry.tile, palette = button.bank, flipH = entry.flipH, flipV = entry.flipV }
+      entries[index] = { tile = entry.tile, palette = button.paletteBank, flipH = entry.flipH, flipV = entry.flipV }
     end
     local image = G2dRasterizer.renderScreen(character, palette, {
       width = screen.width,
@@ -367,8 +364,8 @@ local function compileStorageYesNo(promptArchive, fileId, assets, dependencies, 
     selections["storage.yesNo." .. button.key] = {
       path = PcSources.archives.touch_subwindow.path,
       fileId = fileId,
-      members = { character = source.charMember, palette = source.paletteMember, screen = button.member },
-      paletteBank = button.bank,
+      members = { character = source.charMember, palette = source.paletteMember, screen = button.screen },
+      paletteBank = button.paletteBank,
     }
   end
   return buttons
@@ -648,7 +645,8 @@ end
 local function compileAlbumAnimations(archive, assets, dependencies)
   local members = PcSources.photoAlbumSpriteMembers
   local decoded = {}
-  for role, memberId in pairs(members) do
+  for _, role in ipairs(PcSources.spriteMemberRoles) do
+    local memberId = members[role]
     local bytes, digest = unpackMember(archive, memberId)
     dependencies[#dependencies + 1] = { role = "photoAlbum.sprite." .. role, sha1 = digest }
     local kind = role == "character" and "decodeChar"
@@ -659,7 +657,7 @@ local function compileAlbumAnimations(archive, assets, dependencies)
   end
 
   local animationData = decoded.animation
-  if #animationData.anims ~= 10 then
+  if #animationData.anims ~= PcSources.photoAlbumExpectations.animationCount then
     error("photo album sprite resource does not contain ten animations", 0)
   end
   local animations, sequences, frameCount, totalDuration = {}, {}, 0, 0
@@ -697,16 +695,19 @@ local function compileAlbumAnimations(archive, assets, dependencies)
     animations[animationId - 1] = { frames = frames }
     sequences[sequenceKey] = { frames = frames, loop = loops }
   end
-  if frameCount ~= 14 or totalDuration ~= 25 then
+  if
+    frameCount ~= PcSources.photoAlbumExpectations.frameCount
+    or totalDuration ~= PcSources.photoAlbumExpectations.totalDuration
+  then
     error("photo album animations do not match the source 14-frame, 25-tick table", 0)
   end
 
   local sprites = {}
-  for spriteIndex = 1, 5 do
+  for spriteIndex, policy in ipairs(PcSources.photoAlbumSprites) do
     sprites[spriteIndex] = {
-      animationSpeed = 0x1000,
-      initiallyAnimating = spriteIndex ~= 1,
-      initiallyVisible = spriteIndex ~= 2,
+      animationSpeed = policy.animationSpeed,
+      initiallyAnimating = policy.initiallyAnimating,
+      initiallyVisible = policy.initiallyVisible,
     }
   end
   return { animations = animations, sprites = sprites }, sequences
@@ -840,7 +841,8 @@ end
 local function compileMailboxAnimations(archive, assets, dependencies)
   local members = PcSources.mailboxUiMembers
   local decoded = {}
-  for role, memberId in pairs(members) do
+  for _, role in ipairs(PcSources.spriteMemberRoles) do
+    local memberId = members[role]
     local bytes, digest = unpackMember(archive, memberId)
     dependencies[#dependencies + 1] = { role = "mailbox.sprite." .. role, sha1 = digest }
     local kind = role == "character" and "decodeChar"
@@ -1419,9 +1421,9 @@ local function compileText(romFs, dependencies)
   local ids = {
     PcSources.mailText.albumBank,
     PcSources.mailText.landmarkBank,
-    24,
-    25,
-    232,
+    PcSources.mailText.storageBanks[1],
+    PcSources.mailText.storageBanks[2],
+    PcSources.mailText.mailboxBank,
     PcSources.mailText.mailViewBank,
     PcSources.mailText.partyMailBank,
   }
@@ -1452,7 +1454,7 @@ local function compileText(romFs, dependencies)
         end
       end
       local text = table.concat(textParts)
-      if bankId == 24 and text:find("BOX", 1, true) then
+      if bankId == PcSources.mailText.storageBanks[1] and text:find("BOX", 1, true) then
         local prefix, ordinal, suffix = text:match("^(.-)(%d+)(.-)$")
         if prefix and ordinal and suffix then
           boxLabels[tonumber(ordinal)] = { text = text, prefix = prefix, suffix = suffix }
@@ -1462,12 +1464,12 @@ local function compileText(romFs, dependencies)
     end
     banks[bankId] = output
   end
-  if #boxLabels ~= 18 then
+  if #boxLabels ~= PcSources.mailText.boxLabelCount then
     error("PC source message bank 24 does not resolve eighteen default BOX labels", 0)
   end
   local first = assert(boxLabels[1], "source BOX labels start at 1")
   local boxNames = {}
-  for ordinal = 1, 18 do
+  for ordinal = 1, PcSources.mailText.boxLabelCount do
     local label = boxLabels[ordinal]
     if not label or label.prefix ~= first.prefix or label.suffix ~= first.suffix then
       error("PC source BOX labels do not share one ordinal template", 0)
@@ -1507,18 +1509,7 @@ local function _compile(romFs)
   touchChoiceArchive, archives.touchChoice = openSource(romFs, "touchChoice", dependencies)
 
   local storageUi = {} ---@type table<string, unknown>
-  for _, role in ipairs({
-    "boxPane",
-    "infoPane",
-    "partyTray",
-    "partyTrayMove",
-    "markingPanel",
-    "wallpaperBar",
-    "movesPanel",
-    "itemPanel",
-    "boxTray",
-    "depositBoxTray",
-  }) do
+  for _, role in ipairs(PcSources.storageUiRoles) do
     local members = assert(PcSources.storageUiMembers[role], "Storage UI role has source members")
     selections["storage.ui." .. role] = {
       path = PcSources.archives.storage.path,

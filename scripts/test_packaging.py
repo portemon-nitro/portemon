@@ -56,7 +56,7 @@ MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
 RUNTIME_INPUT_DIGEST = "1" * 64
 ASSET_CONTRACT_SOURCE_DIGEST = hashlib.sha256(
-    (REPO_ROOT / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
+    (REPO_ROOT / "libs/assets/src/NativeAssetContract.lua").read_bytes()
 ).hexdigest()
 PRODUCER_INPUTS_SPEC = importlib.util.spec_from_file_location(
     "portemon_producer_inputs", REPO_ROOT / "scripts" / "packaging" / "producer_inputs.py"
@@ -180,8 +180,8 @@ def make_fixture(root: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / relative, target)
     shutil.copyfile(
-        REPO_ROOT / "libs/assets/src/DerivedAssetContract.lua",
-        root / "libs/assets/src/DerivedAssetContract.lua",
+        REPO_ROOT / "libs/assets/src/NativeAssetContract.lua",
+        root / "libs/assets/src/NativeAssetContract.lua",
     )
     for relative in FONT_FILES + OBSOLETE_LAUNCHER_FILES + CUSTOM_BRANDING_FILES:
         write_file(root, relative, b"isolated packaging fixture\n")

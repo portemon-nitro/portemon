@@ -1,4 +1,5 @@
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_result.hpp"
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/zip.hpp"
@@ -6,6 +7,7 @@
 #include <json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <exception>
 #include <limits>
@@ -15,11 +17,10 @@
 #include <utility>
 
 namespace portemon::runtime::storage {
-namespace {
+namespace snapshot_detail {
+using Json = nlohmann::json;
 
 Error malformed(const char* context) { return Error{ErrorCode::codec, context}; }
-using codec::ZipMember;
-using Json = nlohmann::json;
 
 bool exact_unsigned(const Json& value, std::uint64_t maximum, std::uint64_t& result) {
     if (value.is_number_unsigned()) {
@@ -44,6 +45,249 @@ bool exact_fields(const Json& value, std::initializer_list<std::string_view> fie
     }
     return true;
 }
+
+bool allowed_fields(const Json& value, std::initializer_list<std::string_view> required,
+                    std::initializer_list<std::string_view> optional) {
+    if (!value.is_object() || value.size() < required.size() ||
+        value.size() > required.size() + optional.size())
+        return false;
+    for (const std::string_view field : required) {
+        if (!value.contains(field))
+            return false;
+    }
+    for (auto iterator = value.begin(); iterator != value.end(); ++iterator) {
+        const std::string_view key = iterator.key();
+        if (std::find(required.begin(), required.end(), key) == required.end() &&
+            std::find(optional.begin(), optional.end(), key) == optional.end())
+            return false;
+    }
+    return true;
+}
+
+bool read_u32(const Json& value, std::uint32_t& result) {
+    std::uint64_t parsed = 0;
+    if (!exact_unsigned(value, std::numeric_limits<std::uint32_t>::max(), parsed))
+        return false;
+    result = static_cast<std::uint32_t>(parsed);
+    return true;
+}
+
+bool read_i32(const Json& value, std::int32_t& result) {
+    if (!value.is_number_integer())
+        return false;
+    const std::int64_t parsed = value.get<std::int64_t>();
+    if (parsed < std::numeric_limits<std::int32_t>::min() ||
+        parsed > std::numeric_limits<std::int32_t>::max())
+        return false;
+    result = static_cast<std::int32_t>(parsed);
+    return true;
+}
+
+bool read_i64(const Json& value, std::int64_t& result) {
+    if (!value.is_number_integer())
+        return false;
+    result = value.get<std::int64_t>();
+    return true;
+}
+
+bool read_finite(const Json& value, double& result) {
+    if (!value.is_number())
+        return false;
+    result = value.get<double>();
+    return std::isfinite(result);
+}
+
+// Tagged literal codec for the dynamic-model descriptor projection: the
+// descriptor is a manifest value produced by the shared model compiler,
+// encoded with exact key/number fidelity and bounded shape.
+bool valid_utf8(std::string_view text) {
+    std::size_t index = 0;
+    while (index < text.size()) {
+        const auto first = static_cast<unsigned char>(text[index]);
+        if (first < 0x80U) {
+            ++index;
+            continue;
+        }
+        std::size_t length = 0;
+        std::uint32_t codepoint = 0;
+        if ((first & 0xE0U) == 0xC0U) {
+            length = 2;
+            codepoint = first & 0x1FU;
+        } else if ((first & 0xF0U) == 0xE0U) {
+            length = 3;
+            codepoint = first & 0x0FU;
+        } else if ((first & 0xF8U) == 0xF0U) {
+            length = 4;
+            codepoint = first & 0x07U;
+        } else {
+            return false;
+        }
+        if (index + length > text.size())
+            return false;
+        for (std::size_t offset = 1; offset < length; ++offset) {
+            const auto next = static_cast<unsigned char>(text[index + offset]);
+            if ((next & 0xC0U) != 0x80U)
+                return false;
+            codepoint = (codepoint << 6U) | (next & 0x3FU);
+        }
+        if ((length == 2 && codepoint < 0x80U) || (length == 3 && codepoint < 0x800U) ||
+            (length == 4 && codepoint < 0x10000U) || codepoint > 0x10FFFFU ||
+            (codepoint >= 0xD800U && codepoint <= 0xDFFFU))
+            return false;
+        index += length;
+    }
+    return true;
+}
+
+// Literal strings carry exact retail bytes; those that are not valid
+// UTF-8 encode as a byte array so the JSON manifest dump never rejects
+// them and decoding restores the identical bytes.
+Json json_text_value(const std::string& text) {
+    if (valid_utf8(text))
+        return Json{{"t", "str"}, {"v", text}};
+    Json bytes = Json::array();
+    for (const char character : text)
+        bytes.push_back(static_cast<unsigned char>(character));
+    return Json{{"t", "bytes"}, {"v", std::move(bytes)}};
+}
+
+Json json_literal_value(const producer::LiteralValue& value, std::uint32_t depth) {
+    if (depth > 64U)
+        return Json{{"t", "invalid"}};
+    if (std::holds_alternative<std::monostate>(value.value))
+        return Json{{"t", "null"}};
+    if (const auto* boolean = std::get_if<bool>(&value.value))
+        return Json{{"t", "bool"}, {"v", *boolean}};
+    if (const auto* number = std::get_if<double>(&value.value))
+        return Json{{"t", "num"}, {"v", *number}};
+    if (const auto* text = std::get_if<std::string>(&value.value))
+        return json_text_value(*text);
+    const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&value.value);
+    Json entries = Json::array();
+    if (table != nullptr && *table) {
+        for (const producer::LiteralEntry& entry : (*table)->entries) {
+            Json key = std::holds_alternative<std::string>(entry.key.value)
+                           ? json_text_value(std::get<std::string>(entry.key.value))
+                           : Json{{"t", "int"}, {"v", std::get<std::int64_t>(entry.key.value)}};
+            entries.push_back(
+                Json::array({std::move(key), json_literal_value(entry.value, depth + 1U)}));
+        }
+    }
+    return Json{{"t", "table"}, {"entries", std::move(entries)}};
+}
+
+bool decode_literal_value(const Json& value, producer::LiteralValue& output, std::uint32_t depth,
+                          std::size_t& budget) {
+    if (depth > 64U || budget == 0U || !value.is_object() || !value.contains("t") ||
+        !value.at("t").is_string())
+        return false;
+    --budget;
+    const std::string tag = value.at("t").get<std::string>();
+    if (tag == "null") {
+        if (!exact_fields(value, {"t"}))
+            return false;
+        output = producer::LiteralValue{std::monostate{}};
+        return true;
+    }
+    if (tag == "bool") {
+        if (!exact_fields(value, {"t", "v"}) || !value.at("v").is_boolean())
+            return false;
+        output = producer::LiteralValue{value.at("v").get<bool>()};
+        return true;
+    }
+    if (tag == "num") {
+        if (!exact_fields(value, {"t", "v"}) || !value.at("v").is_number())
+            return false;
+        const double number = value.at("v").get<double>();
+        if (!std::isfinite(number))
+            return false;
+        output = producer::LiteralValue{number};
+        return true;
+    }
+    if (tag == "str") {
+        if (!exact_fields(value, {"t", "v"}) || !value.at("v").is_string())
+            return false;
+        output = producer::LiteralValue{value.at("v").get<std::string>()};
+        return true;
+    }
+    if (tag == "bytes") {
+        if (!exact_fields(value, {"t", "v"}) || !value.at("v").is_array() ||
+            value.at("v").size() > budget)
+            return false;
+        std::string bytes;
+        bytes.reserve(value.at("v").size());
+        for (const Json& byte : value.at("v")) {
+            if (!byte.is_number_unsigned() && !byte.is_number_integer())
+                return false;
+            const auto number = byte.get<std::int64_t>();
+            if (number < 0 || number > 255)
+                return false;
+            bytes.push_back(static_cast<char>(number));
+        }
+        budget -= value.at("v").size();
+        output = producer::LiteralValue{std::move(bytes)};
+        return true;
+    }
+    if (tag != "table" || !exact_fields(value, {"t", "entries"}) ||
+        !value.at("entries").is_array() || value.at("entries").size() > 262144U)
+        return false;
+    auto table = std::make_shared<producer::LiteralValue::Table>();
+    std::set<std::pair<std::string, std::int64_t>> seen_keys;
+    std::set<std::string> seen_text_keys;
+    for (const Json& entry : value.at("entries")) {
+        if (!entry.is_array() || entry.size() != 2U || !entry.at(0).is_object() ||
+            !entry.at(0).contains("t") || !entry.at(0).at("t").is_string())
+            return false;
+        producer::LiteralKey key;
+        const Json& key_json = entry.at(0);
+        const std::string key_tag = key_json.at("t").get<std::string>();
+        if (key_tag == "str" || key_tag == "bytes") {
+            std::string text;
+            if (key_tag == "str") {
+                if (!exact_fields(key_json, {"t", "v"}) || !key_json.at("v").is_string())
+                    return false;
+                text = key_json.at("v").get<std::string>();
+            } else {
+                if (!exact_fields(key_json, {"t", "v"}) || !key_json.at("v").is_array() ||
+                    key_json.at("v").size() > budget)
+                    return false;
+                for (const Json& byte : key_json.at("v")) {
+                    if (!byte.is_number_unsigned() && !byte.is_number_integer())
+                        return false;
+                    const auto number = byte.get<std::int64_t>();
+                    if (number < 0 || number > 255)
+                        return false;
+                    text.push_back(static_cast<char>(number));
+                }
+                budget -= key_json.at("v").size();
+            }
+            key.value = std::move(text);
+            if (!seen_text_keys.insert(std::get<std::string>(key.value)).second)
+                return false;
+        } else if (key_tag == "int") {
+            if (!exact_fields(key_json, {"t", "v"}) || !key_json.at("v").is_number_integer())
+                return false;
+            key.value = key_json.at("v").get<std::int64_t>();
+            if (!seen_keys.insert({"", std::get<std::int64_t>(key.value)}).second)
+                return false;
+        } else {
+            return false;
+        }
+        producer::LiteralValue entry_value;
+        if (!decode_literal_value(entry.at(1), entry_value, depth + 1U, budget))
+            return false;
+        table->entries.push_back({std::move(key), std::move(entry_value)});
+    }
+    output = producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))};
+    return true;
+}
+
+} // namespace snapshot_detail
+
+namespace {
+using namespace snapshot_detail;
+using codec::ZipMember;
+using Json = nlohmann::json;
 
 const char* as_chars(const std::byte* bytes) noexcept {
     return static_cast<const char*>(static_cast<const void*>(bytes));
@@ -101,6 +345,341 @@ std::string json_job_refs(const std::vector<producer::JobRef>& refs) {
     }
     result.push_back(']');
     return result;
+}
+
+Result<producer::OperationResult> decode_operation_result(const Json& value) {
+    if (value.is_null())
+        return Result<producer::OperationResult>::success(std::monostate{});
+    if (value.is_object() && value.value("type", "") == "bundle_definition") {
+        if (!exact_fields(value, {"type", "definitionDigest"}) ||
+            !value.at("definitionDigest").is_string())
+            return Result<producer::OperationResult>::failure(
+                malformed("snapshot bundle-definition result is invalid"));
+        const std::string& digest = value.at("definitionDigest").get<std::string>();
+        const bool digest_valid =
+            digest.size() == 64U &&
+            std::all_of(digest.begin(), digest.end(), [](unsigned char character) {
+                return (character >= '0' && character <= '9') ||
+                       (character >= 'a' && character <= 'f');
+            });
+        if (!digest_valid)
+            return Result<producer::OperationResult>::failure(
+                malformed("snapshot bundle-definition digest is invalid"));
+        return Result<producer::OperationResult>::success(producer::BundleDefinitionResult{digest});
+    }
+    if (value.is_object() && value.value("type", "") == "raster_compose") {
+        auto decoded = decode_raster_compose(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "raster_pack") {
+        auto decoded = decode_raster_pack(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "raster_metrics") {
+        auto decoded = decode_raster_metrics(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_cell") {
+        auto decoded = decode_g2d_cell(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_cell_bank") {
+        auto decoded = decode_g2d_cell_bank(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_archive_scan") {
+        auto decoded = decode_g2d_archive_scan(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_tiles") {
+        auto decoded = decode_g2d_tiles(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_animation") {
+        auto decoded = decode_g2d_animation(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_animation_bank") {
+        auto decoded = decode_g2d_animation_bank(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "picture_tracks") {
+        auto decoded = decode_picture_tracks(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "phonebook_records") {
+        auto decoded = decode_phonebook(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "resdat_validate") {
+        auto decoded = decode_resdat_validate(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "indexed_highlights") {
+        auto decoded = decode_raster_indexed_highlights(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_palette") {
+        auto decoded = decode_g2d_palette(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "message_entries") {
+        auto decoded = decode_message_entries(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "source_facts") {
+        auto decoded = decode_source_facts(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_animation_metadata") {
+        auto decoded = decode_g2d_animation_metadata(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_resdat_frames") {
+        auto decoded = decode_g2d_resdat_frames(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g3d_model") {
+        auto decoded = decode_g3d_model(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "pattern_model") {
+        auto decoded = decode_pattern_model(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "building_model") {
+        auto decoded = decode_building_model(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "spl_particles") {
+        if (!exact_fields(value,
+                          {"type", "emitters", "textures", "texturePaths", "textureSha1s"}) ||
+            !value.at("texturePaths").is_array() || value.at("texturePaths").empty() ||
+            value.at("texturePaths").size() > 4096U || !value.at("textureSha1s").is_array() ||
+            value.at("textureSha1s").size() != value.at("texturePaths").size())
+            return Result<producer::OperationResult>::failure(
+                malformed("snapshot spl-particles result is invalid"));
+        producer::SplParticlesResult result;
+        std::size_t budget = 1048576U;
+        if (!decode_literal_value(value.at("emitters"), result.emitters, 0U, budget) ||
+            !decode_literal_value(value.at("textures"), result.textures, 0U, budget))
+            return Result<producer::OperationResult>::failure(
+                malformed("snapshot spl-particles result is invalid"));
+        std::set<std::string> seen;
+        for (const Json& item : value.at("texturePaths")) {
+            if (!item.is_string() || item.get<std::string>().empty() ||
+                !seen.insert(item.get<std::string>()).second)
+                return Result<producer::OperationResult>::failure(
+                    malformed("snapshot spl-particles result is invalid"));
+            result.texture_paths.push_back(item.get<std::string>());
+        }
+        for (const Json& item : value.at("textureSha1s")) {
+            if (!item.is_string() || item.get<std::string>().size() != 40U)
+                return Result<producer::OperationResult>::failure(
+                    malformed("snapshot spl-particles result is invalid"));
+            result.texture_sha1s.push_back(item.get<std::string>());
+        }
+        return Result<producer::OperationResult>::success(std::move(result));
+    }
+    if (value.is_object() && value.value("type", "") == "overlay_words") {
+        auto decoded = decode_overlay_words(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "field_font") {
+        auto decoded = decode_field_font(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "pokedex") {
+        auto decoded = decode_pokedex(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "pokemon_care_catalog") {
+        auto decoded = decode_pokemon_care_catalog(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "battle_effect") {
+        auto decoded = decode_battle_effect(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "battle_scene") {
+        auto decoded = decode_battle_scene(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_catalog_resource") {
+        auto decoded = decode_g2d_catalog_resource(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_catalog_resources") {
+        auto decoded = decode_g2d_catalog_resources(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "follower_interactions_catalog") {
+        auto decoded = decode_follower_interactions_catalog(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "field_actor_visuals") {
+        auto decoded = decode_field_actor_visuals(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "field_actor_loader_visuals") {
+        auto decoded = decode_field_actor_loader_visuals(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_screen_renders") {
+        auto decoded = decode_g2d_screen_renders(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "g2d_screen") {
+        auto decoded = decode_g2d_screen(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "audio_catalog") {
+        auto decoded = decode_audio_catalog(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_catalog") {
+        auto decoded = decode_mon_catalog(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_layout") {
+        auto decoded = decode_mon_layout(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_icon_visual") {
+        auto decoded = decode_mon_icon_visual(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_indexed_portrait") {
+        auto decoded = decode_mon_indexed_portrait(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_footprint_atlas") {
+        auto decoded = decode_mon_footprint_atlas(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_portrait_visual") {
+        auto decoded = decode_mon_portrait_visual(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "mon_page_pack") {
+        auto decoded = decode_mon_page_pack(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "audio_summary") {
+        auto decoded = decode_audio_summary(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "script_member") {
+        auto decoded = decode_script_member(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "script_summary") {
+        auto decoded = decode_script_summary(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "field_cell") {
+        auto decoded = decode_field_cell(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    if (value.is_object() && value.value("type", "") == "source_inventory") {
+        auto decoded = decode_source_inventory(value);
+        if (!decoded)
+            return Result<producer::OperationResult>::failure(decoded.error());
+        return Result<producer::OperationResult>::success(std::move(decoded).value());
+    }
+    return Result<producer::OperationResult>::failure(malformed("snapshot result is invalid"));
 }
 
 std::size_t snapshot_fact_count(const SnapshotCut& cut) noexcept {
@@ -230,7 +809,143 @@ std::string snapshot_manifest(const SnapshotCut& cut,
                 manifest.push_back(',');
             manifest += std::to_string(static_cast<std::size_t>(entry - cut.entries.begin()));
         }
-        manifest += "],\"result\":null}";
+        manifest += "],\"result\":";
+        if (const auto* inventory = std::get_if<producer::SourceInventory>(&fact.result))
+            manifest += json_source_inventory(*inventory).dump();
+        else if (const auto* cell = std::get_if<producer::FieldCellResult>(&fact.result))
+            manifest += json_field_cell(*cell).dump();
+        else if (const auto* catalog = std::get_if<producer::AudioCatalogResult>(&fact.result))
+            manifest += json_audio_catalog(*catalog).dump();
+        else if (const auto* mon_catalog = std::get_if<producer::MonCatalogResult>(&fact.result)) {
+            manifest += json_mon_catalog(*mon_catalog).dump();
+        } else if (const auto* layout = std::get_if<producer::MonLayoutResult>(&fact.result)) {
+            manifest += json_mon_layout(*layout).dump();
+        } else if (const auto* visual = std::get_if<producer::MonIconVisualResult>(&fact.result)) {
+            manifest += json_mon_icon_visual(*visual).dump();
+        } else if (const auto* indexed =
+                       std::get_if<producer::MonIndexedPortraitResult>(&fact.result)) {
+            manifest += json_mon_indexed_portrait(*indexed).dump();
+        } else if (const auto* atlas =
+                       std::get_if<producer::MonFootprintAtlasResult>(&fact.result)) {
+            manifest += json_mon_footprint_atlas(*atlas).dump();
+        } else if (const auto* portrait_visual =
+                       std::get_if<producer::MonPortraitVisualResult>(&fact.result)) {
+            manifest += json_mon_portrait_visual(*portrait_visual).dump();
+        } else if (const auto* page_pack = std::get_if<producer::MonPagePackResult>(&fact.result)) {
+            manifest += json_mon_page_pack(*page_pack).dump();
+        } else if (const auto* summary = std::get_if<producer::AudioSummaryResult>(&fact.result)) {
+            manifest += json_audio_summary(*summary).dump();
+        } else if (const auto* member = std::get_if<producer::ScriptMemberResult>(&fact.result)) {
+            manifest += json_script_member(*member).dump();
+        } else if (const auto* script_summary =
+                       std::get_if<producer::ScriptSummaryResult>(&fact.result)) {
+            manifest += json_script_summary(*script_summary).dump();
+        } else if (const auto* bundle =
+                       std::get_if<producer::BundleDefinitionResult>(&fact.result)) {
+            manifest +=
+                Json{{"type", "bundle_definition"}, {"definitionDigest", bundle->definition_digest}}
+                    .dump();
+        } else if (const auto* compose = std::get_if<producer::RasterComposeResult>(&fact.result)) {
+            manifest += json_raster_compose(*compose).dump();
+        } else if (const auto* pack = std::get_if<producer::RasterPackResult>(&fact.result)) {
+            manifest += json_raster_pack(*pack).dump();
+        } else if (const auto* metrics = std::get_if<producer::RasterMetricsResult>(&fact.result)) {
+            manifest += json_raster_metrics(*metrics).dump();
+        } else if (const auto* cell_image = std::get_if<producer::G2dCellResult>(&fact.result)) {
+            manifest += json_g2d_cell(*cell_image).dump();
+        } else if (const auto* cell_bank = std::get_if<producer::G2dCellBankResult>(&fact.result)) {
+            manifest += json_g2d_cell_bank(*cell_bank).dump();
+        } else if (const auto* scan_result =
+                       std::get_if<producer::G2dArchiveScanResult>(&fact.result)) {
+            manifest += json_g2d_archive_scan(*scan_result).dump();
+        } else if (const auto* tiles = std::get_if<producer::G2dTilesResult>(&fact.result)) {
+            manifest += json_g2d_tiles(*tiles).dump();
+        } else if (const auto* animation_image =
+                       std::get_if<producer::G2dAnimationResult>(&fact.result)) {
+            manifest += json_g2d_animation(*animation_image).dump();
+        } else if (const auto* bank = std::get_if<producer::G2dAnimationBankResult>(&fact.result)) {
+            manifest += json_g2d_animation_bank(*bank).dump();
+        } else if (const auto* tracks = std::get_if<producer::PictureTracksResult>(&fact.result)) {
+            manifest += json_picture_tracks(*tracks).dump();
+        } else if (const auto* pokedex = std::get_if<producer::PokedexResult>(&fact.result)) {
+            manifest += json_pokedex(*pokedex).dump();
+        } else if (const auto* phonebook = std::get_if<producer::PhonebookResult>(&fact.result)) {
+            manifest += json_phonebook(*phonebook).dump();
+        } else if (const auto* resdat_validation =
+                       std::get_if<producer::ResdatValidateResult>(&fact.result)) {
+            manifest += json_resdat_validate(*resdat_validation).dump();
+        } else if (const auto* palette = std::get_if<producer::G2dPaletteResult>(&fact.result)) {
+            manifest += json_g2d_palette(*palette).dump();
+        } else if (const auto* messages =
+                       std::get_if<producer::MessageEntriesResult>(&fact.result)) {
+            manifest += json_message_entries(*messages).dump();
+        } else if (const auto* animation_metadata =
+                       std::get_if<producer::G2dAnimationMetadataResult>(&fact.result)) {
+            manifest += json_g2d_animation_metadata(*animation_metadata).dump();
+        } else if (const auto* resdat = std::get_if<producer::ResdatFramesResult>(&fact.result)) {
+            manifest += json_g2d_resdat_frames(*resdat).dump();
+        } else if (const auto* model = std::get_if<producer::G3dModelResult>(&fact.result)) {
+            manifest += json_g3d_model(*model).dump();
+        } else if (const auto* pattern = std::get_if<producer::PatternModelResult>(&fact.result)) {
+            manifest += json_pattern_model(*pattern).dump();
+        } else if (const auto* building =
+                       std::get_if<producer::BuildingModelResult>(&fact.result)) {
+            manifest += json_building_model(*building).dump();
+        } else if (const auto* highlights =
+                       std::get_if<producer::RasterIndexedHighlightsResult>(&fact.result)) {
+            manifest += json_raster_indexed_highlights(*highlights).dump();
+        } else if (const auto* source_facts =
+                       std::get_if<producer::SourceFactsResult>(&fact.result)) {
+            manifest += json_source_facts(*source_facts).dump();
+        } else if (const auto* spl = std::get_if<producer::SplParticlesResult>(&fact.result)) {
+            Json texture_paths = Json::array();
+            for (const std::string& path : spl->texture_paths)
+                texture_paths.push_back(path);
+            Json texture_sha1s = Json::array();
+            for (const std::string& digest : spl->texture_sha1s)
+                texture_sha1s.push_back(digest);
+            manifest += Json{{"type", "spl_particles"},
+                             {"emitters", json_literal_value(spl->emitters, 0U)},
+                             {"textures", json_literal_value(spl->textures, 0U)},
+                             {"texturePaths", std::move(texture_paths)},
+                             {"textureSha1s", std::move(texture_sha1s)}}
+                            .dump();
+        } else if (const auto* overlay = std::get_if<producer::OverlayWordsResult>(&fact.result)) {
+            manifest += json_overlay_words(*overlay).dump();
+        } else if (const auto* field_font = std::get_if<producer::FieldFontResult>(&fact.result)) {
+            manifest += json_field_font(*field_font).dump();
+        } else if (const auto* care =
+                       std::get_if<producer::PokemonCareCatalogResult>(&fact.result)) {
+            manifest += json_pokemon_care_catalog(*care).dump();
+        } else if (const auto* battle_effect =
+                       std::get_if<producer::BattleEffectResult>(&fact.result)) {
+            manifest += json_battle_effect(*battle_effect).dump();
+        } else if (const auto* battle_scene =
+                       std::get_if<producer::BattleSceneResult>(&fact.result)) {
+            manifest += json_battle_scene(*battle_scene).dump();
+        } else if (const auto* catalog_resources =
+                       std::get_if<producer::G2dCatalogResourcesResult>(&fact.result)) {
+            manifest += json_g2d_catalog_resources(*catalog_resources).dump();
+        } else if (const auto* catalog_resource =
+                       std::get_if<producer::G2dCatalogResourceResult>(&fact.result)) {
+            manifest += json_g2d_catalog_resource(*catalog_resource).dump();
+        } else if (const auto* follower =
+                       std::get_if<producer::FollowerInteractionsCatalogResult>(&fact.result)) {
+            manifest += json_follower_interactions_catalog(*follower).dump();
+        } else if (const auto* actors =
+                       std::get_if<producer::FieldActorVisualsResult>(&fact.result)) {
+            manifest += json_field_actor_visuals(*actors).dump();
+        } else if (const auto* loader =
+                       std::get_if<producer::FieldActorLoaderVisualsResult>(&fact.result)) {
+            manifest += json_field_actor_loader_visuals(*loader).dump();
+        } else if (const auto* renders =
+                       std::get_if<producer::G2dScreenRendersResult>(&fact.result)) {
+            manifest += json_g2d_screen_renders(*renders).dump();
+        } else if (const auto* screen = std::get_if<producer::G2dScreenResult>(&fact.result)) {
+            manifest += json_g2d_screen(*screen).dump();
+        } else
+            manifest += "null";
+        manifest.push_back('}');
     }
     manifest += "],\"scopes\":";
     if (!cut.scopes) {
@@ -725,10 +1440,13 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
         prepared_artifacts.reserve(artifact_records.size());
         std::optional<producer::JobRef> previous_job;
         for (const Json& record : artifact_records) {
-            if (!record.is_object() || record.size() != 4 || !record.at("result").is_null()) {
+            if (!record.is_object() || record.size() != 4) {
                 return Result<HydratedCandidate>::failure(
                     malformed("snapshot artifact record is invalid"));
             }
+            auto operation_result = decode_operation_result(record.at("result"));
+            if (!operation_result)
+                return Result<HydratedCandidate>::failure(operation_result.error());
             const Json& job_record = record.at("job");
             if (!job_record.is_object() || job_record.size() != 2) {
                 return Result<HydratedCandidate>::failure(
@@ -776,8 +1494,18 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
                 referenced_paths.insert(path);
                 outputs.push_back(producer::PreparedOutput{path, entry->second.blob});
             }
+            std::vector<std::string> output_paths;
+            output_paths.reserve(outputs.size());
+            for (const producer::PreparedOutput& output : outputs)
+                output_paths.push_back(output.path);
+            auto valid_paths =
+                producer::validate_operation_result_paths(operation_result.value(), output_paths);
+            if (!valid_paths)
+                return Result<HydratedCandidate>::failure(
+                    malformed("snapshot operation result references missing files"));
             prepared_artifacts.push_back(producer::PreparedArtifact{
-                std::move(job), std::move(dependencies), std::move(outputs), {}});
+                std::move(job), std::move(dependencies), std::move(outputs),
+                std::move(operation_result).value()});
         }
         std::vector<bool> committed(prepared_artifacts.size(), false);
         std::size_t committed_count = 0;

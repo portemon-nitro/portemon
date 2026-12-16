@@ -1,0 +1,362 @@
+// One HGSS build model: area/land resolution, build-config membership,
+// animation-list clips and static/dynamic projection.
+#include "runtime/src/producer/model/building.hpp"
+
+#include "runtime/src/codec/hash.hpp"
+#include "runtime/src/codec/reader.hpp"
+
+#include "runtime/src/nitro/g3d.hpp"
+#include <cmath>
+#include <utility>
+
+namespace portemon::runtime::producer::model {
+namespace {
+
+const LiteralValue* literal_field(const LiteralValue& value, std::string_view name) {
+    const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
+    if (table == nullptr || !*table)
+        return nullptr;
+    for (const LiteralEntry& entry : (*table)->entries) {
+        const auto* key = std::get_if<std::string>(&entry.key.value);
+        if (key != nullptr && *key == name)
+            return &entry.value;
+    }
+    return nullptr;
+}
+
+// Sets (or appends) one record field, preserving entry order otherwise.
+LiteralValue literal_with_field(const LiteralValue& value, std::string name,
+                                LiteralValue replacement) {
+    const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
+    if (table == nullptr || !*table)
+        return value;
+    auto result = std::make_shared<LiteralValue::Table>();
+    result->entries.reserve((*table)->entries.size() + 1U);
+    bool replaced = false;
+    for (const LiteralEntry& entry : (*table)->entries) {
+        const auto* key = std::get_if<std::string>(&entry.key.value);
+        if (key != nullptr && *key == name) {
+            result->entries.push_back({LiteralKey{name}, replacement});
+            replaced = true;
+        } else {
+            result->entries.push_back(entry);
+        }
+    }
+    if (!replaced)
+        result->entries.push_back({LiteralKey{std::move(name)}, std::move(replacement)});
+    return LiteralValue{LiteralValue::TableOwner(std::move(result))};
+}
+
+// Identity is hashed over the descriptor in its map-bank path form: the
+// oracle BuildingModelCompiler hashes before consumers retarget bank paths
+// to their own family directories, so geometry/texture/variant references
+// are repointed at the map prefixes (basename content key preserved).
+LiteralValue identity_path_form(const LiteralValue& value, std::string_view role);
+
+LiteralValue retarget_bank_path(const std::string& path, std::string_view prefix) {
+    const std::size_t slash = path.rfind('/');
+    return LiteralValue{std::string(prefix) +
+                        (slash == std::string::npos ? path : path.substr(slash + 1U))};
+}
+
+LiteralValue identity_path_form(const LiteralValue& value, std::string_view role) {
+    constexpr std::string_view geometry_prefix = "assets/generated/maps/models/";
+    constexpr std::string_view texture_prefix = "assets/generated/maps/texture-banks/";
+    if (!role.empty()) {
+        const std::string_view prefix = role == "geometry" ? geometry_prefix : texture_prefix;
+        if (const auto* text = std::get_if<std::string>(&value.value))
+            return retarget_bank_path(*text, prefix);
+        if (const auto* file = literal_field(value, "file")) {
+            if (const auto* file_text = std::get_if<std::string>(&file->value))
+                return literal_with_field(value, "file", retarget_bank_path(*file_text, prefix));
+        }
+        return value;
+    }
+    const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
+    if (table == nullptr || !*table)
+        return value;
+    auto result = std::make_shared<LiteralValue::Table>();
+    result->entries.reserve((*table)->entries.size());
+    for (const LiteralEntry& entry : (*table)->entries) {
+        const auto* key = std::get_if<std::string>(&entry.key.value);
+        const std::string_view child_role = key == nullptr       ? ""
+                                            : *key == "geometry" ? "geometry"
+                                            : *key == "texture"  ? "texture"
+                                                                 : "";
+        result->entries.push_back({entry.key, identity_path_form(entry.value, child_role)});
+    }
+    return LiteralValue{LiteralValue::TableOwner(std::move(result))};
+}
+
+} // namespace
+
+Result<BuildingMapContext>
+resolve_building_map(const rom::SourceOwner& source, const BuildingArchives& archives,
+                     const SourceMapRecord& map_record,
+                     const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    auto matrix_member = rom::read_narc_member(source, archives.map_matrices,
+                                               map_record.matrix_member_id, accounting);
+    if (!matrix_member)
+        return Result<BuildingMapContext>::failure(matrix_member.error());
+    auto matrix = map::decode_map_matrix(matrix_member.value()->bytes(), map_record.id);
+    if (!matrix)
+        return Result<BuildingMapContext>::failure(matrix.error());
+    auto selected_cell = map::select_map_center_cell(matrix.value(), map_record.id);
+    if (!selected_cell)
+        return Result<BuildingMapContext>::failure(selected_cell.error());
+    auto area_member = rom::read_narc_member(source, archives.area_data,
+                                             map_record.area_data_member_id, accounting);
+    if (!area_member)
+        return Result<BuildingMapContext>::failure(area_member.error());
+    auto area = map::decode_area_data(area_member.value()->bytes());
+    if (!area)
+        return Result<BuildingMapContext>::failure(area.error());
+    auto land_member = rom::read_narc_member(source, archives.land_data,
+                                             selected_cell.value().land_data_member_id, accounting);
+    if (!land_member)
+        return Result<BuildingMapContext>::failure(land_member.error());
+    auto land = map::decode_land_data(land_member.value()->bytes());
+    if (!land)
+        return Result<BuildingMapContext>::failure(land.error());
+    const std::string area_type = area.value().area_type_raw == 0U   ? "indoor"
+                                  : area.value().area_type_raw == 1U ? "outdoor"
+                                                                     : "";
+    if (area_type.empty())
+        return Result<BuildingMapContext>::failure(
+            Error{ErrorCode::invalid_input, "building area type is unsupported"});
+    return Result<BuildingMapContext>::success(
+        BuildingMapContext{area.value(), std::move(land).value(), area_type});
+}
+
+Result<BuiltBuildingModelCore>
+compile_building_model(const rom::SourceOwner& source, const BuildingArchives& archives,
+                       const map::AreaData& area, const map::LandData* land,
+                       std::uint32_t model_member_id,
+                       const std::optional<std::string>& descriptor_key, bool require_loaded,
+                       std::string_view geometry_directory, std::string_view geometry_suffix,
+                       std::string_view texture_directory, std::string_view texture_suffix,
+                       const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    const char* const invalid_message = "building model inputs are invalid";
+    if (area.area_type_raw != 0U && area.area_type_raw != 1U)
+        return Result<BuiltBuildingModelCore>::failure(
+            Error{ErrorCode::invalid_input, "building area type is unsupported"});
+    const bool interior = area.area_type_raw == 0U;
+    const std::string area_type = interior ? "indoor" : "outdoor";
+    if (require_loaded) {
+        auto config_member = rom::read_narc_member(source, archives.area_build_config,
+                                                   area.building_texture_pack_id, accounting);
+        if (!config_member)
+            return Result<BuiltBuildingModelCore>::failure(config_member.error());
+        const auto config_bytes = config_member.value()->bytes();
+        const codec::Reader config(config_bytes);
+        const auto count = config.u16le(0);
+        if (!count || count.value() > (config_bytes.size() - 2U) / 2U)
+            return Result<BuiltBuildingModelCore>::failure(
+                Error{ErrorCode::invalid_input, "area build config is malformed"});
+        bool loaded = false;
+        for (std::uint32_t index = 0; index < count.value(); ++index) {
+            const auto configured = config.u16le(2U + index * 2U);
+            if (!configured)
+                return Result<BuiltBuildingModelCore>::failure(configured.error());
+            loaded |= configured.value() == model_member_id;
+        }
+        if (!loaded)
+            return Result<BuiltBuildingModelCore>::failure(
+                Error{ErrorCode::invalid_input,
+                      "fixture building model is absent from area build config"});
+    }
+    const std::string& animation_path =
+        interior ? archives.interior_anim_list : archives.exterior_anim_list;
+    auto animation_member =
+        rom::read_narc_member(source, animation_path, model_member_id, accounting);
+    if (!animation_member)
+        return Result<BuiltBuildingModelCore>::failure(animation_member.error());
+    // Anim-list records are 0x18 bytes in retail archives; accept the
+    // shorter fixture form (marker + resources + terminator) with the
+    // same resource semantics as decode_build_model_animation_list.
+    std::vector<std::uint32_t> anim_resource_ids;
+    // Ordinary-policy records (registration 1, policy/control/area gate 0)
+    // stamp ambientLoop on every clip (oracle annotatePolicy).
+    bool ordinary_policy = false;
+    {
+        const auto list_bytes = animation_member.value()->bytes();
+        if (list_bytes.size() >= 4U) {
+            const auto byte_at = [&list_bytes](std::size_t offset) {
+                return std::to_integer<unsigned int>(list_bytes[offset]);
+            };
+            ordinary_policy =
+                byte_at(0) == 1U && byte_at(1) == 0U && byte_at(2) == 0U && byte_at(3) == 0U;
+        }
+        const codec::Reader list_reader(list_bytes);
+        const auto marker = list_reader.u16le(0);
+        if (!marker)
+            return Result<BuiltBuildingModelCore>::failure(marker.error());
+        if (marker.value() != 0xffffU) {
+            for (std::size_t offset = 8; offset + 4U <= list_bytes.size(); offset += 4U) {
+                const auto resource_id = list_reader.u32le(offset);
+                if (!resource_id)
+                    return Result<BuiltBuildingModelCore>::failure(resource_id.error());
+                if (resource_id.value() == 0xffffffffU)
+                    break;
+                anim_resource_ids.push_back(resource_id.value());
+            }
+        }
+    }
+    const std::string& model_path = interior ? archives.interior_models : archives.exterior_models;
+    auto model_member = rom::read_narc_member(source, model_path, model_member_id, accounting);
+    if (!model_member)
+        return Result<BuiltBuildingModelCore>::failure(model_member.error());
+    auto texture_member = rom::read_narc_member(source, archives.building_textures,
+                                                area.building_texture_pack_id, accounting);
+    if (!texture_member)
+        return Result<BuiltBuildingModelCore>::failure(texture_member.error());
+    // The dummy box (member 0) carries its own embedded TEX0 pack;
+    // every other model resolves textures from the area texture pack.
+    auto textures = model_member_id == 0U
+                        ? nitro::g3d::decode_model_texture_pack(model_member.value()->bytes())
+                        : nitro::g3d::decode_btx0(texture_member.value()->bytes());
+    if (!textures)
+        return Result<BuiltBuildingModelCore>::failure(textures.error());
+
+    BuiltBuildingModelCore result;
+    result.model_sha1 = codec::sha1_hex(model_member.value()->bytes());
+    result.anim_list_sha1 = codec::sha1_hex(animation_member.value()->bytes());
+    result.resource_ids = anim_resource_ids;
+    // anim-list marker is the leading u16 (0xffff = no animation).
+    {
+        const codec::Reader list_reader(animation_member.value()->bytes());
+        const auto marker = list_reader.u16le(0);
+        result.anim_list_marker = marker ? marker.value() : 0U;
+    }
+    result.source_hashes.push_back({model_member_id, result.model_sha1});
+    result.source_hashes.push_back({model_member_id, result.anim_list_sha1});
+    if (land != nullptr) {
+        for (const map::BuildingPlacement& placement : land->buildings) {
+            if (placement.model_member_id == model_member_id)
+                result.placement_indices.push_back(static_cast<std::int64_t>(placement.index));
+        }
+    }
+    // Placeholder key for projection identity checks; the identity key
+    // replaces it below when no descriptor key was supplied (identity
+    // hashing strips the key field either way).
+    const std::string stamp_key = descriptor_key.value_or("building");
+    LiteralValue descriptor;
+    if (anim_resource_ids.empty()) {
+        auto projection = compile_static_model_projection(
+            model_member.value()->bytes(), textures.value(), geometry_directory, geometry_suffix,
+            texture_directory, texture_suffix);
+        if (!projection)
+            return Result<BuiltBuildingModelCore>::failure(projection.error());
+        descriptor = static_model_descriptor(stamp_key, projection.value(), false);
+        result.static_projection = projection.value();
+        result.geometry_banks = std::move(projection.value().model_banks);
+        result.texture_banks = std::move(projection.value().texture_banks);
+    } else {
+        std::vector<LiteralValue> clips;
+        clips.reserve(anim_resource_ids.size());
+        for (const std::uint32_t resource_id : anim_resource_ids) {
+            auto resource =
+                rom::read_narc_member(source, archives.build_anim, resource_id, accounting);
+            if (!resource)
+                return Result<BuiltBuildingModelCore>::failure(resource.error());
+            auto file = nitro::g3d::decode_file(resource.value()->bytes());
+            if (!file)
+                return Result<BuiltBuildingModelCore>::failure(file.error());
+            const std::string clip_id = "build_anim-" + std::to_string(resource_id);
+            const std::string sha1 = codec::sha1_hex(resource.value()->bytes());
+            AnimationClipSource clip_source{"nitro", {}, "build_anim", resource_id, sha1};
+            LiteralValue clip;
+            if (file.value().magic == "BCA0") {
+                auto decoded = nitro::g3d::decode_nsbca(resource.value()->bytes());
+                if (!decoded || decoded.value().empty())
+                    return Result<BuiltBuildingModelCore>::failure(
+                        decoded ? Error{ErrorCode::invalid_input,
+                                        "building joint animation has no clips"}
+                                : decoded.error());
+                clip_source.format = "NSBCA";
+                auto compiled = compile_joint_clip(decoded.value().front(), clip_id, clip_source);
+                if (!compiled)
+                    return Result<BuiltBuildingModelCore>::failure(compiled.error());
+                clip = std::move(compiled).value();
+            } else if (file.value().magic == "BTA0") {
+                auto decoded = nitro::g3d::decode_nsbta(resource.value()->bytes());
+                if (!decoded || decoded.value().empty())
+                    return Result<BuiltBuildingModelCore>::failure(
+                        decoded
+                            ? Error{ErrorCode::invalid_input, "building SRT animation has no clips"}
+                            : decoded.error());
+                clip_source.format = "NSBTA";
+                auto compiled = compile_srt_clip(decoded.value().front(), clip_id, clip_source);
+                if (!compiled)
+                    return Result<BuiltBuildingModelCore>::failure(compiled.error());
+                clip = std::move(compiled).value();
+            } else if (file.value().magic == "BTP0") {
+                auto decoded = nitro::g3d::decode_nsbtp(resource.value()->bytes());
+                if (!decoded || decoded.value().empty())
+                    return Result<BuiltBuildingModelCore>::failure(
+                        decoded ? Error{ErrorCode::invalid_input,
+                                        "building pattern animation has no clips"}
+                                : decoded.error());
+                clip_source.format = "NSBTP";
+                clip = compile_pattern_clip(decoded.value().front(), clip_id, clip_source);
+            } else if (file.value().magic == "BMA0") {
+                auto decoded = nitro::g3d::decode_nsbma(resource.value()->bytes());
+                if (!decoded || decoded.value().empty())
+                    return Result<BuiltBuildingModelCore>::failure(
+                        decoded ? Error{ErrorCode::invalid_input,
+                                        "building material animation has no clips"}
+                                : decoded.error());
+                clip_source.format = "NSBMA";
+                auto compiled =
+                    compile_material_clip(decoded.value().front(), clip_id, clip_source);
+                if (!compiled)
+                    return Result<BuiltBuildingModelCore>::failure(compiled.error());
+                clip = std::move(compiled).value();
+            } else {
+                return Result<BuiltBuildingModelCore>::failure(
+                    Error{ErrorCode::invalid_input, "building animation format is unsupported"});
+            }
+            const LiteralValue* clip_name = literal_field(clip, "name");
+            const LiteralValue* clip_frames = literal_field(clip, "frameCount");
+            const auto* name_text =
+                clip_name == nullptr ? nullptr : std::get_if<std::string>(&clip_name->value);
+            const auto* frames_number =
+                clip_frames == nullptr ? nullptr : std::get_if<double>(&clip_frames->value);
+            if (name_text == nullptr || frames_number == nullptr || *frames_number < 0.0 ||
+                std::floor(*frames_number) != *frames_number)
+                return Result<BuiltBuildingModelCore>::failure(
+                    Error{ErrorCode::invalid_input, invalid_message});
+            result.clip_frame_counts.push_back(
+                BuildingClipFrameCount{*name_text, static_cast<std::uint32_t>(*frames_number)});
+            if (ordinary_policy)
+                clip = literal_with_field(clip, "ambientLoop", LiteralValue{true});
+            clips.push_back(std::move(clip));
+            result.source_hashes.push_back({resource_id, sha1});
+        }
+        auto projection = compile_dynamic_model_projection(
+            model_member.value()->bytes(), stamp_key, model_member_id, textures.value(),
+            geometry_directory, texture_directory, geometry_suffix, texture_suffix, clips);
+        if (!projection)
+            return Result<BuiltBuildingModelCore>::failure(projection.error());
+        descriptor = projection.value().descriptor;
+        result.geometry_banks = std::move(projection.value().geometry_banks);
+        result.texture_banks = std::move(projection.value().texture_banks);
+    }
+    result.source_hashes.push_back(
+        {area.building_texture_pack_id, codec::sha1_hex(texture_member.value()->bytes())});
+    // The oracle identity/returned descriptor always carries memberId
+    // (dynamic projections already do; static records gain it here).
+    descriptor = literal_with_field(descriptor, "memberId",
+                                    LiteralValue{static_cast<double>(model_member_id)});
+    auto identity_key =
+        building_model_key(area_type, model_member_id, identity_path_form(descriptor, ""));
+    if (!identity_key)
+        return Result<BuiltBuildingModelCore>::failure(identity_key.error());
+    result.identity_key = std::move(identity_key).value();
+    result.descriptor =
+        descriptor_key ? std::move(descriptor)
+                       : literal_with_field(descriptor, "key", LiteralValue{result.identity_key});
+    return Result<BuiltBuildingModelCore>::success(std::move(result));
+}
+
+} // namespace portemon::runtime::producer::model

@@ -1,0 +1,148 @@
+// Shared operation decode helpers used across producer operation arms.
+#pragma once
+
+#include "runtime/src/error.hpp"
+#include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/job.hpp"
+#include "runtime/src/producer/operation.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace portemon::runtime::codec {
+class Sha256;
+} // namespace portemon::runtime::codec
+
+namespace portemon::runtime::producer::raster {
+struct Color;
+} // namespace portemon::runtime::producer::raster
+
+namespace portemon::runtime::producer::operation_detail {
+
+struct DecodedG2dSource final {
+    storage::ImmutableBuffer bytes;
+    std::optional<G2dSourceReference> rom_source;
+};
+
+struct OperationExecutionContext final {
+    const Operation& operation;
+    const JobRef& job;
+    std::vector<JobRef> depends;
+    rom::SourceOwner source_owner;
+    std::vector<DependencyArtifact> dependency_artifacts;
+    std::shared_ptr<storage::ByteAccounting> accounting;
+    OperationSelector selector;
+    std::string_view producer_fingerprint;
+    std::string_view version_id;
+    const BundleFinalize* finalize;
+};
+
+Error invalid(const char* context);
+std::uint16_t u16(std::span<const std::byte> bytes, std::size_t offset);
+std::uint32_t u32(std::span<const std::byte> bytes, std::size_t offset);
+bool valid_rom_file_path(std::string_view path) noexcept;
+bool valid_generated_file_path(std::string_view path) noexcept;
+bool valid_profile_generated_file_path(std::string_view path) noexcept;
+bool valid_output_path(std::string_view path) noexcept;
+bool valid_raster_source(const RasterSourceInput& input) noexcept;
+bool valid_palette_copies(const std::vector<PaletteBankCopy>& copies, bool alternate) noexcept;
+bool valid_palette_dim(const std::optional<PaletteDim>& dim) noexcept;
+bool valid_screen_edits(const std::vector<G2dScreenEdit>& edits) noexcept;
+bool valid_raster_layer(const RasterLayer& layer) noexcept;
+bool valid_raster_layers(const std::vector<RasterLayer>& layers) noexcept;
+Result<storage::ImmutableBuffer> make_buffer(std::string_view text,
+                                             std::shared_ptr<storage::ByteAccounting> accounting);
+std::string zero_padded(std::uint32_t value, std::size_t width);
+Result<storage::ImmutableBuffer>
+resolve_raster_source(const RasterSourceInput& input, const rom::SourceOwner& source_owner,
+                      const std::shared_ptr<storage::ByteAccounting>& accounting);
+const InputValue* field(const InputValue::Table& table, std::string_view name);
+bool exact_fields(const InputValue& value, std::initializer_list<std::string_view> names);
+bool empty_record(const InputValue& value);
+bool optional_fields(const InputValue& value, std::initializer_list<std::string_view> allowed,
+                     std::initializer_list<std::string_view> required);
+Result<FileOutput> decode_output(const InputValue& outputs, std::string_view role);
+Result<FileOutput> decode_named_file_output(const InputValue& outputs, std::string_view role);
+Result<storage::ImmutableBuffer> byte_source(const InputValue& value);
+Result<DecodedG2dSource> decode_g2d_source(const InputValue& value);
+Result<RasterSourceInput> decode_raster_source(const InputValue& value);
+Result<RasterCrop> decode_raster_crop(const InputValue& value);
+bool decode_screen_edits(const InputValue& value, std::vector<G2dScreenEdit>& edits);
+bool decode_palette_copies(const InputValue& value, std::vector<PaletteBankCopy>& copies);
+bool decode_palette_dim(const InputValue& value, PaletteDim& dim);
+bool decode_palette_recolor(const InputValue& value, PaletteBandRecolor& recolor);
+bool decode_raster_rgb(const InputValue& value, raster::Color& color);
+bool decode_ink_rows(const InputValue& value, std::vector<std::string>& rows);
+bool decode_raster_key_color(const InputValue& value, RasterKeyColor& out);
+bool decode_raster_key(const InputValue& value, RasterKey& out);
+bool decode_raster_stamp(const InputValue& value, RasterStamp& out);
+bool decode_raster_flatten(const InputValue& value, RasterFlatten& out);
+Result<RasterLayer> decode_raster_layer(const InputValue& value, bool placement_allowed);
+bool input_u32(const InputValue* value, std::uint32_t& output);
+bool input_boolean(const InputValue* value, bool& output);
+bool input_string(const InputValue* value, std::string& output);
+bool input_array(const InputValue* value, std::vector<const InputValue*>& output);
+bool input_i32(const InputValue* value, std::int32_t& output);
+bool input_u32_array(const InputValue* value, std::vector<std::uint32_t>& output);
+bool input_string_array(const InputValue* value, std::vector<std::string>& output);
+bool input_source_path(const InputValue* value, std::string& output);
+bool input_archive_source(const InputValue* value, ItemsArchiveSource& output);
+const MonCatalogKey* mon_key(const std::vector<MonCatalogKey>& keys, std::uint32_t native_id);
+void hash_raster_layer(codec::Sha256& context, const RasterLayer& layer);
+Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes);
+Result<std::monostate> validate_sdat_file_closure(std::span<const std::byte> bytes);
+LiteralValue literal_string(std::string value);
+LiteralValue literal_number(std::uint32_t value);
+LiteralValue literal_number(std::int64_t value);
+template <typename T>
+    requires std::is_integral_v<T>
+LiteralValue literal_number(T value) {
+    return LiteralValue{static_cast<double>(value)};
+}
+
+LiteralValue literal_number(double value);
+LiteralValue literal_boolean(bool value);
+LiteralValue literal_array(std::vector<LiteralValue> values);
+LiteralValue literal_numeric_map(std::vector<std::pair<std::uint32_t, LiteralValue>> values);
+LiteralValue literal_record(std::vector<std::pair<std::string, LiteralValue>> fields);
+LiteralValue literal_numeric_record(std::vector<std::pair<std::int64_t, LiteralValue>> fields);
+LiteralValue literal_numeric_record(std::vector<std::pair<std::uint32_t, LiteralValue>> fields);
+template <std::size_t Size>
+bool exact_fields(const InputValue& value, const std::array<std::string_view, Size>& names) {
+    if (!value.is_table())
+        return false;
+    const auto& table = value.as_table();
+    if (table.keys.size() != names.size())
+        return false;
+    std::set<std::string_view> seen;
+    for (const auto& key_value : table.keys) {
+        const auto* key = std::get_if<std::string>(&key_value);
+        if (key == nullptr || !seen.insert(*key).second ||
+            std::find(names.begin(), names.end(), *key) == names.end())
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] const LiteralValue* literal_field_value(const LiteralValue& value,
+                                                      std::string_view name);
+[[nodiscard]] LiteralValue literal_replace_field(const LiteralValue& value, std::string name,
+                                                 LiteralValue replacement);
+
+[[nodiscard]] Result<std::monostate> apply_pattern_selector_variants(
+    LiteralValue& descriptor, std::map<std::string, std::string>& texture_banks,
+    const nitro::g3d::TexturePack& selector_pack, const nitro::g3d::PatternAnimation& animation,
+    const std::string& texture_directory, const std::string& texture_suffix);
+
+} // namespace portemon::runtime::producer::operation_detail

@@ -1,0 +1,695 @@
+// Items and pokemon-care operation arms.
+#include "runtime/src/producer/items/items_operation.hpp"
+#include "runtime/src/codec/hash.hpp"
+#include "runtime/src/codec/lua.hpp"
+#include "runtime/src/producer/items/catalog.hpp"
+#include "runtime/src/producer/mons/care.hpp"
+#include "runtime/src/rom/source.hpp"
+
+#include <algorithm>
+#include <array>
+#include <set>
+
+namespace portemon::runtime::producer::operation_detail {
+
+Result<Operation> decode_items(const InputValue& sources, const InputValue& parameters,
+                               const InputValue& outputs) {
+    constexpr std::array<std::string_view, 26> parameter_names{
+        "versionId",     "language",         "itemKeys",      "typeKeys",       "messageBanks",
+        "messageCounts", "pocketKeys",       "machineRange",  "berryRange",     "mailRange",
+        "holdEffects",   "fullRestoreId",    "griseousOrbId", "plateRange",     "machineMoves",
+        "ballIds",       "heldBindings",     "moodByKey",     "formChangeKeys", "pocketSpecs",
+        "dataMembers",   "restoreSentinels", "bitfield",      "layout",         "charmap",
+        "provenanceRepo"};
+    const bool has_icons = field(sources.as_table(), "itemIcons") != nullptr;
+    std::vector<std::string_view> expected_parameters(parameter_names.begin(),
+                                                      parameter_names.end());
+    if (has_icons)
+        expected_parameters.push_back("iconGraphics");
+    const bool sources_valid = exact_fields(sources, {"itemData", "messages", "itemIcons"}) ||
+                               exact_fields(sources, {"itemData", "messages"});
+    const bool parameters_valid = [&]() {
+        if (!parameters.is_table() ||
+            parameters.as_table().keys.size() != expected_parameters.size())
+            return false;
+        std::set<std::string_view> seen;
+        for (const auto& key_value : parameters.as_table().keys) {
+            const auto* key = std::get_if<std::string>(&key_value);
+            if (key == nullptr || !seen.insert(*key).second ||
+                std::find(expected_parameters.begin(), expected_parameters.end(), *key) ==
+                    expected_parameters.end())
+                return false;
+        }
+        return true;
+    }();
+    const bool outputs_valid = exact_fields(outputs, {"catalog", "provenance", "index",
+                                                      "iconManifest", "icons", "marker"}) ||
+                               exact_fields(outputs, {"catalog", "provenance"});
+    const bool outputs_match_icons =
+        has_icons == exact_fields(outputs, {"catalog", "provenance", "index", "iconManifest",
+                                            "icons", "marker"});
+    if (!sources_valid || !parameters_valid || !outputs_valid || !outputs_match_icons)
+        return Result<Operation>::failure(invalid("items profile is invalid"));
+    ItemsOperation operation{};
+    if (!input_archive_source(field(sources.as_table(), "itemData"), operation.item_data) ||
+        !input_archive_source(field(sources.as_table(), "messages"), operation.messages))
+        return Result<Operation>::failure(invalid("items sources are invalid"));
+    if (has_icons) {
+        ItemsArchiveSource icon_source{};
+        if (!input_archive_source(field(sources.as_table(), "itemIcons"), icon_source))
+            return Result<Operation>::failure(invalid("items icon source is invalid"));
+        operation.item_icons = std::move(icon_source);
+        std::vector<const InputValue*> icon_rows;
+        if (!input_array(field(parameters.as_table(), "iconGraphics"), icon_rows) ||
+            icon_rows.size() != 537U)
+            return Result<Operation>::failure(invalid("items icon graphics are invalid"));
+        for (std::size_t index = 0; index < icon_rows.size(); ++index) {
+            const InputValue* row = icon_rows[index];
+            ItemsIconGraphic graphic{};
+            if (row == nullptr || !exact_fields(*row, {"nativeId", "ncgr", "nclr"}) ||
+                !input_u32(field(row->as_table(), "nativeId"), graphic.native_id) ||
+                graphic.native_id != index ||
+                !input_u32(field(row->as_table(), "ncgr"), graphic.ncgr) ||
+                !input_u32(field(row->as_table(), "nclr"), graphic.nclr))
+                return Result<Operation>::failure(invalid("items icon graphics are invalid"));
+            operation.icon_graphics.push_back(graphic);
+        }
+    }
+    const auto& parameter_table = parameters.as_table();
+    if (!input_string(field(parameter_table, "versionId"), operation.version_id) ||
+        (operation.version_id != "heartgold" && operation.version_id != "soulsilver") ||
+        !input_string(field(parameter_table, "language"), operation.language) ||
+        operation.language.empty() ||
+        !input_string(field(parameter_table, "provenanceRepo"), operation.provenance_repo) ||
+        operation.provenance_repo.empty())
+        return Result<Operation>::failure(invalid("items version is invalid"));
+    const auto read_keys = [&parameter_table](std::string_view field_name,
+                                              std::vector<MonCatalogKey>& result, bool required) {
+        const InputValue* table = field(parameter_table, field_name);
+        std::vector<const InputValue*> rows;
+        if (table == nullptr || !input_array(table, rows) || (required && rows.empty()))
+            return false;
+        std::set<std::string> seen_keys;
+        for (const InputValue* row : rows) {
+            MonCatalogKey key{};
+            if (row == nullptr || !exact_fields(*row, {"nativeId", "key"}) ||
+                !input_u32(field(row->as_table(), "nativeId"), key.native_id) ||
+                !input_string(field(row->as_table(), "key"), key.key) || key.key.empty() ||
+                (!result.empty() && result.back().native_id >= key.native_id) ||
+                !seen_keys.insert(key.key).second)
+                return false;
+            result.push_back(std::move(key));
+        }
+        return true;
+    };
+    if (!read_keys("itemKeys", operation.item_keys, true) ||
+        !read_keys("typeKeys", operation.type_keys, true))
+        return Result<Operation>::failure(invalid("items key config is invalid"));
+    constexpr std::array<std::string_view, 6> bank_roles{"description", "name",   "nameIndefinite",
+                                                         "namePlural",  "pocket", "berry"};
+    const InputValue* banks = field(parameter_table, "messageBanks");
+    const InputValue* counts = field(parameter_table, "messageCounts");
+    if (banks == nullptr || !exact_fields(*banks, bank_roles) || counts == nullptr ||
+        !exact_fields(*counts, bank_roles))
+        return Result<Operation>::failure(invalid("items message config is invalid"));
+    for (std::size_t index = 0; index < bank_roles.size(); ++index) {
+        if (!input_u32(field(banks->as_table(), bank_roles[index]),
+                       operation.message_bank_ids[index]) ||
+            !input_u32(field(counts->as_table(), bank_roles[index]),
+                       operation.message_counts[index]) ||
+            operation.message_counts[index] == 0U)
+            return Result<Operation>::failure(invalid("items message config is invalid"));
+    }
+    std::vector<const InputValue*> pocket_rows;
+    if (!input_array(field(parameter_table, "pocketKeys"), pocket_rows) || pocket_rows.size() != 8U)
+        return Result<Operation>::failure(invalid("items pocket keys are invalid"));
+    for (std::size_t index = 0; index < pocket_rows.size(); ++index) {
+        ItemsPocketKey row{};
+        if (pocket_rows[index] == nullptr || !exact_fields(*pocket_rows[index], {"id", "key"}) ||
+            !input_u32(field(pocket_rows[index]->as_table(), "id"), row.id) || row.id != index ||
+            !input_string(field(pocket_rows[index]->as_table(), "key"), row.key) || row.key.empty())
+            return Result<Operation>::failure(invalid("items pocket keys are invalid"));
+        operation.pocket_keys.push_back(std::move(row));
+    }
+    const auto read_u32_field = [&parameter_table](std::string_view record,
+                                                   std::string_view field_name,
+                                                   std::uint32_t& output) {
+        const InputValue* table = field(parameter_table, record);
+        return table != nullptr && input_u32(field(table->as_table(), field_name), output);
+    };
+    if (!read_u32_field("machineRange", "firstTm", operation.first_tm) ||
+        !read_u32_field("machineRange", "lastTm", operation.last_tm) ||
+        !read_u32_field("machineRange", "firstHm", operation.first_hm) ||
+        !read_u32_field("machineRange", "lastHm", operation.last_hm) ||
+        operation.first_tm > operation.last_tm || operation.first_hm > operation.last_hm ||
+        !read_u32_field("berryRange", "first", operation.first_berry) ||
+        !read_u32_field("berryRange", "last", operation.last_berry) ||
+        operation.first_berry > operation.last_berry ||
+        !read_u32_field("mailRange", "first", operation.first_mail) ||
+        !read_u32_field("mailRange", "last", operation.last_mail) ||
+        operation.first_mail > operation.last_mail ||
+        !read_u32_field("holdEffects", "friendshipUp", operation.hold_friendship_up) ||
+        !read_u32_field("holdEffects", "moneyUp", operation.hold_money_up) ||
+        !read_u32_field("holdEffects", "noEvolve", operation.hold_no_evolve) ||
+        !read_u32_field("plateRange", "first", operation.first_plate) ||
+        !read_u32_field("plateRange", "last", operation.last_plate) ||
+        operation.first_plate > operation.last_plate)
+        return Result<Operation>::failure(invalid("items range config is invalid"));
+    if (!input_u32(field(parameter_table, "fullRestoreId"), operation.full_restore_id) ||
+        !input_u32(field(parameter_table, "griseousOrbId"), operation.griseous_orb_id))
+        return Result<Operation>::failure(invalid("items identity config is invalid"));
+    std::vector<const InputValue*> machine_rows;
+    if (!input_array(field(parameter_table, "machineMoves"), machine_rows) ||
+        machine_rows.size() != 100U)
+        return Result<Operation>::failure(invalid("items machine moves are invalid"));
+    for (std::size_t index = 0; index < machine_rows.size(); ++index) {
+        ItemsMachineMove row{};
+        if (machine_rows[index] == nullptr ||
+            !exact_fields(*machine_rows[index], {"index", "move", "nativeId"}) ||
+            !input_u32(field(machine_rows[index]->as_table(), "index"), row.index) ||
+            row.index != index ||
+            !input_string(field(machine_rows[index]->as_table(), "move"), row.move) ||
+            row.move.empty() ||
+            !input_u32(field(machine_rows[index]->as_table(), "nativeId"), row.native_id))
+            return Result<Operation>::failure(invalid("items machine moves are invalid"));
+        operation.machine_moves.push_back(std::move(row));
+    }
+    if (!input_u32_array(field(parameter_table, "ballIds"), operation.ball_ids) ||
+        operation.ball_ids.empty() ||
+        !std::is_sorted(operation.ball_ids.begin(), operation.ball_ids.end()) ||
+        std::adjacent_find(operation.ball_ids.begin(), operation.ball_ids.end()) !=
+            operation.ball_ids.end())
+        return Result<Operation>::failure(invalid("items ball identities are invalid"));
+    std::vector<const InputValue*> binding_rows;
+    if (!input_array(field(parameter_table, "heldBindings"), binding_rows) || binding_rows.empty())
+        return Result<Operation>::failure(invalid("items held bindings are invalid"));
+    for (const InputValue* row : binding_rows) {
+        ItemsHeldBinding binding{};
+        if (row == nullptr || !exact_fields(*row, {"itemKey", "class", "nativeId"}) ||
+            !input_string(field(row->as_table(), "itemKey"), binding.item_key) ||
+            binding.item_key.empty() ||
+            !input_string(field(row->as_table(), "class"), binding.behavior) ||
+            binding.behavior.empty() ||
+            !input_u32(field(row->as_table(), "nativeId"), binding.native_id) ||
+            (!operation.held_bindings.empty() &&
+             operation.held_bindings.back().item_key >= binding.item_key))
+            return Result<Operation>::failure(invalid("items held bindings are invalid"));
+        operation.held_bindings.push_back(std::move(binding));
+    }
+    std::vector<const InputValue*> mood_rows;
+    if (!input_array(field(parameter_table, "moodByKey"), mood_rows))
+        return Result<Operation>::failure(invalid("items moods are invalid"));
+    for (const InputValue* row : mood_rows) {
+        ItemsMood mood{};
+        if (row == nullptr || !exact_fields(*row, {"key", "mood"}) ||
+            !input_string(field(row->as_table(), "key"), mood.key) || mood.key.empty() ||
+            !input_i32(field(row->as_table(), "mood"), mood.mood) ||
+            (!operation.moods.empty() && operation.moods.back().key >= mood.key))
+            return Result<Operation>::failure(invalid("items moods are invalid"));
+        operation.moods.push_back(std::move(mood));
+    }
+    if (!input_string_array(field(parameter_table, "formChangeKeys"), operation.form_change_keys))
+        return Result<Operation>::failure(invalid("items form-change keys are invalid"));
+    std::vector<const InputValue*> pocket_spec_rows;
+    if (!input_array(field(parameter_table, "pocketSpecs"), pocket_spec_rows) ||
+        pocket_spec_rows.empty())
+        return Result<Operation>::failure(invalid("items pocket specs are invalid"));
+    for (const InputValue* row : pocket_spec_rows) {
+        ItemsPocketSpec spec{};
+        if (row == nullptr ||
+            !exact_fields(*row, {"key", "nativeId", "capacity", "maxQuantity", "ordering"}) ||
+            !input_string(field(row->as_table(), "key"), spec.key) || spec.key.empty() ||
+            !input_u32(field(row->as_table(), "nativeId"), spec.native_id) ||
+            !input_u32(field(row->as_table(), "capacity"), spec.capacity) ||
+            !input_u32(field(row->as_table(), "maxQuantity"), spec.max_quantity) ||
+            !input_string(field(row->as_table(), "ordering"), spec.ordering))
+            return Result<Operation>::failure(invalid("items pocket specs are invalid"));
+        operation.pocket_specs.push_back(std::move(spec));
+    }
+    std::vector<const InputValue*> member_rows;
+    if (!input_array(field(parameter_table, "dataMembers"), member_rows) ||
+        member_rows.size() != 537U)
+        return Result<Operation>::failure(invalid("items data members are invalid"));
+    for (std::size_t index = 0; index < member_rows.size(); ++index) {
+        ItemsDataMember row{};
+        if (member_rows[index] == nullptr ||
+            !exact_fields(*member_rows[index], {"nativeId", "member"}) ||
+            !input_u32(field(member_rows[index]->as_table(), "nativeId"), row.native_id) ||
+            row.native_id != index ||
+            !input_u32(field(member_rows[index]->as_table(), "member"), row.member))
+            return Result<Operation>::failure(invalid("items data members are invalid"));
+        operation.data_members.push_back(row);
+    }
+    if (!read_u32_field("restoreSentinels", "hpAll", operation.hp_restore_all) ||
+        !read_u32_field("restoreSentinels", "hpHalf", operation.hp_restore_half) ||
+        !read_u32_field("restoreSentinels", "hpQuarter", operation.hp_restore_quarter) ||
+        !read_u32_field("restoreSentinels", "ppAll", operation.pp_restore_all) ||
+        !read_u32_field("bitfield", "offset", operation.bitfield_offset) ||
+        !read_u32_field("bitfield", "preventTossBit", operation.prevent_toss_bit) ||
+        operation.prevent_toss_bit > 15U ||
+        !read_u32_field("bitfield", "selectableBit", operation.selectable_bit) ||
+        operation.selectable_bit > 15U ||
+        !read_u32_field("bitfield", "fieldPocketShift", operation.field_pocket_shift) ||
+        operation.field_pocket_shift > 15U ||
+        !read_u32_field("bitfield", "fieldPocketMask", operation.field_pocket_mask) ||
+        !read_u32_field("bitfield", "battlePocketShift", operation.battle_pocket_shift) ||
+        operation.battle_pocket_shift > 15U ||
+        !read_u32_field("bitfield", "battlePocketMask", operation.battle_pocket_mask) ||
+        !read_u32_field("layout", "size", operation.item_data_size) ||
+        operation.item_data_size == 0U || operation.item_data_size > 1024U ||
+        !read_u32_field("layout", "holdEffectOffset", operation.hold_effect_offset) ||
+        !read_u32_field("layout", "battleUseFuncOffset", operation.battle_use_func_offset) ||
+        !read_u32_field("layout", "partyUseOffset", operation.party_use_offset) ||
+        !read_u32_field("layout", "partyParamOffset", operation.party_param_offset))
+        return Result<Operation>::failure(invalid("items layout config is invalid"));
+    const InputValue* charmap = field(parameter_table, "charmap");
+    if (charmap == nullptr || !exact_fields(*charmap, {"version", "glyphs", "controlNames"}) ||
+        !input_string(field(charmap->as_table(), "version"), operation.charmap_version) ||
+        operation.charmap_version.empty())
+        return Result<Operation>::failure(invalid("items charmap is invalid"));
+    std::vector<const InputValue*> glyph_rows;
+    if (!input_array(field(charmap->as_table(), "glyphs"), glyph_rows) || glyph_rows.empty())
+        return Result<Operation>::failure(invalid("items charmap glyphs are invalid"));
+    for (const InputValue* value : glyph_rows) {
+        std::uint32_t code = 0;
+        ItemsGlyph glyph{};
+        if (value == nullptr || !exact_fields(*value, {"code", "text"}) ||
+            !input_u32(field(value->as_table(), "code"), code) || code >= 0xe000U ||
+            !input_string(field(value->as_table(), "text"), glyph.text) || glyph.text.empty() ||
+            (!operation.glyphs.empty() && operation.glyphs.back().code >= code))
+            return Result<Operation>::failure(invalid("items charmap glyph is invalid"));
+        glyph.code = static_cast<std::uint16_t>(code);
+        operation.glyphs.push_back(std::move(glyph));
+    }
+    std::vector<const InputValue*> control_rows;
+    if (!input_array(field(charmap->as_table(), "controlNames"), control_rows) ||
+        control_rows.empty())
+        return Result<Operation>::failure(invalid("items charmap controls are invalid"));
+    for (const InputValue* value : control_rows) {
+        std::uint32_t code = 0;
+        ItemsTextControl control{};
+        if (value == nullptr || !exact_fields(*value, {"code", "name"}) ||
+            !input_u32(field(value->as_table(), "code"), code) || code > 0xffffU ||
+            !input_string(field(value->as_table(), "name"), control.name) || control.name.empty() ||
+            (!operation.text_controls.empty() && operation.text_controls.back().code >= code))
+            return Result<Operation>::failure(invalid("items charmap control is invalid"));
+        control.code = static_cast<std::uint16_t>(code);
+        operation.text_controls.push_back(std::move(control));
+    }
+    const auto read_file_output = [&outputs](std::string_view role, std::string_view expected,
+                                             FileOutput& destination) {
+        const InputValue* binding = field(outputs.as_table(), role);
+        std::string kind;
+        return binding != nullptr && exact_fields(*binding, {"kind", "path"}) &&
+               input_string(field(binding->as_table(), "kind"), kind) && kind == "file" &&
+               input_string(field(binding->as_table(), "path"), destination.path) &&
+               destination.path == expected;
+    };
+    if (!read_file_output("catalog", "data/generated/item/catalog.lua", operation.catalog) ||
+        !read_file_output("provenance", "data/generated/item/provenance.lua", operation.provenance))
+        return Result<Operation>::failure(invalid("items outputs are invalid"));
+    if (operation.item_icons.has_value() &&
+        (!read_file_output("index", "data/generated/item/index.lua", operation.index) ||
+         !read_file_output("iconManifest", "data/generated/item/icons.lua",
+                           operation.icon_manifest) ||
+         !read_file_output("icons", "assets/generated/item/icons.g4im", operation.icons) ||
+         !read_file_output("marker", "data/generated/item/complete", operation.marker)))
+        return Result<Operation>::failure(invalid("items icon outputs are invalid"));
+    return Result<Operation>::success(Operation{std::move(operation)});
+}
+
+Result<Operation> decode_pokemon_care(const InputValue& sources, const InputValue& parameters,
+                                      const InputValue& outputs) {
+    constexpr std::array<std::string_view, 5> source_names{"eggSpecies", "eggMoves", "trades",
+                                                           "messages", "tutorLearnsets"};
+    constexpr std::array<std::string_view, 14> parameter_names{
+        "eggSpecies",    "eggMoves",       "tradeTable",     "tradeMessages", "tutorMoves",
+        "tutorNpcNames", "tutorLearnsets", "tradeLanguages", "incenseRows",   "speciesKeys",
+        "moveKeys",      "itemKeys",       "formMembers",    "charmap"};
+    if (!exact_fields(sources, source_names) || !exact_fields(parameters, parameter_names) ||
+        !exact_fields(outputs, {"catalog"}))
+        return Result<Operation>::failure(invalid("pokemon-care profile is invalid"));
+    PokemonCareOperation operation{};
+    if (!input_archive_source(field(sources.as_table(), "eggSpecies"), operation.egg_species) ||
+        !input_archive_source(field(sources.as_table(), "eggMoves"), operation.egg_moves) ||
+        !input_archive_source(field(sources.as_table(), "trades"), operation.trades) ||
+        !input_archive_source(field(sources.as_table(), "messages"), operation.messages) ||
+        !input_archive_source(field(sources.as_table(), "tutorLearnsets"),
+                              operation.tutor_learnsets))
+        return Result<Operation>::failure(invalid("pokemon-care sources are invalid"));
+    const auto& parameter_table = parameters.as_table();
+    const auto read_u32_field = [&parameter_table](std::string_view record,
+                                                   std::string_view field_name,
+                                                   std::uint32_t& output) {
+        const InputValue* table = field(parameter_table, record);
+        return table != nullptr && input_u32(field(table->as_table(), field_name), output);
+    };
+    if (!read_u32_field("eggSpecies", "entrySize", operation.egg_entry_size) ||
+        operation.egg_entry_size == 0U || operation.egg_entry_size > 16U ||
+        !read_u32_field("eggSpecies", "firstSpecies", operation.egg_first_species) ||
+        !read_u32_field("eggSpecies", "lastSpecies", operation.egg_last_species) ||
+        operation.egg_first_species == 0U ||
+        operation.egg_first_species > operation.egg_last_species ||
+        !read_u32_field("eggMoves", "memberId", operation.egg_moves_member) ||
+        !read_u32_field("eggMoves", "headerBase", operation.egg_header_base) ||
+        !read_u32_field("eggMoves", "scanLimit", operation.egg_scan_limit) ||
+        operation.egg_scan_limit == 0U ||
+        !read_u32_field("eggMoves", "maxMoves", operation.egg_max_moves) ||
+        operation.egg_max_moves == 0U || operation.egg_max_moves > 64U ||
+        !read_u32_field("tradeTable", "count", operation.trade_count) ||
+        operation.trade_count == 0U || operation.trade_count > 64U ||
+        !read_u32_field("tradeTable", "entrySize", operation.trade_entry_size) ||
+        operation.trade_entry_size < 84U ||
+        !read_u32_field("tradeMessages", "memberId", operation.trade_messages_member) ||
+        !read_u32_field("tradeMessages", "otNameOffset", operation.trade_ot_name_offset) ||
+        !read_u32_field("tutorLearnsets", "entrySize", operation.tutor_entry_size) ||
+        operation.tutor_entry_size == 0U ||
+        !read_u32_field("tutorLearnsets", "speciesCount", operation.tutor_species_count) ||
+        operation.tutor_species_count < 3U ||
+        !read_u32_field("tutorLearnsets", "firstSpecies", operation.tutor_first_species) ||
+        !read_u32_field("tutorLearnsets", "lastSpecies", operation.tutor_last_species) ||
+        operation.tutor_first_species == 0U ||
+        operation.tutor_first_species > operation.tutor_last_species ||
+        !read_u32_field("tutorLearnsets", "eggSpecies", operation.tutor_egg_species) ||
+        !read_u32_field("tutorLearnsets", "badEggSpecies", operation.tutor_bad_egg_species) ||
+        operation.tutor_bad_egg_species <= operation.tutor_egg_species ||
+        !read_u32_field("tutorLearnsets", "lastFormSpecies", operation.tutor_last_form_species) ||
+        operation.tutor_last_form_species < operation.tutor_last_species)
+        return Result<Operation>::failure(invalid("pokemon-care source layout is invalid"));
+    const InputValue* tutor_moves = field(parameter_table, "tutorMoves");
+    std::vector<const InputValue*> tutor_rows;
+    if (tutor_moves == nullptr || !input_array(tutor_moves, tutor_rows) || tutor_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care tutor moves are invalid"));
+    for (const InputValue* row : tutor_rows) {
+        CareTutorMove move{};
+        if (row == nullptr || !exact_fields(*row, {"move", "cost", "npc"}) ||
+            !input_string(field(row->as_table(), "move"), move.move) || move.move.empty() ||
+            !input_u32(field(row->as_table(), "cost"), move.cost) ||
+            !input_string(field(row->as_table(), "npc"), move.npc) || move.npc.empty())
+            return Result<Operation>::failure(invalid("pokemon-care tutor move is invalid"));
+        operation.tutor_moves.push_back(std::move(move));
+    }
+    if (!input_string_array(field(parameter_table, "tutorNpcNames"), operation.tutor_npc_names) ||
+        operation.tutor_npc_names.empty())
+        return Result<Operation>::failure(invalid("pokemon-care tutor names are invalid"));
+    const InputValue* languages = field(parameter_table, "tradeLanguages");
+    std::vector<const InputValue*> language_rows;
+    if (languages == nullptr || !input_array(languages, language_rows) || language_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care trade languages are invalid"));
+    for (const InputValue* row : language_rows) {
+        CareTradeLanguage language{};
+        if (row == nullptr || !exact_fields(*row, {"id", "name"}) ||
+            !input_u32(field(row->as_table(), "id"), language.id) ||
+            !input_string(field(row->as_table(), "name"), language.name) || language.name.empty() ||
+            (!operation.trade_languages.empty() &&
+             operation.trade_languages.back().id >= language.id))
+            return Result<Operation>::failure(invalid("pokemon-care trade language is invalid"));
+        operation.trade_languages.push_back(std::move(language));
+    }
+    const InputValue* incense = field(parameter_table, "incenseRows");
+    std::vector<const InputValue*> incense_rows;
+    if (incense == nullptr || !input_array(incense, incense_rows) || incense_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care incense rows are invalid"));
+    for (const InputValue* row : incense_rows) {
+        CareIncenseRow incense_row{};
+        if (row == nullptr || !exact_fields(*row, {"baby", "item", "parent"}) ||
+            !input_string(field(row->as_table(), "baby"), incense_row.baby) ||
+            incense_row.baby.empty() ||
+            !input_string(field(row->as_table(), "item"), incense_row.item) ||
+            incense_row.item.empty() ||
+            !input_string(field(row->as_table(), "parent"), incense_row.parent) ||
+            incense_row.parent.empty())
+            return Result<Operation>::failure(invalid("pokemon-care incense row is invalid"));
+        operation.incense_rows.push_back(std::move(incense_row));
+    }
+    const auto read_keys = [&parameter_table](std::string_view field_name,
+                                              std::vector<MonCatalogKey>& result) {
+        const InputValue* table = field(parameter_table, field_name);
+        std::vector<const InputValue*> rows;
+        if (table == nullptr || !input_array(table, rows) || rows.empty())
+            return false;
+        for (const InputValue* row : rows) {
+            MonCatalogKey key{};
+            if (row == nullptr || !exact_fields(*row, {"nativeId", "key"}) ||
+                !input_u32(field(row->as_table(), "nativeId"), key.native_id) ||
+                !input_string(field(row->as_table(), "key"), key.key) || key.key.empty())
+                return false;
+            result.push_back(std::move(key));
+        }
+        return true;
+    };
+    if (!read_keys("speciesKeys", operation.species_keys) ||
+        !read_keys("moveKeys", operation.move_keys) || !read_keys("itemKeys", operation.item_keys))
+        return Result<Operation>::failure(invalid("pokemon-care key config is invalid"));
+    const InputValue* forms = field(parameter_table, "formMembers");
+    std::vector<const InputValue*> form_rows;
+    if (forms == nullptr || !input_array(forms, form_rows) || form_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care form members are invalid"));
+    for (const InputValue* row : form_rows) {
+        CareFormMember member{};
+        if (row == nullptr || !exact_fields(*row, {"speciesId", "form", "member"}) ||
+            !input_u32(field(row->as_table(), "speciesId"), member.species_id) ||
+            !input_u32(field(row->as_table(), "form"), member.form) ||
+            !input_u32(field(row->as_table(), "member"), member.member) ||
+            (!operation.form_members.empty() &&
+             (operation.form_members.back().species_id > member.species_id ||
+              (operation.form_members.back().species_id == member.species_id &&
+               operation.form_members.back().form >= member.form))))
+            return Result<Operation>::failure(invalid("pokemon-care form member is invalid"));
+        operation.form_members.push_back(member);
+    }
+    const InputValue* charmap = field(parameter_table, "charmap");
+    if (charmap == nullptr || !exact_fields(*charmap, {"version", "glyphs", "controlNames"}) ||
+        !input_string(field(charmap->as_table(), "version"), operation.charmap_version) ||
+        operation.charmap_version.empty())
+        return Result<Operation>::failure(invalid("pokemon-care charmap is invalid"));
+    std::vector<const InputValue*> glyph_rows;
+    if (!input_array(field(charmap->as_table(), "glyphs"), glyph_rows) || glyph_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care charmap glyphs are invalid"));
+    for (const InputValue* value : glyph_rows) {
+        std::uint32_t code = 0;
+        ItemsGlyph glyph{};
+        if (value == nullptr || !exact_fields(*value, {"code", "text"}) ||
+            !input_u32(field(value->as_table(), "code"), code) || code >= 0xe000U ||
+            !input_string(field(value->as_table(), "text"), glyph.text) || glyph.text.empty() ||
+            (!operation.glyphs.empty() && operation.glyphs.back().code >= code))
+            return Result<Operation>::failure(invalid("pokemon-care charmap glyph is invalid"));
+        glyph.code = static_cast<std::uint16_t>(code);
+        operation.glyphs.push_back(std::move(glyph));
+    }
+    std::vector<const InputValue*> control_rows;
+    if (!input_array(field(charmap->as_table(), "controlNames"), control_rows) ||
+        control_rows.empty())
+        return Result<Operation>::failure(invalid("pokemon-care charmap controls are invalid"));
+    for (const InputValue* value : control_rows) {
+        std::uint32_t code = 0;
+        ItemsTextControl control{};
+        if (value == nullptr || !exact_fields(*value, {"code", "name"}) ||
+            !input_u32(field(value->as_table(), "code"), code) || code > 0xffffU ||
+            !input_string(field(value->as_table(), "name"), control.name) || control.name.empty() ||
+            (!operation.text_controls.empty() && operation.text_controls.back().code >= code))
+            return Result<Operation>::failure(invalid("pokemon-care charmap control is invalid"));
+        control.code = static_cast<std::uint16_t>(code);
+        operation.text_controls.push_back(std::move(control));
+    }
+    const InputValue* catalog_binding = field(outputs.as_table(), "catalog");
+    std::string kind;
+    if (catalog_binding == nullptr || !exact_fields(*catalog_binding, {"kind", "path"}) ||
+        !input_string(field(catalog_binding->as_table(), "kind"), kind) || kind != "file" ||
+        !input_string(field(catalog_binding->as_table(), "path"), operation.catalog.path) ||
+        operation.catalog.path != "data/generated/pokemon-care/catalog.lua")
+        return Result<Operation>::failure(invalid("pokemon-care outputs are invalid"));
+    return Result<Operation>::success(Operation{std::move(operation)});
+}
+
+Result<std::monostate> validate_pokemon_care_result(const PokemonCareOperation&,
+                                                    const OperationResult& result) {
+    const auto* care_result = std::get_if<PokemonCareCatalogResult>(&result);
+    bool valid = care_result != nullptr;
+    if (valid) {
+        const auto* table = std::get_if<LiteralValue::TableOwner>(&care_result->catalog.value);
+        valid = table != nullptr && *table != nullptr && !(*table)->entries.empty();
+    }
+    if (!valid)
+        return Result<std::monostate>::failure(invalid("pokemon-care catalog result is invalid"));
+    return Result<std::monostate>::success();
+}
+
+Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
+                                       OperationExecutionContext context) {
+    if (context.source_owner == nullptr)
+        return Result<PreparedArtifact>::failure(invalid("items catalog requires a verified ROM"));
+    const auto resolve_archive =
+        [&context](const ItemsArchiveSource& source) -> Result<storage::ImmutableBuffer> {
+        if (source.literal)
+            return Result<storage::ImmutableBuffer>::success(source.bytes);
+        auto buffer = rom::read_file(context.source_owner, source.path, context.accounting);
+        if (!buffer)
+            return Result<storage::ImmutableBuffer>::failure(buffer.error());
+        return buffer;
+    };
+    auto item_data_buffer = resolve_archive(items_operation.item_data);
+    auto messages_buffer = resolve_archive(items_operation.messages);
+    if (!item_data_buffer || !messages_buffer)
+        return Result<PreparedArtifact>::failure(!item_data_buffer ? item_data_buffer.error()
+                                                                   : messages_buffer.error());
+    const std::span<const std::byte> item_data_bytes = item_data_buffer.value()->bytes();
+    const std::span<const std::byte> messages_bytes = messages_buffer.value()->bytes();
+    auto item_data_members = parse_narc_members(item_data_bytes);
+    auto message_members = parse_narc_members(messages_bytes);
+    if (!item_data_members || !message_members)
+        return Result<PreparedArtifact>::failure(!item_data_members ? item_data_members.error()
+                                                                    : message_members.error());
+    items::ItemMemberLists members{
+        std::span<const std::vector<std::byte>>(item_data_members.value().data(),
+                                                item_data_members.value().size()),
+        std::span<const std::vector<std::byte>>(message_members.value().data(),
+                                                message_members.value().size())};
+    auto catalog = items::assemble_catalog(items_operation, members);
+    if (!catalog)
+        return Result<PreparedArtifact>::failure(catalog.error());
+    auto provenance = items::assemble_provenance(items_operation, context.source_owner->sha1());
+    if (!provenance)
+        return Result<PreparedArtifact>::failure(provenance.error());
+    auto catalog_bytes = codec::encode_lua_data(catalog.value());
+    auto provenance_bytes = codec::encode_lua_data(provenance.value());
+    if (!catalog_bytes || !provenance_bytes)
+        return Result<PreparedArtifact>::failure(!catalog_bytes ? catalog_bytes.error()
+                                                                : provenance_bytes.error());
+    std::vector<std::pair<std::string, std::string>> named_outputs;
+    named_outputs.emplace_back(items_operation.catalog.path, catalog_bytes.value());
+    named_outputs.emplace_back(items_operation.provenance.path, provenance_bytes.value());
+    if (items_operation.item_icons) {
+        auto icons_buffer = resolve_archive(*items_operation.item_icons);
+        if (!icons_buffer)
+            return Result<PreparedArtifact>::failure(icons_buffer.error());
+        auto icon_members = parse_narc_members(icons_buffer.value()->bytes());
+        if (!icon_members)
+            return Result<PreparedArtifact>::failure(icon_members.error());
+        auto icons = items::assemble_icons(items_operation, icon_members.value());
+        if (!icons)
+            return Result<PreparedArtifact>::failure(icons.error());
+        auto manifest_bytes = codec::encode_lua_data(icons.value().manifest);
+        auto g4im_bytes = raster::encode_g4im(icons.value().image);
+        if (!manifest_bytes || !g4im_bytes)
+            return Result<PreparedArtifact>::failure(!manifest_bytes ? manifest_bytes.error()
+                                                                     : g4im_bytes.error());
+        const std::string catalog_hash =
+            codec::sha1_hex(std::as_bytes(std::span(catalog_bytes.value())));
+        const std::string icon_hash =
+            codec::sha1_hex(std::as_bytes(std::span(icons.value().image.pixels)));
+        const std::string manifest_hash =
+            codec::sha1_hex(std::as_bytes(std::span(manifest_bytes.value())));
+        auto dependency_bytes = codec::encode_lua_data(
+            literal_record({{"catalog", literal_string(catalog_hash)},
+                            {"icons", literal_string(icon_hash)},
+                            {"iconManifest", literal_string(manifest_hash)}}));
+        if (!dependency_bytes)
+            return Result<PreparedArtifact>::failure(dependency_bytes.error());
+        const std::string dependency_hash =
+            codec::sha1_hex(std::as_bytes(std::span(dependency_bytes.value())));
+        const std::string marker =
+            "item-cache-v6:" + std::string(context.source_owner->sha1()) + ":" + dependency_hash;
+        auto index_bytes = codec::encode_lua_data(literal_record(
+            {{"schema", literal_string("g4-item-index-v1")},
+             {"version", literal_record({{"id", literal_string(items_operation.version_id)},
+                                         {"language", literal_string(items_operation.language)}})},
+             {"catalogHash", literal_string(catalog_hash)},
+             {"iconHash", literal_string(icon_hash)},
+             {"catalog", literal_string(items_operation.catalog.path)},
+             {"icons", literal_string(items_operation.icons.path)},
+             {"iconManifest", literal_string(items_operation.icon_manifest.path)}}));
+        if (!index_bytes)
+            return Result<PreparedArtifact>::failure(index_bytes.error());
+        named_outputs.emplace_back(items_operation.index.path, std::move(index_bytes).value());
+        named_outputs.emplace_back(items_operation.icon_manifest.path, manifest_bytes.value());
+        named_outputs.emplace_back(items_operation.icons.path, std::move(g4im_bytes).value());
+        named_outputs.emplace_back(items_operation.marker.path, marker);
+    }
+    std::vector<PreparedOutput> outputs;
+    std::vector<std::string> output_paths;
+    for (auto& [path, bytes] : named_outputs) {
+        auto buffer = make_buffer(bytes, context.accounting);
+        if (!buffer)
+            return Result<PreparedArtifact>::failure(buffer.error());
+        auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
+        if (!blob)
+            return Result<PreparedArtifact>::failure(blob.error());
+        output_paths.push_back(path);
+        outputs.push_back(PreparedOutput{path, std::move(blob).value()});
+    }
+    OperationResult result{std::monostate{}};
+    auto valid_result = validate_operation_result(context.operation, context.selector, result);
+    if (!valid_result)
+        return Result<PreparedArtifact>::failure(valid_result.error());
+    auto valid_paths = validate_operation_result_paths(result, output_paths);
+    if (!valid_paths)
+        return Result<PreparedArtifact>::failure(valid_paths.error());
+    return Result<PreparedArtifact>::success(PreparedArtifact{
+        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+}
+
+Result<PreparedArtifact> execute_pokemon_care(const PokemonCareOperation& care_operation,
+                                              OperationExecutionContext context) {
+    if (context.source_owner == nullptr)
+        return Result<PreparedArtifact>::failure(
+            invalid("pokemon-care catalog requires a verified ROM"));
+    const auto resolve_archive =
+        [&context](const ItemsArchiveSource& source) -> Result<storage::ImmutableBuffer> {
+        if (source.literal)
+            return Result<storage::ImmutableBuffer>::success(source.bytes);
+        auto buffer = rom::read_file(context.source_owner, source.path, context.accounting);
+        if (!buffer)
+            return Result<storage::ImmutableBuffer>::failure(buffer.error());
+        return buffer;
+    };
+    auto egg_species_buffer = resolve_archive(care_operation.egg_species);
+    auto egg_moves_buffer = resolve_archive(care_operation.egg_moves);
+    auto trades_buffer = resolve_archive(care_operation.trades);
+    auto messages_buffer = resolve_archive(care_operation.messages);
+    auto tutor_buffer = resolve_archive(care_operation.tutor_learnsets);
+    if (!egg_species_buffer || !egg_moves_buffer || !trades_buffer || !messages_buffer ||
+        !tutor_buffer)
+        return Result<PreparedArtifact>::failure(invalid("pokemon-care source is missing"));
+    auto egg_moves_members = parse_narc_members(egg_moves_buffer.value()->bytes());
+    auto trade_members = parse_narc_members(trades_buffer.value()->bytes());
+    auto message_members = parse_narc_members(messages_buffer.value()->bytes());
+    if (!egg_moves_members || !trade_members || !message_members)
+        return Result<PreparedArtifact>::failure(invalid("pokemon-care archive is malformed"));
+    care::CareMemberLists members{
+        egg_species_buffer.value()->bytes(),
+        std::span<const std::vector<std::byte>>(egg_moves_members.value().data(),
+                                                egg_moves_members.value().size()),
+        std::span<const std::vector<std::byte>>(trade_members.value().data(),
+                                                trade_members.value().size()),
+        std::span<const std::vector<std::byte>>(message_members.value().data(),
+                                                message_members.value().size()),
+        tutor_buffer.value()->bytes()};
+    auto catalog = care::assemble_catalog(care_operation, members);
+    if (!catalog)
+        return Result<PreparedArtifact>::failure(catalog.error());
+    auto catalog_bytes = codec::encode_lua_data(catalog.value());
+    if (!catalog_bytes)
+        return Result<PreparedArtifact>::failure(catalog_bytes.error());
+    std::vector<PreparedOutput> outputs;
+    std::vector<std::string> output_paths;
+    auto buffer = make_buffer(catalog_bytes.value(), context.accounting);
+    if (!buffer)
+        return Result<PreparedArtifact>::failure(buffer.error());
+    auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
+    if (!blob)
+        return Result<PreparedArtifact>::failure(blob.error());
+    output_paths.push_back(care_operation.catalog.path);
+    outputs.push_back(PreparedOutput{care_operation.catalog.path, std::move(blob).value()});
+    OperationResult result{PokemonCareCatalogResult{std::move(catalog.value())}};
+    auto valid_result = validate_operation_result(context.operation, context.selector, result);
+    if (!valid_result)
+        return Result<PreparedArtifact>::failure(valid_result.error());
+    auto valid_paths = validate_operation_result_paths(result, output_paths);
+    if (!valid_paths)
+        return Result<PreparedArtifact>::failure(valid_paths.error());
+    return Result<PreparedArtifact>::success(PreparedArtifact{
+        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+}
+
+} // namespace portemon::runtime::producer::operation_detail

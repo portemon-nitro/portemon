@@ -1,4 +1,5 @@
 return {
+  version = "hgss-script-command-catalog-v1",
   byOpcode = {
     [0] = {
       classification = "continue_same_tick",
@@ -4548,6 +4549,7 @@ return {
       widths = {},
     },
     [582] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_SetSpecialSpawnWarp",
       widths = {
         [1] = 2,

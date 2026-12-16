@@ -24,56 +24,20 @@ local EasyChatCompiler = {}
 
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
--- Members of the editor graphics archive that arrive LZ10-compressed;
--- the rest decode directly (overlay102 source packing).
-local LZ10_MEMBERS = {
-  [0] = true,
-  [1] = true,
-  [2] = true,
-  [3] = true,
-  [4] = true,
-  [5] = true,
-  [7] = true,
-  [8] = true,
-  [9] = true,
-  [11] = true,
-  [12] = true,
-}
+-- Presentation selections live in EasyChatSources.presentation:
+-- LZ10-compressed members, semantic sprite roles by source animation
+-- index, and the native plane bindings with their palette engine.
+local LZ10_MEMBERS = {}
+for _, memberId in ipairs(EasyChatSources.presentation.compressedMembers) do
+  LZ10_MEMBERS[memberId] = true
+end
 
--- Semantic sprite roles the current source paths draw, keyed by the
--- source animation index (src/application/easy_chat_app_panels.c
--- cursor setup). Unmapped source sequences never reach the manifest.
-local SEQUENCE_ROLES = {
-  [0] = "wordSlotCursorActive",
-  [1] = "wordSlotCursorInactive",
-  [2] = "mainButtonCursorActive",
-  [3] = "mainButtonCursorInactive",
-  [4] = "categoryCursorActive",
-  [6] = "initialCursorActive",
-  [8] = "listWordCursorActive",
-  [14] = "sentenceCursorActive",
-  [15] = "sentenceCursorInactive",
-  [16] = "backCursor",
-  [18] = "sliderThumb",
-  [19] = "templateArrowLeft",
-  [21] = "templateArrowRight",
-  [23] = "sliderBar",
-  [24] = "listArrowUp",
-  [26] = "listArrowDown",
-}
+local SEQUENCE_ROLES = {}
+for _, selection in ipairs(EasyChatSources.presentation.sequences) do
+  SEQUENCE_ROLES[selection.sequenceId] = selection.role
+end
 
--- Native plane bindings: the source screen/char members behind each
--- semantic layer, rasterized once per palette variant. Member 0/1 is
--- the sentence plane shared by both displays (SUB scrolls it); member
--- 2/3 is the 512-wide category plane; member 4/5 is the persistent
--- backdrop; member 11/12 is the information page.
-local LAYER_ROLES = {
-  { role = "controlsSentence", screenMember = 0, charMember = 1 },
-  { role = "categoryPlane", screenMember = 2, charMember = 3 },
-  { role = "controlsBackdrop", screenMember = 4, charMember = 5 },
-  { role = "informationPage", screenMember = 11, charMember = 12 },
-  { role = "informationSentence", screenMember = 0, charMember = 1 },
-}
+local LAYER_ROLES = EasyChatSources.presentation.layers
 
 ---@param romFs table<string, unknown> RomFs-shaped source filesystem
 ---@param versionId string
@@ -164,12 +128,12 @@ end
 ---@param resolveSpecies fun(nativeId: integer): string
 ---@return table<string, unknown> eligibility
 local function eligibilityFor(wordId, resolveSpecies)
-  if wordId <= 495 then
+  if wordId <= EasyChatSources.seenMaxWordId then
     local speciesKey = resolveSpecies(wordId)
     assert(type(speciesKey) == "string", "curated species resolve through the mon catalog")
     return { kind = "seen", speciesKey = speciesKey }
   end
-  if wordId <= 963 then
+  if wordId <= EasyChatSources.gameClearMaxWordId then
     return { kind = "gameClear" }
   end
   if isForeignGreeting(wordId) then
@@ -465,8 +429,14 @@ local function _compilePresentation(romFs, versionId, data)
   if #animation.anims == 0 then
     error("word editor cursor animation carries no source sequence", 0)
   end
-  if #animation.anims ~= 28 then
-    error("word editor animation carries " .. #animation.anims .. " sequences; expected 28", 0)
+  if #animation.anims ~= EasyChatSources.presentation.sequenceCount then
+    error(
+      "word editor animation carries "
+        .. #animation.anims
+        .. " sequences; expected "
+        .. EasyChatSources.presentation.sequenceCount,
+      0
+    )
   end
 
   -- Palette authority (LoadPalettes/ApplyPalette): MAIN banks 0..13
@@ -611,7 +581,7 @@ local function _compilePresentation(romFs, versionId, data)
     local layers = {}
     for _, layer in ipairs(LAYER_ROLES) do
       local enginePalette = mainPalette
-      if layer.role == "informationPage" or layer.role == "informationSentence" then
+      if layer.engine == "sub" then
         enginePalette = subPalette
       end
       local source = mustDecode(screens[layer.screenMember], "screen")

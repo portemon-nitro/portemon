@@ -94,6 +94,7 @@ MonSources.PICTURE_HEIGHT_OTHER_NARC = "NARC_poketool_pokegra_height_o"
 MonSources.FOLLOWER_SPRITE_BASE = 428
 MonSources.FOLLOWER_SPRITE_MAX = 993
 MonSources.FOLLOWER_VISUAL_ID_BASE = 20000
+MonSources.LOCOMOTION_POSES = { "idle", "walk" }
 
 -- Type keys by TYPE_* id.
 MonSources.typeKeys = {

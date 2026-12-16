@@ -34,7 +34,7 @@ local function must(value, err)
 end
 
 local CARDINAL_DIRECTIONS = { "north", "south", "west", "east" }
-local LOCOMOTION_POSES = { "idle", "walk" }
+local LOCOMOTION_POSES = MonSources.LOCOMOTION_POSES
 
 ---@param visualId integer remapped follower visual id
 ---@param spriteId integer source follower sprite id

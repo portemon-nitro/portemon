@@ -25,6 +25,10 @@ enum class ErrorCode : std::uint8_t {
     terminal,
     source_required,
     source_mismatch,
+    source_busy,
+    source_state,
+    source_consumed,
+    stale_permit,
 };
 
 struct Error final {

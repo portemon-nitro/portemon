@@ -265,6 +265,8 @@ class Session final : public std::enable_shared_from_this<Session> {
     mutable std::mutex control_mutex_;
     mutable std::mutex mutex_;
     GenerationIdentity identity_;
+    std::shared_ptr<const std::string> producer_fingerprint_;
+    std::shared_ptr<const std::string> version_id_;
     bool retired_ = false;
     bool snapshot_capture_pending_ = false;
     std::optional<std::uint64_t> barrier_;

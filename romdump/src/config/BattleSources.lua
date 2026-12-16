@@ -664,4 +664,36 @@ do
   end
 end
 
+
+-- Solo Safari placed-object facts by native identity (safari_zone_
+-- encounters.c sObjects): footprint, encounter affinity type, the
+-- independent placement bit (only the fountain requires surf), and the
+-- semantic build-model identity with its female variant where gendered.
+BattleSources.safariObjects = {
+  { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go01" },
+  { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go02" },
+  { width = 1, height = 1, objectType = 1, placementRequiresSurf = false, modelKey = "saf_go03" },
+  { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to01" },
+  { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to02" },
+  { width = 2, height = 2, objectType = 2, placementRequiresSurf = false, modelKey = "saf_to03" },
+  { width = 1, height = 1, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro01" },
+  { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro02" },
+  { width = 2, height = 2, objectType = 3, placementRequiresSurf = false, modelKey = "saf_ro03" },
+  { width = 2, height = 2, objectType = 4, placementRequiresSurf = false, modelKey = "saf_wo01" },
+  { width = 2, height = 2, objectType = 4, placementRequiresSurf = true, modelKey = "saf_wo02" },
+  { width = 2, height = 2, objectType = 4, placementRequiresSurf = false, modelKey = "saf_wo03" },
+  { width = 2, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo01" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo02" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo03" },
+  { width = 2, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo04" },
+  { width = 1, height = 2, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo05" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo06" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo07m", femaleModelKey = "saf_eo07f" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo08m", femaleModelKey = "saf_eo08f" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo09" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo10" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo11" },
+  { width = 1, height = 1, objectType = 0, placementRequiresSurf = false, modelKey = "saf_eo12" },
+}
+
 return BattleSources

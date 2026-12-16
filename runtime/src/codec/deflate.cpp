@@ -35,8 +35,8 @@ class DeflateStream final {
             deflateEnd(&stream_);
     }
     [[nodiscard]] bool initialize() noexcept {
-        initialized_ =
-            deflateInit2(&stream_, 1, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK;
+        initialized_ = deflateInit2_(&stream_, 1, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY,
+                                     ZLIB_VERSION, static_cast<int>(sizeof(z_stream))) == Z_OK;
         return initialized_;
     }
     [[nodiscard]] z_stream& get() noexcept { return stream_; }
@@ -58,7 +58,8 @@ class InflateStream final {
             inflateEnd(&stream_);
     }
     [[nodiscard]] bool initialize() noexcept {
-        initialized_ = inflateInit2(&stream_, -MAX_WBITS) == Z_OK;
+        initialized_ = inflateInit2_(&stream_, -MAX_WBITS, ZLIB_VERSION,
+                                     static_cast<int>(sizeof(z_stream))) == Z_OK;
         return initialized_;
     }
     [[nodiscard]] z_stream& get() noexcept { return stream_; }

@@ -64,7 +64,8 @@ FieldMoveCutInBannerSources.SCROLL_SPRITES = {
 -- are screen pixels; speed is the per-vblank horizontal delta. Priority and
 -- animation are the NSprite priority and animation-sequence selectors.
 
-FieldMoveCutInBannerSources.SCROLL_SPRITE_MEMBERS = { char = 14, cell = 15, animation = 16 }
+FieldMoveCutInBannerSources.SCROLL_SPRITE_MEMBERS = { char = 14, cell = 15, animation = 16, palette = 6 }
+FieldMoveCutInBannerSources.SCROLL_SPRITE_HASH_ORDER = { "char", "cell", "animation", "palette" }
 
 -- The zero-based banner members for one edition. Only the two shipped
 -- editions resolve; anything else is a source-selection defect, never a

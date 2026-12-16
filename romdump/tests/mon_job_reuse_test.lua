@@ -16,6 +16,12 @@ local BattleSources = require("romdump.src.config.BattleSources")
 local ArtifactState = require("romdump.src.build.ArtifactState")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
+local NarcBuilder = require("tests.support.NarcBuilder")
+local NdsBuilder = require("tests.support.NdsBuilder")
+local RomSource = require("romdump.src.source.RomSource")
+local RomFs = require("romdump.src.source.RomFs")
+local GameVersion = require("romdump.src.source.GameVersion")
+local HgssArchives = require("romdump.src.config.HgssArchives")
 
 local T = {}
 
@@ -167,6 +173,17 @@ local function fixedArchive(count, fn)
     readMember = function(_, memberId)
       return fn(memberId)
     end,
+    toNarc = function(_, defaultMember, selected)
+      local members = {}
+      for memberId = 0, count - 1 do
+        if selected == nil or selected[memberId] then
+          members[memberId + 1] = fn(memberId)
+        else
+          members[memberId + 1] = assert(defaultMember, "unselected members need default source bytes")
+        end
+      end
+      return NarcBuilder.build(members)
+    end,
   }
 end
 
@@ -262,7 +279,103 @@ local function syntheticRomFs()
   function fs:metadata()
     return { sha1 = "synthetic-rom-sha" }
   end
-  return fs
+  return fs, archives
+end
+
+local function insertFile(tree, path, content)
+  local node = tree
+  local segments = {}
+  for segment in path:gmatch("[^/]+") do
+    segments[#segments + 1] = segment
+  end
+  for index = 1, #segments - 1 do
+    local name = segments[index]
+    local nextNode
+    for _, candidate in ipairs(node.dirs) do
+      if candidate.name == name then nextNode = candidate; break end
+    end
+    if nextNode == nil then
+      nextNode = { name = name, files = {}, dirs = {} }
+      node.dirs[#node.dirs + 1] = nextNode
+    end
+    node = nextNode
+  end
+  node.files[#node.files + 1] = { name = segments[#segments], content = content }
+end
+
+local function syntheticCatalogTree()
+  local _, archives = syntheticRomFs()
+  local function nativeNarc(bytes)
+    return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  end
+  local sources = {
+    personal = nativeNarc(archives.personal:toNarc()),
+    performance = nativeNarc(archives.performance:toNarc()),
+    growth_tables = nativeNarc(archives.growth_tables:toNarc()),
+    level_up_moves = nativeNarc(archives.level_up_moves:toNarc()),
+    evolutions = nativeNarc(archives.evolutions:toNarc()),
+    moves = nativeNarc(archives.moves:toNarc()),
+    messages = nativeNarc(archives.messages:toNarc("\0", { [237] = true, [750] = true, [749] = true, [720] = true, [722] = true })),
+    follower_params = nativeNarc(archives.follower_params:toNarc()),
+    pokemon_icons = nativeNarc(archives.pokemon_icons:toNarc()),
+    pokemon_graphics = nativeNarc(archives.pokemon_graphics:toNarc()),
+    pokemon_graphics_other = nativeNarc(archives.pokemon_graphics_other:toNarc()),
+  }
+  sources[BattleSources.weightSources.symbol] =
+    nativeNarc(archives[BattleSources.weightSources.symbol]:toNarc(
+      "\0\0\0\0", { [BattleSources.weightSources.memberId] = true }
+    ))
+
+  local FieldEffectsRomFixture = require("tests.support.FieldEffectsRomFixture")
+  local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
+  local sourcePlanBytes = FieldEffectsRomFixture.build()
+  local sourcePlanSource = RomSource.fromString(sourcePlanBytes, "synthetic-mon-source-plan")
+  local sourcePlanSha1 = sourcePlanSource:sha1()
+  local sourcePlanVersion = {
+    id = "heartgold", sha1 = sourcePlanSha1, gameCode = "TST1", expectedSize = #sourcePlanBytes,
+  }
+  local oldForSha1, oldForGameCode = GameVersion.forSha1, GameVersion.forGameCode
+  GameVersion.forSha1 = function(candidate) return candidate == sourcePlanSha1 and sourcePlanVersion or nil end
+  GameVersion.forGameCode = function(candidate) return candidate == "TST1" and sourcePlanVersion or nil end
+  local ok, sourcePlanRom = pcall(RomFs.open, "heartgold", sourcePlanSource)
+  GameVersion.forSha1, GameVersion.forGameCode = oldForSha1, oldForGameCode
+  if not ok then error(sourcePlanRom, 0) end
+  local sourcePlanFiles = {}
+  for _, path in ipairs({
+    HgssArchives.resolve("map_matrices", "heartgold").path,
+    HgssArchives.resolve("field_scripts", "heartgold").path,
+  }) do
+    sourcePlanFiles[path] = assert(sourcePlanRom:read(path), "source-plan fixture provides " .. path)
+  end
+  sourcePlanFiles[AudioCompiler.SOURCE_PATH] =
+    assert(sourcePlanRom:read(AudioCompiler.SOURCE_PATH), "source-plan fixture provides sound source")
+  sourcePlanRom:close()
+
+  local tree = { files = {}, dirs = {} }
+  for alias, content in pairs(sources) do
+    local entry = alias == BattleSources.weightSources.symbol and BattleSources.weightSources
+      or HgssArchives.resolve(alias, "heartgold")
+    insertFile(tree, entry.path, content)
+  end
+  for path, content in pairs(sourcePlanFiles) do insertFile(tree, path, content) end
+  return tree
+end
+
+local function syntheticCatalogRomBytes()
+  return NdsBuilder.build({ gameCode = "IPKE", tree = syntheticCatalogTree() })
+end
+
+local function openSyntheticCatalogRom(bytes)
+  local source = RomSource.fromString(bytes, "synthetic-mon-catalog")
+  local sha1 = source:sha1()
+  local version = { id = "heartgold", sha1 = sha1, gameCode = "IPKE", expectedSize = #bytes }
+  local oldForSha1, oldForGameCode = GameVersion.forSha1, GameVersion.forGameCode
+  GameVersion.forSha1 = function(candidate) return candidate == sha1 and version or nil end
+  GameVersion.forGameCode = function(candidate) return candidate == "IPKE" and version or nil end
+  local ok, result = pcall(RomFs.open, "heartgold", source)
+  GameVersion.forSha1, GameVersion.forGameCode = oldForSha1, oldForGameCode
+  if not ok then error(result, 0) end
+  return assert(result, "synthetic NDS should open as its injected test identity"), sha1
 end
 
 -- One committed fact map per fixture cache: a published prerequisite is what
@@ -338,6 +451,47 @@ end
 local function restoreHeavy(savedCatalog, savedPlan)
   MonCatalogCompiler.compileCatalog = savedCatalog
   MonPresentationCompiler.plan = savedPlan
+end
+
+local function compileAndPublishByteBackedCatalog(romBytes)
+  local romFs, sha1 = openSyntheticCatalogRom(romBytes)
+  local catalog, catalogErr = MonCatalogCompiler.compileCatalog(romFs)
+  assert(catalog, tostring(catalogErr))
+  Assert.equal(catalog.schema, MonCache.CATALOG_SCHEMA)
+  Assert.equal(catalog.version.id, "heartgold")
+  Assert.equal(catalog.version.language, "english")
+  local layout = assert(MonPresentationCompiler.plan(romFs, catalog))
+  local iconPageZero = assert(MonPresentationCompiler.compilePage(romFs, "icons", layout.iconPages[0]))
+  local portraitPageZero = assert(MonPresentationCompiler.compilePage(romFs, "portraits", layout.portraitPages[0]))
+  Assert.isTrue(layout.iconPages[1] ~= nil, "the byte-backed oracle spans more than one icon page")
+  Assert.isTrue(layout.portraitPages[1] ~= nil, "the byte-backed oracle spans more than one portrait page")
+  local iconPageOne = assert(MonPresentationCompiler.compilePage(romFs, "icons", layout.iconPages[1]))
+  local portraitPageOne = assert(MonPresentationCompiler.compilePage(romFs, "portraits", layout.portraitPages[1]))
+
+  local cache = newCache()
+  local marker = MonCacheWriter.catalogMarker(sha1, catalog)
+  local artifact = newArtifact(cache, "mon-catalog", "global")
+  local stagedMarker = MonCacheWriter.stageCatalog(artifact, { catalog = catalog, marker = marker })
+  publishArtifact(artifact, "mon-catalog", "global", stagedMarker)
+  Assert.isTrue(MonCache.isCatalogReady(cache, marker), "the current catalog reader accepts the committed catalog")
+  Assert.deepEqual(MonCache.loadCatalog(cache), catalog)
+  romFs:close()
+  return catalog, layout, iconPageZero, portraitPageZero, iconPageOne, portraitPageOne
+end
+
+function T.byte_backed_nds_compiles_catalog_and_publishes_the_current_cache_contract()
+  compileAndPublishByteBackedCatalog(syntheticCatalogRomBytes())
+end
+
+-- Shared by the native ProductionPlan acceptance so source admission and its
+-- Lua cache oracle use the same byte-backed cartridge fixture.
+T.syntheticCatalogNdsBytes = syntheticCatalogRomBytes
+T.syntheticCatalogTree = syntheticCatalogTree
+-- The shared fixture is also enumerated as a test by the runner; called
+-- without cartridge bytes it builds the synthetic fixture itself.
+T.compileAndPublishByteBackedCatalog = function(romBytes)
+  return compileAndPublishByteBackedCatalog(
+    type(romBytes) == "string" and romBytes or syntheticCatalogRomBytes())
 end
 
 function T.page_dispatch_produces_its_bounded_page_without_heavy_prerequisites()

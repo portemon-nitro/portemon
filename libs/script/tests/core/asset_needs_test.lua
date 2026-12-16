@@ -46,6 +46,22 @@ function T.legend_ops_declare_the_appearance_need()
   Assert.isTrue(found > 0, "the legend ops exist")
 end
 
+function T.production_needs_projects_fixed_operation_assets_in_order()
+  local records = Schema.productionNeeds()
+  local previous
+  local bell
+  for _, record in ipairs(records) do
+    Assert.isTrue(previous == nil or previous < record.operation,
+      "production need operations are canonical")
+    previous = record.operation
+    if record.operation == "legend_cutscene_bell_begin" then bell = record end
+  end
+  Assert.deepEqual(bell, {
+    operation = "legend_cutscene_bell_begin",
+    needs = { { kind = "field-effect", id = "ho_oh_appearance" } },
+  }, "profile projection preserves the schema's exact asset need record")
+end
+
 function T.for_steps_walks_if_and_switch_and_dedupes()
   local steps = {
     { op = "legend_cutscene_bell_begin" },

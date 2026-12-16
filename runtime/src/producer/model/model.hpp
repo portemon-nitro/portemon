@@ -1,0 +1,161 @@
+// Shared static model projection used by field and map producers.
+#pragma once
+
+#include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/producer/operation.hpp"
+
+#include <array>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace portemon::runtime::producer::model {
+
+struct StaticModelProjection final {
+    std::vector<FieldCellBatch> batches;
+    std::vector<FieldCellMaterial> materials;
+    std::map<std::string, std::vector<std::byte>> model_banks;
+    std::map<std::string, std::string> texture_banks;
+    double model_extent_tiles_x;
+    double model_extent_tiles_z;
+    double position_scale;
+};
+
+struct DynamicDrawBatch final {
+    std::uint32_t draw_index;
+    std::uint32_t segment_index;
+    std::uint8_t shape_index;
+    std::uint8_t node_index;
+    std::uint8_t material_index;
+    bool material_reapplied;
+    bool billboard;
+    std::optional<std::array<float, 16>> billboard_matrix;
+    std::optional<std::array<float, 16>> base_transform;
+    std::optional<std::uint8_t> restore_slot;
+    std::vector<std::optional<std::uint8_t>> straddle_sources;
+    nitro::gx::Geometry geometry;
+};
+
+struct DynamicMaterial final {
+    std::uint32_t id;
+    std::string name;
+    std::array<std::uint8_t, 4> base_color;
+    std::array<std::array<std::uint8_t, 3>, 4> colors;
+    // Descriptor diffuse tint: the merged material-compiler default.
+    std::array<std::uint8_t, 4> diffuse;
+    std::string alpha_mode;
+    std::string polygon_mode;
+    bool double_sided;
+    std::uint8_t polygon_alpha;
+    std::uint8_t texture_matrix_mode;
+    std::uint16_t texture_width;
+    std::uint16_t texture_height;
+    struct Srt final {
+        double trans_s;
+        double trans_t;
+        double rotation_sin;
+        double rotation_cos;
+        double scale_s;
+        double scale_t;
+        bool has_rotation;
+        bool trans_one;
+        bool rot_one;
+        bool scale_one;
+    };
+    std::optional<Srt> srt;
+    std::optional<std::array<std::uint32_t, 16>> srt_matrix;
+    std::array<std::string, 2> wrap;
+    std::array<bool, 2> flip;
+    std::optional<std::string> texture_name;
+    std::optional<std::string> palette_name;
+};
+
+struct DynamicGeometryBank final {
+    std::vector<std::byte> bytes;
+    std::vector<std::optional<std::uint32_t>> draw_indices;
+};
+
+struct DynamicModelProjection final {
+    LiteralValue descriptor;
+    std::map<std::string, std::vector<std::byte>> geometry_banks;
+    std::map<std::string, std::string> texture_banks;
+};
+
+struct AnimationClipSource final {
+    std::string type;
+    std::string format;
+    std::string archive;
+    std::uint32_t member_id;
+    std::string sha1;
+};
+
+struct BuildModelAnimationList final {
+    std::vector<std::uint32_t> resource_ids;
+    std::uint8_t registration;
+    std::uint8_t policy;
+    std::uint8_t control;
+    std::uint8_t area_gate;
+    std::uint8_t door_sound_type;
+    bool banded;
+};
+
+[[nodiscard]] Result<BuildModelAnimationList>
+decode_build_model_animation_list(std::span<const std::byte> source);
+
+[[nodiscard]] Result<StaticModelProjection> compile_static_model_projection(
+    std::span<const std::byte> model_bytes, const nitro::g3d::TexturePack& texture_pack,
+    std::string_view model_bank_directory, std::string_view model_bank_suffix,
+    std::string_view texture_bank_directory, std::string_view texture_bank_suffix);
+[[nodiscard]] Result<LiteralValue>
+compile_transform_program(std::span<const std::byte> model_bytes);
+[[nodiscard]] Result<std::vector<DynamicDrawBatch>>
+compile_dynamic_draw_batches(std::span<const std::byte> model_bytes);
+[[nodiscard]] Result<std::vector<DynamicMaterial>>
+compile_dynamic_materials(std::span<const std::byte> model_bytes);
+[[nodiscard]] Result<DynamicGeometryBank>
+compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
+                              const nitro::g3d::TexturePack& texture_pack);
+[[nodiscard]] Result<DynamicModelProjection> compile_dynamic_model_projection(
+    std::span<const std::byte> model_bytes, std::string_view key, std::uint32_t member_id,
+    const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
+    std::string_view texture_directory, std::string_view geometry_suffix,
+    std::string_view texture_suffix, std::span<const LiteralValue> animations = {});
+
+[[nodiscard]] LiteralValue static_model_batch(const FieldCellBatch& batch);
+[[nodiscard]] LiteralValue static_model_material(const FieldCellMaterial& material, bool terrain);
+[[nodiscard]] LiteralValue static_model_descriptor(std::string_view key,
+                                                   const StaticModelProjection& projection,
+                                                   bool terrain);
+[[nodiscard]] Result<std::string> building_model_key(std::string_view area_type,
+                                                     std::uint32_t member_id,
+                                                     const LiteralValue& descriptor);
+[[nodiscard]] LiteralValue compile_pattern_clip(const nitro::g3d::PatternAnimation& animation,
+                                                std::string_view id,
+                                                const AnimationClipSource& source,
+                                                std::span<const std::string> semantic_names = {});
+// Shared pattern-model compile: pattern clip (no semantic names) plus the
+// dynamic projection, exactly as the field-effect tall-grass and follower
+// reaction consumers assemble it.
+[[nodiscard]] Result<DynamicModelProjection> compile_pattern_model_projection(
+    std::span<const std::byte> model_bytes, std::string_view key, std::uint32_t member_id,
+    const nitro::g3d::TexturePack& texture_pack, const nitro::g3d::PatternAnimation& animation,
+    std::string_view clip_id, const AnimationClipSource& clip_source,
+    std::string_view geometry_directory, std::string_view texture_directory,
+    std::string_view geometry_suffix, std::string_view texture_suffix);
+[[nodiscard]] Result<LiteralValue>
+compile_srt_clip(const nitro::g3d::SrtAnimation& animation, std::string_view id,
+                 const AnimationClipSource& source,
+                 std::span<const std::string> semantic_names = {});
+[[nodiscard]] Result<LiteralValue>
+compile_joint_clip(const nitro::g3d::JointAnimation& animation, std::string_view id,
+                   const AnimationClipSource& source,
+                   std::span<const std::string> semantic_names = {});
+[[nodiscard]] Result<LiteralValue>
+compile_material_clip(const nitro::g3d::MaterialAnimation& animation, std::string_view id,
+                      const AnimationClipSource& source,
+                      std::span<const std::string> semantic_names = {});
+
+} // namespace portemon::runtime::producer::model

@@ -43,6 +43,11 @@ local function testMember85Alpha(romFs)
   Assert.isTrue(transparentSource, "member 85 must expose its source color-zero alpha flag")
 
   local bundle = assert(FieldEntranceIndicatorCompiler.compile(romFs))
+  Assert.deepEqual(
+    bundle.index,
+    require("libs.assets.src.field.FieldEffectAssetCache").newIndex(),
+    "compiled field-effect index follows the cache's fixed inventory"
+  )
   for _, kind in ipairs({ "tall_grass", "very_tall_grass" }) do
     local effect = bundle.effects[kind] ---@as { model: ModelDefinition.Descriptor }
     local model = effect.model --[[@as ModelDefinition.Descriptor]]

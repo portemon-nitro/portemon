@@ -14,6 +14,7 @@ local EvidenceBundle = require("romdump.src.appdiscovery.EvidenceBundle")
 local EvidenceArchive = require("romdump.src.appdiscovery.EvidenceArchive")
 
 ---@alias AppDiscovery.RomSource table<string, unknown>
+---@alias AppDiscovery.SourceInspector fun(query: table<string, unknown>): table<string, unknown>, table<string, unknown>?
 
 ---@class AppDiscovery.Collected
 ---@field source table<string, unknown>
@@ -59,15 +60,16 @@ local AppDiscovery = {}
 ---@param rom AppDiscovery.RomSource
 ---@param target ApplicationAnalyzer.DiscoveryTarget
 ---@param resourceDetails { fileId: integer, memberId: integer }[]|nil
+---@param inspectNative AppDiscovery.SourceInspector|nil
 ---@return AppDiscovery.Collected
-function AppDiscovery.collect(rom, target, resourceDetails)
+function AppDiscovery.collect(rom, target, resourceDetails, inspectNative)
   assert(rom, "AppDiscovery.collect requires an NdsRom")
   assert(type(target) == "table", "AppDiscovery.collect requires a discovery target record")
   resourceDetails = resourceDetails or {}
 
-  local romImage = RomImage.new(rom)
+  local romImage = RomImage.new(rom, inspectNative)
   local application, applicationDisassembly, targetImage = ApplicationAnalyzer.analyze(romImage, target)
-  local resources = ResourceCatalog.scan(rom, romImage, resourceDetails)
+  local resources = ResourceCatalog.scan(rom, romImage, resourceDetails, inspectNative)
 
   local versionInfo = rom:versionInfo()
   return {
@@ -123,12 +125,13 @@ local function writeOutput(path, bytes)
   end
 end
 
----@param request { romPath: string, target: ApplicationAnalyzer.DiscoveryTarget, outputPath: string|nil, resourceDetails: { fileId: integer, memberId: integer }[]|nil }
+---@param request { romPath: string, target: ApplicationAnalyzer.DiscoveryTarget, outputPath: string|nil, resourceDetails: { fileId: integer, memberId: integer }[]|nil, inspectNative: AppDiscovery.SourceInspector|nil }
 ---@return { outputPath: string, summary: AppDiscovery.Summary }|nil, Errors.Error|nil
 function AppDiscovery.runPath(request)
   assert(type(request) == "table", "AppDiscovery.runPath requires a request table")
   local romPath, target, outputPath = request.romPath, request.target, request.outputPath
   local resourceDetails = request.resourceDetails or {}
+  local inspectNative = request.inspectNative
 
   local source, sourceErr = RomSource.fromPath(romPath)
   if not source then
@@ -143,7 +146,7 @@ function AppDiscovery.runPath(request)
     end
     rom = opened
 
-    local collected = AppDiscovery.collect(rom, target, resourceDetails)
+    local collected = AppDiscovery.collect(rom, target, resourceDetails, inspectNative)
     local built = AppDiscovery.build(collected)
     local archiveBytes = EvidenceArchive.encode(built.files)
 

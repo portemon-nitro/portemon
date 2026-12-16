@@ -10,6 +10,31 @@
 #include <utility>
 
 namespace portemon::runtime::producer {
+bool operator==(const LiteralEntry& left, const LiteralEntry& right) {
+    return left.key.value == right.key.value && left.value == right.value;
+}
+
+bool operator==(const LiteralValue& left, const LiteralValue& right) {
+    if (left.value.index() != right.value.index())
+        return false;
+    const auto* left_table = std::get_if<LiteralValue::TableOwner>(&left.value);
+    if (left_table != nullptr) {
+        const auto* right_table = std::get_if<LiteralValue::TableOwner>(&right.value);
+        if ((left_table->get() == nullptr) != (right_table->get() == nullptr))
+            return false;
+        if (left_table->get() == nullptr)
+            return true;
+        return (*left_table)->entries == (*right_table)->entries;
+    }
+    if (const auto* number = std::get_if<double>(&left.value))
+        return *number == std::get<double>(right.value);
+    if (const auto* text = std::get_if<std::string>(&left.value))
+        return *text == std::get<std::string>(right.value);
+    if (const auto* boolean = std::get_if<bool>(&left.value))
+        return *boolean == std::get<bool>(right.value);
+    return true;
+}
+
 namespace {
 Error invalid(const char* context) { return Error{ErrorCode::invalid_input, context}; }
 

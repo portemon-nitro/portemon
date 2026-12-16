@@ -1,0 +1,81 @@
+// Shared HGSS building-model mechanics: map resolution plus one build
+// model's descriptor, banks and source hashes. Callers own descriptor
+// key policy and any record assembly around the returned projection.
+#pragma once
+
+#include "runtime/src/producer/field/effects.hpp"
+#include "runtime/src/producer/map/scene.hpp"
+#include "runtime/src/producer/map/terrain.hpp"
+#include "runtime/src/producer/model/model.hpp"
+#include "runtime/src/rom/source.hpp"
+
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace portemon::runtime::producer::model {
+
+struct BuildingArchives final {
+    std::string map_matrices;
+    std::string area_data;
+    std::string land_data;
+    std::string area_build_config;
+    std::string building_textures;
+    std::string interior_models;
+    std::string interior_anim_list;
+    std::string exterior_models;
+    std::string exterior_anim_list;
+    std::string build_anim;
+};
+
+struct BuildingMapContext final {
+    map::AreaData area;
+    map::LandData land;
+    std::string area_type;
+};
+
+struct BuildingClipFrameCount final {
+    std::string name;
+    std::uint32_t frame_count = 0;
+    friend bool operator==(const BuildingClipFrameCount&, const BuildingClipFrameCount&) = default;
+};
+
+// MapResolver mechanics: matrix center cell selects the land member;
+// the area record supplies the texture pack and building archives.
+[[nodiscard]] Result<BuildingMapContext>
+resolve_building_map(const rom::SourceOwner& source, const BuildingArchives& archives,
+                     const SourceMapRecord& map_record,
+                     const std::shared_ptr<storage::ByteAccounting>& accounting);
+
+struct BuiltBuildingModelCore final {
+    LiteralValue descriptor;
+    std::string identity_key;
+    std::map<std::string, std::vector<std::byte>> geometry_banks;
+    std::map<std::string, std::string> texture_banks;
+    // Ordered [model, anim list, build_anim clips..., texture pack].
+    std::vector<field_effects::SourceMemberHash> source_hashes;
+    std::vector<BuildingClipFrameCount> clip_frame_counts;
+    std::string model_sha1;
+    std::string anim_list_sha1;
+    std::vector<std::uint32_t> resource_ids;
+    std::uint16_t anim_list_marker = 0;
+    std::optional<StaticModelProjection> static_projection;
+    std::vector<std::int64_t> placement_indices;
+};
+
+// Compiles one build model (static when its anim list carries no
+// resources, dynamic otherwise). descriptor_key when set is stamped as
+// the descriptor key; otherwise the identity key is stamped. Land data
+// only contributes placement indices for the member.
+[[nodiscard]] Result<BuiltBuildingModelCore>
+compile_building_model(const rom::SourceOwner& source, const BuildingArchives& archives,
+                       const map::AreaData& area, const map::LandData* land,
+                       std::uint32_t model_member_id,
+                       const std::optional<std::string>& descriptor_key, bool require_loaded,
+                       std::string_view geometry_directory, std::string_view geometry_suffix,
+                       std::string_view texture_directory, std::string_view texture_suffix,
+                       const std::shared_ptr<storage::ByteAccounting>& accounting);
+
+} // namespace portemon::runtime::producer::model

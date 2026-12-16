@@ -175,6 +175,8 @@ PcSources.storagePlateRoles = {
     right = { { 104 }, { 103 }, { 102 } },
   },
 }
+-- Plate compile order; the palette member is decoded once, on the first role.
+PcSources.storagePlateRoleOrder = { "summary", "tab" }
 -- Label ink/shadow per text role (MAKE_TEXT_COLOR foreground/shadow/fill
 -- indices) through the palette the printing window resolves:
 -- PCBox_DrawButtonWindow/_PrintWindowMessage print (14,15,0) through window
@@ -189,6 +191,8 @@ PcSources.storageLabelColors = {
   panel = { palette = 4, paletteBank = 1, ink = 9, shadow = 10, background = 13 },
   trayName = { palette = 69, paletteBank = 1, ink = 1, shadow = 2 },
 }
+-- Label-color compile order; palettes decode once per member.
+PcSources.storageLabelColorOrder = { "button", "plate", "panel", "trayName" }
 -- PCBox_DrawBoxNameOnWallpaper prints 0x20100 into the wallpaper's own tiles:
 -- ink entry 2 and shadow entry 1 of each wallpaper palette.
 PcSources.storageWallpaperNameColor = { ink = 2, shadow = 1 }
@@ -248,6 +252,19 @@ PcSources.storageUiMembers = {
   -- Deposit where the selector opens below the party panel.
   boxTray = { character = 14, palette = 4, screen = 11 },
   depositBoxTray = { character = 14, palette = 4, screen = 12 },
+}
+-- Storage UI background roles in compile order (the pane renders).
+PcSources.storageUiRoles = {
+  "boxPane",
+  "infoPane",
+  "partyTray",
+  "partyTrayMove",
+  "markingPanel",
+  "wallpaperBar",
+  "movesPanel",
+  "itemPanel",
+  "boxTray",
+  "depositBoxTray",
 }
 -- OBJ set A (ov14_021F44B4): the box arrows are animation 1 (left) and 3
 -- (right). The wallpaper chooser's swatches are flat colors from the 32-color
@@ -329,12 +346,32 @@ PcSources.storageYesNo = {
   yesSelectedScreen = 3,
   noNormalScreen = 4,
   noSelectedScreen = 5,
+  buttons = {
+    { key = "yesNormal", screen = 2, paletteBank = 0 },
+    { key = "yesSelected", screen = 3, paletteBank = 0 },
+    { key = "noNormal", screen = 4, paletteBank = 1 },
+    { key = "noSelected", screen = 5, paletteBank = 1 },
+  },
   x = 200,
   y = 96,
 }
 -- Sprite loaders in ov103_021EE2E0 and ov109_021E6EE4 bind these archive
 -- resources to the Mailbox and Photo Album application sprites.
 PcSources.mailboxUiMembers = { character = 7, palette = 10, cell = 8, animation = 9 }
+-- Sprite member decode order shared by the mailbox and photo-album sprite
+-- sets (character/palette/cell/animation members of each set).
+PcSources.spriteMemberRoles = { "animation", "character", "palette", "cell" }
+-- Photo Album sprite initial policy and compiled-animation expectations
+-- (compileAlbumAnimations audits ten animations over fourteen frames and
+-- twenty-five ticks in total).
+PcSources.photoAlbumSprites = {
+  { animationSpeed = 0x1000, initiallyAnimating = false, initiallyVisible = true },
+  { animationSpeed = 0x1000, initiallyAnimating = true, initiallyVisible = false },
+  { animationSpeed = 0x1000, initiallyAnimating = true, initiallyVisible = true },
+  { animationSpeed = 0x1000, initiallyAnimating = true, initiallyVisible = true },
+  { animationSpeed = 0x1000, initiallyAnimating = true, initiallyVisible = true },
+}
+PcSources.photoAlbumExpectations = { animationCount = 10, frameCount = 14, totalDuration = 25 }
 -- Mailbox sprite roles over the compiled mailbox.animation.* sequences
 -- (gMailboxSpriteTemplates, MailboxApp_CreateSprites/MoveCursor/
 -- SetSpriteAnim in mailbox_app.c). Anims 4/5 are the list-cursor flash
@@ -405,6 +442,9 @@ PcSources.terminal = {
 -- Bank counts and ordering follow the retail ROM's Easy Chat tables.
 PcSources.mailText = {
   storageBanks = { 24, 25 },
+  -- The first storage bank carries the default BOX labels the storage
+  -- expansion names are derived from.
+  boxLabelCount = 18,
   mailboxBank = 232,
   -- The MailView chrome: Confirm/Cancel labels (0, 1), the all-blank
   -- warning (2), and the whole-letter quit confirmation (3).

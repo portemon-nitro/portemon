@@ -212,16 +212,7 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
           input_(std::move(input)), catalog_(std::move(catalog)),
           expected_version_id_(std::move(expected_version_id)),
           display_name_(std::move(display_name)), format_(std::move(format)),
-          zip_entry_(std::move(zip_entry)) {
-        // start() moves input_ into the host request, so capture the
-        // descriptor locator path here while the variant is intact.
-        if (const auto* external = std::get_if<ExternalPath>(&input_))
-            descriptor_path_ = external->path;
-        else if (const auto* managed = std::get_if<ManagedArchive>(&input_))
-            descriptor_path_ = managed->relative_path;
-        else if (const auto* temporary = std::get_if<OwnedTemporary>(&input_))
-            descriptor_path_ = temporary->relative_path;
-    }
+          zip_entry_(std::move(zip_entry)) {}
 
     void dispatch(IoCompletion completion) {
         if (auto* opened = std::get_if<OpenReadCompletion>(&completion)) {
@@ -397,8 +388,7 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
         }
         auto submitted = executor_->submit_source_admission(
             state_, std::move(sealed).value(), std::move(catalog_), std::move(expected_version_id_),
-            std::move(display_name_), std::move(format_), std::move(zip_entry_),
-            std::move(descriptor_path_), accounting_);
+            std::move(display_name_), std::move(format_), std::move(zip_entry_), accounting_);
         if (!submitted)
             finish_failure(submitted.error());
     }
@@ -425,7 +415,6 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
     std::string display_name_;
     std::string format_;
     std::optional<std::string> zip_entry_;
-    std::optional<std::string> descriptor_path_;
     std::optional<storage::BufferBuilder> builder_;
     std::optional<Error> pending_error_;
     std::uint64_t lease_id_ = 0;
@@ -1047,11 +1036,6 @@ void HostIoCoordinator::shutdown() noexcept {
     impl_->host->set_completion_notifier({});
     {
         std::lock_guard lock(impl_->mutex);
-        // Intake routes capture their readers, and readers capture this
-        // coordinator: dropping live registrations at shutdown breaks the
-        // cycle for tickets abandoned mid-read. Dispatch copies its route
-        // under the same lock before invoking it.
-        impl_->intakes.clear();
         impl_->stop_requested = true;
     }
     impl_->changed.notify_all();
@@ -1338,8 +1322,7 @@ Result<SourceTicket> Producer::begin_source(storage::ImmutableBuffer bytes,
     configure_icon_encoding(state, host_, coordinator_, ticket);
     auto submitted = executor_->submit_source_admission(
         state, std::move(bytes), std::move(catalog), std::move(expected_version_id),
-        std::move(display_name), std::move(format), std::move(zip_entry), std::nullopt,
-        accounting_);
+        std::move(display_name), std::move(format), std::move(zip_entry), accounting_);
     if (!submitted)
         return Result<SourceTicket>::failure(submitted.error());
     invalidate_import_permits();

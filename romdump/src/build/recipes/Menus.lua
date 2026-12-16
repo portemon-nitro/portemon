@@ -1,0 +1,178 @@
+-- Menu recipes aggregator: each family lives in recipes/menus/<Family>.lua;
+-- this module re-exports their builders and concatenates their families
+-- in the established order. ProductionPlan remains the sole registry.
+
+local Pokegear = require("romdump.src.build.recipes.menus.Pokegear")
+local Pc = require("romdump.src.build.recipes.menus.Pc")
+local Bag = require("romdump.src.build.recipes.menus.Bag")
+local MoveIcons = require("romdump.src.build.recipes.menus.MoveIcons")
+local Apricorn = require("romdump.src.build.recipes.menus.Apricorn")
+local Bank = require("romdump.src.build.recipes.menus.Bank")
+local Mart = require("romdump.src.build.recipes.menus.Mart")
+local Party = require("romdump.src.build.recipes.menus.Party")
+local EasyChat = require("romdump.src.build.recipes.menus.EasyChat")
+local Pokedex = require("romdump.src.build.recipes.menus.Pokedex")
+
+local Menus = {}
+local BagCache = require("libs.assets.src.BagCache")
+local MoveIconCache = require("libs.assets.src.MoveIconCache")
+local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
+local BankCache = require("libs.assets.src.BankCache")
+local MartCache = require("libs.assets.src.MartCache")
+local PartyCache = require("libs.assets.src.PartyCache")
+local PcCache = require("libs.assets.src.PcCache")
+local PokegearCache = require("libs.assets.src.PokegearCache")
+local EasyChatCache = require("libs.assets.src.EasyChatCache")
+local PokedexCache = require("libs.assets.src.PokedexCache")
+
+local pokegearFamilies = Pokegear.families
+Menus.buildPokegearFinalize = Pokegear.buildPokegearFinalize
+
+local pcFamilies = Pc.families
+Menus.buildPcFinalize = Pc.buildPcFinalize
+
+local bagFamilies = Bag.families
+Menus.buildBagFinalize = Bag.buildBagFinalize
+
+local moveIconsFamilies = MoveIcons.families
+Menus.buildMoveIconsFinalize = MoveIcons.buildMoveIconsFinalize
+
+local apricornFamilies = Apricorn.families
+Menus.buildApricornFinalize = Apricorn.buildApricornFinalize
+
+local bankFamilies = Bank.families
+Menus.buildBankFinalize = Bank.buildBankFinalize
+
+local martFamilies = Mart.families
+Menus.buildMartFinalize = Mart.buildMartFinalize
+
+local partyFamilies = Party.families
+Menus.buildPartyFinalize = Party.buildPartyFinalize
+
+local easyChatFamilies = EasyChat.families
+Menus.buildEasyChatFinalize = EasyChat.buildEasyChatFinalize
+Menus.easyChatLeafNames = EasyChat.easyChatLeafNames
+
+local pokedexFamilies = Pokedex.families
+Menus.buildPokedexFinalize = Pokedex.buildPokedexFinalize
+Menus.pokedexLeafNames = Pokedex.pokedexLeafNames
+
+function Menus.families(version)
+  local mart = martFamilies(version)
+  local families = {}
+  for _, family in ipairs(pokegearFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(pcFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(bagFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(moveIconsFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(apricornFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(bankFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(mart) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(partyFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(easyChatFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(pokedexFamilies(version)) do
+    families[#families + 1] = family
+  end
+  return families
+end
+
+-- Explicit-audit helpers: the marker is self-read from the cache (payload
+-- self-consistency is what an audit can prove; generation currency is the
+-- native lookup's job), then the unchanged cache owner's reader walks the
+-- payload. Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, markerPath, isReady)
+  local marker = cacheFs:read(markerPath)
+  if type(marker) ~= "string" or marker == "" then
+    return false, family .. " audit: marker is missing"
+  end
+  local ok, ready = pcall(isReady, cacheFs, marker)
+  if not ok then
+    return false, family .. " audit: " .. tostring(ready)
+  end
+  if ready == true then
+    return true
+  end
+  return false, family .. " audit: cached payload is not ready"
+end
+
+local function validateBag(cacheFs)
+  return auditReady(cacheFs, "bag", BagCache.markerPath(), BagCache.isReady)
+end
+
+local function validateMoveIcons(cacheFs)
+  return auditReady(cacheFs, "move-icons", MoveIconCache.markerPath(), MoveIconCache.isReady)
+end
+
+local function validateApricornBox(cacheFs)
+  return auditReady(cacheFs, "apricorn-box", ApricornBoxAssetCache.markerPath(), ApricornBoxAssetCache.isReady)
+end
+
+local function validateBank(cacheFs)
+  return auditReady(cacheFs, "bank", BankCache.markerPath(), BankCache.isReady)
+end
+
+local function validateMart(cacheFs)
+  return auditReady(cacheFs, "mart", MartCache.markerPath(), MartCache.isReady)
+end
+
+local function validateParty(cacheFs)
+  return auditReady(cacheFs, "party", PartyCache.markerPath(), PartyCache.isReady)
+end
+
+local function validatePc(cacheFs)
+  return auditReady(cacheFs, "pc", PcCache.markerPath(), PcCache.isReady)
+end
+
+local function validatePokegear(cacheFs)
+  return auditReady(cacheFs, "pokegear", PokegearCache.markerPath(), PokegearCache.isReady)
+end
+
+local function validateEasyChatData(cacheFs)
+  return auditReady(cacheFs, "easy-chat-data", EasyChatCache.dataMarkerPath(), EasyChatCache.isDataReady)
+end
+
+local function validateEasyChat(cacheFs)
+  return auditReady(cacheFs, "easy-chat", EasyChatCache.markerPath(), EasyChatCache.isReady)
+end
+
+local function validatePokedexData(cacheFs)
+  return auditReady(cacheFs, "pokedex-data", PokedexCache.dataMarkerPath(), PokedexCache.isDataReady)
+end
+
+local function validatePokedex(cacheFs)
+  return auditReady(cacheFs, "pokedex", PokedexCache.markerPath(), PokedexCache.isReady)
+end
+
+Menus.validators = {
+  bag = validateBag,
+  ["move-icons"] = validateMoveIcons,
+  ["apricorn-box"] = validateApricornBox,
+  bank = validateBank,
+  mart = validateMart,
+  party = validateParty,
+  pc = validatePc,
+  pokegear = validatePokegear,
+  ["easy-chat-data"] = validateEasyChatData,
+  ["easy-chat"] = validateEasyChat,
+  ["pokedex-data"] = validatePokedexData,
+  pokedex = validatePokedex,
+}
+
+return Menus

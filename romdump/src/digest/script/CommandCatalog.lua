@@ -33,12 +33,6 @@ for opcode, entry in pairs(ScriptCommands.byOpcode) do
   end
   CommandCatalog.MAX_OPERANDS = math.max(CommandCatalog.MAX_OPERANDS, widthCount)
 end
--- Opcode 582 (the special-spawn setter) has real supported same-tick
--- semantics without a catalog classification entry, so it keeps its explicit
--- override here. Follower opcodes carry their own table classifications.
-for _, opcode in ipairs({ 582 }) do
-  CommandCatalog.CLASSIFICATION[opcode] = CommandCatalog.CONTINUE
-end
 
 -- The supported opcodes: every opcode with an explicit timing
 -- descriptor; everything else decodes but stays an explicit unsupported node.

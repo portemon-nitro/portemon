@@ -33,7 +33,7 @@ local GLYPH_SIZE = 16
 local FOCUS_FRAME_WIDTH = FieldFontCache.FOCUS_FRAME_WIDTH
 local FOCUS_FRAME_HEIGHT = FieldFontCache.FOCUS_FRAME_HEIGHT
 local FOCUS_TILES_PER_FRAME = math.floor(FOCUS_FRAME_WIDTH / 8) * math.floor(FOCUS_FRAME_HEIGHT / 8)
-local FOCUS_PALETTE_SLOTS = { 11, 12, 13, 14 }
+local FOCUS_PALETTE_SLOTS = assert(manifest.fontFocusPaletteSlots, "field-font focus palette slots are not configured")
 
 -- Categorical (never colorimetric) encoding of one raw glyph pixel value for
 -- the semantic mask atlas: 0 transparent, 1 foreground (red marker), 2 shadow

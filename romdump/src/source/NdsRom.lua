@@ -108,7 +108,9 @@ function NdsRom:fileMap()
     overlayByFileId[ov.fileId] = { kind = "overlay9", overlayId = ov.overlayId }
   end
   for _, ov in ipairs(self:arm7Overlays()) do
-    overlayByFileId[ov.fileId] = { kind = "overlay7", overlayId = ov.overlayId }
+    if overlayByFileId[ov.fileId] == nil then
+      overlayByFileId[ov.fileId] = { kind = "overlay7", overlayId = ov.overlayId }
+    end
   end
 
   local named = self:nitroFs().byFileId

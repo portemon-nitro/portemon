@@ -7,6 +7,12 @@ ApricornBoxSources.provenance = {
   repo = "retail ROM",
 }
 
+-- Display order of the two panes the compiler rasterizes, and the shared
+-- cursor resource sequences compiled into the manifest state map: close
+-- states, hand frames, arrows, and confirm-button states.
+ApricornBoxSources.paneOrder = { "upper", "lower" }
+ApricornBoxSources.selectionSequences = { 0, 1, 2, 3, 4, 5, 24, 25, 26, 27, 28, 29, 30, 31 }
+
 ApricornBoxSources.backgroundArchive = {
   alias = "apricorn_box_ui",
   narcId = 220,

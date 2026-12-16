@@ -315,15 +315,9 @@ function BankAssetCompiler.compile(romFs)
       image = renderSprite(set.char, set.palette, set.cell, set.animation, sequence, role),
     }
   end
-  local specs = BankSources.sprites
-  addSprite("cursor", pad, specs.cursor.animation)
-  addSprite("cursorButton", pad, specs.cursorButton.animation)
-  addSprite("underline", pad, specs.underline.animation)
-  addSprite("back", pad, specs.back.animation)
-  addSprite("confirm", pad, specs.confirm.animation)
-  addSprite("quit", pad, specs.quit.animation)
-  for digitValue = 0, 9 do
-    addSprite("digit" .. tostring(digitValue), digit, specs.digitFirstAnimation + digitValue)
+  local sets = { pad = pad, digit = digit }
+  for _, frameSpec in ipairs(BankSources.spriteFrames) do
+    addSprite(frameSpec.role, assert(sets[frameSpec.set], "the bank sprite set is named"), frameSpec.animation)
   end
   local atlas, positions = packAtlas(frames)
 
