@@ -817,10 +817,33 @@ function T.duplicate_object_event_ids_are_rejected()
   end)
 end
 
-function T.two_solid_actors_on_one_cell_conflict()
-  throwsCode("ACTOR_OCCUPANCY_CONFLICT", function()
-    manager({ object({ objectEventId = 0 }), object({ objectEventId = 1, spriteId = 34 }) })
-  end)
+-- Pinned HGSS source spawns every flag-clear object event onto its declared
+-- cell with no co-location check (MapObject_CreateFromInitArgs), and its tile
+-- lookup answers the first object in manager order
+-- (MapObjectManager_GetFirstObjectWithXAndZ). Co-spawned solid actors
+-- therefore share the cell, with the earliest source event as the
+-- deterministic winner for collision and interaction; both remain live.
+function T.two_solid_source_actors_on_one_cell_share_it_with_a_deterministic_winner()
+  local mgr, eventState = manager({
+    object({ objectEventId = 0, eventFlag = 401 }),
+    object({ objectEventId = 1, spriteId = 34 }),
+  })
+  local first = assert(mgr:getById("map:61:object:0"))
+  local second = assert(mgr:getById("map:61:object:1"))
+  Assert.equal(mgr:getAt(61, candidate(2, 3, 0)), first)
+  Assert.equal(mgr:getCollisionAt(61, candidate(2, 3, 0)), first)
+  local held = {}
+  for _, actor in ipairs(mgr:actorsOf(61)) do
+    held[actor.actorId] = true
+  end
+  Assert.isTrue(held["map:61:object:0"] and held["map:61:object:1"], "both co-spawned actors stay live")
+  -- Removing the winner promotes the surviving twin without touching its cell.
+  eventState:setFlag(401)
+  mgr:step(1)
+  Assert.isNil(mgr:getById("map:61:object:0"))
+  Assert.equal(mgr:getAt(61, candidate(2, 3, 0)), second)
+  Assert.equal(mgr:getCollisionAt(61, candidate(2, 3, 0)), second)
+  mgr:dispose()
 end
 
 function T.destroying_a_non_solid_actor_keeps_the_solid_occupant()
@@ -1527,9 +1550,22 @@ function T.stacked_source_surfaces_keep_same_coordinates_distinct()
       },
     },
   })
-  throwsCode("ACTOR_OCCUPANCY_CONFLICT", function()
-    manager(sameSourceMap.fieldData.events.objects, { map = sameSourceMap })
-  end)
+  -- The same source surface under both plates is one occupancy cell: retail
+  -- spawns both events, and the earliest source event wins deterministically.
+  local sameMgr = manager(sameSourceMap.fieldData.events.objects, { map = sameSourceMap })
+  local sameLower = assert(sameMgr:getById("map:61:object:0"))
+  local sameUpper = assert(sameMgr:getById("map:61:object:1"))
+  local sameCandidate = {
+    fieldX = 9,
+    fieldZ = 3,
+    surfaceId = sameLower:getSurfaceId(),
+    cellKey = "0:0",
+    sourceSurfaceId = 20,
+  }
+  Assert.equal(sameMgr:getAt(61, sameCandidate), sameLower)
+  Assert.equal(sameMgr:getCollisionAt(61, sameCandidate), sameLower)
+  Assert.notNil(sameUpper, "the later co-spawned actor stays live")
+  sameMgr:dispose()
 
   local mgr = manager(map.fieldData.events.objects, { map = map })
   local lower = assert(mgr:getById("map:61:object:0"))
@@ -1597,15 +1633,18 @@ function T.probe_result_carries_source_event_and_resolved_sprite_identity()
   mgr:dispose()
 end
 
-function T.preflight_probe_rejects_two_solid_events_on_one_surface()
+-- Source data may declare co-located solid events (retail spawns both); the
+-- preflight probe answers the first source-order match, the same actor
+-- activation would claim as the deterministic occupancy winner.
+function T.preflight_probe_answers_the_first_of_two_solid_events_on_one_surface()
   local mgr, _, _, source = manager({})
   local destination = runtimeMap({
     object({ objectEventId = 0 }),
     object({ objectEventId = 1, spriteId = 34 }),
   }, 62)
-  throwsCode("ACTOR_OCCUPANCY_CONFLICT", function()
-    mgr:probeAt(destination, FieldEventState.new(), candidate(2, 3, 0))
-  end)
+  local occupant = assert(mgr:probeAt(destination, FieldEventState.new(), candidate(2, 3, 0)))
+  Assert.equal(occupant.objectEventId, 0)
+  Assert.equal(occupant.actorId, "map:62:object:0")
   Assert.equal(mgr.currentMapId, source.mapId)
   Assert.isNil(mgr.maps[62])
   mgr:dispose()

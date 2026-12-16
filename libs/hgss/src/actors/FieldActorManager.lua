@@ -700,24 +700,16 @@ function FieldActorManager:_instantiate(entry, event, eventState)
     assignManagerSlot(entry, actor)
     -- Occupancy models physical cell blocking: a scene-less logical map
     -- has no surface to block, so its actors instantiate without it.
+    -- Creation performs no inter-object collision check: pinned HGSS source
+    -- spawns every flag-clear object event onto its declared cell
+    -- (MapObject_CreateFromInitArgs), and its tile lookup answers the first
+    -- object in manager order (MapObjectManager_GetFirstObjectWithXAndZ).
+    -- Co-spawned solid actors therefore share the cell; the occupancy bucket
+    -- keeps manager-slot order, so the earliest source event is the
+    -- deterministic winner for collision and interaction. Runtime moves onto
+    -- an occupied cell still raise through the movement gates below.
     if actor:isResident() and surface ~= nil then
-      local key = entry.occupancy:key(candidateForActor(actor))
-      local occupant = entry.occupancy:winnerByKey(key)
       local state = actor:numericState()
-      if state.solid == 1 and occupant then
-        Errors.raise(
-          FieldErrors.ACTOR_OCCUPANCY_CONFLICT,
-          actorId .. " and " .. occupant.actorId .. " occupy the same field cell and surface",
-          {
-            actorId = actorId,
-            otherActorId = occupant.actorId,
-            mapId = runtimeMap.mapId,
-            fieldX = state.fieldX,
-            fieldZ = state.fieldZ,
-            surfaceId = state.hasSurfaceId == 1 and state.surfaceId or nil,
-          }
-        )
-      end
       if state.solid == 1 then
         occupancyAdd(entry, actor)
       end
@@ -2482,27 +2474,19 @@ function FieldActorManager:probeAt(runtimeMap, eventState, candidate)
       if targetKind == "source" then
         assert(eventKind == "source", "destination event stable surface identity is missing")
       end
+      -- Source data may declare co-located solid events (retail spawns every
+      -- flag-clear object event with no co-location check); the probe answers
+      -- the first source-order match, the same actor activation would claim
+      -- as the deterministic occupancy winner.
       if sameSurfaceIdentity(targetKind, targetFirst, targetSecond, eventKind, eventFirst, eventSecond) then
-        if occupant then
-          Errors.raise(
-            FieldErrors.ACTOR_OCCUPANCY_CONFLICT,
-            actorId .. " and " .. occupant.actorId .. " occupy the same field cell and surface",
-            {
-              actorId = actorId,
-              otherActorId = occupant.actorId,
-              mapId = runtimeMap.mapId,
-              fieldX = candidate.fieldX,
-              fieldZ = candidate.fieldZ,
-              surfaceId = candidate.surfaceId,
-            }
-          )
+        if occupant == nil then
+          occupant = {
+            actorId = actorId,
+            objectEventId = event.objectEventId,
+            sourceEvent = event,
+            spriteId = self:_resolveSpriteId(event, eventState),
+          }
         end
-        occupant = {
-          actorId = actorId,
-          objectEventId = event.objectEventId,
-          sourceEvent = event,
-          spriteId = self:_resolveSpriteId(event, eventState),
-        }
       end
     end
   end
