@@ -1644,6 +1644,17 @@ function T.post_admission_upload_failure_holds_input_score_and_time_until_the_re
       draw = function() end,
       polygon = function() end,
       circle = function() end,
+      newMesh = function()
+        return { setVertexMap = function() end }
+      end,
+      getLineStyle = function()
+        return "rough"
+      end,
+      setLineStyle = function() end,
+      getLineWidth = function()
+        return 1
+      end,
+      setLineWidth = function() end,
     },
     textRenderer = textRenderer,
   })

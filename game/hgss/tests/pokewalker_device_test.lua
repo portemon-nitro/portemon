@@ -1,7 +1,8 @@
 -- Pokewalker device face: pure geometry and hit testing over the fixed
 -- 256x192 pane, the LCD palette ordering, and the paint contract the
--- screen relies on (LCD area left unpainted, labels through the text
--- renderer, pressed/dimmed buttons) against a recording graphics fake.
+-- screen relies on (meshes inside the pane, controls off the LCD and on
+-- the shell, labels through the text renderer, pressed/dimmed buttons,
+-- meshes built once) against a recording graphics fake.
 
 local Assert = require("tests.support.Assert")
 local Device = require("game.hgss.src.pokewalker.PokewalkerDevice")
@@ -80,9 +81,33 @@ function T.lcd_shades_are_distinct_and_ordered_light_to_dark()
 end
 
 local function recordingGraphics()
-  local graphics = { calls = {}, color = { 1, 1, 1, 1 } }
+  local graphics = { calls = {}, meshes = 0, color = { 1, 1, 1, 1 }, lineStyle = "rough", lineWidth = 1 }
   function graphics.setColor(r, g, b, a)
     graphics.color = { r, g, b, a }
+  end
+  function graphics.getLineStyle()
+    return graphics.lineStyle
+  end
+  function graphics.setLineStyle(style)
+    graphics.lineStyle = style
+  end
+  function graphics.getLineWidth()
+    return graphics.lineWidth
+  end
+  function graphics.setLineWidth(width)
+    graphics.lineWidth = width
+  end
+  function graphics.newMesh(vertices, mode)
+    graphics.meshes = graphics.meshes + 1
+    local mesh = { vertices = vertices, mode = mode }
+    function mesh:setVertexMap(map)
+      self.map = map
+    end
+    return mesh
+  end
+  function graphics.draw(mesh, x, y, angle)
+    graphics.calls[#graphics.calls + 1] =
+      { name = "draw", mesh = mesh, x = x, y = y, angle = angle or 0, color = graphics.color }
   end
   for _, name in ipairs({ "polygon", "rectangle", "circle" }) do
     graphics[name] = function(mode, ...)
@@ -103,94 +128,151 @@ local function recordingText()
   return text
 end
 
-local function circleFor(graphics, name)
-  local cx, cy = centre(Device.BUTTON_RECTS[name])
+local function draws(graphics)
+  local result = {}
   for _, call in ipairs(graphics.calls) do
-    if call.name == "circle" and call.args[1] == cx and call.args[2] == cy + 1 then
-      return call
+    if call.name == "draw" then
+      result[#result + 1] = call
     end
   end
-  return nil
+  return result
 end
 
-function T.draw_paints_the_shell_within_the_pane_and_leaves_the_lcd_to_the_caller()
+-- Pane-space triangles of one recorded mesh draw.
+local function triangles(call)
+  local cos, sin = math.cos(call.angle), math.sin(call.angle)
+  local function at(index)
+    local vertex = call.mesh.vertices[index]
+    return call.x + vertex[1] * cos - vertex[2] * sin, call.y + vertex[1] * sin + vertex[2] * cos
+  end
+  local result = {}
+  local map = call.mesh.map
+  for index = 1, #map, 3 do
+    local ax, ay = at(map[index])
+    local bx, by = at(map[index + 1])
+    local cx, cy = at(map[index + 2])
+    result[#result + 1] = { ax, ay, bx, by, cx, cy }
+  end
+  return result
+end
+
+local function insideTriangle(t, x, y)
+  local function side(ax, ay, bx, by)
+    return (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+  end
+  local a, b, c = side(t[1], t[2], t[3], t[4]), side(t[3], t[4], t[5], t[6]), side(t[5], t[6], t[1], t[2])
+  return (a >= 0 and b >= 0 and c >= 0) or (a <= 0 and b <= 0 and c <= 0)
+end
+
+local function drawnAt(graphics, rect)
+  local cx, cy = centre(rect)
+  local result = {}
+  for _, call in ipairs(draws(graphics)) do
+    if call.x == cx and call.y == cy then
+      result[#result + 1] = call
+    end
+  end
+  return result
+end
+
+local function state(overrides)
+  local result = { keys = { left = "BACK", right = "GIFTS" }, dimmed = false, text = recordingText() }
+  for key, value in pairs(overrides or {}) do
+    result[key] = value
+  end
+  return result
+end
+
+function T.draw_paints_meshes_inside_the_pane_and_keeps_controls_off_the_lcd()
   local graphics = recordingGraphics()
-  Device.draw(graphics, { keys = {}, dimmed = false, text = recordingText() })
-  local polygons = 0
-  for _, call in ipairs(graphics.calls) do
-    if call.name == "polygon" then
-      polygons = polygons + 1
-      local vertices = call.args[1]
-      for index = 1, #vertices, 2 do
-        Assert.isTrue(vertices[index] >= 8 and vertices[index] <= 248, "shell vertex x stays in the shell")
-        Assert.isTrue(vertices[index + 1] >= 4 and vertices[index + 1] <= 188, "shell vertex y stays in the shell")
+  Device.draw(graphics, state())
+  local all = draws(graphics)
+  Assert.isTrue(#all > 0, "the face is painted with meshes")
+  for _, call in ipairs(all) do
+    for _, t in ipairs(triangles(call)) do
+      for index = 1, 6, 2 do
+        Assert.isTrue(t[index] >= 0 and t[index] <= Device.WIDTH, "mesh x stays in the pane")
+        Assert.isTrue(t[index + 1] >= 0 and t[index + 1] <= Device.HEIGHT, "mesh y stays in the pane")
       end
     end
-    if call.name == "rectangle" then
-      local x, y, width, height = call.args[1], call.args[2], call.args[3], call.args[4]
-      Assert.isFalse(
-        overlaps({ x = x, y = y, width = width, height = height }, Device.LCD_RECT)
-          and not (width == 200 and height == 136),
-        "nothing but the bezel paints over the LCD area"
-      )
-    end
   end
-  Assert.isTrue(polygons >= 3, "red, band, and white shell regions are painted")
-end
-
--- Point inside a convex polygon given as a flat x,y vertex list.
-local function insideConvex(vertices, x, y)
-  local sign = 0
-  local count = #vertices / 2
-  for index = 0, count - 1 do
-    local ax, ay = vertices[index * 2 + 1], vertices[index * 2 + 2]
-    local nextIndex = (index + 1) % count
-    local bx, by = vertices[nextIndex * 2 + 1], vertices[nextIndex * 2 + 2]
-    local cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
-    if cross ~= 0 then
-      local side = cross > 0 and 1 or -1
-      if sign ~= 0 and side ~= sign then
-        return false
+  local controls = {}
+  for _, rect in pairs(Device.BUTTON_RECTS) do
+    controls[#controls + 1] = rect
+  end
+  for _, rect in pairs(Device.KEY_RECTS) do
+    controls[#controls + 1] = rect
+  end
+  for _, rect in ipairs(controls) do
+    local placed = drawnAt(graphics, rect)
+    Assert.isTrue(#placed > 0, "each control paints at its own centre")
+    for _, call in ipairs(placed) do
+      for _, t in ipairs(triangles(call)) do
+        for index = 1, 6, 2 do
+          Assert.isFalse(
+            overlaps({ x = t[index], y = t[index + 1], width = 0.001, height = 0.001 }, Device.LCD_RECT),
+            "controls never paint over the LCD"
+          )
+        end
       end
-      sign = side
     end
   end
-  return true
 end
 
-function T.shell_keys_sit_inside_the_painted_shell()
+function T.shell_keys_and_buttons_sit_on_the_opaque_shell()
   local graphics = recordingGraphics()
-  Device.draw(graphics, { keys = {}, dimmed = false, text = recordingText() })
-  local lowest = nil
-  for _, call in ipairs(graphics.calls) do
-    if call.name == "polygon" then
-      local vertices = call.args[1]
-      local maxY = 0
-      for index = 2, #vertices, 2 do
-        maxY = math.max(maxY, vertices[index])
-      end
-      if lowest == nil or maxY >= lowest.maxY then
-        lowest = { vertices = vertices, maxY = maxY }
+  Device.draw(graphics, state())
+  local shell = {}
+  for _, call in ipairs(draws(graphics)) do
+    local opaque = call.x == 0 and call.y == 0
+    for _, vertex in ipairs(call.mesh.vertices) do
+      opaque = opaque and vertex[8] == 1
+    end
+    if opaque then
+      for _, t in ipairs(triangles(call)) do
+        shell[#shell + 1] = t
       end
     end
   end
-  local shell = assert(lowest, "the lower shell half is painted").vertices
-  for name, rect in pairs(Device.KEY_RECTS) do
-    for _, corner in ipairs({
-      { rect.x, rect.y },
-      { rect.x + rect.width, rect.y },
-      { rect.x, rect.y + rect.height },
-      { rect.x + rect.width, rect.y + rect.height },
-    }) do
-      Assert.isTrue(insideConvex(shell, corner[1], corner[2]), name .. " key corner lies on the shell")
+  local function onShell(x, y)
+    for _, t in ipairs(shell) do
+      if insideTriangle(t, x, y) then
+        return true
+      end
+    end
+    return false
+  end
+  for _, entry in ipairs(rects()) do
+    if entry.name ~= "lcd" then
+      local rect = entry.rect
+      for _, corner in ipairs({
+        { rect.x, rect.y },
+        { rect.x + rect.width, rect.y },
+        { rect.x, rect.y + rect.height },
+        { rect.x + rect.width, rect.y + rect.height },
+      }) do
+        Assert.isTrue(onShell(corner[1], corner[2]), entry.name .. " corner lies on the shell")
+      end
     end
   end
 end
 
-function T.draw_labels_keys_pressed_buttons_and_dimming()
+function T.meshes_are_built_once_per_graphics_and_caller_state_is_restored()
+  local graphics = recordingGraphics()
+  Device.draw(graphics, state())
+  local built = graphics.meshes
+  Assert.isTrue(built > 0, "the first paint builds the face meshes")
+  Device.draw(graphics, state({ pressed = { left = true }, dimmed = true }))
+  Assert.equal(graphics.meshes, built, "later paints reuse the meshes")
+  Assert.equal(graphics.lineStyle, "rough", "the caller's line style is restored")
+  Assert.equal(graphics.lineWidth, 1, "the caller's line width is restored")
+  Assert.equal(table.concat(graphics.color, ","), "1,1,1,1", "the colour is left white")
+end
+
+function T.draw_labels_only_the_supplied_keys_inside_them()
   local text = recordingText()
-  local plain = recordingGraphics()
-  Device.draw(plain, { keys = { left = "BACK" }, dimmed = false, text = text })
+  local graphics = recordingGraphics()
+  Device.draw(graphics, { keys = { left = "BACK" }, dimmed = false, text = text })
   Assert.equal(#text.drawn, 1, "only the supplied key label is drawn")
   Assert.equal(text.drawn[1].content, "BACK", "the label goes through the text renderer")
   local key = Device.KEY_RECTS.left
@@ -198,21 +280,43 @@ function T.draw_labels_keys_pressed_buttons_and_dimming()
     text.drawn[1].x >= key.x and text.drawn[1].x + 16 <= key.x + key.width,
     "the label is centred inside its key"
   )
+  Assert.equal(#drawnAt(graphics, Device.KEY_RECTS.right), 0, "an unlabelled key is not painted")
+end
 
+local function signature(calls)
+  local parts = {}
+  for _, call in ipairs(calls) do
+    parts[#parts + 1] = string.format("%.3f:%s", call.angle, table.concat(call.color, ","))
+  end
+  return table.concat(parts, "|")
+end
+
+function T.pressed_buttons_repaint_only_themselves_and_dimming_fades_without_black()
+  local plain = recordingGraphics()
+  Device.draw(plain, state())
   local pressed = recordingGraphics()
-  Device.draw(pressed, { keys = {}, pressed = { center = true }, dimmed = false, text = recordingText() })
-  Assert.isTrue(circleFor(pressed, "center") ~= nil, "a pressed button is drawn 1px lower")
-  Assert.equal(circleFor(plain, "center"), nil, "an unpressed button is not shifted")
+  Device.draw(pressed, state({ pressed = { center = true } }))
+  for name, rect in pairs(Device.BUTTON_RECTS) do
+    local same = signature(drawnAt(plain, rect)) == signature(drawnAt(pressed, rect))
+    Assert.equal(same, name ~= "center", name .. " button paint follows only its own press")
+  end
 
   local dimmed = recordingGraphics()
-  Device.draw(dimmed, { keys = {}, dimmed = true, text = recordingText() })
-  local overlays = 0
-  for _, call in ipairs(dimmed.calls) do
-    if call.name == "circle" and call.color[1] == 0 and call.color[4] == 0.5 then
-      overlays = overlays + 1
+  Device.draw(dimmed, state({ dimmed = true }))
+  for name, rect in pairs(Device.BUTTON_RECTS) do
+    for _, call in ipairs(drawnAt(dimmed, rect)) do
+      Assert.isTrue(call.color[4] < 1, name .. " button fades while dimmed")
     end
   end
-  Assert.equal(overlays, 3, "dimming overlays each device button once")
+  for _, call in ipairs(dimmed.calls) do
+    Assert.isFalse(
+      call.name ~= "draw" and call.mode == "fill" and call.color[1] == 0 and call.color[2] == 0,
+      "dimming paints no black overlay"
+    )
+  end
+  for side, rect in pairs(Device.KEY_RECTS) do
+    Assert.equal(signature(drawnAt(dimmed, rect)), signature(drawnAt(plain, rect)), side .. " key ignores dimming")
+  end
 end
 
 return { tests = T }

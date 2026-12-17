@@ -46,16 +46,45 @@ local function devicePlacement(screen)
   return assert(screen:presentationPlan(), "the open screen publishes its presentation").panes[1].placement
 end
 
-local function drawScreen(screen)
+---@param grey number? backdrop level, black by default
+local function drawScreen(screen, grey)
   local frame = devicePlacement(screen).frame
   local canvas = love.graphics.newCanvas(frame.x + frame.width, frame.y + frame.height)
   love.graphics.setCanvas(canvas)
-  love.graphics.clear(0, 0, 0, 1)
+  love.graphics.clear(grey or 0, grey or 0, grey or 0, 1)
   screen:draw({ graphics = love.graphics }, screen:status())
   love.graphics.setCanvas()
   local data = canvas:newImageData()
   canvas:release()
   return data
+end
+
+-- Writes the presented device, showing whatever LCD frame the screen
+-- currently presents, as `<name>-<host>.png` at unit, 2x, 3x, and the
+-- fractional fit of a host smaller than the device into
+-- PORTEMON_POKEWALKER_SCREENSHOT_DIR for visual review; without the
+-- variable it does nothing. The host returns to its size afterwards.
+local function captureDevice(screen, host, name)
+  local outputDir = os.getenv("PORTEMON_POKEWALKER_SCREENSHOT_DIR")
+  if outputDir == nil then
+    return
+  end
+  os.execute("mkdir -p " .. string.format("%q", outputDir))
+  local width, height = host.width, host.height
+  for _, size in ipairs({ { 256, 192 }, { 512, 384 }, { 768, 576 }, { 224, 168 } }) do
+    host.width, host.height = size[1], size[2]
+    screen:updateFixed({})
+    local data = drawScreen(screen, 0.35)
+    local encoded = assert(data:encode("png"))
+    local path = string.format("%s/%s-%dx%d.png", outputDir, name, size[1], size[2])
+    local file = assert(io.open(path, "wb"))
+    Assert.isTrue(file:write(encoded:getString()) ~= nil)
+    Assert.isTrue(file:close())
+    encoded:release()
+    data:release()
+  end
+  host.width, host.height = width, height
+  screen:updateFixed({})
 end
 
 local function assertPresentedFrame(screen, label)
@@ -126,6 +155,7 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
       measureDisplay = host.measureDisplay,
     })
     Journey.tickScreen(screen, 30)
+    captureDevice(screen, host, "home")
     Journey.activate(screen, "dowsing")
     Journey.activate(screen, "confirm_dowsing")
 
@@ -290,7 +320,8 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
         screen:updateFixed({})
         local current = screen:status()
         local a = current.activity
-        if a == nil
+        if
+          a == nil
           or a.phase == "radar_transition"
           or a.phase == "battle_opening"
           or (a.phase == "radar_select" and (a.round or 0) > roundBefore)

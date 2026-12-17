@@ -150,6 +150,17 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     function graphics.setColor() end
     function graphics.polygon() end
     function graphics.circle() end
+    function graphics.newMesh()
+      return { setVertexMap = function() end }
+    end
+    function graphics.getLineStyle()
+      return "rough"
+    end
+    function graphics.setLineStyle() end
+    function graphics.getLineWidth()
+      return 1
+    end
+    function graphics.setLineWidth() end
     function graphics.rectangle(mode, x, y, w, h)
       graphics.ops[#graphics.ops + 1] = { op = "rect", mode = mode, x = x, y = y, width = w, height = h }
     end
