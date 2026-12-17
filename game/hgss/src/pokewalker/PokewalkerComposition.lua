@@ -203,12 +203,17 @@ end
 function PokewalkerComposition.companionPreviews(opts)
   local cacheFs = assert(opts.cacheFs, "companion previews read the selected generated view")
   local monCatalog = MonCatalog.new(MonCache.loadCatalog(cacheFs), ItemCatalog.new(ItemCache.loadCatalog(cacheFs)))
+  -- Loaded on the first demand after the manifest lands, then kept.
   local walkerIcons = nil
-  if cacheFs:exists(PokewalkerCache.manifestPath()) then
-    walkerIcons = {}
-    for _, icon in ipairs(PokewalkerCache.loadCatalog(cacheFs).walkerIcons) do
-      walkerIcons[icon.selector] = icon
+  local function loadWalkerIcons()
+    if walkerIcons == nil and cacheFs:exists(PokewalkerCache.manifestPath()) then
+      local bySelector = {}
+      for _, icon in ipairs(PokewalkerCache.loadCatalog(cacheFs).walkerIcons) do
+        bySelector[icon.selector] = icon
+      end
+      walkerIcons = bySelector
     end
+    return walkerIcons
   end
   local provider = MonIconAssetProvider.new(cacheFs, { imagePool = opts.imagePool, graphics = opts.graphics })
   local previews = {}
@@ -216,11 +221,12 @@ function PokewalkerComposition.companionPreviews(opts)
     return monCatalog:species(species).name --[[@as string]]
   end
   function previews:lcdFrame(species, form)
-    if walkerIcons == nil then
+    local icons = loadWalkerIcons()
+    if icons == nil then
       return nil
     end
     local selector = MonCache.iconSelector(species, form, false)
-    local appearance = PokewalkerVisuals.appearanceFor(selector, selector, walkerIcons[selector], function()
+    local appearance = PokewalkerVisuals.appearanceFor(selector, selector, icons[selector], function()
       return PokewalkerVisuals.iconSource(provider, selector)
     end)
     local frames = PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
@@ -228,7 +234,9 @@ function PokewalkerComposition.companionPreviews(opts)
     if frame == nil then
       return nil
     end
-    local data = love.image.newImageData(frame.width, frame.height)
+    local imageModule = type(_G.love) == "table" and _G.love.image or nil
+    assert(type(imageModule) == "table", "companion preview frames realize through love.image")
+    local data = imageModule.newImageData(frame.width, frame.height)
     PokewalkerDevice.paintLcd(data, frame.width, frame.height, frame.pixels)
     return data
   end

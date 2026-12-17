@@ -168,4 +168,67 @@ function T.tests.save_cards_and_the_open_device_sit_on_the_product_backdrop()
   end
 end
 
+-- The seam the picker uses for away companions, over the real cache seen
+-- through a view whose walker manifest can be withheld or corrupted: no
+-- frame while the manifest is absent, a frame once it lands on the same
+-- previews, and a loud failure for a present but malformed manifest.
+function T.tests.companion_previews_resolve_once_the_walker_catalog_lands()
+  local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+  local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
+  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+  local versionId = AcceptanceHarness.defaultVersion()
+  local cacheFs, assetRuntime, release = Journey.assetRuntime(versionId)
+  local ok, err = xpcall(function()
+    local manifest = "absent"
+    local manifestPath = PokewalkerCache.manifestPath()
+    local view = setmetatable({}, {
+      __index = function(_, key)
+        local value = cacheFs[key]
+        if type(value) ~= "function" then
+          return value
+        end
+        return function(_, ...)
+          return value(cacheFs, ...)
+        end
+      end,
+    })
+    function view:exists(path, expectedType)
+      if path == manifestPath and manifest == "absent" then
+        return false
+      end
+      return cacheFs:exists(path, expectedType)
+    end
+    function view:loadLua(path)
+      if path == manifestPath and manifest == "malformed" then
+        return { schema = "not-a-walker-catalog" }
+      end
+      return cacheFs:loadLua(path)
+    end
+    local pool = ImageAssetPool.new(cacheFs, {
+      queue = assetRuntime.preparationQueue,
+      decoded = assetRuntime.decoded,
+    })
+    local previews = PokewalkerComposition.companionPreviews({ cacheFs = view, imagePool = pool })
+    Assert.isTrue(previews:speciesName("CHIKORITA") ~= "", "the species name resolves")
+    Assert.isNil(previews:lcdFrame("CHIKORITA", 0), "no frame while the walker manifest is absent")
+    manifest = "present"
+    local frame = previews:lcdFrame("CHIKORITA", 0)
+    Assert.notNil(frame, "the same previews resolve a frame once the manifest lands")
+    Assert.equal(frame:getWidth(), 32, "the frame is one LCD walk frame wide")
+    Assert.equal(frame:getHeight(), 24, "the frame is one LCD walk frame tall")
+    frame:release()
+    previews:release()
+
+    manifest = "malformed"
+    local broken = PokewalkerComposition.companionPreviews({ cacheFs = view, imagePool = pool })
+    Assert.isFalse(pcall(broken.lcdFrame, broken, "CHIKORITA", 0), "a malformed manifest fails loudly")
+    broken:release()
+    pool:dispose()
+  end, debug.traceback)
+  release()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 return T
