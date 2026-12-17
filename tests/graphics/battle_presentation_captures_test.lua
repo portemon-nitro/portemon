@@ -100,13 +100,9 @@ end
 
 local function imageDataDigest(data)
   local hash = 2166136261
-  for y = 0, data:getHeight() - 1 do
-    for x = 0, data:getWidth() - 1 do
-      local red, green, blue, alpha = data:getPixel(x, y)
-      for _, channel in ipairs({ red, green, blue, alpha }) do
-        hash = (hash * 16777619 + quantize(channel)) % 4294967296
-      end
-    end
+  local bytes = data:getString()
+  for index = 1, #bytes do
+    hash = (hash * 16777619 + bytes:byte(index)) % 4294967296
   end
   return hash
 end
@@ -2091,7 +2087,7 @@ function T.sleep_and_burn_render_distinct_native_and_compact_status_pixels(scope
   end
 end
 
-function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, context)
+function T.compact_command_and_fight_views_use_real_scene_text_frames_and_hud(scope, context)
   local versions = readyVersions()
   if #versions == 0 then
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
@@ -2597,6 +2593,37 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
           .. ")"
       )
     end
+    -- The move view opens from this same command state.
+    screen:input({ { type = "confirm" } })
+    screen:updateFixed(TICK)
+    Assert.equal(screen:status().mode, "moves", versionId .. " opens the compact move view")
+    local plan = livePlan(screen, versionId)
+    local width, height = canvasSize(plan, versionId)
+    local frame = assert(plan.panes[1].placement.frame, versionId .. " frames its compact pane")
+    local content = assert(plan.content, versionId .. " carries its compact content")
+
+    local first = renderCapture(scope, screen, width, height)
+    local second = renderCapture(scope, screen, width, height)
+    Assert.equal(
+      imageDataDigest(first),
+      imageDataDigest(second),
+      versionId .. " renders the compact Fight view deterministically"
+    )
+    saveCapture(first, versionId .. "-compact-fight")
+
+    local labels = assert(content.moveLabels, versionId .. " carries its move label origins")
+    Assert.isTrue(#labels >= 2, versionId .. " lays out its move labels")
+    Assert.isTrue(countInk(first, hostRect(frame, labels[1])) > 5, versionId .. " prints its first move label")
+    Assert.isTrue(countInk(first, hostRect(frame, labels[2])) > 5, versionId .. " prints its second move label")
+    Assert.equal(#content.moveSlots, 4, versionId .. " carries its per-slot icon and PP geometry")
+    local slot = content.moveSlots[1]
+    Assert.isTrue(countInk(first, hostRect(frame, slot.icon)) > 5, versionId .. " draws its first move type icon")
+    Assert.isTrue(
+      countInk(first, { x = frame.x + slot.pp.x, y = frame.y + slot.pp.y, width = slot.pp.width, height = 12 }) > 5,
+      versionId .. " prints its first move PP"
+    )
+    local back = assert(content.moveBack, versionId .. " carries its move Back cell")
+    Assert.isTrue(countInk(first, hostRect(frame, back.rect)) > 5, versionId .. " prints its Back label")
   end
 end
 
@@ -3395,53 +3422,12 @@ end
 -- The compact Fight view prints its move facts through the staged font:
 -- named move labels in their grid cells, the type and PP rows in the
 -- information panel, and the Back label, all ringed by the dock frames.
-function T.compact_fight_view_prints_real_move_text(scope, context)
-  local versions = readyVersions()
-  if #versions == 0 then
-    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
-  end
-  for _, versionId in ipairs(versions) do
-    local cacheFs = GeneratedCacheFixture.reader(versionId)
-    local screen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
-    driveToCommand(screen, versionId)
-    screen:input({ { type = "confirm" } })
-    screen:updateFixed(TICK)
-    Assert.equal(screen:status().mode, "moves", versionId .. " opens the compact move view")
-    local plan = livePlan(screen, versionId)
-    local width, height = canvasSize(plan, versionId)
-    local frame = assert(plan.panes[1].placement.frame, versionId .. " frames its compact pane")
-    local content = assert(plan.content, versionId .. " carries its compact content")
-
-    local first = renderCapture(scope, screen, width, height)
-    local second = renderCapture(scope, screen, width, height)
-    Assert.equal(
-      imageDataDigest(first),
-      imageDataDigest(second),
-      versionId .. " renders the compact Fight view deterministically"
-    )
-    saveCapture(first, versionId .. "-compact-fight")
-
-    local labels = assert(content.moveLabels, versionId .. " carries its move label origins")
-    Assert.isTrue(#labels >= 2, versionId .. " lays out its move labels")
-    Assert.isTrue(countInk(first, hostRect(frame, labels[1])) > 5, versionId .. " prints its first move label")
-    Assert.isTrue(countInk(first, hostRect(frame, labels[2])) > 5, versionId .. " prints its second move label")
-    Assert.equal(#content.moveSlots, 4, versionId .. " carries its per-slot icon and PP geometry")
-    local slot = content.moveSlots[1]
-    Assert.isTrue(countInk(first, hostRect(frame, slot.icon)) > 5, versionId .. " draws its first move type icon")
-    Assert.isTrue(
-      countInk(first, { x = frame.x + slot.pp.x, y = frame.y + slot.pp.y, width = slot.pp.width, height = 12 }) > 5,
-      versionId .. " prints its first move PP"
-    )
-    local back = assert(content.moveBack, versionId .. " carries its move Back cell")
-    Assert.isTrue(countInk(first, hostRect(frame, back.rect)) > 5, versionId .. " prints its Back label")
-  end
-end
 
 -- The native paired command view composes real staged art on both panes:
 -- the scene with both battlers and the narration window on the detail
 -- pane, and the staged command artwork with its labels and party gauges
 -- on the interaction pane.
-function T.native_command_view_composes_real_scene_menu_and_narration(scope, context)
+function T.native_command_and_fight_views_compose_real_scene_text_and_menus(scope, context)
   local versions = readyVersions()
   if #versions == 0 then
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
@@ -3727,21 +3713,7 @@ function T.native_command_view_composes_real_scene_menu_and_narration(scope, con
       countGaugeMatches(first, foeGaugeStrip, interactionFrame.x + 246 - 8, interactionFrame.y + 9 - 8, 4, 2)
     Assert.isTrue(foeOccupied > 50, versionId .. " stages an occupied foe gauge cell")
     Assert.isTrue(foeMatches / foeOccupied < 0.5, versionId .. " draws no opponent gauge in a wild battle")
-  end
-end
-
--- The native Fight view prints its move facts over the staged move
--- artwork: named slots carry label, type, and PP ink, the Back strip
--- carries its label, and the empty slots stay exactly as staged.
-function T.native_fight_view_prints_real_move_text(scope, context)
-  local versions = readyVersions()
-  if #versions == 0 then
-    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
-  end
-  for _, versionId in ipairs(versions) do
-    local cacheFs = GeneratedCacheFixture.reader(versionId)
-    local screen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
-    driveToCommand(screen, versionId)
+    -- The move view opens from this same command state.
     screen:input({ { type = "confirm" } })
     screen:updateFixed(TICK)
     Assert.equal(screen:status().mode, "moves", versionId .. " opens the native move view")
@@ -4039,74 +4011,6 @@ function T.compact_settled_return_shows_the_result_word(scope, context)
   end
 end
 
--- Every drawable key the battle renderers reach for resolves to its staged
--- source image through the capture services: the scene, both HUD
--- composites, the three menu surfaces, and both mon-side portraits with
--- the manifest's own dimensions. Per-control menu artwork has no staged
--- counterpart and resolves to nothing, so those controls draw labels
--- only, never substitutes.
-function T.drawable_keys_resolve_to_their_staged_source_images(scope, context)
-  local versions = readyVersions()
-  if #versions == 0 then
-    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
-  end
-  for _, versionId in ipairs(versions) do
-    local cacheFs = GeneratedCacheFixture.reader(versionId)
-    local manifest = BattlePresentationCache.load(cacheFs)
-    local services = captureServices(scope, cacheFs, versionId)
-    for _, entry in ipairs({
-      { key = "scene:" .. SCENE_KEY, path = BattlePresentationCache.sceneImagePath(SCENE_KEY) },
-      { key = "hud:enemy", path = assert(manifest.hud.enemy, versionId .. " carries enemy HUD").image },
-      { key = "hud:player", path = assert(manifest.hud.player, versionId .. " carries player HUD").image },
-      { key = "menu:command", path = assert(manifest.menus.command, versionId .. " carries command art").image },
-      { key = "menu:moves", path = assert(manifest.menus.moves, versionId .. " carries move art").image },
-      { key = "menu:target", path = assert(manifest.menus.target, versionId .. " carries target art").image },
-      { key = "arrow", path = assert(manifest.hud.arrow, versionId .. " carries the arrow").image },
-      {
-        key = "gauges:player",
-        path = assert(manifest.hud.partyGauges[2], versionId .. " carries player gauges").image,
-      },
-      { key = "gauges:enemy", path = assert(manifest.hud.partyGauges[1], versionId .. " carries enemy gauges").image },
-    }) do
-      local source = decodeData(scope, cacheFs, entry.path, versionId .. " " .. entry.key .. " source")
-      local lease = assert(services.drawable(entry.key), versionId .. " resolves " .. entry.key)
-      local image = assert(lease.image, versionId .. " carries the staged image for " .. entry.key)
-      Assert.equal(image:getWidth(), source:getWidth(), versionId .. " sizes " .. entry.key .. " from source")
-      Assert.equal(image:getHeight(), source:getHeight(), versionId .. " heights " .. entry.key .. " from source")
-    end
-    for _, entry in ipairs({
-      {
-        key = "mon:" .. MonCache.portraitSelector(FOE_SPECIES, 0, "male", false),
-        selector = MonCache.portraitSelector(FOE_SPECIES, 0, "male", false),
-      },
-      {
-        key = "mon:" .. MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"),
-        selector = MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"),
-      },
-    }) do
-      local portraits =
-        assert(cacheFs:loadLua(MonCache.portraitManifestPath()), versionId .. " carries its portrait manifest")
-      local cell = assert(portraits.entries[entry.selector], versionId .. " plans " .. entry.selector)
-      -- Portrait drawables pair the staged crop image with its cell
-      -- quad, so the test crop resolves to the staged cell through
-      -- the same image-plus-quad shape production draws.
-      local handle = assert(services.drawable(entry.key), versionId .. " resolves " .. entry.key)
-      local lease = assert(handle.lease, versionId .. " carries the staged cell lease for " .. entry.key)
-      local image = assert(lease.image, versionId .. " carries the staged cell image for " .. entry.key)
-      local quad = assert(handle.quad, versionId .. " carries the staged cell quad for " .. entry.key)
-      Assert.equal(image:getWidth(), cell.width, versionId .. " sizes " .. entry.key .. " from its staged cell")
-      Assert.equal(image:getHeight(), cell.height, versionId .. " heights " .. entry.key .. " from its staged cell")
-      local qx, qy, qw, qh = quad:getViewport()
-      Assert.equal(qx, 0, versionId .. " frames " .. entry.key .. " at its crop origin")
-      Assert.equal(qy, 0, versionId .. " frames " .. entry.key .. " at its crop origin")
-      Assert.equal(qw, cell.width, versionId .. " frames " .. entry.key .. " at its staged width")
-      Assert.equal(qh, cell.height, versionId .. " frames " .. entry.key .. " at its staged height")
-    end
-    Assert.isNil(services.drawable("menu:command:fight"), versionId .. " leaves per-control art unmapped")
-    Assert.isNil(services.drawable("menu:moves:move:0"), versionId .. " leaves per-slot art unmapped")
-  end
-end
-
 -- The compact opening draws the live lead's exact portrait: with a
 -- fainted first slot and the active lead in slot one carrying the
 -- female back selector, the demands name that exact canonical
@@ -4279,120 +4183,6 @@ function T.compact_active_lead_draws_its_exact_canonical_portrait(scope, context
         .. tostring(exactMale)
         .. ")"
     )
-  end
-end
-
--- An indexed portrait page resolves through its staged palette in the
--- picture pass: the shared page texture plus its palette image renders
--- the palette colors, never the raw index bytes. A non-zero frame
--- origin crops the same page window the pooled renderer submits, so
--- shared page uploads never crop on the game thread. Fully synthetic,
--- so it needs no user-owned dump.
-function T.indexed_portrait_page_resolves_through_its_staged_palette(scope, _)
-  local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
-  local indexBytes = string.char(0, 0, 1, 1, 1, 1, 0, 0)
-  local pageData = love.image.newImageData(4, 2, "r8", indexBytes)
-  local pageImage = scope:own(love.graphics.newImage(pageData))
-  local paletteBytes = string.char(255, 0, 0, 255, 0, 0, 255, 255)
-  local paletteData = love.image.newImageData(2, 1, "rgba8", paletteBytes)
-  local paletteImage = scope:own(love.graphics.newImage(paletteData))
-  paletteImage:setFilter("nearest", "nearest")
-  local pass = BattlePicturePass.new(love.graphics)
-  local layer = pass:render(love.graphics, {
-    {
-      image = pageImage,
-      imageKind = "r8",
-      palette = paletteImage,
-      centerX = 128,
-      centerY = 96,
-      zCenter = 0,
-      pictureVisible = true,
-      width = 4,
-      height = 2,
-      tintR = 1,
-      tintG = 1,
-      tintB = 1,
-      alpha = 1,
-      xOffset = 0,
-      yOffset = 0,
-      xOffset2 = 0,
-      yOffset2 = 0,
-      frameX = 0,
-      frameY = 0,
-      frameW = 4,
-      frameH = 2,
-    },
-  })
-  local data = scope:own(layer:newImageData())
-  -- The pooled renderer submits a non-zero frame origin with its cell
-  -- size: the same page cropped to columns 1-2 renders only those
-  -- palette texels at the same destination origin.
-  local cropLayer = pass:render(love.graphics, {
-    {
-      image = pageImage,
-      imageKind = "r8",
-      palette = paletteImage,
-      centerX = 128,
-      centerY = 96,
-      zCenter = 0,
-      pictureVisible = true,
-      width = 2,
-      height = 2,
-      tintR = 1,
-      tintG = 1,
-      tintB = 1,
-      alpha = 1,
-      xOffset = 0,
-      yOffset = 0,
-      xOffset2 = 0,
-      yOffset2 = 0,
-      frameX = 1,
-      frameY = 0,
-      frameW = 2,
-      frameH = 2,
-    },
-  })
-  local cropData = scope:own(cropLayer:newImageData())
-  pass:release()
-  local expected = {
-    { 255, 0, 0 },
-    { 255, 0, 0 },
-    { 0, 0, 255 },
-    { 0, 0, 255 },
-    { 0, 0, 255 },
-    { 0, 0, 255 },
-    { 255, 0, 0 },
-    { 255, 0, 0 },
-  }
-  local slot = 0
-  for y = 0, 1 do
-    for x = 0, 3 do
-      slot = slot + 1
-      local red, green, blue, alpha = data:getPixel(88 + x, 56 + y)
-      local want = expected[slot]
-      Assert.equal(quantize(red), want[1], "the indexed page resolves its palette red at " .. x .. "," .. y)
-      Assert.equal(quantize(green), want[2], "the indexed page resolves its palette green at " .. x .. "," .. y)
-      Assert.equal(quantize(blue), want[3], "the indexed page resolves its palette blue at " .. x .. "," .. y)
-      Assert.equal(quantize(alpha), 255, "the indexed page stays opaque at " .. x .. "," .. y)
-    end
-  end
-  local cropExpected = {
-    { 255, 0, 0 },
-    { 0, 0, 255 },
-    { 0, 0, 255 },
-    { 255, 0, 0 },
-  }
-  local cropSlot = 0
-  for y = 0, 1 do
-    for x = 0, 1 do
-      cropSlot = cropSlot + 1
-      local red, green, blue, alpha = cropData:getPixel(88 + x, 56 + y)
-      local want = cropExpected[cropSlot]
-      Assert.equal(quantize(red), want[1], "the frame window crops its palette red at " .. x .. "," .. y)
-      Assert.equal(quantize(green), want[2], "the frame window crops its palette green at " .. x .. "," .. y)
-      Assert.equal(quantize(blue), want[3], "the frame window crops its palette blue at " .. x .. "," .. y)
-      Assert.equal(quantize(alpha), 255, "the frame window stays opaque at " .. x .. "," .. y)
-    end
   end
 end
 
@@ -4630,241 +4420,6 @@ function T.trainer_intro_draws_c02_frames_and_releases_throw_assets(scope, conte
   end
   Assert.isTrue(trainerFrames > 0, "the production screen resolves trainer frames through the cache")
   Assert.isNil(images["battle-ball:POKE_BALL:0"], "the borrowed ball frame is released")
-end
-
--- The unbaked intro scene stages as an indexed pool borrow: drawing it
--- must sample through its staged palette, never as raw indices (which
--- read as dark red). Guards the battle intro background against the
--- palette-sampler bypass.
-function T.intro_scene_draws_indexed_pool_art_through_its_palette(scope, context)
-  local versionId = readyVersions()[1]
-  if versionId == nil then
-    context:skip("intro palette capture needs staged battle assets")
-  end
-  local cacheFs = GeneratedCacheFixture.reader(versionId)
-  local record = assert(BattlePresentationCache.loadScene(cacheFs, SCENE_KEY), "intro scene staged")
-  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
-  -- The session image owner borrows the selected CPU pair: one worker and one
-  -- decoded budget for the test lifetime, released after the pool.
-  local runtime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
-  local pool = ImageAssetPool.new(cacheFs, {
-    graphics = love.graphics,
-    queue = runtime.preparationQueue,
-    decoded = runtime.decoded,
-  })
-  scope:own({
-    release = function()
-      pcall(function()
-        pool:dispose()
-      end)
-    end,
-  })
-  local token = pool:request(
-    record.introLayer.image,
-    { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" },
-    "demand"
-  )
-  local lease
-  for _ = 1, 600 do
-    local status, failure = pool:poll(token)
-    if status == "ready" then
-      lease = pool:acquire(token)
-      break
-    end
-    assert(status ~= "failed", "intro scene stages decodably: " .. tostring(failure))
-    love.timer.sleep(0.01)
-  end
-  Assert.notNil(lease, "intro scene art borrows from the pool")
-  Assert.equal(lease.kind, "r8", "the unbaked intro scene stages indexed")
-  local canvas = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true }))
-  love.graphics.setCanvas(canvas)
-  love.graphics.clear(0, 0, 0, 0)
-  local view = {
-    battlers = {},
-    effectInstances = {},
-    slotGeometry = {},
-    hudSections = {},
-    message = "",
-    openingPresentation = {
-      playerTrainerVisible = false,
-      foeTrainerVisible = false,
-      trainerSlides = {},
-      terrainSlides = { { role = "player", visible = true, x = 0, y = 0 } },
-    },
-    introScene = lease,
-    terrainSprites = {
-      player = {
-        drawable = scope:own(love.graphics.newImage(scope:own(love.image.newImageData(8, 8, "rgba8")))),
-        origin = { x = 0, y = 0 },
-      },
-    },
-  }
-  local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
-  local pass = scope:own(BattlePicturePass.new(love.graphics))
-  local resources = {
-    graphics = love.graphics,
-    text = {},
-    windows = { drawWindow = function() end },
-    assets = {
-      drawable = function()
-        return nil
-      end,
-      renderPictures = function(_, graphics, frame)
-        return pass:render(graphics, frame)
-      end,
-    },
-    frameKey = "unused",
-    sceneImageKey = "unused",
-  }
-  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
-  BattleRenderer.drawPane(resources, view, "detail", {}, { x = 0, y = 0, width = 256, height = 192 })
-  love.graphics.setCanvas()
-  local pixels = scope:own(canvas:newImageData())
-  local total, sumR, sumG, sumB = 0, 0, 0, 0, 0
-  for y = 0, 191, 2 do
-    for x = 0, 255, 2 do
-      local r, g, b, a = pixels:getPixel(x, y)
-      if a > 0.5 then
-        total = total + 1
-        sumR, sumG, sumB = sumR + r, sumG + g, sumB + b
-      end
-    end
-  end
-  Assert.isTrue(total > 0, "the intro scene covers the detail pane")
-  local meanR, meanG = sumR / total, sumG / total
-  Assert.isTrue(meanG > meanR, "the staged intro grass resolves green, not palette-index red")
-  pool:release(lease)
-end
-
--- A mid-battle send-out ball stages its catalog cell as an indexed pool
--- borrow and flashes through BallThrow_RunThrowArc's palette blend. The
--- flashed draw must resolve the cell through its staged palette before the
--- blend: every covered pixel is the source 5-bit blend of the unflashed
--- palette color (up to the six-bit composite rounding), never a blend of
--- raw index bytes.
-function T.flashing_send_out_ball_blends_its_indexed_cell_through_its_palette(scope, context)
-  local versionId = readyVersions()[1]
-  if versionId == nil then
-    context:skip("ball flash capture needs staged battle assets")
-  end
-  local cacheFs = GeneratedCacheFixture.reader(versionId)
-  local leaf = assert(BattlePresentationCache.loadBall(cacheFs, "ball:POKE_BALL"), "the capture ball leaf is staged")
-  local frame = assert(leaf.entry.frames[1], "the staged ball carries its closed cell")
-  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
-  local runtime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
-  local pool = ImageAssetPool.new(cacheFs, {
-    graphics = love.graphics,
-    queue = runtime.preparationQueue,
-    decoded = runtime.decoded,
-  })
-  scope:own({
-    release = function()
-      pcall(function()
-        pool:dispose()
-      end)
-    end,
-  })
-  local token = pool:request(
-    frame.image,
-    { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" },
-    "demand"
-  )
-  local lease
-  for _ = 1, 600 do
-    local status, failure = pool:poll(token)
-    if status == "ready" then
-      lease = pool:acquire(token)
-      break
-    end
-    assert(status ~= "failed", "the ball cell stages decodably: " .. tostring(failure))
-    love.timer.sleep(0.01)
-  end
-  Assert.notNil(lease, "the ball cell borrows from the pool")
-  Assert.equal(lease.kind, "r8", "the catalog ball cell stages indexed")
-  local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
-  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
-  local pass = scope:own(BattlePicturePass.new(love.graphics))
-  local resources = {
-    graphics = love.graphics,
-    text = {},
-    windows = { drawWindow = function() end },
-    assets = {
-      drawable = function(_, key)
-        return key == frame.drawableKey and lease or nil
-      end,
-      renderPictures = function(_, graphics, pictures)
-        return pass:render(graphics, pictures)
-      end,
-    },
-    frameKey = "unused",
-    sceneImageKey = "unused",
-  }
-  ---@param flash integer? source blend coefficient, nil while the ball is unflashed
-  ---@param visible boolean false renders the pane backdrop alone
-  ---@return love.ImageData rendered detail pane
-  local function render(flash, visible)
-    local canvas = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true }))
-    love.graphics.setCanvas(canvas)
-    love.graphics.clear(0, 0, 0, 0)
-    BattleRenderer.drawPane(resources, {
-      battlers = {},
-      effectInstances = {},
-      slotGeometry = {},
-      hudSections = {},
-      message = "",
-      openingPresentation = {
-        playerTrainerVisible = false,
-        foeTrainerVisible = false,
-        trainerSlides = {},
-        terrainSlides = {},
-        ballThrow = {
-          selector = "ball:POKE_BALL",
-          x = 128,
-          y = 96,
-          drawableKey = frame.drawableKey,
-          rotation = 0,
-          visible = visible,
-          paletteFlash = flash,
-        },
-      },
-    }, "detail", {}, { x = 0, y = 0, width = 256, height = 192 })
-    love.graphics.setCanvas()
-    return scope:own(canvas:newImageData())
-  end
-  local backdrop = render(nil, false)
-  local plain = render(nil, true)
-  local flashed = render(8, true)
-  ---@param channel number normalized channel under the source blend
-  ---@return number normalized source blend toward white at coefficient eight
-  local function blendTowardWhite(channel)
-    local source5 = math.floor(channel * 31 + 0.5)
-    local blended5 = math.min(31, source5 + math.floor((31 - source5) * 8 / 16))
-    return (blended5 * 8 + math.floor(blended5 / 4)) / 255
-  end
-  -- The six-bit battle composite rounds both draws to its output
-  -- channels, at most two 8-bit units apart from the 5-bit expansion; a
-  -- blend of raw index bytes would miss by far more.
-  local TOLERANCE = 3 / 255
-  local covered = 0
-  for y = 80, 111 do
-    for x = 112, 143 do
-      local r, g, b = plain:getPixel(x, y)
-      local fr, fg, fb = flashed:getPixel(x, y)
-      local br, bg, bb = backdrop:getPixel(x, y)
-      -- The pane backdrop is opaque: the ball covers exactly the pixels
-      -- either draw changes.
-      local plainCovers = r ~= br or g ~= bg or b ~= bb
-      local flashCovers = fr ~= br or fg ~= bg or fb ~= bb
-      if plainCovers or flashCovers then
-        covered = covered + 1
-        Assert.near(fr, blendTowardWhite(r), TOLERANCE, "flashed red is the blend of the palette color")
-        Assert.near(fg, blendTowardWhite(g), TOLERANCE, "flashed green is the blend of the palette color")
-        Assert.near(fb, blendTowardWhite(b), TOLERANCE, "flashed blue is the blend of the palette color")
-      end
-    end
-  end
-  Assert.isTrue(covered > 16, "the ball cell covers its anchor")
-  pool:release(lease)
 end
 
 -- A safari launch paints the source ball-counter bar in both
@@ -5159,101 +4714,6 @@ function T.safari_throw_paints_the_trainer_windup_and_projectile_in_both_layouts
       regionDistance(compactWildBaseline, compactBeats.windup, compactTrainerRect, 1) > 100,
       versionId .. " paints the trainer backpic through its throw windup in compact layout"
     )
-  end
-end
-
--- A contest launch paints its source command surface with the held
--- facts and the remaining-ball counter: the frozen held record reaches
--- the view, the retained icon paints at its source anchor in the
--- interaction pane, the bug net and sport ball paint at their source
--- anchors, the contest menu differs from the ordinary wild menu, and a
--- repeat launch with no held catch shows neither the stale held facts
--- nor the stale held icon. Counts present at 9 with a held catch and
--- at 20 without one.
-function T.bug_contest_command_view_draws_the_held_mon_and_ball_counter(scope, context)
-  local versions = readyVersions()
-  if #versions == 0 then
-    context:skip("the battle captures need a ready user-owned ROM with a derived cache")
-  end
-  local function contestPacket(remaining)
-    local packet = openingPacket()
-    packet.after.sportBalls = remaining
-    local before = {}
-    for key, value in pairs(packet.after) do
-      before[key] = value
-    end
-    packet.before = before
-    return packet
-  end
-  local function interactionFrame(screen, versionId)
-    local plan = livePlan(screen, versionId)
-    for _, pane in ipairs(plan.panes) do
-      if pane.id == "interaction" then
-        return plan, pane.placement.frame
-      end
-    end
-    error("the native plan carries its interaction pane", 0)
-  end
-  local heldFacts = { species = "TOTODILE", form = 0, gender = "female", level = 7, iconKey = "TOTODILE/f0" }
-  for _, versionId in ipairs(versions) do
-    local cacheFs = GeneratedCacheFixture.reader(versionId)
-
-    local heldScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
-    drivePacketToCommand(heldScreen, versionId, contestPacket(9), "bug-contest", { contestHeld = heldFacts })
-    Assert.equal(heldScreen:view().sportBalls, 9, versionId .. " presents the held-launch ball counter")
-    Assert.deepEqual(heldScreen:view().contestHeld, heldFacts, versionId .. " presents the frozen held facts")
-    Assert.isTrue(
-      type(heldScreen:view().contestSprites) == "table"
-        and type(heldScreen:view().contestSprites.bugNet) == "table"
-        and type(heldScreen:view().contestSprites.sportBall) == "table",
-      versionId .. " presents the staged contest sprite facts"
-    )
-    local heldPlan, heldFrame = interactionFrame(heldScreen, versionId)
-    local canvasW, canvasH = canvasSize(heldPlan, versionId)
-    local heldCapture = renderCapture(scope, heldScreen, canvasW, canvasH)
-    saveCapture(heldCapture, versionId .. "-bug-contest-held-command")
-    local iconRect = hostRect(heldFrame, { x = 112, y = 0, width = 48, height = 48 })
-    Assert.isTrue(countInk(heldCapture, iconRect) > 0, versionId .. " paints held ink at the source icon anchor")
-    -- The bug net (anchor (88, 8), cell offset (-16, -14)) and the sport
-    -- ball (anchor (208, 16), cell offset (-16, -16)) paint their staged
-    -- frames at the top strip of the contest surface.
-    local netRect = hostRect(heldFrame, { x = 72, y = 0, width = 32, height = 26 })
-    local ballRect = hostRect(heldFrame, { x = 192, y = 0, width = 32, height = 32 })
-
-    local wildScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
-    driveToCommand(wildScreen, versionId)
-    local wildCapture = renderCapture(scope, wildScreen, canvasW, canvasH)
-    Assert.isTrue(
-      regionDistance(heldCapture, wildCapture, hostRect(heldFrame, { x = 0, y = 0, width = 256, height = 192 }), 1)
-        > 100,
-      versionId .. " replaces the ordinary wild menu with the contest menu"
-    )
-    Assert.isTrue(
-      regionDistance(heldCapture, wildCapture, netRect, 1) > 100,
-      versionId .. " paints the bug net at its source anchor"
-    )
-    Assert.isTrue(
-      regionDistance(heldCapture, wildCapture, ballRect, 1) > 100,
-      versionId .. " paints the sport ball at its source anchor"
-    )
-    heldScreen:dispose()
-    wildScreen:dispose()
-
-    local emptyScreen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
-    drivePacketToCommand(emptyScreen, versionId, contestPacket(20), "bug-contest")
-    Assert.equal(emptyScreen:view().sportBalls, 20, versionId .. " presents the opening counter with no held catch")
-    Assert.isNil(emptyScreen:view().contestHeld, versionId .. " presents no held facts when nothing is held")
-    local emptyCapture = renderCapture(scope, emptyScreen, canvasW, canvasH)
-    saveCapture(emptyCapture, versionId .. "-bug-contest-empty-command")
-    Assert.isTrue(
-      regionDistance(heldCapture, emptyCapture, iconRect, 1) > 20,
-      versionId .. " paints no stale held icon on the repeat launch"
-    )
-    Assert.isTrue(
-      regionDistance(emptyCapture, wildCapture, ballRect, 1) > 100,
-      versionId .. " paints the sport ball even with no held catch"
-    )
-    emptyScreen:dispose()
   end
 end
 

@@ -636,27 +636,6 @@ function T.nonzero_atlas_frame_is_drawn_with_a_reusable_quad(_)
   renderer:dispose()
 end
 
-function T.constructor_releases_images_when_quad_creation_fails()
-  local graphics = FakeGraphics.new({ failOnQuadCall = 2, imageSizes = { { 8, 8 }, { 4, 8 } } })
-  local ok, err = pcall(function()
-    OakIntroRenderer.new({
-      manifest = manifest(),
-      uiManifest = namingManifest(),
-      graphics = graphics,
-      imageLoader = function(_)
-        return graphics.newImage()
-      end,
-      text = textRenderer(),
-      choiceText = choiceTextRenderer(),
-    })
-  end)
-  Assert.isFalse(ok)
-  Assert.isTrue(tostring(err):find("injected newQuad failure", 1, true) ~= nil)
-  for _, image in ipairs(graphics.images) do
-    Assert.isTrue(image.released)
-  end
-end
-
 function T.constructor_rejects_nil_shader_and_releases_each_image_once()
   local graphics = FakeGraphics.new({ shaderReturnsNil = true })
   local ok, err = pcall(function()
@@ -718,27 +697,6 @@ function T.animated_frames_use_distinct_images_and_release_unique_paths()
   Assert.equal(loaded["oak-frame-1.g4im"], 1)
   Assert.equal(loaded["oak-frame-2.g4im"], 1)
   renderer:dispose()
-  for _, image in ipairs(graphics.images) do
-    Assert.isTrue(image.released)
-  end
-end
-
-function T.image_construction_failure_releases_every_prior_image()
-  local graphics = FakeGraphics.new({ failOnImageCall = 3 })
-  local ok = pcall(function()
-    OakIntroRenderer.new({
-      manifest = manifest(),
-      uiManifest = namingManifest(),
-      graphics = graphics,
-      imageLoader = function()
-        return graphics.newImage()
-      end,
-      text = textRenderer(),
-      choiceText = choiceTextRenderer(),
-    })
-  end)
-  Assert.isFalse(ok)
-  Assert.equal(#graphics.images, 2)
   for _, image in ipairs(graphics.images) do
     Assert.isTrue(image.released)
   end

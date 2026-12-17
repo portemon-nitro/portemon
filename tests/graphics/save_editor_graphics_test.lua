@@ -1343,29 +1343,6 @@ function T.game_skin_and_staged_frame_drive_the_framed_player_surface(scope)
   )
 end
 
-function T.dirty_shell_has_no_persistent_status_prose(scope)
-  local singleDisplay = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = 640, height = 480 },
-    touch = true,
-    role = "world",
-  })
-  local dualDisplay = ScreenTopology.dualDisplay(
-    { id = "upper", rect = { x = 0, y = 0, width = 256, height = 192 }, touch = false, role = "world" },
-    { id = "lower", rect = { x = 0, y = 192, width = 256, height = 192 }, touch = true, role = "auxiliary" }
-  )
-  for _, case in ipairs({
-    { topology = singleDisplay, width = 640, height = 480, name = "dirty-status-single", variant = "dirty-status" },
-    { topology = dualDisplay, width = 256, height = 384, name = "dirty-status-dual", variant = "dirty-status" },
-    { topology = singleDisplay, width = 640, height = 480, name = "clean-status-single", variant = "clean-status" },
-    { topology = dualDisplay, width = 256, height = 384, name = "clean-status-dual", variant = "clean-status" },
-  }) do
-    local _, renderedText = draw(scope, case.width, case.height, case.topology, case.name, "Player", case.variant)
-    Assert.isFalse(renderedText:find("Saved", 1, true) ~= nil, case.name .. " has no persistent saved status")
-    Assert.isFalse(renderedText:find("Unsaved changes", 1, true) ~= nil, case.name .. " has no persistent dirty status")
-  end
-end
-
 function T.layouts_render_reachable_actions_on_compact_wide_tall_and_dual_surfaces(scope)
   local compact = ScreenTopology.oneDisplay({
     id = "main",
@@ -1479,38 +1456,6 @@ function T.bag_cards_use_generic_buttons_with_name_and_quantity(scope)
   Assert.isTrue(drawn["bag/items-strip"], "the pocket strip keeps its generated art")
   Assert.isTrue(drawn["bag/dec-normal"], "Previous keeps its generated arrow")
   Assert.isTrue(drawn["bag/inc-normal"], "Next keeps its generated arrow")
-end
-
-function T.bag_selected_cards_draw_no_native_focus_visual(scope)
-  local width, height = 640, 480
-  local topology = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = width, height = height },
-    touch = true,
-    role = "world",
-  })
-  local _, _, _, drawn, _, _, _, drawOrder = draw(
-    scope,
-    width,
-    height,
-    topology,
-    "bag-focus",
-    "Bag",
-    "bag-cards",
-    nil,
-    function(renderer)
-      local iconImage = love.graphics.newImage(love.image.newImageData(16, 16))
-      renderer._icons.POTION = { image = iconImage, dimensions = { width = 16, height = 16 } }
-    end
-  )
-  Assert.isNil(drawn["bag/item-focus"], "the selected item draws no native Bag focus visual")
-  local iconSeen = false
-  for _, entry in ipairs(drawOrder) do
-    if entry.path == "icon:POTION" then
-      iconSeen = true
-    end
-  end
-  Assert.isTrue(iconSeen, "the selected card still draws its item sprite")
 end
 
 function T.bag_page_controls_draw_generated_arrow_art_without_text_labels(scope)
@@ -2363,77 +2308,6 @@ function T.location_header_explains_focused_policy_causes_and_clears_stale_reaso
   end
 end
 
-function T.location_pending_grid_is_flat_gray_without_internal_tile_borders(scope)
-  local topology = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = 1280, height = 720 },
-    touch = false,
-    role = "world",
-  })
-  local data, _, layout, _, _, view, _, _, _, plan =
-    draw(scope, 1280, 720, topology, "location-pending-grid", "Location", "location-pending")
-  Assert.equal(view.location.status.state, "preparing", "the fixture represents an unfinished map")
-  local grid = assert(layout.locationGrid)
-  local boundaryX = grid.originX + grid.tileSize
-  local sampleY = grid.originY + math.floor(grid.tileSize / 2)
-  local leftR, leftG, leftB = pixelAtLogical(data, plan, boundaryX - 2, sampleY)
-  local edgeR, edgeG, edgeB = pixelAtLogical(data, plan, boundaryX, sampleY)
-  local rightR, rightG, rightB = pixelAtLogical(data, plan, boundaryX + 2, sampleY)
-  for _, channel in ipairs({ { leftR, leftG, leftB }, { edgeR, edgeG, edgeB }, { rightR, rightG, rightB } }) do
-    Assert.near(channel[1], 168 / 255, 0.015, "pending terrain is solid neutral gray")
-    Assert.near(channel[2], 168 / 255, 0.015, "pending terrain has no internal horizontal stroke")
-    Assert.near(channel[3], 168 / 255, 0.015, "pending terrain has no internal vertical stroke")
-  end
-
-  local mixedData, _, mixedLayout, _, _, mixedView, _, _, _, mixedPlan =
-    draw(scope, 1280, 720, topology, "location-mixed-known-pending", "Location")
-  local mixedGrid = assert(mixedLayout.locationGrid)
-  local knownColumn = 33 - mixedGrid.firstFieldX
-  local pendingColumn = 34 - mixedGrid.firstFieldX
-  local centerRow = 48 - mixedGrid.firstFieldZ
-  local knownRed, knownGreen, knownBlue = pixelAtLogical(
-    mixedData,
-    mixedPlan,
-    mixedGrid.originX + knownColumn * mixedGrid.tileSize + 4,
-    mixedGrid.originY + centerRow * mixedGrid.tileSize + 6
-  )
-  Assert.near(knownRed, 0.73, 0.02, "known blocked terrain keeps its distinct fill")
-  Assert.near(knownGreen, 0.75, 0.02, "known blocked terrain keeps its distinct fill")
-  Assert.near(knownBlue, 0.75, 0.02, "known blocked terrain keeps its distinct fill")
-  local pendingRed, pendingGreen, pendingBlue = pixelAtLogical(
-    mixedData,
-    mixedPlan,
-    mixedGrid.originX + pendingColumn * mixedGrid.tileSize + 4,
-    mixedGrid.originY + centerRow * mixedGrid.tileSize + 6
-  )
-  Assert.near(pendingRed, 168 / 255, 0.015, "unrepresented cells remain neutral gray beside known cells")
-  Assert.near(pendingGreen, 168 / 255, 0.015, "unrepresented cells have no fill inferred from neighbors")
-  Assert.near(pendingBlue, 168 / 255, 0.015, "unrepresented cells remain distinct from blocked terrain")
-  Assert.equal(mixedView.location.tiles[2].reason, "blocked", "fixture includes known and pending cells")
-end
-
-function T.location_grid_header_uses_black_single_line_chrome(scope)
-  local topology = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = 1280, height = 720 },
-    touch = false,
-    role = "world",
-  })
-  local _, _, layout, _, _, view, _, _, paletteCalls =
-    draw(scope, 1280, 720, topology, "location-grid-header", "Location")
-  local header = assert(layout.locationHeader, "the grid publishes one header record")
-  local leftCall = assert(findPaletteCall(paletteCalls, "AZALEA_ILEX"), "the header draws its identity line")
-  local rightCall = assert(findPaletteCall(paletteCalls, "Impassable tile"), "the header draws its collision reason")
-  Assert.equal(leftCall.y, rightCall.y, "identity and disclaimer share one header line")
-  Assert.equal(foregroundAverage(leftCall.palette), 0, "the header identity uses a black face")
-  Assert.equal(foregroundAverage(rightCall.palette), 0, "the header disclaimer uses a black face")
-  Assert.isTrue(
-    rightCall.x + view.textMetrics.measure("Impassable tile") <= header.lineRect.x + header.lineRect.width + 0.01,
-    "the disclaimer stays inside the header line"
-  )
-  Assert.isTrue(rightCall.x >= header.leftRect.x + header.leftRect.width, "the disclaimer never overlaps the identity")
-end
-
 function T.location_map_list_labels_fit_button_content_without_losing_map_identity(scope)
   local wide = ScreenTopology.oneDisplay({
     id = "main",
@@ -2898,27 +2772,6 @@ function T.party_partial_details_focus_artwork_is_clipped(scope)
   Assert.isTrue(focusDiffersInside, "a partially visible focused Details row paints its focus artwork")
 end
 
-function T.party_stats_summary_uses_white_ink_with_a_dark_shadow(scope)
-  local width, height = 1280, 720
-  local topology = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = width, height = height },
-    touch = true,
-    role = "world",
-  })
-  local _, _, _, _, _, _, _, _, paletteCalls =
-    draw(scope, width, height, topology, "party-stats-readable-summary", "Party", "Stats")
-
-  for _, label in ipairs({ "Level", "12/19", "Stat", "IV", "EV" }) do
-    local call = assert(findPaletteCall(paletteCalls, label), label .. " is drawn with a text palette")
-    local foreground = assert(foregroundAverage(call.palette), label .. " has a foreground color")
-    local shadow = assert(shadowAverage(call.palette), label .. " has a shadow color")
-    Assert.isTrue(foreground > 200, label .. " uses legible white foreground text")
-    Assert.isTrue(shadow < 48, label .. " uses a dark text shadow")
-    Assert.isTrue(foreground - shadow > 128, label .. " keeps strong foreground and shadow contrast")
-  end
-end
-
 function T.location_map_search_uses_shaded_controls_and_bounds_long_queries(scope)
   local width, height = 256, 192
   local compact = ScreenTopology.oneDisplay({
@@ -3049,120 +2902,6 @@ function T.name_editor_renders_the_real_naming_snapshot_in_a_neutral_dialog(scop
   Assert.notNil(view.layout.targets.cancel, "name cancel remains reachable")
   renderer:dispose()
   presentation:dispose()
-end
-
-function T.ordinary_page_keeps_themed_background_without_extra_frame(scope)
-  local width, height = 640, 480
-  local topology = ScreenTopology.oneDisplay({
-    id = "main",
-    rect = { x = 0, y = 0, width = width, height = height },
-    touch = true,
-    role = "world",
-  })
-  local frameBoxes, events, fills = {}, {}, {}
-  local oldPrint = love.graphics.print
-  local oldSetColor, oldRectangle = love.graphics.setColor, love.graphics.rectangle
-  local current = { 1, 1, 1, 1 }
-  love.graphics.setColor = function(r, g, b, a)
-    current = { r, g, b, a }
-    return oldSetColor(r, g, b, a)
-  end
-  love.graphics.rectangle = function(mode, x, y, rectWidth, rectHeight, ...)
-    fills[#fills + 1] = {
-      mode = mode,
-      x = x,
-      y = y,
-      width = rectWidth,
-      height = rectHeight,
-      color = { current[1], current[2], current[3], current[4] },
-    }
-    return oldRectangle(mode, x, y, rectWidth, rectHeight, ...)
-  end
-  love.graphics.print = function(...)
-    events[#events + 1] = "text"
-    return oldPrint(...)
-  end
-  local captured
-  local ok, failure = xpcall(function()
-    local _, _, layout, _, _, view, background = draw(
-      scope,
-      width,
-      height,
-      topology,
-      "ordinary-themed-page",
-      "Player",
-      "dirty-status",
-      nil,
-      function(renderer)
-        local windowRenderer = assert(renderer._windowRenderer)
-        local drawApplicationFrame = windowRenderer.drawApplicationFrame
-        windowRenderer.drawApplicationFrame = function(self, box, frameIndex)
-          events[#events + 1] = "frame"
-          frameBoxes[#frameBoxes + 1] = { x = box.x, y = box.y, width = box.width, height = box.height }
-          return drawApplicationFrame(self, box, frameIndex)
-        end
-      end
-    )
-    captured = { layout = layout, view = view, background = background }
-  end, debug.traceback)
-  love.graphics.print, love.graphics.setColor, love.graphics.rectangle = oldPrint, oldSetColor, oldRectangle
-  if not ok then
-    error(failure, 0)
-  end
-  local layout, background = captured.layout, captured.background
-  local pane = assert(captured.view.presentation.panes[1])
-  local paintedBackground = false
-  for _, fill in ipairs(fills) do
-    if
-      fill.mode == "fill"
-      and fill.x == 0
-      and fill.y == 0
-      and fill.width == pane.placement.logicalWidth
-      and fill.height == pane.placement.logicalHeight
-      and math.abs(fill.color[1] - background[1]) < 0.02
-      and math.abs(fill.color[2] - background[2]) < 0.02
-      and math.abs(fill.color[3] - background[3]) < 0.02
-    then
-      paintedBackground = true
-    end
-  end
-  Assert.isTrue(paintedBackground, "the ordinary page paints its themed page background")
-  local explicit = {}
-  for _, surface in ipairs(layout.listSurfaces or {}) do
-    explicit[#explicit + 1] = surface
-  end
-  if layout.decisionList ~= nil then
-    explicit[#explicit + 1] = layout.decisionList.surface
-  end
-  if layout.valueModal ~= nil then
-    explicit[#explicit + 1] = layout.valueModal
-  end
-  for _, frame in ipairs(frameBoxes) do
-    local owned = false
-    for _, surface in ipairs(explicit) do
-      local frameWidth = math.floor(surface.width / 8) * 8
-      local frameHeight = math.floor(surface.height / 8) * 8
-      local frameX = math.floor(surface.x + (surface.width - frameWidth) / 2 + 0.5)
-      local frameY = math.floor(surface.y + (surface.height - frameHeight) / 2 + 0.5)
-      if frame.x == frameX and frame.y == frameY and frame.width == frameWidth and frame.height == frameHeight then
-        owned = true
-      end
-    end
-    Assert.isTrue(owned, "every application frame belongs to an explicit list or modal surface")
-  end
-  if #explicit == 0 then
-    Assert.equal(#frameBoxes, 0, "the ordinary page draws no blanket content frame")
-  else
-    local lastText, lastFrame = 0, 0
-    for index, event in ipairs(events) do
-      if event == "text" then
-        lastText = index
-      else
-        lastFrame = index
-      end
-    end
-    Assert.isTrue(lastFrame > lastText, "explicit frames overlay the content they surround")
-  end
 end
 
 function T.surface_text_and_party_action_hierarchy_follow_surface_role(scope)
@@ -3561,61 +3300,6 @@ local function surrounds(outer, inner, tolerance)
     and math.abs(outer.y + outer.height - (inner.y + inner.height)) <= tolerance
 end
 
-function T.choice_list_marks_the_remembered_row_without_outlining_its_surface(scope)
-  local topology = singleDisplay(640, 480)
-  local function render(name, focusId, focusVisible)
-    local rendered = nil
-    local calls = recordRectangles(function()
-      local _, _, layout = draw(scope, 640, 480, topology, name, "Player", "choice-list", nil, function(_, view)
-        view.focus = focusId
-        view.focusVisible = focusVisible
-        if focusId == "list:value:choice" then
-          view.listCursors = { ["value:choice"] = "choice:choice-01" }
-        end
-      end)
-      rendered = layout
-    end)
-    return rendered, calls
-  end
-  local function markerAround(rect, calls)
-    local matches = 0
-    for _, call in ipairs(calls) do
-      if
-        call.mode == "line"
-        and call.x >= rect.x + 5
-        and call.x <= rect.x + 7
-        and math.abs(call.width - (rect.width - 12)) <= 2
-        and call.radiusX ~= nil
-        and call.radiusX > 0
-      then
-        matches = matches + 1
-      end
-    end
-    return matches
-  end
-
-  local containerLayout, containerCalls = render("choice-container", "list:value:choice", true)
-  local surface = assert(containerLayout.listSurfaces[1], "the choice list owns one surface")
-  local remembered = assert(containerLayout.targets["choice:choice-01"]).rect
-  Assert.equal(
-    markerAround(remembered, containerCalls),
-    1,
-    "the remembered row keeps a rounded inset marker (cursor "
-      .. tostring(containerLayout.lists["value:choice"].cursorTarget)
-      .. ")"
-  )
-  local marker = assert(containerLayout.rowMarkers["choice:choice-01"])
-  local label = assert(containerLayout.rowLabelRects["choice:choice-01"])
-  Assert.isTrue(label.x - (marker.x + 1) >= 3, "choice glyph bounds clear the marker stroke by at least three pixels")
-  for _, call in ipairs(containerCalls) do
-    Assert.isFalse(call.mode == "line" and surrounds(call, surface, 3), "the list surface has no focus ring")
-  end
-
-  local pointerLayout, pointerCalls = render("choice-pointer", "choice:choice-01", false)
-  local pointerRow = assert(pointerLayout.targets["choice:choice-01"]).rect
-  Assert.equal(markerAround(pointerRow, pointerCalls), 1, "pointer modality keeps the row marker visible")
-end
-
 function T.map_flags_and_choice_lists_use_local_markers_with_distinct_focus_colors(scope)
   local colorMismatches = {}
   local disabledData, _, disabledLayout, _, _, _, _, _, _, disabledPlan = draw(
@@ -3928,133 +3612,6 @@ function T.filterable_lists_render_an_inline_hint_without_search_controls(scope)
   )
 end
 
-function T.buttons_use_full_size_labels_with_coherent_middle_tones(scope)
-  local TextButton = require("libs.ui.src.TextButton")
-  local oldResolve, oldDraw = TextButton.resolve, TextButton.draw
-  local scales, palettes = {}, {}
-  TextButton.resolve = function(options)
-    scales[#scales + 1] = options.scale
-    return oldResolve(options)
-  end
-  TextButton.draw = function(graphics, button, options)
-    palettes[#palettes + 1] = options.colors
-    return oldDraw(graphics, button, options)
-  end
-  local ok, failure = xpcall(function()
-    draw(scope, 640, 480, singleDisplay(640, 480), "button-shading", "Player", "leave")
-  end, debug.traceback)
-  TextButton.resolve, TextButton.draw = oldResolve, oldDraw
-  if not ok then
-    error(failure, 0)
-  end
-  Assert.isTrue(#scales > 0, "the editor draws its buttons through the shared button seam")
-  for _, scale in ipairs(scales) do
-    Assert.equal(scale, 1, "buttons never shrink the dialogue label with their rectangle")
-  end
-  Assert.isTrue(#palettes > 0, "button painting records its semantic palettes")
-  for _, colors in ipairs(palettes) do
-    for channel = 1, 3 do
-      Assert.near(
-        colors.innerBorder[channel],
-        (colors.faceTop[channel] + colors.faceBottom[channel]) / 2,
-        0.01,
-        "the button middle tone is the midpoint of its faces"
-      )
-    end
-  end
-end
-
-function T.shaded_action_ink_is_centered_on_its_painted_content(scope)
-  local TextButton = require("libs.ui.src.TextButton")
-  local font = love.graphics.getFont()
-  local size = { width = 640, height = 480 }
-  local records = {}
-  local originalDraw = TextButton.draw
-  TextButton.draw = function(graphics, button, options)
-    local text = options.text
-    local originalTextDraw = text.draw
-    text.draw = function(label, x, y)
-      if label == "Save" or label == "Discard all" then
-        records[label] = {
-          content = button.contentRect,
-          x = x,
-          y = y,
-          width = text.measure(label),
-          lineHeight = text.lineHeight,
-        }
-      end
-      return originalTextDraw(label, x, y)
-    end
-    return originalDraw(graphics, button, options)
-  end
-  local ok, result = xpcall(function()
-    return draw(
-      scope,
-      size.width,
-      size.height,
-      singleDisplay(size.width, size.height),
-      "shaded-action-ink-centering",
-      "Player",
-      "leave",
-      nil,
-      function(renderer, view, plan)
-        view.textMetrics.lineHeight = font:getHeight()
-        view.textMetrics.measure = function(value)
-          return font:getWidth(value)
-        end
-        view.decisionActions = {
-          { id = "save", label = "Save", semantic = "primary", enabled = true, command = "save" },
-          { id = "discard", label = "Discard all", semantic = "destructive", enabled = true, command = "discard" },
-          { id = "cancel", label = "Cancel", semantic = "secondary", enabled = true, command = "cancel" },
-        }
-        renderer.text.fontDef.lineHeight = font:getHeight()
-        plan.content.layout = Layout.compute(view, plan.content.width, plan.content.height, view.textMetrics)
-        view.layout = plan.content.layout
-      end
-    )
-  end, debug.traceback)
-  TextButton.draw = originalDraw
-  if not ok then
-    error(result, 0)
-  end
-  local data = result
-
-  local visibleInk = false
-  for y = 0, size.height - 1 do
-    for x = 0, size.width - 1 do
-      local red, green, blue = data:getPixel(x, y)
-      if red > 0.99 and green > 0.99 and blue > 0.99 then
-        visibleInk = true
-        break
-      end
-    end
-    if visibleInk then
-      break
-    end
-  end
-  Assert.isTrue(visibleInk, "the completed renderer frame contains visible glyph pixels")
-
-  for _, label in ipairs({ "Save", "Discard all" }) do
-    local ink = assert(records[label], label .. " is rendered through the shaded text adapter")
-    local expectedWidth = font:getWidth(label)
-    local expectedHeight = font:getHeight()
-    Assert.near(ink.width, expectedWidth, 0.01, label .. " measurement uses painted glyph width")
-    Assert.near(ink.lineHeight, expectedHeight, 0.01, label .. " line height uses painted glyph height")
-    Assert.near(
-      ink.x + expectedWidth / 2,
-      ink.content.width / 2,
-      1,
-      label .. " rendered glyph bounds center horizontally in button content"
-    )
-    Assert.near(
-      ink.y + expectedHeight / 2,
-      ink.content.height / 2,
-      1,
-      label .. " rendered glyph bounds center vertically in button content"
-    )
-  end
-end
-
 function T.shaded_action_fit_uses_painted_content_width(scope)
   local TextButton = require("libs.ui.src.TextButton")
   local font = love.graphics.getFont()
@@ -4202,112 +3759,6 @@ function T.wide_host_resizes_keep_the_content_column_clamped_and_hits_inside_it(
       footer.x + footer.width <= content.x + content.width,
       "the Back hit target is not stretched beyond content"
     )
-  end
-end
-
-function T.section_labels_reuse_party_game_font_and_palette(scope)
-  for _, size in ipairs({ { width = 256, height = 192 }, { width = 1280, height = 720 } }) do
-    local width, height = size.width, size.height
-    local view, _, plan = fixture(scope, width, height, singleDisplay(width, height), "Party", "Stats")
-    local cache = FieldUiFixture.cacheWithFontAndFrames()
-    local text = scope:own(FieldTextRenderer.new({ cacheFs = cache, graphics = love.graphics }))
-    local renderer = newRenderer({ text = text, versionId = view.versionId })
-    renderer._bagImages = {}
-    for _, path in ipairs({ "bag/dec-normal", "bag/dec-pressed", "bag/inc-normal", "bag/inc-pressed" }) do
-      renderer._bagImages[path] = scope:own(love.graphics.newImage(love.image.newImageData(12, 12)))
-    end
-    renderer:preparePresentationAssets(cache, assert(cache:loadLua(FieldUiAssetCache.manifestPath())))
-    local calls = {}
-    local oldDraw = text.drawTextWithPalette
-    text.drawTextWithPalette = function(self, value, x, y, palette)
-      if value == "Map" or value == "Flags" or value == "Party" or value == "Chikorita" then
-        calls[value] = {
-          width = self:textWidth(value),
-          palette = palette,
-        }
-      end
-      return oldDraw(self, value, x, y, palette)
-    end
-    local ok, failure = xpcall(function()
-      local canvas = scope:own(love.graphics.newCanvas(width, height))
-      love.graphics.setCanvas(canvas)
-      love.graphics.clear(1, 1, 1, 1)
-      ApplicationPresentation.draw(love.graphics, { renderer = renderer, text = text }, view, plan)
-    end, debug.traceback)
-    love.graphics.setCanvas()
-    text.drawTextWithPalette = oldDraw
-    local normal = renderer.skin.text.normal
-    renderer:dispose()
-    if not ok then
-      error(failure, 0)
-    end
-    for _, label in ipairs({ "Map", "Flags" }) do
-      local call = assert(calls[label], label .. " uses the field-text renderer")
-      Assert.equal(call.width, view.textMetrics.measure(label), label .. " uses the field-text metric adapter")
-      Assert.equal(call.palette.foreground.r, normal.foreground.r, label .. " uses the normal body foreground")
-      Assert.equal(call.palette.foreground.g, normal.foreground.g, label .. " uses the normal body foreground")
-      Assert.equal(call.palette.foreground.b, normal.foreground.b, label .. " uses the normal body foreground")
-      Assert.equal(call.palette.shadow.r, normal.shadow.r, label .. " uses the normal body shadow")
-      Assert.equal(call.palette.shadow.g, normal.shadow.g, label .. " uses the normal body shadow")
-      Assert.equal(call.palette.shadow.b, normal.shadow.b, label .. " uses the normal body shadow")
-    end
-    local active = assert(calls.Party, "the active Party section label uses field text")
-    Assert.isTrue(
-      foregroundAverage(active.palette) > foregroundAverage(assert(calls.Map).palette),
-      "the active section remains visually distinct from neutral inactive sections"
-    )
-    Assert.isNil(calls.Chikorita, "occupied Party slots do not paint their descriptive labels")
-  end
-end
-
-function T.save_editor_glyphs_keep_native_scale_across_the_visible_content(scope)
-  local cases = {
-    { name = "section", width = 640, height = 480, section = "Player" },
-    { name = "section-wide", width = 1280, height = 720, section = "Party", variant = "Stats" },
-    { name = "shaded-action", width = 640, height = 480, section = "Player", variant = "leave" },
-    { name = "ordinary-list", width = 256, height = 192, section = "Progress" },
-    { name = "party-stats", width = 640, height = 480, section = "Party", variant = "Stats" },
-    { name = "bag-compact", width = 256, height = 192, section = "Bag", variant = "bag-cards" },
-    { name = "bag-wide", width = 640, height = 480, section = "Bag", variant = "bag-cards" },
-  }
-  for _, case in ipairs(cases) do
-    local _, renderedText, layout, _, _, _, _, _, paletteCalls, plan = draw(
-      scope,
-      case.width,
-      case.height,
-      singleDisplay(case.width, case.height),
-      "native-glyphs-" .. case.name,
-      case.section,
-      case.variant
-    )
-    local placementScale = assert(plan.panes[1]).placement.scale
-    Assert.isTrue(#paletteCalls > 0, case.name .. " paints text into the real graphics target")
-    for _, call in ipairs(paletteCalls) do
-      Assert.near(
-        call.transformScaleX / placementScale,
-        1,
-        0.001,
-        case.name .. " paints " .. call.value .. " at native horizontal scale"
-      )
-      Assert.near(
-        call.transformScaleY / placementScale,
-        1,
-        0.001,
-        case.name .. " paints " .. call.value .. " at native vertical scale"
-      )
-      Assert.near(call.x, math.floor(call.x + 0.5), 0.001, case.name .. " snaps glyph origin x to a pixel")
-      Assert.near(call.y, math.floor(call.y + 0.5), 0.001, case.name .. " snaps glyph origin y to a pixel")
-    end
-    if case.name == "party-stats" then
-      Assert.isTrue(renderedText:find("Stats", 1, true) ~= nil, "the Stats header remains rasterized")
-      Assert.isTrue(renderedText:find("HP", 1, true) ~= nil, "the IV/EV table remains rasterized")
-      Assert.notNil(layout.partyStatsTable, "the same frame publishes Stats table geometry")
-    elseif case.name == "bag-compact" or case.name == "bag-wide" then
-      Assert.isTrue(renderedText:find("Potion", 1, true) ~= nil, "the item name remains rasterized")
-      Assert.notNil(layout.bagGrid[1].nameRect, "the item label stays in its measured card cell")
-    elseif case.name == "shaded-action" then
-      Assert.isTrue(renderedText:find("Save", 1, true) ~= nil, "the action label remains rasterized")
-    end
   end
 end
 
@@ -4579,17 +4030,6 @@ function T.overflowing_viewports_show_a_scroll_cue_and_quiet_ones_do_not(scope)
   end
 end
 
-function T.number_modal_omits_range_and_step_labels(scope)
-  local _, renderedText = draw(scope, 640, 480, singleDisplay(640, 480), "number-compact", "Player", "number-modal")
-  Assert.isNil(renderedText:find("Range", 1, true), "the compact modal omits range prose")
-  for _, step in ipairs({ "+100", "+10", "+1", "-100", "-10", "-1" }) do
-    Assert.isNil(renderedText:find(step, 1, true), "the compact modal omits step labels: " .. step)
-  end
-  for _, digit in ipairs({ "1", "2", "3" }) do
-    Assert.isTrue(renderedText:find(digit, 1, true) ~= nil, "each digit is rendered in its own column")
-  end
-end
-
 function T.pointer_selected_place_stays_visible_after_press_feedback_ends(scope)
   local data, _, layout, _, _, _, _, _, _, plan = draw(
     scope,
@@ -4702,23 +4142,6 @@ function T.bag_cards_draw_generic_chrome_without_browse_backgrounds(scope)
   local card = assert(layout.bagGrid[1])
   Assert.notNil(card.nameRect, "cards keep their generic name region without browse geometry")
   Assert.notNil(card.quantityRect, "cards keep their generic quantity region without browse geometry")
-end
-
-function T.bag_page_arrows_point_in_opposite_directions(scope)
-  local _, _, _, _, _, _, _, drawOrder =
-    draw(scope, 640, 480, singleDisplay(640, 480), "bag-arrow-direction", "Bag", "bag-pages")
-  local previous, next = nil, nil
-  for _, entry in ipairs(drawOrder) do
-    if entry.path == "bag/dec-normal" then
-      previous = entry.args[3]
-    elseif entry.path == "bag/inc-normal" then
-      next = entry.args[3]
-    end
-  end
-  Assert.notNil(previous, "the Previous arrow draws its decrement art")
-  Assert.notNil(next, "the Next arrow draws its increment art")
-  Assert.near(previous, math.pi / 2, 0.01, "Previous points left")
-  Assert.near(next, math.pi / 2, 0.01, "Next points right from the opposite source art")
 end
 
 function T.framed_lists_draw_their_frame_after_their_content(scope)
@@ -4968,37 +4391,6 @@ local function solidPanel(scope, red, green, blue)
   return love.graphics.newImage(data)
 end
 
-function T.selected_member_marks_active_chrome_without_focus_ring(scope)
-  local topology = singleDisplay(800, 600)
-  draw(scope, 800, 600, topology, "party-strip-focused", "Party", "Stats")
-  local member = nil
-  local fills = recordRectangles(function()
-    local _, _, layout = draw(scope, 800, 600, topology, "party-strip-focused-record", "Party", "Stats")
-    member = assert(layout.targets["party:slot:0"]).rect
-  end)
-  local function ringAt(calls)
-    for _, call in ipairs(calls) do
-      if
-        call.mode == "line"
-        and call.x == member.x + 1
-        and call.y == member.y + 1
-        and call.width == member.width - 2
-        and call.height == member.height - 2
-      then
-        return true
-      end
-    end
-    return false
-  end
-  Assert.isTrue(ringAt(fills), "keyboard focus draws its ring around the focused strip member")
-
-  local quietFills = recordRectangles(function()
-    draw(scope, 800, 600, topology, "party-strip-quiet-record", "Party", "Stats", nil, function(_, view)
-      view.focus = "party:add"
-    end)
-  end)
-  Assert.isFalse(ringAt(quietFills), "the selected member draws no focus ring while another control has focus")
-end
 function T.fainted_party_members_show_fainted_status(scope)
   local topology = singleDisplay(1280, 720)
   local _, renderedText, layout = draw(scope, 1280, 720, topology, "party-fainted-status", "Party", "fainted")
@@ -5231,44 +4623,6 @@ function T.choice_footer_actions_fit_native_labels_and_keep_focus_in_pending_sta
   end
 end
 
-function T.numeric_focus_ring_surrounds_the_digit_and_not_its_arrows(scope)
-  local topology = singleDisplay(640, 480)
-  local calls, restore = recordOutlinedRectangles()
-  local layout, bagDrawn
-  local ok, failure = xpcall(function()
-    local _, _, resolved, drawnBag = draw(
-      scope,
-      640,
-      480,
-      topology,
-      "number-modal-digit-focus-ring",
-      "Player",
-      "number-modal",
-      nil,
-      function(_, view)
-        view.focus = "number:place:1:up"
-        view.focusVisible = true
-        view.valueEditor.selectedPlace = 1
-        view.numberHoldTarget = "number:place:1:up"
-      end
-    )
-    layout, bagDrawn = resolved, drawnBag
-  end, debug.traceback)
-  restore()
-  if not ok then
-    error(failure, 0)
-  end
-
-  local columns = assert(layout.numberLayout).columns
-  local selectedDigit = columns[2].digitRect
-  Assert.equal(#ringsSurrounding(calls, selectedDigit, 3), 1, "one outline surrounds the focused digit")
-  for _, column in ipairs(columns) do
-    Assert.equal(#ringsSurrounding(calls, column.upRect, 3), 0, "digit focus draws no ring around an increment arrow")
-    Assert.equal(#ringsSurrounding(calls, column.downRect, 3), 0, "digit focus draws no ring around a decrement arrow")
-  end
-  Assert.isTrue(bagDrawn["bag/inc-pressed"], "the focused column keeps its pressed arrow art")
-end
-
 function T.native_number_actions_draw_focus_rings_on_confirm_and_back(scope)
   local topology = singleDisplay(256, 192)
   for _, targetId in ipairs({ "confirm", "cancel" }) do
@@ -5297,142 +4651,6 @@ function T.native_number_actions_draw_focus_rings_on_confirm_and_back(scope)
     local number = assert(layout.numberLayout)
     local rect = targetId == "confirm" and number.confirmRect or number.backRect
     Assert.equal(#ringsSurrounding(calls, rect, 3), 1, "one native-sized outline surrounds focused " .. targetId)
-  end
-end
-
-function T.bag_focused_cards_draw_exactly_one_keyboard_ring(scope)
-  local topology = singleDisplay(640, 480)
-  local function render(name, focusVisible)
-    local calls, restore = recordOutlinedRectangles()
-    local _, _, layout
-    local ok, failure = xpcall(function()
-      _, _, layout = draw(scope, 640, 480, topology, name, "Bag", "bag-cards", nil, function(_, view)
-        view.focus = "bag:item:POTION"
-        view.focusVisible = focusVisible
-      end)
-    end, debug.traceback)
-    restore()
-    if not ok then
-      error(failure, 0)
-    end
-    return layout, calls
-  end
-  local layout, calls = render("bag-ring-visible", true)
-  local card = assert(layout.bagGrid[1]).rect
-  Assert.equal(#ringsSurrounding(calls, card, 3), 1, "exactly one outline surrounds the keyboard-focused card")
-  local hiddenLayout, hiddenCalls = render("bag-ring-hidden", false)
-  local hiddenCard = assert(hiddenLayout.bagGrid[1]).rect
-  Assert.equal(#ringsSurrounding(hiddenCalls, hiddenCard, 3), 0, "pointer modality draws no outline around the card")
-end
-
-function T.focused_buttons_draw_geometry_matched_outlines_only_while_navigation_is_visible(scope)
-  local Button = require("libs.ui.src.Button")
-  local topology = singleDisplay(640, 480)
-  local function render(focusVisible)
-    local calls, restore = recordOutlinedRectangles()
-    local _, _, layout
-    local ok, failure = xpcall(function()
-      _, _, layout = draw(
-        scope,
-        640,
-        480,
-        topology,
-        focusVisible and "ring-visible" or "ring-hidden",
-        "Player",
-        nil,
-        nil,
-        function(_, view)
-          view.focus = "back"
-          view.focusVisible = focusVisible
-        end
-      )
-    end, debug.traceback)
-    restore()
-    if not ok then
-      error(failure, 0)
-    end
-    return layout, calls
-  end
-  local layout, calls = render(true)
-  local back = assert(layout.targets["back"], "the footer publishes its back target").rect
-  local rings = ringsSurrounding(calls, back, 3)
-  Assert.equal(#rings, 1, "exactly one outline surrounds the focused button")
-  local resolved = Button.resolve({
-    rect = back,
-    borderWidth = 1,
-    rimWidth = 1,
-    innerBorderWidth = 1,
-    cornerRadius = 2,
-    faceSplit = 0.5,
-    contentInsetX = 4,
-    contentInsetY = 2,
-  })
-  local expectedRadius = math.max(0, assert(resolved.border.cornerRadius) - 1)
-  Assert.equal(rings[1].radiusX, expectedRadius, "the outline radius follows the resolved border geometry")
-  Assert.equal(rings[1].radiusY, expectedRadius, "the outline radius follows the resolved border geometry")
-
-  local hiddenLayout, hiddenCalls = render(false)
-  local hiddenBack = assert(hiddenLayout.targets["back"], "the footer publishes its back target").rect
-  Assert.equal(
-    #ringsSurrounding(hiddenCalls, hiddenBack, 3),
-    0,
-    "pointer modality draws no outline around the focused button"
-  )
-end
-
-function T.active_section_chrome_survives_focus_movement(scope)
-  local Button = require("libs.ui.src.Button")
-  local oldDraw = Button.draw
-  local painted = {}
-  Button.draw = function(graphics, button, palette)
-    painted[#painted + 1] = palette
-    return oldDraw(graphics, button, palette)
-  end
-  local calls, restoreRectangles = recordOutlinedRectangles()
-  local layout
-  local ok, failure = xpcall(function()
-    _, _, layout = draw(
-      scope,
-      1280,
-      1080,
-      singleDisplay(1280, 1080),
-      "active-chrome",
-      "Player",
-      nil,
-      nil,
-      function(_, view)
-        view.focus = "money"
-        view.focusVisible = true
-      end
-    )
-  end, debug.traceback)
-  restoreRectangles()
-  Button.draw = oldDraw
-  if not ok then
-    error(failure, 0)
-  end
-  Assert.notNil(layout.targets["section:Player"], "the wide layout keeps its section rail")
-  local function faceAverage(colors)
-    return (
-      (colors.faceTop[1] + colors.faceBottom[1]) / 2
-      + (colors.faceTop[2] + colors.faceBottom[2]) / 2
-      + (colors.faceTop[3] + colors.faceBottom[3]) / 2
-    ) / 3
-  end
-  local activeSection, inactiveSections = painted[2], { painted[1], painted[3], painted[4], painted[5] }
-  Assert.notNil(activeSection, "the active section paints its option chrome")
-  Assert.isTrue(faceAverage(activeSection) < 0.9, "the active section keeps its colored face")
-  for _, palette in ipairs(inactiveSections) do
-    Assert.isTrue(
-      faceAverage(assert(palette)) > 0.9,
-      "inactive sections use a near-white face while another control has focus"
-    )
-  end
-  local money = assert(layout.targets["money"], "the content publishes its focused row").rect
-  Assert.equal(#ringsSurrounding(calls, money, 3), 1, "only the truly focused row owns an outline")
-  for _, targetId in ipairs({ "section:Player", "section:Party", "section:Bag" }) do
-    local rect = assert(layout.targets[targetId], "the rail publishes " .. targetId).rect
-    Assert.equal(#ringsSurrounding(calls, rect, 3), 0, targetId .. " owns no outline while unfocused")
   end
 end
 

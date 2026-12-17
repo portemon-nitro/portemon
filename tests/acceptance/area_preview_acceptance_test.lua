@@ -41,6 +41,7 @@ local T = {
       "map-data:134",
       "map-data:176",
       "map:33",
+      "map:35",
       "map:48",
       "map:60",
       "map:123",

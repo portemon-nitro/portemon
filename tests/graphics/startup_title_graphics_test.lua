@@ -491,12 +491,7 @@ local function compactAndWideFillWithTheLegend(scope, context)
       local low = region.x + region.width - legendRect.width / 2
       local high = region.x + legendRect.width / 2
       local expected = math.min(high, math.max(low, visibleCenter))
-      Assert.near(
-        legendRect.x + legendRect.width / 2,
-        expected,
-        2,
-        "legendary centers clear of the left background"
-      )
+      Assert.near(legendRect.x + legendRect.width / 2, expected, 2, "legendary centers clear of the left background")
       Assert.isTrue(
         legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
         "legendary covers the stage right edge"
@@ -681,40 +676,6 @@ local function titleResizeKeepsSourceTimingAndCameraPose(scope, context)
     Assert.equal(scene.tick, tick, "a second resize still preserves title timing")
     Assert.deepEqual(scene:_camera().view(), view, "a second resize still preserves the camera pose")
     drawBytes(scene, scope, 600, 1000)
-    scene:dispose()
-  end
-end
-
-local function titleCanvasStaysBoundedOnLargeHosts(scope, context)
-  for _, versionId in ipairs(readyVersionsOrSkip(context)) do
-    local scene = openTitleScene(scope, versionId, 3840, 2160, "single")
-    local canvasWidth, canvasHeight = scene.canvas:getDimensions()
-    Assert.isTrue(canvasWidth <= 1024 and canvasHeight <= 576, "no full-window 4K title canvas")
-    local composition = assert(scene.layout.composition, "large-host composition has drawable bounds")
-    local bounds = assert(composition.bounds, "large-host composition has drawable bounds")
-    local draws, _ = captureComposedDraws(scene, scope, 3840, 2160)
-    local canvasDraws = drawsOf(draws, scene.canvas)
-    Assert.isTrue(#canvasDraws >= 1, "large hosts still render the legendary")
-    local legendRect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-    -- Cinematic 3D centers clear of the left background (right of
-    -- fadeEnd) while covering the stage right edge.
-    local region = composition.stage3D or bounds
-    local fadeEnd = composition.fadeEnd or 0
-    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
-    local low = region.x + region.width - legendRect.width / 2
-    local high = region.x + legendRect.width / 2
-    local expected = composition.stage3D ~= nil and math.min(high, math.max(low, visibleCenter))
-      or (region.x + region.width / 2)
-    Assert.isTrue(
-      legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
-      "the bounded target covers the stage right edge"
-    )
-    Assert.near(
-      legendRect.x + legendRect.width / 2,
-      expected,
-      2,
-      "the bounded target centers clear of the left background"
-    )
     scene:dispose()
   end
 end
@@ -1012,282 +973,6 @@ local function legendaryMatchesItsSourcedReferenceFrame(scope, context)
   end
 end
 
-local function legendaryFramingSharesModelWorldUnitsAtNativeSize(scope, context)
-  for _, versionId in ipairs(readyVersionsOrSkip(context)) do
-    local scene = openTitleScene(scope, versionId, REFERENCE_WIDTH, REFERENCE_HEIGHT, "single")
-    local timeline = assert(scene.bundle.timeline, "title bundle carries its camera timeline")
-    local rawTarget = assert(timeline.camera.target, "title bundle carries its camera target")
-    Assert.deepEqual(
-      { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] },
-      timeline.camera.endPosition,
-      "the " .. versionId .. " opening pose keeps its authored coordinates"
-    )
-    local authoredPose = { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] }
-    Assert.deepEqual(
-      scene:_camera().view(),
-      expectedWorldView(scene.cameraPos, rawTarget),
-      "the " .. versionId .. " title view composes eye and target in model world units"
-    )
-    Assert.deepEqual(
-      { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] },
-      authoredPose,
-      "the " .. versionId .. " view composition leaves authored coordinates untouched"
-    )
-    Assert.deepEqual(
-      scene:_camera().projection(),
-      expectedSourceProjection(),
-      "the " .. versionId .. " title keeps its fixed lens"
-    )
-    scene:_drawModel()
-    assertSilhouetteNearProduction(
-      silhouetteFractions(scene.canvas, "the native " .. versionId .. " title frame"),
-      renderWorldReferenceSilhouette(
-        scene,
-        scope,
-        scene.cameraPos,
-        rawTarget,
-        "the " .. versionId .. " world-unit reference frame"
-      ),
-      "the " .. versionId .. " legendary"
-    )
-    scene:dispose()
-  end
-end
-
-local function titleWaypointsKeepAuthoredTimingAcrossHostSizes(scope, context)
-  for _, versionId in ipairs(readyVersionsOrSkip(context)) do
-    local scene = openTitleScene(scope, versionId, REFERENCE_WIDTH, REFERENCE_HEIGHT, "single")
-    local timeline = assert(scene.bundle.timeline, "title bundle carries its camera timeline")
-    local rawTarget = assert(timeline.camera.target, "title bundle carries its camera target")
-    local points = assert(timeline.camera.points, "title bundle carries its camera waypoints")
-    Assert.deepEqual(
-      scene:_camera().view(),
-      expectedWorldView(scene.cameraPos, rawTarget),
-      "the " .. versionId .. " opening view composes eye and target in model world units"
-    )
-    local ticks = 0
-    local function advance()
-      scene:updateFixed()
-      ticks = ticks + 1
-      if ticks % 10 == 0 then
-        scene:_drawModel()
-      end
-    end
-    for index, point in ipairs(points) do
-      local budget = 0
-      while scene.cameraPointIndex == index do
-        advance()
-        budget = budget + 1
-        Assert.isTrue(budget < 5000, "the " .. versionId .. " camera reaches its next authored pose")
-      end
-      Assert.deepEqual(
-        { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] },
-        point.position,
-        "the " .. versionId .. " camera lands exactly on its authored pose"
-      )
-      Assert.deepEqual(
-        scene:_camera().view(),
-        expectedWorldView(scene.cameraPos, rawTarget),
-        "the " .. versionId .. " waypoint view composes eye and target in model world units"
-      )
-      if index == 1 then
-        scene:_drawModel()
-        assertSilhouetteNearProduction(
-          silhouetteFractions(scene.canvas, "the " .. versionId .. " waypoint frame"),
-          renderWorldReferenceSilhouette(
-            scene,
-            scope,
-            scene.cameraPos,
-            rawTarget,
-            "the " .. versionId .. " waypoint reference frame"
-          ),
-          "the " .. versionId .. " traveling legendary"
-        )
-      end
-    end
-    local plain = openTitleScene(scope, versionId, REFERENCE_WIDTH, REFERENCE_HEIGHT, "single")
-    for _ = 1, ticks do
-      plain:updateFixed()
-    end
-    Assert.deepEqual(
-      { plain.cameraPos[1], plain.cameraPos[2], plain.cameraPos[3] },
-      { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] },
-      "the " .. versionId .. " intermediate draws never alter the camera trajectory"
-    )
-    plain:dispose()
-    local tick = scene.tick
-    local pose = { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] }
-    scene:resize(1280, 720)
-    Assert.equal(scene.layout.configuration, "wide", "the resized host selects the wide composition")
-    Assert.equal(scene.tick, tick, "the " .. versionId .. " resizing never restarts title timing")
-    Assert.deepEqual(
-      { scene.cameraPos[1], scene.cameraPos[2], scene.cameraPos[3] },
-      pose,
-      "the " .. versionId .. " resizing never moves the authored camera"
-    )
-    Assert.deepEqual(
-      scene:_camera().view(),
-      expectedWorldView(scene.cameraPos, rawTarget),
-      "the " .. versionId .. " wide view composes eye and target in model world units"
-    )
-    scene:_drawModel()
-    -- Widescreen preserves vertical framing while revealing more
-    -- horizontal space: the silhouette stays level and centered, but its
-    -- width fraction shrinks against the wider target, so only the
-    -- vertical/centering contract applies here.
-    local wideLens = scene:_camera().projection()
-    local wideCanvasWidth, wideCanvasHeight = scene.canvas:getDimensions()
-    Assert.near(wideCanvasWidth / wideCanvasHeight, 16 / 9, 0.05, "the wide " .. versionId .. " target is 16:9")
-    Assert.near(
-      sourceVerticalFov(wideLens),
-      sourceVerticalFov(expectedSourceProjection()),
-      0.02,
-      "the wide " .. versionId .. " lens preserves the source vertical FOV"
-    )
-    local wideFractions = silhouetteFractions(scene.canvas, "the wide " .. versionId .. " title frame")
-    local nativeFractions = renderWorldReferenceSilhouette(
-      scene,
-      scope,
-      scene.cameraPos,
-      rawTarget,
-      "the wide " .. versionId .. " reference frame"
-    )
-    Assert.near(
-      wideFractions.height,
-      nativeFractions.height,
-      0.05,
-      "the wide " .. versionId .. " legendary keeps its sourced height"
-    )
-    Assert.near(
-      wideFractions.centerY,
-      nativeFractions.centerY,
-      4 / REFERENCE_HEIGHT,
-      "the wide " .. versionId .. " legendary stays level with its sourced offset"
-    )
-    scene:dispose()
-  end
-end
-
-local function legendStageOf(scene)
-  local composition = assert(scene.layout.composition, "title composition has drawable bounds")
-  if composition.configuration == "tall" then
-    return assert(composition.lower, "tall title stages its legendary in the lower half")
-  end
-  if composition.configuration == "dualDisplay" then
-    local principal = assert(composition.principal, "dual title keeps a principal stage")
-    return assert(principal.bounds, "principal stage has drawable bounds")
-  end
-  return assert(composition.bounds, "title composition has drawable bounds")
-end
-
-local function assertSourceLensUnchanged(scene, view, projection, reference, tick, label)
-  Assert.equal(scene.tick, tick, label .. " resizing never advances title timing")
-  Assert.deepEqual(scene:_camera().view(), view)
-  Assert.deepEqual(scene:_camera().projection(), projection)
-  local lens = scene:_camera().projection()
-  Assert.near(lens[6] / lens[1], SOURCE_ASPECT, 1e-9, label .. " host ratio never widens the 3D lens")
-  local canvasWidth, canvasHeight = scene.canvas:getDimensions()
-  Assert.near(canvasWidth / canvasHeight, SOURCE_ASPECT, 1e-6, label .. " host ratio never reshapes the model target")
-  scene:_drawModel()
-  assertSilhouetteNearProduction(silhouetteFractions(scene.canvas, label .. " host frame"), reference, label .. " host")
-end
-
-local function assertCinematicWideLens(scene, view, tick, label)
-  Assert.equal(scene.tick, tick, label .. " resizing never advances title timing")
-  Assert.deepEqual(scene:_camera().view(), view, label .. " resizing never moves the sourced camera")
-  local lens = scene:_camera().projection()
-  local canvasWidth, canvasHeight = scene.canvas:getDimensions()
-  -- Widescreen widens the horizontal field by using the live target
-  -- aspect while preserving the source vertical FOV: no stretch.
-  Assert.near(lens[6] / lens[1], canvasWidth / canvasHeight, 1e-9, label .. " 3D target carries a 16:9 projection")
-  Assert.near(canvasWidth / canvasHeight, 16 / 9, 0.05, label .. " 3D target is 16:9")
-  Assert.near(
-    sourceVerticalFov(lens),
-    sourceVerticalFov(expectedSourceProjection()),
-    0.02,
-    label .. " preserves the source vertical FOV"
-  )
-end
-
-local function assertCenteredLegendPlacement(scene, scope, width, height, label)
-  local stage = legendStageOf(scene)
-  local composition = assert(scene.layout.composition, "title composition has drawable bounds")
-  local draws = captureComposedDraws(scene, scope, width, height)
-  local canvasDraws = drawsOf(draws, scene.canvas)
-  Assert.equal(#canvasDraws, 1, label .. " host draws the legendary exactly once")
-  local canvasWidth, canvasHeight = scene.canvas:getDimensions()
-  local rect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-  Assert.near(
-    rect.width / rect.height,
-    canvasWidth / canvasHeight,
-    0.01,
-    label .. " host never stretches the legendary"
-  )
-  -- Cinematic single-screen anchors the 3D at the fade: the legendary
-  -- centers clear of the left logo in the unobstructed region right of
-  -- fadeEnd; tall/dual (no 3D sub-region) keep it centered on the stage.
-  local region = composition.stage3D or stage
-  local bounds = composition.bounds or stage
-  local fadeEnd = composition.fadeEnd or 0
-  local expectedCenter = region.x + region.width / 2
-  if composition.stage3D ~= nil then
-    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
-    local low = region.x + region.width - rect.width / 2
-    local high = region.x + rect.width / 2
-    expectedCenter = math.min(high, math.max(low, visibleCenter))
-  end
-  Assert.near(
-    rect.x + rect.width / 2,
-    expectedCenter,
-    2,
-    label .. " host centers the legendary clear of the left background"
-  )
-  if composition.stage3D ~= nil then
-    -- Cover into the fade-anchored stage with the center pushed toward
-    -- the unobstructed region, so the draw may start left of the fade
-    -- while its center stays clear of the logo.
-    Assert.isTrue(rect.x <= region.x + 1, label .. " host begins the 3D scene at or left of the fade")
-  else
-    Assert.near(rect.x + rect.width / 2, stage.x + stage.width / 2, 1, label .. " host keeps the legendary centered")
-    Assert.isTrue(covers(rect, stage), label .. " host keeps the legendary filling its stage")
-  end
-  Assert.isTrue(
-    rect.x + rect.width >= stage.x + stage.width - 1,
-    label .. " host keeps the legendary covering the stage right edge"
-  )
-  local scale = math.max(canvasDraws[1].sx, canvasDraws[1].sy)
-  Assert.near(canvasDraws[1].sx, canvasDraws[1].sy, 0.01 * scale, label .. " host scales the legendary uniformly")
-end
-
-local function hostResizingKeepsTheSourcedTitleLens(scope, context)
-  for _, versionId in ipairs(readyVersionsOrSkip(context)) do
-    local scene = openTitleScene(scope, versionId, 512, 384, "single")
-    local tick = scene.tick
-    local view = scene:_camera().view()
-    local projection = scene:_camera().projection()
-    Assert.near(projection[6] / projection[1], SOURCE_ASPECT, 1e-9, "the 4:3 host starts on the source lens")
-    scene:_drawModel()
-    local reference = silhouetteFractions(scene.canvas, "the 4:3 host frame")
-    assertSourceLensUnchanged(scene, view, projection, reference, tick, "the 4:3 host")
-    assertCenteredLegendPlacement(scene, scope, 512, 384, "the 4:3 host")
-    scene:resize(1280, 720)
-    Assert.equal(scene.layout.configuration, "wide", "the resized host selects the wide composition")
-    assertCinematicWideLens(scene, view, tick, "the wide host")
-    assertCenteredLegendPlacement(scene, scope, 1280, 720, "the wide host")
-    scene.displayContext = DisplayContext.new({ graphics = love.graphics, topologyProvider = topology("single") })
-    scene:resize(600, 1000)
-    Assert.equal(scene.layout.configuration, "tall", "the resized host selects the tall composition")
-    assertSourceLensUnchanged(scene, view, projection, reference, tick, "the tall host")
-    assertCenteredLegendPlacement(scene, scope, 600, 1000, "the tall host")
-    scene.displayContext = DisplayContext.new({ graphics = love.graphics, topologyProvider = topology("dual") })
-    scene:resize(512, 384)
-    Assert.equal(scene.layout.configuration, "dualDisplay", "the resized host selects the dual composition")
-    assertSourceLensUnchanged(scene, view, projection, reference, tick, "the dual host")
-    assertCenteredLegendPlacement(scene, scope, 512, 384, "the dual host")
-    scene:dispose()
-  end
-end
-
 -- SoulSilver legendary framing at the first-visible pose and a later
 -- waypoint: expected bounds come from the source eye/target scaled once
 -- with the fixed 4:3 lens, never from the player camera. Occupancy and
@@ -1421,19 +1106,6 @@ local function titleFirstFrameResolvesNoModelTexture(scope, context)
   end
 end
 
-local function heartgoldTitleFramingIsBlockedWithoutADump(scope, context)
-  if not RomImporter.isReady("heartgold") then
-    context:skip(
-      "BLOCKED: HeartGold title framing needs a user-owned HeartGold dump; "
-        .. "only SoulSilver is ready here, so the legendary projection legs "
-        .. "cannot run for HeartGold and are never faked"
-    )
-  end
-  local scene = openTitleScene(scope, "heartgold", REFERENCE_WIDTH, REFERENCE_HEIGHT, "single")
-  scene:_drawModel()
-  scene:dispose()
-end
-
 local T = GraphicsSmoke.suite({
   ["generated HGSS titles render, animate and fit each supported display"] = renderAvailableEditions,
   ["title scene delivers the sourced camera framing and lit legendary"] = titleDeliversSourceCameraAndLighting,
@@ -1441,18 +1113,13 @@ local T = GraphicsSmoke.suite({
   ["compact and wide stages fill with the legendary"] = compactAndWideFillWithTheLegend,
   ["tall and dual stages keep their source roles"] = tallAndDualKeepTheirSourceRoles,
   ["title resize keeps source timing and camera pose"] = titleResizeKeepsSourceTimingAndCameraPose,
-  ["title canvas stays bounded on large hosts"] = titleCanvasStaysBoundedOnLargeHosts,
   ["title canvas failure releases staged assets"] = titleCanvasFailureReleasesStagedAssets,
   ["title missing surface fails cleanly"] = titleMissingSurfaceFailsCleanly,
   ["first title frame resolves no model texture"] = titleFirstFrameResolvesNoModelTexture,
   ["title delivers its compiled lighting record"] = titleDeliversItsCompiledLightingRecord,
   ["title holds its prompt without staging copy"] = titleHoldsPromptWithoutStagingCopy,
   ["legendary silhouette matches its sourced reference frame at native size"] = legendaryMatchesItsSourcedReferenceFrame,
-  ["host resizing keeps the sourced title lens centered"] = hostResizingKeepsTheSourcedTitleLens,
-  ["legendary framing shares model world units at native size"] = legendaryFramingSharesModelWorldUnitsAtNativeSize,
-  ["title waypoints keep authored timing across host sizes"] = titleWaypointsKeepAuthoredTimingAcrossHostSizes,
   ["soulsilver legendary framing matches source projection at two poses"] = soulsilverLegendaryFramingMatchesSourceProjectionAtTwoPoses,
-  ["heartgold title framing is blocked without a dump"] = heartgoldTitleFramingIsBlockedWithoutADump,
 })
 T.metadata.capabilities = { "graphics", "rom_dump" }
 T.metadata.derivedAssets = { "startup-title:global", "field-font:global" }

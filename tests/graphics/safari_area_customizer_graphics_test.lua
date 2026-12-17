@@ -135,10 +135,7 @@ local function stageBundle(cache, bundle)
   )
   Writer.stage(artifact, bundle)
   artifact:finishSuccess({ marker = "area-customizer-smoke" })
-  Assert.isTrue(
-    ResidentArtifactFixture.materialize(artifact),
-    "the customizer scope publishes its isolated generation"
-  )
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact), "the customizer scope publishes its isolated generation")
 end
 
 ---@param node table
@@ -162,16 +159,33 @@ end
 ---@param cache table
 ---@param manifest table
 ---@return table<string, table> images
-local function realizeImages(scope, cache, manifest)
+-- Compiling and staging the bundle from the dump on every screen open
+-- dominated this suite's cost; the compiled bundle and staged cache are
+-- immutable, so they build once per version and share. Decoded images
+-- likewise persist suite-side (per-open pool handles stay fresh);
+-- readers release in the suite afterAll.
+local compiledShared = {}
+local suiteImages = {}
+local suiteOwned = {}
+local noopRelease = function() end
+
+local function realizeImages(_scope, cache, manifest)
   local paths = {}
   collectImagePaths(manifest, paths)
   Assert.isTrue(next(paths) ~= nil, "the customizer manifest references its images")
   local images = {}
   for path in pairs(paths) do
-    local bytes = cache:read(path)
-    Assert.notNil(bytes, "the staged scope carries image " .. path)
-    local data = scope:own(ImageDerivative.imageDataFromBytes(assert(bytes), path))
-    images[path] = scope:own(love.graphics.newImage(data))
+    local key = tostring(cache) .. "\0" .. path
+    local image = suiteImages[key]
+    if image == nil then
+      local bytes = cache:read(path)
+      Assert.notNil(bytes, "the staged scope carries image " .. path)
+      local data = ImageDerivative.imageDataFromBytes(assert(bytes), path)
+      image = love.graphics.newImage(data)
+      suiteImages[key] = image
+      suiteOwned[#suiteOwned + 1] = image
+    end
+    images[path] = image
   end
   return images
 end
@@ -204,12 +218,26 @@ local function openScreen(scope, versionId, topologyName, objectsUnlocked, behav
     "libs.assets.src.SafariAreaCustomizerCache",
     versionId .. " has no safari area customizer cache yet: the staged generation cannot load"
   )
-  local romFs, source = RomSourcePath.openReader(versionId)
-  Assert.notNil(romFs, versionId .. " opens its source reader")
-  local bundle, compileErr = Compiler.compile(romFs, versionId)
-  Assert.notNil(bundle, versionId .. " compiles the customizer closure: " .. tostring(compileErr))
-  local cache = CacheFs.forVersion(versionId, FakeCache.new())
-  stageBundle(cache, assert(bundle))
+  local shared = compiledShared[versionId]
+  if shared == nil then
+    local romFs, source = RomSourcePath.openReader(versionId)
+    Assert.notNil(romFs, versionId .. " opens its source reader")
+    local bundle, compileErr = Compiler.compile(romFs, versionId)
+    Assert.notNil(bundle, versionId .. " compiles the customizer closure: " .. tostring(compileErr))
+    local stagedCache = CacheFs.forVersion(versionId, FakeCache.new())
+    stageBundle(stagedCache, assert(bundle))
+    shared = {
+      cache = stagedCache,
+      close = function()
+        romFs:close()
+        if source ~= nil then
+          source:release()
+        end
+      end,
+    }
+    compiledShared[versionId] = shared
+  end
+  local cache = shared.cache
   local manifest = Cache.loadManifest(cache)
   local images = realizeImages(scope, cache, assert(manifest))
   local fontCache = GeneratedCacheFixture.reader(versionId)
@@ -347,12 +375,7 @@ local function openScreen(scope, versionId, topologyName, objectsUnlocked, behav
       end
       return live
     end,
-    closeBundles = function()
-      romFs:close()
-      if source ~= nil then
-        source:release()
-      end
-    end,
+    closeBundles = noopRelease,
   }
 end
 
@@ -622,8 +645,7 @@ function T.editor_states_draw_distinctly_without_allocating(scope, context)
     -- painting the open list acquires no graphics resource, and
     -- the frame the shared renderer paints is really on screen.
     local assets = assert(rig.screen:status().assets, versionId .. " the ready bundle commits")
-    local menuWidthTiles =
-      assert(assets.menuWidthTiles, versionId .. " the bundle carries the measured menu width")
+    local menuWidthTiles = assert(assets.menuWidthTiles, versionId .. " the bundle carries the measured menu width")
     local menuWidthPx = (menuWidthTiles + 2) * 8
     local menuFrame = nil
     local coldCounts = countAllocationsDuring(function()
@@ -938,4 +960,15 @@ end
 local suite = GraphicsSmoke.suite(T, { tags = { "safari" } })
 suite.metadata.capabilities = { "graphics", "rom_dump" }
 suite.metadata.derivedAssets = { "field-font:global", "field-ui:global" }
+suite.afterAll = function()
+  for _, shared in pairs(compiledShared) do
+    shared.close()
+  end
+  compiledShared = {}
+  for index = #suiteOwned, 1, -1 do
+    pcall(suiteOwned[index].release, suiteOwned[index])
+  end
+  suiteOwned = {}
+  suiteImages = {}
+end
 return suite

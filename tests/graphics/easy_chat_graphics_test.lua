@@ -107,7 +107,7 @@ end
 -- Returns the bundles plus a release function for the open reader.
 ---@param versionId string
 ---@return table data, table presentation, fun()
-local function compileBundles(versionId)
+local function compileBundlesFresh(versionId)
   local Compiler = requireFeature(
     "romdump.src.digest.ui.EasyChatCompiler",
     versionId .. " has no shared word editor producer yet: the editor presentation cannot compile"
@@ -135,6 +135,29 @@ local function compileBundles(versionId)
       end
     end
 end
+
+-- Compiling the mon catalog and both bundles from the dump is the
+-- expensive step and its result is immutable, so every screen open in
+-- this suite shares one compile per version; the staged cache below
+-- likewise publishes once. Readers release in the suite afterAll.
+local compiledByVersion = {}
+local noopRelease = function() end
+
+---@param versionId string
+---@return table data, table presentation, fun()
+local function compileBundles(versionId)
+  local hit = compiledByVersion[versionId]
+  if hit ~= nil then
+    return hit.data, hit.presentation, noopRelease
+  end
+  local data, presentation, release = compileBundlesFresh(versionId)
+  compiledByVersion[versionId] = { data = data, presentation = presentation, release = release }
+  return data, presentation, noopRelease
+end
+
+local stagedCacheByVersion = {}
+local suiteImages = {}
+local suiteOwned = {}
 
 -- Stages one bundle scope through its real writer and publication
 -- ownership into an isolated cache generation.
@@ -186,16 +209,23 @@ end
 ---@param cache table
 ---@param manifest table
 ---@return table<string, table> images
-local function realizeImages(scope, cache, manifest)
+local function realizeImages(_scope, cache, manifest)
   local paths = {}
   collectImagePaths(manifest, paths)
   Assert.isTrue(next(paths) ~= nil, "the presentation manifest references its images")
   local images = {}
   for path in pairs(paths) do
-    local bytes = cache:read(path)
-    Assert.notNil(bytes, "the staged scope carries image " .. path)
-    local data = scope:own(ImageDerivative.imageDataFromBytes(assert(bytes), path))
-    images[path] = scope:own(love.graphics.newImage(data))
+    local key = tostring(cache) .. "\0" .. path
+    local image = suiteImages[key]
+    if image == nil then
+      local bytes = cache:read(path)
+      Assert.notNil(bytes, "the staged scope carries image " .. path)
+      local data = ImageDerivative.imageDataFromBytes(assert(bytes), path)
+      image = love.graphics.newImage(data)
+      suiteImages[key] = image
+      suiteOwned[#suiteOwned + 1] = image
+    end
+    images[path] = image
   end
   return images
 end
@@ -223,13 +253,17 @@ local function openScreen(scope, versionId, topologyName, request)
     versionId .. " has no shared word editor factory yet: the editor presentation cannot open"
   )
   local data, presentation, releaseBundles = compileBundles(versionId)
-  local cache = CacheFs.forVersion(versionId, FakeCache.new())
-  local Writer = requireFeature(
-    "romdump.src.digest.ui.EasyChatCacheWriter",
-    versionId .. " has no shared word editor publisher yet: the editor presentation cannot stage"
-  )
-  stageBundle(cache, "easy-chat-data", "easy-chat-data:global", Writer.stageData, data)
-  stageBundle(cache, "easy-chat", "easy-chat:global", Writer.stagePresentation, presentation)
+  local cache = stagedCacheByVersion[versionId]
+  if cache == nil then
+    cache = CacheFs.forVersion(versionId, FakeCache.new())
+    local Writer = requireFeature(
+      "romdump.src.digest.ui.EasyChatCacheWriter",
+      versionId .. " has no shared word editor publisher yet: the editor presentation cannot stage"
+    )
+    stageBundle(cache, "easy-chat-data", "easy-chat-data:global", Writer.stageData, data)
+    stageBundle(cache, "easy-chat", "easy-chat:global", Writer.stagePresentation, presentation)
+    stagedCacheByVersion[versionId] = cache
+  end
   local Cache = requireFeature(
     "libs.assets.src.EasyChatCache",
     versionId .. " has no shared word editor cache yet: the staged generation cannot load"
@@ -405,7 +439,13 @@ local function openScreen(scope, versionId, topologyName, request)
       for _ in pairs(poolLive) do
         live = live + 1
       end
-      return { releases = poolReleases, cancels = poolCancels, requests = poolRequests, outstanding = outstanding, live = live }
+      return {
+        releases = poolReleases,
+        cancels = poolCancels,
+        requests = poolRequests,
+        outstanding = outstanding,
+        live = live,
+      }
     end,
     closeBundles = releaseBundles,
   }
@@ -449,8 +489,6 @@ local function visiblePixels(imageData)
   end
   return count
 end
-
-
 
 -- Counts visible pixels in the upper and lower canvas halves for the
 -- stacked dual display, where each half carries one native surface.
@@ -994,7 +1032,6 @@ function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, con
   end
 end
 
-
 -- Browser commands keep their outgoing content visible through every
 -- intermediate frame and gate their arrows by scrollability: opening a
 -- word list still draws the outgoing category labels mid-transition,
@@ -1121,10 +1158,7 @@ function T.category_plane_fade_composites_as_a_unit(scope, context)
     -- holds only tab plates (identical either side of the fade), so the
     -- unit-composite assertion measures where the plane actually draws.
     local topDiff = regionDiff(settled:getString(), midFade:getString(), rig.width, 0, 192 + 48, 256, 96)
-    Assert.isTrue(
-      topDiff >= 1000,
-      versionId .. " the fading plane moves the label band (" .. topDiff .. " pixels)"
-    )
+    Assert.isTrue(topDiff >= 1000, versionId .. " the fading plane moves the label band (" .. topDiff .. " pixels)")
     Assert.isTrue(
       regionPixels(midFade, rig.width, 0, 192 + 48, 256, 96) >= 1000,
       versionId .. " the mid-transition band stays lit"
@@ -1149,6 +1183,18 @@ function T.category_plane_fade_composites_as_a_unit(scope, context)
 end
 
 local suite = GraphicsSmoke.suite(T, { tags = { "easychat" } })
+suite.afterAll = function()
+  for _, hit in pairs(compiledByVersion) do
+    hit.release()
+  end
+  compiledByVersion = {}
+  for index = #suiteOwned, 1, -1 do
+    pcall(suiteOwned[index].release, suiteOwned[index])
+  end
+  suiteOwned = {}
+  suiteImages = {}
+  stagedCacheByVersion = {}
+end
 suite.metadata.capabilities = { "graphics", "rom_dump" }
 suite.metadata.derivedAssets = { "field-font:global", "field-ui:global" }
 return suite

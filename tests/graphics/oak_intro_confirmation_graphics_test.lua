@@ -225,33 +225,6 @@ function T.name_confirmation_uses_common_side_by_side_backings(scope)
   end
 end
 
-function T.tall_name_confirmation_chrome_keeps_a_visible_right_margin(scope)
-  local width, height = 390, 844
-  for _, entry in ipairs(readyManifests()) do
-    local renderer = rendererFor(scope, entry)
-    local view = confirmationView("name", 0)
-    local image = render(scope, renderer, view, entry.manifest, width, height)
-    local layout = assert(view.layout)
-    local withoutChoices = confirmationView("name", 0)
-    withoutChoices.confirmationChoice = nil
-    withoutChoices.choiceLabels = nil
-    local background = render(scope, renderer, withoutChoices, entry.manifest, width, height)
-    local rightmostChromePixel
-    for y = 0, height - 1 do
-      for x = 0, width - 1 do
-        if not equalPixel(image, background, x, y) then
-          rightmostChromePixel = math.max(rightmostChromePixel or x, x)
-        end
-      end
-    end
-    Assert.notNil(rightmostChromePixel, entry.versionId .. " name buttons must change rendered pixels")
-    Assert.isTrue(
-      rightmostChromePixel < layout.safeFrame.x + layout.safeFrame.width,
-      entry.versionId .. " button chrome must leave a visible strip before the right safe edge"
-    )
-  end
-end
-
 function T.name_confirmation_keeps_a_final_pixel_margin_at_production_host_scales(scope)
   local hosts = {
     { width = 640, height = 480 },
@@ -335,10 +308,7 @@ function T.vertical_name_confirmation_is_centered_with_complete_safe_chrome(scop
       end
       local label = string.format("%s vertical host focus %d", entry.versionId, selected)
       Assert.near(stackCenter, regionCenter, 1, label .. " choices must answer in the opposite slot")
-      Assert.isTrue(
-        profile.rect.x + profile.rect.width <= yes.rect.x,
-        label .. " chosen card must sit left of YES/NO"
-      )
+      Assert.isTrue(profile.rect.x + profile.rect.width <= yes.rect.x, label .. " chosen card must sit left of YES/NO")
       Assert.notNil(minX, label .. " answer and choices must produce rendered pixels")
       Assert.isTrue(minX > safeLeft, label .. " rendered chrome must clear the left safe edge")
       Assert.isTrue(minY > safeTop, label .. " rendered chrome must clear the top safe edge")

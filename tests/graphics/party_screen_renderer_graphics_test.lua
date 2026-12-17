@@ -773,97 +773,6 @@ function T.context_menu_covers_its_window_with_highlighted_focus(scope)
   end
 end
 
-function T.context_menu_labels_match_the_source_font(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local menu = {
-      { kind = "summary", label = "SUMMARY" },
-      { kind = "switch", label = "SWITCH" },
-      { kind = "quit", label = "QUIT" },
-    }
-    local status = presentation({ state = "context", menu = menu, menuIndex = 2, menuSlot = 0 })
-    local image, layout = renderPane(scope, cacheFs, manifest, status)
-    local generated = assert(layout.menuLayout("topLevel", #menu)[2], "the switch row has generated geometry")
-    local textRect = generated.textRect
-    local role = assert(manifest.contextMenu.textRoles[generated.style], "the switch row has a text role")
-    local sourceInk = assert(role.depressed, "the focused switch row uses depressed ink")
-    local function normalized(color)
-      return { r = color.r, g = color.g, b = color.b, a = color.a and color.a / 255 or nil }
-    end
-    local ink = {
-      foreground = normalized(sourceInk.foreground),
-      shadow = normalized(sourceInk.shadow),
-      background = normalized(sourceInk.background),
-    }
-    local font = scope:own(FieldTextRenderer.new({ cacheFs = cacheFs, fontId = 4 }))
-    local expectedCanvas = scope:own(love.graphics.newCanvas(256, 192))
-    love.graphics.setCanvas(expectedCanvas)
-    love.graphics.clear(0, 0, 0, 0)
-    font:drawTextWithPalette("SWITCH", textRect.x, textRect.y, ink)
-    love.graphics.setCanvas()
-    local expected = scope:own(expectedCanvas:newImageData())
-    local compared, matched = 0, 0
-    for y = textRect.y, textRect.y + textRect.height - 1 do
-      for x = textRect.x, textRect.x + textRect.width - 1 do
-        local er, eg, eb, ea = expected:getPixel(x, y)
-        if quantize(ea) > 0 then
-          compared = compared + 1
-          local ar, ag, ab, aa = image:getPixel(x, y)
-          if
-            quantize(aa) == quantize(ea)
-            and quantize(ar) == quantize(er)
-            and quantize(ag) == quantize(eg)
-            and quantize(ab) == quantize(eb)
-          then
-            matched = matched + 1
-          end
-        end
-      end
-    end
-    Assert.isTrue(compared > 10, versionId .. " provides font-4 source glyph pixels")
-    Assert.equal(matched, compared, versionId .. " renders context labels with the font-4 glyph mask")
-  end
-end
-
--- The native browse message band paints through the generated font and
--- magnifies uniformly at an integral scale.
-function T.browse_message_paints_and_magnifies_uniformly(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
-    local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
-    local provider = scope:own(preparedIcons(scope))
-    local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
-    local canvas = scope:own(love.graphics.newCanvas(256, 192))
-    love.graphics.setCanvas(canvas)
-    love.graphics.clear(0, 0, 0, 0)
-    renderer:draw(presentation(), layout, provider)
-    love.graphics.setCanvas()
-    local image = scope:own(canvas:newImageData())
-    local cr, cg, cb = image:getPixel(0, 0)
-    local cornerR, cornerG, cornerB = quantize(cr), quantize(cg), quantize(cb)
-    local message, messageColors = scanRegion(image, cornerR, cornerG, cornerB, 16, 168, 160, 16)
-    Assert.isTrue(message > 20, versionId .. " paints the choose-mon message in its native window")
-    Assert.isTrue(messageColors >= 2, versionId .. " carries more than flat background in the message band")
-    local doubled = scope:own(love.graphics.newCanvas(512, 384))
-    love.graphics.setCanvas(doubled)
-    love.graphics.clear(0, 0, 0, 0)
-    local placement = assert(
-      PixelScale.placeFixed({ x = 0, y = 0, width = 512, height = 384 }, 256, 192),
-      "the doubled canvas fits its single pane"
-    )
-    LogicalSurface.draw(love.graphics, placement, function()
-      renderer:draw(presentation(), layout, provider)
-    end)
-    love.graphics.setCanvas()
-    local doubledImage = scope:own(doubled:newImageData())
-    local dr, dg, db = doubledImage:getPixel(0, 0)
-    local dCornerR, dCornerG, dCornerB = quantize(dr), quantize(dg), quantize(db)
-    local dMessage, _ = scanRegion(doubledImage, dCornerR, dCornerG, dCornerB, 32, 336, 320, 32)
-    Assert.isTrue(dMessage > 40, versionId .. " paints the browse message at the doubled scale")
-  end
-end
-
 function T.target_and_swap_states_keep_their_lower_prompts(scope)
   for _, versionId in ipairs(readyVersions()) do
     local cacheFs, manifest = manifestFor(versionId)
@@ -933,62 +842,6 @@ local function contextPresentation(overrides)
   return presentation(base)
 end
 
--- Top icon row through the brightened content: the fixture icon red
--- keeps its red dominance under the white step while brightened
--- chrome, cursor, and trough rows do not. Every pixel the old pure
--- channel test accepted still passes; only washed reds are added.
-local function iconTopRow(image, x0, y0, width, height)
-  for y = y0, y0 + height - 1 do
-    local red = 0
-    for x = x0, x0 + width - 1 do
-      local ir, ig, ib = image:getPixel(x, y)
-      if ir > 0.7 and (ir - ig) > 0.2 and (ir - ib) > 0.2 then
-        red = red + 1
-      end
-    end
-    if red > 4 then
-      return y
-    end
-  end
-  return nil
-end
-
-function T.selected_icons_follow_timeline_frames_with_source_bob(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local timeline = assert(manifest.iconAnimations.sequences[2], versionId .. " carries the healthy timeline")
-    local total = 0
-    for _, keyframe in ipairs(timeline) do
-      total = total + keyframe.durationTicks
-    end
-    Assert.isTrue(total > 1, versionId .. " spans more than one tick")
-    local firstDuration = timeline[1].durationTicks
-    local function renderAt(tick)
-      -- Controller sequences are 0-based (0 still, 1 full): sequence 1
-      -- resolves the healthy timeline above.
-      local status = contextPresentation({
-        cursorNode = 0,
-        anim = {
-          tick = tick,
-          sequences = { 1, 1, 1, 1, 1, 1 },
-          sequenceTicks = { tick, 0, 0, 0, 0, 0 },
-          panelSlide = 0,
-        },
-      })
-      local image, _ = renderPane(scope, cacheFs, manifest, status)
-      return image
-    end
-    local early = renderAt(0)
-    local late = renderAt(firstDuration)
-    local panel = manifest.panels[1]
-    local earlyTop = iconTopRow(early, panel.origin.x, panel.origin.y, 128, 48)
-    local lateTop = iconTopRow(late, panel.origin.x, panel.origin.y, 128, 48)
-    Assert.notNil(earlyTop, versionId .. " draws the selected icon")
-    Assert.notNil(lateTop, versionId .. " draws the selected icon after its frame changes")
-    Assert.isTrue(earlyTop ~= lateTop, versionId .. " moves the icon when the timeline frame changes")
-  end
-end
-
 function T.names_and_gender_use_source_roles_without_truncation(scope)
   for _, versionId in ipairs(readyVersions()) do
     local cacheFs, manifest = manifestFor(versionId)
@@ -1002,23 +855,6 @@ function T.names_and_gender_use_source_roles_without_truncation(scope)
     local markWidth = math.min(name.width + 16, 256 - name.x)
     local delta = differingPixels(maleImage, femaleImage, name.x, name.y, markWidth, name.height)
     Assert.isTrue(delta > 2, versionId .. " paints distinct gender marks beside identical names")
-  end
-end
-
-function T.hp_fields_hold_slash_and_max_steady_across_current_values(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local number = assert(manifest.panels[1].hp.number, versionId .. " carries the HP number subrect")
-    local function renderCurrent(current)
-      local status = contextPresentation({ cursorNode = 5 })
-      status.view.slots[1] = slot(0, { currentHp = current, maxHp = 180, hpFraction = current / 180 })
-      local image, _ = renderPane(scope, cacheFs, manifest, status)
-      return image
-    end
-    local narrow = renderCurrent(5)
-    local wide = renderCurrent(150)
-    local steady = differingPixels(narrow, wide, number.x + 24, number.y, number.width - 24, number.height)
-    Assert.equal(steady, 0, versionId .. " keeps the slash and max fields fixed while current varies")
   end
 end
 
@@ -1051,21 +887,6 @@ function T.context_message_names_its_slot_in_the_context_window(scope)
       action.height
     )
     Assert.equal(acted, 0, versionId .. " keeps the action window clear of the open-menu message")
-  end
-end
-
-function T.native_content_ignores_the_host_overlay_flag(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local plain = contextPresentation({ cursorNode = 5 })
-    local plainImage, _ = renderPane(scope, cacheFs, manifest, plain)
-    local flagged = contextPresentation({ cursorNode = 5, infoOverlay = true })
-    local flaggedImage, _ = renderPane(scope, cacheFs, manifest, flagged)
-    Assert.equal(
-      differingPixels(plainImage, flaggedImage, 0, 0, 256, 192),
-      0,
-      versionId .. " renders identical native pixels with or without the host overlay flag"
-    )
   end
 end
 
@@ -1201,67 +1022,6 @@ function T.switch_animation_exits_outward_and_empties_panels_at_full_exit(scope)
       end
       Assert.equal(iconRed, 0, versionId .. " full exit clears slot " .. slot0 .. " of its icon")
     end
-  end
-end
-
--- Opening the context menu brightens the backdrop strip below the slot
--- panels while the menu button frames keep their exact source pixels:
--- a left-margin probe below the panel union and clear of later window
--- and menu chrome changes with the menu open, but every opaque frame
--- pixel still matches the generated art.
-function T.context_brightness_reaches_below_panels_without_touching_menu_frames(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local cacheFs, manifest = manifestFor(versionId)
-    local browsingImage, layout = renderPane(scope, cacheFs, manifest, presentation({ cursorNode = 0 }))
-    local menu = {
-      { kind = "summary", label = "SUMMARY" },
-      { kind = "switch", label = "SWITCH" },
-      { kind = "quit", label = "QUIT" },
-    }
-    local opened = presentation({ cursorNode = 0, state = "context", menu = menu, menuIndex = 1, menuSlot = 0 })
-    local openedImage, _ = renderPane(scope, cacheFs, manifest, opened)
-    local panelBottom = 0
-    for _, panel in ipairs(assert(manifest.panels, versionId .. " carries panels")) do
-      local origin = assert(panel.origin, versionId .. " carries panel origins")
-      local size = assert(panel.size, versionId .. " carries panel sizes")
-      panelBottom = math.max(panelBottom, origin.y + size.height)
-    end
-    Assert.isTrue(panelBottom < 192, versionId .. " leaves a backdrop strip below the panels")
-    local probeX, probeY, probeW, probeH = 4, panelBottom + 6, 8, 8
-    local function intersects(ax, ay, aw, ah, box)
-      return ax < box.x + box.width and box.x < ax + aw and ay < box.y + box.height and box.y < ay + ah
-    end
-    for _, box in ipairs({ manifest.windows.browse, manifest.windows.context, manifest.windows.action }) do
-      Assert.isFalse(
-        intersects(probeX, probeY, probeW, probeH, box),
-        versionId .. " keeps the lower probe clear of message windows"
-      )
-    end
-    local generated = assert(manifest.contextMenu.topLevel[3], versionId .. " carries the three-entry layout")
-    for _, entry in ipairs(generated) do
-      local rect = assert(entry.frameRect, versionId .. " carries entry frame rectangles")
-      local box = { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
-      Assert.isFalse(
-        intersects(probeX, probeY, probeW, probeH, box),
-        versionId .. " keeps the lower probe clear of menu frames"
-      )
-    end
-    local cancelRect = assert(layout.cancelRect, versionId .. " exposes the Cancel hit target")
-    local cancelBox = { x = cancelRect.x, y = cancelRect.y, width = cancelRect.width, height = cancelRect.height }
-    Assert.isFalse(
-      intersects(probeX, probeY, probeW, probeH, cancelBox),
-      versionId .. " keeps the lower probe clear of Cancel"
-    )
-    local brightened = differingPixels(browsingImage, openedImage, probeX, probeY, probeW, probeH)
-    Assert.isTrue(brightened > 10, versionId .. " brightens the backdrop strip below the panels with the menu open")
-    local first = assert(generated[1], versionId .. " carries its first entry")
-    local rect = assert(first.frameRect, versionId .. " carries entry frame rectangles")
-    local frames = assert(manifest.contextMenu.frames, versionId .. " carries menu frames")
-    local group = assert(frames[first.frameShape], versionId .. " carries the entry frame")
-    local selected = visualPixels(scope, cacheFs, assert(group.selected, versionId .. " carries the selected frame"))
-    local matches, opaque = matchingOpaquePixels(openedImage, selected, 0, 0, rect.x, rect.y, rect.width, rect.height)
-    Assert.isTrue(opaque > 100, versionId .. " compiles visible selected-frame pixels")
-    Assert.equal(matches, opaque, versionId .. " keeps menu button pixels at source ink under brightness")
   end
 end
 

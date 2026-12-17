@@ -48,7 +48,7 @@ local function boot(scope, versionId)
   return state
 end
 
-function T.fresh_outdoor_boot_exposes_adjacent_physical_parts(scope)
+function T.fresh_outdoor_boot_exposes_parts_and_bounds_halo_work(scope)
   for _, versionId in ipairs(readyVersions()) do
     local state = boot(scope, versionId)
     local ok, err = xpcall(function()
@@ -82,21 +82,6 @@ function T.fresh_outdoor_boot_exposes_adjacent_physical_parts(scope)
       Assert.notNil(environment.baseFog, "the runtime environment keeps its base fog")
       Assert.notNil(environment.fog, "the runtime environment carries live fog")
 
-      state:draw()
-    end, debug.traceback)
-    state:dispose()
-    if not ok then
-      error(err, 0)
-    end
-  end
-end
-
-function T.outdoor_presentation_keeps_the_committed_world_while_halo_work_is_bounded(scope)
-  for _, versionId in ipairs(readyVersions()) do
-    local state = boot(scope, versionId)
-    local ok, err = xpcall(function()
-      local runtime = assert(state.runtime)
-      local coverage = assert(runtime.runtimeMap.coverage)
       local before = coverage:status()
       Assert.isTrue(before.queuedPrefetchCount > 0, "the production outdoor map must have halo work to prefetch")
 

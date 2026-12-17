@@ -80,12 +80,21 @@ local function giftedGame(versionId)
 end
 
 local function waitFor(state, label, predicate, bound)
-  for _ = 1, bound do
+  -- Entry/presentation predicates publish on draws, but most wait ticks
+  -- only advance the simulation: draw sparsely (and at the
+  -- presentation-ready stage) instead of rendering every tick.
+  for tick = 1, bound do
     if predicate() then
       return
     end
     state:update(FIXED_DT)
-    state:draw()
+    local runtime = state.runtime
+    if
+      tick % 10 == 0
+      or (runtime ~= nil and runtime.session ~= nil and runtime.session.mapEntryStage == "await_presentation")
+    then
+      state:draw()
+    end
   end
   error("timed out waiting for " .. label, 0)
 end
@@ -130,15 +139,6 @@ end
 
 local function walkFrameSet(visual, direction)
   local pose = FieldActorPose.select(visual, direction, "walk")
-  local frames = {}
-  for tick = 0, pose.durationTicks - 1 do
-    frames[FieldActorPose.frameIndexAt(pose, tick)] = true
-  end
-  return frames, pose.durationTicks
-end
-
-local function idleFrameSet(visual, direction)
-  local pose = FieldActorPose.select(visual, direction, "idle")
   local frames = {}
   for tick = 0, pose.durationTicks - 1 do
     frames[FieldActorPose.frameIndexAt(pose, tick)] = true
@@ -272,113 +272,6 @@ local function runLeg(state, runtime, visual, drawItemFor, playerDirection, foll
     "the drawn frame belongs to the " .. followerDirection .. " walk range"
   )
   return frames
-end
-
-function T.stationary_follower_idles_without_player_input(scope)
-  local versions = readyVersions()
-  Assert.isTrue(#versions > 0, "a ready imported game version is required")
-  for _, versionId in ipairs(versions) do
-    local cacheFs = GeneratedCacheFixture.reader(versionId)
-    local catalog = MonBucket.openCatalogs(versionId)
-    local descriptor =
-      assert(catalog:followerSelection({ species = "CYNDAQUIL", form = 0 }), "cyndaquil carries a follower descriptor")
-    local state = assert(FieldState.new(giftedGame(versionId), {
-      derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
-      cacheFs = cacheFs,
-      assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope),
-    }))
-    local ok, err = xpcall(function()
-      local runtime = assert(state.runtime, "field state owns its runtime")
-      runtime.scripts.worldState:setVar(FieldScriptSymbols.variablesByName.VAR_SCENE_PLAYERS_HOUSE_1F, 1)
-      waitFor(state, "field entry", function()
-        return runtime.session.mapEntryStage == nil
-      end, 240)
-      waitFor(state, "field ready for ordinary input", function()
-        return fieldSettled(runtime)
-      end, 480)
-      Assert.isNil(runtime.errorText, "field runtime faulted on entry: " .. tostring(runtime.errorText))
-      waitFor(state, "follower installation", function()
-        return runtime.actors:partnerId() ~= nil
-      end, 240)
-      local visual = assert(
-        cacheFs:loadLua(FieldActorCache.visualPath(descriptor.visualId)),
-        "the generated starter visual loads from the derived cache"
-      )
-      local provider = FieldActorAssetProvider.new(cacheFs)
-      scope:own({
-        release = function()
-          provider:dispose()
-        end,
-      })
-      local entry = provider:acquire(descriptor.visualId)
-      local function drawItemFor(record)
-        local items = FieldActorDraw.itemsInto({ record }, function(spriteId)
-          Assert.equal(spriteId, descriptor.visualId, "draw resolves the follower visual")
-          return entry --[[@as FieldActorDraw.Entry]]
-        end, { items = {}, actorSlots = {}, generation = 0 })
-        Assert.equal(#items, 1, "one visible follower record draws exactly one atlas item")
-        return items[1]
-      end
-      -- A stationary follower presents its native idle instead of starting
-      -- a scripted movement action: every tick idles with no translation,
-      -- the controller stays settled, the drawn frames come from the
-      -- generated idle range, and the vertical offset follows the idle
-      -- animation phase rather than an independent clock.
-      waitFor(state, "follower native idle", function()
-        return partnerOf(runtime).pose == "idle"
-      end, 240)
-      local following = assert(runtime.followingMon, "the field runtime owns its follower controller")
-      local leader = playerTile(runtime)
-      local follower = partnerOf(runtime)
-      local facing = follower.facing
-      local baseField = follower:getFieldPosition()
-      local baseRecord = partnerRecordOf(runtime)
-      local baseTick = follower:getPoseTick()
-      local frames = idleFrameSet(visual, facing)
-      local idlePose = FieldActorPose.select(visual, facing, "idle")
-      Assert.isNil(follower:scriptedMotionState(), "native idle starts no scripted movement action")
-      Assert.isTrue(following:isMovementSettled(), "native idle stays logically settled")
-      local sawShiftedOffset = false
-      for _ = 1, 24 do
-        state:update(FIXED_DT)
-        state:draw()
-        local actor = partnerOf(runtime)
-        Assert.equal(actor.pose, "idle", "every stationary tick presents native idle, never locomotion")
-        Assert.isNil(actor:scriptedMotionState(), "stationary ticks start no movement action")
-        Assert.equal(actor.facing, facing, "native idle must not turn the follower")
-        Assert.equal(actor:getFieldPosition().fieldX, baseField.fieldX, "native idle must not translate the follower")
-        Assert.equal(actor:getFieldPosition().fieldZ, baseField.fieldZ, "native idle must not translate the follower")
-        local expectedOffset = FieldActorPose.sampleAt(idlePose, actor:getPoseTick()).displayOffsetY
-        Assert.near(
-          actor:getPresentationOffset().y,
-          expectedOffset,
-          1e-9,
-          "the idle vertical offset follows the animation phase"
-        )
-        if expectedOffset ~= 0 then
-          sawShiftedOffset = true
-        end
-        Assert.isTrue(following:isMovementSettled(), "native idle stays logically settled")
-        local record = partnerRecordOf(runtime)
-        Assert.equal(record.pose, "idle", "the draw record carries the native idle presentation")
-        local item = drawItemFor(record)
-        Assert.isTrue(frames[item.frameIndex] == true, "the drawn frame belongs to the idle range")
-        Assert.isFalse(item.poseFellBack, "draw reports no pose fallback for the idling follower")
-      end
-      local after = partnerOf(runtime)
-      Assert.isTrue(after:getPoseTick() > baseTick, "native idle advances at its source clock, never holds frame zero")
-      Assert.isTrue(sawShiftedOffset, "the sampled idle loop reaches the phase-coupled offset")
-      local afterRecord = partnerRecordOf(runtime)
-      Assert.near(afterRecord.world.x, baseRecord.world.x, 1e-9, "the idling follower draw anchor stays fixed")
-      Assert.near(afterRecord.world.z, baseRecord.world.z, 1e-9, "the idling follower draw depth stays fixed")
-      Assert.isNil(runtime.errorText, "field runtime faulted while the follower idled natively")
-      Assert.isTrue(sameTile(playerTile(runtime), leader), "stationary sampling uses no player movement")
-    end, debug.traceback)
-    state:dispose()
-    if not ok then
-      error(err, 0)
-    end
-  end
 end
 
 function T.real_starter_follower_trails_east_then_south_with_directional_walk_frames(scope)

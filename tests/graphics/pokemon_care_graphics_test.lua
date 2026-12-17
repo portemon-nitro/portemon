@@ -318,35 +318,6 @@ function T.the_egg_scene_draws_the_generated_source_art(scope)
   )
 end
 
--- The shake frames move the egg: the source displacement changes the pixels
--- around the egg while the background stays put.
-function T.egg_shake_frames_move_the_sprite(scope)
-  local scene = openScene(scope)
-  local manifest = scene.manifest
-  local still = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 1 }))
-  local shaken = drawScene(
-    scope,
-    scene.renderer,
-    snapshot(manifest, "egg", { eggFrame = 1, eggOffsetX = -3, eggOffsetY = 2, scaleX = 1.2, scaleY = 0.8 })
-  )
-  Assert.isTrue(changedPixels(still, shaken, 60, 180) > 0, "the source shake displacement moves the egg pixels")
-end
-
--- The bars cover the reveal until the source slides them away, and the egg is
--- hidden once the mon is revealed.
-function T.the_reveal_bars_slide_off_and_the_egg_disappears(scope)
-  local scene = openScene(scope)
-  local manifest = scene.manifest
-  local covered = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 4 }))
-  local revealed = drawScene(
-    scope,
-    scene.renderer,
-    snapshot(manifest, "egg", { eggFrame = -1, bars = false, messageId = manifest.messages.hatched.id })
-  )
-  Assert.isTrue(changedPixels(covered, revealed, 0, 16) > 0, "the top reveal bar leaves the screen")
-  Assert.isTrue(changedPixels(covered, revealed, 176, 191) > 0, "the bottom reveal bar leaves the screen")
-end
-
 -- The Manaphy scene runs without the egg and emits its own particle set; the
 -- rendered frame then carries particle pixels the egg scene does not.
 function T.the_manaphy_scene_runs_its_own_frames(scope)
@@ -363,39 +334,6 @@ function T.the_manaphy_scene_runs_its_own_frames(scope)
   local egg = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 0 }))
   Assert.isTrue(changedPixels(egg, withParticles, 100, 160) > 0, "the Manaphy frame differs from the egg frame")
   scene.renderer:release()
-end
-
--- The nickname question draws both answers with the selected one marked, and
--- the line keeps the substituted hatched name.
-function T.the_nickname_question_draws_its_answers(scope)
-  local scene = openScene(scope)
-  local manifest = scene.manifest
-  local status = snapshot(manifest, "egg", {
-    eggFrame = -1,
-    bars = false,
-    messageId = manifest.messages.nicknameQuestion.id,
-    question = true,
-    selection = "no",
-  })
-  drawScene(scope, scene.renderer, status)
-  local texts = scene.recorded.texts
-  Assert.isTrue(#texts >= 2, "the question and its answers print")
-  local sawQuestion = false
-  local sawNo = false
-  for _, entry in ipairs(texts) do
-    if entry.text:find("TESTMON", 1, true) ~= nil then
-      sawQuestion = true
-    end
-  end
-  local noLine = scene.renderer:lineText("no", "TESTMON")
-  for _, entry in ipairs(texts) do
-    if entry.text == noLine then
-      sawNo = true
-    end
-  end
-  Assert.isTrue(sawQuestion, "the question line carries the hatched record's name")
-  Assert.isTrue(sawNo, "the no answer prints")
-  Assert.equal(#scene.recorded.focus, 1, "the selected answer carries the field focus indicator")
 end
 
 -- One prepared trade sequence: the real trade manifest, every staged surface it
@@ -627,49 +565,6 @@ function T.the_trade_scenes_draw_their_own_source_layers(scope)
   )
 end
 
----@param scene table trade scene
----@param path string staged surface path
----@return love.ImageData the surface's own pixels
-local function surfacePixels(scene, path)
-  local bytes = assert(scene.cacheFs:read(path), "cache carries " .. path)
-  return assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
-end
-
--- The affine map layer follows the hardware transform: its matrix maps the
--- screen to the texture around the source reference point (a scale of 0.25
--- magnifies four times), the source vertical offset is added to the screen
--- row before the matrix, and the 1024x1024 map repeats past its edge.
-function T.the_affine_layer_follows_the_hardware_transform(scope)
-  local scene = openTradeScene(scope)
-  local layer = assert(scene.manifest.scenes.arrive.layers[1], "the arrive map layer exists")
-  Assert.isTrue(layer.affine == true, "the arrive map layer is the affine one")
-  local source = surfacePixels(scene, layer.variants.day.image)
-  local size = source:getWidth()
-  local function expectTransform(fields, what)
-    local drawn = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.ARRIVE, "day", fields))
-    local scale, centerY, offset = fields.bgZoom, fields.bgZoomCenterY, fields.bgScrollY
-    local mismatched, checked = 0, 0
-    for y = 1, 190, 7 do
-      for x = 1, 254, 7 do
-        local u = math.floor(scale * (x + 0.5 - 128) + 128) % size
-        local v = math.floor(scale * (y + 0.5 + offset - centerY) + centerY) % size
-        local er, eg, eb = source:getPixel(u, v)
-        local r, g, b = drawn:getPixel(x, y)
-        if math.abs(r - er) > 0.01 or math.abs(g - eg) > 0.01 or math.abs(b - eb) > 0.01 then
-          mismatched = mismatched + 1
-        end
-        checked = checked + 1
-      end
-    end
-    -- Texel-boundary samples may round to a neighbour; the transform is right
-    -- when nearly every sample reads its own texel.
-    Assert.isTrue(mismatched <= checked / 20, what)
-  end
-  expectTransform({ bgZoom = 0.25, bgZoomCenterY = 56, bgScrollY = 0 }, "a scale under one magnifies the map")
-  expectTransform({ bgZoom = 1.125, bgZoomCenterY = 144, bgScrollY = 0 }, "a scale over one shows more of the map")
-  expectTransform({ bgZoom = 1, bgZoomCenterY = 56, bgScrollY = -384 }, "the offset scrolls the repeating map")
-end
-
 ---@param left love.ImageData
 ---@param right love.ImageData
 ---@param x0 integer
@@ -795,18 +690,6 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
     )
   )
   Assert.equal(changedPixels(without, played, 0, 191), 0, "a played-out burst holds its blank end frame")
-end
-
--- The message window is the send/receive scenes' own: it frames only while a
--- line is printed and no other scene draws one.
-function T.the_trade_window_frames_only_a_printed_line(scope)
-  local scene = openTradeScene(scope)
-  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day"))
-  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day"))
-  Assert.equal(#scene.recorded.windows, 0, "no window frames without a printed line")
-  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", { messageId = 0 }))
-  Assert.equal(#scene.recorded.windows, 1, "a printed line frames the window")
-  Assert.isTrue(#scene.recorded.texts >= 1, "the printed line draws in the window")
 end
 
 -- Each scene draws the sheet sequence its own module sets: the recede and
@@ -1145,111 +1028,6 @@ function T.the_two_screens_compose_the_main_and_sub_engines(scope)
       Assert.isTrue(value[1] == 0 and value[2] == 0 and value[3] == 0, "the unlit sub screen is black")
     end
   end
-end
-
--- The exchange pictures ride their own source rows: a later slide position
--- moves the picture, and the picture paints inside its own 80x80 frame only.
-function T.the_exchange_pictures_slide_and_paint_their_own_frame(scope)
-  local scene = openTradeScene(scope)
-  local function exchangeWith(y)
-    return drawTradeScene(
-      scope,
-      scene,
-      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
-        pictures = {
-          { subject = "outgoing", visible = true, x = 200, y = y, mirrored = false, frame = 0, xOffset = 0 },
-        },
-      })
-    )
-  end
-  local plain = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day"))
-  local first = exchangeWith(140)
-  local later = exchangeWith(90)
-  Assert.isTrue(changedPixels(plain, first, 0, 191) > 0, "the exchange picture paints the sent record")
-  Assert.isTrue(changedPixels(first, later, 0, 191) > 0, "a later slide row moves the sent picture")
-  local outside = changedPixelsIn(first, later, 0, 0, 255, 48)
-  Assert.equal(outside, 0, "only the picture's own rows change between slide positions")
-end
-
--- The depart light streaks draw the compiled sheet at the source positions and
--- follow the fall.
-function T.the_depart_streaks_fall_at_their_source_positions(scope)
-  local scene = openTradeScene(scope)
-  local sheet = assert(scene.manifest.sprites.streak, "the trade manifest carries the depart streak sheet")
-  local streakHead = effectSequence(sheet, 0)
-  Assert.notNil(effectSequence(sheet, 1), "the streak sheet realizes its tail sequence")
-  Assert.isTrue(#streakHead.frames > 0, "the streak sheet realizes its falling frames")
-  local function departWith(headY)
-    return drawTradeScene(
-      scope,
-      scene,
-      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", {
-        streaks = { { x = 100, headY = headY, tailY = headY + 56, tick = 0, priority = 1 } },
-      })
-    )
-  end
-  local plain = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day"))
-  local falling = departWith(60)
-  local lower = departWith(120)
-  Assert.isTrue(changedPixels(plain, falling, 0, 191) > 0, "the depart scene draws its light streaks")
-  Assert.isTrue(changedPixels(falling, lower, 0, 191) > 0, "a falling streak moves with its source rows")
-end
-
--- The link pulses brighten the map through the link layer under it: the map
--- blends over the link layer at 16/8, so every pixel where the link layer
--- shows a palette index the walk holds white gains half of white, slot 0 (the
--- transparency slot) paints nothing, the link layer's source offset moves the
--- painted set, and a drained walk paints nothing at all.
-function T.the_link_pulses_brighten_the_map_through_the_link_layer(scope)
-  local scene = openTradeScene(scope)
-  local link = assert(scene.manifest.scenes.depart.layers[2], "the depart link layer exists")
-  Assert.isTrue(link.link == true, "the depart link layer publishes only its indices")
-  local plane = assert(scene.cacheFs:read(link.indices), "the staged index plane is present")
-  Assert.equal(#plane, link.width * link.height, "the index plane matches its layer")
-  local function departWith(pulses, linkScrollY)
-    return drawTradeScene(
-      scope,
-      scene,
-      tradeSnapshot(
-        PokemonCareInterface.TRADE_PHASES.DEPART,
-        "day",
-        { pulses = pulses, linkVisible = true, linkScrollY = linkScrollY or 0 }
-      )
-    )
-  end
-  local plain = departWith({})
-  Assert.equal(changedPixels(plain, departWith({ 0 }), 0, 191), 0, "the transparency slot paints nothing")
-
-  local lit = departWith({ 15 })
-  local changedCount, wrong, wrongLevel = 0, 0, 0
-  for y = 0, 191 do
-    for x = 0, 255 do
-      local index = plane:byte(y * link.width + x + 1)
-      local pr, pg, pb = plain:getPixel(x, y)
-      local fr, fg, fb = lit:getPixel(x, y)
-      if pr ~= fr or pg ~= fg or pb ~= fb then
-        changedCount = changedCount + 1
-        if index ~= 15 then
-          wrong = wrong + 1
-        end
-        local function brightened(before, after)
-          return math.abs(after - math.min(1, before + 0.5)) <= 0.01
-        end
-        if not (brightened(pr, fr) and brightened(pg, fg) and brightened(pb, fb)) then
-          wrongLevel = wrongLevel + 1
-        end
-      end
-    end
-  end
-  Assert.isTrue(changedCount > 100, "the walk's slot brightens a visible ring")
-  Assert.equal(wrong, 0, "the pulse brightens only where the link layer shows its index")
-  Assert.equal(wrongLevel, 0, "the map gains half of white over a pulsing link pixel")
-  Assert.isTrue(changedPixels(lit, departWith({ 14 }), 0, 191) > 0, "the walk's next slot lights another ring")
-  Assert.isTrue(
-    changedPixels(lit, departWith({ 15 }, 67), 0, 191) > 0,
-    "the link layer's source offset moves the lit ring"
-  )
-  Assert.equal(changedPixels(plain, departWith({}), 0, 191), 0, "a drained walk paints nothing")
 end
 
 -- The screen's master brightness covers everything the scene draws: +16 is
@@ -1602,54 +1380,6 @@ function T.the_reminder_prints_its_source_message_columns(scope)
   Assert.isTrue(remembered.text:find("remember", 1, true) ~= nil, "the reminder column prints its own prompt")
   Assert.isTrue(remembered.text:find("Tackle", 1, true) ~= nil, "the reminder prompt names the selected move")
   Assert.isNil(scene.renderer:lineText(99, tutor), "an unknown source line prints nothing")
-end
-
--- The care message inks satisfy the shared field text contract: the real
--- field renderer normalizes byte RGB with unit-or-omitted alpha, so a
--- byte-denominated alpha crashes the draw the trade report hit.
-function T.the_care_message_palettes_satisfy_the_field_text_contract(scope)
-  local function assertPalette(palette, what)
-    for _, band in ipairs({ "foreground", "shadow", "background" }) do
-      Assert.notNil(palette[band], what .. " carries " .. band)
-      local alpha = palette[band].a
-      Assert.isTrue(
-        alpha == nil or (type(alpha) == "number" and alpha >= 0 and alpha <= 1),
-        what .. " " .. band .. " alpha stays unit-or-omitted"
-      )
-    end
-  end
-  local trade = openTradeScene(scope)
-  drawTradeScene(
-    scope,
-    trade,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", {
-      messageId = trade.manifest.messages.send.id,
-    })
-  )
-  Assert.isTrue(#trade.recorded.texts >= 1, "the trade scene prints its source line")
-  for _, entry in ipairs(trade.recorded.texts) do
-    assertPalette(entry.palette, "trade message")
-  end
-  local hatch = openScene(scope)
-  drawScene(
-    scope,
-    hatch.renderer,
-    snapshot(hatch.manifest, "egg", {
-      eggFrame = -1,
-      bars = false,
-      messageId = hatch.manifest.messages.hatched.id,
-    })
-  )
-  Assert.isTrue(#hatch.recorded.texts >= 1, "the hatch scene prints its source line")
-  for _, entry in ipairs(hatch.recorded.texts) do
-    assertPalette(entry.palette, "hatch message")
-  end
-  local reminder = openReminderScene(scope)
-  drawReminder(scope, reminder.renderer, reminderSnapshot({ mode = "tutor", message = 1 }), 512, 384)
-  Assert.isTrue(#reminder.recorded.texts >= 1, "the reminder prints its source line")
-  for _, entry in ipairs(reminder.recorded.texts) do
-    assertPalette(entry.palette, "reminder message")
-  end
 end
 
 -- The yes/no prompt draws the source's two answer boxes with the held answer

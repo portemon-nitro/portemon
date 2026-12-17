@@ -151,8 +151,10 @@ local T = GraphicsSmoke.suite({
       then
         break
       end
-      state:draw()
       state:update(SourceTick.DT)
+      if state.runtime.session.mapEntryStage == "await_presentation" then
+        state:draw()
+      end
     end
     Assert.isNil(state.runtime.session.mapEntryStage, "production field entry settles before capture")
     Assert.notNil(state.runtime.followingMon:partnerActorId(), "production field entry installs the gifted follower")
