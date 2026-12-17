@@ -360,20 +360,21 @@ function PokewalkerMode:_openEntry(entry)
     audio = self._audio,
     devicePreferences = self._devicePreferences,
     onResult = function(result)
-      if result.kind == "main_menu" then
+      assert(result.kind == "main_menu", "the companion screen reports only its close")
+      -- Closing the walker returns to the picker while another save
+      -- can be chosen there; a single actionable save leaves the route.
+      self:_closeScreen()
+      self._saveId = nil
+      self._entries = self:_enumerate()
+      if #self:_actionable() <= 1 then
         self:close()
-      elseif result.kind == "picker" then
-        -- Change save: retire the open companion and re-enumerate the
-        -- picker in place, without leaving the standalone route.
-        self:_closeScreen()
-        self._saveId = nil
-        self._entries = self:_enumerate()
-        self._pickerFocus = self._lastSelectedSaveId
-        self._pickerScroll = 0
-        self._pickerPlan = nil
-        self._pickerPlanKey = nil
-        self._error = nil
+        return
       end
+      self._pickerFocus = self._lastSelectedSaveId
+      self._pickerScroll = 0
+      self._pickerPlan = nil
+      self._pickerPlanKey = nil
+      self._error = nil
     end,
   })
   if not composeOk then

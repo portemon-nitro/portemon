@@ -28,8 +28,8 @@ PokewalkerDevice.BUTTON_RECTS = {
 
 ---@type { left: PokewalkerDeviceRect, right: PokewalkerDeviceRect }
 PokewalkerDevice.KEY_RECTS = {
-  left = { x = 18, y = 165, width = 50, height = 12 },
-  right = { x = 188, y = 165, width = 50, height = 12 },
+  left = { x = 28, y = 156, width = 48, height = 12 },
+  right = { x = 180, y = 156, width = 48, height = 12 },
 }
 
 local function hex(value)

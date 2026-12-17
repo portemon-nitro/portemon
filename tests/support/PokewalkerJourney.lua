@@ -276,14 +276,12 @@ end
 
 local ALLOWED_ACTIONS = {
   depart = true,
-  change_save = true,
   select_mon = true,
   select_course = true,
   confirm_depart = true,
   recall = true,
   confirm_recall = true,
   recall_last_good = true,
-  records = true,
   permission = true,
   pin_shortcut = true,
   dowsing = true,
@@ -296,13 +294,10 @@ local ALLOWED_ACTIONS = {
   confirm_send_back = true,
   erase_records = true,
   confirm_erase = true,
-  event_log = true,
   resume_reward = true,
   accept_reward = true,
   decline_reward = true,
   confirm_abandon = true,
-  more = true,
-  carry = true,
   back = true,
 }
 
@@ -334,28 +329,6 @@ function Journey.activate(screen, actionId, payload)
       end
     end
     return false
-  end
-  -- Small-host home paging: turn MORE pages (the same presses a
-  -- player makes) until the named action is on the offered page.
-  local turns = 0
-  while not offers(status) and turns < 8 do
-    local hasMore = false
-    for _, id in ipairs(status.actions or {}) do
-      if id == "more" then
-        hasMore = true
-      end
-    end
-    if not hasMore then
-      break
-    end
-    if type(screen.activateAction) == "function" then
-      screen:activateAction("more", {})
-    else
-      screen:updateFixed({ { type = "action", action = "more" } })
-    end
-    Journey.tickScreen(screen, 3)
-    status = Journey.screenStatus(screen)
-    turns = turns + 1
   end
   Assert.isTrue(offers(status), "the companion screen offers the " .. actionId .. " action before it is activated")
   payload = payload or {}
@@ -648,34 +621,6 @@ function Journey.activateWalker(game, actionId, payload)
       end
     end
     return false
-  end
-  -- The PC child is the small host: turn its MORE pages until the
-  -- named action is offered, exactly as a player would.
-  local turns = 0
-  while not offers(status) and turns < 8 do
-    local hasMore = false
-    for _, id in ipairs(status.actions or {}) do
-      if id == "more" then
-        hasMore = true
-      end
-    end
-    if not hasMore then
-      break
-    end
-    local pageChild = host:activeChild()
-    Assert.isTrue(
-      pageChild ~= nil and type(pageChild.activateAction) == "function",
-      "the bound companion child accepts semantic actions"
-    )
-    pageChild:activateAction("more", {})
-    for _ = 1, 3 do
-      game:step()
-    end
-    if not host:isActive() then
-      break
-    end
-    status = host:status()
-    turns = turns + 1
   end
   Assert.isTrue(offers(status), "the bound companion screen offers " .. actionId)
   local handle = assert(host:activeHandle())

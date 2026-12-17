@@ -10,6 +10,7 @@ local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 
 local T = {
   metadata = {
@@ -122,21 +123,18 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     })
     Journey.tickScreen(screen, 6)
 
-    -- HOME paints the committed course scene and samples the sprite clip
-    -- by the fixed tick advanced in updateFixed.
+    -- HOME is the device face with its LCD home page; the committed
+    -- course visual still resolves for the first unlocked course.
     local customs, home = sceneCustomOps(screen)
     local courses = Journey.coursesFor(cacheFs)
-    local sceneOp, spriteSeen = nil, {}
+    local painted = {}
     for _, op in ipairs(customs) do
-      if op.name == "walkerScene" then
-        sceneOp = op
-      elseif op.name == "walkerSprite" then
-        spriteSeen[op.value.frameIndex] = true
-      end
+      painted[op.name] = op
     end
-    Assert.notNil(sceneOp, "HOME emits the committed scene paint op")
-    Assert.equal(sceneOp.value.path, courses[0].scene, "HOME paints the first unlocked course scene")
-    Assert.isTrue(next(spriteSeen) ~= nil, "HOME emits the sampled companion sprite op")
+    Assert.notNil(painted.walkerDevice, "HOME emits the device face paint op")
+    Assert.notNil(painted.walkerLcd, "HOME emits the LCD paint op")
+    Assert.equal(home.lcd.page, "home", "the LCD shows the home page")
+    Assert.equal(home.scenePath, courses[0].scene, "HOME resolves the first unlocked course scene")
 
     local drawOps = {}
     local graphics = { ops = drawOps }
@@ -147,6 +145,8 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     function graphics.translate() end
     function graphics.scale() end
     function graphics.setColor() end
+    function graphics.polygon() end
+    function graphics.circle() end
     function graphics.rectangle(mode, x, y, w, h)
       graphics.ops[#graphics.ops + 1] = { op = "rect", mode = mode, x = x, y = y, width = w, height = h }
     end
@@ -172,20 +172,14 @@ function T.tests.box_picker_and_home_paint_over_real_input()
       graphics.ops[#graphics.ops + 1] = { op = "text", value = value }
     end
     screen:draw({ graphics = graphics, textRenderer = text }, home)
-    local sceneRectPainted = false
+    local lcdRect = PokewalkerDevice.LCD_RECT
+    local lcdPainted = false
     for _, op in ipairs(drawOps) do
-      if op.op == "rect" and op.x == 12 and op.y == 12 then
-        sceneRectPainted = true
-      end
-      if op.op == "draw" then
-        -- A committed scene lease paints through the sampler instead
-        -- of the fallback plate rectangle.
-        sceneRectPainted = true
+      if op.op == "draw" and op.x == lcdRect.x and op.y == lcdRect.y then
+        lcdPainted = true
       end
     end
-    Assert.isTrue(sceneRectPainted, "HOME draw paints the scene through the published plan")
-
-    Assert.isTrue(next(spriteSeen) ~= nil, "HOME emits a sprite paint op for the committed visual")
+    Assert.isTrue(lcdPainted, "HOME draw presents the composed LCD image through the published plan")
 
     -- Pointer departure through the published home target.
     local departRect = assert(home.targets.depart, "HOME publishes the departure target")
@@ -245,17 +239,13 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     Assert.equal(store.saves, 1, "the real-input departure publishes exactly once")
     Assert.equal(away.active.mon.species, "CHIKORITA", "the pointer-selected box-zero mon departed")
 
-    -- With the companion away, HOME paints its sampled idle-walk clip:
-    -- the frame index advances across ticks in updateFixed.
-    -- With the companion away, HOME paints the away companion sprite.
-    local awayCustoms = sceneCustomOps(screen)
-    local awaySprite = false
-    for _, op in ipairs(awayCustoms) do
-      if op.name == "walkerSprite" then
-        awaySprite = true
-      end
-    end
-    Assert.isTrue(awaySprite, "HOME paints the away companion sprite op")
+    -- The departure reads as an LCD message until B dismisses it to
+    -- the away companion's home page.
+    Assert.equal(Journey.screenStatus(screen).lcd.page, "message", "the departure reads as an LCD message")
+    key(screen, { type = "cancel" })
+    local awayHome = Journey.screenStatus(screen)
+    Assert.equal(awayHome.lcd.page, "home", "B dismisses the message to the home page")
+    Assert.equal(awayHome.keys.left, "recall", "the away home offers the return key")
     Journey.closeScreen(screen)
   end, debug.traceback)
   release()
@@ -264,7 +254,7 @@ function T.tests.box_picker_and_home_paint_over_real_input()
   end
 end
 
--- The idle-walk sprite samples the committed clip by the fixed tick:
+-- The home walk frame samples the committed clip by the fixed tick:
 -- synthetic decoded icon frames (the fixture snapshot carries no mon
 -- icon pages) run through the real preparation/conversion pipeline.
 function T.tests.home_sprite_animates_from_committed_clip()
@@ -313,11 +303,9 @@ function T.tests.home_sprite_animates_from_committed_clip()
     local seen = {}
     for _ = 1, 8 do
       Journey.tickScreen(screen, 4)
-      local customs = sceneCustomOps(screen)
-      for _, op in ipairs(customs) do
-        if op.name == "walkerSprite" then
-          seen[op.value.frameIndex] = true
-        end
+      local frameIndex = Journey.screenStatus(screen).visualFrameIndex
+      if frameIndex ~= nil then
+        seen[frameIndex] = true
       end
     end
     local distinct = 0
@@ -448,6 +436,11 @@ function T.tests.picker_focus_persists_and_pointer_selects()
     Assert.equal(mode:view().phase, "box", "the host tap opens the box picker")
     tapMode(assert(mode:view().targets.back, "the box picker publishes its back target"))
     Assert.equal(mode:view().phase, "home", "the released host tap lets a second tap return home")
+    -- B at home closes the walker; with two actionable saves the route
+    -- returns to its picker instead of leaving.
+    mode:gamepadpressed(nil, "b")
+    Assert.notNil(mode:view().picker, "closing the walker returns to the save picker")
+    Assert.isNil(mode:view().saveId, "no save stays open behind the picker")
     mode:close()
   end, debug.traceback)
   release()

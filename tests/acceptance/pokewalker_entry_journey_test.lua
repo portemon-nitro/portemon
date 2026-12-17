@@ -177,8 +177,12 @@ function T.tests.standalone_route_skips_picker_for_one_save_and_resumes_the_last
     Assert.equal(view.versionId, versionId, "the route binds the selected version")
     Assert.equal(store.saves, 0, "opening the route writes no save")
     Assert.isTrue(type(mode.close) == "function", "the route closes through PokewalkerMode.close")
-    mode:close()
+    -- B at home closes the walker; with one actionable save the route
+    -- leaves for the Main Menu.
+    mode:gamepadpressed(nil, "b")
+    Assert.equal(#results, 1, "closing the walker ends the single-save route once")
     Assert.equal(results[1].kind, "main_menu", "closing the route returns to the Main Menu")
+    mode:close()
 
     local secondId = Journey.seedSave(store, templateRecord(versionId), "SECOND")
     local resumedResults = {}

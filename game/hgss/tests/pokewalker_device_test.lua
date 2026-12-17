@@ -138,6 +138,55 @@ function T.draw_paints_the_shell_within_the_pane_and_leaves_the_lcd_to_the_calle
   Assert.isTrue(polygons >= 3, "red, band, and white shell regions are painted")
 end
 
+-- Point inside a convex polygon given as a flat x,y vertex list.
+local function insideConvex(vertices, x, y)
+  local sign = 0
+  local count = #vertices / 2
+  for index = 0, count - 1 do
+    local ax, ay = vertices[index * 2 + 1], vertices[index * 2 + 2]
+    local nextIndex = (index + 1) % count
+    local bx, by = vertices[nextIndex * 2 + 1], vertices[nextIndex * 2 + 2]
+    local cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+    if cross ~= 0 then
+      local side = cross > 0 and 1 or -1
+      if sign ~= 0 and side ~= sign then
+        return false
+      end
+      sign = side
+    end
+  end
+  return true
+end
+
+function T.shell_keys_sit_inside_the_painted_shell()
+  local graphics = recordingGraphics()
+  Device.draw(graphics, { keys = {}, dimmed = false, text = recordingText() })
+  local lowest = nil
+  for _, call in ipairs(graphics.calls) do
+    if call.name == "polygon" then
+      local vertices = call.args[1]
+      local maxY = 0
+      for index = 2, #vertices, 2 do
+        maxY = math.max(maxY, vertices[index])
+      end
+      if lowest == nil or maxY >= lowest.maxY then
+        lowest = { vertices = vertices, maxY = maxY }
+      end
+    end
+  end
+  local shell = assert(lowest, "the lower shell half is painted").vertices
+  for name, rect in pairs(Device.KEY_RECTS) do
+    for _, corner in ipairs({
+      { rect.x, rect.y },
+      { rect.x + rect.width, rect.y },
+      { rect.x, rect.y + rect.height },
+      { rect.x + rect.width, rect.y + rect.height },
+    }) do
+      Assert.isTrue(insideConvex(shell, corner[1], corner[2]), name .. " key corner lies on the shell")
+    end
+  end
+end
+
 function T.draw_labels_keys_pressed_buttons_and_dimming()
   local text = recordingText()
   local plain = recordingGraphics()
