@@ -353,4 +353,34 @@ function T.parent_links_reconstruct_without_copying_routes_per_neighbor()
   Assert.equal(result.finalState.fieldZ, 4)
 end
 
+function T.resumable_search_matches_synchronous_plan_with_bounded_slices()
+  local map = fakeMap()
+  local context = contextFor(map, 4, 0)
+  local goal = tileGoal(14, 0, 0)
+  local expected = FieldRoutePlanner.plan(context, goal, { maxExpanded = 512 })
+  local search = FieldRoutePlanner.newSearch(context, goal, { maxExpanded = 512 })
+  local slices = 0
+  local result = nil
+  local lastExpanded = 0
+  while result == nil do
+    local sliceResult = search:advance(2)
+    slices = slices + 1
+    local expanded = search:expandedCount()
+    Assert.isTrue(expanded - lastExpanded <= 2, "one advance spends at most its expansion slice")
+    lastExpanded = expanded
+    result = sliceResult
+    Assert.isTrue(slices < 512, "bounded slices still finish a bounded search")
+  end
+  Assert.isTrue(slices > 1, "a search larger than one slice yields nil between slices")
+  Assert.equal(result.status, expected.status)
+  Assert.equal(result.expanded, expected.expanded)
+  Assert.equal(#result.steps, #expected.steps)
+  for index, step in ipairs(result.steps) do
+    Assert.equal(step.direction, expected.steps[index].direction, "slice step " .. index .. " direction")
+    Assert.equal(step.fieldX, expected.steps[index].fieldX, "slice step " .. index .. " fieldX")
+    Assert.equal(step.fieldZ, expected.steps[index].fieldZ, "slice step " .. index .. " fieldZ")
+  end
+  Assert.equal(search:advance(1), result, "a completed search keeps returning its settled result")
+end
+
 return { tests = T }

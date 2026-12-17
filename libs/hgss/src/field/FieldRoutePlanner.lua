@@ -522,7 +522,11 @@ local function validateGoal(goal)
   end
 end
 
--- Plans a bounded route through ordinary production movement.
+-- Resumable bounded route search behind both the synchronous `plan` wrapper
+-- and the incremental navigation caller. One `advance` call performs at most
+-- the supplied number of heap pops (a search expansion plus any stale heap
+-- entry it drops) and returns nil until the same deterministic result the
+-- synchronous wrapper would produce is settled.
 --
 -- context = {
 --   map: live runtime map (terrain/collision/coverage for probes),
@@ -546,11 +550,30 @@ end
 -- crossing direction continues it), or "no_path". steps carry semantic
 -- direction plus predicted landing state; parent links reconstruct the
 -- finite path, never route copies per neighbor.
+---@class FieldRoutePlannerSearch
+---@field private _context FieldRoutePlannerContext
+---@field private _map FieldRoutePlannerMap
+---@field private _goal FieldRoutePlannerGoal
+---@field private _cells { fieldX: integer, fieldZ: integer }[]
+---@field private _open table[]
+---@field private _bestCost table<string, integer>
+---@field private _maxExpanded integer
+---@field private _maxEdges integer
+---@field private _expanded integer
+---@field private _sequence integer
+---@field private _boundary { node: FieldRoutePlannerNode, direction: string, distance: integer, entersTargetMap: boolean }?
+---@field private _partial { node: FieldRoutePlannerNode, distance: integer, g: integer, sequence: integer }?
+---@field private _targetHeader integer?
+---@field private _targetInsideCurrentMap boolean
+---@field private _result FieldRoutePlannerResult?
+local Search = {}
+Search.__index = Search
+
 ---@param context FieldRoutePlannerContext planner context
 ---@param goal FieldRoutePlannerGoal search goal
 ---@param limits FieldRoutePlannerLimits? explicit search budgets
----@return FieldRoutePlannerResult result
-function FieldRoutePlanner.plan(context, goal, limits)
+---@return FieldRoutePlannerSearch
+function FieldRoutePlanner.newSearch(context, goal, limits)
   assert(type(context) == "table", "route planning requires its context")
   assert(type(context.map) == "table", "route planning requires the live map")
   assert(type(context.start) == "table", "route planning requires its start state")
@@ -598,32 +621,129 @@ function FieldRoutePlanner.plan(context, goal, limits)
   bestCost[stateKey(startNode)] = 0
   push(open, { node = startNode, g = 0, h = startH, f = startH, sequence = sequence })
 
-  local expanded = 0
-  local boundary = nil
-  local partial = nil
   local targetX = goal.kind == "tile" and goal.fieldX or goal.targetX
   local targetZ = goal.kind == "tile" and goal.fieldZ or goal.targetZ
   local targetHeader = logicalZoneAt(map, targetX, targetZ)
   local targetInsideCurrentMap = targetHeader == map.mapId
 
-  while #open > 0 do
-    local entry = pop(open)
+  return setmetatable({
+    _context = context,
+    _map = map,
+    _goal = goal,
+    _cells = cells,
+    _open = open,
+    _bestCost = bestCost,
+    _maxExpanded = maxExpanded,
+    _maxEdges = maxEdges,
+    _expanded = 0,
+    _sequence = sequence,
+    _boundary = nil,
+    _partial = nil,
+    _targetHeader = targetHeader,
+    _targetInsideCurrentMap = targetInsideCurrentMap,
+    _result = nil,
+  }, Search)
+end
+
+---@return integer expansions consumed so far by this search
+function Search:expandedCount()
+  return self._expanded
+end
+
+---@return FieldRoutePlannerResult
+function Search:_finish()
+  local result
+  local boundary = self._boundary
+  if boundary ~= nil then
+    -- A found crossing always beats a nearer explored state: the crossing
+    -- step plus the engine recenter is the only way past the resident
+    -- region or into the next logical zone, while a nearer explored state
+    -- is a dead end the heap already emptied (a pocket that merely looks
+    -- closer by Manhattan distance). Report the walk to the edge plus its
+    -- one crossing step: the caller drives both, then replans from the
+    -- settled side. A candidate is recorded only when its real crossing
+    -- step reduces the selected goal's Manhattan distance from its source,
+    -- or when it enters the target's map even when the seam itself requires
+    -- a detour away from the goal.
+    local steps = reconstructSteps(boundary.node)
+    result = {
+      status = "boundary",
+      steps = steps,
+      expanded = self._expanded,
+      finalState = {
+        fieldX = boundary.node.fieldX,
+        fieldZ = boundary.node.fieldZ,
+        surfaceId = boundary.node.surfaceId,
+        worldY = boundary.node.worldY,
+      },
+      terminal = { direction = boundary.direction },
+    }
+  elseif self._partial ~= nil then
+    local partial = assert(self._partial, "a settled partial result retains its candidate")
+    local steps = reconstructSteps(partial.node)
+    result = {
+      status = "partial",
+      steps = steps,
+      expanded = self._expanded,
+      finalState = {
+        fieldX = partial.node.fieldX,
+        fieldZ = partial.node.fieldZ,
+        surfaceId = partial.node.surfaceId,
+        worldY = partial.node.worldY,
+      },
+      finalFacing = nil,
+    }
+  else
+    result = { status = "no_path", steps = {}, expanded = self._expanded, finalState = nil, finalFacing = nil }
+  end
+  self._result = result
+  return result
+end
+
+-- Advances the search by at most `maxWork` heap pops. Each pop is one search
+-- iteration: a fresh node expands (counting against the expansion budget) or
+-- a stale duplicate drops without expanding. Nil means the slice ended before
+-- the result settled; the same search object continues on the next call.
+---@param maxWork integer? maximum heap pops to process (nil settles up to the search cap)
+---@return FieldRoutePlannerResult? result settled result, or nil while slices remain
+---@return integer work heap pops performed in this call
+function Search:advance(maxWork)
+  if maxWork ~= nil then
+    assert(
+      type(maxWork) == "number" and maxWork >= 0 and maxWork % 1 == 0,
+      "route search work slice must be a non-negative integer"
+    )
+  end
+  if self._result ~= nil then
+    return self._result, 0
+  end
+  local work = 0
+  local context = self._context
+  local map = self._map
+  local goal = self._goal
+  local cells = self._cells
+  local maxEdges = self._maxEdges
+  while true do
+    if self._expanded >= self._maxExpanded or #self._open == 0 then
+      return self:_finish(), work
+    end
+    if maxWork ~= nil and work >= maxWork then
+      return nil, work
+    end
+    work = work + 1
+    local entry = pop(self._open)
     local node = entry.node
     -- Stale heap entries (a cheaper path to the same state was already
     -- queued) never expand twice: the first pop wins, later ones drop.
-    local fresh = bestCost[stateKey(node)] == entry.g
-    if fresh then
-      if expanded >= maxExpanded then
-        break
-      end
-      expanded = expanded + 1
+    if self._bestCost[stateKey(node)] == entry.g then
+      self._expanded = self._expanded + 1
       local exactFacing, viaResolver, finalIntent = matchGoal(context, node, goal)
       if exactFacing ~= nil then
         local steps = reconstructSteps(node)
-        return {
+        local result = {
           status = "exact",
           steps = steps,
-          expanded = expanded,
+          expanded = self._expanded,
           finalState = {
             fieldX = node.fieldX,
             fieldZ = node.fieldZ,
@@ -635,12 +755,14 @@ function FieldRoutePlanner.plan(context, goal, limits)
           terminal = goal.kind == "entry" and { direction = exactFacing } or nil,
           finalIntent = finalIntent,
         }
+        self._result = result
+        return result, work
       end
       if isPartialCandidate(node, goal) then
         local distance = distanceForProgress(node, goal, cells)
         local candidate = { node = node, distance = distance, g = entry.g, sequence = entry.sequence }
-        if rankPartial(candidate, partial) then
-          partial = candidate
+        if rankPartial(candidate, self._partial) then
+          self._partial = candidate
         end
       end
       -- A terminal tile never expands: an unrelated warp or coordinate
@@ -666,16 +788,20 @@ function FieldRoutePlanner.plan(context, goal, limits)
               -- closest found.
               local distance = distanceForProgress(destination, goal, cells)
               local sourceDistance = distanceForProgress(node, goal, cells)
-              local entersTargetMap = targetHeader ~= nil
-                and logicalZoneAt(map, destination.fieldX, destination.fieldZ) == targetHeader
-              local preferBoundary = boundary == nil
-              if boundary ~= nil then
-                local previousEntersTargetMap = boundary.entersTargetMap == true
+              local entersTargetMap = self._targetHeader ~= nil
+                and logicalZoneAt(map, destination.fieldX, destination.fieldZ) == self._targetHeader
+              local preferBoundary = self._boundary == nil
+              if self._boundary ~= nil then
+                local previousEntersTargetMap = self._boundary.entersTargetMap == true
                 preferBoundary = entersTargetMap ~= previousEntersTargetMap and entersTargetMap
-                  or entersTargetMap == previousEntersTargetMap and distance < boundary.distance
+                  or entersTargetMap == previousEntersTargetMap and distance < self._boundary.distance
               end
-              if not targetInsideCurrentMap and (distance < sourceDistance or entersTargetMap) and preferBoundary then
-                boundary =
+              if
+                not self._targetInsideCurrentMap
+                and (distance < sourceDistance or entersTargetMap)
+                and preferBoundary
+              then
+                self._boundary =
                   { node = node, direction = direction, distance = distance, entersTargetMap = entersTargetMap }
               end
             else
@@ -694,15 +820,15 @@ function FieldRoutePlanner.plan(context, goal, limits)
               local cost = entry.g + 1
               local coordinateMatches = goalCellMatches(destNode, goal, context.isTerminal)
               if
-                (bestCost[key] == nil or cost < bestCost[key])
+                (self._bestCost[key] == nil or cost < self._bestCost[key])
                 and (coordinateMatches or not context.isTerminal(destination.fieldX, destination.fieldZ))
               then
                 destNode.terminal = context.isTerminal(destination.fieldX, destination.fieldZ)
-                bestCost[key] = cost
+                self._bestCost[key] = cost
                 local h = distanceToGoal(destNode, cells)
-                sequence = sequence + 1
-                destNode.sequence = sequence
-                push(open, { node = destNode, g = cost, h = h, f = cost + h, sequence = sequence })
+                self._sequence = self._sequence + 1
+                destNode.sequence = self._sequence
+                push(self._open, { node = destNode, g = cost, h = h, f = cost + h, sequence = self._sequence })
               end
             end
           end
@@ -710,48 +836,19 @@ function FieldRoutePlanner.plan(context, goal, limits)
       end
     end
   end
+end
 
-  if boundary ~= nil then
-    -- A found crossing always beats a nearer explored state: the crossing
-    -- step plus the engine recenter is the only way past the resident
-    -- region or into the next logical zone, while a nearer explored state
-    -- is a dead end the heap already emptied (a pocket that merely looks
-    -- closer by Manhattan distance). Report the walk to the edge plus its
-    -- one crossing step: the caller drives both, then replans from the
-    -- settled side. A candidate is recorded only when its real crossing
-    -- step reduces the selected goal's Manhattan distance from its source,
-    -- or when it enters the target's map even when the seam itself requires
-    -- a detour away from the goal.
-    local steps = reconstructSteps(boundary.node)
-    return {
-      status = "boundary",
-      steps = steps,
-      expanded = expanded,
-      finalState = {
-        fieldX = boundary.node.fieldX,
-        fieldZ = boundary.node.fieldZ,
-        surfaceId = boundary.node.surfaceId,
-        worldY = boundary.node.worldY,
-      },
-      terminal = { direction = boundary.direction },
-    }
-  end
-  if partial ~= nil then
-    local steps = reconstructSteps(partial.node)
-    return {
-      status = "partial",
-      steps = steps,
-      expanded = expanded,
-      finalState = {
-        fieldX = partial.node.fieldX,
-        fieldZ = partial.node.fieldZ,
-        surfaceId = partial.node.surfaceId,
-        worldY = partial.node.worldY,
-      },
-      finalFacing = nil,
-    }
-  end
-  return { status = "no_path", steps = {}, expanded = expanded, finalState = nil, finalFacing = nil }
+-- Plans a bounded route through ordinary production movement and returns the
+-- settled result. Production navigation owns the resumable Search and steps
+-- it across frames; this wrapper keeps the synchronous contract for fixtures,
+-- the acceptance route helper, and one-shot diagnostics.
+---@param context FieldRoutePlannerContext planner context
+---@param goal FieldRoutePlannerGoal search goal
+---@param limits FieldRoutePlannerLimits? explicit search budgets
+---@return FieldRoutePlannerResult result
+function FieldRoutePlanner.plan(context, goal, limits)
+  local search = FieldRoutePlanner.newSearch(context, goal, limits)
+  return assert(search:advance(nil), "an unbounded search advance settles its result")
 end
 
 return FieldRoutePlanner

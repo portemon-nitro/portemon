@@ -7,9 +7,12 @@
 --
 -- Budgets per request (production): initial search + at most 2 replans
 -- (3 searches), 512 expansions per search, 1536 total, 64 executed movement
--- edges, at most 2 seamless boundary continuations. All deterministic
--- counters, never wall-clock deadlines. A repeated blocker cannot loop:
--- every replan consumes the shared search budget, then the request ends.
+-- edges, at most 2 seamless boundary continuations, and 32 search expansions
+-- per fixed-tick admission call. All deterministic counters, never wall-clock
+-- deadlines. A search larger than one slice keeps its heap and progress across
+-- ticks and yields no intent until the result settles. A repeated blocker
+-- cannot loop: every replan consumes the shared search budget, then the
+-- request ends.
 
 local FieldRoutePlanner = require("libs.hgss.src.field.FieldRoutePlanner")
 
@@ -31,6 +34,9 @@ local FieldRoutePlanner = require("libs.hgss.src.field.FieldRoutePlanner")
 ---@field triggerCrossing { direction: string }? live arrival script-trigger step after a partial walk settles
 ---@field actionEmitted boolean
 ---@field planMapId integer?
+---@field planSearch FieldRoutePlannerSearch? resumable search awaiting the next tick slice
+---@field planGoal FieldRoutePlannerGoal? goal owned by the resumable search
+---@field planStart { fieldX: integer, fieldZ: integer, surfaceId: integer?, worldY: number?, mode: string?, mapId: integer? }? live start identity captured when a search starts
 ---@field inFlight boolean
 ---@field budgets { searches: integer, expanded: integer, edges: integer, continuations: integer }
 ---@field limits { maxSearches: integer, maxExpandedPerSearch: integer, maxExpandedTotal: integer, maxEdges: integer, maxContinuations: integer }
@@ -99,6 +105,7 @@ FieldNavigation.__index = FieldNavigation
 FieldNavigation.MAX_SEARCHES = 3
 FieldNavigation.MAX_EXPANDED_PER_SEARCH = 512
 FieldNavigation.MAX_EXPANDED_TOTAL = 1536
+FieldNavigation.MAX_EXPANDED_PER_TICK = 32
 FieldNavigation.MAX_EDGES = 64
 FieldNavigation.MAX_CONTINUATIONS = 2
 
@@ -134,6 +141,9 @@ function FieldNavigation.new(options)
     warpCrossing = nil,
     actionEmitted = false,
     planMapId = nil,
+    planSearch = nil,
+    planGoal = nil,
+    planStart = nil,
     inFlight = false,
     budgets = { searches = 0, expanded = 0, edges = 0, continuations = 0 },
     limits = {
@@ -162,6 +172,9 @@ function FieldNavigation:_resetRoute()
   self.warpCrossing = nil
   self.triggerCrossing = nil
   self.actionEmitted = false
+  self.planSearch = nil
+  self.planGoal = nil
+  self.planStart = nil
   self.inFlight = false
   self.partial = false
 end
@@ -925,48 +938,13 @@ local function assistedFinalTileAdmitted(self, query, step)
   return warp ~= nil and warpIdentityMatches(warp, assistance.identity, query.mapId)
 end
 
--- Plans (or replans) from live state inside the shared budgets. Returns
--- true when a route is in flight, false when the request ended.
+-- Applies a settled search result to the request. Returns true when a route
+-- is now in flight, false when the request ended.
 ---@param query FieldNavigationQuery live session query context
+---@param goal FieldRoutePlannerGoal goal owned by the settled search
+---@param result FieldRoutePlannerResult settled route result
 ---@return boolean
-function FieldNavigation:_plan(query)
-  self:_resetRoute()
-  if self.budgets.searches >= self.limits.maxSearches then
-    self:_fail()
-    return false
-  end
-  if self.budgets.expanded >= self.limits.maxExpandedTotal then
-    self:_fail()
-    return false
-  end
-  local goal = self:_buildGoal(query)
-  if goal == nil then
-    self:_fail()
-    return false
-  end
-  local player = query.player
-  local remainingTotal = self.limits.maxExpandedTotal - self.budgets.expanded
-  local perSearch = math.min(self.limits.maxExpandedPerSearch, remainingTotal)
-  local remainingEdges = self.limits.maxEdges - self.budgets.edges
-  if remainingEdges < 0 then
-    remainingEdges = 0
-  end
-  local result = FieldRoutePlanner.plan({
-    map = query.map,
-    occupancy = query.occupancy,
-    mode = query.mode,
-    start = {
-      fieldX = player.fieldX,
-      fieldZ = player.fieldZ,
-      surfaceId = player.surfaceId,
-      worldY = player.worldY,
-      facing = player.facing,
-    },
-    isTerminal = query.isTerminal,
-    resolveIntent = query.resolveIntent,
-  }, goal, { maxExpanded = perSearch, maxEdges = remainingEdges })
-  self.budgets.searches = self.budgets.searches + 1
-  self.budgets.expanded = self.budgets.expanded + result.expanded
+function FieldNavigation:_applyPlanResult(query, goal, result)
   if result.status == "exact" then
     self.goal = goal
     self.finalIntent = result.finalIntent
@@ -1059,6 +1037,92 @@ function FieldNavigation:_plan(query)
   end
   self:_fail()
   return false
+end
+
+-- Advances (or starts) the request's search inside the shared budgets and the
+-- caller's per-tick work slice. Returns true when a route result settled and
+-- applied, false while a slice remains or the request ended.
+---@param query FieldNavigationQuery live session query context
+---@param budget { expansions: integer } remaining search work allowed in this call
+---@return boolean
+function FieldNavigation:_plan(query, budget)
+  local player = query.player
+  local search = self.planSearch
+  if search ~= nil then
+    local start = assert(self.planStart, "an in-progress plan retains its start state")
+    local stale = start.fieldX ~= player.fieldX
+      or start.fieldZ ~= player.fieldZ
+      or start.surfaceId ~= player.surfaceId
+      or start.worldY ~= player.worldY
+      or start.mode ~= query.mode
+      or start.mapId ~= query.mapId
+    if stale then
+      search = nil
+      self.planSearch = nil
+      self.planGoal = nil
+      self.planStart = nil
+    end
+  end
+  if search == nil then
+    self:_resetRoute()
+    if self.budgets.searches >= self.limits.maxSearches then
+      self:_fail()
+      return false
+    end
+    if self.budgets.expanded >= self.limits.maxExpandedTotal then
+      self:_fail()
+      return false
+    end
+    local builtGoal = self:_buildGoal(query)
+    if builtGoal == nil then
+      self:_fail()
+      return false
+    end
+    local remainingTotal = self.limits.maxExpandedTotal - self.budgets.expanded
+    local perSearch = math.min(self.limits.maxExpandedPerSearch, remainingTotal)
+    local remainingEdges = self.limits.maxEdges - self.budgets.edges
+    if remainingEdges < 0 then
+      remainingEdges = 0
+    end
+    self.planGoal = builtGoal
+    self.planStart = {
+      fieldX = player.fieldX,
+      fieldZ = player.fieldZ,
+      surfaceId = player.surfaceId,
+      worldY = player.worldY,
+      mode = query.mode,
+      mapId = query.mapId,
+    }
+    search = FieldRoutePlanner.newSearch({
+      map = query.map,
+      occupancy = query.occupancy,
+      mode = query.mode,
+      start = {
+        fieldX = player.fieldX,
+        fieldZ = player.fieldZ,
+        surfaceId = player.surfaceId,
+        worldY = player.worldY,
+        facing = player.facing,
+      },
+      isTerminal = query.isTerminal,
+      resolveIntent = query.resolveIntent,
+    }, builtGoal, { maxExpanded = perSearch, maxEdges = remainingEdges })
+    self.planSearch = search
+    self.budgets.searches = self.budgets.searches + 1
+  end
+  local goal = assert(self.planGoal, "an active plan retains its goal")
+  local expandedBefore = search:expandedCount()
+  local result, work = search:advance(budget.expansions)
+  local expandedAfter = search:expandedCount()
+  self.budgets.expanded = self.budgets.expanded + (expandedAfter - expandedBefore)
+  budget.expansions = math.max(0, budget.expansions - work)
+  if result == nil then
+    return false
+  end
+  self.planSearch = nil
+  self.planGoal = nil
+  self.planStart = nil
+  return self:_applyPlanResult(query, goal, result)
 end
 
 -- The live input-path warp from the arrival stand, if the tile the
@@ -1202,8 +1266,9 @@ end
 -- The Action edge leaves only after a live resolver recheck confirms the
 -- expected identity; anything else replans (bounded) or ends.
 ---@param query FieldNavigationQuery live session query context
+---@param budget { expansions: integer } remaining search work allowed in this call
 ---@return FieldNavigationIntent?
-function FieldNavigation:_finalIntent(query)
+function FieldNavigation:_finalIntent(query, budget)
   local player = query.player
   if self.warpCrossing ~= nil or self.triggerCrossing ~= nil then
     -- The arrival warp edge rode the ordinary facing-trigger path, and the
@@ -1218,10 +1283,10 @@ function FieldNavigation:_finalIntent(query)
     if self.terminalEmitted then
       -- The entry edge left no owner claim behind (blocked or stale):
       -- replan inside the shared budgets instead of retrying blindly.
-      if not self:_plan(query) then
+      if not self:_plan(query, budget) then
         return nil
       end
-      return self:nextIntent(query)
+      return self:_nextIntent(query, budget)
     end
     if self.budgets.edges >= self.limits.maxEdges then
       self:_fail()
@@ -1231,10 +1296,10 @@ function FieldNavigation:_finalIntent(query)
     assert(goal.kind == "entry", "terminal navigation edges are intended entries")
     local isIntendedEntry = assert(query.isLiveIntendedEntry, "entry routes require live input admission")
     if isIntendedEntry(self.terminal.direction, goal.targetX, goal.targetZ) ~= true then
-      if not self:_plan(query) then
+      if not self:_plan(query, budget) then
         return nil
       end
-      return self:nextIntent(query)
+      return self:_nextIntent(query, budget)
     end
     -- A touch-selected warp only crosses its own terminal edge: the live
     -- warp identity must still select the chosen warp.
@@ -1250,10 +1315,10 @@ function FieldNavigation:_finalIntent(query)
     if self.boundaryEmitted then
       -- The crossing left the map unchanged (blocked): replan inside the
       -- shared budgets; a settled handoff is handled by the caller instead.
-      if not self:_plan(query) then
+      if not self:_plan(query, budget) then
         return nil
       end
-      return self:nextIntent(query)
+      return self:_nextIntent(query, budget)
     end
     if self.budgets.edges >= self.limits.maxEdges then
       self:_fail()
@@ -1271,10 +1336,10 @@ function FieldNavigation:_finalIntent(query)
         and (resolved.fieldX ~= targetX or resolved.fieldZ ~= targetZ)
       )
     then
-      if not self:_plan(query) then
+      if not self:_plan(query, budget) then
         return nil
       end
-      return self:nextIntent(query)
+      return self:_nextIntent(query, budget)
     end
     self.boundaryEmitted = true
     self.budgets.edges = self.budgets.edges + 1
@@ -1306,10 +1371,10 @@ function FieldNavigation:_finalIntent(query)
       self.actionEmitted = true
       return { action = true }
     end
-    if not self:_plan(query) then
+    if not self:_plan(query, budget) then
       return nil
     end
-    return self:nextIntent(query)
+    return self:_nextIntent(query, budget)
   end
   if self.partial then
     -- Partial routes never carry a touch-selected target: the planner
@@ -1456,6 +1521,13 @@ end
 ---@param query FieldNavigationQuery live session query context
 ---@return FieldNavigationIntent?
 function FieldNavigation:nextIntent(query)
+  return self:_nextIntent(query, { expansions = FieldNavigation.MAX_EXPANDED_PER_TICK })
+end
+
+---@param query FieldNavigationQuery live session query context
+---@param budget { expansions: integer } remaining search work allowed in this call
+---@return FieldNavigationIntent?
+function FieldNavigation:_nextIntent(query, budget)
   if self.target == nil then
     return nil
   end
@@ -1468,7 +1540,7 @@ function FieldNavigation:nextIntent(query)
     end
     self.budgets.continuations = self.budgets.continuations + 1
     self.planMapId = query.mapId
-    if not self:_plan(query) then
+    if not self:_plan(query, budget) then
       return nil
     end
   end
@@ -1476,7 +1548,7 @@ function FieldNavigation:nextIntent(query)
     return nil
   end
   if self.steps == nil then
-    if not self:_plan(query) then
+    if not self:_plan(query, budget) then
       return nil
     end
   end
@@ -1486,7 +1558,7 @@ function FieldNavigation:nextIntent(query)
     local actorId = assert(self.target.actorId, "an actor request carries its actor identity")
     local live = query.actorTile(actorId)
     if live == nil or live.fieldX ~= self.goalLive.fieldX or live.fieldZ ~= self.goalLive.fieldZ then
-      if not self:_plan(query) then
+      if not self:_plan(query, budget) then
         return nil
       end
     end
@@ -1503,7 +1575,7 @@ function FieldNavigation:nextIntent(query)
   end
   local steps = assert(self.steps, "a planned request carries its steps")
   if self.cursor > #steps then
-    return self:_finalIntent(query)
+    return self:_finalIntent(query, budget)
   end
   if self.budgets.edges >= self.limits.maxEdges then
     self:_fail()
@@ -1569,10 +1641,10 @@ function FieldNavigation:nextIntent(query)
       and not finalSelectedTile
     )
   then
-    if not self:_plan(query) then
+    if not self:_plan(query, budget) then
       return nil
     end
-    return self:nextIntent(query)
+    return self:_nextIntent(query, budget)
   end
   self.pending = { fieldX = step.fieldX, fieldZ = step.fieldZ, surfaceId = step.surfaceId }
   return { direction = step.direction }

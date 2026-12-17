@@ -132,6 +132,25 @@ local function driveEdge(navigation, query, intent)
   navigation:observeCommit({ fieldX = player.fieldX, fieldZ = player.fieldZ, surfaceId = player.surfaceId })
 end
 
+-- Production admits at most one bounded search slice per fixed tick, so a
+-- route intent may settle after several nil ticks. Tests that wait for the
+-- next intent drive those slice ticks without weakening their call bound.
+local function awaitIntent(navigation, query, maxCalls, label)
+  maxCalls = maxCalls or 512
+  local calls = 0
+  while calls < maxCalls do
+    local intent = navigation:nextIntent(query)
+    calls = calls + 1
+    if intent ~= nil then
+      return intent
+    end
+    if not navigation:isActive() then
+      return nil
+    end
+  end
+  error((label or "navigation") .. " did not settle within " .. maxCalls .. " tick calls", 2)
+end
+
 function T.walk_request_emits_single_edges_and_ends_on_arrival()
   local map = fakeMap()
   local player = playerAt(4, 0, "east")
@@ -145,7 +164,7 @@ function T.walk_request_emits_single_edges_and_ends_on_arrival()
   local edges = 0
   local peak = { searches = 0, edges = 0 }
   while edges < 10 do
-    local intent = navigation:nextIntent(query)
+    local intent = awaitIntent(navigation, query, 512, "walk route edge")
     if intent == nil then
       break
     end
@@ -227,15 +246,15 @@ function T.replacing_a_partial_route_with_an_exact_route_clears_partial_state()
   local query = queryFor(map, player)
   local navigation = FieldNavigation.new()
   Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
-  Assert.notNil(navigation:nextIntent(query), "the partial plan emits its reachable edge")
+  Assert.notNil(awaitIntent(navigation, query, 512, "partial route edge"), "the partial plan emits its reachable edge")
   navigation:observeRefusal()
   map.collision.isBlockedLocal = function()
     return false
   end
-  local first = navigation:nextIntent(query)
+  local first = awaitIntent(navigation, query, 512, "replacement exact route edge")
   Assert.notNil(first, "the replacement exact plan emits from the unchanged player")
   driveEdge(navigation, query, first)
-  driveEdge(navigation, query, assert(navigation:nextIntent(query)))
+  driveEdge(navigation, query, assert(awaitIntent(navigation, query, 512, "replacement second edge")))
   Assert.isNil(navigation:nextIntent(query), "arrival consumes the completed exact walk")
   Assert.isFalse(navigation:isActive(), "the replacement route ends on arrival")
   Assert.isFalse(navigation:takeFailure(), "the old partial classification cannot fail an exact replacement")
@@ -304,8 +323,11 @@ function T.interaction_search_excludes_terminal_approaches_and_fails_without_an_
   local navigation = FieldNavigation.new()
   navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 })
   local acted = false
-  for _ = 1, 20 do
-    local intent = navigation:nextIntent(query)
+  for _ = 1, 256 do
+    if not navigation:isActive() then
+      break
+    end
+    local intent = awaitIntent(navigation, query, 512, "interaction alternative intent")
     if intent == nil then
       break
     elseif intent.direction ~= nil then
@@ -321,8 +343,11 @@ function T.interaction_search_excludes_terminal_approaches_and_fails_without_an_
   map.fieldData.events.warps[#map.fieldData.events.warps + 1] = { x = 8, z = 1 }
   player.fieldX, player.fieldZ = 6, 3
   navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 })
-  for _ = 1, 20 do
-    local intent = navigation:nextIntent(query)
+  for _ = 1, 256 do
+    if not navigation:isActive() then
+      break
+    end
+    local intent = awaitIntent(navigation, query, 512, "terminal-only interaction intent")
     if intent == nil then
       break
     elseif intent.direction ~= nil then
@@ -385,8 +410,8 @@ function T.final_action_requires_live_identity_or_it_replans()
   Assert.isTrue(navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 }))
   local acted = false
   local calls = 0
-  while navigation:isActive() and calls < 10 do
-    local intent = navigation:nextIntent(query)
+  while navigation:isActive() and calls < 64 do
+    local intent = awaitIntent(navigation, query, 512, "stale action route intent")
     if intent == nil then
       break
     end
@@ -698,7 +723,7 @@ function T.region_edge_crossing_emits_and_continues_after_settle()
   local peak = { continuations = 0, searches = 0 }
   local calls = 0
   while navigation:isActive() and calls < 12 do
-    local intent = navigation:nextIntent(query)
+    local intent = awaitIntent(navigation, query, 512, "region edge route intent")
     if intent == nil then
       break
     end
@@ -804,11 +829,11 @@ function T.partial_arrival_with_a_live_facing_warp_executes_it()
   })
   local navigation = FieldNavigation.new()
   Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
-  local first = navigation:nextIntent(query)
+  local first = awaitIntent(navigation, query, 512, "partial arrival edge")
   Assert.notNil(first, "the partial plan emits its reachable walk edge")
   driveEdge(navigation, query, first)
   Assert.equal(player.fieldX, 5)
-  local warp = navigation:nextIntent(query)
+  local warp = awaitIntent(navigation, query, 512, "arrival warp edge")
   Assert.notNil(warp, "the arrival tile offers its live warp instead of failing")
   Assert.equal(warp.direction, "east")
   Assert.isNil(warp.heldDirection, "the warp edge never synthesizes held keys")
@@ -1134,18 +1159,18 @@ function T.unreachable_tap_beyond_a_standing_warp_steps_on_then_warps()
   })
   local navigation = FieldNavigation.new()
   Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
-  local first = navigation:nextIntent(query)
+  local first = awaitIntent(navigation, query, 512, "unreachable warp walk edge")
   Assert.notNil(first, "the partial plan emits its reachable walk edge")
   driveEdge(navigation, query, first)
   Assert.equal(player.fieldX, 4)
-  local warpStep = navigation:nextIntent(query)
+  local warpStep = awaitIntent(navigation, query, 512, "warp parking edge")
   Assert.notNil(warpStep, "the arrival walks onto the warp tile instead of stopping before it")
   Assert.equal(warpStep.direction, "east")
   driveEdge(navigation, query, warpStep)
   Assert.equal(player.fieldX, 5, "navigation parks on the warp tile with the request alive")
   Assert.isTrue(navigation:isActive(), "the warp step must not retire before the press")
   onWarp = player.fieldX == 5
-  local press = navigation:nextIntent(query)
+  local press = awaitIntent(navigation, query, 512, "parked warp press")
   Assert.notNil(press, "the parked warp tile fires its press on the next tick")
   Assert.equal(press.direction, "east")
   Assert.isTrue(onWarp)
@@ -1232,7 +1257,7 @@ function T.assisted_interaction_request_acts_only_on_its_confirmed_identity()
     return nil
   end
   Assert.isTrue(navigation:request(target), "a second assisted request is admitted")
-  Assert.isNil(navigation:nextIntent(query), "an unconfirmed selection never acts")
+  Assert.isNil(awaitIntent(navigation, query, 512, "unconfirmed assisted selection"), "an unconfirmed selection never acts")
   Assert.isFalse(navigation:isActive(), "the unconfirmed selection ends")
   Assert.isTrue(navigation:takeFailure(), "the unconfirmed selection reports failure")
 end
@@ -1344,15 +1369,15 @@ function T.assisted_actor_request_tracks_a_moving_npc_by_stable_identity()
   -- The full route never acts for the impostor: the assisted request
   -- admits the selected identity only, so no Action fires.
   local impostorActed = false
-  local impostorSteps = 0
-  while impostorSteps < 20 do
-    local intent = probeNavigation:nextIntent(query)
+  local impostorCalls = 0
+  while probeNavigation:isActive() and impostorCalls < 256 do
+    local intent = awaitIntent(probeNavigation, query, 512, "impostor actor intent")
     if intent == nil then
       break
     end
+    impostorCalls = impostorCalls + 1
     if intent.direction ~= nil then
       driveEdge(probeNavigation, query, intent)
-      impostorSteps = impostorSteps + 1
     elseif intent.action == true then
       impostorActed = true
       break
@@ -1612,7 +1637,7 @@ function T.collected_interaction_tile_fails_without_repeated_walks()
       feedback = "ordinary",
     },
   }))
-  Assert.isNil(navigation:nextIntent(query), "a collected tile offers no interaction")
+  Assert.isNil(awaitIntent(navigation, query, 512, "collected interaction tile"), "a collected tile offers no interaction")
   Assert.isFalse(navigation:isActive(), "the collected tile ends the assisted request")
   Assert.isTrue(navigation:takeFailure(), "the collected tile reports failure instead of walking there")
   Assert.equal(
@@ -1674,6 +1699,83 @@ function T.assisted_request_never_falls_back_to_another_terminal_on_partial_rout
   end
   Assert.isNil(navigation.warpCrossing, "no opportunistic warp edge escapes an assisted request")
   Assert.isTrue(navigation:takeFailure(), "an unreachable assisted warp reports failure instead of retargeting")
+end
+
+local function walledTargetQuery()
+  local blocked = {}
+  for z = 0, 31 do
+    blocked["6:" .. z] = true
+  end
+  local map = fakeMap(blocked)
+  local player = playerAt(4, 1, "east")
+  return queryFor(map, player), player
+end
+
+function T.planning_work_is_bounded_per_tick_and_completes_progressively()
+  local query, player = walledTargetQuery()
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.isNil(first, "a search larger than one slice yields no intent while it plans")
+  Assert.isTrue(navigation:isActive(), "pending planning keeps the request active")
+  local perTick = assert(FieldNavigation.MAX_EXPANDED_PER_TICK, "navigation publishes its per-tick search bound")
+  local lastExpanded = navigation:budgetSnapshot().expanded
+  Assert.isTrue(lastExpanded > 0, "the first slice does real search work")
+  Assert.isTrue(lastExpanded <= perTick, "the first slice respects the per-tick search bound")
+  local intent = nil
+  local calls = 1
+  while intent == nil and navigation:isActive() and calls < 128 do
+    intent = navigation:nextIntent(query)
+    calls = calls + 1
+    local expanded = navigation:budgetSnapshot().expanded
+    Assert.isTrue(expanded - lastExpanded <= perTick, "each tick bounds search work")
+    lastExpanded = expanded
+  end
+  Assert.notNil(intent, "bounded planning still finishes and emits its reachable edge")
+  Assert.isTrue(calls > 2, "the large search spans multiple ticks")
+  Assert.equal(intent.direction, "east")
+  Assert.deepEqual({ player.fieldX, player.fieldZ }, { 4, 1 })
+end
+
+function T.replacing_a_request_mid_search_discards_in_progress_work()
+  local query, player = walledTargetQuery()
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  Assert.isNil(navigation:nextIntent(query), "the large search is still in progress")
+  Assert.isTrue(navigation:budgetSnapshot().expanded > 0, "the in-progress search spent work")
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 1, surfaceId = 0 }))
+  Assert.equal(navigation:budgetSnapshot().expanded, 0, "a replacement drops the in-progress search budgets")
+  Assert.equal(navigation:budgetSnapshot().searches, 0)
+  local intent = navigation:nextIntent(query)
+  Assert.notNil(intent, "the replacement plans from scratch")
+  Assert.equal(intent.direction, "east")
+  driveEdge(navigation, query, intent)
+  Assert.equal(player.fieldX, 5)
+  Assert.isNil(navigation:nextIntent(query), "the replacement route ends on arrival")
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.player_move_mid_search_restarts_from_the_current_start()
+  local query, player = walledTargetQuery()
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  Assert.isNil(navigation:nextIntent(query), "the large search is still pending")
+  Assert.equal(navigation:budgetSnapshot().searches, 1, "the pending search started once")
+  -- A script or transition moves the player without ordinary route input.
+  player.fieldX = 5
+  local intent = nil
+  local calls = 0
+  while calls < 128 do
+    intent = navigation:nextIntent(query)
+    calls = calls + 1
+    if intent ~= nil or not navigation:isActive() then
+      break
+    end
+  end
+  Assert.isNil(intent, "a moved player never receives an edge planned from the old start")
+  Assert.isFalse(navigation:isActive(), "the restarted bounded search settles without a stale route")
+  Assert.isTrue(navigation:takeFailure(), "the moved start has no walkable progress")
+  Assert.equal(navigation:budgetSnapshot().searches, 2, "the stale pending search is replaced by one fresh search")
 end
 
 return { tests = T }
