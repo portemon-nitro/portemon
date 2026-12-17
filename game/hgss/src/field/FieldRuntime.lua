@@ -6856,6 +6856,35 @@ end
 function FieldRuntime:launchBattle(spec)
   assert(self._pendingSafariExitScript == nil, "a safari visit close is pending: no new battle admits before it")
   local details = type(spec) == "table" and spec.details or nil
+  -- A script wild launch that authored no foe (the fishing and scent
+  -- lanes) battles the prepared encounter held for it: stage the same
+  -- prepared-record projection the step path carries so transition
+  -- selection, music, and admission read its species.
+  local held = self.pendingEncounter
+  if
+    type(spec) == "table"
+    and spec.kind == "wild"
+    and held ~= nil
+    and (details == nil or (type(details) == "table" and details.species == nil and details.mon == nil))
+  then
+    local prepared = self:wildLaunchDetails(held)
+    local stagedDetails = {}
+    for key, value in pairs(details or {}) do
+      stagedDetails[key] = value
+    end
+    for key, value in pairs(prepared) do
+      if stagedDetails[key] == nil then
+        stagedDetails[key] = value
+      end
+    end
+    local staged = {}
+    for key, value in pairs(spec) do
+      staged[key] = value
+    end
+    staged.details = stagedDetails
+    spec = staged
+    details = stagedDetails
+  end
   -- A wild launch inside a live safari visit (the fishing-bite and
   -- scripted-encounter lanes) admits through the visit owner here,
   -- so the executed battle always carries the safari context;

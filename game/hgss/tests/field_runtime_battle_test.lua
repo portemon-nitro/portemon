@@ -3421,6 +3421,34 @@ function T.wild_launches_carry_the_prepared_foe_record()
   )
 end
 
+-- A script wild launch with no authored foe battles the prepared
+-- encounter held for it (the fishing and scent lanes): the launch carries
+-- the same prepared-record projection the step path stages, so the
+-- transition selector, music role, and admission read its species.
+function T.scripted_wild_launches_carry_the_held_prepared_encounter()
+  local runtime = fakeRuntime({})
+  local launches = {}
+  runtime.battleCoordinator = {
+    launchBattle = function(_, spec)
+      launches[#launches + 1] = spec
+      return "wild#1"
+    end,
+  }
+  local foe = { species = "TOTODILE", level = 4 }
+  local environment = { weather = "none", fished = true }
+  local prepared = { id = 12, mons = { { mon = foe } }, environment = environment }
+  runtime.pendingEncounter = prepared
+  runtime.pendingEncounterId = 12
+  runtime:launchBattle({ kind = "wild", details = {} })
+  local spec = assert(launches[1], "the script wild launch reaches the battle host")
+  Assert.equal(spec.details.species, "TOTODILE", "the launch names the prepared species")
+  Assert.equal(spec.details.level, 4, "the launch carries the prepared level")
+  Assert.isTrue(spec.details.mon == foe, "the launch carries the prepared foe record")
+  Assert.equal(spec.details.attemptId, 12, "the launch names the prepared attempt")
+  Assert.isTrue(spec.details.environment == environment, "the launch carries the prepared environment")
+  Assert.isTrue(runtime.pendingEncounter == prepared, "projection leaves the hold for the scenario launch")
+end
+
 -- The settled battle publishes one lifecycle word in the same publication
 -- step: 0 while roaming, 1 caught and 2 defeated. A receipt without a roamer
 -- settlement, an uncommitted receipt and a custom species without a source

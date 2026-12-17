@@ -273,6 +273,7 @@ function T.tests.the_bicycle_and_rods_work_from_the_bag_and_registered_slots()
     scriptDraws(game, { 0, 0 })
     Assert.equal(runtime.playerAvatar:status().visualState, "fishing", "the cast shows the fishing visual")
     Assert.isTrue(runtime.pendingEncounter.environment.fished, "the hooked encounter carries the Lure Ball fact")
+    local hookedSpecies = runtime.pendingEncounter.mons[1].mon.species
     game:step()
     local castFrame = runtime.playerVisual:status()
     Assert.equal(castFrame.pose, "walk", "the rod plays the fishing sprite's facing sequence")
@@ -290,6 +291,12 @@ function T.tests.the_bicycle_and_rods_work_from_the_bag_and_registered_slots()
     Assert.isTrue(noticed.onFollower, "the friendly follower notices the bite")
     Assert.equal(runtime.playerAvatar:status().visualState, "walking", "the rod is stowed before the battle")
     Assert.isTrue(ended.battle == true, "the landed Pokemon starts the wild battle")
+    local launch = assert(runtime.battleCoordinator._battleLaunch, "the landed Pokemon admits a battle launch")
+    Assert.equal(
+      launch.request.payload.species,
+      hookedSpecies,
+      "the landed encounter names its prepared species to the launch"
+    )
   end)
 end
 
