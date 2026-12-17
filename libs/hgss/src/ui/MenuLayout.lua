@@ -12,10 +12,12 @@ local ScrollViewport = require("libs.ui.src.ScrollViewport")
 local MenuLayout = {}
 
 local ROW_HEIGHT = 16
--- One entry keeps three tile rows, the pitch of the source touchscreen list
--- menu (touchscreen_list_menu.c). The band below the glyph cell is what lets
--- a row's focus ring frame its label instead of closing over the ink.
-local ROW_EXTENT = ROW_HEIGHT + 8
+-- One entry keeps a tightened pitch under the source touchscreen list
+-- menu's three tile rows (touchscreen_list_menu.c). The band around the
+-- glyph cell lets a row's focus ring frame its label instead of closing
+-- over the ink, and the ring keeps the height it had at the wider pitch
+-- by borrowing 1px of that blank band above and below its row.
+local ROW_EXTENT = ROW_HEIGHT + 6
 local TILE = 8
 local EDGE_PADDING = 4
 local MIN_SURFACE_WIDTH = 64
@@ -383,7 +385,12 @@ function MenuLayout.resolve(spec)
   -- The cancel target is a trailing list row inside the same frame, so it
   -- reserves one more entry instead of a detached touch box below the list.
   local cancelRows = cancellable and 1 or 0
-  local padding = ListSurface.PADDING
+  -- The application frame draws outside this content box and the margins
+  -- above already reserve its exterior insets, so the list surface needs
+  -- no interior padding of its own: rows sit one tile closer to the frame
+  -- than a padded ListSurface puts them, keeping only the row marker and
+  -- text insets between the frame edge and the glyphs.
+  local padding = 0
   local maxWidth = alignDown(NativeDisplay.WIDTH - marginX - insets.left - EDGE_PADDING)
   local availableHeight = NativeDisplay.HEIGHT - marginY * 2
   local font = { lineHeight = ROW_HEIGHT, measure = spec.measureText }
@@ -391,13 +398,15 @@ function MenuLayout.resolve(spec)
     return { label = itemTexts[index - 1] }
   end
 
-  -- The measured width is one entry row, so the padded surface adds its own
-  -- insets back before it becomes the framed box.
+  -- The measured width is one entry row including its marker and text
+  -- gutters; with no interior padding the surface adds nothing back
+  -- before it becomes the framed box.
   local preferredWidth = ListSurface.preferredWidth({
     bounds = rect(0, 0, maxWidth - padding * 2, availableHeight),
     rowCount = #items,
     rowHeight = ROW_EXTENT,
     gap = 0,
+    padding = padding,
     font = font,
     rowAt = labelAt,
   })
@@ -417,6 +426,7 @@ function MenuLayout.resolve(spec)
     rowCount = #items,
     rowHeight = ROW_EXTENT,
     gap = 0,
+    padding = padding,
     maxWidth = width,
     scrollOffset = scrollOffset,
     font = font,
@@ -429,10 +439,14 @@ function MenuLayout.resolve(spec)
   end
   local rows = {}
   for position, row in ipairs(list.rows) do
+    -- Restore the focus ring's previous height over the tightened pitch:
+    -- grow the shared marker 1px into the blank band above and below its
+    -- row, where it overlaps only the neighbouring entries' blank space.
+    local markerY = row.markerRect.y - scrollOffset
     rows[position] = {
       itemIndex = row.index - 1,
       rect = itemRects[row.index - 1],
-      marker = rect(row.markerRect.x, row.markerRect.y - scrollOffset, row.markerRect.width, row.markerRect.height),
+      marker = rect(row.markerRect.x, markerY - 1, row.markerRect.width, row.markerRect.height + 2),
       markerRadius = row.markerRadius,
       labelRect = rect(row.labelRect.x, row.labelRect.y - scrollOffset, row.labelRect.width, row.labelRect.height),
     }

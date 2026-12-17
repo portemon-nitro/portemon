@@ -2,7 +2,6 @@
 -- topologies without involving rendering or physical input.
 
 local Assert = require("tests.support.Assert")
-local ListSurface = require("libs.ui.src.ListSurface")
 local MenuLayout = require("libs.hgss.src.ui.MenuLayout")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
@@ -123,16 +122,23 @@ function T.large_menus_scroll_without_overflow_and_keep_the_selected_item_visibl
   end
 end
 
--- The shared list presentation sizes rows from the field line height: three
--- tile rows per entry, which leaves the focus ring clear of the glyph cell
--- instead of slicing through it.
+-- The shared list presentation sizes rows from the field line height with
+-- a tightened band per entry, which still leaves the focus ring clear of
+-- the glyph cell instead of slicing through it.
 function T.list_rows_keep_the_focus_ring_off_the_label_ink()
   local layout = resolve({ topology = topology(256, 192), menu = menu(3) })
 
   Assert.equal(#layout.rows, 3, "every option materializes its row")
-  Assert.equal(layout.itemRects[0].height, 24, "list entries keep the three-tile source row extent")
+  Assert.equal(layout.itemRects[0].height, 22, "list entries keep the tightened 22px row extent")
   Assert.equal(layout.maxScrollOffset, 0, "three short options need no scrolling")
   for _, row in ipairs(layout.rows) do
+    Assert.equal(row.marker.height, 20, "the focus ring keeps its previous height over the tightened pitch")
+    Assert.equal(row.marker.y - row.rect.y, 1, "the ring borrows 1px of the blank band above its row")
+    Assert.equal(
+      row.rect.y + row.rect.height - (row.marker.y + row.marker.height),
+      1,
+      "the ring borrows 1px of the blank band below its row"
+    )
     Assert.isTrue(row.marker.y > row.rect.y, "the focus ring insets its row")
     Assert.isTrue(row.marker.y < row.labelRect.y, "the ring clears the label cell above")
     Assert.isTrue(
@@ -147,9 +153,37 @@ function T.list_rows_keep_the_focus_ring_off_the_label_ink()
   end
 end
 
--- The resolved surface is a padded ListSurface, so the row width the list
--- measures must reserve that padding; otherwise the widest label overflows
--- its row and the focus ring closes over the text.
+-- The field menu frame draws outside its content box (the exterior insets
+-- are already reserved by the edge margins), so the list surface carries no
+-- interior padding: labels sit one tile closer to the frame than a padded
+-- ListSurface would put them, with only the row marker and text insets
+-- between the frame edge and the glyphs.
+function T.list_options_sit_one_tile_closer_to_the_frame()
+  local layout = resolve({ topology = topology(256, 192), menu = menu(3) })
+  local frame = layout.frameBox
+  local content = layout.listSurface.content
+  Assert.equal(content.x, frame.x, "the list content starts at the frame edge")
+  Assert.equal(content.y, frame.y, "the list content starts at the frame edge")
+  Assert.equal(content.width, frame.width, "the list content spans the frame")
+  local first, last = layout.rows[1], layout.rows[#layout.rows]
+  Assert.equal(first.marker.x - frame.x, 6, "the focus ring keeps only its row inset from the frame")
+  Assert.equal(first.labelRect.x - frame.x, 10, "the label keeps only the marker and text insets from the frame")
+  Assert.equal(first.labelRect.y - frame.y, 3, "the first label keeps only its centering band from the frame")
+  Assert.equal(
+    frame.y + frame.height - (last.labelRect.y + last.labelRect.height),
+    9,
+    "the last label keeps its centering band plus the frame's tile-rounding slack"
+  )
+  -- "Choice" measures 48px: the frame is the label plus both 10px gutters,
+  -- tile-aligned, with neither the padded surface's 16px nor its height
+  -- bands. Three 22px rows (66px) tile-round up to the same 72px height.
+  Assert.equal(frame.width, 72, "the frame width sheds the padded surface insets")
+  Assert.equal(frame.height, 72, "the frame height sheds the padded surface bands")
+end
+
+-- The row width the list measures must reserve the marker and text gutters;
+-- otherwise the widest label overflows its row and the focus ring closes
+-- over the text.
 function T.a_menu_reserves_its_surface_padding_so_each_label_fits_its_row()
   local widths = { BUY = 24, SELL = 32, ["SEE YA!"] = 56 }
   local layout = resolve({
@@ -180,9 +214,10 @@ function T.touch_menus_place_the_cancel_target_inside_the_same_frame()
     layout.cancelRect.y >= layout.scrollViewport.y + layout.scrollViewport.height,
     "the cancel target sits below the item viewport"
   )
-  Assert.isTrue(
-    layout.cancelRect.y + layout.cancelRect.height <= frame.y + frame.height - ListSurface.PADDING,
-    "the cancel target stays inside the frame"
+  Assert.equal(
+    layout.cancelRect.y + layout.cancelRect.height,
+    frame.y + frame.height,
+    "the cancel target ends at the frame edge: the menu surface has no interior padding"
   )
   Assert.isTrue(frame.height > layout.listSurface.surface.height, "the frame carries the cancel row")
   Assert.equal(layout.maxScrollOffset, 0, "three options and their cancel row fit without scrolling")

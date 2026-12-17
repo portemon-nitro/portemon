@@ -28,7 +28,7 @@ local function rect(x, y, width, height)
   return { x = x, y = y, width = width, height = height }
 end
 
----@param spec { bounds: { x:number, y:number, width:number, height:number }, rowCount: integer, rowHeight: number, gap: number, headerHeight?: number, hasTrailingValue?: boolean, trailingValueWidth?: number, minimumLabelWidth?: number, font: { lineHeight:number, measure: fun(text:string):number }, textScale?: number, rowAt: fun(index:integer): { label:string, value?:string } }
+---@param spec { bounds: { x:number, y:number, width:number, height:number }, rowCount: integer, rowHeight: number, gap: number, padding?: number, headerHeight?: number, hasTrailingValue?: boolean, trailingValueWidth?: number, minimumLabelWidth?: number, font: { lineHeight:number, measure: fun(text:string):number }, textScale?: number, rowAt: fun(index:integer): { label:string, value?:string } }
 ---@return number preferredWidth
 ---@return number trailingValueWidth
 function ListSurface.preferredWidth(spec)
@@ -41,7 +41,9 @@ function ListSurface.preferredWidth(spec)
   local textScale = spec.textScale or 1
   assert(finite(textScale) and textScale > 0)
   local headerHeight = spec.headerHeight or 0
-  local availableHeight = math.max(0, spec.bounds.height - PADDING * 2 - headerHeight)
+  local padding = spec.padding or PADDING
+  assert(finite(padding) and padding >= 0, "list padding must be finite and non-negative")
+  local availableHeight = math.max(0, spec.bounds.height - padding * 2 - headerHeight)
   local visibleRows = math.ceil(availableHeight / (spec.rowHeight + spec.gap))
   local sampleCount = math.min(spec.rowCount, visibleRows * 2)
   local labelBudget = font.measure(string.rep("W", LABEL_CHARACTER_BUDGET)) * textScale
@@ -60,12 +62,13 @@ function ListSurface.preferredWidth(spec)
   end
   local probeWidth = labelBudget + trailingWidth + 32
   local probeCount = math.max(1, sampleCount)
-  local probeHeight = math.max(1, PADDING * 2 + headerHeight + probeCount * (spec.rowHeight + spec.gap))
+  local probeHeight = math.max(1, padding * 2 + headerHeight + probeCount * (spec.rowHeight + spec.gap))
   local geometry = ListSurface.resolve({
     bounds = { x = 0, y = 0, width = probeWidth, height = probeHeight },
     rowCount = probeCount,
     rowHeight = spec.rowHeight,
     gap = spec.gap,
+    padding = padding,
     maxWidth = probeWidth,
     headerHeight = headerHeight,
     hasTrailingValue = spec.hasTrailingValue,
@@ -78,7 +81,7 @@ function ListSurface.preferredWidth(spec)
   return math.ceil(widestLabel + leftGutter + rightGutter), trailingWidth
 end
 
----@param spec { bounds: { x:number, y:number, width:number, height:number }, rowCount: integer, rowHeight: number, gap: number, maxWidth: number, headerHeight?: number, scrollOffset?: number, hasTrailingValue?: boolean, trailingValueWidth?: number, font?: { lineHeight:number, measure: fun(text:string):number } }
+---@param spec { bounds: { x:number, y:number, width:number, height:number }, rowCount: integer, rowHeight: number, gap: number, padding?: number, maxWidth: number, headerHeight?: number, scrollOffset?: number, hasTrailingValue?: boolean, trailingValueWidth?: number, font?: { lineHeight:number, measure: fun(text:string):number } }
 ---@return { surface: { x:number, y:number, width:number, height:number }, content: { x:number, y:number, width:number, height:number }, header: { x:number, y:number, width:number, height:number }, contentHeight:number, firstIndex:integer, lastIndex:integer, rows: { index:integer, rect: { x:number, y:number, width:number, height:number }, hitRect: { x:number, y:number, width:number, height:number }, markerRect: { x:number, y:number, width:number, height:number }, markerRadius:number, labelRect: { x:number, y:number, width:number, height:number }, valueRect?: { x:number, y:number, width:number, height:number } }[] }
 function ListSurface.resolve(spec)
   assert(type(spec) == "table" and validRect(spec.bounds), "list bounds must be finite and positive")
@@ -91,6 +94,8 @@ function ListSurface.resolve(spec)
   assert(finite(spec.maxWidth) and spec.maxWidth > 0, "list maximum width must be finite and positive")
   local headerHeight = spec.headerHeight or 0
   assert(finite(headerHeight) and headerHeight >= 0, "list header height must be finite and non-negative")
+  local requestedPadding = spec.padding or PADDING
+  assert(finite(requestedPadding) and requestedPadding >= 0, "list padding must be finite and non-negative")
   local scrollOffset = spec.scrollOffset or 0
   assert(finite(scrollOffset) and scrollOffset >= 0, "list scroll offset must be finite and non-negative")
   local hasTrailingValue = spec.hasTrailingValue == true
@@ -113,7 +118,7 @@ function ListSurface.resolve(spec)
   local bounds = spec.bounds
   local width = math.min(bounds.width, spec.maxWidth)
   local surface = rect(bounds.x + (bounds.width - width) / 2, bounds.y, width, bounds.height)
-  local padding = math.min(PADDING, width / 4, bounds.height / 4)
+  local padding = math.min(requestedPadding, width / 4, bounds.height / 4)
   local content = rect(surface.x + padding, surface.y + padding, width - padding * 2, bounds.height - padding * 2)
   local header = rect(content.x, content.y, content.width, headerHeight)
   local contentHeight = spec.rowCount == 0 and 0 or spec.rowCount * spec.rowHeight + (spec.rowCount - 1) * spec.gap

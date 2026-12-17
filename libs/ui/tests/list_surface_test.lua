@@ -74,6 +74,30 @@ function T.tests.resolves_bounded_row_major_windows_inside_the_surface()
   end, "invalid list bounds fail loudly")
 end
 
+function T.tests.explicit_padding_overrides_the_default_surface_inset()
+  local spec = {
+    bounds = { x = 0, y = 0, width = 256, height = 192 },
+    rowCount = 3,
+    rowHeight = 24,
+    gap = 0,
+    maxWidth = 480,
+  }
+  local padded = List.resolve(spec)
+  Assert.equal(padded.content.x - padded.surface.x, List.PADDING, "the default keeps the padded surface inset")
+  Assert.equal(padded.content.y - padded.surface.y, List.PADDING, "the default keeps the padded surface inset")
+
+  local tight =
+    List.resolve({ bounds = spec.bounds, rowCount = 3, rowHeight = 24, gap = 0, maxWidth = 480, padding = 0 })
+  Assert.equal(tight.content.x, tight.surface.x, "zero padding starts the content at the surface edge")
+  Assert.equal(tight.content.y, tight.surface.y, "zero padding starts the content at the surface edge")
+  Assert.equal(tight.content.width, tight.surface.width, "zero padding gives the content the full surface width")
+  Assert.equal(tight.rows[1].rect.x, tight.surface.x, "rows start at the surface edge under zero padding")
+
+  Assert.throws(function()
+    List.resolve({ bounds = spec.bounds, rowCount = 3, rowHeight = 24, gap = 0, maxWidth = 480, padding = -1 })
+  end, "negative padding fails loudly")
+end
+
 function T.tests.preferred_width_measures_a_bounded_stable_sample()
   local List = require("libs.ui.src.ListSurface")
   local measuredRows = {}
