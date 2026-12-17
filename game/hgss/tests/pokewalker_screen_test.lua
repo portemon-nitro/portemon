@@ -3116,8 +3116,11 @@ end
 
 function T.wide_field_host_frames_the_walker_at_integer_scale()
   local world = Fixture.newWorld({ total = 0 })
-  local session = world:openOffline()
-  local screen = openCatalogScreen(world, session, world.source, { measureDisplay = measuring(1280, 720) })
+  local session = liveSessionFor(world)
+  local screen = openCatalogScreen(world, session, world.source, {
+    origin = "pc",
+    measureDisplay = measuring(1280, 720),
+  })
   screen:updateFixed({})
   local plan = assert(screen:presentationPlan(), "the wide host publishes a presentation plan")
   local placement = plan.panes[1].placement
@@ -3130,6 +3133,34 @@ function T.wide_field_host_frames_the_walker_at_integer_scale()
   Assert.isTrue(#plan.frames > 0, "the wide field host decorates the device with its frame")
   Assert.equal(screen:status().width, 256, "the published logical width is the device width")
   Assert.equal(screen:status().height, 192, "the published logical height is the device height")
+  screen:dispose()
+end
+
+-- The standalone route has no field behind it: the device sits on the
+-- app backdrop with no dialogue frame, and a press beside the device is
+-- B rather than leaving the route.
+function T.standalone_host_publishes_no_frame_and_takes_an_outside_press_as_back()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local results = {}
+  local screen = openCatalogScreen(world, session, world.source, {
+    measureDisplay = measuring(1280, 720),
+    onResult = function(result)
+      results[#results + 1] = result
+    end,
+  })
+  screen:updateFixed({})
+  local plan = assert(screen:presentationPlan(), "the wide host publishes a presentation plan")
+  local placement = plan.panes[1].placement
+  Assert.isTrue(placement.scale >= 3 and placement.scale % 1 == 0, "the standalone device scales by an integer")
+  Assert.equal(#plan.frames, 0, "the standalone device carries no dialogue frame")
+  act(screen, "depart")
+  Assert.equal(screen:status().phase, "box", "setup opens the box picker")
+  pressOutside(screen)
+  Assert.equal(screen:status().phase, "home", "an outside press backs out of the box picker")
+  Assert.equal(#results, 0, "an outside press past home does not leave the route")
+  pressOutside(screen)
+  Assert.equal(#results, 1, "an outside press at home closes like B")
   screen:dispose()
   session:close()
 end

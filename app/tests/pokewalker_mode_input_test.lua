@@ -10,6 +10,7 @@ local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local Fixture = require("tests.support.PokewalkerFixture")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
 local T = {}
@@ -235,22 +236,77 @@ function T.standalone_screen_measures_the_whole_drawable_and_follows_resizes()
   mode:dispose()
 end
 
-function T.picker_touch_selects_rows_and_explains_disabled_saves()
-  local mode = newMode()
-  mode._entries = {
-    {
-      saveId = "save-blocked",
-      versionId = "heartgold",
-      playerName = "BLOCKED",
-      actionable = false,
-      active = false,
-      error = "Not yet eligible for the companion",
-    },
+local function pickerEntry(saveId, actionable, extra)
+  local entry = {
+    saveId = saveId,
+    versionId = "heartgold",
+    playerName = "TRAINER",
+    actionable = actionable,
+    active = false,
+    error = not actionable and "Not yet eligible for the companion" or nil,
   }
-  mode._pickerFocus = "save-blocked"
-  mode:touchpressed(3, 100, 56 + 18)
-  Assert.equal(mode._pickerFocus, "save-blocked", "the touch presses the focused row")
-  Assert.equal(mode._error, "Not yet eligible for the companion", "a disabled save touch explains itself")
+  for key, value in pairs(extra or {}) do
+    entry[key] = value
+  end
+  return entry
+end
+
+-- The host point at the centre of a save card's touchable rectangle,
+-- mapped through the picker's published logical placement.
+local function cardCentre(plan, placement, saveId)
+  local target = MenuSurface.targetById(plan, "save:" .. saveId)
+  local rect = assert(target and target.hitRect, "the save card publishes a touchable rectangle: " .. saveId)
+  local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
+  local hit = MenuSurface.hitTest(plan, x, y)
+  Assert.equal(hit and hit.id, "save:" .. saveId, "the card centre hits its own card")
+  return LayoutGeometry.logicalToHost(placement, x, y)
+end
+
+function T.picker_lays_out_save_cards_on_the_main_menu_viewport()
+  local mode = newMode()
+  local selected = {}
+  function mode:select(saveId)
+    selected[#selected + 1] = saveId
+  end
+  mode._entries = { pickerEntry("save-a", true), pickerEntry("save-b", true) }
+  mode._pickerFocus = "save-a"
+  local plan, placement = mode:pickerPlan()
+  Assert.notNil(plan, "the picker publishes its plan")
+  Assert.equal(placement.scale, math.min(3, 640 / 256, 480 / 192), "the picker scales like the Main Menu")
+  Assert.equal(placement.logicalWidth, 640 / placement.scale, "the logical viewport spans the host width")
+  Assert.equal(placement.logicalHeight, 480 / placement.scale, "the logical viewport spans the host height")
+  local first = assert(MenuSurface.targetById(plan, "save:save-a")).hitRect
+  local second = assert(MenuSurface.targetById(plan, "save:save-b")).hitRect
+  Assert.equal(first.height, 84, "a save card is a Main Menu card tall")
+  Assert.equal(second.y - (first.y + first.height), 6, "save cards stack with the Main Menu gap")
+  local x, y = cardCentre(plan, placement, "save-b")
+  mode:touchpressed(3, x, y)
+  Assert.equal(selected[1], "save-b", "a touch on a card selects its save")
+  x, y = cardCentre(plan, placement, "save-a")
+  mode:mousepressed(x, y, 1)
+  Assert.equal(selected[2], "save-a", "a click on a card selects its save")
+  mode:dispose()
+end
+
+function T.unusable_save_card_is_not_selectable()
+  local mode = newMode()
+  local selected = {}
+  function mode:select(saveId)
+    selected[#selected + 1] = saveId
+  end
+  mode._entries = { pickerEntry("save-ok", true), pickerEntry("save-blocked", false) }
+  mode._pickerFocus = "save-ok"
+  local plan, placement = mode:pickerPlan()
+  local blocked = assert(MenuSurface.targetById(plan, "save:save-blocked"), "the unusable save still shows its card")
+  Assert.isFalse(blocked.touchable, "the unusable card is not touchable")
+  -- The card is drawn where the next card slot sits: a tap there selects nothing.
+  local okRect = assert(MenuSurface.targetById(plan, "save:save-ok")).hitRect
+  local x, y = LayoutGeometry.logicalToHost(placement, okRect.x + okRect.width / 2, okRect.y + okRect.height + 6 + 42)
+  mode:touchpressed(4, x, y)
+  Assert.equal(#selected, 0, "a tap on the unusable card opens nothing")
+  Assert.equal(mode._pickerFocus, "save-ok", "a tap on the unusable card leaves focus unchanged")
+  Assert.isNil(mode._error, "a tap on the unusable card raises no route error")
+  Assert.equal(mode:view().picker[2].error, "Not yet eligible for the companion", "the unusable card keeps its reason")
   mode:dispose()
 end
 
@@ -258,32 +314,26 @@ function T.picker_window_follows_focus_over_a_long_save_list()
   local mode = newMode()
   local entries = {}
   for index = 1, 30 do
-    entries[index] = {
-      saveId = "save-" .. index,
-      versionId = "heartgold",
-      playerName = "TRAINER" .. index,
-      actionable = false,
-      active = false,
-      error = "Unavailable",
-    }
+    entries[index] = pickerEntry("save-" .. index, true)
   end
   mode._entries = entries
   mode._pickerFocus = "save-30"
-  local plan = mode:pickerPlan()
-  Assert.notNil(plan, "the picker publishes its plan")
-  Assert.isTrue(mode._pickerScroll > 0, "the window scrolled toward the focused tail save")
-  local target = MenuSurface.hitTest(plan, 100, 56 + 18)
-  Assert.notNil(target, "the first visible row is touchable")
-  Assert.equal(target.action.saveId, entries[mode._pickerScroll + 1].saveId, "hit rows follow the window, not file order")
-  -- The focused last save stays reachable inside the window.
-  local visibleAtFocus = false
-  for row = 0, 20 do
-    local hit = MenuSurface.hitTest(plan, 100, 56 + row * 40 + 18)
-    if hit ~= nil and hit.action ~= nil and hit.action.saveId == "save-30" then
-      visibleAtFocus = true
-    end
+  local plan, placement = mode:pickerPlan()
+  local head = MenuSurface.targetById(plan, "save:save-1")
+  Assert.isTrue(head == nil or head.hitRect == nil, "the head of the list scrolled out of reach")
+  local selected = nil
+  function mode:select(saveId)
+    selected = saveId
   end
-  Assert.isTrue(visibleAtFocus, "the focused save remains inside the visible window")
+  local x, y = cardCentre(plan, placement, "save-30")
+  mode:touchpressed(5, x, y)
+  Assert.equal(selected, "save-30", "the focused tail save is inside the window and touchable")
+  mode:keypressed("up")
+  mode:keypressed("up")
+  plan, placement = mode:pickerPlan()
+  x, y = cardCentre(plan, placement, "save-28")
+  mode:touchpressed(6, x, y)
+  Assert.equal(selected, "save-28", "the window follows focus back up the list")
   mode:dispose()
 end
 
@@ -518,9 +568,11 @@ function T.app_consumes_a_published_foreign_request_without_overwriting_the_new_
 
     local selected = {}
     local loadingDisposed = false
-    local fakeLoading = { dispose = function()
-      loadingDisposed = true
-    end }
+    local fakeLoading = {
+      dispose = function()
+        loadingDisposed = true
+      end,
+    }
     App._selectVersion = function(versionId)
       selected[#selected + 1] = versionId
       App.selectedVersionId = versionId

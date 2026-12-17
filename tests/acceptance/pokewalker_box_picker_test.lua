@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcCache = require("libs.assets.src.PcCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
@@ -437,13 +438,10 @@ function T.tests.picker_focus_persists_and_pointer_selects()
     Assert.equal(focusedId(), wanted, "picker focus returns toward the first entry")
     mode:draw()
     local otherId = focusedId() == firstId and secondId or firstId
-    local rowIndex = 1
-    for index, saveId in ipairs(order) do
-      if saveId == otherId then
-        rowIndex = index
-      end
-    end
-    mode:mousepressed(100, 56 + (rowIndex - 1) * 40 + 18, 1)
+    local plan, placement = mode:pickerPlan()
+    local card = assert(MenuSurface.targetById(plan, "save:" .. otherId), "the other save draws its card").hitRect
+    local cardX, cardY = LayoutGeometry.logicalToHost(placement, card.x + card.width / 2, card.y + card.height / 2)
+    mode:mousepressed(cardX, cardY, 1)
     Assert.equal(mode:view().saveId, otherId, "pointer selection opens the pressed save")
     -- Through the opened screen, each host tap is a completed contact:
     -- the release frees the captured press so the next tap can map.

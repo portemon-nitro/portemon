@@ -7,6 +7,7 @@
 local LauncherAssets = require("app.src.launcher.LauncherAssets")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local ProductMenuSkin = require("app.src.ui.ProductMenuSkin")
+local SaveCardPainter = require("app.src.ui.SaveCardPainter")
 
 ---@class MainMenuRenderer
 ---@field text table<string, function>
@@ -27,14 +28,6 @@ local RETURN_ICON_SIZE = 20
 local function setColor(graphics, color)
   graphics.setColor(color[1], color[2], color[3], color[4] or 1)
 end
-
--- Centered profile-block share of the Continue body width.
-local PROFILE_BLOCK_WIDTH_FRACTION = 0.62
-
--- Generated font defs carry their ROM line advance (font-0: 16). Headless
--- text doubles carry no fontDef, so fall back to that same advance rather
--- than inventing per-scale offsets; every use below is logical units.
-local FALLBACK_LINE_HEIGHT = 16
 
 local function cardTitle(item)
   if item.canContinue then
@@ -64,40 +57,6 @@ local function acquireReturnIcon(graphics)
   end
   image:setFilter("nearest", "nearest")
   return image
-end
-
--- Continue-card profile rows in one centered block: labels share the block
--- left edge while values right-align to the block right edge through the
--- generated-font measure. The vertical area between the heading and the
--- card's bottom padding splits into three equal bands with each row
--- vertically centered by the canonical font line advance. The badge count
--- is the durable progression count supplied in the saved-game view.
----@param graphics love.graphics
----@param text table<string, function>
----@param skin ProductMenuSkin
----@param body { x: number, y: number, width: number, height: number }
----@param regionTop number
----@param lineHeight number
----@param playerName string
----@param playTimeLabel string
----@param badgeCount integer
-local function drawProfileRows(graphics, text, skin, body, regionTop, lineHeight, playerName, playTimeLabel, badgeCount)
-  local blockWidth = body.width * PROFILE_BLOCK_WIDTH_FRACTION
-  local blockLeft = body.x + (body.width - blockWidth) / 2
-  local blockRight = blockLeft + blockWidth
-  local regionBottom = body.y + body.height - CARD_INSET
-  local bandHeight = (regionBottom - regionTop) / 3
-  local rows = {
-    { label = "PLAYER", value = playerName },
-    { label = "TIME", value = playTimeLabel },
-    { label = "BADGES", value = tostring(badgeCount) },
-  }
-  for index, row in ipairs(rows) do
-    local y = regionTop + (index - 1) * bandHeight + (bandHeight - lineHeight) / 2
-    local valueWidth = text:textWidth(row.value)
-    ProductMenuSkin.drawText(graphics, text, skin, "information", row.label, blockLeft, y)
-    ProductMenuSkin.drawText(graphics, text, skin, "information", row.value, blockRight - valueWidth, y)
-  end
 end
 
 -- Presentation-only ASCII casing: saved names and model values keep their
@@ -161,10 +120,6 @@ function MainMenuRenderer:draw(view, plan)
   local function drawSkinText(role, value, x, y)
     ProductMenuSkin.drawText(graphics, text, skin, role, value, x, y)
   end
-  local shapedText = text --[[@as { fontDef: FieldFontDef|nil }]]
-  local fontDef = shapedText.fontDef
-  local lineHeight = (fontDef and fontDef.lineHeight) or FALLBACK_LINE_HEIGHT
-
   local red, green, blue, alpha = graphics.getColor()
   local lineWidth = graphics.getLineWidth()
   local background = self.background
@@ -202,7 +157,7 @@ function MainMenuRenderer:draw(view, plan)
         for _, item in ipairs(assert(view.saves)) do
           local card = shapedSaves.cards[item.saveId or item.id]
           if card then
-            local shapedCard = card --[[@as { frame: table<string, number>, body: table<string, number>, overflow: table<string, number>|nil }]]
+            local shapedCard = card --[[@as { frame: { x: number, y: number, width: number, height: number, button: table<string, unknown> }, body: { x: number, y: number, width: number, height: number }, overflow: table<string, number>|nil }]]
             local bodyFocused = focus.region == "saves"
               and focus.saveId == (item.saveId or item.id)
               and focus.lane == "body"
@@ -211,28 +166,29 @@ function MainMenuRenderer:draw(view, plan)
               and focus.lane == "overflow"
             -- Body focus selects the outer card through the shared rounded rim;
             -- overflow focus leaves the parent neutral for its own inset chrome.
-            drawSkinCard(shapedCard.frame, "normal", bodyFocused)
-            local headingY = shapedCard.frame.y + CARD_INSET
-            drawSkinText("normal", displayUpper("CONTINUE"), shapedCard.frame.x + CARD_INSET, headingY)
+            -- Stored values keep their exact form; only headings and labels
+            -- are uppercased presentation copy. The badge count is the
+            -- durable progression count from the saved-game view.
+            local rows
             if item.canContinue then
-              -- Stored values keep their exact form; only headings and labels
-              -- are uppercased presentation copy. The badge count is the
-              -- durable progression count from the saved-game view.
               assert(type(item.badgeCount) == "number", "the saved-game view supplies the badge count")
-              drawProfileRows(
-                graphics,
-                text,
-                skin,
-                shapedCard.body,
-                headingY + lineHeight,
-                lineHeight,
-                item.playerName or "Save unavailable",
-                item.playTimeLabel or "0:00",
-                item.badgeCount
-              )
+              rows = {
+                heading = displayUpper("CONTINUE"),
+                { label = "PLAYER", value = item.playerName or "Save unavailable" },
+                { label = "TIME", value = item.playTimeLabel or "0:00" },
+                { label = "BADGES", value = tostring(item.badgeCount) },
+              }
             else
-              drawSkinText("error", displayUpper(cardTitle(item)), shapedCard.frame.x + CARD_INSET, headingY + 20)
+              rows = { heading = displayUpper("CONTINUE"), error = displayUpper(cardTitle(item)) }
             end
+            SaveCardPainter.draw(
+              graphics,
+              text,
+              skin,
+              { button = shapedCard.frame.button, body = shapedCard.body },
+              rows,
+              { focused = bodyFocused, enabled = true }
+            )
             if shapedCard.overflow then
               drawSkinCard(shapedCard.overflow, "overflow", overflowFocused)
               drawSkinText("normal", "...", shapedCard.overflow.x + 3, shapedCard.overflow.y + 4)

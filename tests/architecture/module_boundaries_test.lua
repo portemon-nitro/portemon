@@ -321,8 +321,10 @@ local APP_HGSS_IMPORTS = {
   ["game.hgss.src.HgssGame"] = true,
   ["game.hgss.src.audio.GameAudio"] = true,
   ["game.hgss.src.pokewalker.PokewalkerComposition"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerDevice"] = true,
   ["game.hgss.src.pokewalker.PokewalkerSession"] = true,
   ["game.hgss.src.pokewalker.PokewalkerState"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerVisuals"] = true,
 }
 local APP_ROMDUMP_IMPORTS = {
   ["romdump.src.source.GameVersion"] = true,

@@ -15,10 +15,12 @@ local function renderPlan(resources, renderView, plan)
   renderPlanClosure(resources, renderView, plan)
 end
 
-local function mapInput(event, _, plan)
+local function mapInput(event, view, plan)
   local eventType = event.type
   if eventType == "pointer_down" and event.outside == true then
-    return { type = "cancel_outside" }
+    -- The field dismisses its child outright; the standalone route has
+    -- nothing beside the device to return to, so the press is B.
+    return { type = view.live == true and "cancel_outside" or "cancel" }
   end
   if eventType == "pointer_down" or eventType == "pointer_move" or eventType == "pointer_up" then
     return {
@@ -51,7 +53,9 @@ local function planFor(view)
   local pane = geometry.placements["walker"]
   return {
     panes = pane ~= nil and { { id = "walker", placement = pane, interactive = true } } or {},
-    frames = geometry.frames or {},
+    -- Only the field decorates the device with its dialogue frame; the
+    -- standalone device sits bare on the app backdrop.
+    frames = view.live == true and geometry.frames or {},
     content = {
       menuPlan = assert(view.menuPlan, "the companion plan carries its admitted leaf plan"),
       width = width,
