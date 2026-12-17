@@ -328,6 +328,7 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
     windowRenderer = {},
     bagRenderer = {},
     heroRenderer = {},
+    renderer = {},
     applicationFrameIndex = 3,
   }, { __index = FieldPresentationResources })
   local resources = {

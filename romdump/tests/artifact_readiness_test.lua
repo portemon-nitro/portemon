@@ -1927,6 +1927,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
   recordFact("alph-puzzle", "global", "separately-validated-alph-puzzle-family")
   recordFact("unown-report", "global", "separately-validated-unown-report-family")
   recordFact("berry-pots", "global", "separately-validated-berry-pots-family")
+  recordFact("bug-contest-swap", "global", "separately-validated-bug-contest-swap-family")
   -- The complete inventory also enumerates the finite battle leaf
   -- families (shared core, evolution bundle, and one trainer/ball leaf
   -- per source selector) ahead of the summaries. This audit isolates
@@ -1959,6 +1960,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
       or kind == "alph-puzzle"
       or kind == "unown-report"
       or kind == "berry-pots"
+      or (kind == "bug-contest-swap" and key == "global")
       or kind == "ending"
       or kind == "pokemon-care"
     then

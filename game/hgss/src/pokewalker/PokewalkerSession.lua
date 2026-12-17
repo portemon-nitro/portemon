@@ -156,7 +156,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field storyEligible fun(): boolean
 ---@field nationalDex fun(): boolean
 ---@field bagService HgssBagService? borrowed field Bag owner; required only to receive retained items
----@field dexKnowledge PokedexKnowledge? borrowed field Dex owner; required only to receive retained catches
+---@field dexKnowledge PokedexKnowledge? borrowed field Dex owner; required to receive retained catches or recall the companion
 ---@field receiptContext PokewalkerReceiptContext? catch construction context; required only to receive retained catches
 ---@field dateProvider (fun(): { year: integer, month: integer, day: integer })? receipt date provider; required only to receive retained catches
 ---@field onLiveCommit (fun())? notified after each live owner publication so the field can persist the transfer
@@ -1310,6 +1310,10 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   local candidateDex = nil --[[@as PokedexKnowledge?]]
   local bagOwner = self._bagService --[[@as HgssBagService?]]
   local dexOwner = self._dexKnowledge --[[@as PokedexKnowledge?]]
+  -- A recall also registers the returning companion as caught (retail
+  -- PokewalkerApp_ReturnStrollMon), so both retained catches and recalls
+  -- need the Dex owner; the companion sent away is never an egg.
+  local requiresDex = #carriedCatches > 0 or isRecall
   if self._mode == "offline" then
     candidateService = self:_freshOfflineService()
     service = candidateService
@@ -1317,7 +1321,7 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
       candidateBag = self:_freshOfflineBagService()
       bagOwner = candidateBag
     end
-    if #carriedCatches > 0 then
+    if requiresDex then
       local dexOk, dexOrNil = pcall(function()
         return self:_freshOfflineDexKnowledge()
       end)
@@ -1328,7 +1332,7 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
   if #carriedItems > 0 and bagOwner == nil then
     return self:_failure("not_ready")
   end
-  if #carriedCatches > 0 and dexOwner == nil then
+  if requiresDex and dexOwner == nil then
     return self:_failure("not_ready")
   end
 

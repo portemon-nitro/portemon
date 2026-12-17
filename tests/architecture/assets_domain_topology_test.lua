@@ -85,6 +85,8 @@ local SHARED = {
   "BagManifestChecks",
   "BankAssetSchema",
   "BankCache",
+  "BerryPotsCache",
+  "BugContestSwapCache",
   "DerivedAssetContract",
   "ErrorCodes",
   "ItemAssetSchema",

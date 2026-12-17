@@ -94,6 +94,7 @@ local DOMAINS = {
 
 local FIELD_COORDINATION = {
   "AlphPuzzle",
+  "BerryPots",
   "AlphRules",
   "AssetNeedsRegistry",
   "CameraHistory",

@@ -12,6 +12,7 @@ local FieldSaveCoordinator = require("game.hgss.src.field.FieldSaveCoordinator")
 local Fixture = require("tests.support.PokewalkerFixture")
 local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
 local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
+local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
 local SafariZone = require("libs.hgss.src.field.SafariZone")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 
@@ -135,6 +136,7 @@ local function liveRuntime(world, monService, walkerState, saveId, services)
     easyChatState = inert(),
     gymMechanism = stableGymMechanism(),
     followingMonState = FollowingMonState.restore(nil),
+    berryPots = inert(BerryPotsSave.initial()),
   }
 end
 

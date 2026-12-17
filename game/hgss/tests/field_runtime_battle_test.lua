@@ -2738,6 +2738,7 @@ local function validEntry(versionId)
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
     safari = require("libs.hgss.src.save.SafariZoneSave").initial(1),
     pokeathlon = require("libs.hgss.src.save.PokeathlonSave").initial(),
+    berryPots = require("libs.hgss.src.save.BerryPotsSave").initial(),
   }
   return entry
 end

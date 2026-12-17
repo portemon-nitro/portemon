@@ -317,9 +317,14 @@ function T.tests.zero_and_one_save_boots_choose_the_correct_initial_continue_pat
     local initial = view(menu)
     Assert.equal(initial.focusedId, saveIds[1], "an existing save must be the default focus")
     Assert.equal(#initial.saves, 1, "save records must be separate from global actions")
-    Assert.equal(#initial.globalActions, 2, "New Game and Back to game selection remain separate global actions")
+    Assert.equal(
+      #initial.globalActions,
+      3,
+      "New Game, the companion entry, and Back to game selection remain separate global actions"
+    )
     Assert.equal(initial.globalActions[1].id, "new-game")
-    Assert.equal(initial.globalActions[2].id, "game-selection")
+    Assert.equal(initial.globalActions[2].id, "pokewalker")
+    Assert.equal(initial.globalActions[3].id, "game-selection")
     menu:keypressed("return")
     Assert.equal(results[1].kind, "continue", "save confirmation must publish Continue")
     Assert.equal(results[1].saveId, saveIds[1])
@@ -567,23 +572,30 @@ function T.tests.two_action_footer_keeps_exact_edges_and_direct_pointer_activati
   withMenu(2, 640, 480, nil, function(menu, _, results)
     local published = view(menu)
     local newGame = assert(published.layout.global.actions["new-game"])
+    local walker = assert(published.layout.global.actions["pokewalker"])
     local back = assert(published.layout.global.actions["game-selection"])
-    Assert.equal(newGame.y, back.y, "both actions stay on one row with saves")
+    Assert.equal(newGame.y, back.y, "all footer actions stay on one row with saves")
+    Assert.equal(walker.y, back.y, "the companion entry shares the footer row with saves")
     Assert.equal(back.width, back.height, "Return stays square with saves")
-    Assert.isTrue(back.x + back.width <= newGame.x, "Return stays left of New Game with saves")
+    Assert.isTrue(back.x + back.width <= walker.x, "the companion entry sits right of Return with saves")
+    Assert.isTrue(walker.x + walker.width <= newGame.x, "New Game sits right of the companion entry with saves")
     local remembered = published.focusedId
     Assert.isTrue(remembered ~= "new-game", "setup must start on a save")
 
     menu:keypressed("left")
     Assert.equal(view(menu).focusedId, "new-game", "Left from a save body reaches New Game")
     menu:keypressed("left")
-    Assert.equal(view(menu).focusedId, "game-selection", "Left from New Game reaches Return with saves")
+    Assert.equal(view(menu).focusedId, "pokewalker", "Left from New Game reaches the companion entry with saves")
+    menu:keypressed("left")
+    Assert.equal(view(menu).focusedId, "game-selection", "Left from the companion entry reaches Return with saves")
     for _, key in ipairs({ "up", "down", "left" }) do
       menu:keypressed(key)
       Assert.equal(view(menu).focusedId, "game-selection", "Return must not reach a save via " .. key)
     end
     menu:keypressed("right")
-    Assert.equal(view(menu).focusedId, "new-game", "Right exits Return with saves")
+    Assert.equal(view(menu).focusedId, "pokewalker", "Right exits Return to the companion entry with saves")
+    menu:keypressed("right")
+    Assert.equal(view(menu).focusedId, "new-game", "Right from the companion entry reaches New Game")
     menu:keypressed("right")
     Assert.equal(view(menu).focusedId, remembered, "Right restores the remembered save")
 

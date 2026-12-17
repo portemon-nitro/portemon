@@ -766,6 +766,18 @@ local function fprRuntime(versionId)
       runtime._unownReportPreparation = nil
     end
   end
+  runtime.bindPhotoCapturePreparation = function(_, acquire)
+    assert(type(acquire) == "function", "capture preparation binding requires its acquire function")
+    assert(runtime._photoCapturePreparation == nil, "one capture preparation binding owns the presented lifetime")
+    runtime._photoCapturePreparation = { id = 1, acquire = acquire }
+    return runtime._photoCapturePreparation.id
+  end
+  runtime.unbindPhotoCapturePreparation = function(_, binding)
+    local current = runtime._photoCapturePreparation
+    if current ~= nil and current.id == binding then
+      runtime._photoCapturePreparation = nil
+    end
+  end
   runtime.bindBerryPotsPreparation = function(_, acquire)
     assert(type(acquire) == "function", "planter preparation binding requires its acquire function")
     assert(runtime._berryPotsPreparation == nil, "one planter preparation binding owns the presented lifetime")

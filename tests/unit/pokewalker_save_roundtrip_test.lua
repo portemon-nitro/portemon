@@ -44,6 +44,7 @@ function T.absent_bucket_and_legacy_save_load_as_empty_stroll()
   local GameSave = require("libs.hgss.src.save.GameSave")
   legacy.schema = GameSave.LEGACY_V19_SCHEMA
   legacy.fieldFriendship = nil
+  legacy.berryPots = nil
   legacyWorld.saveFs:writeLua("games/" .. legacyWorld.saveId .. ".lua", legacy)
   local migrated = legacyWorld:reload()
   Assert.equal(migrated.schema, GameSave.SCHEMA, "the previous schema migrates to current")

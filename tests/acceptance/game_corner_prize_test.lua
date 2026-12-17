@@ -10,6 +10,7 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local GameVersion = require("romdump.src.source.GameVersion")
 local RomImporter = require("romdump.src.source.RomImporter")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 
 local T = {
   metadata = {
@@ -43,7 +44,7 @@ local CELADON_MONS_SCRIPT = "vanilla.hgss.scr_seq.0804.script_004"
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end

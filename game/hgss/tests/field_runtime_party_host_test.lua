@@ -98,6 +98,7 @@ local function validEntry(versionId, withBuckets)
     entry.fieldFriendship = require("libs.hgss.src.save.FieldFriendshipSave").initial()
     entry.mart = require("libs.hgss.src.save.MartSave").empty()
     entry.daycare = require("libs.hgss.src.save.DaycareState").initial()
+    entry.berryPots = require("libs.hgss.src.save.BerryPotsSave").initial()
   end
   return entry
 end

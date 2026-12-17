@@ -527,9 +527,9 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
   end
   local rival = bundle.manifest.transitions.routes["trainer/rival-or-passerby"]
   Assert.deepEqual(rival.messages, { "transition/rival-name" }, versionId .. ": the rival intro prints the rival name")
-  -- Task-less Rocket executive routes print through no name window, so the
-  -- compiler stages no launch message demand for them even though they
-  -- share the unsuffixed transition/trainer-name route.
+  -- Task-less Rocket executive routes print the launch trainer name through
+  -- their name windows using the shared unsuffixed transition/trainer-name
+  -- template, so each stages both its message demand and the trainerName context.
   for _, routeKey in ipairs({
     "trainer/petrel",
     "trainer/proton",
@@ -538,10 +538,18 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
     "trainer/rocket-boss",
   }) do
     local rocket = assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
-    Assert.isNil(
+    Assert.deepEqual(
       rocket.messages,
-      versionId .. ": " .. routeKey .. " stages no launch name text without a name-window task"
+      { "transition/trainer-name" },
+      versionId .. ": " .. routeKey .. " stages the shared launch name text"
     )
+    local requiresTrainerName = false
+    for _, input in ipairs(rocket.requiredContext) do
+      if input == "trainerName" then
+        requiresTrainerName = true
+      end
+    end
+    Assert.isTrue(requiresTrainerName, versionId .. ": " .. routeKey .. " reads the launch trainer name")
   end
   local arrowMiddle = bundle.manifest.hud.arrow.cells[4].objs
   Assert.equal(arrowMiddle[1].tile, 8, versionId .. ": arrow mapping-1 cell normalizes the first doubled tile index")

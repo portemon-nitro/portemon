@@ -9,6 +9,9 @@
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
+local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
+local Errors = require("libs.errors.src.Errors")
+local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 
 local T = {
   metadata = {
@@ -93,7 +96,31 @@ function T.tests.the_surfing_reflection_ignores_the_bob_and_hides_for_the_hop_as
         lifted = lifted + 1
         status, placement = reflectionOf(game)
         Assert.isFalse(status.visible, "the hop hides the reflection")
-        local ground = player.worldY - player:jumpLift()
+        -- The source re-snaps the reflection against the terrain at the
+        -- interpolated position using the ground-interpolated height; the
+        -- arc lift only contributes its 1/6 facing-vector term. A tie between
+        -- equally near surfaces keeps the ground-interpolated height.
+        local groundInterpolated = player.worldY - player:jumpLift()
+        local sampleOk, sample = pcall(function()
+          return SurfaceResolver.new(assert(runtime.session.currentMap.terrain, "the river map has terrain")):resolve({
+            localX = player.worldX + 15.5,
+            localZ = player.worldZ + 15.5,
+            currentY = groundInterpolated,
+            currentSurfaceId = player.surfaceId,
+          })
+        end)
+        local ground
+        if sampleOk then
+          ground = sample.worldY
+        elseif Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
+          ground = 0
+        else
+          Assert.isTrue(
+            Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_AMBIGUOUS,
+            "the hop terrain query reports a known terrain verdict"
+          )
+          ground = groundInterpolated
+        end
         Assert.near(
           placement.y,
           ground - WATER_DEPTH - player:jumpLift() / 6,
