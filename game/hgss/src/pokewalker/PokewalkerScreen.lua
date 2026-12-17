@@ -4404,6 +4404,7 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
           textRenderer:drawText(value.notice, rect.x + 8, rect.y + math.floor(rect.height / 2) - 8)
         end
       end
+      PokewalkerDevice.drawOverlay(graphics)
     elseif op.name == "slotIcon" then
       -- Palette-exact lease draw through the provider's prepared handle
       -- and quad (both realized in preparation); an unprepared page

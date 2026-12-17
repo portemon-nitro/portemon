@@ -1,7 +1,7 @@
 -- Pokewalker device face: pure geometry and hit testing over the fixed
 -- 256x192 pane, the LCD palette ordering, and the paint contract the
 -- screen relies on (meshes inside the pane, controls off the LCD and on
--- the shell, pressed/dimmed buttons,
+-- the shell, pressed/dimmed buttons, an LCD overlay confined to its edges,
 -- meshes built once) against a recording graphics fake.
 
 local Assert = require("tests.support.Assert")
@@ -126,10 +126,14 @@ local function triangles(call)
   end
   local result = {}
   local map = call.mesh.map
-  for index = 1, #map, 3 do
-    local ax, ay = at(map[index])
-    local bx, by = at(map[index + 1])
-    local cx, cy = at(map[index + 2])
+  local count = map ~= nil and #map or #call.mesh.vertices
+  local function vertexAt(index)
+    return map ~= nil and map[index] or index
+  end
+  for index = 1, count, 3 do
+    local ax, ay = at(vertexAt(index))
+    local bx, by = at(vertexAt(index + 1))
+    local cx, cy = at(vertexAt(index + 2))
     result[#result + 1] = { ax, ay, bx, by, cx, cy }
   end
   return result
@@ -240,6 +244,39 @@ function T.meshes_are_built_once_per_graphics_and_caller_state_is_restored()
   Assert.isTrue(built > 0, "the first paint builds the face meshes")
   Device.draw(graphics, state({ pressed = { left = true }, dimmed = true }))
   Assert.equal(graphics.meshes, built, "later paints reuse the meshes")
+  Assert.equal(graphics.lineStyle, "rough", "the caller's line style is restored")
+  Assert.equal(graphics.lineWidth, 1, "the caller's line width is restored")
+  Assert.equal(table.concat(graphics.color, ","), "1,1,1,1", "the colour is left white")
+end
+
+function T.overlay_rounds_and_shades_only_the_lcd_edges()
+  local graphics = recordingGraphics()
+  Device.draw(graphics, state())
+  local built = graphics.meshes
+  graphics.calls = {}
+  Device.drawOverlay(graphics)
+  Assert.equal(graphics.meshes, built, "the overlay shares the face's one-time meshes")
+  local lcd = Device.LCD_RECT
+  local cx, cy = centre(lcd)
+  local middle = { x = lcd.x + 8, y = lcd.y + 8, width = lcd.width - 16, height = lcd.height - 16 }
+  local all = draws(graphics)
+  Assert.isTrue(#all > 0, "the overlay paints meshes")
+  for _, call in ipairs(all) do
+    for _, t in ipairs(triangles(call)) do
+      Assert.isFalse(insideTriangle(t, cx, cy), "the LCD middle stays uncovered")
+      for index = 1, 6, 2 do
+        local x, y = t[index], t[index + 1]
+        Assert.isTrue(
+          x >= lcd.x and x <= lcd.x + lcd.width and y >= lcd.y and y <= lcd.y + lcd.height,
+          "the overlay stays on the LCD"
+        )
+        Assert.isFalse(
+          overlaps({ x = x, y = y, width = 0.001, height = 0.001 }, middle),
+          "the overlay keeps to the LCD edges"
+        )
+      end
+    end
+  end
   Assert.equal(graphics.lineStyle, "rough", "the caller's line style is restored")
   Assert.equal(graphics.lineWidth, 1, "the caller's line width is restored")
   Assert.equal(table.concat(graphics.color, ","), "1,1,1,1", "the colour is left white")

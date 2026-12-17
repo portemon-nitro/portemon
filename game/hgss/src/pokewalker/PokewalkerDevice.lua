@@ -1,11 +1,12 @@
 -- The Pokewalker device face: a fixed 256x192 pane holding the shell,
 -- LCD bezel, and the three device buttons. Geometry
--- and hit testing are pure; paint draws glossy plastic as vertex-shaded
--- meshes in pane coordinates under whatever transform the caller
--- installed, so it never clips with a screen-space scissor. Mesh edges
--- are antialiased by smooth outline strokes, whose feather LÖVE keeps at
--- one screen pixel under any scale. The LCD image itself is not painted
--- here; LCD_RECT is where the caller places it.
+-- and hit testing are pure; paint draws shiny hard plastic as
+-- vertex-shaded meshes in pane coordinates under whatever transform the
+-- caller installed, so it never clips with a screen-space scissor. Mesh
+-- edges are antialiased by smooth outline strokes, whose feather LÖVE
+-- keeps at one screen pixel under any scale. The LCD image itself is not
+-- painted here; LCD_RECT is where the caller places it, between `draw`
+-- and `drawOverlay`.
 
 local PokewalkerDevice = {}
 
@@ -77,6 +78,19 @@ local BAND_TOP, BAND_BOTTOM = 92, 100
 local BEZEL = { x = 28, y = 14, width = 200, height = 136, radius = 10 }
 ---@type PokewalkerDeviceShape
 local IR_WINDOW = { x = 114, y = 6, width = 28, height = 5, radius = 2.5 }
+-- The LCD window follows the bezel's rounding: its corners are the
+-- bezel contour inset to the LCD edge.
+local LCD_INSET = PokewalkerDevice.LCD_RECT.x - BEZEL.x
+---@type PokewalkerDeviceShape
+local LCD_WINDOW = {
+  x = PokewalkerDevice.LCD_RECT.x,
+  y = PokewalkerDevice.LCD_RECT.y,
+  width = PokewalkerDevice.LCD_RECT.width,
+  height = PokewalkerDevice.LCD_RECT.height,
+  radius = BEZEL.radius - LCD_INSET,
+}
+-- The seam each button sits in, as a width around its disc.
+local SEAM_WIDTH = 0.6
 -- Core width of the antialiasing strokes; LÖVE adds a one-screen-pixel
 -- feather on each side at any scale.
 local STROKE_WIDTH = 0.5
@@ -95,10 +109,10 @@ local BAND = hex(0x1d1e21)
 local BEZEL_TOP = hex(0x2b2c31)
 local BEZEL_LOW = hex(0x141518)
 local IR = hex(0x2a1416)
-local DOME = hex(0xf7f5f0)
-local DOME_SHADE = hex(0xb9b3a6)
-local DOME_EDGE = hex(0xc9c3b7)
-local SOCKET = hex(0x5a5246)
+local CAP_TOP = hex(0xf3f1ec)
+local CAP_LOW = hex(0xdedad2)
+local CAP_SHADE = hex(0xaaa498)
+local SEAM = hex(0x7a746a)
 local SPECULAR = { 1, 1, 1 }
 
 ---@param a number[]
@@ -122,13 +136,25 @@ local function toward(r, g, b, target, t)
   return r + (target[1] - r) * t, g + (target[2] - g) * t, b + (target[3] - b) * t
 end
 
----@param center number
----@param width number
----@return fun(d: number): number gaussian bump over the inset depth
-local function bump(center, width)
+---@param from number
+---@param to number
+---@param x number
+---@return number 0 below `from`, 1 above `to`, smooth between
+local function smoothstep(from, to, x)
+  local t = math.max(0, math.min(1, (x - from) / (to - from)))
+  return t * t * (3 - 2 * t)
+end
+
+-- A hard-edged band over the inset depth: full between `from` and `to`,
+-- falling to nothing within `soft` outside them. Contour rings at the
+-- band edges keep the interpolated falloff that short.
+---@param from number
+---@param to number
+---@param soft number
+---@return fun(d: number): number
+local function band(from, to, soft)
   local function shaped(d)
-    local u = (d - center) / width
-    return math.exp(-u * u)
+    return smoothstep(from - soft, from, d) * (1 - smoothstep(to, to + soft, d))
   end
   return shaped
 end
@@ -149,7 +175,7 @@ end
 local function outlineParams(shape)
   local coreWidth = shape.width - 2 * shape.radius
   local coreHeight = shape.height - 2 * shape.radius
-  local arcSteps = math.max(6, math.ceil(shape.radius * 0.6))
+  local arcSteps = math.max(12, math.ceil(shape.radius * 0.6))
   local params = {}
   local function side(fromX, fromY, toX, toY, length, nx, ny)
     local steps = math.ceil(length / 6)
@@ -248,26 +274,34 @@ local function contourMesh(graphics, shape, insets, shade, clipTop, clipBottom)
   return { mesh = mesh, outline = outline }
 end
 
-local redCrescent = bump(4, 1.7)
-local redSheen = bump(7, 5)
-local whiteCrescent = bump(4.5, 2.2)
+-- The shell's specular crescent: a hard band just inside the rim, lit
+-- where the outline faces the light and cut off sharply where it turns
+-- away. The shell rim insets put rings on both band edges.
+local shellCrescent = band(2.5, 5.5, 0.3)
+
+---@param nx number
+---@param ny number
+---@param from number facing where the crescent starts
+---@return number
+local function crescentReach(nx, ny, from)
+  return smoothstep(from, from + 0.25, facing(nx, ny))
+end
 
 ---@type PokewalkerShade
 local function redShade(_, y, d, nx, ny)
   local r, g, b = mix(RED_TOP, RED_LOW, (y - SHELL.y) / (BAND_TOP - SHELL.y))
-  r, g, b = toward(r, g, b, RED_RIM, math.exp(-d / 2.5) * (0.55 - 0.3 * facing(nx, ny)))
-  local lit = facing(nx, ny)
-  r, g, b = toward(r, g, b, SPECULAR, redSheen(d) * lit * 0.12 + redCrescent(d) * lit ^ 3 * 0.7)
-  r, g, b = toward(r, g, b, RED_RIM, math.max(0, 1 - (BAND_TOP - y) / 5) * 0.35)
+  r, g, b = toward(r, g, b, RED_RIM, math.exp(-d / 1.8) * (0.6 - 0.3 * facing(nx, ny)))
+  r, g, b = toward(r, g, b, SPECULAR, shellCrescent(d) * crescentReach(nx, ny, 0.55) * 0.85)
+  r, g, b = toward(r, g, b, RED_RIM, math.max(0, 1 - (BAND_TOP - y) / 4) * 0.4)
   return r, g, b, 1
 end
 
 ---@type PokewalkerShade
 local function whiteShade(_, y, d, nx, ny)
   local r, g, b = mix(WHITE_TOP, WHITE_LOW, (y - BAND_BOTTOM) / (SHELL.y + SHELL.height - BAND_BOTTOM))
-  r, g, b = toward(r, g, b, WHITE_RIM, math.exp(-d / 3) * (0.6 - 0.35 * facing(nx, ny)))
-  r, g, b = toward(r, g, b, SPECULAR, whiteCrescent(d) * facing(nx, ny) ^ 2 * 0.7)
-  r, g, b = toward(r, g, b, WHITE_RIM, math.max(0, 1 - (y - BAND_BOTTOM) / 4) * 0.4)
+  r, g, b = toward(r, g, b, WHITE_RIM, math.exp(-d / 2) * (0.7 - 0.35 * facing(nx, ny)))
+  r, g, b = toward(r, g, b, SPECULAR, shellCrescent(d) * crescentReach(nx, ny, 0.45) * 0.9)
+  r, g, b = toward(r, g, b, WHITE_RIM, math.max(0, 1 - (y - BAND_BOTTOM) / 3) * 0.45)
   return r, g, b, 1
 end
 
@@ -283,15 +317,15 @@ local function shadowShade(_, _, d)
   return 0, 0, 0, 0.4 * math.max(0, math.min(1, (d + 5) / 6)) ^ 2
 end
 
-local bezelLip = bump(0.6, 0.7)
-local bezelGloss = bump(2.2, 0.9)
+local bezelLip = band(0.3, 0.9, 0.35)
+local bezelGloss = band(1.8, 2.6, 0.25)
 
 ---@type PokewalkerShade
 local function bezelShade(_, y, d, nx, ny)
   local r, g, b = mix(BEZEL_TOP, BEZEL_LOW, (y - BEZEL.y) / BEZEL.height)
   local lit = facing(nx, ny)
   r, g, b = toward(r, g, b, { 0.45, 0.46, 0.5 }, bezelLip(d) * (0.15 + 0.7 * lit))
-  r, g, b = toward(r, g, b, SPECULAR, bezelGloss(d) * lit ^ 2 * 0.18)
+  r, g, b = toward(r, g, b, SPECULAR, bezelGloss(d) * crescentReach(nx, ny, 0.5) * 0.35)
   -- The recess around the LCD: its lower lip faces the light.
   if d > 3 then
     r, g, b = toward(r, g, b, { 0.32, 0.33, 0.36 }, math.max(0, ny) * 0.5)
@@ -307,29 +341,43 @@ local function irShade(_, y, d)
   return r, g, b, 1
 end
 
--- A plastic dome or pill of `radius` centred on the origin: a shallow
--- surface lit from the upper left with a specular spot, ringed by a
--- soft edge. Rotating it half a turn lights it from below, which reads
--- as the dome pressed in.
+-- The inner shadow the bezel casts onto the LCD's lit-side edges.
+---@type PokewalkerShade
+local function lcdShadowShade(_, _, d, nx, ny)
+  return 0, 0, 0, 0.6 * (1 - smoothstep(0, 2.5, d)) * facing(nx, ny)
+end
+
+local capBevel = band(-1, 0.8, 0.4)
+local capGloss = band(1.5, 2.3, 0.3)
+
+-- A hard plastic button cap of `radius` centred on the origin: a flat
+-- top with a faint fall-off downward, a narrow bevel catching the light
+-- on its upper left and shaded on its lower right, and a hard specular
+-- crescent just inside the bevel. Rotating it half a turn lights it from
+-- below, which reads as the cap pressed in.
 ---@param radius number
----@param halfWidth number
 ---@return PokewalkerShade
-local function domeShade(radius, halfWidth)
-  local function shade(x, y, d, nx, ny)
-    local tilt = (1 - d / radius) * 0.75
-    local diffuse = tilt * (nx * LIGHT_X + ny * LIGHT_Y) * 0.7 + math.sqrt(1 - tilt * tilt) * 0.75
-    local r, g, b = mix(DOME_SHADE, DOME, (diffuse - 0.05) / 0.8)
-    local sx, sy = (x / halfWidth + 0.3) * halfWidth / radius, y / radius + 0.42
-    r, g, b = toward(r, g, b, SPECULAR, math.exp(-(sx * sx + sy * sy) / 0.07) * 0.9)
-    r, g, b = toward(r, g, b, DOME_EDGE, math.exp(-d / 0.6) * 0.6)
+local function capShade(radius)
+  local function shade(_, y, d, nx, ny)
+    local r, g, b = mix(CAP_TOP, CAP_LOW, (y / radius + 1) / 2)
+    local lit = nx * LIGHT_X + ny * LIGHT_Y
+    r, g, b = toward(r, g, b, SPECULAR, capBevel(d) * math.max(0, lit) * 0.8)
+    r, g, b = toward(r, g, b, CAP_SHADE, capBevel(d) * math.max(0, -lit) * 0.75)
+    r, g, b = toward(r, g, b, SPECULAR, capGloss(d) * smoothstep(0.55, 0.85, lit))
     return r, g, b, 1
   end
   return shade
 end
 
 ---@type PokewalkerShade
-local function socketShade(_, _, d)
-  return SOCKET[1], SOCKET[2], SOCKET[3], 0.3 * math.max(0, math.min(1, (d + 2.4) / 2.4)) ^ 2
+local function seamShade()
+  return SEAM[1], SEAM[2], SEAM[3], 1
+end
+
+-- The firm shadow a cap throws onto the shell, offset down-right.
+---@type PokewalkerShade
+local function capShadowShade(_, _, d)
+  return 0, 0, 0, 0.3 * smoothstep(-SEAM_WIDTH - 0.9, -SEAM_WIDTH, d)
 end
 
 ---@param rect PokewalkerDeviceRect
@@ -346,12 +394,49 @@ end
 ---@field band PokewalkerContourMesh
 ---@field ir PokewalkerContourMesh
 ---@field bezel PokewalkerContourMesh
----@field domes { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
----@field sockets { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
+---@field lcdShadow PokewalkerContourMesh
+---@field lcdCorners love.Mesh bezel-coloured fillets between the LCD rectangle and its rounded window
+---@field caps { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
+---@field seams { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
+---@field shadows { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
 
 -- Static meshes, built once per graphics context and kept for its life.
 ---@type table<table, PokewalkerDeviceParts>
 local partsByGraphics = setmetatable({}, { __mode = "k" })
+
+-- The four LCD corner fillets as one triangle mesh: each fans from the
+-- rectangle corner along the window's rounded corner, coloured as the
+-- bezel contour that runs along that rounding.
+---@param graphics table<string, unknown>
+---@return love.Mesh
+local function lcdCornerMesh(graphics)
+  local window = LCD_WINDOW
+  local radius = window.radius
+  local vertices = {}
+  local function vertex(x, y, nx, ny)
+    local r, g, b = bezelShade(x, y, LCD_INSET, nx, ny)
+    vertices[#vertices + 1] = { x, y, 0, 0, r, g, b, 1 }
+  end
+  local corners = {
+    { window.x, window.y, -1, -1, math.pi },
+    { window.x + window.width, window.y, 1, -1, -math.pi / 2 },
+    { window.x + window.width, window.y + window.height, 1, 1, 0 },
+    { window.x, window.y + window.height, -1, 1, math.pi / 2 },
+  }
+  local steps = 12
+  for _, corner in ipairs(corners) do
+    local x, y, sx, sy, from = corner[1], corner[2], corner[3], corner[4], corner[5]
+    local cx, cy = x - sx * radius, y - sy * radius
+    for step = 0, steps - 1 do
+      local a0 = from + step / steps * math.pi / 2
+      local a1 = from + (step + 1) / steps * math.pi / 2
+      vertex(x, y, sx * math.sqrt(0.5), sy * math.sqrt(0.5))
+      vertex(cx + radius * math.cos(a0), cy + radius * math.sin(a0), math.cos(a0), math.sin(a0))
+      vertex(cx + radius * math.cos(a1), cy + radius * math.sin(a1), math.cos(a1), math.sin(a1))
+    end
+  end
+  return graphics.newMesh(vertices, "triangles", "static") --[[@as love.Mesh]]
+end
 
 ---@param graphics table<string, unknown>
 ---@return PokewalkerDeviceParts
@@ -360,9 +445,9 @@ local function partsFor(graphics)
   if parts ~= nil then
     return parts
   end
-  local shellRim = { 0, 0.6, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 8, 10 }
+  local shellRim = { 0, 0.6, 1.4, 2.2, 2.5, 2.8, 3.5, 4.5, 5.5, 5.8, 6.5, 8, 10 }
   local shellInsets = insetsFor(SHELL, shellRim)
-  local domeRim = { 0, 0.4, 0.9, 1.5, 2.2, 3 }
+  local capRim = { 0, 0.4, 0.8, 1.2, 1.5, 1.8, 2.0, 2.3, 2.6, 3.2 }
   local shadowShape =
     { x = SHELL.x, y = SHELL.y + 2, width = SHELL.width, height = SHELL.height, radius = SHELL.radius }
   parts = {
@@ -374,16 +459,21 @@ local function partsFor(graphics)
     bezel = contourMesh(
       graphics,
       BEZEL,
-      insetsFor(BEZEL, { 0, 0.4, 0.8, 1.3, 1.8, 2.3, 2.8, 3.3, 3.7, 4.5 }),
+      insetsFor(BEZEL, { 0, 0.3, 0.6, 0.9, 1.25, 1.55, 1.8, 2.05, 2.35, 2.6, 2.85, 3.3, 3.7, 4.5 }),
       bezelShade
     ),
-    domes = {},
-    sockets = {},
+    lcdShadow = contourMesh(graphics, LCD_WINDOW, { 0, 0.5, 1, 1.75, 2.5 }, lcdShadowShade),
+    lcdCorners = lcdCornerMesh(graphics),
+    caps = {},
+    seams = {},
+    shadows = {},
   }
   for _, name in ipairs(BUTTON_NAMES) do
-    local dome = centred(PokewalkerDevice.BUTTON_RECTS[name])
-    parts.domes[name] = contourMesh(graphics, dome, insetsFor(dome, domeRim), domeShade(dome.radius, dome.width / 2))
-    parts.sockets[name] = contourMesh(graphics, dome, { -2.4, -1.2, 0, 1 }, socketShade)
+    local cap = centred(PokewalkerDevice.BUTTON_RECTS[name])
+    parts.caps[name] = contourMesh(graphics, cap, insetsFor(cap, capRim), capShade(cap.radius))
+    parts.seams[name] = contourMesh(graphics, cap, { -SEAM_WIDTH, 0 }, seamShade)
+    parts.shadows[name] =
+      contourMesh(graphics, cap, { -SEAM_WIDTH - 0.9, -SEAM_WIDTH - 0.45, -SEAM_WIDTH, 0 }, capShadowShade)
   end
   partsByGraphics[graphics] = parts
   return parts
@@ -407,7 +497,8 @@ end
 
 -- Paints the shadow, shell, band, IR window, bezel, and buttons in
 -- pane coordinates. The LCD area inside the bezel is left for the
--- caller. A pressed button is lit from below; dimmed buttons fade toward
+-- caller. Each button is a separate cap in a dark seam; a pressed cap
+-- is lit from below and its shadow shortens; dimmed buttons fade toward
 -- the shell. The caller's line style is restored and the colour is left
 -- white.
 ---@param graphics table<string, unknown>
@@ -431,15 +522,39 @@ function PokewalkerDevice.draw(graphics, state)
   for _, name in ipairs(BUTTON_NAMES) do
     local rect = PokewalkerDevice.BUTTON_RECTS[name]
     local cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
+    local radius = rect.width / 2
     local down = pressed[name] == true
     local tone = down and 0.93 or 1
+    local drop = down and 0.4 or 1
     graphics.setColor(1, 1, 1, alpha)
-    graphics.draw(parts.sockets[name].mesh, cx + 0.4, cy + 0.7)
+    graphics.draw(parts.shadows[name].mesh, cx + 0.5 * drop, cy + 0.9 * drop)
+    graphics.draw(parts.seams[name].mesh, cx, cy)
+    graphics.setColor(SEAM[1], SEAM[2], SEAM[3], alpha)
+    graphics.circle("line", cx, cy, radius + SEAM_WIDTH, 64)
     graphics.setColor(tone, tone, tone, alpha)
-    graphics.draw(parts.domes[name].mesh, cx, cy, down and math.pi or 0)
-    graphics.setColor(DOME_EDGE[1] * tone, DOME_EDGE[2] * tone, DOME_EDGE[3] * tone, alpha)
-    graphics.circle("line", cx, cy, rect.width / 2, 48)
+    graphics.draw(parts.caps[name].mesh, cx, cy, down and math.pi or 0)
+    graphics.setColor(SEAM[1], SEAM[2], SEAM[3], alpha)
+    graphics.circle("line", cx, cy, radius, 64)
   end
+  graphics.setLineStyle(lineStyle)
+  graphics.setLineWidth(lineWidth)
+  graphics.setColor(1, 1, 1, 1)
+end
+
+-- Paints over the LCD image the caller placed at LCD_RECT: the bezel's
+-- rounded inner corners and the shadow its lip casts on the lit-side
+-- edges. Line style is restored and the colour is left white.
+---@param graphics table<string, unknown>
+function PokewalkerDevice.drawOverlay(graphics)
+  local parts = partsFor(graphics)
+  local lineStyle, lineWidth = graphics.getLineStyle(), graphics.getLineWidth()
+  graphics.setLineStyle("smooth")
+  graphics.setLineWidth(STROKE_WIDTH)
+  graphics.setColor(1, 1, 1, 1)
+  graphics.draw(parts.lcdShadow.mesh, 0, 0)
+  graphics.draw(parts.lcdCorners, 0, 0)
+  graphics.setColor(BEZEL_LOW[1], BEZEL_LOW[2], BEZEL_LOW[3], 1)
+  graphics.polygon("line", parts.lcdShadow.outline)
   graphics.setLineStyle(lineStyle)
   graphics.setLineWidth(lineWidth)
   graphics.setColor(1, 1, 1, 1)

@@ -113,8 +113,11 @@ local function assertPresentedFrame(screen, label)
   local origin = placement.origin or placement.frame
   local colorByIndex = {}
   local indexByColor = {}
-  for y = 0, 63 do
-    for x = 0, 95 do
+  -- The bezel's rounded corners and inner shadow overlay the LCD's
+  -- outermost pixels; the palette contract holds inside them.
+  local border = 3
+  for y = border, 63 - border do
+    for x = border, 95 - border do
       local hostX = math.floor(origin.x + (rect.x + (x + 0.5) * rect.width / 96) * placement.scale)
       local hostY = math.floor(origin.y + (rect.y + (y + 0.5) * rect.height / 64) * placement.scale)
       local r, g, b, a = data:getPixel(hostX, hostY)
