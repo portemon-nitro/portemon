@@ -29,6 +29,7 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 ---@field choices string[]? side by side on the last row
 ---@field cursor integer? selected choice
 ---@field alert boolean? status alert at the top-right corner
+---@field pages { index: integer, count: integer }? body page marks down the right edge
 
 ---@class PokewalkerCoursePage
 ---@field kind "course"
@@ -57,6 +58,7 @@ local ALL_BORDERS = PokewalkerLcd.BORDER_TOP
   + PokewalkerLcd.BORDER_LEFT
   + PokewalkerLcd.BORDER_RIGHT
 
+local PAGE_MARK_X, PAGE_MARK_STEP = 93, 4
 local MOTIF_X, COMPANION_X, SCENE_Y = 4, 60, 6
 local GROUND_Y = 30
 local STEPS_X, STEPS_Y = 88, 40
@@ -131,6 +133,14 @@ local function composeText(lcd, page)
   end
   if page.alert then
     lcd:blit(HOME_ALERT_X, 0, PokewalkerArt.rasters["status.alert"])
+  end
+  local marks = page.pages
+  if marks ~= nil then
+    -- One dot per body page on a cleared margin, the current one dark.
+    lcd:fillRect(PAGE_MARK_X - 1, 0, WIDTH - PAGE_MARK_X + 1, marks.count * PAGE_MARK_STEP + 1, 0)
+    for mark = 1, marks.count do
+      lcd:fillRect(PAGE_MARK_X, 1 + (mark - 1) * PAGE_MARK_STEP, 2, 2, mark == marks.index and 3 or 1)
+    end
   end
   if choices == nil or slot == nil then
     return

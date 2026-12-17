@@ -1,14 +1,9 @@
--- Prepared companion visuals for the walker screen: resolves the effective
--- appearance to an authored override, a compatible retail walker visual, or
--- a deterministic monochrome conversion of the effective icon, readies its
--- path-backed frames through the shared menu image scope, and commits the
--- chosen candidate's walk clip. The LCD draws the course motif and the
--- walking frames as native rasters decoded on the CPU (below). Pending or
--- failed candidates never disturb the committed generation, and close
--- releases every borrow exactly once.
+-- The walker's companion and course art as native LCD rasters, decoded
+-- on the CPU from the selected generated view. The effective appearance
+-- resolves to an authored override, a compatible retail walker visual,
+-- or a deterministic monochrome conversion of the effective icon; the
+-- walk frames keep their source timing.
 
-local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
-local MenuVisual = require("libs.assets.src.MenuVisual")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 ---@class PokewalkerVisualFrame
@@ -29,57 +24,14 @@ local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 ---@field retail PokewalkerVisualSource?
 ---@field icon PokewalkerVisualSource?
 
----@class PokewalkerVisualDemand
----@field courseId integer
----@field appearance PokewalkerAppearance
-
----@class PokewalkerPreparedFrame
+-- One 32x24 LCD walk frame and how long it shows.
+---@class PokewalkerLcdFrame
 ---@field width integer
 ---@field height integer
+---@field pixels string row-major LCD indices 0..3
 ---@field durationTicks integer
----@field pixels string?
----@field visual MenuVisualRecord
 
----@class PokewalkerPreparedVisual
----@field sourceKind string "override"|"retail"|"converted"|"unavailable"
----@field degradedRetry boolean? a higher-priority candidate's art failed and fell through; re-preparation on the fallback cadence may still adopt it
----@field diagnostics string[]
----@field courseId integer
----@field frames PokewalkerPreparedFrame[]
----@field clip MenuVisualPreparedClip
-
----@class PokewalkerVisualOutcome
----@field kind string "pending"|"failed"|"ready"
----@field error string?
----@field diagnostics string[]
----@field visual PokewalkerPreparedVisual?
----@field _generation integer? generation of a ready candidate, checked on commit
----@field _scopeCandidate MenuImageScopeCandidate? adopted image scope candidate of a ready outcome
-
----@class PokewalkerVisualCatalog
----@field courses table<integer, table<string, unknown>>
-
----@class PokewalkerVisualPrepState sequential candidate preparation owned by one demand
----@field key string demand identity (appearance, course)
----@field index integer current candidate position (1-based); advances only on terminal rejection
----@field diagnostics string[] rejection causes accumulated by this attempt
----@field resourceFailed boolean a higher-priority candidate's resource preparation failed terminally in this attempt (validation failures are permanent for the demand and never set it); a later candidate's adoption is marked for the bounded re-preparation cadence
-
----@class PokewalkerVisuals
----@field _catalog PokewalkerVisualCatalog?
----@field _cacheFs table<string, unknown>? selected generated view for CPU raster decoding
----@field _lcdRasterCache table<string, { width: integer, height: integer, rgba: string }> decoded native LCD rasters by path
----@field _scope MenuImageScope
----@field _closed boolean
----@field _committed PokewalkerPreparedVisual?
----@field _candidate PokewalkerVisualOutcome?
----@field _prep PokewalkerVisualPrepState? in-flight sequential candidate preparation for the current demand
----@field _generation integer
----@field _committedGeneration integer increments on every commit; the screen keys its published plan on it
----@field _cache table<string, PokewalkerPreparedFrame[]> prepared CPU frames (and conversions) by candidate and appearance
----@field _ephemeralCounter integer
 local PokewalkerVisuals = {}
-PokewalkerVisuals.__index = PokewalkerVisuals
 
 local MAX_REPRESENTATIVES = 32
 local MAX_SHADES = 4
@@ -501,348 +453,10 @@ local function convertFrames(frames)
   return converted
 end
 
----@param opts { imagePool: MenuImageScopePool, catalog: PokewalkerVisualCatalog?, cacheFs: table<string, unknown>? }
----@return PokewalkerVisuals
-function PokewalkerVisuals.new(opts)
-  assert(type(opts) == "table", "companion visual preparation requires options")
-  assert(type(opts.imagePool) == "table", "companion visual preparation requires the shared image pool")
-  local self = setmetatable({
-    _catalog = opts.catalog,
-    _cacheFs = opts.cacheFs,
-    _lcdRasterCache = {},
-    _scope = MenuImageScope.new(opts.imagePool),
-    _closed = false,
-    _committed = nil,
-    _candidate = nil,
-    _prep = nil,
-    _generation = 0,
-    _committedGeneration = 0,
-    _cache = {},
-    _ephemeralCounter = 0,
-  }, PokewalkerVisuals)
-  return self
-end
-
--- Adopts a later-arriving course catalog (a recovery-only opening
--- composed before the semantic catalog landed). Committed visuals are
--- untouched; the LCD motif resolves from the new catalog.
----@param catalog PokewalkerVisualCatalog?
-function PokewalkerVisuals:setCatalog(catalog)
-  self._catalog = catalog
-end
-
----@param self PokewalkerVisuals
----@param cacheKey string
----@param frames PokewalkerVisualFrame[]
----@return PokewalkerPreparedFrame[] cached prepared frames
-local function resolveCpuFrames(self, cacheKey, frames)
-  local cached = self._cache[cacheKey]
-  if cached ~= nil then
-    return cached
-  end
-  local prepared = {}
-  for index, frame in ipairs(frames) do
-    self._ephemeralCounter = self._ephemeralCounter + 1
-    prepared[index] = {
-      width = frame.width,
-      height = frame.height,
-      durationTicks = frame.durationTicks,
-      pixels = frame.pixels,
-      visual = MenuVisual.visual({
-        image = "assets/generated/pokewalker/converted-" .. self._ephemeralCounter .. ".g4im",
-        width = frame.width,
-        height = frame.height,
-        offsetX = 0,
-        offsetY = 0,
-      }),
-    }
-  end
-  self._cache[cacheKey] = prepared
-  return prepared
-end
-
----@param frames PokewalkerVisualFrame[]
----@return PokewalkerPreparedFrame[]
-local function pathFrames(frames)
-  local prepared = {}
-  for index, frame in ipairs(frames) do
-    prepared[index] = {
-      width = frame.width,
-      height = frame.height,
-      durationTicks = frame.durationTicks,
-      pixels = frame.pixels,
-      visual = MenuVisual.visual({
-        image = assert(frame.image),
-        width = frame.width,
-        height = frame.height,
-        offsetX = 0,
-        offsetY = 0,
-      }),
-    }
-  end
-  return prepared
-end
-
----@param frames PokewalkerPreparedFrame[]
----@return MenuVisualPreparedClip
-local function loopClip(frames)
-  local clipFrames = {}
-  for index, frame in ipairs(frames) do
-    clipFrames[index] = { visual = frame.visual, durationTicks = frame.durationTicks }
-  end
-  return MenuVisual.prepareClip({ frames = clipFrames, direction = "forward", playback = "loop", loopFrom = 1 })
-end
-
--- Resolves the demand to an ordered candidate chain (authored override,
--- compatible retail, converted effective icon) and prepares through the
--- shared scope one candidate at a time. Preparation state is owned by
--- this demand: a scope-pending candidate keeps its index (and its
--- scope path set) across ticks until it readies, fails terminally, or
--- the demand changes, so a pending fallback is never cancelled by
--- restarting a failed higher-priority candidate. Conversion happens
--- only once every higher-priority candidate has been rejected. Only
--- when no candidate prepares does the deliberate unavailable visual
--- commit.
----@param demand PokewalkerVisualDemand
----@param allowance { remaining: integer }
----@return PokewalkerVisualOutcome
-function PokewalkerVisuals:prepare(demand, allowance)
-  if self._closed then
-    return { kind = "failed", error = "companion visual preparation is closed", diagnostics = {} }
-  end
-  assert(type(demand) == "table", "a companion visual demand is required")
-  assert(isPositiveInteger(demand.courseId + 1), "a companion visual demand names its course")
-  local appearance = demand.appearance
-  if type(appearance) ~= "table" then
-    return { kind = "failed", error = "companion visual demand carries no appearance", diagnostics = {} }
-  end
-  self._generation = self._generation + 1
-  local generation = self._generation
-  self._candidate = nil
-
-  local key = tostring(appearance.identity)
-    .. "|"
-    .. tostring(appearance.fingerprint)
-    .. "|"
-    .. tostring(demand.courseId)
-  local state = self._prep
-  if state == nil or state.key ~= key then
-    state = { key = key, index = 1, diagnostics = {}, resourceFailed = false }
-    self._prep = state
-  end
-  local diagnostics = state.diagnostics
-
-  local budget = allowance
-  if type(budget) ~= "table" or not isInteger(budget.remaining) then
-    budget = { remaining = 64 }
-  end
-  local function copyDiagnostics()
-    local copy = {}
-    for i, message in ipairs(diagnostics) do
-      copy[i] = message
-    end
-    return copy
-  end
-  local function diagnose(message)
-    diagnostics[#diagnostics + 1] = message
-  end
-
-  local kinds = {}
-  if appearance.override ~= nil then
-    kinds[#kinds + 1] = "override"
-  end
-  if appearance.originalAppearance == true and appearance.retail ~= nil then
-    kinds[#kinds + 1] = "retail"
-  end
-  if appearance.icon ~= nil then
-    kinds[#kinds + 1] = "converted"
-  end
-
-  local lastFailure = nil
-  ---@param kind string
-  ---@param frames PokewalkerPreparedFrame[]
-  ---@param scopeCandidate MenuImageScopeCandidate
-  ---@param degraded boolean?
-  ---@return PokewalkerVisualOutcome
-  local function finishReady(kind, frames, scopeCandidate, degraded)
-    local visual = {
-      sourceKind = kind,
-      degradedRetry = degraded or nil,
-      diagnostics = copyDiagnostics(),
-      courseId = demand.courseId,
-      frames = frames,
-      clip = loopClip(frames),
-    }
-    local outcome = {
-      kind = "ready",
-      diagnostics = visual.diagnostics,
-      visual = visual,
-      _generation = generation,
-      _scopeCandidate = scopeCandidate,
-    }
-    self._candidate = outcome
-    -- A terminal outcome ends this attempt: the next attempt for the
-    -- same demand (the screen's bounded fallback cadence, never a
-    -- per-tick retry) starts again at the highest-priority candidate,
-    -- which is how a transiently unavailable higher-priority
-    -- candidate is re-adopted.
-    self._prep = nil
-    return outcome
-  end
-
-  while state.index <= #kinds do
-    local kind = kinds[state.index]
-    -- Resolve this candidate only: validation is pure metadata work,
-    -- and conversion stays behind this candidate's turn.
-    local frames = nil
-    local convert = false
-    if kind == "converted" then
-      local iconFrames, iconReason = validateSource(appearance.icon, "icon")
-      if iconFrames == nil then
-        diagnose("icon rejected: " .. assert(iconReason))
-      else
-        for _, frame in ipairs(iconFrames) do
-          if frame.pixels == nil then
-            diagnose("icon rejected: decoded pixels are required for conversion")
-            iconFrames = nil
-            break
-          end
-        end
-        frames, convert = iconFrames, true
-      end
-    else
-      local declaredSource = kind == "override" and appearance.override or appearance.retail
-      local sourceFrames, sourceReason = validateSource(assert(declaredSource), kind)
-      if sourceFrames == nil then
-        diagnose(kind .. " rejected: " .. assert(sourceReason))
-      else
-        frames = sourceFrames
-      end
-    end
-
-    if frames == nil then
-      -- A validation rejection is permanent for this demand and never
-      -- schedules re-preparation.
-      state.index = state.index + 1
-    else
-      local paths = {}
-      for _, frame in ipairs(frames) do
-        if frame.pixels == nil then
-          paths[#paths + 1] = frame.image
-        end
-      end
-      local scopeOutcome = self._scope:prepare(paths, budget)
-      if scopeOutcome.kind == "pending" then
-        return { kind = "pending", diagnostics = copyDiagnostics() }
-      end
-      if scopeOutcome.kind == "failed" then
-        lastFailure = scopeOutcome.error
-        diagnose("optional companion art unavailable: " .. tostring(lastFailure))
-        -- A higher-priority candidate whose resource scope failed
-        -- terminally marks a later candidate's adoption for the
-        -- bounded cadence, so temporarily failed compatible art is
-        -- re-adopted under the same demand instead of being
-        -- suppressed for the screen.
-        if kind ~= "converted" then
-          state.resourceFailed = true
-        end
-        state.index = state.index + 1
-      else
-        local cacheKey = kind .. "|" .. tostring(appearance.identity) .. "|" .. tostring(appearance.fingerprint)
-        local prepared
-        if convert then
-          prepared = self._cache[cacheKey]
-          if prepared == nil then
-            local converted = convertFrames(frames)
-            local convertedFrames = {}
-            for index, frame in ipairs(frames) do
-              convertedFrames[index] = {
-                width = frame.width,
-                height = frame.height,
-                durationTicks = frame.durationTicks,
-                pixels = converted[index],
-              }
-            end
-            prepared = resolveCpuFrames(self, cacheKey, convertedFrames)
-          end
-        elseif #paths == 0 then
-          prepared = resolveCpuFrames(self, cacheKey, frames)
-        else
-          prepared = pathFrames(frames)
-        end
-        return finishReady(kind, prepared, assert(scopeOutcome.candidate), state.resourceFailed)
-      end
-    end
-  end
-
-  -- No candidate prepared: publish the deliberate unavailable visual
-  -- instead of stranding the session behind a failed leaf. Structural
-  -- failures (a closed owner) still fail below. This terminal outcome
-  -- also ends the attempt (see finishReady).
-  local note = "no usable companion appearance; an unavailable visual is shown"
-  if diagnostics[#diagnostics] ~= note then
-    diagnose(note)
-  end
-  local emptyOutcome = self._scope:prepare({}, budget)
-  if emptyOutcome.kind ~= "ready" then
-    self._prep = nil
-    return { kind = "failed", error = lastFailure, diagnostics = copyDiagnostics() }
-  end
-  local frames = resolveCpuFrames(self, "unavailable", {
-    { width = 1, height = 1, durationTicks = 1, pixels = string.char(0, 0, 0, 0) },
-  })
-  return finishReady("unavailable", frames, assert(emptyOutcome.candidate))
-end
-
----@param outcome PokewalkerVisualOutcome?
----@return boolean true when the ready candidate published
-function PokewalkerVisuals:commit(outcome)
-  if self._closed or type(outcome) ~= "table" or outcome.kind ~= "ready" then
-    return false
-  end
-  if outcome ~= self._candidate or outcome._generation ~= self._generation then
-    return false
-  end
-  local retire = self._scope:adopt(assert(outcome._scopeCandidate))
-  self._committedGeneration = self._committedGeneration + 1
-  self._committed = outcome.visual
-  self._candidate = nil
-  retire()
-  return true
-end
-
----@return PokewalkerPreparedVisual?
-function PokewalkerVisuals:visual()
-  return self._committed
-end
-
----@return integer commit counter, incremented on every publication
-function PokewalkerVisuals:generation()
-  return self._committedGeneration
-end
-
-function PokewalkerVisuals:close()
-  if self._closed then
-    return
-  end
-  self._closed = true
-  self._candidate = nil
-  self._prep = nil
-  pcall(function()
-    self._scope:release()
-  end)
-  self._committed = nil
-  self._cache = {}
-  self._lcdRasterCache = {}
-end
-
 -- Native LCD preparation: detached four-index rasters decoded from
--- the selected generated view on the CPU (never GPU readback). The
--- course motif comes from the course's scene image; sprite frames
--- follow the same effective selection as the prepared visual
--- (authored override, fingerprint-compatible retail, then the
--- converted effective icon) and convert RGBA shades to LCD indices,
--- preserving the lightest shade as background index 0.
+-- the selected generated view on the CPU (never GPU readback). RGBA
+-- shades convert to LCD indices, preserving the lightest shade as
+-- background index 0.
 
 local LCD_SHADES = { 255, 190, 118, 36 }
 local LCD_FRAME_WIDTH = 32
@@ -991,109 +605,80 @@ function PokewalkerVisuals.lcdMotifFrom(cacheFs, courses, courseId)
   )
 end
 
----@param courseId integer
----@return { width: integer, height: integer, pixels: string }? 32x24 motif raster
-function PokewalkerVisuals:lcdMotif(courseId)
-  if self._closed then
-    return nil
-  end
-  if type(self._catalog) ~= "table" or type(self._catalog.courses) ~= "table" then
-    return nil
-  end
-  return PokewalkerVisuals.lcdMotifFrom(self._cacheFs, self._catalog.courses, courseId)
-end
-
--- Effective sprite frames as detached 32x24 LCD index rasters,
--- following the host candidate order. Returns nil when no candidate
--- can decode; callers that only need names and the motif do not gate
--- on sprites. The decode is pure CPU work over the generated view,
--- so it is shared by the instance method (cached across calls) and
--- the pool-free static entry below.
----@param cacheFs table<string, unknown>?
----@param rasterCache table<string, { width: integer, height: integer, rgba: string }>
+-- Effective walk frames as detached 32x24 LCD index rasters carrying
+-- their source timing, in candidate order: a valid authored override,
+-- then the retail visual when the appearance is the original one, then
+-- the converted effective icon. Returns nil when no candidate decodes.
+---@param cacheFs table<string, unknown>? selected generated view
 ---@param appearance PokewalkerAppearance
----@return { width: integer, height: integer, pixels: string }[]?
-local function lcdFramesFromCache(cacheFs, rasterCache, appearance)
+---@return PokewalkerLcdFrame[]?
+function PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
   if type(appearance) ~= "table" then
     return nil
   end
-  local function convertFramesList(frames)
+  local rasterCache = {}
+  ---@param frames PokewalkerVisualFrame[]
+  ---@return PokewalkerLcdFrame[]?
+  local function lcdFrames(frames)
     local out = {}
     for index, frame in ipairs(frames) do
-      local rgba = frame.pixels
+      local width, height, rgba = frame.width, frame.height, frame.pixels
       if rgba == nil and type(frame.image) == "string" then
         local decoded = decodeCached(rasterCache, cacheFs, frame.image)
         if decoded ~= nil then
-          rgba = decoded.rgba
-          frame = { width = decoded.width, height = decoded.height }
+          width, height, rgba = decoded.width, decoded.height, decoded.rgba
         end
       end
       if rgba == nil then
         return nil
       end
-      local indices = rgbaToIndices(frame.width, frame.height, rgba)
-      out[index] = scaledIndices(
-        { width = frame.width, height = frame.height, pixels = indices },
+      local scaled = scaledIndices(
+        { width = width, height = height, pixels = rgbaToIndices(width, height, rgba) },
         LCD_FRAME_WIDTH,
         LCD_FRAME_HEIGHT
       )
+      out[index] = {
+        width = scaled.width,
+        height = scaled.height,
+        pixels = scaled.pixels,
+        durationTicks = frame.durationTicks,
+      }
     end
     return out
   end
+  ---@param source PokewalkerVisualSource?
+  ---@param convert boolean
+  ---@return PokewalkerLcdFrame[]?
   local function fromSource(source, convert)
-    if type(source) ~= "table" then
-      return nil
-    end
-    local frames = validateSource(source, "lcd")
+    local frames = source ~= nil and validateSource(source, "lcd") or nil
     if frames == nil then
       return nil
     end
-    if convert then
-      local converted = convertFrames(frames)
-      local convertedFrames = {}
-      for index, pixels in ipairs(converted) do
-        convertedFrames[index] = { width = frames[index].width, height = frames[index].height, pixels = pixels }
+    if not convert then
+      return lcdFrames(frames)
+    end
+    for _, frame in ipairs(frames) do
+      if frame.pixels == nil then
+        return nil
       end
-      return convertFramesList(convertedFrames)
     end
-    return convertFramesList(frames)
-  end
-  if appearance.override ~= nil then
-    local frames = fromSource(appearance.override, false)
-    if frames ~= nil then
-      return frames
+    local converted = convertFrames(frames)
+    local convertedFrames = {}
+    for index, frame in ipairs(frames) do
+      convertedFrames[index] = {
+        width = frame.width,
+        height = frame.height,
+        durationTicks = frame.durationTicks,
+        pixels = converted[index],
+      }
     end
+    return lcdFrames(convertedFrames)
   end
-  if appearance.originalAppearance == true and appearance.retail ~= nil then
-    local frames = fromSource(appearance.retail, false)
-    if frames ~= nil then
-      return frames
-    end
+  local frames = fromSource(appearance.override, false)
+  if frames == nil and appearance.originalAppearance == true then
+    frames = fromSource(appearance.retail, false)
   end
-  if appearance.icon ~= nil then
-    return fromSource(appearance.icon, true)
-  end
-  return nil
-end
-
----@param appearance PokewalkerAppearance
----@return { width: integer, height: integer, pixels: string }[]?
-function PokewalkerVisuals:lcdFramesFor(appearance)
-  if self._closed then
-    return nil
-  end
-  return lcdFramesFromCache(self._cacheFs, self._lcdRasterCache, appearance)
-end
-
--- Pool-free LCD frames for owners that hold only the generated view
--- (a companion child whose presentation pool has not been adopted
--- yet): the same candidate order and conversion, with a fresh
--- per-call raster cache.
----@param cacheFs table<string, unknown>?
----@param appearance PokewalkerAppearance
----@return { width: integer, height: integer, pixels: string }[]?
-function PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
-  return lcdFramesFromCache(cacheFs, {}, appearance)
+  return frames or fromSource(appearance.icon, true)
 end
 
 return PokewalkerVisuals

@@ -15,6 +15,8 @@ local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
 local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local PokewalkerPages = require("game.hgss.src.pokewalker.PokewalkerPages")
+local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local Screen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
@@ -250,68 +252,91 @@ local function djb2(text)
   return string.format("%08x:%d", hash, #text)
 end
 
+-- A generated view holding flat gray 2x2 rasters at the given paths
+-- (118 decodes to LCD index 2, 190 to index 1).
+local function grayCacheFs(grays)
+  local cacheFs = {}
+  function cacheFs:read(path)
+    local gray = grays[path]
+    if gray == nil then
+      return nil
+    end
+    return RasterImageFormat.encode(2, 2, string.rep(string.char(gray, gray, gray, 255), 4))
+  end
+  return cacheFs
+end
+
+local function flatLcd(index)
+  return string.rep(string.char(index), 32 * 24)
+end
+
+-- The first home walk frame the screen draws for its away companion.
+local function drawnCompanion(screen)
+  screen:updateFixed({})
+  local frames = screen._lcdArt ~= nil and screen._lcdArt.companion or nil
+  return frames ~= nil and frames[1].pixels or nil
+end
+
+local function convertedLcd(pixels)
+  local frames = PokewalkerVisuals.lcdFramesFrom(nil, {
+    identity = "converted",
+    fingerprint = "converted",
+    originalAppearance = false,
+    icon = { frames = { { width = 2, height = 2, durationTicks = 3, pixels = pixels } } },
+  })
+  return assert(frames)[1].pixels
+end
+
+local function iconProviderOf(pixels)
+  local provider = {}
+  function provider:decodedFrames()
+    return { frames = { { width = 2, height = 2, durationTicks = 3, pixels = pixels } } }
+  end
+  function provider:prepareKeys()
+    return true
+  end
+  return provider
+end
+
+local function departedCompanion(world, session)
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup puts a companion away"
+  )
+  local mon = session:view().active.mon
+  return MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+end
+
+local RETAIL_PATH = "assets/generated/pokewalker/retail-fixture.g4im"
+local OVERRIDE_PATH = "assets/generated/pokewalker/authored-fixture.g4im"
+
 function T.effective_icon_fingerprint_decides_retail_vs_converted()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
-  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
-  Assert.isTrue(departed.ok, "setup puts a companion away")
-
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+  local selector = departedCompanion(world, session)
   local retailPixels = string.rep(string.char(200, 30, 30, 255), 4)
   local moddedPixels = string.rep(string.char(30, 30, 200, 255), 4)
-  local function iconHashFor(pixels)
-    return djb2(djb2(pixels))
-  end
-
-  local function composedSourceKind(fingerprint, effectivePixels)
-    local provider = {}
-    function provider:decodedFrames()
-      return {
-        frames = {
-          { width = 2, height = 2, durationTicks = 3, pixels = effectivePixels },
-        },
-      }
-    end
-    function provider:prepareKeys()
-      return true
-    end
+  local function companionFor(effectivePixels)
     local screen = openScreen(world, session, world.source, {
-      imagePool = SharedImagePoolFake.new(),
-      graphics = {
-        newImageData = function(_, _, _, pixels)
-          return { pixels = pixels }
-        end,
-        newImage = function(data)
-          return data
-        end,
-      },
-      iconProvider = provider,
+      cacheFs = grayCacheFs({ [RETAIL_PATH] = 118 }),
+      iconProvider = iconProviderOf(effectivePixels),
       walkerIcons = {
         {
           selector = selector,
-          iconFingerprint = fingerprint,
-          frames = {
-            { image = "assets/generated/pokewalker/retail-fixture.g4im", width = 2, height = 2, durationTicks = 3 },
-          },
+          iconFingerprint = djb2(djb2(retailPixels)),
+          frames = { { image = RETAIL_PATH, width = 2, height = 2, durationTicks = 3 } },
         },
       },
     })
-    screen:updateFixed({})
-    local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-    local kind = visual ~= nil and visual.sourceKind or nil
+    local drawn = drawnCompanion(screen)
     screen:dispose()
-    return kind
+    return drawn
   end
-
+  Assert.isTrue(convertedLcd(moddedPixels) ~= flatLcd(2), "setup tells the conversion from the retail frame")
+  Assert.equal(companionFor(retailPixels), flatLcd(2), "an unchanged effective icon keeps its retail walker sprite")
   Assert.equal(
-    composedSourceKind(iconHashFor(retailPixels), retailPixels),
-    "retail",
-    "an unchanged effective icon keeps its retail walker sprite"
-  )
-  Assert.equal(
-    composedSourceKind(iconHashFor(retailPixels), moddedPixels),
-    "converted",
+    companionFor(moddedPixels),
+    convertedLcd(moddedPixels),
     "a modified effective icon converts instead of taking the retail sprite"
   )
 end
@@ -319,48 +344,22 @@ end
 function T.authored_override_takes_precedence_over_a_changed_icon()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
-  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
-  Assert.isTrue(departed.ok, "setup puts a companion away")
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+  local selector = departedCompanion(world, session)
   local retailPixels = string.rep(string.char(200, 30, 30, 255), 4)
   local moddedPixels = string.rep(string.char(30, 30, 200, 255), 4)
-  local provider = {}
-  function provider:decodedFrames()
-    return { frames = { { width = 2, height = 2, durationTicks = 3, pixels = moddedPixels } } }
-  end
-  function provider:prepareKeys()
-    return true
-  end
   local screen = openScreen(world, session, world.source, {
-    imagePool = SharedImagePoolFake.new(),
-    graphics = {
-      newImageData = function(_, _, _, pixels)
-        return { pixels = pixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
-    iconProvider = provider,
+    cacheFs = grayCacheFs({ [OVERRIDE_PATH] = 190 }),
+    iconProvider = iconProviderOf(moddedPixels),
     walkerIcons = {
       {
         selector = selector,
         iconFingerprint = djb2(djb2(retailPixels)),
         override = true,
-        frames = {
-          { image = "assets/generated/pokewalker/authored-fixture.g4im", width = 2, height = 2, durationTicks = 3 },
-        },
+        frames = { { image = OVERRIDE_PATH, width = 2, height = 2, durationTicks = 3 } },
       },
     },
   })
-  screen:updateFixed({})
-  local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "override",
-    "an authored override paints even though the ordinary icon changed"
-  )
+  Assert.equal(drawnCompanion(screen), flatLcd(1), "an authored override paints even though the ordinary icon changed")
   screen:dispose()
 end
 
@@ -371,10 +370,7 @@ end
 function T.catalog_override_record_reaches_the_screen_through_composition()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
-  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
-  Assert.isTrue(departed.ok, "setup puts a companion away")
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+  local selector = departedCompanion(world, session)
   local manifest = {
     schema = PokewalkerCache.SCHEMA,
     courses = {},
@@ -382,13 +378,12 @@ function T.catalog_override_record_reaches_the_screen_through_composition()
       {
         selector = selector,
         override = true,
-        frames = {
-          { image = "assets/generated/pokewalker/authored-catalog.g4im", width = 2, height = 2, durationTicks = 3 },
-        },
+        frames = { { image = OVERRIDE_PATH, width = 2, height = 2, durationTicks = 3 } },
       },
     },
   }
-  local cacheFs = { versionId = "heartgold" }
+  local cacheFs = grayCacheFs({ [OVERRIDE_PATH] = 190 })
+  cacheFs.versionId = "heartgold"
   function cacheFs:loadLua()
     return manifest
   end
@@ -396,90 +391,59 @@ function T.catalog_override_record_reaches_the_screen_through_composition()
     session = session,
     stepSource = world.source,
     cacheFs = cacheFs,
-    imagePool = SharedImagePoolFake.new(),
-    graphics = {
-      newImageData = function(_, _, _, pixels)
-        return { pixels = pixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
     origin = "title",
     measureDisplay = measuring(256, 192),
+    lcd = Fixture.lcdCatalog().lcd,
   })
-  screen:updateFixed({})
-  local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "override",
-    "an authored catalog override paints through the composition"
-  )
+  Assert.equal(drawnCompanion(screen), flatLcd(1), "an authored catalog override paints through the composition")
   screen:dispose()
 end
 
-function T.failed_art_fallback_is_adopted_once_art_arrives()
-  local world = Fixture.newWorld({ total = 100 })
-  local session = world:openOffline()
-  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
-  Assert.isTrue(departed.ok, "setup puts a companion away")
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
-  local retailPixels = string.rep(string.char(200, 30, 30, 255), 4)
-  local provider = {}
-  function provider:decodedFrames()
-    return { frames = { { width = 2, height = 2, durationTicks = 3, pixels = retailPixels } } }
+function T.screen_dispose_releases_only_a_provider_it_owns()
+  local session = {
+    view = function()
+      return {
+        mode = "live",
+        eligible = false,
+        active = nil,
+        lifetimeSteps = 0,
+        lifetimeWatts = 0,
+        revision = 0,
+        sourceStatus = "unavailable",
+        courses = {},
+        unlockedCourses = {},
+        boxRevision = 0,
+        partyRevision = 0,
+        boxes = {},
+      }
+    end,
+  }
+  local function countingProvider()
+    local provider = { releases = 0 }
+    function provider:prepareKeys()
+      return true
+    end
+    function provider:release()
+      self.releases = self.releases + 1
+    end
+    return provider
   end
-  function provider:prepareKeys()
-    return true
-  end
-  local pool = SharedImagePoolFake.new()
-  pool:failAfterUploads(0)
-  local screen = openScreen(world, session, world.source, {
-    imagePool = pool,
-    graphics = {
-      newImageData = function(_, _, _, pixels)
-        return { pixels = pixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
-    iconProvider = provider,
-    walkerIcons = {
-      {
-        selector = selector,
-        iconFingerprint = djb2(djb2(retailPixels)),
-        frames = {
-          { image = "assets/generated/pokewalker/retail-fixture.g4im", width = 2, height = 2, durationTicks = 3 },
-        },
-      },
-    },
-  })
-  screen:updateFixed({})
-  local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  -- The pool rejects every path-backed upload, scene included: the
-  -- path-backed retail sprite cannot serve, but the CPU-converted
-  -- icon needs no pool upload, so it adopts scene-free (marked for
-  -- the fallback cadence) instead of stranding the companion.
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "converted",
-    "failed path art falls through to the scene-free converted icon"
-  )
-  Assert.isTrue(visual.degradedRetry == true, "the scene-free adoption retries on the fallback cadence")
-  Assert.notNil(session:view().active, "the fallback never strands the away companion")
-  pool:clearFailure()
-  for _ = 1, 130 do
-    screen:updateFixed({})
-  end
-  visual = screen._visuals:visual()
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "retail",
-    "the same open screen adopts the requested art once it can prepare"
-  )
-  screen:dispose()
+
+  -- Live preparation borrows the field's shared icon provider through
+  -- the preparation resources; closing the child must never release it.
+  local borrowed = countingProvider()
+  local measureDisplay = measuring(256, 192)
+  local liveScreen = Screen.new({ session = session, measureDisplay = measureDisplay })
+  liveScreen:preparePresentation({ monIconProvider = borrowed })
+  liveScreen:dispose()
+  Assert.equal(borrowed.releases, 0, "a borrowed field icon provider survives companion close")
+
+  -- A provider composed for one screen is released exactly once by it.
+  local owned = countingProvider()
+  local ownedScreen = Screen.new({ session = session, iconProvider = owned, measureDisplay = measureDisplay })
+  ownedScreen:dispose()
+  ownedScreen:dispose()
+  Assert.equal(owned.releases, 1, "a screen-owned icon provider is released exactly once")
 end
 
 function T.backing_out_of_a_held_confirmation_cancels_the_source_boundary()
@@ -501,7 +465,7 @@ function T.backing_out_of_a_held_confirmation_cancels_the_source_boundary()
   screen:dispose()
 end
 
-function T.box_icon_pages_adopt_after_the_walker_visual_commits()
+function T.box_icon_pages_adopt_once_their_tokens_are_ready()
   local world = Fixture.newWorld({ total = 100 })
   -- A distinct occupant in box 1 proves a box change re-demands its own
   -- grid even when the selected species is unchanged.
@@ -547,13 +511,11 @@ function T.box_icon_pages_adopt_after_the_walker_visual_commits()
   })
   act(screen, "depart")
   Assert.equal(screen:status().phase, "box", "setup reaches the box picker")
-  local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  Assert.notNil(visual, "the walker visual commits while icon pages are still pending")
   local gridSelector = MonCache.iconSelector("EEVEE", 0, false)
   Assert.isFalse(provider:isPrepared(gridSelector), "the pending grid page is not adopted yet")
 
   -- The token becomes ready with the selection unchanged: the next
-  -- pass adopts the page even though the walker demand key already hit.
+  -- pass adopts the page.
   provider.ready = true
   screen:updateFixed({})
   Assert.isTrue(provider:isPrepared(gridSelector), "the pending grid page adopts on the next pass")
@@ -954,22 +916,30 @@ function T.failed_retry_keeps_the_drawn_targets_under_a_pointer_press()
   session:close()
 end
 
--- A notice longer than the three body rows pages itself above the
--- choice row on a fixed cadence: every line is read while the drawn
--- choices and their targets never move.
+-- A confirmation with a notice pages its prompt and then the notice
+-- above the choice row on a fixed cadence, marking the page shown:
+-- every line is read while the drawn choices and their targets never
+-- move.
 function T.long_confirmation_notices_page_above_fixed_choices()
   local _, source, session, screen = heldRecallScreen()
   failHeldBoundary(source)
   screen:updateFixed({})
   local status = screen:status()
   Assert.isTrue(status.recallRecoveryOffered == true, "setup offers the recovery choice")
-  Assert.isTrue((status.lcd.count or 1) > 1, "the failure notice spans several body pages")
+  Assert.isTrue(status.lcd.count > 2, "the prompt and the long failure notice span several body pages")
+  Assert.equal(status.lcd.index, 1, "the notice opens on the prompt page")
+  Assert.equal(status.lcd.lines[1], "RETURN HOME?", "the prompt question stays readable")
+  local function markShade(frame, page)
+    return string.byte(frame, (1 + (page - 1) * 4) * 96 + 93 + 1)
+  end
+  Assert.equal(markShade(screen._lcdImageFrame, 1), 3, "the current page's mark is dark")
+  Assert.equal(markShade(screen._lcdImageFrame, 2), 1, "another page's mark is light")
   local targets = {}
   for _, id in ipairs({ "confirm_recall", "recall_last_good", "back" }) do
     targets[id] = assert(status.targets[id], id .. " is drawn")
   end
   local pages = {}
-  for _ = 1, 600 do
+  for _ = 1, 1200 do
     local lcd = screen:status().lcd
     Assert.equal(#lcd.choices, 3, "the choice row stays while the notice pages")
     Assert.isTrue(#lcd.lines <= 3, "each body page fits above the choices")
@@ -995,63 +965,31 @@ end
 function T.late_walker_catalog_adopts_override_and_next_fallback()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
-  Assert.isTrue(
-    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
-    "setup puts a companion away"
-  )
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+  local selector = departedCompanion(world, session)
   local retailPixels = string.rep(string.char(200, 30, 30, 255), 4)
-  local provider = {}
-  function provider:decodedFrames()
-    return { frames = { { width = 2, height = 2, durationTicks = 3, pixels = retailPixels } } }
-  end
-  function provider:prepareKeys()
-    return true
-  end
   local screen = openScreen(world, session, world.source, {
-    imagePool = SharedImagePoolFake.new(),
-    graphics = {
-      newImageData = function(_, _, _, framePixels)
-        return { pixels = framePixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
-    iconProvider = provider,
+    cacheFs = grayCacheFs({ [RETAIL_PATH] = 118, [OVERRIDE_PATH] = 190 }),
+    iconProvider = iconProviderOf(retailPixels),
   })
-  screen:updateFixed({})
-  local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "converted",
-    "the opening without a catalog converts the icon"
-  )
+  Assert.equal(drawnCompanion(screen), convertedLcd(retailPixels), "the opening without a catalog converts the icon")
 
   screen:setWalkerIcons({
     {
       selector = selector,
       iconFingerprint = djb2(djb2(retailPixels)),
-      frames = { { image = "assets/generated/pokewalker/late-retail.g4im", width = 2, height = 2, durationTicks = 3 } },
+      frames = { { image = RETAIL_PATH, width = 2, height = 2, durationTicks = 3 } },
     },
   })
-  screen:updateFixed({})
-  visual = screen._visuals:visual()
-  Assert.equal(visual.sourceKind, "retail", "the late compatible retail record replaces the conversion")
+  Assert.equal(drawnCompanion(screen), flatLcd(2), "the late compatible retail record replaces the conversion")
 
   screen:setWalkerIcons({
     {
       selector = selector,
       override = true,
-      frames = {
-        { image = "assets/generated/pokewalker/late-override.g4im", width = 2, height = 2, durationTicks = 3 },
-      },
+      frames = { { image = OVERRIDE_PATH, width = 2, height = 2, durationTicks = 3 } },
     },
   })
-  screen:updateFixed({})
-  visual = screen._visuals:visual()
-  Assert.equal(visual.sourceKind, "override", "a late authored override takes precedence")
+  Assert.equal(drawnCompanion(screen), flatLcd(1), "a late authored override takes precedence")
   Assert.notNil(session:view().active, "late catalog adoption never strands the companion")
   screen:dispose()
 end
@@ -1059,91 +997,54 @@ end
 function T.unusable_override_falls_through_to_the_converted_icon()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
-  Assert.isTrue(
-    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
-    "setup puts a companion away"
-  )
-  local mon = session:view().active.mon
-  local selector = MonCache.iconSelector(mon.species, mon.form or 0, mon.isEgg == true)
+  local selector = departedCompanion(world, session)
   local moddedPixels = string.rep(string.char(30, 30, 200, 255), 4)
+  for _, case in ipairs({
+    { label = "a malformed override", frames = { { width = 2, height = 2, durationTicks = 3 } } },
+    {
+      label = "a missing override image",
+      frames = {
+        { image = "assets/generated/pokewalker/missing-override.g4im", width = 2, height = 2, durationTicks = 3 },
+      },
+    },
+  }) do
+    local screen = openScreen(world, session, world.source, {
+      cacheFs = grayCacheFs({}),
+      iconProvider = iconProviderOf(moddedPixels),
+      walkerIcons = { { selector = selector, override = true, frames = case.frames } },
+    })
+    Assert.equal(drawnCompanion(screen), convertedLcd(moddedPixels), case.label .. " converts the effective icon")
+    Assert.notNil(session:view().active, case.label .. " never strands the companion")
+    screen:dispose()
+  end
+end
+
+-- The home walk frame follows each LCD frame's own duration.
+function T.home_walk_frames_keep_their_source_timing()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  departedCompanion(world, session)
   local provider = {}
   function provider:decodedFrames()
-    return { frames = { { width = 2, height = 2, durationTicks = 3, pixels = moddedPixels } } }
+    return {
+      frames = {
+        { width = 2, height = 2, durationTicks = 2, pixels = string.rep(string.char(20, 20, 20, 255), 4) },
+        { width = 2, height = 2, durationTicks = 5, pixels = string.rep(string.char(240, 240, 240, 255), 4) },
+      },
+    }
   end
   function provider:prepareKeys()
     return true
   end
-  local function openWithIcons(icons, pool)
-    return openScreen(world, session, world.source, {
-      imagePool = pool or SharedImagePoolFake.new(),
-      graphics = {
-        newImageData = function(_, _, _, framePixels)
-          return { pixels = framePixels }
-        end,
-        newImage = function(data)
-          return data
-        end,
-      },
-      iconProvider = provider,
-      walkerIcons = icons,
-    })
+  local screen = openScreen(world, session, world.source, { iconProvider = provider })
+  local seen = {}
+  for _ = 1, 14 do
+    screen:updateFixed({})
+    seen[#seen + 1] = tostring(screen:status().visualFrameIndex)
   end
-
-  local malformed = openWithIcons({
-    {
-      selector = selector,
-      override = true,
-      frames = { { width = 2, height = 2, durationTicks = 3 } },
-    },
-  })
-  malformed:updateFixed({})
-  local visual = malformed._visuals ~= nil and malformed._visuals:visual() or nil
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "converted",
-    "a malformed override converts the effective icon"
-  )
-  Assert.notNil(session:view().active, "the malformed override never strands the companion")
-  malformed:dispose()
-
-  local sceneless = Fixture.courses()
-  for courseId = 0, 19 do
-    sceneless[courseId].scene = ""
-  end
-  local missingSession = world:openOffline({ courses = sceneless })
-  local failingPool = SharedImagePoolFake.new()
-  failingPool:failAfterUploads(0)
-  local missing = openScreen(world, missingSession, world.source, {
-    imagePool = failingPool,
-    graphics = {
-      newImageData = function(_, _, _, framePixels)
-        return { pixels = framePixels }
-      end,
-      newImage = function(data)
-        return data
-      end,
-    },
-    iconProvider = provider,
-    walkerIcons = {
-      {
-        selector = selector,
-        override = true,
-        frames = {
-          { image = "assets/generated/pokewalker/missing-override.g4im", width = 2, height = 2, durationTicks = 3 },
-        },
-      },
-    },
-  })
-  missing:updateFixed({})
-  visual = missing._visuals ~= nil and missing._visuals:visual() or nil
-  Assert.equal(
-    visual ~= nil and visual.sourceKind or nil,
-    "converted",
-    "a missing override image converts the effective icon"
-  )
-  Assert.notNil(missingSession:view().active, "the missing override never strands the companion")
-  missing:dispose()
-  missingSession:close()
+  local run = table.concat(seen)
+  Assert.isTrue(run:find("1122222", 1, true) ~= nil, "frame one shows 2 ticks, frame two 5 ticks: " .. run)
+  screen:dispose()
 end
 
 -- Native activity routes over the synthetic walker catalog: paid
@@ -2398,6 +2299,36 @@ function T.reward_page_names_the_reward_and_declines_through_a_confirm()
     device(screen, "back")
   end
   Assert.equal(screen:status().lcd.page, "home", "home follows the resolved reward")
+  screen:dispose()
+  session:close()
+end
+
+-- The reward choices default by action and keep their slots: without
+-- resume art the cursor starts on NO (never STAT), and GO arriving
+-- later fills its reserved slot without moving the selected choice.
+function T.reward_choices_keep_their_slots_when_art_arrives()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 1)
+  world.source.status = "denied"
+  local screen = openScreen(world, session, world.source)
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.deepEqual(status.lcd.choices, { "NO", "", "STAT" }, "GO's slot is reserved while resume art is missing")
+  Assert.equal(status.lcd.selected, "decline", "without GO the cursor starts on NO")
+  local decline = status.targets.decline
+  status = device(screen, "right")
+  Assert.equal(status.lcd.selected, "status", "right skips the reserved slot to STAT")
+  screen:setLcdCatalog(Fixture.lcdCatalog().lcd, Fixture.lcdScores())
+  screen:updateFixed({})
+  status = screen:status()
+  Assert.deepEqual(status.lcd.choices, { "NO", "GO", "STAT" }, "GO fills its reserved slot")
+  Assert.equal(status.lcd.selected, "status", "the cursor stays on STAT when GO arrives")
+  Assert.deepEqual(status.targets.decline, decline, "the drawn NO target does not move")
   screen:dispose()
   session:close()
 end

@@ -1,65 +1,21 @@
--- Companion visual preparation from an effective appearance: an authored
+-- Companion LCD walk frames from an effective appearance: an authored
 -- override wins when valid, a retail walker visual serves only the
 -- original appearance, and any other effective icon converts to a shared
--- monochrome palette across all frames. Conversion is deterministic,
--- preserves alpha and frame timing, keeps dark outlines darkest, and
--- never mutates the source frames. Synthetic CPU frames stand in for
--- decoded icon data; no ROM assets are involved.
+-- monochrome palette across all frames. Every frame is a 32x24 LCD index
+-- raster keeping its source timing; conversion is deterministic, keeps
+-- dark outlines darkest, leaves transparency blank, and never mutates
+-- the source frames. Synthetic CPU frames stand in for decoded icon
+-- data; no ROM assets are involved.
 
 local Assert = require("tests.support.Assert")
-local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
-
-local OWNER_MODULE = "game.hgss.src.pokewalker.PokewalkerVisuals"
+local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 local T = {}
 
----@param behavior string missing companion visual behavior under test
----@return table the loaded companion visual owner
-local function requirePresent(behavior)
-  local ok, loaded = pcall(require, OWNER_MODULE)
-  Assert.isTrue(
-    ok,
-    "companion visual preparation must exist so the walker scene can show the effective appearance: "
-      .. behavior
-      .. " ("
-      .. tostring(loaded)
-      .. ")"
-  )
-  assert(loaded ~= nil, "the companion visual owner module loads")
-  return loaded --[[@as table]]
-end
-
-local SCENE_A = "assets/generated/pokewalker/course-0-scene.g4im"
-local SCENE_B = "assets/generated/pokewalker/course-1-scene.g4im"
-
----@return table synthetic validated course catalog in the semantic cache shape
-local function catalog()
-  return {
-    courses = {
-      [0] = { id = 0, name = "Course Zero", description = "First course.", requiredWatts = 0, scene = SCENE_A },
-      [1] = { id = 1, name = "Course One", description = "Second course.", requiredWatts = 0, scene = SCENE_B },
-    },
-  }
-end
-
----@param pool table shared image pool double
----@return table owner companion visual owner over the synthetic catalog and pool
-local function newOwner(pool)
-  local Owner = requirePresent("effective appearance resolution and monochrome conversion")
-  return Owner.new({ imagePool = pool, catalog = catalog() })
-end
-
----@return table pool fake backing the owner under test
-local function newPool()
-  return SharedImagePoolFake.new()
-end
+local LCD_WIDTH, LCD_HEIGHT = 32, 24
 
 -- One RGBA color keyed by a single character in a row string.
----@param r integer red channel
----@param g integer green channel
----@param b integer blue channel
----@param a integer alpha channel
----@return table color record
 local function color(r, g, b, a)
   return { r = r, g = g, b = b, a = a }
 end
@@ -80,26 +36,17 @@ local function pixelsFromRows(rows)
   local bytes = {}
   for _, row in ipairs(rows) do
     for index = 1, #row do
-      local c = COLORS[row:sub(index, index)]
-      assert(c ~= nil, "fixture row names a known color: " .. row)
+      local c = assert(COLORS[row:sub(index, index)], "fixture row names a known color: " .. row)
       bytes[#bytes + 1] = string.char(c.r, c.g, c.b, c.a)
     end
   end
   return table.concat(bytes)
 end
 
----@param rows string[]
----@param durationTicks integer
----@return table cpu frame record
 local function cpuFrame(rows, durationTicks)
   return { width = #rows[1], height = #rows, pixels = pixelsFromRows(rows), durationTicks = durationTicks }
 end
 
----@param fill table color filling every pixel
----@param width integer
----@param height integer
----@param durationTicks integer
----@return table cpu frame record of one flat color
 local function flatFrame(fill, width, height, durationTicks)
   return {
     width = width,
@@ -109,12 +56,10 @@ local function flatFrame(fill, width, height, durationTicks)
   }
 end
 
--- The two-frame effective icon: a dark outline against transparency, a
--- dark body, two near-tied-luminance colors (red and green within 0.001
--- luminance), a light area, one semi-transparent pixel, and transparent
--- pixels carrying nonzero RGB. Frame two swaps the tied colors so a
--- per-frame palette would visibly flicker.
----@return table icon source with both frames
+-- The two-frame 8x4 effective icon: a dark outline against
+-- transparency, a dark body, two near-tied-luminance colors (red and
+-- green), a light area, and one semi-transparent pixel. Frame two swaps
+-- the tied colors so a per-frame palette would visibly flicker.
 local function syntheticIcon()
   return {
     frames = {
@@ -134,350 +79,160 @@ local function syntheticIcon()
   }
 end
 
----@param appearance table effective appearance record
----@param courseId integer?
----@return table demand one companion visual demand
-local function demandFor(appearance, courseId)
-  return { courseId = courseId or 0, appearance = appearance }
-end
-
----@param owner table companion visual owner
----@param demand table
----@return table ready outcome
-local function prepareReady(owner, demand)
-  local outcome = owner:prepare(demand, { remaining = 64 })
-  Assert.equal(outcome.kind, "ready", "the synthetic demand prepares: " .. tostring(outcome.error))
-  Assert.notNil(outcome.visual, "a ready outcome carries the prepared visual")
-  return outcome
-end
-
----@param owner table companion visual owner
----@param outcome table prepared outcome
----@return table committed visual record
-local function commitReady(owner, outcome)
-  local committed = owner:commit(outcome)
-  Assert.isTrue(committed ~= false and committed ~= nil, "committing a ready outcome publishes the visual")
-  local visual = owner:visual()
-  Assert.notNil(visual, "the committed visual is readable after publication")
-  return visual
-end
-
----@param pixels string rgba bytes
----@param index integer zero-based pixel index
----@return integer r, integer g, integer b, integer a
-local function pixelAt(pixels, index)
-  local offset = index * 4 + 1
-  return string.byte(pixels, offset, offset + 3)
-end
-
----@param pixels string rgba bytes
----@param width integer
----@param x integer zero-based column
----@param y integer zero-based row
----@return integer r, integer g, integer b, integer a
-local function at(pixels, width, x, y)
-  return pixelAt(pixels, y * width + x)
-end
-
----@param visual table committed visual record
----@return table first converted frame record
-local function firstFrame(visual)
-  local frame = visual.frames and visual.frames[1]
-  Assert.notNil(frame, "the prepared visual carries its frames")
-  return frame
-end
-
-function T.converted_icon_is_monochrome_deterministic_and_alpha_preserving()
-  local pool = newPool()
-  local owner = newOwner(pool)
-  local icon = syntheticIcon()
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = false,
-    icon = icon,
-  }
-  local outcome = prepareReady(owner, demandFor(appearance))
-  local visual = commitReady(owner, outcome)
-  Assert.equal(visual.sourceKind, "converted", "a replaced appearance converts its effective icon")
-  Assert.equal(#visual.frames, 2, "both icon frames survive conversion")
-  for index, frame in ipairs(icon.frames) do
-    Assert.equal(visual.frames[index].width, frame.width, "conversion preserves frame width")
-    Assert.equal(visual.frames[index].height, frame.height, "conversion preserves frame height")
-    Assert.equal(visual.frames[index].durationTicks, frame.durationTicks, "conversion preserves frame timing")
+local function appearanceOf(fields)
+  local appearance = { identity = "TESTMON/f0", fingerprint = "synthetic", originalAppearance = false }
+  for key, value in pairs(fields) do
+    appearance[key] = value
   end
-  Assert.equal(visual.clip.totalTicks, 8, "the clip spans the preserved frame durations")
+  return appearance
+end
 
-  local shades = {}
-  local distinct = 0
-  for frameIndex, frame in ipairs(icon.frames) do
-    local produced = visual.frames[frameIndex].pixels
-    Assert.notNil(produced, "converted frames expose their CPU pixels")
-    Assert.equal(#produced, #frame.pixels, "conversion neither drops nor invents pixels")
-    for pixelIndex = 0, frame.width * frame.height - 1 do
-      local _, _, _, sa = pixelAt(frame.pixels, pixelIndex)
-      local r, g, b, a = pixelAt(produced, pixelIndex)
-      Assert.equal(a, sa, "alpha is preserved exactly at every pixel")
-      if a == 255 then
-        Assert.isTrue(r == g and g == b, "opaque converted pixels are monochrome shades")
-        local key = r
-        if shades[key] == nil then
-          shades[key] = true
-          distinct = distinct + 1
-        end
-      end
+-- The LCD index drawn for an 8x4 source pixel (the frame scales 4x6).
+local function shadeAt(frame, x, y)
+  return string.byte(frame.pixels, y * 6 * LCD_WIDTH + x * 4 + 1)
+end
+
+local function flatLcd(index)
+  return string.rep(string.char(index), LCD_WIDTH * LCD_HEIGHT)
+end
+
+function T.converted_icon_keeps_shade_order_timing_and_one_palette()
+  local icon = syntheticIcon()
+  local frames = assert(PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ icon = icon })))
+  Assert.equal(#frames, 2, "both icon frames survive conversion")
+  for index, frame in ipairs(frames) do
+    Assert.equal(frame.width, LCD_WIDTH, "a walk frame is 32 LCD pixels wide")
+    Assert.equal(frame.height, LCD_HEIGHT, "a walk frame is 24 LCD pixels tall")
+    Assert.equal(#frame.pixels, LCD_WIDTH * LCD_HEIGHT, "a walk frame carries every LCD pixel")
+    Assert.equal(frame.durationTicks, icon.frames[index].durationTicks, "conversion preserves frame timing")
+    for byte = 1, #frame.pixels do
+      Assert.isTrue(string.byte(frame.pixels, byte) <= 3, "walk frames stay in the LCD range")
     end
   end
-  Assert.isTrue(distinct <= 4, "conversion uses at most four monochrome shades, got " .. distinct)
-  Assert.isFalse(shades[0] == nil and distinct == 0, "opaque pixels keep an opaque shade")
-
-  -- A semi-transparent pixel keeps its exact source color; only opaque
-  -- pixels enter shade statistics.
-  local semi = firstFrame(visual).pixels
-  local sr, sg, sb, sa = at(semi, 8, 1, 3)
-  Assert.deepEqual({ sr, sg, sb, sa }, { 255, 0, 0, 128 }, "a partial-alpha pixel is kept unchanged")
-
-  -- Shade order follows source luminance order: the transparent-edged
-  -- outline takes the darkest shade in use, the dark body stays below
-  -- the tied pair, and the light area takes the brightest shade.
-  local function shade(frameIndex, x, y)
-    local r = at(visual.frames[frameIndex].pixels, 8, x, y)
-    return r
-  end
-  local outline = shade(1, 0, 1)
-  local dark = shade(1, 1, 2)
-  local tied = shade(1, 3, 2)
-  local light = shade(1, 5, 2)
-  local darkest, brightest = math.huge, -1
-  for value in pairs(shades) do
-    darkest = math.min(darkest, value)
-    brightest = math.max(brightest, value)
-  end
-  Assert.equal(outline, darkest, "the dark outline color lands in the darkest shade")
-  Assert.isTrue(dark < tied, "the dark body shade stays below the tied-luminance pair")
-  Assert.isTrue(tied < light, "the tied pair stays below the light area shade")
-  Assert.equal(light, brightest, "the light area takes the brightest shade")
-
-  -- One palette serves every frame: the same source color converts to
-  -- the same shade wherever it appears, so animation cannot flicker.
-  Assert.equal(shade(1, 3, 2), shade(2, 4, 2), "the red tied color keeps one shade across frames")
-  Assert.equal(shade(1, 4, 2), shade(2, 3, 2), "the green tied color keeps one shade across frames")
-  Assert.equal(shade(1, 1, 2), shade(2, 1, 2), "the dark body keeps one shade across frames")
-
-  -- Conversion is a pure function of the source: a second owner over
-  -- the same demand produces byte-identical frames.
-  local secondOwner = newOwner(newPool())
-  local second = commitReady(secondOwner, prepareReady(secondOwner, demandFor(appearance)))
-  Assert.equal(second.frames[1].pixels, visual.frames[1].pixels, "frame one converts deterministically")
-  Assert.equal(second.frames[2].pixels, visual.frames[2].pixels, "frame two converts deterministically")
-  secondOwner:close()
-  owner:close()
+  local first = frames[1]
+  Assert.equal(shadeAt(first, 0, 0), 0, "transparent pixels stay blank")
+  local outline, dark, tied, light =
+    shadeAt(first, 0, 1), shadeAt(first, 1, 2), shadeAt(first, 3, 2), shadeAt(first, 5, 2)
+  Assert.isTrue(outline >= dark and dark >= tied and tied >= light, "shade order follows source luminance")
+  Assert.isTrue(outline > light, "the outline stays darker than the light area")
+  Assert.equal(shadeAt(frames[1], 3, 2), shadeAt(frames[2], 4, 2), "the red tied color keeps one shade across frames")
+  Assert.equal(shadeAt(frames[1], 4, 2), shadeAt(frames[2], 3, 2), "the green tied color keeps one shade across frames")
+  local again = assert(PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ icon = syntheticIcon() })))
+  Assert.equal(again[1].pixels, frames[1].pixels, "frame one converts deterministically")
+  Assert.equal(again[2].pixels, frames[2].pixels, "frame two converts deterministically")
 end
 
 function T.changed_appearance_content_reconverts_and_the_source_is_not_mutated()
-  local owner = newOwner(newPool())
   local icon = syntheticIcon()
-  local firstPixels = { icon.frames[1].pixels, icon.frames[2].pixels }
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = false,
-    icon = icon,
-  }
-  local first = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  Assert.equal(icon.frames[1].pixels, firstPixels[1], "conversion does not mutate the source frame one")
-  Assert.equal(icon.frames[2].pixels, firstPixels[2], "conversion does not mutate the source frame two")
-
-  -- The same identity with changed resolved content (dark and light
-  -- areas traded places) must not reuse the cached conversion.
-  local changed = syntheticIcon()
-  changed.frames[1] = cpuFrame({
+  local sourcePixels = { icon.frames[1].pixels, icon.frames[2].pixels }
+  local first = assert(PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ icon = icon })))
+  Assert.equal(icon.frames[1].pixels, sourcePixels[1], "conversion does not mutate source frame one")
+  Assert.equal(icon.frames[2].pixels, sourcePixels[2], "conversion does not mutate source frame two")
+  local traded = cpuFrame({
     "........",
     "OOOOOOOO",
     "OLLBADDO",
     "OLLBADDO",
   }, 3)
-  changed.frames[2] = changed.frames[1]
-  local nextAppearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v2",
-    originalAppearance = false,
-    icon = changed,
-  }
-  local second = commitReady(owner, prepareReady(owner, demandFor(nextAppearance)))
-  Assert.isFalse(
-    second.frames[1].pixels == first.frames[1].pixels,
-    "changed appearance content converts instead of serving the stale cache"
-  )
-  local _, _, _, lightNowAlpha = at(second.frames[1].pixels, 8, 1, 2)
-  Assert.equal(lightNowAlpha, 255, "the traded area stays opaque after reconversion")
-  Assert.isTrue(
-    at(second.frames[1].pixels, 8, 1, 2) > at(second.frames[1].pixels, 8, 3, 2),
-    "the traded light area now converts brighter than the tied pair"
-  )
-  owner:close()
+  local second = assert(PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ icon = { frames = { traded } } })))
+  Assert.isTrue(second[1].pixels ~= first[1].pixels, "changed content converts anew")
+  Assert.isTrue(shadeAt(second[1], 1, 2) < shadeAt(second[1], 5, 2), "the traded light area now draws lighter")
 end
 
 function T.valid_authored_override_wins_over_retail_and_icon()
-  local owner = newOwner(newPool())
-  local override = { frames = { flatFrame(color(255, 255, 255, 255), 4, 2, 7) } }
-  local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = true,
-    override = override,
-    retail = retail,
-    icon = syntheticIcon(),
-  }
-  local visual = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  Assert.equal(visual.sourceKind, "override", "a valid authored override takes precedence")
-  Assert.equal(firstFrame(visual).pixels, override.frames[1].pixels, "the override frames publish unchanged")
-  Assert.equal(firstFrame(visual).width, 4, "the override keeps its own width")
-  Assert.equal(firstFrame(visual).durationTicks, 7, "the override keeps its own timing")
-  owner:close()
+  local frames = assert(PokewalkerVisuals.lcdFramesFrom(
+    nil,
+    appearanceOf({
+      originalAppearance = true,
+      override = { frames = { flatFrame(color(255, 255, 255, 255), 4, 2, 7) } },
+      retail = { frames = { flatFrame(color(36, 36, 36, 255), 8, 4, 3) } },
+      icon = syntheticIcon(),
+    })
+  ))
+  Assert.equal(frames[1].pixels, flatLcd(0), "the override frame draws as given")
+  Assert.equal(frames[1].durationTicks, 7, "the override keeps its own timing")
 end
 
-function T.malformed_override_falls_back_with_a_diagnostic()
-  local owner = newOwner(newPool())
-  local malformed = { frames = { { width = 2, height = 2, pixels = "x", durationTicks = 1 } } }
-  local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = true,
-    override = malformed,
-    retail = retail,
-    icon = syntheticIcon(),
-  }
-  local outcome = prepareReady(owner, demandFor(appearance))
-  Assert.isTrue(
-    type(outcome.diagnostics) == "table" and #outcome.diagnostics >= 1,
-    "a malformed override is diagnosed instead of silently dropped"
-  )
-  Assert.isTrue(
-    tostring(outcome.diagnostics[1]):find("override", 1, true) ~= nil,
-    "the diagnostic names the override cause: " .. tostring(outcome.diagnostics[1])
-  )
-  local visual = commitReady(owner, outcome)
-  Assert.equal(visual.sourceKind, "retail", "the compatible retail visual serves after the bad override")
-  Assert.equal(firstFrame(visual).pixels, retail.frames[1].pixels, "the retail frames publish unchanged")
-  owner:close()
+function T.malformed_override_falls_back_to_the_compatible_retail()
+  local frames = assert(PokewalkerVisuals.lcdFramesFrom(
+    nil,
+    appearanceOf({
+      originalAppearance = true,
+      override = { frames = { { width = 2, height = 2, pixels = "x", durationTicks = 1 } } },
+      retail = { frames = { flatFrame(color(36, 36, 36, 255), 8, 4, 3) } },
+      icon = syntheticIcon(),
+    })
+  ))
+  Assert.equal(frames[1].pixels, flatLcd(3), "the compatible retail visual serves after the bad override")
 end
 
 function T.compatible_retail_wins_and_incompatible_retail_is_never_substituted()
-  local owner = newOwner(newPool())
-  local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
-
-  local original = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = true,
-    retail = retail,
-    icon = syntheticIcon(),
-  }
-  local retailVisual = commitReady(owner, prepareReady(owner, demandFor(original)))
-  Assert.equal(retailVisual.sourceKind, "retail", "the original appearance uses its retail walker visual")
-  Assert.equal(firstFrame(retailVisual).pixels, retail.frames[1].pixels, "retail frames publish unchanged")
-
-  local replaced = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v2",
-    originalAppearance = false,
-    retail = retail,
-    icon = syntheticIcon(),
-  }
-  local converted = commitReady(owner, prepareReady(owner, demandFor(replaced)))
-  Assert.equal(converted.sourceKind, "converted", "a replaced appearance converts instead of borrowing retail art")
-  Assert.isFalse(
-    converted.frames[1].pixels == retail.frames[1].pixels,
-    "the incompatible retail visual never substitutes for the effective icon"
+  local retail = { frames = { flatFrame(color(36, 36, 36, 255), 8, 4, 3) } }
+  local original = assert(
+    PokewalkerVisuals.lcdFramesFrom(
+      nil,
+      appearanceOf({ originalAppearance = true, retail = retail, icon = syntheticIcon() })
+    )
   )
-  owner:close()
+  Assert.equal(original[1].pixels, flatLcd(3), "the original appearance uses its retail walker visual")
+  local replaced = assert(
+    PokewalkerVisuals.lcdFramesFrom(
+      nil,
+      appearanceOf({ originalAppearance = false, retail = retail, icon = syntheticIcon() })
+    )
+  )
+  Assert.isTrue(replaced[1].pixels ~= flatLcd(3), "a replaced appearance converts instead of borrowing retail art")
+end
+
+function T.path_backed_frames_decode_through_the_generated_view()
+  local path = "assets/generated/pokewalker/retail.g4im"
+  local cacheFs = {}
+  function cacheFs:read(requested)
+    if requested ~= path then
+      return nil
+    end
+    return RasterImageFormat.encode(2, 2, string.rep(string.char(36, 36, 36, 255), 4))
+  end
+  local retail = { frames = { { image = path, width = 2, height = 2, durationTicks = 4 } } }
+  local frames =
+    assert(PokewalkerVisuals.lcdFramesFrom(cacheFs, appearanceOf({ originalAppearance = true, retail = retail })))
+  Assert.equal(frames[1].pixels, flatLcd(3), "the retail image decodes into the walk frame")
+  Assert.equal(frames[1].durationTicks, 4, "a decoded frame keeps its declared timing")
+  local unreadable =
+    { frames = { { image = "assets/generated/pokewalker/absent.g4im", width = 2, height = 2, durationTicks = 4 } } }
+  local converted = assert(
+    PokewalkerVisuals.lcdFramesFrom(
+      cacheFs,
+      appearanceOf({ originalAppearance = true, retail = unreadable, icon = syntheticIcon() })
+    )
+  )
+  Assert.equal(#converted, 2, "an unreadable retail image falls through to the converted icon")
 end
 
 function T.single_color_and_fully_transparent_icons_convert_deterministically()
-  local owner = newOwner(newPool())
-  local single = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-single",
-    originalAppearance = false,
-    icon = {
-      frames = {
-        flatFrame(color(120, 30, 200, 255), 3, 2, 4),
-        flatFrame(color(120, 30, 200, 255), 3, 2, 4),
-      },
-    },
-  }
-  local visual = commitReady(owner, prepareReady(owner, demandFor(single)))
-  Assert.equal(visual.sourceKind, "converted", "a single-color icon is a valid conversion")
-  local shade = pixelAt(visual.frames[1].pixels, 0)
-  for index = 0, 5 do
-    Assert.equal(pixelAt(visual.frames[1].pixels, index), shade, "one source color invents no second shade")
-    Assert.equal(pixelAt(visual.frames[2].pixels, index), shade, "both frames share the single shade")
-  end
-
-  local transparent = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-transparent",
-    originalAppearance = false,
-    icon = { frames = { flatFrame(color(9, 9, 9, 0), 3, 2, 4) } },
-  }
-  local outcome = prepareReady(owner, demandFor(transparent))
-  local empty = commitReady(owner, outcome)
-  Assert.equal(empty.sourceKind, "converted", "a fully transparent frame converts without inventing pixels")
-  for index = 0, 5 do
-    local _, _, _, alpha = pixelAt(empty.frames[1].pixels, index)
-    Assert.equal(alpha, 0, "transparent pixels stay transparent")
-  end
-  owner:close()
+  local single = assert(PokewalkerVisuals.lcdFramesFrom(
+    nil,
+    appearanceOf({
+      icon = { frames = { flatFrame(color(120, 30, 200, 255), 3, 2, 4), flatFrame(color(120, 30, 200, 255), 3, 2, 4) } },
+    })
+  ))
+  local shade = string.byte(single[1].pixels, 1)
+  Assert.equal(single[1].pixels, flatLcd(shade), "one source color invents no second shade")
+  Assert.equal(single[2].pixels, single[1].pixels, "both frames share the single shade")
+  local transparent = assert(
+    PokewalkerVisuals.lcdFramesFrom(
+      nil,
+      appearanceOf({ icon = { frames = { flatFrame(color(9, 9, 9, 0), 3, 2, 4) } } })
+    )
+  )
+  Assert.equal(transparent[1].pixels, flatLcd(0), "a fully transparent frame stays blank")
 end
 
-function T.missing_appearance_everywhere_is_an_explicit_unavailable_visual()
-  local owner = newOwner(newPool())
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-missing",
-    originalAppearance = true,
-  }
-  local outcome = prepareReady(owner, demandFor(appearance))
-  Assert.isTrue(type(outcome.diagnostics) == "table" and #outcome.diagnostics >= 1, "a missing appearance is diagnosed")
-  local visual = commitReady(owner, outcome)
-  Assert.equal(visual.sourceKind, "unavailable", "no usable art publishes the explicit unavailable visual")
-  Assert.isTrue(#visual.frames >= 1, "the unavailable visual still has a drawable frame")
-  Assert.isTrue(visual.frames[1].width >= 1, "the unavailable frame has real geometry")
-  owner:close()
-end
-
-function T.compatible_retail_serves_its_own_frames_unconverted()
-  local owner = newOwner(newPool())
-  local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-lazy",
-    originalAppearance = true,
-    retail = retail,
-    icon = syntheticIcon(),
-  }
-  local visual = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  Assert.equal(visual.sourceKind, "retail", "the compatible retail sprite serves")
-  Assert.equal(visual.frames[1].pixels, retail.frames[1].pixels, "the retail frame serves unconverted")
-  owner:close()
-end
-
-function T.repeat_prepare_of_the_same_appearance_reuses_the_cached_conversion()
-  local owner = newOwner(newPool())
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-v1",
-    originalAppearance = false,
-    icon = syntheticIcon(),
-  }
-  local first = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  local second = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  Assert.equal(second.frames[1].pixels, first.frames[1].pixels, "the cached conversion is stable")
-  Assert.isTrue(second.frames == first.frames, "repeating the same appearance reuses the cached conversion")
-  owner:close()
+function T.missing_appearance_everywhere_draws_no_walk_frames()
+  Assert.isNil(
+    PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ originalAppearance = true })),
+    "no usable art yields no walk frames"
+  )
 end
 
 return { tests = T }

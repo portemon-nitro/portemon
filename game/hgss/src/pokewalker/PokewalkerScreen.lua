@@ -13,16 +13,15 @@
 -- save publishes later. Offline mode publishes through the session's
 -- store commit before any success feedback. Every LCD page composes at
 -- the native 96x64 frame and uploads into the one presented image the
--- activities also use; the home walk frame follows the committed clip
--- the preparation published, and demand re-resolves when the selected
--- or away companion's content changes under one species.
+-- activities also use; the home walk frames decode from the effective
+-- appearance with their own timing and re-resolve when the selected or
+-- away companion's content changes under one species.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local MenuTimeline = require("libs.ui.src.MenuTimeline")
-local MenuVisual = require("libs.assets.src.MenuVisual")
 local MonCache = require("libs.assets.src.MonCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
@@ -48,7 +47,7 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field measureDisplay fun(): DisplayMeasurement fresh host display facts the fixed device pane is placed in
 ---@field graphics table<string, unknown>? borrowed host graphics surface
 ---@field onResult fun(result: table<string, unknown>)? standalone exit callback
----@field imagePool MenuImageScopePool? shared pool for visual preparation
+---@field imagePool MenuImageScopePool? shared pool of a graphics-capable host
 ---@field ownsImagePool boolean? release the pool with this screen
 ---@field ownsTextRenderer boolean? release the text renderer with this screen
 ---@field iconProvider table<string, unknown>? decoded-frame icon source
@@ -77,7 +76,6 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _textRenderer table<string, unknown>?
 ---@field private _graphics table<string, unknown>?
 ---@field private _retailBySelector table<string, PokewalkerWalkerIcon>
----@field private _visuals PokewalkerVisuals?
 ---@field private _phase string
 ---@field private _selectedBox integer
 ---@field private _selectedSlot integer
@@ -102,9 +100,6 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _iconPreparedKey string? per-selector adopted signature for plan invalidation
 ---@field private _recallRecoveryOffered boolean a fresh recall attempt failed and last-known recall is an explicit choice
 ---@field private _recallLatchedLastGood boolean confirmation entry latched a last-known affirmative; a fresh prompt never follows later source observations
----@field private _demandKey string?
----@field private _fallbackDemandKey string? demand whose committed visual is the unavailable placeholder
----@field private _fallbackRetryTick integer next tick the fallback demand may re-prepare
 ---@field private _acknowledgedSourceKey string? last source observation the session durably adopted
 ---@field private _attemptedSourceKey string? last source observation reconciliation was attempted for
 ---@field private _refreshRetryTick integer next tick a failed reconciliation may retry
@@ -119,8 +114,6 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _feedbackSchedule MenuTimeline.Prepared finite depart/recall feedback
 ---@field private _sessionPresentation ApplicationPresentation?
 ---@field private _publishedView table<string, unknown>?
----@field private _preparationTick integer tick the current preparation allowance belongs to
----@field private _preparationAllowance { remaining: integer } one shared preparation budget per tick
 ---@field private _lcd table<string, unknown>? catalog LCD art family
 ---@field private _scores table<integer, table<string, unknown>>? catalog scores
 ---@field private _catalog table<string, unknown>? full walker manifest when composed with one
@@ -169,10 +162,6 @@ local WIDTH, HEIGHT = PokewalkerScreen.WIDTH, PokewalkerScreen.HEIGHT
 -- Bounded wait for a fresh source observation after confirmation:
 -- 600 fixed ticks (10s at the fixed cadence), then the boundary fails.
 local COMMIT_TIMEOUT_TICKS = 600
--- Bounded re-preparation cadence for a demand committed as the
--- unavailable fallback, so later-arriving art is adopted without
--- polling failed paths every frame.
-local FALLBACK_RETRY_TICKS = 120
 -- Accessory task cadences in watch ticks (32768 Hz), traced from the
 -- firmware: Timer B1 is started once and auto-reloads (2048 ticks);
 -- tasks gate its interrupt, never its counter, so its phase runs
@@ -217,10 +206,11 @@ local BOX_BUTTONS = {
 -- LCD text budget: walker-font characters per line and rows per page.
 local LINE_CHARS = 14
 local PAGE_ROWS = 4
--- A notice longer than the rows above a choice row shows one body
--- page at a time, advancing on this cadence.
+-- A confirmation with a notice shows its prompt and then the notice,
+-- one body page of the rows above the choice row at a time, advancing
+-- on this cadence.
 local NOTICE_ROWS = 3
-local NOTICE_PAGE_TICKS = 120
+local NOTICE_PAGE_TICKS = 210
 local LCD_SCALE = PokewalkerDevice.LCD_RECT.width / 96
 -- Navigation choices (and touch targets), never session actions: the
 -- one that opens the step-source status offers, and the reward page's
@@ -326,7 +316,6 @@ function PokewalkerScreen.new(opts)
     _textRenderer = opts.textRenderer,
     _graphics = opts.graphics,
     _retailBySelector = {},
-    _visuals = nil,
     _phase = "home",
     _selectedBox = 0,
     _selectedSlot = 0,
@@ -350,9 +339,6 @@ function PokewalkerScreen.new(opts)
     _iconPreparedKey = nil,
     _recallRecoveryOffered = false,
     _recallLatchedLastGood = false,
-    _demandKey = nil,
-    _fallbackDemandKey = nil,
-    _fallbackRetryTick = 0,
     _acknowledgedSourceKey = nil,
     _attemptedSourceKey = nil,
     _refreshRetryTick = 0,
@@ -367,8 +353,6 @@ function PokewalkerScreen.new(opts)
     _feedbackSchedule = MenuTimeline.prepare(FEEDBACK_STAGES),
     _sessionPresentation = ApplicationPresentation.new(PokewalkerInterface.defaults()),
     _publishedView = nil,
-    _preparationTick = -1,
-    _preparationAllowance = { remaining = 64 },
     _lcd = opts.lcd,
     _scores = opts.scores,
     _catalog = opts.catalog,
@@ -818,17 +802,8 @@ function PokewalkerScreen:_appearanceFor(selector, identity)
 end
 
 ---@param view PokewalkerView
----@return PokewalkerVisualDemand the visual demand for the current view
-function PokewalkerScreen:_demand(view)
-  local courseId = 0
-  if view.active ~= nil then
-    courseId = view.active.courseId
-  elseif self._selectedCourseId ~= nil then
-    courseId = self._selectedCourseId
-  else
-    local unlocked = self:_unlockedCourses(view)
-    courseId = unlocked[1] or 0
-  end
+---@return PokewalkerAppearance the effective appearance of the away or selected companion
+function PokewalkerScreen:_appearance(view)
   local appearance = {
     identity = "none",
     fingerprint = "none",
@@ -845,7 +820,7 @@ function PokewalkerScreen:_demand(view)
     local selector = MonCache.iconSelector(mon.species, form, isEgg)
     appearance = self:_appearanceFor(selector, identity)
   end
-  return { courseId = courseId, appearance = appearance }
+  return appearance
 end
 
 -- The visible icon selector set for the current phase: every occupied
@@ -980,9 +955,6 @@ function PokewalkerScreen:setWalkerIcons(walkerIcons)
   end
   self._retailBySelector = bySelector
   self._walkerCatalogRevision = self._walkerCatalogRevision + 1
-  self._demandKey = nil
-  self._fallbackDemandKey = nil
-  self._fallbackRetryTick = 0
 end
 
 -- Adopts the LCD art and scores when they arrive after this screen
@@ -1041,31 +1013,28 @@ end
 -- generation changes.
 ---@class PokewalkerLcdRasters
 ---@field key string
----@field companion PokewalkerRaster[]? walking frames of the away companion
+---@field companion PokewalkerLcdFrame[]? walking frames of the away companion
 ---@field motifs table<integer, PokewalkerRaster|false> course motifs; false when none decodes
 
 ---@param view PokewalkerView
 ---@return PokewalkerLcdRasters
 function PokewalkerScreen:_lcdRasters(view)
-  local appearance = self:_demand(view).appearance
+  local appearance = self:_appearance(view)
   local key = table.concat({
     appearance.identity,
     appearance.fingerprint,
     tostring(view.catalogRevision),
     tostring(self._walkerCatalogRevision),
     tostring(self._iconPreparedKey),
-    tostring(self._visuals ~= nil),
+    -- The walk frames decode only for an away companion: departing
+    -- the selected companion must not keep its pre-departure miss.
+    tostring(view.active ~= nil),
   }, "|")
   local art = self._lcdArt
   if art == nil or art.key ~= key then
     local companion = nil
     if view.active ~= nil then
-      local ok, frames = pcall(function()
-        if self._visuals ~= nil then
-          return self._visuals:lcdFramesFor(appearance)
-        end
-        return PokewalkerVisuals.lcdFramesFrom(self._cacheFs, appearance)
-      end)
+      local ok, frames = pcall(PokewalkerVisuals.lcdFramesFrom, self._cacheFs, appearance)
       if ok and type(frames) == "table" and #frames > 0 then
         companion = frames
       end
@@ -1082,10 +1051,7 @@ end
 function PokewalkerScreen:_lcdMotif(view, courseId)
   local motifs = self:_lcdRasters(view).motifs
   if motifs[courseId] == nil then
-    local ok, motif = pcall(function()
-      local prepared = self._visuals ~= nil and self._visuals:lcdMotif(courseId) or nil
-      return prepared or PokewalkerVisuals.lcdMotifFrom(self._cacheFs, view.courses, courseId)
-    end)
+    local ok, motif = pcall(PokewalkerVisuals.lcdMotifFrom, self._cacheFs, view.courses, courseId)
     motifs[courseId] = ok and type(motif) == "table" and motif or false
   end
   return motifs[courseId] or nil
@@ -1494,23 +1460,16 @@ function PokewalkerScreen:_prepareActivitySprites(view)
     return nil
   end
   local sprites = {}
-  -- Frame decode is pure CPU work over the generated view: the
-  -- prepared visuals instance when one exists, otherwise the
-  -- pool-free static entry over the same view (a companion child
-  -- whose presentation pool has not been adopted yet).
+  -- Frame decode is pure CPU work over the generated view.
   local function framesFor(appearance)
-    if self._visuals ~= nil and type(self._visuals.lcdFramesFor) == "function" then
-      return self._visuals:lcdFramesFor(appearance)
-    end
     return PokewalkerVisuals.lcdFramesFrom(self._cacheFs, appearance)
   end
   -- The one effective-appearance chain governs admission: a pending
   -- or missing effective page is pending readiness, never proof the
   -- retail fingerprint matches, so no retail fallback may stand in
   -- for an icon that has not landed yet.
-  local demand = self:_demand(view)
   local okCompanion, companion = pcall(function()
-    return framesFor(demand.appearance)
+    return framesFor(self:_appearance(view))
   end)
   if okCompanion and type(companion) == "table" then
     sprites.companionFrames = companion
@@ -1819,7 +1778,6 @@ function PokewalkerScreen:_beginDowsing()
     self._error = "Dowsing is unavailable right now"
     return
   end
-  self:_prepareVisuals(nil)
   local visuals, failure = self:_prepareActivityVisuals(view, nil, "dowsing")
   if visuals == nil then
     self._error = "Dowsing art is unavailable" .. (failure ~= nil and (": " .. failure) or "")
@@ -1857,7 +1815,6 @@ function PokewalkerScreen:_beginRadar()
     self._error = "Radar is unavailable right now"
     return
   end
-  self:_prepareVisuals(nil)
   local visuals, failure = self:_prepareActivityVisuals(view, nil, "radar")
   local function framePair(frames)
     return type(frames) == "table" and type(frames[1]) == "table" and type(frames[2]) == "table"
@@ -1904,7 +1861,6 @@ function PokewalkerScreen:_resumePendingReward()
     self._error = "No pending reward to resume"
     return
   end
-  self:_prepareVisuals(nil)
   local pending = activeRec.pendingReward
   assert(pending ~= nil, "resuming a pending reward names the saved result")
   local visuals, failure = self:_prepareActivityVisuals(view, pending)
@@ -2012,82 +1968,10 @@ function PokewalkerScreen:_prepareVisuals(resources)
       self._graphics = resources.graphics
     end
   end
-  local view = self:_view()
-  local demand = self:_demand(view)
-  -- Catalog identity rides the demand key as revisions, not rebuilt
-  -- strings: the session bumps its revision when the semantic course
-  -- catalog is adopted, and this screen bumps its own when walker
-  -- icon records arrive late. Either invalidates the walker demand
-  -- instead of serving the opening placeholder forever.
-  local key = demand.appearance.identity
-    .. "|"
-    .. demand.appearance.fingerprint
-    .. "|"
-    .. demand.courseId
-    .. "|"
-    .. tostring(view.catalogRevision)
-    .. "|"
-    .. tostring(self._walkerCatalogRevision)
-  -- Icon-page adoption advances independently of the walker visual
-  -- cache: a committed scene/sprite says nothing about box pages
-  -- still pending in the shared provider, so the grid demand runs
-  -- before any walker-key early return.
-  self:_prepareIconDemand(view)
-  if self._visuals ~= nil and self._visuals:visual() ~= nil then
-    if key == self._demandKey then
-      return true
-    end
-    -- A fallback commitment is not a successful demand: retain the
-    -- desired key as pending and re-prepare on a bounded cadence so
-    -- art that arrives later is adopted by this same screen.
-    if key == self._fallbackDemandKey and self._tick < self._fallbackRetryTick then
-      return true
-    end
-  end
-  if self._imagePool == nil then
-    return true
-  end
-  if self._visuals == nil then
-    self._visuals = PokewalkerVisuals.new({
-      imagePool = self._imagePool,
-      catalog = { courses = view.courses },
-      cacheFs = self._cacheFs,
-    })
-  else
-    self._visuals:setCatalog({ courses = view.courses })
-  end
-  -- One preparation budget per tick, shared by every pass this tick:
-  -- a caller that prepares twice (update + publication) must not
-  -- receive a fresh allowance from each call.
-  local allowance = type(resources) == "table" and type(resources.allowance) == "table" and resources.allowance or nil
-  if allowance == nil then
-    if self._preparationTick ~= self._tick then
-      self._preparationTick = self._tick
-      self._preparationAllowance = { remaining = 64 }
-    end
-    allowance = self._preparationAllowance
-  end
-  local outcome = self._visuals:prepare(demand, allowance)
-  if outcome.kind == "ready" then
-    self._visuals:commit(outcome)
-    local committed = self._visuals:visual()
-    if committed ~= nil and (committed.sourceKind == "unavailable" or committed.degradedRetry == true) then
-      self._demandKey = nil
-      self._fallbackDemandKey = key
-      self._fallbackRetryTick = self._tick + FALLBACK_RETRY_TICKS
-    else
-      self._demandKey = key
-      self._fallbackDemandKey = nil
-    end
-    return true
-  elseif outcome.kind == "pending" then
-    -- Optional art still preparing never gates the essential shell:
-    -- present with the last committed visual (or none), retain the
-    -- desired demand unsettled, and adopt the finished result on a
-    -- later tick once its preparation completes.
-    return true
-  end
-  return false, outcome.error
+  -- The box icon demand advances here; the LCD walk frames decode on
+  -- demand from the generated view.
+  self:_prepareIconDemand(self:_view())
+  return true
 end
 
 ---@param resources table<string, unknown>? live presentation resources
@@ -2883,12 +2767,12 @@ end
 ---@field notice string? activity notice over (or in place of) the attempt's frame
 
 -- A text page with a choice row: the cursor stays on its choice while
--- that choice is offered, else falls to the preferred choice when
+-- that choice is offered, else falls to the preferred action when
 -- offered, else to the first offered one.
 ---@param page string
 ---@param lines string[]
 ---@param choices { label: string, action: string|false }[]
----@param preferred integer? default choice
+---@param preferred string? default action
 ---@return PokewalkerLcdModel
 function PokewalkerScreen:_choiceModel(page, lines, choices, preferred)
   local labels, actions = {}, {}
@@ -2898,7 +2782,12 @@ function PokewalkerScreen:_choiceModel(page, lines, choices, preferred)
   end
   local cursor = self._choiceCursor
   if cursor == nil or not actions[cursor] then
-    cursor = preferred ~= nil and actions[preferred] and preferred or nil
+    cursor = nil
+    for index = 1, #actions do
+      if cursor == nil and actions[index] and (preferred == nil or actions[index] == preferred) then
+        cursor = index
+      end
+    end
   end
   for index = 1, #actions do
     if cursor == nil and actions[index] then
@@ -3087,14 +2976,16 @@ function PokewalkerScreen:_homeModel(view)
         { { label = "YES", action = "decline_reward" }, { label = "NO", action = "back" } }
       )
     end
-    local choices = { { label = "NO", action = DECLINE_CHOICE } }
-    if offered.resume_reward then
-      choices[#choices + 1] = { label = "GO", action = "resume_reward" }
-    end
+    -- GO keeps its slot while art is not ready, so no choice moves
+    -- under the cursor when it arrives.
+    local choices = {
+      { label = "NO", action = DECLINE_CHOICE },
+      offered.resume_reward and { label = "GO", action = "resume_reward" } or { label = "", action = false },
+    }
     if alert then
       choices[#choices + 1] = { label = "STAT", action = STATUS_CHOICE }
     end
-    local model = self:_choiceModel("reward", { name }, choices, 2)
+    local model = self:_choiceModel("reward", { name }, choices, "resume_reward")
     model.view.message = REWARD_MESSAGE
     model.view.alert = alert
     return model
@@ -3127,10 +3018,9 @@ function PokewalkerScreen:_homeModel(view)
     return model
   end
   local companion = nil
-  local rasters = self:_lcdRasters(view)
-  if active ~= nil and rasters.companion ~= nil then
-    local _, frameIndex = self:_visualSnapshot()
-    companion = rasters.companion[wrapIndex(frameIndex or 1, #rasters.companion)]
+  local frameIndex = self:_walkFrameIndex(view)
+  if frameIndex ~= nil then
+    companion = assert(self:_lcdRasters(view).companion)[frameIndex]
   end
   return {
     page = "home",
@@ -3219,12 +3109,14 @@ function PokewalkerScreen:_confirmModel(view)
   if notice == nil then
     return self:_choiceModel("confirm", lines, choices)
   end
-  local pages = paginate(wrapLines(notice), NOTICE_ROWS)
+  local pages = { lines }
+  for _, page in ipairs(paginate(wrapLines(notice), NOTICE_ROWS)) do
+    pages[#pages + 1] = page
+  end
   local index = self:_noticePage() % #pages + 1
   local model = self:_choiceModel("confirm", pages[index], choices)
-  if #pages > 1 then
-    model.index, model.count = index, #pages
-  end
+  model.index, model.count = index, #pages
+  model.view.pages = { index = index, count = #pages }
   return model
 end
 
@@ -3670,9 +3562,9 @@ function PokewalkerScreen:applyEvents(events)
     return
   end
   self:_refreshSession()
-  -- One owning preparation pass per update: visuals prepare once under
-  -- this tick's shared allowance, then the plan publishes around input.
-  -- Input may rebuild the cheap interaction plan without re-preparing.
+  -- One preparation pass per update, then the plan publishes around
+  -- input. Input may rebuild the cheap interaction plan without
+  -- re-preparing.
   local _ = self:_prepareVisuals(nil)
   local view = assert(self:_publish(), "an open companion screen publishes before input")
   local presentation = assert(self._sessionPresentation, "an open companion screen owns its presentation")
@@ -3714,28 +3606,28 @@ function PokewalkerScreen:updateFixed(events)
   self:_publish()
 end
 
--- The committed visual snapshot the home page draws: the walk clip
--- frame sampled at the animation tick.
----@return table<string, unknown>? committed visual record
----@return integer? sampled frame index (one-based)
-function PokewalkerScreen:_visualSnapshot()
-  local committed = nil
-  if self._visuals ~= nil then
-    local ok, visual = pcall(function()
-      return self._visuals:visual()
-    end)
-    if ok and type(visual) == "table" then
-      committed = visual
-    end
+-- The away companion's walk frame at the animation tick, following
+-- each LCD frame's own duration; nil while no companion is away or its
+-- frames do not decode.
+---@param view PokewalkerView
+---@return integer? one-based index into the companion's LCD frames
+function PokewalkerScreen:_walkFrameIndex(view)
+  local frames = view.active ~= nil and self:_lcdRasters(view).companion or nil
+  if frames == nil then
+    return nil
   end
-  local frameIndex = nil
-  if committed ~= nil and type(committed.clip) == "table" then
-    local ok, _, index = pcall(MenuVisual.sample, committed.clip, self._animTick)
-    if ok and type(index) == "number" then
-      frameIndex = index
-    end
+  local total = 0
+  for _, frame in ipairs(frames) do
+    total = total + frame.durationTicks
   end
-  return committed, frameIndex
+  local elapsed = self._animTick % total
+  for index = 1, #frames - 1 do
+    if elapsed < frames[index].durationTicks then
+      return index
+    end
+    elapsed = elapsed - frames[index].durationTicks
+  end
+  return #frames
 end
 
 ---@param model PokewalkerLcdModel
@@ -4065,16 +3957,10 @@ end
 ---@param view PokewalkerView
 ---@return string
 function PokewalkerScreen:_planKey(view)
-  local committed, frameIndex = self:_visualSnapshot()
   local active = view.active
-  -- The committed visual generation and feedback state are part of the
-  -- published snapshot: newly arrived art at an unchanged animation
-  -- frame, and a feedback sequence expiring on a static frame, must
-  -- both republish instead of leaving the cached plan stale.
-  local visualGeneration = 0
-  if self._visuals ~= nil and type(self._visuals.generation) == "function" then
-    visualGeneration = self._visuals:generation()
-  end
+  -- The feedback state is part of the published snapshot: a feedback
+  -- sequence expiring on a static frame must republish instead of
+  -- leaving the cached plan stale.
   local feedback = self._interaction:sampleFeedback(self._tick)
   local feedbackKey = feedback ~= nil and feedback.active == true and tostring(feedback.phase) or "none"
   local activityKey = "none"
@@ -4105,7 +3991,8 @@ function PokewalkerScreen:_planKey(view)
     tostring(self._nav.index),
     tostring(self._choiceCursor),
     tostring(self._overlayPage),
-    tostring(self._noticeText ~= nil and self:_noticePage() or nil),
+    -- Only a confirmation pages its notice over time.
+    tostring(self._noticeText ~= nil and self._phase:find("^confirm_") ~= nil and self:_noticePage() or nil),
     tostring(self._grid:kind()),
     tostring(self._grid:index()),
     tostring(self._message),
@@ -4117,15 +4004,12 @@ function PokewalkerScreen:_planKey(view)
     tostring(view.lifetimeWatts),
     tostring(active ~= nil and active.steps or -1),
     tostring(active ~= nil and active.courseId or -1),
-    tostring(frameIndex),
-    tostring(visualGeneration),
-    tostring(self._demandKey),
+    tostring(self:_walkFrameIndex(view)),
     tostring(view.catalogRevision),
     tostring(self._walkerCatalogRevision),
     tostring(self._iconPreparedKey),
     tostring(self._recallRecoveryOffered),
     tostring(self._recallLatchedLastGood),
-    tostring(committed ~= nil and committed.sourceKind or nil),
     feedbackKey,
     tostring(self._recallResult ~= nil),
     tostring(active ~= nil and active.watts or -1),
@@ -4177,12 +4061,7 @@ function PokewalkerScreen:_publish()
   if model.view ~= nil then
     self:_presentPage(model.view)
   end
-  -- Capture the committed visual this publication paints: the plan,
-  -- the draw, and the status all consume this one snapshot instead of
-  -- re-resolving whatever visual is current at paint time.
-  local committed, frameIndex = self:_visualSnapshot()
-  status.visual = committed
-  status.visualFrameIndex = frameIndex
+  status.visualFrameIndex = self:_walkFrameIndex(view)
   local menuPlan = self:_buildMenuPlan(view, status)
   status.menuPlan = menuPlan
   status.walk = view
@@ -4443,10 +4322,6 @@ function PokewalkerScreen:dispose()
     self._sessionPresentation = nil
   end
   self._publishedView = nil
-  if self._visuals ~= nil then
-    self._visuals:close()
-    self._visuals = nil
-  end
   if self._ownsIconProvider and self._iconProvider ~= nil and type(self._iconProvider.release) == "function" then
     pcall(function()
       self._iconProvider:release()
