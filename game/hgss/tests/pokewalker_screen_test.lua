@@ -12,6 +12,7 @@ local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local MonCache = require("libs.assets.src.MonCache")
+local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
 local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
@@ -19,6 +20,8 @@ local PokewalkerPages = require("game.hgss.src.pokewalker.PokewalkerPages")
 local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local Screen = require("game.hgss.src.pokewalker.PokewalkerScreen")
+local PcCache = require("libs.assets.src.PcCache")
+local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {}
@@ -64,6 +67,7 @@ local function openScreen(world, session, source, extra)
     origin = "title",
     measureDisplay = measuring(256, 192),
     lcd = Fixture.lcdCatalog().lcd,
+    pcManifest = PcPresentationFixture.manifest(),
   }
   for key, value in pairs(extra or {}) do
     opts[key] = value
@@ -385,8 +389,8 @@ function T.catalog_override_record_reaches_the_screen_through_composition()
   }
   local cacheFs = grayCacheFs({ [OVERRIDE_PATH] = 190 })
   cacheFs.versionId = "heartgold"
-  function cacheFs:loadLua()
-    return manifest
+  function cacheFs:loadLua(path)
+    return path == PcCache.manifestPath() and PcPresentationFixture.manifest() or manifest
   end
   local screen = PokewalkerComposition.open({
     session = session,
@@ -434,14 +438,23 @@ function T.screen_dispose_releases_only_a_provider_it_owns()
   -- the preparation resources; closing the child must never release it.
   local borrowed = countingProvider()
   local measureDisplay = measuring(256, 192)
-  local liveScreen = Screen.new({ session = session, measureDisplay = measureDisplay })
+  local liveScreen = Screen.new({
+    session = session,
+    measureDisplay = measureDisplay,
+    pcManifest = PcPresentationFixture.manifest(),
+  })
   liveScreen:preparePresentation({ monIconProvider = borrowed })
   liveScreen:dispose()
   Assert.equal(borrowed.releases, 0, "a borrowed field icon provider survives companion close")
 
   -- A provider composed for one screen is released exactly once by it.
   local owned = countingProvider()
-  local ownedScreen = Screen.new({ session = session, iconProvider = owned, measureDisplay = measureDisplay })
+  local ownedScreen = Screen.new({
+    session = session,
+    iconProvider = owned,
+    measureDisplay = measureDisplay,
+    pcManifest = PcPresentationFixture.manifest(),
+  })
   ownedScreen:dispose()
   ownedScreen:dispose()
   Assert.equal(owned.releases, 1, "a screen-owned icon provider is released exactly once")
@@ -524,7 +537,8 @@ function T.box_icon_pages_adopt_once_their_tokens_are_ready()
   Assert.isTrue(provider.quadCalls > 0, "quads realize in preparation, before any paint")
 
   provider.ready = false
-  act(screen, "select_mon", { box = 1, navigate = true })
+  screen:_switchToBox(screen:_view(), 1, "next")
+  screen:updateFixed({})
   local boxSelector = MonCache.iconSelector("TOTODILE", 0, false)
   Assert.isFalse(provider:isPrepared(boxSelector), "the new box page starts pending")
   provider.ready = true
@@ -1909,6 +1923,7 @@ function T.radar_refuses_a_pending_effective_page_instead_of_taking_retail_art()
     session = session,
     stepSource = world.source,
     cacheFs = cacheFs,
+    pcManifest = PcPresentationFixture.manifest(),
     imagePool = SharedImagePoolFake.new(),
     graphics = fakeLcdGraphics(),
     iconProvider = provider,
@@ -2747,38 +2762,16 @@ function T.activity_presents_on_the_device_lcd_and_its_abandon_page()
   session:close()
 end
 
--- Small-host menu layouts: the box-phase detail sits in the right
--- panel clear of the slot grid, CARD pages reach every course, the
--- result pages keep their Level and New-course lines, and the title
--- plate switches boxes with Left/Right (retail box selector) while
--- Confirm does nothing.
+-- Small-host menu layouts: CARD pages reach every course, the result
+-- pages keep their Level and New-course lines, and the box picker's
+-- title plate switches boxes with Left/Right (retail box selector)
+-- while Confirm does nothing.
 function T.small_host_menus_keep_every_line_reachable_at_pc_size()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   local screen = openCatalogScreen(world, session, world.source)
-  local function drawnRecords()
-    local records = {}
-    local textRenderer = {}
-    function textRenderer:drawText(value, x, y)
-      records[#records + 1] = { value = value, x = x, y = y }
-    end
-    local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
-    screen:updateFixed({})
-    screen:draw({ graphics = graphics, textRenderer = textRenderer })
-    return records
-  end
-
   act(screen, "depart")
   Assert.equal(screen:status().phase, "box", "setup enters the box phase")
-  local detailRecord = nil
-  for _, record in ipairs(drawnRecords()) do
-    if record.value:sub(1, 9) == "Selected:" then
-      detailRecord = record
-    end
-  end
-  Assert.notNil(detailRecord, "the box phase draws the selected-companion detail")
-  assert(detailRecord ~= nil)
-  Assert.isTrue(detailRecord.x >= 168, "the detail line sits in the right panel, clear of the slot grid")
 
   -- Title plate: Left/Right switch boxes; Confirm is a no-op.
   local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
@@ -2913,26 +2906,100 @@ function T.send_back_erase_and_event_log_phases()
   session:close()
 end
 
--- The box picker's party page (retail page 18) shows the party
--- roster under the PARTY title with its occupant detail.
-function T.box_picker_party_page_shows_the_party()
+-- The published box-phase plan's control ids.
+local function boxControlIds(screen)
+  local ids = {}
+  for _, target in ipairs(MenuSurface.targets(screen:status().menuPlan)) do
+    ids[target.id] = target
+  end
+  return ids
+end
+
+local function tap(screen, rect)
+  local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
+  screen:updateFixed({ { type = "pointer_down", pointerId = "mouse:1", x = x, y = y } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = "mouse:1", x = x, y = y } })
+  return screen:status()
+end
+
+-- WALK opens the retail PC box lower screen: the 30 slots of the
+-- shown box, its title arrows and the RETURN plate are the controls.
+function T.box_picker_draws_the_retail_workspace()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   local screen = openCatalogScreen(world, session, world.source)
   act(screen, "depart")
   Assert.equal(screen:status().phase, "box", "setup enters the box phase")
-  screen:_switchToBox(screen:_view(), 18)
-  local values = {}
-  local textRenderer = {}
-  function textRenderer:drawText(value)
-    values[#values + 1] = value
+  local ids = boxControlIds(screen)
+  for slot = 0, 29 do
+    Assert.notNil(ids["box:0:" .. slot], "the retail workspace declares box slot " .. slot)
   end
-  local graphics = { rectangle = function() end, setColor = function() end, draw = function() end }
-  screen:updateFixed({})
-  screen:draw({ graphics = graphics, textRenderer = textRenderer })
-  local drawn = table.concat(values, "\n")
-  Assert.isTrue(drawn:find("PARTY", 1, true) ~= nil, "the party page titles itself PARTY")
-  Assert.isTrue(drawn:find("SPLASH", 1, true) ~= nil, "the party occupant detail is drawn")
+  Assert.notNil(ids.box_prev, "the title carries the previous-box arrow")
+  Assert.notNil(ids.box_next, "the title carries the next-box arrow")
+  Assert.notNil(ids["bottom:return"], "the RETURN plate is a control")
+  tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.right)
+  Assert.equal(screen:status().selectedBox, 1, "the next-box arrow pages the box")
+  Assert.notNil(boxControlIds(screen)["box:1:0"], "the paged box declares its own slots")
+  tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.left)
+  Assert.equal(screen:status().selectedBox, 0, "the previous-box arrow pages back")
+  tap(screen, { x = 192, y = 168, width = 64, height = 24 })
+  Assert.equal(screen:status().phase, "home", "RETURN backs to the walker home")
+  screen:dispose()
+  session:close()
+end
+
+-- Empty and egg slots never select: a tap or the confirm key on them
+-- keeps the picker open, the cursor still walks over them, and B
+-- backs to the walker home.
+function T.box_picker_ignores_ineligible_slots()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "depart")
+  for _, slot in ipairs({ 2, 5 }) do
+    local status = tap(screen, PcStorageGeometry.boxSlotRect(slot))
+    Assert.equal(status.phase, "box", "tapping ineligible slot " .. slot .. " keeps the picker open")
+  end
+  Assert.equal(screen:status().cursorNode, 0, "the cursor starts on the first eligible slot")
+  device(screen, "right")
+  device(screen, "right")
+  Assert.equal(screen:status().cursorNode, 2, "navigation walks onto the egg slot")
+  local status = device(screen, "center")
+  Assert.equal(status.phase, "box", "confirming the egg keeps the picker open")
+  Assert.isNil(status.error, "an ineligible slot is ignored without a diagnosis")
+  status = device(screen, "back")
+  Assert.equal(status.phase, "home", "B backs to the walker home")
+  screen:dispose()
+  session:close()
+end
+
+-- Paging past the last box opens the party page (retail page 18): the
+-- party panel's slots select a party companion for the course picker,
+-- and the title arrows page back out of it.
+function T.party_page_selects_a_party_mon()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "depart")
+  for _ = 1, 17 do
+    tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.right)
+  end
+  Assert.equal(screen:status().selectedBox, 17, "the arrows reach the last box")
+  tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.right)
+  local status = screen:status()
+  Assert.equal(status.selectedBox, 18, "paging past the last box opens the party page")
+  local ids = boxControlIds(screen)
+  Assert.notNil(ids["party:0"], "the party panel declares the party slots")
+  Assert.notNil(ids.box_prev, "the party page keeps its title arrows")
+  tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.left)
+  Assert.equal(screen:status().selectedBox, 17, "the previous arrow pages out of the party page")
+  tap(screen, PcStorageGeometry.BOX_ARROW_RECTS.right)
+  tap(screen, PcStorageGeometry.partySlotRect(0, "left"))
+  status = screen:status()
+  Assert.equal(status.phase, "course", "tapping the party companion selects it")
+  Assert.equal(status.lcd.page, "course", "the LCD shows the course picker")
+  Assert.equal(status.selectedBox, 18, "the selection keeps the party page address")
+  Assert.equal(status.selectedSlot, 0, "the selection names the party slot")
   screen:dispose()
   session:close()
 end

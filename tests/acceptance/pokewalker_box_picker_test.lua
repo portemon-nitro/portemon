@@ -9,6 +9,7 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 local MenuSurface = require("libs.ui.src.MenuSurface")
+local PcCache = require("libs.assets.src.PcCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 
@@ -210,8 +211,8 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     key(screen, { type = "navigate", direction = "right" })
     local inBoxTwo = Journey.screenStatus(screen)
     Assert.equal(inBoxTwo.selectedBox, 1, "keyboard navigation reaches the second box through the grid")
-    -- Down walks the disabled column to the return plate; up walks back
-    -- to the only eligible slot, which confirm then selects.
+    -- The cursor walks freely over empty slots: down and back up
+    -- returns to the only eligible slot, which confirm then selects.
     key(screen, { type = "navigate", direction = "down" })
     key(screen, { type = "navigate", direction = "up" })
     key(screen, { type = "confirm" })
@@ -232,10 +233,10 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     Assert.equal(backInBox.phase, "box", "staged backs return to the box picker")
     Assert.equal(backInBox.selectedBox, 1, "staged backs keep the same box selection")
 
-    -- Pointer: previous-box plate switches back, slot press selects,
-    -- an empty slot press refuses without leaving the picker. The
-    -- native-size host places the device at 1x, so device and host
-    -- coordinates coincide.
+    -- Pointer on the retail lower screen: the previous-box arrow
+    -- switches back, a slot press selects, an empty slot press is
+    -- ignored without leaving the picker. The native-size host places
+    -- the pane at 1x, so pane and host coordinates coincide.
     local prevRect = PcStorageGeometry.BOX_ARROW_RECTS.left
     press(screen, prevRect.x + prevRect.width / 2, prevRect.y + prevRect.height / 2)
     Assert.equal(Journey.screenStatus(screen).selectedBox, 0, "the pointer box plate returns to the first box")
@@ -316,6 +317,7 @@ function T.tests.home_sprite_animates_from_committed_clip()
       iconProvider = iconProvider,
       graphics = love.graphics,
       lcd = Fixture.lcdCatalog().lcd,
+      pcManifest = PcCache.loadManifest(cacheFs),
     })
     Journey.activate(screen, "depart")
     Journey.activate(screen, "select_mon", { box = 0, slot = 0 })

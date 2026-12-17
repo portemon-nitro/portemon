@@ -3,7 +3,8 @@
 -- borrows the selected epoch's CPU runtime behind its own GPU pool (the
 -- Main Menu pattern: the pool lifetime never overlaps a field's); the
 -- live field child borrows the field's shared pool at preparation time
--- instead. The session itself is composed by the caller (offline in the
+-- instead, and borrows the field's Storage renderer for the box picker
+-- where the standalone route composes its own. The session itself is composed by the caller (offline in the
 -- standalone route, live-borrowed in the field) and is never closed here:
 -- its owner closes it.
 
@@ -15,11 +16,13 @@ local MonCatalog = require("libs.mons.src.MonCatalog")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
+local PcCache = require("libs.assets.src.PcCache")
+local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 
 ---@class PokewalkerCompositionOptions
 ---@field versionId string?
----@field cacheFs table<string, unknown>? selected epoch's installed generated view
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field assetRuntime table<string, unknown>? borrowed selected CPU runtime
 ---@field session PokewalkerSession the composed walker session
 ---@field stepSource PokewalkerStepSource? borrowed installation step source
@@ -59,9 +62,10 @@ local function openScreen(opts)
   end
   local iconProvider = nil
   local textRenderer = nil
-  local cacheFs = opts.cacheFs
+  local cacheFs = assert(opts.cacheFs, "the companion composition reads the selected generated view")
+  local pcManifest = PcCache.loadManifest(cacheFs)
   local runtime = opts.assetRuntime
-  if pool == nil and cacheFs ~= nil and type(runtime) == "table" then
+  if pool == nil and type(runtime) == "table" then
     local queue = runtime.preparationQueue
     local decoded = runtime.decoded
     if type(queue) == "table" and type(decoded) == "table" then
@@ -74,7 +78,7 @@ local function openScreen(opts)
     end
   end
   local ownsTextRenderer = false
-  if cacheFs ~= nil and pool ~= nil then
+  if pool ~= nil then
     local ok, provider = pcall(MonIconAssetProvider.new, cacheFs, {
       imagePool = pool,
       graphics = graphics,
@@ -89,8 +93,20 @@ local function openScreen(opts)
       ownsTextRenderer = true
     end
   end
+  -- The box picker draws through its own retail Storage renderer over
+  -- the composed pool and text; the screen owns and disposes it.
+  local storageRenderer = nil
+  if pool ~= nil and textRenderer ~= nil and graphics ~= nil then
+    storageRenderer = PcStorageRenderer.new({
+      graphics = graphics --[[@as love.graphics]],
+      cacheFs = cacheFs,
+      manifest = pcManifest,
+      text = textRenderer,
+      imagePool = pool,
+    })
+  end
   local catalog = opts.catalog
-  if catalog == nil and cacheFs ~= nil then
+  if catalog == nil then
     local ok, loaded = pcall(PokewalkerCache.loadCatalog, cacheFs)
     if ok and type(loaded) == "table" then
       catalog = loaded --[[@as table<string, unknown>]]
@@ -101,7 +117,7 @@ local function openScreen(opts)
     walkerIcons = catalog.walkerIcons --[[@as PokewalkerWalkerIcon[] ]]
   end
   local names = opts.names
-  if names == nil and cacheFs ~= nil then
+  if names == nil then
     local okNames, resolved = pcall(function()
       local monRoot = MonCache.loadCatalog(cacheFs)
       local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
@@ -157,6 +173,8 @@ local function openScreen(opts)
     names = names,
     audioHost = audioHost,
     audioMuted = audioMuted,
+    pcManifest = pcManifest,
+    storageRenderer = storageRenderer,
   })
 end
 

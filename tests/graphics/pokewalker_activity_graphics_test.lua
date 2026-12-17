@@ -11,6 +11,7 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
+local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 
 local T = {
   metadata = {
@@ -260,6 +261,78 @@ local function bubblePatch(baseline, frame)
     end
   end
   return nil
+end
+
+-- The box picker draws the retail PC box lower screen through the real
+-- composition and Storage renderer: once its visuals install, a box
+-- page and the party page each paint a many-colored workspace rather
+-- than an empty pane.
+function T.tests.the_box_picker_draws_the_retail_lower_screen()
+  local versionId = AcceptanceHarness.defaultVersion()
+  local cacheFs, assetRuntime, release = Journey.assetRuntime(versionId)
+  local ok, err = xpcall(function()
+    local source = Journey.countingSource(0, "ready")
+    local store = Journey.isolatedStore()
+    -- The boxed template companion also joins the party, so both pages
+    -- show an icon.
+    local record = Journey.templateRecord(versionId)
+    local boxed = Journey.copy(assert(record.mons.boxes.boxes[1].slots[1], "the template boxes its companion"))
+    record.mons.party.mons[#record.mons.party.mons + 1] = boxed
+    record.mons.party.aprijuiceBySlot[#record.mons.party.aprijuiceBySlot + 1] =
+      { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 }
+    local saveId = Journey.seedSave(store, record, "BOXPIX")
+    local session = Journey.offlineSession({ store = store, saveId = saveId, cacheFs = cacheFs, source = source })
+    local host = resizableHost(256, 192)
+    local screen = Journey.openScreen({
+      versionId = versionId,
+      cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
+      session = session,
+      source = source,
+      origin = "title",
+      measureDisplay = host.measureDisplay,
+    })
+    Journey.tickScreen(screen, 6)
+    Journey.activate(screen, "depart")
+    Assert.equal(screen:status().phase, "box", "WALK opens the box picker")
+    local function distinctColors(label)
+      Journey.tickScreen(screen, 30)
+      -- The renderer steps its box scroll and panel slides once per
+      -- drawn frame: settle them before sampling.
+      for _ = 1, 40 do
+        drawScreen(screen):release()
+      end
+      local data = drawScreen(screen)
+      local colors, count = {}, 0
+      for y = 0, data:getHeight() - 1, 2 do
+        for x = 0, data:getWidth() - 1, 2 do
+          local r, g, b = data:getPixel(x, y)
+          local key = quantize(r) * 65536 + quantize(g) * 256 + quantize(b)
+          if colors[key] == nil then
+            colors[key] = true
+            count = count + 1
+          end
+        end
+      end
+      data:release()
+      Assert.isTrue(count >= 16, label .. ": the retail workspace paints (" .. count .. " colors)")
+    end
+    distinctColors("box page")
+    captureDevice(screen, host, "box-picker")
+    -- The previous arrow from the first box wraps to the party page.
+    local arrow = PcStorageGeometry.BOX_ARROW_RECTS.left
+    local x, y = arrow.x + arrow.width / 2, arrow.y + arrow.height / 2
+    screen:updateFixed({ { type = "pointer_down", pointerId = "mouse:1", x = x, y = y } })
+    screen:updateFixed({ { type = "pointer_up", pointerId = "mouse:1", x = x, y = y } })
+    Assert.equal(screen:status().selectedBox, 18, "the previous arrow wraps to the party page")
+    distinctColors("party page")
+    captureDevice(screen, host, "box-picker-party")
+    Journey.closeScreen(screen)
+  end, debug.traceback)
+  release()
+  if not ok then
+    error(err, 0)
+  end
 end
 
 function T.tests.the_radar_and_battle_frames_present_uniformly()

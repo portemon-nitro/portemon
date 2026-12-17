@@ -1326,7 +1326,10 @@ local function boxArrowNodes(prepared, view)
   local nodes = {}
   local editing = type(view.editor) == "table"
   local traySide = logicalSide(view)
-  local visible = not editing and traySide == nil and view.boxTray == nil and (view.message == nil or view.mode == 1)
+  local visible = not editing
+    and (traySide == nil or view.keepBoxArrows == true)
+    and view.boxTray == nil
+    and (view.message == nil or view.mode == 1)
   if not visible or type(prepared.arrows) ~= "table" then
     return nodes
   end
@@ -1471,7 +1474,9 @@ local function composeRest(prepared, view, revisions)
       commandControl("party_panel_label", hitRect(panelLabel.hit), panelLabel.target, paint, "partyLabel")
   end
   if not editorOpen then
-    local trayClosed = type(view.tray) == "string" and view.tray == "closed"
+    -- A pick-one view that pages its party panel like a box keeps the
+    -- browse title and arrows over the open panel (`keepBoxArrows`).
+    local trayClosed = type(view.tray) == "string" and (view.tray == "closed" or view.keepBoxArrows == true)
     local browseVisible = view.carry == nil
       and view.menu == nil
       and view.boxTray == nil
@@ -1642,6 +1647,7 @@ function PcStorageMenu.restKey(prepared, view, revisions)
     "wp=" .. tostring(view.wallpaperId),
     "name=" .. tostring(view.boxName),
     "tray=" .. tostring(view.tray),
+    "arrows=" .. tostring(view.keepBoxArrows == true),
     "tside=" .. tostring(view.transferSide),
     "lowered=" .. tostring(view.partyPanelLowered == true),
     "rev=" .. tostring(revisions.box) .. "," .. tostring(revisions.party),

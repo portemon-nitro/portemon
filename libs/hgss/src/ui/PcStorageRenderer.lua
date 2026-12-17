@@ -758,7 +758,8 @@ local function requiredPaths(self, view)
   local trayOpen = view.tray ~= "closed" or view.transferSide ~= nil
   -- Withdraw keeps its standing prompt up while the arrows stay touchable:
   -- the gate is mode and state, not message presence.
-  if editor == nil and not trayOpen and view.boxTray == nil and (view.message == nil or view.mode == 1) then
+  local arrowsShown = not trayOpen or view.keepBoxArrows == true
+  if editor == nil and arrowsShown and view.boxTray == nil and (view.message == nil or view.mode == 1) then
     if type(ui.arrows) == "table" then
       add(ui.arrows.left)
       add(ui.arrows.right)

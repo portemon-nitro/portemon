@@ -7,7 +7,8 @@
 -- command set to a session action taken once with the session revision.
 -- The published MenuSurface plan is the only paint and hit authority:
 -- the device buttons and LCD choices dispatch semantic action ids, the
--- box picker cursor is the PC storage grid, and a MenuTimeline
+-- box picker is the retail PC Storage lower screen (PokewalkerBoxPicker)
+-- drawn by the retail storage renderer, and a MenuTimeline
 -- feedback sequence gates input after a successful adoption. Live mode
 -- never writes: the session adopts in memory and the ordinary field
 -- save publishes later. Offline mode publishes through the session's
@@ -26,6 +27,7 @@ local MonCache = require("libs.assets.src.MonCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
 local PokewalkerActivity = require("game.hgss.src.pokewalker.PokewalkerActivity")
+local PokewalkerBoxPicker = require("game.hgss.src.pokewalker.PokewalkerBoxPicker")
 local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local PokewalkerInterface = require("game.hgss.src.pokewalker.PokewalkerInterface")
 local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
@@ -62,6 +64,8 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field names { monCatalog: table<string, unknown>?, itemCatalog: table<string, unknown>? }? localized name catalogs
 ---@field audioHost { audio: table<string, unknown>, sound: table<string, unknown> }? host audio namespaces for score output
 ---@field audioMuted boolean? explicit no-score setting for activity scores
+---@field pcManifest table<string, unknown> generated PC manifest the box picker draws with
+---@field storageRenderer PcStorageRenderer? owned box picker renderer; a field child borrows the field's at preparation instead
 
 ---@class PokewalkerScreen
 ---@field private _session PokewalkerSession
@@ -89,6 +93,11 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _overlayPage integer page of the message/error overlay
 ---@field private _lcdArt PokewalkerLcdRasters? decoded LCD rasters for the current appearance
 ---@field private _grid PcStorageGrid
+---@field private _boxPicker PokewalkerBoxPicker
+---@field private _boxScrollDirection ("prev"|"next")? the arrow side of the last box page change
+---@field private _storageRenderer PcStorageRenderer? box picker renderer
+---@field private _ownsStorageRenderer boolean true only for a renderer composed for this screen
+---@field private _boxDrawn boolean the last draw showed the box picker
 ---@field private _message string?
 ---@field private _error string?
 ---@field private _recallResult PokewalkerRecallResult?
@@ -191,25 +200,13 @@ local ACTIVITY_RETRY_TICKS = 30
 local MAX_EDGE_QUEUE = 4
 
 local SLOT_COUNT = PcStorageGeometry.BOX_COLUMNS * PcStorageGeometry.BOX_ROWS
--- The retail box selector's party page (BOX_MON_SELECTOR_PARTY_PAGE):
--- one past the 18 PC boxes, addressed by the same 30-slot grid.
-local PARTY_PAGE = 18
--- Withdraw-layout plate node ids, derived from the grid layout itself.
-local PLATE_NODES = {}
-for nodeIndex, node in ipairs(PcStorageGrid.layout("withdraw")) do
-  if node.kind == "title" or node.kind == "prev_box" or node.kind == "next_box" or node.kind == "return" then
-    PLATE_NODES[node.kind] = nodeIndex - 1
-  end
-end
-local LAYERS = { "scene", "slots", "rows" }
+local PARTY_PAGE = PokewalkerBoxPicker.PARTY_PAGE
+-- The picker's RETURN plate, the retail browse bar's one button.
+local RETURN_PLATE = PcStorageGeometry.bottomButtons({ mode = 1, tray = "closed" })[1].rect
+local LAYERS = { "scene", "rows" }
 
 -- CONNECT's choice labels, by the transfer they start.
 local CONNECT_LABELS = { depart = "WALK", recall = "RETURN", receive_gifts = "GIFTS" }
--- The box picker's own select/back row.
-local BOX_BUTTONS = {
-  select_mon = { x = 8, y = 148, width = 118, height = 36, label = "SELECT" },
-  back = { x = 130, y = 148, width = 118, height = 36, label = "BACK" },
-}
 -- LCD text budget: walker-font characters per line, list rows under a
 -- page title, and lines in the message box.
 local LINE_CHARS = 14
@@ -311,15 +308,6 @@ local function contentHash(text)
   return string.format("%08x:%d", hash, #text)
 end
 
----@param r number
----@param g number
----@param b number
----@param a number
----@return { r: number, g: number, b: number, a: number }
-local function color(r, g, b, a)
-  return { r = r, g = g, b = b, a = a }
-end
-
 ---@param opts PokewalkerScreenOptions
 ---@return PokewalkerScreen
 function PokewalkerScreen.new(opts)
@@ -353,6 +341,11 @@ function PokewalkerScreen.new(opts)
     _overlayPage = 1,
     _lcdArt = nil,
     _grid = PcStorageGrid.new("withdraw", 0),
+    _boxPicker = nil,
+    _boxScrollDirection = nil,
+    _storageRenderer = opts.storageRenderer,
+    _ownsStorageRenderer = opts.storageRenderer ~= nil,
+    _boxDrawn = false,
     _message = nil,
     _error = nil,
     _recallResult = nil,
@@ -443,6 +436,24 @@ function PokewalkerScreen.new(opts)
       validate = validate,
       execute = execute,
     }
+  end
+  local function pickSlot(box, slot)
+    self:_pickSlot(box, slot, "pointer")
+  end
+  local function pageBox(side)
+    self:_pageBox(side)
+  end
+  local function backOut()
+    self:_dispatch("back", { kind = "back" })
+  end
+  self._boxPicker = PokewalkerBoxPicker.new({
+    manifest = assert(opts.pcManifest, "the companion screen draws its box picker from the PC manifest"),
+    select = pickSlot,
+    page = pageBox,
+    back = backOut,
+  })
+  for kind, spec in pairs(self._boxPicker.commands) do
+    commands[kind] = spec
   end
   self._commands = commands
   self._interaction = MenuInteraction.new({ commands = commands })
@@ -1993,10 +2004,26 @@ function PokewalkerScreen:_prepareVisuals(resources)
     if self._graphics == nil and type(resources.graphics) == "table" then
       self._graphics = resources.graphics
     end
+    if self._storageRenderer == nil and type(resources.storageRenderer) == "table" then
+      self._storageRenderer = resources.storageRenderer --[[@as PcStorageRenderer]]
+    end
   end
   -- The box icon demand advances here; the LCD walk frames decode on
   -- demand from the generated view.
   self:_prepareIconDemand(self:_view())
+  -- The published picker workspace's visuals stage and install here,
+  -- never during paint; drawing shows what is installed meanwhile.
+  local published = self._publishedView
+  local storageView = published ~= nil and published.storageView or nil
+  if storageView ~= nil and self._storageRenderer ~= nil then
+    local ready, failure = self._storageRenderer:prepare(storageView)
+    if failure ~= nil then
+      return false, failure
+    end
+    if ready then
+      self._storageRenderer:commitPrepared(storageView)
+    end
+  end
   return true
 end
 
@@ -2131,21 +2158,50 @@ function PokewalkerScreen:_startFeedback(label)
   })
 end
 
+-- Pages the picker to a box (or the party page), landing the cursor
+-- on its first eligible slot; `side` names the arrow that paged.
 ---@param view PokewalkerView
 ---@param box integer
-function PokewalkerScreen:_switchToBox(view, box)
+---@param side ("prev"|"next")?
+function PokewalkerScreen:_switchToBox(view, box, side)
   local count = self:_boxCount(view)
   self._selectedBox = ((box % count) + count) % count
-  local first = self:_firstEligibleSlot(view)
-  self._selectedSlot = first or 0
-  if first ~= nil then
-    self._grid:setNode(first)
+  self._boxScrollDirection = side
+  local first = self:_firstEligibleSlot(view) or 0
+  self._selectedSlot = first
+  self:_placeCursor(first)
+end
+
+-- Pages the picker one box toward the named arrow side.
+---@param side "prev"|"next"
+function PokewalkerScreen:_pageBox(side)
+  self:_switchToBox(self:_view(), self._selectedBox + (side == "next" and 1 or -1), side)
+end
+
+-- Places the picker cursor on a grid node of the shown page's layout:
+-- box pages browse the Withdraw grid, the party page the Deposit
+-- party panel.
+---@param node integer
+function PokewalkerScreen:_placeCursor(node)
+  local layout = self._selectedBox == PARTY_PAGE and "deposit" or "withdraw"
+  if self._grid:layoutName() == layout then
+    self._grid:setNode(node)
   else
-    local nextNode = PLATE_NODES.next_box
-    if nextNode ~= nil then
-      self._grid:setNode(nextNode)
-    end
+    self._grid:setLayout(layout, node)
   end
+end
+
+-- A picked slot selects its companion when one can depart from it;
+-- empty and egg slots are ignored.
+---@param box integer
+---@param slot integer
+---@param origin string
+function PokewalkerScreen:_pickSlot(box, slot, origin)
+  local occupant = self:_occupant(self:_view(), box, slot)
+  if occupant == nil or occupant.isEgg == true then
+    return
+  end
+  self._interaction:executeCommand({ kind = "select_mon", box = box, slot = slot }, origin)
 end
 
 -- Cancels the borrowed source's scheduled commit cutoff, if any: a
@@ -2489,10 +2545,11 @@ function PokewalkerScreen:_dispatch(actionId, action)
     end
     self._phase = "box"
     self._error = nil
+    self._boxScrollDirection = nil
     local first = self:_firstEligibleSlot(view)
     if first ~= nil then
       self._selectedSlot = first
-      self._grid:setNode(first)
+      self:_placeCursor(first)
     end
     return
   elseif actionId == "send_mon_back" then
@@ -2551,12 +2608,6 @@ function PokewalkerScreen:_dispatch(actionId, action)
     if slot == nil then
       slot = self._selectedSlot
     end
-    if action.navigate == true then
-      -- Box plate press: switch the picker box without leaving the phase.
-      self:_switchToBox(view, box)
-      self._error = nil
-      return
-    end
     if type(view.boxes) == "table" then
       local occupant = self:_occupant(view, box, slot)
       if occupant == nil or occupant.isEgg == true then
@@ -2566,7 +2617,7 @@ function PokewalkerScreen:_dispatch(actionId, action)
     end
     self._selectedBox = box
     self._selectedSlot = slot
-    self._grid:setNode(slot)
+    self:_placeCursor(slot)
     self._phase = "course"
     self._error = nil
     return
@@ -2683,30 +2734,6 @@ function PokewalkerScreen:activateAction(actionId, payload)
     action[key] = value
   end
   self._interaction:executeCommand(action, "semantic")
-end
-
----@param view PokewalkerView
-function PokewalkerScreen:_syncGrid(view)
-  local enabled = {}
-  for _, kind in ipairs({ "title", "prev_box", "next_box", "return" }) do
-    local nodeId = PLATE_NODES[kind]
-    if nodeId ~= nil then
-      enabled[nodeId] = true
-    end
-  end
-  for slot = 0, SLOT_COUNT - 1 do
-    local occupant = self:_occupant(view, self._selectedBox, slot)
-    if occupant ~= nil and occupant.isEgg ~= true then
-      enabled[slot] = true
-    end
-  end
-  if type(view.boxes) == "table" then
-    self._grid:setEnabledOnly(enabled)
-  end
-  local node = self._grid:current()
-  if node.kind == "box" then
-    self._selectedSlot = self._grid:index()
-  end
 end
 
 -- Greedy word wrap to the LCD line budget; a single overlong word stays
@@ -3422,9 +3449,7 @@ end
 function PokewalkerScreen:_targets(model)
   local targets = {}
   if self._phase == "box" then
-    for id, button in pairs(BOX_BUTTONS) do
-      targets[id] = { x = button.x, y = button.y, width = button.width, height = button.height }
-    end
+    targets.back = RETURN_PLATE
     return targets
   end
   local lcd = PokewalkerDevice.LCD_RECT
@@ -3633,17 +3658,24 @@ end
 ---@param direction string
 function PokewalkerScreen:_navigate(direction)
   if self._phase == "box" then
-    local view = self:_view()
-    self:_syncGrid(view)
+    local horizontal = direction == "left" or direction == "right"
+    local side = direction == "right" and "next" or "prev"
     -- Retail box selector: Left/Right on the title (page panel)
     -- switch boxes; the grid's own title links are self-loops.
-    if self._grid:kind() == "title" and (direction == "left" or direction == "right") then
-      self:_switchToBox(view, self._selectedBox + (direction == "right" and 1 or -1))
+    if self._grid:kind() == "title" and horizontal then
+      self:_pageBox(side)
       return
     end
     local moved = self._grid:move(direction)
-    if moved ~= nil and self._grid:kind() == "box" then
-      self._selectedSlot = self._grid:index()
+    -- The party panel has no title node: a Left/Right its grid keeps
+    -- in place pages out of it.
+    if moved == nil and horizontal and self._selectedBox == PARTY_PAGE then
+      self:_pageBox(side)
+      return
+    end
+    local kind = self._grid:kind()
+    if moved ~= nil and (kind == "box" or kind == "party") then
+      self._selectedSlot = self._grid:current().index or self._grid:index()
     end
     return
   end
@@ -3655,20 +3687,10 @@ function PokewalkerScreen:_confirmFocused()
     self:_press("center")
     return
   end
-  local view = self:_view()
-  self:_syncGrid(view)
-  local kind = self._grid:kind()
-  if kind == "box" then
-    self._interaction:executeCommand({
-      kind = "select_mon",
-      box = self._selectedBox,
-      slot = self._grid:index(),
-    }, "keyboard")
-  elseif kind == "next_box" then
-    self:_switchToBox(view, self._selectedBox + 1)
-  elseif kind == "prev_box" then
-    self:_switchToBox(view, self._selectedBox - 1)
-  elseif kind == "return" then
+  local node = self._grid:current()
+  if node.kind == "box" or node.kind == "party" then
+    self:_pickSlot(self._selectedBox, assert(node.index, "a slot node names its slot"), "keyboard")
+  elseif node.kind == "return" then
     self._interaction:executeCommand({ kind = "back" }, "keyboard")
   end
 end
@@ -3968,175 +3990,24 @@ function PokewalkerScreen:_domainStatus(view)
     model
 end
 
----@param layer string
----@param value string
----@param x number
----@param y number
----@param width number
----@param height number
----@return MenuSurface.Node
-local function textNode(layer, value, x, y, width, height)
-  return MenuSurface.text({
-    layer = layer,
-    value = value,
-    role = "ui",
-    placement = {
-      mode = "box",
-      box = { x = x, y = y, width = width, height = height, alignment = "left", textX = 0, textY = 0 },
-      alignment = "left",
-    },
-  })
-end
-
----@param layer string
----@param rect { x: number, y: number, width: number, height: number }
----@param tint { r: number, g: number, b: number, a: number }
----@return MenuSurface.Node
-local function fillNode(layer, rect, tint)
-  return MenuSurface.fill({ layer = layer, rect = rect, color = tint })
-end
-
--- The box picker's plates, slots, detail line, diagnostics, and its
--- own select/back row. Rectangle geometry comes only from
--- PcStorageGeometry; the cursor node comes only from the PcStorageGrid
--- walk.
----@param view PokewalkerView
----@param status table<string, unknown>
----@param add fun(node: MenuSurface.Node)
-function PokewalkerScreen:_addBoxPicker(view, status, add)
-  self:_syncGrid(view)
-  local diagLines = (type(status.message) == "string" and 1 or 0) + (type(status.error) == "string" and 1 or 0)
-  local diagTop = BOX_BUTTONS.back.y - 6 - diagLines * 18
-  local contentBottom = diagTop - 6
-  add(fillNode("scene", { x = 0, y = 0, width = WIDTH, height = HEIGHT }, color(0.85, 0.88, 0.82, 1)))
-  add(textNode("scene", "CHOOSE A COMPANION", 12, 8, WIDTH - 24, 16))
-  add(
-    textNode(
-      "scene",
-      self._selectedBox == PARTY_PAGE and "PARTY"
-        or ("BOX " .. (self._selectedBox + 1) .. " / " .. self:_boxCount(view)),
-      12,
-      24,
-      120,
-      16
-    )
-  )
-  -- Previous/next box plates over the storage arrow rectangles.
-  local count = self:_boxCount(view)
-  for _, plate in ipairs({
-    { id = "box:prev", rect = PcStorageGeometry.BOX_ARROW_RECTS.left, box = self._selectedBox - 1, glyph = "<" },
-    { id = "box:next", rect = PcStorageGeometry.BOX_ARROW_RECTS.right, box = self._selectedBox + 1, glyph = ">" },
-  }) do
-    local rect = plate.rect
-    add(MenuSurface.control({
-      id = plate.id,
-      layer = "slots",
-      rect = rect,
-      action = { kind = "select_mon", box = plate.box % count, slot = self._selectedSlot, navigate = true },
-      gesture = "activateOnDown",
-      children = {
-        fillNode("slots", rect, color(0.75, 0.78, 0.72, 1)),
-        textNode("slots", plate.glyph, rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4),
-      },
-    }))
-  end
-  local cursorKind = self._grid:kind()
-  local cursorSlot = self._grid:index()
-  for slot = 0, SLOT_COUNT - 1 do
-    local rect = PcStorageGeometry.boxSlotRect(slot)
-    local occupant = self:_occupant(view, self._selectedBox, slot)
-    local eligible = occupant ~= nil and occupant.isEgg ~= true
-    local selected = cursorKind == "box" and cursorSlot == slot
-    local face = selected and color(0.95, 0.9, 0.6, 1)
-      or (eligible and color(0.92, 0.94, 0.9, 1) or color(0.7, 0.72, 0.68, 1))
-    local label = ""
-    if occupant ~= nil then
-      if occupant.isEgg == true then
-        label = "EGG"
-      elseif type(occupant.nickname) == "string" and occupant.nickname ~= "" then
-        label = occupant.nickname
-      elseif type(occupant.species) == "string" then
-        label = occupant.species
-      end
-    end
-    local slotChildren = { fillNode("slots", rect, face) }
-    if occupant ~= nil and occupant.isEgg ~= true and type(occupant.species) == "string" then
-      slotChildren[#slotChildren + 1] = MenuSurface.custom({
-        layer = "slots",
-        name = "slotIcon",
-        rect = rect,
-        value = {
-          selector = MonCache.iconSelector(occupant.species, nonnegativeInteger(occupant.form) or 0, false),
-          rect = rect,
-        },
-      })
-    end
-    if label ~= "" then
-      local labelH = math.min(14, rect.height)
-      slotChildren[#slotChildren + 1] =
-        textNode("slots", label, rect.x + 1, rect.y + rect.height - labelH, rect.width - 2, labelH)
-    end
-    add(MenuSurface.control({
-      id = "slot:" .. self._selectedBox .. ":" .. slot,
-      layer = "slots",
-      rect = rect,
-      action = { kind = "select_mon", box = self._selectedBox, slot = slot },
-      gesture = eligible and "activateOnDown" or nil,
-      touchable = eligible and true or false,
-      focusable = false,
-      children = slotChildren,
-    }))
-  end
-  local occupant = self:_occupant(view, self._selectedBox, self._selectedSlot)
-  local detail = "No companion in this box can depart"
-  if occupant ~= nil and occupant.isEgg ~= true then
-    detail = "Selected: " .. tostring(occupant.nickname or occupant.species)
-  elseif occupant ~= nil then
-    detail = "Eggs cannot depart yet"
-  end
-  -- The detail rides the right info panel (past the five-column grid)
-  -- so opaque slot fills can never paint over it.
-  add(textNode("scene", detail, 168, contentBottom - 18, WIDTH - 180, 16))
-  local diagY = diagTop
-  for _, line in ipairs({ status.message, status.error }) do
-    if type(line) == "string" then
-      add(textNode("scene", line, 12, diagY, WIDTH - 24, 16))
-      diagY = diagY + 18
-    end
-  end
-  for _, id in ipairs({ "select_mon", "back" }) do
-    local button = BOX_BUTTONS[id]
-    local rect = { x = button.x, y = button.y, width = button.width, height = button.height }
-    add(MenuSurface.control({
-      id = "action:" .. id,
-      layer = "rows",
-      rect = rect,
-      action = { kind = id },
-      gesture = "activateOnDown",
-      focusable = false,
-      children = {
-        fillNode("rows", rect, color(0.75, 0.78, 0.72, 1)),
-        textNode("rows", button.label, rect.x + 4, rect.y + 10, rect.width - 8, 16),
-      },
-    }))
-  end
-end
-
 -- Builds the admitted leaf token for the current phase: the device face
 -- and its LCD, with invisible controls over the drawn LCD choices
--- (device buttons route by PokewalkerDevice hit testing),
--- or the box picker.
+-- (device buttons route by PokewalkerDevice hit testing). The box
+-- picker publishes its storage workspace plan instead.
 ---@param view PokewalkerView
 ---@param status table<string, unknown>
 ---@return MenuSurface.Plan
 function PokewalkerScreen:_buildMenuPlan(view, status)
+  if self._phase == "box" then
+    local storageView = self._boxPicker:view(view, self._selectedBox, self._grid, self._boxScrollDirection)
+    status.storageView = storageView
+    return storageView.menuPlan --[[@as MenuSurface.Plan]]
+  end
   local children = {}
   local function add(node)
     children[#children + 1] = node
   end
-  if self._phase == "box" then
-    self:_addBoxPicker(view, status, add)
-  else
+  do
     add(MenuSurface.custom({
       layer = "scene",
       name = "walkerDevice",
@@ -4187,7 +4058,7 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   return MenuSurface.build(LAYERS, MenuSurface.group({ children = children }), {
     commands = stageCommands,
     textRoles = { ui = true },
-    customOps = { walkerDevice = true, walkerLcd = true, slotIcon = true },
+    customOps = { walkerDevice = true, walkerLcd = true },
   })
 end
 
@@ -4326,7 +4197,21 @@ function PokewalkerScreen:_publish()
     type(content) == "table" and content.menuPlan == menuPlan,
     "the companion host candidate carries the admitted leaf plan"
   )
-  local adoptMenu = self._interaction:preparePublish(menuPlan, { allowedKinds = status.actions })
+  -- The box picker's workspace also admits the storage command kinds
+  -- its controls carry.
+  local allowedKinds = status.actions --[[@as string[] ]]
+  if status.storageView ~= nil then
+    allowedKinds = {}
+    for _, kind in
+      ipairs(status.actions --[[@as string[] ]])
+    do
+      allowedKinds[#allowedKinds + 1] = kind
+    end
+    for kind in pairs(self._boxPicker.commands) do
+      allowedKinds[#allowedKinds + 1] = kind
+    end
+  end
+  local adoptMenu = self._interaction:preparePublish(menuPlan, { allowedKinds = allowedKinds })
   adoptHost()
   adoptMenu()
   status.presentation = candidate
@@ -4335,13 +4220,38 @@ function PokewalkerScreen:_publish()
   return status
 end
 
--- Paints the published leaf plan: the device face, the presented LCD
--- image at the LCD rectangle, or the box picker's fills, text, and
--- prepared slot icons.
+-- Paints the box picker's storage workspace through the retail
+-- renderer in the device pane's placement, stepping its presentation
+-- animation once per drawn frame. A picker entered afresh forgets the
+-- renderer's previous presentation session.
+---@param view table<string, unknown>
+---@param plan table<string, unknown>
+function PokewalkerScreen:_renderBoxPicker(view, plan)
+  local renderer = self._storageRenderer
+  local pane = type(plan) == "table" and type(plan.panes) == "table" and plan.panes[1] or nil
+  if renderer == nil or type(pane) ~= "table" then
+    return
+  end
+  if not self._boxDrawn then
+    renderer:beginSession()
+    self._boxDrawn = true
+  end
+  local storageView = view.storageView
+  local animated = renderer:stepAnimation(storageView)
+  renderer:drawPane(storageView, { icons = self._iconProvider }, "lower", pane.placement, animated, view.menuPlan)
+end
+
+-- Paints the published leaf plan: the device face and the presented
+-- LCD image at the LCD rectangle, or the box picker's workspace.
 ---@param resources table<string, unknown>
 ---@param view table<string, unknown>
 ---@param plan table<string, unknown>
 function PokewalkerScreen:_renderLeaf(resources, view, plan)
+  if view.storageView ~= nil then
+    self:_renderBoxPicker(view, plan)
+    return
+  end
+  self._boxDrawn = false
   local graphics = (type(resources.graphics) == "table" and resources.graphics) or self._graphics
   if graphics == nil and type(_G.love) == "table" and type(_G.love.graphics) == "table" then
     graphics = _G.love.graphics
@@ -4350,13 +4260,6 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
     return
   end
   local textRenderer = (type(resources.textRenderer) == "table" and resources.textRenderer) or self._textRenderer
-  local function uniformScale(rect, imageW, imageH)
-    local scale = math.min(rect.width / imageW, rect.height / imageH)
-    if scale >= 1 then
-      scale = math.max(1, math.floor(scale))
-    end
-    return scale
-  end
   ---@param op table<string, unknown>
   local function customOp(op)
     local value = op.value --[[@as table<string, unknown>]]
@@ -4384,61 +4287,9 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
         end
       end
       PokewalkerDevice.drawOverlay(graphics)
-    elseif op.name == "slotIcon" then
-      -- Palette-exact lease draw through the provider's prepared handle
-      -- and quad (both realized in preparation); an unprepared page
-      -- paints the slot plate instead of allocating or failing in paint.
-      local provider = self._iconProvider
-      local selector = type(value) == "table" and value.selector or nil
-      if provider ~= nil and type(selector) == "string" and type(provider.handleFor) == "function" then
-        local prepared = type(provider.isPrepared) ~= "function" or provider:isPrepared(selector) == true
-        if prepared then
-          local handle = provider:handleFor(selector)
-          local quad = type(provider.quadFor) == "function" and provider:quadFor(selector) or nil
-          local dimensions = type(provider.dimensions) == "function" and provider:dimensions(selector) or nil
-          if handle ~= nil and type(dimensions) == "table" then
-            local scale = uniformScale(rect, dimensions.width, dimensions.height)
-            local x = rect.x + math.floor((rect.width - dimensions.width * scale) / 2)
-            local y = rect.y + math.floor((rect.height - dimensions.height * scale) / 2)
-            if type(graphics.setColor) == "function" then
-              graphics.setColor(1, 1, 1, 1)
-            end
-            if quad ~= nil and type(handle.drawQuad) == "function" then
-              handle:drawQuad(graphics, quad, x, y, 0, scale, scale)
-            elseif type(handle.draw) == "function" then
-              handle:draw(graphics, x, y, 0, scale, scale)
-            elseif quad ~= nil then
-              graphics.draw(handle.image or handle, quad, x, y, 0, scale, scale)
-            end
-          end
-        end
-      end
     end
   end
-  local function fillOp(op)
-    local rect = op.rect
-    local tint = op.color
-    graphics.setColor(tint.r, tint.g, tint.b, tint.a)
-    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-  end
-  local function textOp(op)
-    if textRenderer == nil or type(textRenderer.drawText) ~= "function" then
-      return
-    end
-    local placement = op.placement
-    local box = type(placement) == "table" and placement.box or nil
-    if type(box) ~= "table" then
-      return
-    end
-    pcall(function()
-      textRenderer:drawText(op.value, math.floor(box.x) + 2, math.floor(box.y) + 2)
-    end)
-  end
-  local painter = {
-    fill = fillOp,
-    text = textOp,
-    custom = customOp,
-  }
+  local painter = { custom = customOp }
   local menuPlan = view.menuPlan
   if type(menuPlan) ~= "table" or not MenuSurface.isPlan(menuPlan) then
     return
@@ -4566,6 +4417,10 @@ function PokewalkerScreen:dispose()
     self._sessionPresentation = nil
   end
   self._publishedView = nil
+  if self._ownsStorageRenderer and self._storageRenderer ~= nil then
+    self._storageRenderer:dispose()
+  end
+  self._storageRenderer = nil
   if self._ownsIconProvider and self._iconProvider ~= nil and type(self._iconProvider.release) == "function" then
     pcall(function()
       self._iconProvider:release()

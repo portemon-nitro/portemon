@@ -20,6 +20,8 @@ local SaveFs = require("libs.storage.src.SaveFs")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
+local PcCache = require("libs.assets.src.PcCache")
+local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local CacheFs = require("libs.storage.src.CacheFs")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
@@ -867,7 +869,8 @@ Fixture.MOTIF_SHADES = MOTIF_SHADES
 -- The generated-cache view a composed screen reads its walker catalog
 -- and route motifs from: real CacheFs over the in-memory backend,
 -- holding the synthetic manifest, provenance, marker, every course
--- scene, and the one icon frame.
+-- scene, the one icon frame, and the synthetic PC manifest the box
+-- picker draws with.
 function Fixture.walkerCacheFs()
   local backend = FakeCache.new()
   local cacheFs = CacheFs.forVersion("heartgold", backend)
@@ -883,6 +886,7 @@ function Fixture.walkerCacheFs()
     cacheFs:write(manifest.courses[courseId].scene, scene)
   end
   cacheFs:write("assets/generated/pokewalker/fixture-icon.g4im", scene)
+  cacheFs:writeLua(PcCache.manifestPath(), PcPresentationFixture.manifest())
   return cacheFs, manifest
 end
 

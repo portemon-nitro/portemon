@@ -105,6 +105,8 @@ local U32 = require("libs.codec.src.U32")
 
 ---@class PokewalkerBoxView
 ---@field slots (PokewalkerBoxOccupant|false)[] one-based slot summaries, false when empty
+---@field name string? the box's custom name; nil shows its default label
+---@field wallpaperId integer the box wallpaper
 
 ---@class PokewalkerRecallResult
 ---@field returnedMon table<string, unknown>?
@@ -495,7 +497,8 @@ function PokewalkerSession:_makeView()
           slots[slot + 1] = false
         end
       end
-      boxes[box + 1] = { slots = slots }
+      local metadata = self._monService:boxMetadata(box)
+      boxes[box + 1] = { slots = slots, name = metadata.name, wallpaperId = metadata.wallpaperId }
     end
     self._boxesCache = boxes
     self._boxesCacheKey = boxesKey
