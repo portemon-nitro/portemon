@@ -52,15 +52,21 @@ local function arrive(source, total)
   source.pending = false
 end
 
+-- A screen with the LCD art family but no score catalog: the device is
+-- ready while paid activities stay unoffered.
 local function openScreen(world, session, source, extra)
   local opts = {
     session = session,
     stepSource = source,
     origin = "title",
     measureDisplay = measuring(256, 192),
+    lcd = Fixture.lcdCatalog().lcd,
   }
   for key, value in pairs(extra or {}) do
     opts[key] = value
+  end
+  if opts.lcd == false then
+    opts.lcd = nil
   end
   local okScreen, screen = pcall(screenModule().new, opts)
   Assert.isTrue(okScreen, "the companion screen composes: " .. tostring(screen))
@@ -1153,7 +1159,6 @@ local function openCatalogScreen(world, session, source, extra)
   return screen
 end
 
-
 local function tickUntil(screen, label, predicate, ticks)
   for _ = 1, ticks or 600 do
     screen:updateFixed({})
@@ -1607,12 +1612,8 @@ function T.post_admission_upload_failure_holds_input_score_and_time_until_the_re
     },
     repeatFrom = false,
   }
-  local screen = openCatalogScreen(
-    world,
-    session,
-    world.source,
-    { graphics = graphics, audioHost = audioHost, scores = scores }
-  )
+  local screen =
+    openCatalogScreen(world, session, world.source, { graphics = graphics, audioHost = audioHost, scores = scores })
   act(screen, "dowsing")
   act(screen, "confirm_dowsing")
   Assert.equal(screen:status().phase, "dowsing", "the paid attempt opened")
@@ -2051,9 +2052,9 @@ function T.dowsing_refusals_charge_nothing()
 
   local plain = openScreen(world, session, world.source)
   plain:updateFixed({})
-  Assert.isFalse(offeredActions(plain).dowsing, "without the walker catalog Dowsing is not offered")
-  Assert.isFalse(offeredActions(plain).receive_gifts, "without the walker catalog receive-only is not offered")
-  Assert.equal(session:view().active.watts, 2, "the catalog-less home charges nothing")
+  Assert.isFalse(offeredActions(plain).dowsing, "without the score catalog Dowsing is not offered")
+  Assert.isFalse(offeredActions(plain).receive_gifts, "without the score catalog receive-only is not offered")
+  Assert.equal(session:view().active.watts, 2, "the score-less home charges nothing")
   plain:dispose()
   session:close()
 end
@@ -2164,7 +2165,95 @@ function T.pending_reward_owns_home_and_overflows_through_the_screen()
   session:close()
 end
 
-function T.pending_reward_declines_from_the_picker_and_without_catalog()
+function T.pending_reward_keeps_the_status_offers_reachable()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 1)
+  world.source.status = "denied"
+  local requests = 0
+  function world.source:requestPermission()
+    requests = requests + 1
+    return "denied"
+  end
+  local screen = openCatalogScreen(world, session, world.source)
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "reward", "the pending result owns home")
+  Assert.isTrue(status.lcd.alert == true, "the reward page shows the status alert")
+  Assert.isTrue(offeredActions(screen).permission, "the session still offers the permission retry")
+  local alertTarget = assert(status.targets.status, "the drawn alert is a touch target")
+  local lcdRect = PokewalkerDevice.LCD_RECT
+  Assert.isTrue(
+    alertTarget.x >= lcdRect.x and alertTarget.x + alertTarget.width <= lcdRect.x + lcdRect.width,
+    "the alert target lies on the LCD"
+  )
+  deviceUntil(screen, "right", "the status choice", function(lcd)
+    return lcd.selected == "status"
+  end)
+  device(screen, "center")
+  Assert.equal(requests, 1, "the device buttons reach the permission retry from the reward page")
+  screen:updateFixed({})
+  if screen:status().lcd.page == "message" then
+    device(screen, "back")
+  end
+  tapAt(screen, screen:status().targets.status)
+  Assert.equal(requests, 2, "tapping the alert reaches the permission retry")
+  screen:dispose()
+  session:close()
+end
+
+function T.without_lcd_art_the_walker_prepares_and_only_closes()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  departNow(world, session)
+  local results = {}
+  local screen = openScreen(world, session, world.source, {
+    lcd = false,
+    onResult = function(result)
+      results[#results + 1] = result
+    end,
+  })
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "preparing", "without LCD art the walker is preparing")
+  Assert.isNil(next(status.keys), "no shell key shows while preparing")
+  Assert.isNil(next(status.targets), "nothing is touchable while preparing")
+  Assert.deepEqual(status.actions, { "back" }, "only closing is offered while preparing")
+  device(screen, "center")
+  tapAt(screen, PokewalkerDevice.KEY_RECTS.left)
+  tapAt(screen, PokewalkerDevice.BUTTON_RECTS.right)
+  screen:activateAction("recall")
+  screen:updateFixed({})
+  Assert.equal(screen:status().phase, "home", "device input and semantic actions do nothing while preparing")
+  Assert.equal(screen:status().lcd.page, "preparing", "the walker keeps preparing")
+  Assert.notNil(session:view().active, "no recall started")
+  Assert.equal(#results, 0, "the walker stays open")
+
+  screen:setLcdCatalog(Fixture.lcdCatalog().lcd, Fixture.lcdScores())
+  screen:updateFixed({})
+  status = screen:status()
+  Assert.equal(status.lcd.page, "home", "the landed catalog shows home")
+  Assert.equal(status.keys.left, "recall", "the return key appears with home")
+  device(screen, "back")
+  Assert.equal(#results, 1, "B at home closes the walker")
+  screen:dispose()
+
+  local preparing = openScreen(world, session, world.source, {
+    lcd = false,
+    onResult = function(result)
+      results[#results + 1] = result
+    end,
+  })
+  device(preparing, "back")
+  Assert.equal(#results, 2, "B closes the walker while it is preparing")
+  preparing:dispose()
+  session:close()
+end
+
+function T.pending_reward_declines_from_the_picker_and_without_scores()
   local world = Fixture.newWorld({ total = 0 })
   local session = departForActivity(world)
   earnSteps(world, session, 200)
@@ -2174,10 +2263,7 @@ function T.pending_reward_declines_from_the_picker_and_without_catalog()
   stagePendingItem(world, session, 2)
 
   local screen = openCatalogScreen(world, session, world.source)
-  Assert.isTrue(
-    offeredActions(screen).resume_reward,
-    "the pending result offers resume before the catalog-less decline"
-  )
+  Assert.isTrue(offeredActions(screen).resume_reward, "the pending result offers resume before the score-less decline")
   act(screen, "resume_reward")
   tickUntil(screen, "the resumed overflow", function(s)
     return s.activity ~= nil and s.activity.phase == "overflow"
@@ -2202,10 +2288,10 @@ function T.pending_reward_declines_from_the_picker_and_without_catalog()
   local plain = openScreen(world, session, world.source)
   plain:updateFixed({})
   local offered = offeredActions(plain)
-  Assert.isTrue(offered.decline_reward, "without catalog art the pending result can still be declined")
-  Assert.isFalse(offered.resume_reward, "without catalog art there is no LCD resume")
+  Assert.isTrue(offered.decline_reward, "without the score catalog the pending result can still be declined")
+  Assert.isFalse(offered.resume_reward, "without the score catalog there is no LCD resume")
   act(plain, "decline_reward")
-  tickUntil(plain, "the catalog-less decline", function(s)
+  tickUntil(plain, "the score-less decline", function(s)
     return s.phase == "home"
   end, 120)
   Assert.isNil(session:view().active.pendingReward, "the explicit decline clears the incoming item")

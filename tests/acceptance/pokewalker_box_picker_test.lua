@@ -294,6 +294,7 @@ function T.tests.home_sprite_animates_from_committed_clip()
       ownsImagePool = true,
       iconProvider = iconProvider,
       graphics = love.graphics,
+      lcd = Fixture.lcdCatalog().lcd,
     })
     Journey.activate(screen, "depart")
     Journey.activate(screen, "select_mon", { box = 0, slot = 0 })

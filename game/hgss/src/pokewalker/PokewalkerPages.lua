@@ -25,6 +25,7 @@ local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
 ---@field lines string[] at most three rows with choices, four without
 ---@field choices string[]? side by side on the last row
 ---@field cursor integer? selected choice
+---@field alert boolean? status alert at the top-right corner
 
 ---@class PokewalkerCoursePage
 ---@field kind "course"
@@ -112,6 +113,9 @@ local function composeText(lcd, page)
   for row, line in ipairs(page.lines) do
     lcd:name(0, (row - 1) * ROW_HEIGHT, line, WIDTH, NO_BORDERS)
   end
+  if page.alert then
+    lcd:blit(HOME_ALERT_X, 0, PokewalkerArt.rasters["status.alert"])
+  end
   if choices == nil or slot == nil then
     return
   end
@@ -164,6 +168,19 @@ function M.choiceRect(page, index)
   local slot = assert(choiceWidth(page), "only a page with choices has choice rectangles")
   assert(index >= 1 and index <= #page.choices, "the choice index is within the page")
   return { x = (index - 1) * slot, y = CHOICE_Y, width = slot, height = ROW_HEIGHT }
+end
+
+-- The LCD-pixel rectangle of the status alert icon, for its touch
+-- target, or nil when the page draws none.
+---@param page PokewalkerPage
+---@return { x: integer, y: integer, width: integer, height: integer }?
+function M.alertRect(page)
+  if page.kind == "course" or not page.alert then
+    return nil
+  end
+  local icon = PokewalkerArt.rasters["status.alert"]
+  local x = page.kind == "menu" and MENU_ALERT_X or HOME_ALERT_X
+  return { x = x, y = 0, width = icon.width, height = icon.height }
 end
 
 return M

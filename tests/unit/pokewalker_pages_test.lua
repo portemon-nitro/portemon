@@ -119,6 +119,36 @@ function T.home_alert_marks_the_top_right_corner()
   end
 end
 
+function T.alert_rect_covers_the_drawn_icon_on_every_page_that_shows_it()
+  local lcd = newLcd()
+  local pages = {
+    homePage({ alert = true }),
+    { kind = "menu", item = "card", watts = 0, alert = true },
+    { kind = "text", lines = { "REWARD" }, choices = { "GO", "NO" }, cursor = 1, alert = true },
+  }
+  for _, page in ipairs(pages) do
+    local quiet = {}
+    for key, value in pairs(page) do
+      quiet[key] = value
+    end
+    quiet.alert = false
+    Assert.isNil(PokewalkerPages.alertRect(quiet), page.kind .. " without an alert has no alert rect")
+    local rect = assert(PokewalkerPages.alertRect(page), page.kind .. " with an alert has an alert rect")
+    local without = PokewalkerPages.compose(lcd, quiet)
+    local with = PokewalkerPages.compose(lcd, page)
+    for y = 0, 63 do
+      for x = 0, 95 do
+        if pixel(without, x, y) ~= pixel(with, x, y) then
+          Assert.isTrue(
+            x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height,
+            page.kind .. " alert ink lies inside its rect"
+          )
+        end
+      end
+    end
+  end
+end
+
 function T.menu_items_are_distinct_and_watts_stay_in_their_row()
   local lcd = newLcd()
   local seen = {}

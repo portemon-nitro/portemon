@@ -199,8 +199,7 @@ local LAYERS = { "scene", "slots", "rows" }
 
 -- Labels of the context shell keys, by the action they dispatch.
 local KEY_LABELS = { depart = "WALK", recall = "RETURN", receive_gifts = "GIFTS" }
--- The box picker keeps its own select/back row until it is redrawn as
--- the retail box.
+-- The box picker's own select/back row.
 local BOX_BUTTONS = {
   select_mon = { x = 8, y = 148, width = 118, height = 36, label = "SELECT" },
   back = { x = 130, y = 148, width = 118, height = 36, label = "BACK" },
@@ -211,6 +210,9 @@ local PAGE_ROWS = 4
 -- Navigation pages inside home and the page B steps back to.
 local NAV_PARENT = { menu = "home", card = "menu", items = "menu", status = "menu" }
 local LCD_SCALE = PokewalkerDevice.LCD_RECT.width / 96
+-- The navigation choice (and touch target) that opens the step-source
+-- status offers; never a session action.
+local STATUS_CHOICE = "status"
 
 local ACTION_KINDS = {
   "depart",
@@ -429,12 +431,23 @@ function PokewalkerScreen:_activityReady()
   return self._lcd ~= nil and self._scores ~= nil
 end
 
+-- The walker waits for its LCD art: until the catalog family lands the
+-- device shows a blank LCD, offers only Back (close), and ignores every
+-- other input.
+---@return boolean
+function PokewalkerScreen:_preparing()
+  return self._lcd == nil
+end
+
 -- Every session-affecting action the current phase offers. Inside
 -- home they stay offered from every LCD page: the menu, CARD, ITEMS
 -- and status pages are navigation, not phases.
 ---@param view PokewalkerView
 ---@return string[]
 function PokewalkerScreen:_actions(view)
+  if self:_preparing() then
+    return { "back" }
+  end
   local phase = self._phase
   if phase == "box" then
     return { "select_mon", "back" }
@@ -2701,6 +2714,10 @@ function PokewalkerScreen:activateAction(actionId, payload)
   if self._disposed or self._closed then
     return
   end
+  if self:_preparing() and actionId ~= "back" then
+    -- Like the device, a preparing walker ignores everything but closing.
+    return
+  end
   payload = payload or {}
   local view = self:_view()
   local offered = false
@@ -2899,7 +2916,7 @@ end
 
 -- CARD: lifetime totals, the course unlock list two courses a page,
 -- the event log two entries a page, then the SEND BACK and ERASE
--- RECORDS entry pages while today's rules offer them.
+-- RECORDS entry pages while their actions are offered.
 ---@param view PokewalkerView
 ---@return { lines: string[], action: string? }[]
 function PokewalkerScreen:_cardPages(view)
@@ -2986,18 +3003,40 @@ end
 function PokewalkerScreen:_homeModel(view)
   local offered = actionSet(self:_actions(view))
   local active = view.active
+  local alert = offered.permission == true or offered.pin_shortcut == true
+  local nav = self._nav
+  if nav.page == "status" then
+    local labels = { permission = "ALLOW", pin_shortcut = "PIN" }
+    local choices = {}
+    for _, id in ipairs(self:_statusOffers(view)) do
+      choices[#choices + 1] = { label = labels[id], action = id }
+    end
+    local statusLine = ({
+      permission_required = "NEEDS ACCESS",
+      denied = "DENIED",
+      error = "UNAVAILABLE",
+    })[view.sourceStatus] or "READY"
+    if #choices == 0 then
+      return { page = "status", view = { kind = "text", lines = { "STEPS", statusLine } } }
+    end
+    return self:_choiceModel("status", { "STEPS", statusLine }, choices)
+  end
   if active ~= nil and active.pendingReward ~= nil then
     -- A durable pending result owns home: resume it on the LCD when
-    -- art is ready, or decline it.
+    -- art is ready, or decline it. The status offers stay reachable
+    -- as a choice beside them.
     local choices = {}
     if offered.resume_reward then
       choices[#choices + 1] = { label = "GO", action = "resume_reward" }
     end
     choices[#choices + 1] = { label = "NO", action = "decline_reward" }
-    return self:_choiceModel("reward", { "REWARD", "WAITING" }, choices)
+    if alert then
+      choices[#choices + 1] = { label = "STAT", action = STATUS_CHOICE }
+    end
+    local model = self:_choiceModel("reward", { "REWARD", "WAITING" }, choices)
+    model.view.alert = alert
+    return model
   end
-  local alert = offered.permission == true or offered.pin_shortcut == true
-  local nav = self._nav
   if nav.page == "menu" then
     local items = self:_menuItems(view)
     local index = wrapIndex(nav.index, #items)
@@ -3024,21 +3063,6 @@ function PokewalkerScreen:_homeModel(view)
     end
     model.index, model.count = index, #pages
     return model
-  elseif nav.page == "status" then
-    local labels = { permission = "ALLOW", pin_shortcut = "PIN" }
-    local choices = {}
-    for _, id in ipairs(self:_statusOffers(view)) do
-      choices[#choices + 1] = { label = labels[id], action = id }
-    end
-    local statusLine = ({
-      permission_required = "NEEDS ACCESS",
-      denied = "DENIED",
-      error = "UNAVAILABLE",
-    })[view.sourceStatus] or "READY"
-    if #choices == 0 then
-      return { page = "status", view = { kind = "text", lines = { "STEPS", statusLine } } }
-    end
-    return self:_choiceModel("status", { "STEPS", statusLine }, choices)
   end
   local companion = nil
   local rasters = self:_lcdRasters(view)
@@ -3169,7 +3193,7 @@ end
 -- result is its own message.
 ---@return string?
 function PokewalkerScreen:_overlayText()
-  if self._pendingCommit ~= nil or (self._phase ~= "home" and self._phase ~= "course") then
+  if self:_preparing() or self._pendingCommit ~= nil or (self._phase ~= "home" and self._phase ~= "course") then
     return nil
   end
   if type(self._error) == "string" then
@@ -3182,7 +3206,9 @@ end
 ---@return PokewalkerLcdModel
 function PokewalkerScreen:_lcdModel(view)
   local phase = self._phase
-  if phase == "box" then
+  if self:_preparing() then
+    return { page = "preparing" }
+  elseif phase == "box" then
     return { page = "box" }
   elseif phase == "dowsing" then
     return { page = "activity" }
@@ -3254,19 +3280,25 @@ function PokewalkerScreen:_targets(model, keys)
     local rect = PokewalkerDevice.KEY_RECTS[side]
     targets[id] = { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
   end
+  local lcd = PokewalkerDevice.LCD_RECT
+  local function onPane(rect)
+    return {
+      x = lcd.x + rect.x * LCD_SCALE,
+      y = lcd.y + rect.y * LCD_SCALE,
+      width = rect.width * LCD_SCALE,
+      height = rect.height * LCD_SCALE,
+    }
+  end
   if model.actions ~= nil then
-    local lcd = PokewalkerDevice.LCD_RECT
     for index, id in ipairs(model.actions) do
-      if id then
-        local rect = PokewalkerPages.choiceRect(model.view --[[@as PokewalkerTextPage]], index)
-        targets[id] = {
-          x = lcd.x + rect.x * LCD_SCALE,
-          y = lcd.y + rect.y * LCD_SCALE,
-          width = rect.width * LCD_SCALE,
-          height = rect.height * LCD_SCALE,
-        }
+      if id and id ~= STATUS_CHOICE then
+        targets[id] = onPane(PokewalkerPages.choiceRect(model.view --[[@as PokewalkerTextPage]], index))
       end
     end
+  end
+  local alert = model.view ~= nil and PokewalkerPages.alertRect(model.view) or nil
+  if alert ~= nil then
+    targets[STATUS_CHOICE] = onPane(alert)
   end
   return targets
 end
@@ -3279,15 +3311,26 @@ function PokewalkerScreen:_pickMenuItem(view, model)
     self._interaction:executeCommand({ kind = item }, "keyboard")
     return
   end
-  if item == "status" then
-    local offers = self:_statusOffers(view)
-    if #offers == 1 then
-      self._interaction:executeCommand({ kind = offers[1] }, "keyboard")
-      return
-    end
+  if item == STATUS_CHOICE then
+    self:_openStatus(view, model.index)
+    return
   end
   self._nav = { page = assert(item, "a menu page names its item"), index = 1, menuIndex = model.index }
   self._choiceCursor = 1
+end
+
+-- The status item, alert, or reward-page choice: a single offer runs
+-- at once, two open the status choice page.
+---@param view PokewalkerView
+---@param menuIndex integer menu item B returns to
+function PokewalkerScreen:_openStatus(view, menuIndex)
+  local offers = self:_statusOffers(view)
+  if #offers == 1 then
+    self._interaction:executeCommand({ kind = offers[1] }, "keyboard")
+  elseif #offers > 1 then
+    self._nav = { page = STATUS_CHOICE, index = 1, menuIndex = menuIndex }
+    self._choiceCursor = 1
+  end
 end
 
 -- One device input against the LCD page presented now: a device
@@ -3315,12 +3358,19 @@ function PokewalkerScreen:_press(input)
     self._interaction:executeCommand({ kind = "back" }, "keyboard")
     return
   end
+  if model.page == "preparing" then
+    return
+  end
   local actions = model.actions
   local page = model.view
   if actions ~= nil and #actions > 1 and page ~= nil and page.kind == "text" then
     local cursor = assert(page.cursor, "a choice row has a selected choice")
     if input == "center" then
-      self._interaction:executeCommand({ kind = actions[cursor] }, "keyboard")
+      if actions[cursor] == STATUS_CHOICE then
+        self:_openStatus(view, self._nav.menuIndex)
+      else
+        self._interaction:executeCommand({ kind = actions[cursor] }, "keyboard")
+      end
       return
     end
     local step = input == "right" and 1 or -1
@@ -3353,6 +3403,17 @@ function PokewalkerScreen:_press(input)
   elseif model.page == "result" then
     self._interaction:executeCommand({ kind = "back" }, "keyboard")
   end
+end
+
+-- Whether a pane point lies on the published status alert target.
+---@param x number
+---@param y number
+---@return boolean
+function PokewalkerScreen:_statusTargetAt(x, y)
+  local published = self._publishedView
+  local targets = published ~= nil and published.targets --[[@as table<string, MenuSurface.Rect>]] or nil
+  local rect = targets ~= nil and targets[STATUS_CHOICE] or nil
+  return rect ~= nil and x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height
 end
 
 ---@param direction string
@@ -3453,6 +3514,10 @@ function PokewalkerScreen:_applyEvent(event)
     self:_dismissOutside()
   elseif kind == "pointer_down" and pointed and self._phase ~= "box" and PokewalkerDevice.buttonAt(x, y) ~= nil then
     self:_press(PokewalkerDevice.buttonAt(x, y) --[[@as "left"|"center"|"right"]])
+  elseif kind == "pointer_down" and pointed and self:_statusTargetAt(x, y) then
+    if not self._interaction:inputGated() then
+      self:_openStatus(self:_view(), self._nav.menuIndex)
+    end
   elseif kind == "pointer_down" and pointed and self:_overlayText() ~= nil then
     -- Any press on the device dismisses a message page.
     self:_press("back")
@@ -3580,7 +3645,8 @@ local function lcdStatus(model)
     lcd.choices = page.choices
     lcd.cursor = page.cursor
     lcd.selected = model.actions ~= nil and page.cursor ~= nil and model.actions[page.cursor] or nil
-  elseif page ~= nil and (page.kind == "home" or page.kind == "menu") then
+  end
+  if page ~= nil and page.kind ~= "course" then
     lcd.alert = page.alert
   end
   return lcd
@@ -3855,14 +3921,17 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     end
     table.sort(ids)
     for _, id in ipairs(ids) do
-      add(MenuSurface.control({
-        id = "action:" .. id,
-        layer = "rows",
-        rect = targets[id],
-        action = { kind = id },
-        gesture = "activateOnDown",
-        focusable = false,
-      }))
+      -- The status alert routes by hit testing, like the device buttons.
+      if id ~= STATUS_CHOICE then
+        add(MenuSurface.control({
+          id = "action:" .. id,
+          layer = "rows",
+          rect = targets[id],
+          action = { kind = id },
+          gesture = "activateOnDown",
+          focusable = false,
+        }))
+      end
     end
   end
   -- Stage subset of the one bound command set: this phase's plan admits
