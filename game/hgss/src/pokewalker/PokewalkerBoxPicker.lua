@@ -12,7 +12,7 @@ local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
 ---@class PokewalkerBoxPicker
 ---@field commands table<string, MenuSurface.CommandSpec> the storage command set the walker interaction binds
 ---@field private _prepared PcStorageMenu.Prepared
----@field private _storage table<string, unknown>
+---@field private _manifest table<string, unknown>
 local PokewalkerBoxPicker = {}
 PokewalkerBoxPicker.__index = PokewalkerBoxPicker
 
@@ -67,7 +67,7 @@ function PokewalkerBoxPicker.new(opts)
   return setmetatable({
     commands = commands,
     _prepared = PcStorageMenu.prepare(manifest, commands),
-    _storage = manifest.storage,
+    _manifest = manifest,
   }, PokewalkerBoxPicker)
 end
 
@@ -85,17 +85,6 @@ local function shown(entry)
   }
 end
 
----@param box integer
----@return string
-function PokewalkerBoxPicker:_defaultName(box)
-  local names = self._storage.boxNames --[[@as string[] ]]
-  if box < #names then
-    return names[box + 1]
-  end
-  local format = self._storage.expansionNameFormat --[[@as table<string, unknown>]]
-  return format.prefix .. tostring(format.firstNumber + box) .. format.suffix
-end
-
 -- The storage view (with its admitted resting plan) for one page of
 -- the walker's session view, the grid cursor, and the arrow side of
 -- the last page change.
@@ -107,7 +96,10 @@ end
 function PokewalkerBoxPicker:view(walkerView, box, grid, scrollDirection)
   local partyPage = box == PARTY_PAGE
   local boxSlots = {}
-  local entry = not partyPage and walkerView.boxes[box + 1] or nil
+  local entry = nil
+  if not partyPage then
+    entry = assert(walkerView.boxes[box + 1], "the walker view carries every picker box")
+  end
   for slot = 1, SLOTS_PER_BOX do
     boxSlots[slot] = entry ~= nil and shown(entry.slots[slot]) or false
   end
@@ -122,7 +114,7 @@ function PokewalkerBoxPicker:view(walkerView, box, grid, scrollDirection)
     keepBoxArrows = partyPage or nil,
     activeBox = box,
     wallpaperId = entry ~= nil and entry.wallpaperId or 0,
-    boxName = partyPage and PARTY_TITLE or (entry ~= nil and entry.name or self:_defaultName(box)),
+    boxName = entry ~= nil and PcStorageMenu.boxLabel(self._manifest, box, entry.name) or PARTY_TITLE,
     boxSlots = boxSlots,
     party = party,
     boxScrollDirection = scrollDirection,

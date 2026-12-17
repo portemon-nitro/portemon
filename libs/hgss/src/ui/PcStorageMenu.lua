@@ -255,6 +255,30 @@ function PcStorageMenu.prepare(manifest, commands)
   }
 end
 
+-- The source compiles labels for the first 18 boxes; expansion boxes
+-- format theirs from the manifest's expansion pattern.
+local COMPILED_BOX_NAME_COUNT = 18
+
+-- The title one box bears: its persisted custom name when one was
+-- submitted, otherwise the compiled default label. Every reader that
+-- shows a box name resolves it here.
+---@param manifest table<string, unknown> the PC manifest
+---@param box integer zero-based box
+---@param customName string? the box's persisted name, nil when never renamed
+---@return string
+function PcStorageMenu.boxLabel(manifest, box, customName)
+  if customName ~= nil then
+    return customName
+  end
+  local storage = assert(manifest.storage, "box labels read the compiled storage manifest") --[[@as table<string, unknown>]]
+  local boxNames = assert(storage.boxNames, "Storage manifest carries source box names") --[[@as string[] ]]
+  if box < COMPILED_BOX_NAME_COUNT then
+    return assert(boxNames[box + 1], "Storage manifest carries every compiled box name")
+  end
+  local format = assert(storage.expansionNameFormat, "Storage manifest carries its expansion name format") --[[@as table<string, unknown>]]
+  return format.prefix .. tostring(format.firstNumber + box) .. format.suffix
+end
+
 -- Custody drop resolution (PCBox_IsPointInRect semantics preserved from
 -- StorageScreenState): the visible party panel's drop rects, a tray
 -- thumbnail's first empty slot, or the clamped box grid. A lowered party

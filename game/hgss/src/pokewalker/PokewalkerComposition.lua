@@ -4,9 +4,9 @@
 -- Main Menu pattern: the pool lifetime never overlaps a field's); the
 -- live field child borrows the field's shared pool at preparation time
 -- instead, and borrows the field's Storage renderer for the box picker
--- where the standalone route composes its own. The session itself is composed by the caller (offline in the
--- standalone route, live-borrowed in the field) and is never closed here:
--- its owner closes it.
+-- where the standalone route composes its own. The session itself is
+-- composed by the caller (offline in the standalone route, live-borrowed
+-- in the field) and is never closed here: its owner closes it.
 
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ItemCache = require("libs.assets.src.ItemCache")

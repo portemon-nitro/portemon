@@ -83,8 +83,6 @@ local Personality = require("libs.mons.src.gen4.Personality")
 local StorageScreenState = {}
 StorageScreenState.__index = StorageScreenState
 
-local COMPILED_BOX_NAME_COUNT = 18
-
 -- Eggs show the shared egg icon, not the icon of the species they will
 -- hatch into (the party screen's PartyScreenModel.iconKeyFor rule).
 local function storageIconKey(catalog, mon)
@@ -737,28 +735,15 @@ function StorageScreenState:_view()
   return self:_buildView()
 end
 
----@param box integer?
----@return string
-function StorageScreenState:_boxName(box)
-  box = box or self._activeBox
-  local storage = assert(self._manifest.storage, "Storage borrows its compiled storage manifest")
-  local boxNames = assert(storage.boxNames, "Storage manifest carries source box names")
-  if box < COMPILED_BOX_NAME_COUNT then
-    return assert(boxNames[box + 1], "Storage manifest carries every compiled box name")
-  end
-  local format = assert(storage.expansionNameFormat, "Storage manifest carries its expansion name format")
-  return format.prefix .. tostring(format.firstNumber + box) .. format.suffix
-end
-
--- The name a box actually bears: its persisted custom name when one was
--- submitted, otherwise the compiled default label. A never-renamed box
--- stores no name, so every reader that shows or edits a box name goes
--- through here rather than the raw metadata.
+-- The name a box actually bears (PcStorageMenu.boxLabel over its
+-- persisted metadata). A never-renamed box stores no name, so every
+-- reader that shows or edits a box name goes through here rather than
+-- the raw metadata.
 ---@param box integer?
 ---@return string
 function StorageScreenState:_displayBoxName(box)
   box = box or self._activeBox
-  return self._mons:boxMetadata(box).name or self:_boxName(box)
+  return PcStorageMenu.boxLabel(self._manifest, box, self._mons:boxMetadata(box).name)
 end
 
 -- Derives the presented party-panel side from the source flags: the tray

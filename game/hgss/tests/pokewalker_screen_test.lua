@@ -2973,6 +2973,95 @@ function T.box_picker_ignores_ineligible_slots()
   session:close()
 end
 
+-- Pages where nothing can depart (an all-egg box, an empty box, and a
+-- party of eggs) open with the cursor on their first slot whether they
+-- are paged to or reopened through WALK: a tap or the confirm key keeps
+-- the picker open without a diagnosis, the cursor still walks, and B
+-- backs to the walker home.
+function T.box_picker_pages_with_nothing_eligible_stay_inert()
+  local world = Fixture.newWorld({ total = 0 })
+  local record = world:reload()
+  local egg = Fixture.makeEgg(world.catalog, "CHIKORITA")
+  record.mons.boxes.boxes[2].slots[1] = Fixture.copy(egg)
+  record.mons.boxes.boxes[2].slots[2] = Fixture.copy(egg)
+  record.mons.party.mons = { Fixture.copy(egg) }
+  record.mons.party.aprijuiceBySlot = { { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } }
+  world.store:save(record)
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  local pages = {
+    { box = 1, label = "the all-egg box", arrows = { "right" }, slot = PcStorageGeometry.boxSlotRect(0) },
+    { box = 2, label = "the empty box", arrows = { "right", "right" }, slot = PcStorageGeometry.boxSlotRect(0) },
+    {
+      box = 18,
+      label = "the egg-only party page",
+      arrows = { "left" },
+      slot = PcStorageGeometry.partySlotRect(0, "left"),
+    },
+  }
+  local function inert(page, entry)
+    local label = page.label .. " (" .. entry .. ")"
+    local status = screen:status()
+    Assert.equal(status.phase, "box", label .. ": the picker is open")
+    Assert.equal(status.selectedBox, page.box, label .. ": the page is shown")
+    status = tap(screen, page.slot)
+    Assert.equal(status.phase, "box", label .. ": a tap keeps the picker open")
+    Assert.isNil(status.error, label .. ": a tap is ignored without a diagnosis")
+    status = device(screen, "center")
+    Assert.equal(status.phase, "box", label .. ": confirm keeps the picker open")
+    Assert.isNil(status.error, label .. ": confirm is ignored without a diagnosis")
+    local before = status.cursorNode
+    status = device(screen, "down")
+    Assert.isTrue(status.cursorNode ~= before, label .. ": the cursor still walks")
+    status = device(screen, "back")
+    Assert.equal(status.phase, "home", label .. ": B backs to the walker home")
+  end
+  for _, page in ipairs(pages) do
+    act(screen, "depart")
+    Assert.equal(screen:status().selectedBox, 0, page.label .. ": WALK starts from the first box")
+    for _, side in ipairs(page.arrows) do
+      tap(screen, PcStorageGeometry.BOX_ARROW_RECTS[side])
+    end
+    Assert.equal(screen:status().cursorNode, 0, page.label .. ": paging lands on the first slot")
+    inert(page, "paged")
+    act(screen, "depart")
+    inert(page, "reopened")
+    -- Return the picker to the first box for the next page.
+    act(screen, "depart")
+    screen:_switchToBox(screen:_view(), 0)
+    device(screen, "back")
+  end
+  screen:dispose()
+  session:close()
+end
+
+-- A field child borrows the field's Storage renderer at preparation:
+-- the picker prepares through it, and disposing the screen leaves the
+-- field's renderer usable for its own Storage.
+function T.box_picker_never_disposes_a_borrowed_renderer()
+  local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local renderer = PcStorageRenderer.new({
+    graphics = {} --[[@as love.graphics]],
+    cacheFs = Fixture.walkerCacheFs(),
+    manifest = PcPresentationFixture.manifest(),
+    text = {},
+    imagePool = SharedImagePoolFake.new(),
+  })
+  local screen = openScreen(world, session, world.source)
+  Assert.isTrue(screen:preparePresentation({ storageRenderer = renderer }), "the field child prepares")
+  act(screen, "depart")
+  Assert.isTrue(screen:preparePresentation({ storageRenderer = renderer }), "the picker prepares through it")
+  local storageView = assert(screen:status().storageView, "the picker publishes its storage view")
+  screen:dispose()
+  local _, failure = renderer:prepare(storageView)
+  Assert.isTrue(failure ~= "storage renderer is disposed", "the borrowed renderer still prepares")
+  renderer:beginSession()
+  renderer:dispose()
+  session:close()
+end
+
 -- Paging past the last box opens the party page (retail page 18): the
 -- party panel's slots select a party companion for the course picker,
 -- and the title arrows page back out of it.

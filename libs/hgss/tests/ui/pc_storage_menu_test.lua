@@ -45,6 +45,16 @@ end
 
 local REVISIONS = { box = 3, party = 5 }
 
+-- One box title rule: a persisted custom name wins, the compiled boxes
+-- read their source labels, and expansion boxes format theirs.
+function T.box_labels_prefer_the_custom_name_then_the_compiled_rule()
+  local manifest = PcPresentationFixture.manifest()
+  Assert.equal(PcStorageMenu.boxLabel(manifest, 0, "MY BOX"), "MY BOX", "a custom name wins")
+  Assert.equal(PcStorageMenu.boxLabel(manifest, 0, nil), manifest.storage.boxNames[1], "box 0 reads its label")
+  Assert.equal(PcStorageMenu.boxLabel(manifest, 17, nil), manifest.storage.boxNames[18], "box 17 reads its label")
+  Assert.equal(PcStorageMenu.boxLabel(manifest, 18, nil), "BOX 19", "expansion boxes format their label")
+end
+
 function T.move_browse_plan_admits_box_slots_with_drag_only_on_occupied_cells()
   local prepared = PcStorageMenu.prepare(PcPresentationFixture.manifest())
   local plan = assert(PcStorageMenu.planFor(prepared, view(), REVISIONS), "Move browse admits a workspace plan")
@@ -158,7 +168,6 @@ function T.destination_resolver_applies_custody_geometry()
   }
   Assert.isFalse(PcStorageMenu.destinationAt(traySpec, 77, 20), "a full named tray box refuses the drop")
 end
-
 
 function T.slice_drag_flows_through_the_shared_interaction()
   local prepared = PcStorageMenu.prepare(PcPresentationFixture.manifest())
@@ -419,7 +428,8 @@ function T.ordinary_commands_are_declared_at_their_source_points()
   Assert.notNil(button, "the bottom bar answers at its source rect")
   Assert.equal(button.action.kind, "command")
   -- An open action list declares its rows over the workspace.
-  local menuView = workspaceView({ menu = { actions = { "move", "summary" }, selected = 1, address = { kind = "box", slot = 0 } } })
+  local menuView =
+    workspaceView({ menu = { actions = { "move", "summary" }, selected = 1, address = { kind = "box", slot = 0 } } })
   local menuPlan = PcStorageMenu.planFor(prepared, menuView, REVISIONS)
   local rowRect = PcStorageGeometry.actionButtonRect(2, 0)
   local rx, ry = center(rowRect)
@@ -431,12 +441,17 @@ function T.ordinary_commands_are_declared_at_their_source_points()
   -- The box tray strip declares thumbnails at the source columns.
   local boxes = {}
   for column = 0, 5 do
-    boxes[column + 1] = { box = column, name = "BOX " .. (column + 1), count = 0, wallpaperId = column, dots = {}, active = column == 0 }
+    boxes[column + 1] =
+      { box = column, name = "BOX " .. (column + 1), count = 0, wallpaperId = column, dots = {}, active = column == 0 }
   end
-  local trayPlan = PcStorageMenu.planFor(prepared, workspaceView({
-    tray = "right",
-    boxTray = { mode = "box", trayBox = 0, page = 0, changeBox = false, boxes = boxes },
-  }), REVISIONS)
+  local trayPlan = PcStorageMenu.planFor(
+    prepared,
+    workspaceView({
+      tray = "right",
+      boxTray = { mode = "box", trayBox = 0, page = 0, changeBox = false, boxes = boxes },
+    }),
+    REVISIONS
+  )
   local thumbRect = PcStorageGeometry.traySlotRect(2, false)
   local tx, ty = center(thumbRect)
   local thumb = MenuSurface.hitTest(trayPlan, tx, ty)
