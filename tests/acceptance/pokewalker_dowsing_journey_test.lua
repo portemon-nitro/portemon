@@ -81,7 +81,6 @@ end
 local function playAttempt(screen, session)
   local wattsBefore = session:view().active.watts
   Journey.activate(screen, "dowsing")
-  Journey.activate(screen, "confirm_dowsing")
   tickScreenUntil(screen, "the attempt to open", function(s)
     return s.phase == "dowsing" and s.activity ~= nil
   end, 300)
@@ -423,7 +422,6 @@ end
 
 local function playLiveAttempt(game, bucketBefore)
   Journey.activateWalker(game, "dowsing")
-  Journey.activateWalker(game, "confirm_dowsing")
   tickWalkerUntil(game, "the live attempt to open", function(s)
     return s.activity ~= nil and s.activity.phase == "select"
   end)

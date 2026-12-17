@@ -290,18 +290,16 @@ local function playRadarBattle(io, earnMore)
   for _ = 1, 80 do
     local opened = false
     local ok, result = pcall(function()
-      io.activate("radar")
-      -- Effective icon pages prepare asynchronously: a confirm that
+      -- Effective icon pages prepare asynchronously: a start that
       -- lands before they arrive refuses without charging, so the
-      -- driver re-confirms until the attempt actually opens.
+      -- driver retries until the attempt actually opens.
       local attemptOpened = false
       for _ = 1, 60 do
-        io.activate("confirm_radar")
+        io.activate("radar")
         if activityOf(io.status()) ~= nil then
           attemptOpened = true
           break
         end
-        io.activate("radar")
       end
       Assert.isTrue(attemptOpened, "Radar opens once its effective art is ready")
       opened = true

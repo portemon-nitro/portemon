@@ -199,11 +199,6 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     press(screen, "right")
     press(screen, "right")
     press(screen, "center")
-    Assert.equal(screen:status().phase, "confirm_dowsing", "the menu asks before Dowsing")
-    captureDevice(screen, host, "confirm")
-    press(screen, "back")
-    Journey.activate(screen, "dowsing")
-    Journey.activate(screen, "confirm_dowsing")
 
     local opened = false
     for _ = 1, 600 do
@@ -294,16 +289,14 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
       measureDisplay = host.measureDisplay,
     })
     Journey.tickScreen(screen, 30)
-    Journey.activate(screen, "radar")
-    -- Effective icon pages prepare asynchronously: re-confirm until
-    -- the attempt actually opens instead of assuming instant art.
+    -- Effective icon pages prepare asynchronously: retry the start
+    -- until the attempt actually opens instead of assuming instant art.
     for _ = 1, 60 do
-      Journey.activate(screen, "confirm_radar")
+      Journey.activate(screen, "radar")
       Journey.tickScreen(screen, 30)
       if screen:status().activity ~= nil then
         break
       end
-      Journey.activate(screen, "radar")
     end
 
     local function tickUntil(label, predicate, maxTicks)

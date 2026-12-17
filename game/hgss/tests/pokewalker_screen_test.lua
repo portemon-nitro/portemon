@@ -1111,7 +1111,7 @@ local function activityPixel(screen, x, y)
   return string.byte(frame, y * 96 + x + 1)
 end
 
-function T.dowsing_entry_waits_for_confirmation_and_publishes_the_lcd_frame()
+function T.dowsing_starts_at_once_and_publishes_the_lcd_frame()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   Assert.isTrue(
@@ -1127,14 +1127,12 @@ function T.dowsing_entry_waits_for_confirmation_and_publishes_the_lcd_frame()
   Assert.isTrue(offered.receive_gifts, "the away home offers receive-only")
   Assert.isTrue(offered.recall, "the away home keeps recall")
 
+  Assert.equal(session:view().active.watts, 5, "setup holds five Watts")
   act(screen, "dowsing")
-  Assert.equal(screen:status().phase, "confirm_dowsing", "Dowsing asks before it charges")
-  Assert.equal(session:view().active.watts, 5, "no fee lands before confirmation")
-  act(screen, "confirm_dowsing")
   local status = tickUntil(screen, "the Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
-  Assert.equal(session:view().active.watts, 2, "confirmation debits the three-Watt fee exactly once")
+  Assert.equal(session:view().active.watts, 2, "Dowsing starts at once and debits the three-Watt fee exactly once")
   Assert.notNil(status.activity, "the open attempt publishes its activity state")
   Assert.equal(status.activity.phase, "select", "the attempt opens in patch selection")
   Assert.equal(#status.activity.frame, 6144, "the published frame is one logical LCD frame")
@@ -1332,6 +1330,18 @@ function T.connect_starts_the_offered_transfers()
   Assert.equal(screen:status().phase, "confirm_recall", "tapping RETURN asks first")
   screen:dispose()
   session:close()
+
+  -- Nothing carried and no Watts: there are no gifts to offer.
+  world = Fixture.newWorld({ total = 0 })
+  session = world:openOffline()
+  departNow(world, session)
+  screen = openCatalogScreen(world, session, world.source)
+  Assert.isTrue(offeredActions(screen).receive_gifts, "the session still offers receiving gifts")
+  device(screen, "center")
+  device(screen, "center")
+  Assert.equal(screen:status().phase, "confirm_recall", "with no gifts CONNECT asks straight about the return")
+  screen:dispose()
+  session:close()
 end
 
 -- The home buttons open the menu where the firmware does (right on
@@ -1397,8 +1407,13 @@ function T.unavailable_menu_items_explain_themselves()
   device(screen, "center")
   status = device(screen, "right")
   Assert.equal(status.lcd.item, "dowsing", "setup reaches DOWSING")
-  status = device(screen, "center")
-  Assert.equal(status.phase, "confirm_dowsing", "an affordable item asks as before")
+  local wattsBefore = session:view().active.watts
+  device(screen, "center")
+  status = tickUntil(screen, "the affordable Dowsing to open", function(s)
+    return s.phase == "dowsing"
+  end)
+  Assert.equal(status.lcd.page, "activity", "an affordable item starts without a question")
+  Assert.equal(session:view().active.watts, wattsBefore - 3, "the menu start debits the fee once")
   screen:dispose()
   session:close()
 end
@@ -1631,7 +1646,6 @@ function T.device_buttons_drive_the_activity_unless_held()
   end
   local screen = openCatalogScreen(world, session, world.source, { graphics = graphics, audioMuted = true })
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   Assert.equal(screen:status().lcd.page, "activity", "the attempt owns the LCD")
   local before = screen:status().activity.selectedPatch
   tapAt(screen, PokewalkerDevice.BUTTON_RECTS.right)
@@ -1675,7 +1689,6 @@ function T.display_staging_failure_refuses_dowsing_before_the_fee()
     },
   })
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   for _ = 1, 4 do
     screen:updateFixed({})
   end
@@ -1770,7 +1783,6 @@ function T.post_admission_upload_failure_holds_input_score_and_time_until_the_re
   local screen =
     openCatalogScreen(world, session, world.source, { graphics = graphics, audioHost = audioHost, scores = scores })
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   Assert.equal(screen:status().phase, "dowsing", "the paid attempt opened")
   Assert.equal(session:view().active.watts, 2, "the fee landed exactly once before the failure")
   local score = assert(screen._activityScore, "the open attempt owns its score")
@@ -1910,7 +1922,6 @@ function T.radar_refuses_a_pending_effective_page_instead_of_taking_retail_art()
   screen:updateFixed({})
   local wattsBefore = session:view().active.watts
   act(screen, "radar")
-  act(screen, "confirm_radar")
   for _ = 1, 4 do
     screen:updateFixed({})
   end
@@ -1923,7 +1934,6 @@ function T.radar_refuses_a_pending_effective_page_instead_of_taking_retail_art()
   )
   pending = false
   act(screen, "radar")
-  act(screen, "confirm_radar")
   local opened = tickUntil(screen, "Radar to open on the arrived modded page", function(s)
     return s.phase == "dowsing" and s.activity ~= nil
   end, 120)
@@ -1944,7 +1954,6 @@ function T.score_active_polls_follow_pitch_boundaries_and_muted_polls_follow_tim
   earnSteps(world, session, 100)
   local screen = openCatalogScreen(world, session, world.source)
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   tickUntil(screen, "the Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -1969,7 +1978,6 @@ function T.score_active_polls_follow_pitch_boundaries_and_muted_polls_follow_tim
   earnSteps(mutedWorld, mutedSession, 100)
   local mutedScreen = openCatalogScreen(mutedWorld, mutedSession, mutedWorld.source, { audioMuted = true })
   act(mutedScreen, "dowsing")
-  act(mutedScreen, "confirm_dowsing")
   tickUntil(mutedScreen, "the muted Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -2000,7 +2008,6 @@ function T.rest_polls_follow_timer_b1_and_the_b1_phase_survives_a_score()
   earnSteps(world, session, 100)
   local screen = openCatalogScreen(world, session, world.source)
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   tickUntil(screen, "the Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -2075,7 +2082,6 @@ function T.explicit_mute_through_composition_selects_no_score()
     end
     local screen = openCatalogScreen(world, session, world.source, { devicePreferences = port })
     act(screen, "dowsing")
-    act(screen, "confirm_dowsing")
     tickUntil(screen, "the Dowsing attempt to open", function(s)
       return s.phase == "dowsing"
     end)
@@ -2179,7 +2185,6 @@ function T.abandon_modal_holds_and_resumes_the_sounding_note()
   end
   local screen = openCatalogScreen(world, session, world.source, { audioHost = audioHost })
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   tickUntil(screen, "the Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -2209,7 +2214,6 @@ function T.dowsing_refusals_charge_nothing()
   local screen = openCatalogScreen(world, session, world.source)
   Assert.isTrue(offeredActions(screen).dowsing, "the away home offers Dowsing before it can refuse entry")
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   -- The shortage surfaces either as the diagnosed host refusal at
   -- home or as the original not-enough-Watts LCD message; neither
   -- path may charge a fee or start an attempt.
@@ -2600,7 +2604,6 @@ function T.cancelling_dowsing_asks_before_abandoning()
   local screen = openCatalogScreen(world, session, world.source)
   Assert.isTrue(offeredActions(screen).dowsing, "the away home offers Dowsing before the cancel route")
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   tickUntil(screen, "the attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -2711,7 +2714,6 @@ function T.activity_presents_on_the_device_lcd_and_its_abandon_page()
   earnSteps(world, session, 100)
   local screen = openCatalogScreen(world, session, world.source)
   act(screen, "dowsing")
-  act(screen, "confirm_dowsing")
   local status = tickUntil(screen, "the Dowsing attempt to open", function(s)
     return s.phase == "dowsing"
   end)
@@ -3048,7 +3050,6 @@ function T.outside_press_closes_from_home_but_asks_during_activity()
       end,
     })
     act(screen, "dowsing")
-    act(screen, "confirm_dowsing")
     tickUntil(screen, "the Dowsing attempt to open", function(s)
       return s.phase == "dowsing"
     end)

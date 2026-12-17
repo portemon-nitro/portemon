@@ -268,9 +268,7 @@ local ACTION_KINDS = {
   "confirm_recall",
   "recall_last_good",
   "dowsing",
-  "confirm_dowsing",
   "radar",
-  "confirm_radar",
   "receive_gifts",
   "confirm_receive_gifts",
   "send_mon_back",
@@ -521,10 +519,6 @@ function PokewalkerScreen:_actions(view)
     return { "confirm_recall", "back" }
   elseif phase == "result" then
     return { "back" }
-  elseif phase == "confirm_dowsing" then
-    return { "confirm_dowsing", "back" }
-  elseif phase == "confirm_radar" then
-    return { "confirm_radar", "back" }
   elseif phase == "dowsing" then
     return { "back" }
   elseif phase == "confirm_receive_gifts" then
@@ -2603,25 +2597,10 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self:_beginCommit("recall")
     return
   elseif actionId == "dowsing" then
-    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
-      self._error = "Dowsing is unavailable right now"
-      return
-    end
-    self._phase = "confirm_dowsing"
-    self._error = nil
-    return
-  elseif actionId == "confirm_dowsing" then
+    -- As on the firmware, a paid activity starts without a question.
     self:_beginDowsing()
     return
   elseif actionId == "radar" then
-    if view.active == nil or view.active.pendingReward ~= nil or view.active.activity ~= nil then
-      self._error = "Radar is unavailable right now"
-      return
-    end
-    self._phase = "confirm_radar"
-    self._error = nil
-    return
-  elseif actionId == "confirm_radar" then
     self:_beginRadar()
     return
   elseif actionId == "receive_gifts" then
@@ -2987,7 +2966,8 @@ function PokewalkerScreen:_companionPose()
 end
 
 -- The transfers CONNECT starts, as offered now: the walk out or the
--- return home, then receiving gifts.
+-- return home, then receiving gifts when a receipt would move any
+-- Watts, items, or catches.
 ---@param view PokewalkerView
 ---@return string[] transfer action ids
 function PokewalkerScreen:_transfers(view)
@@ -2998,7 +2978,10 @@ function PokewalkerScreen:_transfers(view)
   elseif offered.recall then
     transfers[1] = "recall"
   end
-  if offered.receive_gifts then
+  local active = view.active
+  local gifts = view.retained ~= nil
+    or (active ~= nil and (active.watts > 0 or #active.items > 0 or #active.catches > 0))
+  if offered.receive_gifts and gifts then
     transfers[#transfers + 1] = "receive_gifts"
   end
   return transfers
@@ -3238,10 +3221,6 @@ function PokewalkerScreen:_confirmModel(view)
         or { label = "", action = false },
       { label = "NO", action = "back" },
     }
-  elseif phase == "confirm_dowsing" then
-    lines = { "DOWSING?", ACTIVITY_WATTS.dowsing .. " WATTS" }
-  elseif phase == "confirm_radar" then
-    lines = { "POKE RADAR?", ACTIVITY_WATTS.radar .. " WATTS" }
   elseif phase == "confirm_receive_gifts" then
     lines = { "RECEIVE GIFTS?", "COMPANION", "STAYS AWAY" }
   elseif phase == "confirm_send_back" then
