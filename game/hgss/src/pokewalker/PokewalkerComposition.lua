@@ -18,7 +18,9 @@ local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local PcCache = require("libs.assets.src.PcCache")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
+local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
+local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 
 ---@class PokewalkerCompositionOptions
 ---@field versionId string?
@@ -182,6 +184,58 @@ end
 ---@return PokewalkerScreen
 function PokewalkerComposition.open(opts)
   return openScreen(opts)
+end
+
+---@class PokewalkerCompanionPreviews
+---@field speciesName fun(self: PokewalkerCompanionPreviews, species: string): string localized species name
+---@field lcdFrame fun(self: PokewalkerCompanionPreviews, species: string, form: integer): love.ImageData? first effective LCD walk frame, shaded
+---@field release fun(self: PokewalkerCompanionPreviews)
+
+-- Away-companion previews for surfaces outside an open screen (the
+-- standalone save picker): the localized species name, and the first
+-- walk frame resolved through the device's own appearance rule and
+-- shaded through its LCD palette. The frame is nil while the walker
+-- catalog is still preparing or the selector's icon page has not
+-- arrived; a present but malformed catalog fails loudly. The icon
+-- provider borrows the caller's image pool until release.
+---@param opts { cacheFs: table<string, unknown>, imagePool: table<string, unknown>, graphics: table<string, unknown>? }
+---@return PokewalkerCompanionPreviews
+function PokewalkerComposition.companionPreviews(opts)
+  local cacheFs = assert(opts.cacheFs, "companion previews read the selected generated view")
+  local monCatalog = MonCatalog.new(MonCache.loadCatalog(cacheFs), ItemCatalog.new(ItemCache.loadCatalog(cacheFs)))
+  local walkerIcons = nil
+  if cacheFs:exists(PokewalkerCache.manifestPath()) then
+    walkerIcons = {}
+    for _, icon in ipairs(PokewalkerCache.loadCatalog(cacheFs).walkerIcons) do
+      walkerIcons[icon.selector] = icon
+    end
+  end
+  local provider = MonIconAssetProvider.new(cacheFs, { imagePool = opts.imagePool, graphics = opts.graphics })
+  local previews = {}
+  function previews:speciesName(species)
+    return monCatalog:species(species).name --[[@as string]]
+  end
+  function previews:lcdFrame(species, form)
+    if walkerIcons == nil then
+      return nil
+    end
+    local selector = MonCache.iconSelector(species, form, false)
+    local appearance = PokewalkerVisuals.appearanceFor(selector, selector, walkerIcons[selector], function()
+      return PokewalkerVisuals.iconSource(provider, selector)
+    end)
+    local frames = PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
+    local frame = frames ~= nil and frames[1] or nil
+    if frame == nil then
+      return nil
+    end
+    local data = love.image.newImageData(frame.width, frame.height)
+    PokewalkerDevice.paintLcd(data, frame.width, frame.height, frame.pixels)
+    return data
+  end
+  function previews:release()
+    provider:release()
+  end
+  return previews --[[@as PokewalkerCompanionPreviews]]
 end
 
 ---@param screen PokewalkerScreen

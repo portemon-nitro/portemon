@@ -288,25 +288,46 @@ function T.picker_lays_out_save_cards_on_the_main_menu_viewport()
   mode:dispose()
 end
 
+-- The drawn ops of one picker plan by custom name: each save card's
+-- painted rect (also for cards that publish no touch rect) and the
+-- list's scroll marks.
+local function drawnOps(plan)
+  local cards, marks = {}, nil
+  MenuSurface.emit(plan, "cards", {
+    custom = function(op)
+      if op.name == "saveCard" then
+        cards[op.value.saveId] = op.rect
+      elseif op.name == "scrollMarks" then
+        marks = op.value
+      end
+    end,
+  })
+  return cards, marks
+end
+
 function T.unusable_save_card_is_not_selectable()
   local mode = newMode()
   local selected = {}
   function mode:select(saveId)
     selected[#selected + 1] = saveId
   end
-  mode._entries = { pickerEntry("save-ok", true), pickerEntry("save-blocked", false) }
+  mode._entries = { pickerEntry("save-ok", true), pickerEntry("save-blocked", false), pickerEntry("save-next", true) }
   mode._pickerFocus = "save-ok"
   local plan, placement = mode:pickerPlan()
   local blocked = assert(MenuSurface.targetById(plan, "save:save-blocked"), "the unusable save still shows its card")
   Assert.isFalse(blocked.touchable, "the unusable card is not touchable")
-  -- The card is drawn where the next card slot sits: a tap there selects nothing.
-  local okRect = assert(MenuSurface.targetById(plan, "save:save-ok")).hitRect
-  local x, y = LayoutGeometry.logicalToHost(placement, okRect.x + okRect.width / 2, okRect.y + okRect.height + 6 + 42)
-  mode:touchpressed(4, x, y)
+  local rect = assert(drawnOps(plan)["save-blocked"], "the unusable card is drawn")
+  local centreX, centreY = rect.x + rect.width / 2, rect.y + rect.height / 2
+  Assert.isNil(MenuSurface.hitTest(plan, centreX, centreY), "the unusable card's centre hits nothing")
+  mode:touchpressed(4, LayoutGeometry.logicalToHost(placement, centreX, centreY))
   Assert.equal(#selected, 0, "a tap on the unusable card opens nothing")
   Assert.equal(mode._pickerFocus, "save-ok", "a tap on the unusable card leaves focus unchanged")
   Assert.isNil(mode._error, "a tap on the unusable card raises no route error")
   Assert.equal(mode:view().picker[2].error, "Not yet eligible for the companion", "the unusable card keeps its reason")
+  mode:keypressed("down")
+  Assert.equal(mode._pickerFocus, "save-next", "keyboard focus skips the unusable card")
+  mode:keypressed("up")
+  Assert.equal(mode._pickerFocus, "save-ok", "keyboard focus skips it on the way back")
   mode:dispose()
 end
 
@@ -321,6 +342,9 @@ function T.picker_window_follows_focus_over_a_long_save_list()
   local plan, placement = mode:pickerPlan()
   local head = MenuSurface.targetById(plan, "save:save-1")
   Assert.isTrue(head == nil or head.hitRect == nil, "the head of the list scrolled out of reach")
+  local _, marks = drawnOps(plan)
+  Assert.notNil(marks and marks.up, "content above the window shows the up mark")
+  Assert.isNil(marks.down, "nothing below the focused tail shows no down mark")
   local selected = nil
   function mode:select(saveId)
     selected = saveId

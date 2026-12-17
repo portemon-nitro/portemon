@@ -8,6 +8,7 @@ local LauncherAssets = require("app.src.launcher.LauncherAssets")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local ProductMenuSkin = require("app.src.ui.ProductMenuSkin")
 local SaveCardPainter = require("app.src.ui.SaveCardPainter")
+local ScrollMarks = require("app.src.ui.ScrollMarks")
 
 ---@class MainMenuRenderer
 ---@field text table<string, function>
@@ -18,8 +19,6 @@ local SaveCardPainter = require("app.src.ui.SaveCardPainter")
 ---@field private returnIcon love.Image|nil
 local MainMenuRenderer = {}
 MainMenuRenderer.__index = MainMenuRenderer
-local MARK = { 0.85, 0.88, 0.9, 1 }
-local MARK_EDGE = { 0.35, 0.4, 0.45, 1 }
 
 local CARD_INSET = 10
 local RETURN_ICON_PATH = "assets/ui/mainmenu/sign-out-left.png"
@@ -142,7 +141,7 @@ function MainMenuRenderer:draw(view, plan)
 
       local focus = assert(view.focus)
       local saves = assert(shaped.saves)
-      local shapedSaves = saves --[[@as { viewport: table<string, number>, cards: table<string, table<string, unknown>> }]]
+      local shapedSaves = saves --[[@as { viewport: table<string, number>, cards: table<string, table<string, unknown>>, scrollIndicators: { up: ScrollMarks.Rect?, down: ScrollMarks.Rect? }? }]]
       LogicalSurface.clip(graphics, shapedSaves.viewport, function()
         if view.catalogError and view.catalogError ~= "" then
           local errorRect = assert(layout.catalogErrorRect)
@@ -197,7 +196,9 @@ function MainMenuRenderer:draw(view, plan)
         end
       end)
 
-      self:_drawScrollIndicators(layout)
+      if shapedSaves.scrollIndicators ~= nil then
+        ScrollMarks.draw(graphics, shapedSaves.scrollIndicators)
+      end
 
       local globalFocus = view.focus.region == "global"
       local global = assert(shaped.global)
@@ -279,49 +280,6 @@ function MainMenuRenderer:draw(view, plan)
   end)
   graphics.setColor(red, green, blue, alpha)
   graphics.setLineWidth(lineWidth)
-end
-
----@param layout table<string, unknown>
-function MainMenuRenderer:_drawScrollIndicators(layout)
-  local saves = assert(layout.saves)
-  local marks = saves.scrollIndicators
-  if marks and marks.up then
-    self:_drawScrollMark(marks.up, true)
-  end
-  if marks and marks.down then
-    self:_drawScrollMark(marks.down, false)
-  end
-end
-
----@param rect table<string, number>
----@param isUp boolean
-function MainMenuRenderer:_drawScrollMark(rect, isUp)
-  local graphics = self.graphics
-  setColor(graphics, MARK)
-  graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-  setColor(graphics, MARK_EDGE)
-  local middleX = rect.x + rect.width / 2
-  if isUp then
-    graphics.polygon(
-      "fill",
-      rect.x + 2,
-      rect.y + rect.height - 2,
-      middleX,
-      rect.y + 2,
-      rect.x + rect.width - 2,
-      rect.y + rect.height - 2
-    )
-  else
-    graphics.polygon(
-      "fill",
-      rect.x + 2,
-      rect.y + 2,
-      middleX,
-      rect.y + rect.height - 2,
-      rect.x + rect.width - 2,
-      rect.y + 2
-    )
-  end
 end
 
 function MainMenuRenderer:dispose()

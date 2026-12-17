@@ -25,12 +25,11 @@ local MonCatalog = require("libs.mons.src.MonCatalog")
 local PokedexCache = require("libs.assets.src.PokedexCache")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
-local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local PokewalkerSession = require("game.hgss.src.pokewalker.PokewalkerSession")
 local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
-local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 local ProductMenuSkin = require("app.src.ui.ProductMenuSkin")
 local SaveCardPainter = require("app.src.ui.SaveCardPainter")
+local ScrollMarks = require("app.src.ui.ScrollMarks")
 local ScriptSave = require("libs.script.src.ScriptSave")
 
 ---@class PokewalkerModeSaveEntry
@@ -106,9 +105,9 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _skin ProductMenuSkin the selected game's product menu appearance
 ---@field private _pickerPool table<string, unknown>?
 ---@field private _pickerText table<string, unknown>?
----@field private _pickerMonCatalog MonCatalog|false|nil species names; false when it failed to load
----@field private _pickerWalkerIcons table<string, table<string, unknown>>|false|nil catalog walker sprites by icon selector; false when absent
----@field private _pickerThumbnails table<string, love.Image|false> LCD thumbnails by icon selector; false when none decodes
+---@field private _pickerPreviews PokewalkerCompanionPreviews? away-companion names and LCD frames
+---@field private _pickerThumbnails table<string, love.Image> LCD thumbnails by species/form
+---@field private _thumbnailRetrySeconds number time since the last attempt at a missing thumbnail
 ---@field private _pickerPlan MenuSurface.Plan?
 ---@field private _pickerPlanKey string?
 ---@field private _pickerScroll number logical scroll offset of the card list
@@ -476,9 +475,9 @@ function PokewalkerMode.new(opts)
     _skin = ProductMenuSkin.forVersion(opts.versionId),
     _pickerPool = nil,
     _pickerText = nil,
-    _pickerMonCatalog = nil,
-    _pickerWalkerIcons = nil,
+    _pickerPreviews = nil,
     _pickerThumbnails = {},
+    _thumbnailRetrySeconds = 0,
     _pickerPlan = nil,
     _pickerPlanKey = nil,
     _pickerScroll = 0,
@@ -683,7 +682,7 @@ function PokewalkerMode:update(dt)
       end
     end
   else
-    self:_preparePicker()
+    self:_preparePicker(type(dt) == "number" and dt or 0)
   end
 end
 
@@ -731,6 +730,7 @@ function PokewalkerMode:pickerPlan()
     end
   end
   local totalHeight = math.max(0, #self._entries * step - PICKER_CARD_GAP)
+  local maxOffset = math.max(0, totalHeight - viewport.height)
   self._pickerScroll = ScrollViewport.clamp(
     ScrollViewport.reveal(self._pickerScroll, viewport.height, (focusIndex - 1) * step, PICKER_CARD_HEIGHT),
     totalHeight,
@@ -752,10 +752,17 @@ function PokewalkerMode:pickerPlan()
     local frame = {
       x = viewport.x,
       y = viewport.y + (index - 1) * step - self._pickerScroll,
-      width = viewport.width,
+      width = math.max(1, viewport.width - ScrollMarks.gutter(maxOffset)),
       height = PICKER_CARD_HEIGHT,
     }
-    local body = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
+    -- Every card reserves the thumbnail column, so the row blocks of all
+    -- cards share one body and their columns align.
+    local body = {
+      x = frame.x,
+      y = frame.y,
+      width = math.max(1, frame.width - PICKER_CARD_INSET - THUMBNAIL_WIDTH),
+      height = frame.height,
+    }
     local thumbnail = nil
     if entry.companionSpecies ~= nil then
       thumbnail = {
@@ -764,7 +771,6 @@ function PokewalkerMode:pickerPlan()
         width = THUMBNAIL_WIDTH,
         height = THUMBNAIL_HEIGHT,
       }
-      body.width = frame.width - PICKER_CARD_INSET - THUMBNAIL_WIDTH
     end
     cards[#cards + 1] = MenuSurface.control({
       id = "save:" .. entry.saveId,
@@ -780,13 +786,20 @@ function PokewalkerMode:pickerPlan()
             saveId = entry.saveId,
             card = { button = ProductMenuSkin.resolveCard(frame), body = body },
             thumbnail = thumbnail,
-            state = { focused = entry.saveId == self._pickerFocus, enabled = entry.actionable },
+            state = { focused = entry.actionable and entry.saveId == self._pickerFocus, enabled = entry.actionable },
           },
         }),
       },
     })
   end
-  local children = { MenuSurface.group({ clip = viewport, hitClip = viewport, children = cards }) }
+  local children = {
+    MenuSurface.group({ clip = viewport, hitClip = viewport, children = cards }),
+    MenuSurface.custom({
+      name = "scrollMarks",
+      rect = viewport,
+      value = ScrollMarks.layout(viewport, self._pickerScroll, maxOffset),
+    }),
+  }
   if notice ~= nil then
     children[#children + 1] = MenuSurface.custom({
       name = "notice",
@@ -800,11 +813,14 @@ function PokewalkerMode:pickerPlan()
 end
 
 -- Picker paint resources, prepared in update rather than during paint:
--- the field text renderer, the species catalog for companion names, and
--- one LCD thumbnail per away companion's icon selector. Walker sprites
--- and species names are identical across HeartGold and SoulSilver, so
--- every card resolves them from this mode's installed generated view.
-function PokewalkerMode:_preparePicker()
+-- the field text renderer, the companion previews (species names and
+-- walker LCD frames through the game seam), and one thumbnail image per
+-- away companion. Walker sprites and species names are identical across
+-- HeartGold and SoulSilver, so every card resolves them from this mode's
+-- installed generated view. A thumbnail the previews cannot resolve yet
+-- (walker catalog preparing, icon page not arrived) retries each second.
+---@param dt number
+function PokewalkerMode:_preparePicker(dt)
   local runtime = self._assetRuntime
   if runtime == nil or type(runtime.preparationQueue) ~= "table" or type(runtime.decoded) ~= "table" then
     return
@@ -826,77 +842,38 @@ function PokewalkerMode:_preparePicker()
     end
     self._pickerText = text
   end
-  if self._pickerMonCatalog == nil then
-    local ok, catalog = pcall(function()
-      return MonCatalog.new(MonCache.loadCatalog(self._cacheFs), ItemCatalog.new(ItemCache.loadCatalog(self._cacheFs)))
-    end)
-    self._pickerMonCatalog = ok and catalog or false
+  local previews = self._pickerPreviews
+  if previews == nil then
+    previews = PokewalkerComposition.companionPreviews({ cacheFs = self._cacheFs, imagePool = self._pickerPool })
+    self._pickerPreviews = previews
+    self._thumbnailRetrySeconds = 1
   end
-  if self._pickerWalkerIcons == nil then
-    local ok, catalog = pcall(PokewalkerCache.loadCatalog, self._cacheFs)
-    self._pickerWalkerIcons = false
-    if ok and type(catalog) == "table" and type(catalog.walkerIcons) == "table" then
-      local bySelector = {}
-      for _, icon in ipairs(catalog.walkerIcons) do
-        bySelector[icon.selector] = icon
-      end
-      self._pickerWalkerIcons = bySelector
-    end
+  self._thumbnailRetrySeconds = self._thumbnailRetrySeconds + dt
+  if self._thumbnailRetrySeconds < 1 then
+    return
   end
+  self._thumbnailRetrySeconds = 0
   for _, entry in ipairs(self._entries) do
-    local selector = self:_thumbnailSelector(entry)
-    if selector ~= nil and self._pickerThumbnails[selector] == nil then
-      self._pickerThumbnails[selector] = self:_thumbnailImage(selector) or false
+    local key = self:_thumbnailKey(entry)
+    if key ~= nil and self._pickerThumbnails[key] == nil then
+      local data = previews:lcdFrame(entry.companionSpecies --[[@as string]], entry.companionForm or 0)
+      if data ~= nil then
+        local image = love.graphics.newImage(data)
+        data:release()
+        image:setFilter("nearest", "nearest")
+        self._pickerThumbnails[key] = image
+      end
     end
   end
 end
 
 ---@param entry PokewalkerModeSaveEntry
----@return string? the away companion's canonical icon selector
-function PokewalkerMode:_thumbnailSelector(entry)
+---@return string? the away companion's species/form thumbnail key
+function PokewalkerMode:_thumbnailKey(entry)
   if entry.companionSpecies == nil then
     return nil
   end
-  return MonCache.iconSelector(entry.companionSpecies, entry.companionForm or 0, false)
-end
-
--- The first walk frame of the selector's catalog walker sprite as a 1x
--- LCD image; nil when the catalog or graphics are unavailable.
----@param selector string
----@return love.Image?
-function PokewalkerMode:_thumbnailImage(selector)
-  local icons = self._pickerWalkerIcons
-  local icon = icons and icons[selector] or nil
-  local graphics = type(_G.love) == "table" and _G.love.graphics or nil
-  local imageModule = type(_G.love) == "table" and _G.love.image or nil
-  if icon == nil or graphics == nil or imageModule == nil then
-    return nil
-  end
-  local source = { frames = icon.frames }
-  local appearance = {
-    identity = selector,
-    fingerprint = selector,
-    originalAppearance = icon.override ~= true,
-    override = icon.override == true and source or nil,
-    retail = icon.override ~= true and source or nil,
-  }
-  local ok, frames = pcall(PokewalkerVisuals.lcdFramesFrom, self._cacheFs, appearance)
-  if not ok or type(frames) ~= "table" or frames[1] == nil then
-    return nil
-  end
-  local frame = frames[1]
-  local data = imageModule.newImageData(frame.width, frame.height)
-  local shades = PokewalkerDevice.LCD_SHADES
-  for y = 0, frame.height - 1 do
-    for x = 0, frame.width - 1 do
-      local shade = shades[string.byte(frame.pixels, y * frame.width + x + 1) + 1]
-      data:setPixel(x, y, shade[1], shade[2], shade[3], 1)
-    end
-  end
-  local image = graphics.newImage(data)
-  data:release()
-  image:setFilter("nearest", "nearest")
-  return image
+  return entry.companionSpecies .. "/" .. tostring(entry.companionForm or 0)
 end
 
 ---@param entry PokewalkerModeSaveEntry
@@ -910,14 +887,9 @@ function PokewalkerMode:_cardRows(entry)
   if not entry.actionable then
     rows.error = (entry.error or "Unavailable"):upper()
   elseif entry.companionSpecies ~= nil then
-    local species = entry.companionSpecies --[[@as string]]
-    local catalog = self._pickerMonCatalog
-    if catalog then
-      local ok, definition = pcall(catalog.species, catalog, species)
-      if ok and type(definition.name) == "string" and definition.name ~= "" then
-        species = definition.name
-      end
-    end
+    local species = assert(self._pickerPreviews, "cards draw after their previews prepare"):speciesName(
+      entry.companionSpecies --[[@as string]]
+    )
     rows[#rows + 1] = { label = species:upper() .. " AWAY · " .. tostring(entry.companionSteps or 0) .. " STEPS" }
   else
     rows[#rows + 1] = { label = "READY TO WALK" }
@@ -946,12 +918,15 @@ function PokewalkerMode:draw()
   end
   local text = self._pickerText
   local plan, placement = self:pickerPlan()
-  if text == nil or plan == nil or placement == nil then
+  if text == nil or self._pickerPreviews == nil or plan == nil or placement == nil then
     return
   end
-  local entries = {}
+  local entries, rowsBySave = {}, {}
+  local rowWidth = 0
   for _, entry in ipairs(self._entries) do
     entries[entry.saveId] = entry
+    rowsBySave[entry.saveId] = self:_cardRows(entry)
+    rowWidth = math.max(rowWidth, SaveCardPainter.rowWidth(text, rowsBySave[entry.saveId]))
   end
   local skin = self._skin
   LogicalSurface.draw(graphics, placement, function()
@@ -964,12 +939,15 @@ function PokewalkerMode:draw()
         if op.name == "notice" then
           SaveCardPainter.drawNotice(graphics, text, skin, value.button, value.message)
           return
+        elseif op.name == "scrollMarks" then
+          ScrollMarks.draw(graphics, value)
+          return
         end
         local entry = assert(entries[value.saveId], "a drawn card names an enumerated save")
-        SaveCardPainter.draw(graphics, text, skin, value.card, self:_cardRows(entry), value.state)
-        local selector = self:_thumbnailSelector(entry)
-        local image = selector ~= nil and self._pickerThumbnails[selector] or nil
-        if value.thumbnail ~= nil and image then
+        SaveCardPainter.draw(graphics, text, skin, value.card, rowsBySave[value.saveId], value.state, rowWidth)
+        local key = self:_thumbnailKey(entry)
+        local image = key ~= nil and self._pickerThumbnails[key] or nil
+        if value.thumbnail ~= nil and image ~= nil then
           SaveCardPainter.drawThumbnail(graphics, image, value.thumbnail)
         end
       end,
@@ -1005,21 +983,24 @@ function PokewalkerMode:_semanticNavigate(direction)
   if direction ~= "up" and direction ~= "down" then
     return
   end
-  if #self._entries > 0 then
-    local index = 1
-    for position, entry in ipairs(self._entries) do
-      if entry.saveId == self._pickerFocus then
-        index = position
-        break
-      end
+  -- Focus moves between usable cards only; unusable cards are not
+  -- selectable, and the edges clamp.
+  local index = 0
+  for position, entry in ipairs(self._entries) do
+    if entry.saveId == self._pickerFocus then
+      index = position
+      break
     end
-    if direction == "down" then
-      index = math.min(#self._entries, index + 1)
-    else
-      index = math.max(1, index - 1)
+  end
+  local stride = direction == "down" and 1 or -1
+  local candidate = index + stride
+  while self._entries[candidate] ~= nil do
+    if self._entries[candidate].actionable then
+      self._pickerFocus = self._entries[candidate].saveId
+      self._error = nil
+      return
     end
-    self._pickerFocus = self._entries[index].saveId
-    self._error = nil
+    candidate = candidate + stride
   end
 end
 
@@ -1205,13 +1186,13 @@ end
 
 function PokewalkerMode:_releasePickerResources()
   for _, image in pairs(self._pickerThumbnails) do
-    if image then
-      image:release()
-    end
+    image:release()
   end
   self._pickerThumbnails = {}
-  self._pickerMonCatalog = nil
-  self._pickerWalkerIcons = nil
+  if self._pickerPreviews ~= nil then
+    self._pickerPreviews:release()
+    self._pickerPreviews = nil
+  end
   if self._pickerText ~= nil and type(self._pickerText.release) == "function" then
     pcall(function()
       self._pickerText:release()

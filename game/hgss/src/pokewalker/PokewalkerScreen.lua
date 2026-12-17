@@ -296,17 +296,7 @@ local function nonnegativeInteger(value)
   return nil
 end
 
--- DJB2 over a byte string: the demand content discriminator, so a
--- content change under one species/form re-resolves the visual.
----@param text string
----@return string
-local function contentHash(text)
-  local hash = 5381
-  for index = 1, #text do
-    hash = (hash * 33 + string.byte(text, index)) % 4294967296
-  end
-  return string.format("%08x:%d", hash, #text)
-end
+local contentHash = PokewalkerVisuals.contentHash
 
 ---@param opts PokewalkerScreenOptions
 ---@return PokewalkerScreen
@@ -709,38 +699,6 @@ function PokewalkerScreen:_firstEligibleSlot(view)
   return nil
 end
 
--- Retail frames for one selector from the catalog walker icons, selected
--- by selector only; nil when the catalog carries no compatible record.
----@param selector string
----@return table<string, unknown>? retail source with path-backed frames
----@return string content discriminator over the retail frame records
-function PokewalkerScreen:_retailSource(selector)
-  local entry = self._retailBySelector[selector]
-  if entry == nil or type(entry.frames) ~= "table" or #entry.frames < 1 then
-    return nil, ""
-  end
-  local frames = {}
-  local parts = {}
-  for index, frame in ipairs(entry.frames) do
-    if type(frame) ~= "table" or type(frame.image) ~= "string" then
-      return nil, ""
-    end
-    frames[index] = {
-      image = frame.image,
-      width = frame.width,
-      height = frame.height,
-      durationTicks = frame.durationTicks,
-    }
-    parts[#parts + 1] = table.concat({
-      tostring(frame.image),
-      tostring(frame.width),
-      tostring(frame.height),
-      tostring(frame.durationTicks),
-    }, ":")
-  end
-  return { frames = frames }, contentHash(table.concat(parts, "|"))
-end
-
 -- Decoded icon frames for one selector plus their content discriminator,
 -- decoded at most once per selector for this screen's lifetime (only
 -- successful decodes are cached; a missing page retries next demand):
@@ -754,88 +712,20 @@ function PokewalkerScreen:_iconSource(selector)
   if cached ~= nil then
     return cached.source, cached.hash
   end
-  local source, hash = nil, ""
-  local provider = self._iconProvider
-  if provider ~= nil and type(provider.decodedFrames) == "function" then
-    local ok, decoded = pcall(function()
-      return provider:decodedFrames(selector)
-    end)
-    if ok and type(decoded) == "table" and type(decoded.frames) == "table" then
-      local parts = {}
-      local pixelFrames = {}
-      local allPixels = true
-      for _, frame in ipairs(decoded.frames) do
-        if type(frame) == "table" and type(frame.pixels) == "string" then
-          parts[#parts + 1] = contentHash(frame.pixels)
-          pixelFrames[#pixelFrames + 1] = frame.pixels
-        else
-          allPixels = false
-          parts[#parts + 1] = "path:" .. tostring(type(frame) == "table" and frame.image or "?")
-        end
-      end
-      source = decoded --[[@as PokewalkerVisualSource]]
-      -- Pixel frames hash through the canonical MonCache appearance
-      -- hash (the same representation the producer stamps as the
-      -- retail baseline), so effective and baseline compare directly.
-      hash = allPixels and MonCache.iconAppearanceHash(pixelFrames) or contentHash(table.concat(parts, "|"))
-    end
-  end
-  -- Only a successful decode is cached: a not-yet-arrived page (nil
-  -- source) stays pending and retries on the next demand, so the same
-  -- open screen renders the icon once its page publishes instead of
-  -- memoizing the miss for its whole lifetime.
+  local source, hash = PokewalkerVisuals.iconSource(self._iconProvider, selector)
   if source ~= nil then
     self._iconCache[selector] = { source = source, hash = hash }
   end
   return source, hash
 end
 
--- The one effective-appearance resolution for a canonical icon
--- selector: an authored override record wins outright; otherwise the
--- retail walker sprite stands only when the effective icon still
--- hashes to the producer baseline stamped beside it, and any other
--- case converts the effective icon. Unknown compatibility is
--- conservative (retail is never assumed original without a baseline
--- or an arrived effective page).
 ---@param selector string canonical icon selector
 ---@param identity string demand identity for the selector
 ---@return PokewalkerAppearance
 function PokewalkerScreen:_appearanceFor(selector, identity)
-  local retailEntry = self._retailBySelector[selector]
-  if type(retailEntry) == "table" and retailEntry.override == true then
-    -- One lookup serves the declared record: prepared, it is the
-    -- override; unprepared (malformed frames), the raw record rides
-    -- along so the visuals owner retains the rejection diagnostic.
-    -- It is never also a separate retail candidate -- the same paths
-    -- are not an independent fallback. When it fails, the effective
-    -- icon conversion is the fallback.
-    local override, overrideHash = self:_retailSource(selector)
-    local icon, iconHash = self:_iconSource(selector)
-    return {
-      identity = identity,
-      fingerprint = selector .. "|override:" .. overrideHash .. "|icon:" .. iconHash,
-      originalAppearance = false,
-      override = (override ~= nil and override or retailEntry) --[[@as PokewalkerVisualSource?]],
-      icon = icon,
-    }
-  end
-  local retail, retailHash = self:_retailSource(selector)
-  local expectedFingerprint = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
-  local icon, iconHash = nil, ""
-  if retail == nil or type(expectedFingerprint) ~= "string" or expectedFingerprint ~= "" then
-    icon, iconHash = self:_iconSource(selector)
-  end
-  local original = false
-  if retail ~= nil and type(expectedFingerprint) == "string" and expectedFingerprint ~= "" then
-    original = icon ~= nil and iconHash == expectedFingerprint
-  end
-  return {
-    identity = identity,
-    fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash,
-    originalAppearance = original,
-    retail = retail ~= nil and retail --[[@as PokewalkerVisualSource]] or nil,
-    icon = icon,
-  }
+  return PokewalkerVisuals.appearanceFor(selector, identity, self._retailBySelector[selector], function()
+    return self:_iconSource(selector)
+  end)
 end
 
 ---@param view PokewalkerView
@@ -1432,15 +1322,8 @@ function PokewalkerScreen:_uploadLcdFrame(frame)
   if image == nil or data == nil or type(data.setPixel) ~= "function" or type(image.replacePixels) ~= "function" then
     return false
   end
-  local shades = PokewalkerDevice.LCD_SHADES
   local ok = pcall(function()
-    for y = 0, 63 do
-      local rowBase = y * 96
-      for x = 0, 95 do
-        local shade = shades[string.byte(frame, rowBase + x + 1) + 1]
-        data:setPixel(x, y, shade[1], shade[2], shade[3], 1)
-      end
-    end
+    PokewalkerDevice.paintLcd(data, 96, 64, frame)
     image:replacePixels(data)
   end)
   if not ok then

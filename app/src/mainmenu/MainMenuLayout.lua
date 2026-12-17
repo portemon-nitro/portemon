@@ -7,6 +7,7 @@
 
 local PixelScale = require("libs.ui.src.PixelScale")
 local ProductMenuSkin = require("app.src.ui.ProductMenuSkin")
+local ScrollMarks = require("app.src.ui.ScrollMarks")
 local ScrollViewport = require("libs.ui.src.ScrollViewport")
 
 local MainMenuLayout = {}
@@ -33,9 +34,6 @@ local BASE_CONFIRM_INSET = 8
 local BASE_CONFIRM_ACTION_GAP = 8
 local BASE_CONFIRM_ACTION_HEIGHT = 36
 local BASE_CONFIRM_BOTTOM_OFFSET = 48
-local BASE_INDICATOR_WIDTH = 12
-local BASE_INDICATOR_HEIGHT = 10
-local BASE_INDICATOR_GUTTER = 14
 
 local function clamp(value, low, high)
   return math.max(low, math.min(high, value))
@@ -184,7 +182,7 @@ function MainMenuLayout.compute(
   end
   offset = math.max(0, offset)
 
-  local gutter = maxOffset > 0 and BASE_INDICATOR_GUTTER or 0
+  local gutter = ScrollMarks.gutter(maxOffset)
   local frameWidth = math.max(1, saveViewport.width - gutter)
 
   local cards = {}
@@ -212,23 +210,7 @@ function MainMenuLayout.compute(
     cards[id] = { frame = frame, body = body, overflow = overflow }
   end
 
-  local indicatorWidth = BASE_INDICATOR_WIDTH
-  local indicatorHeight = BASE_INDICATOR_HEIGHT
-  local indicatorX = saveViewport.x + saveViewport.width - gutter + math.floor((gutter - indicatorWidth) / 2)
-  local scrollIndicators = {
-    up = offset > 0 and {
-      x = indicatorX,
-      y = saveViewport.y + BASE_REGION_GAP - 1,
-      width = indicatorWidth,
-      height = indicatorHeight,
-    } or nil,
-    down = offset < maxOffset and {
-      x = indicatorX,
-      y = saveViewport.y + saveViewport.height - BASE_REGION_GAP + 1 - indicatorHeight,
-      width = indicatorWidth,
-      height = indicatorHeight,
-    } or nil,
-  }
+  local scrollIndicators = ScrollMarks.layout(saveViewport, offset, maxOffset)
 
   local result = {
     viewport = viewport,

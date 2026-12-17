@@ -3,6 +3,7 @@
 -- resolves to an authored override, a compatible retail walker visual,
 -- or a deterministic monochrome conversion of the effective icon.
 
+local MonCache = require("libs.assets.src.MonCache")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 ---@class PokewalkerVisualFrame
@@ -676,6 +677,137 @@ function PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
     frames = fromSource(appearance.retail, false)
   end
   return frames or fromSource(appearance.icon, true)
+end
+
+-- DJB2 over a byte string: the demand content discriminator, so a
+-- content change under one species/form re-resolves the visual.
+---@param text string
+---@return string
+function PokewalkerVisuals.contentHash(text)
+  local hash = 5381
+  for index = 1, #text do
+    hash = (hash * 33 + string.byte(text, index)) % 4294967296
+  end
+  return string.format("%08x:%d", hash, #text)
+end
+
+-- Retail frames from one catalog walker icon record; nil when the record
+-- carries no compatible path-backed frames.
+---@param entry table<string, unknown>? catalog walker icon record
+---@return PokewalkerVisualSource? retail source with path-backed frames
+---@return string content discriminator over the retail frame records
+function PokewalkerVisuals.retailSource(entry)
+  if entry == nil or type(entry.frames) ~= "table" or #entry.frames < 1 then
+    return nil, ""
+  end
+  local frames = {}
+  local parts = {}
+  for index, frame in
+    ipairs(entry.frames --[[@as table[] ]])
+  do
+    if type(frame) ~= "table" or type(frame.image) ~= "string" then
+      return nil, ""
+    end
+    frames[index] = {
+      image = frame.image,
+      width = frame.width,
+      height = frame.height,
+      durationTicks = frame.durationTicks,
+    }
+    parts[#parts + 1] = table.concat({
+      tostring(frame.image),
+      tostring(frame.width),
+      tostring(frame.height),
+      tostring(frame.durationTicks),
+    }, ":")
+  end
+  return { frames = frames }, PokewalkerVisuals.contentHash(table.concat(parts, "|"))
+end
+
+-- The effective icon for one selector decoded through a mon icon
+-- provider, plus its content discriminator: pixel frames hash through the
+-- canonical MonCache appearance hash (the representation the producer
+-- stamps as the retail baseline), so effective and baseline compare
+-- directly. Nil while the icon page has not arrived.
+---@param provider table<string, unknown>? a provider with decodedFrames(selector)
+---@param selector string
+---@return PokewalkerVisualSource? icon source
+---@return string content discriminator over the decoded frame bytes
+function PokewalkerVisuals.iconSource(provider, selector)
+  if provider == nil or type(provider.decodedFrames) ~= "function" then
+    return nil, ""
+  end
+  local ok, decoded = pcall(function()
+    return provider:decodedFrames(selector)
+  end)
+  if not ok or type(decoded) ~= "table" or type(decoded.frames) ~= "table" then
+    return nil, ""
+  end
+  local parts = {}
+  local pixelFrames = {}
+  local allPixels = true
+  for _, frame in ipairs(decoded.frames) do
+    if type(frame) == "table" and type(frame.pixels) == "string" then
+      parts[#parts + 1] = PokewalkerVisuals.contentHash(frame.pixels)
+      pixelFrames[#pixelFrames + 1] = frame.pixels
+    else
+      allPixels = false
+      parts[#parts + 1] = "path:" .. tostring(type(frame) == "table" and frame.image or "?")
+    end
+  end
+  local hash = allPixels and MonCache.iconAppearanceHash(pixelFrames)
+    or PokewalkerVisuals.contentHash(table.concat(parts, "|"))
+  return decoded, --[[@as PokewalkerVisualSource]]
+    hash
+end
+
+-- The one effective-appearance resolution for a canonical icon
+-- selector: an authored override record wins outright; otherwise the
+-- retail walker sprite stands only when the effective icon still
+-- hashes to the producer baseline stamped beside it, and any other
+-- case converts the effective icon. Unknown compatibility is
+-- conservative (retail is never assumed original without a baseline
+-- or an arrived effective page).
+---@param selector string canonical icon selector
+---@param identity string demand identity for the selector
+---@param retailEntry table<string, unknown>? the selector's catalog walker icon record
+---@param iconSource fun(): PokewalkerVisualSource?, string the selector's effective icon and its discriminator
+---@return PokewalkerAppearance
+function PokewalkerVisuals.appearanceFor(selector, identity, retailEntry, iconSource)
+  if type(retailEntry) == "table" and retailEntry.override == true then
+    -- One lookup serves the declared record: prepared, it is the
+    -- override; unprepared (malformed frames), the raw record rides
+    -- along so the visuals owner retains the rejection diagnostic.
+    -- It is never also a separate retail candidate -- the same paths
+    -- are not an independent fallback. When it fails, the effective
+    -- icon conversion is the fallback.
+    local override, overrideHash = PokewalkerVisuals.retailSource(retailEntry)
+    local icon, iconHash = iconSource()
+    return {
+      identity = identity,
+      fingerprint = selector .. "|override:" .. overrideHash .. "|icon:" .. iconHash,
+      originalAppearance = false,
+      override = (override ~= nil and override or retailEntry) --[[@as PokewalkerVisualSource?]],
+      icon = icon,
+    }
+  end
+  local retail, retailHash = PokewalkerVisuals.retailSource(retailEntry)
+  local expectedFingerprint = type(retailEntry) == "table" and retailEntry.iconFingerprint or nil
+  local icon, iconHash = nil, ""
+  if retail == nil or type(expectedFingerprint) ~= "string" or expectedFingerprint ~= "" then
+    icon, iconHash = iconSource()
+  end
+  local original = false
+  if retail ~= nil and type(expectedFingerprint) == "string" and expectedFingerprint ~= "" then
+    original = icon ~= nil and iconHash == expectedFingerprint
+  end
+  return {
+    identity = identity,
+    fingerprint = selector .. "|" .. retailHash .. "|" .. iconHash,
+    originalAppearance = original,
+    retail = retail,
+    icon = icon,
+  }
 end
 
 return PokewalkerVisuals

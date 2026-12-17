@@ -58,27 +58,19 @@ local function paint(mode, width, height, name)
   return data
 end
 
--- A card's host rectangle: unusable cards publish no touch rectangle, so
--- every card is placed from the first touchable one down the stacked list
--- (Main Menu card height 84, gap 6).
+-- A card's painted host rectangle, read from the picker plan's drawn
+-- card ops (unusable cards publish no touch rectangle).
 local function hostRect(mode, saveId)
   local plan, placement = mode:pickerPlan()
-  local order, base, baseIndex = {}, nil, nil
-  for index, entry in ipairs(mode:view().picker) do
-    order[entry.saveId] = index
-    local target = MenuSurface.targetById(plan, "save:" .. entry.saveId)
-    if base == nil and target ~= nil and target.hitRect ~= nil then
-      base, baseIndex = target.hitRect, index
-    end
-  end
-  base = assert(base, "a usable card publishes its rect")
-  local rect = {
-    x = base.x,
-    y = base.y + (assert(order[saveId], "the save draws its card") - baseIndex) * 90,
-    width = base.width,
-    height = base.height,
-  }
-  return LayoutGeometry.logicalRectToHost(placement, rect)
+  local rect = nil
+  MenuSurface.emit(plan, "cards", {
+    custom = function(op)
+      if op.name == "saveCard" and op.value.saveId == saveId then
+        rect = op.rect
+      end
+    end,
+  })
+  return LayoutGeometry.logicalRectToHost(placement, assert(rect, "the save draws its card: " .. saveId))
 end
 
 function T.tests.save_cards_and_the_open_device_sit_on_the_product_backdrop()

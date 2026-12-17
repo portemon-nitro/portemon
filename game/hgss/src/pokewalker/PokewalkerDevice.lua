@@ -41,6 +41,23 @@ end
 ---@type number[][]
 PokewalkerDevice.LCD_SHADES = { hex(0xb4bfa2), hex(0x8b9878), hex(0x58624b), hex(0x272c21) }
 
+-- Writes one row-major LCD index raster (bytes 0..3) into image data
+-- through the LCD palette.
+---@param data love.ImageData at least width x height
+---@param width integer
+---@param height integer
+---@param pixels string row-major LCD indices
+function PokewalkerDevice.paintLcd(data, width, height, pixels)
+  local shades = PokewalkerDevice.LCD_SHADES
+  for y = 0, height - 1 do
+    local rowBase = y * width
+    for x = 0, width - 1 do
+      local shade = shades[string.byte(pixels, rowBase + x + 1) + 1]
+      data:setPixel(x, y, shade[1], shade[2], shade[3], 1)
+    end
+  end
+end
+
 local HIT_PAD = 3
 local BUTTON_NAMES = { "left", "center", "right" }
 local NOTHING_PRESSED = {}

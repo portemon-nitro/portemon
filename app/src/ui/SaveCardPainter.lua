@@ -49,21 +49,12 @@ local function wrap(text, value, width)
   return lines
 end
 
----@param graphics love.graphics
----@param text table<string, function> the field text renderer (palette drawing and measure)
----@param skin ProductMenuSkin
----@param card { button: table<string, unknown>, body: { x: number, y: number, width: number, height: number } } the resolved card button and its row body
+-- The widest label/value row of one card, measured in the generated
+-- font; a list passes its cards' maximum to draw so their row blocks align.
+---@param text table<string, function>
 ---@param rows SaveCardPainter.Rows
----@param state { focused: boolean, enabled: boolean }
-function SaveCardPainter.draw(graphics, text, skin, card, rows, state)
-  ProductMenuSkin.drawCard(graphics, skin, card.button, "normal", state.focused, not state.enabled)
-  local frame = card.button.rect --[[@as { x: number, y: number, width: number, height: number }]]
-  local body = card.body
-  local shapedText = text --[[@as { fontDef: FieldFontDef|nil }]]
-  local lineHeight = (shapedText.fontDef and shapedText.fontDef.lineHeight) or FALLBACK_LINE_HEIGHT
-  local headingY = frame.y + CARD_INSET
-  ProductMenuSkin.drawText(graphics, text, skin, "normal", rows.heading, frame.x + CARD_INSET, headingY)
-
+---@return number
+function SaveCardPainter.rowWidth(text, rows)
   local widest = 0
   for _, row in ipairs(rows) do
     local width = text:textWidth(row.label)
@@ -72,6 +63,26 @@ function SaveCardPainter.draw(graphics, text, skin, card, rows, state)
     end
     widest = math.max(widest, width)
   end
+  return widest
+end
+
+---@param graphics love.graphics
+---@param text table<string, function> the field text renderer (palette drawing and measure)
+---@param skin ProductMenuSkin
+---@param card { button: table<string, unknown>, body: { x: number, y: number, width: number, height: number } } the resolved card button and its row body
+---@param rows SaveCardPainter.Rows
+---@param state { focused: boolean, enabled: boolean }
+---@param rowWidth number? a list-wide minimum row width (see rowWidth)
+function SaveCardPainter.draw(graphics, text, skin, card, rows, state, rowWidth)
+  ProductMenuSkin.drawCard(graphics, skin, card.button, "normal", state.focused, not state.enabled)
+  local frame = card.button.rect --[[@as { x: number, y: number, width: number, height: number }]]
+  local body = card.body
+  local shapedText = text --[[@as { fontDef: FieldFontDef|nil }]]
+  local lineHeight = (shapedText.fontDef and shapedText.fontDef.lineHeight) or FALLBACK_LINE_HEIGHT
+  local headingY = frame.y + CARD_INSET
+  ProductMenuSkin.drawText(graphics, text, skin, "normal", rows.heading, frame.x + CARD_INSET, headingY)
+
+  local widest = math.max(SaveCardPainter.rowWidth(text, rows), rowWidth or 0)
   local blockWidth = math.min(body.width - CARD_INSET * 2, math.max(body.width * PROFILE_BLOCK_WIDTH_FRACTION, widest))
   local blockLeft = body.x + (body.width - blockWidth) / 2
   local blockRight = blockLeft + blockWidth
