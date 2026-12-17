@@ -3127,8 +3127,14 @@ function PokewalkerScreen:_homeModel(view)
   elseif nav.page == "items" then
     local names, caught = self:_carriedNames(view)
     if #names == 0 then
-      local page =
-        { kind = "text", title = "ITEMS", nav = { left = "return" }, box = { "NOTHING", "CARRIED" }, uiFrame = uiFrame }
+      local page = {
+        kind = "text",
+        title = "ITEMS",
+        nav = { left = "return" },
+        box = { "NOTHING", "CARRIED" },
+        alert = alert,
+        uiFrame = uiFrame,
+      }
       return { page = "items", index = 1, count = 1, view = page }
     end
     local index = math.min(nav.index, #names)
@@ -3142,7 +3148,7 @@ function PokewalkerScreen:_homeModel(view)
         carried = #names - caught,
         selected = index,
         name = names[index],
-        alert = false,
+        alert = alert,
         uiFrame = uiFrame,
       },
     }

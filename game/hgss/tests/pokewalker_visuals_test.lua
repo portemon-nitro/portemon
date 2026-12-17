@@ -96,15 +96,14 @@ local function flatLcd(index)
   return string.rep(string.char(index), LCD_WIDTH * LCD_HEIGHT)
 end
 
-function T.converted_icon_keeps_shade_order_timing_and_one_palette()
+function T.converted_icon_keeps_shade_order_and_one_palette()
   local icon = syntheticIcon()
   local frames = assert(PokewalkerVisuals.lcdFramesFrom(nil, appearanceOf({ icon = icon })))
   Assert.equal(#frames, 2, "both icon frames survive conversion")
-  for index, frame in ipairs(frames) do
+  for _, frame in ipairs(frames) do
     Assert.equal(frame.width, LCD_WIDTH, "a walk frame is 32 LCD pixels wide")
     Assert.equal(frame.height, LCD_HEIGHT, "a walk frame is 24 LCD pixels tall")
     Assert.equal(#frame.pixels, LCD_WIDTH * LCD_HEIGHT, "a walk frame carries every LCD pixel")
-    Assert.equal(frame.durationTicks, icon.frames[index].durationTicks, "conversion preserves frame timing")
     for byte = 1, #frame.pixels do
       Assert.isTrue(string.byte(frame.pixels, byte) <= 3, "walk frames stay in the LCD range")
     end
@@ -150,7 +149,6 @@ function T.valid_authored_override_wins_over_retail_and_icon()
     })
   ))
   Assert.equal(frames[1].pixels, flatLcd(0), "the override frame draws as given")
-  Assert.equal(frames[1].durationTicks, 7, "the override keeps its own timing")
 end
 
 function T.malformed_override_falls_back_to_the_compatible_retail()
@@ -197,7 +195,6 @@ function T.path_backed_frames_decode_through_the_generated_view()
   local frames =
     assert(PokewalkerVisuals.lcdFramesFrom(cacheFs, appearanceOf({ originalAppearance = true, retail = retail })))
   Assert.equal(frames[1].pixels, flatLcd(3), "the retail image decodes into the walk frame")
-  Assert.equal(frames[1].durationTicks, 4, "a decoded frame keeps its declared timing")
   local unreadable =
     { frames = { { image = "assets/generated/pokewalker/absent.g4im", width = 2, height = 2, durationTicks = 4 } } }
   local converted = assert(

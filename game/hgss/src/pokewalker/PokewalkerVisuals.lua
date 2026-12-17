@@ -1,8 +1,7 @@
 -- The walker's companion and course art as native LCD rasters, decoded
 -- on the CPU from the selected generated view. The effective appearance
 -- resolves to an authored override, a compatible retail walker visual,
--- or a deterministic monochrome conversion of the effective icon; the
--- walk frames keep their source timing.
+-- or a deterministic monochrome conversion of the effective icon.
 
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
@@ -24,12 +23,11 @@ local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 ---@field retail PokewalkerVisualSource?
 ---@field icon PokewalkerVisualSource?
 
--- One 32x24 LCD walk frame and how long it shows.
+-- One 32x24 LCD walk frame.
 ---@class PokewalkerLcdFrame
 ---@field width integer
 ---@field height integer
 ---@field pixels string row-major LCD indices 0..3
----@field durationTicks integer
 
 local PokewalkerVisuals = {}
 
@@ -641,7 +639,6 @@ function PokewalkerVisuals.lcdFramesFrom(cacheFs, appearance)
         width = scaled.width,
         height = scaled.height,
         pixels = scaled.pixels,
-        durationTicks = frame.durationTicks,
       }
     end
     return out
