@@ -1,6 +1,8 @@
 -- Product-authored 4-index LCD art for the Pokewalker pages that the
--- cartridge catalog does not carry: the CARD, ITEMS and STATUS menu
--- icons, the status alert mark, and the companion-less home scene.
+-- cartridge catalog does not carry, drawn at the firmware's sizes: the
+-- CARD, ITEMS and STATUS menu icons, the 8x16 page arrows, the menu
+-- fee slash, the CARD course icon, the inventory's treasure chest, the
+-- status alert mark, and the companion-less home scene.
 -- Rasters have the compositor's shape: index bytes 0 (background)
 -- through 3 (ink), row-major.
 
@@ -57,8 +59,102 @@ local function emptyHomeRows()
   return rows
 end
 
+-- A left-pointing page arrow; the right arrow is its mirror.
+local LEFT_ARROW_ROWS = {
+  "........",
+  "........",
+  "........",
+  "........",
+  ".....3..",
+  "....33..",
+  "...333..",
+  "..3333..",
+  "..3333..",
+  "...333..",
+  "....33..",
+  ".....3..",
+  "........",
+  "........",
+  "........",
+  "........",
+}
+
+local function mirrored(rows)
+  local out = {}
+  for index, row in ipairs(rows) do
+    out[index] = row:reverse()
+  end
+  return out
+end
+
 ---@type table<string, { width: integer, height: integer, pixels: string }>
 M.rasters = {
+  ["nav.left"] = raster(8, 16, LEFT_ARROW_ROWS),
+  ["nav.right"] = raster(8, 16, mirrored(LEFT_ARROW_ROWS)),
+  slash = raster(8, 16, {
+    "........",
+    "........",
+    "......3.",
+    "......3.",
+    ".....3..",
+    ".....3..",
+    "....3...",
+    "....3...",
+    "...3....",
+    "...3....",
+    "..3.....",
+    "..3.....",
+    ".3......",
+    ".3......",
+    "........",
+    "........",
+  }),
+  -- A strapped treasure chest: the carried item in the walk inventory.
+  ["item.treasure"] = raster(32, 24, {
+    "................................",
+    "................................",
+    "................................",
+    ".....3333333333333333333333.....",
+    ".....3111121111111111211113.....",
+    ".....3111121111111111211113.....",
+    ".....3111121111111111211113.....",
+    ".....3111121111111111211113.....",
+    ".....3111121111111111211113.....",
+    ".....3111121113333111211113.....",
+    ".....3333333333333333333333.....",
+    ".....3222212223..3222122223.....",
+    ".....3222212223333222122223.....",
+    ".....3222212223333222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3222212222222222122223.....",
+    ".....3333333333333333333333.....",
+    "................................",
+    "................................",
+  }),
+  -- A pennant on a pole: the course the companion walks.
+  ["card.course"] = raster(16, 16, {
+    "................",
+    "....3...........",
+    "....333.........",
+    "....32233.......",
+    "....3222233.....",
+    "....322222233...",
+    "....3222233.....",
+    "....32233.......",
+    "....333.........",
+    "....3...........",
+    "....3...........",
+    "....3...........",
+    "....3...........",
+    "..33333.........",
+    ".3333333........",
+    "................",
+  }),
   -- A trainer card: a head-and-shoulders silhouette beside text lines.
   ["menu.card.icon"] = raster(16, 16, {
     "................",

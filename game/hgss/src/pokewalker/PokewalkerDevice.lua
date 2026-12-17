@@ -47,6 +47,9 @@ end
 PokewalkerDevice.LCD_SHADES = { hex(0xb4bfa2), hex(0x8b9878), hex(0x58624b), hex(0x272c21) }
 
 local HIT_PAD = 3
+local BUTTON_NAMES = { "left", "center", "right" }
+local KEY_SIDES = { "left", "right" }
+local NOTHING_PRESSED = {}
 
 ---@param rect PokewalkerDeviceRect
 ---@param x number
@@ -63,7 +66,7 @@ end
 ---@param y number pane y
 ---@return "left"|"center"|"right"|nil
 function PokewalkerDevice.buttonAt(x, y)
-  for _, name in ipairs({ "left", "center", "right" }) do
+  for _, name in ipairs(BUTTON_NAMES) do
     if contains(PokewalkerDevice.BUTTON_RECTS[name], x, y) then
       return name
     end
@@ -75,7 +78,7 @@ end
 ---@param y number pane y
 ---@return "left"|"right"|nil
 function PokewalkerDevice.keyAt(x, y)
-  for _, name in ipairs({ "left", "right" }) do
+  for _, name in ipairs(KEY_SIDES) do
     if contains(PokewalkerDevice.KEY_RECTS[name], x, y) then
       return name
     end
@@ -402,7 +405,7 @@ local function partsFor(graphics)
     key = contourMesh(graphics, key, insetsFor(key, domeRim), domeShade(key.radius, key.width / 2)),
     keySocket = contourMesh(graphics, key, { -2.4, -1.2, 0, 1 }, socketShade),
   }
-  for _, name in ipairs({ "left", "center", "right" }) do
+  for _, name in ipairs(BUTTON_NAMES) do
     local dome = centred(PokewalkerDevice.BUTTON_RECTS[name])
     parts.domes[name] = contourMesh(graphics, dome, insetsFor(dome, domeRim), domeShade(dome.radius, dome.width / 2))
     parts.sockets[name] = contourMesh(graphics, dome, { -2.4, -1.2, 0, 1 }, socketShade)
@@ -436,7 +439,8 @@ end
 -- Paints the shadow, shell, band, IR window, bezel, buttons, and keys in
 -- pane coordinates. The LCD area inside the bezel is left for the
 -- caller. A pressed button is lit from below; dimmed buttons fade toward
--- the shell. The caller's colour and line style are restored.
+-- the shell. The caller's line style is restored and the colour is left
+-- white.
 ---@param graphics table<string, unknown>
 ---@param state PokewalkerDeviceState
 function PokewalkerDevice.draw(graphics, state)
@@ -453,9 +457,9 @@ function PokewalkerDevice.draw(graphics, state)
   fill(graphics, parts.ir, IR)
   fill(graphics, parts.bezel, BAND)
 
-  local pressed = state.pressed or {}
+  local pressed = state.pressed or NOTHING_PRESSED
   local alpha = state.dimmed and 0.45 or 1
-  for _, name in ipairs({ "left", "center", "right" }) do
+  for _, name in ipairs(BUTTON_NAMES) do
     local rect = PokewalkerDevice.BUTTON_RECTS[name]
     local cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
     local down = pressed[name] == true
@@ -467,7 +471,7 @@ function PokewalkerDevice.draw(graphics, state)
     graphics.setColor(DOME_EDGE[1] * tone, DOME_EDGE[2] * tone, DOME_EDGE[3] * tone, alpha)
     graphics.circle("line", cx, cy, rect.width / 2, 48)
   end
-  for _, side in ipairs({ "left", "right" }) do
+  for _, side in ipairs(KEY_SIDES) do
     local label = state.keys[side]
     if label ~= nil then
       local rect = PokewalkerDevice.KEY_RECTS[side]

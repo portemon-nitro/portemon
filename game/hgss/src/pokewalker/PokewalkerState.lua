@@ -129,6 +129,8 @@ PokewalkerState.EVENT_KINDS = {
 PokewalkerState.STEPS_PER_WATT = 20
 PokewalkerState.WATT_CAP = 9999
 PokewalkerState.MAX_CARRY = 3
+-- Watt fee of each paid activity.
+PokewalkerState.ACTIVITY_WATTS = { dowsing = 3, radar = 10 }
 PokewalkerState.FRIENDSHIP_STEP_THRESHOLD = 5000
 PokewalkerState.COURSES_WITHOUT_DEX = 8
 PokewalkerState.COURSES_WITH_DEX = 20

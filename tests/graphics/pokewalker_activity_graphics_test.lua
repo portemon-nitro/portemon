@@ -87,6 +87,18 @@ local function captureDevice(screen, host, name)
   screen:updateFixed({})
 end
 
+-- One device button press ("left"/"center"/"right") or B ("back").
+local function press(screen, input)
+  if input == "center" then
+    screen:applyEvents({ { type = "confirm" } })
+  elseif input == "back" then
+    screen:applyEvents({ { type = "cancel" } })
+  else
+    screen:applyEvents({ { type = "navigate", direction = input } })
+  end
+  screen:updateFixed({})
+end
+
 local function assertPresentedFrame(screen, label)
   local status = screen:status()
   local activity = assert(status.activity, label .. ": the open attempt publishes its activity")
@@ -143,6 +155,11 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     source.total = source.total + 400
     source.daySteps = source.daySteps + 400
     Assert.isTrue(session:refresh().ok, "setup banks Watts")
+    session:close()
+    local carrying = Journey.copy(assert(store:load(saveId)))
+    carrying.pokewalker.active.items = { "POTION", "ETHER" }
+    store:save(carrying)
+    session = Journey.offlineSession({ store = store, saveId = saveId, cacheFs = cacheFs, source = source })
 
     local host = resizableHost(256, 192)
     local screen = Journey.openScreen({
@@ -156,6 +173,26 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     })
     Journey.tickScreen(screen, 30)
     captureDevice(screen, host, "home")
+    -- The LCD pages a visual review compares against the firmware.
+    press(screen, "right")
+    captureDevice(screen, host, "menu-radar")
+    press(screen, "right")
+    press(screen, "right")
+    captureDevice(screen, host, "menu-card")
+    press(screen, "center")
+    captureDevice(screen, host, "card")
+    press(screen, "back")
+    press(screen, "right")
+    press(screen, "center")
+    captureDevice(screen, host, "items")
+    press(screen, "back")
+    press(screen, "back")
+    press(screen, "right")
+    press(screen, "right")
+    press(screen, "center")
+    Assert.equal(screen:status().phase, "confirm_dowsing", "the menu asks before Dowsing")
+    captureDevice(screen, host, "confirm")
+    press(screen, "back")
     Journey.activate(screen, "dowsing")
     Journey.activate(screen, "confirm_dowsing")
 

@@ -441,20 +441,31 @@ function PokewalkerLcd:nameFrame(bottom)
   end
 end
 
--- A full-width message strip at row y: borders in column space, then
--- the blinking next prompt (mask AND, then image OR) over the lower
--- page's last eight columns on the visible blink phases.
+-- A full-width message strip at row y from the cartridge message
+-- raster; see framed.
 ---@param y integer
 ---@param messageId integer
 ---@param edgeFlags integer
 ---@param blink boolean
 ---@param uiFrame integer
 function PokewalkerLcd:message(y, messageId, edgeFlags, blink, uiFrame)
-  y = requireInteger(y, "message y")
   messageId = requireInteger(messageId, "message id")
+  self:framed(y, self:raster("message." .. messageId), edgeFlags, blink, uiFrame)
+end
+
+-- A full-width 16-row strip at row y: borders in column space, then
+-- the blinking next prompt (mask AND, then image OR) over the lower
+-- page's last eight columns on the visible blink phases.
+---@param y integer
+---@param raster { width: integer, height: integer, pixels: string }
+---@param edgeFlags integer
+---@param blink boolean
+---@param uiFrame integer
+function PokewalkerLcd:framed(y, raster, edgeFlags, blink, uiFrame)
+  y = requireInteger(y, "message y")
   edgeFlags = requireInteger(edgeFlags or 0, "message edge flags")
   uiFrame = requireInteger(uiFrame or 0, "message frame counter")
-  local raster = self:raster("message." .. messageId)
+  raster = requireRaster(raster)
   assert(raster.width == WIDTH and raster.height == 16, "a message raster spans the frame width")
   local cols = toColumns(raster.pixels, WIDTH, 16)
   if math.floor(edgeFlags / PokewalkerLcd.BORDER_TOP) % 2 == 1 then
@@ -494,12 +505,13 @@ function PokewalkerLcd:message(y, messageId, edgeFlags, blink, uiFrame)
 end
 
 -- Right-aligned decimal: the ones glyph lands at the anchor and each
--- successive digit one glyph left, with no leading blanks; the top
--- rule forces every digit's top row darkest.
+-- successive digit one glyph left, with no leading blanks; unless
+-- plain, the top rule forces every digit's top row darkest.
 ---@param x integer
 ---@param y integer
 ---@param value integer
-function PokewalkerLcd:decimal(x, y, value)
+---@param plain boolean? digits without the top rule
+function PokewalkerLcd:decimal(x, y, value, plain)
   x = requireInteger(x, "decimal x")
   y = requireInteger(y, "decimal y")
   value = requireInteger(value, "decimal value")
@@ -513,8 +525,10 @@ function PokewalkerLcd:decimal(x, y, value)
     for index = 1, #raster.pixels do
       pixels[index] = string.byte(raster.pixels, index)
     end
-    for col = 1, raster.width do
-      pixels[col] = borByte(pixels[col], 3)
+    if not plain then
+      for col = 1, raster.width do
+        pixels[col] = borByte(pixels[col], 3)
+      end
     end
     local out = {}
     for index = 1, #pixels do

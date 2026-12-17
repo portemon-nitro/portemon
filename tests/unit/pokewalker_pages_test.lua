@@ -1,6 +1,7 @@
 -- Pure LCD page composition over the synthetic walker LCD catalog: every
--- page kind fills a full legal frame, regions stay inside their bands,
--- and the authored art matches the compositor's raster contract.
+-- page kind fills a full legal frame, each element lands at the
+-- firmware's LCD position, blinking elements follow the UI frame, and
+-- the authored art matches the compositor's raster contract.
 
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
@@ -8,6 +9,8 @@ local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
 local PokewalkerPages = require("game.hgss.src.pokewalker.PokewalkerPages")
 
 local T = {}
+
+local ALL_BORDERS = 15
 
 local function newLcd()
   return Fixture.lcdModule().new(Fixture.lcdCatalog().lcd)
@@ -32,10 +35,42 @@ local function diffRows(a, b)
   return first, last
 end
 
+-- Every pixel where two frames differ lies inside the rectangle.
+local function differsOnlyInside(a, b, rect, label)
+  for y = 0, 63 do
+    for x = 0, 95 do
+      if pixel(a, x, y) ~= pixel(b, x, y) then
+        Assert.isTrue(
+          x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height,
+          label .. " (" .. x .. "," .. y .. ")"
+        )
+      end
+    end
+  end
+end
+
+-- The frame holds the raster at (x, y), optionally with a forced
+-- darkest top row.
+local function assertRasterAt(frame, raster, x, y, label, topRule)
+  for ry = 0, raster.height - 1 do
+    for rx = 0, raster.width - 1 do
+      local expected = string.byte(raster.pixels, ry * raster.width + rx + 1)
+      if topRule and ry == 0 then
+        expected = 3
+      end
+      Assert.equal(pixel(frame, x + rx, y + ry), expected, label .. " at +" .. rx .. ",+" .. ry)
+    end
+  end
+end
+
 local function rasterOf(width, height, value)
   return Fixture.lcdRaster(width, height, function(x, y)
     return (x + y + value) % 4
   end)
+end
+
+local function catalogRaster(key)
+  return assert(Fixture.lcdCatalog().lcd.rasters[key], key)
 end
 
 local function homePage(overrides)
@@ -43,33 +78,71 @@ local function homePage(overrides)
     kind = "home",
     motif = rasterOf(32, 24, 1),
     companion = rasterOf(32, 24, 2),
+    companionX = 32,
+    large = true,
     steps = 12345,
+    caught = 2,
+    carried = 3,
     alert = false,
+    uiFrame = 0,
   }
   for key, value in pairs(overrides or {}) do
     page[key] = value ~= false and value or nil
   end
+  if overrides ~= nil and overrides.large == false then
+    page.large = false
+  end
+  if overrides ~= nil and overrides.alert == false then
+    page.alert = false
+  end
   return page
 end
 
-local function textPage(lines, cursor)
-  return { kind = "text", lines = lines, choices = { "YES", "NO" }, cursor = cursor or 1 }
+local MENU_ITEMS = { "radar", "dowsing", "card", "items", "status" }
+
+local function menuPage(selected, overrides)
+  local page = { kind = "menu", items = MENU_ITEMS, selected = selected, watts = 1234, alert = false, uiFrame = 0 }
+  for key, value in pairs(overrides or {}) do
+    page[key] = value
+  end
+  return page
+end
+
+local function choicePage(cursor)
+  return {
+    kind = "text",
+    title = "SEND BACK?",
+    choices = { "YES", "NO" },
+    cursor = cursor or 1,
+    box = { "GIFTS STAY", "IN THE WALKER" },
+    uiFrame = 0,
+  }
+end
+
+local function itemsPage(selected)
+  return { kind = "items", caught = 2, carried = 3, selected = selected, name = "POTION", uiFrame = 0, alert = false }
 end
 
 function T.every_kind_composes_a_full_legal_frame()
   local lcd = newLcd()
   local pages = {
     homePage(),
-    homePage({ motif = false, companion = false, steps = false, alert = true }),
-    { kind = "menu", item = "radar", watts = 123, alert = false },
-    { kind = "menu", item = "dowsing", watts = 0, alert = true },
-    { kind = "menu", item = "card", watts = 9999, alert = false },
-    { kind = "menu", item = "items", watts = 1, alert = false },
-    { kind = "menu", item = "status", watts = 1, alert = true },
-    { kind = "text", lines = { "HELLO", "WORLD" } },
-    textPage({ "SEND BACK?" }),
-    { kind = "course", motif = rasterOf(32, 24, 3), name = "COURSE 4", index = 2, count = 5 },
-    { kind = "course", name = "COURSE 1", index = 1, count = 1 },
+    homePage({ motif = false, companion = false, steps = false, alert = true, caught = 0, carried = 0 }),
+    homePage({ large = false, companionX = 48, uiFrame = 3 }),
+    menuPage(1),
+    menuPage(2, { cost = 3 }),
+    menuPage(3, { alert = true, uiFrame = 1 }),
+    menuPage(4, { error = 22 }),
+    menuPage(5, { error = "NOT NOW", uiFrame = 2 }),
+    { kind = "menu", items = { "radar", "dowsing", "card", "items" }, selected = 4, watts = 0, uiFrame = 0 },
+    { kind = "text", title = "CARD", rows = { { icon = "card.course", text = "COURSE" }, "TODAY 5" }, uiFrame = 0 },
+    { kind = "text", box = { "HELLO", "WORLD" }, prompt = true, uiFrame = 2, backdrop = homePage() },
+    choicePage(),
+    { kind = "text", message = 66, choices = { "NO", "", "STAT" }, cursor = 1, box = { "POTION" }, uiFrame = 0 },
+    itemsPage(1),
+    itemsPage(4),
+    { kind = "course", motif = rasterOf(32, 24, 3), name = "COURSE 4", index = 2, count = 5, uiFrame = 0 },
+    { kind = "course", name = "COURSE 1", index = 1, count = 1, uiFrame = 0 },
   }
   for index, page in ipairs(pages) do
     local frame = PokewalkerPages.compose(lcd, page)
@@ -87,44 +160,73 @@ end
 function T.compose_does_not_inherit_the_previous_page()
   local lcd = newLcd()
   PokewalkerPages.compose(lcd, homePage())
-  local reused = PokewalkerPages.compose(lcd, textPage({ "ABC" }))
-  Assert.equal(reused, PokewalkerPages.compose(newLcd(), textPage({ "ABC" })), "a page composes from a cleared frame")
+  local reused = PokewalkerPages.compose(lcd, choicePage())
+  Assert.equal(reused, PokewalkerPages.compose(newLcd(), choicePage()), "a page composes from a cleared frame")
 end
 
-function T.home_shows_the_companion_and_steps_in_their_bands()
+function T.home_places_its_elements_at_the_firmware_positions()
   local lcd = newLcd()
-  local with = PokewalkerPages.compose(lcd, homePage())
-  local without = PokewalkerPages.compose(lcd, homePage({ companion = false }))
-  Assert.isTrue(with ~= without, "a companion on the right changes the home page")
-  local a = PokewalkerPages.compose(lcd, homePage({ steps = 12345 }))
-  local b = PokewalkerPages.compose(lcd, homePage({ steps = 12346 }))
-  local first, last = diffRows(a, b)
-  Assert.notNil(first, "different steps differ")
-  Assert.isTrue(first >= 40 and last <= 55, "steps differ only inside the digit band")
-  local empty = PokewalkerPages.compose(lcd, homePage({ motif = false, companion = false, steps = false }))
-  Assert.isTrue(empty ~= PokewalkerPages.compose(lcd, homePage({ motif = false, companion = false, steps = 0 })))
-end
-
-function T.home_alert_marks_the_top_right_corner()
-  local lcd = newLcd()
-  local quiet = PokewalkerPages.compose(lcd, homePage({ alert = false }))
-  local alert = PokewalkerPages.compose(lcd, homePage({ alert = true }))
-  local first, last = diffRows(quiet, alert)
-  Assert.notNil(first, "the alert icon appears")
-  Assert.isTrue(last <= 7, "the alert icon stays on the status row")
-  for y = 0, 63 do
-    for x = 0, 87 do
-      Assert.equal(pixel(quiet, x, y), pixel(alert, x, y), "the alert touches only the top-right corner")
+  local page = homePage()
+  local frame = PokewalkerPages.compose(lcd, page)
+  assertRasterAt(frame, page.motif, 0, 24, "the course background sits at (0,24)")
+  -- The large companion is the walk frame doubled to 64x48 at (x, 0).
+  for y = 0, 23 do
+    for x = 0, 31 do
+      local value = string.byte(page.companion.pixels, y * 32 + x + 1)
+      Assert.equal(pixel(frame, 32 + 2 * x + 1, 2 * y + 1), value, "the large companion doubles its frame")
     end
   end
+  for x = 0, 95 do
+    Assert.equal(pixel(frame, x, 48), 3, "the step strip rule is black across row 48")
+  end
+  for y = 49, 55 do
+    for x = 0, 47 do
+      Assert.equal(pixel(frame, x, y), 0, "the step strip under the rule is blank left of the digits")
+    end
+  end
+  assertRasterAt(frame, catalogRaster("digit.5"), 88, 48, "the daily steps' last digit sits at (88,48)", true)
+  assertRasterAt(frame, catalogRaster("digit.1"), 56, 48, "the daily steps grow leftwards", true)
+  local ball, treasure = catalogRaster("ball"), catalogRaster("treasure")
+  assertRasterAt(frame, ball, 0, 56, "the first caught ball sits at (0,56)")
+  assertRasterAt(frame, ball, 8, 56, "the second caught ball sits at (8,56)")
+  assertRasterAt(frame, treasure, 24, 56, "the first carried treasure sits at (24,56)")
+  assertRasterAt(frame, treasure, 40, 56, "the third carried treasure sits at (40,56)")
+  for y = 56, 63 do
+    for x = 16, 23 do
+      Assert.equal(pixel(frame, x, y), 0, "no third ball is drawn for two catches")
+    end
+  end
+
+  local small = homePage({ large = false, companionX = 44 })
+  local smallFrame = PokewalkerPages.compose(lcd, small)
+  assertRasterAt(smallFrame, small.companion, 44, 24, "the small companion sits at (x,24)")
+  for y = 0, 23 do
+    for x = 32, 95 do
+      Assert.equal(pixel(smallFrame, x, y), 0, "the small companion leaves the sky blank")
+    end
+  end
+  local empty = PokewalkerPages.compose(lcd, homePage({ motif = false, companion = false, steps = false }))
+  local counted = PokewalkerPages.compose(lcd, homePage({ motif = false, companion = false, steps = 7 }))
+  Assert.isTrue(empty ~= counted, "the daily steps show only when known")
+end
+
+function T.home_alert_blinks_at_the_top_left_corner()
+  local lcd = newLcd()
+  local quiet = PokewalkerPages.compose(lcd, homePage({ alert = false }))
+  local shown = PokewalkerPages.compose(lcd, homePage({ alert = true, uiFrame = 0 }))
+  local hidden = PokewalkerPages.compose(lcd, homePage({ alert = true, uiFrame = 4 }))
+  Assert.isTrue(quiet ~= shown, "the alert icon appears")
+  Assert.equal(hidden, quiet, "the alert blinks off on alternate seconds")
+  differsOnlyInside(quiet, shown, { x = 0, y = 0, width = 8, height = 8 }, "the alert sits at (0,0)")
 end
 
 function T.alert_rect_covers_the_drawn_icon_on_every_page_that_shows_it()
   local lcd = newLcd()
   local pages = {
     homePage({ alert = true }),
-    { kind = "menu", item = "card", watts = 0, alert = true },
-    { kind = "text", lines = { "REWARD" }, choices = { "GO", "NO" }, cursor = 1, alert = true },
+    menuPage(3, { alert = true }),
+    { kind = "text", message = 66, choices = { "GO", "NO" }, cursor = 1, alert = true, uiFrame = 0 },
+    { kind = "items", caught = 1, carried = 0, selected = 1, name = "PICHU", alert = true, uiFrame = 0 },
   }
   for _, page in ipairs(pages) do
     local quiet = {}
@@ -136,138 +238,219 @@ function T.alert_rect_covers_the_drawn_icon_on_every_page_that_shows_it()
     local rect = assert(PokewalkerPages.alertRect(page), page.kind .. " with an alert has an alert rect")
     local without = PokewalkerPages.compose(lcd, quiet)
     local with = PokewalkerPages.compose(lcd, page)
-    for y = 0, 63 do
-      for x = 0, 95 do
-        if pixel(without, x, y) ~= pixel(with, x, y) then
-          Assert.isTrue(
-            x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height,
-            page.kind .. " alert ink lies inside its rect"
-          )
-        end
-      end
+    Assert.isTrue(without ~= with, page.kind .. " draws its alert")
+    differsOnlyInside(without, with, rect, page.kind .. " alert ink lies inside its rect")
+  end
+end
+
+function T.menu_places_label_arrows_icons_and_watts_like_the_firmware()
+  local lcd = newLcd()
+  local frame = PokewalkerPages.compose(lcd, menuPage(1))
+  assertRasterAt(frame, catalogRaster("menu.radar.label"), 8, 0, "the selected label strip sits at (8,0)")
+  assertRasterAt(frame, PokewalkerArt.rasters["nav.left"], 0, 0, "the left arrow sits at (0,0)")
+  assertRasterAt(frame, PokewalkerArt.rasters["nav.right"], 88, 0, "the right arrow sits at (88,0)")
+  assertRasterAt(frame, catalogRaster("watts"), 80, 48, "the Watt icon sits at (80,48)")
+  assertRasterAt(frame, catalogRaster("digit.4"), 72, 48, "the balance's last digit sits at (72,48) unruled")
+  assertRasterAt(frame, catalogRaster("digit.1"), 48, 48, "the balance grows leftwards")
+  -- Five icons are centred on the firmware's gentle arch.
+  local arch = { 8, 11, 13, 11, 8 }
+  for index, top in ipairs(arch) do
+    local x = 8 + (index - 1) * 16
+    local key = index <= 2 and "menu." .. MENU_ITEMS[index] .. ".icon" or nil
+    local icon = key ~= nil and catalogRaster(key) or PokewalkerArt.rasters["menu." .. MENU_ITEMS[index] .. ".icon"]
+    assertRasterAt(frame, icon, x, 16 + top, MENU_ITEMS[index] .. " icon on the arch")
+  end
+  assertRasterAt(frame, catalogRaster("cursor.down.0"), 12, 16, "the cursor bobs above the selected icon")
+  local nextFrame = PokewalkerPages.compose(lcd, menuPage(1, { uiFrame = 1 }))
+  assertRasterAt(nextFrame, catalogRaster("cursor.down.1"), 12, 16, "the cursor alternates its variant per UI frame")
+  local card = PokewalkerPages.compose(lcd, menuPage(3))
+  assertRasterAt(card, catalogRaster("cursor.down.0"), 44, 21, "the CARD cursor sits above the arch's top")
+  for _, corner in ipairs({ { 8, 0 }, { 87, 0 }, { 8, 15 }, { 87, 15 }, { 8, 8 }, { 87, 8 } }) do
+    Assert.equal(pixel(card, corner[1], corner[2]), 3, "a walker-font label is framed like the cartridge labels")
+  end
+  for y = 16, 23 do
+    for x = 12, 19 do
+      Assert.equal(pixel(card, x, y), 0, "only the selected item carries the cursor")
+    end
+  end
+  for y = 48, 63 do
+    for x = 0, 47 do
+      Assert.equal(pixel(card, x, y), 0, "items without a fee leave the cost row blank")
     end
   end
 end
 
-function T.menu_items_are_distinct_and_watts_stay_in_their_row()
+function T.paid_items_show_their_fee_against_the_balance()
   local lcd = newLcd()
-  local seen = {}
-  for _, item in ipairs({ "radar", "dowsing", "card", "items", "status" }) do
-    local frame = PokewalkerPages.compose(lcd, { kind = "menu", item = item, watts = 5, alert = false })
-    Assert.isNil(seen[frame], item .. " page is distinct")
-    seen[frame] = true
-  end
-  local a = PokewalkerPages.compose(lcd, { kind = "menu", item = "card", watts = 5, alert = false })
-  local b = PokewalkerPages.compose(lcd, { kind = "menu", item = "card", watts = 6, alert = false })
-  local first, last = diffRows(a, b)
-  Assert.isTrue(first >= 48 and last <= 63, "watts differ only in the watts row")
+  local frame = PokewalkerPages.compose(lcd, menuPage(1, { cost = 10 }))
+  assertRasterAt(frame, catalogRaster("digit.0"), 8, 48, "the fee's last digit sits at (8,48)")
+  assertRasterAt(frame, catalogRaster("digit.1"), 0, 48, "the fee grows leftwards")
+  assertRasterAt(frame, catalogRaster("watts"), 24, 48, "the fee's Watt icon sits at (24,48)")
+  assertRasterAt(frame, PokewalkerArt.rasters.slash, 40, 48, "the slash sits at (40,48)")
+  assertRasterAt(frame, catalogRaster("watts"), 80, 48, "the balance keeps its Watt icon")
 end
 
-function T.text_clips_long_lines_without_bleeding_below()
+function T.menu_errors_replace_the_bottom_row_and_blink()
   local lcd = newLcd()
-  local long = string.rep("ABCDEFGHIJ", 4)
-  local clipped = string.sub(long, 1, 16)
-  local a = PokewalkerPages.compose(lcd, textPage({ long, "SECOND" }))
-  local b = PokewalkerPages.compose(lcd, textPage({ clipped, "SECOND" }))
-  Assert.equal(a, b, "text beyond the 96 pixel edge is clipped, not wrapped or bled")
-  local short = PokewalkerPages.compose(lcd, textPage({ string.sub(long, 1, 10), "SECOND" }))
-  local first, last = diffRows(a, short)
-  Assert.isTrue(first >= 0 and last <= 15, "a longer first line changes only its own row")
+  local plain = PokewalkerPages.compose(lcd, menuPage(4))
+  local shown = PokewalkerPages.compose(lcd, menuPage(4, { error = 22, uiFrame = 2 }))
+  local first = diffRows(plain, shown)
+  Assert.equal(first, 48, "the error panel replaces the bottom row")
+  local expected = newLcd()
+  expected:message(48, 22, ALL_BORDERS, true, 2)
+  local panel = expected:frame()
+  for y = 48, 63 do
+    for x = 0, 95 do
+      Assert.equal(pixel(shown, x, y), pixel(panel, x, y), "the cartridge message box fills the bottom row")
+    end
+  end
+  local text = PokewalkerPages.compose(lcd, menuPage(1, { error = "NOT NOW", uiFrame = 0 }))
+  local textBlink = PokewalkerPages.compose(lcd, menuPage(1, { error = "NOT NOW", uiFrame = 2 }))
+  Assert.equal(pixel(text, 0, 50), 3, "a walker-font error is boxed too")
+  Assert.isTrue(text ~= textBlink, "the error panel blinks its next prompt")
+  differsOnlyInside(text, textBlink, { x = 88, y = 56, width = 8, height = 8 }, "only the prompt blinks")
+end
+
+function T.text_pages_use_the_title_choice_row_and_message_box()
+  local lcd = newLcd()
+  local page = choicePage(1)
+  local frame = PokewalkerPages.compose(lcd, page)
+  local rect = PokewalkerPages.choiceRect(page, 1)
+  Assert.deepEqual(rect, { x = 0, y = 16, width = 48, height = 16 }, "choices tile the row under the title")
+  assertRasterAt(frame, catalogRaster("cursor.right.0"), 0, 20, "the selection arrow points at the choice")
+  for x = 0, 95 do
+    Assert.equal(pixel(frame, x, 32), 3, "the two-line box opens with its top border")
+    Assert.equal(pixel(frame, x, 63), 3, "the two-line box closes with its bottom border")
+  end
+  for y = 32, 63 do
+    Assert.equal(pixel(frame, 0, y), 3, "the box has its left border")
+    Assert.equal(pixel(frame, 95, y), 3, "the box has its right border")
+  end
+  local second = PokewalkerPages.compose(lcd, choicePage(2))
+  differsOnlyInside(frame, second, { x = 0, y = 16, width = 96, height = 16 }, "the cursor moves along its row")
+  local blink = { kind = "text", box = { "ONE LINE" }, prompt = true, uiFrame = 0 }
+  local off = PokewalkerPages.compose(lcd, blink)
+  blink.uiFrame = 2
+  local on = PokewalkerPages.compose(lcd, blink)
+  Assert.equal(pixel(off, 40, 48), 3, "a one-line box sits on the bottom row")
+  Assert.isTrue(off ~= on, "the next prompt blinks")
+  differsOnlyInside(off, on, { x = 88, y = 56, width = 8, height = 8 }, "the prompt blinks at the box corner")
+end
+
+function T.text_rows_list_under_the_title_with_their_icons()
+  local lcd = newLcd()
+  local page = {
+    kind = "text",
+    title = "CARD",
+    nav = { left = "return", right = true },
+    rows = { { icon = "card.course", text = "ROUTE" }, "TODAY 5" },
+    uiFrame = 0,
+  }
+  local frame = PokewalkerPages.compose(lcd, page)
+  assertRasterAt(frame, catalogRaster("returnArrow"), 0, 0, "the return arrow sits at (0,0)")
+  assertRasterAt(frame, PokewalkerArt.rasters["nav.right"], 88, 0, "the right arrow sits at (88,0)")
+  assertRasterAt(frame, PokewalkerArt.rasters["card.course"], 0, 16, "a row icon sits at the row's left")
+  local plain = { kind = "text", title = "CARD", rows = { "ROUTE", "TODAY 5" }, uiFrame = 0 }
+  local first, last = diffRows(PokewalkerPages.compose(lcd, plain), PokewalkerPages.compose(lcd, page))
+  Assert.equal(first, 0, "the arrows change the title row")
+  Assert.isTrue(last <= 31, "the second row is unchanged")
 end
 
 function T.text_rows_are_bounded()
   local lcd = newLcd()
   Assert.throws(function()
-    PokewalkerPages.compose(
-      lcd,
-      { kind = "text", lines = { "A", "B", "C", "D" }, choices = { "YES", "NO" }, cursor = 1 }
-    )
-  end, "choices leave three line rows")
+    PokewalkerPages.compose(lcd, { kind = "text", title = "A", rows = { "B", "C" }, box = { "D", "E" }, uiFrame = 0 })
+  end, "rows and the box share the page")
   Assert.throws(function()
-    PokewalkerPages.compose(lcd, { kind = "text", lines = { "A", "B", "C", "D", "E" } })
-  end, "at most four rows")
-  PokewalkerPages.compose(lcd, { kind = "text", lines = { "A", "B", "C", "D" } })
+    PokewalkerPages.compose(lcd, { kind = "text", rows = { "A", "B", "C", "D" }, uiFrame = 0 })
+  end, "at most three rows under the title row")
+  Assert.throws(function()
+    PokewalkerPages.compose(lcd, { kind = "text", box = { "A", "B", "C" }, uiFrame = 0 })
+  end, "the box holds two lines")
+  PokewalkerPages.compose(lcd, { kind = "text", title = "A", rows = { "B", "C", "D" }, uiFrame = 0 })
 end
 
-function T.choice_cursor_moves_between_disjoint_rects()
-  local lcd = newLcd()
-  local one = textPage({ "SEND BACK?" }, 1)
-  local two = textPage({ "SEND BACK?" }, 2)
-  local a = PokewalkerPages.compose(lcd, one)
-  local b = PokewalkerPages.compose(lcd, two)
-  Assert.isTrue(a ~= b, "the cursor marks the selected choice")
-  local r1 = PokewalkerPages.choiceRect(one, 1)
-  local r2 = PokewalkerPages.choiceRect(one, 2)
-  for _, r in ipairs({ r1, r2 }) do
-    Assert.isTrue(r.x >= 0 and r.y >= 0 and r.width > 0 and r.height > 0, "a choice rect is a real area")
-    Assert.isTrue(r.x + r.width <= 96 and r.y + r.height <= 64, "a choice rect lies inside the LCD")
-  end
-  Assert.isTrue(r1.x + r1.width <= r2.x or r2.x + r2.width <= r1.x, "choice rects are disjoint")
-  for y = 0, 63 do
-    for x = 0, 95 do
-      if pixel(a, x, y) ~= pixel(b, x, y) then
-        local inside = false
-        for _, r in ipairs({ r1, r2 }) do
-          inside = inside or (x >= r.x and x < r.x + r.width and y >= r.y and y < r.y + r.height)
-        end
-        Assert.isTrue(inside, "cursor changes stay inside the choice rects")
-      end
-    end
-  end
-  local three = { kind = "text", lines = { "RECALL?" }, choices = { "A", "B", "C" }, cursor = 3 }
-  local x = -1
-  for index = 1, 3 do
-    local r = PokewalkerPages.choiceRect(three, index)
-    Assert.isTrue(r.x > x and r.x + r.width <= 96, "three choices tile left to right")
-    x = r.x + r.width - 1
-  end
-end
-
-function T.course_cycle_arrows_appear_only_with_alternatives()
-  local lcd = newLcd()
-  local solo = PokewalkerPages.compose(lcd, { kind = "course", name = "COURSE 1", index = 1, count = 1 })
-  local many = PokewalkerPages.compose(lcd, { kind = "course", name = "COURSE 1", index = 1, count = 3 })
-  Assert.isTrue(solo ~= many, "the cycle arrows show when there is a choice")
-  local first, last = diffRows(solo, many)
-  Assert.isTrue(last <= 7, "the arrows sit on the top row")
-  Assert.notNil(first)
-end
-
-function T.long_course_names_and_choice_labels_stay_in_their_bands()
+function T.long_titles_choice_labels_and_course_names_stay_in_their_bands()
   local lcd = newLcd()
   local long = string.rep("WONDERFUL COURSE ", 4)
   local first, last = diffRows(
-    PokewalkerPages.compose(lcd, { kind = "course", name = long, index = 1, count = 1 }),
-    PokewalkerPages.compose(lcd, { kind = "course", name = "A", index = 1, count = 1 })
+    PokewalkerPages.compose(lcd, { kind = "course", name = long, index = 1, count = 1, uiFrame = 0 }),
+    PokewalkerPages.compose(lcd, { kind = "course", name = "A", index = 1, count = 1, uiFrame = 0 })
   )
-  Assert.isTrue(first >= 32 and last <= 47, "a long course name stays inside its name band")
-  local page = { kind = "text", lines = { "RETURN HOME?" }, choices = { "A", "B", "C" }, cursor = 3 }
-  local longPage = { kind = "text", lines = page.lines, choices = { "LASTKNOWNSTEPS", "B", "C" }, cursor = 3 }
-  local short = PokewalkerPages.compose(lcd, page)
-  local wide = PokewalkerPages.compose(lcd, longPage)
-  local rect = PokewalkerPages.choiceRect(longPage, 1)
-  for y = 0, 63 do
-    for x = 0, 95 do
-      if pixel(short, x, y) ~= pixel(wide, x, y) then
-        Assert.isTrue(
-          x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height,
-          "a long choice label stays inside its choice rect"
-        )
-      end
+  Assert.isTrue(first >= 48 and last <= 63, "a long course name stays inside its name box")
+  local page = { kind = "text", title = "RETURN HOME?", choices = { "A", "B", "C" }, cursor = 3, uiFrame = 0 }
+  local longPage =
+    { kind = "text", title = page.title, choices = { "LASTKNOWNSTEPS", "B", "C" }, cursor = 3, uiFrame = 0 }
+  differsOnlyInside(
+    PokewalkerPages.compose(lcd, page),
+    PokewalkerPages.compose(lcd, longPage),
+    PokewalkerPages.choiceRect(longPage, 1),
+    "a long choice label stays inside its choice rect"
+  )
+  local titled = { kind = "text", title = long, uiFrame = 0 }
+  first, last = diffRows(
+    PokewalkerPages.compose(lcd, titled),
+    PokewalkerPages.compose(lcd, { kind = "text", title = "A", uiFrame = 0 })
+  )
+  Assert.isTrue(first >= 0 and last <= 15, "a long title stays on the title row")
+end
+
+function T.a_message_header_draws_the_cartridge_raster_above_the_choices()
+  local lcd = newLcd()
+  local plain = { kind = "text", choices = { "NO", "GO" }, cursor = 2, box = { "POTION" }, uiFrame = 0 }
+  local titled = { kind = "text", message = 66, choices = { "NO", "GO" }, cursor = 2, box = { "POTION" }, uiFrame = 0 }
+  local first, last = diffRows(PokewalkerPages.compose(lcd, plain), PokewalkerPages.compose(lcd, titled))
+  Assert.notNil(first, "the message raster is drawn")
+  Assert.isTrue(first >= 0 and last <= 15, "the message raster fills only the header row")
+end
+
+function T.a_backdrop_page_shows_above_its_message_box()
+  local lcd = newLcd()
+  local home = homePage()
+  local over = { kind = "text", box = { "A", "B" }, prompt = true, uiFrame = 0, backdrop = home }
+  local first = diffRows(PokewalkerPages.compose(lcd, home), PokewalkerPages.compose(lcd, over))
+  Assert.equal(first, 32, "the backdrop shows above the box")
+end
+
+function T.items_place_slots_cursor_and_name_like_the_walk_inventory()
+  local lcd = newLcd()
+  local frame = PokewalkerPages.compose(lcd, itemsPage(2))
+  local ball, treasure = catalogRaster("ball"), catalogRaster("treasure")
+  assertRasterAt(frame, catalogRaster("returnArrow"), 0, 0, "the return arrow sits at (0,0)")
+  assertRasterAt(frame, ball, 24, 24, "the first catch sits at (24,24)")
+  assertRasterAt(frame, ball, 32, 24, "the second catch sits at (32,24)")
+  assertRasterAt(frame, treasure, 24, 40, "the first item sits at (24,40)")
+  assertRasterAt(frame, treasure, 40, 40, "the third item sits at (40,40)")
+  assertRasterAt(frame, catalogRaster("cursor.down.0"), 32, 16, "the cursor sits above the selected catch")
+  Assert.equal(pixel(frame, 0, 48), 3, "the name sits in the bottom frame")
+  local item = PokewalkerPages.compose(lcd, itemsPage(5))
+  assertRasterAt(item, catalogRaster("cursor.down.0"), 40, 32, "the cursor sits above the selected item")
+  assertRasterAt(item, PokewalkerArt.rasters["item.treasure"], 60, 24, "the item detail sits at (60,24)")
+  for y = 16, 23 do
+    for x = 24, 47 do
+      Assert.equal(pixel(item, x, y), 0, "one cursor at a time")
     end
   end
 end
 
-function T.a_message_row_draws_the_cartridge_raster_above_the_lines()
+function T.course_picker_shows_the_background_arrows_and_name_box()
   local lcd = newLcd()
-  local plain = { kind = "text", lines = { "", "POTION" }, choices = { "NO", "GO" }, cursor = 2 }
-  local titled = { kind = "text", message = 66, lines = { "POTION" }, choices = { "NO", "GO" }, cursor = 2 }
-  local first, last = diffRows(PokewalkerPages.compose(lcd, plain), PokewalkerPages.compose(lcd, titled))
-  Assert.notNil(first, "the message raster is drawn")
-  Assert.isTrue(first >= 0 and last <= 15, "the message raster fills only the first row; the lines follow it")
-  Assert.throws(function()
-    PokewalkerPages.compose(lcd, { kind = "text", message = 66, lines = { "A", "B", "C" }, choices = { "NO" } })
-  end, "the message row counts against the page rows")
+  local motif = rasterOf(32, 24, 3)
+  local many = PokewalkerPages.compose(
+    lcd,
+    { kind = "course", motif = motif, name = "COURSE 1", index = 1, count = 3, uiFrame = 0 }
+  )
+  local solo = PokewalkerPages.compose(
+    lcd,
+    { kind = "course", motif = motif, name = "COURSE 1", index = 1, count = 1, uiFrame = 0 }
+  )
+  assertRasterAt(many, motif, 32, 16, "the course background sits centred under the title")
+  assertRasterAt(many, PokewalkerArt.rasters["nav.left"], 0, 0, "the left arrow offers the previous course")
+  assertRasterAt(many, PokewalkerArt.rasters["nav.right"], 88, 0, "the right arrow offers the next course")
+  local first, last = diffRows(solo, many)
+  Assert.notNil(first, "the cycle arrows show only with a choice")
+  Assert.isTrue(last <= 15, "the arrows sit on the title row")
+  Assert.equal(pixel(many, 0, 48), 3, "the name sits in a box on the bottom row")
 end
 
 function T.a_notice_replaces_only_the_bottom_row_of_a_frame()
@@ -284,6 +467,11 @@ function T.authored_art_matches_the_raster_contract()
     ["menu.card.icon"] = { 16, 16 },
     ["menu.items.icon"] = { 16, 16 },
     ["menu.status.icon"] = { 16, 16 },
+    ["card.course"] = { 16, 16 },
+    ["item.treasure"] = { 32, 24 },
+    ["nav.left"] = { 8, 16 },
+    ["nav.right"] = { 8, 16 },
+    slash = { 8, 16 },
     ["status.alert"] = { 8, 8 },
     ["home.empty"] = { 32, 24 },
   }

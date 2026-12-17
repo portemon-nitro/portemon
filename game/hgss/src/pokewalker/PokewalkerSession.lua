@@ -1831,7 +1831,7 @@ function PokewalkerSession:beginActivity(kind, expectedRevision)
   if active.activity ~= nil or active.pendingReward ~= nil then
     return self:_failure("activity_busy")
   end
-  local cost = kind == "dowsing" and 3 or 10
+  local cost = PokewalkerState.ACTIVITY_WATTS[kind]
   if active.watts < cost then
     return self:_failure("insufficient_watts")
   end

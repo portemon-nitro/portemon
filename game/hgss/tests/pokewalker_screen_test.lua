@@ -10,6 +10,7 @@
 
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local MonCache = require("libs.assets.src.MonCache")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
@@ -929,11 +930,20 @@ function T.long_confirmation_notices_page_above_fixed_choices()
   Assert.isTrue(status.lcd.count > 2, "the prompt and the long failure notice span several body pages")
   Assert.equal(status.lcd.index, 1, "the notice opens on the prompt page")
   Assert.equal(status.lcd.lines[1], "RETURN HOME?", "the prompt question stays readable")
-  local function markShade(frame, page)
-    return string.byte(frame, (1 + (page - 1) * 4) * 96 + 93 + 1)
+  local function corner()
+    local frame = screen._lcdImageFrame
+    local bytes = {}
+    for y = 56, 63 do
+      bytes[#bytes + 1] = frame:sub(y * 96 + 89, y * 96 + 96)
+    end
+    return table.concat(bytes)
   end
-  Assert.equal(markShade(screen._lcdImageFrame, 1), 3, "the current page's mark is dark")
-  Assert.equal(markShade(screen._lcdImageFrame, 2), 1, "another page's mark is light")
+  local corners = {}
+  for _ = 1, 60 do
+    corners[corner()] = true
+    screen:updateFixed({})
+  end
+  Assert.notNil(next(corners, next(corners)), "the next prompt blinks while the notice pages")
   local targets = {}
   for _, id in ipairs({ "confirm_recall", "recall_last_good", "back" }) do
     targets[id] = assert(status.targets[id], id .. " is drawn")
@@ -942,8 +952,9 @@ function T.long_confirmation_notices_page_above_fixed_choices()
   for _ = 1, 1200 do
     local lcd = screen:status().lcd
     Assert.equal(#lcd.choices, 3, "the choice row stays while the notice pages")
-    Assert.isTrue(#lcd.lines <= 3, "each body page fits above the choices")
-    pages[lcd.index] = table.concat(lcd.lines, " ")
+    Assert.isTrue(#lcd.lines <= 3, "each page is the question and one message box")
+    -- The question titles every page; the notice reads across the boxes.
+    pages[lcd.index] = table.concat(lcd.lines, " ", 2)
     for id, rect in pairs(targets) do
       Assert.deepEqual(screen:status().targets[id], rect, id .. " keeps its rect while the notice pages")
     end
@@ -1017,34 +1028,6 @@ function T.unusable_override_falls_through_to_the_converted_icon()
     Assert.notNil(session:view().active, case.label .. " never strands the companion")
     screen:dispose()
   end
-end
-
--- The home walk frame follows each LCD frame's own duration.
-function T.home_walk_frames_keep_their_source_timing()
-  local world = Fixture.newWorld({ total = 100 })
-  local session = world:openOffline()
-  departedCompanion(world, session)
-  local provider = {}
-  function provider:decodedFrames()
-    return {
-      frames = {
-        { width = 2, height = 2, durationTicks = 2, pixels = string.rep(string.char(20, 20, 20, 255), 4) },
-        { width = 2, height = 2, durationTicks = 5, pixels = string.rep(string.char(240, 240, 240, 255), 4) },
-      },
-    }
-  end
-  function provider:prepareKeys()
-    return true
-  end
-  local screen = openScreen(world, session, world.source, { iconProvider = provider })
-  local seen = {}
-  for _ = 1, 14 do
-    screen:updateFixed({})
-    seen[#seen + 1] = tostring(screen:status().visualFrameIndex)
-  end
-  local run = table.concat(seen)
-  Assert.isTrue(run:find("1122222", 1, true) ~= nil, "frame one shows 2 ticks, frame two 5 ticks: " .. run)
-  screen:dispose()
 end
 
 -- Native activity routes over the synthetic walker catalog: paid
@@ -1197,20 +1180,119 @@ local function tapAt(screen, rect)
   screen:updateFixed({})
 end
 
+-- Every menu item in device order, read from home: the right button
+-- opens the menu on its first item and leaves it after the last.
 local function menuItems(screen)
   local items, seen = {}, {}
-  local first = screen:status().lcd.item
+  Assert.equal(screen:status().lcd.page, "home", "the menu is read from home")
+  device(screen, "right")
   for _ = 1, 10 do
-    local item = screen:status().lcd.item
-    if seen[item] then
+    local lcd = screen:status().lcd
+    if lcd.page ~= "menu" then
       break
     end
-    seen[item] = true
-    items[#items + 1] = item
+    seen[lcd.item] = true
+    items[#items + 1] = lcd.item
     device(screen, "right")
   end
-  Assert.equal(screen:status().lcd.item, first, "the menu wraps back to its first item")
+  Assert.equal(screen:status().lcd.page, "home", "right from the last item returns home")
   return items, seen
+end
+
+-- The device face paint op's value in the published plan.
+local function deviceFace(screen)
+  local face = nil
+  MenuSurface.emit(screen:status().menuPlan, "scene", {
+    fill = function() end,
+    text = function() end,
+    custom = function(op)
+      if op.name == "walkerDevice" then
+        face = op.value
+      end
+    end,
+  })
+  return assert(face, "the device face is painted")
+end
+
+-- The resting companion is drawn large and alternates its first two
+-- walk frames every two UI frames (half a second); new steps set it
+-- walking small along the ground, alternating every UI frame.
+function T.home_companion_animates_on_the_firmware_frame_clock()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  departedCompanion(world, session)
+  local provider = {}
+  function provider:decodedFrames()
+    return {
+      frames = {
+        { width = 2, height = 2, durationTicks = 2, pixels = string.rep(string.char(20, 20, 20, 255), 4) },
+        { width = 2, height = 2, durationTicks = 5, pixels = string.rep(string.char(240, 240, 240, 255), 4) },
+      },
+    }
+  end
+  function provider:prepareKeys()
+    return true
+  end
+  local screen = openScreen(world, session, world.source, { iconProvider = provider })
+  local seen = {}
+  for _ = 1, 120 do
+    screen:updateFixed({})
+    seen[#seen + 1] = tostring(screen:status().visualFrameIndex)
+  end
+  local run = table.concat(seen)
+  Assert.isTrue(
+    run:find(string.rep("1", 29) .. string.rep("2", 30) .. "1", 1, true) ~= nil,
+    "half-second frames: " .. run
+  )
+  local frame = assert(screen._lcdImageFrame, "home is on the LCD")
+  local sky = false
+  for y = 0, 23 do
+    for x = 32, 95 do
+      sky = sky or string.byte(frame, y * 96 + x + 1) ~= 0
+    end
+  end
+  Assert.isTrue(sky, "the resting companion is drawn large from the top")
+  earnSteps(world, session, 30)
+  seen = {}
+  for _ = 1, 30 do
+    screen:updateFixed({})
+    seen[#seen + 1] = tostring(screen:status().visualFrameIndex)
+  end
+  run = table.concat(seen)
+  Assert.isTrue(run:find("1" .. string.rep("2", 15) .. "1", 1, true) ~= nil, "quarter-second frames: " .. run)
+  frame = assert(screen._lcdImageFrame)
+  for y = 0, 23 do
+    for x = 32, 95 do
+      Assert.equal(string.byte(frame, y * 96 + x + 1), 0, "the walking companion leaves the sky blank")
+    end
+  end
+  screen:dispose()
+end
+
+-- A device button looks pressed while the pointer holds it, and
+-- briefly after a keyboard press.
+function T.device_buttons_look_pressed_while_held_or_just_pressed()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  Assert.isNil(deviceFace(screen).pressed, "no button looks pressed at rest")
+  local x, y = centreOf(PokewalkerDevice.BUTTON_RECTS.center)
+  screen:applyEvents({ { type = "pointer_down", pointerId = "mouse:1", x = x, y = y } })
+  for _ = 1, 30 do
+    screen:updateFixed({})
+  end
+  Assert.deepEqual(deviceFace(screen).pressed, { center = true }, "a held button stays pressed")
+  screen:applyEvents({ { type = "pointer_up", pointerId = "mouse:1", x = x, y = y } })
+  screen:updateFixed({})
+  Assert.isNil(deviceFace(screen).pressed, "a released button pops back up")
+  screen:applyEvents({ { type = "navigate", direction = "right" } })
+  Assert.deepEqual(deviceFace(screen).pressed, { right = true }, "a key press shows on its button")
+  for _ = 1, 12 do
+    screen:updateFixed({})
+  end
+  Assert.isNil(deviceFace(screen).pressed, "the key press look is brief")
+  screen:dispose()
+  session:close()
 end
 
 function T.home_offers_keys_for_the_stroll_state()
@@ -1244,22 +1326,71 @@ function T.home_offers_keys_for_the_stroll_state()
   session:close()
 end
 
-function T.center_opens_menu_and_arrows_cycle_items()
+-- The home buttons open the menu where the firmware does (right on
+-- RADAR, left on the last item, centre on CARD), and the arrows leave
+-- the menu for home past either end.
+function T.home_buttons_open_the_menu_where_the_firmware_does()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   departNow(world, session)
   earnSteps(world, session, 100)
   local screen = openCatalogScreen(world, session, world.source)
-  local status = device(screen, "center")
-  Assert.equal(status.lcd.page, "menu", "the centre button opens the menu")
-  Assert.equal(status.lcd.item, "radar", "the menu opens on its first item")
+  local status = device(screen, "right")
+  Assert.equal(status.lcd.page, "menu", "the right button opens the menu")
+  Assert.equal(status.lcd.item, "radar", "right opens on RADAR")
   Assert.equal(status.phase, "home", "menu pages are navigation, not a session phase")
-  Assert.equal(device(screen, "right").lcd.item, "dowsing", "right cycles to Dowsing")
-  Assert.equal(device(screen, "right").lcd.item, "card", "right cycles to CARD")
-  Assert.equal(device(screen, "right").lcd.item, "radar", "with nothing carried the menu wraps to Radar")
-  Assert.equal(device(screen, "left").lcd.item, "card", "left cycles backwards and wraps")
+  Assert.equal(device(screen, "left").lcd.page, "home", "left from the first item returns home")
+  status = device(screen, "left")
+  Assert.equal(status.lcd.item, "items", "left opens on the last item")
+  Assert.equal(device(screen, "right").lcd.page, "home", "right from the last item returns home")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.item, "card", "the centre button opens on CARD")
+  Assert.equal(device(screen, "left").lcd.item, "dowsing", "left steps back an item")
+  Assert.equal(device(screen, "right").lcd.item, "card", "right steps forward an item")
   Assert.equal(device(screen, "back").lcd.page, "home", "B returns home from the menu")
   Assert.notNil(screen:presentationPlan(), "backing out of the menu does not close the walker")
+  screen:dispose()
+  session:close()
+end
+
+-- Every activity item stays on the menu; picking one that cannot run
+-- shows the firmware's reason in the bottom panel until any button,
+-- and runs nothing.
+function T.unavailable_menu_items_explain_themselves()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  local items = menuItems(screen)
+  Assert.deepEqual(items, { "radar", "dowsing", "card", "items" }, "the menu always draws its four items")
+  local status = device(screen, "right")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.page, "menu", "an unavailable item keeps the menu")
+  Assert.equal(status.lcd.error, 21, "RADAR without a companion says there is no Pokemon")
+  Assert.equal(status.phase, "home", "nothing runs")
+  status = device(screen, "right")
+  Assert.isNil(status.lcd.error, "any button dismisses the reason")
+  Assert.equal(status.lcd.item, "radar", "dismissing does not move the selection")
+  status = device(screen, "left")
+  status = device(screen, "left")
+  Assert.equal(status.lcd.item, "items", "setup reaches ITEMS")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.error, 22, "ITEMS with nothing carried says there are no items")
+  Assert.equal(device(screen, "back").lcd.page, "menu", "B dismisses the reason too")
+  screen:dispose()
+
+  departNow(world, session)
+  earnSteps(world, session, 100)
+  Assert.isTrue(session:view().active.watts < 10, "setup holds fewer Watts than RADAR costs")
+  screen = openCatalogScreen(world, session, world.source)
+  device(screen, "right")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.error, 20, "RADAR short of Watts says so")
+  Assert.equal(status.phase, "home", "a short balance asks nothing")
+  device(screen, "center")
+  status = device(screen, "right")
+  Assert.equal(status.lcd.item, "dowsing", "setup reaches DOWSING")
+  status = device(screen, "center")
+  Assert.equal(status.phase, "confirm_dowsing", "an affordable item asks as before")
   screen:dispose()
   session:close()
 end
@@ -1268,11 +1399,9 @@ function T.card_pages_reach_erase_records_without_a_companion()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   local screen = openCatalogScreen(world, session, world.source)
-  device(screen, "center")
-  local items, seen = menuItems(screen)
+  local _, seen = menuItems(screen)
   Assert.isTrue(seen.card, "CARD is always on the menu")
-  Assert.isNil(seen.radar, "no Radar without a companion")
-  Assert.equal(#items, 1, "the companion-less menu is CARD alone")
+  device(screen, "center")
   local status = device(screen, "center")
   Assert.equal(status.lcd.page, "card", "the centre button opens CARD")
   Assert.equal(status.lcd.index, 1, "CARD opens on its totals page")
@@ -1281,11 +1410,18 @@ function T.card_pages_reach_erase_records_without_a_companion()
     return lcd.index == lcd.count
   end)
   Assert.isTrue(lcdText(screen):find("ERASE", 1, true) ~= nil, "the last CARD page is ERASE RECORDS")
+  Assert.equal(device(screen, "right").lcd.index, status.lcd.count, "right stops on the last CARD page")
   device(screen, "center")
   Assert.equal(screen:status().phase, "confirm_erase", "the centre button enters the erase confirmation")
   Assert.equal(screen:status().lcd.page, "confirm", "the confirmation is an LCD page")
   device(screen, "back")
   Assert.equal(screen:status().phase, "home", "B leaves the confirmation")
+  device(screen, "center")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.page, "card", "setup reopens CARD")
+  status = device(screen, "left")
+  Assert.equal(status.lcd.page, "menu", "left from the first CARD page returns to the menu")
+  Assert.equal(status.lcd.item, "card", "the menu keeps CARD selected")
   screen:dispose()
   session:close()
 end
@@ -1294,7 +1430,6 @@ function T.status_item_appears_only_when_permission_or_shortcut_is_offered()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   local screen = openCatalogScreen(world, session, world.source)
-  device(screen, "center")
   local _, seen = menuItems(screen)
   Assert.isNil(seen.status, "a ready source with no shortcut offers no status item")
   Assert.isFalse(screen:status().lcd.alert == true, "no status alert is shown")
@@ -1307,12 +1442,10 @@ function T.status_item_appears_only_when_permission_or_shortcut_is_offered()
     return "denied"
   end
   screen = openCatalogScreen(world, session, world.source)
-  device(screen, "center")
   _, seen = menuItems(screen)
   Assert.isTrue(seen.status, "a denied source puts the status item on the menu")
-  deviceUntil(screen, "right", "the status item", function(lcd)
-    return lcd.item == "status"
-  end)
+  status = device(screen, "left")
+  Assert.equal(status.lcd.item, "status", "STATUS is the last item")
   device(screen, "center")
   Assert.equal(requests, 1, "the single offer runs its permission request directly")
   screen:dispose()
@@ -1356,11 +1489,15 @@ function T.items_pages_name_each_carried_gift()
   end)
   local status = device(screen, "center")
   Assert.equal(status.lcd.page, "items", "the centre button opens ITEMS")
-  Assert.equal(status.lcd.count, 2, "one page per carried item and catch")
-  Assert.isTrue(lcdText(screen):find("POTION", 1, true) ~= nil, "the carried item is named")
+  Assert.equal(status.lcd.count, 2, "one entry per carried catch and item")
+  Assert.isTrue(lcdText(screen) ~= "", "the carried catch is named first")
   device(screen, "right")
-  Assert.equal(screen:status().lcd.index, 2, "right pages to the catch")
-  Assert.isTrue(lcdText(screen) ~= "", "the carried catch is named")
+  Assert.equal(screen:status().lcd.index, 2, "right moves to the item")
+  Assert.isTrue(lcdText(screen):find("POTION", 1, true) ~= nil, "the carried item is named")
+  Assert.equal(device(screen, "right").lcd.index, 2, "right stops on the last entry")
+  device(screen, "left")
+  Assert.equal(device(screen, "left").lcd.page, "menu", "left from the first entry returns to the menu")
+  device(screen, "center")
   Assert.equal(device(screen, "back").lcd.page, "menu", "B steps back to the menu")
   screen:dispose()
   session:close()
