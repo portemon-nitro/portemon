@@ -70,6 +70,7 @@ local function newMode(store, source)
     origin = "title",
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
 end
@@ -85,7 +86,6 @@ local function recordingScreen()
     self:applyEvents(events)
   end
   function screen:cancelPointerCapture() end
-  function screen:resize() end
   function screen:dispose() end
   return screen
 end
@@ -185,6 +185,56 @@ function T.composition_failure_closes_the_session_and_stays_in_the_picker()
   mode:dispose()
 end
 
+function T.standalone_screen_measures_the_whole_drawable_and_follows_resizes()
+  local MonCache = require("libs.assets.src.MonCache")
+  local ItemCache = require("libs.assets.src.ItemCache")
+  local PokewalkerSession = require("game.hgss.src.pokewalker.PokewalkerSession")
+  local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
+  local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
+  local originalFontLoad = FieldFontLoader.load
+  local originalMonLoad = MonCache.loadCatalog
+  local originalItemLoad = ItemCache.loadCatalog
+  local originalOpenOffline = PokewalkerSession.openOffline
+  local originalCompose = PokewalkerComposition.open
+  local fakeSession = {}
+  function fakeSession:close() end
+  MonCache.loadCatalog = function()
+    return { species = {}, moves = {}, abilities = {}, growthCurves = {}, version = { language = "en" } }
+  end
+  ItemCache.loadCatalog = function()
+    return { items = {}, pockets = {}, pocketNames = {} }
+  end
+  FieldFontLoader.load = function()
+    return { charmap = {} }
+  end
+  PokewalkerSession.openOffline = function()
+    return fakeSession
+  end
+  local composed = nil
+  PokewalkerComposition.open = function(opts)
+    composed = opts
+    return recordingScreen()
+  end
+  local mode = newMode()
+  local opened = mode:_openEntry({ saveId = "save-1", versionId = "heartgold", active = true })
+  FieldFontLoader.load = originalFontLoad
+  MonCache.loadCatalog = originalMonLoad
+  ItemCache.loadCatalog = originalItemLoad
+  PokewalkerSession.openOffline = originalOpenOffline
+  PokewalkerComposition.open = originalCompose
+
+  Assert.isTrue(opened, "the entry opens the companion screen")
+  local measureDisplay = assert(composed, "the route composes the screen").measureDisplay
+  local first = measureDisplay()
+  Assert.equal(first.width, 640, "the screen measures the whole host drawable width")
+  Assert.equal(first.height, 480, "the screen measures the whole host drawable height")
+  mode:resize(1280, 720)
+  local resized = measureDisplay()
+  Assert.equal(resized.width, 1280, "a resize re-measures the drawable width")
+  Assert.equal(resized.height, 720, "a resize re-measures the drawable height")
+  mode:dispose()
+end
+
 function T.picker_touch_selects_rows_and_explains_disabled_saves()
   local mode = newMode()
   mode._entries = {
@@ -256,6 +306,7 @@ function T.cross_version_save_refuses_without_its_matching_context()
     origin = "title",
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
   mode:select(saveId)
@@ -293,6 +344,7 @@ function T.explicit_initial_save_takes_precedence_over_picker_heuristics()
     initialSaveId = saveId,
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
   Assert.isNil(foreign:selectedSaveId(), "no session opens during construction")
@@ -310,6 +362,7 @@ function T.explicit_initial_save_takes_precedence_over_picker_heuristics()
     initialSaveId = "save-that-does-not-exist",
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
   Assert.isNil(missing:selectedSaveId(), "an unknown initial save is never substituted")
@@ -458,6 +511,7 @@ function T.app_consumes_a_published_foreign_request_without_overwriting_the_new_
       initialSaveId = foreignId,
       width = 640,
       height = 480,
+      displayContext = Fixture.displayContext(),
       onResult = function() end,
     })
     Assert.isNil(mode:selectedSaveId(), "construction opens no foreign session")
@@ -818,6 +872,7 @@ function T.second_foreign_hop_still_names_the_original_title_version()
     initialSaveId = foreignId,
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
   local request = mode:takePendingVersionRequest()

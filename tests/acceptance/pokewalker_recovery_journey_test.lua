@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
+local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 
 local T = {
@@ -135,6 +136,7 @@ function T.tests.permission_and_pin_answers_are_truthful_and_layout_targets_matc
   local saveId = Journey.seedSave(store, Journey.templateRecord(versionId), "LAYOUT")
   local ok, err = xpcall(function()
     local session = Journey.offlineSession({ store = store, saveId = saveId, cacheFs = cacheFs, source = source })
+    local measureDisplay = Fixture.measuring(320, 240)
     local screen = Journey.openScreen({
       versionId = versionId,
       cacheFs = cacheFs,
@@ -143,8 +145,9 @@ function T.tests.permission_and_pin_answers_are_truthful_and_layout_targets_matc
       source = source,
       native = native,
       origin = "shortcut",
-      width = 320,
-      height = 240,
+      measureDisplay = function()
+        return measureDisplay()
+      end,
     })
     Journey.tickScreen(screen, 5)
     local status = Journey.screenStatus(screen)
@@ -165,11 +168,8 @@ function T.tests.permission_and_pin_answers_are_truthful_and_layout_targets_matc
       local rect = targets[id]
       if rect ~= nil then
         rects[id] = rect
-        Assert.isTrue(rect.x >= 0 and rect.y >= 0, id .. " stays on screen at a small viewport")
-        Assert.isTrue(
-          rect.x + rect.width <= 320 and rect.y + rect.height <= 240,
-          id .. " fits the small viewport"
-        )
+        Assert.isTrue(rect.x >= 0 and rect.y >= 0, id .. " stays on the device")
+        Assert.isTrue(rect.x + rect.width <= 256 and rect.y + rect.height <= 192, id .. " fits the logical device")
       end
     end
     Assert.notNil(rects.depart, "the primary action publishes a touch target")
@@ -186,18 +186,15 @@ function T.tests.permission_and_pin_answers_are_truthful_and_layout_targets_matc
       end
     end
 
-    if type(screen.resize) == "function" then
-      screen:resize(640, 480)
-    else
-      Assert.isTrue(
-        type(screen.updateFixed) == "function",
-        "the screen must accept a resize through resize or updateFixed"
-      )
-      screen:updateFixed({ { type = "resize", width = 640, height = 480 } })
-    end
+    local smallScale = screen:presentationPlan().panes[1].placement.scale
+    measureDisplay = Fixture.measuring(1280, 960)
     Journey.tickScreen(screen, 5)
     local resized = Journey.screenStatus(screen)
     Assert.isTrue(type(resized.actions) == "table", "actions survive a resize")
+    Assert.isTrue(
+      screen:presentationPlan().panes[1].placement.scale > smallScale,
+      "a larger host re-places the fixed device at a larger scale"
+    )
     Journey.closeScreen(screen)
     session:close()
   end, debug.traceback)

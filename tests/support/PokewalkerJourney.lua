@@ -262,8 +262,7 @@ function Journey.openScreen(opts)
     stepSource = opts.source,
     nativeWalker = opts.native,
     origin = opts.origin or "title",
-    width = opts.width or 640,
-    height = opts.height or 480,
+    measureDisplay = opts.measureDisplay or PokewalkerFixture.measuring(256, 192),
     onResult = opts.onResult or function() end,
   })
 end

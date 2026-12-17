@@ -25,8 +25,7 @@ local PokewalkerScreen = require("game.hgss.src.pokewalker.PokewalkerScreen")
 ---@field stepSource PokewalkerStepSource? borrowed installation step source
 ---@field nativeWalker table<string, unknown>? borrowed native shortcut adapter
 ---@field origin string? "title"|"shortcut"|"pc"|"field"
----@field width number?
----@field height number?
+---@field measureDisplay fun(): DisplayMeasurement fresh host display facts the fixed device pane is placed in
 ---@field onResult fun(result: table<string, unknown>)?
 ---@field imagePool MenuImageScopePool? precomposed shared pool (live field)
 ---@field derivedAssets table<string, unknown>? semantic derived-asset host for icon-page demands
@@ -141,8 +140,7 @@ local function openScreen(opts)
     stepSource = opts.stepSource,
     nativeWalker = opts.nativeWalker,
     origin = opts.origin,
-    width = opts.width,
-    height = opts.height,
+    measureDisplay = opts.measureDisplay,
     onResult = opts.onResult,
     imagePool = pool,
     ownsImagePool = ownsPool,

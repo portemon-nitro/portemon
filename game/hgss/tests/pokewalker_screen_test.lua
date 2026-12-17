@@ -18,6 +18,8 @@ local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {}
 
+local measuring = Fixture.measuring
+
 local function screenModule()
   local ok, module = pcall(require, "game.hgss.src.pokewalker.PokewalkerScreen")
   Assert.isTrue(ok, "the companion screen must compose over the walker session: " .. tostring(module))
@@ -53,8 +55,7 @@ local function openScreen(world, session, source, extra)
     session = session,
     stepSource = source,
     origin = "title",
-    width = 640,
-    height = 480,
+    measureDisplay = measuring(256, 192),
   }
   for key, value in pairs(extra or {}) do
     opts[key] = value
@@ -64,9 +65,50 @@ local function openScreen(world, session, source, extra)
   return screen
 end
 
+local function offersNow(screen, actionId)
+  for _, id in ipairs(screen:status().actions or {}) do
+    if id == actionId then
+      return true
+    end
+  end
+  return false
+end
+
+-- The fixed device pages its home actions behind MORE: a semantic
+-- caller turns pages until the action is on the current one.
+local function turnHomeTo(screen, actionId)
+  for _ = 1, 8 do
+    if offersNow(screen, actionId) or screen:status().phase ~= "home" or not offersNow(screen, "more") then
+      return
+    end
+    screen:activateAction("more")
+    screen:updateFixed({})
+  end
+end
+
 local function act(screen, actionId, payload)
+  turnHomeTo(screen, actionId)
   screen:activateAction(actionId, payload)
   screen:updateFixed({})
+end
+
+-- Every action the current phase offers, across all home pages.
+local function offeredActions(screen)
+  local offered = {}
+  local first = table.concat(screen:status().actions or {}, ",")
+  for _ = 1, 8 do
+    for _, id in ipairs(screen:status().actions or {}) do
+      offered[id] = true
+    end
+    if screen:status().phase ~= "home" or not offersNow(screen, "more") then
+      break
+    end
+    act(screen, "more")
+    if table.concat(screen:status().actions or {}, ",") == first then
+      break
+    end
+  end
+  return offered
 end
 
 function T.confirmation_waits_for_a_fresh_sample_before_departure_and_recall()
@@ -331,8 +373,7 @@ function T.catalog_override_record_reaches_the_screen_through_composition()
       end,
     },
     origin = "title",
-    width = 640,
-    height = 480,
+    measureDisplay = measuring(256, 192),
   })
   screen:updateFixed({})
   local visual = screen._visuals ~= nil and screen._visuals:visual() or nil
@@ -446,9 +487,7 @@ function T.change_save_is_offered_only_on_the_standalone_home()
     end,
   })
   local liveScreen = openScreen(world, liveSession, world.source, { origin = "pc" })
-  for _, action in ipairs(liveScreen:status().actions) do
-    Assert.isTrue(action ~= "change_save", "the live PC home never offers save switching")
-  end
+  Assert.isNil(offeredActions(liveScreen).change_save, "the live PC home never offers save switching")
   liveScreen:dispose()
 
   local results = {}
@@ -458,14 +497,8 @@ function T.change_save_is_offered_only_on_the_standalone_home()
       results[#results + 1] = result
     end,
   })
-  local offered = false
-  for _, action in ipairs(screen:status().actions) do
-    if action == "change_save" then
-      offered = true
-    end
-  end
-  Assert.isTrue(offered, "the standalone home offers CHANGE SAVE")
-  screen:activateAction("change_save")
+  Assert.isTrue(offeredActions(screen).change_save, "the standalone home offers CHANGE SAVE")
+  act(screen, "change_save")
   Assert.equal(#results, 1, "change save hands exactly one result to the route")
   Assert.equal(results[1].kind, "picker", "change save returns to the picker, not the title")
   screen:dispose()
@@ -1120,8 +1153,7 @@ local function openCatalogScreen(world, session, source, extra)
     imagePool = SharedImagePoolFake.new(),
     graphics = fakeLcdGraphics(),
     origin = "title",
-    width = 640,
-    height = 480,
+    measureDisplay = measuring(256, 192),
   }
   for key, value in pairs(extra or {}) do
     opts[key] = value
@@ -1131,13 +1163,6 @@ local function openCatalogScreen(world, session, source, extra)
   return screen
 end
 
-local function offeredActions(screen)
-  local offered = {}
-  for _, id in ipairs(screen:status().actions or {}) do
-    offered[id] = true
-  end
-  return offered
-end
 
 local function tickUntil(screen, label, predicate, ticks)
   for _ = 1, ticks or 600 do
@@ -1235,7 +1260,7 @@ function T.small_pc_layout_keeps_targets_label_sized_and_carry_inspectable()
   -- recorded last-known identity.
   world.source.dayStart = nil
   session = world:openOffline()
-  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  local screen = openCatalogScreen(world, session, world.source)
   screen:updateFixed({})
   local status = screen:status()
   -- At the real PC size the home actions form a bounded grid whose
@@ -1537,8 +1562,7 @@ function T.radar_refuses_a_pending_effective_page_instead_of_taking_retail_art()
     scores = manifest.scores,
     catalog = manifest,
     origin = "title",
-    width = 640,
-    height = 480,
+    measureDisplay = measuring(256, 192),
   })
   screen:updateFixed({})
   local wattsBefore = session:view().active.watts
@@ -2256,7 +2280,7 @@ end
 function T.small_host_menus_keep_every_line_reachable_at_pc_size()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
-  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  local screen = openCatalogScreen(world, session, world.source)
   local function drawnRecords()
     local records = {}
     local textRenderer = {}
@@ -2340,7 +2364,7 @@ function T.small_host_menus_keep_every_line_reachable_at_pc_size()
   session2:close()
   world2.source.status = "unavailable"
   session2 = world2:openOffline()
-  local screen2 = openCatalogScreen(world2, session2, world2.source, { width = 256, height = 192 })
+  local screen2 = openCatalogScreen(world2, session2, world2.source)
   act(screen2, "more")
   act(screen2, "recall")
   act(screen2, "recall_last_good")
@@ -2460,7 +2484,7 @@ end
 function T.box_picker_party_page_shows_the_party()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
-  local screen = openCatalogScreen(world, session, world.source, { width = 256, height = 192 })
+  local screen = openCatalogScreen(world, session, world.source)
   act(screen, "depart")
   Assert.equal(screen:status().phase, "box", "setup enters the box phase")
   screen:_switchToBox(screen:_view(), 18)
@@ -2477,6 +2501,157 @@ function T.box_picker_party_page_shows_the_party()
   Assert.isTrue(drawn:find("SPLASH", 1, true) ~= nil, "the party occupant detail is drawn")
   screen:dispose()
   session:close()
+end
+
+local function liveSessionFor(world)
+  return Fixture.sessionModule().openLive({
+    monService = Fixture.makeMonService(world.context, world.record.mons),
+    pokewalkerState = Fixture.stateModule().restore(world.record.pokewalker),
+    stepSource = world.source,
+    courses = world.courses,
+    saveId = world.saveId,
+    versionId = "heartgold",
+    storyEligible = function()
+      return true
+    end,
+    nationalDex = function()
+      return false
+    end,
+  })
+end
+
+local function pressOutside(screen)
+  screen:updateFixed({ { type = "pointer_down", pointerId = "mouse:1", x = 2, y = 2 } })
+end
+
+function T.wide_field_host_frames_the_walker_at_integer_scale()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source, { measureDisplay = measuring(1280, 720) })
+  screen:updateFixed({})
+  local plan = assert(screen:presentationPlan(), "the wide host publishes a presentation plan")
+  local placement = plan.panes[1].placement
+  Assert.equal(placement.logicalWidth, 256, "the pane is the fixed logical device width")
+  Assert.equal(placement.logicalHeight, 192, "the pane is the fixed logical device height")
+  Assert.isTrue(placement.scale >= 3 and placement.scale % 1 == 0, "the wide host scales the device by an integer")
+  local frame = placement.frame
+  Assert.equal(frame.x + frame.width / 2, 640, "the device is centred horizontally")
+  Assert.equal(frame.y + frame.height / 2, 360, "the device is centred vertically")
+  Assert.isTrue(#plan.frames > 0, "the wide field host decorates the device with its frame")
+  Assert.equal(screen:status().width, 256, "the published logical width is the device width")
+  Assert.equal(screen:status().height, 192, "the published logical height is the device height")
+  screen:dispose()
+  session:close()
+end
+
+function T.tiny_standalone_window_keeps_the_whole_device_visible()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source, { measureDisplay = measuring(200, 300) })
+  screen:updateFixed({})
+  local plan = assert(screen:presentationPlan(), "the tiny host publishes a presentation plan")
+  local placement = plan.panes[1].placement
+  Assert.equal(placement.logicalWidth, 256, "the tiny host keeps the logical device width")
+  Assert.equal(placement.logicalHeight, 192, "the tiny host keeps the logical device height")
+  local frame = placement.frame
+  Assert.isTrue(frame.x >= 0 and frame.y >= 0, "the device starts inside the drawable")
+  Assert.isTrue(frame.x + frame.width <= 200 and frame.y + frame.height <= 300, "the device ends inside the drawable")
+  local crop = placement.crop or { left = 0, right = 0, top = 0, bottom = 0 }
+  Assert.equal(crop.left + crop.right + crop.top + crop.bottom, 0, "no device pixel is cropped")
+  screen:dispose()
+  session:close()
+end
+
+function T.outside_press_closes_from_home_but_asks_during_activity()
+  -- Offline home: an outside press is the terminal dismissal.
+  do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline()
+    local results = {}
+    local screen = openCatalogScreen(world, session, world.source, {
+      measureDisplay = measuring(1280, 720),
+      onResult = function(result)
+        results[#results + 1] = result
+      end,
+    })
+    pressOutside(screen)
+    Assert.equal(#results, 1, "the outside press hands exactly one result to the route")
+    Assert.equal(results[1].kind, "main_menu", "the outside press leaves the standalone route")
+    screen:dispose()
+    session:close()
+  end
+  -- Live home, and a nested live phase: the dismissal is terminal and
+  -- bypasses the ordinary back walk.
+  for _, nested in ipairs({ false, true }) do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = liveSessionFor(world)
+    local screen = openCatalogScreen(world, session, world.source, {
+      origin = "pc",
+      measureDisplay = measuring(1280, 720),
+    })
+    if nested then
+      act(screen, "depart")
+      Assert.equal(screen:status().phase, "box", "setup opens the box picker")
+    end
+    pressOutside(screen)
+    Assert.isNil(screen:presentationPlan(), "the closed companion publishes no plan")
+    local result = screen:takeResult()
+    Assert.equal(result ~= nil and result.kind or nil, "closed", "the live child reports its close to the field")
+    screen:dispose()
+  end
+  -- An open Dowsing attempt asks before abandoning.
+  do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline()
+    Assert.isTrue(
+      session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+      "setup departs"
+    )
+    earnSteps(world, session, 100)
+    local results = {}
+    local screen = openCatalogScreen(world, session, world.source, {
+      measureDisplay = measuring(1280, 720),
+      onResult = function(result)
+        results[#results + 1] = result
+      end,
+    })
+    act(screen, "dowsing")
+    act(screen, "confirm_dowsing")
+    tickUntil(screen, "the Dowsing attempt to open", function(s)
+      return s.phase == "dowsing"
+    end)
+    pressOutside(screen)
+    Assert.equal(screen:status().phase, "confirm_abandon", "an outside press during an attempt asks first")
+    Assert.equal(#results, 0, "the open attempt is never dismissed outright")
+    screen:dispose()
+    session:close()
+  end
+  -- A feedback lock ignores the outside press.
+  do
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline()
+    local results = {}
+    local screen = openCatalogScreen(world, session, world.source, {
+      measureDisplay = measuring(1280, 720),
+      onResult = function(result)
+        results[#results + 1] = result
+      end,
+    })
+    act(screen, "depart")
+    act(screen, "select_mon", { box = 0, slot = 0 })
+    act(screen, "select_course", { courseId = 0 })
+    act(screen, "confirm_depart")
+    tickUntil(screen, "the departure feedback lock", function(s)
+      return s.feedbackActive == true
+    end, 4)
+    local phase = screen:status().phase
+    pressOutside(screen)
+    Assert.equal(#results, 0, "the feedback lock ignores the outside press")
+    Assert.notNil(screen:presentationPlan(), "the locked companion stays open")
+    Assert.equal(screen:status().phase, phase, "the locked companion keeps its phase")
+    screen:dispose()
+    session:close()
+  end
 end
 
 return { tests = T }

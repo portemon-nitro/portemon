@@ -57,6 +57,7 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field onSelection fun(saveId: string)?
 ---@field width number?
 ---@field height number?
+---@field displayContext DisplayContext app-owned host drawable measurement the fixed device pane is placed in
 ---@field audio { playMenuCue: fun(kind: string) }? borrowed cue callback for the standalone screen
 ---@field devicePreferences table<string, function>? borrowed installation-wide device port (its committed volume gates walker score loading)
 ---@field onResult fun(result: table<string, unknown>)
@@ -77,6 +78,8 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _onSelection fun(saveId: string)?
 ---@field private _width number
 ---@field private _height number
+---@field private _displayContext DisplayContext
+---@field private _display DisplayMeasurement? current host measurement, cleared on resize
 ---@field private _onResult fun(result: table<string, unknown>)
 ---@field private _entries PokewalkerModeSaveEntry[]
 ---@field private _saveId string?
@@ -350,8 +353,9 @@ function PokewalkerMode:_openEntry(entry)
     stepSource = self._stepSource,
     nativeWalker = self._nativeWalker,
     origin = self._origin,
-    width = self._width,
-    height = self._height,
+    measureDisplay = function()
+      return self:_measureDisplay()
+    end,
     graphics = type(_G.love) == "table" and type(_G.love.graphics) == "table" and _G.love.graphics or nil,
     audio = self._audio,
     devicePreferences = self._devicePreferences,
@@ -421,6 +425,7 @@ function PokewalkerMode.new(opts)
     "the companion route needs the save store"
   )
   assert(type(opts.onResult) == "function", "the companion route needs its result handler")
+  assert(type(opts.displayContext) == "table", "the companion route needs its display context")
   local self = setmetatable({
     _versionId = opts.versionId,
     _cacheFs = opts.cacheFs,
@@ -438,6 +443,8 @@ function PokewalkerMode.new(opts)
     _onSelection = opts.onSelection,
     _width = opts.width or 640,
     _height = opts.height or 480,
+    _displayContext = opts.displayContext,
+    _display = nil,
     _onResult = opts.onResult,
     _audio = opts.audio,
     _devicePreferences = opts.devicePreferences,
@@ -1106,16 +1113,23 @@ end
 ---@param height number
 function PokewalkerMode:resize(width, height)
   self._width, self._height = width, height
+  self._display = nil
   self._pickerPlan = nil
   self._pickerPlanKey = nil
-  if self._screen ~= nil then
-    if type(self._screen.cancelPointerCapture) == "function" then
-      self._screen:cancelPointerCapture()
-    end
-    if type(self._screen.resize) == "function" then
-      self._screen:resize(width, height)
-    end
+  if self._screen ~= nil and type(self._screen.cancelPointerCapture) == "function" then
+    self._screen:cancelPointerCapture()
   end
+end
+
+-- The companion screen's host facts: the whole drawable, measured once
+-- per size. A resize re-measures, and the screen re-places its fixed
+-- device pane on its next publication.
+---@return DisplayMeasurement
+function PokewalkerMode:_measureDisplay()
+  if self._display == nil then
+    self._display = self._displayContext:measure(self._width, self._height)
+  end
+  return self._display
 end
 
 function PokewalkerMode:_releasePickerText()

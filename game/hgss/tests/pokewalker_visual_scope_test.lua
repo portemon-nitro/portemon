@@ -7,6 +7,7 @@
 -- stand in for prepared scene and sprite art over the shared pool fake.
 
 local Assert = require("tests.support.Assert")
+local PokewalkerFixture = require("tests.support.PokewalkerFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local OWNER_MODULE = "game.hgss.src.pokewalker.PokewalkerVisuals"
@@ -585,14 +586,15 @@ function T.screen_dispose_releases_only_a_provider_it_owns()
   -- Live preparation borrows the field's shared icon provider through
   -- the preparation resources; closing the child must never release it.
   local borrowed = countingProvider()
-  local liveScreen = Screen.new({ session = session })
+  local measureDisplay = PokewalkerFixture.measuring(256, 192)
+  local liveScreen = Screen.new({ session = session, measureDisplay = measureDisplay })
   liveScreen:preparePresentation({ monIconProvider = borrowed })
   liveScreen:dispose()
   Assert.equal(borrowed.releases, 0, "a borrowed field icon provider survives companion close")
 
   -- A provider composed for one screen is released exactly once by it.
   local owned = countingProvider()
-  local ownedScreen = Screen.new({ session = session, iconProvider = owned })
+  local ownedScreen = Screen.new({ session = session, iconProvider = owned, measureDisplay = measureDisplay })
   ownedScreen:dispose()
   ownedScreen:dispose()
   Assert.equal(owned.releases, 1, "a screen-owned icon provider is released exactly once")

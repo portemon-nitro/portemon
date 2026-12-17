@@ -17,6 +17,9 @@ end
 
 local function mapInput(event, _, plan)
   local eventType = event.type
+  if eventType == "pointer_down" and event.outside == true then
+    return { type = "cancel_outside" }
+  end
   if eventType == "pointer_down" or eventType == "pointer_move" or eventType == "pointer_up" then
     return {
       type = eventType,
@@ -37,11 +40,14 @@ end
 local function planFor(view)
   local width = assert(view.width, "the companion plan needs its logical width") --[[@as integer]]
   local height = assert(view.height, "the companion plan needs its logical height") --[[@as integer]]
-  local geometry = ApplicationLayout.coverOrFrame(
-    assert(view.layoutContext, "the companion plan needs its layout context"),
-    { id = "walker", width = width, height = height },
-    { maxOverdraw = ZERO_CROP }
-  )
+  local context = assert(view.layoutContext, "the companion plan needs its layout context")
+  local native = { id = "walker", width = width, height = height }
+  local geometry = ApplicationLayout.coverOrFrame(context, native, { maxOverdraw = ZERO_CROP })
+  if geometry.placements["walker"] == nil then
+    -- A host too small for an integer device keeps the whole device
+    -- visible at a fractional fit rather than publishing nothing.
+    geometry = ApplicationLayout.emergencyBody(context, native)
+  end
   local pane = geometry.placements["walker"]
   return {
     panes = pane ~= nil and { { id = "walker", placement = pane, interactive = true } } or {},

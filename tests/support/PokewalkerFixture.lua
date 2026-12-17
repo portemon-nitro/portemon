@@ -7,6 +7,7 @@
 
 local Assert = require("tests.support.Assert")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+local DisplayContext = require("libs.ui.src.DisplayContext")
 local Experience = require("libs.mons.src.gen4.Experience")
 local FakeCache = require("tests.support.FakeCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
@@ -27,6 +28,32 @@ local Fixture = {}
 
 Fixture.PROFILE = { name = "GOLD", gender = 0, trainerId = 0 }
 Fixture.DATE = { year = 2009, month = 9, day = 13 }
+
+-- A host display context over one single-surface drawable; measuring
+-- names the drawable size explicitly.
+function Fixture.displayContext()
+  return DisplayContext.new({
+    graphics = {
+      getDimensions = function()
+        return 640, 480
+      end,
+      getDPIScale = function()
+        return 1
+      end,
+    },
+  })
+end
+
+-- A companion `measureDisplay` collaborator over a fixed drawable size.
+---@param width number
+---@param height number
+---@return fun(): DisplayMeasurement
+function Fixture.measuring(width, height)
+  local measurement = Fixture.displayContext():measure(width, height)
+  return function()
+    return measurement
+  end
+end
 
 local function copy(value)
   if type(value) ~= "table" then

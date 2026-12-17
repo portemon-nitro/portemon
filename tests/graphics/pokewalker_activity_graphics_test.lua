@@ -32,9 +32,23 @@ local function quantize(value)
   return math.floor(value * 255 + 0.5)
 end
 
+-- A host drawable the test can resize: the screen measures it on every
+-- publication and re-places its fixed device pane.
+local function resizableHost(width, height)
+  local host = { width = width, height = height }
+  function host.measureDisplay()
+    return Fixture.measuring(host.width, host.height)()
+  end
+  return host
+end
+
+local function devicePlacement(screen)
+  return assert(screen:presentationPlan(), "the open screen publishes its presentation").panes[1].placement
+end
+
 local function drawScreen(screen)
-  local width, height = screen:status().width, screen:status().height
-  local canvas = love.graphics.newCanvas(width, height)
+  local frame = devicePlacement(screen).frame
+  local canvas = love.graphics.newCanvas(frame.x + frame.width, frame.y + frame.height)
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 1)
   screen:draw({ graphics = love.graphics }, screen:status())
@@ -54,12 +68,14 @@ local function assertPresentedFrame(screen, label)
   Assert.equal(rect.width * 64, rect.height * 96, label .. ": the rectangle scales uniformly")
 
   local data = drawScreen(screen)
+  local placement = devicePlacement(screen)
+  local origin = placement.origin or placement.frame
   local colorByIndex = {}
   local indexByColor = {}
   for y = 0, 63 do
     for x = 0, 95 do
-      local hostX = rect.x + math.floor((x + 0.5) * rect.width / 96)
-      local hostY = rect.y + math.floor((y + 0.5) * rect.height / 64)
+      local hostX = math.floor(origin.x + (rect.x + (x + 0.5) * rect.width / 96) * placement.scale)
+      local hostY = math.floor(origin.y + (rect.y + (y + 0.5) * rect.height / 64) * placement.scale)
       local r, g, b, a = data:getPixel(hostX, hostY)
       local key = quantize(r) .. "," .. quantize(g) .. "," .. quantize(b) .. "," .. quantize(a)
       local index = string.byte(frame, y * 96 + x + 1)
@@ -99,6 +115,7 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     source.daySteps = source.daySteps + 400
     Assert.isTrue(session:refresh().ok, "setup banks Watts")
 
+    local host = resizableHost(256, 192)
     local screen = Journey.openScreen({
       versionId = versionId,
       cacheFs = cacheFs,
@@ -106,8 +123,7 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
       session = session,
       source = source,
       origin = "title",
-      width = 960,
-      height = 640,
+      measureDisplay = host.measureDisplay,
     })
     Journey.tickScreen(screen, 30)
     Journey.activate(screen, "dowsing")
@@ -124,18 +140,11 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
     end
     Assert.isTrue(opened, "the paid attempt publishes a logical frame through the composed screen")
 
-    local firstRect = assertPresentedFrame(screen, "initial size")
-    screen:resize(640, 480)
-    local resized = false
-    for _ = 1, 600 do
-      screen:updateFixed({})
-      local status = screen:status()
-      if status.activity ~= nil and status.activity.rect ~= nil and status.activity.rect.width ~= firstRect.width then
-        resized = true
-        break
-      end
-    end
-    Assert.isTrue(resized, "the presented rectangle follows the host size")
+    assertPresentedFrame(screen, "initial size")
+    local firstScale = devicePlacement(screen).scale
+    host.width, host.height = 640, 480
+    screen:updateFixed({})
+    Assert.isTrue(devicePlacement(screen).scale > firstScale, "the presented device follows the host size")
     assertPresentedFrame(screen, "resized")
 
     Journey.closeScreen(screen)
@@ -198,6 +207,7 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
     source.daySteps = source.daySteps + 400
     Assert.isTrue(session:refresh().ok, "setup banks Watts")
 
+    local host = resizableHost(256, 192)
     local screen = Journey.openScreen({
       versionId = versionId,
       cacheFs = cacheFs,
@@ -205,8 +215,7 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
       session = session,
       source = source,
       origin = "title",
-      width = 960,
-      height = 640,
+      measureDisplay = host.measureDisplay,
     })
     Journey.tickScreen(screen, 30)
     Journey.activate(screen, "radar")
@@ -316,7 +325,7 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
       screen:updateFixed({})
     end
     assertPresentedFrame(screen, "battle opening")
-    screen:resize(640, 480)
+    host.width, host.height = 640, 480
     tickUntil("the resized frame to publish", function(s)
       return s.activity ~= nil and s.activity.frame ~= nil
     end, 600)

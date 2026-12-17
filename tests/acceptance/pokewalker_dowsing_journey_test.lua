@@ -159,8 +159,6 @@ function T.tests.app_route_find_resume_receive_and_recall()
       session = session,
       source = source,
       origin = "title",
-      width = 640,
-      height = 480,
     })
     Journey.tickScreen(screen, 30)
     Journey.assertOnlyRealActions(screen:status())
@@ -182,8 +180,6 @@ function T.tests.app_route_find_resume_receive_and_recall()
       session = session,
       source = source,
       origin = "title",
-      width = 640,
-      height = 480,
     })
     Journey.tickScreen(screen, 30)
     Assert.deepEqual(
@@ -313,8 +309,6 @@ function T.tests.app_route_full_pc_refuses_the_receipt_until_it_fits()
         session = reopened,
         source = source,
         origin = "title",
-        width = 640,
-        height = 480,
       })
       Journey.tickScreen(opened, 30)
       return reopened, opened

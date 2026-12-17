@@ -755,6 +755,7 @@ local function openWalkerMode(versionId, origin, initialSaveId, originVersionId)
     onSelection = persistWalkerSelection,
     width = App.drawableWidth,
     height = App.drawableHeight,
+    displayContext = App._launcherDisplayContext(),
     onResult = function(result)
       if result.kind == "main_menu" then
         if mode ~= nil and mode:selectedSaveId() ~= nil then

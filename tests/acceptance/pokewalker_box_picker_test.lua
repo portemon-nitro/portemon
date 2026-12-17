@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
+local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
@@ -221,18 +222,19 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     Assert.equal(backInBox.selectedBox, 1, "staged backs keep the same box selection")
 
     -- Pointer: previous-box plate switches back, slot press selects,
-    -- an empty slot press refuses without leaving the picker.
-    local sx, sy = 640 / 256, 480 / 192
+    -- an empty slot press refuses without leaving the picker. The
+    -- native-size host places the device at 1x, so device and host
+    -- coordinates coincide.
     local prevRect = PcStorageGeometry.BOX_ARROW_RECTS.left
-    press(screen, (prevRect.x + prevRect.width / 2) * sx, (prevRect.y + prevRect.height / 2) * sy)
+    press(screen, prevRect.x + prevRect.width / 2, prevRect.y + prevRect.height / 2)
     Assert.equal(Journey.screenStatus(screen).selectedBox, 0, "the pointer box plate returns to the first box")
     local emptyRect = PcStorageGeometry.boxSlotRect(5)
-    press(screen, (emptyRect.x + emptyRect.width / 2) * sx, (emptyRect.y + emptyRect.height / 2) * sy)
+    press(screen, emptyRect.x + emptyRect.width / 2, emptyRect.y + emptyRect.height / 2)
     local afterEmpty = Journey.screenStatus(screen)
     Assert.equal(afterEmpty.phase, "box", "pressing an empty slot stays in the picker")
     Assert.equal(afterEmpty.selectedSlot, 0, "pressing an empty slot selects nothing")
     local slotRect = PcStorageGeometry.boxSlotRect(0)
-    press(screen, (slotRect.x + slotRect.width / 2) * sx, (slotRect.y + slotRect.height / 2) * sy)
+    press(screen, slotRect.x + slotRect.width / 2, slotRect.y + slotRect.height / 2)
     local pointerCourse = Journey.screenStatus(screen)
     Assert.equal(pointerCourse.phase, "course", "pressing the occupied slot selects it")
     Assert.equal(pointerCourse.selectedBox, 0, "pointer selection keeps the first box")
@@ -297,8 +299,7 @@ function T.tests.home_sprite_animates_from_committed_clip()
       session = session,
       stepSource = source,
       origin = "title",
-      width = 640,
-      height = 480,
+      measureDisplay = Fixture.measuring(256, 192),
       imagePool = pool,
       ownsImagePool = true,
       iconProvider = iconProvider,
@@ -346,6 +347,7 @@ local function openMode(store, firstId)
     lastSelectedSaveId = firstId,
     width = 640,
     height = 480,
+    displayContext = Fixture.displayContext(),
     onResult = function() end,
   })
   return mode, release
@@ -433,9 +435,14 @@ function T.tests.picker_focus_persists_and_pointer_selects()
     Assert.equal(mode:view().saveId, otherId, "pointer selection opens the pressed save")
     -- Through the opened screen, each host tap is a completed contact:
     -- the release frees the captured press so the next tap can map.
+    -- Device targets map to the host through the presented placement.
     local function tapMode(rect)
-      mode:mousepressed(rect.x + rect.width / 2, rect.y + rect.height / 2, 1)
-      mode:mousereleased(rect.x + rect.width / 2, rect.y + rect.height / 2, 1)
+      local placement = mode._screen:presentationPlan().panes[1].placement
+      local origin = placement.origin or placement.frame
+      local x = origin.x + (rect.x + rect.width / 2) * placement.scale
+      local y = origin.y + (rect.y + rect.height / 2) * placement.scale
+      mode:mousepressed(x, y, 1)
+      mode:mousereleased(x, y, 1)
     end
     tapMode(assert(mode:view().targets.depart, "the opened save publishes its departure target"))
     Assert.equal(mode:view().phase, "box", "the host tap opens the box picker")

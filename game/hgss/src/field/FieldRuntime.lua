@@ -2283,6 +2283,9 @@ function FieldRuntime:_composeFieldServices(boot)
     return walkerSourceAdmits()
   end
   self._walkerAvailable = walkerAvailable
+  local function measureWalkerDisplay()
+    return assert(self.presentationDisplay, "the bound companion child requires measured field display")
+  end
   local function createPokewalker()
     local courses = walkerCourses()
     local coursesReady = courses ~= nil
@@ -2351,8 +2354,7 @@ function FieldRuntime:_composeFieldServices(boot)
       session = session,
       stepSource = source,
       origin = "pc",
-      width = 256,
-      height = 192,
+      measureDisplay = measureWalkerDisplay,
       devicePreferences = self.devicePreferences,
     })
   end

@@ -5,6 +5,7 @@
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
+local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local SaveFs = require("libs.storage.src.SaveFs")
@@ -138,6 +139,7 @@ local function openMode(opts)
     lastSelectedSaveId = opts.lastSelectedSaveId,
     width = opts.width or 640,
     height = opts.height or 480,
+    displayContext = Fixture.displayContext(),
     onResult = opts.onResult or function() end,
   })
 end

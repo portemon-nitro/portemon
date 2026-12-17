@@ -14,7 +14,6 @@
 -- away companion's content changes under one species.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
-local DisplayContext = require("libs.ui.src.DisplayContext")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
@@ -40,8 +39,7 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field stepSource PokewalkerStepSource? borrowed installation step source
 ---@field nativeWalker table<string, unknown>? borrowed native shortcut adapter
 ---@field origin string? "title"|"shortcut"|"pc"|"field"
----@field width number?
----@field height number?
+---@field measureDisplay fun(): DisplayMeasurement fresh host display facts the fixed device pane is placed in
 ---@field graphics table<string, unknown>? borrowed host graphics surface
 ---@field onResult fun(result: table<string, unknown>)? standalone exit callback
 ---@field imagePool MenuImageScopePool? shared pool for visual preparation
@@ -65,8 +63,7 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _nativeWalker table<string, unknown>?
 ---@field private _audio { playMenuCue: fun(kind: string) }?
 ---@field private _origin string
----@field private _width number
----@field private _height number
+---@field private _measureDisplay fun(): DisplayMeasurement
 ---@field private _onResult fun(result: table<string, unknown>)?
 ---@field private _imagePool MenuImageScopePool?
 ---@field private _iconProvider table<string, unknown>?
@@ -112,8 +109,6 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _commands table<string, MenuSurface.CommandSpec> bound once per open
 ---@field private _feedbackSchedule MenuTimeline.Prepared finite depart/recall feedback
 ---@field private _sessionPresentation ApplicationPresentation?
----@field private _sessionTried boolean
----@field private _displayContext DisplayContext?
 ---@field private _publishedView table<string, unknown>?
 ---@field private _preparationTick integer tick the current preparation allowance belongs to
 ---@field private _preparationAllowance { remaining: integer } one shared preparation budget per tick
@@ -148,6 +143,12 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _edgeBatch table<string, boolean>? edges latched by the current event batch
 local PokewalkerScreen = {}
 PokewalkerScreen.__index = PokewalkerScreen
+
+-- The fixed logical device pane; the host presentation scales and
+-- places it from measured display facts.
+PokewalkerScreen.WIDTH = 256
+PokewalkerScreen.HEIGHT = 192
+local WIDTH, HEIGHT = PokewalkerScreen.WIDTH, PokewalkerScreen.HEIGHT
 
 -- Bounded wait for a fresh source observation after confirmation:
 -- 600 fixed ticks (10s at the fixed cadence), then the boundary fails.
@@ -310,14 +311,14 @@ end
 function PokewalkerScreen.new(opts)
   assert(type(opts) == "table" and type(opts.session) == "table", "the companion screen requires a session")
   assert(type(opts.session.view) == "function", "the companion screen session must publish its view")
+  assert(type(opts.measureDisplay) == "function", "the companion screen requires its display measurement")
   local self = setmetatable({
     _session = opts.session,
     _stepSource = opts.stepSource,
     _nativeWalker = opts.nativeWalker,
     _audio = opts.audio,
     _origin = opts.origin or "title",
-    _width = opts.width or 320,
-    _height = opts.height or 240,
+    _measureDisplay = opts.measureDisplay,
     _onResult = opts.onResult,
     _imagePool = opts.imagePool,
     _ownsImagePool = opts.ownsImagePool == true,
@@ -362,9 +363,7 @@ function PokewalkerScreen.new(opts)
     _interaction = nil,
     _commands = nil,
     _feedbackSchedule = MenuTimeline.prepare(FEEDBACK_STAGES),
-    _sessionPresentation = nil,
-    _sessionTried = false,
-    _displayContext = nil,
+    _sessionPresentation = ApplicationPresentation.new(PokewalkerInterface.defaults()),
     _publishedView = nil,
     _preparationTick = -1,
     _preparationAllowance = { remaining = 64 },
@@ -582,20 +581,16 @@ local function homePageCount(actions)
   return math.max(1, math.ceil(math.max(0, #actions - 1) / 3))
 end
 
--- The semantic actions the current phase offers. On a small host the
+-- The semantic actions the current phase offers. On the device the
 -- home grid would otherwise take most of the screen and squeeze the
 -- stroll facts and diagnostics off it, so the full list (back last)
 -- pages into stable groups of three activities plus MORE and BACK;
 -- every action keeps its identity and appears on exactly one page.
--- Larger hosts show the full list unchanged.
 ---@param view PokewalkerView
 ---@return string[] the semantic actions the current phase offers
 function PokewalkerScreen:_actions(view)
   local actions = self:_allActions(view)
   if self._phase ~= "home" or #actions <= 5 then
-    return actions
-  end
-  if self._width >= 384 and self._height >= 320 then
     return actions
   end
   local pages = homePageCount(actions)
@@ -610,24 +605,22 @@ function PokewalkerScreen:_actions(view)
 end
 
 -- Action-row grid geometry: up to three actions keep the single
--- full-height row; more actions lay out in a bounded grid (two
--- columns at narrow widths so full labels fit their hit rectangles,
--- three at wide widths) with shorter rows, anchored to the bottom
--- margin. The recall confirmation keeps its reserved single row.
----@param width number
+-- full-height row; more actions lay out in a bounded two-column grid
+-- (so full labels fit their hit rectangles) with shorter rows, anchored
+-- to the bottom margin. The recall confirmation keeps its reserved
+-- single row.
 ---@param count integer
 ---@return integer cols
 ---@return integer rows
 ---@return integer rowHeight
-local function actionGridLayout(width, count)
+local function actionGridLayout(count)
   if count <= 1 then
     return 1, 1, BUTTON_HEIGHT
   end
   if count <= 3 then
     return count, 1, BUTTON_HEIGHT
   end
-  local cols = width >= 384 and 3 or 2
-  return cols, math.ceil(count / cols), 28
+  return 2, math.ceil(count / 2), 28
 end
 
 ---@param actions string[]
@@ -663,12 +656,12 @@ function PokewalkerScreen:_targets(actions)
         slotOf[id] = 1
       end
     end
-    local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (slots - 1)
+    local totalWidth = WIDTH - BUTTON_MARGIN * 2 - BUTTON_GAP * (slots - 1)
     local each = math.max(1, math.floor(totalWidth / slots))
-    local y = self._height - BUTTON_MARGIN - BUTTON_HEIGHT
+    local y = HEIGHT - BUTTON_MARGIN - BUTTON_HEIGHT
     for _, id in ipairs(actions) do
       local slot = slotOf[id]
-      local width = slot == slots and (self._width - BUTTON_MARGIN - (BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP)))
+      local width = slot == slots and (WIDTH - BUTTON_MARGIN - (BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP)))
         or each
       targets[id] = {
         x = BUTTON_MARGIN + (slot - 1) * (each + BUTTON_GAP),
@@ -679,16 +672,16 @@ function PokewalkerScreen:_targets(actions)
     end
     return targets
   end
-  local cols, rows, rowHeight = actionGridLayout(self._width, count)
-  local totalWidth = self._width - BUTTON_MARGIN * 2 - BUTTON_GAP * (cols - 1)
+  local cols, rows, rowHeight = actionGridLayout(count)
+  local totalWidth = WIDTH - BUTTON_MARGIN * 2 - BUTTON_GAP * (cols - 1)
   local each = math.max(1, math.floor(totalWidth / cols))
-  local topY = self._height - BUTTON_MARGIN - (rows * rowHeight + (rows - 1) * BUTTON_GAP)
+  local topY = HEIGHT - BUTTON_MARGIN - (rows * rowHeight + (rows - 1) * BUTTON_GAP)
   for index, id in ipairs(actions) do
     local col = (index - 1) % cols
     local row = math.floor((index - 1) / cols)
     local width = each
     if rows == 1 and col == cols - 1 then
-      width = self._width - BUTTON_MARGIN - (BUTTON_MARGIN + col * (each + BUTTON_GAP))
+      width = WIDTH - BUTTON_MARGIN - (BUTTON_MARGIN + col * (each + BUTTON_GAP))
     end
     targets[id] = {
       x = BUTTON_MARGIN + col * (each + BUTTON_GAP),
@@ -1353,10 +1346,10 @@ end
 -- pointer routing all read this one calculation.
 ---@return { rect: { x: number, y: number, width: number, height: number }, buttons: { x: number, y: number, width: number, height: number }[], modalTop: number, lineH: number, contentBottom: number, actionsTop: number }
 function PokewalkerScreen:_activityLayout()
-  local width, height = self._width, self._height
+  local width, height = WIDTH, HEIGHT
   local sy = height / 192
   local actionCount = self._phase == "confirm_abandon" and 2 or 1
-  local _, rows, rowHeight = actionGridLayout(width, actionCount)
+  local _, rows, rowHeight = actionGridLayout(actionCount)
   local actionsTop = height - BUTTON_MARGIN - (rows * rowHeight + (rows - 1) * BUTTON_GAP)
   local diagLineH = 18 * sy
   local diagLines = (type(self._message) == "string" and 1 or 0) + (type(self._error) == "string" and 1 or 0)
@@ -2268,6 +2261,22 @@ function PokewalkerScreen:_closeFromHome()
   end
 end
 
+-- A press outside the device pane and its frame is the terminal field
+-- dismissal: it closes from any navigation phase at once. An open paid
+-- attempt, its abandon question, and an outstanding commit instead take
+-- the ordinary back route (which asks or cancels first), and a feedback
+-- lock refuses it like any other command.
+function PokewalkerScreen:_dismissOutside()
+  if self._interaction:inputGated() then
+    return
+  end
+  if self._phase == "dowsing" or self._phase == "confirm_abandon" or self._pendingCommit ~= nil then
+    self._interaction:executeCommand({ kind = "back" }, "pointer")
+    return
+  end
+  self:_closeFromHome()
+end
+
 function PokewalkerScreen:_back()
   -- Host cancel during a paid attempt never reaches the controller:
   -- it asks first, and backing out of that question returns to the
@@ -3132,15 +3141,8 @@ function PokewalkerScreen:_applyEvent(event)
     self:_confirmFocused()
   elseif kind == "cancel" then
     self._interaction:executeCommand({ kind = "back" }, "keyboard")
-  elseif kind == "resize" then
-    local width = nonnegativeInteger(event.width)
-    local height = nonnegativeInteger(event.height)
-    if width ~= nil and width > 0 then
-      self._width = width
-    end
-    if height ~= nil and height > 0 then
-      self._height = height
-    end
+  elseif kind == "cancel_outside" then
+    self:_dismissOutside()
   elseif kind == "pointer_down" or kind == "pointer_move" or kind == "pointer_up" then
     if type(event.x) == "number" and type(event.y) == "number" then
       local edge = kind == "pointer_down" and "down" or kind == "pointer_up" and "up" or "move"
@@ -3218,20 +3220,6 @@ function PokewalkerScreen:updateFixed(events)
   end
   self:_advanceActivity()
   self:_publish()
-end
-
----@param width number
----@param height number
-function PokewalkerScreen:resize(width, height)
-  assert(type(width) == "number" and type(height) == "number", "the companion screen resizes to dimensions")
-  self._width = width
-  self._height = height
-  self._demandKey = nil
-  self._fallbackDemandKey = nil
-  self._fallbackRetryTick = 0
-  if not self._disposed and not self._closed then
-    self:_publish()
-  end
 end
 
 -- The committed visual snapshot the plan paints: scene path from the
@@ -3339,8 +3327,8 @@ function PokewalkerScreen:_domainStatus(view)
     pendingCommit = self._pendingCommit ~= nil or nil,
     recallRecoveryOffered = self._recallRecoveryOffered or nil,
     sourcePending = view.sourcePending == true or nil,
-    width = self._width,
-    height = self._height,
+    width = WIDTH,
+    height = HEIGHT,
   }
 end
 
@@ -3379,7 +3367,7 @@ end
 ---@param status table<string, unknown>
 ---@return MenuSurface.Plan
 function PokewalkerScreen:_buildMenuPlan(view, status)
-  local width, height = self._width, self._height
+  local width, height = WIDTH, HEIGHT
   local sx, sy = width / 256, height / 192
   local committed, frameIndex, scenePath = self:_visualSnapshot(view)
   local children = {}
@@ -3388,7 +3376,7 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   end
   add(fillNode("scene", { x = 0, y = 0, width = width, height = height }, color(0.85, 0.88, 0.82, 1)))
   local planActions = type(status.actions) == "table" and status.actions or {}
-  local gridCols, gridRows, gridRowHeight = actionGridLayout(width, #planActions)
+  local gridCols, gridRows, gridRowHeight = actionGridLayout(#planActions)
   if self._phase == "confirm_recall" then
     gridRows, gridRowHeight = 1, BUTTON_HEIGHT
   end
@@ -4038,31 +4026,6 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   })
 end
 
----@return DisplayMeasurement?
-function PokewalkerScreen:_measure()
-  if self._displayContext == nil then
-    local graphics = self._graphics
-    if graphics == nil and type(_G.love) == "table" and type(_G.love.graphics) == "table" then
-      graphics = _G.love.graphics
-    end
-    if graphics == nil or type(graphics.getDimensions) ~= "function" or type(graphics.getDPIScale) ~= "function" then
-      return nil
-    end
-    local ok, context = pcall(DisplayContext.new, { graphics = graphics })
-    if not ok then
-      return nil
-    end
-    self._displayContext = context --[[@as DisplayContext]]
-  end
-  local ok, measurement = pcall(function()
-    return self._displayContext:measure(self._width, self._height)
-  end)
-  if not ok then
-    return nil
-  end
-  return measurement --[[@as DisplayMeasurement]]
-end
-
 -- The revision identity of everything the published plan paints: when
 -- none of it changed, publication is a cache hit and neither the plan
 -- nor the host candidate is rebuilt.
@@ -4130,8 +4093,6 @@ function PokewalkerScreen:_planKey(view)
     tostring(self._recallLatchedLastGood),
     tostring(committed ~= nil and committed.sourceKind or nil),
     feedbackKey,
-    tostring(self._width),
-    tostring(self._height),
     tostring(self._recallResult ~= nil),
     tostring(active ~= nil and active.watts or -1),
     tostring(active ~= nil and active.dailySteps or -1),
@@ -4157,7 +4118,8 @@ function PokewalkerScreen:_publish()
     return self:_domainStatus(self:_view())
   end
   local view = self:_view()
-  local publishKey = self:_planKey(view)
+  local measurement = self._measureDisplay()
+  local publishKey = self:_planKey(view) .. "|" .. measurement.signature
   if publishKey == self._publishKey and self._publishedView ~= nil then
     return self._publishedView
   end
@@ -4176,28 +4138,17 @@ function PokewalkerScreen:_publish()
     self:_renderLeaf(resources or {}, _view, plan)
   end
   status.renderPlan = renderPlan
-  if not self._sessionTried then
-    self._sessionTried = true
-    local ok, session = pcall(ApplicationPresentation.new, PokewalkerInterface.defaults())
-    if ok then
-      self._sessionPresentation = session --[[@as ApplicationPresentation]]
-    end
-  end
-  local measurement = self._sessionPresentation ~= nil and self:_measure() or nil
-  if self._sessionPresentation ~= nil and measurement ~= nil then
-    local candidate, adoptHost = self._sessionPresentation:prepare(measurement, status)
-    local content = candidate.content
-    assert(
-      type(content) == "table" and content.menuPlan == menuPlan,
-      "the companion host candidate carries the admitted leaf plan"
-    )
-    local adoptMenu = self._interaction:preparePublish(menuPlan, { allowedKinds = status.actions })
-    adoptHost()
-    adoptMenu()
-    status.presentation = candidate
-  else
-    self._interaction:publish(menuPlan, { allowedKinds = status.actions })
-  end
+  local presentation = assert(self._sessionPresentation, "a live companion screen owns its presentation")
+  local candidate, adoptHost = presentation:prepare(measurement, status)
+  local content = candidate.content
+  assert(
+    type(content) == "table" and content.menuPlan == menuPlan,
+    "the companion host candidate carries the admitted leaf plan"
+  )
+  local adoptMenu = self._interaction:preparePublish(menuPlan, { allowedKinds = status.actions })
+  adoptHost()
+  adoptMenu()
+  status.presentation = candidate
   -- Focus mirror for status/draw emphasis only; the interaction owns it.
   local focused = self._interaction:focusId()
   if type(focused) == "string" then

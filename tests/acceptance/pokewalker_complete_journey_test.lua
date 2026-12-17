@@ -383,8 +383,6 @@ function T.tests.app_route_radar_capture_receive_and_recall()
       session = session,
       source = source,
       origin = "title",
-      width = 640,
-      height = 480,
     })
     Journey.tickScreen(screen, 30)
     Assert.isTrue(Journey.copy(screen:status().actions)[1] ~= nil, "the composed screen publishes its actions")
@@ -422,8 +420,6 @@ function T.tests.app_route_radar_capture_receive_and_recall()
       session = session,
       source = source,
       origin = "title",
-      width = 640,
-      height = 480,
     })
     Journey.tickScreen(screen, 30)
 
