@@ -23,6 +23,7 @@ local MonCache = require("libs.assets.src.MonCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
 local PokewalkerActivity = require("game.hgss.src.pokewalker.PokewalkerActivity")
+local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local PokewalkerInterface = require("game.hgss.src.pokewalker.PokewalkerInterface")
 local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 local PokewalkerScore = require("game.hgss.src.pokewalker.PokewalkerScore")
@@ -1583,13 +1584,13 @@ function PokewalkerScreen:_uploadLcdFrame(frame)
   if image == nil or data == nil or type(data.setPixel) ~= "function" or type(image.replacePixels) ~= "function" then
     return false
   end
-  local shades = { 255, 190, 118, 36 }
+  local shades = PokewalkerDevice.LCD_SHADES
   local ok = pcall(function()
     for y = 0, 63 do
       local rowBase = y * 96
       for x = 0, 95 do
-        local shade = shades[string.byte(frame, rowBase + x + 1) + 1] / 255
-        data:setPixel(x, y, shade, shade, shade, 1)
+        local shade = shades[string.byte(frame, rowBase + x + 1) + 1]
+        data:setPixel(x, y, shade[1], shade[2], shade[3], 1)
       end
     end
     image:replacePixels(data)
