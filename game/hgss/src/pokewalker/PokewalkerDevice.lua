@@ -1,5 +1,5 @@
 -- The Pokewalker device face: a fixed 256x192 pane holding the shell,
--- LCD bezel, three device buttons, and two context shell keys. Geometry
+-- LCD bezel, and the three device buttons. Geometry
 -- and hit testing are pure; paint draws glossy plastic as vertex-shaded
 -- meshes in pane coordinates under whatever transform the caller
 -- installed, so it never clips with a screen-space scissor. Mesh edges
@@ -28,12 +28,6 @@ PokewalkerDevice.BUTTON_RECTS = {
   right = { x = 156, y = 162, width = 16, height = 16 },
 }
 
----@type { left: PokewalkerDeviceRect, right: PokewalkerDeviceRect }
-PokewalkerDevice.KEY_RECTS = {
-  left = { x = 28, y = 156, width = 48, height = 12 },
-  right = { x = 180, y = 156, width = 48, height = 12 },
-}
-
 local function hex(value)
   return {
     math.floor(value / 65536) % 256 / 255,
@@ -48,7 +42,6 @@ PokewalkerDevice.LCD_SHADES = { hex(0xb4bfa2), hex(0x8b9878), hex(0x58624b), hex
 
 local HIT_PAD = 3
 local BUTTON_NAMES = { "left", "center", "right" }
-local KEY_SIDES = { "left", "right" }
 local NOTHING_PRESSED = {}
 
 ---@param rect PokewalkerDeviceRect
@@ -74,18 +67,6 @@ function PokewalkerDevice.buttonAt(x, y)
   return nil
 end
 
----@param x number pane x
----@param y number pane y
----@return "left"|"right"|nil
-function PokewalkerDevice.keyAt(x, y)
-  for _, name in ipairs(KEY_SIDES) do
-    if contains(PokewalkerDevice.KEY_RECTS[name], x, y) then
-      return name
-    end
-  end
-  return nil
-end
-
 ---@class PokewalkerDeviceShape: PokewalkerDeviceRect
 ---@field radius number corner radius; half the short side makes a pill or disc
 
@@ -96,7 +77,6 @@ local BAND_TOP, BAND_BOTTOM = 92, 100
 local BEZEL = { x = 28, y = 14, width = 200, height = 136, radius = 10 }
 ---@type PokewalkerDeviceShape
 local IR_WINDOW = { x = 114, y = 6, width = 28, height = 5, radius = 2.5 }
-local LINE_HEIGHT = 16
 -- Core width of the antialiasing strokes; LÖVE adds a one-screen-pixel
 -- feather on each side at any scale.
 local STROKE_WIDTH = 0.5
@@ -368,8 +348,6 @@ end
 ---@field bezel PokewalkerContourMesh
 ---@field domes { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
 ---@field sockets { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
----@field key PokewalkerContourMesh
----@field keySocket PokewalkerContourMesh
 
 -- Static meshes, built once per graphics context and kept for its life.
 ---@type table<table, PokewalkerDeviceParts>
@@ -385,7 +363,6 @@ local function partsFor(graphics)
   local shellRim = { 0, 0.6, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 8, 10 }
   local shellInsets = insetsFor(SHELL, shellRim)
   local domeRim = { 0, 0.4, 0.9, 1.5, 2.2, 3 }
-  local key = centred(PokewalkerDevice.KEY_RECTS.left)
   local shadowShape =
     { x = SHELL.x, y = SHELL.y + 2, width = SHELL.width, height = SHELL.height, radius = SHELL.radius }
   parts = {
@@ -402,8 +379,6 @@ local function partsFor(graphics)
     ),
     domes = {},
     sockets = {},
-    key = contourMesh(graphics, key, insetsFor(key, domeRim), domeShade(key.radius, key.width / 2)),
-    keySocket = contourMesh(graphics, key, { -2.4, -1.2, 0, 1 }, socketShade),
   }
   for _, name in ipairs(BUTTON_NAMES) do
     local dome = centred(PokewalkerDevice.BUTTON_RECTS[name])
@@ -426,17 +401,11 @@ local function fill(graphics, part, edge)
   end
 end
 
----@class PokewalkerDeviceText
----@field drawText fun(self: PokewalkerDeviceText, content: string, x: number, y: number)
----@field textWidth fun(self: PokewalkerDeviceText, content: string): number
-
 ---@class PokewalkerDeviceState
----@field keys { left: string?, right: string? } labels of the shown context keys
 ---@field pressed { left: boolean?, center: boolean?, right: boolean? }?
 ---@field dimmed boolean true while the device buttons are held/disabled
----@field text PokewalkerDeviceText
 
--- Paints the shadow, shell, band, IR window, bezel, buttons, and keys in
+-- Paints the shadow, shell, band, IR window, bezel, and buttons in
 -- pane coordinates. The LCD area inside the bezel is left for the
 -- caller. A pressed button is lit from below; dimmed buttons fade toward
 -- the shell. The caller's line style is restored and the colour is left
@@ -470,26 +439,6 @@ function PokewalkerDevice.draw(graphics, state)
     graphics.draw(parts.domes[name].mesh, cx, cy, down and math.pi or 0)
     graphics.setColor(DOME_EDGE[1] * tone, DOME_EDGE[2] * tone, DOME_EDGE[3] * tone, alpha)
     graphics.circle("line", cx, cy, rect.width / 2, 48)
-  end
-  for _, side in ipairs(KEY_SIDES) do
-    local label = state.keys[side]
-    if label ~= nil then
-      local rect = PokewalkerDevice.KEY_RECTS[side]
-      local cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
-      local radius = rect.height / 2
-      graphics.setColor(1, 1, 1, 1)
-      graphics.draw(parts.keySocket.mesh, cx + 0.4, cy + 0.7)
-      graphics.draw(parts.key.mesh, cx, cy)
-      graphics.setColor(DOME_EDGE[1], DOME_EDGE[2], DOME_EDGE[3], 1)
-      graphics.rectangle("line", rect.x, rect.y, rect.width, rect.height, radius, radius, 24)
-      local text = state.text
-      graphics.setColor(1, 1, 1, 1)
-      text:drawText(
-        label,
-        rect.x + math.floor((rect.width - text:textWidth(label)) / 2),
-        rect.y + math.floor((rect.height - LINE_HEIGHT) / 2)
-      )
-    end
   end
   graphics.setLineStyle(lineStyle)
   graphics.setLineWidth(lineWidth)

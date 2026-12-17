@@ -164,15 +164,12 @@ function T.tests.permission_and_pin_answers_are_truthful_and_layout_targets_matc
     local targets = assert(status.targets or status.layout, "the screen publishes hit targets beside its actions")
     Assert.isTrue(type(targets) == "table", "layout targets are a record")
     local rects = {}
-    for _, id in ipairs(status.actions) do
-      local rect = targets[id]
-      if rect ~= nil then
-        rects[id] = rect
-        Assert.isTrue(rect.x >= 0 and rect.y >= 0, id .. " stays on the device")
-        Assert.isTrue(rect.x + rect.width <= 256 and rect.y + rect.height <= 192, id .. " fits the logical device")
-      end
+    for id, rect in pairs(targets) do
+      rects[id] = rect
+      Assert.isTrue(rect.x >= 0 and rect.y >= 0, id .. " stays on the device")
+      Assert.isTrue(rect.x + rect.width <= 256 and rect.y + rect.height <= 192, id .. " fits the logical device")
     end
-    Assert.notNil(rects.depart, "the primary action publishes a touch target")
+    Assert.notNil(rects.status, "the status alert publishes a touch target")
     local ids = {}
     for id in pairs(rects) do
       ids[#ids + 1] = id

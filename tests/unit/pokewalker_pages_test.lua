@@ -98,7 +98,7 @@ local function homePage(overrides)
   return page
 end
 
-local MENU_ITEMS = { "radar", "dowsing", "card", "items", "status" }
+local MENU_ITEMS = { "radar", "dowsing", "connect", "card", "items", "status" }
 
 local function menuPage(selected, overrides)
   local page = { kind = "menu", items = MENU_ITEMS, selected = selected, watts = 1234, alert = false, uiFrame = 0 }
@@ -252,24 +252,32 @@ function T.menu_places_label_arrows_icons_and_watts_like_the_firmware()
   assertRasterAt(frame, catalogRaster("watts"), 80, 48, "the Watt icon sits at (80,48)")
   assertRasterAt(frame, catalogRaster("digit.4"), 72, 48, "the balance's last digit sits at (72,48) unruled")
   assertRasterAt(frame, catalogRaster("digit.1"), 48, 48, "the balance grows leftwards")
-  -- Five icons are centred on the firmware's gentle arch.
-  local arch = { 8, 11, 13, 11, 8 }
-  for index, top in ipairs(arch) do
-    local x = 8 + (index - 1) * 16
-    local key = index <= 2 and "menu." .. MENU_ITEMS[index] .. ".icon" or nil
-    local icon = key ~= nil and catalogRaster(key) or PokewalkerArt.rasters["menu." .. MENU_ITEMS[index] .. ".icon"]
-    assertRasterAt(frame, icon, x, 16 + top, MENU_ITEMS[index] .. " icon on the arch")
+  local function icon(item)
+    if item == "radar" or item == "dowsing" then
+      return catalogRaster("menu." .. item .. ".icon")
+    end
+    return PokewalkerArt.rasters["menu." .. item .. ".icon"]
   end
-  assertRasterAt(frame, catalogRaster("cursor.down.0"), 12, 16, "the cursor bobs above the selected icon")
+  -- Six icons fill the strip on the firmware's gentle arch.
+  for index, top in ipairs({ 8, 11, 13, 13, 11, 8 }) do
+    assertRasterAt(frame, icon(MENU_ITEMS[index]), (index - 1) * 16, 16 + top, MENU_ITEMS[index] .. " on the arch")
+  end
+  assertRasterAt(frame, catalogRaster("cursor.down.0"), 4, 16, "the cursor bobs above the selected icon")
   local nextFrame = PokewalkerPages.compose(lcd, menuPage(1, { uiFrame = 1 }))
-  assertRasterAt(nextFrame, catalogRaster("cursor.down.1"), 12, 16, "the cursor alternates its variant per UI frame")
+  assertRasterAt(nextFrame, catalogRaster("cursor.down.1"), 4, 16, "the cursor alternates its variant per UI frame")
+  -- Five icons are centred on the same arch.
+  local five = { "radar", "dowsing", "connect", "card", "items" }
+  local centred = PokewalkerPages.compose(lcd, menuPage(1, { items = five }))
+  for index, top in ipairs({ 8, 11, 13, 11, 8 }) do
+    assertRasterAt(centred, icon(five[index]), 8 + (index - 1) * 16, 16 + top, five[index] .. " centred on the arch")
+  end
   local card = PokewalkerPages.compose(lcd, menuPage(3))
-  assertRasterAt(card, catalogRaster("cursor.down.0"), 44, 21, "the CARD cursor sits above the arch's top")
+  assertRasterAt(card, catalogRaster("cursor.down.0"), 36, 21, "the CONNECT cursor sits above the arch's top")
   for _, corner in ipairs({ { 8, 0 }, { 87, 0 }, { 8, 15 }, { 87, 15 }, { 8, 8 }, { 87, 8 } }) do
     Assert.equal(pixel(card, corner[1], corner[2]), 3, "a walker-font label is framed like the cartridge labels")
   end
   for y = 16, 23 do
-    for x = 12, 19 do
+    for x = 4, 11 do
       Assert.equal(pixel(card, x, y), 0, "only the selected item carries the cursor")
     end
   end
@@ -464,6 +472,7 @@ end
 
 function T.authored_art_matches_the_raster_contract()
   local expected = {
+    ["menu.connect.icon"] = { 16, 16 },
     ["menu.card.icon"] = { 16, 16 },
     ["menu.items.icon"] = { 16, 16 },
     ["menu.status.icon"] = { 16, 16 },

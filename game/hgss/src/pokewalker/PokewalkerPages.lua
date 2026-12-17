@@ -23,7 +23,7 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 ---@field alert boolean
 ---@field uiFrame integer
 
----@alias PokewalkerMenuItem "radar"|"dowsing"|"card"|"items"|"status"
+---@alias PokewalkerMenuItem "radar"|"dowsing"|"connect"|"card"|"items"|"status"
 
 ---@class PokewalkerMenuPage
 ---@field kind "menu"
@@ -100,7 +100,7 @@ local STEP_RULE_Y = 48
 local STEPS_X = 88
 local CAUGHT_X, CARRIED_X, CARRY_Y = 0, 24, 56
 
-local MENU_LABELS = { card = "TRAINER CARD", items = "ITEMS", status = "STATUS" }
+local MENU_LABELS = { connect = "CONNECT", card = "TRAINER CARD", items = "ITEMS", status = "STATUS" }
 local ICON_STRIP_Y = 16
 -- Icon tops inside the strip by distance from its nearer end.
 local ICON_ARCH = { 8, 11, 13 }

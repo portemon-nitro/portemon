@@ -195,9 +195,12 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     end
     Assert.isTrue(lcdPainted, "HOME draw presents the composed LCD image through the published plan")
 
-    -- Pointer departure through the published home target.
-    local departRect = assert(home.targets.depart, "HOME publishes the departure target")
-    press(screen, departRect.x + departRect.width / 2, departRect.y + departRect.height / 2)
+    -- Pointer departure through the drawn centre button: it opens the
+    -- menu on CONNECT, which walks.
+    local centre = PokewalkerDevice.BUTTON_RECTS.center
+    press(screen, centre.x + centre.width / 2, centre.y + centre.height / 2)
+    Assert.equal(Journey.screenStatus(screen).lcd.item, "connect", "the centre button opens CONNECT")
+    press(screen, centre.x + centre.width / 2, centre.y + centre.height / 2)
     Assert.equal(Journey.screenStatus(screen).phase, "box", "pointer departure opens the box picker")
 
     -- Keyboard: up to the title plate, right cycles to the next box
@@ -259,7 +262,11 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     key(screen, { type = "cancel" })
     local awayHome = Journey.screenStatus(screen)
     Assert.equal(awayHome.lcd.page, "home", "B dismisses the message to the home page")
-    Assert.equal(awayHome.keys.left, "recall", "the away home offers the return key")
+    local offersRecall = false
+    for _, id in ipairs(awayHome.actions) do
+      offersRecall = offersRecall or id == "recall"
+    end
+    Assert.isTrue(offersRecall, "the away home offers the return through CONNECT")
     Journey.closeScreen(screen)
   end, debug.traceback)
   release()
@@ -447,8 +454,9 @@ function T.tests.picker_focus_persists_and_pointer_selects()
       mode:mousepressed(x, y, 1)
       mode:mousereleased(x, y, 1)
     end
-    tapMode(assert(mode:view().targets.depart, "the opened save publishes its departure target"))
-    Assert.equal(mode:view().phase, "box", "the host tap opens the box picker")
+    tapMode(PokewalkerDevice.BUTTON_RECTS.center)
+    tapMode(PokewalkerDevice.BUTTON_RECTS.center)
+    Assert.equal(mode:view().phase, "box", "two centre-button taps walk through CONNECT")
     tapMode(assert(mode:view().targets.back, "the box picker publishes its back target"))
     Assert.equal(mode:view().phase, "home", "the released host tap lets a second tap return home")
     -- B at home closes the walker; with two actionable saves the route

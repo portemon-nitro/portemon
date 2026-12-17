@@ -1,21 +1,21 @@
 -- The companion screen: one semantic state machine over a walker session
 -- in either publication context, presented as the walker device. Home,
 -- box picker, course picker, confirmation, and the recall result are
--- phases of this screen; inside home the LCD navigates its menu, CARD,
--- ITEMS and status pages through the device buttons. Every activation
--- resolves through the one bound MenuInteraction command set to a
--- session action taken once with the session revision. The published
--- MenuSurface plan is the only paint and hit authority: the device
--- buttons, shell keys, and LCD choices dispatch semantic action ids,
--- the box picker cursor is the PC storage grid, and a MenuTimeline
+-- phases of this screen; inside home the LCD navigates its menu,
+-- CONNECT, CARD, ITEMS and status pages through the device buttons.
+-- Every activation resolves through the one bound MenuInteraction
+-- command set to a session action taken once with the session revision.
+-- The published MenuSurface plan is the only paint and hit authority:
+-- the device buttons and LCD choices dispatch semantic action ids, the
+-- box picker cursor is the PC storage grid, and a MenuTimeline
 -- feedback sequence gates input after a successful adoption. Live mode
 -- never writes: the session adopts in memory and the ordinary field
 -- save publishes later. Offline mode publishes through the session's
 -- store commit before any success feedback. Every LCD page composes at
 -- the native 96x64 frame and uploads into the one presented image the
 -- activities also use; the home walk frames decode from the effective
--- appearance with their own timing and re-resolve when the selected or
--- away companion's content changes under one species.
+-- appearance on the firmware's frame clock and re-resolve when the
+-- selected or away companion's content changes under one species.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
@@ -203,8 +203,8 @@ for nodeIndex, node in ipairs(PcStorageGrid.layout("withdraw")) do
 end
 local LAYERS = { "scene", "slots", "rows" }
 
--- Labels of the context shell keys, by the action they dispatch.
-local KEY_LABELS = { depart = "WALK", recall = "RETURN", receive_gifts = "GIFTS" }
+-- CONNECT's choice labels, by the transfer they start.
+local CONNECT_LABELS = { depart = "WALK", recall = "RETURN", receive_gifts = "GIFTS" }
 -- The box picker's own select/back row.
 local BOX_BUTTONS = {
   select_mon = { x = 8, y = 148, width = 118, height = 36, label = "SELECT" },
@@ -230,8 +230,8 @@ local BUTTON_FLASH_TICKS = 6
 -- two edges, one step per second.
 local COMPANION_LEFT_X, COMPANION_RIGHT_X, COMPANION_STEP = 32, 64, 4
 -- Pictogram menu items in device order; STATUS only while offered.
-local MENU_ITEMS = { "radar", "dowsing", "card", "items" }
-local CARD_MENU_INDEX = 3
+local MENU_ITEMS = { "radar", "dowsing", "connect", "card", "items" }
+local CONNECT_MENU_INDEX = 3
 local ACTIVITY_WATTS = PokewalkerState.ACTIVITY_WATTS
 -- Cartridge messages the menu gives for an item that cannot run.
 local MESSAGE_NOT_ENOUGH_WATTS = 20
@@ -2986,6 +2986,24 @@ function PokewalkerScreen:_companionPose()
   return { large = false, x = COMPANION_RIGHT_X - (step - span) * COMPANION_STEP, facingRight = false }
 end
 
+-- The transfers CONNECT starts, as offered now: the walk out or the
+-- return home, then receiving gifts.
+---@param view PokewalkerView
+---@return string[] transfer action ids
+function PokewalkerScreen:_transfers(view)
+  local offered = actionSet(self:_actions(view))
+  local transfers = {}
+  if offered.depart then
+    transfers[1] = "depart"
+  elseif offered.recall then
+    transfers[1] = "recall"
+  end
+  if offered.receive_gifts then
+    transfers[#transfers + 1] = "receive_gifts"
+  end
+  return transfers
+end
+
 -- Why a paid menu item cannot start now, in the firmware's words where
 -- it has them.
 ---@param view PokewalkerView
@@ -3058,7 +3076,18 @@ function PokewalkerScreen:_homeModel(view)
       "resume_reward"
     )
   end
-  if nav.page == "menu" then
+  if nav.page == "connect" then
+    local choices = {}
+    for _, id in ipairs(self:_transfers(view)) do
+      choices[#choices + 1] = { label = CONNECT_LABELS[id], action = id }
+    end
+    local page = { kind = "text", title = "CONNECT", box = { "CHOOSE WHAT", "TO SEND" }, uiFrame = uiFrame }
+    if #choices == 0 then
+      page.box = { "NOTHING TO SEND" }
+      return { page = "connect", view = page }
+    end
+    return self:_choiceModel("connect", page, choices)
+  elseif nav.page == "menu" then
     local items = self:_menuItems(view)
     local index = math.min(nav.index, #items)
     local item = items[index]
@@ -3400,37 +3429,18 @@ function PokewalkerScreen:_lcdModel(view)
   return self:_confirmModel(view)
 end
 
----@param view PokewalkerView
+-- Pane-space touch targets of the affordances drawn now: the LCD
+-- choices (a navigation choice under its own id) and the status alert,
+-- or the box picker's own row.
 ---@param model PokewalkerLcdModel
----@return { left: string?, right: string? } the action each shown shell key dispatches
-function PokewalkerScreen:_keys(view, model)
-  if model.page ~= "home" then
-    return {}
-  end
-  local offered = actionSet(self:_actions(view))
-  return {
-    left = offered.depart and "depart" or (offered.recall and "recall" or nil),
-    right = offered.receive_gifts and "receive_gifts" or nil,
-  }
-end
-
--- Pane-space touch targets of the affordances drawn now: the shell
--- keys, the LCD choices (a navigation choice under its own id), and
--- the status alert, or the box picker's own row.
----@param model PokewalkerLcdModel
----@param keys { left: string?, right: string? }
 ---@return table<string, { x: number, y: number, width: number, height: number }>
-function PokewalkerScreen:_targets(model, keys)
+function PokewalkerScreen:_targets(model)
   local targets = {}
   if self._phase == "box" then
     for id, button in pairs(BOX_BUTTONS) do
       targets[id] = { x = button.x, y = button.y, width = button.width, height = button.height }
     end
     return targets
-  end
-  for side, id in pairs(keys) do
-    local rect = PokewalkerDevice.KEY_RECTS[side]
-    targets[id] = { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
   end
   local lcd = PokewalkerDevice.LCD_RECT
   local function onPane(rect)
@@ -3456,7 +3466,8 @@ function PokewalkerScreen:_targets(model, keys)
 end
 
 -- The centre button on a menu item: a paid activity starts (or the
--- firmware's reason shows when it cannot), ITEMS and CARD open their
+-- firmware's reason shows when it cannot), CONNECT starts its one
+-- offered transfer or asks which of two, ITEMS and CARD open their
 -- pages, and STATUS takes its offers.
 ---@param view PokewalkerView
 ---@param model PokewalkerLcdModel
@@ -3473,6 +3484,18 @@ function PokewalkerScreen:_pickMenuItem(view, model)
   end
   if item == STATUS_CHOICE then
     self:_openNavChoice(STATUS_CHOICE, view, model)
+    return
+  end
+  if item == "connect" then
+    local transfers = self:_transfers(view)
+    if #transfers == 0 then
+      self._nav.error = NOT_NOW
+    elseif #transfers == 1 then
+      self._interaction:executeCommand({ kind = transfers[1] }, "keyboard")
+    else
+      self._nav = { page = "connect", index = 1, menuIndex = model.index, parent = "menu" }
+      self._choiceCursor = nil
+    end
     return
   end
   if item == "items" and #self:_carriedNames(view) == 0 then
@@ -3515,7 +3538,7 @@ end
 -- button ("left"|"center"|"right") or B ("back"). A choice row moves
 -- its cursor with the arrows. As on the firmware, the home buttons
 -- open the menu (right on its first item, left on its last, centre on
--- CARD), the arrows leave the menu past either end and leave CARD and
+-- CONNECT), the arrows leave the menu past either end and leave CARD and
 -- ITEMS from their first page, and any button dismisses a menu
 -- reason. B steps back one level.
 ---@param input "left"|"center"|"right"|"back"
@@ -3570,7 +3593,7 @@ function PokewalkerScreen:_press(input)
   end
   local step = input == "right" and 1 or -1
   if model.page == "home" then
-    local index = input == "center" and CARD_MENU_INDEX or (input == "left" and #self:_menuItems(view) or 1)
+    local index = input == "center" and CONNECT_MENU_INDEX or (input == "left" and #self:_menuItems(view) or 1)
     self._nav = { page = "menu", index = index, menuIndex = index, parent = "home" }
   elseif model.page == "menu" then
     if input == "center" then
@@ -3892,8 +3915,7 @@ end
 function PokewalkerScreen:_domainStatus(view)
   local actions = self:_actions(view)
   local model = self:_lcdModel(view)
-  local keys = self:_keys(view, model)
-  local targets = self:_targets(model, keys)
+  local targets = self:_targets(model)
   local snapshot = nil
   local source = self._stepSource
   if source ~= nil and type(source.snapshot) == "function" then
@@ -3924,7 +3946,6 @@ function PokewalkerScreen:_domainStatus(view)
     status = view.sourceStatus,
     actions = actions,
     targets = targets,
-    keys = keys,
     lcd = lcdStatus(model),
     phase = self._phase,
     active = view.active,
@@ -4117,8 +4138,8 @@ function PokewalkerScreen:_addBoxPicker(view, status, add)
 end
 
 -- Builds the admitted leaf token for the current phase: the device face
--- and its LCD, with invisible controls over the drawn shell keys and
--- LCD choices (device buttons route by PokewalkerDevice hit testing),
+-- and its LCD, with invisible controls over the drawn LCD choices
+-- (device buttons route by PokewalkerDevice hit testing),
 -- or the box picker.
 ---@param view PokewalkerView
 ---@param status table<string, unknown>
@@ -4131,12 +4152,6 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
   if self._phase == "box" then
     self:_addBoxPicker(view, status, add)
   else
-    local labels = {}
-    for side, id in
-      pairs(status.keys --[[@as table<string, string>]])
-    do
-      labels[side] = KEY_LABELS[id]
-    end
     add(MenuSurface.custom({
       layer = "scene",
       name = "walkerDevice",
@@ -4144,7 +4159,6 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
       -- The device buttons dim exactly while their accessory edges are
       -- rejected (a held display).
       value = {
-        keys = labels,
         dimmed = self._phase == "dowsing" and self._displaySuspended,
         pressed = self:_pressedButtons(),
       },
@@ -4366,15 +4380,7 @@ function PokewalkerScreen:_renderLeaf(resources, view, plan)
       return
     end
     if op.name == "walkerDevice" then
-      -- Key labels need a measuring text renderer; without one the keys
-      -- stay unlabeled and undrawn while their targets keep working.
-      local measures = textRenderer ~= nil and type(textRenderer.textWidth) == "function"
-      PokewalkerDevice.draw(graphics, {
-        keys = measures and value.keys or {},
-        pressed = value.pressed,
-        dimmed = value.dimmed == true,
-        text = textRenderer --[[@as PokewalkerDeviceText]],
-      })
+      PokewalkerDevice.draw(graphics, { pressed = value.pressed, dimmed = value.dimmed == true })
     elseif op.name == "walkerLcd" then
       local image = self._lcdImage
       if image ~= nil and self._lcdImageFrame ~= nil and not self._displaySuspended then

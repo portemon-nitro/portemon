@@ -1,7 +1,7 @@
 -- Pokewalker device face: pure geometry and hit testing over the fixed
 -- 256x192 pane, the LCD palette ordering, and the paint contract the
 -- screen relies on (meshes inside the pane, controls off the LCD and on
--- the shell, labels through the text renderer, pressed/dimmed buttons,
+-- the shell, pressed/dimmed buttons,
 -- meshes built once) against a recording graphics fake.
 
 local Assert = require("tests.support.Assert")
@@ -13,9 +13,6 @@ local function rects()
   local all = {}
   for name, rect in pairs(Device.BUTTON_RECTS) do
     all[#all + 1] = { name = "button " .. name, rect = rect }
-  end
-  for name, rect in pairs(Device.KEY_RECTS) do
-    all[#all + 1] = { name = "key " .. name, rect = rect }
   end
   all[#all + 1] = { name = "lcd", rect = Device.LCD_RECT }
   return all
@@ -42,7 +39,7 @@ function T.rects_lie_inside_the_pane_and_the_lcd_is_the_native_frame_at_2x()
   Assert.equal(Device.LCD_RECT.height, 64 * 2, "the LCD is 64 high at 2x")
 end
 
-function T.buttons_keys_and_lcd_never_overlap()
+function T.buttons_and_lcd_never_overlap()
   local all = rects()
   for first = 1, #all do
     for second = first + 1, #all do
@@ -55,16 +52,9 @@ function T.hit_testing_resolves_each_control_and_nothing_over_the_lcd()
   for name, rect in pairs(Device.BUTTON_RECTS) do
     local x, y = centre(rect)
     Assert.equal(Device.buttonAt(x, y), name, name .. " button centre")
-    Assert.equal(Device.keyAt(x, y), nil, name .. " button centre is no key")
-  end
-  for name, rect in pairs(Device.KEY_RECTS) do
-    local x, y = centre(rect)
-    Assert.equal(Device.keyAt(x, y), name, name .. " key centre")
-    Assert.equal(Device.buttonAt(x, y), nil, name .. " key centre is no button")
   end
   local x, y = centre(Device.LCD_RECT)
   Assert.equal(Device.buttonAt(x, y), nil, "the LCD is not a button")
-  Assert.equal(Device.keyAt(x, y), nil, "the LCD is not a key")
   local left = Device.BUTTON_RECTS.left
   Assert.equal(Device.buttonAt(left.x - 3, left.y), "left", "hit areas pad the drawn button")
   Assert.equal(Device.buttonAt(left.x - 4, left.y), nil, "padding stops at 3px")
@@ -117,17 +107,6 @@ local function recordingGraphics()
   return graphics
 end
 
-local function recordingText()
-  local text = { drawn = {} }
-  function text:textWidth(content)
-    return #content * 4
-  end
-  function text:drawText(content, x, y)
-    self.drawn[#self.drawn + 1] = { content = content, x = x, y = y }
-  end
-  return text
-end
-
 local function draws(graphics)
   local result = {}
   for _, call in ipairs(graphics.calls) do
@@ -176,7 +155,7 @@ local function drawnAt(graphics, rect)
 end
 
 local function state(overrides)
-  local result = { keys = { left = "BACK", right = "GIFTS" }, dimmed = false, text = recordingText() }
+  local result = { dimmed = false }
   for key, value in pairs(overrides or {}) do
     result[key] = value
   end
@@ -200,9 +179,6 @@ function T.draw_paints_meshes_inside_the_pane_and_keeps_controls_off_the_lcd()
   for _, rect in pairs(Device.BUTTON_RECTS) do
     controls[#controls + 1] = rect
   end
-  for _, rect in pairs(Device.KEY_RECTS) do
-    controls[#controls + 1] = rect
-  end
   for _, rect in ipairs(controls) do
     local placed = drawnAt(graphics, rect)
     Assert.isTrue(#placed > 0, "each control paints at its own centre")
@@ -219,7 +195,7 @@ function T.draw_paints_meshes_inside_the_pane_and_keeps_controls_off_the_lcd()
   end
 end
 
-function T.shell_keys_and_buttons_sit_on_the_opaque_shell()
+function T.buttons_sit_on_the_opaque_shell()
   local graphics = recordingGraphics()
   Device.draw(graphics, state())
   local shell = {}
@@ -269,20 +245,6 @@ function T.meshes_are_built_once_per_graphics_and_caller_state_is_restored()
   Assert.equal(table.concat(graphics.color, ","), "1,1,1,1", "the colour is left white")
 end
 
-function T.draw_labels_only_the_supplied_keys_inside_them()
-  local text = recordingText()
-  local graphics = recordingGraphics()
-  Device.draw(graphics, { keys = { left = "BACK" }, dimmed = false, text = text })
-  Assert.equal(#text.drawn, 1, "only the supplied key label is drawn")
-  Assert.equal(text.drawn[1].content, "BACK", "the label goes through the text renderer")
-  local key = Device.KEY_RECTS.left
-  Assert.isTrue(
-    text.drawn[1].x >= key.x and text.drawn[1].x + 16 <= key.x + key.width,
-    "the label is centred inside its key"
-  )
-  Assert.equal(#drawnAt(graphics, Device.KEY_RECTS.right), 0, "an unlabelled key is not painted")
-end
-
 local function signature(calls)
   local parts = {}
   for _, call in ipairs(calls) do
@@ -313,9 +275,6 @@ function T.pressed_buttons_repaint_only_themselves_and_dimming_fades_without_bla
       call.name ~= "draw" and call.mode == "fill" and call.color[1] == 0 and call.color[2] == 0,
       "dimming paints no black overlay"
     )
-  end
-  for side, rect in pairs(Device.KEY_RECTS) do
-    Assert.equal(signature(drawnAt(dimmed, rect)), signature(drawnAt(plain, rect)), side .. " key ignores dimming")
   end
 end
 

@@ -1,7 +1,7 @@
 -- Product-authored 4-index LCD art for the Pokewalker pages that the
 -- cartridge catalog does not carry, drawn at the firmware's sizes: the
--- CARD, ITEMS and STATUS menu icons, the 8x16 page arrows, the menu
--- fee slash, the CARD course icon, the inventory's treasure chest, the
+-- CONNECT, CARD, ITEMS and STATUS menu icons, the 8x16 page arrows, the
+-- menu fee slash, the CARD course icon, the inventory's treasure chest, the
 -- status alert mark, and the companion-less home scene.
 -- Rasters have the compositor's shape: index bytes 0 (background)
 -- through 3 (ink), row-major.
@@ -153,6 +153,25 @@ M.rasters = {
     "....3...........",
     "..33333.........",
     ".3333333........",
+    "................",
+  }),
+  -- The infrared window sending its signal: the link to the game.
+  ["menu.connect.icon"] = raster(16, 16, {
+    "................",
+    "................",
+    "..........3.....",
+    "...........3....",
+    "........3...3...",
+    ".........3..3...",
+    ".33333....3..3..",
+    ".32223....3..3..",
+    ".32223....3..3..",
+    ".33333....3..3..",
+    ".........3..3...",
+    "........3...3...",
+    "...........3....",
+    "..........3.....",
+    "................",
     "................",
   }),
   -- A trainer card: a head-and-shoulders silhouette beside text lines.
