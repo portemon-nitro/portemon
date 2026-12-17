@@ -921,10 +921,17 @@ end
 function T.failed_retry_keeps_the_drawn_targets_under_a_pointer_press()
   local world, source, session, screen = heldRecallScreen()
   local savesBefore = world.wrappedStore.saves
+  local heldTargets = screen:status().targets
   failHeldBoundary(source)
   screen:updateFixed({})
   Assert.isTrue(screen:status().recallRecoveryOffered == true, "the failed fresh read offers recovery")
   local offeredBack = screen:status().targets.back
+  Assert.deepEqual(offeredBack, heldTargets.back, "Back keeps its drawn LCD rect when the boundary settles")
+  Assert.deepEqual(
+    screen:status().targets.confirm_recall,
+    heldTargets.confirm_recall,
+    "the fresh Recall keeps its drawn LCD rect when the boundary settles"
+  )
   -- Retry: the held retry withdraws the last-known choice again. The
   -- drawn Back rectangle must not move while that slot is reserved
   -- but unoffered.
@@ -943,6 +950,44 @@ function T.failed_retry_keeps_the_drawn_targets_under_a_pointer_press()
   Assert.equal(world.wrappedStore.saves, savesBefore, "no recall transaction is written by the converted press")
   Assert.notNil(world:reload().pokewalker.active, "the saved stroll is unchanged by the converted press")
   settleExplicitly(screen, session, source)
+  screen:dispose()
+  session:close()
+end
+
+-- A notice longer than the three body rows pages itself above the
+-- choice row on a fixed cadence: every line is read while the drawn
+-- choices and their targets never move.
+function T.long_confirmation_notices_page_above_fixed_choices()
+  local _, source, session, screen = heldRecallScreen()
+  failHeldBoundary(source)
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.isTrue(status.recallRecoveryOffered == true, "setup offers the recovery choice")
+  Assert.isTrue((status.lcd.count or 1) > 1, "the failure notice spans several body pages")
+  local targets = {}
+  for _, id in ipairs({ "confirm_recall", "recall_last_good", "back" }) do
+    targets[id] = assert(status.targets[id], id .. " is drawn")
+  end
+  local pages = {}
+  for _ = 1, 600 do
+    local lcd = screen:status().lcd
+    Assert.equal(#lcd.choices, 3, "the choice row stays while the notice pages")
+    Assert.isTrue(#lcd.lines <= 3, "each body page fits above the choices")
+    pages[lcd.index] = table.concat(lcd.lines, " ")
+    for id, rect in pairs(targets) do
+      Assert.deepEqual(screen:status().targets[id], rect, id .. " keeps its rect while the notice pages")
+    end
+    screen:updateFixed({})
+  end
+  local read = {}
+  for index = 1, status.lcd.count do
+    read[index] = assert(pages[index], "body page " .. index .. " is shown")
+  end
+  Assert.isTrue(
+    table.concat(read, " "):find("recall using last known steps", 1, true) ~= nil,
+    "the whole notice is readable"
+  )
+  Assert.notNil(session:view().active, "paging the notice settles nothing")
   screen:dispose()
   session:close()
 end
@@ -1420,6 +1465,65 @@ function T.items_pages_name_each_carried_gift()
   session:close()
 end
 
+function T.depart_flow_through_device()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  tapAt(screen, PokewalkerDevice.KEY_RECTS.left)
+  Assert.equal(screen:status().phase, "box", "the WALK key opens the box picker")
+  act(screen, "select_mon", { box = 0, slot = 0 })
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "course", "picking a companion opens the course picker")
+  Assert.isTrue(status.lcd.count > 1, "setup unlocks more than one course")
+  local first = status.lcd.index
+  status = device(screen, "right")
+  Assert.isTrue(status.lcd.index ~= first, "the right button cycles the course")
+  local courseId = status.unlockedCourses[status.lcd.index]
+  status = device(screen, "center")
+  Assert.equal(status.phase, "confirm_depart", "the centre button selects the course")
+  Assert.equal(status.lcd.page, "confirm", "departure asks on the LCD")
+  Assert.equal(status.lcd.selected, "confirm_depart", "the question starts on YES")
+  device(screen, "center")
+  local active = session:view().active
+  Assert.notNil(active, "YES departs")
+  assert(active ~= nil)
+  Assert.equal(active.courseId, courseId, "the companion walks the picked course")
+  screen:dispose()
+  session:close()
+end
+
+function T.depart_and_reunion_feedback_read_on_the_lcd()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "depart")
+  act(screen, "select_mon", { box = 0, slot = 0 })
+  act(screen, "select_course", { courseId = 0 })
+  act(screen, "confirm_depart")
+  local status = screen:status()
+  Assert.isTrue(status.feedbackActive == true, "the departure locks input briefly")
+  Assert.equal(status.lcd.page, "feedback", "the lock shows its own LCD page")
+  Assert.deepEqual(status.lcd.lines, { "DEPARTED!" }, "the departure page reads one line")
+  tickUntil(screen, "the departure feedback to settle", function(s)
+    return s.feedbackActive == nil
+  end, 30)
+  Assert.equal(screen:status().lcd.page, "message", "the departure message follows the lock")
+
+  earnSteps(world, session, 100)
+  act(screen, "recall")
+  act(screen, "confirm_recall")
+  status = screen:status()
+  Assert.isTrue(status.feedbackActive == true, "the reunion locks input briefly")
+  Assert.equal(status.lcd.page, "feedback", "the reunion lock shows its own LCD page")
+  Assert.deepEqual(status.lcd.lines, { "WELCOME HOME!" }, "the reunion page reads one line")
+  tickUntil(screen, "the reunion feedback to settle", function(s)
+    return s.feedbackActive == nil
+  end, 30)
+  Assert.equal(screen:status().lcd.page, "result", "the result pages follow the lock")
+  screen:dispose()
+  session:close()
+end
+
 function T.recall_choices_keep_their_ink_inside_their_choice_rects()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
@@ -1626,6 +1730,23 @@ function T.post_admission_upload_failure_holds_input_score_and_time_until_the_re
     return type(s.error) == "string" and s.error:find("walker display is unavailable", 1, true) ~= nil
   end, 300)
   Assert.isTrue(recording.stops >= 1, "suspension holds the sounding output instead of leaving it droning")
+  Assert.equal(suspended.lcd.notice, "DISPLAY UNAVAILABLE", "the held display names itself")
+  local drawn = {}
+  local textRenderer = {}
+  function textRenderer:drawText(value)
+    drawn[#drawn + 1] = value
+  end
+  screen:draw({
+    graphics = {
+      rectangle = function() end,
+      setColor = function() end,
+      draw = function() end,
+      polygon = function() end,
+      circle = function() end,
+    },
+    textRenderer = textRenderer,
+  })
+  Assert.isTrue(table.concat(drawn, "\n"):find("DISPLAY UNAVAILABLE", 1, true) ~= nil, "the blank LCD says why")
   local playsAtHold = recording.plays
   local frozenElapsed = assert(score:position(), "the held score keeps its timeline position").elapsedTicks
   local heldPatch = suspended.activity.selectedPatch
@@ -2205,6 +2326,82 @@ function T.pending_reward_keeps_the_status_offers_reachable()
   session:close()
 end
 
+function T.reward_page_names_the_reward_and_declines_through_a_confirm()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION", "ETHER", "SITRUS_BERRY" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 1)
+  local offeredKey = world.courses[0].items[1].item
+  world.source.status = "denied"
+  local results = {}
+  local screen = openCatalogScreen(world, session, world.source, {
+    nativeWalker = {
+      canPinWalkerShortcut = function()
+        return true
+      end,
+      requestPinWalkerShortcut = function()
+        return { status = "ok" }
+      end,
+    },
+    onResult = function(result)
+      results[#results + 1] = result
+    end,
+  })
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "reward", "the pending result owns home")
+  Assert.equal(status.lcd.message, 66, "the cartridge Reward message titles the page")
+  Assert.isTrue(lcdText(screen):find(offeredKey, 1, true) ~= nil, "the reward page names the reward")
+  Assert.equal(status.lcd.selected, "resume_reward", "the cursor starts on GO")
+
+  -- The status page opened over the reward steps back to the reward,
+  -- and the next B closes the walker from there.
+  deviceUntil(screen, "right", "the status choice", function(lcd)
+    return lcd.selected == "status"
+  end)
+  device(screen, "center")
+  Assert.equal(screen:status().lcd.page, "status", "two offers open the status page over the reward")
+  device(screen, "back")
+  Assert.equal(screen:status().lcd.page, "reward", "B from the status page returns to the reward")
+
+  -- Left selects NO; the centre button asks before declining.
+  deviceUntil(screen, "left", "the decline choice", function(lcd)
+    return lcd.selected == "decline"
+  end)
+  status = device(screen, "center")
+  Assert.equal(status.lcd.page, "decline", "NO asks before declining")
+  Assert.deepEqual(status.lcd.choices, { "YES", "NO" }, "the decline question is a YES/NO page")
+  Assert.notNil(session:view().active.pendingReward, "asking declines nothing")
+  device(screen, "right")
+  status = device(screen, "center")
+  Assert.equal(status.lcd.page, "reward", "NO keeps the reward")
+  tapAt(screen, assert(status.targets.decline, "the decline choice is a touch target"))
+  Assert.equal(screen:status().lcd.page, "decline", "tapping NO asks too")
+  device(screen, "back")
+  Assert.equal(screen:status().lcd.page, "reward", "B from the question returns to the reward")
+  Assert.equal(#results, 0, "stepping back never closed the walker")
+  device(screen, "back")
+  Assert.equal(#results, 1, "B on the reward page closes the walker")
+  screen:dispose()
+
+  screen = openCatalogScreen(world, session, world.source)
+  deviceUntil(screen, "left", "the decline choice", function(lcd)
+    return lcd.selected == "decline"
+  end)
+  device(screen, "center")
+  device(screen, "center")
+  screen:updateFixed({})
+  Assert.isNil(session:view().active.pendingReward, "YES declines the reward")
+  if screen:status().lcd.page == "message" then
+    device(screen, "back")
+  end
+  Assert.equal(screen:status().lcd.page, "home", "home follows the resolved reward")
+  screen:dispose()
+  session:close()
+end
+
 function T.without_lcd_art_the_walker_prepares_and_only_closes()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
@@ -2375,9 +2572,11 @@ function T.failed_durable_retry_under_a_sounding_cue_is_bounded_by_the_host_cade
     world.wrappedStore.failSave = true
     local savesBefore = world.wrappedStore.saves
     screen:applyEvents({ { type = "confirm" } })
-    tickUntil(screen, "the refused replace to freeze", function(s)
+    local frozen = tickUntil(screen, "the refused replace to freeze", function(s)
       return s.activity ~= nil and s.activity.error ~= nil
     end, 300)
+    Assert.equal(frozen.lcd.notice, "COULD NOT SAVE", "the refused save reads on the LCD")
+    Assert.isTrue(screen._lcdImageFrame ~= frozen.activity.frame, "the notice is drawn over the attempt's frame")
     Assert.equal(
       world.wrappedStore.saves - savesBefore,
       1,
@@ -2538,10 +2737,10 @@ function T.small_host_menus_keep_every_line_reachable_at_pc_size()
   tickUntil(screen2, "the recovery recall result", function(s)
     return s.phase == "result"
   end)
-  Assert.equal(screen2:status().lcd.page, "result", "the result is an LCD page")
   tickUntil(screen2, "the reunion feedback to settle", function(s)
     return s.feedbackActive == nil
   end, 30)
+  Assert.equal(screen2:status().lcd.page, "result", "the result is an LCD page")
   local resultText = pagedText(screen2)
   Assert.isTrue(resultText:find("LEVEL", 1, true) ~= nil, "the result pages keep the level change")
   Assert.isTrue(resultText:find("NEW COURSE", 1, true) ~= nil, "the result pages keep the new course")

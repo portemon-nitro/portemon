@@ -1,9 +1,11 @@
 -- Pure composition of the Pokewalker's LCD pages (home, menu, text,
--- course picker) over the PokewalkerLcd compositor and the
--- product-authored art. Pages are plain data; composing one clears
--- the compositor and returns its 96x64 index frame.
+-- course picker, and a notice over an activity frame) over the
+-- PokewalkerLcd compositor and the product-authored art. Pages are
+-- plain data; composing one clears the compositor and returns its
+-- 96x64 index frame.
 
 local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
+local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 
 ---@alias PokewalkerRaster { width: integer, height: integer, pixels: string }
 
@@ -22,7 +24,8 @@ local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
 
 ---@class PokewalkerTextPage
 ---@field kind "text"
----@field lines string[] at most three rows with choices, four without
+---@field message integer? cartridge message raster drawn on the first row, above the lines
+---@field lines string[] the rows left after the message row; at most three with choices, four without
 ---@field choices string[]? side by side on the last row
 ---@field cursor integer? selected choice
 ---@field alert boolean? status alert at the top-right corner
@@ -34,7 +37,12 @@ local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
 ---@field index integer
 ---@field count integer
 
----@alias PokewalkerPage PokewalkerHomePage|PokewalkerMenuPage|PokewalkerTextPage|PokewalkerCoursePage
+---@class PokewalkerNoticePage
+---@field kind "notice"
+---@field frame string 96x64 index frame the notice covers
+---@field line string drawn framed on the bottom row
+
+---@alias PokewalkerPage PokewalkerHomePage|PokewalkerMenuPage|PokewalkerTextPage|PokewalkerCoursePage|PokewalkerNoticePage
 
 local M = {}
 
@@ -44,6 +52,10 @@ local CHOICE_Y = 48
 local CURSOR_INSET = 8
 local CURSOR_DROP = 4
 local NO_BORDERS = 0
+local ALL_BORDERS = PokewalkerLcd.BORDER_TOP
+  + PokewalkerLcd.BORDER_BOTTOM
+  + PokewalkerLcd.BORDER_LEFT
+  + PokewalkerLcd.BORDER_RIGHT
 
 local MOTIF_X, COMPANION_X, SCENE_Y = 4, 60, 6
 local GROUND_Y = 30
@@ -109,9 +121,13 @@ end
 local function composeText(lcd, page)
   local choices = page.choices
   local slot = choiceWidth(page)
-  assert(#page.lines <= (choices ~= nil and 3 or 4), "a text page has four rows including its choices")
+  local first = page.message ~= nil and 1 or 0
+  assert(first + #page.lines <= (choices ~= nil and 3 or 4), "a text page has four rows including its choices")
+  if page.message ~= nil then
+    lcd:message(0, page.message, NO_BORDERS, false, 0)
+  end
   for row, line in ipairs(page.lines) do
-    lcd:name(0, (row - 1) * ROW_HEIGHT, line, WIDTH, NO_BORDERS)
+    lcd:name(0, (first + row - 1) * ROW_HEIGHT, line, WIDTH, NO_BORDERS)
   end
   if page.alert then
     lcd:blit(HOME_ALERT_X, 0, PokewalkerArt.rasters["status.alert"])
@@ -143,11 +159,19 @@ local function composeCourse(lcd, page)
   lcd:name(0, COURSE_HINT_Y, "\226\151\143 GO", WIDTH, NO_BORDERS)
 end
 
+---@param lcd PokewalkerLcd
+---@param page PokewalkerNoticePage
+local function composeNotice(lcd, page)
+  lcd:blit(0, 0, { width = WIDTH, height = 64, pixels = page.frame })
+  lcd:name(0, CHOICE_Y, page.line, WIDTH, ALL_BORDERS)
+end
+
 local COMPOSERS = {
   home = composeHome,
   menu = composeMenu,
   text = composeText,
   course = composeCourse,
+  notice = composeNotice,
 }
 
 ---@param lcd PokewalkerLcd
@@ -175,7 +199,7 @@ end
 ---@param page PokewalkerPage
 ---@return { x: integer, y: integer, width: integer, height: integer }?
 function M.alertRect(page)
-  if page.kind == "course" or not page.alert then
+  if page.kind == "course" or page.kind == "notice" or not page.alert then
     return nil
   end
   local icon = PokewalkerArt.rasters["status.alert"]

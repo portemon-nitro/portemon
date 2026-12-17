@@ -4,7 +4,7 @@
 -- leases exactly once, and close returns every borrow. Preparation and
 -- conversion happen only on the prepare path; reading the committed
 -- visual performs no pool or texture work. Path-backed retail frames
--- stand in for prepared scene and sprite art over the shared pool fake.
+-- stand in for prepared sprite art over the shared pool fake.
 
 local Assert = require("tests.support.Assert")
 local PokewalkerFixture = require("tests.support.PokewalkerFixture")
@@ -121,69 +121,6 @@ local function newOwner(pool)
   return Owner.new({ imagePool = pool, catalog = catalog() })
 end
 
--- The scope enrolls every path under one fixed sampler, so the fake's
--- physical image for a path is reachable under the same shape.
----@return table sampler the scope sampler shape
-local function poolSampler()
-  return { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
-end
-
--- Permissive graphics stand-in realizing CPU frames as countable images.
----@return table graphics fake with an image census
-local function stubGraphics()
-  local images = {}
-  local graphics = { images = images }
-  function graphics.newImage()
-    local image = { released = false, releaseCount = 0 }
-    function image:getWidth()
-      return 2
-    end
-    function image:getHeight()
-      return 2
-    end
-    function image:getDimensions()
-      return 2, 2
-    end
-    function image:setFilter() end
-    function image:setWrap() end
-    function image:release()
-      self.released = true
-      self.releaseCount = self.releaseCount + 1
-    end
-    images[#images + 1] = image
-    return image
-  end
-  return graphics
-end
-
----@param pool table instrumented pool
----@param graphics table graphics fake
----@return table owner companion visual owner with a graphics surface
-local function newOwnerWithGraphics(pool, graphics)
-  local Owner = requirePresent("prepare, commit, and close over the shared scope")
-  return Owner.new({ imagePool = pool, graphics = graphics, catalog = catalog() })
-end
-
----@param courseId integer?
----@return table demand converted companion demand over one flat CPU icon
-local function convertedDemand(courseId)
-  local pixels = string.rep(string.char(30, 30, 30, 255), 4)
-  return {
-    courseId = courseId or 0,
-    appearance = {
-      identity = "MONX/f0",
-      fingerprint = "x-v1",
-      originalAppearance = false,
-      icon = {
-        frames = {
-          { width = 2, height = 2, pixels = pixels, durationTicks = 3 },
-          { width = 2, height = 2, pixels = pixels, durationTicks = 3 },
-        },
-      },
-    },
-  }
-end
-
 ---@param identity string effective appearance identity
 ---@param fingerprint string resolved content fingerprint
 ---@param retailPath string path-backed retail sprite image
@@ -234,22 +171,6 @@ function T.pending_and_failed_candidates_never_replace_the_committed_visual()
   Assert.notNil(committedA, "the committed visual is readable after publication")
   Assert.equal(committedA.clip.frames[1].visual.image, RETAIL_A, "the committed clip names the published sprite")
   Assert.equal(countOf(state.requests, RETAIL_A), 1, "the sprite borrowed exactly once")
-  Assert.isTrue(countOf(state.requests, SCENE_A) >= 1, "the course scene borrowed through the same scope")
-  Assert.notNil(committedA.images[RETAIL_A], "the committed visual paints the sprite lease image")
-  Assert.notNil(committedA.images[SCENE_A], "the committed visual paints the course scene lease image")
-  Assert.isTrue(
-    committedA.images[RETAIL_A].image == state.inner:findPhysical(RETAIL_A, poolSampler()),
-    "the sprite paints through the borrowed lease carrying the pool image"
-  )
-  Assert.isTrue(
-    committedA.images[SCENE_A].image == state.inner:findPhysical(SCENE_A, poolSampler()),
-    "the scene paints through the borrowed lease carrying the pool image"
-  )
-  Assert.isTrue(
-    type(committedA.images[RETAIL_A].draw) == "function",
-    "the committed sprite lease carries the palette-exact draw surface"
-  )
-  Assert.isNil(committedA.frameImages[1], "a path-backed frame carries no realized frame image")
   local heldWithA = state.inner:stats().outstandingLeases
   Assert.isTrue(heldWithA >= 1, "publication holds its borrows")
 
@@ -284,13 +205,6 @@ function T.pending_and_failed_candidates_never_replace_the_committed_visual()
   local committedB = owner:visual()
   Assert.isTrue(committedB ~= committedA, "publication installs the replacement visual")
   Assert.equal(committedB.clip.frames[1].visual.image, RETAIL_B, "the replacement clip names the new sprite")
-  Assert.notNil(committedB.images[RETAIL_B], "the replacement visual paints its sprite lease image")
-  Assert.notNil(committedB.images[SCENE_B], "the replacement visual paints its course scene lease image")
-  Assert.isNil(committedB.images[RETAIL_A], "the superseded sprite leaves the paint surface")
-  Assert.isTrue(
-    committedB.images[RETAIL_B].image == state.inner:findPhysical(RETAIL_B, poolSampler()),
-    "the replacement paints through its lease's own image"
-  )
   Assert.equal(countOf(state.released, RETAIL_A), 1, "the superseded sprite lease returns exactly once")
 
   owner:close()
@@ -364,48 +278,6 @@ function T.reading_the_committed_visual_performs_no_preparation_work()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "the read-only cycle still settles balanced")
 end
 
-function T.converted_frames_carry_realized_images_released_once_on_supersede_and_close()
-  local pool, state = instrumentedPool()
-  local graphics = stubGraphics()
-  local owner = newOwnerWithGraphics(pool, graphics)
-
-  local ready = prepare(owner, convertedDemand())
-  Assert.equal(ready.kind, "ready", "the converted candidate prepares: " .. tostring(ready.error))
-  Assert.isTrue(owner:commit(ready) ~= false, "the converted candidate publishes")
-  local committed = owner:visual()
-  Assert.notNil(committed.frameImages[1], "the first converted frame carries its realized image")
-  Assert.notNil(committed.frameImages[2], "the second converted frame keeps its own realized image")
-  Assert.isFalse(committed.frameImages[1] == committed.frameImages[2], "frames realize distinct images")
-  Assert.equal(committed.frameImages[1].releaseCount, 0, "the realized image stays live while committed")
-  Assert.notNil(committed.images[SCENE_A], "the converted visual still paints the course scene")
-  local imagePaths = 0
-  for _ in pairs(committed.images) do
-    imagePaths = imagePaths + 1
-  end
-  Assert.equal(imagePaths, 1, "only the scope-prepared scene path carries a lease image")
-  local firstImage, secondImage = committed.frameImages[1], committed.frameImages[2]
-
-  -- Superseding with a path-backed visual releases the ephemeral images
-  -- exactly once and swaps the whole paint surface atomically.
-  local retailReady = prepare(owner, retailDemand("MONA/f0", "a-v1", RETAIL_A, 1))
-  Assert.equal(retailReady.kind, "ready", "the superseding candidate prepares: " .. tostring(retailReady.error))
-  Assert.isTrue(owner:visual() == committed, "the converted visual stays visible until commit")
-  Assert.isTrue(owner:commit(retailReady) ~= false, "the superseding candidate publishes")
-  Assert.equal(firstImage.releaseCount, 1, "the superseded first frame image releases exactly once")
-  Assert.equal(secondImage.releaseCount, 1, "the superseded second frame image releases exactly once")
-  local replacement = owner:visual()
-  Assert.isNil(replacement.frameImages[1], "the path-backed replacement realizes no frame image")
-  Assert.notNil(replacement.images[RETAIL_A], "the replacement paints its sprite lease image")
-  Assert.notNil(replacement.images[SCENE_B], "the replacement paints its scene lease image")
-
-  owner:close()
-  Assert.equal(firstImage.releaseCount, 1, "close never re-releases a superseded frame image")
-  Assert.equal(secondImage.releaseCount, 1, "close never re-releases the second superseded frame image")
-  owner:close()
-  Assert.equal(firstImage.releaseCount, 1, "a repeated close never re-releases")
-  Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every lease borrow")
-end
-
 function T.close_releases_every_borrow_once_and_nothing_prepares_afterwards()
   local pool, state = instrumentedPool()
   local owner = newOwner(pool)
@@ -422,10 +294,7 @@ function T.close_releases_every_borrow_once_and_nothing_prepares_afterwards()
   local ok, outcome = pcall(function()
     return prepare(owner, retailDemand("MONA/f0", "a-v1", RETAIL_A))
   end)
-  Assert.isTrue(
-    not ok or outcome.kind == "failed",
-    "preparation after close can never report ready"
-  )
+  Assert.isTrue(not ok or outcome.kind == "failed", "preparation after close can never report ready")
   Assert.equal(state.inner:stats().outstandingLeases, 0, "refused preparation after close borrows nothing")
 end
 
@@ -470,27 +339,24 @@ function T.failed_override_never_restarts_or_cancels_a_pending_fallback()
   local visual = owner:visual()
   Assert.equal(visual.sourceKind, "retail", "the compatible retail fallback serves after the bad override")
   Assert.equal(visual.degradedRetry, true, "the fallback is marked for the bounded re-preparation cadence")
-  Assert.notNil(visual.images[SCENE_A], "the fallback still paints the course scene")
   owner:close()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every borrow")
 end
 
 function T.failed_retail_resource_falls_back_to_converted_and_recovers_on_retry()
   local pool, state = instrumentedPool()
-  local owner = newOwnerWithGraphics(pool, stubGraphics())
+  local owner = newOwner(pool)
   local pixels = string.rep(string.char(30, 30, 30, 255), 4)
   local demand = retailDemand("MONA/f0", "a-v1", RETAIL_A)
   demand.appearance.icon = { frames = { { width = 2, height = 2, pixels = pixels, durationTicks = 3 } } }
-  -- The compatible retail sprite fails its resource scope with and
-  -- without the optional scene; the scene itself prepares, so the
-  -- converted icon adopts scene-included while retail is unavailable.
+  -- The compatible retail sprite fails its resource scope, so the
+  -- converted icon adopts while retail is unavailable.
   state.failPoll[RETAIL_A] = true
   local ready = prepare(owner, demand)
   Assert.equal(ready.kind, "ready", "the converted icon prepares: " .. tostring(ready.error))
   Assert.isTrue(owner:commit(ready) ~= false, "the converted fallback publishes")
   local visual = owner:visual()
   Assert.equal(visual.sourceKind, "converted", "the converted icon serves while the retail resource cannot prepare")
-  Assert.notNil(visual.images[SCENE_A], "the scene prepares, so only the retail sprite degraded")
   Assert.equal(
     visual.degradedRetry,
     true,
@@ -498,18 +364,21 @@ function T.failed_retail_resource_falls_back_to_converted_and_recovers_on_retry(
   )
   state.failPoll[RETAIL_A] = nil
   local recovered = prepare(owner, demand)
-  Assert.equal(recovered.kind, "ready", "the retail sprite prepares once its resource is restored: " .. tostring(recovered.error))
+  Assert.equal(
+    recovered.kind,
+    "ready",
+    "the retail sprite prepares once its resource is restored: " .. tostring(recovered.error)
+  )
   Assert.isTrue(owner:commit(recovered) ~= false, "the recovered retail sprite publishes")
   visual = owner:visual()
   Assert.equal(visual.sourceKind, "retail", "the same demand adopts the retail sprite once its resource prepares")
-  Assert.notNil(visual.images[RETAIL_A], "the recovered retail sprite paints its lease image")
   owner:close()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every borrow")
 end
 
 function T.converted_icon_never_retries_an_incompatible_or_invalid_retail()
   local pool, state = instrumentedPool()
-  local owner = newOwnerWithGraphics(pool, stubGraphics())
+  local owner = newOwner(pool)
   local pixels = string.rep(string.char(30, 30, 30, 255), 4)
   local icon = { frames = { { width = 2, height = 2, pixels = pixels, durationTicks = 3 } } }
   -- An ordinary appearance the retail sprite is not compatible with
@@ -532,22 +401,6 @@ function T.converted_icon_never_retries_an_incompatible_or_invalid_retail()
   Assert.isTrue(owner:commit(ready) ~= false, "the converted icon publishes")
   Assert.equal(owner:visual().sourceKind, "converted", "the converted icon serves past the invalid declaration")
   Assert.isNil(owner:visual().degradedRetry, "a permanently invalid retail declaration is not retried")
-  owner:close()
-  Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every borrow")
-end
-
-function T.missing_optional_scene_never_defeats_a_usable_sprite()
-  local pool, state = instrumentedPool()
-  local owner = newOwner(pool)
-  state.failPoll[SCENE_A] = true
-  local ready = prepare(owner, retailDemand("MONA/f0", "a-v1", RETAIL_A))
-  Assert.equal(ready.kind, "ready", "the sprite adopts without the scene: " .. tostring(ready.error))
-  Assert.isTrue(owner:commit(ready) ~= false, "the scene-free sprite publishes")
-  local visual = owner:visual()
-  Assert.equal(visual.sourceKind, "retail", "the usable sprite serves despite the missing scene")
-  Assert.notNil(visual.images[RETAIL_A], "the sprite lease paints")
-  Assert.isNil(visual.images[SCENE_A], "the failed scene carries no lease")
-  Assert.equal(visual.degradedRetry, true, "the scene-free adoption retries on the fallback cadence")
   owner:close()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every borrow")
 end

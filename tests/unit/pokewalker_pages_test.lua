@@ -233,6 +233,52 @@ function T.course_cycle_arrows_appear_only_with_alternatives()
   Assert.notNil(first)
 end
 
+function T.long_course_names_and_choice_labels_stay_in_their_bands()
+  local lcd = newLcd()
+  local long = string.rep("WONDERFUL COURSE ", 4)
+  local first, last = diffRows(
+    PokewalkerPages.compose(lcd, { kind = "course", name = long, index = 1, count = 1 }),
+    PokewalkerPages.compose(lcd, { kind = "course", name = "A", index = 1, count = 1 })
+  )
+  Assert.isTrue(first >= 32 and last <= 47, "a long course name stays inside its name band")
+  local page = { kind = "text", lines = { "RETURN HOME?" }, choices = { "A", "B", "C" }, cursor = 3 }
+  local longPage = { kind = "text", lines = page.lines, choices = { "LASTKNOWNSTEPS", "B", "C" }, cursor = 3 }
+  local short = PokewalkerPages.compose(lcd, page)
+  local wide = PokewalkerPages.compose(lcd, longPage)
+  local rect = PokewalkerPages.choiceRect(longPage, 1)
+  for y = 0, 63 do
+    for x = 0, 95 do
+      if pixel(short, x, y) ~= pixel(wide, x, y) then
+        Assert.isTrue(
+          x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height,
+          "a long choice label stays inside its choice rect"
+        )
+      end
+    end
+  end
+end
+
+function T.a_message_row_draws_the_cartridge_raster_above_the_lines()
+  local lcd = newLcd()
+  local plain = { kind = "text", lines = { "", "POTION" }, choices = { "NO", "GO" }, cursor = 2 }
+  local titled = { kind = "text", message = 66, lines = { "POTION" }, choices = { "NO", "GO" }, cursor = 2 }
+  local first, last = diffRows(PokewalkerPages.compose(lcd, plain), PokewalkerPages.compose(lcd, titled))
+  Assert.notNil(first, "the message raster is drawn")
+  Assert.isTrue(first >= 0 and last <= 15, "the message raster fills only the first row; the lines follow it")
+  Assert.throws(function()
+    PokewalkerPages.compose(lcd, { kind = "text", message = 66, lines = { "A", "B", "C" }, choices = { "NO" } })
+  end, "the message row counts against the page rows")
+end
+
+function T.a_notice_replaces_only_the_bottom_row_of_a_frame()
+  local lcd = newLcd()
+  local frame = PokewalkerPages.compose(lcd, homePage())
+  local noticed = PokewalkerPages.compose(lcd, { kind = "notice", frame = frame, line = "COULD NOT SAVE" })
+  local first, last = diffRows(frame, noticed)
+  Assert.notNil(first, "the notice is drawn")
+  Assert.isTrue(first >= 48 and last <= 63, "the notice covers only the bottom row")
+end
+
 function T.authored_art_matches_the_raster_contract()
   local expected = {
     ["menu.card.icon"] = { 16, 16 },

@@ -29,56 +29,6 @@ local function requirePresent(behavior)
   return loaded --[[@as table]]
 end
 
--- Permissive graphics stand-in: converted frames may realize an ephemeral
--- image through the injected namespace, sized from real image data when
--- the data carries its own dimensions.
----@return table graphics fake with an image census
-local function stubGraphics()
-  local images = {}
-  local graphics = { images = images }
-  function graphics.newImage(data)
-    local width, height = 16, 16
-    if type(data) == "userdata" and data.getWidth ~= nil then
-      local okW, w = pcall(function()
-        return data:getWidth()
-      end)
-      local okH, h = pcall(function()
-        return data:getHeight()
-      end)
-      if okW and okH and type(w) == "number" and type(h) == "number" then
-        width, height = w, h
-      end
-    end
-    local image = { released = false, releaseCount = 0 }
-    function image:getWidth()
-      return width
-    end
-    function image:getHeight()
-      return height
-    end
-    function image:getDimensions()
-      return width, height
-    end
-    function image:setFilter() end
-    function image:setWrap() end
-    function image:release()
-      self.released = true
-      self.releaseCount = self.releaseCount + 1
-    end
-    images[#images + 1] = image
-    return image
-  end
-  if love ~= nil and love.image ~= nil and love.image.newImageData ~= nil then
-    graphics.newImageData = function(width, height, ...)
-      return love.image.newImageData(width, height, ...)
-    end
-  end
-  function graphics.newQuad(x, y, width, height, imageWidth, imageHeight)
-    return { x = x, y = y, width = width, height = height, imageWidth = imageWidth, imageHeight = imageHeight }
-  end
-  return graphics
-end
-
 local SCENE_A = "assets/generated/pokewalker/course-0-scene.g4im"
 local SCENE_B = "assets/generated/pokewalker/course-1-scene.g4im"
 
@@ -93,11 +43,10 @@ local function catalog()
 end
 
 ---@param pool table shared image pool double
----@param graphics table graphics fake
 ---@return table owner companion visual owner over the synthetic catalog and pool
-local function newOwner(pool, graphics)
+local function newOwner(pool)
   local Owner = requirePresent("effective appearance resolution and monochrome conversion")
-  return Owner.new({ imagePool = pool, graphics = graphics, catalog = catalog() })
+  return Owner.new({ imagePool = pool, catalog = catalog() })
 end
 
 ---@return table pool fake backing the owner under test
@@ -240,7 +189,7 @@ end
 
 function T.converted_icon_is_monochrome_deterministic_and_alpha_preserving()
   local pool = newPool()
-  local owner = newOwner(pool, stubGraphics())
+  local owner = newOwner(pool)
   local icon = syntheticIcon()
   local appearance = {
     identity = "TESTMON/f0",
@@ -317,7 +266,7 @@ function T.converted_icon_is_monochrome_deterministic_and_alpha_preserving()
 
   -- Conversion is a pure function of the source: a second owner over
   -- the same demand produces byte-identical frames.
-  local secondOwner = newOwner(newPool(), stubGraphics())
+  local secondOwner = newOwner(newPool())
   local second = commitReady(secondOwner, prepareReady(secondOwner, demandFor(appearance)))
   Assert.equal(second.frames[1].pixels, visual.frames[1].pixels, "frame one converts deterministically")
   Assert.equal(second.frames[2].pixels, visual.frames[2].pixels, "frame two converts deterministically")
@@ -326,7 +275,7 @@ function T.converted_icon_is_monochrome_deterministic_and_alpha_preserving()
 end
 
 function T.changed_appearance_content_reconverts_and_the_source_is_not_mutated()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local icon = syntheticIcon()
   local firstPixels = { icon.frames[1].pixels, icon.frames[2].pixels }
   local appearance = {
@@ -370,7 +319,7 @@ function T.changed_appearance_content_reconverts_and_the_source_is_not_mutated()
 end
 
 function T.valid_authored_override_wins_over_retail_and_icon()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local override = { frames = { flatFrame(color(255, 255, 255, 255), 4, 2, 7) } }
   local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
   local appearance = {
@@ -390,7 +339,7 @@ function T.valid_authored_override_wins_over_retail_and_icon()
 end
 
 function T.malformed_override_falls_back_with_a_diagnostic()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local malformed = { frames = { { width = 2, height = 2, pixels = "x", durationTicks = 1 } } }
   local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
   local appearance = {
@@ -417,7 +366,7 @@ function T.malformed_override_falls_back_with_a_diagnostic()
 end
 
 function T.compatible_retail_wins_and_incompatible_retail_is_never_substituted()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
 
   local original = {
@@ -448,7 +397,7 @@ function T.compatible_retail_wins_and_incompatible_retail_is_never_substituted()
 end
 
 function T.single_color_and_fully_transparent_icons_convert_deterministically()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local single = {
     identity = "TESTMON/f0",
     fingerprint = "synthetic-single",
@@ -485,17 +434,14 @@ function T.single_color_and_fully_transparent_icons_convert_deterministically()
 end
 
 function T.missing_appearance_everywhere_is_an_explicit_unavailable_visual()
-  local owner = newOwner(newPool(), stubGraphics())
+  local owner = newOwner(newPool())
   local appearance = {
     identity = "TESTMON/f0",
     fingerprint = "synthetic-missing",
     originalAppearance = true,
   }
   local outcome = prepareReady(owner, demandFor(appearance))
-  Assert.isTrue(
-    type(outcome.diagnostics) == "table" and #outcome.diagnostics >= 1,
-    "a missing appearance is diagnosed"
-  )
+  Assert.isTrue(type(outcome.diagnostics) == "table" and #outcome.diagnostics >= 1, "a missing appearance is diagnosed")
   local visual = commitReady(owner, outcome)
   Assert.equal(visual.sourceKind, "unavailable", "no usable art publishes the explicit unavailable visual")
   Assert.isTrue(#visual.frames >= 1, "the unavailable visual still has a drawable frame")
@@ -503,9 +449,8 @@ function T.missing_appearance_everywhere_is_an_explicit_unavailable_visual()
   owner:close()
 end
 
-function T.compatible_retail_realizes_no_converted_icon_work()
-  local graphics = stubGraphics()
-  local owner = newOwner(newPool(), graphics)
+function T.compatible_retail_serves_its_own_frames_unconverted()
+  local owner = newOwner(newPool())
   local retail = { frames = { flatFrame(color(30, 30, 30, 255), 8, 4, 3) } }
   local appearance = {
     identity = "TESTMON/f0",
@@ -516,41 +461,12 @@ function T.compatible_retail_realizes_no_converted_icon_work()
   }
   local visual = commitReady(owner, prepareReady(owner, demandFor(appearance)))
   Assert.equal(visual.sourceKind, "retail", "the compatible retail sprite serves")
-  Assert.equal(#graphics.images, 1, "only the retail frame is realized; the unused conversion never uploads")
+  Assert.equal(visual.frames[1].pixels, retail.frames[1].pixels, "the retail frame serves unconverted")
   owner:close()
-end
-
-function T.partially_realized_candidate_releases_its_images_on_rejection()
-  local graphics = stubGraphics()
-  local innerNewImage = graphics.newImage
-  local calls = 0
-  graphics.newImage = function(data)
-    calls = calls + 1
-    if calls == 2 then
-      return nil
-    end
-    return innerNewImage(data)
-  end
-  local owner = newOwner(newPool(), graphics)
-  local appearance = {
-    identity = "TESTMON/f0",
-    fingerprint = "synthetic-partial",
-    originalAppearance = false,
-    icon = syntheticIcon(),
-  }
-  local outcome = owner:prepare(demandFor(appearance), { remaining = 64 })
-  Assert.equal(outcome.kind, "ready", "the rejected conversion folds into the unavailable visual")
-  Assert.equal(outcome.visual.sourceKind, "unavailable", "no usable appearance publishes unavailable")
-  Assert.equal(#graphics.images, 2, "one frame realized before the failure, plus the unavailable frame")
-  local partial = graphics.images[1]
-  Assert.equal(partial.releaseCount, 1, "the partially realized image releases exactly once at rejection")
-  owner:close()
-  Assert.equal(partial.releaseCount, 1, "close never re-releases the rejected image")
 end
 
 function T.repeat_prepare_of_the_same_appearance_reuses_the_cached_conversion()
-  local graphics = stubGraphics()
-  local owner = newOwner(newPool(), graphics)
+  local owner = newOwner(newPool())
   local appearance = {
     identity = "TESTMON/f0",
     fingerprint = "synthetic-v1",
@@ -558,10 +474,9 @@ function T.repeat_prepare_of_the_same_appearance_reuses_the_cached_conversion()
     icon = syntheticIcon(),
   }
   local first = commitReady(owner, prepareReady(owner, demandFor(appearance)))
-  local imageCount = #graphics.images
   local second = commitReady(owner, prepareReady(owner, demandFor(appearance)))
   Assert.equal(second.frames[1].pixels, first.frames[1].pixels, "the cached conversion is stable")
-  Assert.equal(#graphics.images, imageCount, "repeating the same appearance realizes no new texture")
+  Assert.isTrue(second.frames == first.frames, "repeating the same appearance reuses the cached conversion")
   owner:close()
 end
 

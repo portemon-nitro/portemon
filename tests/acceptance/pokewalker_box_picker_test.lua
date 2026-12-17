@@ -15,8 +15,14 @@ local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map:7", "audio-bank:730", "mon-catalog:global",
-      "pokewalker:global" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:7",
+      "map:7",
+      "audio-bank:730",
+      "mon-catalog:global",
+      "pokewalker:global",
+    },
     tags = { "pokewalker", "acceptance" },
   },
   tests = {},
@@ -123,10 +129,8 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     })
     Journey.tickScreen(screen, 6)
 
-    -- HOME is the device face with its LCD home page; the committed
-    -- course visual still resolves for the first unlocked course.
+    -- HOME is the device face with its LCD home page.
     local customs, home = sceneCustomOps(screen)
-    local courses = Journey.coursesFor(cacheFs)
     local painted = {}
     for _, op in ipairs(customs) do
       painted[op.name] = op
@@ -134,7 +138,6 @@ function T.tests.box_picker_and_home_paint_over_real_input()
     Assert.notNil(painted.walkerDevice, "HOME emits the device face paint op")
     Assert.notNil(painted.walkerLcd, "HOME emits the LCD paint op")
     Assert.equal(home.lcd.page, "home", "the LCD shows the home page")
-    Assert.equal(home.scenePath, courses[0].scene, "HOME resolves the first unlocked course scene")
 
     local drawOps = {}
     local graphics = { ops = drawOps }
