@@ -6383,14 +6383,38 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     end
     -- Persistent status gates every strike at the before-action
     -- checkpoint: blocked actions never start, spend nothing, and draw
-    -- nothing beyond the gate's own labeled roll.
+    -- nothing beyond the gate's own labeled roll. A live Uproar wakes a
+    -- sleeping attacker before its sleep counter is spent unless that
+    -- attacker's effective ability is Soundproof.
+    local uproarWake = false
+    if not pursuitInterruption then
+      local uproarActive = false
+      for _, combatantId in
+        ipairs(state.combatantOrder --[[@as integer[] ]])
+      do
+        local candidate = BattleState.combatant(state, combatantId)
+        if
+          candidate.active ~= nil
+          and candidate.hp --[[@as integer]]
+            > 0
+          and context:hasBattleEffect(combatantId, "uproar")
+        then
+          uproarActive = true
+          break
+        end
+      end
+      if uproarActive then
+        uproarWake = NativePassiveBridge.wrap(state):abilityOf(actor.combatant --[[@as integer]]) ~= "SOUNDPROOF"
+      end
+    end
     local gate = pursuitInterruption and { acts = true }
       or Status.beforeAction(
         combatant.mon --[[@as table<string, unknown>]],
         stream --[[@as table<string, unknown>]],
         { kind = "status-gate", combatant = actor.combatant },
         NativeAbilitySupport.handlers.earlyBird(state, actor.combatant --[[@as integer]]),
-        moveName
+        moveName,
+        uproarWake
       )
     if gate.event ~= nil then
       local gateKey = gate.event.key --[[@as string]]
@@ -6425,11 +6449,19 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           },
         }
       end
-      context:emit("status-gate", { kind = "status-gate", combatant = actor.combatant }, {
+      local gatePayload = {
         combatant = actor.combatant,
         key = gate.event.key,
         outcome = gate.event.outcome,
-      }, nil, gateFacts)
+      } --[[@as table<string, unknown>]]
+      if gate.event.uproar == true then
+        gatePayload.uproar = true
+      end
+      context:emit("status-gate", { kind = "status-gate", combatant = actor.combatant }, gatePayload, nil, gateFacts)
+      if gate.event.key == "sleep" and gate.event.outcome == "woke" then
+        -- subscript_0019_WakeUp clears Nightmare when the sleeper wakes.
+        context:removeBattleEffect(actor.combatant --[[@as integer]], "nightmare")
+      end
     end
     if not gate.acts then
       return
@@ -7020,11 +7052,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       end
     end
     if type(node) == "table" and node.result == "failed" then
-      context:emit("move-failed", { kind = "move", key = moveName, combatant = executionActorId }, {
+      local failurePayload = {
         user = executionActorId,
         target = targetIds[1],
-        reason = "failed",
-      })
+        reason = type(node.failureReason) == "string" and node.failureReason or "failed",
+      } --[[@as table<string, unknown>]]
+      if type(node.failureTarget) == "number" then
+        failurePayload.failedTarget = node.failureTarget
+      end
+      if type(node.failureAbility) == "string" then
+        failurePayload.ability = node.failureAbility
+      end
+      context:emit("move-failed", { kind = "move", key = moveName, combatant = executionActorId }, failurePayload)
     end
     -- Scattered pay day coins total into the battle payout through the
     -- move outcome; the committer scales and caps the scatter.
@@ -8250,6 +8289,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       local cured = context:cureStatus(combatantId, "sleep", { kind = "uproar", combatant = source })
       if cured then
         sample.sleeping[combatantId] = false
+        context:removeBattleEffect(combatantId, "nightmare")
       end
       return cured
     end

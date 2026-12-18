@@ -74,8 +74,24 @@ local function scenarioMoveFacts(seeds)
   local catalog = CatalogFixture.makeCatalog()
   local facts = {
     TACKLE = catalog:move("TACKLE"),
-    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 901, effect = 0 },
-    STRUGGLE = { power = 50, accuracy = 100, category = "physical", moveType = "normal", priority = 0, nativeId = 902, effect = 0 },
+    SPLASH = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 901,
+      effect = 0,
+    },
+    STRUGGLE = {
+      power = 50,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 902,
+      effect = 0,
+    },
   }
   facts.TACKLE.accuracy = 100
   for _, seed in ipairs(seeds or {}) do
@@ -542,7 +558,8 @@ function T.assist_calls_a_zero_pp_move_from_a_benched_party_member()
   foe.mon.heldItem = "LAGGING_TAIL"
   local seeds = { assist, exhaustedMate, foe }
   local moveFacts = scenarioMoveFacts({ exhaustedMate, foe })
-  moveFacts.ASSIST = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 903, effect = 0 }
+  moveFacts.ASSIST =
+    { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 903, effect = 0 }
   local scenario = {
     ruleset = Executor.RULESET,
     format = NATIVE_FORMAT,
@@ -903,7 +920,8 @@ function T.imprison_blocks_a_later_shared_move_from_the_opponent()
   alpha.mon.moves = { { move = "GROWL", pp = 40, ppUps = 0 } }
   local moveFacts = scenarioMoveFacts({ alpha, beta })
   alpha.mon.moves = alphaMoves
-  moveFacts.IMPRISON = { power = 0, accuracy = 100, category = "other", moveType = "psychic", priority = 0, nativeId = 904, effect = 0 }
+  moveFacts.IMPRISON =
+    { power = 0, accuracy = 100, category = "other", moveType = "psychic", priority = 0, nativeId = 904, effect = 0 }
   local scenario = {
     ruleset = Executor.RULESET,
     format = NATIVE_FORMAT,
@@ -1465,11 +1483,7 @@ function T.faints_apply_the_retail_friendship_penalties_and_moods()
   betaSession:advance(64)
   local betaSettled = betaSession:capture()
   Assert.equal(betaSettled.combatants[2].hp, 0, "the strike knocks out the opposing lead")
-  Assert.equal(
-    betaSettled.combatants[2].mon.friendship,
-    70,
-    "an enemy knockout takes no friendship penalty"
-  )
+  Assert.equal(betaSettled.combatants[2].mon.friendship, 70, "an enemy knockout takes no friendship penalty")
   Assert.equal(betaSettled.combatants[2].mon.mood, 10, "an enemy knockout takes no mood drop")
   betaSession:dispose()
   -- Simultaneous residual knockouts still penalize the player side: a foe
@@ -1516,11 +1530,7 @@ function T.faints_apply_the_retail_friendship_penalties_and_moods()
     10 - 80,
     "the player side still takes the small mood drop beside a fallen foe"
   )
-  Assert.equal(
-    mutualSettled.combatants[2].mon.friendship,
-    70,
-    "the fallen foe keeps its friendship"
-  )
+  Assert.equal(mutualSettled.combatants[2].mon.friendship, 70, "the fallen foe keeps its friendship")
   Assert.equal(mutualSettled.combatants[2].mon.mood, 10, "the fallen foe keeps its mood")
   mutualSession:dispose()
 end
@@ -3945,7 +3955,7 @@ function T.uproar_wakes_sleepers_and_pauses_its_duration_for_the_wake_pass()
     uproarFacts.power = 30
     uproarFacts.category = "special"
     uproarFacts.accuracy = 100
-    uproarFacts.priority = 1
+    uproarFacts.priority = 0
     uproarFacts.effectChance = 0
     moveFacts.UPROAR = uproarFacts
     local session = contracts.Battle.newSession(scenario, nativeContent())
@@ -3993,6 +4003,68 @@ function T.uproar_wakes_sleepers_and_pauses_its_duration_for_the_wake_pass()
     end
     session:dispose()
   end
+end
+
+-- Uproar's wake check runs in the attacker-status gate before the
+-- sleeper spends its action: the faster Uproar user wakes the sleeping
+-- foe with the uproar wake verdict, and the newly awake foe still acts
+-- that turn instead of being blocked as fast asleep.
+function T.uproar_wakes_a_sleeping_battler_before_its_action_with_the_uproar_event()
+  local contracts = SessionFixture.sessionContracts()
+  local alpha = leveledCombatant(1, 11, "CHIKORITA", 50)
+  alpha.mon.moves = {
+    { move = "UPROAR", pp = 10, ppUps = 0 },
+    { move = "TACKLE", pp = 35, ppUps = 0 },
+  }
+  local beta = leveledCombatant(2, 23, "EEVEE", 20)
+  beta.mon.condition.effects = { { key = "sleep", version = 1, state = { turns = 3 } } }
+  beta.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local scenario = actionScenario(NATIVE_FORMAT, { alpha }, { beta }, nil)
+  local moveFacts = scenario.moveFacts --[[@as table<string, table<string, unknown>>]]
+  local tackleFacts = moveFacts.TACKLE --[[@as table<string, unknown>]]
+  local uproarFacts = {}
+  for key, value in pairs(tackleFacts) do
+    uproarFacts[key] = value
+  end
+  uproarFacts.power = 30
+  uproarFacts.category = "special"
+  uproarFacts.accuracy = 100
+  uproarFacts.priority = 0
+  uproarFacts.effectChance = 0
+  moveFacts.UPROAR = uproarFacts
+  local session = contracts.Battle.newSession(scenario, nativeContent())
+  local frame = SessionFixture.driveUntilSettled(session)
+  for _, request in ipairs(frame.request.requests) do
+    local actor = assert(request.actors[1], "the opening request addresses its lead")
+    local target = request.controller == "alpha" and 2 or 1
+    local stored, replyErr = session:submit(SessionFixture.replyFor(request, {
+      SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(target)),
+    }))
+    Assert.isTrue(stored, "the opening move is accepted")
+    Assert.isNil(replyErr, "accepted opening moves carry no input error")
+  end
+  local _, events = advanceCollecting(session, 64)
+  local gate = nil
+  local betaStruck = false
+  for _, event in ipairs(events) do
+    if event.kind == "status-gate" then
+      local payload = event.payload --[[@as table<string, unknown>]]
+      if payload.key == "sleep" and payload.combatant == 2 then
+        gate = payload
+      end
+    elseif event.kind == "struck" then
+      local actors = event.actors --[[@as table<integer, table<string, unknown>>?]]
+      if type(actors) == "table" and actors[1] ~= nil and actors[1].combatant == 2 then
+        betaStruck = true
+      end
+    end
+  end
+  Assert.notNil(gate, "the waking sleeper runs its status gate before acting")
+  Assert.equal(gate.outcome, "woke", "Uproar wakes the sleeper instead of blocking it")
+  Assert.equal(gate.uproar, true, "the gate marks Uproar as the wake source")
+  Assert.isNil(session:capture().combatants[2].mon.condition.effects[1], "the wake clears sleep before the action")
+  Assert.isTrue(betaStruck, "the woken foe still executes its selected move this turn")
+  session:dispose()
 end
 
 -- Embargo ticks in the source's end-of-turn phase. Held-item recovery
@@ -5428,7 +5500,8 @@ function T.restored_replacement_hazard_faint_opens_learning_and_follow_on_arriva
     speciesFacts = scenarioSpeciesFacts({ recipient, lead, frail, follow }),
   }
   table.insert(scenario.speciesFacts.CHIKORITA[0].levelUpMoves, 7, { level = 13, move = "REFLECT" })
-  scenario.moveFacts.SPIKES = { power = 0, accuracy = 0, category = "status", moveType = "ground", priority = 0, effect = 0, nativeId = 191 }
+  scenario.moveFacts.SPIKES =
+    { power = 0, accuracy = 0, category = "status", moveType = "ground", priority = 0, effect = 0, nativeId = 191 }
   local content = nativeContent()
   local session = contracts.Battle.newSession(scenario, content)
   local opening = SessionFixture.driveUntilSettled(session)
@@ -5584,8 +5657,10 @@ function T.restored_shift_hazard_faint_keeps_its_learning_checkpoint()
     speciesFacts = scenarioSpeciesFacts({ lead, frail, follow, recipient }),
   }
   scenario.participants[1].context = { battleStyle = "shift" }
-  scenario.moveFacts.SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 905, effect = 0 }
-  scenario.moveFacts.SPIKES = { power = 0, accuracy = 0, category = "status", moveType = "ground", priority = 0, effect = 0, nativeId = 191 }
+  scenario.moveFacts.SPLASH =
+    { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 905, effect = 0 }
+  scenario.moveFacts.SPIKES =
+    { power = 0, accuracy = 0, category = "status", moveType = "ground", priority = 0, effect = 0, nativeId = 191 }
   table.insert(scenario.speciesFacts.CHIKORITA[0].levelUpMoves, 7, { level = 13, move = "REFLECT" })
   local content = nativeContent()
   local session = contracts.Battle.newSession(scenario, content)
@@ -6438,7 +6513,10 @@ function T.trick_room_reverses_speed_order()
       category = "other",
       moveType = "psychic",
       effectChance = 0,
-      priority = -7, nativeId = 906, effect = 0 },
+      priority = -7,
+      nativeId = 906,
+      effect = 0,
+    },
     SCRATCH = strikeFacts(0, "normal", 10),
     TACKLE = strikeFacts(40, "normal", 100),
   })
@@ -6564,7 +6642,15 @@ function T.copycat_uses_the_previous_executed_move_globally()
   striker.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
   local scenario = actionScenario(WILD_FORMAT, { copier }, { striker }, nil)
   withMoveFacts(scenario, {
-    COPYCAT = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 907, effect = 0 },
+    COPYCAT = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 907,
+      effect = 0,
+    },
   })
   -- The source move executes first, establishing moveNoPrev before Copycat.
   scenario.moveFacts.TACKLE.priority = 1
@@ -7454,8 +7540,24 @@ function T.sketch_replaces_its_slot_from_the_targets_last_executed_move()
   target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
   local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
   withMoveFacts(scenario, {
-    GROWL = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 909, effect = 0 },
-    SKETCH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 910, effect = 0 },
+    GROWL = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 909,
+      effect = 0,
+    },
+    SKETCH = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 910,
+      effect = 0,
+    },
   })
   -- The target's move history is established before Sketch resolves.
   scenario.moveFacts.TACKLE.priority = 1
@@ -7503,8 +7605,24 @@ function T.mimic_copies_the_targets_last_executed_move()
   target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
   local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
   withMoveFacts(scenario, {
-    GROWL = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 909, effect = 0 },
-    MIMIC = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 908, effect = 0 },
+    GROWL = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 909,
+      effect = 0,
+    },
+    MIMIC = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 908,
+      effect = 0,
+    },
   })
   -- The target's move history is established before Mimic resolves.
   scenario.moveFacts.TACKLE.priority = 1
@@ -7537,7 +7655,6 @@ function T.mimic_copies_the_targets_last_executed_move()
   session:dispose()
 end
 
-
 -- Forced departures mark their execution moment first: Roar admits its
 -- move animation through move-used then announces the force-foe-out
 -- switch intent, and the wild battle ends with the foe's flight.
@@ -7550,7 +7667,15 @@ function T.roar_marks_its_execution_before_forcing_the_foe_out()
   target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
   local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
   withMoveFacts(scenario, {
-    ROAR = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 46, effect = 28 },
+    ROAR = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 46,
+      effect = 28,
+    },
   })
   local session = contracts.Battle.newSession(scenario, content)
   local opening = SessionFixture.driveUntilSettled(session)
@@ -7580,11 +7705,7 @@ function T.roar_marks_its_execution_before_forcing_the_foe_out()
   end
   Assert.notNil(used, "Roar marks its execution moment for the animation")
   local execution = used ~= nil and used.presentation ~= nil and used.presentation.execution or nil
-  Assert.equal(
-    type(execution) == "table" and execution.executedMove,
-    "ROAR",
-    "the moment names the executed Roar"
-  )
+  Assert.equal(type(execution) == "table" and execution.executedMove, "ROAR", "the moment names the executed Roar")
   Assert.notNil(intent, "Roar announces its forced departure")
   Assert.equal(intent ~= nil and intent.payload.mode, "force-foe-out", "the intent carries the force-foe-out mode")
   Assert.equal(final.status, "ended", "the wild battle ends on the forced flight")
@@ -7663,7 +7784,10 @@ function T.trick_room_resort_retires_a_fainted_doubles_actor()
     category = "other",
     moveType = "psychic",
     effectChance = 0,
-    priority = -7, nativeId = 911, effect = 0 }
+    priority = -7,
+    nativeId = 911,
+    effect = 0,
+  }
   scenario.moveFacts.TACKLE = strikeFacts(500, "normal", 100)
   scenario.moveFacts.SPLASH = strikeFacts(0, "normal", 0)
   local session = contracts.Battle.newSession(scenario, actionContent())
@@ -7801,7 +7925,10 @@ function T.mirror_move_copies_a_spread_strike_onto_both_foes()
       moveType = "normal",
       effectChance = 0,
       priority = 0,
-      range = 4, nativeId = 912, effect = 0 },
+      range = 4,
+      nativeId = 912,
+      effect = 0,
+    },
     SPLASH = handFacts(0, 100, "other", "normal", 0),
   }, "TACKLE")
   local session = contracts.Battle.newSession(scenario, content)
@@ -8095,7 +8222,15 @@ end
 function T.quick_claw_refresh_owns_the_following_battler_checkpoint()
   local facts = {
     SPLASH = strikeFacts(0, "normal", 0),
-    RAIN_DANCE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 913, effect = 0 },
+    RAIN_DANCE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 913,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }
   local species = weatherFormFacts("CASTFORM", {
@@ -8360,7 +8495,15 @@ function T.live_strikes_carry_complete_critical_facts_to_the_resolver()
   species.CHIKORITA[0].baseStats.speed = 10
   local facts = {
     TACKLE = strikeFacts(0, "normal", 60),
-    RAZOR_LEAF = { power = 60, accuracy = 0, category = "physical", moveType = "normal", priority = 0, nativeId = 914, effect = 0 },
+    RAZOR_LEAF = {
+      power = 60,
+      accuracy = 0,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 914,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }
 
@@ -8436,7 +8579,10 @@ function T.canonical_passives_change_live_battle_state()
       category = "physical",
       moveType = "normal",
       priority = 0,
-      effectChance = 100, nativeId = 915, effect = 0 },
+      effectChance = 100,
+      nativeId = 915,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }
 
@@ -8725,7 +8871,10 @@ function T.anticipation_stays_silent_without_a_threatening_move()
       category = "special",
       moveType = "ice",
       priority = 0,
-      fixedDamage = true, nativeId = 916, effect = 0 },
+      fixedDamage = true,
+      nativeId = 916,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
 
@@ -8781,7 +8930,9 @@ function T.anticipation_announces_a_level_eligible_ohko_move()
       category = "physical",
       moveType = "ground",
       priority = 0,
-      effect = "one_hit_ko", nativeId = 917 },
+      effect = "one_hit_ko",
+      nativeId = 917,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local opening = SessionFixture.driveUntilSettled(session)
@@ -8811,7 +8962,9 @@ function T.anticipation_ignores_type_immune_ohko_moves()
       category = "physical",
       moveType = "normal",
       priority = 0,
-      effect = "one_hit_ko", nativeId = 918 },
+      effect = "one_hit_ko",
+      nativeId = 918,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local opening = SessionFixture.driveUntilSettled(session)
@@ -8860,14 +9013,24 @@ function T.anticipation_respects_flying_immunity_and_gravity_for_ohko_moves()
       formatState = {},
       moveFacts = {
         SPLASH = strikeFacts(0, "normal", 0),
-        GRAVITY = { power = 0, accuracy = 0, category = "other", moveType = "psychic", priority = 0, nativeId = 919, effect = 0 },
+        GRAVITY = {
+          power = 0,
+          accuracy = 0,
+          category = "other",
+          moveType = "psychic",
+          priority = 0,
+          nativeId = 919,
+          effect = 0,
+        },
         FISSURE = {
           power = 1,
           accuracy = 0,
           category = "physical",
           moveType = "ground",
           priority = 0,
-          effect = "one_hit_ko", nativeId = 920 },
+          effect = "one_hit_ko",
+          nativeId = 920,
+        },
         TACKLE = strikeFacts(40, "normal", 100),
         STRUGGLE = struggleFacts(),
       },
@@ -8934,14 +9097,19 @@ function T.anticipation_distinguishes_magnet_rise_immunity_after_baton_pass()
       moveType = "electric",
       priority = 0,
       target = "user",
-      effect = "magnetrise", nativeId = 921 }
+      effect = "magnetrise",
+      nativeId = 921,
+    }
     moveFacts.BATON_PASS = {
       power = 0,
       accuracy = 0,
       category = "other",
       moveType = "normal",
       priority = 0,
-      target = "user", nativeId = 922, effect = 0 }
+      target = "user",
+      nativeId = 922,
+      effect = 0,
+    }
     moveFacts[move] = move == "FISSURE"
         and {
           power = 1,
@@ -9617,8 +9785,24 @@ function T.forecast_tracks_weather_changes_and_weather_suppression()
     species.CHIKORITA = typedSpeciesFacts({ { species = "CHIKORITA", types = { "grass" } } }).CHIKORITA
     species.EEVEE = typedSpeciesFacts({ { species = "EEVEE", types = { "normal" } } }).EEVEE
     local session = projectionDuel(striker, defender, {
-      WATER_GUN = { power = 40, accuracy = 0, category = "special", moveType = "water", priority = 0, nativeId = 923, effect = 0 },
-      RAIN_DANCE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 924, effect = 0 },
+      WATER_GUN = {
+        power = 40,
+        accuracy = 0,
+        category = "special",
+        moveType = "water",
+        priority = 0,
+        nativeId = 923,
+        effect = 0,
+      },
+      RAIN_DANCE = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "normal",
+        priority = 0,
+        nativeId = 924,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, NATIVE_SEED)
     playOpeningTurn(session)
@@ -9655,7 +9839,15 @@ function T.temporary_rain_expiry_reverts_castform_before_the_next_strike()
   local session = projectionDuel(castform, defender, {
     WATER_GUN = strikeFacts(0, "water", 10),
     SPLASH = strikeFacts(0, "normal", 0),
-    RAIN_DANCE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 925, effect = 0 },
+    RAIN_DANCE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 925,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local damages = {}
@@ -9705,7 +9897,15 @@ function T.gastro_acid_retains_rainy_castform_at_the_forecast_gate()
     local session = projectionDuel(castform, defender, {
       WATER_GUN = strikeFacts(0, "water", 40),
       SPLASH = strikeFacts(0, "normal", 0),
-      GASTRO_ACID = { power = 0, accuracy = 0, category = "other", moveType = "poison", priority = 0, nativeId = 926, effect = 0 },
+      GASTRO_ACID = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "poison",
+        priority = 0,
+        nativeId = 926,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, NATIVE_SEED, rainy and "rain" or "none")
     playOpeningTurn(session)
@@ -9939,8 +10139,25 @@ function T.multitype_keeps_its_raw_plate_form_under_embargo()
     arceus.types = { "normal" }
     species.ARCEUS = { [0] = arceus }
     local session = projectionDuel(striker, defender, {
-      EMBER = { power = 40, accuracy = 0, category = "special", moveType = "fire", priority = 0, effectChance = 0, nativeId = 927, effect = 0 },
-      EMBARGO = { power = 0, accuracy = 0, category = "other", moveType = "dark", priority = 0, nativeId = 928, effect = 0 },
+      EMBER = {
+        power = 40,
+        accuracy = 0,
+        category = "special",
+        moveType = "fire",
+        priority = 0,
+        effectChance = 0,
+        nativeId = 927,
+        effect = 0,
+      },
+      EMBARGO = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "dark",
+        priority = 0,
+        nativeId = 928,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, NATIVE_SEED)
     playOpeningTurn(session)
@@ -10070,7 +10287,15 @@ function T.intimidate_simple_is_interpreted_only_while_the_ability_is_effective(
     defender.mon.ability = defenderAbility
     local session = projectionDuel(intimidator, defender, {
       TACKLE = strikeFacts(40, "normal", 100),
-      GASTRO_ACID = { power = 0, accuracy = 0, category = "other", moveType = "poison", priority = 0, nativeId = 929, effect = 0 },
+      GASTRO_ACID = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "poison",
+        priority = 0,
+        nativeId = 929,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, NATIVE_SEED)
     playOpeningTurn(session)
@@ -10302,7 +10527,15 @@ function T.download_uses_fresh_stage_adjusted_defenses_after_a_prior_turn()
     formatState = {},
     moveFacts = {
       SPLASH = strikeFacts(0, "normal", 0),
-      IRON_DEFENSE = { power = 0, accuracy = 0, category = "other", moveType = "psychic", priority = 0, nativeId = 930, effect = 0 },
+      IRON_DEFENSE = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "psychic",
+        priority = 0,
+        nativeId = 930,
+        effect = 0,
+      },
       TACKLE = strikeFacts(0, "normal", 1),
       STRUGGLE = struggleFacts(),
     },
@@ -10368,7 +10601,15 @@ function T.counter_charges_pressure_again_after_selecting_its_retaliation_target
     { species = "EEVEE", types = { "normal" } },
   })
   local session = projectionDuel(striker, defender, {
-    COUNTER = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = -5, nativeId = 931, effect = 0 },
+    COUNTER = {
+      power = 1,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = -5,
+      nativeId = 931,
+      effect = 0,
+    },
     TACKLE = strikeFacts(0, "normal", 20),
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
@@ -10394,7 +10635,15 @@ function T.failed_counter_does_not_charge_retaliation_pressure()
     { species = "EEVEE", types = { "normal" } },
   })
   local session = projectionDuel(striker, defender, {
-    COUNTER = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = -5, nativeId = 932, effect = 0 },
+    COUNTER = {
+      power = 1,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = -5,
+      nativeId = 932,
+      effect = 0,
+    },
     SPLASH = strikeFacts(0, "normal", 0),
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
@@ -10467,7 +10716,15 @@ function T.own_tempo_prevents_confusion_from_confuse_ray()
   local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
   defender.mon.ability = "OWN_TEMPO"
   local moveFacts = {
-    CONFUSE_RAY = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 0, nativeId = 933, effect = 0 },
+    CONFUSE_RAY = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "ghost",
+      priority = 0,
+      nativeId = 933,
+      effect = 0,
+    },
     TACKLE = strikeFacts(0, "normal", 1),
     STRUGGLE = struggleFacts(),
   }
@@ -10496,7 +10753,15 @@ function T.liquid_ooze_turns_leech_seed_recovery_into_damage()
   local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
   defender.mon.ability = "LIQUID_OOZE"
   local moveFacts = {
-    LEECH_SEED = { power = 0, accuracy = 90, category = "other", moveType = "grass", priority = 0, nativeId = 934, effect = 0 },
+    LEECH_SEED = {
+      power = 0,
+      accuracy = 90,
+      category = "other",
+      moveType = "grass",
+      priority = 0,
+      nativeId = 934,
+      effect = 0,
+    },
     TACKLE = strikeFacts(0, "normal", 1),
     STRUGGLE = struggleFacts(),
   }
@@ -10776,7 +11041,10 @@ function T.nonlethal_fire_body_hit_thaws_the_target()
       category = "special",
       moveType = "fire",
       effectChance = 0,
-      priority = 1, nativeId = 935, effect = 0 },
+      priority = 1,
+      nativeId = 935,
+      effect = 0,
+    },
     TACKLE = strikeFacts(0, "normal", 40),
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
@@ -10818,7 +11086,15 @@ function T.fixed_physical_damage_triggers_jaboca_recoil_and_consumption()
       priority = 0,
       flags = { contact = true },
     },
-    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 936, effect = 0 },
+    SPLASH = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 936,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local before = session:capture().combatants[1].hp
@@ -10845,8 +11121,19 @@ function T.fixed_damage_does_not_publish_super_effective_for_enigma()
       accuracy = 100,
       category = "special",
       moveType = "fire",
-      priority = 0, nativeId = 937, effect = 0 },
-    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 938, effect = 0 },
+      priority = 0,
+      nativeId = 937,
+      effect = 0,
+    },
+    SPLASH = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 938,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local events = playOpeningTurn(session)
@@ -10883,7 +11170,15 @@ function T.noncontact_fixed_ko_does_not_trigger_aftermath()
       priority = 0,
       flags = { contact = false },
     },
-    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 939, effect = 0 },
+    SPLASH = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 939,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local before = session:capture().combatants[1].hp
@@ -10913,7 +11208,15 @@ function T.synchronize_reflects_contact_ability_status_to_its_inflictor()
         priority = 1,
         flags = { contact = true },
       },
-      SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 940, effect = 0 },
+      SPLASH = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "normal",
+        priority = 0,
+        nativeId = 940,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, seed)
     local events = playOpeningTurn(session)
@@ -10974,8 +11277,19 @@ function T.sun_blocks_a_real_ice_beam_freeze_proc()
         category = "special",
         moveType = "ice",
         priority = 1,
-        effectChance = 10, nativeId = 941, effect = 0 },
-      SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 942, effect = 0 },
+        effectChance = 10,
+        nativeId = 941,
+        effect = 0,
+      },
+      SPLASH = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "normal",
+        priority = 0,
+        nativeId = 942,
+        effect = 0,
+      },
       STRUGGLE = struggleFacts(),
     }, species, seed)
     playOpeningTurn(session)
@@ -11189,7 +11503,15 @@ function T.slow_start_ends_once_after_five_native_turns()
     { species = "EEVEE", types = { "normal" } },
   })
   local session = projectionDuel(striker, defender, {
-    SPLASH = { power = 1, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 943, effect = 0 },
+    SPLASH = {
+      power = 1,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 943,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local announcements = 0
@@ -11360,7 +11682,15 @@ function T.no_guard_makes_a_low_accuracy_strike_land()
     { species = "EEVEE", types = { "normal" } },
   })
   local facts = {
-    TACKLE = { power = 60, accuracy = 50, category = "physical", moveType = "normal", priority = 0, nativeId = 944, effect = 0 },
+    TACKLE = {
+      power = 60,
+      accuracy = 50,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 944,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }
   local striker = singleMoveCombatant(1, 11, "CHIKORITA", "TACKLE")
@@ -11399,7 +11729,15 @@ function T.thick_fat_reduces_fire_damage()
     { species = "EEVEE", types = { "normal" } },
   })
   local facts = {
-    TACKLE = { power = 60, accuracy = 0, category = "special", moveType = "fire", priority = 0, nativeId = 945, effect = 0 },
+    TACKLE = {
+      power = 60,
+      accuracy = 0,
+      category = "special",
+      moveType = "fire",
+      priority = 0,
+      nativeId = 945,
+      effect = 0,
+    },
     STRUGGLE = struggleFacts(),
   }
   local function damage(ability)

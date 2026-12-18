@@ -2709,6 +2709,59 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/bide-release/wild"] = { bank = "scriptController", messageId = 336 },
   ["battle/narration/bide-release/foe"] = { bank = "scriptController", messageId = 337 },
 }
+-- Status-move refusals named by their source subscripts: already
+-- asleep (0055/0018/0031...), ability prevention (subscript_0018 msg
+-- 329-331 and subscript_0141 msg 734-736), Uproar prevention (msg
+-- 323-328), Safeguard (msg 200-202), and full-health Rest (msg 187-189).
+local STATUS_REFUSAL_RECORDS = {
+  ["already-asleep"] = { own = 57, wild = 58, foe = 59 },
+  ["status-stayed-awake"] = { own = 329, wild = 330, foe = 331 },
+  ["cant-sleep-uproar"] = { own = 323, wild = 324, foe = 325 },
+  ["uproar-kept-awake"] = { own = 326, wild = 327, foe = 328 },
+  ["safeguard-protected"] = { own = 200, wild = 201, foe = 202 },
+  ["rest-hp-full"] = { own = 187, wild = 188, foe = 189 },
+  ["yawn-ineffective"] = { own = 734, wild = 735, foe = 736 },
+}
+for route, variants in pairs(STATUS_REFUSAL_RECORDS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/" .. route .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
+-- subscript_0055_Rest wording: a healthy user went to sleep, while a
+-- cured prior condition slept and became healthy; both then restore HP.
+local REST_VARIANT_RECORDS = {
+  ["rest-sleep"] = { own = 205, wild = 206, foe = 207 },
+  ["rest-healed"] = { own = 208, wild = 209, foe = 210 },
+  ["regained-health"] = { own = 184, wild = 185, foe = 186 },
+}
+for route, variants in pairs(REST_VARIANT_RECORDS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/" .. route .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
+-- subscript_0141_Yawn prints msg 545-551 by attacker and target sides
+-- (own/wild/foe); the source pairs never mix wild and foe battlers.
+local YAWN_DROWSY_RECORDS = {
+  ["own/own"] = 545,
+  ["own/wild"] = 546,
+  ["own/foe"] = 547,
+  ["wild/own"] = 548,
+  ["wild/wild"] = 549,
+  ["foe/own"] = 550,
+  ["foe/foe"] = 551,
+}
+for route, messageId in pairs(YAWN_DROWSY_RECORDS) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/yawn-drowsy/" .. route] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
 local STATUS_VARIANT_RECORDS = {
   sleep = { own = 47, wild = 48, foe = 49 },
   poison = { own = 63, wild = 64, foe = 65 },
@@ -2831,6 +2884,10 @@ local STATUS_GATE_RECORDS = {
   ["woke/own"] = 302,
   ["woke/wild"] = 303,
   ["woke/foe"] = 304,
+  -- subscript_0019_WakeUp under an active Uproar (msg 305-307).
+  ["woke-uproar/own"] = 305,
+  ["woke-uproar/wild"] = 306,
+  ["woke-uproar/foe"] = 307,
   ["thawed/own"] = 114,
   ["thawed/wild"] = 115,
   ["thawed/foe"] = 116,

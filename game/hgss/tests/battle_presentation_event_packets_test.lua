@@ -839,6 +839,82 @@ local function textsContain(texts, needle)
   return false
 end
 
+function T.sleep_gate_narration_precedes_its_status_animation()
+  local view = branchView()
+  local event = branchEvent({
+    sequence = 1,
+    kind = "status-gate",
+    cause = "STATUS_GATE",
+    actionId = 41,
+    payload = { combatant = 1, key = "sleep", outcome = "blocked" },
+  })
+  event.cause = { kind = "status-gate", victim = 1 }
+  event.actors = { { combatant = 1, activation = 1 } }
+  event.targets = { { combatant = 1, activation = 1 } }
+  event.presentation = {
+    context = {},
+    operation = {
+      kind = "status-gate",
+      subject = { combatant = 1, activation = 1 },
+      source = { kind = "system", key = "status-gate" },
+      condition = "sleep",
+      outcome = "blocked",
+    },
+  }
+  local started = {}
+  local handles = {}
+  local timeline = nil
+  local effects = {
+    start = function(cue)
+      started[#started + 1] = { effectKey = cue.effectKey, message = timeline:message() }
+      local handle = { phase = "pending" }
+      handles[#handles + 1] = handle
+      return handle
+    end,
+    status = function(handle)
+      return handle.phase
+    end,
+    cancel = function(handle)
+      handle.phase = "cancelled"
+      return true
+    end,
+  }
+  timeline = BattleTimeline.new({ effects = effects })
+  timeline:reset(view)
+  local packet = BattlePresentationModel.packet(
+    view,
+    { events = { event } },
+    view,
+    { launchId = "sleep-gate-probe", packetId = 1 }
+  )
+  Assert.isTrue(timeline:present(packet), "the sleep gate packet is accepted")
+  local seen = {}
+  local texts = {}
+  for _ = 1, 3000 do
+    timeline:update(BRANCH_TICK, function(_)
+      return true
+    end)
+    local id = timeline:messageId()
+    if id ~= 0 and seen[id] == nil and timeline:ack() then
+      seen[id] = true
+      texts[#texts + 1] = timeline:message()
+    end
+    for _, handle in ipairs(handles) do
+      handle.phase = "complete"
+    end
+    if timeline:settled() and #started > 0 then
+      break
+    end
+  end
+  Assert.equal(#started, 1, "the blocked sleep gate starts its asleep animation once")
+  Assert.equal(started[1].effectKey, "BATTLE_ANIMATION_ASLEEP", "the gate selects the asleep status member")
+  Assert.isTrue(
+    type(started[1].message) == "string" and started[1].message:find("asleep", 1, true) ~= nil,
+    "the fast-asleep line is visible before its animation starts: " .. tostring(started[1].message)
+  )
+  Assert.isTrue(textsContain(texts, "fast"), "the gate prints the fast-asleep line")
+end
+
 function T.missed_attack_announces_before_the_result_without_a_move_animation()
   local view = branchView()
   local starts = 0

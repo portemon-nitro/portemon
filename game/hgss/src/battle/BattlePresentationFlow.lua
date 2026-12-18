@@ -1057,7 +1057,12 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
           condition --[[@as string]]
         ] or nil
         if type(root) == "string" and (outcome == "blocked" or outcome == "self-hit" or outcome == "passed") then
-          pushSubjectOperationAdmit(root, "before-feedback-message", applied)
+          -- Gate scripts print their status line and WaitButtonABTime
+          -- before playing the status animation (subscript_0020,
+          -- subscript_0032, subscript_0028, subscript_0038, and
+          -- subscript_0107), the reverse of an applied condition whose
+          -- animation precedes its fall-asleep line.
+          pushSubjectOperationAdmit(root, "after-feedback-message", applied)
         else
           pushOmit("omit:gate-outcome-carries-no-root")
         end
@@ -1327,6 +1332,7 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
         ["shake"] = "omit:capture-route-pending",
         ["caught"] = "omit:capture-route-pending",
         ["broke_free"] = "omit:capture-route-pending",
+        ["yawn"] = "omit:yawn-carries-no-auxiliary-root",
         ["join"] = "omit:entry-carries-no-event-root",
         ["acknowledge"] = "omit:acknowledgement-carries-no-root",
         ["learn"] = "omit:learn-carries-no-root",

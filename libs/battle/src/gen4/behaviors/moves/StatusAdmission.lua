@@ -20,16 +20,18 @@ local StatusAdmission = {}
 
 ---@param facts MajorStatusAdmission
 ---@return boolean true when type, ability, or side protection rejects the condition
+---@return string? refusal reason ("safeguard", "weather", "uproar", "type", or "ability")
+---@return string? preventing ability when the refusal came from an ability
 function StatusAdmission.isBlocked(facts)
   local statusAttempt = facts.status == "toxic" and "poison" or facts.status
   if facts.source == "move" and facts.safeguard then
-    return true
+    return true, "safeguard", nil
   end
   if facts.status == "freeze" and facts.weather == "sun" then
-    return true
+    return true, "weather", nil
   end
   if facts.status == "sleep" and facts.uproar and facts.ability ~= "SOUNDPROOF" then
-    return true
+    return true, "uproar", nil
   end
   for _, typeKey in ipairs(facts.types) do
     if
@@ -37,11 +39,11 @@ function StatusAdmission.isBlocked(facts)
       or (facts.status == "burn" and typeKey == "fire")
       or (facts.status == "freeze" and typeKey == "ice")
     then
-      return true
+      return true, "type", nil
     end
   end
   if facts.ability == nil or (facts.source == "move" and facts.moldBreaker) then
-    return false
+    return false, nil, nil
   end
   local outcome = NativePassiveBridge.invokeFacts({
     combatant = facts.combatant,
@@ -50,10 +52,10 @@ function StatusAdmission.isBlocked(facts)
   }, "beforeHit", { statusAttempt = statusAttempt, weather = facts.weather })
   for _, event in ipairs(outcome.events) do
     if event.prevented == true then
-      return true
+      return true, "ability", facts.ability
     end
   end
-  return false
+  return false, nil, nil
 end
 
 ---@param status string native major condition

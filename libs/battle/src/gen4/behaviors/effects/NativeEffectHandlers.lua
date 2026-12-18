@@ -1835,7 +1835,15 @@ local function buildBeforeActionHandlers(facts)
     end
     local applyStatus = context.applyStatus --[[@as fun(combatant: integer, key: string, state: table<string, unknown>): boolean]]
     assert(type(applyStatus) == "function", "drowsy sleep writes through the status owner")
-    applyStatus(combatant, "sleep", { turns = 2 })
+    -- subscript_0018_FallAsleep draws Random 3, 2 for the new sleep
+    -- counter: two through five before the per-action decrement.
+    local stream = context.stream --[[@as table<string, unknown>]]
+    assert(
+      type(stream) == "table" and type(stream.nextU16) == "function",
+      "drowsy sleep samples its duration from the battle stream"
+    )
+    local turns = 2 + (stream.nextU16(stream, "sleep_turns", { kind = "yawn", combatant = combatant }) % 4)
+    applyStatus(combatant, "sleep", { turns = turns })
     return { kind = "slept", key = instance.key, combatant = combatant }
   end
   handlers.yawn = yawn

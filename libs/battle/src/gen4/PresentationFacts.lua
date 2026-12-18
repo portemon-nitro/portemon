@@ -816,6 +816,12 @@ local function checkOperation(value, path)
     if record.itemEventSequence ~= nil then
       out.itemEventSequence = checkPositiveInt(record.itemEventSequence, path .. ".itemEventSequence")
     end
+    if record.restCured ~= nil then
+      if record.application ~= "rest" or type(record.restCured) ~= "boolean" then
+        error("semantic status applications carry restCured only for Rest at " .. path)
+      end
+      out.restCured = record.restCured
+    end
   elseif kind == "status-gate" then
     local condition = record.condition
     if

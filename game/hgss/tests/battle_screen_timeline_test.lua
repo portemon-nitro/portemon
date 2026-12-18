@@ -430,13 +430,13 @@ function T.small_hp_updates_finish_the_full_flicker_task()
 end
 
 function T.failed_move_announces_without_starting_a_visual()
-  local selected = nil
+  local selected = {}
   local started = {}
   local timeline = BattleTimeline.new({
     textSpeed = "fastest",
     messageText = function(_, key, substitutions)
-      selected = { key = key, substitutions = substitutions }
-      return "staged move-failed narration"
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key == "battle/narration/move-failed" and "staged move-failed narration" or "staged move-use narration"
     end,
     effects = {
       start = function(cue)
@@ -452,18 +452,209 @@ function T.failed_move_announces_without_starting_a_visual()
   local failed = event("move-failed", { target = 3, reason = "failed" }, { [1] = 52, [3] = 57 })
   failed.actors = { { combatant = 1 } }
   Assert.isTrue(timeline:present(packet(1, { failed }, openingView())), "the failed-move packet is accepted")
-  advance(timeline, TICK)
-  Assert.notNil(selected, "the failed move selects its staged message")
-  Assert.equal(selected.key, "battle/narration/move-failed", "the failed move selects its staged message")
-  Assert.equal(#started, 0, "the failed move starts no visual")
   for _ = 1, 200 do
     advance(timeline, TICK)
     if timeline:settled() then
       break
     end
   end
+  Assert.equal(#selected, 2, "the failed move announces its name before reporting failure")
+  Assert.equal(selected[1].key, "battle/move-use/TACKLE/own", "the failed move announces its move name first")
+  Assert.equal(selected[2].key, "battle/narration/move-failed", "the failure result follows its announcement")
+  Assert.equal(#started, 0, "the failed move starts no visual")
   Assert.isTrue(timeline:settled(), "the failed-move narration drains")
   Assert.equal(battler(timeline:battlers(), 3).hp, 57, "the failed move changes neither health bar")
+end
+
+function T.residual_uproar_wake_prints_its_source_line()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local cured = event("cured", { target = 1, key = "sleep" }, { [1] = 52, [3] = 57 })
+  cured.cause = { kind = "uproar", combatant = 3 }
+  Assert.isTrue(timeline:present(packet(1, { cured }, openingView())), "the residual Uproar wake is accepted")
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 1, "the residual Uproar wake prints one source line")
+  Assert.equal(
+    selected[1].key,
+    "battle/narration/status-gate/woke-uproar/own",
+    "the residual Uproar wake selects the uproar wording"
+  )
+  Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the wake line names the awakened battler")
+end
+
+function T.rest_narrates_its_sleep_variant_and_regained_health()
+  for _, case in ipairs({
+    { cured = false, key = "battle/narration/rest-sleep/own" },
+    { cured = true, key = "battle/narration/rest-healed/own" },
+  }) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      messageText = function(_, key, substitutions)
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    local status = event("status", { target = 1, key = "sleep" }, { [1] = 52, [3] = 57 })
+    status.cause = { kind = "move", key = "REST" }
+    status.presentation = {
+      context = {},
+      operation = {
+        kind = "status-applied",
+        subject = { combatant = 1, activation = 1 },
+        source = { kind = "move", key = "REST", actor = { combatant = 1, activation = 1 } },
+        condition = "sleep",
+        application = "rest",
+        restCured = case.cured,
+      },
+    }
+    local healed = event("healed", { target = 1, restored = 10, noBlink = true }, { [1] = 52, [3] = 57 })
+    healed.cause = { kind = "move", key = "REST" }
+    healed.presentation = {
+      context = {},
+      operation = {
+        kind = "hp-restored",
+        profile = "rest",
+        subject = { combatant = 1, activation = 1 },
+        source = { kind = "move", key = "REST", actor = { combatant = 1, activation = 1 } },
+      },
+    }
+    Assert.isTrue(timeline:present(packet(1, { status, healed }, openingView())), "the Rest packet is accepted")
+    for _ = 1, 200 do
+      advance(timeline, TICK)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.equal(#selected, 2, "Rest prints its sleep line and its recovery line")
+    Assert.equal(selected[1].key, case.key, "Rest selects its source sleep wording")
+    Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the sleep line names the user")
+    Assert.equal(selected[2].key, "battle/narration/regained-health/own", "Rest prints the regained-health line")
+    Assert.deepEqual(selected[2].substitutions, { "LEAD" }, "the recovery line names the user")
+  end
+end
+
+function T.failed_sleep_moves_print_their_source_refusal_line()
+  for _, case in ipairs({
+    {
+      reason = "already-asleep",
+      target = 3,
+      key = "battle/narration/already-asleep/wild",
+      substitutions = { "FOE" },
+    },
+    {
+      reason = "status-ability",
+      target = 1,
+      ability = "INSOMNIA",
+      key = "battle/narration/status-stayed-awake/own",
+      substitutions = { "LEAD", "INSOMNIA" },
+    },
+    {
+      reason = "rest-full",
+      target = 1,
+      key = "battle/narration/rest-hp-full/own",
+      substitutions = { "LEAD" },
+    },
+  }) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      abilityName = function(ability)
+        return ability
+      end,
+      messageText = function(_, key, substitutions)
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    local failed = event("move-failed", {
+      target = case.target,
+      failedTarget = case.target,
+      reason = case.reason,
+      ability = case.ability,
+    }, { [1] = 52, [3] = 57 })
+    failed.cause = { kind = "move", key = "SPORE" }
+    failed.actors = { { combatant = 1 } }
+    Assert.isTrue(timeline:present(packet(1, { failed }, openingView())), "the failed-move packet is accepted")
+    for _ = 1, 200 do
+      advance(timeline, TICK)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.equal(#selected, 2, "the failed sleep move announces its name then its refusal line")
+    Assert.equal(selected[1].key, "battle/move-use/SPORE/own", "the failed move announces its move name first")
+    Assert.equal(selected[2].key, case.key, "the refusal selects its source record")
+    Assert.deepEqual(selected[2].substitutions, case.substitutions, "the refusal names its source arguments")
+  end
+end
+
+function T.yawn_success_prints_its_drowsy_line()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local used = event("move-used", { user = 1, targets = 1 }, { [1] = 52, [3] = 57 })
+  used.cause = { kind = "move", key = "YAWN" }
+  local drowsy = event("yawn", { target = 1 }, { [1] = 52, [3] = 57 })
+  drowsy.cause = { kind = "move", key = "YAWN" }
+  Assert.isTrue(timeline:present(packet(1, { used, drowsy }, openingView())), "the Yawn packet is accepted")
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 2, "Yawn announces its use then prints the drowsy line")
+  Assert.equal(selected[1].key, "battle/move-use/YAWN/own", "Yawn announces its move name")
+  Assert.equal(selected[2].key, "battle/narration/yawn-drowsy/own/own", "Yawn prints its drowsy source line")
+  Assert.deepEqual(selected[2].substitutions, { "LEAD", "LEAD" }, "the drowsy line names both battlers")
+end
+
+function T.uproar_wake_uses_its_source_narration()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local woke = event("status-gate", { combatant = 1, key = "sleep", outcome = "woke", uproar = true }, {
+    [1] = 52,
+    [3] = 57,
+  })
+  woke.actors = { { combatant = 1 } }
+  woke.targets = { { combatant = 1 } }
+  Assert.isTrue(timeline:present(packet(1, { woke }, openingView())), "the Uproar wake gate packet is accepted")
+  advance(timeline, TICK)
+  Assert.equal(#selected, 1, "the Uproar wake prints one source line")
+  Assert.equal(
+    selected[1].key,
+    "battle/narration/status-gate/woke-uproar/own",
+    "the Uproar wake selects its distinct source record"
+  )
+  Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the Uproar wake names the sleeper")
 end
 
 function T.multi_hit_summary_uses_its_staged_source_record()
@@ -4891,7 +5082,11 @@ function T.safari_projectile_clips_play_their_source_modes_and_draw_in_creation_
     Assert.equal(boundsAtFirstVisible, 1, "the creation direction draw lands at admission, before the windup")
     Assert.equal(boundsAtRelease, 2, "the step-zero spin draw lands on the release tick")
     Assert.equal(firstRotation, 8192, "the initial spin publishes on the release tick")
-    Assert.deepEqual(creationPosition, { 64, 112 }, "the creation tick presents the created sprite at its start position")
+    Assert.deepEqual(
+      creationPosition,
+      { 64, 112 },
+      "the creation tick presents the created sprite at its start position"
+    )
     Assert.deepEqual(handPosition, { 64, 240 }, "the next tick follows the trainer hand offset")
     Assert.isTrue(#windupKeys > 0, "the created projectile shows through the windup")
     for _, key in ipairs(windupKeys) do
@@ -4912,12 +5107,7 @@ function T.safari_projectile_clips_play_their_source_modes_and_draw_in_creation_
   for _ = 1, 8 do
     landedForward[#landedForward + 1] = "safari-projectile:bait:landed:0"
   end
-  runThrow(
-    1,
-    1,
-    cells("flight", { 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2 }),
-    landedForward
-  )
+  runThrow(1, 1, cells("flight", { 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2 }), landedForward)
   local landedReverse = cells("landed", { 2, 2, 2, 2, 2, 2, 1 })
   for _ = 1, 10 do
     landedReverse[#landedReverse + 1] = "safari-projectile:bait:landed:0"

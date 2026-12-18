@@ -24,7 +24,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _slotGeometry table<integer, table<string, number>>? published native slot rows behind request selection, absent without a screen or fixture owner
 ---@field _batchRequests table<string, table<integer, table<string, unknown>>>? frozen requests by event sequence and kind for the batch under translation, nil outside it
 ---@field _batchDrained table<string, boolean>? drained source calls by action, kind, ordinal, and catalog key for the batch under translation, nil outside it
----@field _drainedCalls table<string, boolean>? drained source calls by launch, action, ordinal, and catalog key across batches, nil outside a launch
+---@field _drainedCalls table<string, boolean>? drained source calls by launch, round, action, ordinal, and catalog key across batches, nil outside a launch
 ---@field _batchHitEffects table<string, table<string, boolean>>? executed moves behind each action's hit events for the batch under translation, nil outside it
 ---@field _formChangeOwners table<integer, table<string, integer>> live form picture/mosaic ownership by combatant
 ---@field _formChangeSerial integer monotonic form-cue ownership identity
@@ -1905,7 +1905,20 @@ local function enqueueNativeEffect(self, event, packet, acceptStage)
         local playback = request.playback
         local playbackContext = type(playback) == "table" and playback.context or nil
         local variant = type(playbackContext) == "table" and playbackContext.animationVariant or nil
+        -- Action identifiers are per-turn commit ordinals; the event
+        -- belongs to the packet's before-round, so later turns replay
+        -- their own identical source calls instead of colliding with
+        -- this launch's earlier turn.
+        local roundKey = nil
+        if type(packet.before) == "table" then
+          roundKey = packet.before.round
+        end
+        if roundKey == nil and type(packet.after) == "table" then
+          roundKey = packet.after.round
+        end
         local launchKey = tostring(packet.launchId)
+          .. "\0"
+          .. tostring(roundKey)
           .. "\0"
           .. tostring(actionKey)
           .. "\0"
@@ -3525,9 +3538,25 @@ end
 -- Health facts drive the bar without inventing narration absent a native
 -- message record; source scripts emit their own message events where needed.
 local function translateHealed(self, event)
-  local target = (event.payload --[[@as table<string, unknown>]]).target
-  if type(target) == "number" then
-    enqueueCheckpointHealth(self, target, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local target = payload.target
+  if type(target) ~= "number" then
+    return
+  end
+  enqueueCheckpointHealth(self, target, event)
+  local presentation = event.presentation --[[@as table<string, unknown>?]]
+  local operation = type(presentation) == "table" and presentation.operation or nil
+  if type(operation) == "table" and operation.kind == "hp-restored" and operation.profile == "rest" then
+    -- subscript_0055_Rest updates health then prints msg_0197_00184.
+    local address = self._addressing[target]
+    local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+    enqueueMessage(
+      self,
+      messageText(self, "battle/narration/regained-health/" .. side, { combatName(self, target) }),
+      false,
+      30,
+      true
+    )
   end
 end
 
@@ -3933,7 +3962,9 @@ local function translateStatusGate(self, event)
   local address = target ~= nil and self._addressing[target] or "own"
   local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
   assert(type(target) == "number", "status gate narration names its battler")
-  local outcome = payload.outcome == "woke" and "woke" or payload.outcome == "thawed" and "thawed" or nil
+  local outcome = payload.outcome == "woke" and (payload.uproar == true and "woke-uproar" or "woke")
+    or payload.outcome == "thawed" and "thawed"
+    or nil
   local condition = payload.key
   local routes = { sleep = "asleep", paralysis = "paralysis", freeze = "freeze", confusion = "confused" }
   local route = outcome or routes[condition]
@@ -3989,6 +4020,7 @@ end
 local function translateMissed(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
   if payload.reason == "failed" then
+    translateMoveUsed(self, event, 30, true)
     enqueueMessage(self, messageText(self, "battle/narration/move-failed", {}), false, 30, true)
     return
   end
@@ -4003,11 +4035,85 @@ local function translateMissed(self, event)
   enqueueMessage(self, text, false, 30, true)
 end
 
-local function translateMoveFailed(self, event)
-  local _ = event
-  -- A failed execution announces only: retail shows the failure line
-  -- with no move animation, exactly like a miss.
-  enqueueMessage(self, messageText(self, "battle/narration/move-failed", {}), false, 30, true)
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+---@param narrated table<string, boolean>? attack keys already narrated in this delivery
+local function translateMoveFailed(self, event, narrated)
+  -- subscript_0007_Miss and the condition subscripts announce the
+  -- attack before reporting failure; the failed path starts no move
+  -- animation. Skip the announcement only when a use event already
+  -- voiced the same attack in this delivery.
+  local moveKey = explicitMove(event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local user = explicitActor(event)
+  if user == nil and type(payload.user) == "number" then
+    user = payload.user --[[@as integer]]
+  end
+  if user == nil then
+    user = moveOwner(self, moveKey)
+  end
+  local narrationKey = user ~= nil and BattlePresentationFlow.attackKey(user, moveKey) or nil
+  if narrated == nil or narrationKey == nil or narrated[narrationKey] ~= true then
+    translateMoveUsed(self, event, 30, true)
+    if narrated ~= nil and narrationKey ~= nil then
+      narrated[narrationKey] = true
+    end
+  end
+  local reason = type(payload.reason) == "string" and payload.reason or "failed"
+  if reason == "failed" then
+    enqueueMessage(self, messageText(self, "battle/narration/move-failed", {}), false, 30, true)
+    return
+  end
+  local target = payload.failedTarget
+  if type(target) ~= "number" then
+    target = payload.target
+  end
+  if type(target) ~= "number" then
+    target = user
+  end
+  if type(target) ~= "number" then
+    error("move refusal narration names its battler: " .. tostring(reason), 0)
+  end
+  local battler = target --[[@as integer]]
+  local address = self._addressing[battler] or "own"
+  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  local name = combatName(self, battler)
+  local function failureMessage(key, substitutions)
+    enqueueMessage(self, messageText(self, key .. "/" .. side, substitutions), false, 30, true)
+  end
+  local function abilityFailure(key)
+    local ability = payload.ability
+    assert(type(ability) == "string" and ability ~= "", "ability refusals name their ability")
+    enqueueMessage(
+      self,
+      messageText(self, key .. "/" .. side, {
+        name,
+        abilityName(self, ability --[[@as string]]),
+      }),
+      false,
+      30,
+      true
+    )
+  end
+  if reason == "already-asleep" then
+    failureMessage("battle/narration/already-asleep", { name })
+  elseif reason == "status-ability" then
+    abilityFailure("battle/narration/status-stayed-awake")
+  elseif reason == "sleep-uproar-self" then
+    failureMessage("battle/narration/cant-sleep-uproar", { name })
+  elseif reason == "sleep-uproar-other" then
+    failureMessage("battle/narration/uproar-kept-awake", { name })
+  elseif reason == "safeguard" then
+    failureMessage("battle/narration/safeguard-protected", { name })
+  elseif reason == "rest-full" then
+    failureMessage("battle/narration/rest-hp-full", { name })
+  elseif reason == "yawn-ineffective" then
+    abilityFailure("battle/narration/yawn-ineffective")
+  elseif reason == "immune" then
+    failureMessage("battle/narration/immune", { name })
+  else
+    error("unrepresentable move-failed reason: " .. tostring(reason), 0)
+  end
 end
 
 local function translateMultiHit(self, event)
@@ -4043,9 +4149,24 @@ local function translateStatus(self, event)
   local address = target ~= nil and self._addressing[target] or "own"
   local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
   local status = tostring(payload.key)
-  local key = "battle/narration/status/" .. status .. "/" .. side
+  local presentation = event.presentation --[[@as table<string, unknown>?]]
+  local operation = type(presentation) == "table" and presentation.operation or nil
   assert(type(target) == "number", "status narration names its target")
   local name = combatName(self, target)
+  if
+    status == "sleep"
+    and type(operation) == "table"
+    and operation.kind == "status-applied"
+    and operation.application == "rest"
+  then
+    -- subscript_0055_Rest prints "went to sleep!" for a healthy user and
+    -- "slept and became healthy!" when Rest also cured a prior condition.
+    local restKey = operation.restCured == true and "battle/narration/rest-healed/" or "battle/narration/rest-sleep/"
+    enqueueMessage(self, messageText(self, restKey .. side, { name }), false, 30, true)
+    enqueueStatus(self, target, statusAfterCondition(event, target))
+    return
+  end
+  local key = "battle/narration/status/" .. status .. "/" .. side
   enqueueMessage(self, messageText(self, key, { name }), false, 30, true)
   -- Retail infliction scripts print the line then SetHealthbarStatus:
   -- the badge flips right after the narration, never with the final
@@ -4072,6 +4193,23 @@ local function translateCured(self, event)
   else
     target = explicitTarget(event)
   end
+  local key = tostring(payload.key)
+  local address = target ~= nil and self._addressing[target] or "own"
+  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  if type(cause) == "table" and cause.kind == "uproar" and key == "sleep" then
+    -- UMC_STATE_UPROAR wakes with subscript_0019_WakeUp: the uproar line
+    -- prints before SetHealthbarStatus NONE clears the badge.
+    assert(type(target) == "number", "Uproar wake narration names its battler")
+    enqueueMessage(
+      self,
+      messageText(self, "battle/narration/status-gate/woke-uproar/" .. side, { combatName(self, target) }),
+      false,
+      30,
+      true
+    )
+    enqueueStatus(self, target, statusAfterCondition(event, target))
+    return
+  end
   -- Retail cure scripts always SetHealthbarStatus, even when the item
   -- path already narrated: the badge clears on the cure beat while the
   -- message stays with its owner. Sync to the event-time checkpoint so
@@ -4082,9 +4220,6 @@ local function translateCured(self, event)
   if type(cause) == "table" and cause.kind == "item" then
     return
   end
-  local key = tostring(payload.key)
-  local address = target ~= nil and self._addressing[target] or "own"
-  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
   local route = key == "freeze" and "thawed"
     or key == "paralysis" and "paralysis-healed"
     or key == "confusion" and "confusion-cured"
@@ -5571,6 +5706,30 @@ function Interrupts.safariWatch(self, event)
   )
 end
 
+---@param self BattleTimeline
+---@param event table<string, unknown>
+local function translateYawnDrowsy(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local attacker = assert(explicitActor(event), "Yawn narration names its user")
+  local target = payload.target
+  if type(target) ~= "number" then
+    target = explicitTarget(event)
+  end
+  assert(type(target) == "number", "Yawn narration names its target")
+  local attackerAddress = self._addressing[attacker] or "own"
+  local targetAddress = self._addressing[target] or "own"
+  local attackerSide = attackerAddress == "wild" and "wild" or attackerAddress == "foe" and "foe" or "own"
+  local targetSide = targetAddress == "wild" and "wild" or targetAddress == "foe" and "foe" or "own"
+  local key = "battle/narration/yawn-drowsy/" .. attackerSide .. "/" .. targetSide
+  enqueueMessage(
+    self,
+    messageText(self, key, { combatName(self, attacker), combatName(self, target) }),
+    false,
+    30,
+    true
+  )
+end
+
 local OTHER_TRANSLATORS = {
   blocked = Interrupts.blocked,
   ["health-cost"] = Interrupts.healthCost,
@@ -5614,6 +5773,7 @@ local OTHER_TRANSLATORS = {
   delayed = translateDelayed,
   protected = translateProtected,
   ["multi-hit"] = translateMultiHit,
+  yawn = translateYawnDrowsy,
   avoided = translateAvoided,
   immune = translateImmune,
   transformed = translateTransformed,
@@ -5656,6 +5816,10 @@ local OTHER_TRANSLATORS = {
 ---@param narrated table<string, boolean>? attack keys already narrated in this delivery
 local function translateOther(self, event, packet, narrated)
   local kind = event.kind --[[@as string]]
+  if kind == "move-failed" then
+    translateMoveFailed(self, event, narrated)
+    return
+  end
   if kind == "move-used" then
     -- The use event voices its attack announcement, which the batch
     -- grouping moves ahead of its action's execution moments.

@@ -1,4 +1,3 @@
-
 ---@param formRecord table<string, unknown> catalog form record carrying its ability slots
 ---@return string[] detached ability slots in catalog order
 local function copyAbilities(formRecord)
@@ -844,6 +843,95 @@ function T.split_action_across_packets_plays_each_hit_visual()
   Assert.isTrue(timeline:settled(), "the second half drains fully")
   Assert.equal(#started, 2, "each split half starts its own hit visual")
   Assert.equal(battler(timeline:battlers(), 3).hp, 30, "both halves move their checkpoints")
+end
+
+-- Repeated multi-hit uses in a later round each replay their hit
+-- visuals: worker action ordinals restart per turn while the round
+-- advances, so the per-launch drain ledger must not suppress a later
+-- turn's identical move, ordinal, and catalog key.
+function T.repeated_bullet_seed_uses_replay_every_hit_visual_in_later_rounds()
+  local view = openingView()
+  view.round = 1
+  local started = 0
+  local timeline = BattleTimeline.new({
+    effects = {
+      start = function(_)
+        started = started + 1
+        return { phase = "complete" }
+      end,
+      status = function(handle)
+        return handle.phase
+      end,
+    },
+  })
+  timeline:reset(view)
+  local nextHp = 55
+  for round = 1, 2 do
+    local before = openingView()
+    before.round = round
+    local events = {}
+    for ordinal = 1, 2 do
+      nextHp = nextHp - 1
+      events[#events + 1] = {
+        sequence = (round - 1) * 2 + ordinal,
+        kind = "struck",
+        cause = { key = "BULLET_SEED", kind = "move" },
+        audience = "public",
+        actionId = 7,
+        effectKey = "BULLET_SEED",
+        actors = { { combatant = 1 } },
+        targets = { { combatant = 3 } },
+        move = {
+          selected = "BULLET_SEED",
+          executed = "BULLET_SEED",
+          phase = "direct",
+          hitOrdinal = ordinal,
+          hitCount = 2,
+        },
+        payload = { target = 3, damage = 1, hitIndex = 1, sequenceHitIndex = ordinal, sequenceHitTotal = 2 },
+        observation = { hp = { [1] = 52, [3] = nextHp } },
+        after = { hp = { [1] = 52, [3] = nextHp } },
+        presentation = {
+          context = {},
+          execution = {
+            selectedMove = "BULLET_SEED",
+            executedMove = "BULLET_SEED",
+            moment = "use",
+            branch = "default",
+            attacker = { combatant = 1, activation = 1 },
+            defender = { combatant = 3, activation = 3 },
+            targets = { { combatant = 3, activation = 3 } },
+            damage = -1,
+            power = 25,
+            friendship = 70,
+            hitOrdinal = ordinal,
+            hitCount = 2,
+            hitCycle = ordinal,
+          },
+        },
+      }
+    end
+    local after = openingView()
+    after.round = round
+    after.foes[1].hp = nextHp
+    local packet = BattlePresentationModel.packet(before, { events = events }, after, {
+      launchId = "repeat-bullet-seed-probe",
+      packetId = round,
+    })
+    Assert.isTrue(timeline:present(packet), "each round's Bullet Seed packet is accepted")
+    local beforeCount = started
+    for _ = 1, 3000 do
+      timeline:update(TICK, function(_)
+        return true
+      end)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.isTrue(timeline:settled(), "each round finishes playback")
+    Assert.equal(started - beforeCount, 2, "round " .. round .. " replays both Bullet Seed hit visuals")
+  end
+  Assert.equal(started, 4, "two rounds of a two-hit Bullet Seed play four hit visuals")
 end
 
 function T.repeated_move_in_later_round_announces_and_animates_again()

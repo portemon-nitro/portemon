@@ -473,11 +473,80 @@ function T.rest_sleeps_two_turns_with_full_recovery()
   local finished = node --[[@as table<string, unknown>]]
   Assert.equal(finished.result, "hit", "rest connects while wounded")
   Assert.equal(ctx:statusOf(1), "sleep", "rest sleeps its user")
+  local sleepEffect = state.combatants[1].mon.condition.effects[1] --[[@as table<string, unknown>]]
+  Assert.equal(sleepEffect.state.turns, 3, "Rest sets the source's two-turn sleep counter")
   local entry = ctx:entryOf(1)
   Assert.equal(entry.hp, entry.maxHp, "rest restores full health")
   local fresh = runCondition("REST", moveFacts("REST", { accuracy = 0, moveType = "psychic" }), FIXED_SEED)
   local freshOutcome = fresh.outcome --[[@as table<string, unknown>]]
   Assert.equal(freshOutcome.result, "failed", "rest refuses at full health")
+  Assert.equal(freshOutcome.failureReason, "rest-full", "Rest reports its full-health refusal")
+  Assert.equal(freshOutcome.failureTarget, 1, "Rest names its own battler as the refusal subject")
+
+  local restStatus = nil
+  for _, emitted in ipairs(state.outbox) do
+    if emitted.kind == "status" then
+      restStatus = emitted
+    end
+  end
+  local restOperation = assert(
+    restStatus ~= nil and type(restStatus.presentation) == "table" and restStatus.presentation.operation,
+    "Rest publishes its status operation facts"
+  )
+  Assert.equal(restOperation.application, "rest", "Rest marks its application as rest")
+  Assert.equal(restOperation.restCured, false, "a healthy user did not cure a prior condition")
+
+  local poisoned = runCondition(
+    "REST",
+    moveFacts("REST", { accuracy = 0, moveType = "psychic" }),
+    FIXED_SEED,
+    nil,
+    function(_, setupCtx)
+      setupCtx:damage(1, 20, { kind = "probe" })
+      setupCtx:applyStatus(1, "poison", {}, { kind = "probe" })
+    end
+  )
+  Assert.equal(poisoned.outcome.result, "hit", "Rest connects after curing poison")
+  local curedStatus = nil
+  for _, emitted in ipairs(poisoned.state.outbox) do
+    if emitted.kind == "status" then
+      curedStatus = emitted
+    end
+  end
+  local curedOperation = assert(
+    curedStatus ~= nil and type(curedStatus.presentation) == "table" and curedStatus.presentation.operation,
+    "the curing Rest status carries its operation facts"
+  )
+  Assert.equal(curedOperation.restCured, true, "Rest marks that it cured a prior condition")
+
+  local insomniac = runCondition("REST", moveFacts("REST", { accuracy = 0, moveType = "psychic" }), FIXED_SEED, {
+    abilities = { user = "INSOMNIA", foe = "NONE" },
+  }, function(_, setupCtx)
+    setupCtx:damage(1, 20, { kind = "probe" })
+  end)
+  Assert.equal(insomniac.outcome.result, "failed", "Rest refuses an Insomnia holder")
+  Assert.equal(insomniac.outcome.failureReason, "status-ability", "Rest names its ability refusal")
+  Assert.equal(insomniac.outcome.failureAbility, "INSOMNIA", "Rest names Insomnia as the preventer")
+end
+
+-- Sleeping-move failures carry the source refusal reason for the
+-- presentation boundary: an already sleeping target and an Insomnia
+-- holder differ instead of both collapsing to the generic failed line.
+function T.sleep_moves_report_their_source_refusals()
+  conditionOwner("sleep refusals name their source reason")
+  local facts = moveFacts("SPORE", { accuracy = 0, moveType = "grass" })
+  local sleeping = runCondition("SPORE", facts, FIXED_SEED, nil, function(_, ctx)
+    ctx:applyStatus(2, "sleep", { turns = 2 }, { kind = "probe" })
+  end)
+  Assert.equal(sleeping.outcome.result, "failed", "Spore refuses an already sleeping target")
+  Assert.equal(sleeping.outcome.failureReason, "already-asleep", "the refusal names the already-asleep reason")
+  Assert.equal(sleeping.outcome.failureTarget, 2, "the refusal names the sleeping target")
+
+  local immune = runCondition("SPORE", facts, FIXED_SEED, { abilities = { user = "NONE", foe = "INSOMNIA" } })
+  Assert.equal(immune.outcome.result, "failed", "Spore refuses an Insomnia holder")
+  Assert.equal(immune.outcome.failureReason, "status-ability", "the refusal names the ability reason")
+  Assert.equal(immune.outcome.failureAbility, "INSOMNIA", "the refusal names the preventing ability")
+  Assert.equal(immune.outcome.failureTarget, 2, "the refusal names the protected target")
 end
 
 -- Moonlight and synthesis scale with the field sky: half with no
@@ -1074,10 +1143,18 @@ end
 -- Yawn drowses healthy defenders and refuses the statused.
 function T.yawn_drowses_healthy_defenders()
   conditionOwner("yawn owns its drowsiness")
-  local probe = runCondition("YAWN", moveFacts("YAWN", { accuracy = 0, moveType = "normal" }), FIXED_SEED)
+  local facts = moveFacts("YAWN", { accuracy = 0, moveType = "normal" })
+  local probe = runCondition("YAWN", facts, FIXED_SEED)
   local outcome = probe.outcome --[[@as table<string, unknown>]]
   Assert.equal(outcome.result, "hit", "yawn connects")
   Assert.isTrue(probe.ctx:hasBattleEffect(2, "yawn"), "yawn drowses the defender")
+  local immune = runCondition("YAWN", facts, FIXED_SEED, {
+    abilities = { user = "NONE", foe = "INSOMNIA" },
+  })
+  Assert.equal(immune.outcome.result, "failed", "yawn refuses an Insomnia holder")
+  Assert.equal(immune.outcome.failureReason, "yawn-ineffective", "yawn names its ability refusal")
+  Assert.equal(immune.outcome.failureAbility, "INSOMNIA", "yawn names Insomnia as the preventer")
+  Assert.isFalse(immune.ctx:hasBattleEffect(2, "yawn"), "the immune holder is never drowsy")
 end
 
 -- Spite cuts four power points from the recorded last move and refuses
@@ -1260,19 +1337,15 @@ end
 -- follower behind it.
 function T.teeter_dance_confuses_around_an_immune_leader()
   conditionOwner("teeter dance owns its spread")
-  local probe = runCondition(
-    "TEETER_DANCE",
-    moveFacts("TEETER_DANCE", { accuracy = 100, moveType = "normal" }),
-    FIXED_SEED,
-    {
+  local probe =
+    runCondition("TEETER_DANCE", moveFacts("TEETER_DANCE", { accuracy = 100, moveType = "normal" }), FIXED_SEED, {
       targets = { { combatant = 1 }, { combatant = 2 } },
       abilities = { user = "OWN_TEMPO", foe = "NONE" },
       targetFacts = {
         [1] = { abilities = { user = "OWN_TEMPO", foe = "OWN_TEMPO" } },
         [2] = { abilities = { user = "NONE", foe = "NONE" } },
       },
-    }
-  )
+    })
   Assert.equal(probe.outcome.result, "hit", "teeter dance lands around its immune leader")
   Assert.isTrue(probe.ctx:hasBattleEffect(2, "confusion"), "the confusable follower still dances")
 end

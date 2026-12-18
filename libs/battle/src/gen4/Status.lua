@@ -20,6 +20,7 @@ local StatusCodec = require("libs.mons.src.gen4.StatusCodec")
 ---@class StatusGateEvent
 ---@field key string
 ---@field outcome "blocked"|"woke"|"thawed"
+---@field uproar boolean? true when Uproar supplied the wake instead of the sleep counter
 
 ---@class StatusGateResult
 ---@field acts boolean
@@ -157,8 +158,9 @@ end
 ---@param cause table<string, unknown> semantic reason ordering the gate
 ---@param earlyBird boolean? whether the holder halves sleep duration
 ---@param actingMove string? executing move identity behind sleep-talking checks
+---@param uproarWake boolean? true when a live Uproar wakes this sleeper before the counter check
 ---@return StatusGateResult action permission with its gate event
-function Status.beforeAction(mon, stream, cause, earlyBird, actingMove)
+function Status.beforeAction(mon, stream, cause, earlyBird, actingMove, uproarWake)
   local checked = checkMon(mon)
   assert(type(cause) == "table", "status gates carry their semantic cause")
   local current = checked.condition.effects[1]
@@ -167,6 +169,12 @@ function Status.beforeAction(mon, stream, cause, earlyBird, actingMove)
   end
   local key = checkKey(current.key)
   if key == "sleep" then
+    if uproarWake == true then
+      -- CheckAttackerStatus wakes an active sleeper before touching the
+      -- sleep counter when a live Uproar reaches it without Soundproof.
+      checked.condition.effects = {}
+      return { acts = true, event = { key = "sleep", outcome = "woke", uproar = true } }
+    end
     local state = current.state
     if type(state) ~= "table" or type(state.turns) ~= "number" then
       error(BattleErrors.invalidState("sleep carries its remaining turns", {}))

@@ -865,6 +865,29 @@ local function uproarActive(ctx)
   return false
 end
 
+---@param frame table<string, unknown> move frame under execution
+---@param defender integer defender combatant under the sleep prevention
+---@param weather string? effective weather behind Leaf Guard
+---@return string? preventing ability when the holder's ability rejects sleep
+local function sleepAbilityPreventer(frame, defender, weather)
+  if abilityOf(frame, "user") == "MOLD_BREAKER" then
+    return nil
+  end
+  local ability = abilityOf(frame, "foe", defender)
+  if ability == nil then
+    return nil
+  end
+  if
+    abilityPrevents(nil, defender, ability, "beforeHit", {
+      statusAttempt = "sleep",
+      weather = weather,
+    })
+  then
+    return ability
+  end
+  return nil
+end
+
 ---@param status string native major condition under the move
 ---@return fun(ctx: BattleContext, frame: table<string, unknown>): table<string, unknown> step handler applying the condition
 local function makeStatus(status)
@@ -878,16 +901,29 @@ local function makeStatus(status)
     local weather = (locals.weatherSuppressed == true and "none" or locals.weather) --[[@as string]]
     local applied = false
     local missed = false
+    local failureReason = nil ---@type string?
+    local failureTarget = nil ---@type integer?
+    local failureAbility = nil ---@type string?
     for _, entry in
       ipairs(record.targets --[[@as table<integer, unknown>]])
     do
       local defender = targetOf(entry)
+      local sleepPreventer = status == "sleep" and sleepAbilityPreventer(record, defender, weather) or nil
       if not foeAccuracy(ctx, record, defender) then
         missed = true
+      elseif sleepPreventer ~= nil then
+        failureReason = failureReason or "status-ability"
+        failureTarget = failureTarget or defender
+        failureAbility = failureAbility or sleepPreventer
+      elseif status == "sleep" and ctx:statusOf(defender) == "sleep" then
+        failureReason = failureReason or "already-asleep"
+        failureTarget = failureTarget or defender
       elseif statusImmune(record, defender) then
         -- Absorbed targets contribute a failure, never a miss draw.
-      elseif
-        StatusAdmission.isBlocked({
+        failureReason = failureReason or "immune"
+        failureTarget = failureTarget or defender
+      else
+        local blocked, blockReason, blockingAbility = StatusAdmission.isBlocked({
           combatant = defender,
           ability = abilityOf(record, "foe", defender),
           types = typesByCombatant[defender],
@@ -898,30 +934,43 @@ local function makeStatus(status)
           moldBreaker = abilityOf(record, "user") == "MOLD_BREAKER",
           uproar = uproarActive(ctx),
         })
-      then
-        -- Source-aware admission keeps move shields and status wards together.
-      elseif ctx:hasBattleEffect(defender, "substitute") then
+        if blocked then
+          if failureReason == nil then
+            if blockReason == "ability" then
+              failureReason = "status-ability"
+              failureAbility = blockingAbility
+            elseif blockReason == "safeguard" then
+              failureReason = "safeguard"
+            elseif blockReason == "uproar" and status == "sleep" then
+              failureReason = ctx:hasBattleEffect(defender, "uproar") and "sleep-uproar-self" or "sleep-uproar-other"
+            elseif blockReason == "type" or blockReason == "weather" then
+              failureReason = "immune"
+            end
+            failureTarget = defender
+          end
+        elseif ctx:hasBattleEffect(defender, "substitute") then
         -- A marked substitute absorbs the condition outright.
-      else
-        local state = StatusAdmission.freshState(status, stream, causeFor(record))
-        local defenderEntry = ctx:entryOf(defender)
-        local userEntry = ctx:entryOf(userOf(record))
-        local statusFacts = {
-          operation = {
-            kind = "status-applied",
-            subject = { combatant = defender, activation = defenderEntry.activation },
-            source = {
-              kind = "move",
-              key = record.executingMove,
-              actor = { combatant = userOf(record), activation = userEntry.activation },
+        else
+          local state = StatusAdmission.freshState(status, stream, causeFor(record))
+          local defenderEntry = ctx:entryOf(defender)
+          local userEntry = ctx:entryOf(userOf(record))
+          local statusFacts = {
+            operation = {
+              kind = "status-applied",
+              subject = { combatant = defender, activation = defenderEntry.activation },
+              source = {
+                kind = "move",
+                key = record.executingMove,
+                actor = { combatant = userOf(record), activation = userEntry.activation },
+              },
+              condition = status,
+              application = "standard",
             },
-            condition = status,
-            application = "standard",
-          },
-        }
-        if ctx:applyStatus(defender, status, state, causeFor(record), statusFacts) then
-          applied = true
-          synchronize(ctx, record, defender, status)
+          }
+          if ctx:applyStatus(defender, status, state, causeFor(record), statusFacts) then
+            applied = true
+            synchronize(ctx, record, defender, status)
+          end
         end
       end
     end
@@ -932,7 +981,13 @@ local function makeStatus(status)
     if missed then
       return { kind = "complete", result = "missed" }
     end
-    return { kind = "complete", result = "failed" }
+    return {
+      kind = "complete",
+      result = "failed",
+      failureReason = failureReason,
+      failureTarget = failureTarget,
+      failureAbility = failureAbility,
+    }
   end
   return stepStatus
 end
@@ -1789,14 +1844,32 @@ local function stepRest(ctx, frame)
   local record = frame --[[@as table<string, unknown>]]
   local user = userOf(record)
   local entry = ctx:entryOf(user)
+  local userAbility = abilityOf(record, "user")
+  if userAbility == "INSOMNIA" or userAbility == "VITAL_SPIRIT" then
+    return {
+      kind = "complete",
+      result = "failed",
+      failureReason = "status-ability",
+      failureTarget = user,
+      failureAbility = userAbility,
+    }
+  end
+  if ctx:statusOf(user) == "sleep" then
+    return { kind = "complete", result = "failed", failureReason = "already-asleep", failureTarget = user }
+  end
+  if uproarActive(ctx) and userAbility ~= "SOUNDPROOF" then
+    return {
+      kind = "complete",
+      result = "failed",
+      failureReason = ctx:hasBattleEffect(user, "uproar") and "sleep-uproar-self" or "sleep-uproar-other",
+      failureTarget = user,
+    }
+  end
   if
     entry.hp --[[@as integer]]
     >= entry.maxHp --[[@as integer]]
   then
-    return { kind = "complete", result = "failed" }
-  end
-  if ctx:statusOf(user) == "sleep" then
-    return { kind = "complete", result = "failed" }
+    return { kind = "complete", result = "failed", failureReason = "rest-full", failureTarget = user }
   end
   local prior = ctx:statusOf(user)
   if prior ~= nil then
@@ -1805,7 +1878,11 @@ local function stepRest(ctx, frame)
   -- Rest sleeps through its own move program: the application carries
   -- the rest mark so the selector suppresses the extra sleep root.
   local restEntry = ctx:entryOf(user)
-  ctx:applyStatus(user, "sleep", { turns = 2 }, causeFor(record), {
+  -- subscript_0055_Rest sets STATUS_SLEEP_0|STATUS_SLEEP_1: the wake
+  -- check decrements once per attempted action, so the counter value
+  -- three leaves two full turns asleep. A cured prior condition selects
+  -- the "slept and became healthy!" line over "went to sleep!".
+  ctx:applyStatus(user, "sleep", { turns = 3 }, causeFor(record), {
     operation = {
       kind = "status-applied",
       subject = { combatant = user, activation = restEntry.activation },
@@ -1816,10 +1893,28 @@ local function stepRest(ctx, frame)
       },
       condition = "sleep",
       application = "rest",
+      restCured = prior ~= nil,
     },
   })
   local outcome = ctx:heal(user, entry.maxHp --[[@as integer]], causeFor(record))
-  ctx:emit("healed", causeFor(record), { target = user, restored = outcome.after - outcome.before, noBlink = true })
+  ctx:emit(
+    "healed",
+    causeFor(record),
+    { target = user, restored = outcome.after - outcome.before, noBlink = true },
+    nil,
+    {
+      operation = {
+        kind = "hp-restored",
+        profile = "rest",
+        subject = { combatant = user, activation = restEntry.activation },
+        source = {
+          kind = "move",
+          key = record.executingMove,
+          actor = { combatant = user, activation = restEntry.activation },
+        },
+      },
+    }
+  )
   emitUsed(ctx, record)
   return { kind = "complete", result = "hit" }
 end
@@ -2354,6 +2449,18 @@ local function stepYawn(ctx, frame)
   if defender == nil then
     return { kind = "complete", result = "missed" }
   end
+  local locals = record.locals --[[@as table<string, unknown>]]
+  local weather = (locals.weatherSuppressed == true and "none" or locals.weather) --[[@as string]]
+  local preventer = sleepAbilityPreventer(record, defender, weather)
+  if preventer ~= nil then
+    return {
+      kind = "complete",
+      result = "failed",
+      failureReason = "yawn-ineffective",
+      failureTarget = defender,
+      failureAbility = preventer,
+    }
+  end
   if ctx:statusOf(defender) ~= nil then
     return { kind = "complete", result = "failed" }
   end
@@ -2361,6 +2468,9 @@ local function stepYawn(ctx, frame)
     return { kind = "complete", result = "failed" }
   end
   if safeguarded(ctx, defender) then
+    return { kind = "complete", result = "failed", failureReason = "safeguard", failureTarget = defender }
+  end
+  if uproarActive(ctx) and abilityOf(record, "foe", defender) ~= "SOUNDPROOF" then
     return { kind = "complete", result = "failed" }
   end
   if ctx:hasBattleEffect(defender, "yawn") then
@@ -2373,6 +2483,7 @@ local function stepYawn(ctx, frame)
     { version = 1, turns = 2 }
   )
   emitUsed(ctx, record)
+  ctx:emit("yawn", causeFor(record), { target = defender })
   return { kind = "complete", result = "hit" }
 end
 

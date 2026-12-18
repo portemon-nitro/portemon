@@ -393,9 +393,21 @@ function T.yawn_sleeps_on_the_second_counted_action()
   local bag = liveBag()
   local scope = { kind = "active", combatant = 2, activation = 7 }
   addInstance(bag, "yawn", scope, { version = 1, turns = 2 })
+  local seed = nil
+  local expectedTurns = nil
+  for candidate = 1, 128 do
+    local turns = 2 + (BattleRng.new(candidate):nextU16("sleep_turns", { kind = "yawn", combatant = 2 }) % 4)
+    if turns ~= 2 then
+      seed = candidate
+      expectedTurns = turns
+      break
+    end
+  end
+  Assert.notNil(seed, "the probe finds a Yawn duration that differs from the old fixed value")
   local applied = {}
   local context = {
     health = { [2] = 100 },
+    stream = BattleRng.new(seed),
     applyStatus = function(target, key, state)
       applied[#applied + 1] = { target = target, key = key, state = state }
       return true
@@ -412,7 +424,7 @@ function T.yawn_sleeps_on_the_second_counted_action()
   Assert.equal(#applied, 1, "drowsiness writes exactly one status")
   Assert.equal(applied[1].target, 2, "drowsiness sleeps its own entry")
   Assert.equal(applied[1].key, "sleep", "drowsiness sleeps through the status owner")
-  Assert.equal(applied[1].state.turns, 2, "drowsiness sleeps the source-defined turns")
+  Assert.equal(applied[1].state.turns, expectedTurns, "drowsiness samples the source 2..5 turn duration")
 end
 
 -- Switch-in hazards price the entry: stealth rock scales with rock
