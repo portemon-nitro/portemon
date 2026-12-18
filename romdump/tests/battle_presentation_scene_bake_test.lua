@@ -122,9 +122,9 @@ local terrainSpriteAnimation = G2dBankFixture.animBank({ 0 })
 ---@param screenTile integer baked tile every screen entry addresses
 ---@param type0overrides table<integer, integer>
 ---@param type1overrides table<integer, integer>
-local function sceneRomFs(screenTile, type0overrides, type1overrides, spriteCharacters, spriteCells)
+local function sceneRomFs(screenTile, type0overrides, type1overrides, spriteCharacters, spriteCells, extraMembers)
   local cells = spriteCells or terrainSpriteCells
-  return romFsWith({
+  local members = {
     ["NARC_a_0_0_7:2"] = screenBlock(screenTile, 512, 256),
     ["NARC_a_0_0_7:3"] = baseChars(),
     ["NARC_a_0_0_7:176"] = paletteWith(31, 256),
@@ -147,7 +147,11 @@ local function sceneRomFs(screenTile, type0overrides, type1overrides, spriteChar
     ["NARC_a_0_0_8:132"] = terrainSpriteAnimation,
     ["NARC_a_0_2_9:5"] = SplMemberFixture.member(5, 1),
     ["NARC_a_0_2_9:6"] = SplMemberFixture.member(11, 2),
-  })
+  }
+  for key, value in pairs(extraMembers or {}) do
+    members[key] = value
+  end
+  return romFsWith(members)
 end
 
 local function compile(romFs, key)
@@ -298,6 +302,23 @@ function T.persistent_scene_payload_preserves_8bpp_tile_geometry()
     "the decoded backing characters preserve their 64-byte tile stride"
   )
   Assert.equal(#scene.layerPayloads[1].palette.colors, 256, "the native 8bpp plane keeps one 256-color palette")
+end
+
+function T.lower_sub_bg_base_palette_accepts_a_full_thirty_two_color_source_bank()
+  local sharedWord = 0x001F
+  local baseWord = 0x7C00
+  local scene = assert(compile(sceneRomFs(0, {}, {}, nil, nil, {
+    ["NARC_a_0_0_7:246"] = paletteWith(sharedWord, 256),
+    ["NARC_a_0_0_7:247"] = paletteWith(baseWord, 32),
+  })))
+  local subBg = scene.paletteSourcePayload.subBgOpaque
+  Assert.equal(#subBg, 256, "the staged lower palette keeps its shared 256-color region")
+  for index = 1, 16 do
+    Assert.equal(subBg[index], baseWord, "the first sixteen entries load the source base bank")
+  end
+  for index = 17, 256 do
+    Assert.equal(subBg[index], sharedWord, "entries past the base bank keep the shared lower palette")
+  end
 end
 
 function T.unknown_scene_keys_and_missing_members_fail_precisely()

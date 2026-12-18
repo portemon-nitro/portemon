@@ -276,6 +276,7 @@ function T.encounter_particles_stage_the_terrain_member_pair_per_scene(romFs, ve
     ["general/grass/day"] = { members = { 5, 6 }, emitters = { 5, 11 } },
     ["ocean/water/night"] = { members = { 7, 8 }, emitters = { 6, 7 } },
     ["cave_1/cave/day"] = { members = { 17, 18 }, emitters = { 2, 9 } },
+    ["cave_2/cave/day"] = { members = { 17, 18 }, emitters = { 2, 9 } },
     ["general/sand/evening"] = { members = { 23, 24 }, emitters = { 1, 1 } },
     ["building_1/building/day"] = { members = { 11, 12 }, emitters = { 2, 1 } },
     ["general/great_marsh/day"] = { members = { 25, 26 }, emitters = { 1, 1 } },

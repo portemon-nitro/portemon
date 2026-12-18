@@ -908,6 +908,26 @@ local function checkColorCount(record, expected, label)
   end
 end
 
+---@param record { colors: { r: integer, g: integer, b: integer }[] } decoded G2D record
+---@param minimum integer
+---@param label string
+local function checkMinimumColorCount(record, minimum, label)
+  if #record.colors < minimum then
+    error(
+      Errors.new(
+        "BATTLE_SOURCE_UNEXPECTED",
+        label .. " carries " .. #record.colors .. " colors, expected at least " .. minimum,
+        {
+          label = label,
+          available = #record.colors,
+          expected = minimum,
+        }
+      ),
+      0
+    )
+  end
+end
+
 ---@param record { width: integer, height: integer }
 ---@param width integer
 ---@param height integer
@@ -6175,7 +6195,9 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
     checkColorCount(subBgPalette, 256, "base lower SUB_BG palette")
     local subBgBase =
       decodePalette(lower, Sources.lowerBasePaletteMember(backgroundId), parsed.background .. " lower SUB_BG base bank")
-    checkColorCount(subBgBase, 16, parsed.background .. " lower SUB_BG base bank")
+    -- A source base bank carries sixteen or thirty-two colors; only the
+    -- first sixteen load over the shared lower SUB_BG palette.
+    checkMinimumColorCount(subBgBase, 16, parsed.background .. " lower SUB_BG base bank")
     for index = 1, 16 do
       subBgPalette.colors[index] = subBgBase.colors[index]
     end
