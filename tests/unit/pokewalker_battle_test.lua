@@ -691,6 +691,7 @@ function T.pending_catch_resumes_after_close_without_replay()
   Assert.notNil(session:view().active.pendingReward, "setup persists the catch before closing")
   local pending = Fixture.copy(session:view().active.pendingReward)
   local active = session:view().active
+  pending.courseId = active.courseId
   driver.act:close()
   local resumed = Fixture.activityModule().new({
     pending = pending,

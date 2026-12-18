@@ -617,7 +617,11 @@ function T.send_mon_back_retains_gifts_until_a_later_receipt()
   Assert.equal(#after.pokewalker.retained.catches, 1, "the catch stays on the device")
   Assert.equal(after.pokewalker.retained.watts, 37, "the balance stays on the device")
   Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 0, "nothing reaches the Bag yet")
-  Assert.equal(after.pokewalker.eventLog[#after.pokewalker.eventLog].kind, "stroll_end", "send-mon-back records the stroll end")
+  Assert.equal(
+    after.pokewalker.eventLog[#after.pokewalker.eventLog].kind,
+    "stroll_end",
+    "send-mon-back records the stroll end"
+  )
   Assert.equal(countPersonalities(after, world.boxedMon.personality), 1, "the companion exists exactly once")
 
   local collector = world:openOffline()
@@ -713,6 +717,166 @@ function T.party_departure_leaves_the_party_and_returns_to_a_box()
   Assert.equal(recalled.result.destination.slot, 3, "the mon takes the first empty PC slot")
   returning:close()
   Assert.equal(countPersonalities(world:reload(), extra.personality), 1, "the party mon exists exactly once")
+end
+
+-- Retained gifts left by a send-mon-back are collected exactly once,
+-- even when collection happens through a receive-only receipt while
+-- the NEXT stroll is away: the receipt must clear the retained gifts
+-- it merged, or the following recall credits them all again.
+function T.retained_gifts_collect_exactly_once_while_a_new_stroll_is_away()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  local firstCatch = Fixture.catchRecord(5, 555)
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" }, catches = { firstCatch } })
+  local sender = world:openOffline()
+  Assert.isTrue(
+    sender:sendMonBack(sender:view().revision, { observation = world.source:snapshot() }).ok,
+    "the first stroll sends its mon back"
+  )
+  sender:close()
+
+  depart(world, 0, 0)
+  local collector = world:openOffline()
+  local received = Fixture.receiveGifts(collector, collector:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "receiving while the next stroll is away succeeds: " .. tostring(received.reason))
+  collector:close()
+  local collected = world:reload()
+  Assert.isNil(collected.pokewalker.retained, "the merged retained gifts are cleared by the receipt")
+  Assert.equal(Fixture.bagQuantity(world.context, collected, "POTION"), 1, "the retained potion reaches the Bag once")
+  Assert.equal(collected.pokewalker.lifetimeWatts, 37, "the retained balance banks once")
+  assertCaughtMon(world, boxSlot(collected, 0, 0), firstCatch)
+
+  local again = world:openOffline()
+  Assert.isTrue(
+    Fixture.receiveGifts(again, again:view().revision, { observation = world.source:snapshot() }).ok,
+    "a second receipt over the emptied carry succeeds"
+  )
+  local recalled = again:recall(again:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "the recall after collection succeeds: " .. tostring(recalled.reason))
+  again:close()
+  local settled = world:reload()
+  Assert.equal(Fixture.bagQuantity(world.context, settled, "POTION"), 1, "the potion is never credited twice")
+  Assert.equal(settled.pokewalker.lifetimeWatts, 37, "the balance is never banked twice")
+  Assert.isNil(settled.pokewalker.retained, "no retained gifts survive the recall")
+end
+
+-- A second send-mon-back while gifts from the first are still on the
+-- device merges both carries instead of discarding the earlier ones:
+-- retail collects the earlier gifts at the next departure, so they
+-- can never be overwritten silently.
+function T.send_mon_back_merges_existing_retained_gifts()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" }, catches = { Fixture.catchRecord(5, 555) } })
+  local first = world:openOffline()
+  Assert.isTrue(
+    first:sendMonBack(first:view().revision, { observation = world.source:snapshot() }).ok,
+    "the first send-back succeeds"
+  )
+  first:close()
+
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 5, items = { "ETHER" } })
+  local second = world:openOffline()
+  local sent = second:sendMonBack(second:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(sent.ok, "the second send-back succeeds: " .. tostring(sent.reason))
+  second:close()
+  local after = world:reload()
+  Assert.deepEqual(after.pokewalker.retained.items, { "POTION", "ETHER" }, "both strolls' items stay on the device")
+  Assert.equal(#after.pokewalker.retained.catches, 1, "the first stroll's catch stays on the device")
+  Assert.equal(after.pokewalker.retained.watts, 42, "both balances stay on the device")
+end
+
+function T.send_mon_back_refuses_when_merged_retained_gifts_exceed_carry_capacity()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { items = { "POTION", "ETHER", "POTION" } })
+  local first = world:openOffline()
+  Assert.isTrue(
+    first:sendMonBack(first:view().revision, { observation = world.source:snapshot() }).ok,
+    "the first send-back succeeds"
+  )
+  first:close()
+
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { items = { "ETHER" } })
+  local second = world:openOffline()
+  local refused = second:sendMonBack(second:view().revision, { observation = world.source:snapshot() })
+  Assert.isFalse(refused.ok, "a send-back that cannot retain every gift is refused")
+  Assert.equal(refused.reason, "storage_full", "the refusal names the carry capacity")
+  second:close()
+  Assert.notNil(world:reload().pokewalker.active, "the companion stays away after the refused send-back")
+  Assert.deepEqual(
+    world:reload().pokewalker.retained.items,
+    { "POTION", "ETHER", "POTION" },
+    "the earlier retained gifts survive the refusal"
+  )
+end
+
+-- Retail zeroes the stroll steps for a send-mon-back return
+-- (Link_EndSendBackMenu), so the mon comes home with no stroll
+-- experience or friendship settlement.
+function T.send_mon_back_grants_no_stroll_experience()
+  local world = Fixture.newWorld({ total = 0, nearLevel = true })
+  depart(world, 0, 0)
+  world.source.total = 500
+  world.source.daySteps = 500
+  local session = world:openOffline()
+  local sent = session:sendMonBack(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(sent.ok, "the send-back succeeds: " .. tostring(sent.reason))
+  Assert.equal(
+    sent.result.returnedMon.experience,
+    world.boxedMon.experience,
+    "the sent-back companion gains no stroll experience"
+  )
+  Assert.equal(
+    sent.result.returnedMon.friendship,
+    world.boxedMon.friendship,
+    "the sent-back companion gains no stroll friendship"
+  )
+  session:close()
+end
+
+-- Cumulative Watts saturate at the retail cap on recall instead of
+-- overflowing past validation and wedging the transfer.
+function T.recall_saturates_lifetime_watts_at_the_retail_cap()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 37 })
+  local seeded = world:reload()
+  seeded.pokewalker.lifetimeWatts = 9999990
+  world.store:save(seeded)
+  local session = world:openOffline()
+  local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(recalled.ok, "the recall at the cap succeeds: " .. tostring(recalled.reason))
+  session:close()
+  Assert.equal(world:reload().pokewalker.lifetimeWatts, 9999999, "lifetime Watts saturate at the retail cap")
+end
+
+-- The steps toward the next Watt carry across strolls: the firmware
+-- resets that remainder only on a full save reset, never at walk
+-- start or end.
+function T.watt_remainder_carries_across_strolls()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  world.source.total = 19
+  world.source.daySteps = 19
+  local first = world:openOffline()
+  first:refresh()
+  Assert.equal(first:view().active.watts, 0, "nineteen steps earn no Watt yet")
+  Assert.isTrue(
+    first:recall(first:view().revision, { observation = world.source:snapshot() }).ok,
+    "the first stroll recalls"
+  )
+  first:close()
+
+  depart(world, 0, 0)
+  world.source.total = 20
+  world.source.daySteps = 20
+  local second = world:openOffline()
+  second:refresh()
+  Assert.equal(second:view().active.watts, 1, "the carried remainder completes the Watt on the next stroll")
+  second:close()
 end
 
 return { tests = T }

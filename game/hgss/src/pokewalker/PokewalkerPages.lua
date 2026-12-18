@@ -53,10 +53,12 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 
 ---@class PokewalkerItemsPage
 ---@field kind "items"
+---@field held boolean? entry one is the held companion, before catches and items
 ---@field caught integer
 ---@field carried integer
----@field selected integer catches first, then items
+---@field selected integer held first, then catches, then items
 ---@field name string the selected entry's name
+---@field sprite PokewalkerRaster? selected held/catch entry's detail sprite
 ---@field alert boolean
 ---@field uiFrame integer
 
@@ -376,22 +378,32 @@ end
 local function composeItems(lcd, page)
   local caught, carried = page.caught, page.carried
   assert(caught <= CARRY_SLOTS and carried <= CARRY_SLOTS, "the inventory holds at most three of each")
-  assert(page.selected >= 1 and page.selected <= caught + carried, "the inventory selects a carried entry")
+  local offset = page.held == true and 1 or 0
+  assert(page.selected >= 1 and page.selected <= offset + caught + carried, "the inventory selects a carried entry")
   drawLabel(lcd, MENU_LABELS.items)
-  local isCatch = page.selected <= caught
-  if not isCatch then
-    lcd:blit(DETAIL_X, DETAIL_Y, PokewalkerArt.rasters["item.treasure"])
-  end
-  if isCatch then
+  local isHeld = offset == 1 and page.selected == 1
+  local isCatch = not isHeld and page.selected - offset <= caught
+  if isHeld or isCatch then
+    if page.sprite ~= nil then
+      lcd:blit(DETAIL_X, DETAIL_Y, page.sprite)
+    end
     lcd:nameFrame(true)
     lcd:name(0, STEP_RULE_Y, page.name, LABEL_WIDTH, TOP + BOTTOM + LEFT)
   else
+    lcd:blit(DETAIL_X, DETAIL_Y, PokewalkerArt.rasters["item.treasure"])
     lcd:name(0, STEP_RULE_Y, page.name, WIDTH, ALL_BORDERS)
   end
-  local slot = isCatch and page.selected or page.selected - caught
-  local slotY = isCatch and CAUGHT_SLOT_Y or CARRIED_SLOT_Y
-  lcd:blit(SLOT_X + (slot - 1) * SLOT_STEP, slotY - 8, lcd:raster("cursor.down." .. variant(page.uiFrame)))
+  if isHeld then
+    lcd:blit(SLOT_X - 16, CAUGHT_SLOT_Y - 8, lcd:raster("cursor.down." .. variant(page.uiFrame)))
+  else
+    local slot = isCatch and page.selected - offset or page.selected - offset - caught
+    local slotY = isCatch and CAUGHT_SLOT_Y or CARRIED_SLOT_Y
+    lcd:blit(SLOT_X + (slot - 1) * SLOT_STEP, slotY - 8, lcd:raster("cursor.down." .. variant(page.uiFrame)))
+  end
   lcd:blit(0, 0, lcd:raster("returnArrow"))
+  if page.held == true then
+    lcd:blit(SLOT_X - 16, CAUGHT_SLOT_Y, lcd:raster("ball"))
+  end
   for index = 1, caught do
     lcd:blit(SLOT_X + (index - 1) * SLOT_STEP, CAUGHT_SLOT_Y, lcd:raster("ball"))
   end

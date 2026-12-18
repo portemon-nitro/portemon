@@ -379,6 +379,8 @@ function T.catalog_override_record_reaches_the_screen_through_composition()
   local manifest = {
     schema = PokewalkerCache.SCHEMA,
     courses = {},
+    lcd = Fixture.lcdCatalog().lcd,
+    scores = Fixture.lcdScores(),
     walkerIcons = {
       {
         selector = selector,
@@ -1530,12 +1532,16 @@ function T.items_pages_name_each_carried_gift()
   local status = device(screen, "center")
   Assert.equal(status.lcd.page, "items", "the centre button opens ITEMS")
   Assert.isTrue(status.lcd.alert == true, "ITEMS shows the status alert like the other pages")
-  Assert.equal(status.lcd.count, 2, "one entry per carried catch and item")
-  Assert.isTrue(lcdText(screen) ~= "", "the carried catch is named first")
+  Assert.equal(status.lcd.count, 3, "the held companion, one entry per carried catch and item")
+  Assert.isTrue(lcdText(screen):find("LEAF", 1, true) ~= nil, "the held companion is named first")
   device(screen, "right")
-  Assert.equal(screen:status().lcd.index, 2, "right moves to the item")
+  Assert.equal(screen:status().lcd.index, 2, "right moves to the catch")
+  Assert.isTrue(lcdText(screen) ~= "", "the carried catch is named second")
+  device(screen, "right")
+  Assert.equal(screen:status().lcd.index, 3, "right moves to the item")
   Assert.isTrue(lcdText(screen):find("POTION", 1, true) ~= nil, "the carried item is named")
-  Assert.equal(device(screen, "right").lcd.index, 2, "right stops on the last entry")
+  Assert.equal(device(screen, "right").lcd.index, 3, "right stops on the last entry")
+  device(screen, "left")
   device(screen, "left")
   Assert.equal(device(screen, "left").lcd.page, "menu", "left from the first entry returns to the menu")
   device(screen, "center")
@@ -3307,6 +3313,191 @@ function T.outside_press_closes_from_home_but_asks_during_activity()
     screen:dispose()
     session:close()
   end
+end
+
+-- The reward cursor latches at its first computation: when the LCD
+-- catalog lands late and GO fills its reserved slot, the cursor does
+-- not jump from NO to GO without any input.
+function T.reward_cursor_stays_put_when_go_arrives_late()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = departForActivity(world)
+  earnSteps(world, session, 200)
+  session:close()
+  Fixture.stageRewards(world, { watts = 10, items = { "POTION" } })
+  session = world:openOffline()
+  stagePendingItem(world, session, 1)
+  world.source.status = "denied"
+  local screen = openScreen(world, session, world.source)
+  screen:updateFixed({})
+  Assert.equal(screen:status().lcd.selected, "decline", "without GO the cursor starts on NO")
+  screen:setLcdCatalog(Fixture.lcdCatalog().lcd, Fixture.lcdScores())
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.deepEqual(status.lcd.choices, { "NO", "GO", "STAT" }, "GO fills its reserved slot")
+  Assert.equal(status.lcd.selected, "decline", "the cursor does not jump to GO without input")
+  screen:dispose()
+  session:close()
+end
+
+-- B from the STATUS page returns to the page that opened it, even
+-- when that page is an ITEMS page past the first entry.
+function T.status_page_back_returns_to_the_items_page_it_opened_from()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  earnSteps(world, session, 100)
+  session:close()
+  Fixture.stageRewards(world, { items = { "POTION", "ETHER" } })
+  session = world:openOffline()
+  world.source.status = "denied"
+  local screen = openCatalogScreen(world, session, world.source, {
+    nativeWalker = {
+      canPinWalkerShortcut = function()
+        return true
+      end,
+      requestPinWalkerShortcut = function()
+        return { status = "ok" }
+      end,
+    },
+  })
+  device(screen, "center")
+  deviceUntil(screen, "right", "the ITEMS item", function(lcd)
+    return lcd.item == "items"
+  end)
+  device(screen, "center")
+  device(screen, "right")
+  local itemsStatus = screen:status()
+  Assert.equal(itemsStatus.lcd.page, "items", "setup reaches a later ITEMS entry")
+  Assert.isTrue(itemsStatus.lcd.index > 1, "setup sits past the first ITEMS entry")
+  tapAt(screen, assert(itemsStatus.targets.status, "the ITEMS alert is a touch target"))
+  Assert.equal(screen:status().lcd.page, "status", "the alert opens STATUS")
+  device(screen, "back")
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "items", "B from STATUS returns to ITEMS")
+  Assert.equal(status.lcd.index, itemsStatus.lcd.index, "B restores the ITEMS entry it opened from")
+  screen:dispose()
+  session:close()
+end
+
+-- A tap on the LCD advances a multi-page message one page, exactly
+-- like a device button, instead of dismissing every page at once.
+function T.lcd_tap_advances_a_message_page_by_page()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "setup departs against the opening sample")
+  local screen = openCatalogScreen(world, session, world.source)
+  world.source.total = 130
+  world.wrappedStore.failSave = true
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.equal(status.lcd.page, "message", "the failed save surfaces as a message page")
+  Assert.isTrue((status.lcd.count or 1) > 1, "setup wraps the error over several pages")
+  tapAt(screen, PokewalkerDevice.LCD_RECT)
+  status = screen:status()
+  Assert.equal(status.lcd.page, "message", "one tap leaves the later pages to read")
+  Assert.equal(status.lcd.index, 2, "one tap advances exactly one page")
+  screen:dispose()
+  session:close()
+end
+
+-- Re-entering course selection from the box picker starts the
+-- cursor on the first unlocked course again.
+function T.course_cursor_resets_when_course_selection_reopens()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  device(screen, "center")
+  device(screen, "center")
+  act(screen, "select_mon", { box = 0, slot = 0 })
+  Assert.equal(screen:status().lcd.page, "course", "setup opens course selection")
+  device(screen, "right")
+  local moved = screen:status()
+  Assert.isTrue(moved.lcd.index > 1, "setup moves the course cursor")
+  device(screen, "center")
+  device(screen, "back")
+  device(screen, "back")
+  act(screen, "select_mon", { box = 0, slot = 0 })
+  Assert.equal(screen:status().lcd.index, 1, "reopened course selection starts on the first course")
+  screen:dispose()
+  session:close()
+end
+
+-- With a companion away and nothing carried, ITEMS still opens on
+-- the held companion entry instead of reporting an empty pack.
+function T.items_opens_on_the_held_companion_when_nothing_is_carried()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  local screen = openCatalogScreen(world, session, world.source)
+  device(screen, "center")
+  deviceUntil(screen, "right", "the ITEMS item", function(lcd)
+    return lcd.item == "items"
+  end)
+  local status = device(screen, "center")
+  Assert.equal(status.lcd.page, "items", "ITEMS opens on the held companion alone")
+  Assert.equal(status.lcd.count, 1, "the held companion is the only entry")
+  Assert.isTrue(lcdText(screen):find("LEAF", 1, true) ~= nil, "the held companion is named")
+  screen:dispose()
+  session:close()
+end
+
+-- Gifts left on the device by a send-mon-back are inspectable in
+-- ITEMS while no companion is away.
+function T.items_shows_retained_gifts_with_no_companion_away()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  Fixture.stageRewards(world, { items = { "POTION" } })
+  session = world:openOffline()
+  Assert.isTrue(
+    session:sendMonBack(session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup sends the companion back alone"
+  )
+  session:close()
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  device(screen, "center")
+  deviceUntil(screen, "right", "the ITEMS item", function(lcd)
+    return lcd.item == "items"
+  end)
+  local status = device(screen, "center")
+  Assert.equal(status.lcd.page, "items", "ITEMS opens on the retained gifts")
+  Assert.equal(status.lcd.count, 1, "the retained item is the only entry")
+  Assert.isTrue(lcdText(screen):find("POTION", 1, true) ~= nil, "the retained item is named")
+  screen:dispose()
+  session:close()
+end
+
+-- Send-mon-back settles through the same fresh commit boundary as
+-- every other transfer: a pending source holds the confirmation
+-- instead of settling against whatever snapshot is current.
+function T.send_back_waits_for_the_fresh_boundary_like_other_transfers()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isTrue(
+    session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup departs"
+  )
+  session:close()
+  Fixture.stageRewards(world, { watts = 37, items = { "POTION" } })
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "send_mon_back")
+  Assert.equal(screen:status().phase, "confirm_send_back", "send-back asks first")
+  world.source.pending = true
+  act(screen, "confirm_send_back")
+  Assert.equal(screen:status().phase, "confirm_send_back", "a pending source holds the confirmation")
+  Assert.notNil(session:view().active, "no send-back settles against a pending sample")
+  world.source.pending = false
+  world.source.generation = world.source.generation + 1
+  tickUntil(screen, "the send-back to settle", function(s)
+    return s.phase == "home"
+  end, 120)
+  Assert.isNil(session:view().active, "the covered boundary settles the send-back")
+  Assert.notNil(session:view().retained, "the gifts stay in the walker")
+  screen:dispose()
+  session:close()
 end
 
 return { tests = T }

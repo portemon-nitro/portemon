@@ -426,4 +426,43 @@ function T.failed_entry_and_offer_writes_change_nothing()
   session:close()
 end
 
+-- The firmware diary records a found item or catch only once the
+-- reward is actually stored (accepted or replacing a slot); an
+-- offered reward the player discards never reaches the log.
+function T.reward_events_are_logged_at_store_not_at_offer()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = depart(world)
+  earn(world, session, 400)
+  local function countKind(kind)
+    local found = 0
+    for _, entry in ipairs(session:view().eventLog) do
+      if entry.kind == kind then
+        found = found + 1
+      end
+    end
+    return found
+  end
+  local function offer(kind, operation)
+    local descriptor = Fixture.activityDescriptor(Fixture.beginActivity(session, kind, revision(session)))
+    local applied = Fixture.applyActivity(session, descriptor.id, operation, revision(session))
+    Assert.isTrue(applied.ok, "the reward offer persists: " .. tostring(applied.reason))
+    return descriptor.id
+  end
+
+  local declinedId = offer("dowsing", { kind = "offer_item", index = 1 })
+  Assert.equal(countKind("dowsing_item"), 0, "an offered item is not logged before it is stored")
+  Fixture.applyActivity(session, declinedId, { kind = "resolve_reward", choice = "decline" }, revision(session))
+  Assert.equal(countKind("dowsing_item"), 0, "a declined item never reaches the diary")
+
+  local acceptedId = offer("dowsing", { kind = "offer_item", index = 1 })
+  Fixture.applyActivity(session, acceptedId, { kind = "resolve_reward", choice = "accept" }, revision(session))
+  Assert.equal(countKind("dowsing_item"), 1, "a stored item is logged exactly once")
+
+  local declinedCatch = offer("radar", { kind = "offer_catch", index = 1 })
+  Assert.equal(countKind("radar_caught"), 0, "an offered catch is not logged before it is stored")
+  Fixture.applyActivity(session, declinedCatch, { kind = "resolve_reward", choice = "decline" }, revision(session))
+  Assert.equal(countKind("radar_caught"), 0, "a declined catch never reaches the diary")
+  session:close()
+end
+
 return { tests = T }

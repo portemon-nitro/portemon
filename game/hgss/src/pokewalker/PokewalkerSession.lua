@@ -361,6 +361,15 @@ end
 ---@return PokewalkerOutcome? failure outcome, or nil when nothing is due or adoption succeeded
 function PokewalkerSession:setCourses(courses)
   assert(type(courses) == "table", "adopting companion courses requires the catalog")
+  for courseId, course in pairs(courses) do
+    assert(isNonnegativeInteger(courseId), "adopted courses are keyed by nonnegative integer id")
+    assert(type(course) == "table", "adopted course records are complete")
+    assert(isNonnegativeInteger(course.requiredWatts), "adopted course records carry their required Watts")
+    assert(
+      type(course.items) == "table" and type(course.encounters) == "table",
+      "adopted course records carry their item and encounter rows"
+    )
+  end
   self._courses = courses
   self._coursesReady = true
   self._catalogRevision = self._catalogRevision + 1
@@ -416,7 +425,7 @@ local function activeView(bucket, dailyFresh)
   if active == nil then
     return nil
   end
-  local _, remainder = PokewalkerState.derived(active.steps)
+  local _, remainder = PokewalkerState.derived(bucket.lifetimeSteps)
   local encounters = copy(active.encounters)
   return {
     mon = copy(active.mon),
@@ -1118,7 +1127,7 @@ function PokewalkerSession:_departCore(bucket, mon, originalBox, courseId, opts,
     historyGap = false,
     watts = 0,
     dayStart = trustedDayStart ~= nil and trustedDayStart or false,
-    dailySteps = trustedDaySteps ~= nil and trustedDaySteps or 0,
+    dailySteps = trustedDaySteps ~= nil and math.min(PokewalkerState.DAILY_STEPS_CAP, trustedDaySteps) or 0,
     encounters = trio,
     encounterSeed = encounterSeed,
     nextActivityId = 1,
@@ -1429,7 +1438,9 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     end
   end
 
-  candidate.lifetimeWatts = candidate.lifetimeWatts + transferredWatts
+  -- Cumulative Watts saturate at the retail cap (Pokewalker_SetSteps-
+  -- AddWatts), never overflow past bucket validation.
+  candidate.lifetimeWatts = math.min(PokewalkerState.LIFETIME_WATTS_CAP, candidate.lifetimeWatts + transferredWatts)
   if isRecall then
     local away = assert(active, "recall records the stroll end of the away companion")
     PokewalkerState.recordEvent(candidate, {
@@ -1441,7 +1452,10 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
       gender = type(away.mon.gender) == "string" and away.mon.gender or nil,
     })
   end
-  if isRecall or retainedOnly then
+  -- Gifts merged from the retained carry are collected by this
+  -- receipt in every mode; leaving them behind would credit the same
+  -- items, catches, and Watts again on the next receipt.
+  if isRecall or bucket.retained ~= nil then
     candidate.retained = nil
   end
   -- Retail evaluates the next course unlock only on the
@@ -1690,14 +1704,34 @@ function PokewalkerSession:sendMonBack(expectedRevision, opts)
   local service = self._mode == "live" and self._monService or self:_freshOfflineService()
   local candidate = PokewalkerState.reconcile(bucket, published)
   local active = assert(candidate.active, "send-back reads the away stroll from its candidate")
+  -- Gifts retained from an earlier send-back are still on the device;
+  -- this stroll's carry joins them instead of overwriting them. A
+  -- combined carry past the device slots refuses the send-back (the
+  -- player collects the gifts first), so nothing is silently lost.
+  local mergedItems = candidate.retained ~= nil and copy(candidate.retained.items) or {}
+  local mergedCatches = candidate.retained ~= nil and copy(candidate.retained.catches) or {}
+  for _, itemKey in ipairs(active.items) do
+    mergedItems[#mergedItems + 1] = itemKey
+  end
+  for _, catchRecord in ipairs(active.catches) do
+    mergedCatches[#mergedCatches + 1] = copy(catchRecord)
+  end
+  if #mergedItems > PokewalkerState.MAX_CARRY or #mergedCatches > PokewalkerState.MAX_CARRY then
+    return self:_failure("storage_full")
+  end
+  local mergedWatts =
+    math.min(PokewalkerState.WATT_CAP, (candidate.retained ~= nil and candidate.retained.watts or 0) + active.watts)
   local box, slot = firstEmptySlotFrom(service, active.originalBox)
   if box == nil then
     return self:_failure("storage_full")
   end
-  local settled, levelBefore, levelAfter = PokewalkerState.settleMon(active.mon, active.steps, service:catalog())
+  -- Retail zeroes the stroll steps for a send-mon-back return
+  -- (Link_EndSendBackMenu), so the companion gains no stroll
+  -- experience or friendship settlement.
+  local settled, levelBefore, levelAfter = PokewalkerState.settleMon(active.mon, 0, service:catalog())
   local returnedMon = service:validateStoredMon(settled)
-  if #active.items > 0 or #active.catches > 0 or active.watts > 0 then
-    candidate.retained = { items = copy(active.items), catches = copy(active.catches), watts = active.watts }
+  if #mergedItems > 0 or #mergedCatches > 0 or mergedWatts > 0 then
+    candidate.retained = { items = mergedItems, catches = mergedCatches, watts = mergedWatts }
   else
     candidate.retained = nil
   end
@@ -1944,11 +1978,6 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       index = index,
       itemKey = offered.item,
     }
-    PokewalkerState.recordEvent(candidate, {
-      kind = "dowsing_item",
-      courseId = staged.courseId,
-      itemKey = offered.item,
-    })
   elseif operationKind == "offer_catch" then
     if attempt.kind ~= "radar" or staged.pendingReward ~= nil then
       return self:_failure("invalid_action")
@@ -1968,13 +1997,6 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       catchDescriptor = descriptor,
       receiptSeed = receiptSeed,
     }
-    PokewalkerState.recordEvent(candidate, {
-      kind = "radar_caught",
-      courseId = staged.courseId,
-      species = descriptor.species,
-      form = descriptor.form,
-      gender = descriptor.gender,
-    })
   elseif operationKind == "finish" or operationKind == "abandon" then
     if staged.pendingReward ~= nil then
       return self:_failure("invalid_action")
@@ -2002,11 +2024,29 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       payload = copy(pending.catchDescriptor)
       payload.receiptSeed = pending.receiptSeed
     end
+    -- The diary logs a found reward only once it is actually stored:
+    -- accepting into a free slot or replacing an occupied one writes
+    -- the entry; declining writes nothing.
     if choice == "accept" then
       if #carry >= PokewalkerState.MAX_CARRY then
         return self:_failure(pending.kind == "item" and "bag_full" or "storage_full")
       end
       carry[#carry + 1] = payload
+      if pending.kind == "item" then
+        PokewalkerState.recordEvent(candidate, {
+          kind = "dowsing_item",
+          courseId = staged.courseId,
+          itemKey = pending.itemKey,
+        })
+      else
+        PokewalkerState.recordEvent(candidate, {
+          kind = "radar_caught",
+          courseId = staged.courseId,
+          species = pending.catchDescriptor.species,
+          form = pending.catchDescriptor.form,
+          gender = pending.catchDescriptor.gender,
+        })
+      end
     elseif choice == "replace" then
       local slot = operation.slot
       if not isNonnegativeInteger(slot) or slot < 1 or slot > PokewalkerState.MAX_CARRY then
@@ -2018,6 +2058,21 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       carry[
         slot --[[@as integer]]
       ] = payload
+      if pending.kind == "item" then
+        PokewalkerState.recordEvent(candidate, {
+          kind = "dowsing_item",
+          courseId = staged.courseId,
+          itemKey = pending.itemKey,
+        })
+      else
+        PokewalkerState.recordEvent(candidate, {
+          kind = "radar_caught",
+          courseId = staged.courseId,
+          species = pending.catchDescriptor.species,
+          form = pending.catchDescriptor.form,
+          gender = pending.catchDescriptor.gender,
+        })
+      end
     end
     staged.activity = nil
     staged.pendingReward = nil

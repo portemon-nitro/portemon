@@ -503,4 +503,44 @@ function T.authored_art_matches_the_raster_contract()
   end
 end
 
+-- The pack detail draws the selected entry's sprite at the firmware
+-- detail position for the held companion and for catches; items
+-- keep the treasure icon there.
+function T.items_detail_draws_the_selected_sprite()
+  local lcd = newLcd()
+  local sprite = rasterOf(32, 24, 3)
+  local held = PokewalkerPages.compose(lcd, {
+    kind = "items",
+    held = true,
+    caught = 1,
+    carried = 1,
+    selected = 1,
+    name = "LEAF",
+    sprite = sprite,
+    uiFrame = 0,
+  })
+  assertRasterAt(held, sprite, 60, 24, "the held companion detail")
+  local caught = PokewalkerPages.compose(lcd, {
+    kind = "items",
+    held = true,
+    caught = 1,
+    carried = 1,
+    selected = 2,
+    name = "PICHU",
+    sprite = sprite,
+    uiFrame = 0,
+  })
+  assertRasterAt(caught, sprite, 60, 24, "the caught detail")
+  local item = PokewalkerPages.compose(lcd, {
+    kind = "items",
+    held = true,
+    caught = 1,
+    carried = 1,
+    selected = 3,
+    name = "POTION",
+    uiFrame = 0,
+  })
+  assertRasterAt(item, PokewalkerArt.rasters["item.treasure"], 60, 24, "the item detail")
+end
+
 return { tests = T }

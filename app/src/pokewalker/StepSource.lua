@@ -537,6 +537,10 @@ end
 ---@param fault string?
 function StepSource:_abortBatch(fault)
   self._fault = fault or "step query failed"
+  -- An aborted batch proved nothing about the ranges it covered:
+  -- the last published ledger stands, but it is not a complete
+  -- observation until a clean batch completes in this process.
+  self._lastBatchComplete = false
   self._commitRequestedAt = nil
   self._batch = nil
 end
@@ -681,7 +685,7 @@ function StepSource.new(opts)
   end
   local self = setmetatable({
     _publishedGeneration = 0,
-    _lastBatchComplete = true,
+    _lastBatchComplete = false,
     _commitRequestedAt = nil,
     _storage = storage,
     _walker = simulated and nil or walker,
@@ -735,6 +739,12 @@ function StepSource.new(opts)
       end
     elseif self._ledger ~= nil then
       self._status = "ready"
+    end
+    -- Simulated publications are synchronous and complete by
+    -- construction; a real source proves completeness only by
+    -- finishing a clean batch in this process.
+    if self._ledger ~= nil then
+      self._lastBatchComplete = true
     end
   elseif walker ~= nil then
     self._status = self:_walkerStatus()

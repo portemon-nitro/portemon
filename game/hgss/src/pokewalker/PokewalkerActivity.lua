@@ -320,8 +320,8 @@ function PokewalkerActivity.new(opts)
     if self._phase == "overflow" then
       self._slot = 1
     end
-    local courseId = type(pending.courseId) == "number" and pending.courseId or 0
-    self._courseId = courseId
+    assert(type(pending.courseId) == "number", "a resumed activity names its course")
+    self._courseId = pending.courseId
   else
     local descriptor = opts.descriptor
     assert(type(descriptor) == "table", "a paid activity needs its descriptor")
@@ -329,11 +329,29 @@ function PokewalkerActivity.new(opts)
     assert(type(descriptor.seed) == "number", "a paid activity names its seed")
     self._id = descriptor.id
     self._rng = descriptor.seed % 4294967296
-    self._courseId = type(descriptor.courseId) == "number" and descriptor.courseId or 0
-    self._dailySteps = type(descriptor.dailySteps) == "number" and descriptor.dailySteps or 0
+    assert(type(descriptor.courseId) == "number", "a paid activity names its course")
+    assert(type(descriptor.dailySteps) == "number", "a paid activity names its daily count")
+    self._courseId = descriptor.courseId
+    self._dailySteps = descriptor.dailySteps
     if descriptor.kind == "radar" then
       self:_initRadar(descriptor)
     else
+      -- Dowsing rolls the course item table: every row must carry
+      -- its step gate and chance before the attempt opens.
+      local course = self._catalog.courses[self._courseId]
+      assert(type(course) == "table" and type(course.items) == "table", "dowsing needs its course item table")
+      for rowIndex = 1, 10 do
+        local row = course.items[rowIndex]
+        assert(type(row) == "table", "course item rows are present in source order")
+        assert(
+          type(row.minimumSteps) == "number" and row.minimumSteps % 1 == 0 and row.minimumSteps >= 0,
+          "course item rows carry their step gate"
+        )
+        assert(
+          type(row.chance) == "number" and row.chance % 1 == 0 and row.chance >= 0,
+          "course item rows carry their chance"
+        )
+      end
       local draw = nextDraw(self._rng)
       self._rng = draw
       self._hidden = hiddenOf(draw)
@@ -532,10 +550,18 @@ function PokewalkerActivity:_chooseItemIndex()
   for index = 1, 10 do
     local row = course.items[index]
     assert(type(row) == "table", "course item rows are present in source order")
-    if self._dailySteps >= (row.minimumSteps or 0) then
+    assert(
+      type(row.minimumSteps) == "number" and row.minimumSteps % 1 == 0 and row.minimumSteps >= 0,
+      "course item rows carry their step gate"
+    )
+    assert(
+      type(row.chance) == "number" and row.chance % 1 == 0 and row.chance >= 0,
+      "course item rows carry their chance"
+    )
+    if self._dailySteps >= row.minimumSteps then
       local draw = nextDraw(self._rng)
       self._rng = draw
-      if math.floor(draw / 8) % 256 % 100 < (row.chance or 0) then
+      if math.floor(draw / 8) % 256 % 100 < row.chance then
         return index
       end
     end

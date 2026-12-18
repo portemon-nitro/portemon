@@ -143,6 +143,9 @@ local LIFETIME_WATTS_CAP = 9999999
 local STROLL_STEPS_CAP = 9999999
 local DAILY_STEPS_CAP = 99999
 local COURSE_ID_MAX = 26
+PokewalkerState.LIFETIME_WATTS_CAP = LIFETIME_WATTS_CAP
+PokewalkerState.STROLL_STEPS_CAP = STROLL_STEPS_CAP
+PokewalkerState.DAILY_STEPS_CAP = DAILY_STEPS_CAP
 
 ---@param message string
 ---@param context Errors.Context?
@@ -617,6 +620,9 @@ local function validateRetained(retained)
   if not isNonnegativeInteger(record.watts) then
     fail("walker retained balance must be a nonnegative integer", { watts = tostring(record.watts) })
   end
+  if record.watts > PokewalkerState.WATT_CAP then
+    fail("walker retained balance must not exceed the Watt cap", { watts = tostring(record.watts) })
+  end
 end
 
 -- Validates the one current-version bucket shape. The feature has
@@ -999,6 +1005,12 @@ function PokewalkerState.reconcile(bucket, snapshot)
     return candidate, false
   end
   local trustedDayStart, trustedDaySteps = PokewalkerState.trustedDay(sample)
+  if trustedDaySteps ~= nil then
+    -- The firmware saturates its daily counter at the retail cap; a
+    -- provider projection past the cap adopts the cap, never a value
+    -- bucket validation would reject on the same candidate.
+    trustedDaySteps = math.min(DAILY_STEPS_CAP, trustedDaySteps)
+  end
   if sample.streamId ~= active.checkpoint.streamId then
     active.checkpoint = { streamId = sample.streamId, total = sample.total }
     active.historyGap = true
@@ -1014,9 +1026,14 @@ function PokewalkerState.reconcile(bucket, snapshot)
   end
   if sample.total > active.checkpoint.total then
     local delta = sample.total - active.checkpoint.total
-    local earnedBefore = PokewalkerState.derived(active.steps)
-    active.steps = active.steps + delta
-    local earnedAfter = PokewalkerState.derived(active.steps)
+    -- Earned Watts derive from cumulative credited steps, so the
+    -- steps toward the next Watt survive a recall: the firmware
+    -- resets that remainder only on a full save reset. Stroll steps
+    -- themselves saturate at the retail cap instead of overflowing
+    -- past validation.
+    local earnedBefore = PokewalkerState.derived(candidate.lifetimeSteps)
+    active.steps = math.min(STROLL_STEPS_CAP, active.steps + delta)
+    local earnedAfter = PokewalkerState.derived(candidate.lifetimeSteps + delta)
     if active.watts < PokewalkerState.WATT_CAP then
       local credited = math.min(PokewalkerState.WATT_CAP, active.watts + (earnedAfter - earnedBefore))
       if credited ~= active.watts then
@@ -1069,10 +1086,12 @@ function PokewalkerState.nextUnlock(bucket, courses, nationalDex)
   for _, courseId in ipairs(ids) do
     if not PokewalkerState.isUnlocked(bucket, courseId) then
       local course = courses[courseId]
-      if type(course) == "table" and isNonnegativeInteger(course.requiredWatts) then
-        if course.requiredWatts <= bucket.lifetimeWatts then
-          return courseId
-        end
+      assert(
+        type(course) == "table" and isNonnegativeInteger(course.requiredWatts),
+        "the course unlock scan requires complete course records"
+      )
+      if course.requiredWatts <= bucket.lifetimeWatts then
+        return courseId
       end
     end
   end

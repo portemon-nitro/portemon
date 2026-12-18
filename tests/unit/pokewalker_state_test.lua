@@ -26,7 +26,11 @@ local function v2Active(overrides)
     watts = 2,
     dayStart = 1704067200,
     dailySteps = 45,
-    encounters = { Fixture.courses()[0].encounters[1], Fixture.courses()[0].encounters[1], Fixture.courses()[0].encounters[1] },
+    encounters = {
+      Fixture.courses()[0].encounters[1],
+      Fixture.courses()[0].encounters[1],
+      Fixture.courses()[0].encounters[1],
+    },
     encounterSeed = 123456789,
     nextActivityId = 1,
     items = {},
@@ -155,10 +159,7 @@ end
 -- field this version does not define is malformed, never silently
 -- preserved through capture to be resurrected by a later version.
 function T.restore_rejects_unknown_fields_at_every_level()
-  rejected(
-    validBucket({ futureExtension = { schema = "probe-v3" } }),
-    "an unknown bucket field fails"
-  )
+  rejected(validBucket({ futureExtension = { schema = "probe-v3" } }), "an unknown bucket field fails")
   rejected(
     validBucket({ active = v2Active({ originalBox = 2, courseId = 1, steps = 3, futureNote = "keep" }) }),
     "an unknown active-stroll field fails"
@@ -167,10 +168,7 @@ function T.restore_rejects_unknown_fields_at_every_level()
     validBucket({ active = v2Active({ checkpoint = { streamId = "stream-a", total = 50, sampledAt = 1 } }) }),
     "an unknown checkpoint field fails"
   )
-  rejected(
-    validBucket({ version = 3, eventLog = { { kind = "bogus_event" } } }),
-    "an unknown event-log kind fails"
-  )
+  rejected(validBucket({ version = 3, eventLog = { { kind = "bogus_event" } } }), "an unknown event-log kind fails")
   rejected(
     validBucket({
       version = 3,
@@ -195,7 +193,11 @@ function T.restore_rejects_unknown_fields_at_every_level()
   })):capture()
   Assert.equal(captured.version, 3, "the current bucket version is three")
   Assert.equal(captured.active.originalBox, 18, "the party-page origin sentinel survives restore")
-  Assert.deepEqual(captured.eventLog, { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } }, "event entries survive")
+  Assert.deepEqual(
+    captured.eventLog,
+    { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } },
+    "event entries survive"
+  )
   Assert.deepEqual(captured.retained, { items = { "ETHER" }, catches = {}, watts = 25 }, "retained gifts survive")
 end
 
@@ -477,6 +479,63 @@ function T.reconcile_caps_the_balance_and_rebases_foreign_days_without_credit()
   Assert.equal(rebased.active.dailySteps, 77, "the new source's observed today is adopted whole")
   Assert.equal(rebased.active.dayStart, DAY + 86400, "the new source's day identity is adopted")
   Assert.isTrue(rebased.active.historyGap, "the rebase records the history gap")
+end
+
+-- The firmware saturates its stroll-step and daily-step counters at
+-- the retail caps instead of rejecting the sample: a candidate that
+-- reconciles past a cap must still validate, or every retry of the
+-- same observation wedges the stroll forever.
+function T.reconcile_saturates_stroll_and_daily_step_caps()
+  local bucket = validBucket({
+    lifetimeSteps = 9999990,
+    active = v2Active({
+      steps = 9999990,
+      watts = 9999,
+      dayStart = DAY,
+      dailySteps = 99990,
+      checkpoint = { streamId = "stream-a", total = 50 },
+    }),
+  })
+  local credited = State.reconcile(bucket, {
+    streamId = "stream-a",
+    total = 70,
+    historyGap = false,
+    complete = true,
+    dayStart = DAY,
+    daySteps = 150000,
+    sampledAt = DAY + 3600,
+  })
+  Assert.equal(credited.active.steps, 9999999, "stroll steps saturate at the retail cap")
+  Assert.equal(credited.active.dailySteps, 99999, "daily steps saturate at the retail cap")
+  local ok = pcall(State.validateBucket, credited)
+  Assert.isTrue(ok, "the saturated candidate still validates")
+end
+
+-- Adopting a semantic course catalog validates the records it
+-- carries: an incomplete record is a diagnosed failure at adoption,
+-- never a silently skipped unlock candidate later.
+function T.set_courses_rejects_incomplete_course_records()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  Assert.isFalse(
+    pcall(function()
+      session:setCourses({ [0] = {} })
+    end),
+    "a course record without its unlock threshold is refused"
+  )
+  Assert.isFalse(
+    pcall(function()
+      session:setCourses({ [0] = { requiredWatts = 0 } })
+    end),
+    "a course record without its rows is refused"
+  )
+  Assert.isTrue(
+    pcall(function()
+      session:setCourses(Fixture.courses())
+    end),
+    "complete course records adopt"
+  )
+  session:close()
 end
 
 function T.closed_session_refuses_further_actions_and_close_is_idempotent()

@@ -723,6 +723,62 @@ function T.mismatched_and_malformed_responses_never_publish()
   source:close()
 end
 
+-- An aborted batch (a malformed or mismatched response) never
+-- presented as a complete observation, and completeness is not
+-- persisted: a restarted source has proved no batch yet.
+function T.aborted_batch_is_exposed_as_incomplete_and_restart_starts_unproved()
+  local walker = { mode = "ok", count = 50 }
+  local pending = nil
+  function walker:status()
+    return "ready"
+  end
+  function walker:requestPermission()
+    return "ready"
+  end
+  function walker:beginQuery(requestId, startMs, endMs)
+    local response = {
+      requestId = requestId,
+      startMs = startMs,
+      endMs = endMs,
+      status = "ok",
+      count = self.count,
+    }
+    if self.mode == "mismatch" then
+      response.requestId = tostring(requestId) .. "-stale"
+    end
+    pending = response
+    return true
+  end
+  function walker:pollQuery()
+    local response = pending
+    pending = nil
+    return response
+  end
+  function walker:hasPending()
+    return pending ~= nil
+  end
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  local backend = FakeCache.new()
+  local source = openSource(backend, walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 50, "setup completes a good batch")
+  Assert.isTrue(source:snapshot().complete == true, "a clean batch is a complete observation")
+
+  walker.mode = "mismatch"
+  settle(source, walker)
+  Assert.equal(source:snapshot().status, "error", "the aborted batch is a diagnosed error")
+  Assert.isFalse(source:snapshot().complete, "an aborted batch never reads as a complete observation")
+  Assert.equal(source:snapshot().total, 50, "the aborted batch publishes nothing new")
+  source:close()
+
+  local restarted = openSource(backend, walker, nowSeconds)
+  Assert.isFalse(restarted:snapshot().complete, "a restarted source has proved no batch in this process")
+  restarted:close()
+end
+
 function T.snapshot_publishes_the_same_ledger_daily_projection()
   local now = dayStart(0) + 12 * 3600
   local function nowSeconds()

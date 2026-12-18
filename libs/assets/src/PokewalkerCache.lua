@@ -471,6 +471,14 @@ function PokewalkerCache.loadCatalog(cacheFs)
   local manifest = cacheFs:loadLua(PokewalkerCache.manifestPath())
   assert(type(manifest) == "table" and manifest.schema == PokewalkerCache.SCHEMA, "walker catalog is unavailable")
   assert(type(manifest.courses) == "table" and type(manifest.walkerIcons) == "table", "walker catalog is unavailable")
+  assert(
+    type(manifest.lcd) == "table"
+      and type(manifest.lcd.rasters) == "table"
+      and type(manifest.lcd.masks) == "table"
+      and type(manifest.lcd.font) == "table"
+      and type(manifest.scores) == "table",
+    "walker catalog is unavailable"
+  )
   return manifest
 end
 

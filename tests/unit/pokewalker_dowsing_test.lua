@@ -543,8 +543,10 @@ end
 
 local function resumedActivity(session)
   local active = session:view().active
+  local pending = Fixture.copy(active.pendingReward)
+  pending.courseId = active.courseId
   return Fixture.activityModule().new({
-    pending = Fixture.copy(active.pendingReward),
+    pending = pending,
     activityId = active.activity.id,
     seed = active.activity.seed,
     catalog = Fixture.lcdCatalog(),
@@ -644,6 +646,35 @@ function T.malformed_input_and_close_are_terminal_and_idempotent()
   local status = driver.act:step({})
   Assert.equal(status.phase, "select", "a closed controller consumes no further polls")
   session:close()
+end
+
+-- Malformed catalog and descriptor fields fail loudly at
+-- construction instead of degrading to plausible defaults in the
+-- item roll.
+function T.malformed_course_rows_and_descriptor_fields_fail_loudly()
+  local function construct(catalog, descriptor)
+    return Fixture.activityModule().new({
+      descriptor = descriptor,
+      catalog = catalog,
+      visuals = Fixture.activityVisuals(),
+      score = newScore(),
+      items = {},
+      catches = {},
+      apply = function()
+        return { ok = true }
+      end,
+    })
+  end
+  local brokenCatalog = Fixture.lcdCatalog()
+  brokenCatalog.courses[0].items[2].chance = nil
+  Assert.isFalse(
+    pcall(construct, brokenCatalog, Fixture.dowsingDescriptor()),
+    "a course row without its chance is refused"
+  )
+  local descriptor = Fixture.dowsingDescriptor()
+  descriptor.dailySteps = nil
+  Assert.isFalse(pcall(construct, Fixture.lcdCatalog(), descriptor), "a descriptor without its daily count is refused")
+  Assert.isTrue(pcall(construct, Fixture.lcdCatalog(), Fixture.dowsingDescriptor()), "complete inputs construct")
 end
 
 return { tests = T }

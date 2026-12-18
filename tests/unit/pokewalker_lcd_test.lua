@@ -474,4 +474,21 @@ function T.invalid_compositions_are_diagnosed()
   end, "the compositor needs its catalog art")
 end
 
+-- The trusted runtime load refuses a manifest whose LCD or score
+-- sections are absent or empty, instead of adopting a catalog the
+-- compositor cannot draw.
+function T.load_catalog_refuses_manifests_without_lcd_or_scores()
+  local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+  local cacheFs, manifest = Fixture.walkerCacheFs()
+  Assert.isTrue(pcall(PokewalkerCache.loadCatalog, cacheFs), "the complete manifest loads")
+  local broken = Fixture.copy(manifest)
+  broken.lcd = {}
+  cacheFs:writeLua(PokewalkerCache.manifestPath(), broken)
+  Assert.isFalse(pcall(PokewalkerCache.loadCatalog, cacheFs), "an empty LCD section is refused")
+  broken = Fixture.copy(manifest)
+  broken.scores = nil
+  cacheFs:writeLua(PokewalkerCache.manifestPath(), broken)
+  Assert.isFalse(pcall(PokewalkerCache.loadCatalog, cacheFs), "a missing scores section is refused")
+end
+
 return { tests = T }

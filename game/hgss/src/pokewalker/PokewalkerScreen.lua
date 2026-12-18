@@ -162,11 +162,17 @@ PokewalkerScreen.__index = PokewalkerScreen
 
 -- A page inside home, the item it shows, the menu item B returns to,
 -- and the page B returns to.
+---@class PokewalkerNavReturn
+---@field page string
+---@field index integer
+---@field menuIndex integer
+
 ---@class PokewalkerNav
 ---@field page string
 ---@field index integer
 ---@field menuIndex integer
 ---@field parent "home"|"menu"
+---@field returnTo PokewalkerNavReturn? paged page B returns to after a choice page opened from it
 ---@field error integer|string|nil the reason an unavailable menu item gives, shown until the next button
 
 -- The fixed logical device pane; the host presentation scales and
@@ -942,6 +948,7 @@ end
 ---@field key string
 ---@field companion PokewalkerLcdFrame[]? walking frames of the away companion
 ---@field motifs table<integer, PokewalkerRaster|false> course motifs; false when none decodes
+---@field sprites table<string, PokewalkerRaster|false>? catch detail sprites by icon selector; false when none decodes
 
 ---@param view PokewalkerView
 ---@return PokewalkerLcdRasters
@@ -966,7 +973,7 @@ function PokewalkerScreen:_lcdRasters(view)
         companion = frames
       end
     end
-    art = { key = key, companion = companion, motifs = {} }
+    art = { key = key, companion = companion, motifs = {}, sprites = {} }
     self._lcdArt = art
   end
   return art
@@ -1991,7 +1998,10 @@ function PokewalkerScreen:_back()
   if self._phase == "home" and nav.page ~= "home" then
     -- LCD navigation steps one page level back: a page opened from the
     -- menu returns to the menu item it opened from, anything else home.
-    if nav.parent == "menu" then
+    if nav.returnTo ~= nil then
+      local back = assert(nav.returnTo, "a returning nav carries its return page")
+      self._nav = { page = back.page, index = back.index, menuIndex = back.menuIndex, parent = "menu" }
+    elseif nav.parent == "menu" then
       self._nav = { page = "menu", index = nav.menuIndex, menuIndex = nav.menuIndex, parent = "home" }
     else
       self._nav = homeNav()
@@ -2324,7 +2334,7 @@ end
 ---@param status unknown diagnosed source status
 function PokewalkerScreen:_settleFailedCommit(kind, status)
   local detail = type(status) == "string" and status ~= "ready" and status or "no fresh sample"
-  if kind == "depart" or kind == "receive_gifts" then
+  if kind == "depart" or kind == "receive_gifts" or kind == "send_mon_back" then
     self._error = "Steps are unavailable: " .. detail
     self._message = nil
     return
@@ -2444,7 +2454,7 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self._error = nil
     return
   elseif actionId == "confirm_send_back" then
-    self:_commitNow("send_mon_back", true, self:_screenSourceSnapshot())
+    self:_beginCommit("send_mon_back")
     return
   elseif actionId == "erase_records" then
     if view.active ~= nil and (view.active.pendingReward ~= nil or view.active.activity ~= nil) then
@@ -2501,6 +2511,8 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self._selectedBox = box
     self._selectedSlot = slot
     self:_placeCursor(slot)
+    self._courseCursor = 1
+    self._selectedCourseId = nil
     self._phase = "course"
     self._error = nil
     return
@@ -2715,6 +2727,9 @@ function PokewalkerScreen:_choiceModel(page, view, choices, preferred)
       cursor = index
     end
   end
+  -- The computed cursor latches: choices arriving late (a reserved
+  -- slot filling in) never move the selection under the player.
+  self._choiceCursor = cursor
   view.choices, view.cursor = labels, cursor
   return { page = page, view = view, actions = actions }
 end
@@ -2738,22 +2753,65 @@ function PokewalkerScreen:_statusOffers(view)
   return offers
 end
 
+---@class PokewalkerPackEntry
+---@field kind "held"|"catch"|"item"
+---@field name string
+---@field species string? catch species for its detail sprite
+---@field form integer? catch form for its detail sprite
+
+-- The walk inventory in firmware entry order: the held companion
+-- first, then catches, then items. With no companion away, the
+-- gifts retained on the device by a send-mon-back are the entries.
 ---@param view PokewalkerView
----@return string[] names of the carried catches, then of the carried items
----@return integer how many of them are catches
-function PokewalkerScreen:_carriedNames(view)
-  local names = {}
+---@return PokewalkerPackEntry[] entries in display order
+---@return integer caughtCount how many catch entries follow the held entry
+---@return integer carriedCount how many item entries follow the catches
+---@return boolean held whether the first entry is the held companion
+function PokewalkerScreen:_packEntries(view)
+  local entries = {}
   local active = view.active
-  if active == nil then
-    return names, 0
+  local held = false
+  local catches, items = {}, {}
+  if active ~= nil then
+    held = true
+    entries[#entries + 1] = { kind = "held", name = self:_companionName(active.mon) }
+    catches, items = active.catches, active.items
+  elseif view.retained ~= nil then
+    catches, items = view.retained.catches, view.retained.items
   end
-  for _, record in ipairs(active.catches) do
-    names[#names + 1] = self:_speciesName(record)
+  for _, record in ipairs(catches) do
+    entries[#entries + 1] = {
+      kind = "catch",
+      name = self:_speciesName(record),
+      species = record.species,
+      form = record.form,
+    }
   end
-  for _, key in ipairs(active.items) do
-    names[#names + 1] = self:_itemName(key)
+  for _, key in ipairs(items) do
+    entries[#entries + 1] = { kind = "item", name = self:_itemName(key) }
   end
-  return names, #active.catches
+  return entries, #catches, #items, held
+end
+
+-- One catch's detail sprite, decoded through the same effective
+-- icon chain as the activity frames and cached with the companion
+-- art until the appearance or catalog generation moves.
+---@param view PokewalkerView
+---@param species string
+---@param form integer?
+---@return PokewalkerRaster?
+function PokewalkerScreen:_lcdSprite(view, species, form)
+  local art = self:_lcdRasters(view)
+  if art.sprites == nil then
+    art.sprites = {}
+  end
+  local selector = MonCache.iconSelector(species, nonnegativeInteger(form) or 0, false)
+  if art.sprites[selector] == nil then
+    local appearance = self:_appearanceFor(selector, selector)
+    local ok, frames = pcall(PokewalkerVisuals.lcdFramesFrom, self._cacheFs, appearance)
+    art.sprites[selector] = ok and type(frames) == "table" and frames[1] or false
+  end
+  return art.sprites[selector] or nil
 end
 
 ---@param view PokewalkerView
@@ -3018,8 +3076,8 @@ function PokewalkerScreen:_homeModel(view)
     model.index, model.count = index, #pages
     return model
   elseif nav.page == "items" then
-    local names, caught = self:_carriedNames(view)
-    if #names == 0 then
+    local entries, caught, carried, held = self:_packEntries(view)
+    if #entries == 0 then
       local page = {
         kind = "text",
         title = "ITEMS",
@@ -3030,17 +3088,27 @@ function PokewalkerScreen:_homeModel(view)
       }
       return { page = "items", index = 1, count = 1, view = page }
     end
-    local index = math.min(nav.index, #names)
+    local index = math.min(nav.index, #entries)
+    local entry = entries[index]
+    local sprite = nil
+    if entry.kind == "held" then
+      local frames = self:_lcdRasters(view).companion
+      sprite = frames ~= nil and frames[1] or nil
+    elseif entry.kind == "catch" then
+      sprite = self:_lcdSprite(view, entry.species, entry.form)
+    end
     return {
       page = "items",
       index = index,
-      count = #names,
+      count = #entries,
       view = {
         kind = "items",
+        held = held,
         caught = caught,
-        carried = #names - caught,
+        carried = carried,
         selected = index,
-        name = names[index],
+        name = entry.name,
+        sprite = sprite,
         alert = alert,
         uiFrame = uiFrame,
       },
@@ -3391,7 +3459,7 @@ function PokewalkerScreen:_pickMenuItem(view, model)
     end
     return
   end
-  if item == "items" and #self:_carriedNames(view) == 0 then
+  if item == "items" and #self:_packEntries(view) == 0 then
     self._nav.error = MESSAGE_NO_ITEMS
     return
   end
@@ -3415,6 +3483,11 @@ function PokewalkerScreen:_openNavChoice(id, view, model)
     menuIndex = fromMenu and assert(model.index, "a menu page has an index") or self._nav.menuIndex,
     parent = fromMenu and "menu" or "home",
   }
+  -- A choice opened from a paged page (CARD, ITEMS) returns there on
+  -- B, at the page it opened from.
+  if (model.page == "card" or model.page == "items") and model.index ~= nil then
+    nav.returnTo = { page = model.page, index = model.index, menuIndex = self._nav.menuIndex }
+  end
   if id == DECLINE_CHOICE then
     self._nav, self._choiceCursor = nav, nil
     return
@@ -3651,8 +3724,9 @@ function PokewalkerScreen:_applyEvent(event)
       self:_openNavChoice(assert(self:_navTargetAt(x, y)), view, self:_lcdModel(view))
     end
   elseif kind == "pointer_down" and pointed and self:_overlayText() ~= nil then
-    -- Any press on the device dismisses a message page.
-    self:_press("back")
+    -- A press on the LCD reads the message page by page, exactly
+    -- like the device buttons; B alone dismisses it at once.
+    self:_press("center")
   elseif kind == "pointer_down" or kind == "pointer_move" or kind == "pointer_up" then
     if pointed then
       local edge = kind == "pointer_down" and "down" or kind == "pointer_up" and "up" or "move"
