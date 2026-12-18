@@ -44,11 +44,18 @@ end
 
 local function validBucket(overrides)
   local bucket = {
-    version = 3,
+    version = 4,
     unlockedCourses = { 0, 1 },
     lifetimeSteps = 10,
     lifetimeWatts = 0,
     eventLog = {},
+    hourStart = 0,
+    hourSteps = 0,
+    hourStreamId = false,
+    hourStreamTotal = 0,
+    lastSocialAt = 0,
+    companionSince = 0,
+    bonusReceipts = {},
   }
   for key, value in pairs(overrides or {}) do
     bucket[key] = value
@@ -153,6 +160,56 @@ function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
     v2Active({ pendingReward = { activityId = 1, kind = "catch", receiptSeed = 5 } }),
     "a catch reward without its descriptor fails"
   )
+  local dowsing = { id = 1, kind = "dowsing", seed = 9, lossApplied = false, dailySteps = 3 }
+  local radar = { id = 1, kind = "radar", seed = 9, lossApplied = false, dailySteps = 3 }
+  rejectedActive(
+    v2Active({
+      activity = dowsing,
+      nextActivityId = 2,
+      pendingReward = { activityId = 1, kind = "item", index = 1, itemKey = "POTION", bonusReceipt = 5 },
+    }),
+    "an ordinary item reward cannot carry an event receipt"
+  )
+  rejectedActive(
+    v2Active({
+      activity = radar,
+      nextActivityId = 2,
+      pendingReward = {
+        activityId = 1,
+        kind = "catch",
+        index = 1,
+        catchDescriptor = encounter,
+        receiptSeed = 5,
+        bonusReceipt = 5,
+      },
+    }),
+    "an ordinary catch reward cannot carry an event receipt"
+  )
+  rejectedActive(
+    v2Active({
+      activity = dowsing,
+      nextActivityId = 2,
+      pendingReward = {
+        activityId = 1,
+        kind = "catch",
+        index = 1,
+        catchDescriptor = encounter,
+        receiptSeed = 5,
+      },
+    }),
+    "a dowsing attempt cannot hold a catch reward"
+  )
+  rejectedActive(
+    v2Active({ activity = radar, nextActivityId = 2, pendingReward = { activityId = 1, kind = "item", index = 1, itemKey = "POTION" } }),
+    "a radar attempt cannot hold an item reward"
+  )
+  rejectedActive(
+    v2Active({
+      activity = { id = 1, kind = "dowsing", seed = 9, lossApplied = false, dailySteps = 100000 },
+      nextActivityId = 2,
+    }),
+    "an attempt daily step count above the retail cap fails"
+  )
 end
 
 -- Project-owned current schemas are strict: a bucket carrying a
@@ -168,10 +225,9 @@ function T.restore_rejects_unknown_fields_at_every_level()
     validBucket({ active = v2Active({ checkpoint = { streamId = "stream-a", total = 50, sampledAt = 1 } }) }),
     "an unknown checkpoint field fails"
   )
-  rejected(validBucket({ version = 3, eventLog = { { kind = "bogus_event" } } }), "an unknown event-log kind fails")
+  rejected(validBucket({ eventLog = { { kind = "bogus_event" } } }), "an unknown event-log kind fails")
   rejected(
     validBucket({
-      version = 3,
       retained = { items = { "POTION", "ETHER", "P1", "P2" }, catches = {}, watts = 0 },
     }),
     "a retained carry beyond the retail carry limit fails"
@@ -180,18 +236,17 @@ function T.restore_rejects_unknown_fields_at_every_level()
   for index = 1, 25 do
     entries[index] = { kind = "stroll_start", courseId = 0 }
   end
-  rejected(validBucket({ version = 3, eventLog = entries }), "an event log beyond the retail 24 entries fails")
+  rejected(validBucket({ eventLog = entries }), "an event log beyond the retail 24 entries fails")
 
   -- The party page sentinel (originalBox 18) restores, and known
   -- retained/event-log fields round-trip whole.
   local captured = State.restore(validBucket({
-    version = 3,
     unlockedCourses = { 0, 1 },
     active = v2Active({ originalBox = 18 }),
     eventLog = { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } },
     retained = { items = { "ETHER" }, catches = {}, watts = 25 },
   })):capture()
-  Assert.equal(captured.version, 3, "the current bucket version is three")
+  Assert.equal(captured.version, 4, "the current bucket version is four")
   Assert.equal(captured.active.originalBox, 18, "the party-page origin sentinel survives restore")
   Assert.deepEqual(
     captured.eventLog,
@@ -536,6 +591,90 @@ function T.set_courses_rejects_incomplete_course_records()
     "complete course records adopt"
   )
   session:close()
+end
+
+-- Social counters and bonus receipts are strict bucket scalars:
+-- out-of-range or unsorted values fail validation like every other
+-- field.
+function T.social_and_bonus_fields_are_validated()
+  rejected(validBucket({ hourSteps = 10000 }), "hour steps past the retail cap fail")
+  rejected(validBucket({ hourSteps = -1 }), "negative hour steps fail")
+  rejected(validBucket({ lastSocialAt = 1.5 }), "a fractional social instant fails")
+  rejected(validBucket({ companionSince = -5 }), "a negative companion instant fails")
+  rejected(validBucket({ bonusReceipts = { 3, 1 } }), "unsorted bonus receipts fail")
+  rejected(validBucket({ bonusReceipts = { 2, 2 } }), "duplicate bonus receipts fail")
+  rejected(validBucket({ bonusReceipts = { 256 } }), "an out-of-range bonus receipt fails")
+  local missing = validBucket()
+  missing.hourSteps = nil
+  rejected(missing, "a missing social field fails")
+  local legacy = validBucket({ version = 3 })
+  rejected(legacy, "a version 3 bucket is no longer current")
+end
+
+-- Hour steps accrue from the stream delta in the sample's wall-clock
+-- hour, reset at the hour boundary, and accrue even with nobody away
+-- (the no-companion offer gate reads them).
+function T.reconcile_tracks_hour_steps_with_and_without_a_companion()
+  local bucket = activeBucket(45, 50)
+  bucket.hourStreamId = "stream-a"
+  bucket.hourStreamTotal = 50
+  local credited = State.reconcile(bucket, {
+    streamId = "stream-a",
+    total = 70,
+    historyGap = false,
+    complete = true,
+    dayStart = DAY,
+    daySteps = 20,
+    sampledAt = DAY + 1800,
+  })
+  Assert.equal(credited.hourStart, DAY, "the sample hour is adopted")
+  Assert.equal(credited.hourSteps, 20, "the credited delta lands in the sample hour")
+  local nextHour = State.reconcile(credited, {
+    streamId = "stream-a",
+    total = 95,
+    historyGap = false,
+    complete = true,
+    dayStart = DAY,
+    daySteps = 45,
+    sampledAt = DAY + 3600 + 30,
+  })
+  Assert.equal(nextHour.hourStart, DAY + 3600, "the hour boundary rolls the bucket")
+  Assert.equal(nextHour.hourSteps, 25, "steps before the boundary do not carry into the new hour")
+
+  local idle = State.reconcile(validBucket(), {
+    streamId = "stream-a",
+    total = 300,
+    historyGap = false,
+    complete = true,
+    dayStart = DAY,
+    daySteps = 300,
+    sampledAt = DAY + 600,
+  })
+  Assert.equal(idle.hourSteps, 0, "a first sighting rebases without credit")
+  local idleCredited = State.reconcile(idle, {
+    streamId = "stream-a",
+    total = 450,
+    historyGap = false,
+    complete = true,
+    dayStart = DAY,
+    daySteps = 450,
+    sampledAt = DAY + 900,
+  })
+  Assert.equal(idleCredited.hourSteps, 150, "idle samples still accrue hour steps")
+end
+
+-- Event-course grants are idempotent and sorted; ordinary courses
+-- are never granted out of band.
+function T.grant_course_unlocks_event_courses_once()
+  local bucket = validBucket()
+  local granted = State.grantCourse(bucket, 21)
+  Assert.isTrue(granted ~= nil, "the grant returns the unlocked bucket")
+  Assert.deepEqual(granted.unlockedCourses, { 0, 1, 21 }, "the event course joins the unlocked set")
+  local again = State.grantCourse(granted, 21)
+  Assert.isTrue(again ~= nil, "a repeated grant still succeeds")
+  Assert.deepEqual(again.unlockedCourses, { 0, 1, 21 }, "a repeated grant changes nothing")
+  Assert.isNil(State.grantCourse(bucket, 19), "an ordinary course is never granted out of band")
+  Assert.isNil(State.grantCourse(bucket, 27), "an out-of-catalog course is never granted")
 end
 
 function T.closed_session_refuses_further_actions_and_close_is_idempotent()

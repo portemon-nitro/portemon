@@ -33,7 +33,6 @@ local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 ---@field courseTableAddress integer overlay RAM address of the first course record
 ---@field courseRecordStride integer bytes per course record
 ---@field courseRecordCount integer total records including event rows
----@field ordinaryCourseCount integer records that join the ordinary catalog
 ---@field routeImageTableAddress integer overlay RAM address of the first route image pointer
 ---@field routeImageCount integer
 ---@field routeImageBytes integer bytes per route image payload
@@ -378,7 +377,7 @@ local function compileBundle(romFs)
   local routeScenePaths = {}
   local courses = {}
   local previousWatts = -1
-  for courseId = 0, sources.ordinaryCourseCount - 1 do
+  for courseId = 0, sources.courseRecordCount - 1 do
     local row = rows[courseId + 1]
     assert(row ~= nil, "course row exists")
     if row.routeImageId < 1 or row.routeImageId > sources.routeImageCount then
@@ -392,10 +391,12 @@ local function compileBundle(romFs)
     if name == "" or description == "" then
       sourceError("course text is empty", { courseId = courseId })
     end
-    if row.wattsRequired < previousWatts then
-      sourceError("ordinary course thresholds decrease", { courseId = courseId })
+    if courseId < 20 then
+      if row.wattsRequired < previousWatts then
+        sourceError("ordinary course thresholds decrease", { courseId = courseId })
+      end
+      previousWatts = row.wattsRequired
     end
-    previousWatts = row.wattsRequired
     -- Only eight motif payloads exist: compile each unique route image
     -- once and bind every course naming it to the one scene path.
     local scenePath = routeScenePaths[row.routeImageId]

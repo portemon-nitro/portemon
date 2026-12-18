@@ -19,6 +19,22 @@ local PokewalkerEncounter = require("game.hgss.src.pokewalker.PokewalkerEncounte
 local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 local U32 = require("libs.codec.src.U32")
 
+---@class PokewalkerBonusItem
+---@field item string
+---@field minimumSteps integer
+---@field chance integer
+---@field receipt integer
+
+---@class PokewalkerBonusPokemon
+---@field encounter PokewalkerEncounterRecord
+---@field minimumSteps integer
+---@field chance integer
+---@field receipt integer
+
+---@class PokewalkerBonusCourse
+---@field item PokewalkerBonusItem?
+---@field pokemon PokewalkerBonusPokemon?
+
 ---@class PokewalkerCourse
 ---@field id integer
 ---@field name string?
@@ -28,6 +44,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field encounters PokewalkerEncounterRecord[]? dense six ordered encounter rows
 ---@field items { item: string }[]? dense ten offered item rows
 ---@field advantageTypes string[]? dense three advantage type keys
+---@field bonus PokewalkerBonusCourse? download-defined event bonus payload, absent from static data
 
 ---@class PokewalkerStepSnapshot
 ---@field status string
@@ -96,6 +113,10 @@ local U32 = require("libs.codec.src.U32")
 ---@field party (PokewalkerBoxOccupant|false)[] detached party slot occupants, slot order
 ---@field retained PokewalkerRetainedGifts? gifts left on the device by a send-mon-back
 ---@field eventLog PokewalkerEventEntry[] chronological walker event log
+---@field hourSteps integer steps credited inside the current wall-clock hour
+---@field socialElapsedSeconds integer seconds since the last accepted social offer, capped at one hour
+---@field pokemonMinutes integer minutes on the companionship clock, capped at the retail maximum
+---@field bonusReceipts integer[] event-course receipt ids already granted, sorted
 
 ---@class PokewalkerBoxOccupant
 ---@field species string
@@ -210,6 +231,9 @@ local U32 = require("libs.codec.src.U32")
 ---@field receiveGifts fun(self: PokewalkerSession, expectedRevision: integer, opts: { allowLastGood: boolean?, observation: PokewalkerStepSnapshot? }?): PokewalkerOutcome
 ---@field beginActivity fun(self: PokewalkerSession, kind: string, expectedRevision: integer): PokewalkerOutcome
 ---@field applyActivity fun(self: PokewalkerSession, id: integer, operation: table<string, unknown>, expectedRevision: integer): PokewalkerOutcome
+---@field socialOffer fun(self: PokewalkerSession): PokewalkerSocialOffer?
+---@field acceptSocialOffer fun(self: PokewalkerSession, kind: string, expectedRevision: integer): PokewalkerOutcome
+---@field grantEventCourse fun(self: PokewalkerSession, courseId: unknown, expectedRevision: integer): PokewalkerOutcome
 ---@field close fun(self: PokewalkerSession)
 
 local PokewalkerSession = {}
@@ -233,6 +257,9 @@ end
 -- owner's one U32 mixing step, so a retried offer or receipt rebuilds
 -- the identical result from the same stored identity.
 local mixU32 = PokewalkerState.mixU32
+-- The accepted Watts and boredom sequences pick one of three cartridge
+-- message variants deterministically from the acceptance instant.
+local SOCIAL_VARIANT_SEED = 0x534f4349
 
 function PokewalkerSession:_syncTrackedRevisions()
   self._boxRevision = self._monService:boxRevision()
@@ -418,6 +445,29 @@ function PokewalkerSession:_publishedSnapshot()
 end
 
 ---@param bucket PokewalkerBucket
+---@param sampledAt integer?
+---@return integer seconds since the last accepted social offer, capped at one hour
+local function socialElapsedSeconds(bucket, sampledAt)
+  if bucket.lastSocialAt == 0 then
+    return 3600
+  end
+  if sampledAt == nil then
+    return 0
+  end
+  return math.max(0, math.min(3600, sampledAt - bucket.lastSocialAt))
+end
+
+---@param bucket PokewalkerBucket
+---@param sampledAt integer?
+---@return integer minutes on the companionship clock
+local function pokemonMinutes(bucket, sampledAt)
+  if bucket.companionSince == 0 or sampledAt == nil then
+    return 0
+  end
+  return math.max(0, math.min(65535, math.floor((sampledAt - bucket.companionSince) / 60)))
+end
+
+---@param bucket PokewalkerBucket
 ---@param dailyFresh boolean whether the daily count rests on today's trusted sample
 ---@return PokewalkerActiveView?
 local function activeView(bucket, dailyFresh)
@@ -457,6 +507,7 @@ function PokewalkerSession:_makeView()
   if ok and type(sampled) == "table" then
     snapshot = sampled --[[@as PokewalkerStepSnapshot]]
   end
+  local sampledAt = snapshot ~= nil and type(snapshot.sampledAt) == "number" and snapshot.sampledAt or nil
   -- Daily freshness is derived, never persisted: the trusted count is
   -- today's only when the latest published sample is a trusted
   -- complete observation of the current UTC day carrying this same
@@ -553,6 +604,10 @@ function PokewalkerSession:_makeView()
     versionId = self._versionId,
     boxes = boxes,
     party = party,
+    hourSteps = bucket.hourSteps,
+    socialElapsedSeconds = socialElapsedSeconds(bucket, sampledAt),
+    pokemonMinutes = pokemonMinutes(bucket, sampledAt),
+    bonusReceipts = copy(bucket.bonusReceipts),
     retained = bucket.retained ~= nil and copy(bucket.retained) or nil,
     eventLog = copy(bucket.eventLog),
   }
@@ -1011,6 +1066,22 @@ function PokewalkerSession:refresh()
   if not changed and not adjusted then
     return { ok = true, view = self:_makeView() }
   end
+  -- Idle hour accounting is volatile device state (the firmware's
+  -- hourSteps lives in RAM): with nobody away, hour-only changes
+  -- adopt in memory for the offer gates without writing the save.
+  -- The next real commit persists them with its own candidate.
+  if active == nil and not adjusted then
+    local durableBucket = copy(bucket)
+    local durableCandidate = copy(candidate)
+    for _, field in ipairs({ "hourStart", "hourSteps", "hourStreamId", "hourStreamTotal" }) do
+      durableBucket[field] = nil
+      durableCandidate[field] = nil
+    end
+    if PokewalkerState.deepEqual(durableBucket, durableCandidate) then
+      self._state:replace(PokewalkerState.validateBucket(candidate))
+      return { ok = true, view = self:_makeView() }
+    end
+  end
   local validated = PokewalkerState.validateBucket(candidate)
   local failed = self:_commitBucketOnly(validated)
   if failed ~= nil then
@@ -1134,6 +1205,13 @@ function PokewalkerSession:_departCore(bucket, mon, originalBox, courseId, opts,
     items = {},
     catches = {},
   }
+  -- A new walk restarts the device's hourly and companionship
+  -- clocks (WalkStartCommit), seeded from the departure sample.
+  candidate.hourStart = math.floor(encounterSeed / 3600) * 3600
+  candidate.hourSteps = 0
+  candidate.hourStreamId = ready.streamId
+  candidate.hourStreamTotal = ready.total
+  candidate.companionSince = ready.sampledAt or encounterSeed
   local validated = PokewalkerState.validateBucket(candidate)
 
   if self._mode == "live" then
@@ -1304,7 +1382,7 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     carriedCatches = copy(active.catches)
     strollSteps = active.steps
     if bucket.retained ~= nil then
-      transferredWatts = transferredWatts + bucket.retained.watts
+      transferredWatts = math.min(PokewalkerState.WATT_CAP, transferredWatts + bucket.retained.watts)
       for _, itemKey in ipairs(bucket.retained.items) do
         carriedItems[#carriedItems + 1] = itemKey
       end
@@ -1493,6 +1571,21 @@ function PokewalkerSession:_receipt(expectedRevision, opts, isRecall)
     unlocked[#unlocked + 1] = unlockedCourse
     table.sort(unlocked)
     candidate.unlockedCourses = unlocked
+  end
+  -- Registering a Jirachi in the Dex grants its event course
+  -- (retail update_dex_received): the same receipt that registers
+  -- the mon publishes the entitlement atomically with it.
+  local jirachiRegistered = isRecall and returnedMon ~= nil and returnedMon.species == "JIRACHI"
+  if not jirachiRegistered then
+    for _, built in ipairs(builtCatches) do
+      if built.species == "JIRACHI" then
+        jirachiRegistered = true
+        break
+      end
+    end
+  end
+  if jirachiRegistered then
+    candidate = PokewalkerState.grantCourse(candidate, 21) or candidate
   end
   local validated = PokewalkerState.validateBucket(candidate)
 
@@ -1815,6 +1908,12 @@ function PokewalkerSession:eraseRecords(expectedRevision)
   candidate.active = nil
   candidate.retained = nil
   candidate.eventLog = {}
+  candidate.hourStart = 0
+  candidate.hourSteps = 0
+  candidate.hourStreamId = false
+  candidate.hourStreamTotal = 0
+  candidate.lastSocialAt = 0
+  candidate.companionSince = 0
   candidate.unlockEvaluationPending = nil
   candidate.pendingUnlockNationalDex = nil
   local validated = PokewalkerState.validateBucket(candidate)
@@ -1839,6 +1938,264 @@ function PokewalkerSession:eraseRecords(expectedRevision)
     view = self:_makeView(),
     result = { returnedMon = returnedMon ~= nil and copy(returnedMon) or nil, destination = destination },
   }
+end
+
+---@class PokewalkerSocialOffer
+---@field kind string? the offered event kind, nil when the consumed check offers nothing
+
+-- The uploaded course of the most recent recorded event: the
+-- persistent course a generated companion walks, recovered from the
+-- diary even after older entries such as stroll_start have cycled out.
+---@param bucket PokewalkerBucket
+---@return integer?
+local function lastStrollCourse(bucket)
+  for index = #bucket.eventLog, 1, -1 do
+    local entry = bucket.eventLog[index]
+    if type(entry.courseId) == "number" then
+      return entry.courseId
+    end
+  end
+  return nil
+end
+
+-- The firmware's social eligibility chain (SocialOfferCheck): with
+-- no companion, 300 hourly steps offer a generated mon; otherwise
+-- one hour must pass since the last accepted event, then item,
+-- Watts tiers, and boredom test in order.
+---@param bucket PokewalkerBucket
+---@param now integer sampled-at second
+---@return string? eligible event kind
+function PokewalkerSession:_socialEligible(bucket, now)
+  local active = bucket.active
+  if active == nil then
+    local courseId = lastStrollCourse(bucket)
+    if
+      bucket.hourSteps >= 300
+      and courseId ~= nil
+      and type(self._courses[courseId]) == "table"
+      and self:_receiptConstructionContext() ~= nil
+    then
+      return "new_pokemon"
+    end
+    return nil
+  end
+  if active.activity ~= nil or active.pendingReward ~= nil then
+    return nil
+  end
+  if socialElapsedSeconds(bucket, now) < 3600 then
+    return nil
+  end
+  local friendship = active.mon.friendship
+  assert(type(friendship) == "number", "social eligibility reads the companion friendship")
+  if #active.items < PokewalkerState.MAX_CARRY and friendship >= 90 and bucket.hourSteps >= 500 then
+    local course = self._courses[active.courseId]
+    if type(course) == "table" and type(course.items) == "table" then
+      return "item"
+    end
+  end
+  if friendship >= 80 and bucket.hourSteps >= 250 then
+    return "watts_50"
+  end
+  if bucket.hourSteps >= 200 then
+    return "watts_20"
+  end
+  if bucket.hourSteps >= 100 then
+    return "watts_10"
+  end
+  if pokemonMinutes(bucket, now) >= 60 and bucket.hourSteps <= 50 then
+    return "bored"
+  end
+  return nil
+end
+
+-- Consumes one home-wake offer check. Returns nil while no complete
+-- sample can decide it (the caller retries on a later wake tick);
+-- once decided, an empty kind field means the check offered
+-- nothing this wake.
+---@return PokewalkerSocialOffer?
+function PokewalkerSession:socialOffer()
+  local published = self:_publishedSnapshot()
+  local sample = PokewalkerState.usableSnapshot(published)
+  if sample == nil or sample.complete ~= true or sample.sampledAt == nil then
+    return nil
+  end
+  if mixU32(sample.sampledAt, self._state:capture().lifetimeSteps) % 100 >= 40 then
+    return { kind = nil }
+  end
+  return { kind = self:_socialEligible(self._state:capture(), sample.sampledAt) }
+end
+
+-- Accepts one offered social event: eligibility is re-derived
+-- against the reconciled candidate, the reward credits exactly
+-- once, the one-hour interval restarts, and the diary records it.
+---@param kind string "item"|"watts_50"|"watts_20"|"watts_10"|"bored"|"new_pokemon"
+---@param expectedRevision integer
+---@return PokewalkerOutcome success carries the credited reward in `result`
+function PokewalkerSession:acceptSocialOffer(kind, expectedRevision)
+  local stale = self:_staleGate(expectedRevision)
+  if stale ~= nil then
+    return stale
+  end
+  local unlockFailure = self:_evaluatePendingUnlock()
+  if unlockFailure ~= nil then
+    return unlockFailure
+  end
+  local published = self:_publishedSnapshot()
+  local sample = PokewalkerState.usableSnapshot(published)
+  if sample == nil or sample.complete ~= true or sample.sampledAt == nil then
+    return self:_failure("source_unavailable")
+  end
+  local now = assert(sample.sampledAt, "an accepted social offer reads its sample instant")
+  local candidate = PokewalkerState.reconcile(self._state:capture(), published)
+  if self:_socialEligible(candidate, now) ~= kind then
+    return self:_failure("invalid_action")
+  end
+  local result = { kind = kind }
+  if kind == "watts_50" or kind == "watts_20" or kind == "watts_10" or kind == "bored" then
+    result.messageVariant = mixU32(now, SOCIAL_VARIANT_SEED) % 3
+  end
+  if kind == "new_pokemon" then
+    local courseId = assert(lastStrollCourse(candidate), "generation reads the uploaded course")
+    local course = self._courses[courseId]
+    local construction = self:_receiptConstructionContext()
+    local dateProvider = self:_receiptDateProvider()
+    if
+      type(course) ~= "table"
+      or construction == nil
+      or construction.catalog == nil
+      or construction.profile == nil
+      or construction.game == nil
+      or construction.language == nil
+      or construction.charmap == nil
+      or dateProvider == nil
+    then
+      return self:_failure("not_ready")
+    end
+    local dateOk, date = pcall(dateProvider)
+    if not dateOk or type(date) ~= "table" then
+      return self:_failure("not_ready")
+    end
+    local encounter = copy(course.encounters[3])
+    local seed = mixU32(now, 224466889)
+    encounter.receiptSeed = seed
+    local service = self._mode == "live" and self._monService or self:_freshOfflineService()
+    local buildOk, built = pcall(PokewalkerEncounter.buildCaught, encounter, construction, seed, date)
+    if not buildOk then
+      return self:_failure("not_ready")
+    end
+    built.friendship = 70
+    local validateOk, mon = pcall(function()
+      return service:validateStoredMon(built)
+    end)
+    if not validateOk then
+      return self:_failure("not_ready")
+    end
+    local encounterSeed = now % U32.MOD
+    local selectOk, trio = pcall(PokewalkerEncounter.choose, course, mon, service:catalog(), encounterSeed)
+    if not selectOk or type(trio) ~= "table" then
+      return self:_failure("not_ready")
+    end
+    local trustedDayStart, trustedDaySteps = PokewalkerState.trustedDay(sample)
+    candidate.eventLog = {}
+    candidate.active = {
+      mon = mon,
+      originalBox = 0,
+      courseId = courseId,
+      steps = 0,
+      checkpoint = { streamId = sample.streamId, total = sample.total },
+      historyGap = false,
+      watts = 0,
+      dayStart = trustedDayStart ~= nil and trustedDayStart or false,
+      dailySteps = trustedDaySteps ~= nil and math.min(PokewalkerState.DAILY_STEPS_CAP, trustedDaySteps) or 0,
+      encounters = trio,
+      encounterSeed = encounterSeed,
+      nextActivityId = 1,
+      items = {},
+      catches = {},
+    }
+    candidate.hourSteps = 0
+    candidate.companionSince = now
+    PokewalkerState.recordEvent(candidate, {
+      kind = "social_new_pokemon",
+      courseId = courseId,
+      species = mon.species,
+      form = mon.form,
+    })
+    result.species = mon.species
+    result.form = mon.form
+  elseif kind == "item" then
+    local active = assert(candidate.active, "a social item needs the away companion")
+    local course = self._courses[active.courseId]
+    assert(type(course) == "table" and type(course.items) == "table", "a social item reads its course table")
+    local rowIndex = candidate.hourSteps >= 4500 and 1 or 10 - math.floor(candidate.hourSteps / 500)
+    local itemKey = course.items[rowIndex].item
+    if #active.items < PokewalkerState.MAX_CARRY then
+      active.items[#active.items + 1] = itemKey
+    end
+    PokewalkerState.recordEvent(candidate, {
+      kind = "social_item",
+      courseId = active.courseId,
+      itemKey = itemKey,
+    })
+    result.itemKey = itemKey
+  elseif kind == "bored" then
+    local active = assert(candidate.active, "boredom needs the away companion")
+    PokewalkerState.recordEvent(candidate, { kind = "social_bored", courseId = active.courseId })
+  else
+    local amount = ({ watts_50 = 50, watts_20 = 20, watts_10 = 10 })[kind]
+    if amount == nil then
+      return self:_failure("invalid_action")
+    end
+    local active = assert(candidate.active, "a social award needs the away companion")
+    active.watts = math.min(PokewalkerState.WATT_CAP, active.watts + amount)
+    PokewalkerState.recordEvent(candidate, {
+      kind = "social_watts",
+      courseId = active.courseId,
+      watts = amount,
+    })
+    result.watts = amount
+  end
+  candidate.lastSocialAt = now
+  local validated = PokewalkerState.validateBucket(candidate)
+  local failed = self:_commitBucketOnly(validated)
+  if failed ~= nil then
+    return failed
+  end
+  return { ok = true, view = self:_makeView(), result = result }
+end
+
+-- Grants one event-course entitlement (ids 20..26) out of band:
+-- the retail triggers (Jirachi registration, foreign GTS trade,
+-- Mystery Gift download) write through here once their systems
+-- exist. Ordinary courses refuse; a repeated grant is a no-op.
+---@param courseId unknown
+---@param expectedRevision integer
+---@return PokewalkerOutcome
+function PokewalkerSession:grantEventCourse(courseId, expectedRevision)
+  local stale = self:_staleGate(expectedRevision)
+  if stale ~= nil then
+    return stale
+  end
+  local unlockFailure = self:_evaluatePendingUnlock()
+  if unlockFailure ~= nil then
+    return unlockFailure
+  end
+  local bucket = self._state:capture()
+  local granted = PokewalkerState.grantCourse(bucket, courseId --[[@as integer]])
+  if granted == nil then
+    return self:_failure("invalid_action")
+  end
+  if
+    PokewalkerState.isUnlocked(bucket, courseId --[[@as integer]])
+  then
+    return { ok = true, view = self:_makeView() }
+  end
+  local validated = PokewalkerState.validateBucket(granted)
+  local failed = self:_commitBucketOnly(validated)
+  if failed ~= nil then
+    return failed
+  end
+  return { ok = true, view = self:_makeView() }
 end
 
 -- Begins one paid attempt. The fee, the attempt identity and seed, and
@@ -1900,6 +2257,37 @@ function PokewalkerSession:beginActivity(kind, expectedRevision)
     dailySteps = staged.dailySteps,
     watts = staged.watts,
   }
+  -- Event-course bonus payloads ride the descriptor only while
+  -- their receipt is unmarked: once stored, the bonus stops being
+  -- offered (the firmware's received-stamp semantics).
+  local course = self._courses[staged.courseId]
+  local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+  if bonus ~= nil then
+    local function received(receipt)
+      for _, owned in ipairs(candidate.bonusReceipts) do
+        if owned == receipt then
+          return true
+        end
+      end
+      return false
+    end
+    if type(bonus.item) == "table" and not received(bonus.item.receipt) then
+      descriptor.bonusItem = {
+        itemKey = bonus.item.item,
+        minimumSteps = bonus.item.minimumSteps,
+        chance = bonus.item.chance,
+        receipt = bonus.item.receipt,
+      }
+    end
+    if type(bonus.pokemon) == "table" and not received(bonus.pokemon.receipt) then
+      descriptor.bonusEncounter = {
+        encounter = copy(bonus.pokemon.encounter),
+        minimumSteps = bonus.pokemon.minimumSteps,
+        chance = bonus.pokemon.chance,
+        receipt = bonus.pokemon.receipt,
+      }
+    end
+  end
   return { ok = true, view = self:_makeView(), result = descriptor }
 end
 
@@ -1954,6 +2342,38 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
     staged.watts = staged.watts - lost
     PokewalkerState.recordEvent(candidate, { kind = "radar_lost", courseId = staged.courseId })
     lossResult = { lostWatts = lost }
+  elseif operationKind == "offer_bonus_item" then
+    if attempt.kind ~= "dowsing" or staged.pendingReward ~= nil then
+      return self:_failure("invalid_action")
+    end
+    local course = self._courses[staged.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusItem = bonus ~= nil and type(bonus.item) == "table" and bonus.item or nil
+    if bonusItem == nil then
+      return self:_failure("invalid_action")
+    end
+    for _, owned in ipairs(candidate.bonusReceipts) do
+      if owned == bonusItem.receipt then
+        return self:_failure("invalid_action")
+      end
+    end
+    staged.pendingReward = {
+      activityId = id,
+      kind = "item",
+      index = 11,
+      itemKey = bonusItem.item,
+      bonusReceipt = bonusItem.receipt,
+    }
+  elseif operationKind == "bonus_watts" then
+    if attempt.kind ~= "dowsing" or staged.pendingReward ~= nil then
+      return self:_failure("invalid_action")
+    end
+    local amount = operation.amount
+    if not isNonnegativeInteger(amount) or amount < 1 or amount > 10 then
+      return self:_failure("invalid_action")
+    end
+    staged.watts = math.min(PokewalkerState.WATT_CAP, staged.watts + amount)
+    staged.activity = nil
   elseif operationKind == "offer_item" then
     if attempt.kind ~= "dowsing" or staged.pendingReward ~= nil then
       return self:_failure("invalid_action")
@@ -1983,12 +2403,30 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       return self:_failure("invalid_action")
     end
     local index = operation.index
-    if not isNonnegativeInteger(index) or index < 1 or index > 3 then
+    if not isNonnegativeInteger(index) or index < 1 or index > 4 then
       return self:_failure("invalid_action")
     end
-    local descriptor = copy(staged.encounters[
-      index --[[@as integer]]
-    ])
+    local descriptor
+    local bonusReceipt = nil
+    if index == 4 then
+      local course = self._courses[staged.courseId]
+      local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+      local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+      if bonusPokemon == nil or type(bonusPokemon.encounter) ~= "table" then
+        return self:_failure("invalid_action")
+      end
+      for _, owned in ipairs(candidate.bonusReceipts) do
+        if owned == bonusPokemon.receipt then
+          return self:_failure("invalid_action")
+        end
+      end
+      descriptor = copy(bonusPokemon.encounter)
+      bonusReceipt = bonusPokemon.receipt
+    else
+      descriptor = copy(staged.encounters[
+        index --[[@as integer]]
+      ])
+    end
     local receiptSeed = mixU32(attempt.seed, 12648430 + index --[[@as integer]])
     staged.pendingReward = {
       activityId = id,
@@ -1996,6 +2434,7 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
       index = index,
       catchDescriptor = descriptor,
       receiptSeed = receiptSeed,
+      bonusReceipt = bonusReceipt,
     }
   elseif operationKind == "finish" or operationKind == "abandon" then
     if staged.pendingReward ~= nil then
@@ -2073,6 +2512,18 @@ function PokewalkerSession:applyActivity(id, operation, expectedRevision)
           gender = pending.catchDescriptor.gender,
         })
       end
+    end
+    -- Storing a bonus reward (accept or replace) marks its receipt
+    -- so the event course stops offering it; declining leaves the
+    -- receipt unmarked and the reward offerable again.
+    if choice ~= "decline" and pending.bonusReceipt ~= nil then
+      local receipts = {}
+      for _, owned in ipairs(candidate.bonusReceipts) do
+        receipts[#receipts + 1] = owned
+      end
+      receipts[#receipts + 1] = pending.bonusReceipt
+      table.sort(receipts)
+      candidate.bonusReceipts = receipts
     end
     staged.activity = nil
     staged.pendingReward = nil

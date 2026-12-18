@@ -121,6 +121,9 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _animTick integer fixed-tick clock for the LCD UI frame
 ---@field private _seenSteps integer? stroll steps last seen, to notice new steps
 ---@field private _walkingUntil integer tick until which the home companion walks after new steps
+---@field private _socialChecked boolean whether this opening already consumed its social offer check
+---@field private _socialOffer { kind: string, expiresTick: integer }? pending social offer and its lapse tick
+---@field private _socialSequence { kind: string, frame: integer, result: { itemKey: string?, watts: integer?, species: string?, form: integer?, messageVariant: integer? }? }? accepted social reward sequence being paged
 ---@field private _heldButton ("left"|"center"|"right")? device button the pointer holds down
 ---@field private _flashButton ("left"|"center"|"right")? device button a key press just pressed
 ---@field private _flashUntil integer tick the key press look ends
@@ -262,6 +265,43 @@ local function homeNav()
   return { page = "home", index = 1, menuIndex = 1, parent = "home" }
 end
 
+-- Feeling bubble per social event kind (firmware g_socialBubbles).
+local SOCIAL_BUBBLES = { item = 0, watts_50 = 1, watts_20 = 2, watts_10 = 3, bored = 4, new_pokemon = 6 }
+
+-- The cartridge social message rasters (messages.h): offer, reward
+-- reveal, found, the variant Watt and boredom bands, and the two
+-- generated-companion pages. Each sequence's record selects its
+-- upper strip, lower message id, and whether it adds a variant.
+local SOCIAL_FRAMES = {
+  item = {
+    { feeling = 0, upper = "name", lower = 50 },
+    { lower = 63 },
+    { treasure = true, upper = "item", lower = 24 },
+  },
+  watts_50 = {
+    { feeling = 1, upper = "name", lower = 51, variant = true },
+    { lower = 63 },
+    { treasure = true, upper = "watts", lower = 24 },
+  },
+  watts_20 = {
+    { feeling = 2, upper = "name", lower = 52, variant = true },
+    { lower = 63 },
+    { treasure = true, upper = "watts", lower = 24 },
+  },
+  watts_10 = {
+    { feeling = 3, upper = "name", lower = 57, variant = true },
+    { lower = 63 },
+    { treasure = true, upper = "watts", lower = 24 },
+  },
+  bored = {
+    { feeling = 4, upper = "name", lower = 60, variant = true },
+  },
+  new_pokemon = {
+    { sprite = "none", lower = 64 },
+    { feeling = 6, upper = "name", lower = 65 },
+  },
+}
+
 local ACTION_KINDS = {
   "depart",
   "select_mon",
@@ -303,6 +343,37 @@ local function nonnegativeInteger(value)
 end
 
 local contentHash = PokewalkerVisuals.contentHash
+
+-- Player-facing wording for the session's refusal reasons: internal
+-- snake_case keys never reach the LCD.
+local REFUSAL_TEXT = {
+  storage_full = "The PC or device carry is full",
+  bag_full = "The Bag is full",
+  not_eligible = "Story progress does not allow this yet",
+  locked_course = "That course is not unlocked",
+  source_incomplete = "Steps are not ready yet",
+  source_unavailable = "Steps are unavailable",
+  source_pending = "Steps are still pending",
+  stale = "That changed elsewhere. Try again",
+  invalid_selection = "That companion cannot be chosen",
+  already_active = "A companion is already away",
+  no_active = "No companion is away",
+  activity_busy = "An activity is in progress",
+  invalid_action = "That action is not available right now",
+  not_ready = "The walker is not ready yet",
+  insufficient_watts = "Not enough Watts",
+  save_error = "Could not save. Try again",
+}
+
+---@param reason unknown
+---@param fallback string
+---@return string
+local function refusalText(reason, fallback)
+  if type(reason) == "string" then
+    return REFUSAL_TEXT[reason] or fallback
+  end
+  return fallback
+end
 
 ---@param opts PokewalkerScreenOptions
 ---@return PokewalkerScreen
@@ -364,6 +435,9 @@ function PokewalkerScreen.new(opts)
     _animTick = 0,
     _seenSteps = nil,
     _walkingUntil = 0,
+    _socialChecked = false,
+    _socialOffer = nil,
+    _socialSequence = nil,
     _heldButton = nil,
     _flashButton = nil,
     _flashUntil = 0,
@@ -503,6 +577,9 @@ function PokewalkerScreen:_actions(view)
   if phase == "box" then
     return { "select_mon", "back" }
   elseif phase == "course" then
+    if #self:_unlockedCourses(view) == 0 then
+      return { "back" }
+    end
     return { "select_course", "back" }
   elseif phase == "confirm_depart" then
     return { "confirm_depart", "back" }
@@ -650,7 +727,37 @@ function PokewalkerScreen:_refreshSession()
   end
   self._refreshRetryTick = self._tick + 120
   local reason = ok and type(outcome) == "table" and outcome.reason or tostring(outcome)
-  self._error = "Could not save companion progress: " .. tostring(reason)
+  self._error = "Could not save companion progress: " .. refusalText(reason, "unavailable")
+end
+
+-- One home-wake social check per screen opening, run after the
+-- session refresh so the counters it reads are current: the
+-- session decides it once a complete sample exists, the offer
+-- then rides a 48-tick countdown, and any lapse consumes the wake.
+function PokewalkerScreen:_checkSocialOffer()
+  if
+    self._phase ~= "home"
+    or self._socialChecked
+    or self._socialOffer ~= nil
+    or self._socialSequence ~= nil
+    or type(self._session.socialOffer) ~= "function"
+  then
+    return
+  end
+  local view = self:_view()
+  local active = view.active
+  if active ~= nil and (active.pendingReward ~= nil or active.activity ~= nil) then
+    return
+  end
+  local ok, offer = pcall(function()
+    return self._session:socialOffer()
+  end)
+  if ok and type(offer) == "table" then
+    self._socialChecked = true
+    if offer.kind ~= nil then
+      self._socialOffer = { kind = offer.kind, expiresTick = self._tick + 48 }
+    end
+  end
 end
 
 ---@param view PokewalkerView
@@ -948,7 +1055,7 @@ end
 ---@field key string
 ---@field companion PokewalkerLcdFrame[]? walking frames of the away companion
 ---@field motifs table<integer, PokewalkerRaster|false> course motifs; false when none decodes
----@field sprites table<string, PokewalkerRaster|false>? catch detail sprites by icon selector; false when none decodes
+---@field sprites table<string, PokewalkerLcdFrame[]|false>? catch detail sprite frames by icon selector; false when none decodes
 
 ---@param view PokewalkerView
 ---@return PokewalkerLcdRasters
@@ -1094,6 +1201,11 @@ function PokewalkerScreen:_prepareActivityVisuals(view, pending, need)
         local row = course.items[index]
         itemStrips[index] = compositor:strip(self:_itemName(type(row) == "table" and row.item or nil), 96, foundBorders)
       end
+      local bonus = type(course.bonus) == "table" and course.bonus or nil
+      local bonusItem = bonus ~= nil and type(bonus.item) == "table" and bonus.item or nil
+      if bonusItem ~= nil then
+        itemStrips[11] = compositor:strip(self:_itemName(bonusItem.item), 96, foundBorders)
+      end
     end
     itemStrip = itemStrips[1] or blankStrip(96, foundBorders)
   elseif need == "radar" then
@@ -1133,6 +1245,12 @@ function PokewalkerScreen:_prepareActivityVisuals(view, pending, need)
     for index = 1, 3 do
       encounterStrips[index] =
         compositor:strip(self:_speciesName(encounterRows ~= nil and encounterRows[index] or nil), 80, nameBorders)
+    end
+    local course = view.courses[active.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+    if bonusPokemon ~= nil and type(bonusPokemon.encounter) == "table" then
+      encounterStrips[4] = compositor:strip(self:_speciesName(bonusPokemon.encounter), 80, nameBorders)
     end
     sprites = self:_prepareActivitySprites(view)
   end
@@ -1414,6 +1532,22 @@ function PokewalkerScreen:_prepareActivitySprites(view)
         end)
         if okFrames and type(frames) == "table" then
           encounterFrames[index] = frames
+        end
+      end
+    end
+    local course = view.courses[view.active.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+    if bonusPokemon ~= nil and type(bonusPokemon.encounter) == "table" then
+      local record = bonusPokemon.encounter
+      if type(record.species) == "string" then
+        local selector = MonCache.iconSelector(record.species, nonnegativeInteger(record.form) or 0, false)
+        local appearance = self:_appearanceFor(selector, selector)
+        local okFrames, frames = pcall(function()
+          return framesFor(appearance)
+        end)
+        if okFrames and type(frames) == "table" then
+          encounterFrames[4] = frames
         end
       end
     end
@@ -1723,7 +1857,7 @@ function PokewalkerScreen:_beginDowsing()
   end
   local outcome = self._session:beginActivity("dowsing", view.revision)
   if outcome.ok ~= true then
-    self._error = outcome.reason or "Dowsing refused"
+    self._error = refusalText(outcome.reason, "Dowsing refused")
     self._phase = "home"
     return
   end
@@ -1771,7 +1905,7 @@ function PokewalkerScreen:_beginRadar()
   end
   local outcome = self._session:beginActivity("radar", view.revision)
   if outcome.ok ~= true then
-    self._error = outcome.reason or "Radar refused"
+    self._error = refusalText(outcome.reason, "Radar refused")
     self._phase = "home"
     return
   end
@@ -1836,7 +1970,7 @@ function PokewalkerScreen:_declinePendingReward()
     self._error = nil
     self._message = "Reward declined."
   else
-    self._error = outcome.reason or "Declining the reward failed"
+    self._error = refusalText(outcome.reason, "Declining the reward failed")
   end
 end
 
@@ -1873,7 +2007,7 @@ function PokewalkerScreen:_confirmAbandonActivity()
     self._phase = "home"
     self._error = nil
   else
-    self._error = outcome.reason or "Abandoning the attempt failed"
+    self._error = refusalText(outcome.reason, "Abandoning the attempt failed")
   end
 end
 
@@ -2021,8 +2155,11 @@ function PokewalkerScreen:_back()
   local phase = self._phase
   if phase == "confirm_depart" then
     self._phase = "course"
+    self._courseCursor = 1
+    self._selectedCourseId = nil
   elseif phase == "course" then
     self._phase = "box"
+    self._selectedCourseId = nil
   elseif phase == "home" then
     self:_closeFromHome()
   else
@@ -2219,10 +2356,12 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
     if outcome.ok then
       self._phase = "home"
       self._error = nil
+      self._selectedCourseId = nil
+      self._courseCursor = 1
       self._message = "Departed!"
       self:_startFeedback("departed")
     else
-      self._error = outcome.reason or "Departure failed"
+      self._error = refusalText(outcome.reason, "Departure failed")
     end
     return
   end
@@ -2242,7 +2381,7 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
           .. ". Gifts stay in the walker."
       end
     else
-      self._error = outcome.reason or "Sending the companion back failed"
+      self._error = refusalText(outcome.reason, "Sending the companion back failed")
     end
     return
   end
@@ -2254,9 +2393,9 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
     if outcome.ok then
       self._phase = "home"
       self._error = nil
-      self._message = "Gifts received."
+      self._message = self:_giftReceiptText(outcome.result)
     else
-      self._error = outcome.reason or "Receiving gifts failed"
+      self._error = refusalText(outcome.reason, "Receiving gifts failed")
     end
     return
   end
@@ -2271,7 +2410,7 @@ function PokewalkerScreen:_commitNow(kind, allowLastGood, observation)
     self._message = allowLastGood and "Welcome home! (last known steps)" or "Welcome home!"
     self:_startFeedback("reunited")
   else
-    self._error = outcome.reason or "Recall failed"
+    self._error = refusalText(outcome.reason, "Recall failed")
   end
 end
 
@@ -2439,6 +2578,8 @@ function PokewalkerScreen:_dispatch(actionId, action)
     self._phase = "box"
     self._error = nil
     self._boxScrollDirection = nil
+    self._selectedCourseId = nil
+    self._courseCursor = 1
     local first = self:_firstEligibleSlot(view)
     if first ~= nil then
       self._selectedSlot = first
@@ -2476,7 +2617,7 @@ function PokewalkerScreen:_dispatch(actionId, action)
         self._message = "Records erased."
       end
     else
-      self._error = outcome.reason or "Erasing records failed"
+      self._error = refusalText(outcome.reason, "Erasing records failed")
     end
     return
   elseif actionId == "recall" then
@@ -2775,9 +2916,21 @@ function PokewalkerScreen:_packEntries(view)
   if active ~= nil then
     held = true
     entries[#entries + 1] = { kind = "held", name = self:_companionName(active.mon) }
-    catches, items = active.catches, active.items
-  elseif view.retained ~= nil then
-    catches, items = view.retained.catches, view.retained.items
+    for _, record in ipairs(active.catches) do
+      catches[#catches + 1] = record
+    end
+    for _, key in ipairs(active.items) do
+      items[#items + 1] = key
+    end
+  end
+  local retained = view.retained
+  if retained ~= nil then
+    for _, record in ipairs(retained.catches) do
+      catches[#catches + 1] = record
+    end
+    for _, key in ipairs(retained.items) do
+      items[#items + 1] = key
+    end
   end
   for _, record in ipairs(catches) do
     entries[#entries + 1] = {
@@ -2809,9 +2962,14 @@ function PokewalkerScreen:_lcdSprite(view, species, form)
   if art.sprites[selector] == nil then
     local appearance = self:_appearanceFor(selector, selector)
     local ok, frames = pcall(PokewalkerVisuals.lcdFramesFrom, self._cacheFs, appearance)
-    art.sprites[selector] = ok and type(frames) == "table" and frames[1] or false
+    art.sprites[selector] = ok and type(frames) == "table" and frames or false
   end
-  return art.sprites[selector] or nil
+  local frames = art.sprites[selector]
+  if type(frames) ~= "table" or #frames == 0 then
+    return nil
+  end
+  local index = #frames > 1 and (self:_uiFrame() % 2) + 1 or 1
+  return frames[index] or frames[1]
 end
 
 ---@param view PokewalkerView
@@ -2884,19 +3042,28 @@ function PokewalkerScreen:_cardPages(view)
     if entry.kind == "stroll_start" then
       label = "Stroll started" .. (courseName ~= nil and (" - " .. courseName) or "")
     elseif entry.kind == "stroll_end" then
-      label = "Stroll ended: "
-        .. tostring(entry.species or "COMPANION")
-        .. " "
-        .. tostring(entry.steps or 0)
-        .. " steps"
+      local species = type(entry.species) == "string" and self:_speciesName({ species = entry.species }) or "COMPANION"
+      label = "Stroll ended: " .. species .. " " .. tostring(entry.steps or 0) .. " steps"
     elseif entry.kind == "dowsing_item" then
       label = "Dowsing found: " .. self:_itemName(entry.itemKey)
     elseif entry.kind == "radar_caught" then
-      label = "Radar caught: " .. tostring(entry.species or "POKEMON")
+      local species = type(entry.species) == "string" and self:_speciesName({ species = entry.species }) or "POKEMON"
+      label = "Radar caught: " .. species
     elseif entry.kind == "radar_fled" then
       label = "Radar: escaped"
     elseif entry.kind == "radar_lost" then
       label = "Radar: lost"
+    elseif entry.kind == "social_item" then
+      label = "Follower found: " .. self:_itemName(entry.itemKey)
+    elseif entry.kind == "social_watts" then
+      label = "Follower joy: +" .. tostring(entry.watts or 0) .. " W"
+    elseif entry.kind == "social_bored" then
+      label = "Follower was bored"
+    elseif entry.kind == "social_new_pokemon" then
+      local species = type(entry.species) == "string"
+          and self:_speciesName({ species = entry.species, form = entry.form })
+        or "POKEMON"
+      label = "Follower joined: " .. species
     end
     if label ~= nil then
       entries[#entries + 1] = label
@@ -2906,7 +3073,9 @@ function PokewalkerScreen:_cardPages(view)
     entries[1] = "No events yet"
   end
   for _, label in ipairs(entries) do
-    pages[#pages + 1] = { title = "LOG", rows = paginate(wrapLines(label), LIST_ROWS)[1] }
+    for _, block in ipairs(paginate(wrapLines(label), LIST_ROWS)) do
+      pages[#pages + 1] = { title = "LOG", rows = block }
+    end
   end
   if offered.send_mon_back then
     pages[#pages + 1] = { title = "SEND BACK", box = { "SEND THE", "COMPANION BACK" }, action = "send_mon_back" }
@@ -2962,14 +3131,58 @@ end
 ---@return integer|string|nil cartridge message id or walker-font line
 function PokewalkerScreen:_activityRefusal(view, item)
   local active = view.active
-  if active == nil then
-    return MESSAGE_NO_POKEMON
-  elseif not actionSet(self:_actions(view))[item] then
-    return NOT_NOW
-  elseif active.watts < ACTIVITY_WATTS[item] then
+  local balance = active ~= nil and active.watts or (view.retained ~= nil and view.retained.watts or 0)
+  if balance < ACTIVITY_WATTS[item] then
     return MESSAGE_NOT_ENOUGH_WATTS
   end
+  if active == nil then
+    return MESSAGE_NO_POKEMON
+  end
+  if not actionSet(self:_actions(view))[item] then
+    return NOT_NOW
+  end
   return nil
+end
+
+-- The social reward sequence page for the accepted offer's current
+-- record. The sprite is the companion frame, or the generated
+-- mon's frame on its reveal record.
+---@param view PokewalkerView
+---@return PokewalkerLcdModel
+function PokewalkerScreen:_socialModel(view)
+  local sequence = assert(self._socialSequence, "a social page presents an accepted sequence")
+  local frame = SOCIAL_FRAMES[sequence.kind][sequence.frame]
+  local result = type(sequence.result) == "table" and sequence.result or {}
+  local uiFrame = self:_uiFrame()
+  local sprite = nil
+  if frame.sprite ~= "none" then
+    local frames = self:_lcdRasters(view).companion
+    if frames ~= nil then
+      local index = #frames > 1 and (uiFrame % 2) + 1 or 1
+      sprite = frames[index] or frames[1]
+    end
+  end
+  local page = {
+    kind = "social",
+    sprite = sprite,
+    feeling = frame.feeling,
+    treasure = frame.treasure == true,
+    upper = frame.upper,
+    lowerMessage = frame.lower + (frame.variant == true and (result.messageVariant or 0) or 0),
+    uiFrame = uiFrame,
+  }
+  if frame.upper == "item" then
+    page.itemName = self:_itemName(result.itemKey)
+  elseif frame.upper == "watts" then
+    page.watts = result.watts
+  elseif frame.upper == "name" then
+    if sequence.kind == "new_pokemon" then
+      page.name = self:_speciesName({ species = result.species })
+    elseif view.active ~= nil then
+      page.name = self:_companionName(view.active.mon)
+    end
+  end
+  return { page = "social", view = page }
 end
 
 ---@param view PokewalkerView
@@ -2996,6 +3209,9 @@ function PokewalkerScreen:_homeModel(view)
       return { page = "status", view = page }
     end
     return self:_choiceModel("status", page, choices)
+  end
+  if self._socialSequence ~= nil then
+    return self:_socialModel(view)
   end
   local reward = active ~= nil and active.pendingReward or nil
   if reward ~= nil then
@@ -3093,7 +3309,10 @@ function PokewalkerScreen:_homeModel(view)
     local sprite = nil
     if entry.kind == "held" then
       local frames = self:_lcdRasters(view).companion
-      sprite = frames ~= nil and frames[1] or nil
+      if frames ~= nil then
+        local frameIndex = #frames > 1 and (uiFrame % 2) + 1 or 1
+        sprite = frames[frameIndex] or frames[1]
+      end
     elseif entry.kind == "catch" then
       sprite = self:_lcdSprite(view, entry.species, entry.form)
     end
@@ -3123,6 +3342,9 @@ function PokewalkerScreen:_homeModel(view)
       companion = PokewalkerLcd.mirror(companion)
     end
   end
+  local retained = view.retained
+  local caught = (active ~= nil and #active.catches or 0) + (retained ~= nil and #retained.catches or 0)
+  local carried = (active ~= nil and #active.items or 0) + (retained ~= nil and #retained.items or 0)
   return {
     page = "home",
     view = {
@@ -3132,8 +3354,9 @@ function PokewalkerScreen:_homeModel(view)
       companionX = pose.x,
       large = pose.large,
       steps = active ~= nil and active.dailySteps or nil,
-      caught = active ~= nil and #active.catches or 0,
-      carried = active ~= nil and #active.items or 0,
+      feeling = self._socialOffer ~= nil and SOCIAL_BUBBLES[self._socialOffer.kind] or nil,
+      caught = caught,
+      carried = carried,
       alert = alert,
       uiFrame = uiFrame,
     },
@@ -3200,7 +3423,11 @@ function PokewalkerScreen:_confirmModel(view)
       { label = "NO", action = "back" },
     }
   elseif phase == "confirm_receive_gifts" then
-    lines = { "RECEIVE GIFTS?", "COMPANION", "STAYS AWAY" }
+    if view.active ~= nil then
+      lines = { "RECEIVE GIFTS?", "COMPANION", "STAYS AWAY" }
+    else
+      lines = { "RECEIVE GIFTS?", "TAKE THE GIFTS", "FROM WALKER" }
+    end
   elseif phase == "confirm_send_back" then
     lines = { "SEND BACK?", "GIFTS STAY IN", "THE WALKER" }
   elseif phase == "confirm_erase" then
@@ -3223,10 +3450,15 @@ function PokewalkerScreen:_confirmModel(view)
     end
   end
   local index = notice ~= nil and self:_noticePage() % #pages + 1 or 1
+  local preferred = nil
+  if phase == "confirm_send_back" or phase == "confirm_erase" then
+    preferred = "back"
+  end
   local model = self:_choiceModel(
     "confirm",
     { kind = "text", title = lines[1], box = pages[index], prompt = notice ~= nil, uiFrame = self:_uiFrame() },
-    choices
+    choices,
+    preferred
   )
   if notice ~= nil then
     model.index, model.count = index, #pages
@@ -3250,6 +3482,52 @@ function PokewalkerScreen:_noticePage()
   return math.floor((self._tick - self._noticeSince) / NOTICE_PAGE_TICKS)
 end
 
+-- Player-facing summary of one receipt's result fields: the net
+-- steps and Watts, then every received item and catch in carry order.
+---@param result table<string, unknown>?
+---@return string
+function PokewalkerScreen:_giftReceiptText(result)
+  if type(result) ~= "table" then
+    return "GIFTS RECEIVED"
+  end
+  local parts = {
+    "GIFTS RECEIVED",
+    "STEPS " .. tostring(result.steps or 0),
+    "WATTS " .. tostring(result.watts or 0),
+  }
+  local itemNames = {}
+  local keys = result.receivedItemKeys
+  if type(keys) == "table" then
+    for _, key in ipairs(keys) do
+      if type(key) == "string" then
+        itemNames[#itemNames + 1] = self:_itemName(key)
+      end
+    end
+  end
+  if #itemNames > 0 then
+    parts[#parts + 1] = "ITEMS " .. table.concat(itemNames, ", ")
+  end
+  local catchNames = {}
+  local catches = result.receivedCatchMons
+  if type(catches) == "table" then
+    for _, record in ipairs(catches) do
+      if type(record) == "table" then
+        local species = record.species
+        if type(species) == "string" then
+          catchNames[#catchNames + 1] = self:_speciesName({ species = species, form = record.form })
+        end
+      end
+    end
+  end
+  if #catchNames > 0 then
+    parts[#parts + 1] = "POKEMON " .. table.concat(catchNames, ", ")
+  end
+  if #itemNames == 0 and #catchNames == 0 and (type(result.watts) ~= "number" or result.watts == 0) then
+    parts[#parts + 1] = "NOTHING COLLECTED"
+  end
+  return table.concat(parts, " ")
+end
+
 ---@param view PokewalkerView
 ---@return string[]
 function PokewalkerScreen:_resultLines(view)
@@ -3268,6 +3546,33 @@ function PokewalkerScreen:_resultLines(view)
   lines[#lines + 1] = "STEPS " .. tostring(result.steps or 0)
   lines[#lines + 1] = "WATTS " .. tostring(result.watts or 0)
   lines[#lines + 1] = "LEVEL " .. tostring(result.levelBefore or 0) .. " > " .. tostring(result.levelAfter or 0)
+  local itemNames = {}
+  local keys = result.receivedItemKeys
+  if type(keys) == "table" then
+    for _, key in ipairs(keys) do
+      if type(key) == "string" then
+        itemNames[#itemNames + 1] = self:_itemName(key)
+      end
+    end
+  end
+  if #itemNames > 0 then
+    lines[#lines + 1] = "ITEMS " .. table.concat(itemNames, ", ")
+  end
+  local catchNames = {}
+  local catches = result.receivedCatchMons
+  if type(catches) == "table" then
+    for _, record in ipairs(catches) do
+      if type(record) == "table" then
+        local species = record.species
+        if type(species) == "string" then
+          catchNames[#catchNames + 1] = self:_speciesName({ species = species, form = record.form })
+        end
+      end
+    end
+  end
+  if #catchNames > 0 then
+    lines[#lines + 1] = "POKEMON " .. table.concat(catchNames, ", ")
+  end
   if result.unlockedCourse ~= nil then
     local course = view.courses[result.unlockedCourse]
     lines[#lines + 1] = "NEW COURSE"
@@ -3372,7 +3677,9 @@ function PokewalkerScreen:_lcdModel(view)
     local lines = self:_resultLines(view)
     local body = {}
     for index = 2, #lines do
-      body[#body + 1] = lines[index]
+      for _, wrapped in ipairs(wrapLines(lines[index])) do
+        body[#body + 1] = wrapped
+      end
     end
     local pages = paginate(body, LIST_ROWS)
     local index = wrapIndex(self._nav.index, #pages)
@@ -3526,6 +3833,35 @@ function PokewalkerScreen:_press(input)
   end
   if model.page == "menu" and self._nav.error ~= nil then
     self._nav.error = nil
+    return
+  end
+  if self._socialSequence ~= nil then
+    -- The reward sequence pages on the center button only; B leaves
+    -- it at once for home. Other buttons are ignored.
+    if input == "center" then
+      local frames = SOCIAL_FRAMES[self._socialSequence.kind]
+      if self._socialSequence.frame >= #frames then
+        self._socialSequence = nil
+      else
+        self._socialSequence.frame = self._socialSequence.frame + 1
+      end
+    elseif input == "back" then
+      self._socialSequence = nil
+    end
+    return
+  end
+  if self._socialOffer ~= nil and input ~= "back" and type(self._session.acceptSocialOffer) == "function" then
+    -- Any device button accepts the pending offer and is consumed
+    -- by the acceptance, like the firmware's home press.
+    local kind = self._socialOffer.kind
+    self._socialOffer = nil
+    local outcome = self._session:acceptSocialOffer(kind, view.revision)
+    if outcome.ok then
+      self._socialSequence = { kind = kind, frame = 1, result = outcome.result }
+      self._error = nil
+    else
+      self._error = refusalText(outcome.reason, "Social offer failed")
+    end
     return
   end
   if input == "back" then
@@ -3759,6 +4095,7 @@ function PokewalkerScreen:applyEvents(events)
     return
   end
   self:_refreshSession()
+  self:_checkSocialOffer()
   -- One preparation pass per update, then the plan publishes around
   -- input. Input may rebuild the cheap interaction plan without
   -- re-preparing.
@@ -3864,6 +4201,15 @@ local function lcdStatus(model)
     lcd.selected = model.actions ~= nil and page.cursor ~= nil and model.actions[page.cursor] or nil
   elseif page ~= nil and page.kind == "items" then
     lcd.lines = { page.name }
+  elseif page ~= nil and page.kind == "social" then
+    lcd.message = page.lowerMessage
+    lcd.lines = {}
+    lcd.feeling = page.feeling
+  elseif page ~= nil and page.kind == "home" then
+    lcd.feeling = page.feeling
+    lcd.steps = page.steps
+    lcd.caught = page.caught
+    lcd.carried = page.carried
   elseif page ~= nil and page.kind == "menu" then
     lcd.error = page.error
   end
@@ -4091,6 +4437,8 @@ function PokewalkerScreen:_planKey(view)
     tostring(active ~= nil and type(active.catches) == "table" and #active.catches or -1),
     tostring(active ~= nil and active.pendingReward ~= nil),
     tostring(active ~= nil and active.activity ~= nil),
+    tostring(self._socialOffer ~= nil and self._socialOffer.kind or nil),
+    tostring(self._socialSequence ~= nil and (self._socialSequence.kind .. ":" .. self._socialSequence.frame) or nil),
     tostring(self:_activityReady()),
     tostring(self._lcdCatalogRevision),
     tostring(self._displaySuspended),
@@ -4121,6 +4469,9 @@ function PokewalkerScreen:_publish()
     return (self:_domainStatus(self:_view()))
   end
   local view = self:_view()
+  if self._socialOffer ~= nil and self._tick > self._socialOffer.expiresTick then
+    self._socialOffer = nil
+  end
   local notice = self:_notice()
   if notice ~= self._noticeText then
     self._noticeText, self._noticeSince = notice, self._tick

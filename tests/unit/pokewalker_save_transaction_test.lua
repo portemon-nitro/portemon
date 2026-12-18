@@ -38,7 +38,7 @@ function T.departure_moves_exactly_one_boxed_mon_and_preserves_unrelated_fields(
   Assert.deepEqual(boxSlot(record, 0, 1), world.secondBoxed, "the neighbouring boxed mon is untouched")
   Assert.deepEqual(record.mons.party.mons[1], world.partyMon, "the party is untouched")
   Assert.equal(record.extensionProbe.note, "preserve", "unrelated extension data survives the transaction")
-  Assert.equal(record.pokewalker.version, 3, "the walker bucket is born at the current version")
+  Assert.equal(record.pokewalker.version, 4, "the walker bucket is born at the current version")
   Assert.equal(record.pokewalker.active.watts, 0, "a new stroll opens with an empty spendable balance")
   Assert.equal(#record.pokewalker.active.encounters, 3, "a new stroll persists its selected trio")
   Assert.equal(

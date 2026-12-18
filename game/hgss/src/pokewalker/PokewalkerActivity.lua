@@ -45,6 +45,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field private _kind string attempt kind ("dowsing" or "radar")
 ---@field private _encounters table<string, unknown>[] the fixed chosen trio rows
 ---@field private _encounterIndex integer? one-based chosen encounter (radar only)
+---@field private _bonusItem { itemKey: string, minimumSteps: integer, chance: integer, receipt: integer }? unreceived event-course bonus item (dowsing only)
 ---@field private _round integer? zero-based radar round
 ---@field private _roundCount integer? required radar rounds
 ---@field private _activePatch integer active radar patch 0..3
@@ -275,6 +276,7 @@ function PokewalkerActivity.new(opts)
     _kind = "dowsing",
     _encounters = {},
     _encounterIndex = nil,
+    _bonusItem = nil,
     _round = nil,
     _roundCount = nil,
     _activePatch = 0,
@@ -336,6 +338,23 @@ function PokewalkerActivity.new(opts)
     if descriptor.kind == "radar" then
       self:_initRadar(descriptor)
     else
+      if descriptor.bonusItem ~= nil then
+        local bonusItem = descriptor.bonusItem
+        assert(type(bonusItem) == "table", "a bonus dowsing attempt names its bonus item")
+        assert(type(bonusItem.itemKey) == "string" and bonusItem.itemKey ~= "", "the bonus item names its key")
+        assert(
+          type(bonusItem.minimumSteps) == "number"
+            and type(bonusItem.chance) == "number"
+            and type(bonusItem.receipt) == "number",
+          "the bonus item carries its gates and receipt"
+        )
+        self._bonusItem = {
+          itemKey = bonusItem.itemKey,
+          minimumSteps = bonusItem.minimumSteps,
+          chance = bonusItem.chance,
+          receipt = bonusItem.receipt,
+        }
+      end
       -- Dowsing rolls the course item table: every row must carry
       -- its step gate and chance before the attempt opens.
       local course = self._catalog.courses[self._courseId]
@@ -458,6 +477,30 @@ function PokewalkerActivity:_initRadar(descriptor)
   self._rng = chanceDraw
   local chanceRoll = chanceDraw % 100
   local encounterIndex = nil
+  -- The bonus encounter rolls ahead of the trio on the same shared
+  -- roll: met gates win the attempt (encounter four, three or four
+  -- rounds); a miss falls through to the ordinary trio search on
+  -- the same roll, exactly as the firmware branches.
+  if descriptor.bonusEncounter ~= nil then
+    local bonus = descriptor.bonusEncounter
+    assert(type(bonus) == "table" and type(bonus.encounter) == "table", "a bonus radar attempt names its encounter")
+    assert(
+      type(bonus.minimumSteps) == "number" and type(bonus.chance) == "number" and type(bonus.receipt) == "number",
+      "the bonus encounter carries its gates and receipt"
+    )
+    if self._dailySteps >= bonus.minimumSteps and chanceRoll < bonus.chance then
+      encounterIndex = 4
+      local bonusRecord = {}
+      for key, item in pairs(bonus.encounter) do
+        bonusRecord[key] = item
+      end
+      self._encounters[4] = bonusRecord
+      assert(
+        framePair(self._visuals.encounterFrames[4]) and type(self._visuals.encounterStrips[4]) == "table",
+        "a bonus encounter needs its prepared frames and strip"
+      )
+    end
+  end
   for index = 1, 3 do
     local row = self._encounters[index]
     assert(type(row) == "table", "radar encounter rows are present in source order")
@@ -473,7 +516,11 @@ function PokewalkerActivity:_initRadar(descriptor)
   local roundsDraw = nextDraw(self._rng)
   self._rng = roundsDraw
   self._encounterIndex = encounterIndex
-  self._roundCount = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  if encounterIndex == 4 then
+    self._roundCount = 3 + math.floor(roundsDraw / 8) % 2
+  else
+    self._roundCount = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  end
   local patchDraw = nextDraw(self._rng)
   self._rng = patchDraw
   self._activePatch = math.floor((patchDraw % 65536) / 32) % 4
@@ -1094,17 +1141,36 @@ function PokewalkerActivity:step(edges)
   elseif self._phase == "reveal" then
     if self._revealLeft == 0 and not self._score:active() then
       if self._selected == self._hidden then
-        -- The offer commits before anything is revealed: on refusal
-        -- the controller stays in reveal (the last valid frame)
-        -- with the chosen row frozen in the retry operation, and
-        -- the found frame, its exact strip, and the success cue
-        -- exist only after the session commits the pending record.
-        local index = self:_chooseItemIndex()
-        if self:_commit({ kind = "offer_item", index = index }) then
-          self._offeredIndex = index
-          self._pendingKind = "item"
-          self._phase = "found"
-          self._score:play(SCORE_FOUND)
+        if self._bonusItem ~= nil then
+          -- Bonus-course dowsing: one roll against the event item's
+          -- gates; a miss pays the flat award instead of an item.
+          local draw = nextDraw(self._rng)
+          self._rng = draw
+          local roll = math.floor(draw / 8) % 256 % 100
+          if self._dailySteps >= self._bonusItem.minimumSteps and roll < self._bonusItem.chance then
+            if self:_commit({ kind = "offer_bonus_item", index = 11 }) then
+              self._offeredIndex = 11
+              self._pendingKind = "item"
+              self._phase = "found"
+              self._score:play(SCORE_FOUND)
+            end
+          elseif self:_commit({ kind = "bonus_watts", amount = self._attempts * 4 + 2 }) then
+            self._score:play(SCORE_FOUND)
+            self:_complete()
+          end
+        else
+          -- The offer commits before anything is revealed: on refusal
+          -- the controller stays in reveal (the last valid frame)
+          -- with the chosen row frozen in the retry operation, and
+          -- the found frame, its exact strip, and the success cue
+          -- exist only after the session commits the pending record.
+          local index = self:_chooseItemIndex()
+          if self:_commit({ kind = "offer_item", index = index }) then
+            self._offeredIndex = index
+            self._pendingKind = "item"
+            self._phase = "found"
+            self._score:play(SCORE_FOUND)
+          end
         end
       else
         self._phase = "empty"

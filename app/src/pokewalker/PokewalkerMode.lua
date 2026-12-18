@@ -856,8 +856,10 @@ function PokewalkerMode:_preparePicker(dt)
   for _, entry in ipairs(self._entries) do
     local key = self:_thumbnailKey(entry)
     if key ~= nil and self._pickerThumbnails[key] == nil then
-      local data = previews:lcdFrame(entry.companionSpecies --[[@as string]], entry.companionForm or 0)
-      if data ~= nil then
+      local okFrame, data = pcall(function()
+        return previews:lcdFrame(entry.companionSpecies --[[@as string]], entry.companionForm or 0)
+      end)
+      if okFrame and data ~= nil then
         local image = love.graphics.newImage(data)
         data:release()
         image:setFilter("nearest", "nearest")
@@ -887,9 +889,12 @@ function PokewalkerMode:_cardRows(entry)
   if not entry.actionable then
     rows.error = (entry.error or "Unavailable"):upper()
   elseif entry.companionSpecies ~= nil then
-    local species = assert(self._pickerPreviews, "cards draw after their previews prepare"):speciesName(
-      entry.companionSpecies --[[@as string]]
-    )
+    local rawSpecies = entry.companionSpecies --[[@as string]]
+    local previews = assert(self._pickerPreviews, "cards draw after their previews prepare")
+    local okName, resolved = pcall(function()
+      return previews:speciesName(rawSpecies)
+    end)
+    local species = okName and type(resolved) == "string" and resolved ~= "" and resolved or rawSpecies
     rows[#rows + 1] = { label = species:upper() .. " AWAY · " .. tostring(entry.companionSteps or 0) .. " STEPS" }
   else
     rows[#rows + 1] = { label = "READY TO WALK" }

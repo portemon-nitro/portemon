@@ -18,6 +18,7 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 ---@field companionX integer left edge of the companion sprite
 ---@field large boolean drawn doubled (64x48) from the top, else 32x24 on the ground row
 ---@field steps integer? daily steps
+---@field feeling integer? pending social offer bubble index 0..6
 ---@field caught integer carried catches (at most three)
 ---@field carried integer carried items (at most three)
 ---@field alert boolean
@@ -51,6 +52,18 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 ---@field backdrop PokewalkerPage? page composed under the box
 ---@field uiFrame integer
 
+---@class PokewalkerSocialPage
+---@field kind "social"
+---@field sprite PokewalkerRaster? companion or generated mon sprite at the detail
+---@field feeling integer? feeling bubble index 0..6
+---@field treasure boolean draw the 8x8 treasure icon (terminal reward frames)
+---@field upper ("name"|"item"|"watts")? upper strip selector; nil leaves it empty
+---@field name string? upper strip: the companion or generated mon name
+---@field itemName string? upper strip: the awarded item name
+---@field watts integer? upper strip: the awarded Watt amount
+---@field lowerMessage integer cartridge message id on the lower strip
+---@field uiFrame integer
+
 ---@class PokewalkerItemsPage
 ---@field kind "items"
 ---@field held boolean? entry one is the held companion, before catches and items
@@ -75,7 +88,7 @@ local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 ---@field frame string 96x64 index frame the notice covers
 ---@field line string drawn framed on the bottom row
 
----@alias PokewalkerPage PokewalkerHomePage|PokewalkerMenuPage|PokewalkerTextPage|PokewalkerItemsPage|PokewalkerCoursePage|PokewalkerNoticePage
+---@alias PokewalkerPage PokewalkerHomePage|PokewalkerMenuPage|PokewalkerTextPage|PokewalkerItemsPage|PokewalkerSocialPage|PokewalkerCoursePage|PokewalkerNoticePage
 
 ---@alias PokewalkerRect { x: integer, y: integer, width: integer, height: integer }
 
@@ -241,6 +254,9 @@ local function composeHome(lcd, page)
   end
   if page.steps ~= nil then
     lcd:decimal(STEPS_X, STEP_RULE_Y, page.steps)
+  end
+  if page.feeling ~= nil then
+    lcd:blit(4, 4, PokewalkerArt.rasters["feeling." .. page.feeling])
   end
   drawAlert(lcd, page, HOME_ALERT_X)
 end
@@ -434,7 +450,40 @@ local function composeNotice(lcd, page)
   lcd:name(0, STEP_RULE_Y, page.line, WIDTH, ALL_BORDERS)
 end
 
+-- The social reward sequence (SocialRender): sprite upper-centre,
+-- feeling bubble top-left, the 8x8 treasure on terminal frames, one
+-- upper strip (name, item, or Watts), and the blinking cartridge
+-- lower message. A record with no upper strip boxes the whole message.
+---@param lcd PokewalkerLcd
+---@param page PokewalkerSocialPage
+local function composeSocial(lcd, page)
+  if page.sprite ~= nil then
+    lcd:blit(32, 4, page.sprite)
+  end
+  if page.feeling ~= nil then
+    lcd:blit(4, 4, PokewalkerArt.rasters["feeling." .. page.feeling])
+  end
+  if page.treasure == true then
+    lcd:blit(20, 20, lcd:raster("treasure"))
+  end
+  if page.upper == "watts" then
+    local watts = assert(page.watts, "a Watts reveal carries its amount")
+    lcd:nameFrame(false)
+    lcd:fillRect(1, 40, 94, 8, 0)
+    lcd:decimal(10, 32, watts, false)
+    lcd:blit(18, 32, lcd:raster("watts"))
+  elseif page.upper == "item" then
+    lcd:name(0, 32, assert(page.itemName, "an item reveal carries its name"), WIDTH, TOP + LEFT + RIGHT)
+  elseif page.upper == "name" then
+    lcd:nameFrame(false)
+    lcd:name(0, 32, assert(page.name, "a named reveal carries its name"), LABEL_WIDTH, TOP + LEFT)
+  end
+  local edges = page.upper == nil and ALL_BORDERS or (BOTTOM + LEFT + RIGHT)
+  lcd:message(STEP_RULE_Y, page.lowerMessage, edges, true, page.uiFrame)
+end
+
 COMPOSERS = {
+  social = composeSocial,
   home = composeHome,
   menu = composeMenu,
   text = composeText,

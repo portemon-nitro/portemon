@@ -296,6 +296,29 @@ function CatalogFixture.buildAssetRoot()
           ),
         },
       }),
+      JIRACHI = speciesEntry({
+        nativeId = 385,
+        name = "JIRACHI",
+        growthCurve = "slow",
+        genderRatio = 255,
+        eggGroups = { "legendary", "legendary" },
+        baseExpYield = 255,
+        evYield = statSet(3, 0, 0, 0, 0, 0),
+        forms = {
+          [0] = formEntry(
+            statSet(100, 100, 100, 100, 100, 100),
+            { "steel", "psychic" },
+            { "SERENE_GRACE" },
+            { "TOXIC" },
+            learnset({
+              { 1, "TACKLE" },
+              { 1, "GROWL" },
+            }),
+            "JIRACHI/f0",
+            "JIRACHI/f0/male/plain"
+          ),
+        },
+      }),
       TOTODILE = speciesEntry({
         nativeId = 158,
         name = "TOTODILE",

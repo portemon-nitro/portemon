@@ -6,6 +6,7 @@
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
 local PokewalkerArt = require("game.hgss.src.pokewalker.PokewalkerArt")
+local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 local PokewalkerPages = require("game.hgss.src.pokewalker.PokewalkerPages")
 
 local T = {}
@@ -541,6 +542,131 @@ function T.items_detail_draws_the_selected_sprite()
     uiFrame = 0,
   })
   assertRasterAt(item, PokewalkerArt.rasters["item.treasure"], 60, 24, "the item detail")
+end
+
+-- The social reward page draws the companion sprite, feeling
+-- bubble, and treasure at the firmware's positions; the home page
+-- draws the pending offer's bubble at the top-left.
+function T.social_page_and_home_feeling_draw_at_firmware_positions()
+  local lcd = newLcd()
+  local sprite = rasterOf(32, 24, 3)
+  local social = PokewalkerPages.compose(lcd, {
+    kind = "social",
+    sprite = sprite,
+    feeling = 2,
+    upper = "name",
+    name = "LEAF",
+    lowerMessage = 50,
+    uiFrame = 0,
+  })
+  -- The treasure icon overlaps the sprite's lower-left on terminal
+  -- frames (the firmware draws it after the sprite too, and its
+  -- unaligned blit clears its page band); the rows above still
+  -- carry the sprite.
+  for ry = 0, 11 do
+    for rx = 0, 31 do
+      local expected = string.byte(sprite.pixels, ry * 32 + rx + 1)
+      Assert.equal(pixel(social, 32 + rx, 4 + ry), expected, "the social sprite at +" .. rx .. ",+" .. ry)
+    end
+  end
+  assertRasterAt(social, PokewalkerArt.rasters["feeling.2"], 4, 4, "the social feeling")
+  local terminal = PokewalkerPages.compose(lcd, {
+    kind = "social",
+    sprite = sprite,
+    feeling = 2,
+    treasure = true,
+    lowerMessage = 24,
+    uiFrame = 0,
+  })
+  assertRasterAt(terminal, catalogRaster("treasure"), 20, 20, "the 8x8 social treasure sits at (20,20)")
+  for y = 28, 43 do
+    for x = 28, 51 do
+      Assert.equal(pixel(terminal, x, y), 0, "the treasure does not spill past its 8x8 icon at " .. x .. "," .. y)
+    end
+  end
+  local home = PokewalkerPages.compose(lcd, homePage({ feeling = 3 }))
+  assertRasterAt(home, PokewalkerArt.rasters["feeling.3"], 4, 4, "the home offer feeling")
+end
+
+-- Each social record draws its upper strip and lower cartridge message
+-- with the firmware's frames, borders, and blinking continuation prompt.
+function T.social_records_use_cartridge_messages_and_name_frames()
+  local lcd = newLcd()
+  local function expectedPage(draw)
+    local expected = newLcd()
+    expected:clear()
+    draw(expected)
+    return expected:frame()
+  end
+  local nameOnly = expectedPage(function(expected)
+    expected:nameFrame(false)
+    expected:name(0, 32, "LEAF", 80, PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT)
+    expected:message(48, 50, PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT, true, 0)
+  end)
+  Assert.equal(
+    PokewalkerPages.compose(lcd, {
+      kind = "social",
+      upper = "name",
+      name = "LEAF",
+      lowerMessage = 50,
+      uiFrame = 0,
+    }),
+    nameOnly,
+    "a named offer draws the 80-wide name frame over a side-bordered lower message"
+  )
+  local reveal = expectedPage(function(expected)
+    expected:message(
+      48,
+      63,
+      PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
+      true,
+      2
+    )
+  end)
+  Assert.equal(
+    PokewalkerPages.compose(lcd, { kind = "social", lowerMessage = 63, uiFrame = 2 }),
+    reveal,
+    "a record without an upper strip boxes the whole lower message"
+  )
+  local item = expectedPage(function(expected)
+    expected:name(
+      0,
+      32,
+      "POTION",
+      96,
+      PokewalkerLcd.BORDER_TOP + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT
+    )
+    expected:message(48, 24, PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT, true, 0)
+  end)
+  Assert.equal(
+    PokewalkerPages.compose(lcd, {
+      kind = "social",
+      upper = "item",
+      itemName = "POTION",
+      lowerMessage = 24,
+      uiFrame = 0,
+    }),
+    item,
+    "the item reveal draws its 96-wide strip over the side-bordered lower message"
+  )
+  local watts = expectedPage(function(expected)
+    expected:nameFrame(false)
+    expected:fillRect(1, 40, 94, 8, 0)
+    expected:decimal(10, 32, 10)
+    expected:blit(18, 32, expected:raster("watts"))
+    expected:message(48, 24, PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT, true, 0)
+  end)
+  local wattsFrame = PokewalkerPages.compose(lcd, {
+    kind = "social",
+    upper = "watts",
+    watts = 10,
+    lowerMessage = 24,
+    uiFrame = 0,
+  })
+  Assert.equal(wattsFrame, watts, "a Watts reveal right-aligns at x=10 inside its frame and icon")
+  assertRasterAt(wattsFrame, catalogRaster("digit.0"), 10, 32, "the ones digit starts at x=10", true)
+  assertRasterAt(wattsFrame, catalogRaster("digit.1"), 2, 32, "the tens digit stays visible at x=2", true)
+  assertRasterAt(wattsFrame, catalogRaster("watts"), 18, 32, "the Watt icon sits beside the amount")
 end
 
 return { tests = T }

@@ -252,14 +252,44 @@ end
 -- Marked fixed-art payloads placed at their source addresses in the
 -- synthetic overlay, with the marks the compiled catalog must carry.
 local LCD_MARKS = {
-  watts = { address = 0x021F5998, width = 16, height = 16, marks = { { x = 0, y = 0, color = 3 }, { x = 15, y = 15, color = 1 }, { x = 5, y = 9, color = 2 } } },
-  treasure = { address = 0x021F5648, width = 8, height = 8, marks = { { x = 0, y = 0, color = 1 }, { x = 7, y = 7, color = 3 } } },
+  watts = {
+    address = 0x021F5998,
+    width = 16,
+    height = 16,
+    marks = { { x = 0, y = 0, color = 3 }, { x = 15, y = 15, color = 1 }, { x = 5, y = 9, color = 2 } },
+  },
+  treasure = {
+    address = 0x021F5648,
+    width = 8,
+    height = 8,
+    marks = { { x = 0, y = 0, color = 1 }, { x = 7, y = 7, color = 3 } },
+  },
   next = { address = 0x021F5668, width = 8, height = 8, marks = { { x = 3, y = 3, color = 2 } } },
-  hpSegment = { address = 0x021F5738, width = 8, height = 8, marks = { { x = 0, y = 7, color = 3 }, { x = 7, y = 0, color = 1 } } },
+  hpSegment = {
+    address = 0x021F5738,
+    width = 8,
+    height = 8,
+    marks = { { x = 0, y = 7, color = 3 }, { x = 7, y = 0, color = 1 } },
+  },
   ["menu.radar.icon"] = { address = 0x021F5B98, width = 16, height = 16, marks = { { x = 1, y = 1, color = 3 } } },
-  cloud = { address = 0x021F6718, width = 32, height = 24, marks = { { x = 31, y = 23, color = 1 }, { x = 10, y = 5, color = 2 } } },
-  battleMenu = { address = 0x021FE198, width = 96, height = 32, marks = { { x = 0, y = 8, color = 1 }, { x = 95, y = 31, color = 3 } } },
-  confirmationPrompt = { address = 0x021F72D8, width = 80, height = 16, marks = { { x = 0, y = 0, color = 3 }, { x = 79, y = 15, color = 2 } } },
+  cloud = {
+    address = 0x021F6718,
+    width = 32,
+    height = 24,
+    marks = { { x = 31, y = 23, color = 1 }, { x = 10, y = 5, color = 2 } },
+  },
+  battleMenu = {
+    address = 0x021FE198,
+    width = 96,
+    height = 32,
+    marks = { { x = 0, y = 8, color = 1 }, { x = 95, y = 31, color = 3 } },
+  },
+  confirmationPrompt = {
+    address = 0x021F72D8,
+    width = 80,
+    height = 16,
+    marks = { { x = 0, y = 0, color = 3 }, { x = 79, y = 15, color = 2 } },
+  },
 }
 local NEXT_MASK_ADDRESS = 0x021F5638
 local NEXT_MASK_BYTES = string.char(0x01, 0x12, 0x24, 0x48, 0x81, 0x99, 0x5A, 0xFF)
@@ -297,13 +327,7 @@ end
 local function syntheticFontPalette()
   local paletteBytes = string.rep("\0", 32)
   local chunkSize = 0x18 + #paletteBytes
-  local ttlp = "TTLP"
-    .. u32le(chunkSize)
-    .. u32le(3)
-    .. u32le(0)
-    .. u32le(#paletteBytes)
-    .. u32le(0x10)
-    .. paletteBytes
+  local ttlp = "TTLP" .. u32le(chunkSize) .. u32le(3) .. u32le(0) .. u32le(#paletteBytes) .. u32le(0x10) .. paletteBytes
   local header = "RLCN" .. u16le(0xFEFF) .. u16le(0) .. u32le(0x10 + #ttlp) .. u16le(0x10) .. u16le(1)
   return header .. ttlp
 end
@@ -318,7 +342,13 @@ local function g2dContainer(magic, blocks)
     body[#body + 1] = blk
     size = size + #blk
   end
-  return magic .. string.char(0xFF, 0xFE) .. u16le(0x0100) .. u32le(size) .. u16le(0x10) .. u16le(#blocks) .. table.concat(body)
+  return magic
+    .. string.char(0xFF, 0xFE)
+    .. u16le(0x0100)
+    .. u32le(size)
+    .. u16le(0x10)
+    .. u16le(#blocks)
+    .. table.concat(body)
 end
 
 local function g2dBlock(magic, payload)
@@ -334,16 +364,17 @@ local function syntheticIconArchive()
   for _, word in ipairs(paletteWords) do
     paletteBody[#paletteBody + 1] = u16le(word)
   end
-  local palette = g2dContainer(
-    "NCLR",
-    { g2dBlock("PLTT", string.char(3, 0) .. u16le(#paletteWords) .. u32le(0) .. u32le(12) .. table.concat(paletteBody)) }
-  )
+  local palette = g2dContainer("NCLR", {
+    g2dBlock("PLTT", string.char(3, 0) .. u16le(#paletteWords) .. u32le(0) .. u32le(12) .. table.concat(paletteBody)),
+  })
   local cellEntries = u16le(1) .. u16le(0) .. u32le(0) .. u16le(1) .. u16le(0) .. u32le(6)
   local cellAttrs = (u16le(0) .. u16le(0) .. u16le(0)):rep(2)
-  local cells = g2dContainer(
-    "RECN",
-    { g2dBlock("CEBK", u16le(2) .. u16le(0) .. u32le(0x18) .. u32le(0) .. string.rep("\0", 12) .. cellEntries .. cellAttrs) }
-  )
+  local cells = g2dContainer("RECN", {
+    g2dBlock(
+      "CEBK",
+      u16le(2) .. u16le(0) .. u32le(0x18) .. u32le(0) .. string.rep("\0", 12) .. cellEntries .. cellAttrs
+    ),
+  })
   local frames = { { duration = 6, cell = 0 }, { duration = 6, cell = 1 } }
   local animHeader = u16le(1)
     .. u16le(#frames)
@@ -357,9 +388,20 @@ local function syntheticIconArchive()
     frameBlocks[#frameBlocks + 1] = u32le((i - 1) * 2) .. u16le(frame.duration) .. u16le(0)
     frameData[#frameData + 1] = u16le(frame.cell)
   end
-  local anim = g2dContainer("RNAN", { g2dBlock("ABNK", animHeader .. animEntry .. table.concat(frameBlocks) .. table.concat(frameData)) })
+  local anim = g2dContainer(
+    "RNAN",
+    { g2dBlock("ABNK", animHeader .. animEntry .. table.concat(frameBlocks) .. table.concat(frameData)) }
+  )
   local tiles = string.rep(string.char(0x11), 1024)
-  local charPayload = u16le(8) .. u16le(0x20) .. u32le(3) .. u16le(0) .. u16le(0) .. u32le(0) .. u32le(#tiles) .. u32le(0x18) .. tiles
+  local charPayload = u16le(8)
+    .. u16le(0x20)
+    .. u32le(3)
+    .. u16le(0)
+    .. u16le(0)
+    .. u32le(0)
+    .. u32le(#tiles)
+    .. u32le(0x18)
+    .. tiles
   local char = g2dContainer("RGCN", { g2dBlock("CHAR", charPayload) })
   return {
     memberCount = function()
@@ -421,7 +463,8 @@ local function fakeRomFs(opts)
     putU32(base + 4, courseId % sources.routeImageCount + 1)
     for encounter = 0, 5 do
       local row = base + 8 + 20 * encounter
-      local species, level, held, form, gender, moves, steps, chance = 1 + encounter, 5 + encounter, 0, 0, 0, { 33, 0, 0, 0 }, encounter * 10, 10 + encounter
+      local species, level, held, form, gender, moves, steps, chance =
+        1 + encounter, 5 + encounter, 0, 0, 0, { 33, 0, 0, 0 }, encounter * 10, 10 + encounter
       if courseId == 0 and encounter == 0 then
         species, level, held, form, gender, moves, steps, chance = 25, 5, 0, 0, 0, { 33, 0, 0, 0 }, 100, 50
       elseif courseId == 0 and encounter == 1 then
@@ -537,7 +580,7 @@ local function fakeRomFs(opts)
   end
 
   local messages = {}
-  for courseId = 0, 138 do
+  for courseId = 0, 200 do
     messages[courseId + 1] = { 0x012F, 0xFFFF }
   end
   local bankMembers = {}
@@ -576,8 +619,7 @@ local function fakeRomFs(opts)
     return { sha1 = "synthetic-walker-sha" }
   end
   function fs:readOverlay(_, _)
-    return overlayBytes,
-      { ramAddress = ram, fileId = sources.overlayId, path = "system/overlay9/overlay_112.bin" }
+    return overlayBytes, { ramAddress = ram, fileId = sources.overlayId, path = "system/overlay9/overlay_112.bin" }
   end
   function fs:readSourcePath(path)
     if path == "a/0/2/7" then
@@ -701,7 +743,7 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
     "the retail record carries the ordinary-icon fingerprint baseline"
   )
 
-  Assert.equal(manifest.schema, "g4-pokewalker-assets-v5", "the walker family publishes the complete current schema")
+  Assert.equal(manifest.schema, "g4-pokewalker-assets-v6", "the walker family publishes the complete current schema")
   local course0 = manifest.courses[0]
   Assert.equal(#course0.encounters, 6, "the first course carries six encounter rows")
   local encounter = course0.encounters[1]
@@ -888,11 +930,7 @@ function T.malformed_fixture_sources_fail_compilation_typed()
     local bundle, err = compileFake(variant.opts)
     Assert.isNil(bundle, variant.label .. " compiles nothing")
     Assert.isTrue(Errors.is(err), variant.label .. " fails with a typed error: " .. tostring(err))
-    Assert.equal(
-      assert(err).code,
-      PokewalkerAssets.ERROR.SOURCE_INVALID,
-      variant.label .. " names the source failure"
-    )
+    Assert.equal(assert(err).code, PokewalkerAssets.ERROR.SOURCE_INVALID, variant.label .. " names the source failure")
   end
 end
 
@@ -903,9 +941,18 @@ function T.each_supported_edition_resolves_a_complete_source_entry()
     assert(entry ~= nil)
     Assert.isTrue(type(entry.lcdRasters) == "table", "the " .. versionId .. " entry carries its fixed raster sources")
     Assert.isTrue(type(entry.lcdMasks) == "table", "the " .. versionId .. " entry carries its mask sources")
-    Assert.isTrue(type(entry.walkerFontMemberId) == "number", "the " .. versionId .. " entry carries its walker font source")
-    Assert.isTrue(type(entry.scorePointerTableAddress) == "number", "the " .. versionId .. " entry carries its score table")
-    Assert.isTrue(type(entry.scoreSizeTableAddress) == "number", "the " .. versionId .. " entry carries its score sizes")
+    Assert.isTrue(
+      type(entry.walkerFontMemberId) == "number",
+      "the " .. versionId .. " entry carries its walker font source"
+    )
+    Assert.isTrue(
+      type(entry.scorePointerTableAddress) == "number",
+      "the " .. versionId .. " entry carries its score table"
+    )
+    Assert.isTrue(
+      type(entry.scoreSizeTableAddress) == "number",
+      "the " .. versionId .. " entry carries its score sizes"
+    )
     Assert.isTrue(entry.scoreCount == 16, "the " .. versionId .. " entry carries sixteen scores")
   end
   local entry, reason = PokewalkerSources.forVersion("unknown-edition")
@@ -923,7 +970,7 @@ end
 local function syntheticManifest()
   local courses = {}
   local watts = 0
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     local encounters = {}
     for encounterIndex = 1, 6 do
       encounters[encounterIndex] = {
@@ -1029,19 +1076,19 @@ function T.cache_manifest_validation()
   end)
   Assert.notNil(err, "physical source identities are rejected from course records")
 
-  local withEvent = syntheticManifest()
-  withEvent.courses[20] = { id = 20, name = "Event", description = "Event", requiredWatts = 0, scene = "x" }
+  local incompleteEvent = syntheticManifest()
+  incompleteEvent.courses[20] = { id = 20, name = "Event", description = "Event", requiredWatts = 0, scene = "x" }
   err = Assert.throws(function()
-    PokewalkerCache.assertManifest(withEvent)
+    PokewalkerCache.assertManifest(incompleteEvent)
   end)
-  Assert.notNil(err, "event rows are rejected from the ordinary catalog")
+  Assert.notNil(err, "an incomplete event course record is rejected")
 
   local extraCourse = syntheticManifest()
-  extraCourse.courses[21] = { id = 21, name = "Extra", description = "Extra", requiredWatts = 0, scene = "x" }
+  extraCourse.courses[27] = { id = 27, name = "Extra", description = "Extra", requiredWatts = 0, scene = "x" }
   err = Assert.throws(function()
     PokewalkerCache.assertManifest(extraCourse)
   end)
-  Assert.notNil(err, "a twenty-first ordinary course is rejected")
+  Assert.notNil(err, "a twenty-eighth course is rejected")
 
   local duplicate = syntheticManifest()
   duplicate.walkerIcons[#duplicate.walkerIcons + 1] = {
@@ -1174,11 +1221,7 @@ function T.staged_bundle_publishes_a_ready_catalog()
   local catalog = PokewalkerCache.loadCatalog(cache)
   Assert.equal(catalog.courses[0].name, "Course 0", "the staged catalog loads back")
   Assert.equal(catalog.courses[19].requiredWatts, 190, "the last ordinary threshold loads back")
-  Assert.equal(
-    catalog.walkerIcons[1].selector,
-    "BULBASAUR/f0",
-    "the staged walker icon keeps its selector"
-  )
+  Assert.equal(catalog.walkerIcons[1].selector, "BULBASAUR/f0", "the staged walker icon keeps its selector")
 end
 
 function T.catalog_readiness_ignores_rom_sha_but_requires_dep_hash_and_valid_marker()

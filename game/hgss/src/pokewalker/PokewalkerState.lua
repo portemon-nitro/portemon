@@ -59,6 +59,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field itemKey string? offered semantic item key (item rewards)
 ---@field catchDescriptor PokewalkerEncounterRecord? offered encounter copy (catch rewards)
 ---@field receiptSeed integer? stable receipt seed (catch rewards)
+---@field bonusReceipt integer? event-course receipt id this reward grants when stored (index 11 items, index 4 catches)
 
 ---@class PokewalkerActiveStroll
 ---@field mon table<string, unknown>
@@ -87,6 +88,7 @@ local U32 = require("libs.codec.src.U32")
 ---@field kind string one of PokewalkerState.EVENT_KINDS
 ---@field courseId integer? course the event happened on
 ---@field steps integer? stroll steps for stroll-end entries
+---@field watts integer? awarded Watts for social Watts entries
 ---@field itemKey string? offered item key (dowsing finds)
 ---@field species string? involved species key (radar and stroll-end entries)
 ---@field form integer? involved form
@@ -102,6 +104,13 @@ local U32 = require("libs.codec.src.U32")
 ---@field active PokewalkerActiveStroll?
 ---@field eventLog PokewalkerEventEntry[] dense chronological event log, at most 24 entries (the retail record count)
 ---@field retained PokewalkerRetainedGifts? gifts left on the device after the companion was sent back alone
+---@field hourStart integer wall-clock hour open second the hour-step count belongs to; 0 when unset
+---@field hourSteps integer steps credited inside hourStart, capped at the retail hourly cap
+---@field hourStreamId string|false stream the hour count accrues from; false when unset
+---@field hourStreamTotal integer last stream total the hour count accrued through
+---@field lastSocialAt integer sampled-at second of the last accepted social offer; 0 when never
+---@field companionSince integer sampled-at second the current companionship clock started; 0 when unset
+---@field bonusReceipts integer[] sorted event-course receipt ids already granted
 
 ---@class PokewalkerState
 ---@field private _bucket PokewalkerBucket
@@ -112,7 +121,7 @@ local U32 = require("libs.codec.src.U32")
 local PokewalkerState = {}
 PokewalkerState.__index = PokewalkerState
 
-PokewalkerState.VERSION = 3
+PokewalkerState.VERSION = 4
 -- The retail box selector addresses the party as page 18 (one past
 -- the 18 PC boxes); a stroll departing from the party records that
 -- page as its origin and returns through the PC boxes from box 0.
@@ -125,6 +134,10 @@ PokewalkerState.EVENT_KINDS = {
   radar_caught = true,
   radar_fled = true,
   radar_lost = true,
+  social_item = true,
+  social_watts = true,
+  social_bored = true,
+  social_new_pokemon = true,
 }
 PokewalkerState.STEPS_PER_WATT = 20
 PokewalkerState.WATT_CAP = 9999
@@ -254,6 +267,13 @@ local BUCKET_KEYS = {
   active = true,
   eventLog = true,
   retained = true,
+  hourStart = true,
+  hourSteps = true,
+  hourStreamId = true,
+  hourStreamTotal = true,
+  lastSocialAt = true,
+  companionSince = true,
+  bonusReceipts = true,
 }
 local ACTIVE_KEYS = {
   mon = true,
@@ -275,8 +295,15 @@ local ACTIVE_KEYS = {
 }
 local CHECKPOINT_KEYS = { streamId = true, total = true }
 local ACTIVITY_KEYS = { id = true, kind = true, seed = true, lossApplied = true, dailySteps = true }
-local PENDING_KEYS =
-  { activityId = true, kind = true, index = true, itemKey = true, catchDescriptor = true, receiptSeed = true }
+local PENDING_KEYS = {
+  activityId = true,
+  kind = true,
+  index = true,
+  itemKey = true,
+  catchDescriptor = true,
+  receiptSeed = true,
+  bonusReceipt = true,
+}
 local ENCOUNTER_KEYS = {
   species = true,
   level = true,
@@ -301,8 +328,16 @@ local CATCH_KEYS = {
   receiptSeed = true,
 }
 local RETAINED_KEYS = { items = true, catches = true, watts = true }
-local EVENT_KEYS =
-  { kind = true, courseId = true, steps = true, itemKey = true, species = true, form = true, gender = true }
+local EVENT_KEYS = {
+  kind = true,
+  courseId = true,
+  steps = true,
+  watts = true,
+  itemKey = true,
+  species = true,
+  form = true,
+  gender = true,
+}
 
 ---@param record table<string, unknown>
 ---@param allowed table<string, boolean>
@@ -456,6 +491,50 @@ local function checkBucketScalars(bucket)
   if not isNonnegativeInteger(bucket.lifetimeWatts) then
     fail("walker lifetime Watts must be a nonnegative integer", { lifetimeWatts = tostring(bucket.lifetimeWatts) })
   end
+  if not isNonnegativeInteger(bucket.hourStart) then
+    fail("walker hour start must be a nonnegative integer", { hourStart = tostring(bucket.hourStart) })
+  end
+  if
+    not isNonnegativeInteger(bucket.hourSteps)
+    or bucket.hourSteps --[[@as integer]]
+      > 9999
+  then
+    fail("walker hour steps must not exceed the retail hourly cap", { hourSteps = tostring(bucket.hourSteps) })
+  end
+  if bucket.hourStreamId ~= false and (type(bucket.hourStreamId) ~= "string" or bucket.hourStreamId == "") then
+    fail("walker hour stream must name its stream or be unset", { hourStreamId = tostring(bucket.hourStreamId) })
+  end
+  if not isNonnegativeInteger(bucket.hourStreamTotal) then
+    fail(
+      "walker hour stream total must be a nonnegative integer",
+      { hourStreamTotal = tostring(bucket.hourStreamTotal) }
+    )
+  end
+  if not isNonnegativeInteger(bucket.lastSocialAt) then
+    fail("walker last social instant must be a nonnegative integer", { lastSocialAt = tostring(bucket.lastSocialAt) })
+  end
+  if not isNonnegativeInteger(bucket.companionSince) then
+    fail("walker companion instant must be a nonnegative integer", { companionSince = tostring(bucket.companionSince) })
+  end
+  local receipts = bucket.bonusReceipts
+  if type(receipts) ~= "table" then
+    fail("walker bonus receipts must be an array", {})
+  end
+  local receiptCount = denseCount(receipts, "bonus receipts")
+  local previousReceipt = -1
+  for index = 1, receiptCount do
+    local receipt = receipts[index]
+    if
+      not isNonnegativeInteger(receipt)
+      or receipt --[[@as integer]]
+        > 255
+      or receipt --[[@as integer]]
+        <= previousReceipt
+    then
+      fail("walker bonus receipts must be sorted unique byte ids", { index = index })
+    end
+    previousReceipt = receipt --[[@as integer]]
+  end
   if
     bucket.lifetimeWatts --[[@as integer]]
     > LIFETIME_WATTS_CAP
@@ -570,6 +649,9 @@ local function validateEventLog(eventLog)
     end
     if record.steps ~= nil and not isNonnegativeInteger(record.steps) then
       fail("walker event log steps must be a nonnegative integer", { index = index })
+    end
+    if record.watts ~= nil and not isNonnegativeInteger(record.watts) then
+      fail("walker event log Watts must be a nonnegative integer", { index = index })
     end
     if record.itemKey ~= nil and (type(record.itemKey) ~= "string" or record.itemKey == "") then
       fail("walker event log item must be an item key", { index = index })
@@ -735,6 +817,12 @@ local function validateCurrentBucket(bucket)
       if not isNonnegativeInteger(attempt.dailySteps) then
         fail("walker paid activity daily steps must be a nonnegative integer", {})
       end
+      if
+        attempt.dailySteps --[[@as integer]]
+        > DAILY_STEPS_CAP
+      then
+        fail("walker paid activity daily steps exceed the retail daily cap", {})
+      end
     end
     local pending = record.pendingReward
     if pending ~= nil then
@@ -751,9 +839,23 @@ local function validateCurrentBucket(bucket)
       then
         fail("walker pending reward must belong to the current paid attempt", {})
       end
+      if
+        reward.bonusReceipt ~= nil and (not isNonnegativeInteger(reward.bonusReceipt) or reward.bonusReceipt > 255)
+      then
+        fail("walker pending reward bonus receipt must be a byte id", {})
+      end
+      local ownerKind = type(activity) == "table" and activity.kind or nil
       if reward.kind == "item" then
-        if not isNonnegativeInteger(reward.index) or reward.index < 1 or reward.index > 10 then
-          fail("walker pending item reward index must be in 1..10", {})
+        if ownerKind ~= "dowsing" then
+          fail("walker item reward requires a dowsing attempt", {})
+        end
+        if
+          not isNonnegativeInteger(reward.index)
+          or reward.index < 1
+          or reward.index > 11
+          or (reward.index == 11) ~= (reward.bonusReceipt ~= nil)
+        then
+          fail("walker pending item reward index must be in 1..10, or 11 for a bonus item", {})
         end
         if type(reward.itemKey) ~= "string" or reward.itemKey == "" then
           fail("walker pending item reward requires its offered key", {})
@@ -762,8 +864,16 @@ local function validateCurrentBucket(bucket)
           fail("walker pending item reward cannot carry catch payload", {})
         end
       elseif reward.kind == "catch" then
-        if not isNonnegativeInteger(reward.index) or reward.index < 1 or reward.index > 3 then
-          fail("walker pending catch reward index must be in 1..3", {})
+        if ownerKind ~= "radar" then
+          fail("walker catch reward requires a radar attempt", {})
+        end
+        if
+          not isNonnegativeInteger(reward.index)
+          or reward.index < 1
+          or reward.index > 4
+          or (reward.index == 4) ~= (reward.bonusReceipt ~= nil)
+        then
+          fail("walker pending catch reward index must be in 1..3, or 4 for a bonus catch", {})
         end
         validateEncounterRecord(reward.catchDescriptor, "pending catch", false)
         if not isU32(reward.receiptSeed) then
@@ -812,6 +922,13 @@ local function emptyBucket()
     lifetimeSteps = 0,
     lifetimeWatts = 0,
     eventLog = {},
+    hourStart = 0,
+    hourSteps = 0,
+    hourStreamId = false,
+    hourStreamTotal = 0,
+    lastSocialAt = 0,
+    companionSince = 0,
+    bonusReceipts = {},
   }
 end
 
@@ -996,13 +1113,34 @@ end
 function PokewalkerState.reconcile(bucket, snapshot)
   local candidate = copyTable(bucket)
   local changed = false
-  local active = candidate.active
-  if active == nil then
-    return candidate, false
-  end
   local sample = PokewalkerState.usableSnapshot(snapshot)
   if sample == nil then
     return candidate, false
+  end
+  -- Hourly steps accrue from the stream delta inside the sample's
+  -- wall-clock hour and reset at the boundary, with or without a
+  -- companion away: the no-companion social gate reads them. A
+  -- foreign stream rebases the hour count with no credit.
+  if sample.sampledAt ~= nil then
+    local hourStart = math.floor(sample.sampledAt --[[@as integer]] / 3600) * 3600
+    if candidate.hourStart ~= hourStart then
+      candidate.hourStart = hourStart
+      candidate.hourSteps = 0
+      changed = true
+    end
+    if candidate.hourStreamId ~= sample.streamId then
+      candidate.hourStreamId = sample.streamId
+      candidate.hourStreamTotal = sample.total
+      changed = true
+    elseif sample.total > candidate.hourStreamTotal then
+      candidate.hourSteps = math.min(9999, candidate.hourSteps + (sample.total - candidate.hourStreamTotal))
+      candidate.hourStreamTotal = sample.total
+      changed = true
+    end
+  end
+  local active = candidate.active
+  if active == nil then
+    return candidate, changed
   end
   local trustedDayStart, trustedDaySteps = PokewalkerState.trustedDay(sample)
   if trustedDaySteps ~= nil then
@@ -1064,6 +1202,31 @@ function PokewalkerState.reconcile(bucket, snapshot)
     end
   end
   return candidate, changed
+end
+
+-- Grants one event course (ids 20..26) out of band: the retail
+-- triggers (Jirachi registration, foreign GTS trade, Mystery Gift
+-- download) write this entitlement directly, never the earned-Watt
+-- scan. Ordinary courses refuse; a repeated grant changes nothing.
+---@param bucket PokewalkerBucket detached candidate is built, never mutated
+---@param courseId integer
+---@return PokewalkerBucket? candidate with the course unlocked, nil when not grantable
+function PokewalkerState.grantCourse(bucket, courseId)
+  if not isNonnegativeInteger(courseId) or courseId < 20 or courseId > COURSE_ID_MAX then
+    return nil
+  end
+  local candidate = copyTable(bucket)
+  if PokewalkerState.isUnlocked(candidate, courseId) then
+    return candidate
+  end
+  local unlocked = {}
+  for _, existing in ipairs(candidate.unlockedCourses) do
+    unlocked[#unlocked + 1] = existing
+  end
+  unlocked[#unlocked + 1] = courseId
+  table.sort(unlocked)
+  candidate.unlockedCourses = unlocked
+  return candidate
 end
 
 -- The first locked ordinary course whose threshold the received-Watt

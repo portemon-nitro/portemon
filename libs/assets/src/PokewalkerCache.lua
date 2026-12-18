@@ -270,42 +270,48 @@ function PokewalkerCache.assertManifest(manifest)
   assert(manifest.schema == PokewalkerCache.SCHEMA, "walker manifest schema is current")
   local courses = manifest.courses
   assert(type(courses) == "table", "walker manifest carries the course catalog")
+  -- One encounter record's exact shape, shared by course rows and
+  -- the optional bonus encounter.
+  local function assertEncounter(encounter, where)
+    assert(type(encounter) == "table", where .. " is present")
+    assertSemanticKey(encounter.species, where .. " species")
+    assert(isInteger(encounter.level) and encounter.level >= 1 and encounter.level <= 100, where .. " level is exact")
+    assert(isInteger(encounter.form) and encounter.form >= 0, where .. " form is exact")
+    assert(
+      encounter.gender == "male" or encounter.gender == "female" or encounter.gender == "genderless",
+      where .. " gender is exact"
+    )
+    assert(
+      encounter.heldItem == false or (type(encounter.heldItem) == "string" and encounter.heldItem ~= ""),
+      where .. " held item is explicit"
+    )
+    local moves = assertDenseRecord(encounter.moves, where .. " moves", 4)
+    for _, move in ipairs(moves) do
+      assert(move == false or (type(move) == "string" and move ~= ""), where .. " move slots are explicit")
+    end
+    assert(isInteger(encounter.minimumSteps) and encounter.minimumSteps >= 0, where .. " step threshold is exact")
+    assert(
+      isInteger(encounter.chance) and encounter.chance >= 0 and encounter.chance <= 100,
+      where .. " chance is exact"
+    )
+    assert(type(encounter.fixedFacing) == "boolean", where .. " carries its facing fact")
+  end
   local previousWatts = -1
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     local course = courses[courseId]
-    assert(type(course) == "table", "ordinary course " .. courseId .. " is present")
+    assert(type(course) == "table", "course " .. courseId .. " is present")
     assert(course.id == courseId, "course records key by their stable id")
     assert(type(course.name) == "string" and course.name ~= "", "course carries its name")
     assert(type(course.description) == "string" and course.description ~= "", "course carries its description")
     assert(isInteger(course.requiredWatts) and course.requiredWatts >= 0, "course carries a nonnegative watt threshold")
-    assert(course.requiredWatts >= previousWatts, "ordinary thresholds never decrease in source order")
-    previousWatts = course.requiredWatts
+    if courseId < 20 then
+      assert(course.requiredWatts >= previousWatts, "ordinary thresholds never decrease in source order")
+      previousWatts = course.requiredWatts
+    end
     assert(type(course.scene) == "string" and course.scene ~= "", "course names its scene")
     local encounters = assertDenseRecord(course.encounters, "course " .. courseId .. " encounters", 6)
     for encounterIndex, encounter in ipairs(encounters) do
-      local where = "course " .. courseId .. " encounter " .. encounterIndex
-      assert(type(encounter) == "table", where .. " is present")
-      assertSemanticKey(encounter.species, where .. " species")
-      assert(isInteger(encounter.level) and encounter.level >= 1 and encounter.level <= 100, where .. " level is exact")
-      assert(isInteger(encounter.form) and encounter.form >= 0, where .. " form is exact")
-      assert(
-        encounter.gender == "male" or encounter.gender == "female" or encounter.gender == "genderless",
-        where .. " gender is exact"
-      )
-      assert(
-        encounter.heldItem == false or (type(encounter.heldItem) == "string" and encounter.heldItem ~= ""),
-        where .. " held item is explicit"
-      )
-      local moves = assertDenseRecord(encounter.moves, where .. " moves", 4)
-      for _, move in ipairs(moves) do
-        assert(move == false or (type(move) == "string" and move ~= ""), where .. " move slots are explicit")
-      end
-      assert(isInteger(encounter.minimumSteps) and encounter.minimumSteps >= 0, where .. " step threshold is exact")
-      assert(
-        isInteger(encounter.chance) and encounter.chance >= 0 and encounter.chance <= 100,
-        where .. " chance is exact"
-      )
-      assert(type(encounter.fixedFacing) == "boolean", where .. " carries its facing fact")
+      assertEncounter(encounter, "course " .. courseId .. " encounter " .. encounterIndex)
     end
     local items = assertDenseRecord(course.items, "course " .. courseId .. " items", 10)
     for itemIndex, item in ipairs(items) do
@@ -319,13 +325,53 @@ function PokewalkerCache.assertManifest(manifest)
     for _, typeKey in ipairs(advantageTypes) do
       assertSemanticKey(typeKey, "course " .. courseId .. " advantage type")
     end
+    -- The optional event-course bonus payload (download-defined;
+    -- absent from static cartridge data): one-time item and
+    -- encounter rules with their receipt ids.
+    if course.bonus ~= nil then
+      local bonus = course.bonus
+      local where = "course " .. courseId .. " bonus"
+      assert(type(bonus) == "table", where .. " is present")
+      if bonus.item ~= nil then
+        assert(type(bonus.item) == "table", where .. " item is present")
+        assertSemanticKey(bonus.item.item, where .. " item key")
+        assert(
+          isInteger(bonus.item.minimumSteps) and bonus.item.minimumSteps >= 0,
+          where .. " item step threshold is exact"
+        )
+        assert(
+          isInteger(bonus.item.chance) and bonus.item.chance >= 0 and bonus.item.chance <= 100,
+          where .. " item chance is exact"
+        )
+        assert(
+          isInteger(bonus.item.receipt) and bonus.item.receipt >= 0 and bonus.item.receipt <= 255,
+          where .. " item receipt is exact"
+        )
+      end
+      if bonus.pokemon ~= nil then
+        assert(type(bonus.pokemon) == "table", where .. " pokemon is present")
+        assertEncounter(bonus.pokemon.encounter, where .. " encounter")
+        assert(
+          isInteger(bonus.pokemon.minimumSteps) and bonus.pokemon.minimumSteps >= 0,
+          where .. " encounter step threshold is exact"
+        )
+        assert(
+          isInteger(bonus.pokemon.chance) and bonus.pokemon.chance >= 0 and bonus.pokemon.chance <= 100,
+          where .. " encounter chance is exact"
+        )
+        assert(
+          isInteger(bonus.pokemon.receipt) and bonus.pokemon.receipt >= 0 and bonus.pokemon.receipt <= 255,
+          where .. " encounter receipt is exact"
+        )
+      end
+    end
     assertNoSourceKeys(course, "course " .. courseId)
   end
   local courseCount = 0
   for _ in pairs(courses) do
     courseCount = courseCount + 1
   end
-  assert(courseCount == 20, "the ordinary catalog carries exactly twenty courses")
+  assert(courseCount == 27, "the catalog carries exactly twenty-seven courses")
   assert(courses[0].requiredWatts == 0, "the first ordinary course is available initially")
   -- Retail walker icons key by the canonical icon selector a mon
   -- resolves to (species key plus form, or the egg selector), never by a

@@ -63,7 +63,7 @@ function T.malformed_bucket_and_unknown_version_fail_without_erasure()
 
   local empty = State.restore(nil)
   local captured = empty:capture()
-  Assert.equal(captured.version, 3, "an absent bucket normalizes to the current version")
+  Assert.equal(captured.version, 4, "an absent bucket normalizes to the current version")
   Assert.deepEqual(captured.unlockedCourses, { 0, 1 }, "the first two courses start unlocked")
   Assert.equal(captured.lifetimeSteps, 0, "lifetime steps start at zero")
   Assert.equal(captured.lifetimeWatts, 0, "lifetime Watts start at zero")
@@ -115,11 +115,18 @@ function T.full_bucket_roundtrips_through_restore_and_capture()
   local catchRecord = Fixture.copy(encounter)
   catchRecord.receiptSeed = 24601
   local bucket = {
-    version = 3,
+    version = 4,
     eventLog = {},
     unlockedCourses = { 0, 1, 2 },
     lifetimeSteps = 5000,
     lifetimeWatts = 120,
+    hourStart = 1704067200,
+    hourSteps = 260,
+    hourStreamId = "stream-a",
+    hourStreamTotal = 800,
+    lastSocialAt = 1704060000,
+    companionSince = 1704063600,
+    bonusReceipts = { 3, 17 },
     active = {
       mon = { species = "CHIKORITA", personality = 13579 },
       originalBox = 1,

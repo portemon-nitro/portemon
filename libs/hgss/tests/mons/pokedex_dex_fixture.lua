@@ -50,6 +50,7 @@ PokedexDexFixture.DISPLAY_ORDER = {
   "WORMADAM",
   "DEOXYS",
   "ROTOM",
+  "JIRACHI",
 }
 
 PokedexDexFixture.JOHTO_ORDER = { "CHIKORITA", "TOTODILE", "CUSTOM_IN" }

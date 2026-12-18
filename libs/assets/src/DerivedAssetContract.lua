@@ -931,8 +931,8 @@ DerivedAssetContract.pc = {
 -- cadence, so catalogs without it rebuild instead of polling the
 -- score timeline at guessed boundaries.
 DerivedAssetContract.pokewalker = {
-  cacheFormat = "pokewalker-cache-v1",
-  schema = "g4-pokewalker-assets-v5",
+  cacheFormat = "pokewalker-cache-v2",
+  schema = "g4-pokewalker-assets-v6",
 }
 
 -- The Pokegear family carries the source-independent shell, Configure,

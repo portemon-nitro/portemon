@@ -657,6 +657,9 @@ function T.erase_records_returns_the_mon_raw_and_resets_the_counters()
   Assert.isTrue(walked:refresh().ok, "setup credits the walked steps")
   walked:close()
 
+  local seeded = world:reload()
+  seeded.pokewalker.bonusReceipts = { 3 }
+  world.store:save(seeded)
   local session = world:openOffline()
   local erased = session:eraseRecords(session:view().revision)
   Assert.isTrue(erased.ok, "erase succeeds: " .. tostring(erased.reason))
@@ -665,6 +668,7 @@ function T.erase_records_returns_the_mon_raw_and_resets_the_counters()
   local after = world:reload()
   Assert.isNil(after.pokewalker.active, "no stroll survives the erase")
   Assert.isNil(after.pokewalker.retained, "the device gifts are erased with the records")
+  Assert.deepEqual(after.pokewalker.bonusReceipts, { 3 }, "event receipts survive the erase like the device status")
   Assert.equal(after.pokewalker.lifetimeSteps, 0, "lifetime steps reset")
   Assert.equal(after.pokewalker.lifetimeWatts, 0, "lifetime Watts reset")
   Assert.deepEqual(after.pokewalker.eventLog, {}, "the event log is erased")
@@ -877,6 +881,29 @@ function T.watt_remainder_carries_across_strolls()
   second:refresh()
   Assert.equal(second:view().active.watts, 1, "the carried remainder completes the Watt on the next stroll")
   second:close()
+end
+
+-- A receipt merging an active balance and retained gifts credits at
+-- most the device's single 9999-Watt balance.
+function T.merged_receipt_watts_saturate_at_the_device_balance()
+  local world = Fixture.newWorld({ total = 0 })
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 9999 })
+  local first = world:openOffline()
+  Assert.isTrue(
+    first:sendMonBack(first:view().revision, { observation = world.source:snapshot() }).ok,
+    "setup retains the full balance"
+  )
+  first:close()
+
+  depart(world, 0, 0)
+  Fixture.stageRewards(world, { watts = 9999 })
+  local second = world:openOffline()
+  local received = Fixture.receiveGifts(second, second:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(received.ok, "receiving both balances succeeds: " .. tostring(received.reason))
+  Assert.equal(received.result.watts, 9999, "the receipt moves one capped device balance")
+  second:close()
+  Assert.equal(world:reload().pokewalker.lifetimeWatts, 9999, "lifetime Watts credit the capped balance once")
 end
 
 return { tests = T }

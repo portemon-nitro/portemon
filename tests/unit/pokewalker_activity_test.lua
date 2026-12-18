@@ -465,4 +465,63 @@ function T.reward_events_are_logged_at_store_not_at_offer()
   session:close()
 end
 
+-- Event-course bonus rewards: the bonus item offers through the
+-- same pending-reward carry, the bonus Watts award credits without
+-- an item, and storing either reward marks its receipt so the
+-- descriptor stops offering it.
+function T.bonus_rewards_offer_store_and_mark_receipts()
+  local courses = Fixture.courses()
+  courses[0].bonus = {
+    item = { item = "GREAT_BALL", minimumSteps = 0, chance = 100, receipt = 7 },
+    pokemon = {
+      minimumSteps = 0,
+      chance = 100,
+      receipt = 9,
+      encounter = Fixture.copy(courses[0].encounters[1]),
+    },
+  }
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline({ courses = courses })
+  local departed = session:depart(0, 0, 0, revision(session), { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "setup departs: " .. tostring(departed.reason))
+  earn(world, session, 400)
+
+  local dowsing = Fixture.activityDescriptor(Fixture.beginActivity(session, "dowsing", revision(session)))
+  Assert.notNil(dowsing.bonusItem, "the descriptor carries the unreceived bonus item")
+  Assert.equal(dowsing.bonusItem.receipt, 7, "the descriptor names the item receipt")
+  local offered = Fixture.applyActivity(session, dowsing.id, { kind = "offer_bonus_item" }, revision(session))
+  Assert.isTrue(offered.ok, "the bonus item offer persists: " .. tostring(offered.reason))
+  local pending = session:view().active.pendingReward
+  Assert.equal(pending.itemKey, "GREAT_BALL", "the pending reward is the bonus item")
+  Assert.equal(pending.bonusReceipt, 7, "the pending reward carries its receipt")
+  Assert.isTrue(
+    Fixture.applyActivity(session, dowsing.id, { kind = "resolve_reward", choice = "accept" }, revision(session)).ok,
+    "accepting the bonus item succeeds"
+  )
+  Assert.deepEqual(session:view().active.items, { "GREAT_BALL" }, "the bonus item joins the carry")
+  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "storing marks the item receipt")
+
+  local second = Fixture.activityDescriptor(Fixture.beginActivity(session, "dowsing", revision(session)))
+  Assert.isNil(second.bonusItem, "a received bonus item is no longer offered")
+  local wattsBefore = session:view().active.watts
+  Assert.isTrue(
+    Fixture.applyActivity(session, second.id, { kind = "bonus_watts", amount = 6 }, revision(session)).ok,
+    "the bonus Watts award succeeds"
+  )
+  Assert.equal(session:view().active.watts, wattsBefore + 6, "the award credits the balance")
+  Assert.isNil(session:view().active.activity, "the award ends the attempt")
+
+  local radar = Fixture.activityDescriptor(Fixture.beginActivity(session, "radar", revision(session)))
+  Assert.notNil(radar.bonusEncounter, "the descriptor carries the unreceived bonus encounter")
+  local caught = Fixture.applyActivity(session, radar.id, { kind = "offer_catch", index = 4 }, revision(session))
+  Assert.isTrue(caught.ok, "the bonus catch offer persists: " .. tostring(caught.reason))
+  Assert.equal(session:view().active.pendingReward.bonusReceipt, 9, "the catch mirrors the pokemon receipt")
+  Assert.isTrue(
+    Fixture.applyActivity(session, radar.id, { kind = "resolve_reward", choice = "accept" }, revision(session)).ok,
+    "accepting the bonus catch succeeds"
+  )
+  Assert.deepEqual(session:view().bonusReceipts, { 7, 9 }, "storing marks both receipts in order")
+  session:close()
+end
+
 return { tests = T }

@@ -677,4 +677,46 @@ function T.malformed_course_rows_and_descriptor_fields_fail_loudly()
   Assert.isTrue(pcall(construct, Fixture.lcdCatalog(), Fixture.dowsingDescriptor()), "complete inputs construct")
 end
 
+-- Bonus-course dowsing: a passed bonus roll offers the event item
+-- through the found flow; a failed roll pays the flat Watts award
+-- (attempts left times four plus two) and ends the attempt.
+function T.bonus_dowsing_offers_the_event_item_or_pays_watts()
+  local function bonusWorld(chance)
+    local courses = Fixture.courses()
+    courses[0].bonus = {
+      item = { item = "GREAT_BALL", minimumSteps = 0, chance = chance, receipt = 7 },
+    }
+    local world = Fixture.newWorld({ total = 0 })
+    local session = world:openOffline({ courses = courses })
+    local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+    Assert.isTrue(departed.ok, "setup departs: " .. tostring(departed.reason))
+    earn(world, session, 100)
+    return world, session
+  end
+
+  local world, session = bonusWorld(100)
+  local driver = newDriver(world, session)
+  Assert.notNil(driver.descriptor.bonusItem, "setup carries the bonus item")
+  driver:confirmPatch(driver.hidden)
+  local status = driver:finishReveal()
+  Assert.equal(status.phase, "found", "the bonus item opens the found flow")
+  Assert.equal(session:view().active.pendingReward.itemKey, "GREAT_BALL", "the found reward is the event item")
+  driver.act:step({ center = true })
+  Assert.deepEqual(session:view().active.items, { "GREAT_BALL" }, "accepting stores the event item")
+  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "storing marks the bonus receipt")
+  driver.act:close()
+  session:close()
+
+  local wattsWorld, wattsSession = bonusWorld(0)
+  local wattsDriver = newDriver(wattsWorld, wattsSession)
+  local before = wattsSession:view().active.watts
+  wattsDriver:confirmPatch(wattsDriver.hidden)
+  local done = wattsDriver:finishReveal()
+  Assert.equal(done.phase, "done", "the failed bonus roll ends the attempt")
+  Assert.equal(wattsSession:view().active.watts, before + 10, "the first-try award pays ten Watts")
+  Assert.isNil(wattsSession:view().bonusReceipts[1], "no receipt is marked without the item")
+  wattsDriver.act:close()
+  wattsSession:close()
+end
+
 return { tests = T }

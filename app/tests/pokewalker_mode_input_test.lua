@@ -460,11 +460,18 @@ function T.recovery_only_source_offers_only_the_away_save()
   local awayRecord = Fixture.copy(world.record)
   local trioEncounter = Fixture.courses()[0].encounters[1]
   local bucket = {
-    version = 3,
+    version = 4,
     eventLog = {},
     unlockedCourses = { 0, 1 },
     lifetimeSteps = 5,
     lifetimeWatts = 0,
+    hourStart = 0,
+    hourSteps = 0,
+    hourStreamId = false,
+    hourStreamTotal = 0,
+    lastSocialAt = 0,
+    companionSince = 0,
+    bonusReceipts = {},
     active = {
       mon = Fixture.copy(world.boxedMon),
       originalBox = 0,
@@ -955,6 +962,31 @@ function T.second_foreign_hop_still_names_the_original_title_version()
   Assert.notNil(request, "the foreign save records its one-shot request")
   Assert.equal(request.versionId, "heartgold", "the request targets the save's edition")
   Assert.equal(request.originVersionId, "heartgold", "the hop keeps the original title, not the hopping edition")
+  mode:dispose()
+end
+
+-- A save whose companion species is outside the installed catalog still
+-- draws its picker card instead of crashing the draw; opening it then
+-- reports the session's own refusal.
+function T.picker_card_tolerates_an_unknown_companion_species()
+  local mode = newMode()
+  mode._pickerPreviews = {
+    speciesName = function()
+      error("unknown species MISSINGNO", 0)
+    end,
+    release = function() end,
+  }
+  local rows = mode:_cardRows({
+    saveId = "save-missing",
+    versionId = "heartgold",
+    actionable = true,
+    active = true,
+    companionSpecies = "MISSINGNO",
+    companionForm = 0,
+    companionSteps = 12,
+  })
+  local label = assert(rows[1] and rows[1].label, "an away companion card carries its status row")
+  Assert.isTrue(label:find("MISSINGNO", 1, true) ~= nil, "the raw species key stands in for the unavailable name")
   mode:dispose()
 end
 

@@ -87,9 +87,10 @@ function Fixture.stateModule()
   return module
 end
 
--- One synthetic semantic course catalog in the provider shape: ordinary
--- courses keyed by stable id 0..19, the first two free, each later course
--- costing one hundred more received Watts than its predecessor. Every
+-- One synthetic semantic course catalog in the provider shape: courses
+-- keyed by stable id 0..26, the first two free, each later ordinary
+-- course costing one hundred more received Watts than its predecessor,
+-- and the seven event courses grant-only at zero threshold. Every
 -- course carries the full encounter, item, and advantage-type records
 -- in source order, with empty held-item and move slots explicit. The
 -- records name only species, moves, and items the synthetic catalogs
@@ -180,7 +181,7 @@ function Fixture.courses()
     "SMOKE_BALL",
   }
   local courses = {}
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     local encounters = {}
     for encounterIndex = 1, 6 do
       encounters[encounterIndex] = copy(encounterTemplates[encounterIndex])
@@ -193,7 +194,7 @@ function Fixture.courses()
       id = courseId,
       name = "Course " .. courseId,
       description = "Synthetic course " .. courseId,
-      requiredWatts = courseId < 2 and 0 or (courseId - 1) * 100,
+      requiredWatts = courseId < 2 and 0 or courseId < 20 and (courseId - 1) * 100 or 0,
       scene = "scene/" .. courseId,
       encounters = encounters,
       items = items,
@@ -882,7 +883,7 @@ function Fixture.walkerCacheFs()
   )
   cacheFs:write(PokewalkerCache.markerPath(), PokewalkerCache.marker("synthetic-rom", "synthetic-deps"))
   local scene = Fixture.sceneBytes()
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     cacheFs:write(manifest.courses[courseId].scene, scene)
   end
   cacheFs:write("assets/generated/pokewalker/fixture-icon.g4im", scene)

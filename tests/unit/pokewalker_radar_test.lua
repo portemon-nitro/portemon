@@ -414,4 +414,26 @@ function T.closing_bands_enter_battle_with_the_same_encounter_and_one_fee()
   session:close()
 end
 
+-- A bonus encounter rolls ahead of the trio: with its gates met
+-- the attempt opens on encounter four with three or four rounds.
+function T.bonus_encounter_is_chosen_ahead_of_the_trio()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = depart(world)
+  earn(world, session, 400)
+  local descriptor = Fixture.activityDescriptor(Fixture.beginActivity(session, "radar", revision(session)))
+  descriptor.bonusEncounter = {
+    encounter = Fixture.copy(descriptor.encounters[1]),
+    minimumSteps = 0,
+    chance = 100,
+    receipt = 9,
+  }
+  local visuals = Fixture.activityVisuals()
+  visuals.encounterFrames[4] = visuals.encounterFrames[1]
+  visuals.encounterStrips[4] = visuals.encounterStrips[1]
+  local driver = Fixture.newRadarDriver({ session = session, descriptor = descriptor, visuals = visuals })
+  Assert.equal(driver.act:status().encounterIndex, 4, "the bonus encounter wins the opening roll")
+  driver.act:close()
+  session:close()
+end
+
 return { tests = T }

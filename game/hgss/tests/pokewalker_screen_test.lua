@@ -1399,7 +1399,7 @@ function T.unavailable_menu_items_explain_themselves()
   local status = device(screen, "right")
   status = device(screen, "center")
   Assert.equal(status.lcd.page, "menu", "an unavailable item keeps the menu")
-  Assert.equal(status.lcd.error, 21, "RADAR without a companion says there is no Pokemon")
+  Assert.equal(status.lcd.error, 20, "RADAR without Watts reports the fee before the companion check")
   Assert.equal(status.phase, "home", "nothing runs")
   status = device(screen, "right")
   Assert.isNil(status.lcd.error, "any button dismisses the reason")
@@ -1454,6 +1454,7 @@ function T.card_pages_reach_erase_records_without_a_companion()
   device(screen, "center")
   Assert.equal(screen:status().phase, "confirm_erase", "the centre button enters the erase confirmation")
   Assert.equal(screen:status().lcd.page, "confirm", "the confirmation is an LCD page")
+  Assert.equal(screen:status().lcd.selected, "back", "erase starts on NO")
   device(screen, "back")
   Assert.equal(screen:status().phase, "home", "B leaves the confirmation")
   device(screen, "center")
@@ -2136,6 +2137,7 @@ function T.historical_day_is_labeled_last_known_until_a_fresh_sample_lands()
   local stored = assert(record.pokewalker.active, "setup keeps the companion away")
   stored.dayStart = yesterdayStart
   stored.dailySteps = 777
+  record.pokewalker.companionSince = yesterdayStart + 3300
   world.store:save(record)
   world.source.total = stored.checkpoint.total
   world.source.status = "denied"
@@ -2295,6 +2297,11 @@ function T.receive_gifts_waits_for_a_fresh_sample_and_keeps_the_stroll()
     return s.phase == "home"
   end, 300)
   Assert.isNil(status.error, "the settled receipt clears the boundary error")
+  Assert.equal(status.lcd.page, "message", "the receipt report owns the LCD")
+  local report = pagedText(screen)
+  Assert.isTrue(report:find("GIFTS RECEIVED", 1, true) ~= nil, "the report names the received gifts")
+  Assert.isTrue(report:find("STEPS 200", 1, true) ~= nil, "the report carries the received steps")
+  Assert.isTrue(report:find("WATTS 10", 1, true) ~= nil, "the report carries the received Watts")
   local active = session:view().active
   Assert.notNil(active, "receive-only keeps the companion away")
   Assert.equal(active.watts, 0, "the net balance leaves the stroll")
@@ -2889,6 +2896,7 @@ function T.send_back_erase_and_event_log_phases()
 
   act(screen, "send_mon_back")
   Assert.equal(screen:status().phase, "confirm_send_back", "send-back asks first")
+  Assert.equal(screen:status().lcd.selected, "back", "send-back starts on NO")
   Assert.isTrue(lcdText(screen):find("SEND BACK?", 1, true) ~= nil, "the confirmation is on the LCD")
   act(screen, "confirm_send_back")
   Assert.equal(screen:status().phase, "home", "send-back settles home")
@@ -3496,6 +3504,222 @@ function T.send_back_waits_for_the_fresh_boundary_like_other_transfers()
   end, 120)
   Assert.isNil(session:view().active, "the covered boundary settles the send-back")
   Assert.notNil(session:view().retained, "the gifts stay in the walker")
+  screen:dispose()
+  session:close()
+end
+
+-- A social offer pending at home shows its feeling bubble, any
+-- device button accepts it, and the reward sequence pages to home.
+function T.social_offer_at_home_accepts_and_pages_the_reward()
+  local State = require("game.hgss.src.pokewalker.PokewalkerState")
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  earnSteps(world, session, 100)
+  session:close()
+  local sampledAt = 1704067200
+  while State.mixU32(sampledAt, 100) % 100 >= 40 do
+    sampledAt = sampledAt + 1
+  end
+  world.source.sampledAt = sampledAt
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  screen:updateFixed({})
+  local status = screen:status()
+  Assert.equal(status.lcd.feeling, 3, "100 hourly steps offer the ten-Watt feeling at home")
+  local before = session:view().active.watts
+  device(screen, "center")
+  status = screen:status()
+  Assert.equal(status.lcd.page, "social", "accepting opens the reward sequence")
+  Assert.isTrue(
+    status.lcd.message >= 57 and status.lcd.message <= 59,
+    "the ten-Watt reveal draws its variant cartridge message"
+  )
+  Assert.equal(session:view().active.watts, before + 10, "the award credits on accept")
+  device(screen, "center")
+  Assert.equal(screen:status().lcd.page, "social", "the center button pages the sequence")
+  Assert.equal(screen:status().lcd.message, 63, "the reveal record reads the shared reward-reveal message")
+  device(screen, "center")
+  Assert.equal(screen:status().lcd.page, "social", "the terminal frame still reads")
+  Assert.equal(screen:status().lcd.message, 24, "the terminal record reads the cartridge found message")
+  device(screen, "center")
+  Assert.equal(screen:status().lcd.page, "home", "the terminal page returns home")
+  Assert.isNil(screen:status().lcd.feeling, "the consumed offer does not reappear")
+  screen:dispose()
+  session:close()
+end
+
+-- An offer nobody accepts lapses with its countdown.
+function T.social_offer_expires_without_a_press()
+  local State = require("game.hgss.src.pokewalker.PokewalkerState")
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  earnSteps(world, session, 100)
+  session:close()
+  local sampledAt = 1704067200
+  while State.mixU32(sampledAt, 100) % 100 >= 40 do
+    sampledAt = sampledAt + 1
+  end
+  world.source.sampledAt = sampledAt
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  screen:updateFixed({})
+  Assert.notNil(screen:status().lcd.feeling, "setup shows the pending offer")
+  local before = session:view().active.watts
+  for _ = 1, 120 do
+    screen:updateFixed({})
+  end
+  Assert.isNil(screen:status().lcd.feeling, "the offer lapses after its countdown")
+  Assert.equal(session:view().active.watts, before, "a lapsed offer credits nothing")
+  screen:dispose()
+  session:close()
+end
+
+-- Backing out of the departure confirmation returns to course
+-- selection at its first unlocked course, and a course page with no
+-- selectable course offers only Back.
+function T.course_back_and_empty_course_actions_match_offered_courses()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "depart")
+  act(screen, "select_mon", { box = 0, slot = 0 })
+  Assert.equal(screen:status().phase, "course", "setup opens course selection")
+  device(screen, "right")
+  Assert.isTrue(screen:status().lcd.index > 1, "setup moves the course cursor")
+  device(screen, "center")
+  Assert.equal(screen:status().phase, "confirm_depart", "centre selects the shown course")
+  Assert.notNil(screen:status().selectedCourseId, "the confirm page carries the chosen course")
+  device(screen, "back")
+  local backed = screen:status()
+  Assert.equal(backed.phase, "course", "NO returns to the course list")
+  Assert.equal(backed.lcd.index, 1, "the course cursor resets to the first course")
+  Assert.isNil(backed.selectedCourseId, "leaving the confirmation clears the chosen course")
+  screen:dispose()
+  session:close()
+
+  local emptySession = world:openOffline({ courses = {}, coursesReady = false })
+  local emptyScreen = openCatalogScreen(world, emptySession, world.source)
+  act(emptyScreen, "depart")
+  act(emptyScreen, "select_mon", { box = 0, slot = 0 })
+  local status = emptyScreen:status()
+  Assert.equal(status.phase, "course", "a catalog-less session still opens the course phase")
+  Assert.isTrue(pagedText(emptyScreen):find("NO COURSES", 1, true) ~= nil, "the page says no courses")
+  Assert.isNil(offeredActions(emptyScreen).select_course, "no course action is offered with no course")
+  Assert.isTrue(offeredActions(emptyScreen).back, "Back alone is offered")
+  emptyScreen:dispose()
+  emptySession:close()
+end
+
+-- Gifts retained by an earlier send-back stay inspectable while a new
+-- stroll is away, and the home carry row counts both sets.
+function T.items_and_home_include_retained_gifts_beside_the_active_carry()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  session:close()
+  Fixture.stageRewards(world, { items = { "POTION" } })
+  session = world:openOffline()
+  local sent = session:sendMonBack(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(sent.ok, "setup sends the companion back with a retained item")
+  session:close()
+
+  session = world:openOffline()
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "a new stroll departs with the old gifts retained")
+  session:close()
+  Fixture.stageRewards(world, { items = { "ETHER" } })
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  local view = session:view()
+  Assert.notNil(view.active, "the new companion is away")
+  Assert.notNil(view.retained, "the earlier gift stays retained")
+  Assert.equal(screen:status().lcd.carried, 2, "home counts the active and retained items")
+  device(screen, "center")
+  deviceUntil(screen, "right", "the ITEMS item", function(lcd)
+    return lcd.item == "items"
+  end)
+  local items = device(screen, "center")
+  Assert.equal(items.lcd.page, "items", "ITEMS opens with both carries")
+  Assert.equal(items.lcd.count, 3, "the held companion plus both carried items are listed")
+  local text = lcdText(screen)
+  device(screen, "right")
+  text = text .. "\n" .. lcdText(screen)
+  device(screen, "right")
+  text = text .. "\n" .. lcdText(screen)
+  Assert.isTrue(text:find("ETHER", 1, true) ~= nil, "the active item is listed")
+  Assert.isTrue(text:find("POTION", 1, true) ~= nil, "the retained item is listed too")
+  screen:dispose()
+  session:close()
+end
+
+-- Follower social events reach the CARD log instead of being dropped,
+-- and a retained-only gift confirmation does not claim a companion is away.
+function T.card_log_shows_social_events_and_retained_gift_words_truthfully()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  session:close()
+  local record = world:reload()
+  local log = record.pokewalker.eventLog
+  log[#log + 1] = { kind = "social_item", courseId = 0, itemKey = "POTION" }
+  log[#log + 1] = { kind = "social_watts", courseId = 0, watts = 10 }
+  log[#log + 1] = { kind = "social_bored", courseId = 0 }
+  log[#log + 1] = { kind = "social_new_pokemon", courseId = 0, species = "PICHU", form = 0 }
+  world.store:save(record)
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  local text = cardText(screen)
+  local flat = text:gsub("\n", " ")
+  Assert.isTrue(flat:find("Follower found: POTION", 1, true) ~= nil, "the social item reaches CARD")
+  Assert.isTrue(flat:find("Follower joy: +10 W", 1, true) ~= nil, "the social Watts award reaches CARD")
+  Assert.isTrue(flat:find("Follower was bored", 1, true) ~= nil, "boredom reaches CARD")
+  Assert.isTrue(flat:find("Follower joined: PICHU", 1, true) ~= nil, "the generated companion reaches CARD")
+  Assert.isNil(text:find("social_", 1, true), "raw event kinds are not shown")
+  screen:dispose()
+  session:close()
+
+  session = world:openOffline()
+  Fixture.stageRewards(world, { watts = 5 })
+  session:close()
+  session = world:openOffline()
+  local sent = session:sendMonBack(session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(sent.ok, "setup retains a gift with no companion away")
+  session:close()
+  session = world:openOffline()
+  screen = openCatalogScreen(world, session, world.source)
+  act(screen, "receive_gifts")
+  local confirm = screen:status()
+  Assert.equal(confirm.phase, "confirm_receive_gifts", "the retained gift asks before transfer")
+  Assert.isNil(lcdText(screen):find("STAYS AWAY", 1, true), "no companion away is not claimed to stay away")
+  screen:dispose()
+  session:close()
+end
+
+-- The recall result pages list the received items and caught mon
+-- along with the companion's settlement and unlocked course.
+function T.recall_result_pages_name_received_items_and_catches()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  session:close()
+  local catchRecord = Fixture.copy(Fixture.courses()[0].encounters[1])
+  catchRecord.receiptSeed = 42
+  Fixture.stageRewards(world, { items = { "POTION" }, catches = { catchRecord } })
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  act(screen, "recall")
+  act(screen, "confirm_recall")
+  tickUntil(screen, "the recall result", function(s)
+    return s.phase == "result" and s.lcd.page == "result"
+  end, 300)
+  local flat = pagedText(screen):gsub("\n", " ")
+  Assert.isTrue(flat:find("ITEMS POTION", 1, true) ~= nil, "the result names the received item")
+  Assert.isTrue(
+    flat:find("POKEMON " .. Fixture.courses()[0].encounters[1].species, 1, true) ~= nil,
+    "the result names the caught mon"
+  )
   screen:dispose()
   session:close()
 end

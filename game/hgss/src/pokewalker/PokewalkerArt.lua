@@ -87,8 +87,94 @@ local function mirrored(rows)
   return out
 end
 
+-- A feeling bubble: the firmware's seven 24x16 face rasters, authored
+-- here as variants of one bubble outline (eyes and mouth differ).
+---@param eyeRows string[] two 24-wide rows for the eyes band
+---@param mouthRows string[] three 24-wide rows for the mouth band
+---@return string[] sixteen 24-wide rows
+local function feelingRows(eyeRows, mouthRows)
+  local side = "..33" .. string.rep(".", 16) .. "33.."
+  local rows = {
+    string.rep(".", 6) .. string.rep("3", 12) .. string.rep(".", 6),
+    string.rep(".", 4) .. string.rep("3", 16) .. string.rep(".", 4),
+    side,
+    side,
+    side,
+    eyeRows[1],
+    eyeRows[2],
+    side,
+    side,
+    mouthRows[1],
+    mouthRows[2],
+    mouthRows[3],
+    side,
+    side,
+    string.rep(".", 4) .. string.rep("3", 16) .. string.rep(".", 4),
+    string.rep(".", 6) .. string.rep("3", 12) .. string.rep(".", 6),
+  }
+  return rows
+end
+
+-- Mouth bands are 24-wide rows sharing the bubble sides (cols 0-3, 20-23).
+---@param inner string[] three 16-wide interior rows
+---@return string[]
+local function mouthBand(inner)
+  local rows = {}
+  for index, row in ipairs(inner) do
+    assert(#row == 16, "feeling mouth rows are sixteen wide")
+    rows[index] = "..33" .. row .. "33.."
+  end
+  return rows
+end
+
+local EYES_OPEN = {
+  "..33..33........33..33..",
+  "..33..33........33..33..",
+}
+local EYES_CLOSED = {
+  "..33...333....333...33..",
+  "..33....33333333....33..",
+}
+local MOUTH_SMILE = mouthBand({
+  "...3........3...",
+  "..3..........3..",
+  "...3333333333...",
+})
+local MOUTH_BIG_SMILE = mouthBand({
+  ".33........33...",
+  "..333333333333..",
+  "...3333333333...",
+})
+local MOUTH_GRIN = mouthBand({
+  "..333333333333..",
+  "..333333333333..",
+  "................",
+})
+local MOUTH_SMALL_SMILE = mouthBand({
+  "................",
+  "...3........3...",
+  "....33333333....",
+})
+local MOUTH_FLAT = mouthBand({
+  "................",
+  "3333333333333333",
+  "................",
+})
+local MOUTH_SURPRISED = mouthBand({
+  "...3333333333...",
+  "..3..........3..",
+  "...3333333333...",
+})
+
 ---@type table<string, { width: integer, height: integer, pixels: string }>
 M.rasters = {
+  ["feeling.0"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_SMILE)),
+  ["feeling.1"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_BIG_SMILE)),
+  ["feeling.2"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_GRIN)),
+  ["feeling.3"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_SMALL_SMILE)),
+  ["feeling.4"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_FLAT)),
+  ["feeling.5"] = raster(24, 16, feelingRows(EYES_OPEN, MOUTH_SURPRISED)),
+  ["feeling.6"] = raster(24, 16, feelingRows(EYES_CLOSED, MOUTH_BIG_SMILE)),
   ["nav.left"] = raster(8, 16, LEFT_ARROW_ROWS),
   ["nav.right"] = raster(8, 16, mirrored(LEFT_ARROW_ROWS)),
   slash = raster(8, 16, {

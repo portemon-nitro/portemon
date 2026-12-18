@@ -1,4 +1,4 @@
--- Pure recipe declarations for walker course text: the ordinary course
+-- Pure recipe declarations for walker course text: the course
 -- names and descriptions selected from the cartridge message bank. The
 -- raw monochrome route motifs and walker icon payloads are not ordinary
 -- G2D art and stay with the specialized walker compiler; this leaf only
@@ -27,13 +27,13 @@ local function deepCopy(value)
   return copied
 end
 
--- Declares the name and description messages for the ordinary courses.
+-- Declares the name and description messages for every course.
 ---@param versionId string
 ---@param sources PokewalkerSourceEntry
 ---@return table<string, unknown>[] descriptors for the legacy executor
 function PokewalkerRecipe.descriptors(versionId, sources)
   local messageIds = {}
-  for courseId = 0, sources.ordinaryCourseCount - 1 do
+  for courseId = 0, sources.courseRecordCount - 1 do
     messageIds[#messageIds + 1] = sources.courseNameMessageBase + courseId
     messageIds[#messageIds + 1] = sources.courseDescriptionMessageBase + courseId
   end

@@ -191,9 +191,9 @@ local function assertCatalog(versionId)
   local bundle = bundleFor(versionId)
   local courses = coursesOf(bundle)
   local previousWatts = -1
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     local course = courses[courseId]
-    Assert.notNil(course, "ordinary course " .. courseId .. " compiles for " .. versionId)
+    Assert.notNil(course, "course " .. courseId .. " compiles for " .. versionId)
     Assert.equal(course.id, courseId, "course records key by their stable id")
     Assert.isTrue(
       type(course.name) == "string" and course.name ~= "",
@@ -204,16 +204,16 @@ local function assertCatalog(versionId)
       "course " .. courseId .. " carries its source description"
     )
     Assert.isTrue(
-      type(course.requiredWatts) == "number"
-        and course.requiredWatts % 1 == 0
-        and course.requiredWatts >= 0,
+      type(course.requiredWatts) == "number" and course.requiredWatts % 1 == 0 and course.requiredWatts >= 0,
       "course " .. courseId .. " carries a nonnegative watt threshold"
     )
-    Assert.isTrue(
-      course.requiredWatts >= previousWatts,
-      "ordinary thresholds never decrease along the source course order"
-    )
-    previousWatts = course.requiredWatts
+    if courseId < 20 then
+      Assert.isTrue(
+        course.requiredWatts >= previousWatts,
+        "ordinary thresholds never decrease along the source course order"
+      )
+      previousWatts = course.requiredWatts
+    end
     assertNoSourceKeys(course, "course " .. courseId)
     local scenePath = scenePathOf(course)
     Assert.notNil(
@@ -221,20 +221,41 @@ local function assertCatalog(versionId)
       "course " .. courseId .. " scene pixels compile for " .. versionId .. ": " .. scenePath
     )
     local encounters = course.encounters
-    Assert.isTrue(type(encounters) == "table" and #encounters == 6, "course " .. courseId .. " carries six encounter rows")
+    Assert.isTrue(
+      type(encounters) == "table" and #encounters == 6,
+      "course " .. courseId .. " carries six encounter rows"
+    )
     for encounterIndex, encounter in ipairs(encounters) do
       local where = "course " .. courseId .. " encounter " .. encounterIndex
       Assert.isTrue(type(encounter.species) == "string" and encounter.species ~= "", where .. " names its species")
-      Assert.isTrue(type(encounter.level) == "number" and encounter.level % 1 == 0 and encounter.level >= 1 and encounter.level <= 100, where .. " level is exact")
-      Assert.isTrue(encounter.heldItem == false or (type(encounter.heldItem) == "string" and encounter.heldItem ~= ""), where .. " held item is explicit")
-      Assert.isTrue(type(encounter.form) == "number" and encounter.form % 1 == 0 and encounter.form >= 0, where .. " form is exact")
+      Assert.isTrue(
+        type(encounter.level) == "number"
+          and encounter.level % 1 == 0
+          and encounter.level >= 1
+          and encounter.level <= 100,
+        where .. " level is exact"
+      )
+      Assert.isTrue(
+        encounter.heldItem == false or (type(encounter.heldItem) == "string" and encounter.heldItem ~= ""),
+        where .. " held item is explicit"
+      )
+      Assert.isTrue(
+        type(encounter.form) == "number" and encounter.form % 1 == 0 and encounter.form >= 0,
+        where .. " form is exact"
+      )
       Assert.notNil(encounter.gender, where .. " carries its gender")
       Assert.isTrue(type(encounter.moves) == "table" and #encounter.moves == 4, where .. " carries four move slots")
       for _, move in ipairs(encounter.moves) do
         Assert.isTrue(move == false or (type(move) == "string" and move ~= ""), where .. " move slots are explicit")
       end
-      Assert.isTrue(type(encounter.minimumSteps) == "number" and encounter.minimumSteps >= 0, where .. " step threshold is exact")
-      Assert.isTrue(type(encounter.chance) == "number" and encounter.chance >= 0 and encounter.chance <= 100, where .. " chance is exact")
+      Assert.isTrue(
+        type(encounter.minimumSteps) == "number" and encounter.minimumSteps >= 0,
+        where .. " step threshold is exact"
+      )
+      Assert.isTrue(
+        type(encounter.chance) == "number" and encounter.chance >= 0 and encounter.chance <= 100,
+        where .. " chance is exact"
+      )
       Assert.isTrue(type(encounter.fixedFacing) == "boolean", where .. " carries its facing fact")
       assertNoSourceKeys(encounter, where)
     end
@@ -244,21 +265,28 @@ local function assertCatalog(versionId)
       local where = "course " .. courseId .. " item " .. itemIndex
       Assert.isTrue(type(item.item) == "string" and item.item ~= "", where .. " names its item")
       Assert.isTrue(type(item.minimumSteps) == "number" and item.minimumSteps >= 0, where .. " step threshold is exact")
-      Assert.isTrue(type(item.chance) == "number" and item.chance >= 0 and item.chance <= 100, where .. " chance is exact")
+      Assert.isTrue(
+        type(item.chance) == "number" and item.chance >= 0 and item.chance <= 100,
+        where .. " chance is exact"
+      )
       assertNoSourceKeys(item, where)
     end
     local advantageTypes = course.advantageTypes
-    Assert.isTrue(type(advantageTypes) == "table" and #advantageTypes == 3, "course " .. courseId .. " carries three advantage types")
+    Assert.isTrue(
+      type(advantageTypes) == "table" and #advantageTypes == 3,
+      "course " .. courseId .. " carries three advantage types"
+    )
     for _, typeKey in ipairs(advantageTypes) do
       Assert.isTrue(type(typeKey) == "string" and typeKey ~= "", "course " .. courseId .. " advantage types resolve")
     end
   end
-  Assert.isNil(courses[20], "event rows never join the ordinary catalog")
+  Assert.notNil(courses[20], "the first event course joins the catalog")
+  Assert.notNil(courses[26], "the last event course joins the catalog")
   Assert.equal(courses[0].requiredWatts, 0, "the first ordinary course is available initially")
 
   local manifest = bundle.manifest
   Assert.notNil(manifest, "the compiled bundle publishes its manifest for " .. versionId)
-  Assert.equal(manifest.schema, "g4-pokewalker-assets-v5", "the walker family publishes the complete current schema")
+  Assert.equal(manifest.schema, "g4-pokewalker-assets-v6", "the walker family publishes the complete current schema")
   local lcd = manifest.lcd
   Assert.notNil(lcd, "the fixed LCD art compiles for " .. versionId)
   assert(lcd ~= nil)
@@ -275,7 +303,11 @@ local function assertCatalog(versionId)
     end
     assertNoSourceKeys(raster, "fixed raster " .. role.key)
   end
-  Assert.equal(maskBytesOf(lcd, "ballMask"), string.rep(string.char(0), 8), "the ball mask columns are the zero gap for " .. versionId)
+  Assert.equal(
+    maskBytesOf(lcd, "ballMask"),
+    string.rep(string.char(0), 8),
+    "the ball mask columns are the zero gap for " .. versionId
+  )
   local nextMask = maskBytesOf(lcd, "nextMask")
   Assert.isTrue(nextMask ~= nil and #nextMask == 8, "the next mask carries eight columns for " .. versionId)
   local font = lcd.font
@@ -305,11 +337,20 @@ local function assertCatalog(versionId)
     assert(score ~= nil)
     Assert.isTrue(type(score.events) == "table" and #score.events >= 1, "note score " .. scoreId .. " carries events")
     for _, event in ipairs(score.events) do
-      Assert.isTrue(event.durationNumerator >= 1 and event.durationDenominator >= 1, "note score " .. scoreId .. " durations are positive")
-      Assert.isTrue(type(event.frequency) == "number" and event.frequency >= 0, "note score " .. scoreId .. " frequencies are exact")
+      Assert.isTrue(
+        event.durationNumerator >= 1 and event.durationDenominator >= 1,
+        "note score " .. scoreId .. " durations are positive"
+      )
+      Assert.isTrue(
+        type(event.frequency) == "number" and event.frequency >= 0,
+        "note score " .. scoreId .. " frequencies are exact"
+      )
       Assert.isTrue(type(event.legato) == "boolean", "note score " .. scoreId .. " events carry legato")
     end
-    Assert.isTrue(score.repeatFrom == false or (type(score.repeatFrom) == "number" and score.repeatFrom >= 1), "note score " .. scoreId .. " repeat marking is well formed")
+    Assert.isTrue(
+      score.repeatFrom == false or (type(score.repeatFrom) == "number" and score.repeatFrom >= 1),
+      "note score " .. scoreId .. " repeat marking is well formed"
+    )
   end
 end
 
