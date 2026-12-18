@@ -12,6 +12,7 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local Fixture = require("tests.support.PokewalkerFixture")
 local Journey = require("tests.support.PokewalkerJourney")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
 
 local T = {
   metadata = {
@@ -86,6 +87,57 @@ local function captureDevice(screen, host, name)
   end
   host.width, host.height = width, height
   screen:updateFixed({})
+end
+
+-- Host pixel of a pane point under the screen's published placement.
+local function panePixel(data, placement, x, y)
+  local origin = placement.origin or placement.frame
+  return data:getPixel(math.floor(origin.x + x * placement.scale), math.floor(origin.y + y * placement.scale))
+end
+
+-- The home device face: the LCD interior paints only the four LCD
+-- shades, and those shades are a tinted green-grey ramp rather than
+-- neutral grey; the centre button is light low-saturation plastic; the
+-- upper shell is red.
+local function assertDeviceFace(screen)
+  local placement = devicePlacement(screen)
+  local data = drawScreen(screen)
+  local shades = {}
+  for index, shade in ipairs(PokewalkerDevice.LCD_SHADES) do
+    local r, g, b = quantize(shade[1]), quantize(shade[2]), quantize(shade[3])
+    Assert.isTrue(
+      g > r and g > b and g - math.min(r, b) >= 10,
+      "LCD shade " .. index .. " is a green-tinted LCD tone, not neutral grey"
+    )
+    shades[r * 65536 + g * 256 + b] = true
+  end
+  local lcd = PokewalkerDevice.LCD_RECT
+  local cell = lcd.width / 96
+  -- The bezel's rounded corners and inner shadow overlay the LCD's
+  -- outermost pixels; the palette contract holds inside them.
+  local border = 3
+  local used, distinct = {}, 0
+  for y = border, 63 - border do
+    for x = border, 95 - border do
+      local r, g, b = panePixel(data, placement, lcd.x + (x + 0.5) * cell, lcd.y + (y + 0.5) * cell)
+      local key = quantize(r) * 65536 + quantize(g) * 256 + quantize(b)
+      Assert.isTrue(shades[key] == true, "the home LCD paints only the LCD shades")
+      if not used[key] then
+        used[key] = true
+        distinct = distinct + 1
+      end
+    end
+  end
+  Assert.isTrue(distinct >= 2, "the home LCD draws content over its background shade")
+  local button = PokewalkerDevice.BUTTON_RECTS.center
+  local r, g, b = panePixel(data, placement, button.x + button.width / 2, button.y + button.height / 2)
+  Assert.isTrue(
+    math.min(r, g, b) >= 0.7 and math.max(r, g, b) - math.min(r, g, b) <= 0.12,
+    "the centre button is light, low-saturation plastic"
+  )
+  r, g, b = panePixel(data, placement, 20, 40)
+  Assert.isTrue(r >= 0.4 and r > 2 * g and r > 2 * b, "the upper shell is red")
+  data:release()
 end
 
 -- One device button press ("left"/"center"/"right") or B ("back").
@@ -176,6 +228,7 @@ function T.tests.the_lcd_frame_presents_uniformly_at_two_sizes()
       measureDisplay = host.measureDisplay,
     })
     Journey.tickScreen(screen, 30)
+    assertDeviceFace(screen)
     captureDevice(screen, host, "home")
     -- The LCD pages a visual review compares against the firmware.
     press(screen, "right")

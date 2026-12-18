@@ -3312,8 +3312,25 @@ function FieldRuntime:_publishWalkerLiveIfStable()
   end
 end
 
+-- Keeps the field BGM ducked exactly while the companion child is the
+-- active PC application overlay.
+function FieldRuntime:_syncPokewalkerAudioDuck()
+  local audio = self.audio
+  if audio == nil or type(audio.setPokewalkerOpen) ~= "function" then
+    return
+  end
+  local host = self.pcApplicationHost
+  local open = false
+  if host ~= nil and type(host.isActive) == "function" and host:isActive() then
+    local status = type(host.status) == "function" and host:status() or nil
+    open = type(status) == "table" and status.app == "pokewalker"
+  end
+  audio:setPokewalkerOpen(open)
+end
+
 function FieldRuntime:update(dt)
   self:_publishWalkerLiveIfStable()
+  self:_syncPokewalkerAudioDuck()
   local maxSemanticDt = FieldSession.FIXED_DT * FieldSession.MAX_CATCH_UP_TICKS
   local acceptedDt = math.min(dt, maxSemanticDt)
   if self.playTime then

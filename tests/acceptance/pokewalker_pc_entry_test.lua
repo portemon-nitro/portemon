@@ -1,5 +1,6 @@
 -- Live Pokecenter PC companion child through the booted field: root entry
--- and cancel preservation, bound live transfer published at child close
+-- and cancel preservation, the device journey driven by field pointer and
+-- key input alone, bound live transfer published at child close
 -- (retail saves at stroll start and at return), discard rollback from a
 -- pre-transfer durable snapshot, and the warm shortcut bound to the same
 -- live save. Save writes are observed at the harness backend, the exact
@@ -8,6 +9,10 @@
 local Assert = require("tests.support.Assert")
 local Journey = require("tests.support.PokewalkerJourney")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
+local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {
   metadata = {
@@ -43,6 +48,89 @@ local function withPokecenter(source, fn)
   if not ok then
     error(err, 0)
   end
+end
+
+-- Device input through the field's own input lanes: pointer taps land
+-- in host coordinates mapped from pane coordinates through the plan the
+-- open child published, and B is the field cancel key.
+local function walkerPlan(game)
+  Journey.prepareWalkerChild(game)
+  return assert(game.runtime.pcApplicationHost:presentationPlan(), "the open companion publishes its plan")
+end
+
+local function walkerStatus(game)
+  return assert(Journey.hostStatus(game), "the companion child is open")
+end
+
+local function tapHost(game, x, y)
+  local input = game.runtime.input
+  input:pointerDown("mouse:1", x, y)
+  game:step()
+  input:pointerUp("mouse:1", x, y)
+  game:step()
+  Journey.prepareWalkerChild(game)
+end
+
+local function tapPane(game, x, y)
+  local placement = walkerPlan(game).panes[1].placement
+  tapHost(game, LayoutGeometry.logicalToHost(placement, x, y))
+end
+
+local function tapRect(game, rect)
+  tapPane(game, rect.x + rect.width / 2, rect.y + rect.height / 2)
+end
+
+local function pressButton(game, name)
+  tapRect(game, PokewalkerDevice.BUTTON_RECTS[name])
+end
+
+local function pressB(game)
+  Journey.pressCancel(game)
+  game:step()
+  Journey.prepareWalkerChild(game)
+end
+
+local function lcd(game)
+  return walkerStatus(game).lcd
+end
+
+-- Departs box 0 slot 0 on the first unlocked course from the device
+-- home with no companion away: CONNECT walks, the retail box lower
+-- screen picks the slot, the LCD course page cycles and selects, and
+-- the depart question takes YES.
+local function departThroughDevice(game)
+  pressButton(game, "center")
+  Assert.equal(lcd(game).page, "menu", "the centre button opens the menu")
+  Assert.equal(lcd(game).item, "connect", "the menu opens on CONNECT")
+  pressButton(game, "center")
+  Assert.equal(walkerStatus(game).phase, "box", "CONNECT without a companion opens the box picker")
+  Assert.isTrue(#walkerPlan(game).frames > 0, "the field frames the box picker")
+  tapRect(game, PcStorageGeometry.boxSlotRect(0))
+  local course = walkerStatus(game)
+  Assert.equal(course.phase, "course", "tapping the boxed companion opens the course page")
+  Assert.equal(#walkerPlan(game).frames, 0, "the course picker returns to the bare device")
+  Assert.equal(course.selectedBox, 0, "the tapped slot's box is selected")
+  Assert.equal(course.selectedSlot, 0, "the tapped slot is selected")
+  local firstIndex = lcd(game).index
+  pressButton(game, "right")
+  if lcd(game).count > 1 then
+    Assert.isTrue(lcd(game).index ~= firstIndex, "the right button cycles the course page")
+  end
+  pressButton(game, "left")
+  Assert.equal(lcd(game).index, firstIndex, "the left button cycles back")
+  pressButton(game, "center")
+  local confirm = walkerStatus(game)
+  Assert.equal(confirm.phase, "confirm_depart", "the centre button selects the shown course")
+  local unlocked = {}
+  for _, courseId in ipairs(confirm.unlockedCourses) do
+    if confirm.courses[courseId] ~= nil then
+      unlocked[#unlocked + 1] = courseId
+    end
+  end
+  table.sort(unlocked)
+  Assert.equal(confirm.selectedCourseId, unlocked[firstIndex], "the shown course is the selected one")
+  Assert.equal(lcd(game).selected, "confirm_depart", "the depart question rests on YES")
+  pressButton(game, "center")
 end
 
 local function departLive(game)
@@ -85,6 +173,19 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
     Assert.equal(game.lifecycle.saveWrites, baselineWrites, "cancelling writes nothing")
     Assert.notNil(runtime.monService:boxMon(0, 0), "cancelling never moves the boxed mon")
 
+    -- The device journey runs on a wide host: the field draws the
+    -- device bare with no application frame, and every press maps pane
+    -- points through the plan the child publishes.
+    runtime:resizePresentation(
+      1280,
+      720,
+      ScreenTopology.oneDisplay({
+        id = "main",
+        rect = { x = 0, y = 0, width = 1280, height = 720 },
+        role = "world",
+        touch = false,
+      })
+    )
     root = Journey.openPcRoot(game)
     local beforeRoot = root
     Journey.selectMenuValue(game, 4)
@@ -92,9 +193,12 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
     Assert.equal(status.mode or status.sessionMode, "live", "the PC child binds the live session")
     Assert.equal(game.lifecycle.saveWrites, baselineWrites, "opening the child writes nothing")
     Assert.isTrue(game.runtime == runtime, "the child never recreates the field")
+    local plan = walkerPlan(game)
+    Assert.equal(#plan.frames, 0, "the field draws no application frame around the device")
+    Assert.equal(lcd(game).page, "home", "the device opens on its home page")
 
-    Journey.activateWalker(game, "back")
-    Journey.advanceUntil(game, "back returns to the PC root", function()
+    pressB(game)
+    Journey.advanceUntil(game, "B from home returns to the PC root", function()
       local task = Journey.activeMenuTask(game)
       return task ~= nil and task ~= beforeRoot
     end, 480)
@@ -102,14 +206,42 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
 
     Journey.selectMenuValue(game, 4)
     Journey.waitForWalkerChild(game)
-    departLive(game)
+    departThroughDevice(game)
     Assert.equal(game.lifecycle.saveWrites, baselineWrites, "live departure writes nothing")
     local bucket = assert(runtime.pokewalkerState, "the live field owns its walker bucket"):capture()
     Assert.notNil(bucket.active, "departure adopts into the live bucket")
     Assert.isNil(runtime.monService:boxMon(0, 0), "the away mon left the live box at once")
 
+    -- The departure feedback reads as an LCD message; B dismisses it home, the
+    -- centre button opens the menu, right reaches CARD, and two Bs
+    -- step back from the card page through the menu to home.
+    Journey.advanceUntil(game, "the departure feedback to finish", function()
+      return walkerStatus(game).feedbackActive == nil
+    end, 480)
+    Assert.equal(lcd(game).page, "message", "the departure reads as an LCD message")
+    pressB(game)
+    Assert.equal(lcd(game).page, "home", "the away companion rests on the home page")
+    pressButton(game, "center")
+    pressButton(game, "right")
+    Assert.equal(lcd(game).item, "card", "CARD follows CONNECT in the menu")
+    pressButton(game, "center")
+    Assert.equal(lcd(game).page, "card", "the centre button opens the card")
+    pressB(game)
+    Assert.equal(lcd(game).item, "card", "B returns to the CARD menu item")
+    pressB(game)
+    Assert.equal(lcd(game).page, "home", "a second B returns home")
+
+    -- A press outside the device dismisses the child.
+    local outsideX, outsideY = 1, 1
+    Assert.isNil(
+      LayoutGeometry.hostToLogical(plan.panes[1].placement, outsideX, outsideY),
+      "the host corner lies outside the device pane"
+    )
     source.total = 21
-    closeWalkerToRoot(game)
+    tapHost(game, outsideX, outsideY)
+    Journey.advanceUntil(game, "the outside press returns to the PC root", function()
+      return not game.runtime.pcApplicationHost:isActive() and Journey.activeMenuTask(game) ~= nil
+    end, 480)
     Journey.exitPcToField(game)
     game:waitForFieldReady()
     -- Retail saves at stroll start: once the child has closed and
@@ -124,11 +256,22 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
     Assert.notNil(durableAway.pokewalker.active, "the durable record holds the away companion")
     Assert.isTrue(durableAway.mons.boxes.boxes[1].slots[1] == false, "the durable record has the mon out of the box")
 
+    -- RETURN goes through CONNECT the same way the departure did.
     Journey.openPcRoot(game)
     Journey.selectMenuValue(game, 4)
     Journey.waitForWalkerChild(game)
-    Journey.activateWalker(game, "recall")
-    Journey.activateWalker(game, "confirm_recall")
+    pressButton(game, "center")
+    Assert.equal(lcd(game).item, "connect", "the menu opens on CONNECT")
+    pressButton(game, "center")
+    Assert.equal(lcd(game).page, "connect", "CONNECT asks between the return and the gifts")
+    Assert.equal(lcd(game).selected, "recall", "the CONNECT choice rests on the return")
+    pressButton(game, "center")
+    Assert.equal(walkerStatus(game).phase, "confirm_recall", "CONNECT with a companion away asks to return it")
+    Assert.equal(lcd(game).selected, "confirm_recall", "the return question rests on YES")
+    Journey.pressAction(game)
+    Journey.advanceUntil(game, "the confirmed return", function()
+      return runtime.pokewalkerState:active() == nil
+    end, 60)
     Assert.equal(game.lifecycle.saveWrites, writesAfterDepart, "live recall writes nothing while the child is open")
     local returned = assert(runtime.monService:boxMon(0, 0), "recall returns the mon to its original box")
     Assert.equal(returned.species, "CHIKORITA", "the exact mon came home")
@@ -137,7 +280,17 @@ function T.tests.pc_root_live_child_transfers_without_writes_then_ordinary_save_
     Assert.equal(bucket.lifetimeSteps, 21, "the live stroll credited the shared stream delta")
     Assert.equal(bucket.lifetimeWatts, 1, "the live stroll received its Watts")
 
-    closeWalkerToRoot(game)
+    -- B dismisses the return result page, then closes from home.
+    Journey.advanceUntil(game, "the return feedback to finish", function()
+      return walkerStatus(game).feedbackActive == nil
+    end, 480)
+    Assert.equal(lcd(game).page, "result", "the return reads as the LCD result page")
+    pressB(game)
+    Assert.equal(lcd(game).page, "home", "B dismisses the result home")
+    pressB(game)
+    Journey.advanceUntil(game, "B from home returns to the PC root", function()
+      return not runtime.pcApplicationHost:isActive() and Journey.activeMenuTask(game) ~= nil
+    end, 480)
     Journey.exitPcToField(game)
     game:waitForFieldReady()
     Journey.advanceUntil(game, "the recall publication", function()
@@ -183,10 +336,7 @@ function T.tests.discarded_live_changes_roll_back_with_the_whole_game()
     -- Discard: reboot a fresh runtime from the pre-recall durable
     -- snapshot alone, the same record a crash before the recall
     -- publication would leave behind.
-    local restored = Journey.bootPokecenter(
-      { stepSource = source },
-      Journey.copy(durableAway)
-    )
+    local restored = Journey.bootPokecenter({ stepSource = source }, Journey.copy(durableAway))
     Journey.injectStepSource(restored, source)
     local ok, err = xpcall(function()
       local bucket = assert(restored.runtime.pokewalkerState):capture()
@@ -207,10 +357,7 @@ local function requestWarmLaunch(game)
       return runtime[name](runtime)
     end
   end
-  error(
-    "the live field must expose a bound companion launch for the warm shortcut (requestPokewalkerLaunch)",
-    0
-  )
+  error("the live field must expose a bound companion launch for the warm shortcut (requestPokewalkerLaunch)", 0)
 end
 
 function T.tests.warm_shortcut_binds_current_save_when_idle_and_refuses_when_busy()

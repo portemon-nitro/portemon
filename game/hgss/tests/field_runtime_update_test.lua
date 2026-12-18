@@ -784,4 +784,31 @@ function T.tests.follower_update_rejects_stable_map_ownership_drift()
   Assert.equal(calls.count, 0, "follower reconciliation does not run after ownership drift")
 end
 
+function T.tests.walker_overlay_duck_follows_the_active_pc_child()
+  local calls = {}
+  local runtime = runtimeWithAudio(calls)
+  local open = false
+  local states = {}
+  runtime.audio.setPokewalkerOpen = function(_, value)
+    states[#states + 1] = value
+  end
+  runtime.pcApplicationHost = {
+    isActive = function()
+      return open
+    end,
+    status = function()
+      return { app = "pokewalker" }
+    end,
+  }
+
+  runtime:update(1 / 60)
+  open = true
+  runtime:update(1 / 60)
+  open = false
+  runtime:update(1 / 60)
+
+  Assert.deepEqual(states, { false, true, false }, "the field BGM duck tracks the walker child lifetime")
+end
+
+
 return T

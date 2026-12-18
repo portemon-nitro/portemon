@@ -24,9 +24,9 @@ PokewalkerDevice.LCD_RECT = { x = 32, y = 18, width = 192, height = 128 }
 
 ---@type { left: PokewalkerDeviceRect, center: PokewalkerDeviceRect, right: PokewalkerDeviceRect }
 PokewalkerDevice.BUTTON_RECTS = {
-  left = { x = 84, y = 162, width = 16, height = 16 },
-  center = { x = 114, y = 155, width = 22, height = 22 },
-  right = { x = 156, y = 162, width = 16, height = 16 },
+  left = { x = 76, y = 162, width = 16, height = 16 },
+  center = { x = 117, y = 155, width = 22, height = 22 },
+  right = { x = 164, y = 162, width = 16, height = 16 },
 }
 
 local function hex(value)
@@ -58,7 +58,9 @@ function PokewalkerDevice.paintLcd(data, width, height, pixels)
   end
 end
 
-local HIT_PAD = 3
+-- Generous touch padding around each cap; the targets stay disjoint and
+-- never reach the LCD.
+local HIT_PAD = 9
 local BUTTON_NAMES = { "left", "center", "right" }
 local NOTHING_PRESSED = {}
 
@@ -358,10 +360,13 @@ local function irShade(_, y, d)
   return r, g, b, 1
 end
 
+local LCD_SHADOW_DEPTH = 3.5
+local LCD_SHADOW_ALPHA = 0.8
+
 -- The inner shadow the bezel casts onto the LCD's lit-side edges.
 ---@type PokewalkerShade
 local function lcdShadowShade(_, _, d, nx, ny)
-  return 0, 0, 0, 0.6 * (1 - smoothstep(0, 2.5, d)) * facing(nx, ny)
+  return 0, 0, 0, LCD_SHADOW_ALPHA * (1 - smoothstep(0, LCD_SHADOW_DEPTH, d)) * facing(nx, ny)
 end
 
 local capBevel = band(-1, 0.8, 0.4)
@@ -412,7 +417,8 @@ end
 ---@field ir PokewalkerContourMesh
 ---@field bezel PokewalkerContourMesh
 ---@field lcdShadow PokewalkerContourMesh
----@field lcdCorners love.Mesh bezel-coloured fillets between the LCD rectangle and its rounded window
+---@field lcdCorners love.Mesh bezel contour sectors repainted over the LCD's square corners
+---@field arrows { left: love.Mesh, right: love.Mesh } recessed side-button arrow markers
 ---@field caps { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
 ---@field seams { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
 ---@field shadows { left: PokewalkerContourMesh, center: PokewalkerContourMesh, right: PokewalkerContourMesh }
@@ -421,37 +427,115 @@ end
 ---@type table<table, PokewalkerDeviceParts>
 local partsByGraphics = setmetatable({}, { __mode = "k" })
 
--- The four LCD corner fillets as one triangle mesh: each fans from the
--- rectangle corner along the window's rounded corner, coloured as the
--- bezel contour that runs along that rounding.
+-- The bezel contour rings that cross the LCD's square corners. They are
+-- a prefix of the full bezel insets so the corner sectors reproduce the
+-- exact bezel triangles the LCD image covers.
+local LCD_CORNER_RINGS = { 1.25, 1.55, 1.8, 2.05, 2.35, 2.6, 2.85, 3.3, 3.7, 4.0 }
+
+-- The four LCD corner sectors as one triangle mesh: the bezel contour
+-- around each corner arc from the outer gloss band to the LCD window,
+-- using the same rings, vertices, and shading as the face's bezel. The
+-- sectors extend into the visible bezel outside the LCD rectangle and
+-- repaint the same bezel there, so the covered corners match exactly.
 ---@param graphics table<string, unknown>
 ---@return love.Mesh
 local function lcdCornerMesh(graphics)
-  local window = LCD_WINDOW
-  local radius = window.radius
-  local vertices = {}
-  local function vertex(x, y, nx, ny)
-    local r, g, b = bezelShade(x, y, LCD_INSET, nx, ny)
-    vertices[#vertices + 1] = { x, y, 0, 0, r, g, b, 1 }
-  end
+  local coreX, coreY = BEZEL.x + BEZEL.radius, BEZEL.y + BEZEL.radius
+  local right = BEZEL.x + BEZEL.width - BEZEL.radius
+  local bottom = BEZEL.y + BEZEL.height - BEZEL.radius
   local corners = {
-    { window.x, window.y, -1, -1, math.pi },
-    { window.x + window.width, window.y, 1, -1, -math.pi / 2 },
-    { window.x + window.width, window.y + window.height, 1, 1, 0 },
-    { window.x, window.y + window.height, -1, 1, math.pi / 2 },
+    { cx = right, cy = coreY, from = -math.pi / 2 },
+    { cx = right, cy = bottom, from = 0 },
+    { cx = coreX, cy = bottom, from = math.pi / 2 },
+    { cx = coreX, cy = coreY, from = math.pi },
   }
-  local steps = 12
+  local arcSteps = math.max(12, math.ceil(BEZEL.radius * 0.6))
+  local stride = arcSteps + 1
+  local vertices, map = {}, {}
   for _, corner in ipairs(corners) do
-    local x, y, sx, sy, from = corner[1], corner[2], corner[3], corner[4], corner[5]
-    local cx, cy = x - sx * radius, y - sy * radius
-    for step = 0, steps - 1 do
-      local a0 = from + step / steps * math.pi / 2
-      local a1 = from + (step + 1) / steps * math.pi / 2
-      vertex(x, y, sx * math.sqrt(0.5), sy * math.sqrt(0.5))
-      vertex(cx + radius * math.cos(a0), cy + radius * math.sin(a0), math.cos(a0), math.sin(a0))
-      vertex(cx + radius * math.cos(a1), cy + radius * math.sin(a1), math.cos(a1), math.sin(a1))
+    local base = #vertices
+    for _, d in ipairs(LCD_CORNER_RINGS) do
+      local round = BEZEL.radius - d
+      for step = 0, arcSteps do
+        local angle = corner.from + step / arcSteps * math.pi / 2
+        local nx, ny = math.cos(angle), math.sin(angle)
+        local x = corner.cx + round * nx
+        local y = corner.cy + round * ny
+        local r, g, b = bezelShade(x, y, d, nx, ny)
+        vertices[#vertices + 1] = { x, y, 0, 0, r, g, b, 1 }
+      end
+    end
+    for ring = 0, #LCD_CORNER_RINGS - 2 do
+      for step = 0, arcSteps - 1 do
+        local a = base + ring * stride + step + 1
+        local b = a + 1
+        local c = a + stride
+        local d = c + 1
+        map[#map + 1], map[#map + 2], map[#map + 3] = a, b, c
+        map[#map + 1], map[#map + 2], map[#map + 3] = b, d, c
+      end
     end
   end
+  local mesh = graphics.newMesh(vertices, "triangles", "static") --[[@as love.Mesh]]
+  mesh:setVertexMap(map)
+  return mesh
+end
+
+-- Recessed arrow facets for the left and right buttons: a shallow
+-- triangular pit with a lit lower wall and a shadowed upper wall, kept
+-- close to the cap tone so the marker stays subtle.
+---@param graphics table<string, unknown>
+---@param side "left"|"right"
+---@return love.Mesh
+local function arrowMesh(graphics, side)
+  local floor = { mix(CAP_LOW, CAP_SHADE, 0.22) }
+  local litColor = { toward(floor[1], floor[2], floor[3], SPECULAR, 0.12) }
+  local shadowColor = { toward(floor[1], floor[2], floor[3], BEZEL_LOW, 0.1) }
+  local sign = side == "left" and -1 or 1
+  local radius = 5.2
+  local outer = {
+    { x = sign * radius, y = 0 },
+    { x = -sign * radius / 2, y = -radius * math.sqrt(3) / 2 },
+    { x = -sign * radius / 2, y = radius * math.sqrt(3) / 2 },
+  }
+  local centroid = { x = 0, y = 0 }
+  local inner = {}
+  for index, point in ipairs(outer) do
+    inner[index] = { x = point.x * 0.75, y = point.y * 0.75 }
+  end
+  local vertices = {}
+  local function emit(point, color)
+    vertices[#vertices + 1] = { point.x, point.y, 0, 0, color[1], color[2], color[3], 1 }
+  end
+  for index = 1, 3 do
+    local nextIndex = index % 3 + 1
+    local mid = {
+      x = (outer[index].x + outer[nextIndex].x) / 2,
+      y = (outer[index].y + outer[nextIndex].y) / 2,
+    }
+    local dx, dy = mid.x - centroid.x, mid.y - centroid.y
+    local length = math.sqrt(dx * dx + dy * dy)
+    if length > 0 then
+      dx, dy = dx / length, dy / length
+    end
+    local outwardLight = dx * LIGHT_X + dy * LIGHT_Y
+    local inwardLight = -outwardLight
+    local color
+    if inwardLight > 0 then
+      color = { toward(floor[1], floor[2], floor[3], litColor, inwardLight) }
+    else
+      color = { toward(floor[1], floor[2], floor[3], shadowColor, -inwardLight) }
+    end
+    emit(outer[index], color)
+    emit(outer[nextIndex], color)
+    emit(inner[nextIndex], color)
+    emit(outer[index], color)
+    emit(inner[nextIndex], color)
+    emit(inner[index], color)
+  end
+  emit(inner[1], floor)
+  emit(inner[2], floor)
+  emit(inner[3], floor)
   return graphics.newMesh(vertices, "triangles", "static") --[[@as love.Mesh]]
 end
 
@@ -476,11 +560,12 @@ local function partsFor(graphics)
     bezel = contourMesh(
       graphics,
       BEZEL,
-      insetsFor(BEZEL, { 0, 0.3, 0.6, 0.9, 1.25, 1.55, 1.8, 2.05, 2.35, 2.6, 2.85, 3.3, 3.7, 4.5 }),
+      insetsFor(BEZEL, { 0, 0.3, 0.6, 0.9, 1.25, 1.55, 1.8, 2.05, 2.35, 2.6, 2.85, 3.3, 3.7, 4.0, 4.5 }),
       bezelShade
     ),
-    lcdShadow = contourMesh(graphics, LCD_WINDOW, { 0, 0.5, 1, 1.75, 2.5 }, lcdShadowShade),
+    lcdShadow = contourMesh(graphics, LCD_WINDOW, { 0, 0.5, 1, 1.75, 2.5, LCD_SHADOW_DEPTH }, lcdShadowShade),
     lcdCorners = lcdCornerMesh(graphics),
+    arrows = { left = arrowMesh(graphics, "left"), right = arrowMesh(graphics, "right") },
     caps = {},
     seams = {},
     shadows = {},
@@ -550,6 +635,10 @@ function PokewalkerDevice.draw(graphics, state)
     graphics.circle("line", cx, cy, radius + SEAM_WIDTH, 64)
     graphics.setColor(tone, tone, tone, alpha)
     graphics.draw(parts.caps[name].mesh, cx, cy, down and math.pi or 0)
+    if name ~= "center" then
+      graphics.setColor(tone, tone, tone, alpha)
+      graphics.draw(parts.arrows[name], cx, cy)
+    end
     graphics.setColor(SEAM[1], SEAM[2], SEAM[3], alpha)
     graphics.circle("line", cx, cy, radius, 64)
   end
@@ -568,8 +657,8 @@ function PokewalkerDevice.drawOverlay(graphics)
   graphics.setLineStyle("smooth")
   graphics.setLineWidth(STROKE_WIDTH)
   graphics.setColor(1, 1, 1, 1)
-  graphics.draw(parts.lcdShadow.mesh, 0, 0)
   graphics.draw(parts.lcdCorners, 0, 0)
+  graphics.draw(parts.lcdShadow.mesh, 0, 0)
   graphics.setColor(BEZEL_LOW[1], BEZEL_LOW[2], BEZEL_LOW[3], 1)
   graphics.polygon("line", parts.lcdShadow.outline)
   graphics.setLineStyle(lineStyle)

@@ -3114,7 +3114,7 @@ local function pressOutside(screen)
   screen:updateFixed({ { type = "pointer_down", pointerId = "mouse:1", x = 2, y = 2 } })
 end
 
-function T.wide_field_host_frames_the_walker_at_integer_scale()
+function T.wide_field_host_fits_the_walker_bare_at_integer_scale()
   local world = Fixture.newWorld({ total = 0 })
   local session = liveSessionFor(world)
   local screen = openCatalogScreen(world, session, world.source, {
@@ -3130,9 +3130,18 @@ function T.wide_field_host_frames_the_walker_at_integer_scale()
   local frame = placement.frame
   Assert.equal(frame.x + frame.width / 2, 640, "the device is centred horizontally")
   Assert.equal(frame.y + frame.height / 2, 360, "the device is centred vertically")
-  Assert.isTrue(#plan.frames > 0, "the wide field host decorates the device with its frame")
+  Assert.equal(#plan.frames, 0, "the wide field host draws no application frame around the device")
   Assert.equal(screen:status().width, 256, "the published logical width is the device width")
   Assert.equal(screen:status().height, 192, "the published logical height is the device height")
+  act(screen, "depart")
+  Assert.equal(screen:status().phase, "box", "CONNECT opens the box picker")
+  local boxed = assert(screen:presentationPlan(), "the box picker publishes a presentation plan")
+  Assert.isTrue(#boxed.frames > 0, "the field frames the box picker")
+  Assert.equal(boxed.frames[1].contentBox.width, 256, "the frame surrounds the device-sized picker")
+  Assert.equal(boxed.frames[1].contentBox.height, 192, "the frame surrounds the device-sized picker")
+  device(screen, "back")
+  Assert.equal(screen:status().phase, "home", "B returns to the bare device")
+  Assert.equal(#assert(screen:presentationPlan()).frames, 0, "the device itself stays bare")
   screen:dispose()
 end
 
@@ -3156,6 +3165,7 @@ function T.standalone_host_publishes_no_frame_and_takes_an_outside_press_as_back
   Assert.equal(#plan.frames, 0, "the standalone device carries no dialogue frame")
   act(screen, "depart")
   Assert.equal(screen:status().phase, "box", "setup opens the box picker")
+  Assert.equal(#assert(screen:presentationPlan()).frames, 0, "the standalone box picker stays unframed")
   pressOutside(screen)
   Assert.equal(screen:status().phase, "home", "an outside press backs out of the box picker")
   Assert.equal(#results, 0, "an outside press past home does not leave the route")

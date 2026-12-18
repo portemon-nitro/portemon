@@ -2,7 +2,9 @@
 -- the resolver publishes the exact MenuSurface token the view carries
 -- in the plan content, and pointer edges forward pane-local over that
 -- token, never hit-tested here. Paint delegates to the screen's own
--- render closure over the published view.
+-- render closure over the published view. The device is presented bare
+-- in every host except the field's box picker, which takes the
+-- application frame.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 
@@ -44,7 +46,15 @@ local function planFor(view)
   local height = assert(view.height, "the companion plan needs its logical height") --[[@as integer]]
   local context = assert(view.layoutContext, "the companion plan needs its layout context")
   local native = { id = "walker", width = width, height = height }
-  local geometry = ApplicationLayout.coverOrFrame(context, native, { maxOverdraw = ZERO_CROP })
+  -- Only the field's box picker takes the application frame; the device
+  -- itself and the standalone route present bare.
+  local framed = view.live == true and view.phase == "box"
+  local geometry
+  if framed then
+    geometry = ApplicationLayout.coverOrFrame(context, native, { maxOverdraw = ZERO_CROP })
+  else
+    geometry = ApplicationLayout.fullscreen(context, native, { maxOverdraw = ZERO_CROP })
+  end
   if geometry.placements["walker"] == nil then
     -- A host too small for an integer device keeps the whole device
     -- visible at a fractional fit rather than publishing nothing.
@@ -53,9 +63,7 @@ local function planFor(view)
   local pane = geometry.placements["walker"]
   return {
     panes = pane ~= nil and { { id = "walker", placement = pane, interactive = true } } or {},
-    -- Only the field decorates the device with its dialogue frame; the
-    -- standalone device sits bare on the app backdrop.
-    frames = view.live == true and geometry.frames or {},
+    frames = framed and geometry.frames or {},
     content = {
       menuPlan = assert(view.menuPlan, "the companion plan carries its admitted leaf plan"),
       width = width,

@@ -22,6 +22,11 @@
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local AudioBank = require("libs.assets.src.audio.AudioBank")
 
+-- The walker overlay ducks the field BGM to 30% of its closed level
+-- over a short source-frame ramp.
+local POKEWALKER_BGM_PERCENT = 30
+local POKEWALKER_DUCK_FRAMES = 20
+
 ---@class FieldAudioControllerOptions
 ---@field sound GameSound
 ---@field provider AudioAssetProvider
@@ -96,6 +101,8 @@ function FieldAudioController.new(opts)
     _surfMusicStaged = false,
     _environment = nil,
     _pendingFieldMusicPolicy = nil,
+    _fieldMusicTarget = 128,
+    _pokewalkerOpen = false,
     _policySuspendedBy = nil,
     _predictionEpoch = 0,
     _predictedBankIds = {},
@@ -613,7 +620,7 @@ function FieldAudioController:enterMap(runtimeMap, options)
     local oldFieldMusic = self._fieldMusic
     self._sound:stopSequenceWithFade(oldSequence, 10)
     if oldFieldMusic ~= nil then
-      self._sound:moveSequenceVolume(oldFieldMusic, 128, 15)
+      self._sound:moveSequenceVolume(oldFieldMusic, self:_effectiveMusicTarget(128), 15)
     end
     self._environment = nil
   end
@@ -635,6 +642,7 @@ function FieldAudioController:enterMap(runtimeMap, options)
 
   -- 4. Compute/store new base _fieldMusic from new map-header policy
   self._fieldMusic = self:mapHeaderMusic()
+  self._fieldMusicTarget = 128
 
   -- 5. When play=true, play new effective BGM before ordinary soundplate selection.
   -- A presented battle hold suppresses this automatic playback while map
@@ -646,6 +654,7 @@ function FieldAudioController:enterMap(runtimeMap, options)
     self:_prefetchPredictedBanks(runtimeMap.fieldData)
     return
   end
+  local startedMusic = false
   if options.play then
     local effective = self:effectiveMusic()
     local radioLatched = self._sound:currentRadioSequence() ~= nil
@@ -660,8 +669,12 @@ function FieldAudioController:enterMap(runtimeMap, options)
         -- to another sequence. Without radio the reference comparison alone
         -- decides, so ordinary entries keep their behavior.
         self._sound:playMusic(effective)
+        startedMusic = true
       end
     end
+  end
+  if startedMusic and self._pokewalkerOpen then
+    self:_applyPokewalkerDuck(POKEWALKER_DUCK_FRAMES)
   end
 
   -- 6. Ordinary soundplate selection on map entry, immediately after BGM (the
@@ -705,6 +718,7 @@ function FieldAudioController:enterZone(runtimeMap)
   else
     self._pendingFieldMusicPolicy = nil
   end
+  self._fieldMusicTarget = 128
 
   self:_deactivateSoundplate()
   self._musicOverride = nil
@@ -887,6 +901,7 @@ end
 function FieldAudioController:_applyOrDeferFieldMusicTarget(target, durationFrames)
   assert(target >= 0 and target <= 128, "volume target must be an integer in 0..128")
   assert(durationFrames > 0 and durationFrames % 1 == 0, "fader ramp duration must be a positive integer")
+  self._fieldMusicTarget = target
 
   local pending = self._pendingFieldMusicPolicy
   if pending ~= nil then
@@ -899,8 +914,43 @@ function FieldAudioController:_applyOrDeferFieldMusicTarget(target, durationFram
   -- traversal override can make differ from the map-header music.
   local playing = self:effectiveMusic()
   if playing ~= nil then
-    self._sound:moveSequenceVolume(playing, target, durationFrames)
+    self._sound:moveSequenceVolume(playing, self:_effectiveMusicTarget(target), durationFrames)
   end
+end
+
+---@param target integer
+---@return integer
+function FieldAudioController:_effectiveMusicTarget(target)
+  if not self._pokewalkerOpen then
+    return target
+  end
+  return math.floor(target * POKEWALKER_BGM_PERCENT / 100 + 0.5)
+end
+
+-- Ramps the currently playing field BGM to its policy target under the
+-- current walker overlay state; a pending seamless replacement owns its
+-- own deferred target.
+---@param durationFrames integer
+function FieldAudioController:_applyPokewalkerDuck(durationFrames)
+  if self._pendingFieldMusicPolicy ~= nil then
+    return
+  end
+  local playing = self:effectiveMusic()
+  if playing ~= nil then
+    self._sound:moveSequenceVolume(playing, self:_effectiveMusicTarget(self._fieldMusicTarget), durationFrames)
+  end
+end
+
+-- Lowers the field BGM smoothly while the companion device overlays the
+-- field and restores its policy target once the device closes.
+---@param open boolean
+function FieldAudioController:setPokewalkerOpen(open)
+  assert(type(open) == "boolean", "pokewalker overlay state must be a boolean")
+  if self._pokewalkerOpen == open then
+    return
+  end
+  self._pokewalkerOpen = open
+  self:_applyPokewalkerDuck(POKEWALKER_DUCK_FRAMES)
 end
 
 -- Delegates to GameSound:updateSoundFrame() for one ordinary source frame.
@@ -912,7 +962,9 @@ function FieldAudioController:updateSoundFrame()
     if current ~= nil and current == pending.destinationMusicId then
       self._pendingFieldMusicPolicy = nil
       if pending.target ~= nil then
-        self._sound:moveSequenceVolume(current, pending.target, pending.durationFrames)
+        self._sound:moveSequenceVolume(current, self:_effectiveMusicTarget(pending.target), pending.durationFrames)
+      elseif self._pokewalkerOpen then
+        self:_applyPokewalkerDuck(POKEWALKER_DUCK_FRAMES)
       end
     elseif current ~= pending.sourceMusicId or not self._sound:isMusicFadeActive() then
       self._pendingFieldMusicPolicy = nil
@@ -996,7 +1048,11 @@ function FieldAudioController:playMusic(idOrSymbol)
   if self._policySuspendedBy ~= nil and self._sound:currentMusic() ~= nil then
     self._sound:stopMusic()
   end
-  return self._sound:playMusic(idOrSymbol)
+  local started = self._sound:playMusic(idOrSymbol)
+  if self._pokewalkerOpen then
+    self:_applyPokewalkerDuck(POKEWALKER_DUCK_FRAMES)
+  end
+  return started
 end
 
 ---@return boolean stopped true once the music stop reaches the engine player

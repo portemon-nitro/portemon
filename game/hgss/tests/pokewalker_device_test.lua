@@ -56,8 +56,15 @@ function T.hit_testing_resolves_each_control_and_nothing_over_the_lcd()
   local x, y = centre(Device.LCD_RECT)
   Assert.equal(Device.buttonAt(x, y), nil, "the LCD is not a button")
   local left = Device.BUTTON_RECTS.left
-  Assert.equal(Device.buttonAt(left.x - 3, left.y), "left", "hit areas pad the drawn button")
-  Assert.equal(Device.buttonAt(left.x - 4, left.y), nil, "padding stops at 3px")
+  Assert.equal(Device.buttonAt(left.x - 9, left.y), "left", "hit areas give each button a generous target")
+  Assert.equal(Device.buttonAt(left.x - 10, left.y), nil, "padding stops at 9px")
+  local center = Device.BUTTON_RECTS.center
+  Assert.isTrue(center.x - left.x - left.width > 16, "the side buttons sit apart from the centre button for touch")
+  local pad = 9
+  Assert.isTrue(
+    left.x + left.width + pad <= center.x - pad and center.x + center.width + pad <= Device.BUTTON_RECTS.right.x - pad,
+    "the padded touch targets stay disjoint"
+  )
 end
 
 function T.lcd_shades_are_distinct_and_ordered_light_to_dark()
@@ -237,6 +244,56 @@ function T.buttons_sit_on_the_opaque_shell()
   end
 end
 
+function T.side_buttons_paint_subtle_recessed_arrow_facets()
+  local graphics = recordingGraphics()
+  Device.draw(graphics, state())
+  for _, name in ipairs({ "left", "right" }) do
+    local placed = drawnAt(graphics, Device.BUTTON_RECTS[name])
+    Assert.equal(#placed, 3, name .. " button paints seam, cap, and recessed arrow")
+    local arrow = placed[3]
+    local darkest, brightest = math.huge, -1
+    local minY, maxY = math.huge, -math.huge
+    local points, radii = {}, {}
+    for _, vertex in ipairs(arrow.mesh.vertices) do
+      local luminance = (vertex[5] + vertex[6] + vertex[7]) / 3
+      darkest = math.min(darkest, luminance)
+      brightest = math.max(brightest, luminance)
+      minY = math.min(minY, vertex[2])
+      maxY = math.max(maxY, vertex[2])
+      local key = string.format("%.3f,%.3f", vertex[1], vertex[2])
+      if points[key] == nil then
+        points[key] = { x = vertex[1], y = vertex[2] }
+        radii[key] = math.sqrt(vertex[1] * vertex[1] + vertex[2] * vertex[2])
+      end
+    end
+    local outerPoints, outerRadius = {}, 0
+    for key, point in pairs(points) do
+      if radii[key] > outerRadius + 1e-6 then
+        outerRadius = radii[key]
+        outerPoints = { point }
+      elseif math.abs(radii[key] - outerRadius) <= 1e-6 then
+        outerPoints[#outerPoints + 1] = point
+      end
+    end
+    Assert.equal(#outerPoints, 3, name .. " arrow keeps three outer vertices")
+    Assert.isTrue(outerRadius >= 5, name .. " arrow is large enough to read on the cap")
+    Assert.isTrue(
+      outerRadius <= Device.BUTTON_RECTS[name].width / 2 - 1,
+      name .. " arrow keeps a border inside the cap"
+    )
+    local sumX, sumY = 0, 0
+    for _, point in ipairs(outerPoints) do
+      sumX, sumY = sumX + point.x, sumY + point.y
+    end
+    Assert.near(sumX / 3, 0, 0.01, name .. " arrow is centred on the cap")
+    Assert.near(sumY / 3, 0, 0.01, name .. " arrow is centred on the cap")
+    Assert.isTrue(brightest - darkest >= 0.05, name .. " arrow has lit and shadowed bevel walls")
+    Assert.isTrue(brightest - darkest <= 0.35, name .. " arrow shading stays subtle")
+    Assert.isTrue(darkest >= 0.35 and brightest <= 0.95, name .. " arrow tones stay close to the cap")
+  end
+  Assert.equal(#drawnAt(graphics, Device.BUTTON_RECTS.center), 2, "the centre button carries no arrow")
+end
+
 function T.meshes_are_built_once_per_graphics_and_caller_state_is_restored()
   local graphics = recordingGraphics()
   Device.draw(graphics, state())
@@ -259,16 +316,30 @@ function T.overlay_rounds_and_shades_only_the_lcd_edges()
   local lcd = Device.LCD_RECT
   local cx, cy = centre(lcd)
   local middle = { x = lcd.x + 8, y = lcd.y + 8, width = lcd.width - 16, height = lcd.height - 16 }
+  -- The corner sectors repaint the bezel ring the square LCD corners
+  -- cover: the bezel outer bounds lie 4px outside the LCD rectangle.
+  local bezel = { x = lcd.x - 4, y = lcd.y - 4, width = lcd.width + 8, height = lcd.height + 8 }
   local all = draws(graphics)
   Assert.isTrue(#all > 0, "the overlay paints meshes")
+  local brightest = 0
+  local shadowAlpha, shadowDepth = 0, 0
   for _, call in ipairs(all) do
+    for _, vertex in ipairs(call.mesh.vertices) do
+      brightest = math.max(brightest, (vertex[5] + vertex[6] + vertex[7]) / 3)
+      if vertex[5] == 0 and vertex[6] == 0 and vertex[7] == 0 then
+        shadowAlpha = math.max(shadowAlpha, vertex[8])
+        if vertex[1] > lcd.x + 8 and vertex[1] < lcd.x + lcd.width - 8 then
+          shadowDepth = math.max(shadowDepth, vertex[2] - lcd.y)
+        end
+      end
+    end
     for _, t in ipairs(triangles(call)) do
       Assert.isFalse(insideTriangle(t, cx, cy), "the LCD middle stays uncovered")
       for index = 1, 6, 2 do
         local x, y = t[index], t[index + 1]
         Assert.isTrue(
-          x >= lcd.x and x <= lcd.x + lcd.width and y >= lcd.y and y <= lcd.y + lcd.height,
-          "the overlay stays on the LCD"
+          x >= bezel.x and x <= bezel.x + bezel.width and y >= bezel.y and y <= bezel.y + bezel.height,
+          "the overlay stays within the bezel"
         )
         Assert.isFalse(
           overlaps({ x = x, y = y, width = 0.001, height = 0.001 }, middle),
@@ -277,6 +348,9 @@ function T.overlay_rounds_and_shades_only_the_lcd_edges()
       end
     end
   end
+  Assert.isTrue(brightest >= 0.35, "the corner sectors restore the bezel's gloss band")
+  Assert.isTrue(shadowAlpha >= 0.75, "the LCD edge shadow darkens the recess")
+  Assert.isTrue(shadowDepth >= 3.4, "the LCD edge shadow reaches deeper into the display")
   Assert.equal(graphics.lineStyle, "rough", "the caller's line style is restored")
   Assert.equal(graphics.lineWidth, 1, "the caller's line width is restored")
   Assert.equal(table.concat(graphics.color, ","), "1,1,1,1", "the colour is left white")

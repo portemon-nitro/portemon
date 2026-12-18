@@ -1562,4 +1562,50 @@ function T.footsteps_play_at_the_footstep_volume_and_field_bank_ones_use_the_fie
   Assert.isTrue(controller:isEffectPlaying("SEQ_SE_GS_ASHIOTO_A_WALK"))
 end
 
+function T.pokewalker_overlay_ducks_field_music_smoothly()
+  local controller, sound, spy, fdA = musicScenario()
+  controller:enterMap({ fieldData = fdA }, { play = true })
+  spy.moves = {}
+
+  controller:setPokewalkerOpen(true)
+  Assert.equal(#spy.moves, 1, "opening the walker ramps the field BGM")
+  Assert.deepEqual(
+    spy.moves[1],
+    { ref = 10, target = 38, duration = 20 },
+    "the open walker ducks the BGM to 30% over a smooth ramp"
+  )
+
+  controller:setPokewalkerOpen(true)
+  Assert.equal(#spy.moves, 1, "repeating the open state does nothing")
+
+  controller:setPokewalkerOpen(false)
+  Assert.equal(#spy.moves, 2, "closing the walker ramps the field BGM back")
+  Assert.deepEqual(
+    spy.moves[2],
+    { ref = 10, target = 128, duration = 20 },
+    "closing restores the full field music target"
+  )
+end
+
+function T.soundplate_duck_scales_under_the_pokewalker_overlay()
+  local controller, sound, _, _, spy, _, fdB = seamlessSoundplateScenario()
+  controller:setPokewalkerOpen(true)
+  controller:enterZone(runtimeMap(fdB))
+  for _ = 1, 62 do
+    controller:updateSoundFrame()
+  end
+  Assert.equal(sound:currentMusic(), 11, "the destination BGM is admitted")
+  local applied
+  for index = #spy.moves, 1, -1 do
+    if spy.moves[index].ref == 11 then
+      applied = spy.moves[index]
+      break
+    end
+  end
+  Assert.notNil(applied, "the destination soundplate applies its BGM target")
+  Assert.equal(applied.target, 19, "the plate target is ducked to 30% while the walker overlays")
+  controller:setPokewalkerOpen(false)
+  Assert.equal(spy.moves[#spy.moves].target, 64, "closing restores the plate's own duck target")
+end
+
 return { tests = T }
