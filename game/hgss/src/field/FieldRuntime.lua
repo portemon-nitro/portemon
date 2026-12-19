@@ -591,11 +591,10 @@ end
 ---@field saveStatus string?
 ---@field returnToMainMenu (fun())? the host's own main-menu route the League ending hands back
 ---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
----@field private _titleReturnError string? diagnostic of the last failed save-and-return
 ---@field private _walkerLaunchRefusal string? diagnostic of the last refused warm shortcut launch
 ---@field private _walkerLiveDirty boolean? a live companion transfer awaits its retail-equivalent save
 ---@field private _walkerRefusalNoticeTick integer? field tick when the last warm refusal was published as a notice
----@field private _pendingTitleReturn { save: boolean }? explicit Options return awaiting modal closure
+---@field private _pendingTitleReturn boolean? explicit Options quit awaiting modal closure
 ---@field private _walkerAvailable fun(): boolean? live companion eligibility query owned beside the PC host
 ---@field endingPresentation table<string, unknown>? the ending's prepared presentation bundle owner
 ---@field gameClear table<string, unknown>? the League ending coordinator (nil before composition / after teardown)
@@ -1926,6 +1925,13 @@ function FieldRuntime:_composeFieldServices(boot)
     transition = self.followingMonTransition,
     inhibitState = self.followingMonState,
   })
+  if boot.loadedGame ~= nil then
+    -- A restored game opens its saved map through FollowMon_ChangeMon:
+    -- without a saved partner object the source marks recreation pending
+    -- and FollowMon_RecreateForMap creates the partner on the player's
+    -- committed tile, hidden until its first trail step.
+    self.followingMon:rejoin("load")
+  end
   self.gymMechanism = GymMechanism.new({
     state = self.gymMechanismState,
     geometry = self.gymMechanismGeometry,
@@ -3419,7 +3425,9 @@ function FieldRuntime:update(dt)
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
-    self:_stepTitleReturn()
+    if self:_stepTitleReturn() then
+      return
+    end
     self:_stepSaveFeedback()
     self:_advanceFlashDarkness(self.runtimeMap)
     if self.scripts and self.scripts.fieldMoveCue then
@@ -3451,7 +3459,9 @@ function FieldRuntime:update(dt)
         uiEvents = self.input:uiSnapshot(self.session.tick + 1),
       })
       if endingStatus == "complete" then
-        self:_finishLeagueEnding()
+        if self:_finishLeagueEnding() then
+          return
+        end
       end
     elseif self._endingUi then
       -- The ending closed without completing (the application exited): its
@@ -5092,61 +5102,42 @@ function FieldRuntime:walkerRefusalNotice()
   return { tick = noticeTick }
 end
 
--- Records the explicit Options return decision once the options modal
--- has closed; the per-tick stepper below publishes it through the
--- ordinary save path (or discards) and only then takes the title route.
----@param request { save: boolean }
-function FieldRuntime:_requestTitleReturn(request)
-  assert(type(request) == "table" and type(request.save) == "boolean", "a title return names its save decision")
-  assert(self._pendingTitleReturn == nil, "one title return is pending at a time")
-  self._pendingTitleReturn = { save = request.save }
+-- Records the explicit Options quit once the options modal has closed;
+-- the per-tick stepper below discards the draft and takes the host Main
+-- Menu save-selection route without writing a game save. Returns whether
+-- the route ran: the host disposes this runtime synchronously, so the
+-- caller must stop before touching the disposed field state.
+function FieldRuntime:_requestTitleReturn()
+  assert(self._pendingTitleReturn == nil, "one quit is pending at a time")
+  self._pendingTitleReturn = true
 end
 
 -- The pending title return, admitted only once the options modal (and
--- every other application modal) has closed. A failed ordinary save
--- stays in the game with the menu rebuilt; nothing routes to the title.
+-- every other application modal) has closed. The route leaves without
+-- saving or applying the detached Options draft.
+---@return boolean routed true when the host route ran and disposed this runtime
 function FieldRuntime:_stepTitleReturn()
-  local pending = self._pendingTitleReturn
-  if pending == nil then
-    return
+  if self._pendingTitleReturn ~= true then
+    return false
   end
   local applicationHost = self.applicationHost
   if applicationHost ~= nil and applicationHost:isActive() then
     local status = applicationHost:status()
     if status.phase == "application" then
-      return
+      return false
     end
   end
   local pcHost = self.pcApplicationHost
   if pcHost ~= nil and pcHost:isActive() then
-    return
+    return false
   end
   self._pendingTitleReturn = nil
-  if pending.save then
-    local ok, saveError = pcall(function()
-      self:_saveCheckpoint()
-    end)
-    if not ok then
-      -- The ordinary save failure is preserved, never swallowed: the
-      -- game stays active with input intact, the diagnostic rides the
-      -- runtime's save-status surface, and retrying Options -> Return
-      -- to Title re-attempts the same ordinary save. Ordinary Save and
-      -- process quit are untouched.
-      self._titleReturnError = tostring(saveError)
-      self.saveStatus = "Save failed: " .. self._titleReturnError
-      return
-    end
-  end
-  self._titleReturnError = nil
   local route = self.returnToMainMenu
   if route ~= nil then
     route()
+    return true
   end
-end
-
----@return string? diagnostic of the last failed save-and-return attempt
-function FieldRuntime:titleReturnError()
-  return self._titleReturnError
+  return false
 end
 
 function FieldRuntime:failVoltorbFlipPresentation(reason)
@@ -5161,7 +5152,9 @@ end
 -- source script must never resume its own tail (the native path resets the
 -- system instead), so the ending releases that environment, the ending's own
 -- leases, and only then hands the host its main-menu route. The field is
--- disposed by that route's own state transition, never here.
+-- disposed by that route's own state transition, never here. Returns whether
+-- the route ran so the caller stops before touching disposed state.
+---@return boolean routed true when the host route ran and disposed this runtime
 function FieldRuntime:_finishLeagueEnding()
   if self._endingUi then
     self.input:clearUi()
@@ -5184,7 +5177,9 @@ function FieldRuntime:_finishLeagueEnding()
   local route = self.returnToMainMenu
   if route ~= nil then
     route()
+    return true
   end
+  return false
 end
 
 -- Composes the one authoritative dex owner before the mon service: the

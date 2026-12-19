@@ -1406,34 +1406,34 @@ end
 -- An unmapped battler-state word on the cyclic picture callback is a
 -- source-proven no-op: the animation has no target, so lowering emits an
 -- explicit noop instead of inventing one.
-function T.unmapped_cyclic_picture_state_lowers_as_an_explicit_noop()
+function T.unmapped_stretch_battler_state_lowers_as_an_explicit_noop()
   local sources = require("romdump.src.config.BattleAnimationSources")
   local plan = assert(sources.resolveBattleAnimationCallback({ 42, 1, 0x999 }))
   Assert.deepEqual(plan, { op = "noop" }, "an unmapped state word lowers as an explicit no-op")
 end
 
-function T.mapped_cyclic_picture_state_selects_its_position_transition()
+function T.mapped_stretch_battler_state_selects_its_scale_transition()
   local sources = require("romdump.src.config.BattleAnimationSources")
   local plan = assert(
     sources.resolveBattleAnimationCallback({ 42, 8, 0x102, 0, 10, 0, 20, 1, 0, 5 }),
-    "a mapped state word resolves its position transition"
+    "a mapped state word resolves its scale transition"
   )
   Assert.equal(
     plan.taskKind,
-    "pokemon-picture-cyclic-two-phase-position-transition",
-    "the mapped state selects the cyclic position task kind"
+    "pokemon-picture-stretch-battler-transition",
+    "the mapped state selects the stretch-battler task kind"
   )
   Assert.equal(plan.context, "pokemon-picture", "the transition stays in the picture context")
   Assert.equal(plan.parameters.pictureTarget, "attacker", "the mapped state word names the attacker")
 end
 
-function T.zero_divisor_cyclic_picture_fails_closed()
+function T.zero_divisor_stretch_battler_fails_closed()
   local sources = require("romdump.src.config.BattleAnimationSources")
   local plan, reason = sources.resolveBattleAnimationCallback({ 42, 8, 0x102, 0, 10, 0, 20, 0, 0, 5 })
-  Assert.isNil(plan, "a zero interpolation divisor stages no transition")
+  Assert.isNil(plan, "a zero scale divisor stages no transition")
   Assert.isTrue(
     type(reason) == "string" and reason:find("divisor", 1, true) ~= nil,
-    "a zero interpolation divisor names its failure: " .. tostring(reason)
+    "a zero scale divisor names its failure: " .. tostring(reason)
   )
 end
 

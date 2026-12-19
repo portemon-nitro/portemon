@@ -886,6 +886,28 @@ function T.partial_arrival_without_a_live_warp_still_fails()
   Assert.isTrue(navigation:takeFailure(), "an unreachable tap with no warp still reports failure")
 end
 
+function T.unreachable_adjacent_tap_turns_to_face_the_tapped_tile()
+  local blocked = { ["5:1"] = true, ["4:1"] = true }
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 1, surfaceId = 0 }))
+  local step = awaitIntent(navigation, query, 512, "partial adjacent walk edge")
+  Assert.equal(step.direction, "east", "the partial route walks to the closest reachable tile")
+  driveEdge(navigation, query, step)
+  Assert.equal(player.fieldX, 5)
+  Assert.equal(player.fieldZ, 0)
+  local turn = awaitIntent(navigation, query, 512, "adjacent arrival facing turn")
+  Assert.notNil(turn, "arriving beside the unreachable tapped tile turns toward it")
+  Assert.equal(turn.turn, "south", "the player faces the adjacent tapped tile")
+  Assert.isNil(turn.direction, "the facing turn never steps")
+  player.facing = turn.turn
+  Assert.isNil(navigation:nextIntent(query), "the facing turn retires the unfinished route")
+  Assert.isFalse(navigation:isActive())
+  Assert.isTrue(navigation:takeFailure(), "the unreachable tap still reports failure after facing it")
+end
+
 function T.partial_arrival_steps_into_an_active_script_trigger_then_stops()
   -- A single-row corridor: the rows above and below are walled off, so
   -- the only walkable path to the goal crosses the terminal tile.

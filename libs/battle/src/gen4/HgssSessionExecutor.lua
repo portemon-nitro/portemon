@@ -2334,6 +2334,7 @@ local function sampleTimingState(state, speciesFacts)
     soundproof = soundproof,
     magicGuard = magicGuard,
     abilities = abilities,
+    weather = weatherSuppressed(state) and "none" or activeWeather(state),
     weatherSuppressed = weatherSuppressed(state),
   }
 end
@@ -8200,6 +8201,62 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
     end
+    -- Residual handlers own no mon reads: deferred drowsiness (Yawn)
+    -- reads and writes the canonical status through these callbacks and
+    -- resolves live Uproar presence from the shared effect bag. The
+    -- status write stays silent and returns the request for the pass
+    -- emitter so event order follows residual phase order.
+    local function residualStatusOf(combatantId)
+      return context:statusOf(combatantId)
+    end
+    local function writeResidualStatus(combatantId, key, conditionState)
+      local combatant = BattleState.combatant(state, combatantId)
+      if combatant.active == nil or (health[combatantId] or combatant.hp or 0) <= 0 then
+        return false
+      end
+      local mon = combatant.mon --[[@as table<string, unknown>]]
+      local condition = mon.condition --[[@as table<string, unknown>]]
+      if
+        #condition.effects --[[@as table<integer, unknown>]]
+        > 0
+      then
+        return false
+      end
+      Status.apply(mon, key, { kind = "residual", key = "yawn", combatant = combatantId }, conditionState)
+      return true
+    end
+    local function residualUproarKind(combatantId)
+      local selfUproar = false
+      local otherUproar = false
+      for _, record in ipairs(bag:capture()) do
+        if record.key == "uproar" then
+          local instanceState = record.state --[[@as table<string, unknown>?]]
+          local turns = type(instanceState) == "table" and instanceState.turns or 0
+          local scope = record.scope --[[@as table<string, unknown>?]]
+          local owner = type(scope) == "table" and scope.combatant or nil
+          if
+            type(turns) == "number"
+            and turns > 0
+            and type(owner) == "number"
+            and (health[owner] or 0) > 0
+            and BattleState.combatant(state, owner).active ~= nil
+          then
+            if owner == combatantId then
+              selfUproar = true
+            else
+              otherUproar = true
+            end
+          end
+        end
+      end
+      if selfUproar then
+        return "self"
+      end
+      if otherUproar then
+        return "other"
+      end
+      return nil
+    end
     -- The dispatch owner serves the residual view through named
     -- collection and invocation: the view contract is duck-typed, so
     -- the session adapts method calls to plain view functions.
@@ -8405,6 +8462,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         sleeping = sample.sleeping,
         soundproof = sample.soundproof,
         wake = wake,
+        statusOf = residualStatusOf,
+        applyStatus = writeResidualStatus,
+        uproarKind = residualUproarKind,
         resume = resume,
       }, 1)
       for _, event in ipairs(outcome.events) do
@@ -8444,6 +8504,23 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             amount = record.amount,
             noBlink = noBlink and true or nil,
           }, nil, residualTickFacts(record, passOrdinal))
+        elseif record.kind == "status" then
+          local victim = record.combatant
+          assert(type(victim) == "number", "residual status names its target")
+          local victimEntry = BattleState.combatant(state, victim).active
+          local victimActivation = type(victimEntry) == "table"
+              and (victimEntry --[[@as table<string, unknown>]]).activation
+            or false
+          local sourceKey = type(record.sourceKey) == "string" and record.sourceKey or "residual"
+          context:emit("status", { kind = "residual", key = sourceKey }, { target = victim, key = record.key }, nil, {
+            operation = {
+              kind = "status-applied",
+              subject = { combatant = victim, activation = victimActivation },
+              source = { kind = "system", key = sourceKey },
+              condition = record.key,
+              application = "standard",
+            },
+          })
         else
           local cause = { kind = record.kind }
           if record.cause ~= nil then

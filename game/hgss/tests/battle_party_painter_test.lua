@@ -254,9 +254,9 @@ local function partySection()
   return { windows = stagedWindows(), buttonRects = stagedButtonRects() }
 end
 
-local function openMonMenu(flows, slot)
+local function openMonMenu(flows, slot, roster)
   Assert.isTrue(
-    flows:open(partyIntent({ party = { leadRecord(), backRecord() }, options = switchOptions(2) })),
+    flows:open(partyIntent({ party = roster or { leadRecord(), backRecord() }, options = switchOptions(2) })),
     "the party opens"
   )
   Assert.isTrue(flows:activateControl("party:" .. tostring(slot)), "the slot takes its tap")
@@ -266,8 +266,8 @@ local function openMonMenu(flows, slot)
   return view
 end
 
-local function openSummary(flows, slot)
-  openMonMenu(flows, slot)
+local function openSummary(flows, slot, roster)
+  openMonMenu(flows, slot, roster)
   drive(flows, { type = "navigate", direction = "down" })
   drive(flows, { type = "confirm" })
   for _ = 1, 8 do
@@ -296,6 +296,7 @@ local function fakeAssets(log)
     ["battle:move-type-icon"] = { width = 32, height = 16, offset = { x = -16, y = -8 } },
     ["battle:move-category-icon"] = { width = 32, height = 16, offset = { x = -16, y = -8 } },
     ["battle:status-icon"] = { width = 24, height = 8 },
+    ["battle:party-held-marker"] = { width = 8, height = 8, offset = { x = -8, y = 0 } },
     ["battle:item-icon"] = { width = 24, height = 24 },
     ["battle:cursor"] = { width = 16, height = 16 },
     ["party:button"] = { width = 64, height = 32 },
@@ -348,6 +349,11 @@ local function fakeAssets(log)
       local categoryKey = key:match("^battle:move%-category%-icon:(.+)$")
       if categoryKey ~= nil then
         local size = sizes["battle:move-category-icon"]
+        return stub(key, size.width, size.height, size.offset)
+      end
+      local markerKey = key:match("^battle:party%-held%-marker:(.+)$")
+      if markerKey ~= nil then
+        local size = sizes["battle:party-held-marker"]
         return stub(key, size.width, size.height, size.offset)
       end
       local itemKey = key:match("^battle:item%-icon:(.+)$")
@@ -532,6 +538,47 @@ function T.summary_centers_sprites_on_their_retail_anchors()
     assertDrawsCentered(graphics.draws, iconKey, 24, 12, 32, 32, painter .. " summary icon")
     assertDrawsCentered(graphics.draws, typeKeys[1], 130, 16, 32, 16, painter .. " first summary type")
     assertDrawsCentered(graphics.draws, typeKeys[2], 164, 16, 32, 16, painter .. " second summary type")
+    flows:dispose()
+  end
+end
+
+function T.party_pages_draw_retail_held_and_capsule_markers_at_their_anchors()
+  for _, painter in ipairs({ "paired", "compact" }) do
+    local flows = coordinator({ monCatalog = catalog(), partySection = partySection() })
+    local roster = {
+      leadRecord({ capsule = { id = 3, seals = {} } }),
+      backRecord(),
+    }
+    local childView = openSummary(flows, 0, roster)
+    local graphics, log = nil, nil
+    if painter == "paired" then
+      graphics, log = drawPaired(childView)
+    else
+      graphics, log = drawCompact(childView)
+    end
+    local heldDraws = drawsOf(graphics.draws, "battle:party-held-marker:item")
+    local heldPlaces = {}
+    for _, draw in ipairs(heldDraws) do
+      heldPlaces[#heldPlaces + 1] = { draw.x, draw.y }
+    end
+    table.sort(heldPlaces, function(left, right)
+      if left[1] ~= right[1] then
+        return left[1] < right[1]
+      end
+      return left[2] < right[2]
+    end)
+    Assert.deepEqual(
+      heldPlaces,
+      { { 12, 132 }, { 24, 20 } },
+      painter .. " summary draws retail 8x8 held markers at the mon-icon delta and summary anchor"
+    )
+    local capsuleDraws = drawsOf(graphics.draws, "battle:party-held-marker:capsule")
+    Assert.equal(#capsuleDraws, 1, painter .. " summary draws its capsule marker once")
+    Assert.equal(capsuleDraws[1].x, 32, painter .. " capsule marker honors its source cell offset")
+    Assert.equal(capsuleDraws[1].y, 20, painter .. " capsule marker keeps its anchored row")
+    for _, key in ipairs(log.lookups) do
+      Assert.isNil(key:match("^battle:item%-icon:"), painter .. " party pages never demand bag item icons")
+    end
     flows:dispose()
   end
 end

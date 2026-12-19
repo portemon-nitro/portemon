@@ -188,7 +188,7 @@ end
 
 local function world(options)
   options = options or {}
-  local map = runtimeMap(61)
+  local map = options.map or runtimeMap(61)
   local assets = fakeAssets({ [20153] = true, [20154] = true })
   local mgr = FieldActorManager.new({ assets = assets, policy = POLICY })
   mgr:enterMap(map, FieldEventState.new())
@@ -196,7 +196,8 @@ local function world(options)
     currentMap = map,
     fieldX = options.fieldX or 4,
     fieldZ = options.fieldZ or 5,
-    surfaceId = 0,
+    surfaceId = options.surfaceId == false and nil or options.surfaceId or 0,
+    initialWorldY = options.initialWorldY,
     facing = options.facing or "south",
   })
   local svc = service()
@@ -264,6 +265,27 @@ local function northHoleMap(mapId)
         minZ = 0,
         maxX = 32,
         maxZ = 6,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  return map
+end
+
+-- A map whose player tile (4,5) has no terrain plate at all: a hidden birth
+-- on the player tile is physically rejected until the terrain is repaired.
+local function playerTileHoleMap(mapId)
+  local map = runtimeMap(mapId)
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 5,
         normal = { x = 0, y = 1, z = 0 },
         distance = 0,
         slopeClass = "flat",
@@ -563,6 +585,34 @@ function T.hop_into_ball_ignores_an_inactive_or_hidden_follower()
   inactive.mgr:dispose()
 end
 
+-- A restored game opens with the party already present. The follower
+-- recreation follows retail FollowMon_InitMapObject/FollowMon_RecreateForMap:
+-- the partner is born hidden on the player's own committed tile and is
+-- revealed by the first observed trail step, never placed behind the player
+-- where an adjacent non-walkable surface could hold it.
+function T.initial_map_acquisition_recreates_hidden_on_the_player_tile()
+  local w = world({ fieldX = 4, fieldZ = 5, facing = "north" })
+  w.controller:rejoin("load")
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  local partnerId = assert(w.mgr:partnerId(), "the restored lead installs one partner")
+  local actor = assert(w.mgr:getById(partnerId), "the reinstalled partner is a live actor")
+  local position = actor:getFieldPosition()
+  Assert.equal(position.fieldX, w.player.fieldX, "initial recreation uses the player column")
+  Assert.equal(position.fieldZ, w.player.fieldZ, "initial recreation uses the player row")
+  Assert.equal(actor.facing, "north", "initial recreation keeps the player facing")
+  Assert.isFalse(actor:isVisible(), "initial recreation stays hidden until its first trail step")
+  Assert.isTrue(w.controller:isMovementSettled(), "initial recreation starts no follower locomotion")
+
+  driveOrdinaryStep(w, "north")
+  settleTrail(w)
+  actor = assert(w.mgr:getById(partnerId), "the partner survives the first step")
+  Assert.isTrue(actor:isVisible(), "the first trail step reveals the recreated partner")
+  Assert.equal(actor:getFieldPosition().fieldX, 4, "the revealed partner rests on the vacated tile")
+  Assert.equal(actor:getFieldPosition().fieldZ, 5, "the revealed partner rests on the vacated tile")
+  w.mgr:dispose()
+end
+
 function T.eligible_lead_installs_behind_the_player()
   local w = world()
   Assert.isFalse(w.controller:isActive(), "an empty party is not active")
@@ -600,27 +650,31 @@ function T.mid_map_lead_birth_installs_hidden_but_map_entry_stays_visible()
 end
 
 function T.hidden_birth_retries_after_placement_rejection()
-  local w = world({ fieldX = 0, facing = "east" })
+  local map = playerTileHoleMap(61)
+  local w = world({ map = map, fieldX = 4, fieldZ = 5, facing = "north", surfaceId = false, initialWorldY = 0 })
   tick(w, 1)
   w.svc:setLead(0, mon())
   tick(w, 1)
   Assert.isNil(w.mgr:partnerId(), "an unplaceable hidden birth remains unpublished")
 
-  w.player.facing = "south"
+  w.map.terrain = terrain()
   tick(w, 1)
   local actor = assert(w.mgr:getById("field:partner"), "the hidden birth retries on a later tick")
   Assert.isFalse(actor:isVisible(), "the retry keeps the hidden publication intent")
+  Assert.equal(actor:getFieldPosition().fieldX, 4, "the retried hidden birth stands on the player column")
+  Assert.equal(actor:getFieldPosition().fieldZ, 5, "the retried hidden birth stands on the player row")
   w.mgr:dispose()
 end
 
 function T.invalidated_hidden_birth_does_not_apply_to_a_replacement_lead()
-  local w = world({ fieldX = 0, facing = "east" })
+  local map = playerTileHoleMap(61)
+  local w = world({ map = map, fieldX = 4, fieldZ = 5, facing = "north", surfaceId = false, initialWorldY = 0 })
   tick(w, 1)
   w.svc:setLead(0, mon("CHIKORITA"))
   tick(w, 1)
   Assert.isNil(w.mgr:partnerId(), "the first lead is still waiting for placement")
 
-  w.player.facing = "south"
+  w.map.terrain = terrain()
   w.svc:setLead(0, mon("TOTODILE"))
   tick(w, 1)
   local actor = assert(w.mgr:getById("field:partner"), "the replacement lead publishes")
@@ -1952,6 +2006,8 @@ function T.retiring_the_partner_forgets_the_last_walk()
   Assert.notNil(w.mgr:partnerId(), "the new lead reinstalls the partner")
   Assert.isNil(w.controller._lastFollowerCommand, "a fresh install remembers nothing")
   driveScriptedWalk(w, "south", "normal")
+  Assert.isNil(w.controller._lastFollowerCommand, "a step off the overlapping birth tile starts no walk")
+  driveScriptedWalk(w, "south", "normal")
   Assert.deepEqual(
     w.controller._lastFollowerCommand,
     { direction = "south", speed = "normal" },
@@ -3091,7 +3147,7 @@ function T.map_change_mid_step_reveals_the_hidden_arrival_on_its_first_step()
     w.controller:isPartnerVisible(),
     "the live step on the new map re-shows the follower instead of waiting for a second one"
   )
-  Assert.notNil(hidden:scriptedMotionState(), "the live step starts the follower trail at once")
+  Assert.isNil(hidden:scriptedMotionState(), "a follower already on the vacated tile starts no walk")
   for progress = 1, duration do
     w.player:advanceScriptedAction(progress, duration)
     w.controller:update()

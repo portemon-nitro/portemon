@@ -33,6 +33,7 @@ local FieldRoutePlanner = require("libs.hgss.src.field.FieldRoutePlanner")
 ---@field warpCrossing { direction: string }? live arrival warp edge after an unreachable tap settles
 ---@field triggerCrossing { direction: string }? live arrival script-trigger step after a partial walk settles
 ---@field actionEmitted boolean
+---@field arrivalTurnEmitted boolean
 ---@field planMapId integer?
 ---@field planSearch FieldRoutePlannerSearch? resumable search awaiting the next tick slice
 ---@field planGoal FieldRoutePlannerGoal? goal owned by the resumable search
@@ -140,6 +141,7 @@ function FieldNavigation.new(options)
     boundaryEmitted = false,
     warpCrossing = nil,
     actionEmitted = false,
+    arrivalTurnEmitted = false,
     planMapId = nil,
     planSearch = nil,
     planGoal = nil,
@@ -172,6 +174,7 @@ function FieldNavigation:_resetRoute()
   self.warpCrossing = nil
   self.triggerCrossing = nil
   self.actionEmitted = false
+  self.arrivalTurnEmitted = false
   self.planSearch = nil
   self.planGoal = nil
   self.planStart = nil
@@ -1258,11 +1261,36 @@ function FieldNavigation:_arrivalTriggerDirection(query)
   return bestDirection
 end
 
+-- The facing from one stand tile toward an orthogonally adjacent tile, or
+-- nil when the tiles are not adjacent.
+---@param fromX integer
+---@param fromZ integer
+---@param toX integer
+---@param toZ integer
+---@return string? facing
+local function adjacentFacing(fromX, fromZ, toX, toZ)
+  local dx, dz = toX - fromX, toZ - fromZ
+  if dx == 1 and dz == 0 then
+    return "east"
+  end
+  if dx == -1 and dz == 0 then
+    return "west"
+  end
+  if dx == 0 and dz == 1 then
+    return "south"
+  end
+  if dx == 0 and dz == -1 then
+    return "north"
+  end
+  return nil
+end
+
 -- Consumed route tail: terminal crossings, the one boundary step, the final
 -- turn/action pair, an arrival warp for a partial approach that settles on a
 -- warp-eligible tile, an arrival script-trigger step for a partial approach
--- whose only progress crosses an active terminal tile, or a quiet end for
--- plain walks and failed partials.
+-- whose only progress crosses an active terminal tile, a facing turn toward
+-- an adjacent unreachable tapped tile, or a quiet end for plain walks and
+-- failed partials.
 -- The Action edge leaves only after a live resolver recheck confirms the
 -- expected identity; anything else replans (bounded) or ends.
 ---@param query FieldNavigationQuery live session query context
@@ -1416,6 +1444,13 @@ function FieldNavigation:_finalIntent(query, budget)
       self.triggerCrossing = { direction = triggerDirection }
       self.budgets.edges = self.budgets.edges + 1
       return { direction = triggerDirection }
+    end
+    if not self.arrivalTurnEmitted and self.goal ~= nil and self.goal.kind == "tile" then
+      local facing = adjacentFacing(player.fieldX, player.fieldZ, self.goal.fieldX, self.goal.fieldZ)
+      if facing ~= nil and player.facing ~= facing then
+        self.arrivalTurnEmitted = true
+        return { turn = facing }
+      end
     end
     self:_fail()
     return nil

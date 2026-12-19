@@ -434,6 +434,19 @@ function T.wrong_identity_at_action_time_never_acts()
   Assert.equal(consumed, 0, "an unconfirmed target never fires the Action branch")
 end
 
+function T.unreachable_adjacent_tap_turns_the_player_toward_it()
+  local map = fixtureMap({ ["5:1"] = true, ["4:1"] = true })
+  local session, input = navigationSession({
+    currentMap = map,
+    player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 0, surfaceId = 0, occupancy = nil }),
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 5, fieldZ = 1, surfaceId = 0 }))
+  Assert.isTrue(ticksUntil(session, input, {}, 300), "the unreachable tap route must settle")
+  Assert.equal(session.player.fieldX, 5)
+  Assert.equal(session.player.fieldZ, 0)
+  Assert.equal(session.player.facing, "south", "the player faces the adjacent unreachable tapped tile")
+end
+
 -- An unreachable tap past a door wall walks to the door stand and warps:
 -- the arrival tile's live input-path warp fires through the ordinary
 -- facing-trigger path instead of failing the request.

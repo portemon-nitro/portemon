@@ -1318,27 +1318,32 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
     if pictureTarget == nil then
       return { op = "noop" }
     end
+    -- BattleAnimFunc_StretchBattler (battle_anim_funcs.c, selector 42):
+    -- operands 4..7 are the X/Y scale words, operand 8 the divisor, the
+    -- low half of operand 9 the cycle count with its high half the hold
+    -- frames, and the durations word packs stretch ticks high / restore
+    -- ticks low. The callback runs its first start-stretch frame inline.
     local packedCycles = operands[9] or 0
     local packedDurations = operands[10] or 0
-    local interpolationDivisor = signed16(operands[8] or 0)
-    if interpolationDivisor == 0 then
-      return nil, "cyclic picture position callback interpolation divisor is zero"
+    local scaleDivisor = signed16(operands[8] or 0)
+    if scaleDivisor == 0 then
+      return nil, "stretch battler callback scale divisor is zero"
     end
     return {
-      callback = "pokemon-picture-cyclic-two-phase-position-transition",
-      taskKind = "pokemon-picture-cyclic-two-phase-position-transition",
+      callback = "pokemon-picture-stretch-battler-transition",
+      taskKind = "pokemon-picture-stretch-battler-transition",
       context = "pokemon-picture",
       parameters = {
         pictureTarget = pictureTarget,
-        startX = signed32(operands[4] or 0),
-        endX = signed32(operands[5] or 0),
-        startY = signed32(operands[6] or 0),
-        endY = signed32(operands[7] or 0),
-        interpolationDivisor = interpolationDivisor,
-        additionalCycles = packedCycles % 0x10000,
-        repeatDelayTicks = signed16(math.floor(packedCycles / 0x10000)),
-        firstDurationTicks = signed16(math.floor(packedDurations / 0x10000)),
-        returnDurationTicks = packedDurations % 0x10000,
+        startScaleX = signed16(operands[4] or 0),
+        endScaleX = signed16(operands[5] or 0),
+        startScaleY = signed16(operands[6] or 0),
+        endScaleY = signed16(operands[7] or 0),
+        scaleDivisor = scaleDivisor,
+        cycleCount = packedCycles % 0x10000,
+        holdTicks = math.floor(packedCycles / 0x10000) % 0x10000,
+        stretchTicks = math.floor(packedDurations / 0x10000) % 0x10000,
+        restoreTicks = packedDurations % 0x10000,
       },
     }
   elseif selector == 44 or selector == 45 then

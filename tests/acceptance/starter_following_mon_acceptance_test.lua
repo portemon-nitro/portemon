@@ -1,7 +1,8 @@
 -- Starter acquisition reveals the follower through the pending transition:
 -- party mutation, a pre-publication transition command through production
--- script dispatch, hidden partner publication, reveal, then one ordinary
--- player step with synchronized visible following. Real ROM-derived maps,
+-- script dispatch, hidden partner publication on the player tile, reveal,
+-- then one ordinary player step where the already-overlapping follower
+-- starts no walk and keeps standing on the vacated tile. Real ROM-derived maps,
 -- the real field runtime, and the real mon service stay in the path; only
 -- host boundaries (audio, saves, clock) are faked by the harness. Party
 -- setup calls the production mon service directly and the transition command
@@ -39,7 +40,7 @@ local function sameTile(a, b)
   return a.fieldX == b.fieldX and a.fieldZ == b.fieldZ
 end
 
-function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_then_follows_in_step()
+function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_and_reveals_on_step()
   local versionId = AcceptanceHarness.defaultVersion()
   local harness = AcceptanceHarness.new()
   local defaultFactory = harness.gameFactory
@@ -125,9 +126,9 @@ function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_
     )
     Assert.isTrue(game.runtime.monService:partyCount() == 1, "the party still holds exactly the gifted lead")
 
-    -- One ordinary player step: the visible follower starts its existing
-    -- synchronized follow action while the player step is still in flight,
-    -- then settles onto the vacated tile.
+    -- One ordinary player step: the follower already stands on the player's
+    -- tile, so the vacated tile is satisfied with no walk while the player
+    -- step is in flight, and the visible follower remains there after commit.
     local stepped = false
     for _, direction in ipairs(DIRECTIONS) do
       game:face(direction)
@@ -135,12 +136,12 @@ function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_
       game:move(direction)
       local mid = game:snapshot()
       if mid.player.motion ~= "idle" then
-        Assert.isFalse(
+        Assert.isTrue(
           game.runtime.followingMon:isMovementSettled(),
-          "the follower starts while the player step is still in flight"
+          "the follower already stands on the vacated tile, so the step starts no walk"
         )
         local actor = assert(game.runtime.actors:getById(id), "the partner survives the step start")
-        Assert.equal(actor.pose, "walk", "the follower walks while the player step is in flight")
+        Assert.isFalse(actor.pose == "walk", "the overlapping follower does not walk in place")
         Assert.isTrue(game.runtime.actors:isVisible(id), "the follower stays visible while stepping")
         game:advanceUntil("player step resolves", function(snapshot)
           return snapshot.player.motion == "idle"
@@ -148,8 +149,8 @@ function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_
         local after = game:snapshot()
         Assert.isFalse(sameTile(playerTile(after), before), "the probe step must commit to a new tile")
         local partner = assert(game.runtime.actors:getById(id), "the partner survives the committed step")
-        Assert.equal(partner:getFieldPosition().fieldX, before.fieldX, "the follower settles onto the vacated tile")
-        Assert.equal(partner:getFieldPosition().fieldZ, before.fieldZ, "the follower settles onto the vacated tile")
+        Assert.equal(partner:getFieldPosition().fieldX, before.fieldX, "the follower stays on the vacated tile")
+        Assert.equal(partner:getFieldPosition().fieldZ, before.fieldZ, "the follower stays on the vacated tile")
         Assert.isTrue(game.runtime.followingMon:isMovementSettled(), "the ordinary follow settles after the step")
         Assert.isTrue(game.runtime.actors:isVisible(id), "the follower stays visible after the step")
         stepped = true
@@ -160,8 +161,8 @@ function T.tests.direct_mon_service_gift_reveals_through_the_pending_transition_
       end, 120)
       if not sameTile(playerTile(game:snapshot()), before) then
         local partner = assert(game.runtime.actors:getById(id), "the partner survives the committed step")
-        Assert.equal(partner:getFieldPosition().fieldX, before.fieldX, "the follower settles onto the vacated tile")
-        Assert.equal(partner:getFieldPosition().fieldZ, before.fieldZ, "the follower settles onto the vacated tile")
+        Assert.equal(partner:getFieldPosition().fieldX, before.fieldX, "the follower stays on the vacated tile")
+        Assert.equal(partner:getFieldPosition().fieldZ, before.fieldZ, "the follower stays on the vacated tile")
         Assert.isTrue(game.runtime.actors:isVisible(id), "the follower stays visible after the step")
         stepped = true
         break

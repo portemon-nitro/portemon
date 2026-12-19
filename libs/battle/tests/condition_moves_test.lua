@@ -1157,6 +1157,54 @@ function T.yawn_drowses_healthy_defenders()
   Assert.isFalse(immune.ctx:hasBattleEffect(2, "yawn"), "the immune holder is never drowsy")
 end
 
+-- Yawn follows the source subscript check order: ability first, then
+-- Substitute, Uproar (Soundproof bypasses it), current status, Safeguard,
+-- and only then the miss gate and duplicate-drowsiness refusal.
+function T.yawn_respects_source_check_order_around_uproar_and_safeguard()
+  conditionOwner("yawn follows the source subscript order")
+  local Handlers = SessionFixture.requirePresent(
+    "libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers",
+    "native definitions resolve for typed battle-local writes"
+  )
+  local facts = moveFacts("YAWN", { accuracy = 0, moveType = "normal" })
+  local function addGuards(uproar, safeguard)
+    return function(_, ctx)
+      if safeguard then
+        ctx:addBattleEffect(
+          Handlers.definitionFor("safeguard"),
+          { kind = "side", side = ctx:entryOf(2).side },
+          { kind = "move", key = "SAFEGUARD" },
+          { version = 1, turns = 5 }
+        )
+      end
+      if uproar then
+        local entry = ctx:entryOf(1)
+        ctx:addBattleEffect(
+          Handlers.definitionFor("uproar"),
+          { kind = "active", combatant = 1, activation = entry.activation },
+          { kind = "move", key = "UPROAR", combatant = 1 },
+          { version = 1, turns = 3 }
+        )
+      end
+    end
+  end
+  local both = runCondition("YAWN", facts, FIXED_SEED, nil, addGuards(true, true))
+  Assert.equal(both.outcome.result, "failed", "Uproar blocks before Safeguard reports protection")
+  Assert.isNil(both.outcome.failureReason, "the uproar refusal prints the generic failed line")
+  Assert.isFalse(both.ctx:hasBattleEffect(2, "yawn"), "the blocked target is never drowsy")
+  local safeguarded = runCondition("YAWN", facts, FIXED_SEED, nil, addGuards(false, true))
+  Assert.equal(safeguarded.outcome.failureReason, "safeguard", "Safeguard still names its protection")
+  local soundproof = runCondition(
+    "YAWN",
+    facts,
+    FIXED_SEED,
+    { abilities = { user = "NONE", foe = "SOUNDPROOF" } },
+    addGuards(true, false)
+  )
+  Assert.equal(soundproof.outcome.result, "hit", "Soundproof ignores the active Uproar")
+  Assert.isTrue(soundproof.ctx:hasBattleEffect(2, "yawn"), "the Soundproof target becomes drowsy")
+end
+
 -- Spite cuts four power points from the recorded last move and refuses
 -- without a recorded move.
 function T.spite_cuts_four_power_points()

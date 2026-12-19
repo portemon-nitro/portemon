@@ -7,6 +7,14 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- Revision 26 / battlePresentation effect v9: the StretchBattler callback
+-- (selector 42) lowers to the pokemon-picture-stretch-battler-transition
+-- task kind with its source X/Y scale words, divisor, cycle count, hold
+-- frames, and stretch/restore durations, replacing the retired cyclic
+-- picture-position task that could sweep the battlefield viewport. Stale
+-- effect-v8 records must fail readiness and rebuild; only the identities
+-- change.
+--
 -- battlePresentation schema 25/cache v17: each bug-contest menu sprite
 -- also carries its staged single-frame raster (image, width, height,
 -- and cell offset) beside the anchor/palette/animation facts. Stale v24
@@ -329,7 +337,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 25
+DerivedAssetContract.revision = 26
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -726,7 +734,7 @@ DerivedAssetContract.battlePresentation = {
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",
   sceneSchema = "g4-battle-scene-v9",
-  effectSchema = "g4-battle-effect-v8",
+  effectSchema = "g4-battle-effect-v9",
 }
 
 -- v2 publishes the compiled bug-contest encounter sets and opponent lists

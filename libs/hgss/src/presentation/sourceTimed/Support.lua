@@ -84,6 +84,15 @@ local TARGET_PICTURE_NAMES = {
   ["first-battler-state-five"] = true,
 }
 
+-- Native source battler state roles, keyed by the ordered battler side
+-- types each state role selects.
+local SOURCE_BATTLER_TYPES = {
+  ["first-battler-state-zero-or-two"] = { [0] = true, [2] = true },
+  ["first-battler-state-one-or-three"] = { [1] = true, [3] = true },
+  ["first-battler-state-four"] = { [4] = true },
+  ["first-battler-state-five"] = { [5] = true },
+}
+
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
 ---@return table<string, unknown>? combatant and activation pair behind the owned picture
@@ -102,6 +111,36 @@ function Support.activation(args, context)
   end
   local name = args.battlerTarget
   if type(name) ~= "string" then
+    local parameters = args.parameters
+    if type(parameters) == "table" and type(parameters.pictureTarget) == "string" then
+      name = parameters.pictureTarget
+    end
+  end
+  if type(name) ~= "string" then
+    return nil
+  end
+  local sourceTypes = SOURCE_BATTLER_TYPES[name]
+  if sourceTypes ~= nil then
+    local sourceBattlers = type(context) == "table" and context.sourceBattlers or nil
+    if type(sourceBattlers) ~= "table" then
+      sourceBattlers = topology.sourceBattlers
+    end
+    if type(sourceBattlers) ~= "table" then
+      return nil
+    end
+    for _, candidate in ipairs(sourceBattlers) do
+      if type(candidate) == "table" and sourceTypes[candidate.sideType] == true then
+        return {
+          combatant = candidate.combatant,
+          activation = candidate.activation,
+          pictureHeight = candidate.pictureHeight,
+        }
+      end
+    end
+    local first = sourceBattlers[1]
+    if type(first) == "table" and type(first.combatant) == "number" then
+      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
+    end
     return nil
   end
   if ATTACKER_PICTURE_NAMES[name] == true then

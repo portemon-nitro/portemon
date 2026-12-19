@@ -1,7 +1,6 @@
--- Options Return to Title through the booted field: distinct from Quit,
--- draft resolution before exit, cancelled returns stay in game, discard
--- writes nothing, and Save-and-return publishes through the ordinary save
--- path (a failed write stays in game; a retry exits to the title route).
+-- Options Quit Game through the booted field: Back returns to the
+-- rebuilt field Start Menu, while Quit Game requests the Main Menu
+-- save-selection route immediately without saving or applying the draft.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
@@ -14,8 +13,14 @@ local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730", "mon-catalog:global",
-      "pokewalker:global" },
+    derivedAssets = {
+      "field-runtime",
+      "map:7",
+      "map-data:7",
+      "audio-bank:730",
+      "mon-catalog:global",
+      "pokewalker:global",
+    },
     tags = { "options", "pokewalker", "acceptance" },
   },
   tests = {},
@@ -60,50 +65,39 @@ local function optionsView(game)
 end
 
 local function waitForFocus(game, state, targetId)
-  local seen = {}
   for _ = 1, 40 do
     local view = optionsView(game)
     if view.focusId == targetId then
       return view
     end
-    if seen[view.focusId] then
+    pressKey(game, state, "s")
+  end
+  for _ = 1, 20 do
+    local view = optionsView(game)
+    if view.focusId == targetId then
+      return view
+    end
+    if view.focusId == "confirm" then
       break
     end
-    seen[view.focusId] = true
     pressKey(game, state, "s")
   end
   local view = optionsView(game)
-  if view.focusId == targetId then
-    return view
-  end
-  if view.titleReturnPrompt == nil then
-    for _ = 1, 20 do
-      view = optionsView(game)
-      if view.focusId == targetId then
-        return view
-      end
-      if view.focusId == "confirm" then
-        break
-      end
-      pressKey(game, state, "s")
-    end
+  if view.focusId == "confirm" then
+    pressKey(game, state, "a")
     view = optionsView(game)
-    if view.focusId == "confirm" then
-      pressKey(game, state, "a")
-      view = optionsView(game)
-      if view.focusId == targetId then
-        return view
-      end
-      pressKey(game, state, "d")
-      view = optionsView(game)
-      if view.focusId == targetId then
-        return view
-      end
-      pressKey(game, state, "d")
-      view = optionsView(game)
-      if view.focusId == targetId then
-        return view
-      end
+    if view.focusId == targetId then
+      return view
+    end
+    pressKey(game, state, "d")
+    view = optionsView(game)
+    if view.focusId == targetId then
+      return view
+    end
+    pressKey(game, state, "d")
+    view = optionsView(game)
+    if view.focusId == targetId then
+      return view
     end
   end
   error("focus never reaches " .. targetId .. " in the options screen", 0)
@@ -192,17 +186,39 @@ local function closeOptionsToField(game, state)
   local _ = state
 end
 
-function T.tests.return_to_title_resolves_draft_then_saves_or_discards_explicitly()
-  local exits = 0
+local function clickLogical(game, view, logicalX, logicalY)
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  local presentation = assert(view.presentation, "the presented options expose their plan")
+  local placement = nil
+  for _, pane in ipairs(assert(presentation.panes, "the plan exposes its panes")) do
+    if pane.interactive == true then
+      placement = assert(pane.placement, "the interactive pane carries its placement")
+      break
+    end
+  end
+  assert(placement ~= nil, "the presented options expose an interactive pane")
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, logicalX, logicalY)
+  game.runtime.input:pointerDown("touch:0", hostX, hostY)
+  game:step()
+  game.runtime.input:pointerUp("touch:0", hostX, hostY)
+  game:step()
+end
+
+function T.tests.quit_game_returns_to_main_menu_without_saving()
+  local mainMenuReturns = 0
+  local observedSpeed = nil
   local bootWidth, bootHeight = love.graphics.getDimensions()
-  local game = AcceptanceHarness.new():boot({
+  local game
+  game = AcceptanceHarness.new():boot({
     versionId = AcceptanceHarness.defaultVersion(),
     map = "MAP_BURNED_TOWER_1F",
     save = "fresh",
     fieldOptions = {
       recordingScriptHosts = true,
       returnToMainMenu = function()
-        exits = exits + 1
+        mainMenuReturns = mainMenuReturns + 1
+        observedSpeed = game.runtime.playerData.options.textSpeed
+        game:_disposeRuntime()
       end,
       screenTopology = ScreenTopology.oneDisplay({
         id = "main",
@@ -218,93 +234,50 @@ function T.tests.return_to_title_resolves_draft_then_saves_or_discards_explicitl
     local state = hostCallbacks(game)
     local baselineWrites = game.lifecycle.saveWrites
 
-    -- Existing Quit keeps its meaning: it abandons the draft and returns
-    -- to the rebuilt start menu, never to the title route.
+    -- Back keeps its meaning: it abandons the draft and returns to the
+    -- rebuilt field Start Menu, never to the Main Menu save selection.
     openOptions(game, state)
     local view = optionsView(game)
-    Assert.notNil(view.footer.returnToTitle, "options carries the distinct Return to Title footer action")
+    Assert.notNil(view.footer.returnToTitle, "options carries the Quit Game footer action")
+    Assert.equal(view.footer.returnToTitle.label, "QUIT GAME", "the return action publishes its Quit Game label")
     Assert.isTrue(
       view.footer.confirm ~= nil and view.footer.quit ~= nil,
-      "Confirm and Quit keep their footer places beside it"
+      "Confirm and Back keep their footer places beside it"
     )
+    Assert.equal(view.footer.quit.label, "BACK", "the abandon action publishes its Back label")
     waitForFocus(game, state, "quit")
     confirm(game)
-    game:advanceUntil("quit returns to the start menu", function()
+    game:advanceUntil("Back returns to the field Start Menu", function()
       return hostPhase(game) == FieldApplicationHost.PHASES.menu
     end, 120)
-    Assert.equal(exits, 0, "Quit never routes to the title")
-    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "Quit writes no game save")
+    Assert.equal(mainMenuReturns, 0, "Back never routes to the Main Menu save selection")
+    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "Back writes no game save")
     closeOptionsToField(game, state)
 
-    -- A cancelled return keeps the field and the open options exactly as
-    -- they were, dirty draft included.
+    -- Quit Game leaves immediately without saving or applying a dirty draft.
     openOptions(game, state)
+    local committedSpeed = game.runtime.playerData.options.textSpeed
     pressKey(game, state, "a")
-    Assert.isTrue(optionsView(game).dirty, "the draft edit is dirty before returning")
-    waitForFocus(game, state, "return_to_title")
-    confirm(game)
-    local promptView = optionsView(game)
-    Assert.isTrue(
-      promptView.titleReturnPrompt ~= nil or promptView.focusId ~= "return_to_title",
-      "Return to Title asks before it changes anything"
+    Assert.isTrue(optionsView(game).dirty, "the draft edit is dirty before quitting")
+    local beforeQuit = optionsView(game)
+    local footer = assert(
+      assert(beforeQuit.presentation, "the presented options expose their plan").content.footer,
+      "the plan carries its footer geometry"
     )
-    waitForFocus(game, state, "cancel")
-    confirm(game)
-    Assert.equal(hostPhase(game), FieldApplicationHost.PHASES.application, "cancelling stays in options")
-    Assert.isTrue(optionsView(game).dirty, "cancelling keeps the dirty draft untouched")
-    Assert.equal(exits, 0, "cancelling never exits")
-    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "cancelling writes nothing")
-
-    -- Discarding the draft and returning without saving exits to title
-    -- through the existing route and writes no game save.
-    waitForFocus(game, state, "return_to_title")
-    confirm(game)
-    waitForFocus(game, state, "discard_draft")
-    confirm(game)
-    waitForFocus(game, state, "return_without_saving")
-    confirm(game)
-    game:advanceUntil("discard returns to the title route", function()
-      return exits == 1
-    end, 240)
-    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "returning without saving writes nothing")
-    game:advanceUntil("options closes after the return decision", function()
-      return hostPhase(game) ~= FieldApplicationHost.PHASES.application
-    end, 240)
-    closeOptionsToField(game, state)
-
-    -- Save and return: a failed ordinary write stays in game; the retry
-    -- publishes and only then takes the title route.
-    openOptions(game, state)
-    waitForFocus(game, state, "return_to_title")
-    confirm(game)
-    waitForFocus(game, state, "save_and_return")
-    game:failNextSave()
-    confirm(game)
-    for _ = 1, 60 do
-      game:step()
-    end
-    Assert.equal(exits, 1, "a failed save never routes to the title")
-    Assert.isTrue(
-      hostPhase(game) == FieldApplicationHost.PHASES.application or hostPhase(game) == FieldApplicationHost.PHASES.menu,
-      "a failed save stays in the game"
+    local quitRect = assert(footer.returnToTitleRect, "the plan publishes the Quit Game touch region")
+    clickLogical(
+      game,
+      beforeQuit,
+      quitRect.x + math.floor(quitRect.width / 2),
+      quitRect.y + math.floor(quitRect.height / 2)
     )
-    if hostPhase(game) == FieldApplicationHost.PHASES.application then
-      waitForFocus(game, state, "return_to_title")
-      confirm(game)
-      waitForFocus(game, state, "save_and_return")
-      confirm(game)
-    else
-      openOptions(game, state)
-      waitForFocus(game, state, "return_to_title")
-      confirm(game)
-      waitForFocus(game, state, "save_and_return")
-      confirm(game)
-    end
-    game:advanceUntil("the successful save returns to the title route", function()
-      return exits == 2
-    end, 480)
-    Assert.isTrue(game.lifecycle.saveWrites > baselineWrites, "Save and return publishes through the ordinary path")
-    Assert.equal(game:renderAttempts(), 0, "return-to-title acceptance stops before GPU rendering")
+    game:advanceUntil("Quit Game requests the Main Menu save selection", function()
+      return mainMenuReturns == 1
+    end, 240)
+    Assert.equal(game.lifecycle.saveWrites, baselineWrites, "Quit Game writes no game save")
+    Assert.equal(observedSpeed, committedSpeed, "Quit Game applies no draft edits before the host disposes the field")
+    Assert.isNil(game.runtime.session, "the Main Menu route disposes the field synchronously")
+    Assert.equal(game:renderAttempts(), 0, "Quit Game acceptance stops before GPU rendering")
   end, debug.traceback)
   game:close()
   if not ok then

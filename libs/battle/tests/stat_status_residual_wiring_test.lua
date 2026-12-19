@@ -142,6 +142,7 @@ local function scenarioMoveFacts(seeds)
     SWORDS_DANCE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 939, effect = 0 },
     LEECH_SEED = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0, nativeId = 940, effect = 0 },
     ROOST = { power = 0, accuracy = 100, category = "other", moveType = "flying", priority = 0, nativeId = 941, effect = 0 },
+    YAWN = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 942, effect = 0 },
   }
   facts.TACKLE.accuracy = 100
   facts.QUICK_ATTACK.accuracy = 100
@@ -486,6 +487,83 @@ local function conditionOf(snapshot, id)
   local combatant = combatantOf(snapshot, id)
   local mon = combatant.mon --[[@as table<string, unknown>]]
   return mon.condition --[[@as table<string, unknown>]]
+end
+
+-- Yawn sets its two-turn end-of-turn counter: the target acts normally
+-- through the Yawn turn and the following turn, then falls asleep at
+-- that following turn's residual phase and loses its next action.
+function T.yawn_sleeps_at_the_end_of_the_following_turn()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local alpha = movesetCombatant(1, 11, { moveSlot("YAWN", 10), moveSlot("SPLASH", 40) })
+  local beta = movesetCombatant(2, 31, { moveSlot("SPLASH", 40) })
+  alpha.mon.ability = "NONE"
+  beta.mon.ability = "NONE"
+  local session = contracts.Battle.newSession(duelScenario({ alpha, beta }, {}, {}), content)
+  local function findEvent(events, kind, predicate)
+    for index, event in ipairs(events) do
+      if event.kind == kind and predicate(event) then
+        return index
+      end
+    end
+    return nil
+  end
+
+  local _, yawnEvents = playTurn(
+    session,
+    strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.equal(#conditionOf(session:capture(), 2).effects, 0, "the Yawn turn leaves the target awake")
+  Assert.equal(rngLabelCount(session, "sleep_turns"), 0, "the Yawn turn draws no sleep duration")
+  local drowsy = recordsWithKey(session:capture(), "yawn")
+  Assert.equal(#drowsy, 1, "the target carries drowsiness after the Yawn turn")
+  Assert.equal(drowsy[1].state.turns, 1, "the first turn-end decrements the two-turn counter")
+  Assert.equal(findEvent(yawnEvents, "yawn", function(_) return true end) ~= nil, true, "the Yawn line is emitted")
+
+  local _, followingEvents = playTurn(
+    session,
+    strikeAnswer({
+      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.isNil(
+    findEvent(followingEvents, "status-gate", function(event)
+      return event.payload.key == "sleep" and event.payload.combatant == 2
+    end),
+    "the target acts on the following turn before sleep triggers"
+  )
+  local sleptStatus = findEvent(followingEvents, "status", function(event)
+    return event.payload.target == 2 and event.payload.key == "sleep"
+  end)
+  Assert.notNil(sleptStatus, "the following turn's residual phase applies sleep")
+  local operation = followingEvents[sleptStatus].presentation.operation --[[@as table<string, unknown>]]
+  Assert.equal(operation.kind, "status-applied", "the deferred sleep carries status-applied facts")
+  Assert.equal(operation.condition, "sleep", "the operation names sleep")
+  Assert.equal(operation.source.key, "yawn", "the operation attributes the deferred trigger")
+  Assert.equal(#conditionOf(session:capture(), 2).effects, 1, "the target sleeps at the turn end")
+  Assert.equal(conditionOf(session:capture(), 2).effects[1].key, "sleep", "the applied condition is sleep")
+  Assert.equal(rngLabelCount(session, "sleep_turns"), 1, "the trigger draws one sleep duration")
+  Assert.equal(#recordsWithKey(session:capture(), "yawn"), 0, "the triggered drowsiness clears")
+
+  local frame, blockedEvents = playTurn(
+    session,
+    strikeAnswer({
+      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.equal(frame.status, "waiting", "the sleeping turn still settles")
+  Assert.notNil(
+    findEvent(blockedEvents, "status-gate", function(event)
+      return event.payload.key == "sleep" and event.payload.combatant == 2 and event.payload.outcome == "blocked"
+    end),
+    "the next turn's action is blocked by sleep"
+  )
+  session:dispose()
 end
 
 -- A self-raised Speed stage changes later turn order through the canonical

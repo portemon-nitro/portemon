@@ -386,13 +386,18 @@ function T.disable_encore_and_torment_gate_their_named_selections()
   Assert.isNil(markedContext.blockedBy, "torment never denies the action itself")
 end
 
--- Drowsy entries sleep on their second counted action through the
--- status owner and act before.
-function T.yawn_sleeps_on_the_second_counted_action()
-  local Handlers = handlersOwner("before-action handlers gate drowsy entries")
+-- Drowsiness counts end-of-turn residual passes, not victim actions:
+-- the first residual spends 2 -> 1 and stays silent, the second triggers
+-- the status owner, and the before-action pass no longer registers yawn.
+function T.yawn_sleeps_on_the_second_residual_pass()
+  local Handlers = handlersOwner("residual handlers sleep drowsy entries")
+  Assert.isNil(
+    Handlers.handlersFor(beforeFacts(), "beforeAction").yawn,
+    "drowsiness does not tick before actions"
+  )
   local bag = liveBag()
   local scope = { kind = "active", combatant = 2, activation = 7 }
-  addInstance(bag, "yawn", scope, { version = 1, turns = 2 })
+  local marker = addInstance(bag, "yawn", scope, { version = 1, turns = 2 })
   local seed = nil
   local expectedTurns = nil
   for candidate = 1, 128 do
@@ -408,23 +413,139 @@ function T.yawn_sleeps_on_the_second_counted_action()
   local context = {
     health = { [2] = 100 },
     stream = BattleRng.new(seed),
+    statusOf = function()
+      return nil
+    end,
+    uproarKind = function()
+      return nil
+    end,
     applyStatus = function(target, key, state)
       applied[#applied + 1] = { target = target, key = key, state = state }
       return true
     end,
   }
-  local first = invoke(bag, Handlers.handlersFor(beforeFacts(), "beforeAction"), "beforeAction", context)
-  Assert.isTrue(first.done, "the first drowsy pass completes")
-  Assert.equal(#first.events, 0, "the first counted action stays awake")
-  Assert.equal(#applied, 0, "the first counted action writes no status")
-  local second = invoke(bag, Handlers.handlersFor(beforeFacts(), "beforeAction"), "beforeAction", context)
-  Assert.isTrue(second.done, "the second drowsy pass completes")
-  Assert.equal(#second.events, 1, "the second counted action answers exactly once")
-  Assert.equal(second.events[1].kind, "slept", "the second counted action sleeps")
+  local handlers = Handlers.handlersFor(beforeFacts(), "residual")
+  local first = invoke(bag, handlers, "residual", context)
+  Assert.isTrue(first.done, "the first residual pass completes")
+  Assert.equal(#first.events, 0, "the first turn end stays drowsy")
+  Assert.equal(#applied, 0, "the first turn end writes no status")
+  Assert.equal(bag:get(marker.id).state.turns, 1, "the first residual spends one drowsy turn")
+  local second = invoke(bag, handlers, "residual", context)
+  Assert.isTrue(second.done, "the second residual pass completes")
+  Assert.equal(#second.events, 1, "the second turn end answers exactly once")
+  Assert.equal(second.events[1].kind, "status", "drowsiness requests a canonical status application")
+  Assert.equal(second.events[1].key, "sleep", "the applied condition is sleep")
+  Assert.equal(second.events[1].combatant, 2, "drowsiness sleeps its own entry")
+  Assert.equal(second.events[1].sourceKey, "yawn", "the status event names its deferred source")
   Assert.equal(#applied, 1, "drowsiness writes exactly one status")
   Assert.equal(applied[1].target, 2, "drowsiness sleeps its own entry")
   Assert.equal(applied[1].key, "sleep", "drowsiness sleeps through the status owner")
   Assert.equal(applied[1].state.turns, expectedTurns, "drowsiness samples the source 2..5 turn duration")
+  Assert.equal(bag:get(marker.id).state.turns, 0, "the triggered countdown waits for the residual sweep")
+end
+
+-- The deferred FallAsleep trigger checks ability, status, and Uproar
+-- before drawing: every refusal stays silent on the stream and only the
+-- admitted Soundproof/clear-weather branches sample a duration.
+function T.yawn_deferred_sleep_checks_prevention_before_drawing()
+  local Handlers = handlersOwner("residual handlers check deferred sleep prevention")
+  local scope = { kind = "active", combatant = 2, activation = 7 }
+  local function attempt(overrides)
+    local bag = liveBag()
+    addInstance(bag, "yawn", scope, { version = 1, turns = 1 })
+    local facts = beforeFacts(overrides and overrides.facts)
+    local context = {
+      health = { [2] = 96 },
+      stream = {
+        nextU16 = function()
+          error("blocked sleep must not draw")
+        end,
+      },
+      statusOf = function()
+        return nil
+      end,
+      uproarKind = function()
+        return nil
+      end,
+      applyStatus = function()
+        error("blocked sleep must not write status")
+      end,
+    }
+    for key, value in pairs((overrides and overrides.context) or {}) do
+      context[key] = value
+    end
+    local outcome = invoke(bag, Handlers.handlersFor(facts, "residual"), "residual", context)
+    return outcome
+  end
+  local insomniac = attempt({ facts = { abilities = { [2] = "INSOMNIA" } } })
+  Assert.equal(#insomniac.events, 1, "Insomnia refuses the deferred sleep once")
+  Assert.equal(insomniac.events[1].kind, "sleep-refusal", "the refusal uses the asleep refusal vocabulary")
+  Assert.equal(insomniac.events[1].reason, "status-ability", "Insomnia names its ability refusal")
+  Assert.equal(insomniac.events[1].ability, "INSOMNIA", "the refusal names the preventing ability")
+  local leafSun =
+    attempt({ facts = { abilities = { [2] = "LEAF_GUARD" }, weather = "sun" } })
+  Assert.equal(leafSun.events[1].reason, "status-ability", "Leaf Guard refuses sleep in harsh sunlight")
+  Assert.equal(leafSun.events[1].ability, "LEAF_GUARD", "Leaf Guard names its ability refusal")
+  local alreadyAsleep = attempt({
+    context = {
+      statusOf = function()
+        return "sleep"
+      end,
+    },
+  })
+  Assert.equal(alreadyAsleep.events[1].kind, "sleep-refusal", "an already sleeping target refuses")
+  Assert.equal(alreadyAsleep.events[1].reason, "already-asleep", "the sleeper names its existing condition")
+  local poisoned = attempt({
+    context = {
+      statusOf = function()
+        return "poison"
+      end,
+    },
+  })
+  Assert.equal(#poisoned.events, 0, "another major status silently refuses the deferred sleep")
+  local selfUproar = attempt({
+    context = {
+      uproarKind = function()
+        return "self"
+      end,
+    },
+  })
+  Assert.equal(selfUproar.events[1].reason, "sleep-uproar-self", "the uproaring target names its own uproar")
+  local otherUproar = attempt({
+    context = {
+      uproarKind = function()
+        return "other"
+      end,
+    },
+  })
+  Assert.equal(otherUproar.events[1].reason, "sleep-uproar-other", "a listener names the other uproar")
+
+  local applied = {}
+  local soundproof = liveBag()
+  addInstance(soundproof, "yawn", scope, { version = 1, turns = 1 })
+  local soundproofContext = {
+    health = { [2] = 96 },
+    stream = BattleRng.new(FIXED_SEED),
+    statusOf = function()
+      return nil
+    end,
+    uproarKind = function()
+      return "other"
+    end,
+    applyStatus = function(target, key)
+      applied[#applied + 1] = { target = target, key = key }
+      return true
+    end,
+  }
+  local admitted = invoke(
+    soundproof,
+    Handlers.handlersFor(beforeFacts({ abilities = { [2] = "SOUNDPROOF" } }), "residual"),
+    "residual",
+    soundproofContext
+  )
+  Assert.equal(#admitted.events, 1, "Soundproof ignores the uproar block")
+  Assert.equal(admitted.events[1].kind, "status", "Soundproof admits the deferred sleep")
+  Assert.equal(#applied, 1, "Soundproof writes sleep through the status owner")
 end
 
 -- Switch-in hazards price the entry: stealth rock scales with rock

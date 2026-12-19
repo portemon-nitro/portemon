@@ -78,10 +78,9 @@ end
 ---@field _phase string "open"|"closed" menu lifetime
 ---@field _preparing boolean whether the per-open presentation still prepares
 ---@field _committed boolean whether Confirm published exactly once
----@field _result { kind: string, save: boolean? }? the exactly-once host result
+---@field _result { kind: string }? the exactly-once host result
 ---@field _error string? the last recoverable confirmation failure
----@field _focusId string the focused row, footer action, or prompt action
----@field _titleReturn { stage: string, discardDraft: boolean }? the open return-to-title decision, nil when unprompted
+---@field _focusId string the focused row or footer action
 ---@field _scrollOffset number the revealed list offset in logical pixels
 ---@field _capture table<string, unknown>? the one held pointer press
 ---@field _previewOpen boolean whether the menu-local sample prints
@@ -261,7 +260,6 @@ function OptionsScreenState.new(opts)
     _result = nil,
     _error = nil,
     _focusId = "textSpeed",
-    _titleReturn = nil,
     _scrollOffset = 0,
     _capture = nil,
     _pressVisual = nil,
@@ -451,7 +449,6 @@ function OptionsScreenState:_view()
   end
   local titleSource = labels ~= nil and labels.title or nil
   local confirmSource = labels ~= nil and labels.confirm or nil
-  local quitSource = labels ~= nil and labels.quit or nil
   return {
     open = self._phase == "open",
     preparing = self._preparing,
@@ -469,33 +466,14 @@ function OptionsScreenState:_view()
         sourceLabel = confirmSource,
       },
       quit = {
-        label = (labels ~= nil and labels.quit ~= nil and labels.quit.text) or "QUIT",
-        sourceLabel = quitSource,
+        label = "BACK",
       },
       returnToTitle = {
-        label = "RETURN TO TITLE",
+        label = "QUIT GAME",
       },
     },
-    titleReturnPrompt = self:_titleReturnPromptView(),
     error = self._error,
     pressVisual = self:_pressSnapshot(),
-  }
-end
-
--- The open return decision as a status snapshot: the draft stage comes
--- first only for a dirty draft, then the save decision. Nil when no
--- decision is pending.
----@return { stage: string, dirty: boolean, actions: string[] }?
-function OptionsScreenState:_titleReturnPromptView()
-  local pending = self._titleReturn
-  if pending == nil then
-    return nil
-  end
-  return {
-    stage = pending.stage,
-    dirty = self:_draftDirty(),
-    actions = pending.stage == "draft" and { "discard_draft", "cancel" }
-      or { "save_and_return", "return_without_saving", "cancel" },
   }
 end
 
@@ -856,90 +834,15 @@ end
 
 ---@param direction string
 function OptionsScreenState:_moveFocus(direction)
-  local prompt = self:_titleReturnPromptView()
-  if prompt ~= nil then
-    local actions = prompt.actions
-    local index = 1
-    for position, id in ipairs(actions) do
-      if id == self._focusId then
-        index = position
-        break
-      end
-    end
-    if direction == "down" or direction == "right" then
-      index = index >= #actions and 1 or index + 1
-    elseif direction == "up" or direction == "left" then
-      index = index <= 1 and #actions or index - 1
-    end
-    self._focusId = actions[index]
-    self._effect(SELECT_SOUND)
-    return
-  end
   self._focusId = OptionsInterface.focusNext(self._focusId, direction)
   self:_ensureVisible()
   self._effect(SELECT_SOUND)
 end
 
--- Opens the return decision: a dirty draft is resolved first through an
--- explicit discard-or-cancel choice, then the save decision. Opening
--- changes nothing durable and never applies the draft.
-function OptionsScreenState:_openTitleReturn()
-  if self._titleReturn ~= nil then
-    return
-  end
-  local dirty = self:_draftDirty()
-  self._titleReturn = { stage = dirty and "draft" or "save", discardDraft = false }
-  self._focusId = dirty and "discard_draft" or "save_and_return"
-  self._effect(SELECT_SOUND)
-end
-
--- Leaves the return decision exactly as it was found: the draft (dirty
--- or not), its previews, and the open screen all stay.
-function OptionsScreenState:_cancelTitleReturn()
-  self._titleReturn = nil
-  self._focusId = "return_to_title"
-end
-
--- Completes the return with the typed result: the draft is discarded
--- (never applied on this path), committed device/channel state returns
--- to the baseline, and the host owns the save-or-discard route after
--- the modal closes.
----@param save boolean whether the host saves before leaving
-function OptionsScreenState:_completeTitleReturn(save)
-  self._capture = nil
-  self._pressVisual = nil
-  self._pendingFooterAction = nil
-  self._titleReturn = nil
-  self._device.restore()
-  self._applyChannelMode(self._baselineChannel)
-  self._effect(CANCEL_SOUND)
-  self._phase = "closed"
-  self._result = { kind = "return_to_title", save = save }
-  if self._previewOpen and self._previewPrinter ~= nil then
-    self._previewPrinter:close()
-    self._previewOpen = false
-  end
-end
-
--- One prompt activation by semantic id.
----@param id string
-function OptionsScreenState:_activateTitleReturn(id)
-  local pending = self._titleReturn
-  if pending == nil then
-    return
-  end
-  if id == "cancel" then
-    self:_cancelTitleReturn()
-  elseif id == "discard_draft" and pending.stage == "draft" then
-    pending.discardDraft = true
-    pending.stage = "save"
-    self._focusId = "save_and_return"
-    self._effect(SELECT_SOUND)
-  elseif id == "save_and_return" and pending.stage == "save" then
-    self:_completeTitleReturn(true)
-  elseif id == "return_without_saving" and pending.stage == "save" then
-    self:_completeTitleReturn(false)
-  end
+-- Leaves to the host main-menu route without saving or applying the
+-- draft; the draft and any uncommitted device preview return to baseline.
+function OptionsScreenState:_quitToTitle()
+  self:_closeUncommitted({ kind = "return_to_title" })
 end
 
 -- The fixed confirmation order: prepare the reversible six-field
@@ -993,7 +896,8 @@ end
 -- Every uncommitted terminal path restores the committed baseline: the
 -- committed gain returns and the live channel mode returns, while the
 -- player record and the device record are never touched.
-function OptionsScreenState:_quit()
+---@param result { kind: string }
+function OptionsScreenState:_closeUncommitted(result)
   if self._phase ~= "open" then
     return
   end
@@ -1004,11 +908,15 @@ function OptionsScreenState:_quit()
   self._applyChannelMode(self._baselineChannel)
   self._effect(CANCEL_SOUND)
   self._phase = "closed"
-  self._result = { kind = "close" }
+  self._result = result
   if self._previewOpen and self._previewPrinter ~= nil then
     self._previewPrinter:close()
     self._previewOpen = false
   end
+end
+
+function OptionsScreenState:_quit()
+  self:_closeUncommitted({ kind = "close" })
 end
 
 -- Arms one deferred footer activation once the source pressed sequence
@@ -1083,31 +991,23 @@ function OptionsScreenState:_applyEvent(event)
     return
   end
   if kind == "confirm" then
-    if self._titleReturn ~= nil then
-      self:_activateTitleReturn(self._focusId)
-    elseif self._focusId == "confirm" then
+    if self._focusId == "confirm" then
       self:_armFooter("confirm")
     elseif self._focusId == "quit" then
       self:_armFooter("quit")
     elseif self._focusId == "return_to_title" then
-      self:_openTitleReturn()
+      self:_quitToTitle()
     end
     return
   end
   if kind == "cancel" or kind == "menu" or kind == "dismiss" then
-    if self._titleReturn ~= nil then
-      self:_cancelTitleReturn()
-    else
-      self:_quit()
-    end
+    self:_quit()
     return
   end
   if kind == "activate" then
     local id = assert(event.id, "activate events carry an id")
     if id == "return_to_title" then
-      self:_openTitleReturn()
-    elseif self._titleReturn ~= nil then
-      self:_activateTitleReturn(id)
+      self:_quitToTitle()
     elseif id == "confirm" or id == "quit" then
       self:_armFooter(id)
     end

@@ -208,13 +208,16 @@ function T.only_documented_runtime_options_reach_the_runtime()
   local options = fieldStateOptions()
   options.fieldScaleConfig = { mode = "test" }
   local stockResolver = function() end
+  local returnToMainMenu = function() end
   options.martStockResolver = stockResolver
+  options.returnToMainMenu = returnToMainMenu
   options.development = true
   local state, captured, game = bootWithCapturedRuntimeOptions(options)
   Assert.deepEqual(captured.options, {
     fieldScaleConfig = { mode = "test" },
     presentation = true,
     martStockResolver = stockResolver,
+    returnToMainMenu = returnToMainMenu,
     displayContext = state.displayContext,
   })
   Assert.equal(captured.game, game)

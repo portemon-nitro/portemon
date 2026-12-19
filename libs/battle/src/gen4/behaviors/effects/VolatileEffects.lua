@@ -454,13 +454,13 @@ local DEFINITIONS = {
     timings = { binding("residual", "nightmare", "affliction") },
     lifecycle = lifecycle("replace", "clear"),
   },
-  -- Drowsiness counts the victim actions down to sleep through the
-  -- before-action timing.
+  -- Drowsiness counts the victim end-of-turn passes down to sleep
+  -- through the residual timing (UMC_STATE_YAWN).
   {
     key = "yawn",
     stateVersion = 1,
     validateState = turnsState(1, 0, 8),
-    timings = { binding("beforeAction", "yawn", "affliction") },
+    timings = { binding("residual", "yawn", "expiration") },
     lifecycle = lifecycle("replace", "clear"),
   },
   -- Binding traps for its countdown while dealing gradual damage

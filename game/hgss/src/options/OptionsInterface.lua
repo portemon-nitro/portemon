@@ -84,6 +84,7 @@ local KNOB_EXTENT = 16
 ---@class OptionsInterface.FooterAction
 ---@field hitRect OptionsInterface.Rect touch region
 ---@field chromeAnchor OptionsInterface.Point sprite origin
+---@field width number painted action width
 ---@field labelWindow OptionsInterface.Rect label clip window
 ---@class OptionsInterface.FooterLayout
 ---@field x number
@@ -383,9 +384,9 @@ local function buildContent(listY, listHeight, footerY, view)
   for _, row in ipairs(rows) do
     row.clipped = not (row.rect.y < viewportEnd and row.rect.y + row.rect.height > scrollOffset)
   end
-  local returnToTitleHit = { x = 4, y = footerY + 4, width = 120, height = 20 }
-  local confirmHit = { x = 128, y = footerY + 4, width = 53, height = 20 }
-  local quitHit = { x = 183, y = footerY + 4, width = 73, height = 20 }
+  local returnToTitleHit = { x = 4, y = footerY + 4, width = 104, height = 20 }
+  local confirmHit = { x = 116, y = footerY + 4, width = 64, height = 20 }
+  local quitHit = { x = 188, y = footerY + 4, width = 64, height = 20 }
   return {
     rows = rows,
     listViewport = { x = 0, y = listY, width = 256, height = listHeight },
@@ -402,17 +403,20 @@ local function buildContent(listY, listHeight, footerY, view)
       returnToTitleRect = returnToTitleHit,
       returnToTitle = {
         hitRect = returnToTitleHit,
-        chromeAnchor = { x = 8, y = footerY + 2 },
-        labelWindow = { x = 12, y = footerY, width = 112, height = 24 },
+        chromeAnchor = { x = 4, y = footerY + 2 },
+        width = 104,
+        labelWindow = { x = 8, y = footerY, width = 96, height = 24 },
       },
       confirm = {
         hitRect = confirmHit,
         chromeAnchor = { x = 116, y = footerY + 2 },
+        width = 64,
         labelWindow = { x = 120, y = footerY, width = 56, height = 24 },
       },
       quit = {
         hitRect = quitHit,
         chromeAnchor = { x = 188, y = footerY + 2 },
+        width = 64,
         labelWindow = { x = 192, y = footerY, width = 56, height = 24 },
       },
     },

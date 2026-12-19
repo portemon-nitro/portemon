@@ -141,7 +141,7 @@ function T.tests.options_exact_hits_win_and_ties_distant_points_and_scrolled_row
     { target = "textSpeed", control = "value", index = 1 },
     "the unique nearer stop answers the gap click through the shared content geometry"
   )
-  local scrolled = plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 126, y = 180 }, {}, plan)
+  local scrolled = plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 112, y = 180 }, {}, plan)
   Assert.isTrue(scrolled == nil or scrolled.hit == nil, "a press on footer chrome outside its buttons never arms a row")
 end
 

@@ -267,6 +267,25 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     }, "the menu carries exactly the thirteen settings in order, volume last")
     Assert.isTrue(view.footer ~= nil and view.footer.confirm ~= nil, "the footer carries confirm")
     Assert.isTrue(view.footer.quit ~= nil, "the footer carries quit")
+    Assert.isTrue(
+      tostring(view.footer.confirm.label):find("CONFIRM", 1, true) ~= nil,
+      "the footer center action keeps Confirm"
+    )
+    Assert.equal(view.footer.returnToTitle.label, "QUIT GAME", "the footer left action publishes Quit Game")
+    Assert.equal(view.footer.quit.label, "BACK", "the footer right action publishes Back")
+    local footerGeometry = assert(
+      assert(view.presentation, "the presented options expose their plan").content.footer,
+      "the plan carries its footer geometry"
+    )
+    Assert.isTrue(
+      footerGeometry.returnToTitle.width > footerGeometry.confirm.width,
+      "the Quit Game button paints wider than the native Confirm button"
+    )
+    Assert.equal(
+      footerGeometry.returnToTitleRect.width,
+      footerGeometry.returnToTitle.width,
+      "the Quit Game touch region spans its widened painted face"
+    )
     Assert.equal(view.focusId, "textSpeed", "the menu opens focused on the first row")
     -- A genuine field wheel event reaches the options list through the
     -- real input composition, and the closing frame reveals its selector
@@ -312,11 +331,7 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
       committedSpeed,
       "quit leaves the live player record untouched"
     )
-    Assert.equal(
-      port.current().volumePercent,
-      committedVolume,
-      "quit leaves the committed volume untouched"
-    )
+    Assert.equal(port.current().volumePercent, committedVolume, "quit leaves the committed volume untouched")
     closeStartMenu(game)
     -- The committed draft keeps Shift, turns Scene Off, doubles the
     -- presentation speed, and raises text speed and volume.
@@ -352,11 +367,7 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     Assert.equal(game.runtime.playerData.options.battleScene, false, "the confirmed record carries Scene Off")
     Assert.equal(game.runtime.playerData.options.battleStyle, "shift", "the confirmed record keeps Shift")
     Assert.equal(game.runtime.playerData.options.battleSpeed, 2, "the confirmed record carries double speed")
-    Assert.equal(
-      port.current().volumePercent,
-      82,
-      "the confirmed volume publishes through the installation-wide port"
-    )
+    Assert.equal(port.current().volumePercent, 82, "the confirmed volume publishes through the installation-wide port")
     game:setWorldState({ flag = FLAG_GOT_SAVE })
     closeStartMenu(game)
     openStartMenu(game)

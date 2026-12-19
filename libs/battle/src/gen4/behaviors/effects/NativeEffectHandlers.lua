@@ -608,6 +608,7 @@ end
 ---@field soundproof table<integer, boolean>? active Soundproof answers under Uproar
 ---@field magicGuard table<integer, boolean>? active Magic Guard holders
 ---@field abilities table<integer, string>? active effective abilities
+---@field weather string? effective field weather under the pass
 ---@field weatherSuppressed boolean? true when Cloud Nine or Air Lock suppresses weather
 ---@field bigRoot table<integer, boolean>? active Big Root holders lifting drain and recovery
 ---@field healBlocked table<integer, boolean>? active Heal Block holders refusing recovery
@@ -1224,6 +1225,69 @@ local function buildResidualHandlers(facts)
   end
   handlers.flinch = flinch
 
+  -- Drowsiness counts end-of-turn passes (UMC_STATE_YAWN): the first
+  -- pass spends 2 -> 1 silently and the second triggers FallAsleep
+  -- (subscript_0018). Ability, status, and Uproar checks precede the
+  -- duration draw; only an admitted sleep samples 2..5 and writes the
+  -- status owner, returning a canonical status event for the executor.
+  ---@param instance table<string, unknown> live drowsiness instance under the tick
+  ---@param context table<string, unknown> residual pass context under mutation
+  ---@return unknown status request, refusal, or silence while drowsy
+  local function yawn(instance, context)
+    local combatant = scopeCombatant(instance)
+    local health = context.health --[[@as table<integer, integer>]]
+    if not anchored(health, combatant) then
+      return nil
+    end
+    if countDown(instance) > 0 then
+      return nil
+    end
+    local abilities = facts.abilities
+    local ability = type(abilities) == "table" and abilities[combatant] or nil
+    local weather = facts.weather or "none"
+    if type(ability) == "string" and ability ~= "" and ability ~= "NONE" then
+      local outcome = NativePassiveBridge.invokeFacts({ combatant = combatant, ability = ability }, "beforeHit", {
+        statusAttempt = "sleep",
+        weather = weather,
+      })
+      for _, answer in ipairs(outcome.events) do
+        if answer.prevented == true then
+          return { kind = "sleep-refusal", reason = "status-ability", combatant = combatant, ability = ability }
+        end
+      end
+    end
+    local statusOf = context.statusOf --[[@as fun(combatant: integer): string?]]
+    assert(type(statusOf) == "function", "deferred sleep reads the status owner")
+    local status = statusOf(combatant)
+    if status == "sleep" then
+      return { kind = "sleep-refusal", reason = "already-asleep", combatant = combatant }
+    end
+    if status ~= nil then
+      return nil
+    end
+    local uproarKind = context.uproarKind --[[@as fun(combatant: integer): string?]]
+    assert(type(uproarKind) == "function", "deferred sleep reads live Uproar presence")
+    local uproar = uproarKind(combatant)
+    if uproar ~= nil and ability ~= "SOUNDPROOF" then
+      return {
+        kind = "sleep-refusal",
+        reason = uproar == "self" and "sleep-uproar-self" or "sleep-uproar-other",
+        combatant = combatant,
+      }
+    end
+    local applyStatus = context.applyStatus --[[@as fun(combatant: integer, key: string, state: table<string, unknown>): boolean]]
+    assert(type(applyStatus) == "function", "drowsy sleep writes through the status owner")
+    local stream = checkBattleStream(context)
+    -- subscript_0018_FallAsleep draws Random 3, 2 for the new sleep
+    -- counter: two through five before the per-action decrement.
+    local turns = 2 + (stream.nextU16(stream, "sleep_turns", { kind = "yawn", combatant = combatant }) % 4)
+    if not applyStatus(combatant, "sleep", { turns = turns }) then
+      return nil
+    end
+    return { kind = "status", key = "sleep", combatant = combatant, sourceKey = "yawn" }
+  end
+  handlers.yawn = yawn
+
   for _, key in ipairs({
     "raindance",
     "sunnyday",
@@ -1813,40 +1877,6 @@ local function buildBeforeActionHandlers(facts)
     return nil
   end
   handlers.torment = torment
-
-  -- Drowsiness counts the victim actions down to sleep: the second
-  -- counted action sleeps through the status owner while earlier ones
-  -- act untouched. Source reference: the yawn subscript in
-  -- files/battledata/script/subscript.
-  ---@param instance table<string, unknown> live drowsiness instance under the gate
-  ---@param context table<string, unknown> before-action pass context under mutation
-  ---@return unknown sleep event, or nil while drowsy
-  local function yawn(instance, context)
-    if context.blockedBy ~= nil then
-      return nil
-    end
-    local combatant = scopeCombatant(instance)
-    local health = context.health --[[@as table<integer, integer>]]
-    if not anchored(health, combatant) then
-      return nil
-    end
-    if countDown(instance) > 0 then
-      return nil
-    end
-    local applyStatus = context.applyStatus --[[@as fun(combatant: integer, key: string, state: table<string, unknown>): boolean]]
-    assert(type(applyStatus) == "function", "drowsy sleep writes through the status owner")
-    -- subscript_0018_FallAsleep draws Random 3, 2 for the new sleep
-    -- counter: two through five before the per-action decrement.
-    local stream = context.stream --[[@as table<string, unknown>]]
-    assert(
-      type(stream) == "table" and type(stream.nextU16) == "function",
-      "drowsy sleep samples its duration from the battle stream"
-    )
-    local turns = 2 + (stream.nextU16(stream, "sleep_turns", { kind = "yawn", combatant = combatant }) % 4)
-    applyStatus(combatant, "sleep", { turns = turns })
-    return { kind = "slept", key = instance.key, combatant = combatant }
-  end
-  handlers.yawn = yawn
 
   return handlers
 end

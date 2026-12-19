@@ -1013,6 +1013,141 @@ local function newShakeAndScale(kind, args, context, services)
   }, advance)
 end
 
+-- BattleAnimFunc_StretchBattler (battle_anim_funcs.c, selector 42):
+-- BattleAnim_CreateTaskAndRun runs the first START_STRETCH frame inside
+-- the callback, applying the first anisotropic X/Y scale step. Each leg
+-- steps the fixed-point scale motion; successful stretch/restore steps
+-- align the picture bottom, exhausted legs transition without writing,
+-- hold frames drain before the restore leg, and the low-word count
+-- repeats stretch/restore before the terminal affine reset.
+---@class SourceTimedStretchBattler
+---@field _activation table<string, unknown> picture activation the stretch owns
+---@field _inset integer battler picture inset behind the row alignment
+---@field _phase string current native state
+---@field _startX integer start horizontal scale word
+---@field _endX integer end horizontal scale word
+---@field _startY integer start vertical scale word
+---@field _endY integer end vertical scale word
+---@field _divisor integer source scale divisor
+---@field _count integer remaining stretch/restore cycles
+---@field _holdFrames integer remaining hold frames before restore
+---@field _stretchTicks integer stretch leg step count
+---@field _restoreTicks integer restore leg step count
+---@field _motion SourceTimedScaleMotion? current leg fixed-point motion
+---@field _alignedY integer last scale-aligned picture row offset
+
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedStretchBattler run state behind the pose
+local function publishStretchBattler(sourceTimedBody, own)
+  local motion = own._motion --[[@as SourceTimedScaleMotion]]
+  sourceTimedBody:publishPicture(own._activation --[[@as table<string, unknown>]], {
+    affineMode = true,
+    affineWidth = motion.x,
+    affineHeight = motion.y,
+    pictureYOffset = own._alignedY,
+  })
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable stretch-battler task
+local function newStretchBattler(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local startX = boundedWord(parameters, "startScaleX", -0x8000, 0x7FFF, kind)
+  local endX = boundedWord(parameters, "endScaleX", -0x8000, 0x7FFF, kind)
+  local startY = boundedWord(parameters, "startScaleY", -0x8000, 0x7FFF, kind)
+  local endY = boundedWord(parameters, "endScaleY", -0x8000, 0x7FFF, kind)
+  local divisor = boundedWord(parameters, "scaleDivisor", -0x8000, 0x7FFF, kind)
+  if divisor == 0 then
+    Support.malformed(kind, "carries a nonzero scale divisor")
+  end
+  local cycleCount = boundedWord(parameters, "cycleCount", 0, 0xFFFF, kind)
+  local holdTicks = boundedWord(parameters, "holdTicks", 0, 0xFFFF, kind)
+  local stretchTicks = boundedWord(parameters, "stretchTicks", 0, 0xFFFF, kind)
+  local restoreTicks = boundedWord(parameters, "restoreTicks", 0, 0xFFFF, kind)
+  local activation = Support.requiredActivation(args, context, kind)
+  local inset = pictureInset(parameters, activation, kind)
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedStretchBattler]]
+    local phase = own._phase
+    if phase == "start-stretch" then
+      own._motion = own._stretchTicks > 0
+          and Support.scaleMotion(own._startX, own._endX, own._startY, own._endY, own._divisor, own._stretchTicks)
+        or nil
+      if own._motion ~= nil and own._motion:step() then
+        publishStretchBattler(self, own)
+      end
+      own._phase = "stretch"
+      return false
+    end
+    if phase == "stretch" then
+      if own._motion ~= nil and own._motion:step() then
+        own._alignedY = Support.alignY(0, own._inset, own._motion.curY, 0)
+        publishStretchBattler(self, own)
+      else
+        own._phase = "hold"
+      end
+      return false
+    end
+    if phase == "hold" then
+      if own._holdFrames > 0 then
+        own._holdFrames = own._holdFrames - 1
+        return false
+      end
+      own._phase = "start-restore"
+    end
+    if own._phase == "start-restore" then
+      own._motion = own._restoreTicks > 0
+          and Support.scaleMotion(own._endX, own._startX, own._endY, own._startY, own._divisor, own._restoreTicks)
+        or nil
+      if own._motion ~= nil and own._motion:step() then
+        publishStretchBattler(self, own)
+      end
+      own._phase = "restore"
+      return false
+    end
+    if own._phase == "restore" then
+      if own._motion ~= nil and own._motion:step() then
+        own._alignedY = Support.alignY(0, own._inset, own._motion.curY, 0)
+        publishStretchBattler(self, own)
+        return false
+      end
+      own._count = own._count - 1
+      own._phase = own._count <= 0 and "end" or "start-stretch"
+      return false
+    end
+    -- END resets the affine pair to authored 1.0 and frees the task;
+    -- dropping the owned overlay restores that authored presentation.
+    return true
+  end
+  local body = Support.newBody(kind, services, {
+    _activation = activation,
+    _inset = inset,
+    _phase = "start-stretch",
+    _startX = startX,
+    _endX = endX,
+    _startY = startY,
+    _endY = endY,
+    _divisor = divisor,
+    _count = cycleCount,
+    _holdFrames = holdTicks,
+    _stretchTicks = stretchTicks,
+    _restoreTicks = restoreTicks,
+    _motion = nil,
+    _alignedY = 0,
+  }, advance)
+  -- BattleAnim_CreateTaskAndRun executes the initial START_STRETCH frame
+  -- inside the callback rather than on the first scheduled tick.
+  advance(body)
+  return body
+end
+
+ScaleMotion["pokemon-picture-stretch-battler-transition"] = newStretchBattler
+
 ScaleMotion["pokemon-picture-two-phase-scale-transition"] = newShakeAndScale
 
 return ScaleMotion

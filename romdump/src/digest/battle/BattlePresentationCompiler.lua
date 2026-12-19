@@ -7789,7 +7789,7 @@ local CALLBACK_REQUIRED_CONTEXT = {
   ["battle-background-sprite-slide-transition"] = { "battlerTopology" },
   ["pokemon-picture-selected-position-offset-transition"] = { "battlerTopology" },
   ["pokemon-picture-offset-transition"] = { "battlerTopology" },
-  ["pokemon-picture-cyclic-two-phase-position-transition"] = { "battlerTopology" },
+  ["pokemon-picture-stretch-battler-transition"] = { "battlerTopology" },
   ["pokemon-picture-linear-offscreen-transition"] = { "battlerTopology" },
   ["battle-background-four-picture-move-power-transition"] = { "movePower" },
 }

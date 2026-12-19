@@ -630,6 +630,105 @@ function T.yawn_success_prints_its_drowsy_line()
   Assert.deepEqual(selected[2].substitutions, { "LEAD", "LEAD" }, "the drowsy line names both battlers")
 end
 
+function T.deferred_yawn_sleep_prints_the_standard_sleep_line()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local slept = event("status", { target = 1, key = "sleep" }, { [1] = 52, [3] = 57 })
+  slept.cause = { kind = "residual", key = "yawn" }
+  slept.presentation = {
+    context = {},
+    operation = {
+      kind = "status-applied",
+      subject = { combatant = 1, activation = 1 },
+      source = { kind = "system", key = "yawn" },
+      condition = "sleep",
+      application = "standard",
+    },
+  }
+  Assert.isTrue(
+    timeline:present(packet(1, { slept }, openingView())),
+    "the deferred Yawn sleep packet is accepted"
+  )
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 1, "the deferred sleep prints the standard fall-asleep line once")
+  Assert.equal(selected[1].key, "battle/narration/status/sleep/own", "the applied sleep selects its status line")
+  Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the fall-asleep line names the victim")
+end
+
+function T.deferred_sleep_refusals_print_their_source_lines()
+  for _, case in ipairs({
+    {
+      reason = "already-asleep",
+      target = 1,
+      key = "battle/narration/already-asleep/own",
+      substitutions = { "LEAD" },
+    },
+    {
+      reason = "status-ability",
+      target = 1,
+      ability = "INSOMNIA",
+      key = "battle/narration/status-stayed-awake/own",
+      substitutions = { "LEAD", "INSOMNIA" },
+    },
+    {
+      reason = "sleep-uproar-self",
+      target = 1,
+      key = "battle/narration/cant-sleep-uproar/own",
+      substitutions = { "LEAD" },
+    },
+    {
+      reason = "sleep-uproar-other",
+      target = 1,
+      key = "battle/narration/uproar-kept-awake/own",
+      substitutions = { "LEAD" },
+    },
+  }) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      abilityName = function(ability)
+        return ability
+      end,
+      messageText = function(_, key, substitutions)
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    local refused = event("sleep-refusal", {
+      combatant = case.target,
+      reason = case.reason,
+      ability = case.ability,
+    }, { [1] = 52, [3] = 57 })
+    refused.cause = { kind = "residual", key = "yawn" }
+    Assert.isTrue(
+      timeline:present(packet(1, { refused }, openingView())),
+      "the deferred sleep refusal packet is accepted"
+    )
+    for _ = 1, 200 do
+      advance(timeline, TICK)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.equal(#selected, 1, "the deferred refusal prints one source line")
+    Assert.equal(selected[1].key, case.key, "the refusal selects its source record")
+    Assert.deepEqual(selected[1].substitutions, case.substitutions, "the refusal names its source arguments")
+  end
+end
+
 function T.uproar_wake_uses_its_source_narration()
   local selected = {}
   local timeline = BattleTimeline.new({
@@ -970,7 +1069,6 @@ end
 -- visible line, so presenting a verdict must never fault the battle.
 function T.timing_verdicts_present_silently()
   for _, case in ipairs({
-    { kind = "slept", payload = { key = "yawn", combatant = 3 } },
     { kind = "redirected", payload = { key = "encore", combatant = 3, move = "TACKLE" } },
     { kind = "hazard", payload = { key = "spikes", combatant = 3, amount = 7 } },
     { kind = "absorb", payload = { key = "toxicspikes", combatant = 3 } },

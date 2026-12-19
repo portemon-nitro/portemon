@@ -2442,15 +2442,15 @@ local function stepIngrain(ctx, frame)
 end
 
 -- Yawn drowses healthy, unshielded defenders; the drowsiness counts
--- the defender actions down to sleep through the before-action timing.
+-- defender end-of-turn passes down to sleep through the residual timing.
 local function stepYawn(ctx, frame)
   local record = frame --[[@as table<string, unknown>]]
-  local defender = gatedDefender(ctx, frame)
-  if defender == nil then
-    return { kind = "complete", result = "missed" }
-  end
+  local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
   local locals = record.locals --[[@as table<string, unknown>]]
   local weather = (locals.weatherSuppressed == true and "none" or locals.weather) --[[@as string]]
+  -- subscript_0141_Yawn orders its checks: ability immunity first, then
+  -- Substitute, Uproar (Soundproof bypasses), existing status, Safeguard,
+  -- and only then the miss/semi-invulnerable gate and TryYawn.
   local preventer = sleepAbilityPreventer(record, defender, weather)
   if preventer ~= nil then
     return {
@@ -2461,17 +2461,20 @@ local function stepYawn(ctx, frame)
       failureAbility = preventer,
     }
   end
-  if ctx:statusOf(defender) ~= nil then
+  if ctx:hasBattleEffect(defender, "substitute") then
     return { kind = "complete", result = "failed" }
   end
-  if ctx:hasBattleEffect(defender, "substitute") then
+  if uproarActive(ctx) and abilityOf(record, "foe", defender) ~= "SOUNDPROOF" then
+    return { kind = "complete", result = "failed" }
+  end
+  if ctx:statusOf(defender) ~= nil then
     return { kind = "complete", result = "failed" }
   end
   if safeguarded(ctx, defender) then
     return { kind = "complete", result = "failed", failureReason = "safeguard", failureTarget = defender }
   end
-  if uproarActive(ctx) and abilityOf(record, "foe", defender) ~= "SOUNDPROOF" then
-    return { kind = "complete", result = "failed" }
+  if not connects(ctx, record, defender) then
+    return { kind = "complete", result = "missed" }
   end
   if ctx:hasBattleEffect(defender, "yawn") then
     return { kind = "complete", result = "failed" }

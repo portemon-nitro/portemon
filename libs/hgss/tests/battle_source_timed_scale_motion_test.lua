@@ -596,4 +596,68 @@ function T.leap_offscreen_scales_rises_and_squashes_away()
   Assert.isFalse(gone.pictureVisible, "the terminal frame hides the picture")
 end
 
+-- BattleAnimFunc_StretchBattler (battle_anim_funcs.c, selector 42):
+-- the callback runs its first start-stretch frame immediately, stretches
+-- separate X/Y scales, holds, restores, repeats its low-word cycle count,
+-- and resets the affine pair without ever touching the background.
+function T.stretch_battler_scales_xy_without_displacing_the_background()
+  local scene = sceneWithPair()
+  local task = spawn(scene, "pokemon-picture-stretch-battler-transition", {
+    pictureTarget = "attacker",
+    startScaleX = 100,
+    endScaleX = 80,
+    startScaleY = 100,
+    endScaleY = 160,
+    scaleDivisor = 100,
+    cycleCount = 1,
+    holdTicks = 0,
+    stretchTicks = 5,
+    restoreTicks = 5,
+  })
+  Assert.equal(task:status(), "pending", "the callback-run task opens pending")
+  local first = assert(scene:pictureState(ATTACKER), "the callback's own first frame writes the picture")
+  Assert.equal(first.affineMode, true, "the stretch drives the affine pair")
+  Assert.equal(first.affineWidth, 245, "the start-stretch frame moves one tenth toward 80/100")
+  Assert.equal(first.affineHeight, 286, "the start-stretch frame moves one tenth toward 160/100")
+  Assert.equal(first.pictureYOffset, 0, "the start frame keeps the authored picture row")
+  Assert.isNil(first.pictureXOffset2, "the stretch writes no crop offset")
+  Assert.equal(scene:scroll().x, 0, "the stretch never scrolls the background horizontally")
+  Assert.equal(scene:scroll().y, 0, "the stretch never scrolls the background vertically")
+  step(task, 4)
+  local stretched = assert(scene:pictureState(ATTACKER))
+  Assert.equal(stretched.affineWidth, 204, "the stretch reaches 80/100 width")
+  Assert.equal(stretched.affineHeight, 409, "the stretch reaches 160/100 height")
+  Assert.equal(stretched.pictureYOffset, -24, "the stretched leg aligns the picture bottom")
+  Assert.equal(scene:scroll().x, 0, "the stretch never scrolls the background horizontally")
+  Assert.equal(scene:scroll().y, 0, "the stretch never scrolls the background vertically")
+  task:stepSourceTick({ tick = 1 })
+  task:stepSourceTick({ tick = 1 })
+  local restoring = assert(scene:pictureState(ATTACKER))
+  Assert.equal(restoring.affineWidth, 214, "the restore frame moves one tenth back toward 100/100")
+  Assert.equal(restoring.affineHeight, 378, "the restore frame moves one tenth back toward 100/100")
+  Assert.equal(restoring.pictureYOffset, -24, "the restore start keeps the stretched row until it realigns")
+  Assert.equal(tickUntilComplete(task, 40), 6, "the restore leg and reset frame retire on the native tick")
+  Assert.isNil(scene:pictureState(ATTACKER), "completion restores the attacker picture")
+  Assert.equal(scene:scroll().x, 0, "completion leaves the background in place")
+  Assert.equal(scene:scroll().y, 0, "completion leaves the background in place")
+
+  local cancelled = spawn(scene, "pokemon-picture-stretch-battler-transition", {
+    pictureTarget = "attacker",
+    startScaleX = 100,
+    endScaleX = 120,
+    startScaleY = 100,
+    endScaleY = 80,
+    scaleDivisor = 100,
+    cycleCount = 1,
+    holdTicks = 2,
+    stretchTicks = 4,
+    restoreTicks = 4,
+  })
+  step(cancelled, 3)
+  Assert.notNil(scene:pictureState(ATTACKER), "the stretch owns the picture mid-run")
+  cancelled:cancel("withdrawn")
+  Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
+  Assert.equal(scene:scroll().x, 0, "cancellation leaves the background in place")
+end
+
 return { tests = T }

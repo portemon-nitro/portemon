@@ -31,6 +31,11 @@ local OptionsWidgets = {}
 ---@alias OptionsWidgets.SliderStyle { rail: OptionsWidgets.Color, fill: OptionsWidgets.Color }
 ---@alias OptionsWidgets.SliderThumb { lease: ImageAssetPoolLease, quad: love.Quad, width: number, height: number }
 
+-- Footer action frames carry 3px rounded side columns around a flat
+-- middle, so a widened action keeps its source edges and stretches only
+-- the middle between them.
+OptionsWidgets.ACTION_SLICE_WIDTH = 3
+
 -- The slider thumb is the borrowed 32x24 bag quantity-decrement pressed
 -- visual, drawn at half size above the track value with its tip in the
 -- bar: 16 wide x 12 tall, centered on the stop center with its bottom
@@ -100,13 +105,12 @@ local function frameAt(sequence, ageTicks, what)
   return sequence.frames[#sequence.frames]
 end
 
-local function drawFrame(graphics, chrome, quadFor, frame, anchorX, anchorY, what)
+local function checkedFrame(chrome, frame, what)
   assert(type(frame) == "table", what .. " frame is required")
   assert(type(frame.image) == "string" and frame.image ~= "", what .. " frame must name its atlas")
   assert(type(frame.atlas) == "table", what .. " frame must carry its atlas rect")
   local atlas = frame.atlas
   assert(type(frame.offset) == "table", what .. " frame must carry its offset")
-  local offset = frame.offset
   local image = assert(chrome.image, what .. " lease must carry its resolved image")
   local imageWidth, imageHeight = image:getWidth(), image:getHeight()
   if
@@ -119,10 +123,37 @@ local function drawFrame(graphics, chrome, quadFor, frame, anchorX, anchorY, wha
   then
     error(what .. " frame escapes its atlas rect", 0)
   end
+  return atlas, frame.offset
+end
+
+local function drawFrame(graphics, chrome, quadFor, frame, anchorX, anchorY, what)
+  checkedFrame(chrome, frame, what)
+  local offset = frame.offset
   assert(type(quadFor) == "function", what .. " drawing borrows its prepared quad lookup")
   local quad = quadFor(frame)
   assert(quad ~= nil, what .. " frame was never prepared")
   chrome:drawQuad(graphics, quad, anchorX + offset.x, anchorY + offset.y)
+end
+
+local function drawStretchedActionFrame(graphics, chrome, quadFor, frame, anchorX, anchorY, width, what)
+  local atlas, offset = checkedFrame(chrome, frame, what)
+  local slice = OptionsWidgets.ACTION_SLICE_WIDTH
+  assert(atlas.width > slice * 2, what .. " source frame carries middle columns to stretch")
+  assert(
+    type(width) == "number" and width == width and width % 1 == 0 and width > atlas.width,
+    what .. " target width must be a whole-pixel widening"
+  )
+  assert(type(quadFor) == "function", what .. " drawing borrows its prepared quad lookup")
+  local left = quadFor(frame, "left")
+  local center = quadFor(frame, "center")
+  local right = quadFor(frame, "right")
+  assert(left ~= nil and center ~= nil and right ~= nil, what .. " frame slices were never prepared")
+  local x = anchorX + offset.x
+  local y = anchorY + offset.y
+  chrome:drawQuad(graphics, left, x, y)
+  local centerScale = (width - slice * 2) / (atlas.width - slice * 2)
+  chrome:drawQuad(graphics, center, x + slice, y, 0, centerScale, 1)
+  chrome:drawQuad(graphics, right, x + width - slice, y)
 end
 
 -- Paints one choice pill: chrome art only, no label. The renderer draws
@@ -245,31 +276,31 @@ function OptionsWidgets.drawSlider(graphics, resolved, style, thumb)
 end
 
 -- Paints one footer action: chrome art only, no label. The renderer draws
--- the Confirm/Quit glyphs inside their own label windows.
+-- the authored glyphs inside their own label windows. A wider action
+-- keeps its source side columns and stretches the flat middle.
 ---@param graphics love.graphics borrowed graphics namespace
 ---@param chrome ImageAssetPoolLease borrowed chrome lease, never retained
----@param quadFor fun(frame: OptionsWidgets.SequenceFrame): love.Quad caller-owned prepared viewport lookup
+---@param quadFor fun(frame: OptionsWidgets.SequenceFrame, slice: string?): love.Quad caller-owned prepared viewport lookup
 ---@param action OptionsWidgets.ActionStates { normal, focused, pressed, pressedFocused } compiled footer sequences
 ---@param anchor OptionsWidgets.Point action anchor in logical pixels
 ---@param state string one of normal, focused, pressed, pressedFocused
 ---@param ageTicks integer source ticks since the state was entered
-function OptionsWidgets.drawAction(graphics, chrome, quadFor, action, anchor, state, ageTicks)
+---@param width number? painted action width, wider than the source frame for stretched actions
+function OptionsWidgets.drawAction(graphics, chrome, quadFor, action, anchor, state, ageTicks, width)
   assert(
     state == "normal" or state == "focused" or state == "pressed" or state == "pressedFocused",
     "footer actions draw a compiled state"
   )
   assert(type(action) == "table" and action[state] ~= nil, "footer actions carry every compiled state")
   local anchorPoint = point(anchor, "action anchor")
+  local frame = frameAt(action[state], ageTicks, "action")
+  local atlas = checkedFrame(chrome, frame, "action")
   withColor(graphics, function()
-    drawFrame(
-      graphics,
-      chrome,
-      quadFor,
-      frameAt(action[state], ageTicks, "action"),
-      anchorPoint.x,
-      anchorPoint.y,
-      "action"
-    )
+    if width == nil or width == atlas.width then
+      drawFrame(graphics, chrome, quadFor, frame, anchorPoint.x, anchorPoint.y, "action")
+    else
+      drawStretchedActionFrame(graphics, chrome, quadFor, frame, anchorPoint.x, anchorPoint.y, width, "action")
+    end
   end)
 end
 

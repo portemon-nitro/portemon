@@ -592,16 +592,19 @@ local function rebaselinePlayerObservation(self)
 end
 
 -- Publish the desired lead: replace in place when an actor is live,
--- otherwise install on the player's exact tile while a pending map entry
--- is owed, or behind the player (falling back to the oldest yielded
--- anchor when the behind tile is blocked) for any other birth. Success
--- records the published identity and retires the pending entry; a
--- classified placement rejection keeps the pending entry for a later tick.
--- A replacement resets the trail the way a map change does: the old lead's
--- in-flight walk and owed anchors are dropped, player observation
--- rebaselines, and the new lead stands behind the player (on the old
--- actor's tile when that one is blocked). The pause latch and movement mode
--- are script-owned and survive.
+-- otherwise install on the player's exact tile for a map-entry recreation
+-- or a hidden birth, or behind the player (falling back to the oldest
+-- yielded anchor when the behind tile is blocked) for any other birth.
+-- Source recreation (FollowMon_InitMapObject/FollowMon_RecreateForMap)
+-- places every born partner on the player's own tile and keeps it hidden
+-- until the first trail step, so a non-walkable tile behind the facing is
+-- never selected. Success records the published identity and retires the
+-- pending entry; a classified placement rejection keeps the pending entry
+-- for a later tick. A replacement resets the trail the way a map change
+-- does: the old lead's in-flight walk and owed anchors are dropped, player
+-- observation rebaselines, and the new lead stands behind the player (on
+-- the old actor's tile when that one is blocked). The pause latch and
+-- movement mode are script-owned and survive.
 ---@param self FollowingMonController
 ---@param mapId integer
 function FollowingMonController:_publish(mapId)
@@ -646,7 +649,7 @@ function FollowingMonController:_publish(mapId)
     initiallyVisible = false
   end
   local anchor = self._playerOf():committedAnchor()
-  if self._mapEntry then
+  if self._mapEntry or initiallyVisible == false then
     local exactId =
       self:_tryInstall(self:_spec(mapId, anchor.fieldX, anchor.fieldZ, anchor.facing, anchor.worldY, initiallyVisible))
     if exactId ~= nil then
@@ -739,14 +742,20 @@ end
 -- A map ownership change: the manager retired the old entry (releasing the
 -- old visual), so drop movement state without touching the manager and let
 -- the normal publish path reinstall on the new map. The pending-entry latch
--- is owed only when the new map follows the exit teardown; any other
--- ownership change reinstalls behind the player.
+-- is owed when the new map follows the exit teardown; the source recreates
+-- on the player tile there and removes the arrival hide on the first step.
+-- Any other ownership change reinstalls behind the player. An armed arrival
+-- rejoin latch survives the publication so a restored map load recreates
+-- hidden until its first trail step.
 ---@param self FollowingMonController
 ---@param mapId integer
 ---@param coveredRebuild boolean whether the new actor map follows the exit teardown
 function FollowingMonController:_handleMapChange(mapId, coveredRebuild)
   self._lastMapId = mapId
   self._mapEntry = coveredRebuild == true
+  if coveredRebuild == true then
+    self._rejoinHidden = true
+  end
   self._queue = {}
   self._action = nil
   self._movementType = "follow_player"
@@ -1887,8 +1896,10 @@ end
 -- the reinstall -- the latch carries the hide so the map-entry publish
 -- installs hidden on the tile. The trail-step observation owns the reveal.
 -- The reason is accepted for the transition collaborator contract; panel and
--- preview arrivals hide identically.
----@param _ string arrival reason ("panel"|"preview"|"event"|"warp"|"egress"), descriptive only
+-- preview arrivals hide identically. A restored map load arms the same latch
+-- with no partner yet installed, so the first publish recreates hidden on the
+-- player tile.
+---@param _ string arrival reason ("panel"|"preview"|"event"|"warp"|"egress"|"load"), descriptive only
 ---@param self FollowingMonController
 function FollowingMonController:rejoin(_)
   self._rejoinHidden = true

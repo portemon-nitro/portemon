@@ -4503,13 +4503,11 @@ local function partyPageSpriteKey(sprite)
     return "battle:status-icon:" .. tostring(key):lower()
   end
   if kind == "held-item" then
-    return "battle:item-icon:" .. tostring(key)
+    local marker = sprite.marker == "mail" and "mail" or "item"
+    return "battle:party-held-marker:" .. marker
   end
-  -- Ball-capsule marks project from roster capsule data, but no seal
-  -- art is staged for the battle path yet: the sprite resolves to
-  -- nothing instead of an invented mark.
   if kind == "capsule" then
-    return nil
+    return "battle:party-held-marker:capsule"
   end
   return nil
 end

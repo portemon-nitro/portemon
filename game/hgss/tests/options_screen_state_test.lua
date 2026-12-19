@@ -360,6 +360,66 @@ function T.tests.thirteen_rows_publish_in_order_with_footer_actions()
   end
 end
 
+function T.tests.footer_actions_lay_out_three_disjoint_buttons_with_a_wider_quit_game_action()
+  local Interface = interfaceModule()
+  local opened = openPresentedMenu()
+  local status = opened.state:status()
+  local content = assert(status.presentation.content, "the presented plan carries its content")
+  local footer = assert(content.footer, "the plan carries its footer")
+  local actions = {
+    {
+      id = "return_to_title",
+      action = assert(footer.returnToTitle, "the footer carries the quit game action"),
+      hitRect = assert(footer.returnToTitleRect, "the footer publishes its quit game hit region"),
+    },
+    {
+      id = "confirm",
+      action = assert(footer.confirm, "the footer carries the confirm action"),
+      hitRect = assert(footer.confirmRect, "the footer publishes its confirm hit region"),
+    },
+    {
+      id = "quit",
+      action = assert(footer.quit, "the footer carries the back action"),
+      hitRect = assert(footer.quitRect, "the footer publishes its back hit region"),
+    },
+  }
+  for index, entry in ipairs(actions) do
+    local action = entry.action
+    local width = assert(action.width, entry.id .. " publishes its painted width")
+    Assert.isTrue(width > 0 and width % 1 == 0, entry.id .. " keeps an integral painted width")
+    Assert.equal(action.hitRect, entry.hitRect, entry.id .. " hit rect aliases its action hit rect")
+    Assert.equal(entry.hitRect.x, action.chromeAnchor.x, entry.id .. " hit region starts at its painted edge")
+    Assert.equal(entry.hitRect.width, width, entry.id .. " hit region spans its painted width")
+    local labelWindow = assert(action.labelWindow, entry.id .. " carries its label window")
+    Assert.isTrue(
+      labelWindow.x >= action.chromeAnchor.x and labelWindow.x + labelWindow.width <= action.chromeAnchor.x + width,
+      entry.id .. " label window stays inside its painted button"
+    )
+    if index > 1 then
+      local previous = actions[index - 1]
+      Assert.isTrue(
+        previous.hitRect.x + previous.hitRect.width <= entry.hitRect.x,
+        entry.id .. " stays disjoint from the action before it"
+      )
+      Assert.isTrue(
+        previous.action.labelWindow.x + previous.action.labelWindow.width <= labelWindow.x,
+        entry.id .. " keeps its label window disjoint from the previous action"
+      )
+    end
+  end
+  local returnAction = assert(footer.returnToTitle, "the footer carries its left action")
+  local confirmAction = assert(footer.confirm, "the footer carries its middle action")
+  Assert.isTrue(
+    returnAction.width > confirmAction.width,
+    "the Quit Game action paints wider than the native Confirm action"
+  )
+  for _, entry in ipairs(actions) do
+    local probeX = entry.action.chromeAnchor.x + math.floor(entry.action.width / 2)
+    local hit = Interface.hitTest(content, probeX, footer.y + 8)
+    Assert.equal(hit and hit.target, entry.id, entry.id .. " answers a press inside its painted face")
+  end
+end
+
 function T.tests.text_offers_three_stops_mapping_turbo_to_fastest()
   local opened = openMenu()
   local row = rowById(opened.state:status(), "textSpeed")
@@ -1501,8 +1561,10 @@ function T.tests.view_projects_token_bearing_source_records()
   local frameRow = rowById(status, "textFrame")
   Assert.equal(frameRow.valueSource.text, "TYPE 1", "the frame value carries its source record")
   Assert.equal(status.footer.confirm.sourceLabel.text, "CONFIRM", "confirm carries its source record")
-  Assert.equal(status.footer.quit.sourceLabel.text, "QUIT", "quit carries its source record")
   Assert.equal(status.footer.confirm.label, "CONFIRM", "the authored footer string is preserved")
+  Assert.equal(status.footer.quit.label, "BACK", "the footer abandon action publishes the product Back label")
+  Assert.isNil(status.footer.quit.sourceLabel, "the product Back label replaces the generated Quit source record")
+  Assert.equal(status.footer.returnToTitle.label, "QUIT GAME", "the footer return action publishes its Quit Game label")
   local volumeRow = rowById(status, "volume")
   Assert.isNil(volumeRow.sourceLabel, "authored rows carry no source record")
   Assert.isNil(volumeRow.choiceDisplay, "slider rows carry no choice display")
@@ -1531,6 +1593,8 @@ function T.tests.view_falls_back_without_generated_labels()
   Assert.isNil(speedRow.choiceDisplay[1].source, "no stop record without generated labels")
   Assert.isNil(rowById(status, "textFrame").valueSource, "no frame record without generated labels")
   Assert.equal(status.footer.confirm.label, "CONFIRM", "footer strings fall back to authored text")
+  Assert.equal(status.footer.quit.label, "BACK", "the abandon action falls back to Back")
+  Assert.equal(status.footer.returnToTitle.label, "QUIT GAME", "the return action falls back to Quit Game")
   Assert.isNil(status.footer.confirm.sourceLabel, "no footer record without generated labels")
   state:dispose()
 end
@@ -2385,51 +2449,37 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   Assert.equal(applied(), 1, "the pressed footer applies its transaction exactly once")
 end
 
-function T.tests.return_to_title_is_distinct_from_quit_and_needs_an_explicit_save_decision()
+function T.tests.quit_game_is_distinct_from_back_and_returns_without_saving()
   local opened = openMenu()
   local state = opened.state
   local status = state:status()
-  Assert.notNil(status.footer.returnToTitle, "the footer carries Return to Title beside Confirm and Quit")
-  Assert.equal(status.footer.returnToTitle.label, "RETURN TO TITLE", "the authored footer label is published")
+  Assert.notNil(status.footer.returnToTitle, "the footer carries the Quit Game action beside Confirm and Back")
+  Assert.equal(status.footer.returnToTitle.label, "QUIT GAME", "the authored footer label is published")
+  Assert.equal(status.footer.quit.label, "BACK", "the abandon footer action publishes Back")
   state:updateFixed({ { type = "activate", id = "return_to_title" } })
-  Assert.isNil(state:takeResult(), "choosing Return to Title alone decides nothing")
-  Assert.isTrue(state:status().open, "the screen stays open at the decision prompt")
-  Assert.notNil(state:status().titleReturnPrompt, "the save decision is prompted in the screen status")
-  state:updateFixed({ { type = "activate", id = "cancel" } })
-  Assert.isNil(state:takeResult(), "cancelling the return emits no result")
-  Assert.isTrue(state:status().open, "cancelling keeps the player in options")
-  state:updateFixed({ { type = "activate", id = "return_to_title" } })
-  state:updateFixed({ { type = "activate", id = "return_without_saving" } })
   Assert.deepEqual(
     state:takeResult(),
-    { kind = "return_to_title", save = false },
-    "discarding emits the typed return result exactly once"
+    { kind = "return_to_title" },
+    "Quit Game immediately emits the title-return result without a prompt"
   )
-  Assert.isNil(state:takeResult(), "the return result never repeats")
-  Assert.equal(opened.applied(), 0, "returning without saving applies no draft")
-  Assert.equal(opened.port:read(), 80, "returning without saving commits no device record")
+  Assert.isNil(state:takeResult(), "the quit result never repeats")
+  Assert.equal(opened.applied(), 0, "quitting without saving applies no draft")
+  Assert.equal(opened.port:read(), 80, "quitting without saving commits no device record")
 end
 
-function T.tests.return_to_title_resolves_a_dirty_draft_before_the_save_decision()
+function T.tests.quit_game_discards_a_dirty_draft_without_prompt_or_apply()
   local opened = openMenu()
   local state = opened.state
   state:updateFixed({ { type = "direct-select", row = "soundMode", index = 2 } })
   Assert.isTrue(state:status().dirty, "the edited draft is dirty")
   state:updateFixed({ { type = "activate", id = "return_to_title" } })
-  Assert.notNil(state:status().titleReturnPrompt, "a dirty draft is resolved before any exit")
-  state:updateFixed({ { type = "activate", id = "cancel" } })
-  Assert.isNil(state:takeResult(), "cancelling the draft decision emits nothing")
-  Assert.isTrue(state:status().dirty, "cancelling keeps the draft exactly as edited")
-  state:updateFixed({ { type = "activate", id = "return_to_title" } })
-  state:updateFixed({ { type = "activate", id = "discard_draft" } })
-  Assert.isNil(state:takeResult(), "discarding the draft still needs the save decision")
-  state:updateFixed({ { type = "activate", id = "save_and_return" } })
   Assert.deepEqual(
     state:takeResult(),
-    { kind = "return_to_title", save = true },
-    "Save and return emits the typed result after the draft decision"
+    { kind = "return_to_title" },
+    "Quit Game exits immediately even with a dirty draft"
   )
-  Assert.equal(opened.applied(), 0, "discarding the draft applies nothing on the way out")
+  Assert.equal(opened.applied(), 0, "quitting discards the draft without applying it")
+  Assert.equal(opened.port:read(), 80, "quitting commits no device record")
 end
 
 return T

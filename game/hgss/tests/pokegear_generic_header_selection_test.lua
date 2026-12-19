@@ -282,4 +282,77 @@ function T.tests.chatter_scripts_draw_the_species_pair()
   Assert.isTrue(pair.b == "caterpie" or pair.b == "weedle", "species B comes from the encounter slots")
 end
 
+-- Generic chatter reads the compiled world owners for both the caller
+-- party and the encounter slots: the live phone world resolves the
+-- trainer template and map table instead of drawing from stub data.
+function T.tests.generic_chatter_reads_species_from_the_composed_world_owners()
+  local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
+  local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
+  local HgssEncounterCatalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local MapHeaderWorld = require("tests.support.MapHeaderWorld")
+  local trainerCatalog = HgssTrainerCatalog.new({
+    trainers = {
+      [8] = {
+        trainerClass = 2,
+        nameReference = { name = "TRAINER8" },
+        party = {
+          { species = "RATTATA", level = 4 },
+          { species = "PIDGEY", level = 5 },
+        },
+      },
+    },
+    programs = {},
+    nativeMovementByType = { stationary = 0 },
+    fieldMessageBank = 728,
+  })
+  local encounterCatalog = HgssEncounterCatalog.new(EncounterFixture.vectorCatalog())
+  local catalog = fixtureCatalog({
+    outgoing = headerTable({ { 1, 100, 1, 35 } }),
+    incoming = headerTable({}),
+  })
+  catalog.contacts[1].mapId = 11
+  local state = PokegearState.new({ seed = 7 }, { catalog = catalog })
+  state:registerContact(CONTACT)
+  local messages = fixtureMessages()
+  local world = PhoneWorldContext.new({
+    state = state,
+    flags = {
+      isFlagSet = function()
+        return false
+      end,
+      getVar = function()
+        return 0
+      end,
+    },
+    runtime = {
+      _trainerCatalog = trainerCatalog,
+      _encounterCatalog = encounterCatalog,
+      session = { currentMap = { mapId = 1 } },
+      mapLoader = MapHeaderWorld.loader({ 1, 11 }),
+      localClock = {
+        nowLocal = function()
+          return { year = 2000, month = 1, day = 1, hour = 12, minute = 0, second = 0 }
+        end,
+      },
+    },
+  })
+  local call = PhoneCall.new({
+    state = state,
+    catalog = catalog,
+    messages = messages,
+    world = world,
+    random = PokegearRandom.new(7),
+  })
+  local handle = call:begin({ id = "generic-world", contact = CONTACT, direction = "outgoing", kind = "ordinary" })
+  call:step(handle, {})
+  call:step(handle, {})
+  local buffer = messages.speciesStaging
+  Assert.notNil(buffer, "the species pair stages through the message facade")
+  local pair = assert(buffer[CONTACT], "the buffer carries the caller pair")
+  Assert.isTrue(pair.a == "RATTATA" or pair.a == "PIDGEY", "species A comes from the compiled trainer party")
+  local encounterSpecies = { CHIKORITA = true, TOTODILE = true, EEVEE = true, SHEDINJA = true }
+  Assert.isTrue(encounterSpecies[pair.b] == true, "species B comes from the compiled encounter slots")
+end
+
 return T

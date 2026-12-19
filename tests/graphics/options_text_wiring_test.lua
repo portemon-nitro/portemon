@@ -390,6 +390,15 @@ local function findTokenDraw(draws, word)
   return nil
 end
 
+local function findPlainDraw(draws, word)
+  for _, draw in ipairs(draws) do
+    if draw.line == word then
+      return draw
+    end
+  end
+  return nil
+end
+
 function T.tests.labels_paint_a_single_source_palette_pass(scope)
   local resources, palettes, _, drawnLines = preparedWiring(scope)
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
@@ -409,7 +418,8 @@ function T.tests.labels_paint_a_single_source_palette_pass(scope)
     "TEXTFRAME",
     "BATTLESPEED",
     "CONFIRM",
-    "QUIT",
+    "QUIT GAME",
+    "BACK",
   }) do
     Assert.equal(counts[label], 1, "label paints exactly one palette pass: " .. label)
   end
@@ -446,15 +456,17 @@ function T.tests.labels_paint_a_single_source_palette_pass(scope)
   Assert.deepEqual(byLine["TEXTSPEED_S1"], selected, "the current stop paints the selected source triple")
   Assert.deepEqual(byLine["TEXTSPEED_S2"], normal, "another stop paints the unselected source triple")
   Assert.deepEqual(byLine["CONFIRM"], normal, "footer actions paint the unselected source triple")
+  Assert.deepEqual(byLine["BACK"], normal, "the product Back footer label paints the unselected triple")
   Assert.deepEqual(byLine["TEXTSPEED"], normal, "row names paint the unselected source triple")
 end
 
 -- Source label records must paint as positioned glyphs, never as their
--- diagnostic serialization: the footer Confirm/Quit records carry layout
--- prefixes that serialize into brace markers, and only the glyph stream
--- may reach player pixels. Selected and unselected values use distinct
--- source palette roles, and every glyph origin is measured from the same
--- advances the draw uses, inside its bounded label window.
+-- diagnostic serialization: the footer Confirm record carries a layout
+-- prefix that serializes into brace markers, and only the glyph stream
+-- may reach player pixels. The product-authored Quit Game and Back footer
+-- labels paint their literal strings. Selected and unselected values use
+-- distinct source palette roles, and every glyph origin is measured from
+-- the same advances the draw uses, inside its bounded label window.
 function T.tests.source_control_prefixes_render_as_glyphs_never_as_markers(scope)
   local resources, stub = preparedSourceWiring(scope)
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
@@ -481,8 +493,9 @@ function T.tests.source_control_prefixes_render_as_glyphs_never_as_markers(scope
   end
   local confirm = findTokenDraw(stub.tokenPath, "CONFIRM")
   Assert.notNil(confirm, "footer Confirm tokens never reach the shared glyph renderer")
-  local quit = findTokenDraw(stub.tokenPath, "QUIT")
-  Assert.notNil(quit, "footer Quit tokens never reach the shared glyph renderer")
+  Assert.isNil(findTokenDraw(stub.tokenPath, "QUIT"), "the overridden Back action never paints the source Quit record")
+  local quitGamePlain = assert(findPlainDraw(stub.plain, "QUIT GAME"), "footer Quit Game paints its literal label")
+  local backPlain = assert(findPlainDraw(stub.plain, "BACK"), "footer Back paints its literal label")
   local mid = findTokenDraw(stub.tokenPath, "MID")
   Assert.notNil(mid, "the selected choice value never reaches the shared glyph renderer")
   local fast = findTokenDraw(stub.tokenPath, "FAST")
@@ -539,7 +552,22 @@ function T.tests.source_control_prefixes_render_as_glyphs_never_as_markers(scope
   assertCentered("MID", 132, "the first text-speed stop")
   assertCentered("FAST", 180, "the second text-speed stop")
   assertCentered("CONFIRM", 148, "footer Confirm")
-  Assert.isTrue(quit.x >= 192 and quit.x < 192 + 56, "footer Quit glyphs escape their source label window")
+  local quitGameWidth = adapter:measurePlain("QUIT GAME")
+  Assert.equal(
+    quitGamePlain.x + math.floor(quitGameWidth / 2),
+    56,
+    "footer Quit Game glyphs center inside the widened action"
+  )
+  Assert.isTrue(
+    quitGamePlain.x >= 8 and quitGamePlain.x + quitGameWidth <= 104,
+    "footer Quit Game glyphs stay inside the widened label window"
+  )
+  local backWidth = adapter:measurePlain("BACK")
+  Assert.equal(backPlain.x + math.floor(backWidth / 2), 220, "footer Back glyphs center inside their label window")
+  Assert.isTrue(
+    backPlain.x >= 192 and backPlain.x + backWidth <= 248,
+    "footer Back glyphs stay inside their label window"
+  )
 end
 
 -- The scrolling sample window prints through the preview printer font, not

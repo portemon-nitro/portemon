@@ -175,6 +175,22 @@ function T.previously_failing_effects_close_through_compile(romFs, versionId)
   )
 end
 
+-- Yawn and Mud Sport are the shipped selector-42 callers: both lower
+-- their source scale operands onto the StretchBattler task kind instead
+-- of the retired cyclic picture offset that swept the battlefield.
+function T.yawn_and_mud_sport_stage_stretch_battler_scale_tasks(romFs, versionId)
+  local compiler = require("romdump.src.digest.battle.BattlePresentationCompiler")
+  local factory = require("libs.hgss.src.presentation.BattleEffectTasks")
+  local sources = require("romdump.src.config.BattleAnimationSources")
+  for _, effectKey in ipairs({ "YAWN", "MUD_SPORT" }) do
+    local effect = assertEffectClosesThroughItsSelectedMember(compiler, factory, sources, romFs, versionId, effectKey)
+    Assert.isTrue(
+      hasTaskKind(effect, "pokemon-picture-stretch-battler-transition"),
+      effectKey .. " stages the StretchBattler scale transition"
+    )
+  end
+end
+
 function T.independently_corrected_effects_keep_their_own_selected_members(romFs, versionId)
   local compiler = require("romdump.src.digest.battle.BattlePresentationCompiler")
   local factory = require("libs.hgss.src.presentation.BattleEffectTasks")

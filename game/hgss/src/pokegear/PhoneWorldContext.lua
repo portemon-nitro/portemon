@@ -302,11 +302,11 @@ function PhoneWorldContext:trainerPartySpecies(trainerId)
     error({ code = failure.code, message = failure.message, context = failure.context, domain = "phone" })
   end
   assert(type(template) == "table", "trainer templates resolve through the compiled catalog")
-  local members = (template --[[@as table<string, unknown>]]).members
-  assert(type(members) == "table" and #members > 0, "trainer templates carry their party")
+  local party = (template --[[@as table<string, unknown>]]).party
+  assert(type(party) == "table" and #party > 0, "trainer templates carry their party")
   local keys = {}
   for _, member in
-    ipairs(members --[[@as table<integer, unknown>]])
+    ipairs(party --[[@as table<integer, unknown>]])
   do
     local species = (member --[[@as table<string, unknown>]]).species
     assert(type(species) == "string" and species ~= "", "trainer parties name their species")

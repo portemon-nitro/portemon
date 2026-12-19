@@ -38,11 +38,32 @@ local function preparedQuadFor(manifest, chrome)
   local image = assert(chrome.image, "the chrome lease carries its resolved image")
   local width, height = image:getWidth(), image:getHeight()
   local map = {}
+  local slices = {}
   local function add(sequence)
     for _, frame in ipairs(assert(sequence.frames, "sequences carry frames")) do
       if map[frame] == nil then
         map[frame] =
           love.graphics.newQuad(frame.atlas.x, frame.atlas.y, frame.atlas.width, frame.atlas.height, width, height)
+      end
+    end
+  end
+  local function addSlices(sequence)
+    for _, frame in ipairs(assert(sequence.frames, "sequences carry frames")) do
+      if slices[frame] == nil then
+        local atlas = assert(frame.atlas, "action frames carry their atlas rect")
+        local slice = 3
+        slices[frame] = {
+          left = love.graphics.newQuad(atlas.x, atlas.y, slice, atlas.height, width, height),
+          center = love.graphics.newQuad(
+            atlas.x + slice,
+            atlas.y,
+            atlas.width - slice * 2,
+            atlas.height,
+            width,
+            height
+          ),
+          right = love.graphics.newQuad(atlas.x + atlas.width - slice, atlas.y, slice, atlas.height, width, height),
+        }
       end
     end
   end
@@ -56,8 +77,16 @@ local function preparedQuadFor(manifest, chrome)
   end
   for _, state in ipairs({ "normal", "focused", "pressed", "pressedFocused" }) do
     add(manifest.options.actions[state])
+    addSlices(manifest.options.actions[state])
   end
-  return function(frame)
+  return function(frame, slice)
+    if slice ~= nil then
+      local prepared = slices[frame]
+      Assert.notNil(prepared, "the caller prepares every drawn action slice")
+      local quad = prepared[slice]
+      Assert.notNil(quad, "the caller prepares the requested action slice")
+      return quad
+    end
     local quad = map[frame]
     Assert.notNil(quad, "the caller prepares every drawn frame")
     return quad
@@ -239,6 +268,20 @@ function T.choice_and_pressed_states_sample_their_compiled_frames(scope)
     Widgets.drawAction(love.graphics, chrome, quadFor, actions, { x = 32, y = 40 }, "pressed", 3)
   end)
   Assert.deepEqual(pixel(pressed, 34, 42), { 200, 200, 90, 255 }, "an aged footer press samples its second frame")
+end
+
+function T.widened_action_stretches_its_middle_between_the_source_edges(scope)
+  local Widgets = widgetsModule()
+  local manifest, chrome = setup(scope)
+  local quadFor = preparedQuadFor(manifest, chrome)
+  local actions = assert(manifest.options.actions)
+  local drawn = renderInto(scope, 128, 48, function()
+    Widgets.drawAction(love.graphics, chrome, quadFor, actions, { x = 8, y = 8 }, "normal", 0, 80)
+  end)
+  Assert.deepEqual(pixel(drawn, 10, 12), { 90, 90, 200, 255 }, "a widened action paints its left edge")
+  Assert.deepEqual(pixel(drawn, 50, 12), { 90, 90, 200, 255 }, "a widened action paints its stretched middle")
+  Assert.deepEqual(pixel(drawn, 86, 12), { 90, 90, 200, 255 }, "a widened action paints its right edge")
+  Assert.deepEqual(pixel(drawn, 88, 12), { 0, 0, 0, 0 }, "a widened action stops at its target width")
 end
 
 -- The slider thumb is the borrowed 32x24 bag visual drawn centered on

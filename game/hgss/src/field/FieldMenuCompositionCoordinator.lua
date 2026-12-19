@@ -295,11 +295,11 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
       releaseOwned(port, previewPrinter)
       error(buildErr, 0)
     end
-    -- The return-to-title result crosses the application host as an
-    -- ordinary close; this coordinator records the explicit decision
-    -- on the runtime, whose stepper publishes it (save or discard)
-    -- only after this modal has closed. Every other result and every
-    -- other screen surface forwards untouched.
+    -- The quit-to-title result crosses the application host as an
+    -- ordinary close; this coordinator records it on the runtime, whose
+    -- stepper takes the host Main Menu save-selection route without
+    -- saving only after this modal has closed. Every other result and
+    -- every other screen surface forwards untouched.
     local inner = assert(screen, "the options screen builds before wrapping")
     local wrapped = {}
     wrapped.wrapInner = inner
@@ -313,7 +313,7 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
       local result = inner:takeResult()
       if result ~= nil and result.kind == "return_to_title" then
         assert(type(runtime._requestTitleReturn) == "function", "the runtime owns the title-return route")
-        runtime:_requestTitleReturn({ save = result.save == true })
+        runtime:_requestTitleReturn()
         return { kind = "close" }
       end
       return result

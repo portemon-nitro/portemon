@@ -3688,6 +3688,63 @@ function FieldBattlePresentation:_preparationServices()
       end
       return statusDrawable
     end
+    -- Battle-party held, mail, and capsule markers ride the field party
+    -- manifest's compiled 8x8 sequences (battle_party_menu.c loads
+    -- PartyMenu_GetHeldItemIcon* over NARC_graphic_plist_gra members
+    -- 18/19/20/21): each marker resolves one static source frame with its
+    -- cell offset, never the per-item 32x32 bag atlas.
+    local heldMarkerKey = key:match("^battle:party%-held%-marker:([a-z]+)$")
+    if heldMarkerKey ~= nil then
+      local sequenceIndex = ({ item = 1, mail = 2, capsule = 3 })[heldMarkerKey]
+      if sequenceIndex == nil then
+        return nil
+      end
+      local battleMenus = envelope._battleMenus --[[@as table<string, unknown>?]]
+      local party = type(battleMenus) == "table" and battleMenus.party or nil
+      local partyManifest = type(party) == "table" and party.manifest or nil
+      local visuals = type(partyManifest) == "table" and partyManifest.visuals or nil
+      local heldVisuals = type(visuals) == "table" and visuals.held or nil
+      local sequences = type(heldVisuals) == "table" and heldVisuals.sequences or nil
+      local sequence = type(sequences) == "table" and sequences[sequenceIndex] or nil
+      local frames = type(sequence) == "table" and sequence.frames or nil
+      local frame = type(frames) == "table" and frames[1] or nil
+      if type(frame) ~= "table" then
+        return nil
+      end
+      local markerArtPath = assert(frame.image, "the staged party held marker names its image") --[[@as string]]
+      local markerHandle, markerFailure =
+        resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, markerArtPath)
+      if markerHandle == nil then
+        return nil, markerFailure
+      end
+      local markerDrawable = {
+        lease = markerHandle,
+        width = assert(frame.width, "staged party held marker carries its width"),
+        height = assert(frame.height, "staged party held marker carries its height"),
+        offset = frame.offset,
+      }
+      function markerDrawable:getDimensions()
+        return self.width, self.height
+      end
+      function markerDrawable:draw(drawGraphics, x, y, ...)
+        if type(self.lease.draw) == "function" then
+          return self.lease:draw(drawGraphics, x, y, ...)
+        end
+        return drawGraphics.draw(self.lease, x, y, ...)
+      end
+      function markerDrawable:drawQuad(drawGraphics, quad, x, y, ...)
+        if type(self.lease.drawQuad) == "function" then
+          return self.lease:drawQuad(drawGraphics, quad, x, y, ...)
+        end
+        return drawGraphics.draw(self.lease, quad, x, y, ...)
+      end
+      if envelope._pool ~= nil then
+        leases[key].handle = markerDrawable
+      else
+        images[key] = markerDrawable
+      end
+      return markerDrawable
+    end
     local typeKey = key:match("^battle:move%-type%-icon:([a-z%-]+)$")
     if typeKey ~= nil then
       if moveIconManifest == nil then

@@ -551,7 +551,7 @@ function T.tests.pane_backing_stays_opaque_while_host_pixels_outside_stay_untouc
   local placement = assert(plan.panes[1].placement, "the wide plan places its pane")
   local canvas = drawPlan(scope, renderer, view, plan, 960, 540, { 1, 0, 1, 1 })
   local data = scope:own(canvas:newImageData())
-  local hx, hy = LayoutGeometry.logicalToHost(placement, 6, 190)
+  local hx, hy = LayoutGeometry.logicalToHost(placement, 254, 180)
   Assert.deepEqual(
     quantizePixel(data, hx, hy),
     { 190, 80, 30, 255 },
@@ -1034,12 +1034,20 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     for _, label in ipairs(clippedLabels) do
       Assert.isNil(findPlacedLine(text.draws, label), case .. " clips " .. label .. " below the top")
     end
+    local quitGame = findPlacedLine(text.draws, "QUIT GAME")
     local confirm = findPlacedLine(text.draws, "CONFIRM")
-    local quit = findPlacedLine(text.draws, "QUIT")
+    local back = findPlacedLine(text.draws, "BACK")
+    Assert.notNil(quitGame, case .. " paints its quit game action")
     Assert.notNil(confirm, case .. " paints its confirm action")
-    Assert.notNil(quit, case .. " paints its quit action")
-    Assert.isTrue(confirm.x < quit.x, case .. " keeps its footer actions distinct")
-    Assert.isTrue(confirm.y >= 168 and quit.y >= 168, case .. " keeps its footer below the list")
+    Assert.notNil(back, case .. " paints its back action")
+    Assert.isTrue(quitGame.x < confirm.x, case .. " keeps quit game left of confirm")
+    Assert.isTrue(confirm.x < back.x, case .. " keeps back right of confirm")
+    Assert.isTrue(
+      quitGame.x >= 8 and quitGame.x + #"QUIT GAME" * 8 <= 104,
+      case .. " fits quit game inside its widened label window"
+    )
+    Assert.isTrue(back.x >= 192 and back.x + #"BACK" * 8 <= 248, case .. " fits back inside its label window")
+    Assert.isTrue(quitGame.y >= 168 and confirm.y >= 168 and back.y >= 168, case .. " keeps its footer below the list")
     for _, draw in ipairs(text.draws) do
       Assert.isNil(draw.line:find("{", 1, true), case .. " paints no diagnostic marker")
     end
@@ -1204,7 +1212,28 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   local defaultPlan = planFor(defaultView, "nativeLike")
   text.tokens = {}
   text.plain = {}
-  drawPlan(scope, renderer, defaultView, defaultPlan, 512, 384)
+  local defaultCanvas = drawPlan(scope, renderer, defaultView, defaultPlan, 512, 384)
+  local defaultData = scope:own(defaultCanvas:newImageData())
+  local defaultPlacement = assert(defaultPlan.panes[1].placement, "the native plan places its pane")
+  local quitGameDraw = assert(findDraw("QUIT GAME"), "the widened footer action paints QUIT GAME")
+  Assert.equal(centerOf(quitGameDraw), 56, "the quit game action centers glyph ink about 56")
+  local backDraw = assert(findDraw("BACK"), "the abandon footer action paints BACK")
+  Assert.equal(centerOf(backDraw), 220, "the back action centers glyph ink about 220")
+  Assert.deepEqual(
+    at(defaultData, defaultPlacement, 100, 176),
+    { 90, 90, 200, 255 },
+    "the widened quit game action paints chrome across its extra width"
+  )
+  Assert.deepEqual(
+    at(defaultData, defaultPlacement, 110, 176),
+    { footR, footG, footB, 255 },
+    "the gap between quit game and confirm keeps the footer shell"
+  )
+  Assert.deepEqual(
+    at(defaultData, defaultPlacement, 220, 176),
+    { 90, 90, 200, 255 },
+    "the back action keeps its native chrome width"
+  )
   for _, stop in ipairs({
     { word = "MID", center = 132, label = "text-speed stop 1" },
     { word = "FAST", center = 180, label = "text-speed stop 2" },
@@ -1398,7 +1427,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
       )
     end
     Assert.deepEqual(
-      at(data, placement, 100, 175),
+      at(data, placement, 254, 180),
       { footR, footG, footB, 255 },
       case .. " keeps the footer shell below the revealed frame"
     )
@@ -1418,7 +1447,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
       "the header shell keeps its band over the hostile base"
     )
     Assert.deepEqual(
-      at(data, placement, 6, 180),
+      at(data, placement, 254, 180),
       { footR, footG, footB, 255 },
       "the footer shell keeps its band over the hostile base"
     )

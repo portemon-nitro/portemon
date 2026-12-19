@@ -1222,6 +1222,30 @@ local function itemDisplayName(self, key)
   return key
 end
 
+-- Resolves the semantic party held marker kind for one item key:
+-- mail-pocket items select the source mail glyph, every other held item
+-- its ordinary item glyph. Roster records that already carry the field
+-- party marker kind keep it; an unknown catalog falls back to the
+-- ordinary item marker rather than failing page paint.
+---@param self BattleSubflows barrier under projection
+---@param record table<string, unknown> detached roster record under display
+---@param itemKey string held item identity under display
+---@return "item"|"mail" marker kind
+local function heldMarkerKind(self, record, itemKey)
+  local recorded = record.heldMarkerKind
+  if recorded == "item" or recorded == "mail" then
+    return recorded
+  end
+  local catalog = self._itemCatalog
+  if catalog ~= nil then
+    local ok, definition = pcall(catalogItem, catalog, itemKey)
+    if ok and type(definition) == "table" and definition.pocket == "mail" then
+      return "mail"
+    end
+  end
+  return "item"
+end
+
 -- Names the staged mon-name template for one roster slot
 -- (sBattlePartyMonNameMsgIds indexed by slot): slots outside the
 -- six-mon roster fall back to the lead template instead of naming an
@@ -1587,9 +1611,11 @@ local function pageBaseSprites(self, record, positions, typeAnchors, summaryAnch
   end
   local held = type(record.heldItem) == "string" and record.heldItem or nil
   if held ~= nil and held ~= "" and held ~= "NONE" then
+    local marker = heldMarkerKind(self, record, held)
     sprites[#sprites + 1] = {
       kind = "held-item",
       key = held,
+      marker = marker,
       x = positions.monIcon.x + positions.heldItemDelta.x,
       y = positions.monIcon.y + positions.heldItemDelta.y,
     }
@@ -1597,6 +1623,7 @@ local function pageBaseSprites(self, record, positions, typeAnchors, summaryAnch
       sprites[#sprites + 1] = {
         kind = "held-item",
         key = held,
+        marker = marker,
         x = positions.summaryHeldItem.x,
         y = positions.summaryHeldItem.y,
       }
@@ -1798,6 +1825,7 @@ local function projectMonMenu(self, shell, native, kind)
     sprites[#sprites + 1] = {
       kind = "held-item",
       key = held,
+      marker = heldMarkerKind(self, record, held),
       x = positions.monMenuIcon.x + positions.heldItemDelta.x,
       y = positions.monMenuIcon.y + positions.heldItemDelta.y,
     }
@@ -2596,6 +2624,7 @@ local function projectLearnPage(self, native)
     sprites[#sprites + 1] = {
       kind = "held-item",
       key = heldItem,
+      marker = heldMarkerKind(self, record, heldItem),
       x = positions.monIcon.x + positions.heldItemDelta.x,
       y = positions.monIcon.y + positions.heldItemDelta.y,
     }

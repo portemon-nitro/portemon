@@ -848,6 +848,7 @@ function T.native_registries_cover_the_residual_families()
     "embargo",
     "healblock",
     "imprison",
+    "yawn",
   }
   local field = {
     "reflect",

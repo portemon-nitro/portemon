@@ -66,6 +66,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field stepSource table<string, unknown>? borrowed installation step source for the bound companion child
+---@field returnToMainMenu (fun())? host Main Menu save-selection route for field-composed exits
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
 ---@field preparedEntry table<string, unknown>? one-shot staged entry; the runtime claims its loader, queue, and the prepared coverage
@@ -176,6 +177,7 @@ function FieldState.new(game, options)
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
     stepSource = options.stepSource,
+    returnToMainMenu = options.returnToMainMenu,
     displayContext = displayContext,
     localClock = options.localClock,
     presentationOverrides = options.presentationOverrides,
@@ -589,6 +591,9 @@ function FieldState:update(dt)
       end
     or nil
   self.runtime:update(dt)
+  if self.runtime == nil then
+    return
+  end
   local session = self.runtime.session
   if session ~= nil and type(session.takeMenuAcknowledgementOutcome) == "function" then
     local outcome = session:takeMenuAcknowledgementOutcome()

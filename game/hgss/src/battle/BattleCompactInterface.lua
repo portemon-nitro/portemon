@@ -2461,12 +2461,19 @@ local function drawCompactWrapperPage(resources, view, childView)
     if art == nil then
       return
     end
-    local width, height = 16, 16
-    if type(art.getDimensions) == "function" then
-      width, height = art:getDimensions()
+    local drawX, drawY = nil, nil
+    local offset = art.offset --[[@as table<string, number>?]]
+    if type(offset) == "table" then
+      drawX = x + (tonumber(offset.x) or 0)
+      drawY = y + (tonumber(offset.y) or 0)
+    else
+      local width, height = 16, 16
+      if type(art.getDimensions) == "function" then
+        width, height = art:getDimensions()
+      end
+      drawX = x - math.floor(width / 2)
+      drawY = y - math.floor(height / 2)
     end
-    local drawX = x - math.floor(width / 2)
-    local drawY = y - math.floor(height / 2)
     if type(art.draw) == "function" then
       art:draw(graphics, drawX, drawY)
     else
@@ -2486,7 +2493,10 @@ local function drawCompactWrapperPage(resources, view, childView)
       elseif sprite.kind == "status" then
         key = "battle:status-icon:" .. tostring(skey or ""):lower()
       elseif sprite.kind == "held-item" then
-        key = "battle:item-icon:" .. tostring(skey)
+        local marker = sprite.marker == "mail" and "mail" or "item"
+        key = "battle:party-held-marker:" .. marker
+      elseif sprite.kind == "capsule" then
+        key = "battle:party-held-marker:capsule"
       end
       if key ~= nil then
         drawAt(key, tonumber(sprite.x) or 0, tonumber(sprite.y) or 0)

@@ -2822,7 +2822,7 @@ function T.selector_75_lowers_the_battler_sprite_stepwise_drop()
   Assert.equal(fiveWords.parameters.dropWindow, "player-side")
 end
 
-function T.selector_42_lowers_source_selected_cyclic_picture_position_transitions()
+function T.selector_42_lowers_source_selected_stretch_battler_scales()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local plan = assert(Sources.resolveBattleAnimationCallback({
     42,
@@ -2836,23 +2836,23 @@ function T.selector_42_lowers_source_selected_cyclic_picture_position_transition
     0x00020003,
     0x00070005,
   }))
-  Assert.equal(plan.callback, "pokemon-picture-cyclic-two-phase-position-transition")
-  Assert.equal(plan.taskKind, "pokemon-picture-cyclic-two-phase-position-transition")
+  Assert.equal(plan.callback, "pokemon-picture-stretch-battler-transition")
+  Assert.equal(plan.taskKind, "pokemon-picture-stretch-battler-transition")
   Assert.equal(plan.context, "pokemon-picture")
   Assert.deepEqual(plan.parameters, {
     pictureTarget = "attacker",
-    startX = 10,
-    endX = 20,
-    startY = 30,
-    endY = 40,
-    interpolationDivisor = 5,
-    additionalCycles = 3,
-    repeatDelayTicks = 2,
-    firstDurationTicks = 7,
-    returnDurationTicks = 5,
+    startScaleX = 10,
+    endScaleX = 20,
+    startScaleY = 30,
+    endScaleY = 40,
+    scaleDivisor = 5,
+    cycleCount = 3,
+    holdTicks = 2,
+    stretchTicks = 7,
+    restoreTicks = 5,
   })
   local program = assert(compiler().compile({
-    key = "selector-42-cyclic-position",
+    key = "selector-42-stretch-battler",
     stream = table.concat({
       u32(45),
       u32(42),

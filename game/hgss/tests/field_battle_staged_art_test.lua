@@ -735,7 +735,23 @@ function T.battle_detail_icons_resolve_through_their_staged_manifests()
     offset = { x = -16, y = -8 },
   }
   local statusVisual = { image = ART .. "party-status-poison.g4im", width = 24, height = 8 }
-  local partyManifest = { visuals = { status = { poison = statusVisual } } }
+  local heldVisuals = {
+    { image = ART .. "party-held.g4im", width = 8, height = 8, offset = { x = -8, y = 0 } },
+    { image = ART .. "party-mail.g4im", width = 8, height = 8, offset = { x = -8, y = 0 } },
+    { image = ART .. "party-capsule.g4im", width = 8, height = 8, offset = { x = -8, y = 0 } },
+  }
+  local partyManifest = {
+    visuals = {
+      status = { poison = statusVisual },
+      held = {
+        sequences = {
+          { frames = { heldVisuals[1] } },
+          { frames = { heldVisuals[2] } },
+          { frames = { heldVisuals[3] } },
+        },
+      },
+    },
+  }
   local cacheFs = { versionId = "staged-art-detail-icons-probe" }
   function cacheFs:resolveAsset()
     return nil
@@ -791,6 +807,20 @@ function T.battle_detail_icons_resolve_through_their_staged_manifests()
   Assert.equal(width, 24, "status icons keep their staged width")
   Assert.equal(height, 8, "status icons keep their staged height")
   Assert.isNil(resolvedPath(envelope, pool, "battle:status-icon:bogus"), "an unknown status resolves to nothing")
+  for index, name in ipairs({ "item", "mail", "capsule" }) do
+    local key = "battle:party-held-marker:" .. name
+    Assert.equal(
+      resolvedPath(envelope, pool, key),
+      heldVisuals[index].image,
+      "the " .. name .. " party held marker resolves its staged sequence image"
+    )
+    local marker = assert(envelope._services.drawable(key), "the party held marker hands out its drawable")
+    local markerWidth, markerHeight = marker:getDimensions()
+    Assert.equal(markerWidth, 8, "party held markers keep their source 8-pixel width")
+    Assert.equal(markerHeight, 8, "party held markers keep their source 8-pixel height")
+    Assert.deepEqual(marker.offset, { x = -8, y = 0 }, "party held markers carry their source cell offset")
+  end
+  Assert.isNil(resolvedPath(envelope, pool, "battle:party-held-marker:bogus"), "an unknown marker resolves to nothing")
   envelope:dispose()
 end
 

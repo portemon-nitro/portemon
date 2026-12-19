@@ -2677,8 +2677,8 @@ function T.party_pages_read_sprite_anchors_from_the_staged_party_section()
     { kind = "status", key = "poison", x = 33, y = 34 },
     { kind = "mon-type", key = "NORMAL", x = 1, y = 2 },
     { kind = "mon-type", key = "FLYING", x = 3, y = 4 },
-    { kind = "held-item", key = "POTION", x = 40, y = 39 },
-    { kind = "held-item", key = "POTION", x = 35, y = 36 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 40, y = 39 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 35, y = 36 },
   }, "the summary page stages its manifest sprite anchors")
   Assert.isTrue(flows:activateControl("summary:moves"), "the summary moves button takes its tap")
   flows:tick()
@@ -2690,7 +2690,7 @@ function T.party_pages_read_sprite_anchors_from_the_staged_party_section()
     { kind = "status", key = "poison", x = 33, y = 34 },
     { kind = "mon-type", key = "NORMAL", x = 5, y = 6 },
     { kind = "mon-type", key = "FLYING", x = 7, y = 8 },
-    { kind = "held-item", key = "POTION", x = 40, y = 39 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 40, y = 39 },
     { kind = "move-type", key = "NORMAL", x = 11, y = 12 },
     { kind = "move-type", key = "NORMAL", x = 13, y = 14 },
     { kind = "move-type", key = "NORMAL", x = 15, y = 16 },
@@ -2706,10 +2706,34 @@ function T.party_pages_read_sprite_anchors_from_the_staged_party_section()
     { kind = "status", key = "poison", x = 33, y = 34 },
     { kind = "mon-type", key = "NORMAL", x = 21, y = 22 },
     { kind = "mon-type", key = "FLYING", x = 23, y = 24 },
-    { kind = "held-item", key = "POTION", x = 40, y = 39 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 40, y = 39 },
     { kind = "move-type", key = "NORMAL", x = 37, y = 38 },
     { kind = "category", key = "physical", x = 39, y = 40 },
   }, "the move detail stages its manifest sprite anchors")
+  flows:dispose()
+end
+
+-- Mail and ordinary held items project distinct marker kinds beside the
+-- capsule marker so the wrapper pages draw the retail 8x8 glyph family.
+function T.party_pages_project_held_marker_kinds_and_capsules()
+  local flows = coordinator(ItemFixture.makeCatalog(), { monCatalog = twoTypeCatalog() })
+  local roster = spriteRoster()
+  roster[1].heldItem = "ITEM_9"
+  roster[1].capsule = { id = 3, seals = {} }
+  local summary = openSpriteSummary(flows, roster)
+  local held = nil
+  local capsule = nil
+  for _, sprite in ipairs(summary.pageSprites) do
+    if sprite.kind == "held-item" then
+      held = sprite
+    elseif sprite.kind == "capsule" then
+      capsule = sprite
+    end
+  end
+  Assert.notNil(held, "the held item projects a marker sprite")
+  Assert.equal(held.marker, "mail", "mail items select the mail marker kind")
+  Assert.notNil(capsule, "the capsule projects its marker sprite")
+  Assert.equal(capsule.key, "3", "the capsule marker keeps its capsule identity")
   flows:dispose()
 end
 
@@ -2728,8 +2752,8 @@ function T.party_pages_pin_their_retail_sprite_anchors_without_a_staged_section(
     { kind = "status", key = "poison", x = 198, y = 20 },
     { kind = "mon-type", key = "NORMAL", x = 130, y = 16 },
     { kind = "mon-type", key = "FLYING", x = 164, y = 16 },
-    { kind = "held-item", key = "POTION", x = 32, y = 20 },
-    { kind = "held-item", key = "POTION", x = 20, y = 132 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 32, y = 20 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 20, y = 132 },
   }, "the summary page pins its retail sprite anchors")
   Assert.isTrue(flows:activateControl("summary:moves"), "the summary moves button takes its tap")
   flows:tick()
@@ -2741,7 +2765,7 @@ function T.party_pages_pin_their_retail_sprite_anchors_without_a_staged_section(
     { kind = "status", key = "poison", x = 198, y = 20 },
     { kind = "mon-type", key = "NORMAL", x = 130, y = 16 },
     { kind = "mon-type", key = "FLYING", x = 164, y = 16 },
-    { kind = "held-item", key = "POTION", x = 32, y = 20 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 32, y = 20 },
     { kind = "move-type", key = "NORMAL", x = 24, y = 80 },
     { kind = "move-type", key = "NORMAL", x = 152, y = 80 },
     { kind = "move-type", key = "NORMAL", x = 24, y = 128 },
@@ -2757,7 +2781,7 @@ function T.party_pages_pin_their_retail_sprite_anchors_without_a_staged_section(
     { kind = "status", key = "poison", x = 198, y = 20 },
     { kind = "mon-type", key = "NORMAL", x = 130, y = 16 },
     { kind = "mon-type", key = "FLYING", x = 164, y = 16 },
-    { kind = "held-item", key = "POTION", x = 32, y = 20 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 32, y = 20 },
     { kind = "move-type", key = "NORMAL", x = 136, y = 48 },
     { kind = "category", key = "physical", x = 24, y = 88 },
   }, "the move detail pins its retail sprite anchors")
@@ -2801,7 +2825,7 @@ function T.party_mon_menu_projects_the_retail_full_screen_page()
   local iconKey = MonCache.iconSelector("EEVEE", 0, false)
   Assert.deepEqual(menu.pageSprites, {
     { kind = "icon", key = iconKey, x = 128, y = 72 },
-    { kind = "held-item", key = "POTION", x = 136, y = 80 },
+    { kind = "held-item", key = "POTION", marker = "item", x = 136, y = 80 },
   }, "the mon menu stages its retail sprite anchors without status or type icons")
   local regionIds = {}
   for _, region in

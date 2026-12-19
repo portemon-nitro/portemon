@@ -5793,7 +5793,6 @@ local OTHER_TRANSLATORS = {
   -- every visible line, so the verdicts themselves stay silent.
   -- Blocked refusals, turn-end expiries, and health costs are not in
   -- this group: they own their interruptions above.
-  slept = translateSilent,
   redirected = translateSilent,
   hazard = translateSilent,
   absorb = translateSilent,
@@ -5816,6 +5815,35 @@ local OTHER_TRANSLATORS = {
 ---@param narrated table<string, boolean>? attack keys already narrated in this delivery
 local function translateOther(self, event, packet, narrated)
   local kind = event.kind --[[@as string]]
+  if kind == "sleep-refusal" then
+    -- Deferred FallAsleep refusals (subscript_0018) narrate from the
+    -- residual trigger event without a move animation or attack name.
+    local payload = event.payload --[[@as table<string, unknown>]]
+    local target = payload.combatant
+    assert(type(target) == "number", "deferred sleep refusal names its battler")
+    local address = self._addressing[target] or "own"
+    local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+    local name = combatName(self, target)
+    local reason = payload.reason
+    local key = nil
+    local substitutions = { name }
+    if reason == "already-asleep" then
+      key = "battle/narration/already-asleep/" .. side
+    elseif reason == "status-ability" then
+      local ability = payload.ability
+      assert(type(ability) == "string" and ability ~= "", "ability sleep refusals name their ability")
+      key = "battle/narration/status-stayed-awake/" .. side
+      substitutions[2] = abilityName(self, ability)
+    elseif reason == "sleep-uproar-self" then
+      key = "battle/narration/cant-sleep-uproar/" .. side
+    elseif reason == "sleep-uproar-other" then
+      key = "battle/narration/uproar-kept-awake/" .. side
+    else
+      error("unrepresentable deferred sleep refusal: " .. tostring(reason), 0)
+    end
+    enqueueMessage(self, messageText(self, key, substitutions), false, 30, true)
+    return
+  end
   if kind == "move-failed" then
     translateMoveFailed(self, event, narrated)
     return

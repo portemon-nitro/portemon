@@ -1333,6 +1333,7 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
         ["caught"] = "omit:capture-route-pending",
         ["broke_free"] = "omit:capture-route-pending",
         ["yawn"] = "omit:yawn-carries-no-auxiliary-root",
+        ["sleep-refusal"] = "omit:sleep-refusal-carries-no-root",
         ["join"] = "omit:entry-carries-no-event-root",
         ["acknowledge"] = "omit:acknowledgement-carries-no-root",
         ["learn"] = "omit:learn-carries-no-root",

@@ -831,14 +831,6 @@ local function scrollSweepFor(parameters, duration)
     sweepY = (sweepY or 0) + (stepY or 0) * duration
   end
   if sweepX == nil and sweepY == nil then
-    local startX = num(parameters.startX)
-    local startY = num(parameters.startY)
-    if startX ~= nil or startY ~= nil then
-      sweepX = (startX or 0) + (num(parameters.deltaX) or 0)
-      sweepY = (startY or 0) + (num(parameters.deltaY) or 0)
-    end
-  end
-  if sweepX == nil and sweepY == nil then
     return nil
   end
   return { x = math.floor(sweepX or 0), y = math.floor(sweepY or 0) }
@@ -2903,7 +2895,6 @@ local NATIVE_VISUAL_KINDS = {
   ["pokemon-picture-attacker-dash-afterimages"] = true,
   ["pokemon-picture-battler-pair-scale-transition"] = true,
   ["pokemon-picture-blend-sprite-palette"] = true,
-  ["pokemon-picture-cyclic-two-phase-position-transition"] = true,
   ["pokemon-picture-defender-knockback"] = true,
   ["pokemon-picture-pic-orbit"] = true,
   ["pokemon-picture-entry-offset-transition"] = true,
@@ -3007,9 +2998,6 @@ local OWN_SIDE_SIGNS = {
 ---@param kind string task kind under classification
 ---@return string family behind per-tick writes
 local function familyFor(kind)
-  if kind == "pokemon-picture-cyclic-two-phase-position-transition" then
-    return "cyclic"
-  end
   if kind == "pokemon-picture-repeated-palette-fade" then
     return "palette-pulse"
   end
@@ -3148,45 +3136,6 @@ local function affinePatchFor(self, progress)
     return nil
   end
   return patch
-end
-
--- Interpolates the cyclic two-phase offsets: the first leg runs from
--- the compiled start to the end, the return leg runs back.
----@param self BattleNativeVisualTask visual task under advancement
----@return table<string, unknown>? picture overlay behind the tick
-local function cyclicPatchFor(self)
-  local parameters = self._parameters
-  if
-    type(parameters.startX) ~= "number"
-    or type(parameters.endX) ~= "number"
-    or type(parameters.startY) ~= "number"
-    or type(parameters.endY) ~= "number"
-  then
-    return nil
-  end
-  local first = self._phaseFirst or 0
-  local fromX = clampPictureOffset(parameters.startX)
-  local toX = clampPictureOffset(parameters.endX)
-  local fromY = clampPictureOffset(parameters.startY)
-  local toY = clampPictureOffset(parameters.endY)
-  local currentX, currentY = fromX + 0.0, fromY + 0.0
-  if self._ticks <= first then
-    local phase = first > 0 and self._ticks / first or 1
-    currentX = fromX + (toX - fromX) * phase
-    currentY = fromY + (toY - fromY) * phase
-  else
-    local second = self._phaseReturn or 0
-    local phase = second > 0 and (self._ticks - first) / second or 1
-    if phase > 1 then
-      phase = 1
-    end
-    currentX = toX + (fromX - toX) * phase
-    currentY = toY + (fromY - toY) * phase
-  end
-  return {
-    pictureXOffset2 = wrapPictureByte(currentX),
-    pictureYOffset = clampPictureOffset(currentY),
-  }
 end
 
 -- Pulses the palette overlay through one full-range triangle per
@@ -4957,7 +4906,11 @@ local function newNativeVisualTask(kind, args, context, services)
         picturePlan = rebaseLungePlan(picturePlan, scene, activations[1], context, kind)
       end
     end
-    if picturePlan == nil and canScroll then
+    -- Only dedicated background viewport kinds sweep the battlefield
+    -- scroll; picture callbacks carry picture geometry (scale words,
+    -- offsets) that must never be reinterpreted as a viewport delta.
+    local backgroundViewport = kind:sub(1, 18) == "battle-background-"
+    if picturePlan == nil and canScroll and backgroundViewport and #activations == 0 then
       scrollSweep = scrollSweepFor(parameters, duration)
     end
   end
@@ -5080,8 +5033,6 @@ local function writeVisualTick(self, progress)
   local patch = nil
   if self._family == "affine" then
     patch = affinePatchFor(self, progress)
-  elseif self._family == "cyclic" then
-    patch = cyclicPatchFor(self)
   elseif self._family == "palette-pulse" then
     patch = pulsePatchFor(self)
   elseif self._family == "multi" then

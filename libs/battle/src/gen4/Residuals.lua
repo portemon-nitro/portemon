@@ -27,6 +27,9 @@ local TurnOrder = require("libs.battle.src.gen4.TurnOrder")
 ---@field sleeping table<integer, boolean>? active sleeping answers used by Uproar
 ---@field soundproof table<integer, boolean>? active Soundproof answers used by Uproar
 ---@field wake fun(combatant: integer, source: integer): boolean? status-owner wake operation used by Uproar
+---@field statusOf fun(combatant: integer): string? major condition lookup behind deferred sleep
+---@field applyStatus fun(combatant: integer, key: string, state: table<string, unknown>): boolean? status-owner write behind deferred sleep
+---@field uproarKind fun(combatant: integer): "self"|"other"|nil live Uproar presence behind deferred sleep
 
 -- Field-condition phase order: the field controller walks reflect, light
 -- screen, mist, safeguard, tail wind, lucky chant, wish, rain, sandstorm,
@@ -70,6 +73,7 @@ local MON_STATE_ORDER = {
   magnetrise = 11,
   healblock = 12,
   embargo = 13,
+  yawn = 14,
 }
 
 -- Execution order for one battler's mon conditions. Ability, consumable
@@ -97,6 +101,7 @@ local MON_PHASES = {
   "magnetrise",
   "healblock",
   "embargo",
+  "yawn",
   "held_item_late",
   "leftovers_late",
 }
@@ -117,6 +122,7 @@ local FINITE_MON_PHASE = {
   magnetrise = "magnetrise",
   healblock = "healblock",
   embargo = "embargo",
+  yawn = "yawn",
 }
 
 -- Canonical affliction key behind each status phase.
@@ -767,6 +773,9 @@ local function stepGroup(pass, dispatch, context, group)
         sleeping = context.sleeping,
         soundproof = context.soundproof,
         wake = context.wake,
+        statusOf = context.statusOf,
+        applyStatus = context.applyStatus,
+        uproarKind = context.uproarKind,
         suppressedIds = suppressed,
         resume = pass.checkpoint,
         orderOrdinal = pass.ordinals,

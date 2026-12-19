@@ -68,6 +68,7 @@ end
 ---@field _leaseByRole table<string, ImageAssetPoolLease> semantic role to its acquired image lease
 ---@field _leaseByPath table<string, ImageAssetPoolLease> generated image path to its acquired image lease
 ---@field _quadByFrame table<table, love.Quad> prepared viewport per immutable compiled frame
+---@field _actionSlices table<table, table<string, love.Quad>> prepared left/center/right action slices per immutable compiled frame
 ---@field _borderQuadByLease table<ImageAssetPoolLease, love.Quad> prepared right-border viewport per plate lease
 ---@field _sliderThumbVisual { image: string, width: integer, height: integer } borrowed bag quantity-decrement pressed visual backing the sliders
 ---@field _sliderThumbQuad love.Quad? prepared full-image viewport over the borrowed thumb
@@ -151,6 +152,7 @@ function OptionsRenderer.new(opts)
     _leaseByRole = {},
     _leaseByPath = {},
     _quadByFrame = {},
+    _actionSlices = {},
     _borderQuadByLease = {},
     _ready = false,
     _disposed = false,
@@ -267,8 +269,37 @@ function OptionsRenderer:_buildQuads()
     add(assert(pair.idle, "arrows carry idle and pressed states"), "arrows." .. side .. ".idle")
     add(assert(pair.pressed, "arrows carry idle and pressed states"), "arrows." .. side .. ".pressed")
   end
+  local sliceWidth = OptionsWidgets.ACTION_SLICE_WIDTH
   for _, state in ipairs({ "normal", "focused", "pressed", "pressedFocused" }) do
-    add(assert(section.actions[state], "actions carry every compiled state"), "actions." .. state)
+    local sequence = assert(section.actions[state], "actions carry every compiled state")
+    add(sequence, "actions." .. state)
+    for _, frame in ipairs(assert(sequence.frames, "actions carry frames")) do
+      if self._actionSlices[frame] == nil then
+        local lease = assert(self._leaseByPath[frame.image], "action frame resolves its prepared lease")
+        local image = assert(lease.image, "action frame lease carries its resolved image")
+        local width, height = image:getWidth(), image:getHeight()
+        assert(frame.atlas.width > sliceWidth * 2, "action frames carry middle columns to stretch")
+        self._actionSlices[frame] = {
+          left = graphics.newQuad(frame.atlas.x, frame.atlas.y, sliceWidth, frame.atlas.height, width, height),
+          center = graphics.newQuad(
+            frame.atlas.x + sliceWidth,
+            frame.atlas.y,
+            frame.atlas.width - sliceWidth * 2,
+            frame.atlas.height,
+            width,
+            height
+          ),
+          right = graphics.newQuad(
+            frame.atlas.x + frame.atlas.width - sliceWidth,
+            frame.atlas.y,
+            sliceWidth,
+            frame.atlas.height,
+            width,
+            height
+          ),
+        }
+      end
+    end
   end
   -- One full-image viewport over the borrowed bag thumb. Extents derive
   -- from the acquired image, cross-checked against the borrowed visual
@@ -461,7 +492,11 @@ function OptionsRenderer:draw(view, plan)
   local content = assert(plan.content, "the plan carries its options content")
   local chrome = assert(self._leaseByRole.chrome, "prepared chrome carries its lease")
   local section = self:_section()
-  local function quadFor(frame)
+  local function quadFor(frame, slice)
+    if slice ~= nil then
+      local slices = assert(self._actionSlices[frame], "prepared chrome carries every drawn action slice")
+      return assert(slices[slice], "prepared chrome carries the drawn action slice")
+    end
     return assert(self._quadByFrame[frame], "prepared chrome carries every drawn frame")
   end
   local function drawRows()
@@ -908,7 +943,7 @@ function OptionsRenderer:_drawLegacyNote(view)
     return
   end
   self:_drawPlainLabel("SLOW BECOMES MID", { x = 116, y = 4 }, nil, nil, "normal")
-  self:_drawPlainLabel("CONFIRM: MID QUIT: SLOW", { x = 116, y = 16 }, nil, nil, "normal")
+  self:_drawPlainLabel("CONFIRM: MID BACK: SLOW", { x = 116, y = 16 }, nil, nil, "normal")
 end
 
 -- Paints the fixed footer: one source action frame per button with the
@@ -916,7 +951,7 @@ end
 -- pass per label; the windows never share an x anchor.
 ---@param graphics love.graphics
 ---@param chrome ImageAssetPoolLease
----@param quadFor fun(frame: OptionsWidgets.SequenceFrame): love.Quad prepared viewport per immutable compiled frame
+---@param quadFor fun(frame: OptionsWidgets.SequenceFrame, slice: string?): love.Quad prepared viewport per immutable compiled frame or action slice
 ---@param section OptionsRenderer.Section
 ---@param content OptionsInterface.ContentGeometry
 ---@param view table<string, unknown>
@@ -950,7 +985,8 @@ function OptionsRenderer:_drawFooter(graphics, chrome, quadFor, section, content
         state = "pressed"
       end
     end
-    OptionsWidgets.drawAction(graphics, chrome, quadFor, actions, geometry.chromeAnchor, state, age)
+    local width = assert(geometry.width, "footer actions carry their painted width")
+    OptionsWidgets.drawAction(graphics, chrome, quadFor, actions, geometry.chromeAnchor, state, age, width)
     local window = assert(geometry.labelWindow, "footer actions carry their label window")
     local centerX = window.x + window.width / 2
     local box = { x = window.x, y = window.y + 6, width = window.width, height = 18 }
@@ -960,7 +996,13 @@ function OptionsRenderer:_drawFooter(graphics, chrome, quadFor, section, content
     else
       local fallback = shown.label
       if fallback == nil then
-        fallback = button.id == "confirm" and "CONFIRM" or button.id == "quit" and "QUIT" or "RETURN TO TITLE"
+        if button.id == "confirm" then
+          fallback = "CONFIRM"
+        elseif button.id == "quit" then
+          fallback = "BACK"
+        else
+          fallback = "QUIT GAME"
+        end
       end
       self:_drawPlainLabel(fallback, box, window, centerX, "normal")
     end
@@ -985,6 +1027,7 @@ function OptionsRenderer:_releaseOwned()
   self._leaseByRole = {}
   self._leaseByPath = {}
   self._quadByFrame = {}
+  self._actionSlices = {}
   self._borderQuadByLease = {}
   self._sliderThumbQuad = nil
   self._ready = false
