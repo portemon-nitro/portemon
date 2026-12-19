@@ -2840,4 +2840,174 @@ function T.non_looping_cursor_sequence_holds_its_last_frame()
   Assert.isFalse(drewFirst, "the held tick never wraps to the first frame")
 end
 
+-- Failing or missing icon-provider operations are skipped per icon so one
+-- bad provider call never aborts the pane; valid siblings still draw and
+-- the selected outline path degrades to no copies.
+function T.icon_helpers_skip_failing_provider_operations_and_draw_valid_siblings()
+  local renderer, graphics = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local goodImage = { setFilter = function() end }
+  local otherImage = { setFilter = function() end }
+  local icons = {
+    dimensions = function(_, key)
+      if key == "bad-dim" then
+        error("bad dimensions")
+      end
+      if key == "bad-shape" then
+        return { width = 0, height = 32 }
+      end
+      return { width = 32, height = 32 }
+    end,
+    handleFor = function(_, key)
+      if key == "bad-handle" then
+        error("bad handle")
+      end
+      if key == "nil-handle" then
+        return nil
+      end
+      if key == "bad-quad" then
+        return { image = otherImage, kind = "rgba8" }
+      end
+      return { image = goodImage, kind = "rgba8" }
+    end,
+    quadFor = function(_, key)
+      if key == "bad-quad" then
+        error("bad quad")
+      end
+      return { icon = true }
+    end,
+  }
+  local slots = emptySlots()
+  slots[1] = { iconKey = "bad-dim", heldItem = "NONE", markings = 0 }
+  slots[2] = { iconKey = "bad-handle", heldItem = "NONE", markings = 0 }
+  slots[3] = { iconKey = "bad-quad", heldItem = "NONE", markings = 0 }
+  slots[4] = { iconKey = "nil-handle", heldItem = "NONE", markings = 0 }
+  slots[5] = { iconKey = "good", heldItem = "NONE", markings = 0 }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = slots,
+    party = {},
+    focus = { domain = "box", slot = 4 },
+    menu = { actions = { "move" }, selected = 1 },
+    cursor = { x = 24, y = 52, pose = "browse" },
+  }
+  admit(renderer, view)
+  local rendered, failure = pcall(function()
+    renderer:drawPane(view, { icons = icons }, "lower", placement(), true)
+  end)
+  Assert.isTrue(rendered, "failing icon provider operations skip their icon: " .. tostring(failure))
+  local goodDraws, otherDraws = 0, 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == goodImage then
+      goodDraws = goodDraws + 1
+    elseif draw.image == otherImage then
+      otherDraws = otherDraws + 1
+    end
+  end
+  Assert.equal(goodDraws, 9, "the selected valid icon still draws its eight outline copies and itself")
+  Assert.equal(otherDraws, 0, "the failing quad icon draws nothing")
+
+  local missingRendered, missingFailure = pcall(function()
+    renderer:drawPane(view, { icons = {} }, "lower", placement(), true)
+  end)
+  Assert.isTrue(missingRendered, "a provider without icon methods skips every icon: " .. tostring(missingFailure))
+  renderer:release()
+end
+
+-- A failing item handle falls back to the provider image, resolving it once
+-- per outline pass rather than once per offset copy; an unavailable image
+-- skips the item without aborting the pane.
+function T.item_icon_helpers_skip_failing_provider_and_resolve_image_once_per_pass()
+  local renderer, graphics = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local itemImage = { setFilter = function() end }
+  local monImage = { setFilter = function() end }
+  local imageCalls = 0
+  local itemIcons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handle = function()
+      error("item handle unavailable")
+    end,
+    image = function()
+      imageCalls = imageCalls + 1
+      return itemImage
+    end,
+    quadFor = function()
+      return { item = true }
+    end,
+  }
+  local icons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handleFor = function()
+      return { image = monImage, kind = "rgba8" }
+    end,
+    quadFor = function()
+      return { icon = true }
+    end,
+  }
+  local slots = emptySlots()
+  slots[1] = { heldItem = "POTION", itemIconKey = "item-potion", markings = 0, iconKey = "holder" }
+  local view = {
+    mode = 3,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = slots,
+    party = {},
+    focus = { domain = "box", slot = 0 },
+    menu = { actions = { "takeItem" }, selected = 1, address = { kind = "box", slot = 0 } },
+    cursor = { x = 24, y = 36, pose = "browse" },
+  }
+  admit(renderer, view)
+  local rendered, failure = pcall(function()
+    renderer:drawPane(view, { icons = icons, itemIcons = itemIcons }, "lower", placement())
+  end)
+  Assert.isTrue(rendered, "a failing item handle falls back to its image: " .. tostring(failure))
+  local itemDraws = 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == itemImage then
+      itemDraws = itemDraws + 1
+    end
+  end
+  Assert.equal(itemDraws, 9, "the fallback item image draws the outline copies and the icon")
+  Assert.isTrue(imageCalls <= 2, "the fallback image resolves once per outline pass, not once per copy")
+
+  local noImage = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handle = function()
+      return nil
+    end,
+    image = function()
+      error("item image unavailable")
+    end,
+    quadFor = function()
+      return { item = true }
+    end,
+  }
+  local start = #graphics.draws
+  local skipped, skipFailure = pcall(function()
+    renderer:drawPane(view, { icons = icons, itemIcons = noImage }, "lower", placement())
+  end)
+  Assert.isTrue(skipped, "a missing item image skips the item without aborting the pane: " .. tostring(skipFailure))
+  local after = 0
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == itemImage then
+      after = after + 1
+    end
+  end
+  Assert.equal(after, 0, "no item sprite draws when its image is unavailable")
+  renderer:release()
+end
+
 return { tests = T }

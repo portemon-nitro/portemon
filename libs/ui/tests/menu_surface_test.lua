@@ -869,4 +869,197 @@ function T.target_for_action_rejects_ambiguous_matches()
   )
 end
 
+-- Paint-only compilation is the lightweight admission path for transient
+-- paint trees (groups and paint leaves, no controls): it produces the
+-- same ops, layer ordering and composed clips as a full build while
+-- admitting no input surface at all.
+function T.paint_only_build_matches_full_build_ops_and_clips()
+  local MenuSurface = menuSurfaceModule()
+  local opts = {
+    textRoles = { ui = true },
+    customOps = { skinThing = true },
+  }
+  local function tree()
+    return MenuSurface.group({
+      offset = { x = 10, y = 20 },
+      clip = rect(0, 0, 100, 60),
+      children = {
+        MenuSurface.image({ layer = "a", visual = "sprite", at = { x = 5, y = 6 } }),
+        MenuSurface.fill({ layer = "b", rect = rect(0, 0, 40, 20), color = INK, clip = rect(2, 2, 20, 10) }),
+        MenuSurface.text({
+          layer = "b",
+          value = "Label",
+          role = "ui",
+          placement = {
+            mode = "box",
+            box = {
+              x = 4,
+              y = 8,
+              width = 50,
+              height = 12,
+              alignment = "center",
+              textX = 1,
+              textY = 2,
+            },
+          },
+        }),
+        MenuSurface.custom({
+          layer = "a",
+          name = "skinThing",
+          rect = rect(10, 10, 12, 12),
+          value = { tag = 1 },
+        }),
+        MenuSurface.group({
+          offset = { x = 4, y = 4 },
+          visible = false,
+          children = { MenuSurface.fill({ layer = "a", rect = rect(0, 0, 4, 4), color = INK }) },
+        }),
+        MenuSurface.fill({ layer = "a", rect = rect(200, 0, 10, 10), color = INK }),
+      },
+    })
+  end
+
+  local full = MenuSurface.build({ "a", "b" }, tree(), opts)
+  local paintOnly = MenuSurface.buildPaintOnly({ "a", "b" }, tree(), opts)
+  Assert.isTrue(MenuSurface.isPlan(paintOnly), "paint-only build returns an opaque plan")
+  for _, layer in ipairs({ "a", "b" }) do
+    local fullOps, paintOps = {}, {}
+    MenuSurface.emit(full, layer, recordingPainter(fullOps))
+    MenuSurface.emitTrusted(paintOnly, layer, recordingPainter(paintOps))
+    Assert.deepEqual(paintOps, fullOps, "paint-only build matches build ops on layer " .. layer)
+  end
+
+  local calls = {}
+  MenuSurface.draw(paintOnly, recordingPainter(calls))
+  Assert.equal(#calls, 4, "paint-only draw visits the same visible leaves")
+
+  Assert.equal(#MenuSurface.targets(paintOnly), 0, "paint-only plan admits no targets")
+  Assert.isNil(MenuSurface.targetById(paintOnly, "anything"), "paint-only plan has no target lookups")
+  Assert.isNil(
+    MenuSurface.targetForAction(paintOnly, { kind = "any" }),
+    "paint-only plan has no semantic target lookup"
+  )
+  Assert.isNil(MenuSurface.hitTest(paintOnly, 15, 25), "paint-only plan hits nothing")
+  Assert.isNil(MenuSurface.dropTest(paintOnly, 15, 25), "paint-only plan drops nowhere")
+  Assert.equal(#MenuSurface.hitConflicts(paintOnly), 0, "paint-only plan records no hit conflicts")
+  Assert.deepEqual(MenuSurface.focusGraph(paintOnly), {}, "paint-only plan resolves no focus graph")
+  Assert.isNil(MenuSurface.commandContract(paintOnly), "paint-only plan binds no command contract")
+end
+
+-- Paint-only admission keeps layer, vocabulary and node-shape strictness
+-- while refusing controls and input-only options it cannot admit.
+function T.paint_only_build_rejects_controls_invalid_layers_and_input_options()
+  local MenuSurface = menuSurfaceModule()
+  local layers = { "rows" }
+  local customSkin = MenuSurface.custom({
+    layer = "rows",
+    name = "skinThing",
+    rect = rect(0, 0, 4, 4),
+  })
+  local control = MenuSurface.control({
+    id = "row",
+    layer = "rows",
+    rect = rect(0, 0, 40, 20),
+    action = { kind = "choose" },
+  })
+
+  Assert.isTrue(pcall(MenuSurface.buildPaintOnly, layers, customSkin, { customOps = { skinThing = true } }))
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, MenuSurface.group({ children = { control } })),
+    "paint-only build rejects controls"
+  )
+  Assert.isFalse(pcall(MenuSurface.buildPaintOnly, {}, MenuSurface.group({ children = {} })), "empty layers fail")
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, { "rows", "rows" }, MenuSurface.group({ children = {} })),
+    "duplicate layers fail"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, MenuSurface.fill({
+      layer = "missing",
+      rect = rect(0, 0, 4, 4),
+      color = INK,
+    })),
+    "unknown layers fail"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, customSkin, { customOps = { other = true } }),
+    "unknown custom operations fail admission"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, MenuSurface.text({
+      layer = "rows",
+      value = "x",
+      role = "ui",
+      placement = { mode = "point", at = { x = 0, y = 0 } },
+    }), { textRoles = { other = true } }),
+    "unknown text roles fail admission"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, { kind = "fill" }),
+    "raw hand-assembled nodes fail admission"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, customSkin, {
+      customOps = { skinThing = true },
+      commands = {},
+    }),
+    "paint-only build rejects input command bindings"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, customSkin, {
+      customOps = { skinThing = true },
+      focus = {},
+    }),
+    "paint-only build rejects focus graphs"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.buildPaintOnly, layers, customSkin, {
+      customOps = { skinThing = true },
+      strictHitRects = true,
+    }),
+    "paint-only build rejects hit-audit options"
+  )
+end
+
+-- Trusted emit skips per-op detachment for sinks that honour the
+-- read-only contract, while the public emit path stays strict and copies.
+function T.emit_trusted_reuses_plan_owned_ops_while_emit_detaches()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 4, 4), color = INK }),
+      MenuSurface.image({ layer = "rows", visual = "v", at = { x = 1, y = 2 } }),
+    },
+  }))
+
+  local first, second = {}, {}
+  MenuSurface.emitTrusted(plan, "rows", recordingPainter(first))
+  MenuSurface.emitTrusted(plan, "rows", recordingPainter(second))
+  Assert.equal(#first, 2, "trusted emit visits every op on the layer")
+  Assert.equal(first[1], second[1], "trusted emit hands the same plan-owned fill op each time")
+  Assert.equal(first[2], second[2], "trusted emit hands the same plan-owned image op each time")
+
+  local emittedA, emittedB = {}, {}
+  MenuSurface.emit(plan, "rows", recordingPainter(emittedA))
+  MenuSurface.emit(plan, "rows", recordingPainter(emittedB))
+  Assert.deepEqual(first, emittedA, "trusted emit carries the same ops as public emit")
+  Assert.isTrue(first[1] ~= emittedA[1], "public emit detaches its fill copy")
+  Assert.isTrue(emittedA[1] ~= emittedB[1], "each public emit detaches its own copy")
+  emittedA[1].rect = rect(99, 99, 99, 99)
+  local after = {}
+  MenuSurface.emit(plan, "rows", recordingPainter(after))
+  Assert.deepEqual(after[1].rect, rect(0, 0, 4, 4), "rewriting an emitted copy never rewrites the plan")
+
+  Assert.isFalse(
+    pcall(MenuSurface.emitTrusted, plan, "missing", recordingPainter({})),
+    "trusted emit rejects unknown layers"
+  )
+  Assert.isFalse(
+    pcall(MenuSurface.emitTrusted, plan, "rows", {}),
+    "trusted emit requires the layer kind handlers"
+  )
+  Assert.isFalse(pcall(MenuSurface.emitTrusted, plan, "rows", nil), "trusted emit requires a sink")
+  Assert.isFalse(pcall(MenuSurface.emit, plan, "rows", nil), "public emit still requires a sink")
+end
+
 return { tests = T }

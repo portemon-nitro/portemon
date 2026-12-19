@@ -1209,16 +1209,13 @@ local function drawIcon(graphics, provider, iconKey, x, y, scale, alpha)
   if type(x) ~= "number" or type(y) ~= "number" or type(scale) ~= "number" then
     return
   end
-  if
-    type(provider.dimensions) ~= "function"
-    or type(provider.handleFor) ~= "function"
-    or type(provider.quadFor) ~= "function"
-  then
+  local dimensionsFn = provider.dimensions
+  local handleForFn = provider.handleFor
+  local quadForFn = provider.quadFor
+  if type(dimensionsFn) ~= "function" or type(handleForFn) ~= "function" or type(quadForFn) ~= "function" then
     return
   end
-  local okDim, dimensions = pcall(function()
-    return provider:dimensions(iconKey)
-  end)
+  local okDim, dimensions = pcall(dimensionsFn, provider, iconKey)
   if
     not okDim
     or type(dimensions) ~= "table"
@@ -1229,15 +1226,11 @@ local function drawIcon(graphics, provider, iconKey, x, y, scale, alpha)
   then
     return
   end
-  local okHandle, handle = pcall(function()
-    return provider:handleFor(iconKey)
-  end)
+  local okHandle, handle = pcall(handleForFn, provider, iconKey)
   if not okHandle or handle == nil then
     return
   end
-  local okQuad, quad = pcall(function()
-    return provider:quadFor(iconKey)
-  end)
+  local okQuad, quad = pcall(quadForFn, provider, iconKey)
   if not okQuad then
     return
   end
@@ -1255,12 +1248,12 @@ local function drawItemIcon(graphics, provider, iconKey, x, y, scale)
   if type(x) ~= "number" or type(y) ~= "number" or type(scale) ~= "number" then
     return
   end
-  if type(provider.dimensions) ~= "function" or type(provider.quadFor) ~= "function" then
+  local dimensionsFn = provider.dimensions
+  local quadForFn = provider.quadFor
+  if type(dimensionsFn) ~= "function" or type(quadForFn) ~= "function" then
     return
   end
-  local okDim, dimensions = pcall(function()
-    return provider:dimensions(iconKey)
-  end)
+  local okDim, dimensions = pcall(dimensionsFn, provider, iconKey)
   if
     not okDim
     or type(dimensions) ~= "table"
@@ -1271,35 +1264,32 @@ local function drawItemIcon(graphics, provider, iconKey, x, y, scale)
   then
     return
   end
-  local okQuad, quad = pcall(function()
-    return provider:quadFor(iconKey)
-  end)
+  local okQuad, quad = pcall(quadForFn, provider, iconKey)
   if not okQuad then
     return
   end
+  local scaleX, scaleY = scale / dimensions.width, scale / dimensions.height
   local handle = nil
-  if type(provider.handle) == "function" then
-    local okHandle, resolved = pcall(function()
-      return provider:handle()
-    end)
+  local handleFn = provider.handle
+  if type(handleFn) == "function" then
+    local okHandle, resolved = pcall(handleFn, provider)
     if okHandle then
       handle = resolved
     end
   end
   if handle ~= nil then
-    pcall(ImageSampling.draw, graphics, handle, quad, x, y, 0, scale / dimensions.width, scale / dimensions.height)
+    pcall(ImageSampling.draw, graphics, handle, quad, x, y, 0, scaleX, scaleY)
     return
   end
-  if type(provider.image) ~= "function" then
+  local imageFn = provider.image
+  if type(imageFn) ~= "function" then
     return
   end
-  local okImage, image = pcall(function()
-    return provider:image()
-  end)
+  local okImage, image = pcall(imageFn, provider)
   if not okImage or image == nil then
     return
   end
-  pcall(graphics.draw, image, quad, x, y, 0, scale / dimensions.width, scale / dimensions.height)
+  pcall(graphics.draw, image, quad, x, y, 0, scaleX, scaleY)
 end
 
 -- The source's 8-piece icon outline: the selected mon's own 32x32 character
@@ -1339,22 +1329,15 @@ local function drawIconOutline(self, provider, iconKey, x, y, scale, alpha)
   if type(x) ~= "number" or type(y) ~= "number" or type(scale) ~= "number" then
     return
   end
-  if
-    type(provider.handleFor) ~= "function"
-    or type(provider.quadFor) ~= "function"
-    or type(provider.dimensions) ~= "function"
-  then
+  local handleForFn = provider.handleFor
+  local quadForFn = provider.quadFor
+  local dimensionsFn = provider.dimensions
+  if type(handleForFn) ~= "function" or type(quadForFn) ~= "function" or type(dimensionsFn) ~= "function" then
     return
   end
-  local okHandle, handle = pcall(function()
-    return provider:handleFor(iconKey)
-  end)
-  local okQuad, quad = pcall(function()
-    return provider:quadFor(iconKey)
-  end)
-  local okDim, dimensions = pcall(function()
-    return provider:dimensions(iconKey)
-  end)
+  local okHandle, handle = pcall(handleForFn, provider, iconKey)
+  local okQuad, quad = pcall(quadForFn, provider, iconKey)
+  local okDim, dimensions = pcall(dimensionsFn, provider, iconKey)
   if not okHandle or not okQuad or not okDim or handle == nil then
     return
   end
@@ -1367,22 +1350,13 @@ local function drawIconOutline(self, provider, iconKey, x, y, scale, alpha)
   then
     return
   end
+  local scaleX, scaleY = scale / dimensions.width, scale / dimensions.height
   -- A multi-value call outside the final argument would truncate to one
   -- channel, so the triple lands in locals first.
   local r, g, b = outlineColor(self)
   graphics.setColor(r, g, b, alpha or 1)
   for _, offset in ipairs(OUTLINE_OFFSETS) do
-    pcall(
-      ImageSampling.draw,
-      graphics,
-      handle,
-      quad,
-      x + offset[1],
-      y + offset[2],
-      0,
-      scale / dimensions.width,
-      scale / dimensions.height
-    )
+    pcall(ImageSampling.draw, graphics, handle, quad, x + offset[1], y + offset[2], 0, scaleX, scaleY)
   end
   graphics.setColor(1, 1, 1, 1)
 end
@@ -1395,15 +1369,13 @@ local function drawItemIconOutline(self, provider, iconKey, x, y, scale)
   if type(x) ~= "number" or type(y) ~= "number" or type(scale) ~= "number" then
     return
   end
-  if type(provider.quadFor) ~= "function" or type(provider.dimensions) ~= "function" then
+  local quadForFn = provider.quadFor
+  local dimensionsFn = provider.dimensions
+  if type(quadForFn) ~= "function" or type(dimensionsFn) ~= "function" then
     return
   end
-  local okQuad, quad = pcall(function()
-    return provider:quadFor(iconKey)
-  end)
-  local okDim, dimensions = pcall(function()
-    return provider:dimensions(iconKey)
-  end)
+  local okQuad, quad = pcall(quadForFn, provider, iconKey)
+  local okDim, dimensions = pcall(dimensionsFn, provider, iconKey)
   if not okQuad or not okDim then
     return
   end
@@ -1416,39 +1388,34 @@ local function drawItemIconOutline(self, provider, iconKey, x, y, scale)
   then
     return
   end
+  local scaleX, scaleY = scale / dimensions.width, scale / dimensions.height
   local handle = nil
-  if type(provider.handle) == "function" then
-    local okHandle, resolved = pcall(function()
-      return provider:handle()
-    end)
+  local handleFn = provider.handle
+  if type(handleFn) == "function" then
+    local okHandle, resolved = pcall(handleFn, provider)
     if okHandle then
       handle = resolved
     end
+  end
+  local fallbackImage = nil
+  if handle == nil then
+    local imageFn = provider.image
+    if type(imageFn) ~= "function" then
+      return
+    end
+    local okImage, image = pcall(imageFn, provider)
+    if not okImage or image == nil then
+      return
+    end
+    fallbackImage = image
   end
   local r, g, b = outlineColor(self)
   graphics.setColor(r, g, b, 1)
   for _, offset in ipairs(OUTLINE_OFFSETS) do
     if handle ~= nil then
-      ImageSampling.draw(
-        graphics,
-        handle,
-        quad,
-        x + offset[1],
-        y + offset[2],
-        0,
-        scale / dimensions.width,
-        scale / dimensions.height
-      )
+      ImageSampling.draw(graphics, handle, quad, x + offset[1], y + offset[2], 0, scaleX, scaleY)
     else
-      graphics.draw(
-        provider:image(),
-        quad,
-        x + offset[1],
-        y + offset[2],
-        0,
-        scale / dimensions.width,
-        scale / dimensions.height
-      )
+      graphics.draw(fallbackImage, quad, x + offset[1], y + offset[2], 0, scaleX, scaleY)
     end
   end
   graphics.setColor(1, 1, 1, 1)
@@ -2213,7 +2180,7 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
     end
     local function emitLayer(layer)
       local source = transient ~= nil and transient.replaced[layer] == true and transient.plan or menuPlan
-      MenuSurface.emit(source, layer, sink)
+      MenuSurface.emitTrusted(source, layer, sink)
     end
     for _, layer in ipairs(PcStorageMenu.LAYER_ORDER) do
       emitLayer(layer)

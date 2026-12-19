@@ -21,13 +21,20 @@
 -- declaration order, while hit/drop admission follows the scoped input
 -- order (a group's `inputAbove` subtree precedes its earlier siblings). The resolved plan is the only snapshot painters and
 -- hit tests read; it stays opaque behind this module's queries.
+-- `buildPaintOnly(layers, root, opts?)` is the lighter admission for
+-- transient paint trees (groups and paint leaves only): it applies the
+-- same layer, clip, offset and skin-vocabulary admission without any
+-- input surface (controls, targets, focus, hit audit, commands).
 --
 -- Asset payloads (`visual`, text/custom `value`) are borrowed immutable
 -- records; everything else (geometry, colors, actions, neighbor links)
 -- is copied at construction. Neither construction nor build
 -- acquires resources or graphics state. `draw` requires a clip-capable
 -- painter for clipped ops; `emit` hands each command its exact effective
--- clip for compositor-owned clipping. See MENU_USAGE.md beside this file.
+-- clip for compositor-owned clipping; `emitTrusted` dispatches the same
+-- layers to a trusted sink that treats plan-owned ops as read-only,
+-- while `emit` and `draw` detach fresh op records for untrusted sinks.
+-- See MENU_USAGE.md beside this file.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local MenuGesture = require("libs.ui.src.MenuGesture")
@@ -741,7 +748,7 @@ end
 local function planState(plan)
   assert(type(plan) == "table", "menu plan is required")
   local state = planByToken[plan]
-  assert(state ~= nil, "menu plan was not produced by build")
+  assert(state ~= nil, "menu plan was not produced by MenuSurface.build or buildPaintOnly")
   return state
 end
 
@@ -756,6 +763,55 @@ local function resolveLayer(state, layer, fallback, name)
   local layerIndex = state.layerIndex --[[@as table<string, integer>]]
   assert(layerIndex[resolved] ~= nil, name .. " names an unknown layer " .. tostring(resolved))
   return resolved
+end
+
+---@param layers unknown
+---@return string[], table<string, integer>
+local function compileLayers(layers)
+  checkArray(layers, "menu layers", false)
+  ---@type string[]
+  local layerList = {}
+  ---@type table<string, integer>
+  local layerIndex = {}
+  for index, layer in
+    ipairs(layers --[[@as string[]|table<integer, unknown>]])
+  do
+    assert(type(layer) == "string" and layer ~= "", "menu layer " .. index .. " must be a nonempty string")
+    assert(layerIndex[layer] == nil, "menu layer " .. layer .. " is duplicated")
+    layerIndex[layer] = index
+    layerList[index] = layer
+  end
+  return layerList, layerIndex
+end
+
+---@param vocabulary unknown
+---@param field string
+local function checkVocabulary(vocabulary, field)
+  if vocabulary == nil then
+    return
+  end
+  assert(type(vocabulary) == "table", "menu build " .. field .. " must be a record")
+  for word, admitted in
+    pairs(vocabulary --[[@as table<string, unknown>]])
+  do
+    assert(
+      type(word) == "string" and word ~= "" and admitted == true,
+      "menu build " .. field .. " names admitted words only"
+    )
+  end
+end
+
+---@param root unknown
+---@return MenuSurface.Node[]
+local function compileRoots(root)
+  if type(root) == "table" and nodeRecordByToken[root] ~= nil then
+    return {
+      root --[[@as MenuSurface.Node]],
+    }
+  end
+  assert(type(root) == "table", "menu root is required")
+  checkArray(root, "menu root nodes", true)
+  return root --[[@as MenuSurface.Node[] ]]
 end
 
 ---@param out table<string, unknown>
@@ -793,6 +849,115 @@ end
 ---@type fun(ctx: MenuSurface.CompileCtx, children: MenuSurface.Node[], state: table<string, unknown>, out: table<string, unknown>): table<integer, table<string, unknown>>
 local compileChildren
 
+-- Composes one group's accumulated offset, paint clip and hit clip from
+-- the enclosing compile context. Group clips and hitClips are written in
+-- the group's own local coordinates, so they translate by the accumulated
+-- offset (including this group's own) before intersecting inherited clips.
+---@param ctx MenuSurface.CompileCtx
+---@param node table<string, unknown>
+---@param state table<string, unknown>
+---@return MenuSurface.CompileCtx
+local function childGroupContext(ctx, node, state)
+  local offset = ctx.offset
+  if node.offset ~= nil then
+    offset = assert(offsetAnchor(node.offset --[[@as MenuSurface.Anchor]], ctx.offset))
+  end
+  local ownClip = node.clip ~= nil and offsetRect(node.clip --[[@as MenuSurface.Rect]], offset) or nil
+  local paintClip = intersectClip(ownClip, ctx.paintClip)
+  local hitClip = ctx.hitClip
+  if ownClip ~= nil then
+    -- A group clip constrains descendants' paint and default hit
+    -- admission; a group hitClip constrains hit admission only.
+    hitClip = intersectClip(ownClip, hitClip)
+  end
+  if node.hitClip ~= nil then
+    hitClip = intersectClip(offsetRect(node.hitClip --[[@as MenuSurface.Rect]], offset), hitClip)
+  end
+  local layer = node.layer or ctx.layer
+  if layer ~= nil then
+    -- validate now if named
+    resolveLayer(state, layer, nil, "menu group")
+  end
+  return { offset = offset, paintClip = paintClip, hitClip = hitClip, layer = layer }
+end
+
+-- Compiles one paint leaf (image, fill, text, custom) from its admitted
+-- private record into a resolved op under the current context.
+---@param ctx MenuSurface.CompileCtx
+---@param node table<string, unknown>
+---@param kind string
+---@param name string
+---@param state table<string, unknown>
+---@param out table<string, unknown>
+local function compilePaintLeaf(ctx, node, kind, name, state, out)
+  -- Paint primitives: image, fill, text, custom.
+  assert(kind == "image" or kind == "fill" or kind == "text" or kind == "custom", name .. " has unsupported kind")
+  if node.id ~= nil then
+    registerId(out, node.id, name)
+  end
+  local layer = resolveLayer(state, node.layer, ctx.layer, name)
+  local clip = ctx.paintClip
+  if node.clip ~= nil then
+    clip = intersectClip(offsetRect(node.clip --[[@as MenuSurface.Rect]], ctx.offset), clip)
+  end
+  if clip == false then
+    return
+  end
+  -- A rect-bearing leaf wholly outside its effective clip paints
+  -- nothing: disjoint geometry produces no admitted paint.
+  if type(clip) == "table" and (kind == "fill" or (kind == "custom" and node.rect ~= nil)) then
+    local placed = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+    if
+      LayoutGeometry.intersect(placed --[[@as MenuSurface.Rect]], clip --[[@as MenuSurface.Rect]]) == nil
+    then
+      return
+    end
+  end
+  ---@type MenuSurface.Op
+  local op = { kind = kind, layer = layer }
+  if clip ~= nil then
+    op.clip = clip --[[@as MenuSurface.Rect]]
+  end
+  if kind == "image" then
+    op.visual = node.visual
+    op.anchor = offsetAnchor(node.at --[[@as MenuSurface.Anchor]], ctx.offset)
+  elseif kind == "fill" then
+    op.color = plainColor(node.color --[[@as MenuSurface.Color]])
+    op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+  elseif kind == "text" then
+    -- The constructor admitted the value/role/placement bundle;
+    -- compilation only offsets it. A build that binds its skin
+    -- vocabulary rejects a role outside it here, at admission.
+    local textRoles = state.textRoles --[[@as table<string, boolean>?]]
+    if textRoles ~= nil then
+      assert(textRoles[
+        node.role --[[@as string]]
+      ] == true, name .. " names unbound text role " .. tostring(node.role))
+    end
+    op.value = node.value
+    op.role = node.role --[[@as string]]
+    op.placement = offsetPlacement(node.placement --[[@as MenuSurface.Placement]], ctx.offset)
+  else
+    local customOps = state.customOps --[[@as table<string, boolean>?]]
+    if customOps ~= nil then
+      assert(customOps[
+        node.name --[[@as string]]
+      ] == true, name .. " names unbound custom operation " .. tostring(node.name))
+    end
+    op.name = node.name --[[@as string]]
+    if node.rect ~= nil then
+      op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+    end
+    if node.anchor ~= nil then
+      op.anchor = offsetAnchor(node.anchor --[[@as MenuSurface.Anchor]], ctx.offset)
+    end
+    if node.value ~= nil then
+      op.value = node.value
+    end
+  end
+  appendOp(out, op)
+end
+
 ---@param ctx MenuSurface.CompileCtx
 ---@param token MenuSurface.Node
 ---@param state table<string, unknown>
@@ -809,31 +974,7 @@ local function compileNode(ctx, token, state, out)
     return {}
   end
   if kind == "group" then
-    local offset = ctx.offset
-    if node.offset ~= nil then
-      offset = assert(offsetAnchor(node.offset --[[@as MenuSurface.Anchor]], ctx.offset))
-    end
-    -- Group clips and hitClips are written in the group's own local
-    -- coordinates, so they translate by the accumulated offset
-    -- (including this group's own) before intersecting inherited clips.
-    local ownClip = node.clip ~= nil and offsetRect(node.clip --[[@as MenuSurface.Rect]], offset) or nil
-    local paintClip = intersectClip(ownClip, ctx.paintClip)
-    local hitClip = ctx.hitClip
-    if ownClip ~= nil then
-      -- A group clip constrains descendants' paint and default hit
-      -- admission; a group hitClip constrains hit admission only.
-      hitClip = intersectClip(ownClip, hitClip)
-    end
-    if node.hitClip ~= nil then
-      hitClip = intersectClip(offsetRect(node.hitClip --[[@as MenuSurface.Rect]], offset), hitClip)
-    end
-    local layer = node.layer or ctx.layer
-    if layer ~= nil then
-      -- validate now if named
-      resolveLayer(state, layer, nil, name)
-    end
-    local childCtx = { offset = offset, paintClip = paintClip, hitClip = hitClip, layer = layer }
-    return compileChildren(childCtx, node.children --[[@as MenuSurface.Node[] ]], state, out)
+    return compileChildren(childGroupContext(ctx, node, state), node.children --[[@as MenuSurface.Node[] ]], state, out)
   end
   if kind == "control" then
     local id = node.id
@@ -944,72 +1085,7 @@ local function compileNode(ctx, token, state, out)
     end
     return ordered
   end
-  -- Paint primitives: image, fill, text, custom.
-  assert(kind == "image" or kind == "fill" or kind == "text" or kind == "custom", name .. " has unsupported kind")
-  if node.id ~= nil then
-    registerId(out, node.id, name)
-  end
-  local layer = resolveLayer(state, node.layer, ctx.layer, name)
-  local clip = ctx.paintClip
-  if node.clip ~= nil then
-    clip = intersectClip(offsetRect(node.clip --[[@as MenuSurface.Rect]], ctx.offset), clip)
-  end
-  if clip == false then
-    return {}
-  end
-  -- A rect-bearing leaf wholly outside its effective clip paints
-  -- nothing: disjoint geometry produces no admitted paint.
-  if type(clip) == "table" and (kind == "fill" or (kind == "custom" and node.rect ~= nil)) then
-    local placed = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
-    if
-      LayoutGeometry.intersect(placed --[[@as MenuSurface.Rect]], clip --[[@as MenuSurface.Rect]]) == nil
-    then
-      return {}
-    end
-  end
-  ---@type MenuSurface.Op
-  local op = { kind = kind, layer = layer }
-  if clip ~= nil then
-    op.clip = clip --[[@as MenuSurface.Rect]]
-  end
-  if kind == "image" then
-    op.visual = node.visual
-    op.anchor = offsetAnchor(node.at --[[@as MenuSurface.Anchor]], ctx.offset)
-  elseif kind == "fill" then
-    op.color = plainColor(node.color --[[@as MenuSurface.Color]])
-    op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
-  elseif kind == "text" then
-    -- The constructor admitted the value/role/placement bundle;
-    -- compilation only offsets it. A build that binds its skin
-    -- vocabulary rejects a role outside it here, at admission.
-    local textRoles = state.textRoles --[[@as table<string, boolean>?]]
-    if textRoles ~= nil then
-      assert(textRoles[
-        node.role --[[@as string]]
-      ] == true, name .. " names unbound text role " .. tostring(node.role))
-    end
-    op.value = node.value
-    op.role = node.role --[[@as string]]
-    op.placement = offsetPlacement(node.placement --[[@as MenuSurface.Placement]], ctx.offset)
-  else
-    local customOps = state.customOps --[[@as table<string, boolean>?]]
-    if customOps ~= nil then
-      assert(customOps[
-        node.name --[[@as string]]
-      ] == true, name .. " names unbound custom operation " .. tostring(node.name))
-    end
-    op.name = node.name --[[@as string]]
-    if node.rect ~= nil then
-      op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
-    end
-    if node.anchor ~= nil then
-      op.anchor = offsetAnchor(node.anchor --[[@as MenuSurface.Anchor]], ctx.offset)
-    end
-    if node.value ~= nil then
-      op.value = node.value
-    end
-  end
-  appendOp(out, op)
+  compilePaintLeaf(ctx, node, kind, name, state, out)
   return {}
 end
 
@@ -1035,6 +1111,41 @@ function compileChildren(ctx, children, state, out)
     combined[#combined + 1] = target
   end
   return combined
+end
+
+-- Paint-only traversal for transient paint trees: groups and paint
+-- leaves only. It keeps layer/clip/offset and skin-vocabulary admission
+-- while omitting every input surface (controls, targets, focus, hit
+-- audit), because a transient paint plan can never receive input.
+---@type fun(ctx: MenuSurface.CompileCtx, children: MenuSurface.Node[], state: table<string, unknown>, out: table<string, unknown>)
+local compilePaintChildren
+
+---@param ctx MenuSurface.CompileCtx
+---@param token MenuSurface.Node
+---@param state table<string, unknown>
+---@param out table<string, unknown>
+local function compilePaintNode(ctx, token, state, out)
+  local node = nodeRecordByToken[
+    token --[[@as table]]
+  ]
+  assert(node ~= nil, "menu nodes must be built by the MenuSurface constructors")
+  local kind = node.kind --[[@as string]]
+  local name = "menu " .. kind
+  if node.visible == false then
+    return
+  end
+  if kind == "group" then
+    compilePaintChildren(childGroupContext(ctx, node, state), node.children --[[@as MenuSurface.Node[] ]], state, out)
+    return
+  end
+  assert(kind ~= "control", name .. " cannot compile in a paint-only build")
+  compilePaintLeaf(ctx, node, kind, name, state, out)
+end
+
+function compilePaintChildren(ctx, children, state, out)
+  for _, child in ipairs(children) do
+    compilePaintNode(ctx, child, state, out)
+  end
 end
 
 ---@param state table<string, unknown>
@@ -1265,19 +1376,7 @@ end
 ---@param opts MenuSurface.BuildOptions?
 ---@return MenuSurface.Plan
 function MenuSurface.build(layers, root, opts)
-  checkArray(layers, "menu layers", false)
-  ---@type string[]
-  local layerList = {}
-  ---@type table<string, integer>
-  local layerIndex = {}
-  for index, layer in
-    ipairs(layers --[[@as string[]|table<integer, unknown>]])
-  do
-    assert(type(layer) == "string" and layer ~= "", "menu layer " .. index .. " must be a nonempty string")
-    assert(layerIndex[layer] == nil, "menu layer " .. layer .. " is duplicated")
-    layerIndex[layer] = index
-    layerList[index] = layer
-  end
+  local layerList, layerIndex = compileLayers(layers)
   assert(opts == nil or type(opts) == "table", "menu build options must be a record")
   local commandContract = nil
   if opts ~= nil then
@@ -1289,29 +1388,10 @@ function MenuSurface.build(layers, root, opts)
     if opts.commands ~= nil then
       commandContract = MenuSurface.checkCommands(opts.commands)
     end
-    local function checkVocabulary(vocabulary, field)
-      if vocabulary == nil then
-        return
-      end
-      assert(type(vocabulary) == "table", "menu build " .. field .. " must be a record")
-      for word, admitted in pairs(vocabulary) do
-        assert(
-          type(word) == "string" and word ~= "" and admitted == true,
-          "menu build " .. field .. " names admitted words only"
-        )
-      end
-    end
     checkVocabulary(opts.textRoles, "textRoles")
     checkVocabulary(opts.customOps, "customOps")
   end
-  local roots
-  if type(root) == "table" and nodeRecordByToken[root] ~= nil then
-    roots = { root }
-  else
-    assert(type(root) == "table", "menu root is required")
-    checkArray(root, "menu root nodes", true)
-    roots = root
-  end
+  local roots = compileRoots(root)
   local opsByLayer = {}
   for _, layer in ipairs(layerList) do
     opsByLayer[layer] = {}
@@ -1412,6 +1492,70 @@ function MenuSurface.build(layers, root, opts)
     graph = resolveGraph(state, out),
     hitConflicts = hitConflictsList,
     commandContract = commandContract,
+  }
+  return token --[[@as MenuSurface.Plan]]
+end
+
+---@class MenuSurface.PaintOnlyBuildOptions
+-- Closed skin vocabularies for the compiled paint leaves: a leaf whose
+-- role or custom operation is outside the set fails admission.
+---@field textRoles table<string, boolean>?
+---@field customOps table<string, boolean>?
+
+-- Lightweight admission for transient paint trees: compiles groups and
+-- paint leaves into an opaque plan with the same ops, layer order, clip
+-- and offset algebra as `build`, while admitting no controls and
+-- resolving no targets, focus graph, command contract or hit audit.
+-- Options are restricted to the paint skin vocabularies; input-related
+-- options belong only to full `build`.
+---@param layers string[]
+---@param root MenuSurface.Node|MenuSurface.Node[]
+---@param opts MenuSurface.PaintOnlyBuildOptions?
+---@return MenuSurface.Plan
+function MenuSurface.buildPaintOnly(layers, root, opts)
+  local layerList, layerIndex = compileLayers(layers)
+  assert(opts == nil or type(opts) == "table", "menu paint-only build options must be a record")
+  if opts ~= nil then
+    checkKeys(
+      opts --[[@as table<string, unknown>]],
+      { textRoles = true, customOps = true },
+      "menu paint-only build options"
+    )
+    checkVocabulary(opts.textRoles, "textRoles")
+    checkVocabulary(opts.customOps, "customOps")
+  end
+  local roots = compileRoots(root)
+  local opsByLayer = {}
+  for _, layer in ipairs(layerList) do
+    opsByLayer[layer] = {}
+  end
+  local state = {
+    layers = layerList,
+    layerIndex = layerIndex,
+    textRoles = opts ~= nil and opts.textRoles or nil,
+    customOps = opts ~= nil and opts.customOps or nil,
+  }
+  local out = { opsByLayer = opsByLayer, ids = {} }
+  local ctx = { offset = { x = 0, y = 0 }, paintClip = nil, hitClip = nil, layer = nil }
+  compilePaintChildren(ctx, roots --[[@as MenuSurface.Node[] ]], state, out)
+  local ops = {}
+  for _, layer in ipairs(layerList) do
+    for _, op in ipairs(opsByLayer[layer]) do
+      ops[#ops + 1] = op
+    end
+  end
+  local token = {}
+  planByToken[token] = {
+    ops = ops,
+    opsByLayer = opsByLayer,
+    layers = layerList,
+    layerIndex = layerIndex,
+    ordered = {},
+    interactive = {},
+    byId = {},
+    graph = {},
+    hitConflicts = {},
+    commandContract = nil,
   }
   return token --[[@as MenuSurface.Plan]]
 end
@@ -1587,6 +1731,30 @@ function MenuSurface.emit(plan, layer, sink)
     ]
     assert(type(fn) == "function", "menu sink is missing the " .. op.kind .. " operation")
     fn(copyOp(op))
+  end
+end
+
+-- Trusted read-only emit: same layer/sink admission and dispatch order
+-- as `emit`, but hands the sink each plan-owned op directly without
+-- detaching a fresh record. Sink callbacks must treat the op and its
+-- borrowed payload/geometry records as read-only and never retain or
+-- rewrite them; untrusted sinks that own or rewrite records use `emit`
+-- or `draw`, which detach fresh op records.
+---@param plan MenuSurface.Plan
+---@param layer string
+---@param sink table<string, fun(op: table<string, unknown>)>
+function MenuSurface.emitTrusted(plan, layer, sink)
+  local state = planState(plan)
+  assert(type(sink) == "table", "menu emit sink is required")
+  local layerIndex = state.layerIndex --[[@as table<string, integer>]]
+  assert(layerIndex[layer] ~= nil, "menu plan has no layer " .. tostring(layer))
+  local opsByLayer = state.opsByLayer --[[@as table<string, table<integer, table<string, unknown>>>]]
+  for _, op in ipairs(opsByLayer[layer]) do
+    local fn = sink[
+      op.kind --[[@as string]]
+    ]
+    assert(type(fn) == "function", "menu sink is missing the " .. op.kind .. " operation")
+    fn(op)
   end
 end
 
