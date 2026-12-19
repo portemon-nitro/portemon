@@ -197,11 +197,15 @@ function FieldBlackoutFlow:_resolveMessage(run)
   )
 end
 
----@return FieldBlackoutStatus
+-- The one shared idle status: borrowed and read-only.
+---@type FieldBlackoutStatus
+local IDLE_STATUS = { phase = "idle", waitingInput = false, complete = false }
+
+---@return FieldBlackoutStatus status; the idle status is a shared read-only record
 function FieldBlackoutFlow:status()
   local run = self.active
   if run == nil then
-    return { phase = "idle" }
+    return IDLE_STATUS
   end
   local coverColor, coverAlpha
   if run.phase == "message_in" then

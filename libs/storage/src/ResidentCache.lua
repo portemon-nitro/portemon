@@ -251,8 +251,10 @@ local function decompressWithGzipFallback(reference, rawCause)
 end
 
 -- Materialize exactly one logical member. STORE borrows the immutable body;
--- DEFLATE allocates native Data on the caller's worker and verifies both its
--- logical length and CRC. The result is deliberately not retained here.
+-- DEFLATE allocates native Data on the caller's worker and verifies its
+-- logical length. Bodies are trusted after their install-time hash
+-- validation, so reads never re-checksum logical bytes. The result is
+-- deliberately not retained here.
 ---@param reference ResidentCache.BlobRef
 ---@return love.Data
 function ResidentCache.readBlob(reference)
@@ -272,15 +274,6 @@ function ResidentCache.readBlob(reference)
       sourceId = reference.sourceId,
       contentId = reference.contentId,
       expected = reference.size,
-    })
-  end
-  local crc = Zip32.crc32(BinaryView.fromData(logical, reference.path))
-  if crc ~= reference.unsignedCrc32 then
-    logical:release()
-    Errors.raise(READ_CODES.READ_FAILED, "resident member contradicts its logical CRC", {
-      path = reference.path,
-      sourceId = reference.sourceId,
-      contentId = reference.contentId,
     })
   end
   return logical

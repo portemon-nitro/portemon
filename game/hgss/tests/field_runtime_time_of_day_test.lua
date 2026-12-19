@@ -7,6 +7,7 @@ local Assert = require("tests.support.Assert")
 local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldBattleCoordinator = require("game.hgss.src.field.FieldBattleCoordinator")
+local LocalClock = require("game.src.LocalClock")
 
 local T = { tests = {} }
 
@@ -16,11 +17,9 @@ local function composeRuntime(runtime)
 end
 
 local function clockAt(hour, minute, second)
-  return {
-    nowLocal = function()
-      return { year = 2000, month = 1, day = 1, hour = hour, minute = minute, second = second or 0 }
-    end,
-  }
+  return LocalClock.new(function()
+    return { year = 2000, month = 1, day = 1, hour = hour, minute = minute, second = second or 0 }
+  end)
 end
 
 local function runtimeWithEnvironment(clock, environment, sceneRuntime)

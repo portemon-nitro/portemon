@@ -34,16 +34,31 @@ local function isFiniteNumber(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
 end
 
+-- Raises a validation failure; messages build only on failure so steady
+-- validation allocates nothing.
+---@param ok unknown
+---@param name string
+---@param part string? field path under the named record
+---@param message string failure description
+local function check(ok, name, part, message)
+  if not ok then
+    error(name .. (part or "") .. message, 0)
+  end
+end
+
 ---@param value unknown
 ---@param name string
-local function checkRect(value, name)
-  assert(type(value) == "table", name .. " must be a rectangle")
+---@param part string? field path under the named record
+local function checkRect(value, name, part)
+  check(type(value) == "table", name, part, " must be a rectangle")
   local rect = value --[[@as LayoutGeometry.Rect]]
   for _, key in ipairs(RECT_KEYS) do
-    assert(isFiniteNumber(rect[key]), name .. "." .. key .. " must be finite")
+    if not isFiniteNumber(rect[key]) then
+      error(name .. (part or "") .. "." .. key .. " must be finite", 0)
+    end
   end
-  assert(rect.width > 0, name .. ".width must be positive")
-  assert(rect.height > 0, name .. ".height must be positive")
+  check(rect.width > 0, name, part, ".width must be positive")
+  check(rect.height > 0, name, part, ".height must be positive")
 end
 
 -- Copies and validates a rectangle; the caller owns the result.
@@ -120,7 +135,7 @@ end
 ---@param value unknown
 ---@param name string
 local function checkPositiveSize(value, name)
-  assert(isFiniteNumber(value) and value --[[@as number]] > 0, name .. " must be a finite positive number")
+  check(isFiniteNumber(value) and value --[[@as number]] > 0, name, nil, " must be a finite positive number")
 end
 
 ---@param options unknown
@@ -269,43 +284,53 @@ end
 ---@return LayoutGeometry.Placement|LayoutGeometry.HitPlacement the original record, unmodified
 function LayoutGeometry.validatePlacement(placement, name)
   name = name or "placement"
-  assert(type(placement) == "table", name .. " must be a placement record")
-  checkRect(placement.frame, name .. ".frame")
-  assert(isFiniteNumber(placement.scale) and placement.scale > 0, name .. ".scale must be a finite positive number")
+  check(type(placement) == "table", name, nil, " must be a placement record")
+  checkRect(placement.frame, name, ".frame")
+  check(isFiniteNumber(placement.scale) and placement.scale > 0, name, nil, ".scale must be a finite positive number")
   local origin = placement.origin
   if origin ~= nil then
-    assert(type(origin) == "table", name .. ".origin must be finite coordinates")
-    assert(isFiniteNumber(origin.x) and isFiniteNumber(origin.y), name .. ".origin must be finite coordinates")
+    check(type(origin) == "table", name, nil, ".origin must be finite coordinates")
+    check(isFiniteNumber(origin.x) and isFiniteNumber(origin.y), name, nil, ".origin must be finite coordinates")
   end
   if placement.clipRect ~= nil then
-    checkRect(placement.clipRect, name .. ".clipRect")
+    checkRect(placement.clipRect, name, ".clipRect")
   end
   local mode = placement.pixelMode
   if mode ~= nil then
-    assert(mode == "fit", name .. ".pixelMode must be fit when present")
-    assert(
+    check(mode == "fit", name, nil, ".pixelMode must be fit when present")
+    check(
       isFiniteNumber(placement.pixelRatio) and placement.pixelRatio > 0,
-      name .. ".pixelRatio must be a finite positive number"
+      name,
+      nil,
+      ".pixelRatio must be a finite positive number"
     )
-    assert(
+    check(
       isFiniteNumber(placement.pixelScale) and placement.pixelScale > 0,
-      name .. ".pixelScale must be a finite positive number"
+      name,
+      nil,
+      ".pixelScale must be a finite positive number"
     )
     local scaleError = math.abs(placement.scale * placement.pixelRatio - placement.pixelScale)
-    assert(
+    check(
       scaleError <= 1e-7 * math.max(1, math.abs(placement.pixelScale)),
-      name .. ".pixelScale must equal host scale times the framebuffer ratio"
+      name,
+      nil,
+      ".pixelScale must equal host scale times the framebuffer ratio"
     )
-    assert(
+    check(
       isFiniteNumber(placement.logicalWidth) and placement.logicalWidth > 0,
-      name .. " needs finite positive logical dimensions"
+      name,
+      nil,
+      " needs finite positive logical dimensions"
     )
-    assert(
+    check(
       isFiniteNumber(placement.logicalHeight) and placement.logicalHeight > 0,
-      name .. " needs finite positive logical dimensions"
+      name,
+      nil,
+      " needs finite positive logical dimensions"
     )
     if placement.visibleLogicalRect ~= nil then
-      checkRect(placement.visibleLogicalRect, name .. ".visibleLogicalRect")
+      checkRect(placement.visibleLogicalRect, name, ".visibleLogicalRect")
     end
   end
   return placement

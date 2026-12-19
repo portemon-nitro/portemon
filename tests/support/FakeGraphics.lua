@@ -99,6 +99,15 @@ function FakeGraphics.new(opts)
       end
       local shader = { source = source, released = false, sends = {} }
       shader.send = function(_, name, value)
+        -- Like Shader:send, numeric uniform arrays are copied at send
+        -- time, so callers may reuse their uniform vectors.
+        if type(value) == "table" and type(value[1]) == "number" then
+          local copy = {}
+          for index, component in ipairs(value) do
+            copy[index] = component
+          end
+          value = copy
+        end
         shader.sends[#shader.sends + 1] = { name = name, value = value }
       end
       shader.release = function()

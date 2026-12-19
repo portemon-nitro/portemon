@@ -47,4 +47,14 @@ function T.truncated_final_sequence_yields_the_remaining_bytes()
   Assert.deepEqual(glyphs("\195\169"), { "\195\169" })
 end
 
+function T.stateless_each_yields_the_same_glyphs_as_iter()
+  for _, text in ipairs({ "", "GOLD", "\195\137lise", "A\195", "\240\159\144\180x" }) do
+    local out = {} ---@type string[]
+    for _, glyph in Utf8Glyphs.each(text) do
+      out[#out + 1] = glyph
+    end
+    Assert.deepEqual(out, glyphs(text))
+  end
+end
+
 return { tests = T }

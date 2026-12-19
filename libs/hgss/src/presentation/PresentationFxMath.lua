@@ -232,13 +232,51 @@ end
 ---@param b { x: number, y: number, z: number } second fx32 vector
 ---@return integer signed 32-bit rounded dot product
 function PresentationFxMath.vecDot32(a, b)
-  local quotient, remainder = 0, 2048
-  for _, axis in ipairs({ "x", "y", "z" }) do
-    local hi, lo, negative = signedProductParts(a[axis], b[axis])
-    local q, r = productQuotientRemainder(hi, lo, negative)
-    quotient, remainder = quotient + q, remainder + r
-  end
-  return PresentationFxMath.s32(quotient + math.floor(remainder / FX_ONE))
+  return PresentationFxMath.dot32(a.x, a.y, a.z, b.x, b.y, b.z)
+end
+
+-- Scalar form of vecDot32 for hot paths that keep vectors in locals.
+---@param ax number first vector x
+---@param ay number first vector y
+---@param az number first vector z
+---@param bx number second vector x
+---@param by number second vector y
+---@param bz number second vector z
+---@return integer signed 32-bit rounded dot product
+function PresentationFxMath.dot32(ax, ay, az, bx, by, bz)
+  local hi, lo, negative = signedProductParts(ax, bx)
+  local q1, r1 = productQuotientRemainder(hi, lo, negative)
+  hi, lo, negative = signedProductParts(ay, by)
+  local q2, r2 = productQuotientRemainder(hi, lo, negative)
+  hi, lo, negative = signedProductParts(az, bz)
+  local q3, r3 = productQuotientRemainder(hi, lo, negative)
+  return PresentationFxMath.s32((q1 + q2 + q3) + math.floor((2048 + r1 + r2 + r3) / FX_ONE))
+end
+
+-- One rounded cross-product axis: a1*b2 - a2*b1 from exact products.
+---@param a1 number first product left factor
+---@param b2 number first product right factor
+---@param a2 number second product left factor
+---@param b1 number second product right factor
+---@return integer signed 32-bit rounded axis
+local function crossLane(a1, b2, a2, b1)
+  local hi1, lo1, neg1 = signedProductParts(a1, b2)
+  local hi2, lo2, neg2 = signedProductParts(a2, b1)
+  local q1, r1 = productQuotientRemainder(hi1, lo1, neg1)
+  local q2, r2 = productQuotientRemainder(hi2, lo2, neg2)
+  return PresentationFxMath.s32((q1 - q2) + math.floor((r1 - r2 + 2048) / FX_ONE))
+end
+
+-- Scalar form of vecCross32 for hot paths that keep vectors in locals.
+---@param ax number first vector x
+---@param ay number first vector y
+---@param az number first vector z
+---@param bx number second vector x
+---@param by number second vector y
+---@param bz number second vector z
+---@return integer x, integer y, integer z signed 32-bit rounded cross product
+function PresentationFxMath.cross32(ax, ay, az, bx, by, bz)
+  return crossLane(ay, bz, az, by), crossLane(az, bx, ax, bz), crossLane(ax, by, ay, bx)
 end
 
 -- Rounded 12-fraction cross product of two fx32 vectors: each axis takes
@@ -248,18 +286,8 @@ end
 ---@param b { x: number, y: number, z: number } second fx32 vector
 ---@return { x: integer, y: integer, z: integer } signed 32-bit rounded cross product
 function PresentationFxMath.vecCross32(a, b)
-  local axes = { { "y", "z" }, { "z", "x" }, { "x", "y" } }
-  local names = { "x", "y", "z" }
-  local result = {}
-  for index, pair in ipairs(axes) do
-    local first, second = pair[1], pair[2]
-    local hi1, lo1, neg1 = signedProductParts(a[first], b[second])
-    local hi2, lo2, neg2 = signedProductParts(a[second], b[first])
-    local q1, r1 = productQuotientRemainder(hi1, lo1, neg1)
-    local q2, r2 = productQuotientRemainder(hi2, lo2, neg2)
-    result[names[index]] = PresentationFxMath.s32((q1 - q2) + math.floor((r1 - r2 + 2048) / FX_ONE))
-  end
-  return result --[[@as { x: integer, y: integer, z: integer }]]
+  local x, y, z = PresentationFxMath.cross32(a.x, a.y, a.z, b.x, b.y, b.z)
+  return { x = x, y = y, z = z }
 end
 
 -- 16-bit dot product: the source accumulates the x/y products and the
@@ -291,6 +319,45 @@ function PresentationFxMath.vecCross16(a, b)
   return result --[[@as { x: integer, y: integer, z: integer }]]
 end
 
+-- Fixed helpers shared by the per-particle transforms below; module-level
+-- so the hot math never allocates a closure per call.
+
+---@param factor number normalization factor (reciprocal times root)
+---@param value number fx component under normalization
+---@return integer normalized s32 component
+local function normalizedAxis(factor, value)
+  return PresentationFxMath.s32(math.floor((factor * value + 2 ^ 44) / 2 ^ 45))
+end
+
+---@param x number fx component x
+---@param y number fx component y
+---@param z number fx component z
+---@param a0 number matrix entry x
+---@param a1 number matrix entry y
+---@param a2 number matrix entry z
+---@return integer s32 unrounded row product shifted by 12
+local function unroundedLane(x, y, z, a0, a1, a2)
+  return PresentationFxMath.s32(math.floor((x * a0 + y * a1 + z * a2) / 4096))
+end
+
+---@param x number fx component x
+---@param y number fx component y
+---@param z number fx component z
+---@param ax number axis x
+---@param ay number axis y
+---@param az number axis z
+---@return number unbiased axis dot shifted by 12
+local function unbiasedDot(x, y, z, ax, ay, az)
+  return math.floor((x * ax + y * ay + z * az) / 4096)
+end
+
+---@param value number raw fx32 component
+---@param entry number projection entry
+---@return number product arithmetically shifted by 12
+local function scaledProduct(value, entry)
+  return math.floor((value * entry) / 4096)
+end
+
 -- Source vector normalization: the squared length accumulates in signed
 -- 64-bit arithmetic, the reciprocal scales by 2^56 with truncation, and
 -- the root path rescales through the 2^44/2^45 shifts. A zero vector
@@ -307,12 +374,7 @@ function PresentationFxMath.normalize32(x, y, z)
   local reciprocal = math.floor((2 ^ 56) / length)
   local root = math.floor(math.sqrt(length * 4))
   local factor = reciprocal * root
-  local scale = 2 ^ 45
-  local bias = 2 ^ 44
-  local function axis(value)
-    return PresentationFxMath.s32(math.floor((factor * value + bias) / scale))
-  end
-  return axis(x), axis(y), axis(z)
+  return normalizedAxis(factor, x), normalizedAxis(factor, y), normalizedAxis(factor, z)
 end
 
 -- 16-bit normalization: same ladder with s16 narrowing on input and output.
@@ -331,12 +393,8 @@ function PresentationFxMath.normalize16(x, y, z)
   local reciprocal = math.floor((2 ^ 56) / length)
   local root = math.floor(math.sqrt(length * 4))
   local factor = reciprocal * root
-  local scale = 2 ^ 45
-  local bias = 2 ^ 44
-  local function axis(value)
-    return PresentationFxMath.s16(PresentationFxMath.s32(math.floor((factor * value + bias) / scale)))
-  end
-  return axis(sx), axis(sy), axis(sz)
+  local s16 = PresentationFxMath.s16
+  return s16(normalizedAxis(factor, sx)), s16(normalizedAxis(factor, sy)), s16(normalizedAxis(factor, sz))
 end
 
 -- Source vector magnitude: s32 quantized half-root of the squared length.
@@ -386,13 +444,11 @@ end
 ---@return { x: integer, y: integer, z: integer } fx32 result
 function PresentationFxMath.matVec3(m, v)
   assert(#m == 9, "unrounded products use a row-major 3x3 matrix")
-  local function lane(a0, a1, a2)
-    return PresentationFxMath.s32(math.floor((v.x * a0 + v.y * a1 + v.z * a2) / 4096))
-  end
+  local x, y, z = v.x, v.y, v.z
   return {
-    x = lane(m[1], m[4], m[7]),
-    y = lane(m[2], m[5], m[8]),
-    z = lane(m[3], m[6], m[9]),
+    x = unroundedLane(x, y, z, m[1], m[4], m[7]),
+    y = unroundedLane(x, y, z, m[2], m[5], m[8]),
+    z = unroundedLane(x, y, z, m[3], m[6], m[9]),
   }
 end
 
@@ -403,12 +459,21 @@ end
 ---@return { x: integer, y: integer, z: integer } fx32 result
 function PresentationFxMath.matVec43(m, v)
   assert(#m == 12, "affine products use a 3x3 matrix plus translation")
-  local rotated = PresentationFxMath.matVec3({ m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9] }, v)
-  return {
-    x = PresentationFxMath.s32(rotated.x + m[10]),
-    y = PresentationFxMath.s32(rotated.y + m[11]),
-    z = PresentationFxMath.s32(rotated.z + m[12]),
-  }
+  local x, y, z = PresentationFxMath.affinePoint(m, v.x, v.y, v.z)
+  return { x = x, y = y, z = z }
+end
+
+-- Scalar form of matVec43 for hot paths that keep points in locals.
+---@param m number[] row-major 3x3 plus translation, 12 values
+---@param x number fx32 x component
+---@param y number fx32 y component
+---@param z number fx32 z component
+---@return integer x, integer y, integer z fx32 result
+function PresentationFxMath.affinePoint(m, x, y, z)
+  local s32 = PresentationFxMath.s32
+  return s32(unroundedLane(x, y, z, m[1], m[4], m[7]) + m[10]),
+    s32(unroundedLane(x, y, z, m[2], m[5], m[8]) + m[11]),
+    s32(unroundedLane(x, y, z, m[3], m[6], m[9]) + m[12])
 end
 
 -- View-space transform from stored axes: each output dots the world
@@ -419,14 +484,21 @@ end
 ---@return { x: integer, y: integer, z: integer } raw fx32 view point
 function PresentationFxMath.viewPoint(view, world)
   assert(#view == 12, "view transforms use camera axes plus translation")
-  local function dot(ax, ay, az)
-    return math.floor((world.x * ax + world.y * ay + world.z * az) / 4096)
-  end
-  return {
-    x = PresentationFxMath.s32(dot(view[1], view[2], view[3]) + view[10]),
-    y = PresentationFxMath.s32(dot(view[4], view[5], view[6]) + view[11]),
-    z = PresentationFxMath.s32(dot(view[7], view[8], view[9]) + view[12]),
-  }
+  local x, y, z = PresentationFxMath.viewXYZ(view, world.x, world.y, world.z)
+  return { x = x, y = y, z = z }
+end
+
+-- Scalar form of viewPoint for hot paths that keep points in locals.
+---@param view number[] camera axes plus translation, 12 values
+---@param x number raw fx32 x component
+---@param y number raw fx32 y component
+---@param z number raw fx32 z component
+---@return integer x, integer y, integer z raw fx32 view point
+function PresentationFxMath.viewXYZ(view, x, y, z)
+  local s32 = PresentationFxMath.s32
+  return s32(unbiasedDot(x, y, z, view[1], view[2], view[3]) + view[10]),
+    s32(unbiasedDot(x, y, z, view[4], view[5], view[6]) + view[11]),
+    s32(unbiasedDot(x, y, z, view[7], view[8], view[9]) + view[12])
 end
 
 -- Unrounded 3x3 concatenation: each entry sums three exact products and
@@ -435,8 +507,17 @@ end
 ---@param b number[] row-major right 3x3, 9 values
 ---@return number[] row-major product, 9 values
 function PresentationFxMath.concat33(a, b)
+  return PresentationFxMath.concat33Into({}, a, b)
+end
+
+-- concat33 writing into caller-owned storage that never aliases a or b.
+---@param out number[] destination, 9 values
+---@param a number[] row-major left 3x3, 9 values
+---@param b number[] row-major right 3x3, 9 values
+---@return number[] out
+function PresentationFxMath.concat33Into(out, a, b)
   assert(#a == 9 and #b == 9, "concatenation uses two row-major 3x3 matrices")
-  local out = {}
+  assert(out ~= a and out ~= b, "concatenation writes into distinct storage")
   for row = 0, 2 do
     for col = 0, 2 do
       local sum = 0
@@ -507,23 +588,24 @@ end
 ---@param up { x: number, y: number, z: number } raw fx16 up
 ---@return number[] affine view matrix, 12 values
 function PresentationFxMath.lookAtView(eye, target, up)
+  local dot32 = PresentationFxMath.dot32
   local zx, zy, zz = PresentationFxMath.normalize32(eye.x - target.x, eye.y - target.y, eye.z - target.z)
-  local cx = PresentationFxMath.vecCross32(up, { x = zx, y = zy, z = zz })
-  local xx, xy, xz = PresentationFxMath.normalize32(cx.x, cx.y, cx.z)
-  local yAxis = PresentationFxMath.vecCross32({ x = zx, y = zy, z = zz }, { x = xx, y = xy, z = xz })
+  local cx, cy, cz = PresentationFxMath.cross32(up.x, up.y, up.z, zx, zy, zz)
+  local xx, xy, xz = PresentationFxMath.normalize32(cx, cy, cz)
+  local yx, yy, yz = PresentationFxMath.cross32(zx, zy, zz, xx, xy, xz)
   return {
     xx,
     xy,
     xz,
-    yAxis.x,
-    yAxis.y,
-    yAxis.z,
+    yx,
+    yy,
+    yz,
     zx,
     zy,
     zz,
-    PresentationFxMath.s32(-PresentationFxMath.vecDot32(eye, { x = xx, y = xy, z = xz })),
-    PresentationFxMath.s32(-PresentationFxMath.vecDot32(eye, yAxis)),
-    PresentationFxMath.s32(-PresentationFxMath.vecDot32(eye, { x = zx, y = zy, z = zz })),
+    PresentationFxMath.s32(-dot32(eye.x, eye.y, eye.z, xx, xy, xz)),
+    PresentationFxMath.s32(-dot32(eye.x, eye.y, eye.z, yx, yy, yz)),
+    PresentationFxMath.s32(-dot32(eye.x, eye.y, eye.z, zx, zy, zz)),
   }
 end
 
@@ -628,23 +710,23 @@ end
 ---@param proj number[] row-major 4x4 projection, 16 values
 ---@return { x: integer, y: integer, z: integer, w: integer } raw clip point
 function PresentationFxMath.projectViewPoint(point, proj)
-  local function scaled(value, entry)
-    return math.floor((value * entry) / 4096)
-  end
-  return {
-    x = PresentationFxMath.s32(
-      scaled(point.x, proj[1]) + scaled(point.y, proj[5]) + scaled(point.z, proj[9]) + proj[13]
-    ),
-    y = PresentationFxMath.s32(
-      scaled(point.x, proj[2]) + scaled(point.y, proj[6]) + scaled(point.z, proj[10]) + proj[14]
-    ),
-    z = PresentationFxMath.s32(
-      scaled(point.x, proj[3]) + scaled(point.y, proj[7]) + scaled(point.z, proj[11]) + proj[15]
-    ),
-    w = PresentationFxMath.s32(
-      scaled(point.x, proj[4]) + scaled(point.y, proj[8]) + scaled(point.z, proj[12]) + proj[16]
-    ),
-  }
+  local x, y, z, w = PresentationFxMath.projectXYZW(point.x, point.y, point.z, proj)
+  return { x = x, y = y, z = z, w = w }
+end
+
+-- Scalar form of projectViewPoint for hot paths that keep points in locals.
+---@param px number raw fx32 x component
+---@param py number raw fx32 y component
+---@param pz number raw fx32 z component
+---@param proj number[] row-major 4x4 projection, 16 values
+---@return integer x, integer y, integer z, integer w raw clip point
+function PresentationFxMath.projectXYZW(px, py, pz, proj)
+  local scaled = scaledProduct
+  local s32 = PresentationFxMath.s32
+  return s32(scaled(px, proj[1]) + scaled(py, proj[5]) + scaled(pz, proj[9]) + proj[13]),
+    s32(scaled(px, proj[2]) + scaled(py, proj[6]) + scaled(pz, proj[10]) + proj[14]),
+    s32(scaled(px, proj[3]) + scaled(py, proj[7]) + scaled(pz, proj[11]) + proj[15]),
+    s32(scaled(px, proj[4]) + scaled(py, proj[8]) + scaled(pz, proj[12]) + proj[16])
 end
 
 -- Hardware quad packing: each local component narrows to s16, drops six

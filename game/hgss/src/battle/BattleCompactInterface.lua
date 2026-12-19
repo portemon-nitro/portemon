@@ -19,6 +19,7 @@ local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleChildText = require("game.hgss.src.battle.BattleChildText")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
+local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
 local BattleScene = require("libs.hgss.src.presentation.BattleScene")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
@@ -683,43 +684,85 @@ local function copyRect(rect)
   return { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
 end
 
+---@param memo table<string, unknown> one HUD box memo slot
+---@param battler table<string, unknown>? combatant facts under resolution
+---@param battleKind unknown launch kind behind the box
+---@return boolean true when the slot's box was resolved from identical facts
+local function hudMemoCurrent(memo, battler, battleKind)
+  if memo.box == nil or memo.battleKind ~= battleKind or memo.present ~= (battler ~= nil) then
+    return false
+  end
+  if battler == nil then
+    return true
+  end
+  return memo.name == battler.name
+    and memo.gender == battler.gender
+    and memo.caught == battler.caught
+    and memo.level == battler.level
+    and memo.condition == battler.condition
+    and memo.hp == battler.hp
+    and memo.maxHp == battler.maxHp
+end
+
+---@param memo table<string, unknown> one HUD box memo slot
+---@param battler table<string, unknown>? combatant facts behind the box
+---@param battleKind unknown launch kind behind the box
+---@param box table<string, unknown> resolved box
+local function hudMemoStore(memo, battler, battleKind, box)
+  memo.box, memo.battleKind, memo.present = box, battleKind, battler ~= nil
+  if battler ~= nil then
+    memo.name, memo.gender, memo.caught = battler.name, battler.gender, battler.caught
+    memo.level, memo.condition, memo.hp, memo.maxHp = battler.level, battler.condition, battler.hp, battler.maxHp
+  end
+end
+
+-- Resolved singles HUD boxes are pure in the displayed facts they print,
+-- so plans share the previous read-only boxes while those facts hold.
+local enemyHudMemo, playerHudMemo, singlesHudMemo = {}, {}, {}
+local NO_HUD_REGIONS = {}
+
 -- The legacy single-side HUD boxes: the foe box at the left/top anchor
 -- and the player box at the upper-right with its experience row.
 ---@param view table<string, unknown> internal semantic snapshot under resolution
----@return table<string, unknown> side-keyed HUD boxes
+---@return table<string, unknown> side-keyed shared read-only HUD boxes
 local function singlesHud(view)
   local player, enemy = BattleViewRoster.firstPerSide(view)
-  local foe = hudBox(enemy, "FOE", { x = HUD_ENEMY.x, y = HUD_ENEMY.y }, HUD_ENEMY_BOX, false)
-  local ally =
-    hudBox(player, "LEAD", { x = HUD_PLAYER_RIGHT - HUD_PLAYER_BOX.width, y = HUD_PLAYER_TOP }, HUD_PLAYER_BOX, true)
-  if view.battleKind == "safari" then
-    -- The safari box carries the ball-counter windows only: the
-    -- ordinary name, level, condition, and health regions never
-    -- print over the source bar.
-    ally.regions = {}
+  local battleKind = view.battleKind
+  local foe = enemyHudMemo.box
+  if not hudMemoCurrent(enemyHudMemo, enemy, battleKind) then
+    foe = hudBox(enemy, "FOE", { x = HUD_ENEMY.x, y = HUD_ENEMY.y }, HUD_ENEMY_BOX, false)
+    hudMemoStore(enemyHudMemo, enemy, battleKind, foe)
   end
-  ally.rightEdge = HUD_PLAYER_RIGHT
-  ally.bottomEdge = HUD_PLAYER_TOP + HUD_PLAYER_BOX.height
-  return { enemy = foe, player = ally }
+  local ally = playerHudMemo.box
+  if not hudMemoCurrent(playerHudMemo, player, battleKind) then
+    ally =
+      hudBox(player, "LEAD", { x = HUD_PLAYER_RIGHT - HUD_PLAYER_BOX.width, y = HUD_PLAYER_TOP }, HUD_PLAYER_BOX, true)
+    if battleKind == "safari" then
+      -- The safari box carries the ball-counter windows only: the
+      -- ordinary name, level, condition, and health regions never
+      -- print over the source bar.
+      ally.regions = NO_HUD_REGIONS
+    end
+    ally.rightEdge = HUD_PLAYER_RIGHT
+    ally.bottomEdge = HUD_PLAYER_TOP + HUD_PLAYER_BOX.height
+    hudMemoStore(playerHudMemo, player, battleKind, ally)
+  end
+  local hud = singlesHudMemo.hud
+  if hud == nil or hud.enemy ~= foe or hud.player ~= ally then
+    hud = { enemy = foe, player = ally }
+    singlesHudMemo.hud = hud
+  end
+  return hud
 end
 
----@param view table<string, unknown> internal semantic snapshot under resolution
----@return table<string, unknown> canonical compact plan content
-function BattleCompactInterface.contentFor(view)
-  local mode = view.mode
-  -- The target plan resolves once: draw, hit mapping, and the dock
-  -- frame all consume these same rows, never a recalculated subset.
-  local targetPlanRows = nil
-  if mode == "target" then
-    targetPlanRows = targetRows(view)
-  end
-  local dock = NARRATION_OUTER
-  if mode == "moves" then
-    dock = MOVE_DOCK
-  elseif mode == "target" then
-    dock = targetDockOuter(#targetPlanRows - 1)
-  elseif mode == "command" then
-    dock = { x = 0, y = 136, width = 256, height = 56 }
+-- The mode-independent compact geometry: every field derives from fixed
+-- layout constants, so all plans share one read-only resolution.
+local staticContent = nil
+
+---@return table<string, unknown> shared read-only static compact geometry
+local function compactStaticContent()
+  if staticContent ~= nil then
+    return staticContent
   end
   local commandsContent = contentOf(COMMAND_OUTER)
   local cells = {}
@@ -745,47 +788,21 @@ function BattleCompactInterface.contentFor(view)
     }
     moveLabels[#moveLabels + 1] = { x = cellX + 8, y = cellY + MOVE_NAME_DY, width = MOVE_LABEL_WIDTH, height = 16 }
   end
-  local childPlan = nil
-  if mode == "child" and type(view.childView) == "table" then
-    childPlan = childContent(view.childView --[[@as table<string, unknown>]])
-  end
-  local twoOptionDock = nil
-  if
-    mode == "shift"
-    or mode == "use-next"
-    or mode == "confirm"
-    or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
-  then
-    local content = contentOf(TWO_OPTION_OUTER)
-    local questionHeight = TWO_OPTION_QUESTION_LINES * 16
-    local rows = {}
-    for index, id in ipairs({ "confirm", "back" }) do
-      rows[index] = {
-        id = id,
-        x = TWO_OPTION_OUTER.x,
-        y = content.y + questionHeight + (index - 1) * TWO_OPTION_ROW_HEIGHT,
-        width = TWO_OPTION_OUTER.width,
-        height = TWO_OPTION_ROW_HEIGHT,
-      }
-    end
-    twoOptionDock = {
-      outer = copyRect(TWO_OPTION_OUTER),
-      content = content,
-      rows = rows,
+  local twoOptionContent = contentOf(TWO_OPTION_OUTER)
+  local questionHeight = TWO_OPTION_QUESTION_LINES * 16
+  local twoOptionRows = {}
+  for index, id in ipairs({ "confirm", "back" }) do
+    twoOptionRows[index] = {
+      id = id,
+      x = TWO_OPTION_OUTER.x,
+      y = twoOptionContent.y + questionHeight + (index - 1) * TWO_OPTION_ROW_HEIGHT,
+      width = TWO_OPTION_OUTER.width,
+      height = TWO_OPTION_ROW_HEIGHT,
     }
   end
-  -- Doubles take the position-keyed layout whenever some side claims
-  -- doubles slots, even while a neighbor hides mid-transition; hidden
-  -- slots keep their cells with no live owner. Every other occupancy
-  -- keeps the legacy single-side geometry untouched.
-  local players, enemies = BattleViewRoster.liveSides(view)
-  local doubles = doublesFormat(view, players, enemies)
-  return {
-    kind = "battle",
-    layout = scopeFor(type(mode) == "string" and mode or "command", view),
-    compact = true,
+  staticContent = {
+    commandDock = { x = 0, y = 136, width = 256, height = 56 },
     scene = copyRect(SCENE),
-    dock = copyRect(dock),
     prompt = {
       outer = copyRect(PROMPT_OUTER),
       content = contentOf(PROMPT_OUTER),
@@ -797,7 +814,11 @@ function BattleCompactInterface.contentFor(view)
       cells = cells,
       cursors = cursors,
     },
-    twoOption = twoOptionDock,
+    twoOption = {
+      outer = copyRect(TWO_OPTION_OUTER),
+      content = twoOptionContent,
+      rows = twoOptionRows,
+    },
     movePanels = { left = contentOf(MOVE_LEFT_OUTER), right = contentOf(MOVE_RIGHT_OUTER) },
     moveGrid = { x = MOVE_GRID_X, columnWidth = MOVE_COLUMN_WIDTH, rowHeight = MOVE_ROW_HEIGHT },
     moveBack = {
@@ -806,17 +827,153 @@ function BattleCompactInterface.contentFor(view)
     },
     moveSlots = moveSlots,
     moveLabels = moveLabels,
-    child = childPlan,
-    targetBox = contentOf(mode == "target" and dock or TARGET_OUTER),
-    targetRows = targetPlanRows or targetRows(view),
+    targetBox = contentOf(TARGET_OUTER),
     narration = {
       content = contentOf(NARRATION_OUTER),
       origin = { x = NARRATION_ORIGIN.x, y = NARRATION_ORIGIN.y },
       width = NARRATION_WIDTH,
     },
-    hud = doubles and doublesHud(view, players, enemies) or singlesHud(view),
     worldTransform = worldTransformFor(SCENE),
   }
+  return staticContent
+end
+
+-- Target rows are pure in the published candidate facts, so a plan over
+-- equal facts shares the previous read-only rows. Facts compare by
+-- value: producers may rewrite their candidate records in place.
+local targetRowsMemo = { rows = nil }
+
+---@param view table<string, unknown> internal semantic snapshot under resolution
+---@return table<integer, table<string, unknown>> shared read-only target rows
+local function memoTargetRows(view)
+  local rows = targetRowsMemo.rows
+  if rows ~= nil then
+    local candidates = view.targetCandidates
+    if type(candidates) ~= "table" then
+      candidates = view.targets
+    end
+    local matched = 0
+    local same = true
+    if type(candidates) == "table" then
+      for _, candidate in ipairs(candidates) do
+        if type(candidate) == "table" and candidate.enabled == true and type(candidate.id) == "string" then
+          matched = matched + 1
+          local row = rows[matched]
+          if
+            row == nil
+            or row.id ~= candidate.id
+            or row.name ~= candidate.name
+            or row.level ~= candidate.level
+            or row.gender ~= candidate.gender
+            or row.iconKey ~= candidate.iconKey
+            or row.iconFrameIndex ~= candidate.iconFrameIndex
+            or row.position ~= candidate.position
+            or row.combatant ~= candidate.combatant
+            or row.side ~= candidate.side
+            or row.sideType ~= candidate.sideType
+            or row.tag ~= slotTag(candidates, candidate)
+          then
+            same = false
+            break
+          end
+        end
+      end
+    end
+    if same and matched == #rows - 1 then
+      return rows
+    end
+  end
+  rows = targetRows(view)
+  targetRowsMemo.rows = rows
+  return rows
+end
+
+-- The previous plan content and the inputs behind it: a plan whose every
+-- resolved part is unchanged shares the previous read-only content.
+local contentMemo = {}
+
+---@param view table<string, unknown> internal semantic snapshot under resolution
+---@return table<string, unknown> canonical compact plan content, shared and read-only
+function BattleCompactInterface.contentFor(view)
+  local mode = view.mode
+  local static = compactStaticContent()
+  -- The target plan resolves once: draw, hit mapping, and the dock
+  -- frame all consume these same rows, never a recalculated subset.
+  local planRows = memoTargetRows(view)
+  local dock = NARRATION_OUTER
+  local targetBox = static.targetBox
+  if mode == "moves" then
+    dock = MOVE_DOCK
+  elseif mode == "target" then
+    local enabledCount = #planRows - 1
+    if contentMemo.targetDockCount ~= enabledCount then
+      local outer = targetDockOuter(enabledCount)
+      contentMemo.targetDockCount, contentMemo.targetDock, contentMemo.targetDockBox =
+        enabledCount, outer, contentOf(outer)
+    end
+    dock = contentMemo.targetDock
+    targetBox = contentMemo.targetDockBox
+  elseif mode == "command" then
+    dock = static.commandDock
+  end
+  local childPlan = nil
+  if mode == "child" and type(view.childView) == "table" then
+    childPlan = childContent(view.childView --[[@as table<string, unknown>]])
+  end
+  local twoOptionDock = nil
+  if
+    mode == "shift"
+    or mode == "use-next"
+    or mode == "confirm"
+    or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
+  then
+    twoOptionDock = static.twoOption
+  end
+  -- Doubles take the position-keyed layout whenever some side claims
+  -- doubles slots, even while a neighbor hides mid-transition; hidden
+  -- slots keep their cells with no live owner. Every other occupancy
+  -- keeps the legacy single-side geometry untouched.
+  local players, enemies = BattleViewRoster.liveSides(view)
+  local doubles = doublesFormat(view, players, enemies)
+  local hud = doubles and doublesHud(view, players, enemies) or singlesHud(view)
+  local layout = scopeFor(type(mode) == "string" and mode or "command", view)
+  local content = contentMemo.content
+  if
+    content ~= nil
+    and content.layout == layout
+    and content.dock == dock
+    and content.twoOption == twoOptionDock
+    and content.child == childPlan
+    and content.targetBox == targetBox
+    and content.targetRows == planRows
+    and content.hud == hud
+  then
+    return content
+  end
+  content = {
+    kind = "battle",
+    layout = layout,
+    compact = true,
+    scene = static.scene,
+    dock = dock,
+    prompt = static.prompt,
+    promptOrigin = static.promptOrigin,
+    commands = static.commands,
+    twoOption = twoOptionDock,
+    movePanels = static.movePanels,
+    moveGrid = static.moveGrid,
+    moveBack = static.moveBack,
+    moveSlots = static.moveSlots,
+    moveLabels = static.moveLabels,
+    child = childPlan,
+    targetBox = targetBox,
+    targetRows = planRows,
+    narration = static.narration,
+    hud = hud,
+    worldTransform = static.worldTransform,
+  }
+  contentMemo.content = content
+  return content
 end
 
 ---@param regions table<integer, table<string, unknown>> half-open logical hit regions
@@ -1180,10 +1337,30 @@ local function backgroundOf(resources)
   return color --[[@as table]]
 end
 
+-- Per-service text metric memos: measurement is pure in the borrowed
+-- font and wording, so steady frames reuse prior widths, fitted labels,
+-- and wrapped prompts instead of re-measuring. Weak keys release a
+-- retired service; each memo resets past a small bound so varying
+-- wording never grows it without limit.
+local TEXT_MEMO_LIMIT = 256
+---@type table<table, { count: integer, widths: table<string, number>, fits: table<number, table<string, string>>, wraps: table<string, table<number, string[]>> }>
+local textMemos = setmetatable({}, { __mode = "k" })
+
+---@param text table<string, unknown> borrowed text services
+---@return { count: integer, widths: table<string, number>, fits: table<number, table<string, string>>, wraps: table<string, table<number, string[]>> }
+local function textMemo(text)
+  local memo = textMemos[text]
+  if memo == nil or memo.count > TEXT_MEMO_LIMIT then
+    memo = { count = 0, widths = {}, fits = {}, wraps = {} }
+    textMemos[text] = memo
+  end
+  return memo
+end
+
 ---@param text table<string, unknown> borrowed text services
 ---@param content string wording under measurement
 ---@return number measured width, falling back to the plain glyph estimate
-local function measureText(text, content)
+local function measureUncached(text, content)
   if type(text.measure) == "function" then
     local ok, measured = pcall(text.measure, content)
     if ok and type(measured) == "table" and type(measured.width) == "number" then
@@ -1194,16 +1371,33 @@ local function measureText(text, content)
 end
 
 ---@param text table<string, unknown> borrowed text services
+---@param content string wording under measurement
+---@return number measured width, falling back to the plain glyph estimate
+local function measureText(text, content)
+  if type(content) ~= "string" then
+    return measureUncached(text, content)
+  end
+  local memo = textMemo(text)
+  local width = memo.widths[content]
+  if width == nil then
+    width = measureUncached(text, content)
+    memo.widths[content] = width
+    memo.count = memo.count + 1
+  end
+  return width
+end
+
+---@param text table<string, unknown> borrowed text services
 ---@param content string label wording under fitting
 ---@param maxWidth number region width under fitting
 ---@return string label fitting its region through the live service when available
-local function fitText(text, content, maxWidth)
+local function fitUncached(text, content, maxWidth)
   local label = tostring(content)
   if type(text.measure) ~= "function" or maxWidth <= 0 then
     return label
   end
   local glyphs = {}
-  for char in Utf8Glyphs.iter(label) do
+  for _, char in Utf8Glyphs.each(label) do
     glyphs[#glyphs + 1] = char
   end
   local ok, measured = pcall(text.measure, label)
@@ -1226,6 +1420,46 @@ local function fitText(text, content, maxWidth)
 end
 
 ---@param text table<string, unknown> borrowed text services
+---@param content string label wording under fitting
+---@param maxWidth number region width under fitting
+---@return string label fitting its region through the live service when available
+local function fitText(text, content, maxWidth)
+  if type(content) ~= "string" then
+    return fitUncached(text, content, maxWidth)
+  end
+  local memo = textMemo(text)
+  local byWidth = memo.fits[maxWidth]
+  if byWidth == nil then
+    byWidth = {}
+    memo.fits[maxWidth] = byWidth
+  end
+  local fitted = byWidth[content]
+  if fitted == nil then
+    fitted = fitUncached(text, content, maxWidth)
+    byWidth[content] = fitted
+    memo.count = memo.count + 1
+  end
+  return fitted
+end
+
+---@param color table<string|integer, number> font palette color, byte-valued or normalized
+---@return table<string, number> byte-valued RGB color
+local function labelChannel(color)
+  local r = assert(tonumber(color.r or color[1]))
+  local g = assert(tonumber(color.g or color[2]))
+  local b = assert(tonumber(color.b or color[3]))
+  if r > 1 or g > 1 or b > 1 then
+    r, g, b = r / 255, g / 255, b / 255
+  end
+  return { r = r * 255, g = g * 255, b = b * 255 }
+end
+
+-- Dialogue copy triples per staged font palette: the palette never
+-- mutates, so every label shares one read-only triple.
+---@type table<table, table<string, table<string, number>>>
+local labelPalettes = setmetatable({}, { __mode = "k" })
+
+---@param text table<string, unknown> borrowed text services
 ---@param content string label wording under drawing
 ---@param x number logical horizontal origin under drawing
 ---@param y number logical vertical origin under drawing
@@ -1236,20 +1470,16 @@ local function drawLabel(text, content, x, y)
   if type(text.drawTextWithPalette) == "function" and type(text.fontDef) == "table" then
     local palette = text.fontDef.palette
     if type(palette) == "table" and palette[2] ~= nil and palette[3] ~= nil and palette[16] ~= nil then
-      local function channel(color)
-        local r = assert(tonumber(color.r or color[1]))
-        local g = assert(tonumber(color.g or color[2]))
-        local b = assert(tonumber(color.b or color[3]))
-        if r > 1 or g > 1 or b > 1 then
-          r, g, b = r / 255, g / 255, b / 255
-        end
-        return { r = r * 255, g = g * 255, b = b * 255 }
+      local triple = labelPalettes[palette]
+      if triple == nil then
+        triple = {
+          foreground = labelChannel(palette[2]),
+          shadow = labelChannel(palette[3]),
+          background = labelChannel(palette[16]),
+        }
+        labelPalettes[palette] = triple
       end
-      text.drawTextWithPalette(content, x, y, {
-        foreground = channel(palette[2]),
-        shadow = channel(palette[3]),
-        background = channel(palette[16]),
-      })
+      text.drawTextWithPalette(content, x, y, triple)
       return
     end
   end
@@ -1261,11 +1491,8 @@ end
 ---@param maxWidth number line width under wrapping
 ---@param maxLines integer line count under wrapping
 ---@return string[] wrapped lines fitting the prompt panel
-local function wrapPrompt(text, message, maxWidth, maxLines)
+local function wrapUncached(text, message, maxWidth, maxLines)
   local lines = {}
-  local function widthOf(candidate)
-    return measureText(text, candidate)
-  end
   -- Staged wording keeps its explicit line breaks: each paragraph
   -- wraps on its own so a source page break never glues two pages
   -- onto one overflowing line. The panel cap still applies overall.
@@ -1278,7 +1505,7 @@ local function wrapPrompt(text, message, maxWidth, maxLines)
       local current = ""
       for _, word in ipairs(words) do
         local candidate = current == "" and word or (current .. " " .. word)
-        if widthOf(candidate) <= maxWidth or current == "" then
+        if measureText(text, candidate) <= maxWidth or current == "" then
           current = candidate
         else
           lines[#lines + 1] = current
@@ -1295,6 +1522,29 @@ local function wrapPrompt(text, message, maxWidth, maxLines)
         return lines
       end
     end
+  end
+  return lines
+end
+
+---@param text table<string, unknown> borrowed text services
+---@param message string prompt wording under wrapping
+---@param maxWidth number line width under wrapping
+---@param maxLines integer line count under wrapping
+---@return string[] shared read-only wrapped lines fitting the prompt panel
+local function wrapPrompt(text, message, maxWidth, maxLines)
+  local memo = textMemo(text)
+  local wording = tostring(message)
+  local byMessage = memo.wraps[wording]
+  if byMessage == nil then
+    byMessage = {}
+    memo.wraps[wording] = byMessage
+  end
+  local key = maxWidth * 64 + maxLines
+  local lines = byMessage[key]
+  if lines == nil then
+    lines = wrapUncached(text, wording, maxWidth, maxLines)
+    byMessage[key] = lines
+    memo.count = memo.count + 1
   end
   return lines
 end
@@ -1422,13 +1672,9 @@ local function drawCommandDock(resources, view, content)
           assets:drawable("battle:icon:" .. tostring(iconFacts.key) .. ":frame:" .. tostring(iconFacts.frameIndex or 1))
         if icon ~= nil then
           local draw = assert(icon.draw, "the party icon uses the shared palette-exact draw handle")
-          LogicalSurface.clip(
-            resources.graphics,
-            { x = x, y = y, width = COMMAND_CELL_WIDTH, height = COMMAND_CELL_HEIGHT },
-            function()
-              draw(icon, resources.graphics, x + 2, y + 2, 0, 0.5, 0.5)
-            end
-          )
+          LogicalSurface.pushClip(resources.graphics, x, y, COMMAND_CELL_WIDTH, COMMAND_CELL_HEIGHT)
+          draw(icon, resources.graphics, x + 2, y + 2, 0, 0.5, 0.5)
+          resources.graphics.pop()
           x = x + 20
         end
       end
@@ -1636,6 +1882,93 @@ local function drawNarrationDock(resources, view, content)
   windows.drawApplicationFrame(content.narration.content, resources.frameKey)
 end
 
+-- Per-draw strip state for one compact HUD cell: the render thread draws
+-- one cell at a time, so the cell painters share this rewritten scratch
+-- record instead of capturing closures per draw.
+local hudStrip = {
+  graphics = nil,
+  sampler = nil,
+  art = nil,
+  width = 0,
+  height = 0,
+  originX = 0,
+  originY = 0,
+  scale = 1,
+  objects = nil,
+}
+
+-- The printer transform scratch handed to the HUD printers for the
+-- current cell draw.
+local hudPrinterTransform = { x = 0, y = 0, scale = 1 }
+
+---@param x number source x coordinate
+---@param y number source y coordinate
+---@param scale number fitted scale
+---@return table<string, number> scratch printer transform valid for the current cell draw
+local function printerTransform(x, y, scale)
+  hudPrinterTransform.x, hudPrinterTransform.y, hudPrinterTransform.scale = x, y, scale
+  return hudPrinterTransform
+end
+
+local quadFor = BattleRenderer.quadFor
+
+local function drawHudStripTile(strip, quad, x, y, sx, sy)
+  local sampler = strip.sampler
+  if sampler ~= nil then
+    sampler:drawQuad(strip.graphics, quad, x, y, 0, sx, sy)
+  else
+    strip.graphics.draw(strip.art, quad, x, y, 0, sx, sy)
+  end
+end
+
+local function drawHudObjects(strip)
+  local scale = strip.scale
+  for _, object in ipairs(strip.objects) do
+    if not object.disabled then
+      local columns = object.width / 8
+      for row = 0, object.height / 8 - 1 do
+        local sourceTile = object.tile + row * columns
+        local quad = quadFor(strip.graphics, sourceTile * 8, 0, object.width, 8, strip.width, strip.height)
+        drawHudStripTile(
+          strip,
+          quad,
+          strip.originX + object.x * scale,
+          strip.originY + (object.y + row * 8) * scale,
+          scale,
+          scale
+        )
+      end
+    end
+  end
+end
+
+local function drawHudPatches(strip, patches, componentBase)
+  local scale = strip.scale
+  for _, patch in ipairs(patches) do
+    if patch.fill == nil or patch.fill > 0 then
+      local tile = patch.tile
+      for _, object in ipairs(strip.objects) do
+        if not object.disabled then
+          local columns = object.width / 8
+          local offset = tile - object.tile
+          if offset >= 0 and offset < columns * (object.height / 8) then
+            local quad =
+              quadFor(strip.graphics, (componentBase + patch.sourceTile) * 8, 0, 8, 8, strip.width, strip.height)
+            drawHudStripTile(
+              strip,
+              quad,
+              strip.originX + (object.x + offset % columns * 8) * scale,
+              strip.originY + (object.y + math.floor(offset / columns) * 8) * scale,
+              scale,
+              scale
+            )
+          end
+        end
+      end
+    end
+  end
+end
+
 -- Draws one side HUD inside the scene clip: the selected source artwork
 -- sampled through quads at the plan bounds, the resolved name, level,
 -- condition and health wording through the borrowed text services at the
@@ -1717,56 +2050,14 @@ local function drawCompactHudCell(
       sampler = art.lease
     end
   end
-  local function drawStripTile(quad, x, y, sx, sy)
-    if sampler ~= nil then
-      sampler:drawQuad(graphics, quad, x, y, 0, sx, sy)
-    else
-      graphics.draw(stripArt, quad, x, y, 0, sx, sy)
-    end
-  end
-
-  local function drawObjects()
-    for _, object in ipairs(objects) do
-      if not object.disabled then
-        local columns = object.width / 8
-        for row = 0, object.height / 8 - 1 do
-          local sourceTile = object.tile + row * columns
-          local quad = graphics.newQuad(sourceTile * 8, 0, object.width, 8, stripWidth, stripHeight)
-          drawStripTile(quad, originX + object.x * scale, originY + (object.y + row * 8) * scale, scale, scale)
-        end
-      end
-    end
-  end
-
-  local function drawPatches(patches, componentBase)
-    for _, patch in ipairs(patches) do
-      if patch.fill == nil or patch.fill > 0 then
-        local tile = patch.tile
-        for _, object in ipairs(objects) do
-          if not object.disabled then
-            local columns = object.width / 8
-            local offset = tile - object.tile
-            if offset >= 0 and offset < columns * (object.height / 8) then
-              local quad = graphics.newQuad((componentBase + patch.sourceTile) * 8, 0, 8, 8, stripWidth, stripHeight)
-              drawStripTile(
-                quad,
-                originX + (object.x + offset % columns * 8) * scale,
-                originY + (object.y + math.floor(offset / columns) * 8) * scale,
-                scale,
-                scale
-              )
-            end
-          end
-        end
-      end
-    end
-  end
-
-  drawObjects()
+  local strip = hudStrip
+  strip.graphics, strip.sampler, strip.art = graphics, sampler, stripArt
+  strip.width, strip.height = stripWidth, stripHeight
+  strip.originX, strip.originY, strip.scale, strip.objects = originX, originY, scale, objects
+  drawHudObjects(strip)
   -- The safari player cell scales the same source bar and windows;
   -- no health patches, icons, or experience row overlay it.
   if view.battleKind == "safari" and sideType == 0 then
-    local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
     BattleRenderer.drawCompactHudPrinters(
       graphics,
       text,
@@ -1778,7 +2069,7 @@ local function drawCompactHudCell(
       displayed,
       sideType,
       false,
-      { x = originX, y = originY, scale = scale }
+      printerTransform(originX, originY, scale)
     )
     return
   end
@@ -1791,25 +2082,25 @@ local function drawCompactHudCell(
   -- Bar patches name component-relative source tiles like the icon
   -- patches below, so they ride the same staged component base.
   local componentBase = assert(section.componentBase, "compact HUD publishes the native component tile base")
-  drawPatches(health, componentBase)
+  drawHudPatches(strip, health, componentBase)
   local condition, gender, caught = displayed.condition, displayed.gender, displayed.caught
   assert(condition == nil or type(condition) == "string", "compact HUD status is a source status name")
   assert(gender == nil or type(gender) == "string", "compact HUD gender is a source category when present")
   assert(caught == nil or type(caught) == "boolean", "compact HUD caught marker is a source flag")
   caught = wildEnemy and caught or nil
-  drawPatches(BattleScene.hudIconPatchTiles(patchSpans, sideType, condition, gender, caught), componentBase)
+  drawHudPatches(strip, BattleScene.hudIconPatchTiles(patchSpans, sideType, condition, gender, caught), componentBase)
   if sideType == 0 then
     local into, span, level = displayed.expInto, displayed.expSpan, displayed.level
     if type(level) == "number" and level >= 100 then
       into, span = 0, 0
     end
-    drawPatches(
+    drawHudPatches(
+      strip,
       sidePatches ~= nil and sidePatches.experience
         or BattleScene.expPatchTiles(patchSpans, BattleScene.expTileFills(into, span)),
       componentBase
     )
   end
-  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
   BattleRenderer.drawCompactHudPrinters(
     graphics,
     text,
@@ -1821,9 +2112,13 @@ local function drawCompactHudCell(
     displayed,
     sideType,
     sideType == 0,
-    { x = originX, y = originY, scale = scale }
+    printerTransform(originX, originY, scale)
   )
 end
+
+-- The slide-shifted HUD box of the cell under drawing, rewritten per
+-- draw.
+local shiftedHudSide = { x = 0, y = 0, width = 0, height = 0 }
 
 -- HUD regions the native cell printers write once the strip carries
 -- pixels; the remaining regions always draw through the text services.
@@ -1868,12 +2163,9 @@ local function drawHudSide(graphics, assets, text, artKey, battler, side, sectio
   if art ~= nil then
     local source = art.image or (art.lease and art.lease.image) or art
     printerReady = type(source.getWidth) == "function"
-    local shiftedSide = {
-      x = side.x + offsetX,
-      y = side.y + offsetY,
-      width = side.width,
-      height = side.height,
-    }
+    local shiftedSide = shiftedHudSide
+    shiftedSide.x, shiftedSide.y = side.x + offsetX, side.y + offsetY
+    shiftedSide.width, shiftedSide.height = side.width, side.height
     drawCompactHudCell(graphics, text, assets, art, section, shiftedSide, battler, view, artKey, sideType, wildEnemy)
   end
   if type(side.regions) == "table" then
@@ -1953,6 +2245,8 @@ local function drawCompactDoublesPanel(resources, box, battler)
   end)
 end
 
+local DEFAULT_HUD_VIEWPORT = { x = 0, y = 0, width = 256, height = 136 }
+
 -- Draws both combatant HUDs at the plan bounds clipped to the scene
 -- viewport. Hidden battlers draw neither artwork nor bar; the selection
 -- arrow and party gauges stay hidden because the text cursor and the
@@ -1970,7 +2264,7 @@ local function drawCompactHud(resources, view, content)
   end
   local viewport = content.scene
   if type(viewport) ~= "table" then
-    viewport = { x = 0, y = 0, width = 256, height = 136 }
+    viewport = DEFAULT_HUD_VIEWPORT
   end
   local boxes = (type(hud.boxes) == "table" and hud.boxes or nil) --[[@as table<integer, table<string, unknown>>?]]
   if boxes ~= nil then
@@ -1987,7 +2281,8 @@ local function drawCompactHud(resources, view, content)
     return
   end
   local player, enemy = BattleViewRoster.firstPerSide(view)
-  LogicalSurface.clip(graphics, viewport, function()
+  LogicalSurface.pushClip(graphics, viewport.x, viewport.y, viewport.width, viewport.height)
+  do
     local sections = assert(view.hudSections, "compact HUD carries staged native cell sections")
     drawHudSide(
       graphics,
@@ -2013,7 +2308,8 @@ local function drawCompactHud(resources, view, content)
       0,
       false
     )
-  end)
+  end
+  graphics.pop()
 end
 
 -- Tabular row columns relative to the row origin: the entry name width,
@@ -2566,7 +2862,6 @@ local function drawChildModal(resources, view, content, placement)
   local childPlan = assert(content.child, "the child modal carries its plan")
   local childView = view.childView --[[@as table<string, unknown>?]]
   if type(childView) == "table" then
-    local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
     if BattleRenderer.drawNativeChild(resources, childView, placement) then
       return
     end
@@ -2702,6 +2997,126 @@ local function drawChildModal(resources, view, content, placement)
   end
 end
 
+-- The compact frame under rendering: the dock and HUD paint callbacks
+-- below read it instead of closing over each frame's collaborators. The
+-- render thread paints one compact frame at a time.
+local renderFrame = { resources = nil, view = nil, content = nil, placement = nil }
+
+local function drawNamingDock()
+  BattleRenderer.drawNamingLane(renderFrame.resources, renderFrame.view.childView --[[@as table<string, unknown>]])
+end
+
+local function drawChildModalDock()
+  drawChildModal(renderFrame.resources, renderFrame.view, renderFrame.content, renderFrame.placement)
+end
+
+local function drawCompactHudContent()
+  drawCompactHud(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local function drawCommandSubDock()
+  drawCommandDock(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local function drawMoveSubDock()
+  drawMoveDock(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local function drawTargetSubDock()
+  drawTargetDock(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local function drawTwoOptionSubDock()
+  drawTwoOptionDock(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local function drawNarrationWindow()
+  drawNarrationDock(renderFrame.resources, renderFrame.view, renderFrame.content)
+end
+
+local FULLSCREEN_DOCK_RECT = { x = 0, y = 0, width = 256, height = 192 }
+local NAMING_DOCK = { draw = drawNamingDock, rect = FULLSCREEN_DOCK_RECT }
+local CHILD_MODAL_DOCK = { draw = drawChildModalDock, rect = FULLSCREEN_DOCK_RECT }
+local COMMAND_SUB_DOCK = { draw = drawCommandSubDock, rect = { x = 0, y = 136, width = 256, height = 56 } }
+local MOVE_SUB_DOCK = { draw = drawMoveSubDock, rect = { x = 0, y = 120, width = 256, height = 72 } }
+-- The target and two-option docks take their rectangles from the frame's
+-- plan content, rewritten per frame.
+local TARGET_SUB_DOCK = { draw = drawTargetSubDock, rect = FULLSCREEN_DOCK_RECT }
+local TWO_OPTION_SUB_DOCK = { draw = drawTwoOptionSubDock, rect = FULLSCREEN_DOCK_RECT }
+local HUD_ONLY_UI = { hud = drawCompactHudContent }
+local NARRATION_UI = { hud = drawCompactHudContent, window = drawNarrationWindow }
+
+---@param resources table<string, unknown> borrowed application collaborators
+---@param view table<string, unknown> internal semantic snapshot under drawing
+---@param content table<string, unknown> canonical compact plan content
+---@param placement table<string, unknown> resolved compact placement
+local function renderPane(resources, view, content, placement)
+  -- The capture nickname lane takes the compact pane fullscreen with
+  -- the real naming screen when the snapshot and renderer travel;
+  -- headless and pre-chrome paths keep the legacy naming dock instead
+  -- of falling through to narration.
+  local naming = view.namingScreen --[[@as table<string, unknown>?]]
+  local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
+  if
+    view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+  then
+    if
+      type(naming) == "table"
+      and type(naming.snapshot) == "table"
+      and type(naming.layout) == "table"
+      and type(namingRenderer) == "table"
+      and type(namingRenderer.draw) == "function"
+    then
+      local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
+      if not ok then
+        error("capture naming draw failed: " .. tostring(err), 0)
+      end
+    else
+      BattleRenderer.drawCompactDock(resources, view, NAMING_DOCK)
+    end
+    return
+  end
+  if view.mode == "child" and type(content.child) == "table" and type(view.childView) == "table" then
+    -- Child modals compose through the sub engine fullscreen: the
+    -- modal content owns every role it paints, never a post-composed
+    -- overlay.
+    BattleRenderer.drawCompactDock(resources, view, CHILD_MODAL_DOCK)
+    return
+  end
+  -- HUD, narration and docks enter the composition as content
+  -- callbacks at their planned target coordinates; nothing draws
+  -- past the pass. Interactive docks compose through the sub engine
+  -- inside their dock rectangle; narration rides the main window.
+  local mode = view.mode
+  local compactUI = HUD_ONLY_UI
+  local subDock = nil
+  if mode == "command" then
+    subDock = COMMAND_SUB_DOCK
+  elseif mode == "moves" then
+    subDock = MOVE_SUB_DOCK
+  elseif mode == "target" then
+    subDock = TARGET_SUB_DOCK
+    subDock.rect = content.dock
+  elseif
+    mode == "shift"
+    or mode == "use-next"
+    or mode == "confirm"
+    or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
+  then
+    subDock = TWO_OPTION_SUB_DOCK
+    subDock.rect = content.twoOption.outer
+  else
+    compactUI = NARRATION_UI
+  end
+  BattleRenderer.drawPane(resources, view, BattleCompactInterface.NATIVE.id, content, placement, compactUI)
+  if subDock ~= nil then
+    BattleRenderer.drawCompactDock(resources, view, subDock)
+  end
+end
+
 -- Draws the resolved compact plan inside its placement: the source scene
 -- and battler images clipped to the scene viewport through the shared
 -- battle renderer, the combatant HUDs at the plan bounds, then the mode
@@ -2715,112 +3130,12 @@ function BattleCompactInterface.render(resources, view, plan)
   local content = assert(plan.content, "the compact plan carries its content")
   local pane = assert(plan.panes[1], "the compact plan carries its one pane")
   local placement = assert(pane.placement, "the compact pane carries its placement")
-  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
-  LogicalSurface.draw(graphics, placement, function()
-    -- The capture nickname lane takes the compact pane fullscreen with
-    -- the real naming screen when the snapshot and renderer travel;
-    -- headless and pre-chrome paths keep the legacy naming dock instead
-    -- of falling through to narration.
-    local naming = view.namingScreen --[[@as table<string, unknown>?]]
-    local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
-    if
-      view.mode == "outcome"
-      and type(view.childView) == "table"
-      and view.childView.kind == "naming"
-      and view.completionQuestion ~= true
-    then
-      if
-        type(naming) == "table"
-        and type(naming.snapshot) == "table"
-        and type(naming.layout) == "table"
-        and type(namingRenderer) == "table"
-        and type(namingRenderer.draw) == "function"
-      then
-        local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
-        if not ok then
-          error("capture naming draw failed: " .. tostring(err), 0)
-        end
-      else
-        local function drawNamingDock()
-          BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
-        end
-        BattleRenderer.drawCompactDock(resources, view, {
-          draw = drawNamingDock,
-          rect = { x = 0, y = 0, width = 256, height = 192 },
-        })
-      end
-      return
-    end
-    if view.mode == "child" and type(content.child) == "table" and type(view.childView) == "table" then
-      -- Child modals compose through the sub engine fullscreen: the
-      -- modal content owns every role it paints, never a post-composed
-      -- overlay.
-      local function drawChildModalDock()
-        drawChildModal(resources, view, content, placement)
-      end
-      BattleRenderer.drawCompactDock(resources, view, {
-        draw = drawChildModalDock,
-        rect = { x = 0, y = 0, width = 256, height = 192 },
-      })
-      return
-    end
-    -- HUD, narration and docks enter the composition as content
-    -- callbacks at their planned target coordinates; nothing draws
-    -- past the pass. Interactive docks compose through the sub engine
-    -- inside their dock rectangle; narration rides the main window.
-    local mode = view.mode
-    local function drawCompactHudContent()
-      drawCompactHud(resources, view, content)
-    end
-    local compactUI = {
-      hud = drawCompactHudContent,
-    }
-    local subDock = nil
-    if mode == "command" then
-      local function drawCommandSubDock()
-        drawCommandDock(resources, view, content)
-      end
-      subDock = {
-        draw = drawCommandSubDock,
-        rect = { x = 0, y = 136, width = 256, height = 56 },
-      }
-    elseif mode == "moves" then
-      local function drawMoveSubDock()
-        drawMoveDock(resources, view, content)
-      end
-      subDock = {
-        draw = drawMoveSubDock,
-        rect = { x = 0, y = 120, width = 256, height = 72 },
-      }
-    elseif mode == "target" then
-      local function drawTargetSubDock()
-        drawTargetDock(resources, view, content)
-      end
-      subDock = {
-        draw = drawTargetSubDock,
-        rect = copyRect(content.dock),
-      }
-    elseif
-      mode == "shift"
-      or mode == "use-next"
-      or mode == "confirm"
-      or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
-    then
-      local function drawTwoOptionSubDock()
-        drawTwoOptionDock(resources, view, content)
-      end
-      subDock = { draw = drawTwoOptionSubDock, rect = content.twoOption.outer }
-    else
-      local function drawNarrationWindow()
-        drawNarrationDock(resources, view, content)
-      end
-      compactUI.window = drawNarrationWindow
-    end
-    BattleRenderer.drawPane(resources, view, BattleCompactInterface.NATIVE.id, content, placement, compactUI)
-    if subDock ~= nil then
-      BattleRenderer.drawCompactDock(resources, view, subDock)
-    end
-  end)
+  LogicalSurface.push(graphics, placement)
+  renderFrame.resources, renderFrame.view, renderFrame.content, renderFrame.placement =
+    resources, view, content, placement
+  renderPane(resources, view, content, placement)
+  renderFrame.resources, renderFrame.view, renderFrame.content, renderFrame.placement = nil, nil, nil, nil
+  graphics.pop()
 end
 
 ---@param mode string controller mode under resolution
@@ -2842,27 +3157,67 @@ local function inputKey(mode, requestId, selection, signature, view)
   return table.concat(parts, ":")
 end
 
+-- The previous compact plan and the facts behind it: a resolution under
+-- the same display signature, geometry, content, and input facts shares
+-- the previous read-only plan.
+local planMemo = {}
+
+---@param view table<string, unknown> internal semantic snapshot under resolution
+---@return unknown, unknown, unknown child input facts behind the input key
+local function childInputFacts(view)
+  if type(view) ~= "table" or type(view.childView) ~= "table" then
+    return nil, nil, nil
+  end
+  local child = view.childView --[[@as table<string, unknown>]]
+  local confirmation = child.confirmation
+  return child.kind, child.focusId, type(confirmation) == "table" and confirmation.kind or nil
+end
+
 ---@param placement table<string, unknown> resolved compact placement
 ---@param frames table[] resolved outer frames
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@param signature string? measurement signature under resolution
----@return table<string, unknown> complete compact plan
+---@return table<string, unknown> complete compact plan, shared and read-only
 local function compactPlan(placement, frames, view, signature)
-  return {
+  local content = BattleCompactInterface.contentFor(view)
+  local mode = type(view.mode) == "string" and view.mode or "command"
+  local requestId = view.requestId --[[@as integer?]]
+  local selection = type(view.selection) == "string" and view.selection or nil
+  local childKind, childFocus, confirmationKind = childInputFacts(view)
+  local plan = planMemo.plan
+  if
+    plan ~= nil
+    and planMemo.placement == placement
+    and planMemo.frames == frames
+    and plan.content == content
+    and planMemo.signature == signature
+    and planMemo.mode == mode
+    and planMemo.requestId == requestId
+    and planMemo.selection == selection
+    and planMemo.childKind == childKind
+    and planMemo.childFocus == childFocus
+    and planMemo.confirmationKind == confirmationKind
+  then
+    return plan
+  end
+  plan = {
     panes = { { id = BattleCompactInterface.NATIVE.id, placement = placement, interactive = true } },
     frames = frames,
-    content = BattleCompactInterface.contentFor(view),
-    inputKey = inputKey(
-      type(view.mode) == "string" and view.mode or "command",
-      view.requestId --[[@as integer?]],
-      type(view.selection) == "string" and view.selection or nil,
-      signature,
-      view
-    ),
+    content = content,
+    inputKey = inputKey(mode, requestId, selection, signature, view),
     render = BattleCompactInterface.render,
     mapInput = BattleCompactInterface.mapInput,
   }
+  planMemo.plan, planMemo.placement, planMemo.frames, planMemo.signature = plan, placement, frames, signature
+  planMemo.mode, planMemo.requestId, planMemo.selection = mode, requestId, selection
+  planMemo.childKind, planMemo.childFocus, planMemo.confirmationKind = childKind, childFocus, confirmationKind
+  return plan
 end
+
+-- The compact geometry resolved under one display signature: the fit
+-- depends only on the measured display, so equal signatures share it.
+local geometryMemo = {}
+local NO_FRAMES = {}
 
 -- Single-surface compact resolution: one fitted 256x192 pane through the
 -- shared cover-or-frame helper. When the chosen compact composition has
@@ -2872,20 +3227,25 @@ end
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@return table<string, unknown> complete compact plan
 function BattleCompactInterface.nativeLike(context, view)
-  local geometry =
-    ApplicationLayout.coverOrFrame(context --[[@as ApplicationLayout.Context]], BattleCompactInterface.NATIVE, {
-      maxOverdraw = ZERO_CROP,
-    })
   local measurement = context.measurement --[[@as table<string, unknown>]]
+  local signature = measurement.signature
+  local geometry = geometryMemo.geometry
+  if geometry == nil or signature == nil or geometryMemo.signature ~= signature then
+    geometry =
+      ApplicationLayout.coverOrFrame(context --[[@as ApplicationLayout.Context]], BattleCompactInterface.NATIVE, {
+        maxOverdraw = ZERO_CROP,
+      })
+    geometryMemo.geometry, geometryMemo.signature = geometry, signature
+  end
   local placement = geometry.placements[BattleCompactInterface.NATIVE.id]
   if placement ~= nil then
-    return compactPlan(placement, geometry.frames or {}, view, measurement.signature --[[@as string?]])
+    return compactPlan(placement, geometry.frames or NO_FRAMES, view, measurement.signature --[[@as string?]])
   end
   local emergency =
     ApplicationLayout.emergencyBody(context --[[@as ApplicationLayout.Context]], BattleCompactInterface.NATIVE)
   local fallback = emergency.placements[BattleCompactInterface.NATIVE.id]
   if fallback ~= nil then
-    return compactPlan(fallback, {}, view, measurement.signature --[[@as string?]])
+    return compactPlan(fallback, NO_FRAMES, view, measurement.signature --[[@as string?]])
   end
   return {
     panes = {},

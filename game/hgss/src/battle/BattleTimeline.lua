@@ -253,17 +253,45 @@ local function paginate(text)
   return pages
 end
 
----@param value unknown
----@return unknown detached copy without shared mutable state
-local function copyValue(value)
-  if type(value) ~= "table" then
-    return value
+local copyValue
+do
+  -- Nested tables created by a copy: only these are rewritten when a
+  -- destination is reused, never a table a reader stored into it.
+  local copiedTables = setmetatable({}, { __mode = "k" })
+
+  -- Detached copy of one value. With a caller-owned destination the copy
+  -- rewrites it in place, nested tables reusing the ones the previous copy
+  -- created, so a retained destination reaches steady state without
+  -- allocating.
+  ---@param value unknown timeline state under copy
+  ---@param into table<unknown, unknown>? caller-owned destination for a table value
+  ---@return unknown detached copy without shared mutable state
+  function copyValue(value, into)
+    if type(value) ~= "table" then
+      return value
+    end
+    local out = into or {}
+    if into ~= nil then
+      for key in pairs(out) do
+        if value[key] == nil then
+          out[key] = nil
+        end
+      end
+    end
+    for key, item in pairs(value) do
+      if type(item) == "table" then
+        local child = out[key]
+        if not copiedTables[child] then
+          child = {}
+          copiedTables[child] = true
+        end
+        out[key] = copyValue(item, child)
+      else
+        out[key] = item
+      end
+    end
+    return out
   end
-  local out = {}
-  for key, item in pairs(value) do
-    out[key] = copyValue(item)
-  end
-  return out
 end
 
 ---@class BattleTimeline.SafariProjectileFrame
@@ -9665,14 +9693,27 @@ function BattleTimeline:sportBalls()
   return self._presentedSportBalls
 end
 
+-- Detached displayed battler facts. A caller-owned destination list is
+-- rewritten in place (its records reused), so a per-frame reader keeps one
+-- list instead of allocating fresh copies; without one the copy is fresh.
+---@param into table<integer, table<string, unknown>>? caller-owned list rewritten in place
 ---@return table<integer, table<string, unknown>> displayed battler facts, player side first
-function BattleTimeline:battlers()
-  local out = {}
+function BattleTimeline:battlers(into)
+  local out = into or {}
+  local count = 0
   for _, id in ipairs(self._order) do
     local shown = self._battlers[id]
     if shown ~= nil then
-      out[#out + 1] = copyValue(shown)
+      count = count + 1
+      local record = out[count]
+      if type(record) ~= "table" then
+        record = {}
+      end
+      out[count] = copyValue(shown, record)
     end
+  end
+  for index = #out, count + 1, -1 do
+    out[index] = nil
   end
   return out
 end
@@ -9705,9 +9746,22 @@ function BattleTimeline:queuedParticleBalls()
   return keys
 end
 
+-- Detached visibility facts for the current intro stage. A caller-owned
+-- destination is rewritten in place instead of allocating a fresh copy.
+---@param into table<string, unknown>? caller-owned table rewritten in place
 ---@return table<string, unknown>? detached visibility facts for the current intro stage
-function BattleTimeline:openingPresentation()
-  return self._openingPresentation ~= nil and copyValue(self._openingPresentation) or nil
+function BattleTimeline:openingPresentation(into)
+  if self._openingPresentation == nil then
+    return nil
+  end
+  return copyValue(self._openingPresentation, into)
+end
+
+-- The current intro-stage visibility facts as owned by the timeline: a
+-- read-only borrow for per-frame readers that never mutate or retain it.
+---@return table<string, unknown>? borrowed visibility facts for the current intro stage
+function BattleTimeline:borrowOpeningPresentation()
+  return self._openingPresentation
 end
 
 -- Stages the encounter palette source buffers behind the task evaluator:

@@ -70,18 +70,19 @@ function T.script_api_change_invalidates()
 end
 
 -- The shared asset revision is part of the release identity, so a complete fact
--- or receipt written before the compact message representation cannot be
--- reused: with the same version, ROM, and release producer identity, only the
--- revision moves and the generation no longer matches.
+-- or receipt written under the previous revision cannot be reused: with the
+-- same version, ROM, and release producer identity, only the revision moves
+-- and the generation no longer matches.
 function T.previous_asset_revision_release_identity_never_matches()
   local romSha1 = GameVersion.VERSIONS.heartgold.sha1
   local producerId = "r7"
+  local revision = DerivedAssetContract.revision
   local previous = DerivedCacheState.current({
     versionId = "heartgold",
     romSha1 = romSha1,
     mode = "release",
     producerId = producerId,
-    assetRevision = 24,
+    assetRevision = revision - 1,
     scriptApi = Schema.API_VERSION,
   })
   local current = DerivedCacheState.currentForSelection({
@@ -89,11 +90,10 @@ function T.previous_asset_revision_release_identity_never_matches()
     romSha1 = romSha1,
     producerId = producerId,
   })
-  Assert.equal(DerivedAssetContract.revision, 25, "the current shared asset revision is 25")
-  Assert.equal(current.assetRevision, 25)
-  Assert.equal(previous.assetRevision, 24)
+  Assert.equal(current.assetRevision, revision)
+  Assert.equal(previous.assetRevision, revision - 1)
   Assert.isTrue(previous.generationId ~= current.generationId, "the revision alone changes the generation")
-  Assert.isFalse(DerivedCacheState.matches(previous, current), "a revision-24 identity must read as stale")
+  Assert.isFalse(DerivedCacheState.matches(previous, current), "a previous-revision identity must read as stale")
   Assert.isTrue(DerivedCacheState.matches(current, current), "the current identity still matches itself")
 end
 

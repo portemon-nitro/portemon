@@ -50,6 +50,9 @@ local CompiledNsbtaSampler = require("libs.nds.src.nitro.g3d.CompiledNsbtaSample
 local CompiledNsbtpSampler = require("libs.nds.src.nitro.g3d.CompiledNsbtpSampler")
 local CompiledNsbmaSampler = require("libs.nds.src.nitro.g3d.CompiledNsbmaSampler")
 
+-- Material color channels in evaluation order.
+local COLOR_CHANNELS = { "diffuse", "ambient", "specular", "emission" }
+
 local MaterialEvaluator = {}
 
 ---@class MaterialEvaluator.Material
@@ -75,15 +78,15 @@ local MaterialEvaluator = {}
 
 -- BGR555 (low 5 bits -> blue) — the NSBMA packed order, the OPPOSITE of
 -- FixedPoint.rgb555 (low 5 bits -> red); keep this unpacking exactly.
+---@param value integer packed BGR555 color
+---@return integer r red byte
+---@return integer g green byte
+---@return integer b blue byte
 local function rgb555To8(value)
   local r = math.floor(value / 1024) % 32
   local g = math.floor(value / 32) % 32
   local b = value % 32
-  return {
-    r = FixedPoint.rgb5ToByte(r),
-    g = FixedPoint.rgb5ToByte(g),
-    b = FixedPoint.rgb5ToByte(b),
-  }
+  return FixedPoint.rgb5ToByte(r), FixedPoint.rgb5ToByte(g), FixedPoint.rgb5ToByte(b)
 end
 
 -- The track of `attachment` whose precomputed binding maps onto
@@ -155,23 +158,20 @@ function MaterialEvaluator.baseColors(material)
   }
 end
 
--- The material record of `definition` with the base material state the
--- evaluator mutates per frame. The base colors come from baseColors (the
--- per-DS-register reconstruction above); the descriptor gate guarantees the
--- baseColor and polygonAlpha fields on every dynamic material record.
----@param definition MaterialEvaluator.Definition
----@param materialIndex integer
----@return table<string, unknown>
-local function baseMaterialState(definition, materialIndex)
-  local material =
-    assert(definition.materials[materialIndex + 1], "material index " .. tostring(materialIndex) .. " out of range")
-  local baseColor = material.baseColor
-  return {
-    record = material,
-    colors = MaterialEvaluator.baseColors(material),
-    alpha = baseColor.a,
-    polygonAlpha = material.polygonAlpha,
-  }
+-- Read-only base colors per immutable material record, reconstructed once
+-- through baseColors; the evaluator copies from them and never mutates them.
+---@type table<MaterialEvaluator.Material, MaterialColorComponents>
+local baseColorsByMaterial = setmetatable({}, { __mode = "k" })
+
+---@param material MaterialEvaluator.Material
+---@return MaterialColorComponents read-only base colors of the record
+local function sharedBaseColors(material)
+  local colors = baseColorsByMaterial[material]
+  if colors == nil then
+    colors = MaterialEvaluator.baseColors(material)
+    baseColorsByMaterial[material] = colors
+  end
+  return colors
 end
 
 -- The static texture-SRT composition lives in TextureSrtEvaluator, the
@@ -232,12 +232,12 @@ local function variantFor(compiled, key, material)
 end
 
 -- The texture metadata a material currently draws with: its base texture or
--- the variant a pattern attachment selected. Returns { texture, width,
--- height, format, alphaUsage } with nil texture for untextured materials.
+-- the variant a pattern attachment selected, as texture, width, height,
+-- format, and alpha usage, with nil texture for untextured materials.
 ---@param material MaterialEvaluator.Material
 ---@param patternAttachment MaterialEvaluator.Attachment?
 ---@param patternTrack table<string, unknown>?
----@return table<string, unknown>
+---@return unknown texture, integer? width, integer? height, unknown format, unknown alphaUsage
 local function currentTexture(material, patternAttachment, patternTrack)
   local selected ---@type table?
   if patternAttachment and patternTrack then
@@ -246,13 +246,11 @@ local function currentTexture(material, patternAttachment, patternTrack)
     selected = variantFor(clip.compiled, key, material)
   end
   local record = selected or material
-  return {
-    texture = record.texture,
-    width = record.texWidth or record.width,
-    height = record.texHeight or record.height,
-    format = record.textureFormat,
-    alphaUsage = record.alphaUsage,
-  }
+  return record.texture,
+    record.texWidth or record.width,
+    record.texHeight or record.height,
+    record.textureFormat,
+    record.alphaUsage
 end
 
 -- Evaluate every material of `definition` under the material attachments
@@ -281,11 +279,12 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
     if dirty ~= nil and not dirty[materialIndex] then
       -- This material's inputs are unchanged: its retained state stays.
     else
-      local baseState = baseMaterialState(definition, materialIndex)
-      local material = baseState.record
+      local material =
+        assert(definition.materials[materialIndex + 1], "material index " .. tostring(materialIndex) .. " out of range")
+      local polygonAlpha = material.polygonAlpha
 
       local patternTrack = pattern and trackForMaterial(pattern, materialIndex)
-      local tex = currentTexture(material, pattern, patternTrack)
+      local texture, curW, curH, texFormat, texAlphaUsage = currentTexture(material, pattern, patternTrack)
 
       -- NSBMA: the playing color attachment overrides the sampled channels;
       -- channels it does not animate keep the base material colors. A playing
@@ -309,8 +308,8 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
         }
         entry.colors = colors
       end
-      local baseColors = baseState.colors
-      for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+      local baseColors = sharedBaseColors(material)
+      for _, name in ipairs(COLOR_CHANNELS) do
         local source = baseColors[name]
         local target = colors[name]
         target.r, target.g, target.b = source.r, source.g, source.b
@@ -323,16 +322,15 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
           ---@cast clip CompiledNsbmaClip
           local sampled = CompiledNsbmaSampler.sample(clip, track.targetIndex, color.player.frameFx)
           colorAnimated = true
-          for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+          for _, name in ipairs(COLOR_CHANNELS) do
             local value = sampled[name]
             if value ~= nil then
-              local rgb = rgb555To8(value)
               local target = colors[name]
-              target.r, target.g, target.b = rgb.r, rgb.g, rgb.b
+              target.r, target.g, target.b = rgb555To8(value --[[@as integer]])
             end
           end
           if sampled.alpha ~= nil then
-            baseState.polygonAlpha = sampled.alpha
+            polygonAlpha = sampled.alpha
           end
         end
       end
@@ -347,7 +345,7 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
           srt = CompiledNsbtaSampler.sample(texsrt.clip, track.targetIndex, texsrt.player.frameFx)
         end
       end
-      local texMatrix = TextureSrtEvaluator.matrix(material, srt, tex.width, tex.height)
+      local texMatrix = TextureSrtEvaluator.matrix(material, srt, curW, curH)
       local retainedMatrix = entry.texMatrix
       if retainedMatrix == nil then
         entry.texMatrix = texMatrix
@@ -357,8 +355,6 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
         end
       end
 
-      local curW = tex.width
-      local curH = tex.height
       if material.texWidth == 0 or material.texHeight == 0 or curW == 0 or curH == 0 then
         -- Untextured materials carry no texture matrix; their class follows
         -- the model contract's alphaMode unless the record carries texture
@@ -367,27 +363,22 @@ function MaterialEvaluator.evaluate(definition, attachments, materialState, dirt
         -- a previously textured state leaves no stale values behind.
         local alphaClass
         if material.textureFormat ~= nil then
-          alphaClass = AlphaClassifier.classify(
-            baseState.polygonAlpha,
-            material.polygonMode,
-            material.textureFormat,
-            material.alphaUsage
-          )
+          alphaClass =
+            AlphaClassifier.classify(polygonAlpha, material.polygonMode, material.textureFormat, material.alphaUsage)
         end
         entry.texture = nil
         entry.texWidth = nil
         entry.texHeight = nil
         entry.colorAnimated = colorAnimated
-        entry.polygonAlpha = baseState.polygonAlpha
+        entry.polygonAlpha = polygonAlpha
         entry.alphaClass = alphaClass
       else
-        entry.texture = tex.texture
+        entry.texture = texture
         entry.texWidth = curW
         entry.texHeight = curH
         entry.colorAnimated = colorAnimated
-        entry.polygonAlpha = baseState.polygonAlpha
-        entry.alphaClass =
-          AlphaClassifier.classify(baseState.polygonAlpha, material.polygonMode, tex.format, tex.alphaUsage)
+        entry.polygonAlpha = polygonAlpha
+        entry.alphaClass = AlphaClassifier.classify(polygonAlpha, material.polygonMode, texFormat, texAlphaUsage)
       end
     end
   end

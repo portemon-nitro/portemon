@@ -55,6 +55,7 @@ local MAX_STRADDLE_VERTICES = 3
 -- per item. Snapshot comparisons copy on change, so these are never
 -- mutated or aliased by the cache.
 local FADE_COLOR_NONE = { 0, 0, 0 }
+local MOSAIC_SIZE_PAIR = { 0, 0 }
 local MOSAIC_ORIGIN_NONE = { 0, 0 }
 local TEXTURE_SIZE_UNIT = { 1, 1 }
 
@@ -1709,12 +1710,14 @@ function GxRenderer:_drawMesh(
   sendUniform(self, shader, "u_paletteFadeAmount", fadeAmount)
 
   local mosaicSize = mat.textureMosaicSize or 0
-  sendUniform(
-    self,
-    shader,
-    "u_textureMosaicSize",
-    type(mosaicSize) == "table" and mosaicSize or { mosaicSize, mosaicSize * 2 }
-  )
+  if type(mosaicSize) ~= "table" then
+    -- Uniform values compare and store by value, so one staging pair serves every draw.
+    local pair = MOSAIC_SIZE_PAIR
+    pair[1], pair[2] = mosaicSize, mosaicSize * 2
+    sendUniform(self, shader, "u_textureMosaicSize", pair)
+  else
+    sendUniform(self, shader, "u_textureMosaicSize", mosaicSize)
+  end
   sendUniform(self, shader, "u_textureMosaicOrigin", mat.textureMosaicOrigin or MOSAIC_ORIGIN_NONE)
   sendUniform(self, shader, "u_textureSize", mat.textureSize or TEXTURE_SIZE_UNIT)
 

@@ -137,6 +137,8 @@ local ASSET_NEEDS_STEP_SECONDS = 0.006
 ---@class PredictionDriver
 ---@field epoch integer
 ---@field tier1 string?
+---@field _tier1Inputs table<string, unknown> scalars behind the memoized change signal
+---@field _tier1Signal string? memoized change signal of the recorded scalars
 ---@field fingerprint string?
 ---@field scriptIndex table<string, unknown>?|false single-entry published script index memo (false until first load)
 ---@field new fun(): PredictionDriver
@@ -147,7 +149,10 @@ local ASSET_NEEDS_STEP_SECONDS = 0.006
 
 ---@return PredictionDriver
 function PredictionDriver.new()
-  return setmetatable({ epoch = 0, tier1 = nil, fingerprint = nil, scriptIndex = false }, PredictionDriver)
+  return setmetatable(
+    { epoch = 0, tier1 = nil, fingerprint = nil, scriptIndex = false, _tier1Inputs = {}, _tier1Signal = nil },
+    PredictionDriver
+  )
 end
 
 -- Scalar change signal with no table allocation: current map, effective
@@ -163,14 +168,10 @@ function PredictionDriver:_tier1(runtime)
   if runtime.session ~= nil and runtime.session.currentMap ~= nil then
     currentId = runtime.session.currentMap.mapId
   end
-  local effectiveOk, effective = pcall(function()
-    return audio:effectiveMusic()
-  end)
+  local effectiveOk, effective = pcall(audio.effectiveMusic, audio)
   local audioEpoch = 0
   if type(audio.predictionEpoch) == "function" then
-    local epochOk, epoch = pcall(function()
-      return audio:predictionEpoch()
-    end)
+    local epochOk, epoch = pcall(audio.predictionEpoch, audio)
     if epochOk and type(epoch) == "number" then
       audioEpoch = epoch
     end
@@ -188,15 +189,35 @@ function PredictionDriver:_tier1(runtime)
       band = value
     end
   end
-  local anchor = ""
+  local anchorX, anchorZ = nil, nil
   local residency = runtime.residency
-  if residency ~= nil and residency.coverage ~= nil then
-    anchor = tostring(residency.coverage.anchorX) .. "," .. tostring(residency.coverage.anchorZ)
+  local coverage = residency ~= nil and residency.coverage or nil
+  local anchored = coverage ~= nil
+  if coverage ~= nil then
+    anchorX, anchorZ = coverage.anchorX, coverage.anchorZ
   end
   if currentId == nil or not effectiveOk then
     return nil
   end
-  return table.concat({
+  -- The signal string rebuilds only when one of its scalars changed.
+  local last = self._tier1Inputs
+  if
+    self._tier1Signal ~= nil
+    and last.currentId == currentId
+    and last.effective == effective
+    and last.audioEpoch == audioEpoch
+    and last.held == held
+    and last.band == band
+    and last.anchored == anchored
+    and last.anchorX == anchorX
+    and last.anchorZ == anchorZ
+  then
+    return self._tier1Signal
+  end
+  last.currentId, last.effective, last.audioEpoch, last.held = currentId, effective, audioEpoch, held
+  last.band, last.anchored, last.anchorX, last.anchorZ = band, anchored, anchorX, anchorZ
+  local anchor = anchored and (tostring(anchorX) .. "," .. tostring(anchorZ)) or ""
+  self._tier1Signal = table.concat({
     "m" .. tostring(currentId),
     "u" .. tostring(effective),
     "e" .. tostring(audioEpoch),
@@ -204,6 +225,7 @@ function PredictionDriver:_tier1(runtime)
     "b" .. band,
     "a" .. anchor,
   }, "|")
+  return self._tier1Signal
 end
 
 -- Best-effort transitive script-audio symbols for one field record's script
@@ -615,6 +637,9 @@ end
 ---@field pokewalkerState PokewalkerState? the owned walker bucket restored beside the saved domains (nil after teardown)
 ---@field _partyPrefetchRevision integer? last warmed party revision, nil before the first warmup
 ---@field _partyPrefetchCooldown number? seconds until a deferred party warmup retries, failing closed at zero
+---@field _partyPrefetchManifests PartyAssetPrefetch.Manifests selector manifests retained across party warmups
+---@field _placementMemo { count: integer, next: integer, [integer]: table<string, unknown> }? bounded fieldUiPlacement memo
+---@field _timeOfDaySample table<string, unknown>? reused civil-time record behind the field time-of-day refresh
 ---@field fashionCase FashionCaseState live accessory inventory restored from the save
 ---@field sysInfo SysInfoState live system-info state (mystery-gift flag and first clear) restored from the save
 ---@field hallOfFame HallOfFameState live Hall of Fame history restored from the save
@@ -1106,6 +1131,7 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
     "the field runtime requires the selected epoch's installed generated view"
   )
   self.cacheFs = boot.cacheFs
+  self._partyPrefetchManifests = {}
   -- The compiled actor index carries the runtime-facing actor configuration
   -- (avatars + variable-sprite policy); a missing runtime block is a stale
   -- or foreign cache and fails the boot loudly.
@@ -3257,6 +3283,7 @@ function FieldRuntime:_pollPartyAssetWarmup(dt)
     monService = service,
     cacheFs = assert(self.cacheFs, "party warmup requires the version cache filesystem"),
     derivedAssets = assert(self.derivedAssets, "party warmup requires the semantic derived-asset host"),
+    manifests = self._partyPrefetchManifests,
   })
   self._partyPrefetchRevision = revision
   if warmed then
@@ -9034,7 +9061,9 @@ function FieldRuntime:_refreshFieldTimeOfDay()
   if environment == nil or environment.fieldTimeSeconds == nil then
     return
   end
-  local now = self.localClock:nowLocal()
+  local now = self._timeOfDaySample or {}
+  self._timeOfDaySample = now
+  self.localClock:nowLocalInto(now)
   local seconds = now.hour * 3600 + now.minute * 60 + now.second
   environment.fieldTimeSeconds = seconds
   local sceneRuntime = runtimeMap.sceneRuntime
@@ -9343,7 +9372,7 @@ end
 ---@param authoredHeight integer the source height the surface is authored at
 ---@param verticalAnchor "center"|"top"|"bottom"? pins the frame vertically, defaults to center
 ---@return LayoutGeometry.Placement? nil while no usable region is measured
-function FieldRuntime:fieldUiPlacement(bounds, authoredWidth, authoredHeight, verticalAnchor)
+local function computeFieldUiPlacement(self, bounds, authoredWidth, authoredHeight, verticalAnchor)
   assert(type(bounds) == "table", "field interface placement requires its assigned bounds")
   assert(
     type(authoredWidth) == "number" and authoredWidth > 0 and authoredWidth == math.floor(authoredWidth),
@@ -9425,6 +9454,77 @@ function FieldRuntime:fieldUiPlacement(bounds, authoredWidth, authoredHeight, ve
     placement.clipRect =
       { x = placement.frame.x, y = placement.frame.y, width = placement.frame.width, height = placement.frame.height }
   end
+  return placement
+end
+
+-- Bounded memo behind fieldUiPlacement: draws ask for the same few
+-- placements every frame, so each distinct request resolves once per
+-- measurement and reference frame. Entries compare the measured record and
+-- every input that selects the placement by value.
+local PLACEMENT_MEMO_LIMIT = 16
+
+-- Resolves one attached-interface placement. The answer is shared and
+-- read-only: callers never mutate it.
+---@param bounds LayoutGeometry.Rect the assigned host region for the surface
+---@param authoredWidth integer the source width the surface is authored at
+---@param authoredHeight integer the source height the surface is authored at
+---@param verticalAnchor "center"|"top"|"bottom"? pins the frame vertically, defaults to center
+---@return LayoutGeometry.Placement? nil while no usable region is measured
+function FieldRuntime:fieldUiPlacement(bounds, authoredWidth, authoredHeight, verticalAnchor)
+  assert(type(bounds) == "table", "field interface placement requires its assigned bounds")
+  local measurement = self.presentationDisplay
+  local viewport = self.viewport
+  local ref = viewport ~= nil and viewport.referenceFrame or nil
+  local refWidth = ref ~= nil and ref.width or -1
+  local refHeight = ref ~= nil and ref.height or -1
+  local ratio = measurement ~= nil and measurement.pixelRatio or nil
+  local mode = measurement ~= nil and measurement.menuScaleMode or nil
+  local memo = self._placementMemo
+  if memo == nil then
+    memo = { count = 0, next = 1 }
+    self._placementMemo = memo
+  end
+  for index = 1, memo.count do
+    local entry = memo[index]
+    if
+      entry.measurement == measurement
+      and entry.ratio == ratio
+      and entry.mode == mode
+      and entry.x == bounds.x
+      and entry.y == bounds.y
+      and entry.width == bounds.width
+      and entry.height == bounds.height
+      and entry.authoredWidth == authoredWidth
+      and entry.authoredHeight == authoredHeight
+      and entry.anchor == verticalAnchor
+      and entry.refWidth == refWidth
+      and entry.refHeight == refHeight
+    then
+      return entry.placement
+    end
+  end
+  local placement = computeFieldUiPlacement(self, bounds, authoredWidth, authoredHeight, verticalAnchor)
+  if measurement == nil then
+    return placement
+  end
+  local slot = memo.next
+  memo[slot] = {
+    measurement = measurement,
+    ratio = ratio,
+    mode = mode,
+    x = bounds.x,
+    y = bounds.y,
+    width = bounds.width,
+    height = bounds.height,
+    authoredWidth = authoredWidth,
+    authoredHeight = authoredHeight,
+    anchor = verticalAnchor,
+    refWidth = refWidth,
+    refHeight = refHeight,
+    placement = placement,
+  }
+  memo.count = math.max(memo.count, slot)
+  memo.next = slot % PLACEMENT_MEMO_LIMIT + 1
   return placement
 end
 

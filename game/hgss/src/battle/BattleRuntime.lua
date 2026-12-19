@@ -218,6 +218,27 @@ end
 -- its commit without spinning the whole battle inside one field tick.
 BattleRuntime.ADVANCE_BUDGET = 64
 
+-- Advances the session with LuaJIT's trace compiler paused. Turn paths run
+-- only a few times per battle, so recording and compiling them costs more
+-- than the compiled traces ever return; interpreted turns resolve about
+-- twice as fast. The previous compiler state is restored on every path,
+-- so a host running without the JIT never has it switched on.
+---@param session table<string, unknown> live battle session
+---@return table<string, unknown> advanced frame
+local function advanceInterpreted(session)
+  local advance = session.advance --[[@as fun(self: table<string, unknown>, budget: integer): table<string, unknown>]]
+  if jit == nil or not jit.status() then
+    return advance(session, BattleRuntime.ADVANCE_BUDGET)
+  end
+  jit.off()
+  local ok, frame = pcall(advance, session, BattleRuntime.ADVANCE_BUDGET)
+  jit.on()
+  if not ok then
+    error(frame, 0)
+  end
+  return frame
+end
+
 ---@param value unknown
 ---@return unknown detached copy without shared mutable state
 local function copyValue(value)
@@ -893,8 +914,13 @@ function BattleRuntime:_publishFrame(frame, exposed)
   if trainerMessages ~= nil then
     trainerMessages:observe(events)
   end
+  -- One detached capture per published frame serves both the dex
+  -- projection and the delivery packet: nothing advances the session
+  -- between them and neither writes into the capture.
+  local snapshot = nil
   if self._dex ~= nil and self._session ~= nil then
-    local okProject, projectErr = pcall(BattleRuntime._projectDexFacts, self, frame)
+    snapshot = self._session:capture()
+    local okProject, projectErr = pcall(BattleRuntime._projectDexFacts, self, frame, snapshot)
     if not okProject then
       self:_fail(tostring(projectErr))
       return false
@@ -907,7 +933,7 @@ function BattleRuntime:_publishFrame(frame, exposed)
     return true
   end
   self._packetId = self._packetId + 1
-  local snapshot = assert(self._session, "delivery packets read a live session"):capture()
+  snapshot = snapshot or assert(self._session, "delivery packets read a live session"):capture()
   local afterView = BattlePresentationModel.view(snapshot, self._scenario, self:_presentationDeps())
   local beforeView = self._lastView or afterView
   -- The active roster's selectable moves ride privately beside the views
@@ -1735,7 +1761,7 @@ function BattleRuntime:_updateEntering()
   if self._presentation.ready() ~= true then
     return
   end
-  local frame = session:advance(BattleRuntime.ADVANCE_BUDGET)
+  local frame = advanceInterpreted(session)
   if frame.status == "ended" then
     self._outcome = frame.outcome
   end
@@ -1816,7 +1842,7 @@ function BattleRuntime:_updateRunning()
     return
   end
   for _ = 1, 4 do
-    local frame = session:advance(BattleRuntime.ADVANCE_BUDGET)
+    local frame = advanceInterpreted(session)
     local exposed = nil
     if frame.status == "waiting" then
       local batch = frame.request --[[@as table<string, unknown>]]
@@ -2591,16 +2617,12 @@ end
 -- projection: the opening occupants once in declared order, then every
 -- raw switch arrival and successful native capture in event order.
 ---@param frame table<string, unknown> kernel frame at an atomic boundary
-function BattleRuntime:_projectDexFacts(frame)
+---@param snapshot table<string, unknown> detached live capture behind the frame
+function BattleRuntime:_projectDexFacts(frame, snapshot)
   if self._dex == nil or self._session == nil then
     return
   end
-  local session = self._session --[[@as table<string, unknown>]]
-  local capture = session.capture --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
-  local snapshot = capture(session)
-  if type(snapshot) ~= "table" then
-    error("battle dex facts read their live snapshot", 0)
-  end
+  assert(type(snapshot) == "table", "battle dex facts read their frame's live capture")
   if not self._dexOpened then
     self._dexOpened = true
     self:_projectDexOpening(snapshot)
@@ -4194,6 +4216,25 @@ function BattleRuntime:decisionOptions(requestId)
     return nil, optionsErr
   end
   return copyValue(options), nil
+end
+
+---@return string lifecycle phase
+function BattleRuntime:phase()
+  return self._phase
+end
+
+-- The open decision request's identity without detaching the request:
+-- per-frame observers read only these three fields.
+---@return boolean open true while the runtime holds a decision request
+---@return unknown requestId open request identity
+---@return unknown epoch open request epoch
+---@return unknown controller open request controller
+function BattleRuntime:openRequestIdentity()
+  local open = self._openRequest
+  if open == nil then
+    return false, nil, nil, nil
+  end
+  return true, open.requestId, open.epoch, open.controller
 end
 
 ---@return table<string, unknown> lifecycle status with detached records

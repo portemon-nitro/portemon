@@ -522,12 +522,14 @@ function T.palette_fade_interpolates_holds_and_clears_on_return()
   Assert.notNil(early, "the fade stages its battlefield fade instead of idling on a timer")
   Assert.equal(early.amount, 10, "the first tick carries the compiled start coefficient")
   Assert.equal(early.color.r, 300 % 32, "the fade decodes the target red channel")
+  -- Animation frames are scene-owned and rewritten by the next read.
+  local earlyAmount = early.amount
   task:stepSourceTick({ tick = 1 })
   task:stepSourceTick({ tick = 1 })
   local late = compositorOf().battlefieldFade
   Assert.notNil(late, "the fade keeps publishing its battlefield fade across ticks")
   Assert.isTrue(
-    (early.amount or 0) ~= (late.amount or 0),
+    (earlyAmount or 0) ~= (late.amount or 0),
     "the working fade advances toward its requested strength instead of idling"
   )
   Assert.isTrue(runToCompletion(task), "the fade reaches its source-defined completion")
@@ -1370,7 +1372,10 @@ function T.battler_motion_holds_keep_source_timing_without_invented_motion()
     parameters = { durationTicks = 22 },
   }, occurrenceContext(), services))
   dash:stepSourceTick({ tick = 1 })
-  Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the start-leg frame only initializes the motions")
+  Assert.isNil(
+    scene:pictureState({ combatant = 1, activation = 1 }),
+    "the start-leg frame only initializes the motions"
+  )
   dash:stepSourceTick({ tick = 1 })
   local early = assert(scene:pictureState({ combatant = 1, activation = 1 }), "the dash stages its out-leg coordinates")
   Assert.equal(early.pictureXOffset, 16, "the picture dashes 48 pixels over three ticks")
@@ -1400,7 +1405,11 @@ function T.battler_motion_holds_keep_source_timing_without_invented_motion()
   Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the dash restores the attacker")
   dash:dispose()
   local displaced = {}
-  scene:applyTaskPicturePatch(displaced, { combatant = 3, activation = 3 }, { pictureXOffset = 33, pictureYOffset = -12 })
+  scene:applyTaskPicturePatch(
+    displaced,
+    { combatant = 3, activation = 3 },
+    { pictureXOffset = 33, pictureYOffset = -12 }
+  )
   local reset = assert(BattleEffectTasks.create("pokemon-picture-reset-position-transition", {
     activation = { combatant = 3, activation = 3 },
     parameters = { pictureTarget = "target" },
@@ -2213,9 +2222,21 @@ function T.sliding_background_installs_bg2_tiles_blends_and_scrolls_offscreen()
         return colors
       end)(),
     },
-    [keys.screenDefault] = { width = 8, height = 8, entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } } },
-    [keys.screenBattlerClassFour] = { width = 8, height = 8, entries = { { tile = 0, flipH = true, flipV = false, palette = 9 } } },
-    [keys.screenContextFlag] = { width = 8, height = 8, entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } } },
+    [keys.screenDefault] = {
+      width = 8,
+      height = 8,
+      entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } },
+    },
+    [keys.screenBattlerClassFour] = {
+      width = 8,
+      height = 8,
+      entries = { { tile = 0, flipH = true, flipV = false, palette = 9 } },
+    },
+    [keys.screenContextFlag] = {
+      width = 8,
+      height = 8,
+      entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } },
+    },
   }
   local resources = {}
   function resources.resolve(key)

@@ -2813,10 +2813,13 @@ local function namingChildView(self)
   } --[[@as table<string, unknown>]]
 end
 
+-- The shared read-only status of a subflow owner without an active child.
+local INACTIVE_STATUS = { active = false }
+
 ---@return table<string, unknown> detached child status for the parent plan
 function BattleSubflows:status()
   if self._disposed or self._active == nil then
-    return { active = false }
+    return INACTIVE_STATUS
   end
   local record = {
     active = true,

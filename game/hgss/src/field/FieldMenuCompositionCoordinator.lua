@@ -1185,8 +1185,9 @@ function FieldMenuCompositionCoordinator:composeAudio(cacheFs, restoredAudio, wo
   assert(type(world) == "table", "audio composition borrows the selected world catalog")
   local audioService = runtime.scriptHosts and runtime.scriptHosts.audio
   if audioService == nil or runtime.audioOutput ~= nil then
+    local sample = {}
     local function defaultDayNight()
-      return TimeOfDayProps.bandForHour(runtime.localClock:nowLocal().hour) == "nite" and "night" or "day"
+      return TimeOfDayProps.bandForHour(runtime.localClock:nowLocalInto(sample).hour) == "nite" and "night" or "day"
     end
     runtime.mapMusicDayNight = runtime.dayNight or defaultDayNight
     local function fieldPosition()

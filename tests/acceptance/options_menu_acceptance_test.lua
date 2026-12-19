@@ -835,6 +835,9 @@ driveMenuSpeedLeg = function(game)
   function screen:status()
     return { mode = "ready" }
   end
+  function screen:mode()
+    return "ready"
+  end
   function screen:dispose() end
   function screen:cancelPointerCapture() end
   envelope._screen = screen

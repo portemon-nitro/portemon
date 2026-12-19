@@ -254,6 +254,8 @@ function MonCache.marker(romSha1, depHash)
   return string.format("%s:%s:%s", MonCache.FORMAT, romSha1, depHash)
 end
 
+local ICON_SELECTORS = {}
+
 -- Canonical presentation selectors. Icon variants cover the default form
 -- icon plus the egg icon; portrait variants cover gender and shininess for
 -- every form. Consumers build selectors only through these constructors so a
@@ -261,10 +263,20 @@ end
 function MonCache.iconSelector(speciesKey, form, isEgg)
   assert(type(speciesKey) == "string" and speciesKey ~= "", "icon selector requires a species key")
   assert(type(form) == "number" and form % 1 == 0 and form >= 0, "icon selector requires a form")
-  if isEgg then
-    return speciesKey .. "/egg"
+  -- Selectors intern per species and form: per-frame callers never
+  -- rebuild the string.
+  local bySpecies = ICON_SELECTORS[speciesKey]
+  if bySpecies == nil then
+    bySpecies = {}
+    ICON_SELECTORS[speciesKey] = bySpecies
   end
-  return speciesKey .. "/f" .. form
+  local slot = isEgg and "egg" or form
+  local selector = bySpecies[slot]
+  if selector == nil then
+    selector = isEgg and speciesKey .. "/egg" or speciesKey .. "/f" .. form
+    bySpecies[slot] = selector
+  end
+  return selector
 end
 
 -- The canonical appearance discriminator over decoded icon frame pixels:

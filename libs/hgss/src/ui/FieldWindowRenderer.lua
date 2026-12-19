@@ -30,6 +30,8 @@ local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 ---@field _frameQuadCache table<integer, love.Quad[]>|nil per-frame tile quads, built lazily
 ---@field _standardFrameQuads love.Quad[]? standard Yes/No frame tile quads, built lazily
 ---@field _frameClipCache table<integer, love.Quad[]>|nil per-frame keyed application quads, built lazily
+---@field _placementCache table<string, table<string, table[]>> application border placements by content-box geometry
+---@field _placementCount integer geometries held by the placement cache
 local FieldWindowRenderer = {}
 FieldWindowRenderer.__index = FieldWindowRenderer
 
@@ -37,6 +39,9 @@ FieldWindowRenderer.__index = FieldWindowRenderer
 -- rows, mirrored right. Any other strip tile in an application placement
 -- is drift between the theme tilemap and this renderer.
 local TILE_SIZE = FieldDialogueTheme.frameTileSize
+-- Distinct application window geometries retained before the placement
+-- cache resets; animated boxes would otherwise grow it without bound.
+local PLACEMENT_CACHE_LIMIT = 64
 local CAP_OVERLAP = FieldDialogueTheme.applicationFrameCapOverlap
 local FRAME_TILES = FieldDialogueTheme.applicationFrameTiles
 -- The application tile set mirrors the theme's addressed tiles. Any other
@@ -209,6 +214,8 @@ function FieldWindowRenderer.new(opts)
     _frameQuadCache = nil,
     _standardFrameQuads = nil,
     _frameClipCache = nil,
+    _placementCache = {},
+    _placementCount = 0,
   }, FieldWindowRenderer)
   local frameData = opts.cacheFs:read(frameImagePath)
   if not frameData then
@@ -381,7 +388,20 @@ function FieldWindowRenderer:drawApplicationFrame(box, frameIndex)
   )
   ensureKeyed(self)
   local keyedImage = assert(self._applicationFrameImage, "the window renderer owns no keyed frame strip")
-  local groups = FieldDialogueTheme.applicationFrameTilePlacements(box)
+  -- Placements depend only on the box geometry; windows redraw the same
+  -- boxes every frame, so each geometry builds once. The cache resets
+  -- whole once it holds more geometries than any screen shows at once.
+  local geometry = box.x .. ":" .. box.y .. ":" .. box.width .. ":" .. box.height
+  local groups = self._placementCache[geometry]
+  if groups == nil then
+    groups = FieldDialogueTheme.applicationFrameTilePlacements(box)
+    if self._placementCount >= PLACEMENT_CACHE_LIMIT then
+      self._placementCache = {}
+      self._placementCount = 0
+    end
+    self._placementCache[geometry] = groups
+    self._placementCount = self._placementCount + 1
+  end
   lg.setColor(1, 1, 1, 1)
   for _, placement in ipairs(groups.sides) do
     local quad = self:clipQuad(frameIndex, placement.tile)

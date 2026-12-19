@@ -2070,11 +2070,12 @@ function FollowingMonController:restoreTraversalRecall(lease)
 end
 
 -- Retail ScrCmd_FollowMonIsInactiveOrVisible: true without a follower, else
--- the partner object's visible flag.
+-- the partner object's "visible flag", which retail reads through
+-- MapObject_CheckInvisible: a hidden partner answers true, a shown one false.
 ---@return boolean
 ---@param self FollowingMonController
 function FollowingMonController:isInactiveOrVisible()
-  return not self:isVisible() or self:isPartnerVisible()
+  return not self:isVisible() or not self:isPartnerVisible()
 end
 
 -- Retail ScrCmd_SwapPlayerAndFollowMonPositions mode 1: the adjacent player

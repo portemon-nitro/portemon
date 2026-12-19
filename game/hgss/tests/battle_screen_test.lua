@@ -2476,11 +2476,18 @@ function T.live_tackle_strike_runs_its_selected_program_before_health()
       screen:input({ { type = "confirm" } })
     end
     screen:updateFixed(TICK)
-    if #staging.requests > 0 then
+    if #staging:playedRequests() > 0 then
       break
     end
   end
-  Assert.deepEqual(staging.requests, { "TACKLE" }, "only the selected TACKLE effect is ever demanded")
+  Assert.deepEqual(staging:playedRequests(), { "TACKLE" }, "only the selected TACKLE effect is ever demanded")
+  local demanded = {}
+  for _, key in ipairs(staging.requests) do
+    demanded[key] = true
+  end
+  for _, key in ipairs({ "BATTLE_ANIMATION_STAT_DROP", "BATTLE_ANIMATION_ASLEEP", "BATTLE_ANIMATION_LEVEL_UP" }) do
+    Assert.isTrue(demanded[key] == true, "the launch holds its " .. key .. " feedback ahead of any turn")
+  end
   Assert.isFalse(screen:status().ready, "the cue holds readiness until real completion")
   local settledHp = nil
   for _ = 1, 1200 do
@@ -2506,10 +2513,11 @@ function T.live_tackle_strike_runs_its_selected_program_before_health()
     end
   end
   Assert.equal(settledHp, 43, "the exact checkpoint applies after real completion")
-  Assert.deepEqual(staging.requests, { "TACKLE" }, "settling demands nothing beyond the selected effect")
+  Assert.deepEqual(staging:playedRequests(), { "TACKLE" }, "settling demands nothing beyond the selected effect")
   Assert.equal(#submits, 0, "presentation alone seals no reply")
+  local demanded = #staging.requests
   screen:dispose()
-  Assert.deepEqual(staging.requests, { "TACKLE" }, "disposal starts no late effect work")
+  Assert.equal(#staging.requests, demanded, "disposal starts no late effect work")
   port.present({
     launchId = launchId,
     packetId = 3,
@@ -2517,7 +2525,7 @@ function T.live_tackle_strike_runs_its_selected_program_before_health()
     before = nativeView(43),
     after = nativeView(43),
   })
-  Assert.deepEqual(staging.requests, { "TACKLE" }, "a late delivery after disposal demands nothing")
+  Assert.equal(#staging.requests, demanded, "a late delivery after disposal demands nothing")
 end
 
 -- Benched reserves picture in the production own roster without slot
@@ -2610,11 +2618,11 @@ function T.benched_reserves_contribute_no_live_side_positions()
       screen:input({ { type = "confirm" } })
     end
     screen:updateFixed(TICK)
-    if #staging.requests > 0 then
+    if #staging:playedRequests() > 0 then
       break
     end
   end
-  Assert.deepEqual(staging.requests, { "TACKLE" }, "only the selected TACKLE effect is ever demanded")
+  Assert.deepEqual(staging:playedRequests(), { "TACKLE" }, "only the selected TACKLE effect is ever demanded")
   Assert.isNil(screen:status().error, "benched reserves fail no source topology")
   local settledHp = nil
   for _ = 1, 1200 do

@@ -22,6 +22,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@class BattleEncounterParticles
 ---@field _started table<integer, boolean> staged set indexes that already started
 ---@field _systems BattleEncounterParticleSystem[] live systems in set order
+---@field _drawSystemsOut table<integer, table<string, unknown>> reused published draw list
 ---@field _drawSystems BattleEncounterParticleSystem[] last published pre-advance systems for drawing
 ---@field _secondStarted boolean true once the second staged set started, retained until clear
 ---@field _splRandomState table<string, integer>? borrowed boot stream record shared by every manager of one boot
@@ -45,6 +46,7 @@ function BattleEncounterParticles.new(opts)
     _started = {},
     _systems = {},
     _drawSystems = {},
+    _drawSystemsOut = {},
     _secondStarted = false,
     _splRandomState = opts.splRandomState,
     _scene = opts.scene,
@@ -155,15 +157,21 @@ function BattleEncounterParticles:step(frame, sets)
   -- newborn and terminal polygons) while the live systems advance
   -- underneath. Retired systems leave the live list but stay visible
   -- through this frame.
-  local published = {}
-  for _, system in ipairs(self._systems) do
-    published[#published + 1] = {
-      simulation = SplParticleSimulation.copyForDraw(system.simulation),
-      textures = system.textures,
-      textureAlphaUsage = system.textureAlphaUsage,
-      setIndex = system.setIndex,
-      sceneId = system.sceneId,
-    }
+  local published = self._drawSystemsOut
+  for index, system in ipairs(self._systems) do
+    local entry = published[index]
+    if entry == nil then
+      entry = {}
+      published[index] = entry
+    end
+    entry.simulation = SplParticleSimulation.copyForDraw(system.simulation)
+    entry.textures = system.textures
+    entry.textureAlphaUsage = system.textureAlphaUsage
+    entry.setIndex = system.setIndex
+    entry.sceneId = system.sceneId
+  end
+  for index = #published, #self._systems + 1, -1 do
+    published[index] = nil
   end
   self._drawSystems = published
   for index = #self._systems, 1, -1 do
@@ -226,9 +234,14 @@ function BattleEncounterParticles:clear()
   for index = #self._systems, 1, -1 do
     self:dropSystem(index)
   end
-  self._started = {}
-  self._systems = {}
-  self._drawSystems = {}
+  if next(self._started) ~= nil then
+    self._started = {}
+  end
+  local published = self._drawSystemsOut
+  for index = #published, 1, -1 do
+    published[index] = nil
+  end
+  self._drawSystems = published
   self._secondStarted = false
 end
 

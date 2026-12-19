@@ -568,4 +568,14 @@ function T.battle_envelope_consumes_only_the_leftover_shared_gpu_slot()
   end
 end
 
+-- A presented battle owns the screen and the shared worker: the idle
+-- application warmup is not offered at all while the battle holds input,
+-- and resumes with its full slot once the battle releases the field.
+function T.active_battle_hold_leaves_the_application_warmup_unoffered()
+  local state, calls, envelopeCalls = battleSchedulingState(false, "general/plain/day", true, nil)
+  state:update(0.016)
+  Assert.deepEqual(calls, {}, "an active battle offers no application warmup round")
+  Assert.deepEqual(envelopeCalls, {}, "an active battle spends no idle battle warmup")
+end
+
 return { tests = T }

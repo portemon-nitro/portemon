@@ -8,10 +8,11 @@
 -- the warmed set. A false return names a transient staging gap the caller
 -- should retry once staged; per-mon derivation skips never fail the walk
 -- because the opening screens surface corrupt party data loudly on their
--- own required path.
+-- own required path. Selector manifests are immutable for the selected
+-- generation, so the caller retains them across party revisions and only a
+-- still-unstaged manifest is read again.
 
 local MonCache = require("libs.assets.src.MonCache")
-local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local CryPlayer = require("libs.hgss.src.audio.CryPlayer")
 local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
@@ -68,10 +69,12 @@ local function enroll(host, method, id, warmed)
   return true
 end
 
+-- The battle-effect key behind one known move entry. Battle admission
+-- demands its combatants' move effects through this same rule.
 ---@param catalog table<string, unknown> live mon catalog
 ---@param moveKey unknown candidate battle-effect key from a party move entry
 ---@return string? valid flat effect key, nil for placeholders and unknown moves
-local function effectKeyFor(catalog, moveKey)
+function PartyAssetPrefetch.effectKeyFor(catalog, moveKey)
   if type(moveKey) ~= "string" or moveKey == "" or moveKey:find("/", 1, true) ~= nil then
     return nil
   end
@@ -125,7 +128,7 @@ local function warmMon(service, catalog, mon, manifests, host, warmed)
   end
   for _, entry in ipairs(moves) do
     if type(entry) == "table" then
-      local effectKey = effectKeyFor(catalog, entry.move)
+      local effectKey = PartyAssetPrefetch.effectKeyFor(catalog, entry.move)
       if effectKey ~= nil then
         enroll(host, "requestBattleEffect", effectKey, warmed)
       end
@@ -133,22 +136,34 @@ local function warmMon(service, catalog, mon, manifests, host, warmed)
   end
 end
 
----@param cacheFs table<string, unknown> version cache filesystem
----@return { icons: table<string, unknown>?, portraits: table<string, unknown>? } staged selector manifests, nil per missing class
-local function loadManifests(cacheFs)
-  local manifests = {}
-  local icons = cacheFs:loadLua(MonCache.iconManifestPath())
-  if MonAssetSchema.isValidIconManifest(icons) then
-    manifests.icons = icons
-  end
-  local portraits = cacheFs:loadLua(MonCache.portraitManifestPath())
-  if MonAssetSchema.isValidPortraitManifest(portraits) then
-    manifests.portraits = portraits
-  end
-  return manifests
+---@param manifest unknown loaded selector manifest candidate
+---@return boolean staged true when the manifest carries its selector entries
+local function staged(manifest)
+  return type(manifest) == "table" and type(manifest.entries) == "table"
 end
 
----@param options { monService: table<string, unknown>, cacheFs: table<string, unknown>, derivedAssets: table<string, function> }
+---@param cacheFs table<string, unknown> version cache filesystem
+---@param manifests PartyAssetPrefetch.Manifests caller-retained selector manifests, filled in place
+local function loadManifests(cacheFs, manifests)
+  if manifests.icons == nil then
+    local icons = cacheFs:loadLua(MonCache.iconManifestPath())
+    if staged(icons) then
+      manifests.icons = icons
+    end
+  end
+  if manifests.portraits == nil then
+    local portraits = cacheFs:loadLua(MonCache.portraitManifestPath())
+    if staged(portraits) then
+      manifests.portraits = portraits
+    end
+  end
+end
+
+---@class PartyAssetPrefetch.Manifests
+---@field icons table<string, unknown>? staged icon selector manifest
+---@field portraits table<string, unknown>? staged portrait selector manifest
+
+---@param options { monService: table<string, unknown>, cacheFs: table<string, unknown>, derivedAssets: table<string, function>, manifests: PartyAssetPrefetch.Manifests }
 ---@return boolean warmed or nothing to do; false names a transient staging gap to retry
 ---@return string? deferral cause when false, nil otherwise
 function PartyAssetPrefetch.prefetch(options)
@@ -156,6 +171,7 @@ function PartyAssetPrefetch.prefetch(options)
   local service = assert(options.monService, "party warmup requires the live mon service")
   local cacheFs = assert(options.cacheFs, "party warmup requires the version cache filesystem")
   local host = assert(options.derivedAssets, "party warmup requires the semantic derived-asset host")
+  local manifests = assert(options.manifests, "party warmup requires its retained selector manifests")
   assert(type(service.partyCount) == "function", "party warmup reads the party count")
   assert(type(service.partyMon) == "function", "party warmup reads party mons")
   assert(type(service.catalog) == "function", "party warmup reads the mon catalog")
@@ -165,7 +181,7 @@ function PartyAssetPrefetch.prefetch(options)
     return true
   end
   local catalog = service:catalog()
-  local manifests = loadManifests(cacheFs)
+  loadManifests(cacheFs, manifests)
   local warmed = {}
   for slot0 = 0, count - 1 do
     -- One corrupt mon never cancels warmup for the rest of the party:

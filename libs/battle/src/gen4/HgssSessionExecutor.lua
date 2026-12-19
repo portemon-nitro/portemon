@@ -12448,14 +12448,17 @@ function HgssSessionExecutor:capture()
     progressionChildren = state.progressionChildren,
     rewardParticipation = state.rewardParticipation,
     evolutionEligible = state.evolutionEligible,
-    moveFacts = self._moveFacts,
-    speciesFacts = self._speciesFacts,
-    itemFacts = self._itemFacts,
     moneyUpItems = state.moneyUpItems or {},
     trainerAi = state.trainerAi,
     nativeOrderRolls = state.nativeOrderRolls,
     prizeMoneyValue = prizeMoneyValue,
     paydayScattered = scattered,
+  }, {
+    -- The fact catalogs are frozen for the session's lifetime and dominate
+    -- the capture's size: every capture shares them instead of copying.
+    moveFacts = self._moveFacts,
+    speciesFacts = self._speciesFacts,
+    itemFacts = self._itemFacts,
   })
 end
 

@@ -23,6 +23,8 @@ local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local BattleEncounterTransition = require("libs.hgss.src.transition.BattleEncounterTransition")
 local BattleEncounterPaletteImage = require("game.hgss.src.battle.BattleEncounterPaletteImage")
 local BattleMusicSelection = require("game.hgss.src.battle.BattleMusicSelection")
+local BattlePresentationFlow = require("game.hgss.src.battle.BattlePresentationFlow")
+local PartyAssetPrefetch = require("game.hgss.src.field.PartyAssetPrefetch")
 local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFamilyFactory")
 
 -- Resolves the registration-card pokedex owner at battle launch: a table
@@ -2103,11 +2105,11 @@ end
 -- manifest-schema validation, mirroring the party near warmup: an
 -- unstaged or malformed manifest simply pre-seeds nothing and the
 -- required preparation path reports with its context later.
----@param cacheFs table<string, unknown> versioned derived cache behind the manifests
+---@param envelope FieldBattlePresentation envelope memoizing the staged portrait manifest
 ---@param selector string canonical portrait selector under resolution
 ---@return integer? staged atlas page id, nil when unresolvable
-local function preseedPortraitPage(cacheFs, selector)
-  local ok, manifest = pcall(cacheFs.loadLua, cacheFs, MonCache.portraitManifestPath())
+local function preseedPortraitPage(envelope, selector)
+  local ok, manifest = pcall(stagedDoc, envelope, MonCache.portraitManifestPath())
   if not ok or type(manifest) ~= "table" or type(manifest.entries) ~= "table" then
     return nil
   end
@@ -5339,13 +5341,7 @@ end
 ---@return table<string, unknown>? live per-launch battle screen, nil after its port disposes
 function FieldBattlePresentation:liveScreen()
   local screen = self._screen
-  if screen == nil then
-    return nil
-  end
-  local ok, status = pcall(function()
-    return screen:status()
-  end)
-  if not ok or type(status) ~= "table" or status.mode == "disposed" then
+  if screen == nil or screen:mode() == "disposed" then
     return nil
   end
   return screen
@@ -5601,7 +5597,8 @@ local function demandedCryBanks(envelope, musicBanks)
 end
 
 ---@param mon table<string, unknown>? party lead or foe mon record under pre-seeding
-function FieldBattlePresentation:_preseedCombatant(mon)
+---@param battleScene boolean launch Battle Scene choice: with it off only Transform plays a move effect
+function FieldBattlePresentation:_preseedCombatant(mon, battleScene)
   if type(mon) ~= "table" or mon.isEgg == true then
     return
   end
@@ -5618,9 +5615,17 @@ function FieldBattlePresentation:_preseedCombatant(mon)
     end
     local okSelector, selector = pcall(SummaryModel.portraitSelectorFor, catalog, mon)
     if okSelector and type(selector) == "string" and selector ~= "" and self._cacheFs ~= nil then
-      local pageId = preseedPortraitPage(self._cacheFs, selector)
+      local pageId = preseedPortraitPage(self, selector)
       if pageId ~= nil and type(derived.requestMonPortraitPage) == "function" then
         pcall(derived.requestMonPortraitPage, pageId, "required")
+      end
+    end
+  end
+  if type(mon.moves) == "table" and type(derived.requestBattleEffect) == "function" then
+    for _, entry in ipairs(mon.moves) do
+      local effectKey = type(entry) == "table" and PartyAssetPrefetch.effectKeyFor(catalog, entry.move) or nil
+      if effectKey ~= nil and (battleScene or effectKey == "TRANSFORM") then
+        pcall(derived.requestBattleEffect, effectKey, "required")
       end
     end
   end
@@ -5628,13 +5633,14 @@ end
 
 -- Enrolls the whole launch closure at required urgency before any tick
 -- runs: the shared global, the scene, the exact known trainer pictures,
--- the music banks, and the lead and foe portrait pages with their cry
--- banks. Only selectors the descriptor already names are seeded; every
--- later selector stages through the launch demand instead. The worker
--- then builds throughout the transition instead of starting at first
--- packet, while the bench rides the field party near warmup refreshed
--- at admission. Never raises: every demand is best effort behind its
--- host method.
+-- the music banks, the lead and foe portrait pages with their cry banks
+-- and move effects, and the status, stat, and level-up feedback effects.
+-- Only selectors the descriptor already names are seeded; every later
+-- selector stages through the launch demand instead. The worker then
+-- builds throughout the transition instead of starting at first packet,
+-- while the bench rides the field party near warmup refreshed at
+-- admission. Never raises: every demand is best effort behind its host
+-- method.
 ---@param descriptor table<string, unknown> admitted launch descriptor under pre-seeding
 function FieldBattlePresentation:_preseedLaunchDemands(descriptor)
   -- The demanded cry banks snapshot before any derived demand: the
@@ -5661,10 +5667,16 @@ function FieldBattlePresentation:_preseedLaunchDemands(descriptor)
       pcall(derived.requestAudioBank, bankId, "required")
     end
   end
-  self:_preseedCombatant(descriptor.leadMon)
-  self:_preseedCombatant(descriptor.foeMon)
-  self:_preseedCombatant(descriptor.foeMon2)
-  self:_preseedCombatant(descriptor.allyMon)
+  local battleScene = descriptor.battleScene ~= false
+  self:_preseedCombatant(descriptor.leadMon, battleScene)
+  self:_preseedCombatant(descriptor.foeMon, battleScene)
+  self:_preseedCombatant(descriptor.foeMon2, battleScene)
+  self:_preseedCombatant(descriptor.allyMon, battleScene)
+  if type(derived.requestBattleEffect) == "function" then
+    for _, effectKey in ipairs(BattlePresentationFlow.feedbackEffects(battleScene)) do
+      pcall(derived.requestBattleEffect, effectKey, "required")
+    end
+  end
 end
 
 -- Seeds the exact trainer picture behind a descriptor-carried class:
@@ -6391,7 +6403,7 @@ function FieldBattlePresentation:_observeScreenFailure()
     return
   end
   local host = descriptor.host
-  if host == nil then
+  if host == nil or screen:mode() ~= "failed" then
     return
   end
   local ok, status = pcall(function()

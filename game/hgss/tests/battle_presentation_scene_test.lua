@@ -1223,10 +1223,11 @@ function T.health_box_fields_render_every_native_fact_in_span()
   })
   local longDrawn, longEnemy, longPlayer = hudBoxTexts(long)
   local _, _, _ = longDrawn, longEnemy, longPlayer
-  -- Names print only through their sixteen window tiles, each print
-  -- clipped to its own tile, so overlong names never pass the window.
-  Assert.equal(#textsOf(longDrawn.text, "EXCEEDINGLYLONGNAME"), 16, "the player name prints per window tile")
-  Assert.equal(#textsOf(longDrawn.text, "ANOTHEROVERLONGFOENAME"), 16, "the foe name prints per window tile")
+  -- Names print only through their two window rows, each print clipped
+  -- to its row's contiguous tile run, so overlong names never pass the
+  -- window.
+  Assert.equal(#textsOf(longDrawn.text, "EXCEEDINGLYLONGNAME"), 2, "the player name prints per window row")
+  Assert.equal(#textsOf(longDrawn.text, "ANOTHEROVERLONGFOENAME"), 2, "the foe name prints per window row")
 
   local private_ = snapshot()
   local privateDrawn = drawnDetail(private_)

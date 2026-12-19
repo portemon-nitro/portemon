@@ -4968,7 +4968,7 @@ function T.session_publishes_every_live_actor_as_a_terrain_effect_owner()
         view[index] = {
           actorId = object.id,
           facing = object.facing,
-          getFieldPosition = function()
+          numericState = function()
             return { fieldX = object.fieldX, fieldZ = object.fieldZ }
           end,
         }

@@ -50,6 +50,12 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field visible boolean
 ---@field runtimeMap RuntimeFieldMap? owning map for terrain behavior and height sampling
 ---@field frameKey string? map coordinate frame for interpolation
+---@field groundTerrain unknown terrain behind the pooled record's last height sample
+---@field groundX number? last sampled X
+---@field groundZ number? last sampled Z
+---@field groundCurrentY number? last sampled continuity height
+---@field groundSurfaceId integer? last sampled continuity surface
+---@field groundSample number? last sampled terrain height
 
 ---@class FieldReflections.Status
 ---@field kind FieldReflections.Kind
@@ -79,6 +85,11 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field _status table<string, FieldReflections.Status>
 ---@field _objects FieldReflections.Object[]? reusable observation list
 ---@field _objectPool FieldReflections.Object[]? reusable observation records
+---@field _observedCount integer observed objects of the field update in progress
+---@field _observedPartnerId unknown following partner identity of the field update in progress
+---@field _observedMap RuntimeFieldMap? logical map of the field update in progress
+---@field _visitResident fun(actor: FieldActorManager.Actor, runtimeMap: RuntimeFieldMap)? reused resident visitor
+---@field _behaviorAt fun(fieldX: integer, fieldZ: integer, runtimeMap: RuntimeFieldMap?): integer? reused behavior lookup
 local FieldReflections = {}
 FieldReflections.__index = FieldReflections
 
@@ -348,6 +359,27 @@ local function reset(out)
   return out
 end
 
+-- Allocates one pooled observation record; each observation overwrites its
+-- fields before publishing it.
+---@return FieldReflections.Object
+local function newObject()
+  return {
+    key = "",
+    spriteId = 0,
+    fieldX = 0,
+    fieldZ = 0,
+    stepping = false,
+    follower = false,
+    large = false,
+    x = 0,
+    y = 0,
+    z = 0,
+    lift = 0,
+    visible = false,
+    groundTerrain = nil,
+  }
+end
+
 ---@param runtimeMap RuntimeFieldMap
 ---@param x number
 ---@param z number
@@ -382,6 +414,54 @@ local function terrainHeight(runtimeMap, x, z, currentY, surfaceId)
   error(sample, 0)
 end
 
+-- The terrain height under one observed object, resampled only when its
+-- terrain or sample inputs changed since the pooled record's last sample:
+-- terrain data is immutable per identity, so a still object reuses its
+-- previous answer.
+---@param out FieldReflections.Object pooled record carrying the previous sample
+---@param runtimeMap RuntimeFieldMap
+---@param x number
+---@param z number
+---@param currentY number
+---@param surfaceId integer?
+---@return number? worldY, nil when no terrain covers the sample
+local function groundHeight(out, runtimeMap, x, z, currentY, surfaceId)
+  local terrain = runtimeMap.terrain
+  if
+    out.groundTerrain ~= terrain
+    or out.groundX ~= x
+    or out.groundZ ~= z
+    or out.groundCurrentY ~= currentY
+    or out.groundSurfaceId ~= surfaceId
+  then
+    out.groundTerrain, out.groundX, out.groundZ = terrain, x, z
+    out.groundCurrentY, out.groundSurfaceId = currentY, surfaceId
+    out.groundSample = terrainHeight(runtimeMap, x, z, currentY, surfaceId)
+  end
+  return out.groundSample
+end
+
+-- The interpolation frame key of one map's coordinate origin, built once
+-- per origin.
+---@type table<RuntimeFieldMap, { x: number, z: number, key: string }>
+local frameKeys = setmetatable({}, { __mode = "k" })
+
+---@param runtimeMap RuntimeFieldMap
+---@return string
+local function frameKeyOf(runtimeMap)
+  local origin = runtimeMap.coordinateOrigin
+  local cached = frameKeys[runtimeMap]
+  if cached == nil or cached.x ~= origin.x or cached.z ~= origin.z then
+    cached = {
+      x = origin.x,
+      z = origin.z,
+      key = string.format("%s:%s:%s", tostring(runtimeMap.mapId), tostring(origin.x), tostring(origin.z)),
+    }
+    frameKeys[runtimeMap] = cached
+  end
+  return cached.key
+end
+
 -- The player observed as its source map object: a walk or jump moves its
 -- source tile to the destination when it starts, a jump's arc lifts its
 -- facing vector, and a held pose (the fishing rod) shifts that vector.
@@ -394,12 +474,7 @@ end
 local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   reset(out)
   out.key = playerVisual.actorId
-  out.frameKey = string.format(
-    "%s:%s:%s",
-    tostring(runtimeMap.mapId),
-    tostring(runtimeMap.coordinateOrigin.x),
-    tostring(runtimeMap.coordinateOrigin.z)
-  )
+  out.frameKey = frameKeyOf(runtimeMap)
   out.spriteId = assert(playerVisual.spriteId, "the player visual has no spriteId")
   out.visible = true
   out.offsetX, out.offsetZ = playerVisual:heldOffset()
@@ -410,7 +485,7 @@ local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   -- The source re-snaps at the object's interpolated position every update,
   -- against the ground-interpolated height (the arc lift rides the facing
   -- vector, not the position the snap reads).
-  out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY - hopLift, player.surfaceId)
+  out.groundY = groundHeight(out, runtimeMap, player.worldX, player.worldZ, player.worldY - hopLift, player.surfaceId)
   local to = player.to
   if to ~= nil and (player.motion == "walking" or player.motion == "jumping") then
     if to.fieldX ~= player.fieldX or to.fieldZ ~= player.fieldZ then
@@ -439,20 +514,14 @@ local function observeActor(out, actor, follower, runtimeMap)
   reset(out)
   out.key = actor.actorId
   out.runtimeMap = runtimeMap
-  out.frameKey = string.format(
-    "%s:%s:%s",
-    tostring(runtimeMap.mapId),
-    tostring(runtimeMap.coordinateOrigin.x),
-    tostring(runtimeMap.coordinateOrigin.z)
-  )
+  out.frameKey = frameKeyOf(runtimeMap)
   out.spriteId = actor.visualId or actor.spriteId
   out.visible = state.visible == 1
   out.follower = follower
   out.large = follower and actor.large == true
   out.fieldX, out.fieldZ = state.fieldX, state.fieldZ
   out.x, out.y, out.z = state.worldX, state.worldY, state.worldZ
-  local presentationOffset = actor:getPresentationOffset()
-  out.offsetX, out.offsetZ = presentationOffset.x, presentationOffset.z
+  out.offsetX, out.offsetZ = state.presentationOffsetX, state.presentationOffsetZ
   local motion = actor:scriptedMotionState()
   if
     motion ~= nil and (motion.action == "walk" or motion.action == "jump" or motion.action == "trajectory_segment")
@@ -471,7 +540,7 @@ local function observeActor(out, actor, follower, runtimeMap)
   -- a jumping follower's reflection ground follows the terrain below its
   -- arc, not the lifted height it happens to resolve nearest to.
   out.groundY =
-    terrainHeight(runtimeMap, state.worldX, state.worldZ, out.y, state.hasSurfaceId == 1 and state.surfaceId or nil)
+    groundHeight(out, runtimeMap, state.worldX, state.worldZ, out.y, state.hasSurfaceId == 1 and state.surfaceId or nil)
   return out
 end
 
@@ -490,8 +559,7 @@ function FieldReflections:updateField(field)
   self._objects = objects
   local pool = self._objectPool or {}
   self._objectPool = pool
-  local count = 1
-  pool[1] = pool[1] or {}
+  pool[1] = pool[1] or newObject()
   local playerVisual = assert(field.playerVisual, "reflections need the player visual")
   local avatar = assert(field.playerAvatar, "reflections need the player avatar")
   local map = assert(field.map, "reflections need the logical map")
@@ -503,29 +571,50 @@ function FieldReflections:updateField(field)
     map
   )
   local actors = assert(field.actors, "reflections need the actor manager")
-  local partnerId = actors:partnerId()
-  actors:forEachResidentActor(function(actor, runtimeMap)
-    pool[count + 1] = pool[count + 1] or {}
-    local observed = observeActor(pool[count + 1], actor, actor.actorId == partnerId, runtimeMap)
-    if observed ~= nil then
-      count = count + 1
-      objects[count] = observed
+  self._observedCount = 1
+  self._observedPartnerId = actors:partnerId()
+  self._observedMap = map
+  local visit = self._visitResident
+  if visit == nil then
+    local function visitResident(actor, runtimeMap)
+      local index = self._observedCount + 1
+      local slots = assert(self._objectPool, "reflections own their observation pool")
+      local slot = slots[index]
+      if slot == nil then
+        slot = newObject()
+        slots[index] = slot
+      end
+      local observed = observeActor(slot, actor, actor.actorId == self._observedPartnerId, runtimeMap)
+      if observed ~= nil then
+        self._observedCount = index
+        self._objects[index] = observed
+      end
     end
-  end)
+    visit = visitResident
+    self._visitResident = visit
+  end
+  actors:forEachResidentActor(visit)
+  local count = self._observedCount
   for index = #objects, count + 1, -1 do
     objects[index] = nil
   end
   objects[1].runtimeMap = map
-  self:updateFixed(objects, function(fieldX, fieldZ, runtimeMap)
-    local owner = runtimeMap or map
-    local collision = owner.collision
-    local origin = assert(owner.coordinateOrigin, "reflection map origin is required")
-    local localX, localZ = fieldX - origin.x, fieldZ - origin.z
-    if collision == nil or not collision:containsLocal(localX, localZ) then
-      return nil
+  local behaviorAt = self._behaviorAt
+  if behaviorAt == nil then
+    local function behaviorLookup(fieldX, fieldZ, runtimeMap)
+      local owner = runtimeMap or self._observedMap
+      local collision = owner.collision
+      local origin = assert(owner.coordinateOrigin, "reflection map origin is required")
+      local localX, localZ = fieldX - origin.x, fieldZ - origin.z
+      if collision == nil or not collision:containsLocal(localX, localZ) then
+        return nil
+      end
+      return collision:getLocal(localX, localZ).behavior
     end
-    return collision:getLocal(localX, localZ).behavior
-  end)
+    behaviorAt = behaviorLookup
+    self._behaviorAt = behaviorAt
+  end
+  self:updateFixed(objects, behaviorAt)
 end
 
 -- Forgets every object, as a new map's objects are created afresh.

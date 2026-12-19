@@ -1441,11 +1441,17 @@ function T.effect_textures_build_from_packed_bytes_and_share_one_live_entry()
 
   local envelope, owned = openHolder(love.graphics, "probe-effect-live-entry")
   local hold = owned:openEffectHold("SPARK_A")
-  Assert.equal(owned:advanceEffectHold(hold), true, "the prediction hold becomes usable")
+  -- A hold realizes one declared resource per advance.
+  local usable = false
+  for _ = 1, 2 do
+    usable = owned:advanceEffectHold(hold) == true
+  end
+  Assert.equal(usable, true, "the prediction hold becomes usable once each declared resource is held")
   Assert.equal(reads["effects/spark.lua"], 1, "the hold reads its texture payload once")
   refused["effects/spark.lua"] = true
   local record = loaded(owned, "SPARK_A")
-  local held = hold.leases[1]
+  -- Hold leases follow sorted resource keys: probe:data, then probe:spark.
+  local held = hold.leases[2]
   local borrow = owned:resolveEffectResource(record, "probe:spark")
   Assert.notNil(borrow, "the occurrence borrows the live texture without reading it again")
   Assert.isTrue(borrow ~= held, "each borrow is its own lease identity")

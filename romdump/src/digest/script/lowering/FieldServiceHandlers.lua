@@ -226,7 +226,7 @@ function FieldServiceHandlers.followerAddMood(ins)
 end
 
 -- ScrCmd_FollowMonIsInactiveOrVisible: true without a follower, else the
--- follower's visible flag.
+-- follower's "visible flag" (retail's invisible bit: true while hidden).
 function FieldServiceHandlers.followerInactiveOrVisible(ins)
   return { op = "follower_inactive_or_visible", result = Operands.varRef(ins.operands[1]) }
 end

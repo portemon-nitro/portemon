@@ -369,6 +369,8 @@ function T.authored_frames_draw_distinct_geometry_and_carry_the_picture_seam()
     Assert.isTrue(type(picture.zCenter) == "number", what .. " carries native depth")
     Assert.isTrue(picture.xOffset2 ~= nil or picture.yOffset2 ~= nil, what .. " crops its viewport")
   end
+  -- Effect views are scene-owned and rewritten by the next read.
+  local firstX, firstY = firstFrame[1].centerX, firstFrame[1].centerY
   player:stepSourceTick({ tick = 1 })
   local secondFrame = pictureByAsset(scene:effectViews())
   Assert.isTrue(#secondFrame > 0, "frame 1 publishes its enabled object bands")
@@ -377,7 +379,7 @@ function T.authored_frames_draw_distinct_geometry_and_carry_the_picture_seam()
     Assert.isTrue(picture.selector:find("/obj-2/", 1, true) == nil, "the disabled cell object never publishes")
   end
   Assert.isTrue(
-    secondFrame[1].centerX ~= firstFrame[1].centerX or secondFrame[1].centerY ~= firstFrame[1].centerY,
+    secondFrame[1].centerX ~= firstX or secondFrame[1].centerY ~= firstY,
     "the authored cells draw distinct geometry"
   )
   Assert.equal(runUntil(player, handle, "complete"), "complete", "the walk retires at its authored boundary")

@@ -65,6 +65,8 @@ end
 ---@field _atlasLease table<string, unknown>? installed baked-atlas borrow behind sampler draws
 ---@field _maskAtlas love.Image?
 ---@field _maskLease table<string, unknown>? installed mask-atlas borrow behind sampler binds
+---@field _maskMaterial ImageSamplingMaterial? reused sampling material rewritten from the mask borrow per draw
+---@field _windowBackground number[]? resolved window fill, derived once from the immutable font palette
 ---@field _paletteShader love.Shader?
 ---@field _focusLease table<string, unknown>? installed focus-strip borrow behind sampler draws
 ---@field _focusImage love.Image?
@@ -418,11 +420,17 @@ local function sendMaskSampling(self, shader)
   if lease == nil then
     return
   end
-  ImageSampling.sendMaterialSampling(shader, {
-    image = assert(lease.image, "mask borrows carry their resolved image"),
-    palette = lease.palette,
-    indexed = lease.kind == "r8",
-  })
+  -- The renderer owns one sampling material rewritten from the current
+  -- borrow, so palette draws build no per-draw material table.
+  local material = self._maskMaterial
+  if material == nil then
+    material = {}
+    self._maskMaterial = material
+  end
+  material.image = assert(lease.image, "mask borrows carry their resolved image")
+  material.palette = lease.palette
+  material.indexed = lease.kind == "r8"
+  ImageSampling.sendMaterialSampling(shader, material)
 end
 
 -- Draws one glyph token from the mask atlas through the active palette
@@ -443,7 +451,13 @@ local function drawMaskGlyph(self, atlas, token, x, y)
   end
 end
 
-local function normalizePaletteColor(color)
+-- Normalizes one byte-valued palette color into the caller's scratch
+-- uniform vector: Shader:send copies the components, so each uniform
+-- reuses one vector instead of allocating per draw.
+---@param color { r: number, g: number, b: number, a?: number }
+---@param out number[] scratch uniform vector, overwritten
+---@return number[] out
+local function normalizePaletteColor(color, out)
   local alpha = color.a
   if alpha == nil then
     alpha = 1
@@ -451,8 +465,11 @@ local function normalizePaletteColor(color)
     assert(type(alpha) == "number" and alpha == alpha and alpha > -math.huge and alpha < math.huge)
     assert(alpha >= 0 and alpha <= 1)
   end
-  return { color.r / 255, color.g / 255, color.b / 255, alpha }
+  out[1], out[2], out[3], out[4] = color.r / 255, color.g / 255, color.b / 255, alpha
+  return out
 end
+
+local foregroundUniform, shadowUniform, backgroundUniform = { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }
 
 -- Draws one line through the palette-driven path: the mask atlas recolored
 -- by the shader against the caller's exact foreground/shadow/background
@@ -472,9 +489,9 @@ function FieldTextRenderer:drawLineWithPalette(tokens, x, y, palette)
   local def = self.fontDef
   local letterSpacing = def.letterSpacing or 0
 
-  shader:send("u_foreground", normalizePaletteColor(palette.foreground))
-  shader:send("u_shadow", normalizePaletteColor(palette.shadow))
-  shader:send("u_background", normalizePaletteColor(palette.background))
+  shader:send("u_foreground", normalizePaletteColor(palette.foreground, foregroundUniform))
+  shader:send("u_shadow", normalizePaletteColor(palette.shadow, shadowUniform))
+  shader:send("u_background", normalizePaletteColor(palette.background, backgroundUniform))
   sendMaskSampling(self, shader)
 
   lg.setShader(shader)
@@ -534,7 +551,7 @@ function FieldTextRenderer:drawLineWithColorVariants(tokens, x, y, variants, bac
   assert(type(variants) == "table", "drawLineWithColorVariants requires the caller color variants")
   assert(type(background) == "table", "drawLineWithColorVariants requires the line background color")
 
-  shader:send("u_background", normalizePaletteColor(background))
+  shader:send("u_background", normalizePaletteColor(background, backgroundUniform))
   sendMaskSampling(self, shader)
 
   lg.setShader(shader)
@@ -556,8 +573,8 @@ function FieldTextRenderer:drawLineWithColorVariants(tokens, x, y, variants, bac
         error("glyph color index " .. tostring(colorIndex) .. " names no caller variant", 0)
       end
       if variant ~= active then
-        shader:send("u_foreground", normalizePaletteColor(variant.foreground))
-        shader:send("u_shadow", normalizePaletteColor(variant.shadow))
+        shader:send("u_foreground", normalizePaletteColor(variant.foreground, foregroundUniform))
+        shader:send("u_shadow", normalizePaletteColor(variant.shadow, shadowUniform))
         active = variant
       end
       drawMaskGlyph(self, atlas, token, x, y)
@@ -580,7 +597,7 @@ function FieldTextRenderer:drawText(text, x, y)
   local atlas = assert(self._atlas)
   local def = self.fontDef
   local lease = self._atlasLease
-  for char in Utf8Glyphs.iter(text) do
+  for _, char in Utf8Glyphs.each(text) do
     local code = def.charmap[char]
     if not code then
       code = 0
@@ -615,7 +632,7 @@ function FieldTextRenderer:drawTextWithColorVariant(text, x, y, colorIndex)
   local def = self.fontDef
   local lease = self._atlasLease
   lg.setColor(1, 1, 1, 1)
-  for char in Utf8Glyphs.iter(text) do
+  for _, char in Utf8Glyphs.each(text) do
     local code = def.charmap[char]
     if not code then
       code = 0
@@ -643,14 +660,14 @@ function FieldTextRenderer:drawTextWithPalette(text, x, y, palette)
   local shader = assert(self._paletteShader)
   local def = self.fontDef
 
-  shader:send("u_foreground", normalizePaletteColor(palette.foreground))
-  shader:send("u_shadow", normalizePaletteColor(palette.shadow))
-  shader:send("u_background", normalizePaletteColor(palette.background))
+  shader:send("u_foreground", normalizePaletteColor(palette.foreground, foregroundUniform))
+  shader:send("u_shadow", normalizePaletteColor(palette.shadow, shadowUniform))
+  shader:send("u_background", normalizePaletteColor(palette.background, backgroundUniform))
   sendMaskSampling(self, shader)
 
   lg.setShader(shader)
   lg.setColor(1, 1, 1, 1)
-  for char in Utf8Glyphs.iter(text) do
+  for _, char in Utf8Glyphs.each(text) do
     local code = def.charmap[char]
     if not code then
       code = 0
@@ -669,7 +686,7 @@ end
 function FieldTextRenderer:textWidth(text)
   local def = self.fontDef
   local width = 0
-  for char in Utf8Glyphs.iter(text) do
+  for _, char in Utf8Glyphs.each(text) do
     local code = def.charmap[char]
     if not code then
       code = 0
@@ -700,8 +717,12 @@ end
 -- Returns the source field-window fill color (palette slot 15, represented by
 -- Lua entry 16). ROM palettes are byte-valued; normalized fixture palettes are
 -- accepted so the same semantic accessor remains deterministic in headless UI.
----@return number[]
+---@return number[] shared read-only RGBA fill
 function FieldTextRenderer:windowBackgroundColor()
+  local cached = self._windowBackground
+  if cached ~= nil then
+    return cached
+  end
   local color = assert(self.fontDef.palette and self.fontDef.palette[16], "field font palette slot 15 is required")
   assert(type(color) == "table", "field font palette slot 15 must be a color")
   local r = assert(tonumber(color.r or color[1]))
@@ -711,7 +732,9 @@ function FieldTextRenderer:windowBackgroundColor()
   if r > 1 or g > 1 or b > 1 then
     r, g, b = r / 255, g / 255, b / 255
   end
-  return { r, g, b, 1 }
+  cached = { r, g, b, 1 }
+  self._windowBackground = cached
+  return cached
 end
 
 -- One font palette entry as byte-valued RGB. ROM palettes are byte-valued;

@@ -18,7 +18,9 @@ local function isFiniteNumber(value)
 end
 
 local function assertFiniteNumber(value, name)
-  assert(isFiniteNumber(value), name .. " must be finite")
+  if not isFiniteNumber(value) then
+    error(name .. " must be finite", 0)
+  end
 end
 
 local function assertScale(scale)
@@ -32,6 +34,8 @@ function PixelScale.assertInteger(scale)
   assertScale(scale)
   return scale --[[@as integer]]
 end
+
+local ORIGIN_AXES = { "x", "y" }
 
 ---@param placement LayoutGeometry.Placement
 ---@return LayoutGeometry.Placement
@@ -54,7 +58,7 @@ function PixelScale.assertPlacement(placement)
   )
   local origin = placement.origin or placement.frame
   assert(type(origin) == "table", "pixel placement needs an origin or frame")
-  for _, axis in ipairs({ "x", "y" }) do
+  for _, axis in ipairs(ORIGIN_AXES) do
     assert(isFiniteNumber(origin[axis]), "pixel placement origin must be finite")
     local physicalOrigin = origin[axis] * pixelRatio
     assert(isFiniteNumber(physicalOrigin), "pixel placement origin must be finite")

@@ -478,12 +478,13 @@ function T.tests.cross_version_save_refuses_without_context_and_malformed_save_d
   local firstId = Journey.seedSave(store, Journey.templateRecord(versionId), "HOME")
   local foreignId = Journey.seedSave(store, Journey.templateRecord(versionId), "FOREIGN")
   local brokenId = Journey.seedSave(store, Journey.templateRecord(versionId), "BROKEN")
+  local foreignVersion = versionId == "heartgold" and "soulsilver" or "heartgold"
 
   -- Foreign version: selection records a one-shot version request
   -- for the App instead of borrowing another version's cache. No
   -- session opens, nothing is written, and the picker stays usable.
   local foreign = facadeStore(store, foreignId, function(record)
-    record.versionId = "heartgold"
+    record.versionId = foreignVersion
     return record
   end)
   local mode, release = openMode(foreign, firstId)
@@ -492,13 +493,13 @@ function T.tests.cross_version_save_refuses_without_context_and_malformed_save_d
     local view = mode:view()
     local request = mode:takePendingVersionRequest()
     Assert.notNil(request, "the foreign selection records a version request")
-    Assert.equal(request.versionId, "heartgold", "the request names the foreign version")
+    Assert.equal(request.versionId, foreignVersion, "the request names the foreign version")
     Assert.equal(request.saveId, foreignId, "the request names the exact save")
     Assert.isNil(mode:takePendingVersionRequest(), "the request is delivered exactly once")
     Assert.notNil(view.picker, "the cross-version save stays in the picker pending the App transition")
     Assert.isNil(view.saveId, "no session opens on a foreign cache")
     Assert.isTrue(
-      type(view.error) == "string" and view.error:find("heartgold", 1, true) ~= nil,
+      type(view.error) == "string" and view.error:find(foreignVersion, 1, true) ~= nil,
       "the refusal explains the missing version context"
     )
     mode:select(firstId)

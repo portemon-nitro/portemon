@@ -20,6 +20,17 @@ local LogicalSurface = {}
 ---@param placement LayoutGeometry.Placement the already-resolved placement
 ---@param draw fun()
 function LogicalSurface.draw(graphics, placement, draw)
+  LogicalSurface.push(graphics, placement)
+  draw()
+  graphics.pop()
+end
+
+-- Pushes the graphics state and enters the placement's logical coordinate
+-- space exactly like draw, for per-frame painters that draw without a
+-- callback. The caller pops the pushed scope after drawing.
+---@param graphics love.graphics
+---@param placement LayoutGeometry.Placement the already-resolved placement
+function LogicalSurface.push(graphics, placement)
   if placement.pixelMode ~= nil then
     LayoutGeometry.validatePlacement(placement, "placement")
   elseif placement.pixelScale ~= nil or placement.pixelRatio ~= nil then
@@ -33,8 +44,6 @@ function LogicalSurface.draw(graphics, placement, draw)
   graphics.intersectScissor(clip.x, clip.y, clip.width, clip.height)
   graphics.translate(origin.x, origin.y)
   graphics.scale(placement.scale, placement.scale)
-  draw()
-  graphics.pop()
 end
 
 -- Runs one callback under a nested logical clip: the rectangle maps through
@@ -44,8 +53,22 @@ end
 ---@param logicalRect LayoutGeometry.Rect logical bounds in the current scope
 ---@param draw fun()
 function LogicalSurface.clip(graphics, logicalRect, draw)
-  local nearX, nearY = graphics.transformPoint(logicalRect.x, logicalRect.y)
-  local farX, farY = graphics.transformPoint(logicalRect.x + logicalRect.width, logicalRect.y + logicalRect.height)
+  LogicalSurface.pushClip(graphics, logicalRect.x, logicalRect.y, logicalRect.width, logicalRect.height)
+  draw()
+  graphics.pop()
+end
+
+-- Pushes the graphics state and intersects one logical clip rectangle
+-- exactly like clip, for per-frame painters that draw without a callback
+-- or rectangle table. The caller pops the pushed scope after drawing.
+---@param graphics love.graphics
+---@param x number logical left in the current scope
+---@param y number logical top in the current scope
+---@param width number logical width
+---@param height number logical height
+function LogicalSurface.pushClip(graphics, x, y, width, height)
+  local nearX, nearY = graphics.transformPoint(x, y)
+  local farX, farY = graphics.transformPoint(x + width, y + height)
   graphics.push("all")
   graphics.intersectScissor(
     math.min(nearX, farX),
@@ -53,8 +76,6 @@ function LogicalSurface.clip(graphics, logicalRect, draw)
     math.abs(farX - nearX),
     math.abs(farY - nearY)
   )
-  draw()
-  graphics.pop()
 end
 
 return LogicalSurface

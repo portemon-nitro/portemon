@@ -22,6 +22,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field _pending { start: table<string, unknown>, age: integer, waited: integer }[] effects waiting for their start tick or textures
 ---@field _failed { start: table<string, unknown>, reason: string }[] required effects lost to staging failure, in failure order
 ---@field _systems BattleBallParticleSystem[] live systems in start order
+---@field _drawSystemsOut table<integer, table<string, unknown>> reused published draw list
 ---@field _drawSystems BattleBallParticleSystem[] last published pre-advance systems for drawing
 ---@field _splRandomState table<string, integer> borrowed boot stream record shared by one boot
 ---@field _scene table<string, unknown>? scene manager-slot owner for first-free physical allocation
@@ -68,6 +69,7 @@ function BattleBallParticles.new(opts)
     _failed = {},
     _systems = {},
     _drawSystems = {},
+    _drawSystemsOut = {},
     _splRandomState = opts.splRandomState,
     _scene = opts.scene,
   }, BattleBallParticles)
@@ -318,14 +320,20 @@ function BattleBallParticles:step(starts, queuedBalls, resolver)
   -- tick: the compositor paints this immutable geometry while the live
   -- systems advance underneath. Retired systems leave the live list but
   -- stay visible through this frame.
-  local published = {}
-  for _, system in ipairs(self._systems) do
-    published[#published + 1] = {
-      simulation = SplParticleSimulation.copyForDraw(system.simulation),
-      textures = system.textures,
-      textureAlphaUsage = system.textureAlphaUsage,
-      sceneId = system.sceneId,
-    }
+  local published = self._drawSystemsOut
+  for index, system in ipairs(self._systems) do
+    local entry = published[index]
+    if entry == nil then
+      entry = {}
+      published[index] = entry
+    end
+    entry.simulation = SplParticleSimulation.copyForDraw(system.simulation)
+    entry.textures = system.textures
+    entry.textureAlphaUsage = system.textureAlphaUsage
+    entry.sceneId = system.sceneId
+  end
+  for index = #published, #self._systems + 1, -1 do
+    published[index] = nil
   end
   self._drawSystems = published
   for index = #self._systems, 1, -1 do
@@ -388,7 +396,11 @@ function BattleBallParticles:clear()
   self._cancelled = (self._cancelled or 0) + #self._pending
   self._pending = {}
   self._systems = {}
-  self._drawSystems = {}
+  local published = self._drawSystemsOut
+  for index = #published, 1, -1 do
+    published[index] = nil
+  end
+  self._drawSystems = published
 end
 
 ---@return integer pending starts dropped by cancellation

@@ -82,6 +82,9 @@ local function newScreen()
   function screen:status()
     return { mode = "ready" }
   end
+  function screen:mode()
+    return "ready"
+  end
   function screen:dispose()
     screen.disposed = true
   end

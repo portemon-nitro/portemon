@@ -656,6 +656,41 @@ local function recordingText()
   return text
 end
 
+-- Composition frames and their primitives are valid only for their own
+-- render, so the recording keeps a detached copy of each submitted
+-- primitive (vertices and color included) for later assertions.
+---@param frame table<string, unknown> typed composition frame under rendering
+---@return table<string, unknown> detached frame record
+local function detachedFrame(frame)
+  local copy = {}
+  for key, value in pairs(frame) do
+    copy[key] = value
+  end
+  local primitives = {}
+  for index, primitive in ipairs(frame.primitives or {}) do
+    local record = {}
+    for key, value in pairs(primitive) do
+      record[key] = value
+    end
+    if type(primitive.vertices) == "table" then
+      record.vertices = {}
+      for vertexIndex, vertex in ipairs(primitive.vertices) do
+        local vertexCopy = {}
+        for key, value in pairs(vertex) do
+          vertexCopy[key] = value
+        end
+        record.vertices[vertexIndex] = vertexCopy
+      end
+    end
+    if type(primitive.color5) == "table" then
+      record.color5 = { r = primitive.color5.r, g = primitive.color5.g, b = primitive.color5.b }
+    end
+    primitives[index] = record
+  end
+  copy.primitives = primitives
+  return copy
+end
+
 ---@param opts table? rig options: leadPp, overrides, seed
 ---@return table live rig with the runtime, screen, and submit log
 -- Headless composition runs without GPU targets: the seeded pass drains
@@ -668,7 +703,7 @@ local function seedHeadlessPass(rig)
   rig.frames = {}
   screen._assets._picturePass = {
     render = function(_, graphics, frame)
-      rig.frames[#rig.frames + 1] = frame
+      rig.frames[#rig.frames + 1] = detachedFrame(frame)
       CompositionFrameDrain.drain(graphics, frame)
       for _, primitive in ipairs(frame.primitives or {}) do
         local handle = primitive.image or primitive.material
@@ -2991,7 +3026,10 @@ function T.native_health_box_prints_through_its_source_character_tiles()
     end
     Assert.isFalse(entry.content == "Lv9" or entry.content == "30/30", "levels and HP never print as text")
   end
-  Assert.equal(#names, 16, "the nickname window prints once per source character tile")
+  -- Each window row's eight source tiles are contiguous in the retail
+  -- cell, so the row clips and prints once over its whole 64x8 run.
+  Assert.equal(#names, 2, "the nickname window prints once per contiguous window row")
+  Assert.deepEqual({ names[2].x, names[2].y }, { 0, -8 }, "the second row prints the name's lower glyph half")
   local palette = manifest.messages.roles.hud.palette.colors
   for _, entry in ipairs(names) do
     Assert.equal(entry.role, "hud", "the nickname uses the font-0 printer role")
@@ -3011,6 +3049,15 @@ function T.native_health_box_prints_through_its_source_character_tiles()
     end
   end
   Assert.isTrue(openedAtSourceTile, "the text transform opens on its first source tile")
+  local rowClipped = false
+  for _, scissor in ipairs(drawn.graphics.scissorIntersections) do
+    local rect = scissor.requested
+    if rect[1] == firstX and rect[2] == firstY and rect[3] == 64 and rect[4] == 8 then
+      rowClipped = true
+      break
+    end
+  end
+  Assert.isTrue(rowClipped, "the first window row clips to its full eight-tile run")
   local function digitAt(digit, x, y)
     for _, entry in ipairs(drawsOf(drawn.graphics, "hud:player")) do
       if entry.quad ~= nil and entry.quad.x == (section.digitBase + digit) * 8 and entry.x == x and entry.y == y then
@@ -4856,7 +4903,7 @@ function T.doubled_health_boxes_use_each_role_source_cell_and_default_fields()
     Assert.isFalse(tostring(entry.content):match("^Lv%d+$") ~= nil, "levels print as digit tiles")
   end
   for _, name in ipairs({ "ALLY-A", "ALLY-B", "FOE-A", "FOE-B" }) do
-    Assert.equal(printed[name], 16, name .. " prints through its own nickname window")
+    Assert.equal(printed[name], 2, name .. " prints once per row of its own nickname window")
   end
   Assert.isNil(printed["40/40"], "default doubled HUD omits numeric player health")
   Assert.isNil(printed["8000"], "default doubled HUD omits player experience")

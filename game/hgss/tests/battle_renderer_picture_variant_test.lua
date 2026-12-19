@@ -510,17 +510,20 @@ end
 function T.opposite_facing_layout_mirrors_the_attacker_picture()
   local frozenFrames = { portraitCell("frozen-frame-0"), portraitCell("frozen-frame-1") }
   local view = snapshot({ battler({ activation = 1 }), foeBattler() }, {})
+  -- Submitted primitives are valid only for their own draw, so each
+  -- draw's sampling window is read before the next draw.
+  local function uPair(primitive)
+    return { primitive.vertices[1].u, primitive.vertices[2].u }
+  end
   local base = drawnDetail(view, { frozenFrames = frozenFrames })
   local basePicture = picturesOf(base.pictureItems, "frozen-frame-0")[1]
   Assert.notNil(basePicture, "the base attacker picture submits")
+  local before = uPair(basePicture)
   view.battlers[1].layoutMode = 3
   local mirrored = drawnDetail(view, { frozenFrames = frozenFrames })
   local flipped = picturesOf(mirrored.pictureItems, "frozen-frame-0")[1]
   Assert.notNil(flipped, "the opposite-facing picture submits")
-  local function uPair(primitive)
-    return { primitive.vertices[1].u, primitive.vertices[2].u }
-  end
-  local before, after = uPair(basePicture), uPair(flipped)
+  local after = uPair(flipped)
   Assert.isTrue(before[1] ~= after[1] and before[2] ~= after[2], "the layout mirrors the sampled texels")
   Assert.equal(after[1], before[2], "the mirror swaps the horizontal window")
   Assert.equal(after[2], before[1], "the mirror swaps the horizontal window")

@@ -99,12 +99,31 @@ local function camToRaw(value)
   return FxMath.s32(number)
 end
 
--- Builds the manager view and projection pair behind one primitive batch.
--- An explicit camera wins; otherwise the simulation manager camera feeds
--- the projection. Perspective 0 uses the perspective form, anything else
--- the orthographic form with extents from the half field of view.
-function M.cameraViewProjection(simulation, camera)
-  local cam = camera or simulation.camera or {}
+-- Camera fields behind one view/projection pair, in cache order.
+local CAMERA_FIELDS = {
+  "x",
+  "y",
+  "z",
+  "targetX",
+  "targetY",
+  "targetZ",
+  "upX",
+  "upY",
+  "upZ",
+  "perspective",
+  "near",
+  "far",
+  "halfFov",
+  "aspect",
+  "distance",
+}
+local NO_CAMERA = {}
+-- Last view/projection pair per camera record: cameras keep their values
+-- across most frames, so equal inputs answer the retained (read-only)
+-- matrices instead of rebuilding them per system per frame.
+local cameraCache = setmetatable({}, { __mode = "k" })
+
+local function buildViewProjection(cam)
   local eye = { x = camToRaw(cam.x), y = camToRaw(cam.y), z = camToRaw(cam.z) }
   local target = { x = camToRaw(cam.targetX), y = camToRaw(cam.targetY), z = camToRaw(cam.targetZ) }
   local upY = cam.upY == nil and 4096 or cam.upY
@@ -124,6 +143,36 @@ function M.cameraViewProjection(simulation, camera)
     return view, FxMath.orthoW(extentY, FxMath.s32(-extentY), FxMath.s32(-extentX), extentX, nearPlane, farPlane, 4096)
   end
   return view, FxMath.perspectiveW(nearPlane, farPlane, sinHalf, cosHalf, aspect, 4096)
+end
+
+-- Builds the manager view and projection pair behind one primitive batch.
+-- An explicit camera wins; otherwise the simulation manager camera feeds
+-- the projection. Perspective 0 uses the perspective form, anything else
+-- the orthographic form with extents from the half field of view. The
+-- returned matrices are shared and read-only.
+function M.cameraViewProjection(simulation, camera)
+  local cam = camera or simulation.camera or NO_CAMERA
+  local entry = cameraCache[cam]
+  if entry ~= nil then
+    local same = true
+    for index, field in ipairs(CAMERA_FIELDS) do
+      if entry[index] ~= cam[field] then
+        same = false
+        break
+      end
+    end
+    if same then
+      return entry.view, entry.proj
+    end
+  else
+    entry = {}
+    cameraCache[cam] = entry
+  end
+  for index, field in ipairs(CAMERA_FIELDS) do
+    entry[index] = cam[field]
+  end
+  entry.view, entry.proj = buildViewProjection(cam)
+  return entry.view, entry.proj
 end
 
 -- Pure source-order primitive production shared by the battle pass and the
@@ -165,81 +214,110 @@ local function particleScales(record, particle, drawType)
   return sx, sy
 end
 
--- Local quad corners for one particle: the parent offset rides the XY
--- quad, children center on the origin, and the XZ plane swaps the second
--- coordinate to depth. Every component passes through the hardware quad
--- packing before any matrix.
-local function localCorners(record, child, plane)
+-- Local quad corner signs in native corner order.
+local CORNER_SX = { -1, 1, 1, -1 }
+local CORNER_SY = { 1, 1, -1, -1 }
+
+-- Quantized local quad extents for one particle: the parent offset rides
+-- the XY quad, children center on the origin. Every component passes
+-- through the hardware quad packing before any matrix.
+---@param record table<string, unknown> emitter record
+---@param child table<string, unknown>? child record for child particles
+---@return integer left, integer right, integer top, integer bottom, integer zero quantized extents
+local function quantizedExtents(record, child)
   local offX, offY = 0, 0
   if child == nil and type(record.textureOffset) == "table" then
     offX = toRawWorld(record.textureOffset.x or 0)
     offY = toRawWorld(record.textureOffset.y or 0)
   end
-  local corners
+  local q = FxMath.vtx10Quantize
+  return q(offX - 4096), q(offX + 4096), q(offY + 4096), q(offY - 4096), q(0)
+end
+
+-- One local quad corner: the XZ plane swaps the second coordinate to depth.
+---@param index integer corner index 1..4
+---@param plane string local quad plane name
+---@param left integer quantized left extent
+---@param right integer quantized right extent
+---@param top integer quantized top extent
+---@param bottom integer quantized bottom extent
+---@param zero integer quantized zero extent
+---@return integer x, integer y, integer z quantized local corner
+local function cornerAt(index, plane, left, right, top, bottom, zero)
+  local first = CORNER_SX[index] < 0 and left or right
+  local second = CORNER_SY[index] > 0 and top or bottom
   if plane == "xz" then
-    corners = {
-      { x = offX - 4096, y = 0, z = offY + 4096 },
-      { x = offX + 4096, y = 0, z = offY + 4096 },
-      { x = offX + 4096, y = 0, z = offY - 4096 },
-      { x = offX - 4096, y = 0, z = offY - 4096 },
-    }
-  else
-    corners = {
-      { x = offX - 4096, y = offY + 4096, z = 0 },
-      { x = offX + 4096, y = offY + 4096, z = 0 },
-      { x = offX + 4096, y = offY - 4096, z = 0 },
-      { x = offX - 4096, y = offY - 4096, z = 0 },
-    }
+    return first, zero, second
   end
-  for _, corner in ipairs(corners) do
-    corner.x = FxMath.vtx10Quantize(corner.x)
-    corner.y = FxMath.vtx10Quantize(corner.y)
-    corner.z = FxMath.vtx10Quantize(corner.z)
-  end
-  return corners
+  return first, second, zero
 end
 
+---@param record table<string, unknown> emitter record
+---@param runtime table<string, unknown> emitter runtime
+---@return integer x, integer y, integer z raw resource base position
 local function resourceBase(record, runtime)
-  local source = (runtime.resource or {}).position or record.position
+  local resource = runtime.resource
+  local source = resource ~= nil and resource.position or record.position
   if type(source) ~= "table" then
-    return { x = 0, y = 0, z = 0 }
+    return 0, 0, 0
   end
-  return { x = toRawWorld(source.x), y = toRawWorld(source.y), z = toRawWorld(source.z) }
+  return toRawWorld(source.x), toRawWorld(source.y), toRawWorld(source.z)
 end
 
-local function worldRaw(particle)
-  return {
-    x = toRawWorld((particle.x or 0) + (particle.ex or 0)),
-    y = toRawWorld((particle.y or 0) + (particle.ey or 0)),
-    z = toRawWorld((particle.z or 0) + (particle.ez or 0)),
-  }
+-- View transform with the optional resource-base camera offset.
+---@param view number[] camera view matrix
+---@param offset boolean true when the resource-base camera offset applies
+---@param x integer raw x component
+---@param y integer raw y component
+---@param z integer raw z component
+---@param bx integer raw resource base x
+---@param by integer raw resource base y
+---@param bz integer raw resource base z
+---@return integer x, integer y, integer z raw view point
+local function viewed(view, offset, x, y, z, bx, by, bz)
+  local s32 = FxMath.s32
+  if offset then
+    local mx, my, mz = FxMath.viewXYZ(view, s32(x - bx), s32(y - by), s32(z - bz))
+    return s32(mx + bx), s32(my + by), s32(mz + bz)
+  end
+  return FxMath.viewXYZ(view, x, y, z)
 end
 
-local function rotationY(sin, cos)
-  return { cos, 0, FxMath.s32(-sin), 0, 4096, 0, sin, 0, cos }
-end
-
-local function rotationDiagonal(sin, cos)
-  local a = FxMath.fxMul(FxMath.s32(4096 - cos), 1365)
-  local b = FxMath.fxMul(sin, 2365)
-  local d = FxMath.s32(a + cos)
-  local p = FxMath.s32(a + b)
-  local n = FxMath.s32(a - b)
-  return { d, n, p, p, d, n, n, p, d }
-end
-
-local function polygonRotation(axis, sin, cos)
+local function rotationInto(out, axis, sin, cos)
   if axis == "diagonal" then
-    return rotationDiagonal(sin, cos)
+    local a = FxMath.fxMul(FxMath.s32(4096 - cos), 1365)
+    local b = FxMath.fxMul(sin, 2365)
+    local d = FxMath.s32(a + cos)
+    local p = FxMath.s32(a + b)
+    local n = FxMath.s32(a - b)
+    out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8], out[9] = d, n, p, p, d, n, n, p, d
+  else
+    out[1], out[2], out[3] = cos, 0, FxMath.s32(-sin)
+    out[4], out[5], out[6] = 0, 4096, 0
+    out[7], out[8], out[9] = sin, 0, cos
   end
-  return rotationY(sin, cos)
+  return out
 end
 
--- Projects one particle quad to clip space: selects the draw mode, builds
--- the local-to-view matrix in source order, then projects each corner.
+-- Producer-owned matrix scratch: the producer never re-enters itself.
+local AFFINE = {}
+local ROTATION_A, ROTATION_B, BASIS, SCALE, COMBINED = {}, {}, {}, {}, {}
+local CLIP_QUAD = {}
+
+-- Projects one particle quad to clip space into caller storage as four
+-- flat x, y, z, w corners: selects the draw mode, builds the
+-- local-to-view matrix in source order, then projects each corner.
 -- Directional billboards with a zero velocity cross draw nothing. Parent
 -- matrices scale before rotating; child matrices rotate before scaling.
-function M.particleClipQuad(runtime, particle, child, view, proj)
+---@param out number[] destination, 16 values
+---@param runtime table<string, unknown> emitter runtime
+---@param particle table<string, unknown> particle record under projection
+---@param child table<string, unknown>? child record for child particles
+---@param view number[] camera view matrix
+---@param proj number[] projection matrix
+---@return boolean drawn false when the quad draws nothing
+local function particleClipQuadInto(out, runtime, particle, child, view, proj)
+  local s32 = FxMath.s32
   local record = runtime.record
   local entry = child or record
   local drawType = entry.drawType or 0
@@ -248,145 +326,109 @@ function M.particleClipQuad(runtime, particle, child, view, proj)
   local plane = drawType >= 2 and (entry.polygonPlane or "xy") or "xy"
   local rotationAxis = entry.polygonRotationAxis or "y"
   local sx, sy = particleScales(record, particle, drawType)
-  local corners = localCorners(record, child, plane)
-  local world = worldRaw(particle)
-  local base = resourceBase(record, runtime)
+  local left, right, top, bottom, zero = quantizedExtents(record, child)
+  local wx = toRawWorld((particle.x or 0) + (particle.ex or 0))
+  local wy = toRawWorld((particle.y or 0) + (particle.ey or 0))
+  local wz = toRawWorld((particle.z or 0) + (particle.ez or 0))
+  local bx, by, bz = resourceBase(record, runtime)
   local offset = record.cameraOffset == true
+  local matrix = AFFINE
   if drawType == 0 or drawType == 1 then
-    local viewOrigin
-    if offset then
-      local shifted =
-        { x = FxMath.s32(world.x - base.x), y = FxMath.s32(world.y - base.y), z = FxMath.s32(world.z - base.z) }
-      local moved = FxMath.viewPoint(view, shifted)
-      viewOrigin =
-        { x = FxMath.s32(moved.x + base.x), y = FxMath.s32(moved.y + base.y), z = FxMath.s32(moved.z + base.z) }
-    else
-      viewOrigin = FxMath.viewPoint(view, world)
-    end
-    local matrix
+    local ox, oy, oz = viewed(view, offset, wx, wy, wz, bx, by, bz)
     if drawType == 0 then
       local sin = FxMath.sinIdx(particle.rtt or 0)
       local cos = FxMath.cosIdx(particle.rtt or 0)
-      matrix = {
-        FxMath.fxMul(cos, sx),
-        FxMath.fxMul(sin, sx),
-        0,
-        FxMath.fxMul(FxMath.s32(-sin), sy),
-        FxMath.fxMul(cos, sy),
-        0,
-        0,
-        0,
-        4096,
-        viewOrigin.x,
-        viewOrigin.y,
-        viewOrigin.z,
-      }
+      matrix[1], matrix[2], matrix[3] = FxMath.fxMul(cos, sx), FxMath.fxMul(sin, sx), 0
+      matrix[4], matrix[5], matrix[6] = FxMath.fxMul(s32(-sin), sy), FxMath.fxMul(cos, sy), 0
     else
-      local vel =
-        { x = toRawWorld(particle.vx or 0), y = toRawWorld(particle.vy or 0), z = toRawWorld(particle.vz or 0) }
+      local vx, vy, vz = toRawWorld(particle.vx or 0), toRawWorld(particle.vy or 0), toRawWorld(particle.vz or 0)
       -- cmr->_02/_12/_22: the camera z axis, the third row of our view.
-      local camZ = { x = view[7], y = view[8], z = view[9] }
-      local cross = FxMath.vecCross32({ x = vel.x, y = vel.y, z = vel.z }, camZ)
-      if cross.x == 0 and cross.y == 0 and cross.z == 0 then
-        return nil
+      local camX, camY, camZ = view[7], view[8], view[9]
+      local cx, cy, cz = FxMath.cross32(vx, vy, vz, camX, camY, camZ)
+      if cx == 0 and cy == 0 and cz == 0 then
+        return false
       end
-      local nx, ny, nz = FxMath.normalize32(cross.x, cross.y, cross.z)
-      local nvx, nvy, nvz = FxMath.normalize32(vel.x, vel.y, vel.z)
-      local dot = FxMath.s32(
-        FxMath.fxMul(nvx, FxMath.s32(-camZ.x))
-          + FxMath.fxMul(nvy, FxMath.s32(-camZ.y))
-          + FxMath.fxMul(nvz, FxMath.s32(-camZ.z))
-      )
+      local nx, ny, nz = FxMath.normalize32(cx, cy, cz)
+      local nvx, nvy, nvz = FxMath.normalize32(vx, vy, vz)
+      local dot = s32(FxMath.fxMul(nvx, s32(-camX)) + FxMath.fxMul(nvy, s32(-camY)) + FxMath.fxMul(nvz, s32(-camZ)))
       if dot < 0 then
-        dot = FxMath.s32(-dot)
+        dot = s32(-dot)
       end
       local dbb = record.dbbScale or 0
-      local stretched = FxMath.fxMul(sy, FxMath.s32(FxMath.fxMul(FxMath.s32(4096 - dot), FxMath.s32(dbb)) + 4096))
-      local dx = FxMath.s32(math.floor((nx * view[1] + ny * view[2] + nz * view[3]) / 4096))
-      local dy = FxMath.s32(math.floor((nx * view[4] + ny * view[5] + nz * view[6]) / 4096))
-      matrix = {
-        FxMath.fxMul(dx, sx),
-        FxMath.fxMul(dy, sx),
-        0,
-        FxMath.fxMul(FxMath.s32(-dy), stretched),
-        FxMath.fxMul(dx, stretched),
-        0,
-        0,
-        0,
-        4096,
-        viewOrigin.x,
-        viewOrigin.y,
-        viewOrigin.z,
-      }
+      local stretched = FxMath.fxMul(sy, s32(FxMath.fxMul(s32(4096 - dot), s32(dbb)) + 4096))
+      local dx = s32(math.floor((nx * view[1] + ny * view[2] + nz * view[3]) / 4096))
+      local dy = s32(math.floor((nx * view[4] + ny * view[5] + nz * view[6]) / 4096))
+      matrix[1], matrix[2], matrix[3] = FxMath.fxMul(dx, sx), FxMath.fxMul(dy, sx), 0
+      matrix[4], matrix[5], matrix[6] = FxMath.fxMul(s32(-dy), stretched), FxMath.fxMul(dx, stretched), 0
     end
-    local quad = {}
-    for index, corner in ipairs(corners) do
-      local moved = FxMath.matVec43(matrix, corner)
-      quad[index] = FxMath.projectViewPoint(moved, proj)
+    matrix[7], matrix[8], matrix[9] = 0, 0, 4096
+    matrix[10], matrix[11], matrix[12] = ox, oy, oz
+    for index = 1, 4 do
+      local px, py, pz = FxMath.affinePoint(matrix, cornerAt(index, plane, left, right, top, bottom, zero))
+      local base = (index - 1) * 4
+      out[base + 1], out[base + 2], out[base + 3], out[base + 4] = FxMath.projectXYZW(px, py, pz, proj)
     end
-    return quad
+    return true
   end
   local sin = FxMath.sinIdx(particle.rtt or 0)
   local cos = FxMath.cosIdx(particle.rtt or 0)
-  local rotation = polygonRotation(rotationAxis, sin, cos)
+  local rotation = rotationInto(ROTATION_A, rotationAxis, sin, cos)
   if drawType == 3 then
-    local fromCenter = entry.directionFromCenter == true
-    local direction
-    if fromCenter then
-      local localPos =
-        { x = toRawWorld(particle.x or 0), y = toRawWorld(particle.y or 0), z = toRawWorld(particle.z or 0) }
-      local nx, ny, nz = FxMath.normalize32(localPos.x, localPos.y, localPos.z)
-      direction = { x = FxMath.s32(-nx), y = FxMath.s32(-ny), z = FxMath.s32(-nz) }
+    local dx, dy, dz
+    if entry.directionFromCenter == true then
+      local nx, ny, nz =
+        FxMath.normalize32(toRawWorld(particle.x or 0), toRawWorld(particle.y or 0), toRawWorld(particle.z or 0))
+      dx, dy, dz = s32(-nx), s32(-ny), s32(-nz)
     else
-      local vel =
-        { x = toRawWorld(particle.vx or 0), y = toRawWorld(particle.vy or 0), z = toRawWorld(particle.vz or 0) }
-      local nx, ny, nz = FxMath.normalize32(vel.x, vel.y, vel.z)
-      direction = { x = nx, y = ny, z = nz }
+      dx, dy, dz =
+        FxMath.normalize32(toRawWorld(particle.vx or 0), toRawWorld(particle.vy or 0), toRawWorld(particle.vz or 0))
     end
-    local up = { x = 0, y = 4096, z = 0 }
-    local steep = FxMath.vecDot32(direction, up)
+    local ux, uy, uz = 0, 4096, 0
+    local steep = FxMath.dot32(dx, dy, dz, ux, uy, uz)
     if steep > 3277 or steep < -3277 then
-      up = { x = 4096, y = 0, z = 0 }
+      ux, uy, uz = 4096, 0, 0
     end
-    local cross1 = FxMath.vecCross32(direction, up)
-    local cross2 = FxMath.vecCross32(direction, cross1)
-    local basis = { cross1.x, cross1.y, cross1.z, direction.x, direction.y, direction.z, cross2.x, cross2.y, cross2.z }
-    rotation = FxMath.concat33(rotation, basis)
+    local c1x, c1y, c1z = FxMath.cross32(dx, dy, dz, ux, uy, uz)
+    local c2x, c2y, c2z = FxMath.cross32(dx, dy, dz, c1x, c1y, c1z)
+    local basis = BASIS
+    basis[1], basis[2], basis[3] = c1x, c1y, c1z
+    basis[4], basis[5], basis[6] = dx, dy, dz
+    basis[7], basis[8], basis[9] = c2x, c2y, c2z
+    rotation = FxMath.concat33Into(ROTATION_B, rotation, basis)
   end
-  local scale = { sx, 0, 0, 0, sy, 0, 0, 0, sy }
+  local scale = SCALE
+  scale[1], scale[2], scale[3] = sx, 0, 0
+  scale[4], scale[5], scale[6] = 0, sy, 0
+  scale[7], scale[8], scale[9] = 0, 0, sy
   local combined
   if child ~= nil then
-    combined = FxMath.concat33(rotation, scale)
+    combined = FxMath.concat33Into(COMBINED, rotation, scale)
   else
-    combined = FxMath.concat33(scale, rotation)
+    combined = FxMath.concat33Into(COMBINED, scale, rotation)
   end
-  local affine = {
-    combined[1],
-    combined[2],
-    combined[3],
-    combined[4],
-    combined[5],
-    combined[6],
-    combined[7],
-    combined[8],
-    combined[9],
-    world.x,
-    world.y,
-    world.z,
-  }
+  for index = 1, 9 do
+    matrix[index] = combined[index]
+  end
+  matrix[10], matrix[11], matrix[12] = wx, wy, wz
+  for index = 1, 4 do
+    local px, py, pz = FxMath.affinePoint(matrix, cornerAt(index, plane, left, right, top, bottom, zero))
+    local vx, vy, vz = viewed(view, offset, px, py, pz, bx, by, bz)
+    local base = (index - 1) * 4
+    out[base + 1], out[base + 2], out[base + 3], out[base + 4] = FxMath.projectXYZW(vx, vy, vz, proj)
+  end
+  return true
+end
+
+-- Projects one particle quad to clip space as four {x, y, z, w} corners,
+-- nil when the quad draws nothing.
+function M.particleClipQuad(runtime, particle, child, view, proj)
+  if not particleClipQuadInto(CLIP_QUAD, runtime, particle, child, view, proj) then
+    return nil
+  end
   local quad = {}
-  for index, corner in ipairs(corners) do
-    local placed = FxMath.matVec43(affine, corner)
-    local viewed
-    if offset then
-      local shifted =
-        { x = FxMath.s32(placed.x - base.x), y = FxMath.s32(placed.y - base.y), z = FxMath.s32(placed.z - base.z) }
-      local moved = FxMath.viewPoint(view, shifted)
-      viewed = { x = FxMath.s32(moved.x + base.x), y = FxMath.s32(moved.y + base.y), z = FxMath.s32(moved.z + base.z) }
-    else
-      viewed = FxMath.viewPoint(view, placed)
-    end
-    quad[index] = FxMath.projectViewPoint(viewed, proj)
+  for index = 1, 4 do
+    local base = (index - 1) * 4
+    quad[index] = { x = CLIP_QUAD[base + 1], y = CLIP_QUAD[base + 2], z = CLIP_QUAD[base + 3], w = CLIP_QUAD[base + 4] }
   end
   return quad
 end
@@ -399,66 +441,179 @@ local function emitterTint(channel)
   return math.floor(channel * 31 / 32)
 end
 
----@param simulation SplParticleSimulation captured simulation state, never advanced here
----@param camera table<string, unknown>? current system camera (kept for the full camera-aware geometry)
----@param resolveTexture fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil texture handle per particle
----@param out SplParticlePrimitive[]? caller-owned storage the records append to
----@return SplParticlePrimitive[] ordered primitive array
-function M.appendPrimitives(simulation, camera, resolveTexture, out)
-  local primitives = out or {}
+-- Fresh-shaped primitive record; the shared flags record is read-only.
+local PARTICLE_FLAGS = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false }
+local WHITE = { r = 31, g = 31, b = 31 }
+
+local function newPrimitive()
+  return { vertices = { {}, {}, {}, {} }, color5 = {}, flags = PARTICLE_FLAGS }
+end
+
+-- A caller-owned record pool { used = count, [i] = record } recycles
+-- primitive records across frames; nil allocates fresh records.
+local function acquirePrimitive(pool)
+  if pool == nil then
+    return newPrimitive()
+  end
+  local used = pool.used + 1
+  pool.used = used
+  local record = pool[used]
+  if record == nil then
+    record = newPrimitive()
+    pool[used] = record
+  end
+  return record
+end
+
+local function writeCorner(vertex, base, u, v)
+  vertex.clipX = CLIP_QUAD[base + 1]
+  vertex.clipY = CLIP_QUAD[base + 2]
+  vertex.clipZ = CLIP_QUAD[base + 3]
+  vertex.clipW = CLIP_QUAD[base + 4]
+  vertex.u = u
+  vertex.v = v
+end
+
+-- Appends one particle polygon unless it draws nothing.
+---@param primitives SplParticlePrimitive[] ordered primitive array under appending
+---@param pool { used: integer, [integer]: table<string, unknown> }? caller-owned record pool
+---@param ordinal integer native submission ordinal before the append
+---@param view number[] camera view matrix
+---@param proj number[] projection matrix
+---@param resolveTexture (fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil)?
+---@param textures table<integer, table<string, unknown>>? staged textures by source id
+---@param runtime table<string, unknown> emitter runtime
+---@param particle table<string, unknown> particle record under projection
+---@param child table<string, unknown>? child record for child particles
+---@param s number horizontal UV span
+---@param t number vertical UV span
+---@return integer ordinal native submission ordinal after the append
+local function appendParticle(
+  primitives,
+  pool,
+  ordinal,
+  view,
+  proj,
+  resolveTexture,
+  textures,
+  runtime,
+  particle,
+  child,
+  s,
+  t
+)
+  local effective = math.floor(particle.baseAlpha * (particle.animAlpha + 1) / 32)
+  if effective <= 0 then
+    return ordinal
+  end
+  if not particleClipQuadInto(CLIP_QUAD, runtime, particle, child, view, proj) then
+    return ordinal
+  end
+  ordinal = ordinal + 1
+  local color = particle.colorRgb or WHITE
+  local texNo = child ~= nil and child.texNo or particle.texNo
+  local material
+  if textures ~= nil then
+    material = assert(textures[texNo], "particle texture is staged")
+  elseif resolveTexture ~= nil then
+    material = resolveTexture(runtime, particle, child)
+  end
+  local record = acquirePrimitive(pool)
+  local vertices = record.vertices
+  writeCorner(vertices[1], 0, 0, 0)
+  writeCorner(vertices[2], 4, s, 0)
+  writeCorner(vertices[3], 8, s, t)
+  writeCorner(vertices[4], 12, 0, t)
+  local color5 = record.color5
+  color5.r, color5.g, color5.b = emitterTint(color.r), emitterTint(color.g), emitterTint(color.b)
+  record.alpha5 = effective
+  record.polygonId = particle.pid or 5
+  record.texNo = texNo
+  record.material = material
+  record.submissionOrdinal = ordinal
+  record.alphaUsage = nil
+  primitives[#primitives + 1] = record
+  return ordinal
+end
+
+local function appendInto(simulation, camera, resolveTexture, textures, primitives, pool)
   local view, proj = M.cameraViewProjection(simulation, camera)
   local ordinal = #primitives
-  local function append(runtime, particle, child, spanS, spanT)
-    local effective = math.floor(particle.baseAlpha * (particle.animAlpha + 1) / 32)
-    if effective <= 0 then
-      return
-    end
-    local quad = M.particleClipQuad(runtime, particle, child, view, proj)
-    if quad == nil then
-      return
-    end
-    ordinal = ordinal + 1
-    local color = particle.colorRgb or { r = 31, g = 31, b = 31 }
-    local s, t = spanS or 1, spanT or 1
-    primitives[#primitives + 1] = {
-      vertices = {
-        { clipX = quad[1].x, clipY = quad[1].y, clipZ = quad[1].z, clipW = quad[1].w, u = 0, v = 0 },
-        { clipX = quad[2].x, clipY = quad[2].y, clipZ = quad[2].z, clipW = quad[2].w, u = s, v = 0 },
-        { clipX = quad[3].x, clipY = quad[3].y, clipZ = quad[3].z, clipW = quad[3].w, u = s, v = t },
-        { clipX = quad[4].x, clipY = quad[4].y, clipZ = quad[4].z, clipW = quad[4].w, u = 0, v = t },
-      },
-      color5 = { r = emitterTint(color.r), g = emitterTint(color.g), b = emitterTint(color.b) },
-      alpha5 = effective,
-      polygonId = particle.pid or 5,
-      texNo = child ~= nil and child.texNo or particle.texNo,
-      material = resolveTexture ~= nil and resolveTexture(runtime, particle, child) or nil,
-      submissionOrdinal = ordinal,
-      flags = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false },
-    }
-  end
   for emitterIndex = #simulation.emitters, 1, -1 do
     local runtime = simulation.emitters[emitterIndex]
-    local childFirst = runtime.record.drawChildFirst == true
-    local childRecord = runtime.record.child
-    local parentS, parentT = uvSpan(runtime.record, nil)
-    local childS, childT = uvSpan(runtime.record, childRecord)
+    local record = runtime.record
+    local childFirst = record.drawChildFirst == true
+    local childRecord = record.child
+    local parentS, parentT = uvSpan(record, nil)
+    local childS, childT = uvSpan(record, childRecord)
+    local children = runtime.children
     if childFirst then
-      for childIndex = #runtime.children, 1, -1 do
-        append(runtime, runtime.children[childIndex], childRecord, childS, childT)
+      for childIndex = #children, 1, -1 do
+        ordinal = appendParticle(
+          primitives,
+          pool,
+          ordinal,
+          view,
+          proj,
+          resolveTexture,
+          textures,
+          runtime,
+          children[childIndex],
+          childRecord,
+          childS,
+          childT
+        )
       end
     end
-    if not runtime.record.hideParent then
-      for particleIndex = #runtime.particles, 1, -1 do
-        append(runtime, runtime.particles[particleIndex], nil, parentS, parentT)
+    if not record.hideParent then
+      local particles = runtime.particles
+      for particleIndex = #particles, 1, -1 do
+        ordinal = appendParticle(
+          primitives,
+          pool,
+          ordinal,
+          view,
+          proj,
+          resolveTexture,
+          textures,
+          runtime,
+          particles[particleIndex],
+          nil,
+          parentS,
+          parentT
+        )
       end
     end
     if not childFirst then
-      for childIndex = #runtime.children, 1, -1 do
-        append(runtime, runtime.children[childIndex], childRecord, childS, childT)
+      for childIndex = #children, 1, -1 do
+        ordinal = appendParticle(
+          primitives,
+          pool,
+          ordinal,
+          view,
+          proj,
+          resolveTexture,
+          textures,
+          runtime,
+          children[childIndex],
+          childRecord,
+          childS,
+          childT
+        )
       end
     end
   end
   return primitives
+end
+
+---@param simulation SplParticleSimulation captured simulation state, never advanced here
+---@param camera table<string, unknown>? current system camera (kept for the full camera-aware geometry)
+---@param resolveTexture fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil texture handle per particle
+---@param out SplParticlePrimitive[]? caller-owned storage the records append to
+---@param pool { used: integer, [integer]: table<string, unknown> }? caller-owned record pool recycled across frames (records stay valid until the pool resets)
+---@return SplParticlePrimitive[] ordered primitive array
+function M.appendPrimitives(simulation, camera, resolveTexture, out, pool)
+  return appendInto(simulation, camera, resolveTexture, nil, out or {}, pool)
 end
 
 -- Collects native particle polygons from every live draw system in
@@ -472,8 +627,9 @@ end
 -- picture blanket, which already discards alpha-zero corners.
 ---@param systems table<integer, table<string, unknown>> live draw systems in caller-given order
 ---@param out SplParticlePrimitive[]? caller-owned storage the records append to
+---@param pool { used: integer, [integer]: table<string, unknown> }? caller-owned record pool recycled across frames (records stay valid until the pool resets)
 ---@return SplParticlePrimitive[] ordered primitive array
-function M.collectSystemsPrimitives(systems, out)
+function M.collectSystemsPrimitives(systems, out, pool)
   local primitives = out or {}
   for _, system in ipairs(systems) do
     -- A submitted system missing its simulation or texture table is a
@@ -484,47 +640,30 @@ function M.collectSystemsPrimitives(systems, out)
     assert(type(system.textures) == "table", "particle draw systems carry their texture table")
     local simulation = system.simulation --[[@as table<string, unknown>]]
     local textures = system.textures --[[@as table<integer, table<string, unknown>>]]
-    do
-      local usageByTexture = system.textureAlphaUsage --[[@as table<integer, table<string, unknown>>?]]
-      if usageByTexture ~= nil and next(usageByTexture) == nil then
-        usageByTexture = nil
-      end
-      local usageByMaterial = nil
-      if type(usageByTexture) == "table" then
-        usageByMaterial = {}
-        for texNo, usage in pairs(usageByTexture) do
-          local handle = textures[texNo]
-          if handle ~= nil then
-            usageByMaterial[handle] = usage
-          end
-        end
-      end
-      ---@param runtime table<string, unknown>
-      ---@param particle table<string, unknown>
-      ---@param child table<string, unknown>?
-      ---@return table<string, unknown> staged particle texture
-      local function resolveTexture(runtime, particle, child)
-        local _ = runtime
-        local texNo = child ~= nil and child.texNo or particle.texNo
-        return assert(textures[texNo], "particle texture is staged")
-      end
-      local first = #primitives + 1
-      M.appendPrimitives(simulation, nil, resolveTexture, primitives)
-      for index = first, #primitives do
-        local primitive = primitives[index]
-        if usageByMaterial == nil then
-          -- Systems without a compiled usage table (legacy synthetic
-          -- rigs) keep the picture blanket, which already discards
-          -- alpha-zero corners instead of writing depth on the
-          -- opaque path.
-          primitive.alphaUsage = FALLBACK_PARTICLE_ALPHA_USAGE
-        else
-          -- Staged textures carry their exact decoder coverage flags:
-          -- a missing entry fails loudly instead of hardening
-          -- translucent texels into the cutout/opaque classification.
-          primitive.alphaUsage =
-            assert(usageByMaterial[primitive.material], "particle texture is staged with its alpha usage")
-        end
+    local usageByTexture = system.textureAlphaUsage --[[@as table<integer, table<string, unknown>>?]]
+    if usageByTexture ~= nil and next(usageByTexture) == nil then
+      usageByTexture = nil
+    end
+    local first = #primitives + 1
+    appendInto(simulation, nil, nil, textures, primitives, pool)
+    for index = first, #primitives do
+      local primitive = primitives[index]
+      if usageByTexture == nil then
+        -- Systems without a compiled usage table (legacy synthetic
+        -- rigs) keep the picture blanket, which already discards
+        -- alpha-zero corners instead of writing depth on the
+        -- opaque path.
+        primitive.alphaUsage = FALLBACK_PARTICLE_ALPHA_USAGE
+      else
+        -- Staged textures carry their exact decoder coverage flags:
+        -- a missing entry fails loudly instead of hardening
+        -- translucent texels into the cutout/opaque classification.
+        primitive.alphaUsage = assert(
+          usageByTexture[
+            primitive.texNo --[[@as integer]]
+          ],
+          "particle texture is staged with its alpha usage"
+        )
       end
     end
   end

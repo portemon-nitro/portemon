@@ -420,6 +420,28 @@ local STATUS_ROOTS = {
   infatuation = "BATTLE_ANIMATION_INFATUATED",
 }
 
+-- Feedback roots any turn may play whatever the active roster selects:
+-- applied status, stat stage changes, and level-up. Level-up still plays
+-- with Battle Scene off; the others follow the scene gate.
+---@param battleScene boolean launch Battle Scene choice
+---@return string[] distinct flat effect keys in stable order
+function BattlePresentationFlow.feedbackEffects(battleScene)
+  local keys = { "BATTLE_ANIMATION_LEVEL_UP" }
+  if battleScene then
+    local seen = {}
+    for _, root in pairs(STATUS_ROOTS) do
+      if not seen[root] then
+        seen[root] = true
+        keys[#keys + 1] = root
+      end
+    end
+    keys[#keys + 1] = "BATTLE_ANIMATION_STAT_BOOST"
+    keys[#keys + 1] = "BATTLE_ANIMATION_STAT_DROP"
+    table.sort(keys)
+  end
+  return keys
+end
+
 ---@param packet table<string, unknown> detached delivery packet picturing the event battlers
 ---@param entries table<integer, table<string, unknown>> sanitized actor/target identities under resolution
 ---@param role string actor or target role under diagnosis

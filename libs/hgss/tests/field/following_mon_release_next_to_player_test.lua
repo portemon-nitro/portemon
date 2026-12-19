@@ -311,14 +311,17 @@ function T.arrival_rejoin_hides_until_the_first_trail_step()
   w.manager:dispose()
 end
 
+-- Retail's "visible flag" is the map object's invisible bit, so the command
+-- answers true without a follower or while it is hidden, and false for a
+-- shown follower (the one field-move scripts swap places with).
 function T.inactive_or_visible_answers_no_follower_visible_and_hidden()
   local w = world("ALLOW")
   Assert.isTrue(w.controller:isInactiveOrVisible(), "no follower reads inactive")
   local partnerId = installFollower(w, 0)
   w.manager:show(partnerId)
-  Assert.isTrue(w.controller:isInactiveOrVisible(), "a visible follower reads visible")
+  Assert.isFalse(w.controller:isInactiveOrVisible(), "a shown follower reads false")
   w.manager:hide(partnerId)
-  Assert.isFalse(w.controller:isInactiveOrVisible(), "an active hidden follower reads false")
+  Assert.isTrue(w.controller:isInactiveOrVisible(), "an active hidden follower reads true")
   w.manager:dispose()
 end
 

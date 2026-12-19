@@ -128,6 +128,10 @@ function BattleScene.settledCenter(row)
     assert(row.settledY, "slot rows carry their settled row") --[[@as number]]
 end
 
+local ROWS_BY_SIDE_TYPE = setmetatable({}, { __mode = "k" })
+local PLAYER_DOUBLE_TYPES = { 2, 4 }
+local FOE_DOUBLE_TYPES = { 3, 5 }
+
 -- Resolves one live battler's native slot row. Records without a native
 -- position keep the single-battle row of their side; doubled records
 -- take their side's row by sorted slot order, so a surviving slot never
@@ -139,12 +143,17 @@ end
 function BattleScene.slotRow(battler, order, rows)
   assert(type(battler) == "table", "slot geometry reads its battler")
   assert(type(rows) == "table", "slot geometry reads the published geometry rows")
-  local bySideType = {}
-  for _, row in ipairs(rows) do
-    bySideType[row.sideType] = row
+  -- The published geometry is immutable, so its side-type index builds once.
+  local bySideType = ROWS_BY_SIDE_TYPE[rows]
+  if bySideType == nil then
+    bySideType = {}
+    for _, row in ipairs(rows) do
+      bySideType[row.sideType] = row
+    end
+    ROWS_BY_SIDE_TYPE[rows] = bySideType
   end
   local singleType = battler.side == 1 and 0 or 1
-  local doubleTypes = battler.side == 1 and { 2, 4 } or { 3, 5 }
+  local doubleTypes = battler.side == 1 and PLAYER_DOUBLE_TYPES or FOE_DOUBLE_TYPES
   local position = battler.position
   if type(position) == "number" and type(order) == "table" then
     for index, slot in ipairs(order) do
@@ -267,14 +276,38 @@ function BattleScene.hpComponentBase(colorIdx)
   return BattleScene.HP_RED_BASE
 end
 
+-- Child table under one memo key, created on first use.
+---@param parent table<unknown, unknown>
+---@param key unknown
+---@param weak boolean? true to weakly key the created child
+---@return table<unknown, unknown>
+local function memoChild(parent, key, weak)
+  local child = parent[key] --[[@as table<unknown, unknown>?]]
+  if child == nil then
+    child = weak and setmetatable({}, { __mode = "k" }) or {}
+    parent[key] = child
+  end
+  return child
+end
+
+-- Shared fill rows by filled pixel count: the HUD bars repaint every
+-- frame from a handful of settled values, so each distinct row builds once.
+local HP_FILLS_BY_PIXELS = {}
+local EXP_FILLS_BY_PIXELS = {}
+
 -- Per-tile 0..8 fill levels behind one checkpoint
 -- (BattleHpBar_Util_MakeHpBarPixelBuffer with settled values): full
 -- tiles drain first, the minimum-visible rule seeds the first tile.
+-- The answer is shared and read-only.
 ---@param hp unknown displayed health under reading
 ---@param maxHp unknown health ceiling under reading
 ---@return integer[] six fill levels
 function BattleScene.hpTileFills(hp, maxHp)
   local pixels = BattleScene.hpPixels(hp, maxHp)
+  local cached = HP_FILLS_BY_PIXELS[pixels]
+  if cached ~= nil then
+    return cached
+  end
   local fills = { 0, 0, 0, 0, 0, 0 }
   local rest = pixels
   for index = 1, BattleScene.HP_TILES do
@@ -288,6 +321,7 @@ function BattleScene.hpTileFills(hp, maxHp)
       break
     end
   end
+  HP_FILLS_BY_PIXELS[pixels] = fills
   return fills
 end
 
@@ -311,28 +345,39 @@ function BattleScene.expPixels(into, span)
 end
 
 -- Per-tile 0..8 fill levels behind one experience checkpoint, using the
--- same settled pixel-buffer rule as health over twelve tiles.
+-- same settled pixel-buffer rule as health over twelve tiles. The answer
+-- is shared and read-only.
 ---@param into unknown progress within the level under reading
 ---@param span unknown level span under reading
 ---@return integer[] twelve fill levels
 function BattleScene.expTileFills(into, span)
   local pixels = BattleScene.expPixels(into, span)
-  local fills = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
-  if pixels == 0 then
-    return fills
+  local cached = EXP_FILLS_BY_PIXELS[pixels]
+  if cached ~= nil then
+    return cached
   end
+  local fills = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
   local rest = pixels
   for index = 1, BattleScene.EXP_TILES do
     if rest >= 8 then
       fills[index] = 8
       rest = rest - 8
-    else
+    elseif rest > 0 then
       fills[index] = rest
+      break
+    else
       break
     end
   end
+  EXP_FILLS_BY_PIXELS[pixels] = fills
   return fills
 end
+
+-- Memoized character-buffer writes per immutable patch map: weakly keyed
+-- by the staged map so a released manifest drops its rows.
+local HP_PATCHES = setmetatable({}, { __mode = "k" })
+local EXP_PATCHES = setmetatable({}, { __mode = "k" })
+local ICON_PATCHES = setmetatable({}, { __mode = "k" })
 
 -- Produces the six source character-buffer writes for one health-box side
 -- type. Span starts are character-buffer tile indices emitted by C03.
@@ -340,10 +385,16 @@ end
 ---@param sideType integer native health-box side type
 ---@param hp unknown displayed health under reading
 ---@param maxHp unknown health ceiling under reading
----@return table<integer, { barIndex: integer, tile: integer, sourceTile: integer, fill: integer }> ordered character tile patches
+---@return table<integer, { barIndex: integer, tile: integer, sourceTile: integer, fill: integer }> shared read-only ordered character tile patches
 function BattleScene.hpPatchTiles(patchSpans, sideType, hp, maxHp)
   assert(type(patchSpans) == "table", "health patches read the published patch map")
   assert(type(sideType) == "number" and sideType == math.floor(sideType), "health patches read a native side type")
+  local pixels = BattleScene.hpPixels(hp, maxHp)
+  local bySide = memoChild(memoChild(HP_PATCHES, patchSpans), sideType)
+  local cached = bySide[pixels]
+  if cached ~= nil then
+    return cached
+  end
   local record
   for _, candidate in
     ipairs(patchSpans.hp --[[@as table<integer, table<string, unknown>>]])
@@ -370,6 +421,7 @@ function BattleScene.hpPatchTiles(patchSpans, sideType, hp, maxHp)
     end
   end
   assert(barIndex == BattleScene.HP_TILES, "health patch spans cover six displayed cells")
+  bySide[pixels] = patches
   return patches
 end
 
@@ -403,10 +455,15 @@ end
 -- row; source spans split after the fifth cell.
 ---@param patchSpans table<string, unknown> normalized HUD patch map
 ---@param fills integer[] twelve fill levels from the displayed task
----@return table<integer, { barIndex: integer, tile: integer, sourceTile: integer, fill: integer }> ordered character tile patches
+---@return table<integer, { barIndex: integer, tile: integer, sourceTile: integer, fill: integer }> shared read-only ordered character tile patches
 function BattleScene.expPatchTiles(patchSpans, fills)
   assert(type(patchSpans) == "table", "experience patches read the published patch map")
   assert(#fills == BattleScene.EXP_TILES, "experience patches cover twelve displayed cells")
+  local byFills = memoChild(EXP_PATCHES, patchSpans, true)
+  local cached = byFills[fills]
+  if cached ~= nil then
+    return cached
+  end
   local patches, barIndex = {}, 0
   local spans = patchSpans.experience --[[@as table<integer, { tile: integer, count: integer }?>]]
   for _, span in ipairs(spans) do
@@ -423,6 +480,7 @@ function BattleScene.expPatchTiles(patchSpans, fills)
     end
   end
   assert(barIndex == BattleScene.EXP_TILES, "experience patch spans cover twelve displayed cells")
+  byFills[fills] = patches
   return patches
 end
 
@@ -451,6 +509,36 @@ local HUD_GENDER_COMPONENT = {
   genderless = { 64, 65, 76, 77 },
 }
 
+-- Appends one visible icon field's destination/source tile pairs.
+---@param patches table<integer, { tile: integer, sourceTile: integer }> pairs under building
+---@param patchSpans table<string, unknown> normalized native icon destinations
+---@param sideType integer native health-box side type
+---@param field string icon field under writing
+---@param sourceTiles integer[] source component tiles in write order
+local function appendIconPatches(patches, patchSpans, sideType, field, sourceTiles)
+  local spansBySide = nil
+  for _, candidate in
+    ipairs(patchSpans[field] --[[@as table<integer, table<string, unknown>>]])
+  do
+    if candidate.sideType == sideType then
+      spansBySide = candidate
+      break
+    end
+  end
+  assert(spansBySide ~= nil, "icon spans cover the selected side type")
+  local spans = spansBySide.spans or (spansBySide.tile and { spansBySide } or spansBySide)
+  local index = 0
+  for _, span in ipairs(spans) do
+    for offset = 0, span.count - 1 do
+      local sourceTile = sourceTiles[index + 1]
+      assert(sourceTile ~= nil, "source component art covers every native write tile")
+      patches[#patches + 1] = { tile = span.tile + offset, sourceTile = sourceTile }
+      index = index + 1
+    end
+  end
+  assert(index > 0, "visible icon fields have a source character span")
+end
+
 -- Resolves source HUD icon component tiles and the native character-buffer
 -- destinations. Tile spans are normalized by the ROM producer from the
 -- battle_hp_bar.c write tables; the component ids follow
@@ -460,49 +548,36 @@ local HUD_GENDER_COMPONENT = {
 ---@param condition string? displayed major condition key
 ---@param gender string? displayed gender category
 ---@param caught boolean? native caught marker, when exposed by the event snapshot
----@return table<integer, { tile: integer, sourceTile: integer }> destination/source tile pairs
+---@return table<integer, { tile: integer, sourceTile: integer }> shared read-only destination/source tile pairs
 function BattleScene.hudIconPatchTiles(patchSpans, sideType, condition, gender, caught)
   assert(type(patchSpans) == "table", "HUD icons read the published patch map")
   assert(type(sideType) == "number" and sideType == math.floor(sideType), "HUD icons read a native side type")
-  local patches = {}
-  local function append(field, sourceTiles, required)
-    local bySide = patchSpans[field]
-    local spansBySide = nil
-    for _, candidate in
-      ipairs(bySide --[[@as table<integer, table<string, unknown>>]])
-    do
-      if candidate.sideType == sideType then
-        spansBySide = candidate
-        break
-      end
-    end
-    assert(spansBySide ~= nil, "icon spans cover the selected side type")
-    local spans = spansBySide.spans or (spansBySide.tile and { spansBySide } or spansBySide)
-    local index = 0
-    for _, span in ipairs(spans) do
-      for offset = 0, span.count - 1 do
-        local sourceTile = sourceTiles[index + 1]
-        assert(sourceTile ~= nil, "source component art covers every native write tile")
-        patches[#patches + 1] = { tile = span.tile + offset, sourceTile = sourceTile }
-        index = index + 1
-      end
-    end
-    assert(not required or index > 0, "visible icon fields have a source character span")
-  end
-
   local key = condition == nil and "healthy" or (HUD_STATUS_ALIASES[condition] or condition)
+  local caughtKey
+  if caught == nil then
+    caughtKey = "none"
+  else
+    caughtKey = caught
+  end
+  local byCaught = memoChild(memoChild(memoChild(memoChild(ICON_PATCHES, patchSpans), sideType), key), gender or "none")
+  local cached = byCaught[caughtKey]
+  if cached ~= nil then
+    return cached
+  end
+  local patches = {}
   local status = HUD_STATUS_COMPONENT[key]
   assert(status ~= nil, "displayed battle conditions have a native health-box icon")
-  append("status", { status, status + 1, status + 2 }, true)
+  appendIconPatches(patches, patchSpans, sideType, "status", { status, status + 1, status + 2 })
   if gender ~= nil then
     local component = HUD_GENDER_COMPONENT[gender]
     assert(component ~= nil, "displayed gender uses a native health-box icon")
-    append("gender", component, true)
+    appendIconPatches(patches, patchSpans, sideType, "gender", component)
   end
   if caught ~= nil then
     assert(type(caught) == "boolean", "native caught marker is boolean")
-    append("caught", { caught and 59 or 38 }, true)
+    appendIconPatches(patches, patchSpans, sideType, "caught", { caught and 59 or 38 })
   end
+  byCaught[caughtKey] = patches
   return patches
 end
 
@@ -542,11 +617,33 @@ local function backgroundLayer(layers, key)
   error("unknown effect BG layer: " .. key, 0)
 end
 
+-- Interned entry identities by combatant then activation, so per-frame
+-- lookups never rebuild the key string.
+local ENTRY_KEYS = {}
+
 ---@param battler table<string, unknown> displayed battler facts under reading
 ---@return string entry identity scoping the visual progress
 local function entryKey(battler)
-  return tostring(battler.combatant) .. ":" .. tostring(battler.activation)
+  local combatant = battler.combatant
+  local activation = battler.activation
+  if combatant == nil then
+    return "nil:" .. tostring(activation)
+  end
+  local byActivation = ENTRY_KEYS[combatant]
+  if byActivation == nil then
+    byActivation = {}
+    ENTRY_KEYS[combatant] = byActivation
+  end
+  -- A nil activation names its own interned key slot.
+  local slot = activation == nil and ENTRY_KEYS or activation
+  local key = byActivation[slot]
+  if key == nil then
+    key = tostring(combatant) .. ":" .. tostring(activation)
+    byActivation[slot] = key
+  end
+  return key
 end
+BattleScene.entryKey = entryKey
 
 local PICTURE_STATE_FIELDS = {
   portraitSelector = true,
@@ -611,6 +708,51 @@ local function copyPictureState(state)
     end
   end
   return copy
+end
+
+-- Tables created for published frames and views: only these are rewritten
+-- in place, never a table a reader stored into a published record.
+local frameTables = setmetatable({}, { __mode = "k" })
+
+---@return table<string, unknown> fresh frame-owned table
+local function frameTable()
+  local created = {}
+  frameTables[created] = true
+  return created
+end
+
+-- Copies one picture-state field set into a reused picture record: tint
+-- and palette-fade records copy into the record's own tables, every
+-- other value is shared exactly like the owned state.
+---@param into table<string, unknown> producer-owned picture record
+---@param state table<string, unknown> owned picture state or task patch
+local function writePictureState(into, state)
+  for key, value in pairs(state) do
+    if (key == "pictureTint" or key == "shadowTint") and type(value) == "table" then
+      local tint = into[key]
+      if not frameTables[tint] then
+        tint = frameTable()
+      end
+      tint.r, tint.g, tint.b, tint.a = value.r, value.g, value.b, value.a
+      into[key] = tint
+    elseif key == "paletteFade" and type(value) == "table" then
+      local fade = into[key]
+      if not frameTables[fade] then
+        fade = frameTable()
+      end
+      fade.intensity = value.intensity
+      fade.current = value.current
+      fade.finish = value.finish
+      fade.delayCounter = value.delayCounter
+      fade.delayLength = value.delayLength
+      fade.targetColor = value.targetColor
+      fade.active = value.active
+      fade.applied = value.applied
+      into[key] = fade
+    else
+      into[key] = value
+    end
+  end
 end
 
 local function copyPictureTask(task)
@@ -1112,6 +1254,45 @@ function BattleScene:pictureState(battler)
   return merged
 end
 
+-- The same per-activation presentation view as pictureState, written into
+-- one scene-owned record per activation that the next read of that
+-- activation rewrites: per-frame readers copy its fields out immediately
+-- instead of allocating a detached view every frame.
+---@param battler table<string, unknown> activation whose view is read
+---@return table<string, unknown>? scene-owned presentation view, valid until the next read of this activation
+function BattleScene:pictureStateView(battler)
+  assert(not self._released, "released scenes expose no picture state")
+  assert(type(battler) == "table" and type(battler.combatant) == "number", "picture state uses an activation identity")
+  local key = entryKey(battler)
+  local owned = self._pictureStates[key]
+  local slot = self._taskPicturePatches[key]
+  if owned == nil and slot == nil then
+    return nil
+  end
+  local views = self._pictureStateViews
+  if views == nil then
+    views = {}
+    self._pictureStateViews = views
+  end
+  local record = views[key]
+  if record == nil then
+    record = {}
+    views[key] = record
+  end
+  for field in pairs(record) do
+    if (owned == nil or owned.current[field] == nil) and (slot == nil or slot.patch[field] == nil) then
+      record[field] = nil
+    end
+  end
+  if owned ~= nil then
+    writePictureState(record, owned.current)
+  end
+  if slot ~= nil then
+    writePictureState(record, slot.patch)
+  end
+  return record
+end
+
 -- Restores the presentation snapshot captured by the first source patch.
 ---@param battler table<string, unknown> activation being restored
 ---@return table<string, unknown>? detached restored presentation snapshot
@@ -1386,13 +1567,22 @@ function BattleScene:writeScanlineRows(rows, layer)
   assert(not self._released, "released scenes write no scanline rows")
   assert(type(rows) == "table" and #rows == 192, "scanline writes cover every visible scanline")
   assert(layer == "battlefield" or layer == "transition", "scanline writes name their main-engine BG layer")
-  local copy = {}
+  local store = self._scanlineStore
+  if store == nil then
+    store = {}
+    for index = 1, 192 do
+      store[index] = { x = 0, y = 0 }
+    end
+    self._scanlineStore = store
+  end
   for index = 1, 192 do
     local row = rows[index]
     assert(type(row) == "table", "scanline rows carry their per-row offsets")
-    copy[index] = { x = row.x or 0, y = row.y or 0 }
+    local slot = store[index]
+    slot.x = row.x or 0
+    slot.y = row.y or 0
   end
-  self._scanlineRows = copy
+  self._scanlineRows = store
   self._scanlineLayer = layer
 end
 
@@ -1437,92 +1627,163 @@ function BattleScene:wrapperDisplayPolicy()
   }
 end
 
--- Returns a detached immutable animation frame for the renderer: main
--- and sub engine planes, base and working palettes, battler pictures,
--- OBJ instances, detached pre-calc particle geometry, the source
--- scanline buffer and the wrapper display policy. Mutating the
--- returned record never affects scene state.
----@return table<string, unknown> detached source frame
+-- Rewrites one published animation table in place from scene state:
+-- nested tables down to six levels copy into the destination's own
+-- tables (reused across frames), deeper ones are shared, and fields the
+-- source no longer carries are dropped.
+---@param into table<unknown, unknown> producer-owned destination
+---@param source table<unknown, unknown> scene state under publication
+---@param depth integer nesting depth of the source table
+---@return table<unknown, unknown> the destination
+local function copyFrameInto(into, source, depth)
+  for field in pairs(into) do
+    if source[field] == nil then
+      into[field] = nil
+    end
+  end
+  for field, entry in pairs(source) do
+    if type(entry) == "table" and depth < 6 then
+      local child = into[field]
+      if not frameTables[child] then
+        child = frameTable()
+      end
+      into[field] = copyFrameInto(child, entry, depth + 1)
+    else
+      into[field] = entry
+    end
+  end
+  return into
+end
+
+-- Idle scanline rows: every frame without a scanline effect publishes this
+-- one read-only all-zero table instead of building 192 fresh rows twice.
+local IDLE_SCANLINE_ROWS = {}
+for index = 1, 192 do
+  IDLE_SCANLINE_ROWS[index] = { x = 0, y = 0 }
+end
+
+local EMPTY = {}
+local ENGINES = { "main", "sub" }
+
+-- Copies the active scanline offsets into one reused 192-row buffer.
+---@param buffer table<integer, { x: integer, y: integer }>? reused rows, nil before the first scanline frame
+---@param rows table<integer, { x: integer, y: integer }> active scene rows
+---@return table<integer, { x: integer, y: integer }> written rows
+local function writeScanlines(buffer, rows)
+  if buffer == nil then
+    buffer = {}
+    for index = 1, 192 do
+      buffer[index] = { x = 0, y = 0 }
+    end
+  end
+  for index = 1, 192 do
+    local row = rows[index]
+    local slot = buffer[index]
+    slot.x = row ~= nil and row.x or 0
+    slot.y = row ~= nil and row.y or 0
+  end
+  return buffer
+end
+
+-- Returns the animation frame for the renderer: main and sub engine
+-- planes, base and working palettes, battler pictures, OBJ instances,
+-- detached pre-calc particle geometry, the source scanline buffer and the
+-- wrapper display policy. The record and its nested tables belong to the
+-- scene and are rewritten in place by the next call: it stays valid for
+-- the current frame only, and mutating it never affects scene state.
+-- Idle scanline rows are a shared read-only table.
+---@return table<string, unknown> scene-owned source frame, valid until the next call
 function BattleScene:animationFrame()
   assert(not self._released, "released scenes publish no animation frame")
-  local function copyValue(value, depth)
-    if type(value) ~= "table" or depth > 6 then
-      return value
-    end
-    local copy = {}
-    for field, entry in pairs(value) do
-      copy[field] = copyValue(entry, depth + 1)
-    end
-    return copy
+  local frame = self._frameOut
+  if frame == nil then
+    frame = { pictures = {}, particles = {}, displayPolicy = {}, mosaic = {} }
+    self._frameOut = frame
   end
-  local planes = {}
-  for _, engine in ipairs({ "main", "sub" }) do
-    local bound = self._animationPlanes[engine] or {}
-    local compositor = self._animationCompositor[engine] or {}
-    planes[engine] = {
-      planes = copyValue(bound, 1),
-      compositor = copyValue(compositor, 1),
-      systemBlend = engine == "main" and copyValue(self._animationSystemBlend, 1) or nil,
-    }
+  for _, engine in ipairs(ENGINES) do
+    local slot = frame[engine]
+    if slot == nil then
+      slot = { planes = {}, compositor = {} }
+      frame[engine] = slot
+    end
+    copyFrameInto(slot.planes, self._animationPlanes[engine] or EMPTY, 1)
+    copyFrameInto(slot.compositor, self._animationCompositor[engine] or EMPTY, 1)
+    if engine == "main" and type(self._animationSystemBlend) == "table" then
+      local blend = slot.systemBlend
+      if not frameTables[blend] then
+        blend = frameTable()
+      end
+      slot.systemBlend = copyFrameInto(blend, self._animationSystemBlend, 1)
+    elseif engine == "main" then
+      slot.systemBlend = self._animationSystemBlend
+    end
   end
-  local pictures = {}
+  local pictures = frame.pictures
+  for key, record in pairs(pictures) do
+    local owned = self._pictureStates[key]
+    local slot = self._taskPicturePatches[key]
+    if owned == nil and slot == nil then
+      pictures[key] = nil
+    else
+      for field in pairs(record) do
+        if (owned == nil or owned.current[field] == nil) and (slot == nil or slot.patch[field] == nil) then
+          record[field] = nil
+        end
+      end
+    end
+  end
   for key, owned in pairs(self._pictureStates) do
-    pictures[key] = copyPictureState(owned.current)
+    local record = pictures[key]
+    if record == nil then
+      record = {}
+      pictures[key] = record
+    end
+    writePictureState(record, owned.current)
   end
   for key, slot in pairs(self._taskPicturePatches) do
-    local merged = pictures[key] or {}
-    for field, value in pairs(copyPictureState(slot.patch)) do
-      merged[field] = value
+    local record = pictures[key]
+    if record == nil then
+      record = {}
+      pictures[key] = record
     end
-    pictures[key] = merged
+    writePictureState(record, slot.patch)
   end
-  local rows = {}
-  local rowsCopy = {}
   if type(self._scanlineRows) == "table" then
-    for index = 1, 192 do
-      local row = self._scanlineRows[index] or { x = 0, y = 0 }
-      rows[index] = { x = row.x or 0, y = row.y or 0 }
-      rowsCopy[index] = { x = row.x or 0, y = row.y or 0 }
-    end
+    self._scanlineOut = writeScanlines(self._scanlineOut, self._scanlineRows)
+    self._scanlineBufferOut = writeScanlines(self._scanlineBufferOut, self._scanlineRows)
+    frame.scanlines = self._scanlineOut
+    frame.scanlineBuffer = self._scanlineBufferOut
   else
-    for index = 1, 192 do
-      rows[index] = { x = 0, y = 0 }
-      rowsCopy[index] = { x = 0, y = 0 }
-    end
+    frame.scanlines = IDLE_SCANLINE_ROWS
+    frame.scanlineBuffer = IDLE_SCANLINE_ROWS
   end
-  local mainCompositor = self._animationCompositor.main or {}
-  local subCompositor = self._animationCompositor.sub or {}
-  local stripe = nil
+  local mainCompositor = self._animationCompositor.main or EMPTY
+  local subCompositor = self._animationCompositor.sub or EMPTY
+  copyFrameInto(frame.mosaic, mainCompositor.mosaic or subCompositor.mosaic or EMPTY, 1)
+  frame.scanlineLayer = self._scanlineLayer or "battlefield"
+  for index in pairs(frame.particles) do
+    frame.particles[index] = nil
+  end
   if self._stripe ~= nil then
-    stripe = {
-      raster = self._stripe.rasterizer:render(),
-      scrollX = self._stripe.scrollX,
-      scrollY = self._stripe.scrollY,
-    }
+    local stripe = frame.stripe or {}
+    stripe.raster = self._stripe.rasterizer:render()
+    stripe.scrollX = self._stripe.scrollX
+    stripe.scrollY = self._stripe.scrollY
+    frame.stripe = stripe
+  else
+    frame.stripe = nil
   end
-  local silhouette = nil
   if self._objWindowSilhouette ~= nil then
-    silhouette = {
-      combatant = self._objWindowSilhouette.combatant,
-      activation = self._objWindowSilhouette.activation,
-    }
+    local silhouette = frame.objWindowSilhouette or {}
+    silhouette.combatant = self._objWindowSilhouette.combatant
+    silhouette.activation = self._objWindowSilhouette.activation
+    frame.objWindowSilhouette = silhouette
+  else
+    frame.objWindowSilhouette = nil
   end
-  return {
-    main = planes.main,
-    sub = planes.sub,
-    mosaic = copyValue(mainCompositor.mosaic or subCompositor.mosaic or {}, 1),
-    scanlines = rows,
-    scanlineBuffer = rowsCopy,
-    scanlineLayer = self._scanlineLayer or "battlefield",
-    pictures = pictures,
-    particles = {},
-    stripe = stripe,
-    objWindowSilhouette = silhouette,
-    displayPolicy = {
-      suspendHealthbarUpdates = self._wrapperDisplayPolicy.suspendHealthbarUpdates == true,
-      updateBattlerG3 = self._wrapperDisplayPolicy.updateBattlerG3 == true,
-    },
-  }
+  frame.displayPolicy.suspendHealthbarUpdates = self._wrapperDisplayPolicy.suspendHealthbarUpdates == true
+  frame.displayPolicy.updateBattlerG3 = self._wrapperDisplayPolicy.updateBattlerG3 == true
+  return frame
 end
 
 -- Observes displayed battlers without advancing or starting controller tasks.
@@ -1562,7 +1823,7 @@ end
 -- timers and loop counters belong to this activation.
 ---@param battler table<string, unknown> displayed battler identity
 ---@param animation table<string, unknown> ten source PokepicAnimScript records
----@return { frame: integer, xOffset: integer, active: boolean, step: integer, delay: integer }
+---@return { frame: integer, xOffset: integer, active: boolean, step: integer, delay: integer } scene-owned pose, rewritten by the next pose read of this activation
 function BattleScene:picturePose(battler, animation)
   assert(not self._released, "released scenes expose no picture pose")
   assert(type(battler) == "table" and type(battler.combatant) == "number", "picture tasks use an activation identity")
@@ -1586,13 +1847,22 @@ function BattleScene:picturePose(battler, animation)
     }
     self._pictureAnimations[key] = task
   end
-  return {
-    frame = task.frame,
-    xOffset = task.xOffset,
-    active = task.active,
-    step = task.step,
-    delay = task.delay,
-  }
+  local poses = self._picturePoseViews
+  if poses == nil then
+    poses = {}
+    self._picturePoseViews = poses
+  end
+  local pose = poses[key]
+  if pose == nil then
+    pose = {}
+    poses[key] = pose
+  end
+  pose.frame = task.frame
+  pose.xOffset = task.xOffset
+  pose.active = task.active
+  pose.step = task.step
+  pose.delay = task.delay
+  return pose
 end
 
 -- Restarts the native Pokepic task exactly like Pokepic_StartAnim: the
@@ -2278,9 +2548,15 @@ function BattleScene:applyScrollPatch(x, y)
   self._scroll.y = y
 end
 
----@return { x: number, y: number } current background scroll in native pixels
+---@return { x: number, y: number } scene-owned current background scroll in native pixels, rewritten by the next call
 function BattleScene:scroll()
-  return { x = self._scroll.x, y = self._scroll.y }
+  local out = self._scrollOut
+  if out == nil then
+    out = {}
+    self._scrollOut = out
+  end
+  out.x, out.y = self._scroll.x, self._scroll.y
+  return out
 end
 
 -- Applies a source effect-layer (BG2) scroll patch to the decoded layer
@@ -2296,9 +2572,15 @@ function BattleScene:applyEffectScrollPatch(x, y)
   self._effectScroll.y = y
 end
 
----@return { x: number, y: number } current effect-layer scroll in native pixels
+---@return { x: number, y: number } scene-owned current effect-layer scroll in native pixels, rewritten by the next call
 function BattleScene:effectScroll()
-  return { x = self._effectScroll.x, y = self._effectScroll.y }
+  local out = self._effectScrollOut
+  if out == nil then
+    out = {}
+    self._effectScrollOut = out
+  end
+  out.x, out.y = self._effectScroll.x, self._effectScroll.y
+  return out
 end
 
 -- Installs the staged BG3 payload without retaining mutable aliases to its
@@ -3309,28 +3591,58 @@ function BattleScene:animationSpriteManagerPresent(name)
   return self._animationSpriteManagers[name] == true
 end
 
--- Publishes detached effect records in launch allocation order. A battler
+-- Publishes detached effect records in launch allocation order into
+-- scene-owned records the next call rewrites. A battler
 -- sprite copy also carries the native draw flag and draw priority its
 -- source slot currently holds, plus the shared manager draw loop: copies
 -- stay hidden until StartBattlerSpriteDraw starts drawing and
 -- SetBattlerSpriteVisible/StopBattlerSpriteDraw clear or set their flag,
 -- so the renderer needs the flags, not just the slot.
----@return table<integer, { id: integer, sourceKey: string, age: integer, draw?: boolean, priority?: integer, picture?: table<string, unknown> }> renderable effect snapshot
+---@return table<integer, { id: integer, sourceKey: string, age: integer, draw?: boolean, priority?: integer, picture?: table<string, unknown> }> scene-owned renderable effect snapshot, rewritten by the next call
 function BattleScene:effectViews()
-  local ids = {}
+  local ids = self._effectIdsOut
+  local views = self._effectViewsOut
+  if ids == nil then
+    ids = {}
+    views = {}
+    self._effectIdsOut = ids
+    self._effectViewsOut = views
+  end
+  local count = 0
   for id in pairs(self._effects) do
-    ids[#ids + 1] = id
+    count = count + 1
+    ids[count] = id
+  end
+  for index = #ids, count + 1, -1 do
+    ids[index] = nil
   end
   table.sort(ids)
-  local views = {}
-  for _, id in ipairs(ids) do
+  for index, id in ipairs(ids) do
     local record = self._effects[id]
+    local view = views[index]
+    if view == nil then
+      view = {}
+      views[index] = view
+    end
     local picture = nil
     if record.picture ~= nil then
-      picture = {}
+      picture = view.picture or {}
+      for key in pairs(picture) do
+        if record.picture[key] == nil then
+          picture[key] = nil
+        end
+      end
       for key, value in pairs(record.picture) do
         if type(value) == "table" then
-          local nested = {}
+          local nested = picture[key]
+          if type(nested) ~= "table" or nested == value then
+            nested = {}
+          end
+          for nestedKey in pairs(nested) do
+            if value[nestedKey] == nil then
+              nested[nestedKey] = nil
+            end
+          end
           for nestedKey, nestedValue in pairs(value) do
             nested[nestedKey] = nestedValue
           end
@@ -3346,7 +3658,10 @@ function BattleScene:effectViews()
       mosaic = slotRecord ~= nil and slotRecord.mosaic == true or nil
       if slotRecord ~= nil and slotRecord.paletteFade ~= nil then
         local fade = slotRecord.paletteFade
-        paletteFade = { applied = true, intensity = fade.intensity, targetColor = fade.targetColor }
+        paletteFade = view.paletteFade or {}
+        paletteFade.applied = true
+        paletteFade.intensity = fade.intensity
+        paletteFade.targetColor = fade.targetColor
       end
       -- The native draw task paints the shared manager only while that
       -- manager is allocated, so copies need both the manager and an
@@ -3356,16 +3671,17 @@ function BattleScene:effectViews()
         and (slotRecord == nil or slotRecord.draw ~= false)
       priority = slotRecord ~= nil and slotRecord.priority or nil
     end
-    views[#views + 1] = {
-      id = record.id,
-      sourceKey = record.sourceKey,
-      age = record.age,
-      draw = draw,
-      priority = priority,
-      paletteFade = paletteFade,
-      mosaic = mosaic,
-      picture = picture,
-    }
+    view.id = record.id
+    view.sourceKey = record.sourceKey
+    view.age = record.age
+    view.draw = draw
+    view.priority = priority
+    view.paletteFade = paletteFade
+    view.mosaic = mosaic
+    view.picture = picture
+  end
+  for index = #views, #ids + 1, -1 do
+    views[index] = nil
   end
   return views
 end
@@ -3437,20 +3753,39 @@ function BattleScene:releaseParticleSystem(id)
   end
 end
 
+---@param left { id: integer }
+---@param right { id: integer }
+---@return boolean
+local function bySlotId(left, right)
+  return left.id < right.id
+end
+
 -- The live move particle systems in ascending physical slot order, for
--- drawing: capture and calculation walk first-free slots ascending.
+-- drawing: capture and calculation walk first-free slots ascending. The
+-- list is scene-owned and rewritten by the next call.
 ---@return { simulation: SplParticleSimulation, textures: table<integer, unknown> }[]
 function BattleScene:particleSystems()
-  local ordered = {}
-  for _, entry in ipairs(self._particleSystems) do
-    ordered[#ordered + 1] = entry
+  local ordered = self._particleOrderOut
+  local systems = self._particleSystemsOut
+  if ordered == nil then
+    ordered = {}
+    systems = {}
+    self._particleOrderOut = ordered
+    self._particleSystemsOut = systems
   end
-  table.sort(ordered, function(left, right)
-    return left.id < right.id
-  end)
-  local systems = {}
-  for _, entry in ipairs(ordered) do
-    systems[#systems + 1] = entry.system
+  local count = #self._particleSystems
+  for index, entry in ipairs(self._particleSystems) do
+    ordered[index] = entry
+  end
+  for index = #ordered, count + 1, -1 do
+    ordered[index] = nil
+  end
+  table.sort(ordered, bySlotId)
+  for index, entry in ipairs(ordered) do
+    systems[index] = entry.system
+  end
+  for index = #systems, count + 1, -1 do
+    systems[index] = nil
   end
   return systems
 end

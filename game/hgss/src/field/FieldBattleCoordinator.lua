@@ -1977,74 +1977,79 @@ end
 -- phase, the owned battle phase, overworld presence, and recovery
 -- ownership. Nil once the launch clears, so stale envelopes drop it.
 ---@param launchId string
----@return table<string, unknown>? detached launch status snapshot
+---@return table<string, unknown>? launch-owned status snapshot, rewritten in place by the next observation
 function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
   local launch = self._battleLaunch
   if launch == nil or launch.launchId ~= launchId then
     return nil
   end
-  local snapshot = {
-    phase = launch.phase,
-    result = launch.result,
-    sourceResult = launch.sourceResult,
-    committed = launch.committed == true,
-    scripted = launch.scripted == true,
-    battlePhase = nil,
-    battleRequestState = "unavailable",
-    battleRequest = nil,
-    overworld = nil,
-    blackoutPhase = nil,
-    contestRevealColor = launch.contestRevealColor,
-  }
+  local snapshot = launch.presentedStatus
+  if snapshot == nil then
+    snapshot = {}
+    launch.presentedStatus = snapshot
+  end
+  snapshot.phase = launch.phase
+  snapshot.result = launch.result
+  snapshot.sourceResult = launch.sourceResult
+  snapshot.committed = launch.committed == true
+  snapshot.scripted = launch.scripted == true
+  snapshot.battlePhase = nil
+  snapshot.battleRequestState = "unavailable"
+  snapshot.overworld = nil
+  snapshot.blackoutPhase = nil
+  snapshot.contestRevealColor = launch.contestRevealColor
+  snapshot.contestChoice = nil
   if launch.phase == "contest_choice" and type(launch.contestChoice) == "table" then
     snapshot.contestChoice = copyLaunchRecord(launch.contestChoice)
   end
   local battle = self.battleRuntime
   if battle ~= nil then
-    local okBattle, battleStatus = pcall(function()
-      return battle:status()
-    end)
-    if okBattle and type(battleStatus) == "table" then
-      snapshot.battlePhase = battleStatus.phase
+    local okPhase, battlePhase = pcall(battle.phase, battle)
+    local okOpen, open, requestId, epoch, controller = pcall(battle.openRequestIdentity, battle)
+    if not (okPhase and okOpen) then
+      snapshot.battleRequest = nil
+    end
+    if okPhase and okOpen then
+      snapshot.battlePhase = battlePhase
       -- The runtime open-request identity lets the screen release a
       -- prompt answered outside its menu. The state stays tri-state:
       -- "open" with identity, "closed" once the runtime no longer
       -- holds the request, and "unavailable" when the status cannot
       -- be read — a failed read is never evidence of an answer.
-      local open = battleStatus.request
-      if type(open) == "table" then
-        if open.requestId ~= nil and open.epoch ~= nil and open.controller ~= nil then
+      if open then
+        if requestId ~= nil and epoch ~= nil and controller ~= nil then
           snapshot.battleRequestState = "open"
-          snapshot.battleRequest = {
-            requestId = open.requestId,
-            epoch = open.epoch,
-            controller = open.controller,
-          }
+          local identity = snapshot.battleRequest or {}
+          identity.requestId = requestId
+          identity.epoch = epoch
+          identity.controller = controller
+          snapshot.battleRequest = identity
         else
           -- An open request without its identity cannot prove whether
           -- the screen prompt was answered; report it unavailable.
           snapshot.battleRequestState = "unavailable"
+          snapshot.battleRequest = nil
         end
       else
         snapshot.battleRequestState = "closed"
+        snapshot.battleRequest = nil
       end
     end
   else
     -- No battle runtime holds any request: every prompt is closed.
     snapshot.battleRequestState = "closed"
+    snapshot.battleRequest = nil
   end
-  if fieldRuntime(self).overworld ~= nil then
-    local okOverworld, phase = pcall(function()
-      return fieldRuntime(self).overworld:phase()
-    end)
+  local overworld = fieldRuntime(self).overworld
+  if overworld ~= nil then
+    local okOverworld, phase = pcall(overworld.phase, overworld)
     if okOverworld then
       snapshot.overworld = phase
     end
   end
-  if fieldRuntime(self).blackoutFlow ~= nil then
-    local okFlow, flowStatus = pcall(function()
-      return fieldRuntime(self).blackoutFlow:status()
-    end)
+  local blackoutFlow = fieldRuntime(self).blackoutFlow
+  if blackoutFlow ~= nil then
+    local okFlow, flowStatus = pcall(blackoutFlow.status, blackoutFlow)
     if okFlow and type(flowStatus) == "table" then
       snapshot.blackoutPhase = flowStatus.phase
     end

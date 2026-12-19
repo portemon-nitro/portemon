@@ -418,10 +418,12 @@ function T.sprite_arc_throws_the_sprite_from_offscreen_and_fades_it()
   step(task)
   local start = picturesFor(scene, 1)[1]
   Assert.notNil(start, "the arc sprite publishes")
-  Assert.isTrue(start.centerX < 0, "the arc starts offscreen left")
+  -- Scene views are rewritten every tick: keep the start position by value.
+  local startX = start.centerX
+  Assert.isTrue(startX < 0, "the arc starts offscreen left")
   step(task, 10)
   local travelled = picturesFor(scene, 1)[1]
-  Assert.isTrue(travelled.centerX > start.centerX, "the arc travels to the right")
+  Assert.isTrue(travelled.centerX > startX, "the arc travels to the right")
   Assert.isTrue(travelled.centerY < 100, "the 64-pixel sine arc bulges the sprite far above the straight line")
   step(task, 200)
   Assert.equal(task:status(), "complete", "the arc retires after its animation and fade")
@@ -612,7 +614,11 @@ end
 
 function T.looping_authored_animation_never_reports_finished()
   local anims = {
-    { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { { cell = 0, duration = 2 }, { cell = 0, duration = 2 } } },
+    {
+      playMode = "forward_loop",
+      loopStartFrameIdx = 0,
+      frames = { { cell = 0, duration = 2 }, { cell = 0, duration = 2 } },
+    },
   }
   local task, scene = spawn("sprite-fade-anim", nil, { anims = anims })
   step(task, 60)

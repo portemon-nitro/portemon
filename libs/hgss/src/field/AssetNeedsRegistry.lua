@@ -29,6 +29,7 @@ AssetNeedsRegistry.__index = AssetNeedsRegistry
 ---@field _preparers table<string, AssetNeedsRegistry.Preparer>
 ---@field _entries table<string, AssetNeedsRegistry.Entry>
 ---@field _order string[] enrollment order of the entries
+---@field _stepOrder string[] reused copy of the enrollment order a step round walks
 ---@field register fun(self: AssetNeedsRegistry, kind: string, preparer: AssetNeedsRegistry.Preparer)
 ---@field unregister fun(self: AssetNeedsRegistry, kind: string)
 ---@field enroll fun(self: AssetNeedsRegistry, key: string): boolean
@@ -45,6 +46,7 @@ function AssetNeedsRegistry.new(options)
     _preparers = {},
     _entries = {},
     _order = {},
+    _stepOrder = {},
   }, AssetNeedsRegistry)
 end
 
@@ -157,7 +159,16 @@ end
 ---@param budget number
 function AssetNeedsRegistry:step(budget)
   local started = self._clock()
-  local order = { unpack(self._order) }
+  -- Jobs may drop needs mid-round, so the round walks a copy of the
+  -- enrollment order kept in one reused list.
+  local order = self._stepOrder
+  local count = #self._order
+  for index = 1, count do
+    order[index] = self._order[index]
+  end
+  for index = #order, count + 1, -1 do
+    order[index] = nil
+  end
   for _, key in ipairs(order) do
     local entry = self._entries[key]
     while entry ~= nil and entry.state ~= "failed" do

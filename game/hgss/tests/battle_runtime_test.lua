@@ -1839,7 +1839,7 @@ end
 function T.dex_switch_arrivals_stage_from_event_checkpoints()
   local fixture = driveArrivalSwitches()
   local projector = fixture.projector
-  projector:_projectDexFacts({ events = {} })
+  projector:_projectDexFacts({ events = {} }, projector._session:capture())
   Assert.equal(#projector._dexObservations, 1, "the opening stages only the opposing lead")
   Assert.equal(projector._dexObservations[1].kind, "seen", "the opening sighting is a seen observation")
   Assert.equal(
@@ -1861,7 +1861,7 @@ function T.dex_switch_arrivals_stage_from_event_checkpoints()
   local checkpointEntry = assert(checkpoint.combatants[4], "the checkpoint covers the incoming combatant")
   local expectedKey = "4:" .. tostring(assert(checkpointEntry.activation, "the checkpoint carries activation"))
   fixture.box.snapshot = fixture.endSnapshot
-  projector:_projectDexFacts({ events = switches })
+  projector:_projectDexFacts({ events = switches }, projector._session:capture())
   Assert.equal(#projector._dexObservations, 3, "every genuine opposing appearance stages exactly once")
   Assert.equal(projector._dexObservations[2].kind, "seen", "the departed reserve still stages its sighting")
   Assert.equal(projector._dexObservations[2].specimen.species, "EEVEE", "the departed sighting names its species")
@@ -1887,7 +1887,7 @@ function T.dex_switch_arrivals_stage_from_event_checkpoints()
   Assert.isTrue(fixture.knowledge:isSeen("EEVEE"), "the committed history sees the switched combatant")
   Assert.isFalse(fixture.knowledge:isSeen("PICHU"), "the committed history ignores unentered reserves")
   Assert.isFalse(fixture.knowledge:isCaught("EEVEE"), "sightings never invent a capture")
-  projector:_projectDexFacts({ events = switches })
+  projector:_projectDexFacts({ events = switches }, projector._session:capture())
   Assert.equal(#projector._dexObservations, 3, "redelivery stages nothing twice")
   fixture.session:dispose()
 end
@@ -1979,7 +1979,7 @@ function T.dex_malformed_switch_checkpoints_fail_without_poisoning_dedup()
   local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime stages dex arrivals")
   local fixture = driveArrivalSwitches()
   local projector = fixture.projector
-  projector:_projectDexFacts({ events = {} })
+  projector:_projectDexFacts({ events = {} }, projector._session:capture())
   Assert.equal(#projector._dexObservations, 1, "the opening stages before the malformed event")
   local switches = switchEventsOf(fixture.turnEvents)
   local betaEntry = nil

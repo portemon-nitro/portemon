@@ -1286,8 +1286,14 @@ function FieldMoveCue:cutInPresentation()
   return presentation
 end
 
----@return table[] live source-frame presentation snapshots
+-- The shared answer while no effect is pending: borrowed and read-only.
+local NO_PRESENTATIONS = {}
+
+---@return table[] live source-frame presentation snapshots; the empty list is shared and read-only
 function FieldMoveCue:effectPresentations()
+  if #self._pendingEffects == 0 then
+    return NO_PRESENTATIONS
+  end
   local requests = {}
   for index, effect in ipairs(self._pendingEffects) do
     local request = effect.request

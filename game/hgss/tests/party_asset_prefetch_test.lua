@@ -134,6 +134,7 @@ local function optionsFor(overrides)
       end,
     },
     derivedAssets = {},
+    manifests = {},
   }
   if overrides ~= nil then
     for key, value in pairs(overrides) do
@@ -284,6 +285,51 @@ function T.defers_when_manifests_are_unstaged()
   Assert.isNil(seen["portrait:0:near"], "no portrait page warms without its manifest")
   Assert.isTrue(seen["audio:25:near"] == true, "manifest-free cries still warm")
   Assert.isTrue(seen["effect:THUNDERBOLT:near"] == true, "manifest-free move effects still warm")
+end
+
+function T.retained_manifests_load_once_across_party_revisions()
+  local MonCache = require("libs.assets.src.MonCache")
+  local inner = cacheFsWith(
+    manifest("g4-mon-icon-manifest-v2", { ["PIKACHU/f0"] = 0 }),
+    manifest("g4-mon-portrait-manifest-v3", { ["PIKACHU/f0/male/plain"] = 0 })
+  )
+  local loads = {}
+  local cacheFs = {
+    loadLua = function(self, path)
+      loads[path] = (loads[path] or 0) + 1
+      return inner.loadLua(self, path)
+    end,
+  }
+  local log = {}
+  local options = optionsFor({ cacheFs = cacheFs, derivedAssets = loggingHost(log) })
+  Assert.isTrue((PartyAssetPrefetch.prefetch(options)), "the first warmup stages both manifests")
+  Assert.isTrue((PartyAssetPrefetch.prefetch(options)), "a later party revision warms from the retained manifests")
+  Assert.equal(loads[MonCache.iconManifestPath()], 1, "the icon manifest loads once")
+  Assert.equal(loads[MonCache.portraitManifestPath()], 1, "the portrait manifest loads once")
+  Assert.isTrue(kinds(log)["portrait:0:near"] == true, "retained manifests still resolve portrait pages")
+end
+
+function T.unstaged_manifests_reload_until_they_stage()
+  local MonCache = require("libs.assets.src.MonCache")
+  local staged = false
+  local loads = 0
+  local cacheFs = {
+    loadLua = function(_, path)
+      loads = loads + 1
+      if not staged then
+        return nil
+      end
+      if path == MonCache.iconManifestPath() then
+        return manifest("g4-mon-icon-manifest-v2", { ["PIKACHU/f0"] = 0 })
+      end
+      return manifest("g4-mon-portrait-manifest-v3", { ["PIKACHU/f0/male/plain"] = 0 })
+    end,
+  }
+  local options = optionsFor({ cacheFs = cacheFs, derivedAssets = loggingHost({}) })
+  Assert.isFalse((PartyAssetPrefetch.prefetch(options)), "unstaged manifests defer")
+  staged = true
+  Assert.isTrue((PartyAssetPrefetch.prefetch(options)), "the retry loads the now-staged manifests")
+  Assert.equal(loads, 4, "each attempt reads only the manifests it still lacks")
 end
 
 function T.empty_party_warms_nothing()

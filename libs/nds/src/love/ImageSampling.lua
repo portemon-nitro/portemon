@@ -50,6 +50,13 @@ vec4 effect(vec4 color, Image tex, vec2 texCoord, vec2 screenCoord) {
 local _snippet = nil
 local _paletteFadeSnippet = nil
 local _shaderCache = setmetatable({}, { __mode = "k" })
+-- Images this module already set to nearest. Texture:setFilter flushes the
+-- host batch even when the filter is unchanged, so each image normalizes once.
+local _nearest = setmetatable({}, { __mode = "k" })
+-- Last sampling uniforms delivered to each cached 2D shader. Only this module
+-- sends to those shaders, and resending an unchanged uniform to the active
+-- shader flushes the host batch.
+local _sent = setmetatable({}, { __mode = "k" })
 
 -- Read one shared snippet through the same archive-or-checkout boundary
 -- the renderer uses for its own shader sources.
@@ -164,26 +171,49 @@ end
 -- interpolates and straight comparisons stay exact.
 ---@param handle ImageSamplingHandle
 local function normalizeHandleFilter(handle)
-  handle.image:setFilter("nearest", "nearest")
+  local image = handle.image
+  if not _nearest[image] then
+    image:setFilter("nearest", "nearest")
+    _nearest[image] = true
+  end
   if handle.kind == "r8" then
-    assert(handle.palette ~= nil, "indexed sampler draw requires a palette image")
-    handle.palette:setFilter("nearest", "nearest")
+    local palette = assert(handle.palette, "indexed sampler draw requires a palette image")
+    if not _nearest[palette] then
+      palette:setFilter("nearest", "nearest")
+      _nearest[palette] = true
+    end
   end
 end
 
 -- Bind the 2D sampling uniforms for one draw and issue it under the shared
--- shader. The caller quad stays optional; extra placement arguments pass
+-- shader, sending only the uniforms that changed since this shader's last
+-- draw. The caller quad stays optional; extra placement arguments pass
 -- through to the draw call.
 local function drawWithShader(graphics, shader, handle, quad, x, y, ...)
   graphics.setShader(shader)
+  local sent = _sent[shader]
+  if sent == nil then
+    sent = {}
+    _sent[shader] = sent
+  end
   if handle.kind == "r8" then
     local palette = assert(handle.palette, "indexed sampler draw requires a palette image")
-    shader:send("u_usePalette", true)
-    shader:send("u_paletteCount", palette:getWidth())
-    shader:send("u_palette", palette)
-    shader:send("u_paletteOffset", 0)
-  else
+    if sent.usePalette ~= true then
+      shader:send("u_usePalette", true)
+      sent.usePalette = true
+    end
+    if sent.palette ~= palette then
+      shader:send("u_paletteCount", palette:getWidth())
+      shader:send("u_palette", palette)
+      sent.palette = palette
+    end
+    if sent.offset ~= 0 then
+      shader:send("u_paletteOffset", 0)
+      sent.offset = 0
+    end
+  elseif sent.usePalette ~= false then
     shader:send("u_usePalette", false)
+    sent.usePalette = false
   end
   if quad ~= nil then
     graphics.draw(handle.image, quad, x, y, ...)
@@ -208,7 +238,9 @@ function ImageSampling.draw(graphics, handle, quad, x, y, ...)
   local shader = shaderFor(graphics)
   local previous = graphics.getShader()
   local ok, err = pcall(drawWithShader, graphics, shader, handle, quad, x, y, ...)
-  graphics.setShader(previous)
+  if previous ~= shader then
+    graphics.setShader(previous)
+  end
   if not ok then
     error(err, 0)
   end

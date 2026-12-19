@@ -32,17 +32,18 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field ready boolean true once the staged closure validated
 ---@field record table<string, unknown>? loaded schema-valid effect record
 ---@field soundBanks integer[]? distinct sound banks the record's named sequences need, projected once
+---@field resourceKeys string[]? declared resource keys in sorted order, projected once
 ---@field failed string? terminal effect failure, latched without retry
 
--- One caller's interest in a staged effect: the texture borrows and sound
+-- One caller's interest in a staged effect: the resource borrows and sound
 -- bank interests this hold itself acquired, returned exactly once when the
 -- caller closes it (a prediction retiring, an occurrence ending) or when its
 -- own acquisition fails terminally.
 ---@class BattlePresentationAssets.EffectHold
 ---@field key string flat semantic effect key
----@field leases table<string, unknown>[] texture borrows this hold acquired
+---@field leases table<string, unknown>[] resource borrows this hold acquired, in sorted resource-key order
 ---@field banks integer[] sound banks this hold counts an interest in
----@field texturesHeld boolean every declared texture is borrowed
+---@field resourcesHeld boolean every declared resource is borrowed
 ---@field banksEnrolled boolean every named sound bank carries this hold's interest
 ---@field readyBanks table<integer, boolean> enrolled banks whose required sources this hold saw staged
 ---@field ready boolean the record, textures, and required sound sources are usable
@@ -55,6 +56,9 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field _launchId string owning launch identity
 ---@field _sceneKey string semantic scene identity for the demand
 ---@field _background string battle background named by the scene identity
+---@field _resolvedKeys table<string, string> drawable keys after the menu-screen background rewrite, by requested key
+---@field _iconKeyScratch string[] reused candidate icon key list behind setIconKeys
+---@field _iconKnownScratch table<string, boolean> reused candidate icon key set behind setIconKeys
 ---@field _sceneImage string selected scene image key
 ---@field _sceneLayer table<string, unknown>? staged BG3 payload for the active scene
 ---@field _audioRoles string[] staged audio role symbols behind the demand
@@ -69,6 +73,8 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field _iconKeys string[] party icon selectors named so far
 ---@field _trainerPictures string[] semantic trainer picture class keys named so far
 ---@field _battleBalls string[] semantic ball selectors needed by this launch
+---@field _trainerPictureSet table<string, boolean> membership of _trainerPictures
+---@field _battleBallSet table<string, boolean> membership of _battleBalls
 ---@field _safariHud boolean true when the launch draws the safari ball-counter bar instead of the ordinary player box
 ---@field _owned table<string, boolean> image keys acquired through this holder
 ---@field _paletteDrawables table<string, { image: table<string, unknown>|userdata, uploadKey: string, source: table<string, unknown>, palette: string }> active palette-sampled drawable substitutions
@@ -83,6 +89,8 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field _predicted table<string, BattlePresentationAssets.PredictedEffect> effects staged for the active roster's selectable moves, by key
 ---@field _predictedOrder string[] predicted keys in staging order
 ---@field _retiring table<string, BattlePresentationAssets.PredictedEffect> predictions a newer fact dropped, held until the accepted delivery settles
+---@field _standing table<string, BattlePresentationAssets.PredictedEffect> launch-long effect interests that never gate commands, by key
+---@field _standingOrder string[] standing keys in staging order
 ---@field _released boolean release guard
 ---@field _headless boolean explicit data-only composition
 local BattlePresentationAssets = {}
@@ -138,6 +146,9 @@ function BattlePresentationAssets.new(opts)
     _launchId = opts.launchId,
     _sceneKey = opts.sceneKey,
     _background = scene.background,
+    _resolvedKeys = {},
+    _iconKeyScratch = {},
+    _iconKnownScratch = {},
     _audioRoles = opts.audioRoles or {},
     _audioBanks = opts.audioBanks or {},
     _sceneImage = opts.sceneImage or ("scene:" .. opts.sceneKey),
@@ -151,7 +162,9 @@ function BattlePresentationAssets.new(opts)
     _selectors = {},
     _iconKeys = {},
     _trainerPictures = {},
+    _trainerPictureSet = {},
     _battleBalls = {},
+    _battleBallSet = {},
     _safariHud = false,
     _evolutionRecord = nil,
     _evolutionFailed = nil,
@@ -167,6 +180,8 @@ function BattlePresentationAssets.new(opts)
     _predicted = {},
     _predictedOrder = {},
     _retiring = {},
+    _standing = {},
+    _standingOrder = {},
     _picturePass = nil,
     _released = false,
     _headless = opts.assets.headless == true,
@@ -279,10 +294,7 @@ end
 ---@param classKeys string[] semantic trainer class keys
 function BattlePresentationAssets:addTrainerPictures(classKeys)
   assert(type(classKeys) == "table", "trainer picture class keys arrive as an array")
-  local known = {}
-  for _, classKey in ipairs(self._trainerPictures) do
-    known[classKey] = true
-  end
+  local known = self._trainerPictureSet
   local grown = false
   for _, classKey in ipairs(classKeys) do
     assert(type(classKey) == "string", "trainer pictures name semantic selectors")
@@ -295,7 +307,9 @@ function BattlePresentationAssets:addTrainerPictures(classKeys)
       grown = true
     end
   end
-  table.sort(self._trainerPictures)
+  if grown then
+    table.sort(self._trainerPictures)
+  end
   if grown and self._state ~= "failed" then
     self._state = "pending"
     self._prepared = false
@@ -307,10 +321,7 @@ end
 ---@param selectors string[] semantic `ball:<key>` selectors
 function BattlePresentationAssets:addBattleBalls(selectors)
   assert(type(selectors) == "table", "battle ball selectors arrive as an array")
-  local known = {}
-  for _, selector in ipairs(self._battleBalls) do
-    known[selector] = true
-  end
+  local known = self._battleBallSet
   local grown = false
   for _, selector in ipairs(selectors) do
     assert(
@@ -323,7 +334,9 @@ function BattlePresentationAssets:addBattleBalls(selectors)
       grown = true
     end
   end
-  table.sort(self._battleBalls)
+  if grown then
+    table.sort(self._battleBalls)
+  end
   if grown and self._state ~= "failed" then
     self._state = "pending"
     self._prepared = false
@@ -336,7 +349,15 @@ end
 ---@param iconKeys string[] exact canonical icon selectors currently needed
 function BattlePresentationAssets:setIconKeys(iconKeys)
   assert(type(iconKeys) == "table", "party icon selectors arrive as an array")
-  local nextKeys, known = {}, {}
+  -- The unchanged per-frame set compares through reused scratch; only a
+  -- changed set publishes a fresh sorted list.
+  local nextKeys, known = self._iconKeyScratch, self._iconKnownScratch
+  for index = #nextKeys, 1, -1 do
+    nextKeys[index] = nil
+  end
+  for key in pairs(known) do
+    known[key] = nil
+  end
   for _, key in ipairs(iconKeys) do
     if type(key) == "string" and key ~= "" and not known[key] then
       known[key] = true
@@ -354,7 +375,11 @@ function BattlePresentationAssets:setIconKeys(iconKeys)
     end
   end
   if changed then
-    self._iconKeys = nextKeys
+    local published = {}
+    for index, key in ipairs(nextKeys) do
+      published[index] = key
+    end
+    self._iconKeys = published
   end
   if changed and self._state ~= "failed" then
     self._state = "pending"
@@ -506,15 +531,23 @@ end
 ---@return string? terminal failure naming the exact image key, nil while pending or ready
 function BattlePresentationAssets:drawable(key)
   assert(type(key) == "string" and key ~= "", "image resolution names its key")
-  -- Lower menu screens resolve the scene background's palette variant.
-  local menuScreen = key:match("^(menu:[%a%-]+:screen:%d+):touch$")
-  local touch = menuScreen ~= nil and ":touch" or nil
-  if menuScreen == nil then
-    menuScreen = key:match("^(menu:[%a%-]+:screen:%d+)$")
+  -- Lower menu screens resolve the scene background's palette variant;
+  -- the rewrite is fixed per key for this holder's background, so each
+  -- distinct key resolves once.
+  local resolved = self._resolvedKeys[key]
+  if resolved == nil then
+    resolved = key
+    local menuScreen = key:match("^(menu:[%a%-]+:screen:%d+):touch$")
+    local touch = menuScreen ~= nil and ":touch" or nil
+    if menuScreen == nil then
+      menuScreen = key:match("^(menu:[%a%-]+:screen:%d+)$")
+    end
+    if menuScreen ~= nil then
+      resolved = menuScreen .. "@" .. self._background .. (touch or "")
+    end
+    self._resolvedKeys[key] = resolved
   end
-  if menuScreen ~= nil then
-    key = menuScreen .. "@" .. self._background .. (touch or "")
-  end
+  key = resolved
   local paletteDrawable = self._paletteDrawables[key]
   if paletteDrawable ~= nil then
     return paletteDrawable.image
@@ -976,7 +1009,7 @@ function BattlePresentationAssets:openEffectHold(key)
     key = key,
     leases = {},
     banks = {},
-    texturesHeld = false,
+    resourcesHeld = false,
     banksEnrolled = false,
     readyBanks = {},
     ready = false,
@@ -1016,7 +1049,7 @@ local function returnHoldAcquisitions(self, hold)
       self._effectBanks[bankId] = left
     end
   end
-  hold.texturesHeld = false
+  hold.resourcesHeld = false
   hold.banksEnrolled = false
   hold.readyBanks = {}
   hold.ready = false
@@ -1025,12 +1058,14 @@ end
 
 -- Advances one hold toward usability without executing anything: the
 -- staged closure is demanded until the worker accepts it, then the hold
--- realizes (its record loads once, every declared texture is borrowed,
+-- realizes (its record loads once, every declared resource is borrowed,
 -- every named sound bank is enrolled), and each enrolled bank is polled
--- until its required selected sources stage. A hold that may not realize
--- yet stops once its closure is accepted. Pending answers false and keeps
--- what the hold already acquired. A terminal failure latches the effect
--- failed with its original cause and returns this hold's own acquisitions.
+-- until its required selected sources stage. One realizing call loads at
+-- most one resource payload, so a large closure spreads its main-thread
+-- loads across calls. A hold that may not realize yet stops once its
+-- closure is accepted. Pending answers false and keeps what the hold
+-- already acquired. A terminal failure latches the effect failed with its
+-- original cause and returns this hold's own acquisitions.
 ---@param self BattlePresentationAssets holder owning the hold
 ---@param hold BattlePresentationAssets.EffectHold open hold under advancing
 ---@param mayRealize boolean false defers loading, borrowing, and bank enrollment
@@ -1061,7 +1096,7 @@ local function advanceHold(self, hold, mayRealize)
       return false, nil, false
     end
   end
-  realizing = state.record == nil or not hold.texturesHeld or not hold.banksEnrolled
+  realizing = state.record == nil or not hold.resourcesHeld or not hold.banksEnrolled
   if realizing and not mayRealize then
     return false, nil, false
   end
@@ -1072,23 +1107,30 @@ local function advanceHold(self, hold, mayRealize)
     end
   end
   local record = state.record --[[@as table<string, unknown>]]
-  if not hold.texturesHeld then
-    local declared = record.resources --[[@as table<string, table<string, unknown>>?]]
-    local resourceKeys = {} ---@type string[]
-    for resourceKey, descriptor in pairs(type(declared) == "table" and declared or {}) do
-      if type(descriptor) == "table" and descriptor.kind == "texture" then
+  if not hold.resourcesHeld then
+    local resourceKeys = state.resourceKeys
+    if resourceKeys == nil then
+      resourceKeys = {}
+      for resourceKey in
+        pairs(record.resources --[[@as table<string, unknown>]])
+      do
         resourceKeys[#resourceKeys + 1] = resourceKey
       end
+      table.sort(resourceKeys)
+      state.resourceKeys = resourceKeys
     end
-    table.sort(resourceKeys)
-    for _, resourceKey in ipairs(resourceKeys) do
+    local resourceKey = resourceKeys[#hold.leases + 1]
+    if resourceKey ~= nil then
       local lease, failure = self:resolveEffectResource(record, resourceKey)
       if lease == nil then
         return fail(failure)
       end
       hold.leases[#hold.leases + 1] = lease
     end
-    hold.texturesHeld = true
+    if #hold.leases < #resourceKeys then
+      return false, nil, true
+    end
+    hold.resourcesHeld = true
   end
   if not hold.banksEnrolled then
     local banks, soundFailure = effectSoundBanks(self, key, state)
@@ -1213,27 +1255,63 @@ function BattlePresentationAssets:retireDroppedPredictions()
   end
 end
 
--- Advances every unsettled predicted effect toward readiness without
--- waiting on any one of them: every still-staging closure keeps its demand
--- enrolled, while at most one accepted effect realizes its record, textures,
--- and sound banks per poll, so closures turning ready together spread their
--- main-thread loading across source ticks. A terminal failure settles the
--- prediction without admitting it: the failure stays latched on the effect
--- and surfaces with provenance only if that effect is ever played.
-function BattlePresentationAssets:pollPredictedEffects()
+-- Opens launch-long interests in effects any turn may play regardless of
+-- the active roster (status, stat, and level-up feedback). Standing holds
+-- never gate a command and never retire before disposal; a key already
+-- standing keeps its hold.
+---@param keys string[] flat semantic effect keys, order irrelevant
+function BattlePresentationAssets:addStandingEffects(keys)
+  assert(type(keys) == "table", "standing effects arrive as an array")
   if self._released then
     return
   end
-  local realized = false
-  for _, key in ipairs(self._predictedOrder) do
-    local entry = self._predicted[key]
+  for _, key in ipairs(keys) do
+    if self._standing[key] == nil then
+      self._standing[key] = { hold = self:openEffectHold(key), settled = false }
+      self._standingOrder[#self._standingOrder + 1] = key
+    end
+  end
+end
+
+---@param self BattlePresentationAssets holder owning the entries
+---@param order string[] keys in staging order
+---@param entries table<string, BattlePresentationAssets.PredictedEffect> entries by key
+---@param realized boolean true once this poll already spent its realization
+---@return boolean realized true once this poll spent its realization
+---@return boolean settled true when every entry settled
+local function advanceEntries(self, order, entries, realized)
+  local settled = true
+  for _, key in ipairs(order) do
+    local entry = entries[key]
     if not entry.settled then
       local ready, failure, didRealize = advanceHold(self, entry.hold, not realized)
       realized = realized or didRealize
       if ready == true or failure ~= nil then
         entry.settled = true
+      else
+        settled = false
       end
     end
+  end
+  return realized, settled
+end
+
+-- Advances every unsettled predicted effect toward readiness without
+-- waiting on any one of them: every still-staging closure keeps its demand
+-- enrolled, while at most one main-thread realization step (a record or a
+-- single resource payload) runs per poll, so closures turning ready
+-- together spread their loading across source ticks. Standing effects
+-- advance only once every prediction settled, so they never delay the
+-- next command. A terminal failure settles the entry without admitting
+-- it: the failure stays latched on the effect and surfaces with
+-- provenance only if that effect is ever played.
+function BattlePresentationAssets:pollPredictedEffects()
+  if self._released then
+    return
+  end
+  local realized, settled = advanceEntries(self, self._predictedOrder, self._predicted, false)
+  if settled then
+    advanceEntries(self, self._standingOrder, self._standing, realized)
   end
 end
 
@@ -1458,6 +1536,8 @@ function BattlePresentationAssets:dispose()
   self._predicted = {}
   self._predictedOrder = {}
   self._retiring = {}
+  self._standing = {}
+  self._standingOrder = {}
   if self._picturePass ~= nil then
     self._picturePass:release()
     self._picturePass = nil

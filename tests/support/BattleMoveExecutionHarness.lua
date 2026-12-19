@@ -284,15 +284,15 @@ function Probe.install()
     end
     return originals.create(kind, args, context, services)
   end
-  SplParticleDraw.collectSystemsPrimitives = function(systems, out)
+  SplParticleDraw.collectSystemsPrimitives = function(systems, out, pool)
     local obs = Probe.current
     local primitives = out or {}
     if obs == nil then
-      return originals.collect(systems, primitives)
+      return originals.collect(systems, primitives, pool)
     end
     for _, system in ipairs(systems) do
       local before = #primitives
-      originals.collect({ system }, primitives)
+      originals.collect({ system }, primitives, pool)
       if type(system) == "table" and type(system.simulation) == "table" then
         local record = frameParticleRecord(obs, system.simulation)
         record.primitives = record.primitives + (#primitives - before)

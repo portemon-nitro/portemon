@@ -196,13 +196,18 @@ local function runScriptToEnd(game, scriptId, firstEvent)
   )
 end
 
-local function smashRock(game)
+-- The nth smash rock in the cave's object events.
+local function smashRock(game, nth)
+  local seen = 0
   for _, event in ipairs(game.runtime.runtimeMap.fieldData.events.objects) do
     if event.scriptId == "common.field_rock_smash" then
-      return event
+      seen = seen + 1
+      if seen == (nth or 1) then
+        return event
+      end
     end
   end
-  error("generated cave data has no smash rock", 0)
+  error("generated cave data has no smash rock " .. tostring(nth or 1), 0)
 end
 
 -- An open tile beside any of the target tiles, with the facing toward it.
@@ -268,6 +273,8 @@ function T.tests.rock_smash_field_and_menu_paths_share_the_item_aftermath()
     -- The party-menu entry runs the same encounter check and item roll
     -- through the same aftermath service; the field path above left no
     -- battle work behind, so the menu script admits onto an idle scheduler.
+    -- Menu Rock Smash needs a rock ahead: the first one is already smashed.
+    standBeside(game, smashRock(game, 2))
     scriptDraws(game, { 99, 5, 0 })
     local menuBefore = bagCount(game, "MAX_ETHER")
     local menuEvents = #game:hostEvents().records

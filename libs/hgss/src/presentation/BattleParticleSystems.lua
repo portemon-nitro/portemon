@@ -1879,6 +1879,10 @@ function BattleParticleSystems.getEmitterHandle(owner, systemSlot, emitterSlot)
   return facade
 end
 
+-- Published draw frames by scene: weakly keyed so a released scene drops
+-- its frame.
+local drawFramesByScene = setmetatable({}, { __mode = "k" })
+
 -- One source particle draw phase: capture every manager's renderable
 -- primitives first, publish the immutable frame, then calculate all
 -- systems once in native physical slot order. The battle compositor
@@ -1897,19 +1901,30 @@ function BattleParticleSystems.stepSourceDrawPhase(scene, sourceTick)
   if type(systems) ~= "table" then
     return
   end
-  local frame = {}
-  for _, view in ipairs(systems) do
+  -- One published frame per scene, rewritten in place by each draw phase.
+  local frame = drawFramesByScene[scene]
+  if frame == nil then
+    frame = {}
+    drawFramesByScene[scene] = frame
+  end
+  for index, view in ipairs(systems) do
     -- A registered system whose simulation or texture table went
     -- malformed fails here instead of vanishing from the frame.
     assert(type(view) == "table", "particle draw systems stay records")
     assert(type(view.simulation) == "table", "particle draw systems carry their simulation")
     assert(type(view.simulation.emitters) == "table", "particle draw systems carry their emitters")
     assert(type(view.textures) == "table", "particle draw systems carry their texture table")
-    frame[#frame + 1] = {
-      simulation = SplParticleSimulation.copyForDraw(view.simulation),
-      textures = view.textures,
-      textureAlphaUsage = view.textureAlphaUsage,
-    }
+    local entry = frame[index]
+    if entry == nil then
+      entry = {}
+      frame[index] = entry
+    end
+    entry.simulation = SplParticleSimulation.copyForDraw(view.simulation)
+    entry.textures = view.textures
+    entry.textureAlphaUsage = view.textureAlphaUsage
+  end
+  for index = #frame, #systems + 1, -1 do
+    frame[index] = nil
   end
   if type(scene.publishParticleDrawFrame) == "function" then
     scene:publishParticleDrawFrame(frame)

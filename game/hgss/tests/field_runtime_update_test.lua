@@ -704,6 +704,9 @@ local function runtimeWithPartyWarmup(hostCalls, revisionOf)
       return nil
     end,
   }
+  -- Mirrors the runtime-asset binding that pairs a cache view with its
+  -- retained party warmup manifests.
+  runtime._partyPrefetchManifests = {}
   runtime.derivedAssets = {
     requestIconPage = function(pageId, urgency)
       hostCalls[#hostCalls + 1] = { kind = "icon", id = pageId, urgency = urgency }

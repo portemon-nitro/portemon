@@ -403,13 +403,18 @@ local function drawableDims(art)
   return nil, nil
 end
 
+-- Per-frame paint helpers and scratch records shared by the HUD printers,
+-- compact scene, and sub-engine presents. Held in one table so the
+-- module's main chunk stays within Lua's local-variable limit.
+local Paint = {}
+
 -- Reused source-strip viewports: one viewport per graphics namespace and
 -- exact source rectangle, so repeated draws of unchanged strips reuse the
 -- same viewport instead of allocating one per draw. The outer table only
 -- weakly keys its graphics namespace, so a disposed scope never stays alive
 -- through its cached viewports; entries stay bounded by the finite strip
 -- rectangles of the running screen.
----@type table<table<string, unknown>, table<string, table<string, unknown>>>
+---@type table<table<string, unknown>, table<string|number, unknown>>
 local quadCache = setmetatable({}, { __mode = "k" })
 
 ---@param graphics table<string, unknown> injected host graphics
@@ -426,7 +431,39 @@ local function quadFor(graphics, x, y, width, height, textureWidth, textureHeigh
     scoped = {}
     quadCache[graphics] = scoped
   end
-  local key = x .. ":" .. y .. ":" .. width .. ":" .. height .. ":" .. textureWidth .. ":" .. textureHeight
+  local key
+  if
+    x % 1 == 0
+    and y % 1 == 0
+    and width % 1 == 0
+    and height % 1 == 0
+    and textureWidth % 1 == 0
+    and textureHeight % 1 == 0
+    and x >= 0
+    and y >= 0
+    and width >= 0
+    and height >= 0
+    and textureWidth >= 0
+    and textureHeight >= 0
+    and x < 8192
+    and y < 8192
+    and width < 8192
+    and height < 8192
+    and textureWidth < 8192
+    and textureHeight < 8192
+  then
+    -- Exact integer geometry packs into one numeric key per texture size
+    -- so steady-state lookups build no strings.
+    local byTexture = scoped[textureWidth * 8192 + textureHeight]
+    if byTexture == nil then
+      byTexture = {}
+      scoped[textureWidth * 8192 + textureHeight] = byTexture
+    end
+    scoped = byTexture
+    key = ((x * 8192 + y) * 8192 + width) * 8192 + height
+  else
+    key = x .. ":" .. y .. ":" .. width .. ":" .. height .. ":" .. textureWidth .. ":" .. textureHeight
+  end
   local quad = scoped[key]
   if quad == nil then
     quad = graphics.newQuad(x, y, width, height, textureWidth, textureHeight)
@@ -434,6 +471,7 @@ local function quadFor(graphics, x, y, width, height, textureWidth, textureHeigh
   end
   return quad
 end
+BattleRenderer.quadFor = quadFor
 
 -- Resolves the drawable sampler behind one handle: the handle itself
 -- Draws one resolved handle with a caller viewport through the shared
@@ -467,20 +505,46 @@ end
 -- MAKE_TEXT_COLOR entries. Slot zero is the transparent OBJ color.
 ---@param colors { [integer]: { r: number, g: number, b: number } } staged RGB colors
 ---@param bank integer sixteen-color bank under selection
+---@param slot integer source slot under selection
+---@return table<string, number> RGB color, transparent for slot zero
+function Paint.paletteSlotColor(colors, bank, slot)
+  if slot == 0 then
+    return { r = 0, g = 0, b = 0, a = 0 }
+  end
+  local color = assert(colors[bank * 16 + slot + 1], "source text slots fall inside their palette bank")
+  return { r = color.r, g = color.g, b = color.b }
+end
+
+-- Resolved printer triples per staged color array and slot selection:
+-- staged palettes never mutate, so every draw of the same printer shares
+-- one read-only triple. Weak keys release a retired manifest's palettes.
+---@type table<table, table<integer, table<string, table<string, number>>>>
+local paletteCache = setmetatable({}, { __mode = "k" })
+
+---@param colors { [integer]: { r: number, g: number, b: number } } staged RGB colors
+---@param bank integer sixteen-color bank under selection
 ---@param foreground integer source foreground slot
 ---@param shadow integer source shadow slot
 ---@param background integer source background slot
----@return table<string, table<string, number>> RGB triple for the palette-driven text path
+---@return table<string, table<string, number>> shared read-only RGB triple for the palette-driven text path
 local function paletteFromColors(colors, bank, foreground, shadow, background)
   assert(type(colors) == "table", "source text palettes carry an ordered color array")
-  local function at(slot)
-    if slot == 0 then
-      return { r = 0, g = 0, b = 0, a = 0 }
-    end
-    local color = assert(colors[bank * 16 + slot + 1], "source text slots fall inside their palette bank")
-    return { r = color.r, g = color.g, b = color.b }
+  local byColors = paletteCache[colors]
+  if byColors == nil then
+    byColors = {}
+    paletteCache[colors] = byColors
   end
-  return { foreground = at(foreground), shadow = at(shadow), background = at(background) }
+  local key = ((bank * 16 + foreground) * 16 + shadow) * 16 + background
+  local palette = byColors[key]
+  if palette == nil then
+    palette = {
+      foreground = Paint.paletteSlotColor(colors, bank, foreground),
+      shadow = Paint.paletteSlotColor(colors, bank, shadow),
+      background = Paint.paletteSlotColor(colors, bank, background),
+    }
+    byColors[key] = palette
+  end
+  return palette
 end
 
 ---@param view table<string, unknown> internal semantic snapshot carrying the staged text palettes
@@ -492,8 +556,17 @@ end
 ---@return table<string, table<string, number>> RGB triple for the palette-driven text path
 local function sourcePalette(view, palette, bank, foreground, shadow, background)
   local palettes = assert(view.textPalettes, "the battle view carries its staged text palettes") --[[@as table<string, table<string, unknown>>]]
-  local colors = assert(palettes[palette], "the battle view carries the " .. palette .. " text palette").colors --[[@as table[] ]]
-  return paletteFromColors(colors, bank, foreground, shadow, background)
+  local role = palettes[palette]
+  if role == nil then
+    error("the battle view carries the " .. palette .. " text palette", 0)
+  end
+  return paletteFromColors(
+    role.colors --[[@as { [integer]: { r: number, g: number, b: number } }]],
+    bank,
+    foreground,
+    shadow,
+    background
+  )
 end
 
 ---@param text table<string, unknown> borrowed text services
@@ -666,66 +739,170 @@ local PICTURE_OFFSETS = {
   pivotY = "pivotY",
 }
 
+-- Per-frame picture composition helpers and scratch records. Held in one
+-- table so the module's main chunk stays within Lua's local-variable
+-- limit. Main-frame records are rewritten per present and valid only
+-- until the next one; the picture pass consumes them synchronously and
+-- compares values, never identities.
+local Compose = {}
+Compose.EMPTY = {}
+Compose.NO_BACKDROP = { 0, 0, 0 }
+Compose.PICTURE_FLAGS = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false }
+Compose.PARTICLE_KEYS = { "encounterParticleSystems", "ballParticleSystems", "moveParticleSystems" }
+Compose.clearTable = require("table.clear")
+Compose.mainScratch = {}
+Compose.mainDepth = 0
+Compose.fadeTarget = { 0, 0, 0 }
+
+---@generic T
+---@param list T[] array under reuse
+---@return T[] list emptied
+function Compose.clearArray(list)
+  for index = #list, 1, -1 do
+    list[index] = nil
+  end
+  return list
+end
+
+-- Takes the next record of a { used = n } pool, emptied.
+---@param pool { used: integer, [integer]: table<string, unknown> } record pool
+---@return table<string, unknown> empty record valid for this frame
+function Compose.acquire(pool)
+  local used = pool.used + 1
+  pool.used = used
+  local record = pool[used]
+  if record == nil then
+    record = {}
+    pool[used] = record
+  else
+    Compose.clearTable(record)
+  end
+  return record
+end
+
+---@return table<string, unknown> fresh main-frame scratch
+function Compose.newMainScratch()
+  return {
+    pictures = { used = 0 },
+    sourceEntries = { used = 0 },
+    primitivePool = { used = 0 },
+    particlePool = { used = 0 },
+    copyFragments = { used = 0 },
+    depthRecordPool = {},
+    depthRecords = {},
+    submissions = {},
+    copies = {},
+    sources = {},
+    wanted = {},
+    liveKeys = {},
+    hiddenPlayers = {},
+    hiddenEnemies = {},
+    sourcePlayers = {},
+    sourceEnemies = {},
+    primitives = {},
+    frameObjects = {},
+    framePlanes = {},
+    frame = {},
+  }
+end
+
+-- Resets the main-frame scratch at the present boundary.
+---@param scratch table<string, unknown> main-frame scratch
+function Compose.resetMainScratch(scratch)
+  scratch.pictures.used = 0
+  scratch.sourceEntries.used = 0
+  scratch.primitivePool.used = 0
+  scratch.particlePool.used = 0
+  scratch.copyFragments.used = 0
+end
+
+---@param activation table<string, unknown> record naming a combatant and activation
+---@return string activation identity key
+function Compose.activationKey(activation)
+  return tostring(activation.combatant) .. ":" .. tostring(activation.activation)
+end
+
+-- Native depth order: row depth, insertion order breaking ties.
+function Compose.depthBefore(left, right)
+  if left.row.depth ~= right.row.depth then
+    return left.row.depth < right.row.depth
+  end
+  return left.insertion < right.insertion
+end
+
+function Compose.addDepthRecord(records, pool, battler, row)
+  local index = #records + 1
+  local record = pool[index]
+  if record == nil then
+    record = {}
+    pool[index] = record
+  end
+  record.battler, record.row, record.insertion = battler, row, index
+  records[index] = record
+end
+
 -- The GPU picture pass consumes staged image handles: leases and
 -- wrappers resolve to their staged image while headless descriptors and
 -- other pixel-less stand-ins never reach the isolated depth target.
 ---@param handle unknown resolved drawable handle, nil when unstaged
----@return { image: unknown, palette: unknown?, imageKind: string }? staged image handle for the picture pass
-local function pictureImage(handle)
+---@return unknown? image staged image, nil when the handle stages none
+---@return unknown? palette exact palette of an indexed image
+---@return string? imageKind staged image format
+function Compose.pictureImageParts(handle)
   if handle == nil then
     return nil
   end
   if type(handle) ~= "table" then
     -- Host images draw directly.
-    return { image = handle, imageKind = "rgba8" }
+    return handle, nil, "rgba8"
   end
   local lease = handle.lease or handle
   local staged = handle.image or lease.image or handle
   if type(staged.getDimensions) ~= "function" then
     return nil
   end
-  return {
-    image = staged,
-    palette = handle.palette or lease.palette,
-    imageKind = handle.kind or lease.kind or "rgba8",
-  }
+  return staged, handle.palette or lease.palette, handle.kind or lease.kind or "rgba8"
+end
+
+---@param handle unknown resolved drawable handle, nil when unstaged
+---@return { image: unknown, palette: unknown?, imageKind: string }? staged image handle for the picture pass
+local function pictureImage(handle)
+  local image, palette, imageKind = Compose.pictureImageParts(handle)
+  if image == nil then
+    return nil
+  end
+  return { image = image, palette = palette, imageKind = imageKind }
 end
 
 -- Live battlers with their published slot rows in native depth order:
 -- singles take the fixed source side types, doubles their claimed
 -- sourced rows. Insertion order (foe first) breaks depth ties.
+---@param scratch table<string, unknown> main-frame scratch owning the records
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param players table<integer, table<string, unknown>> live player-side battler facts in slot order
 ---@param enemies table<integer, table<string, unknown>> live enemy-side battler facts in slot order
 ---@param singles boolean true while the battle keeps its single layout
 ---@return { battler: table<string, unknown>, row: BattleRenderer.SlotGeometry, insertion: integer }[] depth-ordered records
-local function pictureRecords(view, players, enemies, singles)
-  local records = {}
-  local function add(battler, row)
-    records[#records + 1] = { battler = battler, row = row, insertion = #records + 1 }
-  end
+local function pictureRecords(scratch, view, players, enemies, singles)
+  local records = Compose.clearArray(scratch.depthRecords)
+  local pool = scratch.depthRecordPool
   if singles then
     -- Every sourced battler joins, not just the live lead: withdrawn
     -- or hidden slot occupants keep their side row for sprite-copy
     -- resolution while the visibility guard below still suppresses
     -- their own pictures.
     for _, enemy in ipairs(enemies) do
-      add(enemy, sourceSlotGeometry(view, 1))
+      Compose.addDepthRecord(records, pool, enemy, sourceSlotGeometry(view, 1))
     end
     for _, player in ipairs(players) do
-      add(player, sourceSlotGeometry(view, 0))
+      Compose.addDepthRecord(records, pool, player, sourceSlotGeometry(view, 0))
     end
   else
     for _, entry in ipairs(doublesRoles(view, players, enemies)) do
-      add(entry.battler, sourceSlotGeometry(view, entry.role.sideType))
+      Compose.addDepthRecord(records, pool, entry.battler, sourceSlotGeometry(view, entry.role.sideType))
     end
   end
-  table.sort(records, function(left, right)
-    if left.row.depth ~= right.row.depth then
-      return left.row.depth < right.row.depth
-    end
-    return left.insertion < right.insertion
-  end)
+  table.sort(records, Compose.depthBefore)
   return records
 end
 
@@ -736,14 +913,15 @@ end
 ---@param assets table<string, unknown> injected asset holder
 ---@param battler table<string, unknown> displayed battler facts under drawing
 ---@param row BattleRenderer.SlotGeometry the battler's published slot row
+---@param scratch table<string, unknown> main-frame scratch owning the record
 ---@return table<string, unknown>? shadow picture for the picture pass
-local function shadowPicture(assets, battler, row)
+local function shadowPicture(assets, battler, row, scratch)
   local shadowSize = numberOr(battler.shadowSize, 0)
   if shadowSize == 0 or battler.shadowVisible == false or battler.pictureVisible == true then
     return nil
   end
-  local shadow = pictureImage(assets:drawable("shadow"))
-  if shadow == nil then
+  local image, palette, imageKind = Compose.pictureImageParts(assets:drawable("shadow"))
+  if image == nil then
     return nil
   end
   local pictureCenterX = row.settledX
@@ -759,27 +937,27 @@ local function shadowPicture(assets, battler, row)
       and assert(type(battler.shadowY) == "number" and battler.shadowY, "fixed shadows carry their source Y")
     or pictureCenterY + numberOr(battler.pictureYOffset, 0) + numberOr(battler.shadowOffsetY, 0)
   local tintR, tintG, tintB = tintOf(battler.shadowTint --[[@as table<string, number>?]])
-  return {
-    kind = "shadow",
-    image = shadow.image,
-    palette = shadow.palette,
-    imageKind = shadow.imageKind,
-    centerX = shadowX,
-    centerY = shadowY,
-    zCenter = BattleScene.SHADOW_DEPTH,
-    width = BattleScene.SHADOW_WIDTH,
-    height = BattleScene.SHADOW_HEIGHT,
-    textureRegion = assets:shadowRegion(shadowSize),
-    shadowSize = shadowSize,
-    shadowAffine = battler.shadowAffine ~= false,
-    affineWidth = numberOr(battler.affineWidth, 0x100),
-    affineHeight = numberOr(battler.affineHeight, 0x100),
-    tintR = tintR,
-    tintG = tintG,
-    tintB = tintB,
-    alpha = numberOr(battler.polygonAlpha, 31) / 31,
-    paletteFade = battler.motionBlend or battler.paletteFade,
-  }
+  local picture = Compose.acquire(scratch.pictures)
+  picture.kind = "shadow"
+  picture.image = image
+  picture.palette = palette
+  picture.imageKind = imageKind
+  picture.centerX = shadowX
+  picture.centerY = shadowY
+  picture.zCenter = BattleScene.SHADOW_DEPTH
+  picture.width = BattleScene.SHADOW_WIDTH
+  picture.height = BattleScene.SHADOW_HEIGHT
+  picture.textureRegion = assets:shadowRegion(shadowSize)
+  picture.shadowSize = shadowSize
+  picture.shadowAffine = battler.shadowAffine ~= false
+  picture.affineWidth = numberOr(battler.affineWidth, 0x100)
+  picture.affineHeight = numberOr(battler.affineHeight, 0x100)
+  picture.tintR = tintR
+  picture.tintG = tintG
+  picture.tintB = tintB
+  picture.alpha = numberOr(battler.polygonAlpha, 31) / 31
+  picture.paletteFade = battler.motionBlend or battler.paletteFade
+  return picture
 end
 
 -- One battler's own picture plane at its slot row with its transient
@@ -789,8 +967,9 @@ end
 ---@param assets table<string, unknown> injected asset holder
 ---@param battler table<string, unknown> displayed battler facts under drawing
 ---@param row BattleRenderer.SlotGeometry the battler's published slot row
+---@param scratch table<string, unknown> main-frame scratch owning the record
 ---@return table<string, unknown>? battler picture, nil while substituted or unstaged
-local function battlerPicture(assets, battler, row)
+local function battlerPicture(assets, battler, row, scratch)
   if battler.substitute == true and battler.formChangePicture ~= true then
     return nil
   end
@@ -798,7 +977,7 @@ local function battlerPicture(assets, battler, row)
   if cell == nil then
     return nil
   end
-  local image = pictureImage(cell)
+  local image, imagePalette, imageKind = Compose.pictureImageParts(cell)
   if image == nil then
     return nil
   end
@@ -851,39 +1030,41 @@ local function battlerPicture(assets, battler, row)
     flipH = not flipH
   end
   local settledX, settledY = settledPictureCenter(battler, row)
-  local picture = {
-    combatant = battler.combatant,
-    activation = battler.activation,
-    image = image.image,
-    imageKind = image.imageKind,
-    -- The 2D object-window silhouette redraws this same portrait
-    -- through the shared sampler: pooled portrait cells are indexed
-    -- atlas windows, so the raw page image alone draws opaque and
-    -- would mask the stripe as a rectangle instead of the mon shape.
-    sampler = cell,
-    centerX = settledX + numberOr(battler.entryDx, 0) + numberOr(battler.shakeDx, 0) + numberOr(battler.motionDx, 0),
-    centerY = settledY + numberOr(battler.entryDy, 0) + numberOr(battler.motionDy, 0),
-    zCenter = row.depth,
-    frameX = frameX,
-    frameY = frameY,
-    frameW = frameW,
-    frameH = frameH,
-    palette = palette or image.palette,
-    pictureVisible = pictureVisible,
-    width = math.floor(pictureVisible and numberOr(battler.pictureWidth, 80) or 80 * scaleX),
-    height = math.floor(pictureVisible and numberOr(battler.pictureHeight, 80) or 80 * scaleY),
-    rotationX = battler.rotationX,
-    rotationY = battler.rotationY,
-    rotationZ = battler.rotationZ,
-    rotation = battler.rotation,
-    tintR = tintR,
-    tintG = tintG,
-    tintB = tintB,
-    alpha = numberOr(battler.polygonAlpha, 31) / 31 * tintA,
-    paletteFade = battler.motionBlend or battler.paletteFade,
-    flipH = flipH or nil,
-    mosaicSize = battler.mosaicSize,
-  }
+  local picture = Compose.acquire(scratch.pictures)
+  picture.combatant = battler.combatant
+  picture.activation = battler.activation
+  picture.image = image
+  picture.imageKind = imageKind
+  -- The 2D object-window silhouette redraws this same portrait
+  -- through the shared sampler: pooled portrait cells are indexed
+  -- atlas windows, so the raw page image alone draws opaque and
+  -- would mask the stripe as a rectangle instead of the mon shape.
+  picture.sampler = cell
+  picture.centerX = settledX
+    + numberOr(battler.entryDx, 0)
+    + numberOr(battler.shakeDx, 0)
+    + numberOr(battler.motionDx, 0)
+  picture.centerY = settledY + numberOr(battler.entryDy, 0) + numberOr(battler.motionDy, 0)
+  picture.zCenter = row.depth
+  picture.frameX = frameX
+  picture.frameY = frameY
+  picture.frameW = frameW
+  picture.frameH = frameH
+  picture.palette = palette or imagePalette
+  picture.pictureVisible = pictureVisible
+  picture.width = math.floor(pictureVisible and numberOr(battler.pictureWidth, 80) or 80 * scaleX)
+  picture.height = math.floor(pictureVisible and numberOr(battler.pictureHeight, 80) or 80 * scaleY)
+  picture.rotationX = battler.rotationX
+  picture.rotationY = battler.rotationY
+  picture.rotationZ = battler.rotationZ
+  picture.rotation = battler.rotation
+  picture.tintR = tintR
+  picture.tintG = tintG
+  picture.tintB = tintB
+  picture.alpha = numberOr(battler.polygonAlpha, 31) / 31 * tintA
+  picture.paletteFade = battler.motionBlend or battler.paletteFade
+  picture.flipH = flipH or nil
+  picture.mosaicSize = battler.mosaicSize
   for field, fact in pairs(PICTURE_OFFSETS) do
     picture[field] = numberOr(battler[fact], 0)
   end
@@ -894,39 +1075,40 @@ end
 -- strip through an exact pixel origin; whole-image pictures omit the
 -- origin and flips.
 ---@param assets table<string, unknown> injected asset holder
----@param picture table<string, unknown> transient effect picture facts
+---@param source table<string, unknown> transient effect picture facts
+---@param scratch table<string, unknown> main-frame scratch owning the record
 ---@return table<string, unknown> effect picture for the picture pass
-local function effectPicture(assets, picture)
-  local assetKey = assert(picture.assetKey, "transient pictures carry their staged drawable key")
-  local image =
-    assert(pictureImage(assets:drawable(assetKey)), "transient effect drawables are staged before submission")
-  return {
-    kind = "effect",
-    image = image.image,
-    palette = image.palette,
-    imageKind = image.imageKind,
-    centerX = assert(picture.centerX, "transient pictures carry native X"),
-    centerY = assert(picture.centerY, "transient pictures carry native Y"),
-    zCenter = assert(picture.zCenter, "transient pictures carry native depth"),
-    width = assert(picture.width, "transient pictures carry native width"),
-    height = assert(picture.height, "transient pictures carry native height"),
-    alpha = assert(picture.alpha, "transient pictures carry polygon alpha"),
-    rotationX = picture.rotationX,
-    rotationY = picture.rotationY,
-    rotationZ = picture.rotationZ,
-    tintR = picture.tintR or 1,
-    tintG = picture.tintG or 1,
-    tintB = picture.tintB or 1,
-    paletteFade = picture.paletteFade,
-    paletteOffset = picture.paletteOffset,
-    pictureVisible = picture.xOffset2 ~= nil or picture.yOffset2 ~= nil,
-    xOffset2 = picture.xOffset2,
-    yOffset2 = picture.yOffset2,
-    scaleX = picture.scaleX,
-    scaleY = picture.scaleY,
-    flipH = picture.flipH,
-    flipV = picture.flipV,
-  }
+local function effectPicture(assets, source, scratch)
+  local assetKey = assert(source.assetKey, "transient pictures carry their staged drawable key")
+  local image, palette, imageKind = Compose.pictureImageParts(assets:drawable(assetKey))
+  assert(image ~= nil, "transient effect drawables are staged before submission")
+  local picture = Compose.acquire(scratch.pictures)
+  picture.kind = "effect"
+  picture.image = image
+  picture.palette = palette
+  picture.imageKind = imageKind
+  picture.centerX = assert(source.centerX, "transient pictures carry native X")
+  picture.centerY = assert(source.centerY, "transient pictures carry native Y")
+  picture.zCenter = assert(source.zCenter, "transient pictures carry native depth")
+  picture.width = assert(source.width, "transient pictures carry native width")
+  picture.height = assert(source.height, "transient pictures carry native height")
+  picture.alpha = assert(source.alpha, "transient pictures carry polygon alpha")
+  picture.rotationX = source.rotationX
+  picture.rotationY = source.rotationY
+  picture.rotationZ = source.rotationZ
+  picture.tintR = source.tintR or 1
+  picture.tintG = source.tintG or 1
+  picture.tintB = source.tintB or 1
+  picture.paletteFade = source.paletteFade
+  picture.paletteOffset = source.paletteOffset
+  picture.pictureVisible = source.xOffset2 ~= nil or source.yOffset2 ~= nil
+  picture.xOffset2 = source.xOffset2
+  picture.yOffset2 = source.yOffset2
+  picture.scaleX = source.scaleX
+  picture.scaleY = source.scaleY
+  picture.flipH = source.flipH
+  picture.flipV = source.flipV
+  return picture
 end
 
 -- One managed battler-sprite copy: the scene-owned immutable snapshot
@@ -940,12 +1122,13 @@ end
 ---@param assets table<string, unknown> injected asset holder
 ---@param picture table<string, unknown> slot picture with its follow flag and frozen source
 ---@param source { battler: table<string, unknown>, row: table<string, unknown>, picture: table<string, unknown> } live source picture behind the slot
+---@param scratch table<string, unknown> main-frame scratch owning the records
 ---@return table<string, unknown> copy picture for the picture pass
-local function battlerCopyPicture(assets, picture, source)
+local function battlerCopyPicture(assets, picture, source, scratch)
   local frozenSelector = picture.frozenSelector
   local copy = nil
   if type(frozenSelector) ~= "string" or frozenSelector == "" then
-    copy = {}
+    copy = Compose.acquire(scratch.pictures)
     for field, value in pairs(source.picture) do
       copy[field] = value
     end
@@ -956,13 +1139,13 @@ local function battlerCopyPicture(assets, picture, source)
       copy.centerY = followSettledY - numberOr(source.battler.shadowHeight, 0)
     end
   else
-    local frozen = battlerPicture(assets, {
-      portraitSelector = frozenSelector,
-      pictureFrame = 0,
-      position = source.battler.position,
-      side = source.battler.side,
-      sourceHeight = source.battler.sourceHeight,
-    }, source.row)
+    local probe = Compose.acquire(scratch.pictures)
+    probe.portraitSelector = frozenSelector
+    probe.pictureFrame = 0
+    probe.position = source.battler.position
+    probe.side = source.battler.side
+    probe.sourceHeight = source.battler.sourceHeight
+    local frozen = battlerPicture(assets, probe, source.row, scratch)
     if frozen == nil then
       error("battler sprite copy names frozen portrait " .. frozenSelector .. " the assets never staged", 0)
     end
@@ -993,35 +1176,33 @@ end
 
 -- Collects every depth-ordered battler shadow, picture and transient
 -- effect picture as native submissions for the shared 3D target.
--- Vanished and undrawn battlers submit nothing.
+-- Vanished and undrawn battlers submit nothing. Every returned record
+-- belongs to the main-frame scratch.
 ---@param assets table<string, unknown> injected asset holder
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param players table<integer, table<string, unknown>> live player-side battler facts in slot order
 ---@param enemies table<integer, table<string, unknown>> live enemy-side battler facts in slot order
 ---@param singles boolean true while the battle keeps its single layout
+---@param scratch table<string, unknown> main-frame scratch owning the records
 ---@return table<integer, table<string, unknown>> picture submissions in native order
 ---@return table<integer, table<string, unknown>> animation sprite copies in creation order
 ---@return table<string, table<string, unknown>> live source pictures keyed by combatant and activation
-local function collectPictureSubmissions(assets, view, players, enemies, singles)
-  local pictures = {}
-  local copies = {}
-  local battlerPictures = {}
-  local function activationKey(activation)
-    return tostring(activation.combatant) .. ":" .. tostring(activation.activation)
-  end
-  local function submit(picture)
-    if picture ~= nil then
-      pictures[#pictures + 1] = picture
-    end
-  end
+local function collectPictureSubmissions(assets, view, players, enemies, singles, scratch)
+  local pictures = Compose.clearArray(scratch.submissions)
+  local copies = Compose.clearArray(scratch.copies)
+  local battlerPictures = scratch.sources
+  Compose.clearTable(battlerPictures)
+  local activationKey = Compose.activationKey
   -- Managed copies outlive their source's live visibility: a withdrawn
   -- or hidden battler still owns its slot row for copy resolution, so
   -- hidden slot occupants referenced by copy slots join the source map.
   -- Their own pictures stay suppressed by the visibility guard below;
   -- only their copies submit. The layout decision already reached this
   -- boundary on the live sides, so extending the lists changes no row.
-  local wanted = {}
-  for _, effect in ipairs(assert(view.effectInstances, "battle snapshots carry transient effect instances")) do
+  local wanted = scratch.wanted
+  Compose.clearTable(wanted)
+  local effects = assert(view.effectInstances, "battle snapshots carry transient effect instances")
+  for _, effect in ipairs(effects) do
     local slotPicture = type(effect.picture) == "table" and effect.picture or nil
     local sourceActivation = type(slotPicture) == "table" and slotPicture.battlerActivation or nil
     if type(sourceActivation) == "table" then
@@ -1052,56 +1233,68 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
   then
     wanted[activationKey(silhouette)] = true
   end
-  local liveKeys = {}
+  local sourcePlayers = Compose.clearArray(scratch.sourcePlayers)
+  local sourceEnemies = Compose.clearArray(scratch.sourceEnemies)
   for _, battler in ipairs(players) do
-    liveKeys[activationKey(battler)] = true
+    sourcePlayers[#sourcePlayers + 1] = battler
   end
   for _, battler in ipairs(enemies) do
-    liveKeys[activationKey(battler)] = true
+    sourceEnemies[#sourceEnemies + 1] = battler
   end
-  local hiddenPlayers, hiddenEnemies = {}, {}
-  if type(view.battlers) == "table" then
-    for _, battler in ipairs(view.battlers) do
-      if
-        type(battler) == "table"
-        and type(battler.combatant) == "number"
-        and type(battler.activation) == "number"
-        and wanted[activationKey(battler)] == true
-        and liveKeys[activationKey(battler)] ~= true
-      then
-        if battler.side == 1 then
-          hiddenPlayers[#hiddenPlayers + 1] = battler
-        else
-          hiddenEnemies[#hiddenEnemies + 1] = battler
+  if next(wanted) ~= nil then
+    local liveKeys = scratch.liveKeys
+    Compose.clearTable(liveKeys)
+    for _, battler in ipairs(players) do
+      liveKeys[activationKey(battler)] = true
+    end
+    for _, battler in ipairs(enemies) do
+      liveKeys[activationKey(battler)] = true
+    end
+    local hiddenPlayers = Compose.clearArray(scratch.hiddenPlayers)
+    local hiddenEnemies = Compose.clearArray(scratch.hiddenEnemies)
+    if type(view.battlers) == "table" then
+      for _, battler in ipairs(view.battlers) do
+        if
+          type(battler) == "table"
+          and type(battler.combatant) == "number"
+          and type(battler.activation) == "number"
+          and wanted[activationKey(battler)] == true
+          and liveKeys[activationKey(battler)] ~= true
+        then
+          if battler.side == 1 then
+            hiddenPlayers[#hiddenPlayers + 1] = battler
+          else
+            hiddenEnemies[#hiddenEnemies + 1] = battler
+          end
         end
       end
     end
+    for _, battler in ipairs(hiddenPlayers) do
+      sourcePlayers[#sourcePlayers + 1] = battler
+    end
+    for _, battler in ipairs(hiddenEnemies) do
+      sourceEnemies[#sourceEnemies + 1] = battler
+    end
   end
-  local sourcePlayers, sourceEnemies = {}, {}
-  for _, battler in ipairs(players) do
-    sourcePlayers[#sourcePlayers + 1] = battler
-  end
-  for _, battler in ipairs(hiddenPlayers) do
-    sourcePlayers[#sourcePlayers + 1] = battler
-  end
-  for _, battler in ipairs(enemies) do
-    sourceEnemies[#sourceEnemies + 1] = battler
-  end
-  for _, battler in ipairs(hiddenEnemies) do
-    sourceEnemies[#sourceEnemies + 1] = battler
-  end
-  for _, record in ipairs(pictureRecords(view, sourcePlayers, sourceEnemies, singles)) do
+  for _, record in ipairs(pictureRecords(scratch, view, sourcePlayers, sourceEnemies, singles)) do
     local battler = record.battler
-    local picture = battlerPicture(assets, battler, record.row)
+    local picture = battlerPicture(assets, battler, record.row, scratch)
     if type(battler.combatant) == "number" and type(battler.activation) == "number" and picture ~= nil then
-      battlerPictures[activationKey(battler)] = { battler = battler, row = record.row, picture = picture }
+      local entry = Compose.acquire(scratch.sourceEntries)
+      entry.battler, entry.row, entry.picture = battler, record.row, picture
+      battlerPictures[activationKey(battler)] = entry
     end
     if battler.visible ~= false and battler.vanished ~= true and battler.dontDraw ~= true then
-      submit(shadowPicture(assets, battler, record.row))
-      submit(picture)
+      local shadow = shadowPicture(assets, battler, record.row, scratch)
+      if shadow ~= nil then
+        pictures[#pictures + 1] = shadow
+      end
+      if picture ~= nil then
+        pictures[#pictures + 1] = picture
+      end
     end
   end
-  for _, effect in ipairs(assert(view.effectInstances, "battle snapshots carry transient effect instances")) do
+  for _, effect in ipairs(effects) do
     local picture = effect.picture --[[@as table<string, unknown>?]]
     -- A source slot whose draw flag a scripted SetBattlerSpriteVisible or
     -- StopBattlerSpriteDraw cleared keeps its copy alive but hidden.
@@ -1117,7 +1310,7 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
             0
           )
         end
-        local copy = battlerCopyPicture(assets, picture, source)
+        local copy = battlerCopyPicture(assets, picture, source, scratch)
         if type(effect.priority) == "number" then
           copy.priority = effect.priority
         end
@@ -1128,11 +1321,23 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
         copy.mosaic = effect.mosaic == true
         copies[#copies + 1] = copy
       else
-        submit(effectPicture(assets, picture))
+        pictures[#pictures + 1] = effectPicture(assets, picture, scratch)
       end
     end
   end
   return pictures, copies, battlerPictures
+end
+
+---@param value number? normalized channel
+---@return integer five-bit channel
+function Compose.five(value)
+  local channel = math.floor((value or 1) * 31 + 0.5)
+  if channel < 0 then
+    return 0
+  elseif channel > 31 then
+    return 31
+  end
+  return channel
 end
 
 -- Native clip-space extent behind one submitted picture: the shared 3D
@@ -1140,71 +1345,72 @@ end
 -- the submitted screen rectangle maps exactly once here.
 ---@param picture table<string, unknown> collected picture submission
 ---@param ordinal integer native submission ordinal behind the primitive
+---@param scratch table<string, unknown> main-frame scratch owning the record
 ---@return table<string, unknown> ordered native polygon
-local function pictureToPrimitive(picture, ordinal)
+local function pictureToPrimitive(picture, ordinal, scratch)
   local staged = picture.image
   if type(staged) ~= "userdata" and (type(staged) ~= "table" or type(staged.getDimensions) ~= "function") then
     error("picture submission " .. tostring(picture.kind) .. " carries no measurable image", 0)
   end
   local imageWidth, imageHeight = staged:getDimensions()
-  local function five(value)
-    local channel = math.floor((value or 1) * 31 + 0.5)
-    if channel < 0 then
-      return 0
-    elseif channel > 31 then
-      return 31
-    end
-    return channel
+  local pool = scratch.primitivePool
+  local used = pool.used + 1
+  pool.used = used
+  local primitive = pool[used]
+  if primitive == nil then
+    primitive = { vertices = {}, color5 = {}, mosaicOrigin = {}, imageSize = {} }
+    pool[used] = primitive
   end
-  local rows = BattlePicturePass.clipVertices(picture)
-  return {
-    kind = picture.kind or "picture",
-    vertices = rows,
-    color5 = { r = five(picture.tintR), g = five(picture.tintG), b = five(picture.tintB) },
-    alpha5 = five(picture.alpha),
-    polygonId = 5,
-    image = picture.image,
-    palette = picture.palette,
-    imageKind = picture.imageKind,
-    paletteFade = picture.paletteFade,
-    mosaicSize = picture.mosaicSize,
-    mosaicOrigin = { picture.frameX or 0, picture.frameY or 0 },
-    imageSize = { imageWidth, imageHeight },
-    sampler = FIXED_PICTURE_SAMPLER,
-    -- Every staged picture texture carries transparent texels (portrait
-    -- corners, shadow ellipses, effect cutouts): alpha-zero texels must
-    -- discard in the cutout pass instead of writing depth on the
-    -- opaque path and occluding the pictures behind their corners.
-    alphaUsage = FIXED_PICTURE_ALPHA_USAGE,
-    submissionOrdinal = ordinal,
-    flags = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false },
-    centerX = picture.centerX,
-    centerY = picture.centerY,
-    width = picture.width,
-    height = picture.height,
-    zCenter = picture.kind == "shadow" and BattleScene.SHADOW_DEPTH or picture.zCenter,
-    pictureVisible = picture.pictureVisible,
-    xOffset = picture.xOffset,
-    yOffset = picture.yOffset,
-    xOffset2 = picture.xOffset2,
-    yOffset2 = picture.yOffset2,
-    scaleX = picture.scaleX,
-    scaleY = picture.scaleY,
-    paletteOffset = picture.paletteOffset,
-    shadowHeight = picture.shadowHeight,
-    frameX = picture.frameX,
-    frameY = picture.frameY,
-    frameW = picture.frameW,
-    frameH = picture.frameH,
-    flipH = picture.flipH,
-    flipV = picture.flipV,
-    rotation = picture.rotation,
-    rotationX = picture.rotationX,
-    rotationY = picture.rotationY,
-    rotationZ = picture.rotationZ,
-    pivotX = picture.pivotX,
-    pivotY = picture.pivotY,
-  }
+  BattlePicturePass.clipVerticesInto(picture, primitive.vertices)
+  local color5 = primitive.color5
+  color5.r, color5.g, color5.b = Compose.five(picture.tintR), Compose.five(picture.tintG), Compose.five(picture.tintB)
+  local origin = primitive.mosaicOrigin
+  origin[1], origin[2] = picture.frameX or 0, picture.frameY or 0
+  local size = primitive.imageSize
+  size[1], size[2] = imageWidth, imageHeight
+  primitive.kind = picture.kind or "picture"
+  primitive.alpha5 = Compose.five(picture.alpha)
+  primitive.polygonId = 5
+  primitive.image = picture.image
+  primitive.palette = picture.palette
+  primitive.imageKind = picture.imageKind
+  primitive.paletteFade = picture.paletteFade
+  primitive.mosaicSize = picture.mosaicSize
+  primitive.sampler = FIXED_PICTURE_SAMPLER
+  -- Every staged picture texture carries transparent texels (portrait
+  -- corners, shadow ellipses, effect cutouts): alpha-zero texels must
+  -- discard in the cutout pass instead of writing depth on the
+  -- opaque path and occluding the pictures behind their corners.
+  primitive.alphaUsage = FIXED_PICTURE_ALPHA_USAGE
+  primitive.submissionOrdinal = ordinal
+  primitive.flags = Compose.PICTURE_FLAGS
+  primitive.centerX = picture.centerX
+  primitive.centerY = picture.centerY
+  primitive.width = picture.width
+  primitive.height = picture.height
+  primitive.zCenter = picture.kind == "shadow" and BattleScene.SHADOW_DEPTH or picture.zCenter
+  primitive.pictureVisible = picture.pictureVisible
+  primitive.xOffset = picture.xOffset
+  primitive.yOffset = picture.yOffset
+  primitive.xOffset2 = picture.xOffset2
+  primitive.yOffset2 = picture.yOffset2
+  primitive.scaleX = picture.scaleX
+  primitive.scaleY = picture.scaleY
+  primitive.paletteOffset = picture.paletteOffset
+  primitive.shadowHeight = picture.shadowHeight
+  primitive.frameX = picture.frameX
+  primitive.frameY = picture.frameY
+  primitive.frameW = picture.frameW
+  primitive.frameH = picture.frameH
+  primitive.flipH = picture.flipH
+  primitive.flipV = picture.flipV
+  primitive.rotation = picture.rotation
+  primitive.rotationX = picture.rotationX
+  primitive.rotationY = picture.rotationY
+  primitive.rotationZ = picture.rotationZ
+  primitive.pivotX = picture.pivotX
+  primitive.pivotY = picture.pivotY
+  return primitive
 end
 
 -- Appends native particle polygons in manager allocation-slot order
@@ -1217,11 +1423,12 @@ end
 -- compositor and the evolution pane classify identical primitives.
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param out table<integer, table<string, unknown>> caller-owned ordered primitive array
-local function collectParticlePrimitives(view, out)
-  for _, key in ipairs({ "encounterParticleSystems", "ballParticleSystems", "moveParticleSystems" }) do
+---@param pool { used: integer, [integer]: table<string, unknown> }? caller-owned primitive record pool
+local function collectParticlePrimitives(view, out, pool)
+  for _, key in ipairs(Compose.PARTICLE_KEYS) do
     local systems = view[key] --[[@as table<integer, table<string, unknown>>?]]
     if systems ~= nil then
-      SplParticleDraw.collectSystemsPrimitives(systems, out)
+      SplParticleDraw.collectSystemsPrimitives(systems, out, pool)
     end
   end
 end
@@ -1248,61 +1455,120 @@ local function clampCoefficient(value)
   return math.floor(value)
 end
 
+-- Copies string-keyed blend target flags as booleans onto a target map.
+---@param target table<string, boolean> owned target map under writing
+---@param source unknown scripted or system target record
+function Compose.overlayTargets(target, source)
+  if type(source) == "table" then
+    for role, value in pairs(source) do
+      if type(role) == "string" then
+        target[role] = value == true
+      end
+    end
+  end
+end
+
+-- One owned nested table of an animation record, emptied for rewriting.
+---@param out table<string, unknown> animation record owning the tables
+---@param field string private field naming the owned table
+---@return table<string, unknown> emptied owned table
+function Compose.ownedTable(out, field)
+  local owned = out[field]
+  if owned == nil then
+    owned = {}
+    out[field] = owned
+  else
+    Compose.clearTable(owned)
+  end
+  return owned
+end
+
+---@param out table<string, unknown> animation record owning the blend
+---@param mode string blend mode name
+---@param eva integer blend coefficient A
+---@param evb integer blend coefficient B
+---@param evy integer blend coefficient Y
+---@return table<string, unknown> owned blend record
+function Compose.blendRecord(out, mode, eva, evb, evy)
+  local blend = out._blend
+  if blend == nil then
+    blend = {}
+    out._blend = blend
+  end
+  blend.mode, blend.eva, blend.evb, blend.evy = mode, eva, evb, evy
+  return blend
+end
+
+Compose.VISIBLE_ROLES = { "window", "transition", "battlefield", "objects" }
+
+---@param value unknown scripted fade channel
+---@return integer clamped 0..31 channel
+function Compose.fadeChannel(value)
+  if type(value) ~= "number" or value ~= value then
+    return 0
+  end
+  local floored = math.floor(value)
+  if floored < 0 then
+    return 0
+  elseif floored > 31 then
+    return 31
+  end
+  return floored
+end
+
+-- Normalizes one scripted palette fade into an owned record.
+---@param out table<string, unknown> animation record owning the fade
+---@param field string private field naming the owned record
+---@param source table<string, unknown> scripted fade with color and amount
+---@return table<string, unknown> owned fade record
+function Compose.fadeRecord(out, field, source)
+  local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or Compose.EMPTY
+  local record = out[field]
+  if record == nil then
+    record = {}
+    out[field] = record
+  end
+  record.colorR = Compose.fadeChannel(color.r)
+  record.colorG = Compose.fadeChannel(color.g)
+  record.colorB = Compose.fadeChannel(color.b)
+  record.amount = clampCoefficient(source.amount)
+  return record
+end
+
 -- Normalizes one engine compositor state behind the typed frame.
 -- priorityOverride carries the selected menu layout's compiled
 -- per-plane priorities keyed by sub-engine role; the ROM records own
--- menu order, so a fixed sub-engine map is never equivalent.
+-- menu order, so a fixed sub-engine map is never equivalent. The record
+-- and its owned nested tables are rewritten in place per present; an
+-- absent record starts fresh.
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param engine string "main" or "sub" engine behind the frame
 ---@param priorityOverride table<string, integer>? layout priorities by role behind the frame
+---@param out table<string, unknown>? animation record from the previous present of this frame slot
 ---@return table<string, unknown> normalized compositor animation state
-local function compositionAnimation(view, engine, priorityOverride)
+local function compositionAnimation(view, engine, priorityOverride, out)
+  out = out or {}
   local worldRole = assert(ENGINE_WORLD_ROLE[engine], "composition engines are main or sub")
   local defaults = ENGINE_PRIORITY[engine]
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local perEngine = type(sceneAnimation) == "table" and sceneAnimation[engine] or nil
-  local compositor = type(perEngine) == "table" and type(perEngine.compositor) == "table" and perEngine.compositor or {}
+  local compositor = type(perEngine) == "table" and type(perEngine.compositor) == "table" and perEngine.compositor
+    or Compose.EMPTY
   local systemBlend = type(perEngine) == "table" and perEngine.systemBlend or nil
-  local function roleMap(source, fallback)
-    local record = {}
-    for role, default in pairs(fallback) do
-      local value = type(source) == "table" and source[role] or nil
-      record[role] = value == nil and default or value
-    end
-    return record
+  local visible = Compose.ownedTable(out, "_visible")
+  local visibleSource = type(compositor.visible) == "table" and compositor.visible or nil
+  local worldValue = visibleSource ~= nil and visibleSource[worldRole] or nil
+  visible[worldRole] = worldValue == nil and true or worldValue
+  for _, role in ipairs(Compose.VISIBLE_ROLES) do
+    local value = visibleSource ~= nil and visibleSource[role] or nil
+    visible[role] = value == nil and true or value
   end
-  -- Blend target masks arrive as absolute register state, so scripted
-  -- keys survive even when the fallback names no role. The animation
-  -- system's default blend is the base register state; every later
-  -- scripted write overrides it per role.
-  local function targetMap(source)
-    local record = {}
-    if type(source) == "table" then
-      for role, value in pairs(source) do
-        if type(role) == "string" then
-          record[role] = value == true
-        end
-      end
-    end
-    return record
+  local priority = Compose.ownedTable(out, "_priority")
+  local prioritySource = type(compositor.priority) == "table" and compositor.priority or nil
+  for role, default in pairs(defaults) do
+    local value = prioritySource ~= nil and prioritySource[role] or nil
+    priority[role] = value == nil and default or value
   end
-  local function overlayTargets(target, source)
-    if type(source) == "table" then
-      for role, value in pairs(source) do
-        if type(role) == "string" then
-          target[role] = value == true
-        end
-      end
-    end
-  end
-  local visible = roleMap(compositor.visible, {
-    [worldRole] = true,
-    window = true,
-    transition = true,
-    battlefield = true,
-    objects = true,
-  })
-  local priority = roleMap(compositor.priority, defaults)
   if type(priorityOverride) == "table" then
     for role, value in pairs(priorityOverride) do
       if priority[role] ~= nil and type(value) == "number" then
@@ -1310,21 +1576,31 @@ local function compositionAnimation(view, engine, priorityOverride)
       end
     end
   end
-  local firstTarget = targetMap(systemBlend ~= nil and systemBlend.firstTarget or nil)
-  local secondTarget = targetMap(systemBlend ~= nil and systemBlend.secondTarget or nil)
-  local objTargets = targetMap(systemBlend ~= nil and systemBlend.objTargets or nil)
-  overlayTargets(firstTarget, compositor.firstTarget)
-  overlayTargets(secondTarget, compositor.secondTarget)
-  overlayTargets(objTargets, compositor.objTargets)
+  -- Blend target masks arrive as absolute register state, so scripted
+  -- keys survive even when the fallback names no role. The animation
+  -- system's default blend is the base register state; every later
+  -- scripted write overrides it per role.
+  local firstTarget = Compose.ownedTable(out, "_firstTarget")
+  local secondTarget = Compose.ownedTable(out, "_secondTarget")
+  local objTargets = Compose.ownedTable(out, "_objTargets")
+  if systemBlend ~= nil then
+    Compose.overlayTargets(firstTarget, systemBlend.firstTarget)
+    Compose.overlayTargets(secondTarget, systemBlend.secondTarget)
+    Compose.overlayTargets(objTargets, systemBlend.objTargets)
+  end
+  Compose.overlayTargets(firstTarget, compositor.firstTarget)
+  Compose.overlayTargets(secondTarget, compositor.secondTarget)
+  Compose.overlayTargets(objTargets, compositor.objTargets)
   local scriptedTargets = next(firstTarget) ~= nil or next(secondTarget) ~= nil
-  local blend = { mode = "none", eva = 0, evb = 0, evy = 0 }
+  local blend = Compose.blendRecord(out, "none", 0, 0, 0)
   if systemBlend ~= nil and type(systemBlend.blend) == "table" then
-    blend = {
-      mode = systemBlend.blend.mode or "none",
-      eva = clampCoefficient(systemBlend.blend.eva),
-      evb = clampCoefficient(systemBlend.blend.evb),
-      evy = clampCoefficient(systemBlend.blend.evy),
-    }
+    Compose.blendRecord(
+      out,
+      systemBlend.blend.mode or "none",
+      clampCoefficient(systemBlend.blend.eva),
+      clampCoefficient(systemBlend.blend.evb),
+      clampCoefficient(systemBlend.blend.evy)
+    )
   end
   local captureBlendActive = false
   if engine == "main" then
@@ -1346,12 +1622,13 @@ local function compositionAnimation(view, engine, priorityOverride)
     end
     local spriteBlend = view.spriteBlend --[[@as table<string, unknown>?]]
     if type(spriteBlend) == "table" and type(spriteBlend.blendCoefficientA) == "number" then
-      blend = {
-        mode = "alpha",
-        eva = clampCoefficient(spriteBlend.blendCoefficientA),
-        evb = clampCoefficient(spriteBlend.blendCoefficientB),
-        evy = 0,
-      }
+      Compose.blendRecord(
+        out,
+        "alpha",
+        clampCoefficient(spriteBlend.blendCoefficientA),
+        clampCoefficient(spriteBlend.blendCoefficientB),
+        0
+      )
       if captureBallActive then
         -- Native ball first-target NONE and second-target
         -- BG0..BG3/OBJ/BD: replace any inherited ordinary masks with
@@ -1360,9 +1637,14 @@ local function compositionAnimation(view, engine, priorityOverride)
         -- never leak into a capture frame. Mark every native second
         -- plane eligible so the ball stays translucent over
         -- world3d/window/transition as well as the battlefield.
-        firstTarget = {}
-        secondTarget = { world3d = true, window = true, transition = true, battlefield = true }
-        objTargets = { second = true }
+        Compose.clearTable(firstTarget)
+        Compose.clearTable(secondTarget)
+        secondTarget.world3d = true
+        secondTarget.window = true
+        secondTarget.transition = true
+        secondTarget.battlefield = true
+        Compose.clearTable(objTargets)
+        objTargets.second = true
         captureBlendActive = true
       else
         -- Ordinary move-animation scalar patch: publish its coefficients
@@ -1378,7 +1660,7 @@ local function compositionAnimation(view, engine, priorityOverride)
     -- result like any opaque plane. A scripted sub-screen write names
     -- its own absolute BG0/BG1 masks instead of this default.
     if not scriptedTargets then
-      blend = { mode = "alpha", eva = 8, evb = 12, evy = 0 }
+      Compose.blendRecord(out, "alpha", 8, 12, 0)
       firstTarget.window = true
       secondTarget.menu = true
       secondTarget.transition = true
@@ -1389,56 +1671,33 @@ local function compositionAnimation(view, engine, priorityOverride)
   -- coefficients while the translucent actor owns the register.
   if type(compositor.blend) == "table" and captureBlendActive ~= true then
     local source = compositor.blend --[[@as table<string, unknown>]]
-    blend = {
-      mode = source.mode or "none",
-      eva = clampCoefficient(source.eva),
-      evb = clampCoefficient(source.evb),
-      evy = clampCoefficient(source.evy),
-    }
+    Compose.blendRecord(
+      out,
+      source.mode or "none",
+      clampCoefficient(source.eva),
+      clampCoefficient(source.evb),
+      clampCoefficient(source.evy)
+    )
   end
-  local brightness = { mode = "none", coefficient = 0 }
+  local brightness = out._brightness
+  if brightness == nil then
+    brightness = {}
+    out._brightness = brightness
+  end
+  brightness.mode, brightness.coefficient, brightness.planes = "none", 0, nil
   if type(compositor.brightness) == "table" then
     local source = compositor.brightness --[[@as table<string, unknown>]]
-    brightness = {
-      mode = source.mode or "none",
-      coefficient = clampCoefficient(source.coefficient),
-      planes = source.planes,
-    }
+    brightness.mode = source.mode or "none"
+    brightness.coefficient = clampCoefficient(source.coefficient)
+    brightness.planes = source.planes
   end
-  local windows = {}
-  if type(compositor.windows) == "table" then
-    windows = compositor.windows
-  end
-  -- Scripted MAIN_BG palette grayscale grays the battlefield plane
-  -- through the composite resolve; the fade-buffer copy needs no
-  -- stored content because every plane re-renders from source.
-  local grayscaleBattlefield = engine == "main" and compositor.paletteGrayscale == true
   -- Scripted MAIN_BG palette fades darken the battlefield plane toward
   -- their target color by the interpolated amount (retail
   -- BattleAnimFunc_FadeBgPalette over the battle BG mask); battler
   -- pictures and HUD keep their own colors.
-  local function fadeChannel(value)
-    if type(value) ~= "number" or value ~= value then
-      return 0
-    end
-    local floored = math.floor(value)
-    if floored < 0 then
-      return 0
-    elseif floored > 31 then
-      return 31
-    end
-    return floored
-  end
   local battlefieldFade = nil
   if engine == "main" and type(compositor.battlefieldFade) == "table" then
-    local source = compositor.battlefieldFade --[[@as table<string, unknown>]]
-    local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
-    battlefieldFade = {
-      colorR = fadeChannel(color.r),
-      colorG = fadeChannel(color.g),
-      colorB = fadeChannel(color.b),
-      amount = clampCoefficient(source.amount),
-    }
+    battlefieldFade = Compose.fadeRecord(out, "_battlefieldFade", compositor.battlefieldFade)
   end
   -- Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
   -- darkens the message window and OBJ planes with the same source
@@ -1446,29 +1705,24 @@ local function compositionAnimation(view, engine, priorityOverride)
   -- this channel, so their window/OBJ coverage stays unchanged.
   local captureFade = nil
   if engine == "main" and type(compositor.captureFade) == "table" then
-    local source = compositor.captureFade --[[@as table<string, unknown>]]
-    local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
-    captureFade = {
-      colorR = fadeChannel(color.r),
-      colorG = fadeChannel(color.g),
-      colorB = fadeChannel(color.b),
-      amount = clampCoefficient(source.amount),
-    }
+    captureFade = Compose.fadeRecord(out, "_captureFade", compositor.captureFade)
   end
-  return {
-    visible = visible,
-    priority = priority,
-    firstTarget = firstTarget,
-    secondTarget = secondTarget,
-    backdrop = compositor.backdrop or { 0, 0, 0 },
-    windows = windows,
-    blend = blend,
-    brightness = brightness,
-    grayscaleBattlefield = grayscaleBattlefield,
-    battlefieldFade = battlefieldFade,
-    captureFade = captureFade,
-    objTargets = objTargets,
-  }
+  out.visible = visible
+  out.priority = priority
+  out.firstTarget = firstTarget
+  out.secondTarget = secondTarget
+  out.backdrop = compositor.backdrop or Compose.NO_BACKDROP
+  out.windows = type(compositor.windows) == "table" and compositor.windows or Compose.EMPTY
+  out.blend = blend
+  out.brightness = brightness
+  -- Scripted MAIN_BG palette grayscale grays the battlefield plane
+  -- through the composite resolve; the fade-buffer copy needs no
+  -- stored content because every plane re-renders from source.
+  out.grayscaleBattlefield = engine == "main" and compositor.paletteGrayscale == true
+  out.battlefieldFade = battlefieldFade
+  out.captureFade = captureFade
+  out.objTargets = objTargets
+  return out
 end
 
 -- Normalizes the published OBJ mosaic register behind the typed frame:
@@ -1600,44 +1854,52 @@ local function silhouetteFragment(view, submissions)
       0
     )
   end
-  local captured = picture
-  local function draw(graphics)
-    -- Silhouette coverage samples through the portrait sampler so
-    -- indexed atlas pages resolve their transparent texels exactly
-    -- like the 3D picture pass; raw page draws stay opaque.
-    local art = captured.sampler or captured.image
-    local image = captured.image
-    local width = captured.width or 80
-    local height = captured.height or 80
-    local x = (captured.centerX or 128) - width / 2
-    local y = (captured.centerY or 96) - height / 2
-    local frameW, frameH = captured.frameW, captured.frameH
-    if type(frameW) == "number" and type(frameH) == "number" then
-      local pageWidth = image.width or width
-      local pageHeight = image.height or height
-      if type(image.getDimensions) == "function" then
-        pageWidth, pageHeight = image:getDimensions()
-      end
-      local quad = graphics.newQuad(captured.frameX or 0, captured.frameY or 0, frameW, frameH, pageWidth, pageHeight)
-      if captured.flipH == true then
-        drawArtwork(graphics, art, quad, x + width, y, 0, -1, 1)
-      else
-        drawArtwork(graphics, art, quad, x, y)
-      end
+  local fragment = Compose.silhouetteFragment
+  if fragment == nil then
+    fragment = { objPriority = 0, submissionOrder = 1, oamMode = "object-window" }
+    local function drawSilhouetteFragment(graphics)
+      Compose.drawSilhouette(graphics, fragment.picture)
+    end
+    fragment.draw = drawSilhouetteFragment
+    Compose.silhouetteFragment = fragment
+  end
+  fragment.picture = picture
+  fragment.contentKey = nil
+  return fragment
+end
+
+-- Silhouette coverage samples through the portrait sampler so indexed
+-- atlas pages resolve their transparent texels exactly like the 3D
+-- picture pass; raw page draws stay opaque.
+---@param graphics table<string, unknown> injected host graphics
+---@param captured table<string, unknown> matched live picture submission
+function Compose.drawSilhouette(graphics, captured)
+  local art = captured.sampler or captured.image
+  local image = captured.image
+  local width = captured.width or 80
+  local height = captured.height or 80
+  local x = (captured.centerX or 128) - width / 2
+  local y = (captured.centerY or 96) - height / 2
+  local frameW, frameH = captured.frameW, captured.frameH
+  if type(frameW) == "number" and type(frameH) == "number" then
+    local pageWidth = image.width or width
+    local pageHeight = image.height or height
+    if type(image.getDimensions) == "function" then
+      pageWidth, pageHeight = image:getDimensions()
+    end
+    local quad = quadFor(graphics, captured.frameX or 0, captured.frameY or 0, frameW, frameH, pageWidth, pageHeight)
+    if captured.flipH == true then
+      drawArtwork(graphics, art, quad, x + width, y, 0, -1, 1)
     else
-      if captured.flipH == true then
-        drawArtwork(graphics, art, nil, x + width, y, 0, -1, 1)
-      else
-        drawArtwork(graphics, art, nil, x, y)
-      end
+      drawArtwork(graphics, art, quad, x, y)
+    end
+  else
+    if captured.flipH == true then
+      drawArtwork(graphics, art, nil, x + width, y, 0, -1, 1)
+    else
+      drawArtwork(graphics, art, nil, x, y)
     end
   end
-  return {
-    objPriority = 0,
-    submissionOrder = 1,
-    oamMode = "object-window",
-    draw = draw,
-  }
 end
 
 -- Repo-relative shader source read through the archive-or-checkout
@@ -1734,11 +1996,24 @@ local function drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY)
     palette = assert(picture.palette, "indexed copy fades require their exact palette")
   end
   local paletteOffset = picture.paletteOffset --[[@as integer?]] or 0
-  drawPaletteFaded(graphics, {
-    (color % 32) / 31,
-    (math.floor(color / 32) % 32) / 31,
-    (math.floor(color / 1024) % 32) / 31,
-  }, intensity, palette, paletteOffset, false, picture.image, quad, x, y, 0, scaleX, scaleY)
+  local target = Compose.fadeTarget
+  target[1], target[2], target[3] =
+    (color % 32) / 31, (math.floor(color / 32) % 32) / 31, (math.floor(color / 1024) % 32) / 31
+  drawPaletteFaded(
+    graphics,
+    target,
+    intensity,
+    palette,
+    paletteOffset,
+    false,
+    picture.image,
+    quad,
+    x,
+    y,
+    0,
+    scaleX,
+    scaleY
+  )
 end
 
 -- One animation sprite copy as a native OBJ fragment. CreateBattlerSprite
@@ -1751,28 +2026,19 @@ end
 -- submitted as a picture; a palette fade rides the OBJ draw so the copy
 -- keeps its native layer.
 ---@param picture table<string, unknown> resolved copy picture record
+---@param scratch table<string, unknown> main-frame scratch owning the fragment record
 ---@return table<string, unknown>? OBJ fragment drawing the copy
-local function copyFragment(picture)
-  local rotated = false
-  for _, field in ipairs({ "rotation", "rotationX", "rotationY", "rotationZ" }) do
-    if numberOr(picture[field], 0) ~= 0 then
-      rotated = true
-    end
-  end
-  if rotated then
+local function copyFragment(picture, scratch)
+  if
+    numberOr(picture.rotation, 0) ~= 0
+    or numberOr(picture.rotationX, 0) ~= 0
+    or numberOr(picture.rotationY, 0) ~= 0
+    or numberOr(picture.rotationZ, 0) ~= 0
+  then
     return nil
   end
   local fade = picture.paletteFade
-  local faded = type(fade) == "table" and fade.applied == true
-  local corners = BattlePicturePass.screenVertices(picture)
-  local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-  local u0, v0, u1, v1 = math.huge, math.huge, -math.huge, -math.huge
-  for _, point in ipairs(corners) do
-    minX, maxX = math.min(minX, point[1]), math.max(maxX, point[1])
-    minY, maxY = math.min(minY, point[2]), math.max(maxY, point[2])
-    u0, u1 = math.min(u0, point[4]), math.max(u1, point[4])
-    v0, v1 = math.min(v0, point[5]), math.max(v1, point[5])
-  end
+  local minX, minY, maxX, maxY, u0, v0, u1, v1 = BattlePicturePass.screenBounds(picture)
   local width, height = maxX - minX, maxY - minY
   if width <= 0 or height <= 0 then
     return nil
@@ -1796,27 +2062,6 @@ local function copyFragment(picture)
   if samplerOf(picture.sampler) ~= nil then
     art = picture.sampler
   end
-  local flipH = picture.flipH == true
-  local flipV = picture.flipV == true
-  local alpha = numberOr(picture.alpha, 1)
-  local red = numberOr(picture.tintR, 1)
-  local green = numberOr(picture.tintG, 1)
-  local blue = numberOr(picture.tintB, 1)
-  local function draw(graphics)
-    local quad =
-      graphics.newQuad(u0 * pageWidth, v0 * pageHeight, uWidth * pageWidth, vHeight * pageHeight, pageWidth, pageHeight)
-    graphics.setColor(red, green, blue, alpha)
-    local scaleX = flipH and -1 or 1
-    local scaleY = flipV and -1 or 1
-    local x = flipH and (minX + width) or minX
-    local y = flipV and (minY + height) or minY
-    if faded then
-      drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY)
-    else
-      drawArtwork(graphics, art, quad, x, y, 0, scaleX, scaleY)
-    end
-    graphics.setColor(1, 1, 1, 1)
-  end
   -- Native draw priority: the per-role opcode writes 1 (front) or 255
   -- (behind), and the creation template leaves 1 in place. The OBJ
   -- layer consumes the same 0..3 OAM priority range.
@@ -1830,13 +2075,62 @@ local function copyFragment(picture)
   if picture.oamMode == "translucent" or picture.oamMode == "semitransparent" or picture.oamMode == "object-window" then
     oamMode = picture.oamMode
   end
-  return {
-    objPriority = priority,
-    submissionOrder = 0,
-    oamMode = oamMode,
-    mosaicEnabled = picture.mosaic == true,
-    draw = draw,
-  }
+  local pool = scratch.copyFragments
+  local used = pool.used + 1
+  pool.used = used
+  local fragment = pool[used]
+  if fragment == nil then
+    local created = {}
+    local function drawCopyFragment(graphics)
+      Compose.drawCopyFragment(graphics, created)
+    end
+    created.draw = drawCopyFragment
+    fragment = created
+    pool[used] = fragment
+  end
+  fragment.objPriority = priority
+  fragment.submissionOrder = 0
+  fragment.oamMode = oamMode
+  fragment.mosaicEnabled = picture.mosaic == true
+  fragment.picture = picture
+  fragment.art = art
+  fragment.faded = type(fade) == "table" and fade.applied == true
+  fragment.minX, fragment.minY, fragment.width, fragment.height = minX, minY, width, height
+  fragment.u0, fragment.v0, fragment.uWidth, fragment.vHeight = u0, v0, uWidth, vHeight
+  fragment.pageWidth, fragment.pageHeight = pageWidth, pageHeight
+  fragment.flipH, fragment.flipV = picture.flipH == true, picture.flipV == true
+  fragment.red = numberOr(picture.tintR, 1)
+  fragment.green = numberOr(picture.tintG, 1)
+  fragment.blue = numberOr(picture.tintB, 1)
+  fragment.alpha = numberOr(picture.alpha, 1)
+  return fragment
+end
+
+-- Draws one copy fragment from its recorded geometry.
+---@param graphics table<string, unknown> injected host graphics
+---@param fragment table<string, unknown> copy fragment record
+function Compose.drawCopyFragment(graphics, fragment)
+  local pageWidth, pageHeight = fragment.pageWidth, fragment.pageHeight
+  local quad = quadFor(
+    graphics,
+    fragment.u0 * pageWidth,
+    fragment.v0 * pageHeight,
+    fragment.uWidth * pageWidth,
+    fragment.vHeight * pageHeight,
+    pageWidth,
+    pageHeight
+  )
+  graphics.setColor(fragment.red, fragment.green, fragment.blue, fragment.alpha)
+  local scaleX = fragment.flipH and -1 or 1
+  local scaleY = fragment.flipV and -1 or 1
+  local x = fragment.flipH and (fragment.minX + fragment.width) or fragment.minX
+  local y = fragment.flipV and (fragment.minY + fragment.height) or fragment.minY
+  if fragment.faded then
+    drawFadedCopy(graphics, fragment.picture, quad, x, y, scaleX, scaleY)
+  else
+    drawArtwork(graphics, fragment.art, quad, x, y, 0, scaleX, scaleY)
+  end
+  graphics.setColor(1, 1, 1, 1)
 end
 
 ---@param view table<string, unknown> internal semantic snapshot
@@ -2089,8 +2383,9 @@ end
 ---@param assets table<string, unknown> injected asset holder
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param sources table<string, table<string, unknown>> live source pictures keyed by combatant and activation
+---@param scratch table<string, unknown> main-frame scratch owning the records
 ---@return table<string, unknown>? transition plane record, nil while BG2 holds no copy
-local function effectLayerPicture(assets, view, sources)
+local function effectLayerPicture(assets, view, sources, scratch)
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
   local planes = type(main) == "table" and main.planes or nil
@@ -2120,10 +2415,10 @@ local function effectLayerPicture(assets, view, sources)
   if type(source.battler.portraitSelector) ~= "string" then
     error("effect layer copy battler " .. boundKey .. " carries no portrait selector", 0)
   end
-  local copy = battlerCopyPicture(assets, {
-    frozenSelector = source.battler.portraitSelector,
-    follow = bg2.follow == true,
-  }, source)
+  local slot = Compose.acquire(scratch.pictures)
+  slot.frozenSelector = source.battler.portraitSelector
+  slot.follow = bg2.follow == true
+  local copy = battlerCopyPicture(assets, slot, source, scratch)
   -- The effect plane scrolls as a whole (BgSetPosTextAndCommit on
   -- MAIN_2): shift the bound copy by the published BG2 scroll,
   -- independently of the battlefield (BG3) scroll.
@@ -2132,11 +2427,17 @@ local function effectLayerPicture(assets, view, sources)
     copy.centerX = numberOr(copy.centerX, 0) - numberOr(effectScroll.x, 0)
     copy.centerY = numberOr(copy.centerY, 0) - numberOr(effectScroll.y, 0)
   end
-  local fragment = copy ~= nil and copyFragment(copy) or nil
+  local fragment = copy ~= nil and copyFragment(copy, scratch) or nil
   if fragment == nil then
     error("effect layer copy battler " .. boundKey .. " cannot build its copy fragment", 0)
   end
-  return { draw = fragment.draw }
+  local plane = scratch.effectLayerPlane
+  if plane == nil then
+    plane = {}
+    scratch.effectLayerPlane = plane
+  end
+  plane.draw = fragment.draw
+  return plane
 end
 
 -- Presents one main-engine frame through the screen compositor.
@@ -2148,27 +2449,36 @@ end
 local function presentMainFrame(resources, view, layout, planes, objects)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
   local assets = assert(resources.assets, "the battle render borrows its asset holder")
-  local primitives = {}
-  collectParticlePrimitives(view, primitives)
+  -- Plane callbacks never present main frames today, but a nested present
+  -- takes its own depth so it cannot rewrite the outer frame's records.
+  Compose.mainDepth = Compose.mainDepth + 1
+  local scratch = Compose.mainScratch[Compose.mainDepth]
+  if scratch == nil then
+    scratch = Compose.newMainScratch()
+    Compose.mainScratch[Compose.mainDepth] = scratch
+  end
+  Compose.resetMainScratch(scratch)
+  local primitives = Compose.clearArray(scratch.primitives)
+  collectParticlePrimitives(view, primitives, scratch.particlePool)
   local players, enemies = BattleViewRoster.liveSides(view)
   local singles = not doublesFormat(view, players, enemies)
-  local submissions, copies, sources = collectPictureSubmissions(assets, view, players, enemies, singles)
+  local submissions, copies, sources = collectPictureSubmissions(assets, view, players, enemies, singles, scratch)
   for _, picture in ipairs(submissions) do
-    primitives[#primitives + 1] = pictureToPrimitive(picture, #primitives + 1)
+    primitives[#primitives + 1] = pictureToPrimitive(picture, #primitives + 1, scratch)
   end
-  local frameObjects = {}
+  local frameObjects = Compose.clearArray(scratch.frameObjects)
   for _, fragment in ipairs(objects) do
     frameObjects[#frameObjects + 1] = fragment
   end
   for index, copy in ipairs(copies) do
-    local fragment = copyFragment(copy)
+    local fragment = copyFragment(copy, scratch)
     if fragment ~= nil then
       -- Native submission order: copies draw in creation order, after the
       -- caller's own OBJ fragments at the same priority.
       fragment.submissionOrder = index
       frameObjects[#frameObjects + 1] = fragment
     else
-      primitives[#primitives + 1] = pictureToPrimitive(copy, #primitives + 1)
+      primitives[#primitives + 1] = pictureToPrimitive(copy, #primitives + 1, scratch)
     end
   end
   local silhouette = silhouetteFragment(view, submissions)
@@ -2180,30 +2490,31 @@ local function presentMainFrame(resources, view, layout, planes, objects)
     frameObjects[#frameObjects + 1] = silhouette
   end
   local framePlanes = planes
-  local effectLayer = effectLayerPicture(assets, view, sources)
+  local effectLayer = effectLayerPicture(assets, view, sources, scratch)
   if effectLayer ~= nil then
-    framePlanes = {}
+    framePlanes = scratch.framePlanes
+    Compose.clearTable(framePlanes)
     for role, entry in pairs(planes) do
       framePlanes[role] = entry
     end
     framePlanes.transition = effectLayer
   end
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
-  local frame = {
-    sourceTick = type(view.requestId) == "number" and view.requestId or 0,
-    engine = "main",
-    animation = compositionAnimation(view, "main"),
-    primitives = primitives,
-    planes = framePlanes,
-    objects = frameObjects,
-    layout = layout,
-    scanlines = frameScanlines(view),
-    scanlineLayer = type(sceneAnimation) == "table" and sceneAnimation.scanlineLayer or nil,
-    mosaic = frameMosaic(view),
-  }
+  local frame = scratch.frame
+  frame.sourceTick = type(view.requestId) == "number" and view.requestId or 0
+  frame.engine = "main"
+  frame.animation = compositionAnimation(view, "main", nil, frame.animation)
+  frame.primitives = primitives
+  frame.planes = framePlanes
+  frame.objects = frameObjects
+  frame.layout = layout
+  frame.scanlines = frameScanlines(view)
+  frame.scanlineLayer = type(sceneAnimation) == "table" and sceneAnimation.scanlineLayer or nil
+  frame.mosaic = frameMosaic(view)
   local r, g, b, a = saveColor(graphics)
   graphics.setColor(1, 1, 1, 1)
   local layer = assets:renderPictures(graphics, frame)
+  Compose.mainDepth = Compose.mainDepth - 1
   graphics.draw(layer, 0, 0)
   restoreColor(graphics, r, g, b, a)
 end
@@ -2252,6 +2563,37 @@ local function drawSlidePlane(graphics, menuWindows, plane, draw)
   drawRegion(bottom, offset.bottomY)
 end
 
+-- Sub-engine frame scratch, one record set per nesting depth: the
+-- picture pass consumes a frame synchronously and compares values, never
+-- identities, so each depth rewrites its records per present. A failed
+-- present is terminal for the screen, so the depth needs no unwinding.
+Paint.SUB_PLANE_ROLES = { "menu", "window", "transition", "battlefield" }
+Paint.BARE_ROLES = { "menu", "window", "transition", "battlefield", "objects" }
+Paint.EMPTY_SUB_OPTIONS = {}
+Paint.EMPTY_SUB_PRIMITIVES = {}
+Paint.EMPTY_SUB_OBJECTS = {}
+Paint.subFrameScratch = {}
+Paint.subFrameDepth = 0
+Paint.dockScratch = {}
+
+-- Shared read-only visibility map showing only one bare role.
+---@type table<string, table<string, boolean>>
+Paint.bareVisibility = {}
+
+---@param bareRole string sub-engine role left visible
+---@return table<string, boolean> shared read-only visibility map
+function Paint.bareRoleVisibility(bareRole)
+  local visible = Paint.bareVisibility[bareRole]
+  if visible == nil then
+    visible = {}
+    for _, role in ipairs(Paint.BARE_ROLES) do
+      visible[role] = role == bareRole
+    end
+    Paint.bareVisibility[bareRole] = visible
+  end
+  return visible
+end
+
 -- Presents one sub-engine frame through the screen compositor.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> semantic snapshot behind the content
@@ -2260,18 +2602,24 @@ end
 local function presentSubFrame(resources, view, planeDraws, opts)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
   local assets = assert(resources.assets, "the battle render borrows its asset holder")
-  opts = opts or {}
-  local animation = compositionAnimation(view, "sub", opts.priority --[[@as table<string, integer>?]])
+  opts = opts or Paint.EMPTY_SUB_OPTIONS
+  -- Plane callbacks may present nested sub frames (modal panes), so each
+  -- nesting depth owns its scratch plane and frame records.
+  Paint.subFrameDepth = Paint.subFrameDepth + 1
+  local scratch = Paint.subFrameScratch[Paint.subFrameDepth]
+  if scratch == nil then
+    scratch = { planes = {}, entries = {}, slides = {}, frame = {} }
+    Paint.subFrameScratch[Paint.subFrameDepth] = scratch
+  end
+  local animation =
+    compositionAnimation(view, "sub", opts.priority --[[@as table<string, integer>?]], scratch.frame.animation)
   local slideWindows = opts.slideWindows --[[@as table<string, unknown>?]]
   if opts.bareRole ~= nil then
-    local visible = {}
-    for _, role in ipairs({ "menu", "window", "transition", "battlefield", "objects" }) do
-      visible[role] = role == opts.bareRole
-    end
-    animation.visible = visible
+    animation.visible = Paint.bareRoleVisibility(opts.bareRole)
   end
-  local planes = {}
-  for _, role in ipairs({ "menu", "window", "transition", "battlefield" }) do
+  local planes = scratch.planes
+  for _, role in ipairs(Paint.SUB_PLANE_ROLES) do
+    planes[role] = nil
     local record = planeDraws[role]
     if record ~= nil then
       assert(type(record) == "table", "sub-engine planes carry their content records")
@@ -2286,33 +2634,35 @@ local function presentSubFrame(resources, view, planeDraws, opts)
       end
       -- Slide-wrapped content keeps only keys that already name the
       -- slide offsets; producers never pass an unadjusted key through.
-      if record.contentKey ~= nil then
-        planes[role] = { draw = draw, contentKey = record.contentKey }
-      else
-        planes[role] = { draw = draw }
+      local entry = scratch.entries[role]
+      if entry == nil then
+        entry = {}
+        scratch.entries[role] = entry
       end
+      entry.draw, entry.contentKey = draw, record.contentKey
+      planes[role] = entry
     end
   end
   if slideWindows ~= nil then
     animation.windows = slideWindowState(slideWindows)
   end
-  local frame = {
-    sourceTick = type(view.requestId) == "number" and view.requestId or 0,
-    engine = "sub",
-    animation = animation,
-    primitives = {},
-    planes = planes,
-    objects = opts.objects or {},
-    layout = opts.layout or NATIVE_LAYOUT,
-  }
+  local frame = scratch.frame
+  frame.sourceTick = type(view.requestId) == "number" and view.requestId or 0
+  frame.engine = "sub"
+  frame.animation = animation
+  frame.primitives = Paint.EMPTY_SUB_PRIMITIVES
+  frame.planes = planes
+  frame.objects = opts.objects or Paint.EMPTY_SUB_OBJECTS
+  frame.layout = opts.layout or NATIVE_LAYOUT
   local r, g, b, a = saveColor(graphics)
   graphics.setColor(1, 1, 1, 1)
   local layer = assets:renderPictures(graphics, frame)
+  Paint.subFrameDepth = Paint.subFrameDepth - 1
   local clip = opts.clip --[[@as table<string, unknown>?]]
   if clip ~= nil then
-    LogicalSurface.clip(graphics, clip, function()
-      graphics.draw(layer, 0, 0)
-    end)
+    LogicalSurface.pushClip(graphics, clip.x, clip.y, clip.width, clip.height)
+    graphics.draw(layer, 0, 0)
+    graphics.pop()
   else
     graphics.draw(layer, 0, 0)
   end
@@ -2543,6 +2893,40 @@ local function hudTileOrigin(anchor, objects, tile)
   error("native HUD number tile belongs to a source cell object", 0)
 end
 
+-- Groups one printer-window row into runs of horizontally contiguous
+-- source tiles. A run clips once and prints its text once: the disjoint
+-- per-tile clips of a run cover exactly the run's own rectangle. Runs land
+-- in the caller-owned flat scratch array as (column, x, y, count)
+-- quadruples, valid until the next call that reuses it.
+---@param runs number[] caller-owned scratch array, overwritten
+---@param anchor table<string, number> composite anchor under drawing
+---@param objects table<integer, table<string, unknown>> source cell objects
+---@param window table<integer, { tile: integer, count: integer }> printer window spans
+---@param row integer window row (0 or 1)
+---@param columns integer window width in tiles
+---@return integer number of runs written
+local function windowRowRuns(runs, anchor, objects, window, row, columns)
+  local leading = window[row + 1]
+  local count = 0
+  local base = 0
+  for column = 0, columns - 1 do
+    local tile = column < leading.count and leading.tile + column or window[row + 3].tile + column - leading.count
+    local sourceX, sourceY = hudTileOrigin(anchor, objects, tile)
+    if count > 0 and sourceY == runs[base + 3] and sourceX == runs[base + 2] + runs[base + 4] * 8 then
+      runs[base + 4] = runs[base + 4] + 1
+    else
+      count = count + 1
+      base = (count - 1) * 4
+      runs[base + 1], runs[base + 2], runs[base + 3], runs[base + 4] = column, sourceX, sourceY, 1
+    end
+  end
+  return count
+end
+
+-- Scratch run storage for the printer windows: printers draw on the
+-- render thread one window row at a time, never reentrantly.
+Paint.printerRuns = {}
+
 ---@param patchSpans table<string, unknown> published source HUD patch spans
 ---@param category string patch category under lookup
 ---@param sideType integer native health-box side type
@@ -2556,6 +2940,87 @@ local function sideSpans(patchSpans, category, sideType)
     end
   end
   error("the HUD patch map covers " .. category .. " for side type " .. tostring(sideType), 0)
+end
+
+-- Projects one source printer position through the compact cell
+-- transform; the paired layout draws at source scale.
+---@param compactTransform table<string, number>? transformed source cell placement in compact layout
+---@param x number source x
+---@param y number source y
+---@return number, number, number projected x, y, and scale
+function Paint.projectPrinter(compactTransform, x, y)
+  if compactTransform == nil then
+    return x, y, 1
+  end
+  local scale = assert(compactTransform.scale, "compact printer layout carries its source scale")
+  return compactTransform.x + x * scale, compactTransform.y + y * scale, scale
+end
+
+-- Draws one 8x8 health-box strip tile at its source position.
+function Paint.drawStripTile(graphics, art, stripWidth, stripHeight, compactTransform, index, x, y)
+  local drawX, drawY, scale = Paint.projectPrinter(compactTransform, x, y)
+  drawArtwork(
+    graphics,
+    art,
+    quadFor(graphics, index * 8, 0, 8, 8, stripWidth, stripHeight),
+    drawX,
+    drawY,
+    0,
+    scale,
+    scale
+  )
+end
+
+-- Printer cells: a decimal digit selects its tile, anything else the
+-- printer's fill tile.
+---@param digitBase integer first printer digit tile
+---@param character string? printed character
+---@return integer strip tile index
+function Paint.printerTile(digitBase, character)
+  local digit = character ~= nil and tonumber(character) or nil
+  if digit == nil then
+    return digitBase + 10
+  end
+  return digitBase + math.floor(digit)
+end
+
+-- Prints one safari ball-counter window: each window renders whole, then
+-- lands tile by tile with its background slot opaque, exactly like the
+-- retail window-buffer copies.
+function Paint.drawSafariWindow(
+  graphics,
+  text,
+  patchSpans,
+  anchor,
+  objects,
+  compactTransform,
+  palette,
+  category,
+  content
+)
+  local window = sideSpans(patchSpans, category, 6)
+  local background = palette.background --[[@as table<string, number>]]
+  for row = 0, 1 do
+    local runCount = windowRowRuns(Paint.printerRuns, anchor, objects, window, row, 13)
+    for index = 0, runCount - 1 do
+      local base = index * 4
+      local column, runCountTiles = Paint.printerRuns[base + 1], Paint.printerRuns[base + 4]
+      local x, y, scale =
+        Paint.projectPrinter(compactTransform, Paint.printerRuns[base + 2], Paint.printerRuns[base + 3])
+      local width = 8 * runCountTiles * scale
+      LogicalSurface.pushClip(graphics, x, y, width, 8 * scale)
+      local r, g, b, a = graphics.getColor()
+      graphics.setColor(background.r / 255, background.g / 255, background.b / 255, 1)
+      graphics.rectangle("fill", x, y, width, 8 * scale)
+      graphics.setColor(r, g, b, a)
+      graphics.push("all")
+      graphics.translate(x, y)
+      graphics.scale(scale, scale)
+      drawRoleText(text, "hud", content, -column * 8, -row * 8, palette)
+      graphics.pop()
+      graphics.pop()
+    end
+  end
 end
 
 -- Prints the health-box character writes the way battle_hp_bar.c does:
@@ -2597,17 +3062,8 @@ local function drawHudPrinters(
     return
   end
   local patchSpans = assert(view.hudPatchSpans, "battle manifest carries source HUD patch spans")
-  local function project(x, y)
-    if compactTransform == nil then
-      return x, y, 1
-    end
-    local scale = assert(compactTransform.scale, "compact printer layout carries its source scale")
-    return compactTransform.x + x * scale, compactTransform.y + y * scale, scale
-  end
   -- The safari ball-counter bar prints its two localized windows
-  -- through the same thirteen-by-two tile route: each window renders
-  -- whole, then lands tile by tile with its background slot opaque,
-  -- exactly like the retail window-buffer copies. The ink rides the
+  -- through the same thirteen-by-two tile route. The ink rides the
   -- bar's own palette bank (foreground 14, shadow 2, background 15).
   if view.battleKind == "safari" and battler.side == 1 then
     assert(type(view.safariBalls) == "number", "safari HUD prints its presented counter")
@@ -2620,71 +3076,58 @@ local function drawHudPrinters(
       2,
       15
     ) --[[@as table<string, table<string, number>>]]
-    local function drawSafariWindow(category, content)
-      local window = sideSpans(patchSpans, category, 6)
-      for row = 0, 1 do
-        local leading = window[row + 1]
-        for column = 0, 12 do
-          local tile = column < leading.count and leading.tile + column or window[row + 3].tile + column - leading.count
-          local sourceX, sourceY = hudTileOrigin(anchor, objects, tile)
-          local x, y, scale = project(sourceX, sourceY)
-          LogicalSurface.clip(graphics, { x = x, y = y, width = 8 * scale, height = 8 * scale }, function()
-            local background = palette.background --[[@as table<string, number>]]
-            local r, g, b, a = graphics.getColor()
-            graphics.setColor(background.r / 255, background.g / 255, background.b / 255, 1)
-            graphics.rectangle("fill", x, y, 8 * scale, 8 * scale)
-            graphics.setColor(r, g, b, a)
-            graphics.push("all")
-            graphics.translate(x, y)
-            graphics.scale(scale, scale)
-            drawRoleText(text, "hud", content, -column * 8, -row * 8, palette)
-            graphics.pop()
-          end)
-        end
-      end
-    end
-    drawSafariWindow("safariLabel", label)
-    drawSafariWindow("safariRemaining", remaining)
+    Paint.drawSafariWindow(graphics, text, patchSpans, anchor, objects, compactTransform, palette, "safariLabel", label)
+    Paint.drawSafariWindow(
+      graphics,
+      text,
+      patchSpans,
+      anchor,
+      objects,
+      compactTransform,
+      palette,
+      "safariRemaining",
+      remaining
+    )
     return
   end
   local digitBase = assert(section.digitBase, "health-box strips publish their printer digits") --[[@as integer]]
-  local function stripTile(index, x, y)
-    local drawX, drawY, scale = project(x, y)
-    drawArtwork(
-      graphics,
-      art,
-      quadFor(graphics, index * 8, 0, 8, 8, stripWidth, stripHeight),
-      drawX,
-      drawY,
-      0,
-      scale,
-      scale
-    )
-  end
-  -- Printer cells: a decimal digit selects its tile, anything else the
-  -- printer's fill tile.
-  local function printerTile(character)
-    local digit = character ~= nil and tonumber(character) or nil
-    return digit ~= nil and digitBase + digit or digitBase + 10
-  end
 
   local window = sideSpans(patchSpans, "nickname", sideType)
   local palette = sourcePalette(view, "hud", 0, 14, 2, 15)
-  local name = tostring(assert(battler.name, "health boxes print their battler's name"))
+  local name = battler.name
+  assert(name ~= nil, "health boxes print their battler's name")
+  if type(name) ~= "string" then
+    name = tostring(name)
+  end
   for row = 0, 1 do
-    local leading = window[row + 1]
-    for column = 0, 7 do
-      local tile = column < leading.count and leading.tile + column or window[row + 3].tile + column - leading.count
-      local sourceX, sourceY = hudTileOrigin(anchor, objects, tile)
-      local x, y, scale = project(sourceX, sourceY)
-      LogicalSurface.clip(graphics, { x = x, y = y, width = 8 * scale, height = 8 * scale }, function()
-        stripTile(digitBase + 10, sourceX, sourceY)
-        graphics.push("all")
-        graphics.translate(x, y)
-        graphics.scale(scale, scale)
-        drawRoleText(text, "hud", name, -column * 8, -row * 8, palette)
-        graphics.pop()
-      end)
+    local runCount = windowRowRuns(Paint.printerRuns, anchor, objects, window, row, 8)
+    for index = 0, runCount - 1 do
+      local base = index * 4
+      local column, runX, runY, tiles =
+        Paint.printerRuns[base + 1],
+        Paint.printerRuns[base + 2],
+        Paint.printerRuns[base + 3],
+        Paint.printerRuns[base + 4]
+      local x, y, scale = Paint.projectPrinter(compactTransform, runX, runY)
+      LogicalSurface.pushClip(graphics, x, y, 8 * tiles * scale, 8 * scale)
+      for tile = 0, tiles - 1 do
+        Paint.drawStripTile(
+          graphics,
+          art,
+          stripWidth,
+          stripHeight,
+          compactTransform,
+          digitBase + 10,
+          runX + tile * 8,
+          runY
+        )
+      end
+      graphics.push("all")
+      graphics.translate(x, y)
+      graphics.scale(scale, scale)
+      drawRoleText(text, "hud", name, -column * 8, -row * 8, palette)
+      graphics.pop()
+      graphics.pop()
     end
   end
 
@@ -2692,21 +3135,26 @@ local function drawHudPrinters(
     local level = sideSpans(patchSpans, "level", sideType)
     local digits = tostring(battler.level)
     for index = 0, 2 do
-      local source = printerTile(digits:sub(index + 1, index + 1))
+      local source = Paint.printerTile(digitBase, digits:sub(index + 1, index + 1))
       local sourceTopX, sourceTopY = hudTileOrigin(anchor, objects, level[1].tile + index)
-      local topX, topY, scale = project(sourceTopX, sourceTopY + 4)
-      LogicalSurface.clip(graphics, { x = topX, y = topY, width = 8 * scale, height = 4 * scale }, function()
-        stripTile(source, sourceTopX, sourceTopY + 4)
-      end)
+      local topX, topY, scale = Paint.projectPrinter(compactTransform, sourceTopX, sourceTopY + 4)
+      LogicalSurface.pushClip(graphics, topX, topY, 8 * scale, 4 * scale)
+      Paint.drawStripTile(graphics, art, stripWidth, stripHeight, compactTransform, source, sourceTopX, sourceTopY + 4)
+      graphics.pop()
       local sourceBottomX, sourceBottomY = hudTileOrigin(anchor, objects, level[2].tile + index)
-      local bottomX, bottomY, bottomScale = project(sourceBottomX, sourceBottomY)
-      LogicalSurface.clip(
+      local bottomX, bottomY, bottomScale = Paint.projectPrinter(compactTransform, sourceBottomX, sourceBottomY)
+      LogicalSurface.pushClip(graphics, bottomX, bottomY, 8 * bottomScale, 4 * bottomScale)
+      Paint.drawStripTile(
         graphics,
-        { x = bottomX, y = bottomY, width = 8 * bottomScale, height = 4 * bottomScale },
-        function()
-          stripTile(source, sourceBottomX, sourceBottomY - 4)
-        end
+        art,
+        stripWidth,
+        stripHeight,
+        compactTransform,
+        source,
+        sourceBottomX,
+        sourceBottomY - 4
       )
+      graphics.pop()
     end
   end
 
@@ -2718,8 +3166,26 @@ local function drawHudPrinters(
     for index = 0, 2 do
       local currentX, currentY = hudTileOrigin(anchor, objects, currentTile + index)
       local maximumX, maximumY = hudTileOrigin(anchor, objects, maximumTile + index)
-      stripTile(printerTile(current:sub(index + 1, index + 1)), currentX, currentY)
-      stripTile(printerTile(maximum:sub(index + 1, index + 1)), maximumX, maximumY)
+      Paint.drawStripTile(
+        graphics,
+        art,
+        stripWidth,
+        stripHeight,
+        compactTransform,
+        Paint.printerTile(digitBase, current:sub(index + 1, index + 1)),
+        currentX,
+        currentY
+      )
+      Paint.drawStripTile(
+        graphics,
+        art,
+        stripWidth,
+        stripHeight,
+        compactTransform,
+        Paint.printerTile(digitBase, maximum:sub(index + 1, index + 1)),
+        maximumX,
+        maximumY
+      )
     end
   end
 end
@@ -5477,6 +5943,28 @@ local function drawInteraction(resources, view, content, placement)
   )
 end
 
+-- Per-frame compact scene scratch: one compact scene paints per frame on
+-- the render thread, so its layout, plane records, and battlefield paint
+-- state are rewritten in place instead of allocated per frame.
+Paint.DEFAULT_COMPACT_SCENE = { x = 0, y = 0, width = 256, height = 136 }
+Paint.EMPTY_COMPACT_UI = {}
+Paint.compactLayout = { scale = 1, offsetX = 0, offsetY = 0, worldRect = Paint.DEFAULT_COMPACT_SCENE }
+Paint.compactBattlefield = { graphics = nil, assets = nil, view = nil, scene = nil, scrollX = 0, scrollY = 0 }
+
+function Paint.drawCompactBattlefield()
+  local state = Paint.compactBattlefield
+  if state.scene ~= nil then
+    drawSceneLayer(state.graphics, state.scene, state.scrollX, state.scrollY)
+  end
+  drawTerrainSlides(state.graphics, state.view)
+  drawTrainerPictures(state.graphics, state.assets, state.view)
+end
+
+Paint.compactBattlefieldPlane = { draw = Paint.drawCompactBattlefield, contentKey = nil }
+Paint.compactWindowPlane = { draw = nil }
+Paint.compactPlanes = {}
+Paint.compactObjects = {}
+
 -- Draws one compact scene through the same composition frame as detail:
 -- the entire native battlefield shares one uniform fit inside the
 -- scene rectangle while compact HUD and narration callbacks arrive at
@@ -5486,60 +5974,46 @@ end
 ---@param content table<string, unknown> canonical plan content carrying the scene rectangle
 ---@param compactUI table<string, unknown>? compact interface callbacks behind the frame
 local function drawCompactScene(resources, view, content, compactUI)
-  local scene = type(content.scene) == "table" and content.scene or { x = 0, y = 0, width = 256, height = 136 }
+  local scene = type(content.scene) == "table" and content.scene or Paint.DEFAULT_COMPACT_SCENE
   local transform = content.worldTransform
-  local layout
+  local layout = Paint.compactLayout
+  layout.worldRect = scene
   if type(transform) == "table" then
-    layout = {
-      scale = transform.scale,
-      offsetX = transform.offsetX,
-      offsetY = transform.offsetY,
-      worldRect = scene,
-    }
+    layout.scale, layout.offsetX, layout.offsetY = transform.scale, transform.offsetX, transform.offsetY
   else
     local scale = math.min(scene.width / 256, scene.height / 192)
-    layout = {
-      scale = scale,
-      offsetX = scene.x + (scene.width - 256 * scale) / 2,
-      offsetY = scene.y + (scene.height - 192 * scale) / 2,
-      worldRect = scene,
-    }
+    layout.scale = scale
+    layout.offsetX = scene.x + (scene.width - 256 * scale) / 2
+    layout.offsetY = scene.y + (scene.height - 192 * scale) / 2
   end
-  local ui = compactUI or {}
+  local ui = compactUI or Paint.EMPTY_COMPACT_UI
   local compactGraphics = assert(resources.graphics, "the compact scene borrows its host graphics")
   local compactAssets = assert(resources.assets, "the compact scene borrows its asset holder")
   local _, compactScene, compactScrollX, compactScrollY, compactKey =
     preparedBattlefield(resources, compactAssets, view)
-  local function drawCompactBattlefield()
-    if compactScene ~= nil then
-      drawSceneLayer(compactGraphics, compactScene, compactScrollX, compactScrollY)
-    end
-    drawTerrainSlides(compactGraphics, view)
-    drawTrainerPictures(compactGraphics, compactAssets, view)
-  end
-  local planes = {}
-  if compactKey ~= nil then
-    planes.battlefield = {
-      draw = drawCompactBattlefield,
-      contentKey = compactKey,
-    }
-  else
-    planes.battlefield = {
-      draw = drawCompactBattlefield,
-    }
-  end
+  local battlefieldState = Paint.compactBattlefield
+  battlefieldState.graphics, battlefieldState.assets, battlefieldState.view = compactGraphics, compactAssets, view
+  battlefieldState.scene, battlefieldState.scrollX, battlefieldState.scrollY =
+    compactScene, compactScrollX, compactScrollY
+  local planes = Paint.compactPlanes
+  local battlefieldPlane = Paint.compactBattlefieldPlane
+  battlefieldPlane.contentKey = compactKey
+  planes.battlefield = battlefieldPlane
+  planes.window = nil
   if type(ui.window) == "function" then
-    local windowDraw = ui.window --[[@as fun()]]
     -- External compact window callbacks stay volatile: the renderer
     -- cannot name their paint inputs.
-    planes.window = { draw = windowDraw }
+    local windowPlane = Paint.compactWindowPlane
+    windowPlane.draw = ui.window
+    planes.window = windowPlane
   end
   -- The thrown ball rides the shared present like the detail objects:
   -- captures, send-outs, and break-outs own the field in compact mode
   -- too, and dropping the fragment hides the ball behind its own
   -- sounds and messages. The world fit applies to source geometry, so
   -- the native sprite coordinates land on the fitted battlers.
-  local objects = {}
+  local objects = Paint.compactObjects
+  objects[1] = nil
   local opening = type(view.openingPresentation) == "table" and view.openingPresentation or nil
   if detailBallPresent(view) then
     local graphics = assert(resources.graphics, "the compact scene borrows its host graphics")
@@ -5605,12 +6079,18 @@ function BattleRenderer.drawCompactDock(resources, view, dock)
   assert(type(dock) == "table", "compact docks carry their content")
   local draw = assert(dock.draw, "compact docks draw their content")
   local rect = assert(dock.rect, "compact docks carry their dock rectangle")
-  presentSubFrame(resources, view, {
-    menu = { draw = draw },
-  }, {
-    clip = rect,
-    bareRole = "menu",
-  })
+  -- Docks nest inside plane callbacks like the sub frames they present,
+  -- so their request records follow the same per-depth scratch.
+  local depth = Paint.subFrameDepth + 1
+  local request = Paint.dockScratch[depth]
+  if request == nil then
+    request = { menu = { draw = draw }, planes = nil, options = { clip = rect, bareRole = "menu" } }
+    request.planes = { menu = request.menu }
+    Paint.dockScratch[depth] = request
+  end
+  request.menu.draw = draw
+  request.options.clip = rect
+  presentSubFrame(resources, view, request.planes, request.options)
 end
 
 -- Presents the source two-option planes through the sub engine with
@@ -6109,7 +6589,10 @@ end
 
 -- Compact battle reuses the native HUD cell at a fitted scale, so its
 -- printer writes use the same staged digit tiles and font role through
--- the cell's source coordinates.
+-- the cell's source coordinates. The compact printers address source
+-- tiles from the cell origin.
+Paint.ORIGIN_ANCHOR = { x = 0, y = 0 }
+
 ---@param graphics table<string, unknown>
 ---@param text table<string, unknown>
 ---@param assets table<string, unknown>
@@ -6141,7 +6624,7 @@ function BattleRenderer.drawCompactHudPrinters(
     view,
     artKey,
     section,
-    { x = 0, y = 0 },
+    Paint.ORIGIN_ANCHOR,
     objects,
     battler,
     sideType,

@@ -74,6 +74,7 @@ local VOICE_ESCAPE_TICKS = 90
 ---@field seed integer launch visual seed behind the occurrence task context
 ---@field packet table<string, unknown> immutable playback packet behind identity and context
 ---@field particles table<string, table<integer, unknown>> loaded particle systems, persistent emitters, and camera settings shared by the occurrence tasks
+---@field exec BattleAnimationExec? command facade built on the occurrence's first chain pass
 
 -- The one continuous battle visual random stream of a launch: the
 -- native animation generator is a single stream consumed in source
@@ -1226,9 +1227,17 @@ local function runChain(self, occurrence, tick)
   local _ = tick
   local program = occurrence.program --[[@as table<string, unknown>]]
   local instructions = program.instructions --[[@as table<integer, table<string, unknown>>]]
-  local exec = self:_exec(occurrence)
+  -- The facade closes over the occurrence and its immutable program, so
+  -- it builds once per occurrence; only the per-tick combo fact changes.
+  local exec = occurrence.exec
+  if exec == nil then
+    exec = self:_exec(occurrence)
+    occurrence.exec = exec
+  end
   if type(tick) == "table" and type(tick.confirmComboPressed) == "boolean" then
     exec.tickConfirmCombo = tick.confirmComboPressed
+  else
+    exec.tickConfirmCombo = nil
   end
   local budget = CHAIN_BUDGET_PER_TICK
   while true do

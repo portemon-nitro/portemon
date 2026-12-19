@@ -189,7 +189,9 @@ function T.battler_background_copy_lives_until_the_occurrence_end_resets_backgro
     player:stepSourceTick({ tick = tick })
     local frame = scene:animationFrame().main
     if cleared == nil and frame.planes.bg2.cleared == true then
-      cleared = frame
+      -- Scene frames are rewritten every tick: keep the binding by value.
+      local picture = frame.planes.bg2.picture
+      cleared = { combatant = picture and picture.combatant, activation = picture and picture.activation }
     end
     if player:status(handle) == "complete" then
       break
@@ -197,7 +199,7 @@ function T.battler_background_copy_lives_until_the_occurrence_end_resets_backgro
   end
   Assert.equal(player:status(handle), "complete", "the copy program completes")
   cleared = assert(cleared, "the clear lands before the end")
-  Assert.deepEqual(cleared.planes.bg2.picture, { combatant = 3, activation = 3 }, "the clear keeps the binding")
+  Assert.deepEqual(cleared, { combatant = 3, activation = 3 }, "the clear keeps the binding")
   local ended = scene:animationFrame().main
   Assert.deepEqual(ended.planes.bg2, {}, "the end resets BG2")
   Assert.isNil(ended.compositor.priority, "the end restores the BG priorities")

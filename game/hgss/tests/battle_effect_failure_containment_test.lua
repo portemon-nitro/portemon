@@ -1043,14 +1043,13 @@ function T.pending_effect_stages_and_runs_once_ready_without_new_demands()
     end
   end
   Assert.equal(settledHp, 43, "the staged effect runs to its checkpoint once ready")
-  Assert.isTrue(#staging.requests >= 1, "the selected effect is demanded")
-  for _, key in ipairs(staging.requests) do
+  Assert.isTrue(#staging:playedRequests() >= 1, "the selected effect is demanded")
+  for _, key in ipairs(staging:playedRequests()) do
     Assert.equal(key, "TACKLE", "promotion demands nothing beyond the selected effect")
   end
+  local demanded = #staging.requests
   screen:dispose()
-  for _, key in ipairs(staging.requests) do
-    Assert.equal(key, "TACKLE", "disposal starts no late effect work")
-  end
+  Assert.equal(#staging.requests, demanded, "disposal starts no late effect work")
 end
 
 -- An unanswerable voice completion query fails the live screen with

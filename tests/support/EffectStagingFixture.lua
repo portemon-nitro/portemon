@@ -11,6 +11,7 @@
 -- driver upload and native pixels.
 
 local BattleAnimationSchema = require("libs.assets.src.battle.BattleAnimationSchema")
+local BattlePresentationFlow = require("game.hgss.src.battle.BattlePresentationFlow")
 
 local Fixture = {}
 Fixture.__index = Fixture
@@ -404,6 +405,24 @@ end
 ---@param reason string driver or payload cause
 function Fixture:failUploadFor(resourceKey, reason)
   self.failUpload[resourceKey] = reason
+end
+
+-- Demanded effect keys other than the launch-long feedback roots every
+-- screen holds from construction, in demand order: the played and
+-- predicted move effects.
+---@return string[] demanded move effect keys
+function Fixture:playedRequests()
+  local standing = {}
+  for _, key in ipairs(BattlePresentationFlow.feedbackEffects(true)) do
+    standing[key] = true
+  end
+  local played = {}
+  for _, key in ipairs(self.requests) do
+    if not standing[key] then
+      played[#played + 1] = key
+    end
+  end
+  return played
 end
 
 -- Notes the launch disposed so stale completions resolve to nothing.

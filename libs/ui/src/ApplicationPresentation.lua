@@ -54,33 +54,38 @@ local function assertUsablePlacement(placement, what)
   if placement.pixelMode == nil and (placement.pixelScale ~= nil or placement.pixelRatio ~= nil) then
     PixelScale.assertPlacement(placement)
   end
-  assert(
-    type(placement.logicalWidth) == "number" and placement.logicalWidth > 0 and placement.logicalWidth < math.huge,
-    what .. " needs finite positive logical dimensions"
-  )
-  assert(
-    type(placement.logicalHeight) == "number" and placement.logicalHeight > 0 and placement.logicalHeight < math.huge,
-    what .. " needs finite positive logical dimensions"
-  )
+  local width, height = placement.logicalWidth, placement.logicalHeight
+  if
+    not (type(width) == "number" and width > 0 and width < math.huge)
+    or not (type(height) == "number" and height > 0 and height < math.huge)
+  then
+    error(what .. " needs finite positive logical dimensions", 0)
+  end
 end
 
 ---@param plan ApplicationPlan
 local function assertValidPlan(plan)
   assert(type(plan) == "table", "a resolver must return a complete plan")
   assert(type(plan.panes) == "table", "the plan needs its panes")
-  local ids = {}
   for index, pane in ipairs(plan.panes) do
-    assert(type(pane) == "table", "plan.panes[" .. index .. "] must be a record")
+    if type(pane) ~= "table" then
+      error("plan.panes[" .. index .. "] must be a record", 0)
+    end
     assert(type(pane.id) == "string" and pane.id ~= "", "a pane needs its semantic id")
-    assert(ids[pane.id] == nil, "duplicate pane id " .. pane.id)
-    ids[pane.id] = true
+    for earlier = 1, index - 1 do
+      if plan.panes[earlier].id == pane.id then
+        error("duplicate pane id " .. pane.id, 0)
+      end
+    end
     assert(type(pane.interactive) == "boolean", "a pane needs its interaction flag")
     assert(type(pane.placement) == "table", "a pane needs its placement")
     assertUsablePlacement(pane.placement, "pane placement")
   end
   assert(type(plan.frames) == "table", "the plan needs its frames")
   for index, frame in ipairs(plan.frames) do
-    assert(type(frame) == "table", "plan.frames[" .. index .. "] must be a record")
+    if type(frame) ~= "table" then
+      error("plan.frames[" .. index .. "] must be a record", 0)
+    end
     assert(type(frame.placement) == "table", "a frame needs its placement")
     assertUsablePlacement(frame.placement, "frame placement")
     assert(type(frame.contentBox) == "table", "a frame needs its content box")
@@ -216,6 +221,75 @@ local function plansEqual(candidate, candidateResolver, published, publishedReso
   return true
 end
 
+-- Builds and validates one candidate without touching published state.
+---@param self ApplicationPresentation
+---@param measurement DisplayMeasurement
+---@param view table<string, unknown>
+---@return ApplicationPlan candidate
+---@return string configuration
+---@return function resolver
+---@return boolean dropCapture
+local function prepareCandidate(self, measurement, view)
+  assert(not self._disposed, "a disposed session prepares nothing")
+  assert(type(measurement) == "table", "preparation requires fresh host facts")
+  assert(type(view) == "table", "preparation requires the current semantic snapshot")
+  local configuration = ApplicationLayout.classify(measurement, self._configuration)
+  local selection = ApplicationLayout.selectSurfaces(measurement)
+  local context = {
+    measurement = measurement,
+    configuration = configuration,
+    primary = selection.primary,
+    secondary = selection.secondary,
+    nativeLikeInterface = self._interfaces.nativeLike,
+  }
+  local resolver = self._interfaces[configuration]
+  if resolver == nil then
+    error("the interface set needs its " .. configuration .. " resolver", 0)
+  end
+  local candidate = resolver(context, view)
+  assertValidPlan(candidate)
+  local previous = self._plan
+  local identityChanged = previous ~= nil and not plansEqual(candidate, resolver, previous, self._resolver or resolver)
+  local externalReflow = false
+  if previous ~= nil then
+    local signatureChanged = self._signature ~= nil and measurement.signature ~= self._signature
+    local configurationChanged = self._configuration ~= nil and configuration ~= self._configuration
+    local resolverChanged = self._resolver ~= nil and resolver ~= self._resolver
+    externalReflow = signatureChanged or configurationChanged or resolverChanged
+  end
+  return candidate, configuration, resolver, identityChanged or externalReflow
+end
+
+-- Installs one prepared candidate bound to the publication stamp it was
+-- prepared under. Any structural change drops the held content gesture;
+-- equivalent adoptions preserve content capture.
+---@param self ApplicationPresentation
+---@param epoch integer publication stamp the candidate was prepared under
+---@param candidate ApplicationPlan prepared candidate
+---@param configuration string classification the candidate was prepared under
+---@param resolver fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan selected resolver
+---@param signature string? measurement signature behind the prepared candidate
+---@param dropCapture boolean true when structural change retires the held capture
+---@return ApplicationPlan
+local function adoptCandidate(self, epoch, candidate, configuration, resolver, signature, dropCapture)
+  assert(not self._disposed, "a disposed session adopts nothing")
+  assert(epoch == self._epoch, "a stale prepared adoption is rejected")
+  if dropCapture then
+    local capture = self._capture
+    self._capture = nil
+    if capture ~= nil and capture.kind == "content" then
+      self._pendingCancel = capture.pointerId
+    end
+    self._cancelled = {}
+  end
+  self._plan = candidate
+  self._configuration = configuration
+  self._resolver = resolver
+  self._signature = signature
+  self._epoch = epoch + 1
+  return candidate
+end
+
 -- Prepares a complete candidate against fresh host facts without
 -- advancing gameplay or touching published state: classify with
 -- hysteresis, build the context, run the selected case function, and
@@ -232,55 +306,14 @@ end
 ---@return ApplicationPlan the prepared candidate
 ---@return fun(): ApplicationPlan adopt installs the candidate and returns it
 function ApplicationPresentation:prepare(measurement, view)
-  assert(not self._disposed, "a disposed session prepares nothing")
-  assert(type(measurement) == "table", "preparation requires fresh host facts")
-  assert(type(view) == "table", "preparation requires the current semantic snapshot")
-  local configuration = ApplicationLayout.classify(measurement, self._configuration)
-  local selection = ApplicationLayout.selectSurfaces(measurement)
-  local context = {
-    measurement = measurement,
-    configuration = configuration,
-    primary = selection.primary,
-    secondary = selection.secondary,
-    nativeLikeInterface = self._interfaces.nativeLike,
-  }
-  local resolver =
-    assert(self._interfaces[configuration], "the interface set needs its " .. configuration .. " resolver")
-  local candidate = resolver(context, view)
-  assertValidPlan(candidate)
-  local previous = self._plan
-  local identityChanged = previous ~= nil and not plansEqual(candidate, resolver, previous, self._resolver or resolver)
-  local externalReflow = false
-  if previous ~= nil then
-    local signatureChanged = self._signature ~= nil and measurement.signature ~= self._signature
-    local configurationChanged = self._configuration ~= nil and configuration ~= self._configuration
-    local resolverChanged = self._resolver ~= nil and resolver ~= self._resolver
-    externalReflow = signatureChanged or configurationChanged or resolverChanged
-  end
-  local dropCapture = identityChanged or externalReflow
+  local candidate, configuration, resolver, dropCapture = prepareCandidate(self, measurement, view)
   local epoch = self._epoch
   local adopted = false
   local function adopt()
     assert(not adopted, "a prepared adoption is single-use")
-    assert(not self._disposed, "a disposed session adopts nothing")
-    assert(epoch == self._epoch, "a stale prepared adoption is rejected")
+    local plan = adoptCandidate(self, epoch, candidate, configuration, resolver, measurement.signature, dropCapture)
     adopted = true
-    -- Any structural change drops the held content gesture. Equivalent
-    -- adoptions preserve content capture.
-    if dropCapture then
-      local capture = self._capture
-      self._capture = nil
-      if capture ~= nil and capture.kind == "content" then
-        self._pendingCancel = capture.pointerId
-      end
-      self._cancelled = {}
-    end
-    self._plan = candidate
-    self._configuration = configuration
-    self._resolver = resolver
-    self._signature = measurement.signature
-    self._epoch = epoch + 1
-    return candidate
+    return plan
   end
   return candidate, adopt
 end
@@ -295,8 +328,8 @@ end
 ---@param view table<string, unknown> the current semantic snapshot for content
 ---@return ApplicationPlan
 function ApplicationPresentation:resolve(measurement, view)
-  local _, adopt = self:prepare(measurement, view)
-  return adopt()
+  local candidate, configuration, resolver, dropCapture = prepareCandidate(self, measurement, view)
+  return adoptCandidate(self, self._epoch, candidate, configuration, resolver, measurement.signature, dropCapture)
 end
 
 ---@return ApplicationPlan the published plan

@@ -1173,6 +1173,31 @@ function T.snapshots_resume_deterministically_and_reject_garbage()
   end, "foreign schedule frames reject instead of resuming")
 end
 
+-- Fact catalogs are frozen for a session's lifetime: every capture
+-- publishes the same catalogs by identity instead of copying them, while
+-- restore detaches its own copy so a revived session never aliases the
+-- capture it came from.
+function T.captures_share_frozen_fact_catalogs_and_restore_detaches_them()
+  local contracts = SessionFixture.sessionContracts()
+  local Executor = executorOwner()
+  local content = nativeContent()
+  local session = contracts.Battle.newSession(nativeScenario(), content)
+  SessionFixture.driveUntilSettled(session)
+  local first = session:capture()
+  local second = session:capture()
+  for _, field in ipairs({ "moveFacts", "speciesFacts", "itemFacts" }) do
+    Assert.isTrue(rawequal(first[field], second[field]), "captures share the frozen " .. field)
+  end
+  local revived = Executor.restore(first, content)
+  local revivedCapture = revived:capture()
+  for _, field in ipairs({ "moveFacts", "speciesFacts", "itemFacts" }) do
+    Assert.isFalse(rawequal(revivedCapture[field], first[field]), "restore detaches its own " .. field)
+    Assert.deepEqual(revivedCapture[field], first[field], "restore keeps the exact " .. field)
+  end
+  revived:dispose()
+  session:dispose()
+end
+
 ---@param holderItem string? held item key carried by the opening lead
 ---@param bench boolean true when a benched reserve joins the opening roster
 ---@return table detached native battle setup record with its money-up facts

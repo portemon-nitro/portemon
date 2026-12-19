@@ -24,6 +24,7 @@ local T = {
       "map:46",
       "map-data:87",
       "map:87",
+      "audio-bank:706",
       "audio-bank:708",
     },
     tags = { "field", "acceptance" },

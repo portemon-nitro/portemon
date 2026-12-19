@@ -22,6 +22,7 @@ local FxMath = require("libs.hgss.src.presentation.PresentationFxMath")
 ---@field _freeParticles table<string, unknown>[] free particle nodes shared by parents and children
 ---@field _calcCycle integer manager calculation cycle toggling 0 and 1 each advance
 ---@field _nextPolygonId integer next cycling polygon identity 6..63
+---@field _drawCopy { emitters: table<string, unknown>[], camera: table<string, unknown> }? reused pre-advance draw copy
 
 local M = {}
 M.__index = M
@@ -1316,85 +1317,116 @@ function M.advance(sim, group)
   sim._calcCycle = 1 - sim._calcCycle
 end
 
--- One detached pre-advance particle of a draw copy: every scalar the
--- primitive producer reads, with the color triple detached so later
+-- Writes one pre-advance particle into a reused draw record: every scalar
+-- the primitive producer reads, with the color triple copied so later
 -- simulation writes never alias the published frame.
+---@param out table<string, unknown>? reused draw record, nil to create one
 ---@param particle table<string, unknown> live particle under capture
----@return table<string, unknown> detached particle copy for drawing only
-local function copyDrawParticle(particle)
+---@return table<string, unknown> draw record for this frame
+local function writeDrawParticle(out, particle)
+  if out == nil then
+    out = { colorRgb = {} }
+  end
   local color = particle.colorRgb --[[@as table<string, integer>?]]
-  return {
-    x = particle.x,
-    y = particle.y,
-    z = particle.z,
-    vx = particle.vx,
-    vy = particle.vy,
-    vz = particle.vz,
-    rtt = particle.rtt,
-    rttVel = particle.rttVel,
-    life = particle.life,
-    age = particle.age,
-    diffLoop = particle.diffLoop,
-    diffNoloop = particle.diffNoloop,
-    phase = particle.phase,
-    baseScale = particle.baseScale,
-    animScale = particle.animScale,
-    colorRgb = color ~= nil and { r = color.r, g = color.g, b = color.b } or { r = 31, g = 31, b = 31 },
-    baseAlpha = particle.baseAlpha,
-    animAlpha = particle.animAlpha,
-    texNo = particle.texNo,
-    pid = particle.pid,
-    ex = particle.ex,
-    ey = particle.ey,
-    ez = particle.ez,
-  }
+  out.x = particle.x
+  out.y = particle.y
+  out.z = particle.z
+  out.vx = particle.vx
+  out.vy = particle.vy
+  out.vz = particle.vz
+  out.rtt = particle.rtt
+  out.rttVel = particle.rttVel
+  out.life = particle.life
+  out.age = particle.age
+  out.diffLoop = particle.diffLoop
+  out.diffNoloop = particle.diffNoloop
+  out.phase = particle.phase
+  out.baseScale = particle.baseScale
+  out.animScale = particle.animScale
+  local rgb = out.colorRgb
+  if color ~= nil then
+    rgb.r, rgb.g, rgb.b = color.r, color.g, color.b
+  else
+    rgb.r, rgb.g, rgb.b = 31, 31, 31
+  end
+  out.baseAlpha = particle.baseAlpha
+  out.animAlpha = particle.animAlpha
+  out.texNo = particle.texNo
+  out.pid = particle.pid
+  out.ex = particle.ex
+  out.ey = particle.ey
+  out.ez = particle.ez
+  return out
 end
 
--- Detached pre-advance draw copy of one manager: the emitter runtimes
--- with copied particle lists and a copied camera, sharing only the
--- immutable compiled records, resources, frames, and texture handles.
--- The primitive producer reads exactly this shape, so the compositor can
--- paint the published copy while the live simulation advances underneath.
+---@param into table<integer, table<string, unknown>> reused draw records
+---@param particles table<integer, table<string, unknown>> live particles under capture
+local function writeDrawParticles(into, particles)
+  local count = #particles
+  for index = 1, count do
+    into[index] = writeDrawParticle(into[index], particles[index])
+  end
+  for index = #into, count + 1, -1 do
+    into[index] = nil
+  end
+end
+
+-- Pre-advance draw copy of one manager: the emitter runtimes with copied
+-- particle lists and a copied camera, sharing only the immutable compiled
+-- records, resources, frames, and texture handles. The primitive producer
+-- reads exactly this shape, so the compositor can paint the published copy
+-- while the live simulation advances underneath. The copy belongs to the
+-- simulation and is rewritten in place by its next capture.
 ---@param sim SplParticleSimulation live simulation under capture
----@return { emitters: table<string, unknown>[], camera: table<string, unknown> } detached draw copy
+---@return { emitters: table<string, unknown>[], camera: table<string, unknown> } simulation-owned draw copy, valid until the next capture
 function M.copyForDraw(sim)
   assert(type(sim) == "table" and type(sim.emitters) == "table", "draw copies capture a live simulation")
-  local cameraCopy = {}
+  local out = sim._drawCopy
+  if out == nil then
+    out = { emitters = {}, camera = {} }
+    sim._drawCopy = out
+  end
+  local cameraCopy = out.camera
   local camera = sim.camera
+  for key in pairs(cameraCopy) do
+    if type(camera) ~= "table" or camera[key] == nil then
+      cameraCopy[key] = nil
+    end
+  end
   if type(camera) == "table" then
     for key, value in pairs(camera) do
       cameraCopy[key] = value
     end
   end
-  local emitters = {}
-  for _, runtime in ipairs(sim.emitters) do
-    local particles = {}
-    for _, particle in ipairs(runtime.particles) do
-      particles[#particles + 1] = copyDrawParticle(particle)
+  local emitters = out.emitters
+  local count = #sim.emitters
+  for index = 1, count do
+    local runtime = sim.emitters[index]
+    local emitter = emitters[index]
+    if emitter == nil then
+      emitter = { particles = {}, children = {} }
+      emitters[index] = emitter
     end
-    local children = {}
-    for _, child in ipairs(runtime.children) do
-      children[#children + 1] = copyDrawParticle(child)
-    end
-    emitters[#emitters + 1] = {
-      id = runtime.id,
-      ordinal = runtime.ordinal,
-      group = runtime.group,
-      record = runtime.record,
-      resource = runtime.resource,
-      axis = runtime.axis,
-      age = runtime.age,
-      started = runtime.started,
-      carry = runtime.carry,
-      x = runtime.x,
-      y = runtime.y,
-      z = runtime.z,
-      particles = particles,
-      children = children,
-      quad = runtime.quad,
-    }
+    writeDrawParticles(emitter.particles, runtime.particles)
+    writeDrawParticles(emitter.children, runtime.children)
+    emitter.id = runtime.id
+    emitter.ordinal = runtime.ordinal
+    emitter.group = runtime.group
+    emitter.record = runtime.record
+    emitter.resource = runtime.resource
+    emitter.axis = runtime.axis
+    emitter.age = runtime.age
+    emitter.started = runtime.started
+    emitter.carry = runtime.carry
+    emitter.x = runtime.x
+    emitter.y = runtime.y
+    emitter.z = runtime.z
+    emitter.quad = runtime.quad
   end
-  return { emitters = emitters, camera = cameraCopy }
+  for index = #emitters, count + 1, -1 do
+    emitters[index] = nil
+  end
+  return out
 end
 
 return M

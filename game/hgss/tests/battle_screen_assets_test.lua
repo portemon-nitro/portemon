@@ -2864,4 +2864,103 @@ function T.predicted_effect_sound_banks_share_one_launch_union()
   Assert.equal(#staging.bankReleases, 4, "disposal returns nothing a retired interest already returned")
 end
 
+-- Prediction holds pre-resolve every declared resource, not only
+-- textures, so a played effect borrows live entries instead of loading
+-- its payloads mid-animation. Each poll resolves at most one resource,
+-- spreading main-thread loads across source ticks.
+function T.predicted_holds_resolve_every_resource_kind_one_per_poll()
+  local EffectStagingFixture = require("tests.support.EffectStagingFixture")
+  local staging = EffectStagingFixture.new({ launchId = "probe-effect-kinds" })
+  local record = EffectStagingFixture.effectRecord("EMBER", {
+    { key = "ember-sheet", kind = "texture", payload = "probe/ember-sheet.lua", contentIdentity = string.rep("a", 40) },
+    { key = "ember-screen", kind = "map", payload = "probe/ember-screen.lua", contentIdentity = string.rep("b", 40) },
+    { key = "ember-cells", kind = "cell", payload = "probe/ember-cells.lua", contentIdentity = string.rep("c", 40) },
+  })
+  staging:stageEffect("EMBER", record, {
+    ["probe/ember-sheet.lua"] = { width = 1, height = 1, rgba8888 = EffectStagingFixture.rgba(1, 1) },
+    ["probe/ember-screen.lua"] = { rows = {} },
+    ["probe/ember-cells.lua"] = { cells = {} },
+  })
+  local resolves = 0
+  local resolve = staging.services.resolveEffectResource
+  function staging.services.resolveEffectResource(effect, resourceKey)
+    resolves = resolves + 1
+    return resolve(effect, resourceKey)
+  end
+  local owned = BattlePresentationAssets.new({
+    assets = staging.services,
+    launchId = "probe-effect-kinds",
+    sceneKey = "general/plain/day",
+    shadowRegions = SHADOW_REGIONS,
+  })
+  owned:setPredictedEffects({ "EMBER" })
+  local polls = 0
+  while not owned:predictedEffectsReady() do
+    local before = resolves
+    owned:pollPredictedEffects()
+    polls = polls + 1
+    Assert.isTrue(resolves - before <= 1, "one poll resolves at most one resource")
+    assert(polls < 20, "the prediction settles")
+  end
+  Assert.equal(resolves, 3, "every declared resource resolves once")
+  for _, resourceKey in ipairs({ "ember-sheet", "ember-screen", "ember-cells" }) do
+    Assert.equal(staging.refcounts[resourceKey], 1, resourceKey .. " stays held by its prediction")
+  end
+  owned:dispose()
+  for _, resourceKey in ipairs({ "ember-sheet", "ember-screen", "ember-cells" }) do
+    Assert.equal(staging.refcounts[resourceKey], 0, resourceKey .. " returns on disposal")
+  end
+end
+
+-- Standing effects stay held for the whole launch without gating the
+-- command menu: predictions realize first, standing holds advance only
+-- once every prediction settled, and a standing effect never retires
+-- with the roster facts.
+function T.standing_effects_hold_for_the_launch_without_gating()
+  local EffectStagingFixture = require("tests.support.EffectStagingFixture")
+  local staging = EffectStagingFixture.new({ launchId = "probe-standing" })
+  local function stage(key)
+    local resource = key:lower() .. "-sheet"
+    local path = "probe/" .. resource .. ".lua"
+    staging:stageEffect(
+      key,
+      EffectStagingFixture.effectRecord(key, {
+        { key = resource, kind = "texture", payload = path, contentIdentity = string.rep("d", 40) },
+      }),
+      { [path] = { width = 1, height = 1, rgba8888 = EffectStagingFixture.rgba(1, 1) } }
+    )
+  end
+  stage("TACKLE")
+  stage("BATTLE_ANIMATION_STAT_DROP")
+  local owned = BattlePresentationAssets.new({
+    assets = staging.services,
+    launchId = "probe-standing",
+    sceneKey = "general/plain/day",
+    shadowRegions = SHADOW_REGIONS,
+  })
+  owned:addStandingEffects({ "BATTLE_ANIMATION_STAT_DROP" })
+  owned:setPredictedEffects({ "TACKLE" })
+  owned:pollPredictedEffects()
+  Assert.isNil(staging.refcounts["battle_animation_stat_drop-sheet"], "standing holds wait behind predictions")
+  for _ = 1, 4 do
+    owned:pollPredictedEffects()
+  end
+  Assert.isTrue(owned:predictedEffectsReady(), "predictions settle")
+  Assert.equal(
+    staging.refcounts["battle_animation_stat_drop-sheet"],
+    1,
+    "the standing effect is held once predictions settle"
+  )
+  owned:setPredictedEffects({})
+  owned:retireDroppedPredictions()
+  Assert.equal(staging.refcounts["tackle-sheet"], 0, "a retired prediction returns its borrow")
+  Assert.equal(
+    staging.refcounts["battle_animation_stat_drop-sheet"],
+    1,
+    "roster changes never retire a standing effect"
+  )
+  owned:dispose()
+  Assert.equal(staging.refcounts["battle_animation_stat_drop-sheet"], 0, "the standing borrow returns on disposal")
+end
+
 return { tests = T }

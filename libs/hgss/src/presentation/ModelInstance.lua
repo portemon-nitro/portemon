@@ -40,6 +40,11 @@ local PolygonState = require("libs.assets.src.model.PolygonState")
 local AnimationClip = require("libs.assets.src.model.AnimationClip")
 local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransform")
 
+-- Material color channels in evaluation order.
+local COLOR_CHANNELS = { "diffuse", "ambient", "specular", "emission" }
+-- Frame channels a material sample may bind.
+local FRAME_CHANNELS = { "patF", "srtF", "colF" }
+
 ---@class MaterialRGB
 ---@field r integer
 ---@field g integer
@@ -461,7 +466,7 @@ local function materialSampleEligible(probe)
   local count = 0
   -- Check named channels explicitly: `ipairs({ patF, srtF, colF })` would
   -- stop at the first nil and wrongly admit SRT-only/colour-only frames.
-  for _, name in ipairs({ "patF", "srtF", "colF" }) do
+  for _, name in ipairs(FRAME_CHANNELS) do
     local frameFx = probe[name]
     if frameFx ~= nil then
       if frameFx % AnimationPlayer.FRAME_UNIT ~= 0 then
@@ -540,7 +545,7 @@ local function copyMaterialStateInto(entry, sample)
     colors = { diffuse = {}, ambient = {}, specular = {}, emission = {} }
     entry.colors = colors
   end
-  for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+  for _, name in ipairs(COLOR_CHANNELS) do
     local source = sample.colors[name]
     local target = colors[name]
     target.r, target.g, target.b = source.r, source.g, source.b
@@ -572,7 +577,7 @@ end
 ---@return table<string, unknown> immutable sample state
 local function snapshotMaterialState(entry)
   local colors = {}
-  for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+  for _, name in ipairs(COLOR_CHANNELS) do
     colors[name] = copyColor(entry.colors[name])
   end
   local matrix = entry.texMatrix or { 1, 0, 0, 0, 1, 0, 0, 0, 1 }

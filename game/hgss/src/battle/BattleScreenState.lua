@@ -18,6 +18,7 @@ local BattleEncounterParticles = require("game.hgss.src.battle.BattleEncounterPa
 local BattleFinger = require("game.hgss.src.battle.BattleFinger")
 local BattlePresentationAssets = require("game.hgss.src.battle.BattlePresentationAssets")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
+local BattlePresentationFlow = require("game.hgss.src.battle.BattlePresentationFlow")
 local MonCache = require("libs.assets.src.MonCache")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
 local BattleScene = require("libs.hgss.src.presentation.BattleScene")
@@ -40,6 +41,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@class BattleScreenState
 ---@field _launchId string owning launch identity
 ---@field _manifest table<string, unknown> planning manifest behind the demand
+---@field _model table<string, unknown> detached view boundary behind the launched battle
 ---@field _submit fun(reply: table<string, unknown>): boolean, table<string, unknown>? accepted-choice boundary
 ---@field _measureDisplay fun(): table<string, unknown> live display facts
 ---@field _text table<string, unknown> borrowed text services
@@ -73,6 +75,31 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _inventorySnapshot table<string, integer>? latest detached battle stock
 ---@field _sealedBagPocket integer? battle pocket behind the last sealed bag item
 ---@field _bagSlotOrder string[]? latest detached bag slot order behind battle-bag listing
+---@field _viewOut table<string, unknown> retained paint view rewritten in place
+---@field _viewScratch table<string, table<string, unknown>> retained paint view parts by name
+---@field _buildingRetained boolean true while the retained paint view builds
+---@field _viewRevision integer revision of the retained paint view
+---@field _resolvedRevision integer? retained paint view revision behind the resolved plan
+---@field _resolvedView table<string, unknown>? paint view behind the resolved plan
+---@field _publishedDrawSnapshot table<string, unknown>? retained snapshot behind the published plan
+---@field _publishedPaint table<string, unknown> paint state behind the published plan
+---@field _resolvedPaint table<string, unknown> paint state behind the resolved plan
+---@field _snapshotDirty boolean true while the retained snapshot needs rebuilding
+---@field _terrainSpritesOut table<string, unknown> retained terrain sprite views rewritten in place
+---@field _terrainKeys table<string, string> terrain sprite drawable keys by side
+---@field _menuFacts table<string, unknown> retained menu command and move facts
+---@field _staticViewParts table<string, unknown>? manifest-derived retained view sections
+---@field _viewBattlersScratch table<integer, table<string, unknown>>? reused retained battler list
+---@field _viewOpeningScratch table<string, unknown>? reused retained opening presentation
+---@field _paletteRosterScratch { battlers: table<integer, table<string, unknown>> } reused palette roster scratch
+---@field _paletteOpeningScratch table<string, unknown>? reused opening presentation behind palette staging
+---@field _leavesStagedView table<string, unknown>? paint view whose staged leaves were verified
+---@field _commandPromptName string? battler name behind the cached command prompt
+---@field _commandPromptText string? cached formatted command prompt
+---@field _entryArtReadyRequest table<string, unknown>? request whose entry art resolved
+---@field _entryArtReadyFocus boolean? keyboard focus behind the resolved entry art
+---@field _sceneAccum number accepted seconds banked toward the next scene step
+---@field _timelineProbes table<string, unknown>? timeline collaborator callbacks
 ---@field _mode string closed controller mode
 ---@field _selection string? highlighted semantic identity
 ---@field _commandX integer source main-menu cursor column behind keypad focus
@@ -103,6 +130,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _pendingRegistration table<string, unknown>? detached frozen first-catch facts behind the card
 ---@field _registrationChild table<string, unknown>? open battle-owned registration presentation
 ---@field _graphicsScope BattleScreenState.GraphicsScope? persistent scope-counting forwarder over the host graphics
+---@field _drawResources table<string, unknown>? render resources rewritten per draw
 ---@field _registrationComplete boolean true once the card completes its terminal return
 ---@field _cardFade integer? parent-owned battle fade around the card: native MAIN_BG/MAIN_OBJ palette coefficient 0..16 (even steps, wait 1) climbing to black after the card announcement settles, holding black through the popup, then falling as the restored scene fades back in; nil while no card runs
 ---@field _restoredFadeArmed boolean true once the black handoff frame after a card presented, releasing the restored fade
@@ -1154,6 +1182,25 @@ function BattleScreenState.new(opts)
     _fadedIntroFrame = nil,
     _fadedIntroSource = nil,
     _fadedIntroPaletteWords = nil,
+    _paletteOpeningScratch = nil,
+    _paletteRosterScratch = { battlers = {} },
+    _viewOut = {},
+    _leavesStagedView = nil,
+    _timelineProbes = nil,
+    _commandPromptName = nil,
+    _commandPromptText = nil,
+    _viewScratch = {},
+    _buildingRetained = false,
+    _terrainSpritesOut = {},
+    _terrainKeys = {},
+    _menuFacts = {},
+    _entryArtReadyRequest = nil,
+    _entryArtReadyFocus = nil,
+    _viewRevision = 0,
+    _resolvedRevision = nil,
+    _staticViewParts = nil,
+    _viewBattlersScratch = nil,
+    _viewOpeningScratch = nil,
     _fadedIntroUnavailable = false,
     _paletteDrawableFrame = nil,
     _paletteRasterCache = {},
@@ -1271,7 +1318,9 @@ function BattleScreenState.new(opts)
     _showTimelineMessage = false,
     _signature = nil,
     _publishedDrawSnapshot = nil,
-    _publishedSignature = nil,
+    _publishedPaint = { valid = false },
+    _resolvedView = nil,
+    _resolvedPaint = { valid = false },
     _snapshotDirty = true,
     _cursorTick = 0,
     _cursorWasVisible = false,
@@ -1542,6 +1591,9 @@ function BattleScreenState.new(opts)
   end
   assert(type(launchScene) == "boolean", "the battle screen carries its launch scene choice")
   self._battleAnimationsOn = launchScene
+  -- Feedback any turn may play stays held for the whole launch, staged
+  -- behind the roster's predicted moves so it never delays a command.
+  self._assets:addStandingEffects(BattlePresentationFlow.feedbackEffects(launchScene))
   self._timeline = BattleTimeline.new({
     encounterFadeColor = background:match("^cave_") and "black" or "white",
     ballFadeColor = ballFadeColor,
@@ -1586,7 +1638,7 @@ function BattleScreenState.new(opts)
   local measuredOk, measurement = pcall(self._measureDisplay)
   if measuredOk and measurement ~= nil then
     pcall(function()
-      self._session:resolve(measurement, self:_snapshot())
+      self:_resolvePlan(measurement, self:_snapshot())
     end)
     self._signature = (measurement --[[@as table<string, unknown>]]).signature --[[@as string?]]
   end
@@ -1664,11 +1716,30 @@ local function expProgress(catalog, battler)
   return into, top - base
 end
 
+local slotOrderScratch = { foe = {}, ally = {}, foeSeen = {}, allySeen = {} }
+
+---@param list table<integer|unknown, unknown> scratch list or set emptied in place
+local function clearScratch(list)
+  for key in pairs(list) do
+    list[key] = nil
+  end
+end
+
 ---@param battlers table<integer, table<string, unknown>> displayed battlers
+---@param retained boolean? true to answer module-owned lists the next call rewrites
 ---@return integer[], integer[] foe then player occupied positions
-local function sceneSlotOrders(battlers)
-  local foeOrder, allyOrder = {}, {}
-  local foeSeen, allySeen = {}, {}
+local function sceneSlotOrders(battlers, retained)
+  local foeOrder, allyOrder, foeSeen, allySeen
+  if retained then
+    foeOrder, allyOrder = slotOrderScratch.foe, slotOrderScratch.ally
+    foeSeen, allySeen = slotOrderScratch.foeSeen, slotOrderScratch.allySeen
+    clearScratch(foeOrder)
+    clearScratch(allyOrder)
+    clearScratch(foeSeen)
+    clearScratch(allySeen)
+  else
+    foeOrder, allyOrder, foeSeen, allySeen = {}, {}, {}, {}
+  end
   for _, battler in ipairs(battlers) do
     if type(battler) == "table" and type(battler.position) == "number" then
       if battler.side == 1 then
@@ -1761,6 +1832,9 @@ local function applyPictureMotion(self, battler)
   end
 end
 
+-- The held pose of a picture whose task never starts (battle animations off).
+local STOPPED_PICTURE_POSE = { frame = 0, xOffset = 0, active = false }
+
 -- Task-owned sprite blend weights stay compositor state: the snapshot
 -- carries the raw coefficients and the renderer maps them onto blend
 -- mode, EVA/EVB and first/second targets. Per-battler alpha writes are
@@ -1769,10 +1843,10 @@ end
 ---@param self BattleScreenState
 ---@param battlers table<integer, table<string, unknown>> displayed battler facts under enriching
 local function enrichScene(self, battlers)
-  local foeOrder, allyOrder = sceneSlotOrders(battlers)
+  local foeOrder, allyOrder = sceneSlotOrders(battlers, true)
   for _, battler in ipairs(battlers) do
     if type(battler) == "table" then
-      local pictureState = self._scene:pictureState(battler)
+      local pictureState = self._scene:pictureStateView(battler)
       if pictureState ~= nil then
         for key, value in pairs(pictureState) do
           local faintOwned = battler.fainting == true
@@ -1804,16 +1878,17 @@ local function enrichScene(self, battlers)
           -- already copied above keep precedence.
           local shadow = pictureAttributes.shadow --[[@as table<string, integer>?]]
           if battler.side ~= 1 and shadow ~= nil then
-            local defaults = {
-              shadowSize = shadow.size,
-              shadowOffsetX = shadow.xOffset,
-              shadowOffsetY = 36 - pictureAttributes.height,
-              shadowHeight = shadow.height,
-            }
-            for key, value in pairs(defaults) do
-              if battler[key] == nil then
-                battler[key] = value
-              end
+            if battler.shadowSize == nil then
+              battler.shadowSize = shadow.size
+            end
+            if battler.shadowOffsetX == nil then
+              battler.shadowOffsetX = shadow.xOffset
+            end
+            if battler.shadowOffsetY == nil then
+              battler.shadowOffsetY = 36 - pictureAttributes.height
+            end
+            if battler.shadowHeight == nil then
+              battler.shadowHeight = shadow.height
             end
           end
           battler.pictureAnimation = pictureAttributes.animation
@@ -1828,11 +1903,11 @@ local function enrichScene(self, battlers)
           local animSeq = battler.pictureAnimSeq
           local pose = nil
           if self._battleAnimationsOn == false then
-            pose = { frame = 0, xOffset = 0, active = false }
+            pose = STOPPED_PICTURE_POSE
           else
             if type(animSeq) == "number" then
               local seen = self._pictureAnimSeqSeen
-              local animKey = tostring(battler.combatant) .. ":" .. tostring(battler.activation)
+              local animKey = BattleScene.entryKey(battler)
               if seen[animKey] ~= animSeq then
                 seen[animKey] = animSeq
                 pose = self._scene:startPictureAnimation(battler, pictureAttributes.animation)
@@ -2188,9 +2263,14 @@ function BattleScreenState:_commandPrompt(names)
   if type(battler) ~= "table" or type(battler.name) ~= "string" or battler.name == "" then
     return nil
   end
-  return stagedBattleText(self._manifest, "battle/child/command-prompt", {
-    battler.name --[[@as string]],
-  })
+  -- The prompt depends only on the addressed name: it formats once per name.
+  if self._commandPromptName ~= battler.name then
+    self._commandPromptName = battler.name
+    self._commandPromptText = stagedBattleText(self._manifest, "battle/child/command-prompt", {
+      battler.name --[[@as string]],
+    })
+  end
+  return self._commandPromptText
 end
 
 ---@return string lesson throw prompt in the author's gendered wording
@@ -2339,6 +2419,51 @@ local function snapshotIconAnimation(record)
   return hp, maxHp, animation
 end
 
+-- Answers an emptied screen-owned table for one named part of the retained
+-- paint view while a retained build runs, and a fresh table otherwise:
+-- the retained view rewrites its parts in place on every build.
+---@param self BattleScreenState
+---@param name string retained view part
+---@return table<string, unknown> emptied part table
+local function viewTable(self, name)
+  if not self._buildingRetained then
+    return {}
+  end
+  local part = self._viewScratch[name]
+  if part == nil then
+    part = {}
+    self._viewScratch[name] = part
+  else
+    for key in pairs(part) do
+      part[key] = nil
+    end
+  end
+  return part
+end
+
+-- Interned "<prefix><key>" demand selectors: per-frame demand never
+-- rebuilds the same selector string.
+local PREFIXED_KEYS = {}
+
+---@param prefix string selector prefix
+---@param key string semantic key
+---@return string interned selector
+local function prefixedKey(prefix, key)
+  local byKey = PREFIXED_KEYS[prefix]
+  if byKey == nil then
+    byKey = {}
+    PREFIXED_KEYS[prefix] = byKey
+  end
+  local selector = byKey[key]
+  if selector == nil then
+    selector = prefix .. key
+    byKey[key] = selector
+  end
+  return selector
+end
+
+local ROSTER_GROUPS = { "own", "foes" }
+
 -- Stages opening trainers and battle balls behind their asset holder.
 ---@param self BattleScreenState
 ---@param openingPresentation table<string, unknown>? opening presentation under stage
@@ -2352,11 +2477,11 @@ local function stageSnapshotOpening(self, openingPresentation, latest)
   -- pending leaf only skips enrichment on this pass. The per-launch
   -- entry maps stay stable, so a later ready pass enriches the same
   -- slide records without replacing the timeline tables.
-  local trainerPictures = {} ---@type string[]
+  local trainerPictures = viewTable(self, "trainerPictures") ---@type string[]
   if openingPresentation.playerTrainerVisible == true and type(latest) == "table" then
     local playerTrainer = latest.playerTrainer
     if type(playerTrainer) == "table" and type(playerTrainer.classKey) == "string" then
-      trainerPictures[#trainerPictures + 1] = "back:" .. playerTrainer.classKey
+      trainerPictures[#trainerPictures + 1] = prefixedKey("back:", playerTrainer.classKey)
     end
   end
   if openingPresentation.foeTrainerVisible == true and type(latest) == "table" then
@@ -2364,20 +2489,20 @@ local function stageSnapshotOpening(self, openingPresentation, latest)
     if type(foeTrainers) == "table" then
       for _, trainer in ipairs(foeTrainers) do
         if type(trainer) == "table" and type(trainer.classKey) == "string" then
-          trainerPictures[#trainerPictures + 1] = "front:" .. trainer.classKey
+          trainerPictures[#trainerPictures + 1] = prefixedKey("front:", trainer.classKey)
         end
       end
     end
   end
   self._assets:addTrainerPictures(trainerPictures)
-  local battleBalls = {} ---@type string[]
+  local battleBalls = viewTable(self, "battleBalls") ---@type string[]
   if type(latest) == "table" then
-    for _, groupName in ipairs({ "own", "foes" }) do
+    for _, groupName in ipairs(ROSTER_GROUPS) do
       local group = latest[groupName]
       if type(group) == "table" then
         for _, record in ipairs(group) do
           if type(record) == "table" and record.active ~= false and type(record.ballKey) == "string" then
-            battleBalls[#battleBalls + 1] = "ball:" .. record.ballKey
+            battleBalls[#battleBalls + 1] = prefixedKey("ball:", record.ballKey)
           end
         end
       end
@@ -2429,8 +2554,11 @@ end
 ---@param latest table<string, unknown>? latest battle view under snapshot
 ---@param key string ball status field under collection
 ---@return table<integer, integer> six committed ball statuses
-local function snapshotBalls(latest, key)
-  local balls = { 0, 0, 0, 0, 0, 0 } ---@type table<integer, integer>
+local function snapshotBalls(self, latest, key)
+  local balls = viewTable(self, key) --[[@as table<integer, integer>]]
+  for index = 1, 6 do
+    balls[index] = 0
+  end
   if type(latest) == "table" and type(latest[key]) == "table" then
     local committed = latest[key] --[[@as table<integer, unknown>]]
     for index = 1, 6 do
@@ -2451,9 +2579,9 @@ end
 ---@return table<integer, table<string, unknown>> battlers by combatant
 local function snapshotRoster(self, battlers)
   local latest = self._pendingFinal or self._latestView
-  local ownBalls = snapshotBalls(latest, "ownBalls")
-  local foeBalls = snapshotBalls(latest, "foeBalls")
-  local names = {}
+  local ownBalls = snapshotBalls(self, latest, "ownBalls")
+  local foeBalls = snapshotBalls(self, latest, "foeBalls")
+  local names = viewTable(self, "names") --[[@as table<integer, table<string, unknown>>]]
   for _, battler in ipairs(battlers) do
     if type(battler) == "table" and type(battler.combatant) == "number" then
       names[battler.combatant] = battler
@@ -2518,13 +2646,12 @@ local function snapshotActing(self, names, battlers)
         end
         activeBattler = lead
       end
-      acting = {
-        index = self._actorIndex,
-        total = #actors,
-        combatant = addressed.combatant,
-        activation = addressed.activation,
-        sideType = type(activeBattler) == "table" and activeBattler.sideType or nil,
-      }
+      acting = viewTable(self, "acting")
+      acting.index = self._actorIndex
+      acting.total = #actors
+      acting.combatant = addressed.combatant
+      acting.activation = addressed.activation
+      acting.sideType = type(activeBattler) == "table" and activeBattler.sideType or nil
     end
   end
   if
@@ -2604,14 +2731,13 @@ local function snapshotCommandIcon(self, acting, latest)
       local iconKey = MonCache.iconSelector(iconRecord.species, iconRecord.form --[[@as integer]], false)
       if self._monIconProvider ~= nil then
         local hp, maxHp, animation = snapshotIconAnimation(iconRecord)
-        commandIcon = {
-          key = iconKey,
-          hp = hp,
-          maxHp = maxHp,
-          animation = animation,
-          frameIndex = animation == 0 and 1 or math.floor(self._iconAnimationTick / (animation + 2)) % 2 + 1,
-          rightOfLabel = type(acting) == "table" and acting.sideType == 4,
-        }
+        commandIcon = viewTable(self, "commandIcon")
+        commandIcon.key = iconKey
+        commandIcon.hp = hp
+        commandIcon.maxHp = maxHp
+        commandIcon.animation = animation
+        commandIcon.frameIndex = animation == 0 and 1 or math.floor(self._iconAnimationTick / (animation + 2)) % 2 + 1
+        commandIcon.rightOfLabel = type(acting) == "table" and acting.sideType == 4
       end
     end
   end
@@ -2624,7 +2750,7 @@ end
 ---@param self BattleScreenState
 ---@return string[] icon selectors in snapshot order
 local function partyIconKeys(self)
-  local keys = {}
+  local keys = viewTable(self, "partyIconKeys")
   if self._monIconProvider == nil or self._partySnapshot == nil then
     return keys
   end
@@ -2644,7 +2770,10 @@ end
 ---@param commandIcon table<string, unknown>? command icon
 ---@return string[] icon keys
 local function snapshotIconKeys(self, commandIcon)
-  local iconKeys = commandIcon ~= nil and { commandIcon.key } or {}
+  local iconKeys = viewTable(self, "iconKeys")
+  if commandIcon ~= nil then
+    iconKeys[1] = commandIcon.key
+  end
   -- The frozen held contest catch stages its icon beside the command
   -- icon so the contest menu never paints a pending-to-ready swap.
   if self._kind == "bug-contest" and type(self._contestHeld) == "table" then
@@ -2677,9 +2806,9 @@ end
 ---@return table<integer, table<string, unknown>>? targets
 ---@return string[] icon keys
 local function snapshotTargets(self, names, iconKeys)
-  local targets = nil
+  local targets = nil ---@type table<integer, table<string, unknown>>?
   if self._targetCandidates ~= nil then
-    targets = {}
+    targets = viewTable(self, "targets") --[[@as table<integer, table<string, unknown>>]]
     for _, candidate in ipairs(self._targetCandidates) do
       local known = type(candidate.combatant) == "number" and names[candidate.combatant] or nil
       local iconKey = nil
@@ -2786,18 +2915,34 @@ end
 -- Copies staged terrain sprites with resolved drawables.
 ---@param self BattleScreenState
 ---@param terrainSprites table<string, unknown>? staged terrain sprites
+---@param retained boolean true when the views belong to the retained paint view
 ---@return table<string, unknown>? terrain sprite views
-local function snapshotTerrainSprites(self, terrainSprites)
+local function snapshotTerrainSprites(self, terrainSprites, retained)
   local terrainSpritesView = terrainSprites
   if type(terrainSprites) == "table" then
-    terrainSpritesView = {}
+    -- The retained view rewrites one screen-owned record per side.
+    terrainSpritesView = retained and self._terrainSpritesOut or {}
+    for side in pairs(terrainSpritesView) do
+      if type(terrainSprites[side]) ~= "table" then
+        terrainSpritesView[side] = nil
+      end
+    end
     for side, sprite in pairs(terrainSprites) do
       if type(sprite) == "table" then
-        local copy = {}
+        local copy = retained and terrainSpritesView[side] or {}
+        for key in pairs(copy) do
+          if sprite[key] == nil then
+            copy[key] = nil
+          end
+        end
         for key, value in pairs(sprite) do
           copy[key] = value
         end
-        local drawableKey = "scene-terrain:" .. self._sceneKey .. ":" .. side
+        local drawableKey = self._terrainKeys[side]
+        if drawableKey == nil then
+          drawableKey = "scene-terrain:" .. self._sceneKey .. ":" .. side
+          self._terrainKeys[side] = drawableKey
+        end
         local drawable = self._assets:drawable(drawableKey)
         if drawable ~= nil then
           copy.drawable = drawable
@@ -2809,11 +2954,109 @@ local function snapshotTerrainSprites(self, terrainSprites)
   return terrainSpritesView
 end
 
+---@param self BattleScreenState
+---@return table<string, unknown> HUD sections behind the launch kind
+local function hudSectionsOf(self)
+  return {
+    player = self._kind == "safari" and assert(self._manifest.hud.safari, "safari launches stage the ball-counter bar")
+      or self._manifest.hud.player,
+    enemy = self._manifest.hud.enemy,
+  }
+end
+
+---@param self BattleScreenState
+---@return table<string, unknown> staged menu screens by menu
+local function menuLayersOf(self)
+  return {
+    command = self._manifest.menus.command.screens,
+    moves = self._manifest.menus.moves.screens,
+    target = self._manifest.menus.target.screens,
+    twoOption = self._manifest.menus.twoOption.screens,
+  }
+end
+
+---@param self BattleScreenState
+---@return table<string, unknown> staged text palettes by printer role
+local function textPalettesOf(self)
+  return {
+    narration = self._manifest.messages.roles.narration.palette,
+    hud = self._manifest.messages.roles.hud.palette,
+    menu = self._manifest.messages.roles.menu.palette,
+    bag = self._manifest.messages.roles.bag.palette,
+    party = self._manifest.messages.roles.party.palette,
+  }
+end
+
+-- The retained paint view's manifest-derived sections: the staged
+-- manifest never changes for a screen, so they build once per launch kind
+-- and every retained view borrows them read-only.
+---@param self BattleScreenState
+---@return table<string, unknown> per-screen static view sections
+local function staticViewParts(self)
+  local static = self._staticViewParts
+  if static == nil or static.kind ~= self._kind then
+    static = {
+      kind = self._kind,
+      hudSections = hudSectionsOf(self),
+      gaugeFamilies = {
+        player = self._manifest.hud.partyGauges[2],
+        enemy = self._manifest.hud.partyGauges[1],
+      },
+      menuLayers = menuLayersOf(self),
+      menuText = self:_menuText(),
+      textPalettes = textPalettesOf(self),
+      menuDynamicFields = self:_menuDynamicFields(),
+    }
+    self._staticViewParts = static
+  end
+  return static
+end
+
+-- The retained view's command and move facts: both derive only from the
+-- addressed request options and the launch kind, so they rebuild once per
+-- change of those inputs and every retained view borrows them read-only.
+---@param self BattleScreenState
+---@return table<integer, table<string, unknown>> commands
+---@return table<integer, table<string, unknown>> moves
+local function retainedMenuFacts(self)
+  local cached = self._menuFacts
+  if
+    cached.commands == nil
+    or cached.request ~= self._request
+    or cached.options ~= self._options
+    or cached.actorIndex ~= self._actorIndex
+    or cached.kind ~= self._kind
+    or cached.tutorial ~= self._tutorial
+  then
+    cached.request = self._request
+    cached.options = self._options
+    cached.actorIndex = self._actorIndex
+    cached.kind = self._kind
+    cached.tutorial = self._tutorial
+    cached.commands = self:_commands()
+    cached.moves = self:_moves()
+  end
+  return cached.commands, cached.moves
+end
+
 ---@param borrowStatic boolean? true when the caller retains the view and guarantees no external mutation
----@return table<string, unknown> internal semantic snapshot for resolvers and renderers
+---@return table<string, unknown> internal semantic snapshot for resolvers and renderers; the retained (borrowStatic) view is one screen-owned table rewritten by each retained build
 function BattleScreenState:_snapshot(borrowStatic)
-  local battlers = self._timeline:battlers()
-  local openingPresentation = self._timeline:openingPresentation()
+  self._buildingRetained = borrowStatic == true
+  local battlers, openingPresentation
+  if borrowStatic == true then
+    -- The retained paint view owns these copies and rewrites them in
+    -- place on its next build.
+    battlers = self._timeline:battlers(self._viewBattlersScratch)
+    self._viewBattlersScratch = battlers
+    openingPresentation = self._timeline:openingPresentation(self._viewOpeningScratch)
+    if openingPresentation ~= nil then
+      self._viewOpeningScratch = openingPresentation
+    end
+  else
+    battlers = self._timeline:battlers()
+    openingPresentation = self._timeline:openingPresentation()
+  end
   local sceneAssets = self._assets:sceneLayer()
   local introLayer = type(sceneAssets) == "table" and sceneAssets.introLayer or nil
   local terrainSprites = type(sceneAssets) == "table" and sceneAssets.terrainSprites or nil
@@ -3047,7 +3290,7 @@ function BattleScreenState:_snapshot(borrowStatic)
   local targets
   targets, iconKeys = snapshotTargets(self, names, iconKeys)
   self._assets:setIconKeys(iconKeys)
-  local staged = {}
+  local staged = viewTable(self, "staged")
   if self._request ~= nil and type(self._request.actors) == "table" then
     local actors = self._request.actors --[[@as table<integer, table<string, unknown>>]]
     for index, addressed in ipairs(actors) do
@@ -3061,7 +3304,7 @@ function BattleScreenState:_snapshot(borrowStatic)
       end
     end
   end
-  local gaugePatchTiles = {}
+  local gaugePatchTiles = viewTable(self, "gaugePatchTiles")
   for key, visual in pairs(self._gaugeVisuals) do
     local side = gaugePatchTiles[visual.sideType]
     if side == nil then
@@ -3076,7 +3319,7 @@ function BattleScreenState:_snapshot(borrowStatic)
   if completionQuestion and type(childView) == "table" then
     questionTwoOption = (childView --[[@as table<string, unknown>]]).twoOption
   end
-  local terrainSpritesView = snapshotTerrainSprites(self, terrainSprites)
+  local terrainSpritesView = snapshotTerrainSprites(self, terrainSprites, borrowStatic == true)
   -- Safari launches present the timeline's event-time counter and
   -- its two localized windows; ordinary launches carry neither.
   -- Contest launches present the timeline's event-time sport-ball
@@ -3278,161 +3521,199 @@ function BattleScreenState:_snapshot(borrowStatic)
   else
     publishedMessage = completionPrompt or message
   end
-  return {
-    battleKind = self._kind,
-    menuMode = self:_menuMode(),
-    menuLayoutVariant = self:_menuLayoutVariant(),
-    menuDynamicFields = self:_menuDynamicFields(),
-    mode = self._mode,
-    menuRevealEdge = type(menuWindows) == "table" and menuWindows.edge or nil,
-    menuWindows = menuWindows,
-    menuInputEnabled = self._menuGateTicks == 0,
-    tutorialFinger = self:_tutorialFinger(),
-    selection = self._selection,
-    cursorVisible = self._keyboardFocus and self._mode ~= "child",
-    cursorTick = self._cursorTick,
-    bagCursorTick = self._bagCursorTick,
-    bagCursorFrames = self:_bagCursorFrames(),
-    wrapperCursorTick = self._wrapperCursorTick,
-    wrapperCursorFrames = self:_bagCursorFrames(),
-    armed = armed ~= nil and { scope = armed.scope, id = armed.id } or nil,
-    buttonFeedback = buttonFeedback,
-    touchFeedback = self._armed ~= nil and self._armed.id == "dialogue" and self._armed.pointerId ~= nil or false,
-    requestId = self._request ~= nil and self._request.requestId or 0,
-    message = publishedMessage,
-    messageScrollY = self._messageScrollY,
-    menuPulse = self._menuPulseBlend,
-    battlers = battlers,
-    -- Native ReinitMainBgLayers resets the BG scroll with the restored
-    -- background; the specimen scene therefore publishes a neutral
-    -- origin while the outgoing battle keeps its live scroll.
-    bgScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:scroll(),
-    -- The effect plane (BG2) scrolls independently of the battlefield
-    -- (BG3); the renderer offsets the bound effect copy by this scroll.
-    effectScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:effectScroll(),
-    -- The nickname specimen scene replaces the battle main over the
-    -- restored BG3: terrain, trainer, HUD, and effects retire with the
-    -- old battle, while the unbaked intro raster stays as the
-    -- reinitialized battle background. The replacement waits for the
-    -- outgoing old-battle fade; the fade itself runs during both phases
-    -- so the old battle fades out before the specimen fades in.
-    backgroundRaster = retiredBackground,
-    nicknameScene = nicknameIncoming == true,
-    -- The specimen scene carries no live battle primitives: the old
-    -- effect, particle, terrain, and opening actors retire with the
-    -- battle main instead of lingering under the centered portrait.
-    effectInstances = nicknameIncoming and {} or self._scene:effectViews(),
-    -- The compositor paints the published pre-advance draw frames the
-    -- native draw phase captured, never the already-advanced live
-    -- simulation.
-    moveParticleSystems = nicknameIncoming and {} or self._scene:drawParticleSystems(),
-    encounterParticleSystems = nicknameIncoming and {} or self._encounterParticles:drawSystems(),
-    ballParticleSystems = nicknameIncoming and {} or self._ballParticles:drawSystems(),
-    -- Detached compositor state behind the typed composition frame:
-    -- engine planes, blend/window/brightness writes, mosaic and the
-    -- source scanline buffer. Task-owned sprite blend weights ride
-    -- alongside for the compositor mapping.
-    sceneAnimation = sceneAnimation,
-    spriteBlend = spriteBlend,
-    slotGeometry = self._manifest.battlefield.slots,
-    safariBalls = safariBalls,
-    safariLabelText = safariLabelText,
-    safariRemainingText = safariRemainingText,
-    sportBalls = sportBalls,
-    contestHeld = contestHeld,
-    contestGenderText = contestGenderText,
-    contestLevelText = contestLevelText,
-    contestRemainingText = contestRemainingText,
-    contestSprites = contestSprites,
-    hudSections = {
-      player = self._kind == "safari"
-          and assert(self._manifest.hud.safari, "safari launches stage the ball-counter bar")
-        or self._manifest.hud.player,
-      enemy = self._manifest.hud.enemy,
-    },
-    -- Retained paint views borrow the immutable gauge families: the
-    -- manifest HUD tables never mutate in place, and every retained
-    -- view rebuilds from a fresh detached opening, so internal painters
-    -- share the reference while external views keep detached copies.
-    gaugeFamilies = borrowStatic == true and {
-      player = self._manifest.hud.partyGauges[2],
-      enemy = self._manifest.hud.partyGauges[1],
-    } or {
+  local view = {}
+  local static = nil
+  if borrowStatic == true then
+    view = self._viewOut
+    static = staticViewParts(self)
+    self._viewRevision = self._viewRevision + 1
+  end
+  view.battleKind = self._kind
+  view.menuMode = self:_menuMode()
+  view.menuLayoutVariant = self:_menuLayoutVariant()
+  view.menuDynamicFields = static ~= nil and static.menuDynamicFields or self:_menuDynamicFields()
+  view.mode = self._mode
+  view.menuRevealEdge = type(menuWindows) == "table" and menuWindows.edge or nil
+  view.menuWindows = menuWindows
+  view.menuInputEnabled = self._menuGateTicks == 0
+  view.tutorialFinger = self:_tutorialFinger()
+  view.selection = self._selection
+  view.cursorVisible = self._keyboardFocus and self._mode ~= "child"
+  view.cursorTick = self._cursorTick
+  view.bagCursorTick = self._bagCursorTick
+  view.bagCursorFrames = self:_bagCursorFrames()
+  view.wrapperCursorTick = self._wrapperCursorTick
+  view.wrapperCursorFrames = self:_bagCursorFrames()
+  view.armed = armed ~= nil and { scope = armed.scope, id = armed.id } or nil
+  view.buttonFeedback = buttonFeedback
+  view.touchFeedback = self._armed ~= nil and self._armed.id == "dialogue" and self._armed.pointerId ~= nil or false
+  view.requestId = self._request ~= nil and self._request.requestId or 0
+  view.message = publishedMessage
+  view.messageScrollY = self._messageScrollY
+  view.menuPulse = self._menuPulseBlend
+  view.battlers = battlers
+  -- Native ReinitMainBgLayers resets the BG scroll with the restored
+  -- background; the specimen scene therefore publishes a neutral
+  -- origin while the outgoing battle keeps its live scroll.
+  view.bgScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:scroll()
+  -- The effect plane (BG2) scrolls independently of the battlefield
+  -- (BG3); the renderer offsets the bound effect copy by this scroll.
+  view.effectScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:effectScroll()
+  -- The nickname specimen scene replaces the battle main over the
+  -- restored BG3: terrain, trainer, HUD, and effects retire with the
+  -- old battle, while the unbaked intro raster stays as the
+  -- reinitialized battle background. The replacement waits for the
+  -- outgoing old-battle fade; the fade itself runs during both phases
+  -- so the old battle fades out before the specimen fades in.
+  view.backgroundRaster = retiredBackground
+  view.nicknameScene = nicknameIncoming == true
+  -- The specimen scene carries no live battle primitives: the old
+  -- effect, particle, terrain, and opening actors retire with the
+  -- battle main instead of lingering under the centered portrait.
+  view.effectInstances = nicknameIncoming and {} or self._scene:effectViews()
+  -- The compositor paints the published pre-advance draw frames the
+  -- native draw phase captured, never the already-advanced live
+  -- simulation.
+  view.moveParticleSystems = nicknameIncoming and {} or self._scene:drawParticleSystems()
+  view.encounterParticleSystems = nicknameIncoming and {} or self._encounterParticles:drawSystems()
+  view.ballParticleSystems = nicknameIncoming and {} or self._ballParticles:drawSystems()
+  -- Detached compositor state behind the typed composition frame:
+  -- engine planes, blend/window/brightness writes, mosaic and the
+  -- source scanline buffer. Task-owned sprite blend weights ride
+  -- alongside for the compositor mapping.
+  view.sceneAnimation = sceneAnimation
+  view.spriteBlend = spriteBlend
+  view.slotGeometry = self._manifest.battlefield.slots
+  view.safariBalls = safariBalls
+  view.safariLabelText = safariLabelText
+  view.safariRemainingText = safariRemainingText
+  view.sportBalls = sportBalls
+  view.contestHeld = contestHeld
+  view.contestGenderText = contestGenderText
+  view.contestLevelText = contestLevelText
+  view.contestRemainingText = contestRemainingText
+  view.contestSprites = contestSprites
+  -- Retained paint views borrow the immutable manifest sections through
+  -- one per-screen record; external views keep detached gauge copies.
+  if static ~= nil then
+    view.hudSections = static.hudSections
+    view.gaugeFamilies = static.gaugeFamilies
+  else
+    view.hudSections = hudSectionsOf(self)
+    view.gaugeFamilies = {
       player = copyValue(self._manifest.hud.partyGauges[2]),
       enemy = copyValue(self._manifest.hud.partyGauges[1]),
-    },
-    openingPresentation = publishedOpening,
-    -- While the encounter fade runs, draws sample the faded intro upload
-    -- instead of the static lease; the upload names the same published
-    -- frame as this snapshot, and release falls back to the lease.
-    introScene = retiredIntro,
-    terrainSprites = nicknameIncoming and {} or terrainSpritesView,
-    playerTrainer = retiredPlayerTrainer,
-    foeTrainers = retiredFoeTrainers,
-    -- The specimen scene owns its own prompt: the retired battle
-    -- narration and level-up window never leak through the centered
-    -- portrait during the outgoing/restored fade.
-    levelUpStats = retiredLevelStats,
-    menuLayers = {
-      command = self._manifest.menus.command.screens,
-      moves = self._manifest.menus.moves.screens,
-      target = self._manifest.menus.target.screens,
-      twoOption = self._manifest.menus.twoOption.screens,
-    },
-    twoOption = copyValue(
-      self:_shiftTwoOption() or self:_useNextTwoOption() or self:_confirmTwoOption() or questionTwoOption
-    ),
-    hudPatchSpans = self._manifest.hud.patchSpans,
-    cursor = self._manifest.hud.cursor,
-    menuText = self:_menuText(),
-    textPalettes = {
-      narration = self._manifest.messages.roles.narration.palette,
-      hud = self._manifest.messages.roles.hud.palette,
-      menu = self._manifest.messages.roles.menu.palette,
-      bag = self._manifest.messages.roles.bag.palette,
-      party = self._manifest.messages.roles.party.palette,
-    },
-    gaugePatchTiles = gaugePatchTiles,
-    commands = self:_commands(),
-    moves = self:_moves(),
-    ownBalls = ownBalls,
-    foeBalls = foeBalls,
-    actor = acting,
-    commandIcon = self._mode == "command" and commandIcon or nil,
-    targetCandidates = targets,
-    targetGroup = copyValue(self._targetGroup),
-    stagedChoices = staged,
-    childIntent = self._child ~= nil and copyValue(self._child) or nil,
-    childView = childView,
-    completionQuestion = completionQuestion,
-    namingScreen = self:_namingSnapshot(),
-  }
+    }
+  end
+  view.openingPresentation = publishedOpening
+  -- While the encounter fade runs, draws sample the faded intro upload
+  -- instead of the static lease; the upload names the same published
+  -- frame as this snapshot, and release falls back to the lease.
+  view.introScene = retiredIntro
+  view.terrainSprites = nicknameIncoming and {} or terrainSpritesView
+  view.playerTrainer = retiredPlayerTrainer
+  view.foeTrainers = retiredFoeTrainers
+  -- The specimen scene owns its own prompt: the retired battle
+  -- narration and level-up window never leak through the centered
+  -- portrait during the outgoing/restored fade.
+  view.levelUpStats = retiredLevelStats
+  view.menuLayers = static ~= nil and static.menuLayers or menuLayersOf(self)
+  view.twoOption =
+    copyValue(self:_shiftTwoOption() or self:_useNextTwoOption() or self:_confirmTwoOption() or questionTwoOption)
+  view.hudPatchSpans = self._manifest.hud.patchSpans
+  view.cursor = self._manifest.hud.cursor
+  view.menuText = static ~= nil and static.menuText or self:_menuText()
+  view.textPalettes = static ~= nil and static.textPalettes or textPalettesOf(self)
+  view.gaugePatchTiles = gaugePatchTiles
+  if static ~= nil then
+    view.commands, view.moves = retainedMenuFacts(self)
+  else
+    view.commands = self:_commands()
+    view.moves = self:_moves()
+  end
+  view.ownBalls = ownBalls
+  view.foeBalls = foeBalls
+  view.actor = acting
+  view.commandIcon = self._mode == "command" and commandIcon or nil
+  view.targetCandidates = targets
+  view.targetGroup = copyValue(self._targetGroup)
+  view.stagedChoices = staged
+  view.childIntent = self._child ~= nil and copyValue(self._child) or nil
+  view.childView = childView
+  view.completionQuestion = completionQuestion
+  view.namingScreen = self:_namingSnapshot()
+  self._buildingRetained = false
+  return view
+end
+
+-- Records the paint-relevant menu and focus state behind one view into
+-- a reused record: a mode or focus update that lands without a fixed tick
+-- still retires the retained view instead of painting the stale menu.
+---@param self BattleScreenState
+---@param record table<string, unknown> screen-owned paint record
+---@param measurementSignature string? display signature behind the plan
+local function recordPaint(self, record, measurementSignature)
+  local armed = self._armed
+  record.valid = true
+  record.measurement = measurementSignature
+  record.mode = self._mode
+  record.menuGate = self._menuGateTicks
+  record.focus = self._keyboardFocus
+  record.selection = self._selection
+  record.armedScope = type(armed) == "table" and armed.scope or nil
+  record.armedId = type(armed) == "table" and armed.id or nil
+end
+
+---@param self BattleScreenState
+---@param record table<string, unknown> screen-owned paint record
+---@param measurementSignature string? display signature behind this draw
+---@return boolean true when the record names the current paint state
+local function paintMatches(self, record, measurementSignature)
+  local armed = self._armed
+  return record.valid == true
+    and record.measurement == measurementSignature
+    and record.mode == self._mode
+    and record.menuGate == self._menuGateTicks
+    and record.focus == self._keyboardFocus
+    and record.selection == self._selection
+    and record.armedScope == (type(armed) == "table" and armed.scope or nil)
+    and record.armedId == (type(armed) == "table" and armed.id or nil)
+end
+
+-- Resolves the layout plan for one paint view and records what it
+-- resolved, so the retained view under an unchanged paint state never
+-- resolves twice.
+---@param measurement table<string, unknown> current display facts
+---@param view table<string, unknown> paint view under resolution
+function BattleScreenState:_resolvePlan(measurement, view)
+  self._session:resolve(measurement, view)
+  self._resolvedView = view
+  self._resolvedRevision = view == self._viewOut and self._viewRevision or nil
+  recordPaint(self, self._resolvedPaint, measurement.signature --[[@as string?]])
+end
+
+-- Resolves the retained paint view unless that exact build already
+-- resolved under the same paint state: the retained view table is reused
+-- across builds, so its build revision names the content it carries.
+---@param measurement table<string, unknown> current display facts
+function BattleScreenState:_resolveCurrentPlan(measurement)
+  local view = self:_publishedView()
+  if
+    view == self._resolvedView
+    and (view ~= self._viewOut or self._resolvedRevision == self._viewRevision)
+    and paintMatches(self, self._resolvedPaint, measurement.signature --[[@as string?]])
+  then
+    return
+  end
+  self:_resolvePlan(measurement, view)
 end
 
 -- Marks the retained paint view stale: the next resolver, input, or
 -- draw rebuilds it once from current state instead of reusing it.
 function BattleScreenState:_invalidatePublishedView()
   self._publishedDrawSnapshot = nil
-  self._publishedSignature = nil
+  self._publishedPaint.valid = false
   self._snapshotDirty = true
-end
-
--- Names the paint-relevant menu and focus state behind the retained
--- view: a mode or focus update that lands without a fixed tick still
--- retires the retained view instead of painting the stale menu.
----@param measurementSignature string? display signature behind the published plan
----@return string combined paint signature for this draw
-function BattleScreenState:_paintSignature(measurementSignature)
-  local armed = self._armed
-  local armedKey = type(armed) == "table" and (tostring(armed.scope) .. ":" .. tostring(armed.id)) or "-"
-  return table.concat({
-    tostring(measurementSignature),
-    tostring(self._mode),
-    tostring(self._menuGateTicks),
-    tostring(self._keyboardFocus),
-    tostring(self._selection),
-    armedKey,
-  }, "|")
 end
 
 -- Answers the current internal paint view, rebuilding it once per
@@ -3447,7 +3728,7 @@ function BattleScreenState:_publishedView()
   snapshot = self:_snapshot(true)
   self._publishedDrawSnapshot = snapshot
   self._snapshotDirty = false
-  self._publishedSignature = self:_paintSignature(self._signature)
+  recordPaint(self, self._publishedPaint, self._signature)
   return snapshot
 end
 
@@ -3464,18 +3745,18 @@ function BattleScreenState:_paintSnapshot()
   if not measuredOk or type(measurement) ~= "table" or measurement.signature == nil then
     return self:_publishedView()
   end
-  if self:_paintSignature(measurement.signature) == self._publishedSignature then
+  if
+    paintMatches(self, self._publishedPaint, measurement.signature --[[@as string?]])
+  then
     return self:_publishedView()
   end
   local snapshot = self:_snapshot(true)
   if self._session ~= nil then
-    pcall(function()
-      self._session:resolve(measurement, snapshot)
-    end)
+    pcall(self._resolvePlan, self, measurement, snapshot)
   end
   self._publishedDrawSnapshot = snapshot
   self._snapshotDirty = false
-  self._publishedSignature = self:_paintSignature(measurement.signature)
+  recordPaint(self, self._publishedPaint, measurement.signature --[[@as string?]])
   return snapshot
 end
 
@@ -3793,6 +4074,11 @@ function BattleScreenState:_ready()
     return false
   end
   return self._timeline:settled()
+end
+
+---@return string current lifecycle mode, "disposed" once a healthy screen disposed
+function BattleScreenState:mode()
+  return self._mode
 end
 
 ---@return table<string, unknown> detached lifecycle status with the published plan
@@ -5583,7 +5869,7 @@ function BattleScreenState:input(events)
       return
     end
     pcall(function()
-      self._session:resolve(measurement, self:_publishedView())
+      self:_resolveCurrentPlan(measurement)
     end)
     -- Non-pointer semantic edges pass the published plan untouched, so
     -- the completion lane owns its text and naming edges behind the
@@ -5603,7 +5889,7 @@ function BattleScreenState:input(events)
     -- retained view rebuilds once below so the next draw stays current.
     self:_invalidatePublishedView()
     pcall(function()
-      self._session:resolve(measurement, self:_publishedView())
+      self:_resolvePlan(measurement, self:_publishedView())
     end)
   end
 end
@@ -8764,7 +9050,18 @@ function BattleScreenState:_drain(settledTick)
     pendingAction ~= nil
     and self:_modeForOptions(pendingAction.options --[[@as table<string, unknown>?]]) == "command"
   then
-    entryArtReady = commandEntryArtReady(self, pendingAction)
+    -- Once a request's entry art resolved it stays resolved: the holds
+    -- keep every probed drawable, so the probe reruns only for a new
+    -- request or a focus change that adds the cursor.
+    if self._entryArtReadyRequest == pendingAction and self._entryArtReadyFocus == self._keyboardFocus then
+      entryArtReady = true
+    else
+      entryArtReady = commandEntryArtReady(self, pendingAction)
+      if entryArtReady then
+        self._entryArtReadyRequest = pendingAction
+        self._entryArtReadyFocus = self._keyboardFocus
+      end
+    end
   end
   if not self._timeline:settled() then
     return
@@ -9159,7 +9456,7 @@ function BattleScreenState:_updateFadedIntro()
     self:_releaseFadedIntro()
     return
   end
-  local opening = self._timeline:openingPresentation()
+  local opening = self._timeline:borrowOpeningPresentation()
   local frame = type(opening) == "table" and opening.encounterFrame or nil
   local snapshot = type(opening) == "table" and opening.encounterPalette or nil
   if type(frame) ~= "number" or type(snapshot) ~= "table" or not self._scene:hasIntro() then
@@ -9300,7 +9597,11 @@ end
 -- identical visible set only advances the published frame.
 function BattleScreenState:_updateEncounterPaletteDrawables()
   self:_invalidatePublishedView()
-  local opening = self._timeline ~= nil and self._timeline:openingPresentation() or nil
+  local opening = nil
+  if self._timeline ~= nil then
+    self._paletteOpeningScratch = self._timeline:openingPresentation(self._paletteOpeningScratch)
+    opening = self._paletteOpeningScratch
+  end
   local palette = type(opening) == "table" and opening.encounterPalette or nil
   local layer = self._assets:sceneLayer()
   if self._assets:isHeadless() then
@@ -9471,7 +9772,8 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
   -- doubles battles, and the compact first-per-side records where they
   -- could still draw. Never a live-count heuristic.
   local hud = self._manifest.hud --[[@as table<string, unknown>]]
-  local rosterView = { battlers = self._timeline:battlers() }
+  local rosterView = self._paletteRosterScratch
+  rosterView.battlers = self._timeline:battlers(rosterView.battlers)
   local players, enemies = BattleViewRoster.liveSides(rosterView)
   local playerOrder = BattleViewRoster.claimedPositions(rosterView, true)
   local enemyOrder = BattleViewRoster.claimedPositions(rosterView, false)
@@ -9669,8 +9971,13 @@ function BattleScreenState:_stageNativePaletteLayout()
   if type(latestView) ~= "table" or type(sceneAssets) ~= "table" then
     return false
   end
-  if not self:_launchLeavesStaged({ latestView }) then
-    return false
+  -- Staged manifest entries never retire during a launch, so a view
+  -- whose leaves staged once is never rechecked.
+  if self._leavesStagedView ~= latestView then
+    if not self:_launchLeavesStaged({ latestView }) then
+      return false
+    end
+    self._leavesStagedView = latestView
   end
   if self._nativePaletteLayoutReady and type(sceneAssets.nativePaletteLayout) == "table" then
     return true
@@ -9908,7 +10215,7 @@ function BattleScreenState:firstNativeBattleFrameReady()
       return false
     end
   end
-  local opening = self._timeline:openingPresentation()
+  local opening = self._timeline:borrowOpeningPresentation()
   if type(opening) ~= "table" then
     return false
   end
@@ -9938,7 +10245,7 @@ end
 -- started/active status feeds back to the timeline before its next task
 -- transition. Reads only; draws never step.
 function BattleScreenState:_stepEncounterParticles()
-  local presentation = self._timeline:openingPresentation()
+  local presentation = self._timeline:borrowOpeningPresentation()
   if presentation == nil then
     self._encounterParticles:clear()
     return
@@ -10118,7 +10425,7 @@ function BattleScreenState:updateFixed(dt)
     self._signature = signature
   end
   if self._session ~= nil and self._mode ~= "failed" then
-    self._session:resolve(measurement, self:_publishedView())
+    self:_resolveCurrentPlan(measurement)
   end
   -- One accepted HGSS source tick advances the cue player, the
   -- native animation player, and the visual scene exactly once,
@@ -10134,10 +10441,28 @@ function BattleScreenState:updateFixed(dt)
     sourceTicks = sourceTicks + 1
   end
   if self._mode ~= "failed" then
-    ---@param key string image key under availability probe
-    ---@return boolean available true while the preparation services resolve the key
-    local function isAvailable(key)
-      return self._assets:drawable(key) ~= nil
+    local probes = self._timelineProbes
+    if probes == nil then
+      -- The timeline's collaborator callbacks close over this screen
+      -- only, so they build once instead of on every fixed tick.
+      ---@param key string image key under availability probe
+      ---@return boolean available true while the preparation services resolve the key
+      local function isAvailable(key)
+        return self._assets:drawable(key) ~= nil
+      end
+      local function soundCueComplete(cue)
+        return self:_soundCueComplete(cue)
+      end
+      local function printerCallback(messageId, callback, controlIndex)
+        assert(self._evolution ~= nil, "source printer callbacks belong to evolution messages")
+        return self._evolution:printerCallback(messageId, callback, controlIndex)
+      end
+      probes = {
+        isAvailable = isAvailable,
+        soundCueComplete = soundCueComplete,
+        printerCallback = printerCallback,
+      }
+      self._timelineProbes = probes
     end
     local hadCues = self._timeline:busy()
     for _ = 1, sourceTicks do
@@ -10150,12 +10475,12 @@ function BattleScreenState:updateFixed(dt)
       self:_stageEncounterSource()
       self:_advanceButtonFeedback()
       self:_stepTutorialFinger()
-      self._timeline:update(BattleScreenState.SOURCE_FRAME, isAvailable, function(cue)
-        return self:_soundCueComplete(cue)
-      end, function(messageId, callback, controlIndex)
-        assert(self._evolution ~= nil, "source printer callbacks belong to evolution messages")
-        return self._evolution:printerCallback(messageId, callback, controlIndex)
-      end)
+      self._timeline:update(
+        BattleScreenState.SOURCE_FRAME,
+        probes.isAvailable,
+        probes.soundCueComplete,
+        probes.printerCallback
+      )
       for _, name in ipairs(self._timeline:drainSounds()) do
         if not self:_playCue(name) then
           break
@@ -10371,14 +10696,42 @@ function BattleScreenState:updateFixed(dt)
     -- a failed build keeps the existing screen state instead of
     -- throwing out of the fixed tick.
     self:_invalidatePublishedView()
-    local publishedOk, published = pcall(function()
-      return self:_publishedView()
-    end)
+    local publishedOk, published = pcall(self._publishedView, self)
     if publishedOk then
-      pcall(function()
-        self._session:resolve(measurement, published)
-      end)
+      pcall(self._resolvePlan, self, measurement, published)
     end
+  end
+end
+
+-- Renders one plan from the neutral image state: white tint, default
+-- shader and blend, unclipped viewport and depth.
+---@param graphics table<string, unknown> scoped battle graphics
+---@param plan table<string, unknown> resolved plan under rendering
+---@param resources table<string, unknown> borrowed render resources
+---@param snapshot table<string, unknown> paint view under rendering
+local function renderNeutral(graphics, plan, resources, snapshot)
+  graphics.setColor(1, 1, 1, 1)
+  graphics.setShader()
+  graphics.setBlendMode("alpha")
+  graphics.setScissor()
+  graphics.setDepthMode()
+  plan.render(resources, snapshot, plan)
+end
+
+-- Restores the saved depth state and drains every scope a render left
+-- outstanding.
+---@param graphics table<string, unknown> scoped battle graphics
+---@param scope table<string, unknown> scope counter behind the graphics
+---@param depthMode string? saved depth comparison
+---@param depthWrite boolean? saved depth write flag
+local function restoreAfterRender(graphics, scope, depthMode, depthWrite)
+  if depthMode then
+    graphics.setDepthMode(depthMode, depthWrite)
+  else
+    graphics.setDepthMode()
+  end
+  while scope.outstanding > 0 do
+    graphics.pop()
   end
 end
 
@@ -10423,18 +10776,23 @@ function BattleScreenState:draw(resources)
   end
   scope.outstanding = 0
   local scoped = scope.graphics
-  local owned = {
-    graphics = scoped,
-    text = self._text,
-    windows = self._windows,
-    assets = self._assets,
-    battleMenus = self._battleMenus,
-    summaryRenderer = self._summary ~= nil and self._summary.renderer or nil,
-    doublesHud = type(self._manifest.hud) == "table" and self._manifest.hud.doubles or nil,
-    frameKey = self._assets:frameKey(),
-    sceneImageKey = self._assets:sceneImage(),
-    namingRenderer = self:_namingRenderer(),
-  }
+  -- The render resources are rewritten per draw: renders borrow them
+  -- only for the duration of this draw.
+  local owned = self._drawResources
+  if owned == nil then
+    owned = {}
+    self._drawResources = owned
+  end
+  owned.graphics = scoped
+  owned.text = self._text
+  owned.windows = self._windows
+  owned.assets = self._assets
+  owned.battleMenus = self._battleMenus
+  owned.summaryRenderer = self._summary ~= nil and self._summary.renderer or nil
+  owned.doublesHud = type(self._manifest.hud) == "table" and self._manifest.hud.doubles or nil
+  owned.frameKey = self._assets:frameKey()
+  owned.sceneImageKey = self._assets:sceneImage()
+  owned.namingRenderer = self:_namingRenderer()
   -- The render runs under a bounded guard with the pushed scope owned
   -- here: the boundary selects the neutral image state (white tint, default
   -- shader and blend, unclipped viewport and depth) so hostile incoming
@@ -10453,24 +10811,8 @@ function BattleScreenState:draw(resources)
     self._error = "battle render failed for launch " .. self._launchId .. ": " .. tostring(pushErr)
     return
   end
-  local renderOk, renderErr = pcall(function()
-    graphics.setColor(1, 1, 1, 1)
-    graphics.setShader()
-    graphics.setBlendMode("alpha")
-    graphics.setScissor()
-    graphics.setDepthMode()
-    return plan.render(owned, snapshot, plan)
-  end)
-  local _, _ = pcall(function()
-    if depthMode then
-      graphics.setDepthMode(depthMode, depthWrite)
-    else
-      graphics.setDepthMode()
-    end
-    while scope.outstanding > 0 do
-      graphics.pop()
-    end
-  end)
+  local renderOk, renderErr = pcall(renderNeutral, graphics, plan, owned, snapshot)
+  local _, _ = pcall(restoreAfterRender, graphics, scope, depthMode, depthWrite)
   if not renderOk then
     self._mode = "failed"
     self._error = "battle render failed for launch " .. self._launchId .. ": " .. tostring(renderErr)

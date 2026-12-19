@@ -752,9 +752,7 @@ function FieldState:_requestFieldEffects()
   end
   local emoteRenderer = resources.fieldEmoteRenderer
   if emoteRenderer ~= nil and type(emoteRenderer.requestEmotes) == "function" then
-    local okRecords, records = pcall(function()
-      return self:_emoteRecords()
-    end)
+    local okRecords, records = pcall(self._emoteRecords, self)
     if okRecords and type(records) == "table" then
       pcall(emoteRenderer.requestEmotes, emoteRenderer, records)
     end
@@ -763,9 +761,7 @@ function FieldState:_requestFieldEffects()
   if terrainRenderer ~= nil and type(terrainRenderer.requestInstances) == "function" then
     local terrain = runtime.fieldTerrainEffectController
     if terrain ~= nil and type(terrain.status) == "function" then
-      local ok, status = pcall(function()
-        return terrain:status()
-      end)
+      local ok, status = pcall(terrain.status, terrain)
       if ok then
         pcall(terrainRenderer.requestInstances, terrainRenderer, status)
       end
@@ -774,9 +770,7 @@ function FieldState:_requestFieldEffects()
   local cue = runtime.scripts and runtime.scripts.fieldMoveCue
   local moveRenderer = resources.fieldMoveEffectRenderer
   if cue ~= nil and moveRenderer ~= nil and type(moveRenderer.requestModels) == "function" then
-    local ok, requests = pcall(function()
-      return cue:effectPresentations()
-    end)
+    local ok, requests = pcall(cue.effectPresentations, cue)
     if ok then
       pcall(moveRenderer.requestModels, moveRenderer, requests)
     end
@@ -785,9 +779,7 @@ function FieldState:_requestFieldEffects()
   if transitionRenderer ~= nil and type(transitionRenderer.requestParts) == "function" then
     local transition = runtime.followingMonTransition
     if transition ~= nil and type(transition.status) == "function" then
-      local ok, status = pcall(function()
-        return transition:status()
-      end)
+      local ok, status = pcall(transition.status, transition)
       if ok then
         pcall(transitionRenderer.requestParts, transitionRenderer, status)
       end
@@ -797,9 +789,7 @@ function FieldState:_requestFieldEffects()
   if mechanismRenderer ~= nil and type(mechanismRenderer.requestActiveMontage) == "function" then
     local legendScene = runtime.legendEventScene
     if legendScene ~= nil and type(legendScene.presentation) == "function" then
-      local ok, presentation = pcall(function()
-        return legendScene:presentation()
-      end)
+      local ok, presentation = pcall(legendScene.presentation, legendScene)
       if ok then
         pcall(mechanismRenderer.requestActiveMontage, mechanismRenderer, presentation)
       end
@@ -870,10 +860,15 @@ end
 
 -- Advances the one-slot field-owned idle application warmup after all
 -- active foreground preparation. Never blocks, never draws, and never
--- runs before the active leaves.
+-- runs before the active leaves. A presented battle owns the screen and
+-- the shared worker, so no round is offered until it releases the field.
 function FieldState:_advanceApplicationWarmup()
   local resources = self.presentationResources
   if resources == nil or type(resources.advanceApplicationWarmup) ~= "function" then
+    return
+  end
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and envelope:ownsInput() then
     return
   end
   local idle = self:_fieldPresentationIsIdle()

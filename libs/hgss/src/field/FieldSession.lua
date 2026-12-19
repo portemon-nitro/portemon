@@ -143,6 +143,8 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field cancelPointerCapture fun(self: FieldSession.VoltorbFlipHost)
 
 ---@class FieldSession
+---@field _modalBefore table<string, boolean> reused modal-status record of the tick start edge
+---@field _modalAfter table<string, boolean> reused modal-status record of the tick end edge
 ---@field private _stepSounds FieldStepSounds the player's footstep toggle and terrain-sound policy
 ---@field versionId string
 ---@field currentMap RuntimeFieldMap
@@ -614,6 +616,8 @@ function FieldSession.new(options)
     )
   end
   local session = setmetatable({
+    _modalBefore = {},
+    _modalAfter = {},
     versionId = options.versionId,
     currentMap = options.currentMap,
     player = options.player,
@@ -1708,9 +1712,9 @@ function FieldSession:_collectTerrainOwners()
       record = { fieldX = 0, fieldZ = 0, facing = "south" }
       records[actor.actorId] = record
     end
-    local position = actor:getFieldPosition()
-    record.fieldX = position.fieldX
-    record.fieldZ = position.fieldZ
+    local state = actor:numericState()
+    record.fieldX = state.fieldX
+    record.fieldZ = state.fieldZ
     record.facing = actor.facing
     owners[actor.actorId] = record
   end
@@ -2195,8 +2199,9 @@ end
 -- live choice route a tick's input without holding field-to-modal
 -- capture; the context/script/party/mart/kurt/PC/Pokegear lanes hold it.
 ---@param self FieldSession
+---@param status table<string, boolean> caller-owned record the snapshot overwrites
 ---@return FieldSession.ModalStatus
-local function snapshotModalStatus(self)
+local function snapshotModalStatus(self, status)
   local yesNoHost = self.yesNoHost
   local starterChoice = self.starterChoice
   local partySelection = self.partySelection
@@ -2205,29 +2210,29 @@ local function snapshotModalStatus(self)
   local kurtBoxHost = self.kurtBoxHost
   local monNaming = self.monNaming
   local careHost = self.pokemonCareApplications
-  local status = {
-    menu = self.menuHost:isModal(),
-    contextChoice = self.contextChoice:isActive(),
-    yesNo = yesNoHost ~= nil and yesNoHost:isModal(),
-    starterChoice = starterChoice ~= nil and starterChoice:isActive(),
-    naming = monNaming ~= nil and monNaming:isActive(),
-    party = partySelection ~= nil and partySelection:isActive(),
-    mart = martHost ~= nil and martHost:isActive(),
-    bank = bankHost ~= nil and bankHost:isActive(),
-    kurt = kurtBoxHost ~= nil and kurtBoxHost:isActive(),
-    pc = self.pcApplications:isActive(),
-    pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
-    easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
-    safariCustomizer = self.safariAreaCustomizerScriptHost ~= nil and self.safariAreaCustomizerScriptHost:isActive()
-      or false,
-    safariDecoration = self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive() or false,
-    voltorbFlip = self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() or false,
-    alphInscription = self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() or false,
-    photoCapture = self.photoCaptureHost ~= nil and self.photoCaptureHost:isActive() or false,
-    alphPuzzle = self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() or false,
-    unownReport = self.unownReportHost ~= nil and self.unownReportHost:isActive() or false,
-    care = careHost ~= nil and careHost:isActive() or false,
-  }
+  status.menu = self.menuHost:isModal()
+  status.contextChoice = self.contextChoice:isActive()
+  status.yesNo = yesNoHost ~= nil and yesNoHost:isModal()
+  status.starterChoice = starterChoice ~= nil and starterChoice:isActive()
+  status.naming = monNaming ~= nil and monNaming:isActive()
+  status.party = partySelection ~= nil and partySelection:isActive()
+  status.mart = martHost ~= nil and martHost:isActive()
+  status.bank = bankHost ~= nil and bankHost:isActive()
+  status.kurt = kurtBoxHost ~= nil and kurtBoxHost:isActive()
+  status.pc = self.pcApplications:isActive()
+  status.pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false
+  status.easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false
+  status.safariCustomizer = self.safariAreaCustomizerScriptHost ~= nil
+      and self.safariAreaCustomizerScriptHost:isActive()
+    or false
+  status.safariDecoration = self.safariDecorationScriptHost ~= nil and self.safariDecorationScriptHost:isActive()
+    or false
+  status.voltorbFlip = self.voltorbFlipScriptHost ~= nil and self.voltorbFlipScriptHost:isActive() or false
+  status.alphInscription = self.alphInscriptionHost ~= nil and self.alphInscriptionHost:isActive() or false
+  status.photoCapture = self.photoCaptureHost ~= nil and self.photoCaptureHost:isActive() or false
+  status.alphPuzzle = self.alphPuzzleHost ~= nil and self.alphPuzzleHost:isActive() or false
+  status.unownReport = self.unownReportHost ~= nil and self.unownReportHost:isActive() or false
+  status.care = careHost ~= nil and careHost:isActive() or false
   assert(
     not (status.yesNo and status.contextChoice),
     "field cannot present opcode-63 and contextual two-choice prompts at once"
@@ -2438,7 +2443,7 @@ local function snapshotModalStatus(self)
       ),
     "script-owned field modals are mutually exclusive"
   )
-  return status
+  return status --[[@as FieldSession.ModalStatus]]
 end
 
 -- The capture-holding lane behind a snapshot, or nil on the raw field
@@ -2526,7 +2531,7 @@ local function runScriptPhase(self, inputSnapshot)
   -- suppresses the raw field edges for that tick. The script-owned party
   -- modal and companion application ride the same lane: one shared snapshot
   -- reaches the scheduler and the session never steps either controller.
-  local before = snapshotModalStatus(self)
+  local before = snapshotModalStatus(self, self._modalBefore)
   local kurtBoxModal = before.kurt
   local modalInputOwnedAtTickStart = before.menu
     or before.contextChoice
@@ -2663,7 +2668,7 @@ local function runScriptPhase(self, inputSnapshot)
   -- sets: entering a capture lane begins once, leaving one clears once,
   -- and one capture owner replacing another inside the same scheduler
   -- step keeps capture held with no toggle.
-  local after = snapshotModalStatus(self)
+  local after = snapshotModalStatus(self, self._modalAfter)
   local beforeOwner = captureOwner(before)
   local afterOwner = captureOwner(after)
   if beforeOwner ~= afterOwner then

@@ -1,5 +1,6 @@
 -- Exact typed transient battle capture for debug and replay. Capture runs
--- only between atomic operations and copies the live state field by field,
+-- only between atomic operations and copies the live state field by field
+-- (frozen session constants ride by identity and restore detaches them),
 -- translating the running generator object into its plain record; restore
 -- validates the whole capture against the frozen definitions before the
 -- session rebuilds its live generator. No Lua closure, coroutine, thread,
@@ -75,8 +76,9 @@ end
 
 ---@param state table<string, unknown> live battle state at an atomic boundary
 ---@param extensions table<string, unknown>? caller-owned extra fields assembled before validation
+---@param shared table<string, unknown>? frozen session-constant plain fields published by identity, never copied; restore detaches them
 ---@return table<string, unknown> detached plain interruption capture
-function BattleSnapshot.capture(state, extensions)
+function BattleSnapshot.capture(state, extensions, shared)
   assert(type(state) == "table", "capture requires its live battle state")
   if state.version ~= BattleState.VERSION then
     error(BattleErrors.invalidState("capture requires current battle state", {}))
@@ -156,6 +158,18 @@ function BattleSnapshot.capture(state, extensions)
         }))
       end
       snapshot[key] = copyPlain(value, active)
+    end
+  end
+  if shared ~= nil then
+    for key, value in
+      pairs(shared --[[@as table<string, unknown>]])
+    do
+      if snapshot[key] ~= nil then
+        error(BattleErrors.incompatibleSnapshot("shared capture fields must not overwrite other fields", {
+          field = tostring(key),
+        }))
+      end
+      snapshot[key] = value
     end
   end
   local owned = snapshot --[[@as table<string, unknown>]]
