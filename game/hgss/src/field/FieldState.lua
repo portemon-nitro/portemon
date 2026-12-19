@@ -3573,8 +3573,9 @@ function FieldState:draw()
   -- The care application is the same faded-field takeover: the trade task
   -- runs its sequence under the opaque fade-out, so the generated scene
   -- paints after the screen fade like the party picker. The fadeless hatch
-  -- is unaffected (a clear fade draws nothing). A pending bundle paints
-  -- nothing; the scene's gameplay path never waits for the renderer.
+  -- paints its own opaque black backdrop behind its single centered pane
+  -- while its scene is active. A pending bundle paints nothing; the scene's
+  -- gameplay path never waits for the renderer.
   -- The script Summary child and the reminder both ride this takeover: a care
   -- scene draws through its own renderer, a Summary child through the field's
   -- summary presentation, and a pending bundle draws nothing.

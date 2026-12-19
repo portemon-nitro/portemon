@@ -200,23 +200,57 @@ end
 -- requires it beside the catalog the same job publishes.
 local function hatchManifest()
   local image = "data/generated/pokemon-care/hatch/staged.png"
-  local set = {
+  local function surface()
+    return { image = image, width = 8, height = 8 }
+  end
+  local function frame()
+    return { image = image, width = 8, height = 8, offsetX = -4, offsetY = -4, durationTicks = 4 }
+  end
+  local function clip()
+    return { playback = "loop", loopFrom = 1, totalTicks = 4, frames = { frame() } }
+  end
+  local function triple()
+    return {
+      foreground = { r = 255, g = 255, b = 255 },
+      shadow = { r = 88, g = 88, b = 88 },
+      background = { r = 0, g = 0, b = 0 },
+    }
+  end
+  local particleSet = {
     emitters = { { id = 0, textureImage = image } },
     textures = { { image = image, width = 8, height = 8 } },
   }
+  local steps = {}
+  for index = 1, 10 do
+    steps[index] = { next = 0, duration = 0, xOffset = 0 }
+  end
   return {
     schema = PokemonCareAssetSchema.HATCH_SCHEMA,
-    background = { image = image, width = 256, height = 256 },
+    background = surface(),
     window = { x = 16, y = 152, width = 216, height = 32 },
-    egg = { frames = { { image = image, width = 8, height = 8, durationTicks = 1 } } },
-    bars = { frames = { { image = image, width = 8, height = 8, durationTicks = 1 } } },
-    messages = {
-      hatched = { id = 0, text = "{name} hatched!" },
-      nicknameQuestion = { id = 1, text = "Nickname {name}?" },
-      yes = { id = 2, text = "Yes" },
-      no = { id = 3, text = "No" },
+    egg = { frames = { frame() } },
+    bars = { frames = { frame() } },
+    sub = {
+      background = surface(),
+      overlay = surface(),
+      windows = {
+        yes = { x = 32, y = 64, width = 192, height = 16 },
+        no = { x = 32, y = 112, width = 192, height = 16 },
+      },
+      cursor = { idle = clip(), press = clip() },
     },
-    particles = { egg = set, manaphy = set },
+    texts = {
+      hatched = { id = 0, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+      nicknameQuestion = { id = 1, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+      yes = { id = 2, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+      no = { id = 3, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+    },
+    textColors = { window = triple(), answer = triple() },
+    pictures = {
+      heights = { ["PICHU/f0/male/plain"] = 32 },
+      animations = { PICHU = { cryDelay = 20, steps = steps } },
+    },
+    particles = { egg = particleSet, manaphy = particleSet },
   }
 end
 
@@ -563,7 +597,7 @@ function T.hatch_manifest_validation_rejects_unknown_fields_and_stale_schemas()
   Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(extra), "an unknown field fails validation")
 
   local stale = hatchManifest()
-  stale.schema = "g4-pokemon-care-hatch-v0"
+  stale.schema = "g4-pokemon-care-hatch-v1"
   Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(stale), "a stale schema identity fails validation")
 
   local noFrames = hatchManifest()
@@ -574,9 +608,21 @@ function T.hatch_manifest_validation_rejects_unknown_fields_and_stale_schemas()
   noParticles.particles.egg.emitters = {}
   Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(noParticles), "an empty particle set fails")
 
-  local badAlign = hatchManifest()
-  badAlign.messages.yes.align = "left"
-  Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(badAlign), "an unknown alignment fails")
+  local noTokens = hatchManifest()
+  noTokens.texts.yes.tokens = {}
+  Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(noTokens), "an empty message template fails")
+
+  local badClip = hatchManifest()
+  badClip.sub.cursor.press.loopFrom = 2
+  Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(badClip), "a cursor loop outside its frames fails")
+
+  local badColor = hatchManifest()
+  badColor.textColors.window.foreground.r = 256
+  Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(badColor), "a byte colour outside 0..255 fails")
+
+  local badPictures = hatchManifest()
+  badPictures.pictures.animations.PICHU.steps = {}
+  Assert.isFalse(PokemonCareAssetSchema.isValidHatchManifest(badPictures), "a species animation needs ten steps")
 end
 
 function T.readiness_requires_the_hatch_presentation()
@@ -586,7 +632,7 @@ function T.readiness_requires_the_hatch_presentation()
   stage(fs, payload, marker)
   Assert.isTrue(PokemonCareCache.isReady(fs, marker), "a staged family is ready")
   local stale = hatchManifest()
-  stale.schema = "g4-pokemon-care-hatch-v0"
+  stale.schema = "g4-pokemon-care-hatch-v1"
   local withoutHatch = cacheFs()
   stage(withoutHatch, payload, marker, stale)
   Assert.isFalse(PokemonCareCache.isReady(withoutHatch, marker), "a family without its hatch payload is not ready")

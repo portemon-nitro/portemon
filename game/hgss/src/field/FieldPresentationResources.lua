@@ -4026,8 +4026,9 @@ function FieldPresentationResources:pokemonCare()
   end
   local runtime = assert(self._presentationRuntime, "care preparation borrows the presented runtime")
   local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
-  -- The reminder draws the source's two screens, so it resolves the pair
-  -- from the same live display facts every other dual-screen child uses.
+  -- The reminder draws the source's two screens and the hatch resolves its
+  -- single centered pane, so both read the same live display facts every
+  -- other care child uses.
   local function measureDisplay()
     return runtime.presentationDisplay
   end
@@ -4036,6 +4037,8 @@ function FieldPresentationResources:pokemonCare()
     graphics = assert(love and love.graphics, "care preparation needs the graphics namespace"),
     imagePool = assert(self._imagePool, "care preparation borrows the shared image owner"),
     text = assert(self.textRenderer, "care preparation borrows the field text renderer"),
+    text1 = assert(self.battleTextRenderers.narration, "care preparation borrows the Font1 renderer"),
+    text4 = assert(self.battleTextRenderers.menu, "care preparation borrows the Font4 renderer"),
     window = assert(self.windowRenderer, "care preparation borrows the window renderer"),
     fontDef = assert(self.textRenderer.fontDef, "care preparation borrows the field font definition"),
     frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil,

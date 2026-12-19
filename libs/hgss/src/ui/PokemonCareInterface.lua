@@ -106,6 +106,7 @@ PokemonCareInterface.HATCH_PHASES = {
   WAIT_FANFARE = "wait_fanfare",
   ASK_NICKNAME = "ask_nickname",
   CHOOSE_NICKNAME = "choose_nickname",
+  ANSWER_PRESS = "answer_press",
   FADE_OUT = "fade_out",
   DONE = "done",
 }
@@ -114,7 +115,10 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field kind "hatch"
 ---@field variant "egg"|"manaphy"
 ---@field species integer native species identity of the hatched record
+---@field speciesKey string the hatched record's generated species identity
 ---@field form integer the hatched record's form
+---@field gender "male"|"female" the hatched record's picture gender member
+---@field shiny boolean whether the hatched record's portrait is shiny
 ---@field nickname string default species name the scene prints
 
 ---@class PokemonCareHatchStatus
@@ -132,6 +136,15 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field messageId integer? the source msg_0187 line currently printed
 ---@field question boolean whether the nickname question is on screen
 ---@field selection string "yes"|"no" the current answer
+---@field brightness integer master black fade 0 (clear) .. 16 (black)
+---@field whiteLevel integer main screen palette flash 0 (normal) .. 16 (white)
+---@field windowVisible boolean whether the main message window layer is on
+---@field pictureVisible boolean whether the hatched species picture is shown
+---@field pictureFrame integer the hatched picture's portrait frame, 0 or 1
+---@field pictureXOffset integer the hatched picture's animation horizontal offset
+---@field messageRevealed integer printed glyph budget of the current message line
+---@field cursorSequence integer the Yes/No cursor animation sequence, 1 idle or 3 press
+---@field cursorElapsed integer ticks since the press cursor sequence started
 ---@field done boolean whether the scene finished
 ---@field presentationReady boolean whether the renderer has its generated bundle
 ---@field particles integer[] source emitter identities requested on this frame
@@ -864,7 +877,14 @@ function PokemonCareInterface.assertHatchRequest(request)
   local typed = request --[[@as table<string, unknown>]]
   for key in pairs(typed) do
     assert(
-      key == "kind" or key == "variant" or key == "species" or key == "form" or key == "nickname",
+      key == "kind"
+        or key == "variant"
+        or key == "species"
+        or key == "speciesKey"
+        or key == "form"
+        or key == "gender"
+        or key == "shiny"
+        or key == "nickname",
       "care hatch request carries an unknown field " .. tostring(key)
     )
   end
@@ -874,7 +894,13 @@ function PokemonCareInterface.assertHatchRequest(request)
     type(typed.species) == "number" and typed.species % 1 == 0 and typed.species >= 1,
     "care hatch request carries the native species identity"
   )
+  assert(
+    type(typed.speciesKey) == "string" and typed.speciesKey ~= "",
+    "care hatch request carries the generated species identity"
+  )
   assert(type(typed.form) == "number" and typed.form % 1 == 0 and typed.form >= 0, "care hatch request carries a form")
+  assert(typed.gender == "male" or typed.gender == "female", "care hatch request carries its picture gender")
+  assert(type(typed.shiny) == "boolean", "care hatch request carries its portrait palette flag")
   assert(type(typed.nickname) == "string" and typed.nickname ~= "", "care hatch request carries the default name")
   return typed --[[@as PokemonCareHatchRequest]]
 end
@@ -910,13 +936,33 @@ function PokemonCareInterface.assertHatchStatus(status)
   for _, key in ipairs({ "phase", "selection" }) do
     assert(type(typed[key]) == "string", "care hatch status carries " .. key)
   end
-  for _, key in ipairs({ "frame", "eggFrame", "eggOffsetX", "eggOffsetY", "barsOffset" }) do
+  for _, key in ipairs({
+    "frame",
+    "eggFrame",
+    "eggOffsetX",
+    "eggOffsetY",
+    "barsOffset",
+    "brightness",
+    "whiteLevel",
+    "pictureFrame",
+    "pictureXOffset",
+    "messageRevealed",
+    "cursorSequence",
+    "cursorElapsed",
+  }) do
     assert(type(typed[key]) == "number" and typed[key] % 1 == 0, "care hatch status carries an integer " .. key)
   end
   for _, key in ipairs({ "scaleX", "scaleY" }) do
     assert(type(typed[key]) == "number", "care hatch status carries a numeric " .. key)
   end
-  for _, key in ipairs({ "bars", "question", "done", "presentationReady" }) do
+  for _, key in ipairs({
+    "bars",
+    "question",
+    "windowVisible",
+    "pictureVisible",
+    "done",
+    "presentationReady",
+  }) do
     assert(type(typed[key]) == "boolean", "care hatch status carries a boolean " .. key)
   end
   assert(type(typed.particles) == "table", "care hatch status carries its particle requests")

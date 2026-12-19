@@ -59,7 +59,16 @@ local function fixture(options)
     activeHatch = function()
       return {
         slot = 0,
-        subject = { slot = 0, speciesId = 172, form = 0, nickname = "PICHU", variant = "egg" },
+        subject = {
+          slot = 0,
+          speciesId = 172,
+          speciesKey = "PICHU",
+          form = 0,
+          gender = "male",
+          shiny = false,
+          nickname = "PICHU",
+          variant = "egg",
+        },
       }
     end,
     finishHatch = function()
@@ -139,6 +148,9 @@ function T.tests.the_task_runs_the_source_stages_and_names_the_mon()
   Assert.equal(record.opens[1].kind, "hatch", "the request names the hatch application")
   Assert.equal(record.opens[1].variant, "egg", "the request names its scene variant")
   Assert.equal(record.opens[1].species, 172, "the request names the hatched species")
+  Assert.equal(record.opens[1].speciesKey, "PICHU", "the request carries the generated species identity")
+  Assert.equal(record.opens[1].gender, "male", "the request carries its picture gender")
+  Assert.isFalse(record.opens[1].shiny, "the request carries its portrait palette flag")
   Assert.equal(record.opens[1].nickname, "PICHU", "the request carries the default name")
 
   local polled = Task.poll(state, ctx)

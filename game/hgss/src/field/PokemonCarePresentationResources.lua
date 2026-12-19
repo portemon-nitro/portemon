@@ -11,12 +11,17 @@
 -- reminder's own art and the replacement Summary alike.
 
 local EggHatchRenderer = require("libs.hgss.src.ui.EggHatchRenderer")
+local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
+local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
+local MenuVisual = require("libs.assets.src.MenuVisual")
 local MoveRelearnerRenderer = require("libs.hgss.src.ui.MoveRelearnerRenderer")
 local MonCache = require("libs.assets.src.MonCache")
 local NpcTradeRenderer = require("libs.hgss.src.ui.NpcTradeRenderer")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local SummaryCache = require("libs.assets.src.SummaryCache")
+local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 
 local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
 
@@ -25,10 +30,12 @@ local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest"
 ---@field private _graphics table<string, unknown> the graphics namespace the renderer draws through
 ---@field private _imagePool table<string, unknown> borrowed session image owner
 ---@field private _text table<string, unknown> borrowed Font0 field text renderer
+---@field private _text1 table<string, unknown> borrowed Font1 field text renderer
+---@field private _text4 table<string, unknown> borrowed Font4 field text renderer
 ---@field private _window table<string, unknown>? borrowed framed window renderer
 ---@field private _fontDef table<string, unknown> borrowed field font definition
 ---@field private _frameIndex integer? the player's selected window frame
----@field private _measureDisplay (fun(): table<string, unknown>)? live display facts for dual-screen scenes
+---@field private _measureDisplay (fun(): table<string, unknown>)? live display facts for the centered care scenes
 ---@field private _derivedAssets table<string, unknown>? semantic derived-asset host demanding portrait pages
 ---@field private _lease table<string, unknown>? the one active per-open lease
 ---@field private _released boolean
@@ -40,6 +47,8 @@ PokemonCarePresentationResources.__index = PokemonCarePresentationResources
 ---@field graphics table<string, unknown>
 ---@field imagePool table<string, unknown>
 ---@field text table<string, unknown>
+---@field text1 table<string, unknown>
+---@field text4 table<string, unknown>
 ---@field window table<string, unknown>?
 ---@field fontDef table<string, unknown>
 ---@field frameIndex integer?
@@ -59,12 +68,16 @@ function PokemonCarePresentationResources.new(opts)
     "care preparation drives request, poll and acquire"
   )
   assert(type(opts.text) == "table", "care preparation borrows the field text renderer")
+  assert(type(opts.text1) == "table", "care preparation borrows the Font1 renderer")
+  assert(type(opts.text4) == "table", "care preparation borrows the Font4 renderer")
   assert(type(opts.fontDef) == "table", "care preparation borrows the field font definition")
   return setmetatable({
     _cacheFs = opts.cacheFs,
     _graphics = graphics,
     _imagePool = pool,
     _text = opts.text,
+    _text1 = opts.text1,
+    _text4 = opts.text4,
     _window = opts.window,
     _fontDef = opts.fontDef,
     _frameIndex = opts.frameIndex,
@@ -125,6 +138,17 @@ function PokemonCarePresentationResources:_releaseLeaseInterests(lease)
     lease._presentation = nil
     presentation.renderer:release()
   end
+  for _, quad in ipairs(lease._quads or {}) do
+    if quad ~= nil and type(quad.release) == "function" then
+      pcall(quad.release, quad)
+    end
+  end
+  lease._quads = {}
+  if lease._scope ~= nil then
+    local scope = lease._scope
+    lease._scope = nil
+    pcall(scope.release, scope)
+  end
   lease._manifest = nil
   lease._reminderManifest = nil
   lease._picture = nil
@@ -132,6 +156,260 @@ function PokemonCarePresentationResources:_releaseLeaseInterests(lease)
   lease._portraitPageIds = nil
   lease._portraitPagePaths = nil
   lease._tokensEnrolled = nil
+end
+
+-- Rejects a hatch candidate before adoption: release the owned renderer and
+-- quads, discard the scope candidate, and preserve the original cause.
+---@param lease table<string, unknown>
+---@param primary string
+---@return table<string, unknown>
+function PokemonCarePresentationResources:_failHatchCandidate(lease, primary)
+  local details = {}
+  local renderer = lease._renderer
+  lease._renderer = nil
+  if renderer ~= nil then
+    local ok, err = pcall(renderer.release, renderer)
+    if not ok then
+      details[#details + 1] = "renderer release: " .. tostring(err)
+    end
+  end
+  for _, quad in ipairs(lease._quads or {}) do
+    if quad ~= nil and type(quad.release) == "function" then
+      local ok, err = pcall(quad.release, quad)
+      if not ok then
+        details[#details + 1] = "quad release: " .. tostring(err)
+      end
+    end
+  end
+  lease._quads = {}
+  local scope = lease._scope
+  if scope ~= nil then
+    local ok, err = pcall(scope.discard, scope)
+    if not ok then
+      details[#details + 1] = "scope discard: " .. tostring(err)
+    elseif err ~= nil then
+      details[#details + 1] = "scope discard: " .. tostring(err)
+    end
+  end
+  lease._manifest = nil
+  lease._picture = nil
+  lease._portraitPageIds = nil
+  lease._portraitPagePaths = nil
+  local message = primary
+  if #details > 0 then
+    message = message .. "; " .. table.concat(details, "; ")
+  end
+  return { kind = "failed", error = message }
+end
+
+-- Builds the hatch renderer and its prepared visuals/texts over the
+-- candidate borrows. Every fallible step runs here, before adoption.
+---@param lease table<string, unknown>
+---@param manifest table<string, unknown>
+---@param images table<string, table<string, unknown>>
+---@param request table<string, unknown>
+---@return table<string, unknown> renderer
+function PokemonCarePresentationResources:_buildHatchRenderer(lease, manifest, images, request)
+  local prepared = {}
+  local function prepareRecord(record)
+    local path = assert(record.image, "hatch visual carries its image")
+    if prepared[path] == nil then
+      local visual = MenuVisual.visual({
+        image = path,
+        width = assert(record.width, "hatch visual carries its width"),
+        height = assert(record.height, "hatch visual carries its height"),
+        offsetX = record.offsetX or 0,
+        offsetY = record.offsetY or 0,
+      })
+      prepared[path] = PreparedMenuVisual.prepare(images, visual)
+    end
+    return prepared[path]
+  end
+  prepareRecord(assert(manifest.background, "hatch manifest carries its background"))
+  local eggGroup = assert(manifest.egg, "hatch manifest carries its egg")
+  local barsGroup = assert(manifest.bars, "hatch manifest carries its bars")
+  for _, group in ipairs({ eggGroup, barsGroup }) do
+    for _, frame in ipairs(assert(group.frames, "hatch sprite group carries its frames")) do
+      prepareRecord(frame)
+    end
+  end
+  local sub = assert(manifest.sub, "hatch manifest carries its touch screen")
+  prepareRecord(assert(sub.background, "hatch touch screen carries its background"))
+  prepareRecord(assert(sub.overlay, "hatch touch screen carries its overlay"))
+  local cursor = assert(sub.cursor, "hatch manifest carries its cursor clips")
+  local function prepareClip(clip)
+    local frames = {}
+    for _, frame in ipairs(assert(clip.frames, "hatch cursor clip carries its frames")) do
+      prepareRecord(frame)
+      frames[#frames + 1] = {
+        visual = MenuVisual.visual({
+          image = assert(frame.image, "cursor frame carries its image"),
+          width = assert(frame.width, "cursor frame carries its width"),
+          height = assert(frame.height, "cursor frame carries its height"),
+          offsetX = assert(frame.offsetX, "cursor frame carries its origin x"),
+          offsetY = assert(frame.offsetY, "cursor frame carries its origin y"),
+        }),
+        durationTicks = assert(frame.durationTicks, "cursor frame carries its duration"),
+      }
+    end
+    return MenuVisual.prepareClip({
+      frames = frames,
+      direction = "forward",
+      playback = clip.playback == "loop" and "loop" or "once",
+      loopFrom = assert(clip.loopFrom, "cursor clip carries its loop origin"),
+    })
+  end
+  local clips = {
+    idle = prepareClip(assert(cursor.idle, "hatch manifest carries the idle cursor clip")),
+    press = prepareClip(assert(cursor.press, "hatch manifest carries the press cursor clip")),
+  }
+
+  local fontDef1 = assert(self._text1.fontDef, "hatch message text borrows the Font1 definition")
+  local fontDef4 = assert(self._text4.fontDef, "hatch answer text borrows the Font4 definition")
+  local textsManifest = assert(manifest.texts, "hatch manifest carries its message templates")
+  local window = assert(manifest.window, "hatch manifest carries its message window")
+  local function prepareTextTokens(tokens, fontDef, font, width, x, y)
+    local lines = WindowTextLayout.layout(tokens, fontDef, { width = width, x = x, y = y })
+    for _, line in ipairs(lines) do
+      font:prepareLineQuads(line.tokens)
+    end
+    return lines
+  end
+  local script = {}
+  local function prepareScript(key)
+    local record = assert(textsManifest[key], "hatch manifest carries its " .. key .. " template")
+    local expanded = EggHatchSurface.formatTemplate(
+      assert(record.tokens, "hatch text template carries tokens"),
+      request.nickname,
+      fontDef1
+    )
+    local lines = prepareTextTokens(expanded, fontDef1, self._text1, assert(window.width), 0, 0)
+    local entry = { id = assert(record.id), tokens = expanded, lines = lines }
+    assert(script[entry.id] == nil, "hatch script line ids are distinct")
+    script[entry.id] = entry
+  end
+  prepareScript("hatched")
+  prepareScript("nicknameQuestion")
+  local answerWidth = assert(assert(sub.windows, "hatch touch screen carries its windows").yes.width)
+  local function prepareAnswer(key)
+    local record = assert(textsManifest[key], "hatch manifest carries its " .. key .. " template")
+    local tokens = assert(record.tokens, "hatch answer template carries tokens")
+    return { lines = prepareTextTokens(tokens, fontDef4, self._text4, answerWidth, 0, 0) }
+  end
+  local texts = {
+    script = script,
+    yes = prepareAnswer("yes"),
+    no = prepareAnswer("no"),
+  }
+
+  -- The species portrait page frames are regions of one borrowed page lease;
+  -- the prepared records carry the source centre offset and the 3D anchor.
+  local picture = assert(lease._picture, "prepared hatch lease resolved its species picture")
+  local pageLease = assert(images[picture.page], "hatch picture page is borrowed: " .. tostring(picture.page))
+  local pictureFrames = {}
+  for index = 1, 2 do
+    local frame = assert(picture.frames[index], "hatch picture carries both frames")
+    local visual = MenuVisual.visual({
+      image = picture.page,
+      width = frame.width,
+      height = frame.height,
+      offsetX = -math.floor(frame.width / 2),
+      offsetY = -math.floor(frame.height / 2),
+      region = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+    })
+    local quad = assert(self._graphics.newQuad)(
+      frame.x,
+      frame.y,
+      frame.width,
+      frame.height,
+      assert(pageLease.width),
+      assert(pageLease.height)
+    )
+    local quads = assert(lease._quads, "hatch lease tracks its picture quads")
+    quads[#quads + 1] = quad
+    pictureFrames[index] = PreparedMenuVisual.prepare(images, visual, quad)
+  end
+  local pictureRecord = { frames = pictureFrames, centerY = picture.height + 96 }
+
+  return EggHatchRenderer.new({
+    graphics = self._graphics,
+    manifest = manifest,
+    prepared = prepared,
+    images = images,
+    texts = texts,
+    clips = clips,
+    text1 = self._text1,
+    text4 = self._text4,
+    window = self._window,
+    frameIndex = self._frameIndex,
+    picture = pictureRecord,
+    measureDisplay = assert(self._measureDisplay, "the hatch resolves its single centered pane"),
+  })
+end
+
+-- Prepares one hatch lease over the shared scoped image lane: resolves the
+-- subject portrait page, builds the prepared visuals/texts and renderer over
+-- the candidate borrows, adopts the candidate and publishes the bundle.
+---@param lease table<string, unknown>
+---@param request table<string, unknown>
+---@return table<string, unknown> preparation outcome
+function PokemonCarePresentationResources:_prepareHatchLease(lease, request)
+  if lease._presentation ~= nil then
+    return { kind = "ready", presentation = lease._presentation }
+  end
+  if lease._manifest == nil then
+    local ok, manifest = pcall(PokemonCareCache.loadHatchManifest, self._cacheFs)
+    if not ok or type(manifest) ~= "table" then
+      return self:_failHatchCandidate(lease, "the care presentation manifest is unavailable: " .. tostring(manifest))
+    end
+    lease._manifest = manifest
+  end
+  local manifest = assert(lease._manifest, "prepared hatch leases resolve their manifest before enrollment")
+  if lease._picture == nil then
+    local ok, picture, page, pageId = pcall(self._hatchPicture, self, manifest, request)
+    if not ok then
+      return self:_failHatchCandidate(lease, "hatch picture resolution failed: " .. tostring(picture))
+    end
+    lease._picture = picture
+    lease._portraitPagePaths = { page }
+    lease._portraitPageIds = { pageId }
+  end
+  local ready, demandFailure =
+    self:_demandPortraitPages(assert(lease._portraitPageIds, "hatch lease carries its portrait page"))
+  if demandFailure ~= nil then
+    return self:_failHatchCandidate(lease, demandFailure)
+  end
+  if not ready then
+    return { kind = "pending" }
+  end
+  local paths = PokemonCareCache.referencedHatchPaths(manifest)
+  for _, page in ipairs(assert(lease._portraitPagePaths, "hatch lease carries its portrait page path")) do
+    paths[#paths + 1] = page
+  end
+  local scope = assert(lease._scope, "a live hatch lease owns its image scope")
+  local result = scope:prepare(paths, { remaining = 64 })
+  if result.kind == "pending" then
+    return { kind = "pending" }
+  end
+  if result.kind == "failed" then
+    return self:_failHatchCandidate(lease, assert(result.error, "failed hatch image preparation names its cause"))
+  end
+  local candidate = assert(result.candidate, "a ready hatch preparation carries its candidate")
+  local images = candidate.images
+  local built, renderer = pcall(self._buildHatchRenderer, self, lease, manifest, images, request)
+  if not built then
+    return self:_failHatchCandidate(lease, "hatch renderer failed: " .. tostring(renderer))
+  end
+  lease._renderer = renderer
+  local retire = scope:adopt(candidate)
+  local presentation = { renderer = renderer, images = images, manifest = manifest, name = request.nickname }
+  lease._presentation = presentation
+  lease._assets = { renderer = renderer, manifest = manifest, images = images }
+  local retirementFailure = retire()
+  if retirementFailure ~= nil then
+    return { kind = "ready", presentation = presentation, assets = lease._assets, retirementError = retirementFailure }
+  end
+  return { kind = "ready", presentation = presentation, assets = lease._assets }
 end
 
 -- The mon portraits a trade scene draws, per detached subject: the generated
@@ -178,6 +456,33 @@ function PokemonCarePresentationResources:_tradePictures(manifest, request)
     pageIds[#pageIds + 1] = assert(entry.pageId, "a portrait entry names its page")
   end
   return pictures, pages, pageIds
+end
+
+-- The hatch scene's species picture: the generated portrait page carrying the
+-- hatched subject's own selector, its two animation frame rectangles, and the
+-- source front picture height the hatch centre offset reads. The height only
+-- depends on species, form and gender, so shiny selectors share the plain
+-- entry.
+---@param manifest table<string, unknown> hatch manifest
+---@param request table<string, unknown> hatch request
+---@return { page: string, frames: { x: integer, y: integer, width: integer, height: integer }[], height: integer }, string pagePath, integer pageId
+function PokemonCarePresentationResources:_hatchPicture(manifest, request)
+  local portraits = self._cacheFs:loadLua(MonCache.portraitManifestPath())
+  assert(type(portraits) == "table" and type(portraits.entries) == "table", "the mon portrait family is published")
+  local entries = portraits.entries --[[@as table<string, table<string, unknown>>]]
+  local selector = MonCache.portraitSelector(request.speciesKey, request.form, request.gender, request.shiny)
+  local entry = assert(entries[selector], "the mon portrait family carries the hatch picture " .. tostring(selector)) --[[@as table]]
+  local frames = {}
+  for index = 1, 2 do
+    local frame = assert(assert(entry.frames)[index], "a portrait entry carries both frames") --[[@as table]]
+    frames[index] = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
+  end
+  local plain = MonCache.portraitSelector(request.speciesKey, request.form, request.gender, false)
+  local heights = assert(assert(manifest.pictures, "the hatch manifest carries its pictures") --[[@as table]]).heights
+  local height = assert(heights[plain], "the hatch manifest carries the picture height for " .. tostring(plain)) --[[@as integer]]
+  local pageId = assert(entry.pageId, "a portrait entry names its page") --[[@as integer]]
+  local page = MonCache.portraitPagePath(pageId)
+  return { page = page, frames = frames, height = height }, page, pageId
 end
 
 -- The reminder's main-screen picture: the generated portrait page carrying the
@@ -265,6 +570,9 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
   if lease._presentation ~= nil then
     return { kind = "ready", presentation = lease._presentation, assets = lease._assets }
   end
+  if request.kind == PokemonCareInterface.KINDS.hatch then
+    return self:_prepareHatchLease(lease, request)
+  end
   local trade = request.kind == PokemonCareInterface.KINDS.trade
   local scripted = request.kind == PokemonCareInterface.KINDS.move_relearner
     or request.kind == PokemonCareInterface.KINDS.summary_application
@@ -278,39 +586,32 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
       return { kind = "failed", error = failure }
     end
   elseif lease._tokensEnrolled ~= true then
+    assert(trade, "only the trade sequence rides the pool-backed care lease")
     if lease._manifest == nil then
-      local loader = trade and PokemonCareCache.loadTradeManifest or PokemonCareCache.loadHatchManifest
-      local ok, manifest = pcall(loader, self._cacheFs)
+      local ok, manifest = pcall(PokemonCareCache.loadTradeManifest, self._cacheFs)
       if not ok or type(manifest) ~= "table" then
         self:_releaseLeaseInterests(lease)
         return { kind = "failed", error = "the care presentation manifest is unavailable: " .. tostring(manifest) }
       end
       lease._manifest = manifest
-      if trade then
-        local pictures, pages, pageIds = self:_tradePictures(manifest, request)
-        lease._pictures = pictures
-        lease._portraitPagePaths = pages
-        lease._portraitPageIds = pageIds
-      end
+      local pictures, pages, pageIds = self:_tradePictures(manifest, request)
+      lease._pictures = pictures
+      lease._portraitPagePaths = pages
+      lease._portraitPageIds = pageIds
     end
-    if trade then
-      local ready, demandFailure =
-        self:_demandPortraitPages(assert(lease._portraitPageIds, "trade leases carry portrait pages"))
-      if demandFailure ~= nil then
-        self:_releaseLeaseInterests(lease)
-        return { kind = "failed", error = demandFailure }
-      end
-      if not ready then
-        return { kind = "pending" }
-      end
+    local ready, demandFailure =
+      self:_demandPortraitPages(assert(lease._portraitPageIds, "trade leases carry portrait pages"))
+    if demandFailure ~= nil then
+      self:_releaseLeaseInterests(lease)
+      return { kind = "failed", error = demandFailure }
+    end
+    if not ready then
+      return { kind = "pending" }
     end
     local manifest = assert(lease._manifest, "prepared leases resolve their manifest before enrollment")
-    local paths = trade and PokemonCareCache.referencedTradePaths(manifest)
-      or PokemonCareCache.referencedHatchPaths(manifest)
-    if trade then
-      for _, page in ipairs(assert(lease._portraitPagePaths, "trade leases resolve portrait pages before enrollment")) do
-        paths[#paths + 1] = page
-      end
+    local paths = PokemonCareCache.referencedTradePaths(manifest)
+    for _, page in ipairs(assert(lease._portraitPagePaths, "trade leases resolve portrait pages before enrollment")) do
+      paths[#paths + 1] = page
     end
     local pool = self._imagePool
     for _, path in ipairs(paths) do
@@ -392,9 +693,9 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
     window = self._window,
     fontDef = self._fontDef,
     frameIndex = self._frameIndex,
-    measureDisplay = trade and assert(self._measureDisplay, "the trade renders its two source screens") or nil,
+    measureDisplay = assert(self._measureDisplay, "the trade renders its two source screens"),
   }
-  local rendererOk, renderer = pcall(trade and NpcTradeRenderer.new or EggHatchRenderer.new, rendererOptions)
+  local rendererOk, renderer = pcall(NpcTradeRenderer.new, rendererOptions)
   if not rendererOk then
     self:_releaseLeaseInterests(lease)
     return { kind = "failed", error = "care renderer failed: " .. tostring(renderer) }
@@ -403,7 +704,7 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
     renderer = renderer,
     images = images,
     manifest = manifest,
-    name = trade and request.playerName or assert(request.nickname, "the hatch request carries the hatched name"),
+    name = request.playerName,
   }
   lease._presentation = presentation
   return { kind = "ready", presentation = presentation }
@@ -432,6 +733,9 @@ function PokemonCarePresentationResources:acquire(request)
     _pendingTokens = {},
     _acquired = {},
     _presentation = nil,
+    _scope = request.kind == PokemonCareInterface.KINDS.hatch and MenuImageScope.new(self._imagePool) or nil,
+    _quads = {},
+    _renderer = nil,
   }
   function lease:prepare()
     if self._released then

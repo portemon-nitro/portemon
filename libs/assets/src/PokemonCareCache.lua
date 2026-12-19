@@ -85,37 +85,33 @@ function PokemonCareCache.tradeTexturePath(sha1)
 end
 
 -- Every staged image the hatch manifest references, in a stable order so the
--- presentation lease requests the same set on every open.
+-- presentation lease requests the same set on every open. Any record with an
+-- image path under the hatch root is an image stage; the species portrait
+-- pages live in the mon family and are added by the lease from the request.
 ---@param manifest table<string, unknown>
 ---@return string[] paths
 function PokemonCareCache.referencedHatchPaths(manifest)
   assert(type(manifest) == "table", "hatch paths require the manifest")
-  local paths = {}
-  local seen = {}
-  local function add(path)
-    assert(type(path) == "string" and path ~= "", "hatch images carry their staged path")
-    if not seen[path] then
-      seen[path] = true
-      paths[#paths + 1] = path
+  local prefix = HATCH_DIR .. "/"
+  local paths, seen = {}, {}
+  local function visit(value)
+    if type(value) ~= "table" then
+      return
+    end
+    if type(value.image) == "string" then
+      local path = value.image
+      assert(path:sub(1, #prefix) == prefix, "hatch image path must stay in the hatch family")
+      assert(not path:find("..", 1, true), "hatch image path must not traverse its family")
+      if not seen[path] then
+        seen[path] = true
+        paths[#paths + 1] = path
+      end
+    end
+    for _, child in pairs(value) do
+      visit(child)
     end
   end
-  local background = assert(manifest.background) --[[@as table]]
-  add(assert(background.image) --[[@as string]])
-  for _, groupKey in ipairs({ "egg", "bars" }) do
-    local group = assert(manifest[groupKey]) --[[@as table]]
-    local frames = assert(group.frames) --[[@as table]]
-    for _, frame in ipairs(frames) do
-      add(assert(frame.image) --[[@as string]])
-    end
-  end
-  local particles = assert(manifest.particles) --[[@as table]]
-  for _, variant in ipairs({ "egg", "manaphy" }) do
-    local set = assert(particles[variant]) --[[@as table]]
-    local textures = assert(set.textures) --[[@as table]]
-    for _, texture in ipairs(textures) do
-      add(assert(texture.image) --[[@as string]])
-    end
-  end
+  visit(manifest)
   table.sort(paths)
   return paths
 end

@@ -123,7 +123,13 @@ function T.tests.pointer_answer_uses_the_existing_nickname_phase_transition()
     return phase == PHASES.CHOOSE_NICKNAME
   end)
   yes:handlePointer("yes")
-  Assert.equal(yes:phase(), PHASES.FADE_OUT, "touch Yes begins the existing fade-out phase")
+  Assert.equal(yes:phase(), PHASES.ANSWER_PRESS, "touch Yes begins the cursor press animation")
+  Assert.isTrue(yes:snapshot().question, "the answer menu stays on screen during the press blink")
+  advanceUntil(yes, function(phase)
+    return phase == PHASES.FADE_OUT
+  end)
+  Assert.isFalse(yes:snapshot().question, "the menu hides after the press blink")
+  Assert.notNil(yes:snapshot().messageId, "the question line remains in the message window through the fade")
   advanceUntil(yes, function(phase)
     return phase == PHASES.DONE
   end)
@@ -134,7 +140,7 @@ function T.tests.pointer_answer_uses_the_existing_nickname_phase_transition()
     return phase == PHASES.CHOOSE_NICKNAME
   end)
   no:handlePointer("no")
-  Assert.equal(no:phase(), PHASES.FADE_OUT, "touch No begins the existing fade-out phase")
+  Assert.equal(no:phase(), PHASES.ANSWER_PRESS, "touch No begins the cursor press animation")
   advanceUntil(no, function(phase)
     return phase == PHASES.DONE
   end)

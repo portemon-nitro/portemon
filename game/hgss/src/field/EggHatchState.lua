@@ -1,32 +1,37 @@
 -- The source egg-hatch application: one closed scene state machine over the
--- fixed tick. It presents the two screens the source overlay owns -- the
--- background, the egg and the reveal bars with their source shake tables, the
--- message window, the cry and the fanfare waits, and the nickname question --
--- and it answers the source yes/no the hatch task reads. Nothing here mutates
--- a mon, a statistic or a save: the field's Day Care owner committed the
--- hatched record before the scene started, and the task publishes the receipt
--- when the scene returns.
+-- fixed tick. It presents the source overlay's fields -- the background, the
+-- egg and the reveal bars with their source shake tables, the hatched species
+-- picture and its front picture animation, the palette flash and fades, the
+-- message window, the cry and the fanfare waits, and the touch-screen nickname
+-- question -- and it answers the source yes/no the hatch task reads. Nothing here mutates a mon, a statistic or a save: the
+-- field's Day Care owner committed the hatched record before the scene
+-- started, and the task publishes the receipt when the scene returns.
 --
 -- The scene is independent of rendering: frames, source waits and audio
 -- effects advance on the fixed tick, while the renderer only reads snapshots.
 -- Retail sources (tmp/refs/pokeheartgold): src/application/hatch_egg_app.c
--- (HatchEggApp_RunEggScene, HatchEggApp_RunManaphyEggScene, the shake patterns
--- and the yes/no menu) and src/application/hatch_egg_gfx.c
+-- (HatchEggApp_RunEggScene, HatchEggApp_RunManaphyEggScene, the shake patterns,
+-- the palette fades and the yes/no menu) and src/application/hatch_egg_gfx.c
 -- (sHatchEggShakeOffsetsX/Y, sHatchEggShakeScalesX/Y).
 
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
+local PokepicAnim = require("libs.hgss.src.presentation.PokepicAnim")
+local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 
 -- BeginNormalPaletteFade(6 steps, 1 frame per step): the source waits for the
 -- palette fade to finish before the scene proper starts.
 local FADE_FRAMES = 7
+local FADE_STEPS = 6
 -- HatchEggApp_WaitBeforeShake's timer.
 local BEFORE_SHAKE_FRAMES = 25
--- The egg burst keeps the reveal bars on screen for this long before they
--- slide away (HatchEggApp_HatchEgg sub-state 2).
+-- The egg burst keeps the reveal bars on screen for this long before the
+-- palette flash and slide begin (HatchEggApp_HatchEgg sub-state 2).
 local BURST_HOLD_FRAMES = 10
 -- Bars slide one source step per frame and are off screen after 48 + 4 steps.
 local BAR_SLIDE_STEP = 4
-local BAR_SLIDE_LIMIT = 52
+local BAR_SLIDE_LIMIT = 48
+-- The source palette fade steps two brightness levels per frame (0..16).
+local FLASH_STEP = 2
 -- The reveal holds the hatched picture for 25 frames before the closing fade.
 local REVEAL_HOLD_FRAMES = 25
 -- The Manaphy scene's own effects at these frames (HatchEggApp_HatchManaphyEgg).
@@ -68,10 +73,29 @@ local SHAKE_TABLE = {
 -- The source reports the shake hit on its seventh pattern frame.
 local SHAKE_HIT_FRAME = 7
 local SHAKE_FRAMES = 10
+-- The Yes/No cursor press blink sequence total (NANR sequence 3).
+local DEFAULT_ANSWER_PRESS_TICKS = 14
+local TERMINAL_PICTURE_SCRIPT = {}
+for index = 1, 10 do
+  TERMINAL_PICTURE_SCRIPT[index] = { next = -1, duration = 0, xOffset = 0 }
+end
 
 ---@class EggHatchState.Line
 ---@field messageId integer source msg_0187 line index
----@field frames integer print frames the line needs
+---@field glyphs integer? glyphs the line reveals
+---@field frames integer? legacy print-tick count when glyphs is absent
+
+---@class EggHatchState.Options
+---@field variant string "egg"|"manaphy"
+---@field species integer native species identity for the cry
+---@field form integer form for the cry
+---@field audio table<string, unknown> source audio host
+---@field hatched EggHatchState.Line the hatch line
+---@field question EggHatchState.Line the nickname question
+---@field textSpeed string? player text speed
+---@field pictureAnimation { cryDelay?: integer, steps: table[] }? front picture animation
+---@field answerPressTicks integer? cursor press blink duration
+---@field particlesRunning fun(): boolean? live particle emitter query
 
 ---@class EggHatchState
 ---@field private _variant string "egg"|"manaphy"
@@ -80,6 +104,9 @@ local SHAKE_FRAMES = 10
 ---@field private _form integer form for the cry
 ---@field private _hatched EggHatchState.Line the hatch line
 ---@field private _question EggHatchState.Line the nickname question
+---@field private _printerPolicy table<string, unknown> text printer cadence
+---@field private _pictures { steps: table[] } front picture animation script
+---@field private _particleQuery (fun(): boolean)?
 ---@field private _phase string
 ---@field private _frame integer
 ---@field private _eggFrame integer
@@ -89,21 +116,55 @@ local SHAKE_FRAMES = 10
 ---@field private _scaleY number
 ---@field private _bars boolean
 ---@field private _barsOffset integer
+---@field private _whiteLevel integer
+---@field private _windowVisible boolean
+---@field private _pictureVisible boolean
+---@field private _pictureAnim PokepicAnim?
 ---@field private _messageId integer?
----@field private _printRemaining integer
+---@field private _printLineKey string?
+---@field private _printTotal integer
+---@field private _printRevealed integer
+---@field private _printDelay integer
+---@field private _printActive boolean
 ---@field private _questionShown boolean
+---@field private _questionStarted boolean
 ---@field private _selection string
 ---@field private _wantToName boolean
 ---@field private _done boolean
 ---@field private _shakeFrame integer one-based frame of the active shake pattern
 ---@field private _burstDone boolean whether the egg burst already finished
----@field private _barSliding boolean whether the reveal bars are sliding away
+---@field private _hatchStage string the HATCH sub-state
+---@field private _crackStarted boolean whether the crack shake passed its particle wait
+---@field private _answerTicks integer
+---@field private _answerPressTicks integer
 ---@field private _presentationReady boolean
 ---@field private _particles integer[] emitter ids the source emits on this frame
 local EggHatchState = {}
 EggHatchState.__index = EggHatchState
 
----@param opts { variant: string, species: integer, form: integer, audio: table<string, unknown>, hatched: EggHatchState.Line, question: EggHatchState.Line }
+---@param from integer
+---@param to integer
+---@param steps integer
+---@param elapsed integer
+---@return integer
+local function fadeBrightness(from, to, steps, elapsed)
+  if elapsed <= 0 then
+    return from
+  end
+  if elapsed >= steps then
+    return to
+  end
+  local delta = to - from
+  local step = delta * 128 / steps
+  if step >= 0 then
+    step = math.floor(step)
+  else
+    step = math.ceil(step)
+  end
+  return math.floor((from * 128 + step * elapsed) / 128)
+end
+
+---@param opts EggHatchState.Options
 ---@return EggHatchState
 function EggHatchState.new(opts)
   assert(type(opts) == "table", "the hatch scene requires its options")
@@ -113,6 +174,20 @@ function EggHatchState.new(opts)
   assert(type(opts.form) == "number", "the hatch scene requires the hatched form")
   local hatched = assert(opts.hatched, "the hatch scene requires its hatch line")
   local question = assert(opts.question, "the hatch scene requires its nickname question")
+  local textSpeed = opts.textSpeed or "fast"
+  TextSpeedPolicy.forSpeed(textSpeed)
+  local pictureAnimation = opts.pictureAnimation
+  if pictureAnimation ~= nil then
+    assert(
+      type(pictureAnimation) == "table" and type(pictureAnimation.steps) == "table" and #pictureAnimation.steps == 10,
+      "the hatch picture animation carries its ten script steps"
+    )
+  end
+  local answerPressTicks = opts.answerPressTicks or DEFAULT_ANSWER_PRESS_TICKS
+  assert(
+    type(answerPressTicks) == "number" and answerPressTicks % 1 == 0 and answerPressTicks > 0,
+    "the hatch answer press duration is a positive integer"
+  )
   return setmetatable({
     _variant = opts.variant,
     _audio = opts.audio,
@@ -120,6 +195,9 @@ function EggHatchState.new(opts)
     _form = opts.form,
     _hatched = hatched,
     _question = question,
+    _printerPolicy = TextSpeedPolicy.forSpeed(textSpeed),
+    _pictures = pictureAnimation ~= nil and { steps = pictureAnimation.steps } or { steps = TERMINAL_PICTURE_SCRIPT },
+    _particleQuery = opts.particlesRunning,
     _phase = PokemonCareInterface.HATCH_PHASES.FADE_IN,
     _frame = 0,
     _eggFrame = -1,
@@ -129,15 +207,27 @@ function EggHatchState.new(opts)
     _scaleY = 1,
     _bars = true,
     _barsOffset = 0,
+    _whiteLevel = 0,
+    _windowVisible = true,
+    _pictureVisible = false,
+    _pictureAnim = nil,
     _messageId = nil,
-    _printRemaining = 0,
+    _printLineKey = nil,
+    _printTotal = 0,
+    _printRevealed = 0,
+    _printDelay = 0,
+    _printActive = false,
     _questionShown = false,
+    _questionStarted = false,
     _selection = "yes",
     _wantToName = false,
     _done = false,
     _shakeFrame = 1,
     _burstDone = false,
-    _barSliding = false,
+    _hatchStage = "pre",
+    _crackStarted = false,
+    _answerTicks = 0,
+    _answerPressTicks = answerPressTicks,
     _presentationReady = false,
     _particles = {},
   }, EggHatchState)
@@ -187,8 +277,27 @@ function EggHatchState:isDone()
   return self._done
 end
 
+---@return integer
+function EggHatchState:_brightness()
+  local phase = self._phase
+  if phase == PokemonCareInterface.HATCH_PHASES.FADE_IN then
+    return fadeBrightness(16, 0, FADE_STEPS, self._frame)
+  elseif phase == PokemonCareInterface.HATCH_PHASES.FADE_OUT then
+    return fadeBrightness(0, 16, FADE_STEPS, self._frame)
+  elseif phase == PokemonCareInterface.HATCH_PHASES.DONE then
+    return 16
+  end
+  return 0
+end
+
 ---@return table<string, unknown> immutable renderer input
 function EggHatchState:snapshot()
+  local pictureFrame = 0
+  local pictureXOffset = 0
+  if self._pictureAnim ~= nil then
+    pictureFrame = self._pictureAnim.step == 1 and 1 or 0
+    pictureXOffset = self._pictureAnim.xOffset or 0
+  end
   return {
     kind = PokemonCareInterface.KINDS.hatch,
     variant = self._variant,
@@ -201,9 +310,18 @@ function EggHatchState:snapshot()
     scaleY = self._scaleY,
     bars = self._bars,
     barsOffset = self._barsOffset,
+    brightness = self:_brightness(),
+    whiteLevel = self._whiteLevel,
+    windowVisible = self._windowVisible,
+    pictureVisible = self._pictureVisible,
+    pictureFrame = pictureFrame,
+    pictureXOffset = pictureXOffset,
     messageId = self._messageId,
+    messageRevealed = self._messageId ~= nil and self._printRevealed or 0,
     question = self._questionShown,
     selection = self._selection,
+    cursorSequence = self._phase == PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS and 3 or 1,
+    cursorElapsed = self._phase == PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS and self._answerTicks or 0,
     done = self._done,
     presentationReady = self._presentationReady,
     particles = self._particles,
@@ -274,26 +392,132 @@ function EggHatchState:_applyShakeFrame(pattern, frame)
   return "running"
 end
 
--- Begins the shared tail of both scenes: the hatched picture's cry, the fanfare
--- and the nickname question.
+---@param line EggHatchState.Line
+---@return integer
+local function lineGlyphs(line)
+  return line.glyphs or line.frames or 1
+end
+
+---@param line EggHatchState.Line
+---@param key string
+function EggHatchState:_startPrint(line, key)
+  self._messageId = line.messageId
+  self._printLineKey = key
+  self._printTotal = lineGlyphs(line)
+  self._printRevealed = 0
+  self._printDelay = 0
+  self._printActive = self._printTotal > 0
+end
+
+-- One source frame of the text printer: the native print queue runs two
+-- substeps per tick, each emitting a glyph when the inter-glyph delay counts
+-- down (TEXT_SPEED values become the supplied delay minus one blank substep).
+function EggHatchState:_stepPrinter()
+  if not self._printActive then
+    return
+  end
+  local delay = assert(self._printerPolicy.interGlyphDelay) --[[@as integer]]
+  local bottom = math.max(0, delay - 1)
+  for _ = 1, 2 do
+    if not self._printActive then
+      break
+    end
+    if self._printDelay > 0 then
+      self._printDelay = self._printDelay - 1
+    else
+      self._printRevealed = self._printRevealed + 1
+      if self._printRevealed >= self._printTotal then
+        self._printActive = false
+      else
+        self._printDelay = bottom
+      end
+    end
+  end
+end
+
+---@return boolean
+function EggHatchState:_particlesRunning()
+  if self._particleQuery == nil then
+    return false
+  end
+  return self._particleQuery() == true
+end
+
+-- Begins the shared tail of both scenes: the hatched picture's front
+-- animation, the cry, the fanfare and the nickname question.
 function EggHatchState:_beginCry()
   self._phase = PokemonCareInterface.HATCH_PHASES.WAIT_CRY
   self._frame = 0
   self._eggFrame = -1
   self._bars = false
-  self._messageId = self._hatched.messageId
-  self._printRemaining = self._hatched.frames
+  self._windowVisible = true
+  self._pictureVisible = true
+  self._questionShown = false
+  self._questionStarted = false
+  self._pictureAnim = PokepicAnim.start(self._pictures.steps)
+  self:_startPrint(self._hatched, "hatched")
   local audio = self._audio
   if type(audio.playCry) == "function" then
     audio:playCry(self._species, 0, self._form)
   end
 end
 
+-- Shared reveal sub-states after the burst: hold 10 frames, flash the main
+-- palette to white while the bars slide off, hold the white picture for 25
+-- frames, fade back from white, then wait for the burst particles.
+---@param waitForParticles boolean
+function EggHatchState:_updateHatchReveal(waitForParticles)
+  local stage = self._hatchStage
+  if stage == "hold" then
+    if self._frame < BURST_HOLD_FRAMES then
+      return
+    end
+    self._frame = 0
+    self._whiteLevel = 0
+    self._hatchStage = "flashUp"
+    return
+  end
+  if stage == "flashUp" then
+    self._whiteLevel = math.min(16, self._whiteLevel + FLASH_STEP)
+    self._barsOffset = math.min(BAR_SLIDE_LIMIT, self._barsOffset + BAR_SLIDE_STEP)
+    if self._whiteLevel >= 16 and self._barsOffset >= BAR_SLIDE_LIMIT then
+      self._bars = false
+      self._pictureVisible = true
+      self._windowVisible = true
+      self._frame = 0
+      self._hatchStage = "holdWhite"
+    end
+    return
+  end
+  if stage == "holdWhite" then
+    if self._frame < REVEAL_HOLD_FRAMES then
+      return
+    end
+    self._frame = 0
+    self._whiteLevel = 16
+    self._hatchStage = "flashDown"
+    return
+  end
+  if stage == "flashDown" then
+    self._whiteLevel = math.max(0, self._whiteLevel - FLASH_STEP)
+    if self._whiteLevel <= 0 then
+      self._frame = 0
+      self._hatchStage = "waitParticles"
+    end
+    return
+  end
+  assert(stage == "waitParticles", "the hatch reveal is in a source sub-state")
+  if waitForParticles and self:_particlesRunning() then
+    return
+  end
+  self:_beginCry()
+end
+
 -- Advances the source frames of the ordinary egg scene.
 function EggHatchState:_updateEggScene()
   local phase = self._phase
   if phase == PokemonCareInterface.HATCH_PHASES.WAIT_BEFORE_SHAKE then
-    if self._frame == 0 then
+    if self._eggFrame < 0 then
       self._eggFrame = 0
     end
     if self._frame >= BEFORE_SHAKE_FRAMES then
@@ -329,12 +553,19 @@ function EggHatchState:_updateEggScene()
     if outcome == "ended" then
       self._phase = PokemonCareInterface.HATCH_PHASES.SHAKE_CRACK
       self._shakeFrame = 1
+      self._crackStarted = false
       return
     end
     self._shakeFrame = frame + 1
     return
   end
   if phase == PokemonCareInterface.HATCH_PHASES.SHAKE_CRACK then
+    if not self._crackStarted then
+      if self:_particlesRunning() then
+        return
+      end
+      self._crackStarted = true
+    end
     local frame = assert(self._shakeFrame, "the shake pattern carries its frame")
     local outcome = self:_applyShakeFrame(3, frame)
     if outcome == "hit" then
@@ -347,42 +578,62 @@ function EggHatchState:_updateEggScene()
       self._frame = 0
       self._shakeFrame = 1
       self._burstDone = false
+      self._hatchStage = "pre"
+      self._bars = true
+      self._barsOffset = 0
+      self._whiteLevel = 0
+      self._windowVisible = true
       return
     end
     self._shakeFrame = frame + 1
     return
   end
   if phase == PokemonCareInterface.HATCH_PHASES.HATCH then
-    if self._burstDone ~= true then
-      local frame = assert(self._shakeFrame, "the shake pattern carries its frame")
-      local outcome = self:_applyShakeFrame(4, frame)
-      if outcome == "hit" then
-        self._eggFrame = 5
-        playSound(self._audio, "SEQ_SE_DP_BOWA3")
-        self._particles[#self._particles + 1] = 2
-        self._particles[#self._particles + 1] = 3
-      end
-      if outcome == "ended" then
-        self._eggFrame = -1
-        self._burstDone = true
-        self._frame = 0
-      else
-        self._shakeFrame = frame + 1
+    local stage = self._hatchStage
+    if stage == "pre" then
+      if self:_particlesRunning() then
         return
       end
+      self._eggFrame = 4
+      self._windowVisible = false
+      self._hatchStage = "burst"
+      self._shakeFrame = 1
+      return
     end
-    self:_updateReveal()
+    if stage == "burst" then
+      if self._burstDone ~= true then
+        local frame = assert(self._shakeFrame, "the shake pattern carries its frame")
+        local outcome = self:_applyShakeFrame(4, frame)
+        if outcome == "hit" then
+          self._eggFrame = 5
+          playSound(self._audio, "SEQ_SE_DP_BOWA3")
+          self._particles[#self._particles + 1] = 2
+          self._particles[#self._particles + 1] = 3
+        end
+        if outcome == "ended" then
+          self._eggFrame = -1
+          self._burstDone = true
+          self._frame = 0
+          self._hatchStage = "hold"
+        else
+          self._shakeFrame = frame + 1
+        end
+        return
+      end
+      return
+    end
+    self:_updateHatchReveal(true)
   end
 end
 
 -- Advances the source frames of the Ranger Manaphy scene: no egg shakes, its
 -- own three effects, and its own reveal timing.
 function EggHatchState:_updateManaphyScene()
-  if self._phase == PokemonCareInterface.HATCH_PHASES.HATCH then
-    if self._barSliding == true then
-      self:_updateReveal()
-      return
-    end
+  if self._phase ~= PokemonCareInterface.HATCH_PHASES.HATCH then
+    return
+  end
+  local stage = self._hatchStage
+  if stage == "manaphyWait" then
     local frame = self._frame
     local sound = MANAPHY_EFFECT_FRAMES[frame]
     if sound ~= nil then
@@ -397,55 +648,20 @@ function EggHatchState:_updateManaphyScene()
       self._particles[#self._particles + 1] = 3
     end
     if frame >= MANAPHY_REVEAL_FRAMES then
-      self._eggFrame = -1
       self._frame = 0
-      self._barSliding = true
-      self:_updateReveal()
-      return
+      self._whiteLevel = 0
+      self._hatchStage = "flashUp"
     end
     return
   end
-  if self._phase == PokemonCareInterface.HATCH_PHASES.FADE_IN then
-    -- The Manaphy scene hides the egg and bursts straight into the particles.
-    self._eggFrame = -1
-  end
-end
-
--- The shared reveal: the bars slide off screen, the hatched picture holds for
--- its source frames, and the closing fade begins.
-function EggHatchState:_updateReveal()
-  if self._barSliding ~= true then
-    if self._frame >= BURST_HOLD_FRAMES then
-      self._barSliding = true
-      self._frame = 0
-    end
-    return
-  end
-  if self._barsOffset < BAR_SLIDE_LIMIT then
-    self._barsOffset = self._barsOffset + BAR_SLIDE_STEP
-    if self._barsOffset >= BAR_SLIDE_LIMIT then
-      self._bars = false
-    end
-    self._frame = 0
-    return
-  end
-  if self._frame >= REVEAL_HOLD_FRAMES then
-    self:_beginCry()
-    return
-  end
+  self:_updateHatchReveal(false)
 end
 
 -- Advances the shared tail after the hatched picture appeared.
 function EggHatchState:_updateTail()
   local phase = self._phase
-  if self._printRemaining > 0 then
-    self._printRemaining = self._printRemaining - 1
-  end
   if phase == PokemonCareInterface.HATCH_PHASES.WAIT_CRY then
     if not cryFinished(self._audio) then
-      return
-    end
-    if self._printRemaining > 0 then
       return
     end
     if type(self._audio.playFanfare) == "function" then
@@ -461,12 +677,22 @@ function EggHatchState:_updateTail()
     end
     self._phase = PokemonCareInterface.HATCH_PHASES.ASK_NICKNAME
     self._frame = 0
-    self._messageId = self._question.messageId
-    self._printRemaining = self._question.frames
+    self._questionStarted = false
     return
   end
   if phase == PokemonCareInterface.HATCH_PHASES.ASK_NICKNAME then
-    if self._printRemaining > 0 then
+    if not self._questionStarted then
+      if self._printActive then
+        return
+      end
+      self:_startPrint(self._question, "question")
+      self._questionStarted = true
+      return
+    end
+    if self._printActive then
+      return
+    end
+    if self._pictureAnim ~= nil and self._pictureAnim.active then
       return
     end
     self._questionShown = true
@@ -491,19 +717,32 @@ function EggHatchState:updateFixed(input)
   -- the request is visible for exactly that snapshot.
   self._particles = {}
   self._frame = self._frame + 1
+  if self._printActive then
+    self:_stepPrinter()
+  end
+  if self._pictureAnim ~= nil then
+    self._pictureAnim:update()
+  end
   local phase = self._phase
   if phase == PokemonCareInterface.HATCH_PHASES.FADE_IN then
     if self._frame >= FADE_FRAMES then
       if type(self._audio.playMusic) == "function" then
         self._audio:playMusic("SEQ_GS_SHINKA")
       end
-      if self._variant == PokemonCareInterface.HATCH_VARIANTS.manaphy then
-        self._phase = PokemonCareInterface.HATCH_PHASES.HATCH
-      else
-        self._phase = PokemonCareInterface.HATCH_PHASES.WAIT_BEFORE_SHAKE
-      end
       self._frame = 0
       self._shakeFrame = 1
+      if self._variant == PokemonCareInterface.HATCH_VARIANTS.manaphy then
+        self._phase = PokemonCareInterface.HATCH_PHASES.HATCH
+        self._hatchStage = "manaphyWait"
+        self._eggFrame = -1
+        self._windowVisible = false
+        self._bars = true
+        self._barsOffset = 0
+        self._whiteLevel = 0
+      else
+        self._phase = PokemonCareInterface.HATCH_PHASES.WAIT_BEFORE_SHAKE
+        self._eggFrame = 0
+      end
     end
     return
   end
@@ -514,6 +753,14 @@ function EggHatchState:updateFixed(input)
     or phase == PokemonCareInterface.HATCH_PHASES.FADE_OUT
   then
     self:_updateTail()
+    return
+  end
+  if phase == PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS then
+    self._answerTicks = self._answerTicks + 1
+    if self._answerTicks >= self._answerPressTicks then
+      self._questionShown = false
+      self:_beginFadeOut()
+    end
     return
   end
   if phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
@@ -527,9 +774,22 @@ function EggHatchState:updateFixed(input)
   end
 end
 
--- The source yes/no menu: up/down (or left/right) move the cursor, A confirms
--- the current answer and B answers no. Frames outside the question ignore
--- input, exactly like the source's own scene states.
+-- Commits one Yes/No answer into the source press-blink wait. Keyboard and
+-- pointer answers share this transition; the menu stays on screen until the
+-- cursor blink sequence finishes.
+---@param answer string "yes"|"no"
+function EggHatchState:_beginAnswer(answer)
+  assert(answer == "yes" or answer == "no", "the hatch answer names Yes or No")
+  self._selection = answer
+  self._phase = PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS
+  self._frame = 0
+  self._answerTicks = 0
+  playSound(self._audio, "SEQ_SE_DP_SELECT")
+end
+
+-- The source yes/no menu: up/down move the cursor, A confirms the current
+-- answer and B answers no. Frames outside the question ignore input, exactly
+-- like the source's own scene states.
 ---@param input { pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
 function EggHatchState:handleInput(input)
   if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
@@ -537,40 +797,43 @@ function EggHatchState:handleInput(input)
   end
   local typed = input or {}
   local direction = typed.pressedDirection
-  if direction == "up" or direction == "left" then
-    self._selection = "yes"
-  elseif direction == "down" or direction == "right" then
-    self._selection = "no"
+  if direction == "up" then
+    if self._selection ~= "yes" then
+      self._selection = "yes"
+      playSound(self._audio, "SEQ_SE_DP_SELECT")
+    end
+  elseif direction == "down" then
+    if self._selection ~= "no" then
+      self._selection = "no"
+      playSound(self._audio, "SEQ_SE_DP_SELECT")
+    end
   end
   if typed.pressedCancel == true then
-    self._selection = "no"
     self._wantToName = false
-    self:_beginFadeOut()
+    self:_beginAnswer("no")
     return
   end
   if typed.pressedAction == true then
     self._wantToName = self._selection == "yes"
-    self:_beginFadeOut()
+    self:_beginAnswer(self._selection)
   end
 end
 
 -- The care host maps a completed answer gesture through the hatch renderer;
--- preserve the same source selection and phase transition as button input.
+-- preserve the same source selection and answer transition as button input.
 ---@param target unknown
 function EggHatchState:handlePointer(target)
   if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
     return
   end
   if target == "yes" or target == "no" then
-    self._selection = target
     self._wantToName = target == "yes"
-    self:_beginFadeOut()
+    self:_beginAnswer(target)
   end
 end
 
 function EggHatchState:_beginFadeOut()
   self._questionShown = false
-  self._messageId = nil
   self._phase = PokemonCareInterface.HATCH_PHASES.FADE_OUT
   self._frame = 0
 end

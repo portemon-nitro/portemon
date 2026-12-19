@@ -33,26 +33,51 @@ function T.hatch_manifest_carries_the_source_scene_surfaces(romFs, _)
   for _, group in ipairs({ manifest.egg, manifest.bars }) do
     for _, frame in ipairs(group.frames) do
       Assert.isTrue(frame.width > 0 and frame.height > 0, "every frame has a source extent")
+      Assert.isTrue(manifest.sub ~= nil, "the manifest carries its touch screen")
       Assert.isTrue(bundle.assets[frame.image] ~= nil, "every frame has its staged image")
     end
   end
+  Assert.equal(manifest.sub.background.width, 256, "the touch background covers the screen width")
+  Assert.equal(manifest.sub.overlay.width, 256, "the Yes/No overlay covers the screen width")
+  Assert.isTrue(#manifest.sub.cursor.idle.frames >= 1, "the cursor idle clip carries frames")
+  Assert.equal(manifest.sub.cursor.press.playback, "once", "the cursor press blink plays once")
+  Assert.isTrue(manifest.sub.cursor.press.totalTicks > 0, "the cursor press blink keeps its source duration")
   Assert.isTrue(
     manifest.window.width == 27 * 8 and manifest.window.height == 4 * 8,
     "the message window keeps the source tile geometry"
   )
 end
 
-function T.hatch_lines_come_from_the_scene_message_bank(romFs, _)
+function T.hatch_texts_come_from_the_scene_message_bank(romFs, _)
   local bundle = compiled(romFs)
-  local messages = bundle.manifest.messages
-  Assert.equal(messages.hatched.id, 0, "the hatch line is the bank's first message")
-  Assert.equal(messages.nicknameQuestion.id, 1, "the nickname question is the bank's second message")
-  Assert.equal(messages.yes.id, 2, "the yes answer is the bank's third message")
-  Assert.equal(messages.no.id, 3, "the no answer is the bank's fourth message")
-  Assert.notNil(messages.hatched.text:find("{name}", 1, true), "the hatch line keeps the hatched name in place")
-  for _, line in ipairs({ messages.hatched, messages.nicknameQuestion, messages.yes, messages.no }) do
-    Assert.isTrue(line.text:match("^%s*$") == nil, "every scene line prints text")
+  local texts = bundle.manifest.texts
+  Assert.equal(texts.hatched.id, 0, "the hatch line is the bank's first message")
+  Assert.equal(texts.nicknameQuestion.id, 1, "the nickname question is the bank's second message")
+  Assert.equal(texts.yes.id, 2, "the yes answer is the bank's third message")
+  Assert.equal(texts.no.id, 3, "the no answer is the bank's fourth message")
+  local sawSubstitution = false
+  for _, token in ipairs(texts.hatched.tokens) do
+    if token.kind == "substitution" then
+      sawSubstitution = true
+    end
   end
+  Assert.isTrue(sawSubstitution, "the hatch line keeps the hatched name substitution token")
+  for _, key in ipairs({ "hatched", "nicknameQuestion", "yes", "no" }) do
+    Assert.isTrue(#texts[key].tokens > 0, "every scene line carries its message tokens")
+  end
+  local window = bundle.manifest.textColors.window
+  local answer = bundle.manifest.textColors.answer
+  Assert.notNil(window.foreground, "the message window text palette publishes its foreground")
+  Assert.notNil(answer.background, "the answer text palette publishes its background")
+end
+
+function T.hatch_pictures_carry_the_species_metadata(romFs, _)
+  local bundle = compiled(romFs)
+  local pictures = bundle.manifest.pictures
+  local selector = require("libs.assets.src.MonCache").portraitSelector("PICHU", 0, "male", false)
+  Assert.isTrue(type(pictures.heights[selector]) == "number", "the species picture height is published")
+  local animation = assert(pictures.animations.PICHU, "the species picture animation is published")
+  Assert.equal(#animation.steps, 10, "the species front animation keeps its ten source steps")
 end
 
 function T.hatch_particles_carry_both_scene_resources(romFs, _)

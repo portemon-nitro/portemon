@@ -162,6 +162,55 @@ PokemonCareSources.hatchParticles = {
   manaphy = { member = 1 },
 }
 
+-- The hatch scene's auxiliary (touch) screen: HatchEggYesNoMenu_LoadGfx loads
+-- palette member 0 and character member 1 from NARC_a_2_3_7, screen 9 on
+-- SUB_0 and screen 10 on SUB_1, and the cursor sprite from palette/char/cell/
+-- animation members 11..14. The cursor's idle selection uses animation 1 and
+-- its press blink uses animation 3 (sHatchEggYesNoCursorTemplate.animation = 1,
+-- ManagedSprite_SetAnim(cursor, 3)).
+PokemonCareSources.hatchSub = {
+  alias = "NARC_a_2_3_7",
+  symbol = "NARC_a_2_3_7",
+  path = "a/2/3/7",
+  palette = 0,
+  character = 1,
+  backScreen = 9,
+  overlayScreen = 10,
+  cursorPalette = 11,
+  cursorCharacter = 12,
+  cursorCell = 13,
+  cursorAnimation = 14,
+  idleSequence = 1,
+  pressSequence = 3,
+}
+
+-- The hatch scene's two text palettes, both from NARC_graphic_font:
+-- HatchEggApp_LoadWindowGfx loads member 8 (LoadFontPal1) into main BG bank
+-- 14 for the message window, and HatchEggYesNoMenu_LoadGfx loads member 9 into
+-- sub BG bank 15 for the Yes/No button windows. The message font (FontID 1)
+-- prints with slots (1, 2, 15); PrintButton prints FontID 4 with
+-- MAKE_TEXT_COLOR(1, 2, 0), so the answer background slot 0 stays the
+-- hardware transparent index.
+PokemonCareSources.hatchWindowPalette = {
+  archive = { alias = "font", symbol = "NARC_graphic_font" },
+  memberId = 8,
+  count = 16,
+}
+PokemonCareSources.hatchAnswerPalette = {
+  archive = { alias = "font", symbol = "NARC_graphic_font" },
+  memberId = 9,
+  count = 16,
+}
+
+-- The hatch message window and the two Yes/No button windows in tiles. The
+-- message window is created at (2,19) 27x4 tiles; the Yes button at (4,8)
+-- 24x2 and the No button at (4,14) 24x2, with the source cursor positions at
+-- (128,72) and (128,120) pixels.
+PokemonCareSources.hatchSubWindows = {
+  yes = { x = 4, y = 8, width = 24, height = 2 },
+  no = { x = 4, y = 14, width = 24, height = 2 },
+}
+
 -- NARC_msgdata_msg member 187: the hatch window's own lines. Message 0 names
 -- the hatched species, message 1 asks about a nickname, and messages 2 and 3
 -- are the yes/no the source shows.
@@ -179,6 +228,17 @@ PokemonCareSources.hatchMessages = {
 -- The source message window geometry in tiles
 -- (HatchEggApp_CreateMessageWindow: x 2, y 19, width 27, height 4).
 PokemonCareSources.hatchWindow = { x = 2, y = 19, width = 27, height = 4 }
+
+-- The species picture metadata the hatch scene's Pokepic reads: the front
+-- picture height (GetBoxMonPicHeightEx(mon, 2)) and the NARC_a_1_8_0 front
+-- animation script/cry delay NARC_ReadPokepicAnimScript species, front=1.
+PokemonCareSources.hatchPicture = {
+  facing = 2,
+  -- The hatch Pokepic is created at centre (128, height + 96).
+  centerX = 128,
+  centerYBase = 96,
+  animationArchive = "NARC_a_1_8_0",
+}
 
 -- The move reminder / singleton tutor application's own art
 -- (src/application/move_relearner/move_relearner_app.c,
@@ -405,8 +465,7 @@ PokemonCareSources.tradeBackdropsByTimeOfDay = {
 PokemonCareSources.tradeBackdropNames = { "day", "evening", "night" }
 
 -- The seven scenes in the order sTradeSequenceScenes plays them.
-PokemonCareSources.tradePhaseOrder =
-  { "send", "depart", "recede", "exchange", "approach", "arrive", "receive" }
+PokemonCareSources.tradePhaseOrder = { "send", "depart", "recede", "exchange", "approach", "arrive", "receive" }
 
 PokemonCareSources.tradeSequenceMessages = {
   alias = "messages",

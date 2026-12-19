@@ -1,6 +1,6 @@
 -- The hatch and NPC trade applications' generated presentations drawn from the
--- real derived family: the hatch scene's source background, egg sprite, reveal
--- bars and particle resources, and the trade sequence's source backdrops, its
+-- real derived family: the hatch scene's single-pane source background, egg
+-- sprite, reveal bars, touch menu and particle resources, and the trade sequence's source backdrops, its
 -- effect sprite sheet and its message layer, are staged by the care job and
 -- realized offscreen. The scene draws from immutable snapshots only, the
 -- Manaphy variant runs its own frame set, the bars reveal the screen, and the
@@ -154,14 +154,6 @@ local function pooledImages(scope, cacheFs, paths)
   return images
 end
 
----@param scope table graphics ownership scope
----@param cacheFs table version cache reader
----@param manifest table hatch manifest
----@return table<string, table> images by staged path
-local function realizeFamily(scope, cacheFs, manifest)
-  return pooledImages(scope, cacheFs, PokemonCareCache.referencedHatchPaths(manifest))
-end
-
 ---@param images table resolved images
 ---@return table narrow resolution for identifying one drawn frame
 local function frameImage(images, frame)
@@ -214,9 +206,18 @@ local function snapshot(manifest, variant, fields)
     scaleY = 1,
     bars = true,
     barsOffset = 0,
+    brightness = 0,
+    whiteLevel = 0,
+    windowVisible = true,
+    pictureVisible = false,
+    pictureFrame = 0,
+    pictureXOffset = 0,
     messageId = nil,
+    messageRevealed = 0,
     question = false,
     selection = "yes",
+    cursorSequence = 1,
+    cursorElapsed = 0,
     done = false,
     presentationReady = true,
     preparationError = nil,
@@ -228,17 +229,71 @@ local function snapshot(manifest, variant, fields)
   return PokemonCareInterface.assertHatchStatus(base)
 end
 
+-- Renders the single canonical 256x192 hatch pane centered in a 512x192 wide
+-- host: the pane occupies x128..383 and the host backdrop is opaque black.
 ---@param scope table graphics ownership scope
 ---@param renderer table hatch renderer
 ---@param status table snapshot
 ---@return table image data of the drawn scene
 local function drawScene(scope, renderer, status)
-  local canvas = scope:own(love.graphics.newCanvas(256, 192))
+  local canvas = scope:own(love.graphics.newCanvas(512, 192))
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 0)
   renderer:draw(status, "TESTMON")
   love.graphics.setCanvas()
   return canvas:newImageData()
+end
+
+---@param left table image data
+---@param right table image data
+---@param x0 integer
+---@param y0 integer
+---@param x1 integer
+---@param y1 integer
+---@return integer changed pixels inside the rectangle
+local function hatchChangedPixels(left, right, x0, y0, x1, y1)
+  local changed = 0
+  for y = y0, y1 do
+    for x = x0, x1 do
+      local lr, lg, lb, la = left:getPixel(x, y)
+      local rr, rg, rb, ra = right:getPixel(x, y)
+      if lr ~= rr or lg ~= rg or lb ~= rb or la ~= ra then
+        changed = changed + 1
+      end
+    end
+  end
+  return changed
+end
+
+---@param image table image data
+---@param x0 integer
+---@param y0 integer
+---@param x1 integer
+---@param y1 integer
+---@return integer lit pixels inside the rectangle
+local function hatchLitPixels(image, x0, y0, x1, y1)
+  local lit = 0
+  for y = y0, y1, 2 do
+    for x = x0, x1, 2 do
+      local _, _, _, a = image:getPixel(x, y)
+      if a > 0.5 then
+        lit = lit + 1
+      end
+    end
+  end
+  return lit
+end
+
+---@param image love.ImageData
+---@param what string
+local function assertBlackBackdrop(image, what)
+  for _, point in ipairs({ { 0, 0 }, { 127, 96 }, { 384, 96 }, { 511, 191 } }) do
+    local r, g, b, a = image:getPixel(point[1], point[2])
+    Assert.isTrue(
+      r < 0.01 and g < 0.01 and b < 0.01 and a > 0.99,
+      what .. " paints its surrounding host background opaque black"
+    )
+  end
 end
 
 ---@param image love.ImageData
@@ -275,8 +330,9 @@ local function changedPixels(left, right, y0, y1)
   return changed
 end
 
--- One prepared hatch scene: the real manifest, its realized images, and the
--- production renderer over recording window/text collaborators.
+-- One prepared hatch scene: the real generated family, its portrait subject
+-- page, the production preparation lease and the production renderer over
+-- recording window/text collaborators.
 ---@param scope table graphics ownership scope
 ---@return table scene
 local function openScene(scope)
@@ -285,19 +341,97 @@ local function openScene(scope)
   assert(versionId ~= nil)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PokemonCareCache.loadHatchManifest(cacheFs)
-  local images = realizeFamily(scope, cacheFs, manifest)
-  local window, text, recorded = recordingCollaborators()
-  local EggHatchRenderer = require("libs.hgss.src.ui.EggHatchRenderer")
-  local renderer = EggHatchRenderer.new({
+  local portraits = assert(cacheFs:loadLua(MonCache.portraitManifestPath()), "the portrait family is published")
+  local selector = MonCache.portraitSelector("PICHU", 0, "male", false)
+  local entry = assert(portraits.entries[selector], "the portrait family carries the PICHU selector")
+  local page = MonCache.portraitPagePath(assert(entry.pageId))
+  local paths = PokemonCareCache.referencedHatchPaths(manifest)
+  paths[#paths + 1] = page
+  local owner = careImageOwner(scope, cacheFs, paths)
+  local measurement = {
+    width = 512,
+    height = 192,
+    topology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 512, height = 192 },
+      touch = true,
+      role = "world",
+    }),
+    pixelRatio = 1,
+    signature = "care-graphics:hatch-single",
+  }
+  local fontDef = { charmap = {}, lineHeight = 16, glyphs = { [0] = { advance = 8 } } }
+  local recorded = { windows = {}, lines = {} }
+  local window = {
+    drawWindow = function(_, box, frameIndex, background)
+      recorded.windows[#recorded.windows + 1] = { box = box, frameIndex = frameIndex, background = background }
+    end,
+  }
+  local function textRenderer()
+    return {
+      fontDef = fontDef,
+      windowBackgroundColor = function()
+        return { 0, 0, 0 }
+      end,
+      prepareLineQuads = function() end,
+      drawLineWithPalette = function(_, tokens, x, y, palette)
+        recorded.lines[#recorded.lines + 1] = { tokens = tokens, x = x, y = y, palette = palette }
+      end,
+      drawTextWithPalette = function() end,
+      drawFocusIndicator = function() end,
+    }
+  end
+  local text1 = textRenderer()
+  local text4 = textRenderer()
+  local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
+  local resources = scope:own(PokemonCarePresentationResources.new({
+    cacheFs = cacheFs,
     graphics = love.graphics,
-    manifest = manifest,
-    images = images,
-    text = text,
+    imagePool = owner.pool,
+    text = text1,
+    text1 = text1,
+    text4 = text4,
     window = window,
-    fontDef = {},
+    fontDef = fontDef,
     frameIndex = 0,
+    measureDisplay = function()
+      return measurement
+    end,
+    derivedAssets = {},
+  }))
+  local lease = resources:acquire({
+    kind = "hatch",
+    variant = "egg",
+    species = 172,
+    speciesKey = "PICHU",
+    form = 0,
+    gender = "male",
+    shiny = false,
+    nickname = "PICHU",
   })
-  return { manifest = manifest, images = images, renderer = renderer, recorded = recorded }
+  local outcome = lease:prepare()
+  for _ = 1, 500 do
+    if outcome.kind ~= "pending" then
+      break
+    end
+    love.timer.sleep(0.005)
+    outcome = lease:prepare()
+  end
+  Assert.equal(
+    outcome.kind,
+    "ready",
+    "the hatch family prepares over its portrait page: " .. tostring(outcome.error or outcome.kind)
+  )
+  local presentation = assert(lease:presentation(), "the lease commits its presentation")
+  return {
+    manifest = manifest,
+    images = presentation.images,
+    renderer = presentation.renderer,
+    recorded = recorded,
+    lease = lease,
+    page = page,
+    frame = assert(entry.frames[1]),
+  }
 end
 
 -- The ordinary egg scene draws the staged background, its egg animation frame
@@ -306,7 +440,8 @@ function T.the_egg_scene_draws_the_generated_source_art(scope)
   local scene = openScene(scope)
   local manifest = scene.manifest
   local image = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 1 }))
-  Assert.isTrue(litPixels(image) > 1000, "the hatch scene draws the staged background and egg")
+  Assert.isTrue(hatchLitPixels(image, 128, 0, 383, 191) > 1000, "the pane draws the staged background and egg")
+  assertBlackBackdrop(image, "the single hatch pane")
   local background = frameImage(scene.images, manifest.background)
   Assert.equal(background.width, manifest.background.width, "the realized background keeps its source width")
   Assert.equal(background.height, manifest.background.height, "the realized background keeps its source height")
@@ -316,6 +451,15 @@ function T.the_egg_scene_draws_the_generated_source_art(scope)
     manifest.window.width,
     "the message window keeps the source content width"
   )
+  -- The message frame is hidden while the main window layer is off in the
+  -- hatch burst flash.
+  scene.recorded.windows = {}
+  drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", { phase = PokemonCareInterface.HATCH_PHASES.HATCH, windowVisible = false })
+  )
+  Assert.equal(#scene.recorded.windows, 0, "the hidden message layer draws no window frame")
 end
 
 -- The Manaphy scene runs without the egg and emits its own particle set; the
@@ -326,14 +470,144 @@ function T.the_manaphy_scene_runs_its_own_frames(scope)
   local manaphy = snapshot(manifest, "manaphy", { eggFrame = -1, frame = 20 })
   local withoutParticles = drawScene(scope, scene.renderer, manaphy)
   scene.renderer:emitParticles("manaphy", { 0, 1, 2, 3 })
-  scene.renderer:updateFixed()
+  for _ = 1, 20 do
+    scene.renderer:updateFixed()
+  end
   Assert.isTrue(scene.renderer:particlesRunning(), "the Manaphy scene keeps its source emitters running")
   local withParticles = drawScene(scope, scene.renderer, manaphy)
   Assert.notNil(withoutParticles, "the Manaphy background frame draws")
   Assert.notNil(withParticles, "the Manaphy scene draws with its particles")
   local egg = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 0 }))
-  Assert.isTrue(changedPixels(egg, withParticles, 100, 160) > 0, "the Manaphy frame differs from the egg frame")
-  scene.renderer:release()
+  Assert.isTrue(
+    hatchChangedPixels(egg, withParticles, 128, 100, 383, 160) > 0,
+    "the Manaphy frame differs from the egg frame"
+  )
+  Assert.isTrue(
+    hatchChangedPixels(withoutParticles, withParticles, 128, 0, 383, 191) > 0,
+    "the Manaphy particles reach the single pane"
+  )
+end
+
+-- While the nickname question is interactive the single pane switches to the
+-- source touch Yes/No background, button plates, answer text, cursor and the
+-- printed question window beneath them; the cursor follows the selected row.
+function T.the_hatch_touch_screen_shows_the_source_yes_no_menu(scope)
+  local scene = openScene(scope)
+  local manifest = scene.manifest
+  local texts = assert(manifest.texts)
+  local question = {
+    phase = PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME,
+    eggFrame = -1,
+    bars = false,
+    pictureVisible = true,
+    messageId = assert(texts.nicknameQuestion.id),
+    messageRevealed = 99,
+    question = true,
+    selection = "yes",
+  }
+  local withoutMenu = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", {
+      eggFrame = -1,
+      bars = false,
+      pictureVisible = true,
+      messageId = question.messageId,
+      messageRevealed = 99,
+      question = false,
+    })
+  )
+  scene.recorded.windows = {}
+  local withMenu = drawScene(scope, scene.renderer, snapshot(manifest, "egg", question))
+  Assert.isTrue(
+    hatchChangedPixels(withoutMenu, withMenu, 128, 0, 383, 191) > 0,
+    "the single pane shows the touch Yes/No menu while the question is interactive"
+  )
+  Assert.equal(#scene.recorded.windows, 1, "the printed nickname question stays visible above the single pane")
+  local noMenu = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", {
+      eggFrame = -1,
+      bars = false,
+      pictureVisible = true,
+      messageId = question.messageId,
+      messageRevealed = 99,
+      question = true,
+      selection = "no",
+    })
+  )
+  Assert.isTrue(
+    hatchChangedPixels(withMenu, noMenu, 128, 48, 383, 143) > 0,
+    "moving the cursor between the source rows changes the single pane"
+  )
+  local sawYesRow, sawNoRow = false, false
+  for _, line in ipairs(scene.recorded.lines) do
+    if line.y == manifest.sub.windows.yes.y then
+      sawYesRow = true
+      Assert.equal(line.palette.background.a, 0, "the answer glyph background stays transparent")
+      Assert.equal(
+        line.palette.foreground.r,
+        manifest.textColors.answer.foreground.r,
+        "the answer ink is the scene palette"
+      )
+    elseif line.y == manifest.sub.windows.no.y then
+      sawNoRow = true
+    end
+  end
+  Assert.isTrue(sawYesRow, "the Yes label draws inside its source window row")
+  Assert.isTrue(sawNoRow, "the No label draws inside its source window row")
+end
+
+-- The hatched species picture appears at the source centre in the single
+-- pane, the main palette flash whitens it, and the master fade blacks the
+-- pane over the opaque black backdrop.
+function T.the_hatch_picture_flash_and_fade_follow_the_scene_state(scope)
+  local scene = openScene(scope)
+  local manifest = scene.manifest
+  local base = {
+    phase = PokemonCareInterface.HATCH_PHASES.HATCH,
+    eggFrame = -1,
+    bars = false,
+    windowVisible = false,
+    messageId = nil,
+    pictureVisible = false,
+  }
+  local hidden = drawScene(scope, scene.renderer, snapshot(manifest, "egg", base))
+  local shown = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(
+      manifest,
+      "egg",
+      { phase = base.phase, eggFrame = -1, bars = false, windowVisible = false, pictureVisible = true }
+    )
+  )
+  Assert.isTrue(
+    hatchChangedPixels(hidden, shown, 192, 48, 383, 191) > 0,
+    "the hatched species picture draws on the single pane"
+  )
+  local white = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(
+      manifest,
+      "egg",
+      { phase = base.phase, eggFrame = -1, bars = false, windowVisible = false, pictureVisible = true, whiteLevel = 16 }
+    )
+  )
+  local r, g, b = white:getPixel(138, 60)
+  Assert.isTrue(r > 0.99 and g > 0.99 and b > 0.99, "the full palette flash paints the single pane white")
+  assertBlackBackdrop(white, "the palette flash")
+  local dark = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", { phase = PokemonCareInterface.HATCH_PHASES.FADE_OUT, brightness = 16 })
+  )
+  for _, point in ipairs({ { 138, 60 }, { 256, 96 }, { 370, 100 }, { 20, 20 } }) do
+    local dr, dg, db = dark:getPixel(point[1], point[2])
+    Assert.isTrue(dr < 0.01 and dg < 0.01 and db < 0.01, "the master fade blacks the pane over the black backdrop")
+  end
 end
 
 -- One prepared trade sequence: the real trade manifest, every staged surface it
@@ -1421,6 +1695,7 @@ suite.metadata.derivedAssets = {
   -- The trade scene's subject pictures: the portrait pages the recorded
   -- Bellspout entries live on.
   "mon-portrait-page:18",
+  "mon-portrait-page:148",
   "mon-portrait-page:149",
 }
 return suite

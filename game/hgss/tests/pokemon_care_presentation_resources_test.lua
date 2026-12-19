@@ -1,48 +1,111 @@
 -- The field's hatch presentation owner: one lease prepares the generated
--- hatch family through the shared image pool, commits one renderer bundle,
--- and returns every acquired image lease exactly once. A missing manifest
--- fails the lease instead of drawing a blank scene, a second concurrent
--- acquire is a composition error, and the field-lifetime release is
--- idempotent.
+-- hatch family through the shared scoped image lane, commits one renderer
+-- bundle, and returns every acquired image lease exactly once. A missing
+-- manifest fails the lease instead of drawing a blank scene, a second
+-- concurrent acquire is a composition error, and the field-lifetime release
+-- is idempotent.
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
+local MonCache = require("libs.assets.src.MonCache")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = { tests = {} }
 
+local HATCH_SELECTOR = MonCache.portraitSelector("PICHU", 0, "male", false)
+local HATCH_PAGE = MonCache.portraitPagePath(0)
+
 -- A minimal but schema-valid hatch manifest whose images are staged paths the
 -- pool fake resolves without any real pixels.
 local function manifest()
+  local dir = PokemonCareCache.hatchDir()
   local image = function(name)
-    return { image = PokemonCareCache.hatchDir() .. "/" .. name .. ".png", width = 8, height = 8 }
+    return { image = dir .. "/" .. name .. ".png", width = 64, height = 32 }
+  end
+  local frame = function(name, offsetX, offsetY)
+    return {
+      image = dir .. "/" .. name .. ".png",
+      width = 64,
+      height = 32,
+      offsetX = offsetX or 0,
+      offsetY = offsetY or 0,
+      durationTicks = 4,
+    }
+  end
+  local clip = function(playback, frames)
+    local total = 0
+    for _, entry in ipairs(frames) do
+      total = total + entry.durationTicks
+    end
+    return { playback = playback, loopFrom = 1, totalTicks = total, frames = frames }
   end
   local particles = function(name)
     return {
-      emitters = { { id = 0, textureImage = PokemonCareCache.hatchDir() .. "/" .. name .. "-texture.png" } },
-      textures = { { image = PokemonCareCache.hatchDir() .. "/" .. name .. "-texture.png", width = 8, height = 8 } },
+      emitters = { { id = 0, textureImage = dir .. "/" .. name .. "-texture.png" } },
+      textures = { { image = dir .. "/" .. name .. "-texture.png", width = 64, height = 32 } },
     }
   end
+  local triple = function()
+    return {
+      foreground = { r = 255, g = 255, b = 255 },
+      shadow = { r = 88, g = 88, b = 88 },
+      background = { r = 0, g = 0, b = 0 },
+    }
+  end
+  local steps = {}
+  for index = 1, 10 do
+    steps[index] = { next = -1, duration = 0, xOffset = 0 }
+  end
+  local tokens = { { kind = "glyph", code = 65 }, { kind = "substitution" } }
   return {
     schema = PokemonCareCache.HATCH_SCHEMA,
     background = image("background"),
     window = { x = 16, y = 152, width = 216, height = 32 },
-    egg = { frames = { image("egg-0"), image("egg-1") } },
-    bars = { frames = { image("bars-0") } },
-    messages = {
-      hatched = { id = 0, text = "{name} hatched from the Egg!" },
-      nicknameQuestion = { id = 1, text = "Give a nickname to {name}?", align = "center" },
-      yes = { id = 2, text = "Yes", align = "center" },
-      no = { id = 3, text = "No", align = "center" },
+    egg = { frames = { frame("egg-0", -4, -4), frame("egg-1", -4, -4) } },
+    bars = { frames = { frame("bars-0", 0, 0) } },
+    sub = {
+      background = image("sub-background"),
+      overlay = image("sub-overlay"),
+      windows = {
+        yes = { x = 32, y = 64, width = 192, height = 16 },
+        no = { x = 32, y = 112, width = 192, height = 16 },
+      },
+      cursor = {
+        idle = clip("loop", { frame("cursor-idle-0", -4, -4) }),
+        press = clip("once", { frame("cursor-press-0", -4, -4), frame("cursor-press-1", -4, -4) }),
+      },
+    },
+    texts = {
+      hatched = { id = 0, tokens = tokens },
+      nicknameQuestion = { id = 1, tokens = tokens },
+      yes = { id = 2, tokens = { { kind = "glyph", code = 65 } } },
+      no = { id = 3, tokens = { { kind = "glyph", code = 65 } } },
+    },
+    textColors = { window = triple(), answer = triple() },
+    pictures = {
+      heights = { [HATCH_SELECTOR] = 32 },
+      animations = { PICHU = { cryDelay = 20, steps = steps } },
     },
     particles = { egg = particles("egg"), manaphy = particles("manaphy") },
   }
 end
 
 local function graphics()
-  return { draw = function() end }
+  return {
+    draw = function() end,
+    newQuad = function(x, y, width, height, textureWidth, textureHeight)
+      return {
+        getViewport = function()
+          return x, y, width, height
+        end,
+        getTextureDimensions = function()
+          return textureWidth, textureHeight
+        end,
+      }
+    end,
+  }
 end
 
 local function recordingWindow()
@@ -51,39 +114,80 @@ local function recordingWindow()
   }
 end
 
-local function textRenderer()
+local function fontDef()
   return {
-    windowBackgroundColor = function()
-      return { 0, 0, 0 }
-    end,
-    drawTextWithPalette = function() end,
-    drawFocusIndicator = function() end,
+    charmap = {},
+    lineHeight = 16,
+    glyphs = { [0] = { advance = 8 } },
   }
 end
 
+local function textRenderer()
+  return {
+    fontDef = fontDef(),
+    windowBackgroundColor = function()
+      return { 0, 0, 0 }
+    end,
+    prepareLineQuads = function() end,
+    drawLineWithPalette = function() end,
+  }
+end
+
+-- One cache holding the hatch family and its portrait subject page.
 ---@param seedManifest boolean
 ---@return table owner, table pool
 local function owner(seedManifest)
   local cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new())
+  cacheFs:writeLua(MonCache.portraitManifestPath(), {
+    entries = {
+      [HATCH_SELECTOR] = {
+        pageId = 0,
+        frames = {
+          { x = 0, y = 0, width = 8, height = 8 },
+          { x = 8, y = 0, width = 8, height = 8 },
+        },
+      },
+    },
+  })
   if seedManifest then
     cacheFs:writeLua(PokemonCareCache.hatchManifestPath(), manifest())
   end
   local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
   local pool = SharedImagePoolFake.new()
+  local text = textRenderer()
   return PokemonCarePresentationResources.new({
     cacheFs = cacheFs,
     graphics = graphics(),
     imagePool = pool,
-    text = textRenderer(),
+    text = text,
+    text1 = text,
+    text4 = text,
     window = recordingWindow(),
-    fontDef = {},
+    fontDef = fontDef(),
     frameIndex = 0,
-  }), pool
+    measureDisplay = function()
+      return {}
+    end,
+  }),
+    pool
+end
+
+local function request()
+  return {
+    kind = "hatch",
+    variant = "egg",
+    species = 172,
+    speciesKey = "PICHU",
+    form = 0,
+    gender = "male",
+    shiny = false,
+    nickname = "PICHU",
+  }
 end
 
 function T.tests.a_lease_prepares_and_commits_one_bundle()
   local resources = owner(true)
-  local lease = resources:acquire({ kind = "hatch", variant = "egg", species = 172, form = 0, nickname = "PICHU" })
+  local lease = resources:acquire(request())
   local outcome = lease:prepare()
   Assert.equal(outcome.kind, "ready", "the prepared family commits one bundle")
   Assert.notNil(outcome.presentation.renderer, "the bundle carries its renderer")
@@ -99,7 +203,7 @@ end
 
 function T.tests.a_missing_family_fails_the_lease()
   local resources = owner(false)
-  local lease = resources:acquire({ kind = "hatch", variant = "egg", species = 172, form = 0, nickname = "PICHU" })
+  local lease = resources:acquire(request())
   local outcome = lease:prepare()
   Assert.equal(outcome.kind, "failed", "a missing hatch family fails instead of drawing nothing")
   Assert.isTrue(tostring(outcome.error):find("manifest", 1, true) ~= nil, "the failure names the missing manifest")
@@ -109,19 +213,13 @@ end
 
 function T.tests.one_lease_owns_the_presented_lifetime()
   local resources = owner(true)
-  local lease = resources:acquire({ kind = "hatch", variant = "egg", species = 172, form = 0, nickname = "PICHU" })
+  local lease = resources:acquire(request())
   Assert.notNil(lease)
-  local ok, err = pcall(resources.acquire, resources, {
-    kind = "hatch",
-    variant = "egg",
-    species = 172,
-    form = 0,
-    nickname = "PICHU",
-  })
+  local ok, err = pcall(resources.acquire, resources, request())
   Assert.isFalse(ok, "one hatch application owns the presentation")
   assert(type(err) == "string", "the refusal names the owner")
   lease:release()
-  local nextLease = resources:acquire({ kind = "hatch", variant = "egg", species = 172, form = 0, nickname = "PICHU" })
+  local nextLease = resources:acquire(request())
   Assert.notNil(nextLease, "a released lease frees the owner for the next application")
   nextLease:release()
   resources:release()
@@ -129,27 +227,35 @@ function T.tests.one_lease_owns_the_presented_lifetime()
 end
 
 function T.tests.release_returns_every_image_lease_once()
-  local resources = owner(true)
-  local lease = resources:acquire({ kind = "hatch", variant = "egg", species = 172, form = 0, nickname = "PICHU" })
+  local resources, pool = owner(true)
+  local lease = resources:acquire(request())
   Assert.equal(lease:prepare().kind, "ready")
-  local acquired = 0
-  for _ in pairs(lease._acquired) do
-    acquired = acquired + 1
+  local expectedPaths = PokemonCareCache.referencedHatchPaths(manifest())
+  local expected = {}
+  for _, path in ipairs(expectedPaths) do
+    expected[path] = true
   end
-  Assert.equal(acquired, #PokemonCareCache.referencedHatchPaths(manifest()), "every referenced image is acquired")
+  expected[HATCH_PAGE] = true
+  local expectedCount = 0
+  for _ in pairs(expected) do
+    expectedCount = expectedCount + 1
+  end
+  local stats = pool:stats()
+  Assert.equal(stats.outstandingLeases, expectedCount, "every referenced image and the subject page are borrowed")
   local releases = {}
-  for path, handle in pairs(lease._acquired) do
-    releases[path] = handle
-    local original = handle.release
-    handle.release = function(self, ...)
-      handle.__releases = (handle.__releases or 0) + 1
-      return original(self, ...)
-    end
+  local originalRelease = pool.release
+  pool.release = function(self, handle)
+    releases[#releases + 1] = handle
+    return originalRelease(self, handle)
   end
   resources:release()
-  for path, handle in pairs(releases) do
-    Assert.equal(handle.__releases, 1, "image lease released exactly once: " .. path)
+  Assert.equal(#releases, expectedCount, "every borrowed image lease is returned exactly once")
+  local seen = {}
+  for _, handle in ipairs(releases) do
+    Assert.isNil(seen[handle], "no image lease is returned twice")
+    seen[handle] = true
   end
+  Assert.equal(pool:stats().outstandingLeases, 0, "the pool publishes no outstanding borrow after release")
   Assert.equal(lease:prepare().kind, "failed", "a released lifetime serves no further lease")
 end
 

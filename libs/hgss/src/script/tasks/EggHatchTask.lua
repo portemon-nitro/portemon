@@ -80,11 +80,16 @@ function EggHatchTask.create(spec, ctx)
   local overworld = service(ctx, "overworld")
   overworld:leave()
   local subject = assert(hatch.subject, "the hatch claim carries its subject")
+  local gender = subject.gender == "female" and "female" or "male"
+  assert(type(subject.shiny) == "boolean", "the hatch subject carries its portrait palette flag")
   care:open({
     kind = "hatch",
     variant = assert(subject.variant, "the hatch subject names its scene"),
     species = assert(subject.speciesId, "the hatch subject carries its native species identity"),
+    speciesKey = assert(subject.speciesKey, "the hatch subject carries its generated species identity"),
     form = assert(subject.form, "the hatch subject carries its form"),
+    gender = gender,
+    shiny = subject.shiny,
     nickname = assert(subject.nickname, "the hatch subject carries its default name"),
   })
   return {

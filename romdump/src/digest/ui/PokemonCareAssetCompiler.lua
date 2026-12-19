@@ -12,6 +12,8 @@
 -- source group; see romdump/src/config/PokemonCareSources.lua.
 
 local Errors = require("libs.errors.src.Errors")
+local EggHatchUiAssets = require("romdump.src.build.recipes.EggHatchUiAssets")
+local LegacyUiAssets = require("romdump.src.digest.ui.LegacyUiAssets")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local ModelAssetCompiler = require("romdump.src.digest.model.ModelAssetCompiler")
 local MonCache = require("libs.assets.src.MonCache")
@@ -35,13 +37,6 @@ PokemonCareAssetCompiler.ERROR = {
   SOURCE_INVALID = "POKEMON_CARE_HATCH_SOURCE_INVALID",
 }
 
--- The source species-name substitution the hatch lines carry
--- (BufferBoxMonSpeciesName with message-format field 0, which encodes as
--- STRVAR_1 variable 0). The compiled line keeps the substitution position as
--- this marker so the runtime prints the hatched record's own name.
-local SPECIES_NAME_MARKER = "{name}"
-local SPECIES_STRVAR = FieldMessageText.STRVAR_1
-local SPECIES_FIELD = 0
 -- The trade sequence fills message-format buffers 0..2 with the sent mon's
 -- nickname, the received mon's nickname and the player's name; the compiled
 -- lines keep those positions as printable markers.
@@ -91,13 +86,6 @@ local function stageImage(path, image, assets)
   end
   assets[path] = assert(raster, "hatch image encoding is malformed")
   return { image = path, width = image.width, height = image.height }
-end
-
----@param base string
----@param index integer
----@return string
-local function framePath(base, index)
-  return string.format("%s/%s-%d.g4im", PokemonCareCache.hatchDir(), base, index)
 end
 
 -- Decodes one sprite group's source members: the character tiles, the
@@ -239,129 +227,6 @@ local function compileSequence(animation, sequenceNo, role, directory, charData,
   )
 end
 
--- Realizes every frame of one hatch sprite group's source animation sequence.
----@param archive table<string, unknown>
----@param group table<string, unknown>
----@param role string
----@param dependencies table<string, unknown>[]
----@param assets table<string, string>
----@return table<string, unknown>
-local function compileSpriteGroup(archive, group, role, dependencies, assets)
-  local charData, palette, cellData, animation = decodeSpriteGroup(archive, group, role, "hatch-art", dependencies)
-  local sequenceNo = assert(group.sequence --[[@as integer]], "the sprite group names its sequence")
-  return compileSequence(animation, sequenceNo, role, PokemonCareCache.hatchDir(), charData, palette, cellData, assets)
-end
-
--- The scene's background: one composed 256x192 surface from the source char,
--- screen map, and palette.
----@param archive table<string, unknown>
----@param dependencies table<string, unknown>[]
----@param assets table<string, string>
----@return table<string, unknown>
-local function compileBackground(archive, dependencies, assets)
-  local source = PokemonCareSources.hatchArt.background
-  local archiveLabel = "hatch-art"
-  local charData = decode(
-    "decodeChar",
-    readMember(archive, source.char, "background-char", dependencies, archiveLabel),
-    "background-char"
-  )
-  local paletteData = decode(
-    "decodePalette",
-    readMember(archive, source.palette, "background-palette", dependencies, archiveLabel),
-    "background-palette"
-  )
-  local screenData = decode(
-    "decodeScreen",
-    readMember(archive, source.screen, "background-screen", dependencies, archiveLabel),
-    "background-screen"
-  )
-  -- The palette member carries exactly the banks the screen addresses, so
-  -- rasterization reads the decoded colors directly (the scene's own
-  -- destination offset is a hardware slot arrangement, not a different set).
-  local image = UiAssetHelpers.rasterizeScreen(
-    charData,
-    assert(paletteData.colors) --[[@as table]],
-    screenData,
-    "background",
-    sourceError
-  )
-  return stageImage(framePath("background", 0), image, assets)
-end
-
--- Lowers one hatch message line: literal text with the source species-name
--- substitution kept as a printable marker. Any other substitution is a source
--- form this scene never prints, so it fails instead of publishing a line the
--- runtime cannot fill.
----@param bank table<string, unknown>
----@param bankId integer
----@param messageId integer
----@param role string
----@return { id: integer, text: string, align: string? }
-local function compileMessage(bank, bankId, messageId, role)
-  local tokens = UiAssetHelpers.messageTokens(bank, bankId, messageId, role, "hatch", sourceError)
-  local pieces = {}
-  local align = nil
-  for _, token in ipairs(tokens) do
-    local typed = token --[[@as table<string, unknown>]]
-    if typed.kind == "substitution" then
-      local isSpecies = typed.name == "STRVAR_1"
-        and type(typed.control) == "number"
-        and typed.control - SPECIES_STRVAR == SPECIES_FIELD
-      if not isSpecies then
-        sourceError("message line carries an unsupported substitution", {
-          role = role,
-          messageId = messageId,
-          control = typed.control,
-          args = typed.args,
-        })
-      end
-      pieces[#pieces + 1] = SPECIES_NAME_MARKER
-    elseif typed.kind == "glyph" then
-      local text = typed.text
-      if type(text) ~= "string" then
-        sourceError("glyph token carries no text", { role = role, messageId = messageId })
-      end
-      assert(type(text) == "string")
-      pieces[#pieces + 1] = text
-    elseif typed.kind == "line_break" then
-      pieces[#pieces + 1] = "\n"
-    elseif typed.kind == "eos" then
-      break
-    elseif typed.kind == "focus_indicator" then
-      -- The source's own end-of-line prompt marker; the compiled line keeps
-      -- only its printable text and the scene shows its own answer menu.
-    elseif typed.control == FieldMessageText.ALN_CENTER then
-      align = "center"
-    elseif typed.control == FieldMessageText.ALN_RIGHT then
-      align = "right"
-    else
-      sourceError("message line carries an unsupported token", {
-        role = role,
-        messageId = messageId,
-        kind = typed.kind,
-        code = typed.code,
-        args = typed.args,
-        control = typed.control,
-      })
-    end
-  end
-  local text = table.concat(pieces)
-  text = text:gsub("\n+$", "")
-  if text:match("^%s*$") ~= nil then
-    sourceError("message line prints nothing", { role = role, messageId = messageId })
-  end
-  local line = { id = messageId, text = text }
-  if align ~= nil then
-    line.align = align
-  end
-  return line
-end
-
----@param romFs table<string, unknown>
----@param dependencies table<string, unknown>[]
----@param assets table<string, string>
----@return table<string, unknown>
 local function compileParticles(romFs, dependencies, assets)
   local source = PokemonCareSources.hatchParticles
   local archive, openErr = romFs:openNarc(source.alias)
@@ -400,60 +265,151 @@ local function compileParticles(romFs, dependencies, assets)
   return sets
 end
 
--- Compiles the hatch presentation from one cartridge view.
+-- The front picture height of every portrait the mon family publishes, keyed
+-- by that selector: the source anchors a trade Pokepic's frame at height + 80
+-- and the hatch Pokepic at height + 96 through GetBoxMonPicHeightEx. The
+-- height only depends on species, form and gender, so shiny selectors share
+-- the plain entry.
+---@param romFs table<string, unknown>
+---@param dependencies table<string, unknown>[]
+---@return table<string, integer> height by portrait selector
+local function compileTradePictureHeights(romFs, dependencies)
+  local base, baseErr = romFs:openNarc(MonSources.PICTURE_HEIGHT_NARC)
+  if base == nil then
+    sourceError(
+      "the picture height archive is unavailable",
+      { archive = MonSources.PICTURE_HEIGHT_NARC, cause = baseErr }
+    )
+  end
+  local other, otherErr = romFs:openNarc(MonSources.PICTURE_HEIGHT_OTHER_NARC)
+  if other == nil then
+    sourceError("the special picture height archive is unavailable", {
+      archive = MonSources.PICTURE_HEIGHT_OTHER_NARC,
+      cause = otherErr,
+    })
+  end
+  assert(base ~= nil and other ~= nil, "missing height archives fail above")
+  local archives = {
+    [MonSources.PICTURE_HEIGHT_NARC] = base,
+    [MonSources.PICTURE_HEIGHT_OTHER_NARC] = other,
+  }
+  local facing = assert(PokemonCareSources.tradePicture.facing --[[@as integer]])
+  local heights = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
+    for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
+      for _, gender in ipairs({ "male", "female" }) do
+        local symbol, memberId = MonSources.pictureHeightIds(speciesId, gender, facing, form)
+        local archive = assert(archives[symbol], "picture heights read a known archive")
+        -- Height members are one plain byte, so they are read raw: the shared
+        -- member reader decompresses LZ10 payloads by their 0x10 header, and a
+        -- legitimate height of 16 would look like one.
+        local bytes, readErr = archive:readMember(memberId)
+        if bytes == nil then
+          sourceError("a picture height member is unreadable", {
+            archive = symbol,
+            memberId = memberId,
+            cause = tostring(readErr),
+          })
+        end
+        assert(bytes ~= nil, "unreadable height members fail above")
+        dependencies[#dependencies + 1] = {
+          name = symbol .. ":member:" .. memberId,
+          role = "picture-height",
+          sha1 = Hashing.sha1hex(bytes),
+        }
+        -- Members past a species' portrait block are empty: those selectors
+        -- have no generated portrait, so they carry no height either.
+        if #bytes == 1 then
+          heights[MonCache.portraitSelector(speciesKey, form, gender, false)] = string.byte(bytes, 1)
+        elseif #bytes ~= 0 then
+          sourceError("a picture height member carries at most one byte", {
+            archive = symbol,
+            memberId = memberId,
+            size = #bytes,
+          })
+        end
+      end
+    end
+  end
+  return heights
+end
+
+-- Every species' front picture animation, keyed by catalog species key: the
+-- picture metadata archive's member 0 carries one record per species, whose
+-- front entry holds the cry delay and the ten script entries the send and
+-- receive scenes play (NARC_ReadPokepicAnimScript / NARC_ReadPokepicCryDelay
+-- with isFrontpic 1, then Pokepic_StartAnim).
+---@param romFs table<string, unknown>
+---@param dependencies table<string, unknown>[]
+---@return table<string, { cryDelay: integer, steps: { next: integer, duration: integer, xOffset: integer }[] }>
+local function compileTradePictureAnimations(romFs, dependencies)
+  local symbol = assert(PokemonCareSources.tradePicture.animationArchive --[[@as string]])
+  local archive, archiveErr = romFs:openNarc(symbol)
+  if archive == nil then
+    sourceError("the picture animation archive is unavailable", { archive = symbol, cause = archiveErr })
+  end
+  assert(archive ~= nil, "a missing animation archive fails above")
+  local bytes, readErr = archive:readMember(0)
+  if bytes == nil then
+    sourceError("the picture animation records are unreadable", { archive = symbol, cause = tostring(readErr) })
+  end
+  assert(bytes ~= nil, "unreadable animation records fail above")
+  dependencies[#dependencies + 1] = {
+    name = symbol .. ":member:0",
+    role = "picture-animation",
+    sha1 = Hashing.sha1hex(bytes),
+  }
+  local animations = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
+    local record = SummaryPictureCompiler.decodeBattleRecord(bytes, speciesId, 0)
+    local steps = {}
+    for index, step in ipairs(record.script) do
+      steps[index] = { next = step.next, duration = step.duration, xOffset = step.xOffset }
+    end
+    animations[speciesKey] = { cryDelay = record.cryDelay, steps = steps }
+  end
+  return animations
+end
+
+-- Compiles the hatch presentation from one cartridge view: the main scene
+-- background and sprite clips, the touch-screen background/overlay and cursor
+-- clips, the message token templates, the two text palettes, the species
+-- picture height/animation facts, and the particle resources.
 ---@param romFs table<string, unknown>
 ---@return table<string, unknown>|nil bundle, Errors.Error|nil failure
 function PokemonCareAssetCompiler.compileHatch(romFs)
   local dependencies = {}
   local assets = {}
   local ok, bundle = pcall(function()
-    local art = PokemonCareSources.hatchArt
-    local archive, openErr = romFs:openNarc(art.alias)
-    if archive == nil then
-      sourceError("art archive is unavailable", { archive = art.alias, cause = openErr })
-    end
-    assert(archive ~= nil, "missing art archives fail above")
-    local background = compileBackground(archive, dependencies, assets)
-    local egg = compileSpriteGroup(archive, art.egg, "egg", dependencies, assets)
-    local bars = compileSpriteGroup(archive, art.bars, "bars", dependencies, assets)
-
-    local messages = PokemonCareSources.hatchMessages
-    local messageArchive, messageErr = romFs:openNarc(messages.alias)
-    if messageArchive == nil then
-      sourceError("message archive is unavailable", { archive = messages.alias, cause = messageErr })
-    end
-    assert(messageArchive ~= nil, "missing message archives fail above")
-    local bank = UiAssetHelpers.readMessageBank(
-      messageArchive,
-      messages.memberId,
-      "hatch-messages",
-      dependencies,
-      "hatch",
-      sourceError
-    )
-    local window = PokemonCareSources.hatchWindow
+    assert(romFs ~= nil and type(romFs.metadata) == "function", "hatch compilation needs RomFs")
+    local metadata = romFs:metadata()
+    assert(type(metadata) == "table" and type(metadata.sha1) == "string", "hatch source metadata needs a ROM SHA-1")
+    local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
+    local results = executor:run(EggHatchUiAssets.declare(romFs:version()))
+    local fragments = EggHatchUiAssets.assemble(results)
     local manifest = {
       schema = PokemonCareAssetSchema.HATCH_SCHEMA,
-      background = background,
-      window = {
-        x = window.x * 8,
-        y = window.y * 8,
-        width = window.width * 8,
-        height = window.height * 8,
-      },
-      egg = egg,
-      bars = bars,
-      messages = {
-        hatched = compileMessage(bank, messages.memberId, messages.hatched, "hatched"),
-        nicknameQuestion = compileMessage(bank, messages.memberId, messages.nicknameQuestion, "nickname-question"),
-        yes = compileMessage(bank, messages.memberId, messages.yes, "yes"),
-        no = compileMessage(bank, messages.memberId, messages.no, "no"),
+      background = fragments.background,
+      window = fragments.window,
+      egg = fragments.egg,
+      bars = fragments.bars,
+      sub = fragments.sub,
+      texts = fragments.texts,
+      textColors = fragments.textColors,
+      pictures = {
+        heights = compileTradePictureHeights(romFs, dependencies),
+        animations = compileTradePictureAnimations(romFs, dependencies),
       },
       particles = compileParticles(romFs, dependencies, assets),
     }
     local valid, validationErr = pcall(PokemonCareAssetSchema.assertHatchManifest, manifest)
     if not valid then
       sourceError("compiled manifest is invalid", { cause = tostring(validationErr) })
+    end
+    for _, path in ipairs(PokemonCareCache.referencedHatchPaths(manifest)) do
+      assert(type(assets[path]) == "string", "every referenced hatch image is staged: " .. path)
     end
     return { manifest = manifest, assets = assets, dependencies = dependencies }
   end)
@@ -759,113 +715,6 @@ local function compileTradeBalloon(archive, dependencies, assets)
       emissionRgb555 = material.emissionRgb555,
     },
   }
-end
-
--- The front picture height of every portrait the mon family publishes, keyed
--- by that selector: the source anchors a Pokepic's 80x80 frame so its bottom
--- sits at height + 80 (GetBoxMonPicHeightEx). The height only depends on
--- species, form and gender, so shiny selectors share the plain entry.
----@param romFs table<string, unknown>
----@param dependencies table<string, unknown>[]
----@return table<string, integer> height by portrait selector
-local function compileTradePictureHeights(romFs, dependencies)
-  local base, baseErr = romFs:openNarc(MonSources.PICTURE_HEIGHT_NARC)
-  if base == nil then
-    sourceError(
-      "the picture height archive is unavailable",
-      { archive = MonSources.PICTURE_HEIGHT_NARC, cause = baseErr }
-    )
-  end
-  local other, otherErr = romFs:openNarc(MonSources.PICTURE_HEIGHT_OTHER_NARC)
-  if other == nil then
-    sourceError("the special picture height archive is unavailable", {
-      archive = MonSources.PICTURE_HEIGHT_OTHER_NARC,
-      cause = otherErr,
-    })
-  end
-  assert(base ~= nil and other ~= nil, "missing height archives fail above")
-  local archives = {
-    [MonSources.PICTURE_HEIGHT_NARC] = base,
-    [MonSources.PICTURE_HEIGHT_OTHER_NARC] = other,
-  }
-  local facing = assert(PokemonCareSources.tradePicture.facing --[[@as integer]])
-  local heights = {}
-  for speciesId = 1, MonSources.MAX_SPECIES do
-    local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
-    for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
-      for _, gender in ipairs({ "male", "female" }) do
-        local symbol, memberId = MonSources.pictureHeightIds(speciesId, gender, facing, form)
-        local archive = assert(archives[symbol], "picture heights read a known archive")
-        -- Height members are one plain byte, so they are read raw: the shared
-        -- member reader decompresses LZ10 payloads by their 0x10 header, and a
-        -- legitimate height of 16 would look like one.
-        local bytes, readErr = archive:readMember(memberId)
-        if bytes == nil then
-          sourceError("a picture height member is unreadable", {
-            archive = symbol,
-            memberId = memberId,
-            cause = tostring(readErr),
-          })
-        end
-        assert(bytes ~= nil, "unreadable height members fail above")
-        dependencies[#dependencies + 1] = {
-          name = symbol .. ":member:" .. memberId,
-          role = "picture-height",
-          sha1 = Hashing.sha1hex(bytes),
-        }
-        -- Members past a species' portrait block are empty: those selectors
-        -- have no generated portrait, so they carry no height either.
-        if #bytes == 1 then
-          heights[MonCache.portraitSelector(speciesKey, form, gender, false)] = string.byte(bytes, 1)
-        elseif #bytes ~= 0 then
-          sourceError("a picture height member carries at most one byte", {
-            archive = symbol,
-            memberId = memberId,
-            size = #bytes,
-          })
-        end
-      end
-    end
-  end
-  return heights
-end
-
--- Every species' front picture animation, keyed by catalog species key: the
--- picture metadata archive's member 0 carries one record per species, whose
--- front entry holds the cry delay and the ten script entries the send and
--- receive scenes play (NARC_ReadPokepicAnimScript / NARC_ReadPokepicCryDelay
--- with isFrontpic 1, then Pokepic_StartAnim).
----@param romFs table<string, unknown>
----@param dependencies table<string, unknown>[]
----@return table<string, { cryDelay: integer, steps: { next: integer, duration: integer, xOffset: integer }[] }>
-local function compileTradePictureAnimations(romFs, dependencies)
-  local symbol = assert(PokemonCareSources.tradePicture.animationArchive --[[@as string]])
-  local archive, archiveErr = romFs:openNarc(symbol)
-  if archive == nil then
-    sourceError("the picture animation archive is unavailable", { archive = symbol, cause = archiveErr })
-  end
-  assert(archive ~= nil, "a missing animation archive fails above")
-  local bytes, readErr = archive:readMember(0)
-  if bytes == nil then
-    sourceError("the picture animation records are unreadable", { archive = symbol, cause = tostring(readErr) })
-  end
-  assert(bytes ~= nil, "unreadable animation records fail above")
-  dependencies[#dependencies + 1] = {
-    name = symbol .. ":member:0",
-    role = "picture-animation",
-    sha1 = Hashing.sha1hex(bytes),
-  }
-  local animations = {}
-  for speciesId = 1, MonSources.MAX_SPECIES do
-    local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
-    local record = SummaryPictureCompiler.decodeBattleRecord(bytes, speciesId, 0)
-    local steps = {}
-    for index, step in ipairs(record.script) do
-      steps[index] = { next = step.next, duration = step.duration, xOffset = step.xOffset }
-    end
-    animations[speciesKey] = { cryDelay = record.cryDelay, steps = steps }
-  end
-  return animations
 end
 
 -- Lowers one trade-sequence line: literal text with the three source

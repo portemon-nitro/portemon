@@ -9,6 +9,7 @@
 -- Game-side leaf: never imported by libs/script.
 
 local EggHatchState = require("game.hgss.src.field.EggHatchState")
+local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
 local MoveRelearnerState = require("game.hgss.src.field.MoveRelearnerState")
 local NpcTradeState = require("game.hgss.src.field.NpcTradeState")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
@@ -27,6 +28,7 @@ local EMPTY_ASSETS = {}
 ---@field private _last { handle: table<string, unknown>, result: table<string, unknown>? }? retained terminal result behind the just-closed child
 ---@field private _activeAssets table<string, unknown>? the committed presentation bundle of the live child
 ---@field private _summaryManifest table<string, unknown>? the loaded summary family behind the script Summary children
+---@field private _hatchManifest table<string, unknown>? the loaded hatch family behind the hatch scene
 ---@field private _disposed boolean teardown flag
 local PokemonCareScriptHost = {}
 PokemonCareScriptHost.__index = PokemonCareScriptHost
@@ -43,6 +45,7 @@ function PokemonCareScriptHost.new(args)
     _last = nil,
     _activeAssets = nil,
     _summaryManifest = nil,
+    _hatchManifest = nil,
     _disposed = false,
   }, PokemonCareScriptHost)
 end
@@ -100,6 +103,20 @@ function PokemonCareScriptHost:_summaryFamily()
       SummaryCache.loadManifest(assert(runtime.cacheFs, "script summaries need the version cache"))
   end
   return assert(self._summaryManifest, "the summary family stays loaded for the child lifetime")
+end
+
+-- The hatch scene's generated family: its message templates, the species
+-- picture animation table the picture stepper reads, and the cursor press
+-- duration. Loaded once per host lifetime; headless hosts that present no
+-- renderer still read the same family the depicted scene uses.
+---@return table<string, unknown>
+function PokemonCareScriptHost:_hatchFamily()
+  if self._hatchManifest == nil then
+    local runtime = self._runtime
+    self._hatchManifest =
+      PokemonCareCache.loadHatchManifest(assert(runtime.cacheFs, "the hatch scene needs the version cache"))
+  end
+  return assert(self._hatchManifest, "the hatch family stays loaded for the child lifetime")
 end
 
 -- The one subject a script Summary picker shows: the canonical party record at
@@ -342,6 +359,7 @@ function PokemonCareScriptHost:open(request)
   self._nextId = self._nextId + 1
   local handle = { id = self._nextId }
   local typed, state
+  local leaseRef = {}
   if request.kind == PokemonCareInterface.KINDS.trade then
     typed = PokemonCareInterface.assertTradeRequest(request)
     state = NpcTradeState.new({ request = typed, audio = audio, animations = self:_tradeAnimations(typed) })
@@ -368,19 +386,45 @@ function PokemonCareScriptHost:open(request)
     state = summaryScene(self:_summaryChild(typed), typed)
   else
     typed = PokemonCareInterface.assertHatchRequest(request)
+    local manifest = self:_hatchFamily()
+    local textsManifest = assert(manifest.texts, "the hatch manifest carries its message lines")
+    local hatched = assert(textsManifest.hatched, "the hatch manifest carries the hatch line")
+    local question = assert(textsManifest.nicknameQuestion, "the hatch manifest carries the nickname question")
+    local animation =
+      assert(assert(manifest.pictures, "the hatch manifest carries its pictures").animations[typed.speciesKey])
+    local playerOptions = runtime.playerData and runtime.playerData.options or nil
+    local function particlesRunning()
+      local activeLease = leaseRef.lease
+      local presentation = activeLease ~= nil and activeLease:presentation() or nil
+      local renderer = presentation ~= nil and presentation.renderer or nil
+      return renderer ~= nil and type(renderer.particlesRunning) == "function" and renderer:particlesRunning() == true
+    end
     state = EggHatchState.new({
       variant = typed.variant,
       species = typed.species,
       form = typed.form,
       audio = audio,
-      hatched = { messageId = 0, frames = 1 },
-      question = { messageId = 1, frames = 1 },
+      hatched = {
+        messageId = assert(hatched.id),
+        glyphs = EggHatchSurface.glyphCount(assert(hatched.tokens), typed.nickname),
+      },
+      question = {
+        messageId = assert(question.id),
+        glyphs = EggHatchSurface.glyphCount(assert(question.tokens), typed.nickname),
+      },
+      textSpeed = playerOptions and playerOptions.textSpeed or nil,
+      pictureAnimation = animation,
+      answerPressTicks = assert(
+        assert(manifest.sub, "the hatch manifest carries its touch screen").cursor.press.totalTicks
+      ),
+      particlesRunning = particlesRunning,
     })
   end
   local lease = nil
   if type(runtime.acquirePokemonCarePresentation) == "function" then
     lease = runtime:acquirePokemonCarePresentation(typed)
   end
+  leaseRef.lease = lease
   self._active = { handle = handle, state = state, lease = lease, request = typed }
   self._activeAssets = nil
   self._last = nil
@@ -411,7 +455,6 @@ end
 ---@param input table<string, unknown>? scheduler input snapshot
 function PokemonCareScriptHost:step(handle, input)
   local active = activeFor(self, handle)
-  local questionPresented = active.state:snapshot().question == true
   local lease = active.lease
   local isSummary = active.request ~= nil and active.request.kind == PokemonCareInterface.KINDS.summary_application
   -- The enclosing care lease owns readiness, not the child's renderer
@@ -503,13 +546,16 @@ function PokemonCareScriptHost:step(handle, input)
   end
   active.state:updateFixed(effectiveInput)
   local nestedOwnsInput = type(active.state.activeSummary) == "function" and active.state:activeSummary() ~= nil
+  local hatchAnswering = active.request ~= nil
+    and active.request.kind == PokemonCareInterface.KINDS.hatch
+    and active.state:snapshot().phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME
   if
     not nestedOwnsInput
     and pointerEvents ~= nil
     and #pointerEvents > 0
     and type(active.state.handlePointer) == "function"
     and not active.state:isDone()
-    and (active.request == nil or active.request.kind ~= PokemonCareInterface.KINDS.hatch or questionPresented)
+    and (active.request == nil or active.request.kind ~= PokemonCareInterface.KINDS.hatch or hatchAnswering)
   then
     local presented = lease ~= nil and lease:presentation() or nil
     local renderer = presented ~= nil and presented.renderer or nil
@@ -672,6 +718,7 @@ function PokemonCareScriptHost:dispose()
     self:close(active.handle)
   end
   self._summaryManifest = nil
+  self._hatchManifest = nil
 end
 
 return PokemonCareScriptHost

@@ -244,25 +244,41 @@ function PokemonCareAssetSchema.isValidCatalog(catalog)
   return pcall(PokemonCareAssetSchema.assertCatalog, catalog)
 end
 
--- The hatch presentation payload: one composed background surface, the egg and
--- reveal-bar animation frames in source order, the compiled particle emitters
--- per scene variant with their staged textures, and the four message lines the
--- scene prints. Frames and textures name staged image paths; nothing here
--- carries raw ROM bytes or source member indices.
+-- The hatch presentation payload: the main scene background and its egg and
+-- reveal-bar frames, the touch screen's background/overlay and Yes/No cursor
+-- clips, the compiled particle emitters per scene variant with their staged
+-- textures, the four message token templates the scene prints, the two text
+-- palettes, the main message window rectangle, the species picture metadata
+-- and the hatchPokepic animation facts. Frames and textures name staged image
+-- paths; nothing here carries raw ROM bytes or source member indices.
 local HATCH_FIELDS = {
   schema = true,
   background = true,
   window = true,
   egg = true,
   bars = true,
-  messages = true,
+  sub = true,
+  texts = true,
+  textColors = true,
+  pictures = true,
   particles = true,
 }
-local FRAME_FIELDS = { image = true, width = true, height = true, durationTicks = true }
+local IMAGE_FIELDS = { image = true, width = true, height = true }
+local FRAME_FIELDS = { image = true, width = true, height = true, offsetX = true, offsetY = true, durationTicks = true }
 local HATCH_GROUP_FIELDS = { frames = true }
+local CLIP_FIELDS = { playback = true, loopFrom = true, totalTicks = true, frames = true }
+local SUB_FIELDS = { background = true, overlay = true, windows = true, cursor = true }
+local SUB_WINDOWS_FIELDS = { yes = true, no = true }
+local CURSOR_FIELDS = { idle = true, press = true }
 local WINDOW_FIELDS = { x = true, y = true, width = true, height = true }
+local TEXT_FIELDS = { id = true, tokens = true }
+local TEXT_KEYS = { "hatched", "nicknameQuestion", "yes", "no" }
+local TEXT_COLOR_FIELDS = { foreground = true, shadow = true, background = true }
 local MESSAGE_FIELDS = { id = true, text = true, align = true }
-local MESSAGE_KEYS = { "hatched", "nicknameQuestion", "yes", "no" }
+local COLOR_FIELDS = { r = true, g = true, b = true }
+local PICTURE_FIELDS = { heights = true, animations = true }
+local PICTURE_ANIMATION_FIELDS = { cryDelay = true, steps = true }
+local PICTURE_STEP_FIELDS = { next = true, duration = true, xOffset = true }
 local PARTICLE_VARIANTS = { egg = true, manaphy = true }
 
 ---@param value unknown
@@ -275,29 +291,214 @@ local function requireInteger(value, what)
   return value --[[@as integer]]
 end
 
--- One animation group: a contiguous frame array in source order, each frame a
--- staged image with its source extent and duration.
 ---@param value unknown
 ---@param what string
----@return { frames: { image: string, width: integer, height: integer, durationTicks: integer }[] }
+---@return integer
+local function requireSignedInteger(value, what)
+  if type(value) ~= "number" or value % 1 ~= 0 then
+    fail(HATCH_ERROR, what .. " must be an integer", {})
+  end
+  return value --[[@as integer]]
+end
+
+---@param value unknown
+---@param what string
+---@return { image: string, width: integer, height: integer }
+local function requireImageRecord(value, what)
+  local record = requireRecord(value, what)
+  assert(type(record) == "table")
+  SchemaCheck.checkKeys(record, IMAGE_FIELDS, {}, HATCH_ERROR, what)
+  SchemaCheck.checkNonEmptyString(record.image, {}, HATCH_ERROR, what .. ".image")
+  if requireInteger(record.width, what .. ".width") == 0 or requireInteger(record.height, what .. ".height") == 0 then
+    fail(HATCH_ERROR, what .. " must cover at least one pixel", {})
+  end
+  return record
+end
+
+---@param value unknown
+---@param what string
+---@return table<string, unknown>
+local function requireFrame(value, what)
+  local frame = requireRecord(value, what)
+  assert(type(frame) == "table")
+  SchemaCheck.checkKeys(frame, FRAME_FIELDS, {}, HATCH_ERROR, what)
+  SchemaCheck.checkNonEmptyString(frame.image, {}, HATCH_ERROR, what .. ".image")
+  if requireInteger(frame.width, what .. ".width") == 0 or requireInteger(frame.height, what .. ".height") == 0 then
+    fail(HATCH_ERROR, what .. " must cover at least one pixel", {})
+  end
+  requireSignedInteger(frame.offsetX, what .. ".offsetX")
+  requireSignedInteger(frame.offsetY, what .. ".offsetY")
+  if requireInteger(frame.durationTicks, what .. ".durationTicks") == 0 then
+    fail(HATCH_ERROR, what .. ".durationTicks must be positive", {})
+  end
+  return frame
+end
+
+-- One animation group: a contiguous frame array in source order, each frame a
+-- staged image with its source extent, origin and duration.
+---@param value unknown
+---@param what string
+---@return { frames: table<string, unknown>[] }
 local function requireFrameGroup(value, what)
   local group = requireRecord(value, what)
+  assert(type(group) == "table")
   SchemaCheck.checkKeys(group, HATCH_GROUP_FIELDS, {}, HATCH_ERROR, what)
   local frames = requireArray(group.frames, what .. ".frames")
   if #frames == 0 then
     fail(HATCH_ERROR, what .. " must carry at least one frame", {})
   end
   for index, frame in ipairs(frames) do
-    local where = what .. ".frames[" .. index .. "]"
-    requireRecord(frame, where)
-    assert(type(frame) == "table")
-    SchemaCheck.checkKeys(frame, FRAME_FIELDS, {}, HATCH_ERROR, where)
-    SchemaCheck.checkNonEmptyString(frame.image, {}, HATCH_ERROR, where .. ".image")
-    requireInteger(frame.width, where .. ".width")
-    requireInteger(frame.height, where .. ".height")
-    requireInteger(frame.durationTicks, where .. ".durationTicks")
+    requireFrame(frame, what .. ".frames[" .. index .. "]")
   end
   return group
+end
+
+---@param value unknown
+---@param what string
+---@return table<string, unknown>
+local function requireClip(value, what)
+  local clip = requireRecord(value, what)
+  assert(type(clip) == "table")
+  SchemaCheck.checkKeys(clip, CLIP_FIELDS, {}, HATCH_ERROR, what)
+  if clip.playback ~= "loop" and clip.playback ~= "once" then
+    fail(HATCH_ERROR, what .. ".playback must be loop or once", {})
+  end
+  local frames = requireArray(clip.frames, what .. ".frames")
+  if #frames == 0 then
+    fail(HATCH_ERROR, what .. " must carry at least one frame", {})
+  end
+  local totalTicks = 0
+  for index, frame in ipairs(frames) do
+    requireFrame(frame, what .. ".frames[" .. index .. "]")
+    totalTicks = totalTicks + frame.durationTicks
+  end
+  local loopFrom = requireInteger(clip.loopFrom, what .. ".loopFrom")
+  if loopFrom < 1 or loopFrom > #frames then
+    fail(HATCH_ERROR, what .. ".loopFrom must address one of its frames", {})
+  end
+  if requireInteger(clip.totalTicks, what .. ".totalTicks") ~= totalTicks then
+    fail(HATCH_ERROR, what .. ".totalTicks must equal its frame durations", {})
+  end
+  return clip
+end
+
+---@param value unknown
+---@param what string
+---@return table<string, unknown>
+local function requireBox(value, what)
+  local box = requireRecord(value, what)
+  assert(type(box) == "table")
+  SchemaCheck.checkKeys(box, WINDOW_FIELDS, {}, HATCH_ERROR, what)
+  for _, field in ipairs({ "x", "y", "width", "height" }) do
+    requireInteger(box[field], what .. "." .. field)
+  end
+  if box.width == 0 or box.height == 0 then
+    fail(HATCH_ERROR, what .. " must cover at least one pixel", {})
+  end
+  return box
+end
+
+---@param value unknown
+---@param what string
+---@return table<string, unknown>
+local function requireText(value, what)
+  local line = requireRecord(value, what)
+  assert(type(line) == "table")
+  SchemaCheck.checkKeys(line, TEXT_FIELDS, {}, HATCH_ERROR, what)
+  requireInteger(line.id, what .. ".id")
+  local tokens = requireArray(line.tokens, what .. ".tokens")
+  if #tokens == 0 then
+    fail(HATCH_ERROR, what .. ".tokens must carry at least one token", {})
+  end
+  for index, token in ipairs(tokens) do
+    requireRecord(token, what .. ".tokens[" .. index .. "]")
+    assert(type(token) == "table")
+    if type(token.kind) ~= "string" or token.kind == "" then
+      fail(HATCH_ERROR, what .. ".tokens[" .. index .. "].kind must be a token kind", {})
+    end
+  end
+  return line
+end
+
+---@param value unknown
+---@param what string
+---@return { r: integer, g: integer, b: integer }
+local function requireColor(value, what)
+  local color = requireRecord(value, what)
+  assert(type(color) == "table")
+  SchemaCheck.checkKeys(color, COLOR_FIELDS, {}, HATCH_ERROR, what)
+  for _, field in ipairs({ "r", "g", "b" }) do
+    if type(color[field]) ~= "number" or color[field] % 1 ~= 0 or color[field] < 0 or color[field] > 255 then
+      fail(HATCH_ERROR, what .. "." .. field .. " must be a byte colour component", {})
+    end
+  end
+  return color
+end
+
+---@param value unknown
+---@param what string
+---@return table<string, unknown>
+local function requireTextColorTriple(value, what)
+  local triple = requireRecord(value, what)
+  assert(type(triple) == "table")
+  SchemaCheck.checkKeys(triple, TEXT_COLOR_FIELDS, {}, HATCH_ERROR, what)
+  for _, field in ipairs({ "foreground", "shadow", "background" }) do
+    requireColor(triple[field], what .. "." .. field)
+  end
+  return triple
+end
+
+---@param value unknown
+---@param what string
+local function requirePictureAnimation(value, what)
+  local record = requireRecord(value, what)
+  assert(type(record) == "table")
+  SchemaCheck.checkKeys(record, PICTURE_ANIMATION_FIELDS, {}, HATCH_ERROR, what)
+  local function checkRange(fieldValue, fieldWhat, low, high)
+    if type(fieldValue) ~= "number" or fieldValue % 1 ~= 0 or fieldValue < low or fieldValue > high then
+      fail(HATCH_ERROR, fieldWhat .. " must be an integer in " .. low .. ".." .. high, {})
+    end
+  end
+  checkRange(record.cryDelay, what .. ".cryDelay", 0, 255)
+  local steps = requireArray(record.steps, what .. ".steps", 10)
+  for index, step in ipairs(steps) do
+    local stepWhat = what .. ".steps[" .. index .. "]"
+    local typed = requireRecord(step, stepWhat)
+    assert(type(typed) == "table")
+    SchemaCheck.checkKeys(typed, PICTURE_STEP_FIELDS, {}, HATCH_ERROR, stepWhat)
+    checkRange(typed.next, stepWhat .. ".next", -11, 1)
+    checkRange(typed.duration, stepWhat .. ".duration", 0, 255)
+    checkRange(typed.xOffset, stepWhat .. ".xOffset", -128, 127)
+  end
+end
+
+---@param value unknown
+local function requirePictures(value)
+  local record = requireRecord(value, "pictures")
+  assert(type(record) == "table")
+  SchemaCheck.checkKeys(record, PICTURE_FIELDS, {}, HATCH_ERROR, "pictures")
+  local animations = requireRecord(record.animations, "pictures.animations")
+  assert(type(animations) == "table")
+  if next(animations) == nil then
+    fail(HATCH_ERROR, "pictures.animations must carry the species picture animations", {})
+  end
+  for speciesKey, animation in pairs(animations) do
+    SchemaCheck.checkNonEmptyString(speciesKey, {}, HATCH_ERROR, "pictures.animations species")
+    requirePictureAnimation(animation, "pictures.animations." .. tostring(speciesKey))
+  end
+  local heights = requireRecord(record.heights, "pictures.heights")
+  assert(type(heights) == "table")
+  local count = 0
+  for selector, height in pairs(heights) do
+    SchemaCheck.checkNonEmptyString(selector, {}, HATCH_ERROR, "pictures.heights selector")
+    if type(height) ~= "number" or height % 1 ~= 0 or height < 0 or height > 255 then
+      fail(HATCH_ERROR, "pictures.heights." .. tostring(selector) .. " is a source byte", {})
+    end
+    count = count + 1
+  end
+  if count == 0 then
+    fail(HATCH_ERROR, "pictures.heights must carry the picture heights", {})
+  end
 end
 
 ---@param catalog unknown
@@ -314,45 +515,46 @@ function PokemonCareAssetSchema.assertHatchManifest(manifest)
     fail(HATCH_ERROR, "hatch manifest schema is not current", {})
   end
 
-  local background = requireRecord(manifest.background, "background")
-  assert(type(background) == "table")
-  SchemaCheck.checkKeys(background, { image = true, width = true, height = true }, context, HATCH_ERROR, "background")
-  SchemaCheck.checkNonEmptyString(background.image, context, HATCH_ERROR, "background.image")
-  requireInteger(background.width, "background.width")
-  requireInteger(background.height, "background.height")
-
-  local window = requireRecord(manifest.window, "window")
-  assert(type(window) == "table")
-  SchemaCheck.checkKeys(window, WINDOW_FIELDS, context, HATCH_ERROR, "window")
-  for _, field in ipairs({ "x", "y", "width", "height" }) do
-    requireInteger(window[field], "window." .. field)
-  end
-  if window.width == 0 or window.height == 0 then
-    fail(HATCH_ERROR, "the message window must cover at least one pixel", {})
-  end
-
+  requireImageRecord(manifest.background, "background")
+  requireBox(manifest.window, "window")
   requireFrameGroup(manifest.egg, "egg")
   requireFrameGroup(manifest.bars, "bars")
 
-  local messages = requireRecord(manifest.messages, "messages")
-  assert(type(messages) == "table")
-  SchemaCheck.checkKeys(
-    messages,
-    { hatched = true, nicknameQuestion = true, yes = true, no = true },
-    context,
-    HATCH_ERROR,
-    "messages"
-  )
-  for _, key in ipairs(MESSAGE_KEYS) do
-    local line = requireRecord(messages[key], "messages." .. key)
-    assert(type(line) == "table")
-    SchemaCheck.checkKeys(line, MESSAGE_FIELDS, context, HATCH_ERROR, "messages." .. key)
-    requireInteger(line.id, "messages." .. key .. ".id")
-    SchemaCheck.checkNonEmptyString(line.text, context, HATCH_ERROR, "messages." .. key .. ".text")
-    if line.align ~= nil and line.align ~= "center" and line.align ~= "right" then
-      fail(HATCH_ERROR, "messages." .. key .. ".align must be absent, center, or right", {})
-    end
+  local sub = requireRecord(manifest.sub, "sub")
+  assert(type(sub) == "table")
+  SchemaCheck.checkKeys(sub, SUB_FIELDS, context, HATCH_ERROR, "sub")
+  requireImageRecord(sub.background, "sub.background")
+  requireImageRecord(sub.overlay, "sub.overlay")
+  local windows = requireRecord(sub.windows, "sub.windows")
+  assert(type(windows) == "table")
+  SchemaCheck.checkKeys(windows, SUB_WINDOWS_FIELDS, context, HATCH_ERROR, "sub.windows")
+  requireBox(windows.yes, "sub.windows.yes")
+  requireBox(windows.no, "sub.windows.no")
+  local cursor = requireRecord(sub.cursor, "sub.cursor")
+  assert(type(cursor) == "table")
+  SchemaCheck.checkKeys(cursor, CURSOR_FIELDS, context, HATCH_ERROR, "sub.cursor")
+  requireClip(cursor.idle, "sub.cursor.idle")
+  requireClip(cursor.press, "sub.cursor.press")
+
+  local texts = requireRecord(manifest.texts, "texts")
+  assert(type(texts) == "table")
+  SchemaCheck.checkKeys(texts, {
+    hatched = true,
+    nicknameQuestion = true,
+    yes = true,
+    no = true,
+  }, context, HATCH_ERROR, "texts")
+  for _, key in ipairs(TEXT_KEYS) do
+    requireText(texts[key], "texts." .. key)
   end
+
+  local textColors = requireRecord(manifest.textColors, "textColors")
+  assert(type(textColors) == "table")
+  SchemaCheck.checkKeys(textColors, { window = true, answer = true }, context, HATCH_ERROR, "textColors")
+  requireTextColorTriple(textColors.window, "textColors.window")
+  requireTextColorTriple(textColors.answer, "textColors.answer")
+
+  requirePictures(manifest.pictures)
 
   local particles = requireRecord(manifest.particles, "particles")
   assert(type(particles) == "table")

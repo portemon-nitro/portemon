@@ -73,6 +73,22 @@ local function resources(cacheFs, derivedAssets)
       drawTextWithPalette = function() end,
       drawFocusIndicator = function() end,
     },
+    text1 = {
+      fontDef = { charmap = {}, lineHeight = 16, glyphs = { [0] = { advance = 8 } } },
+      windowBackgroundColor = function()
+        return { 0, 0, 0 }
+      end,
+      prepareLineQuads = function() end,
+      drawLineWithPalette = function() end,
+    },
+    text4 = {
+      fontDef = { charmap = {}, lineHeight = 16, glyphs = { [0] = { advance = 8 } } },
+      windowBackgroundColor = function()
+        return { 0, 0, 0 }
+      end,
+      prepareLineQuads = function() end,
+      drawLineWithPalette = function() end,
+    },
     window = { drawWindow = function() end },
     fontDef = {},
     frameIndex = 0,
@@ -80,7 +96,8 @@ local function resources(cacheFs, derivedAssets)
       return { top = { width = 256, height = 192 }, bottom = { width = 256, height = 192 } }
     end,
     derivedAssets = derivedAssets,
-  }), pool
+  }),
+    pool
 end
 
 -- The trade family's staged surfaces: every source phase carries one layer

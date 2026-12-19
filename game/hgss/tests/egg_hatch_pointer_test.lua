@@ -1,114 +1,144 @@
--- Pointer answers use the same visible answer rows as the hatch renderer.
+-- The hatch answer rows resolve through the shared MenuSurface plan at the
+-- source touch hitboxes: Yes spans rows 50..91 and No spans rows 99..139
+-- across columns 3..250 of the touch screen.
 
 local Assert = require("tests.support.Assert")
-local EggHatchRenderer = require("libs.hgss.src.ui.EggHatchRenderer")
+local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 
 local T = { tests = {} }
 
-function T.tests.nickname_answer_requires_release_inside_the_pressed_answer()
-  local renderer = setmetatable({
-    _manifest = {
-      window = { x = 8, y = 128, width = 240, height = 56 },
-      messages = {
-        yes = { align = "center" },
-        no = { align = "right" },
-      },
-    },
-    _pointerCapture = nil,
-  }, EggHatchRenderer)
-  local status = { question = true }
-
-  Assert.isNil(
-    renderer:mapPointer({
-      { type = "pointer_down", pointerId = "touch:1", x = 134, y = 148 },
-      { type = "pointer_up", pointerId = "touch:1", x = 218, y = 164 },
-    }, status),
-    "releasing over No cannot activate the pressed Yes answer"
-  )
-  Assert.equal(
-    renderer:mapPointer({
-      { type = "pointer_down", pointerId = "touch:2", x = 134, y = 148 },
-      { type = "pointer_up", pointerId = "touch:2", x = 134, y = 148 },
-    }, status),
-    "yes",
-    "a complete Yes tap selects the visible answer"
-  )
-  Assert.equal(
-    renderer:mapPointer({
-      { type = "pointer_down", pointerId = "touch:3", x = 218, y = 164 },
-      { type = "pointer_up", pointerId = "touch:3", x = 218, y = 164 },
-    }, status),
-    "no",
-    "a complete No tap selects the visible answer"
-  )
-  Assert.isNil(renderer:mapPointer({
-    { type = "pointer_down", pointerId = "ghost", x = 218, y = 148 },
-    { type = "pointer_up", pointerId = "ghost", x = 218, y = 148 },
-  }, status), "the former same-row No target cannot answer")
-  Assert.isNil(
-    renderer:mapPointer({
-      { type = "pointer_down", pointerId = "touch:4", x = 134, y = 148 },
-      { type = "pointer_up", pointerId = "touch:4", x = 134, y = 176 },
-    }, status),
-    "releasing outside the answer cancels the tap"
-  )
-  Assert.isNil(
-    renderer:mapPointer({
-      { type = "pointer_down", pointerId = "touch:5", x = 134, y = 148 },
-      { type = "pointer_move", pointerId = "touch:5", x = 150, y = 148 },
-      { type = "pointer_up", pointerId = "touch:5", x = 134, y = 148 },
-    }, status),
-    "a dragged finger cannot become a tap by returning to the answer"
-  )
-end
-
-function T.tests.cancelled_capture_and_dragged_release_allow_a_fresh_tap()
-  local renderer = setmetatable({
-    _manifest = {
-      window = { x = 8, y = 128, width = 240, height = 56 },
-      messages = { yes = { align = "center" }, no = { align = "right" } },
-    },
-    _pointerCapture = nil,
-  }, EggHatchRenderer)
-  local status = { question = true }
-  renderer:mapPointer({ { type = "pointer_down", pointerId = "old", x = 134, y = 148 } }, status)
-  renderer:cancelPointerCapture()
-  Assert.isNil(renderer:mapPointer({ { type = "pointer_up", pointerId = "old", x = 134, y = 148 } }, status))
-  Assert.isNil(renderer:mapPointer({
-    { type = "pointer_down", pointerId = "drag", x = 134, y = 148 },
-    { type = "pointer_up", pointerId = "drag", x = 134, y = 148, dragged = true },
-  }, status), "upstream drag classification rejects a tap without a move event")
-  Assert.equal(renderer:mapPointer({
-    { type = "pointer_down", pointerId = "fresh", x = 134, y = 148 },
-    { type = "pointer_up", pointerId = "fresh", x = 134, y = 148 },
-  }, status), "yes")
-end
-
-function T.tests.pointer_rows_match_the_rows_painted_by_the_hatch_window()
-  local painted = {}
-  local renderer = setmetatable({
-    _manifest = {
-      window = { x = 8, y = 128, width = 240, height = 56 },
-      messages = { yes = { align = "center" }, no = { align = "right" } },
-    },
-    _window = { drawWindow = function() end },
-    _text = {
-      windowBackgroundColor = function() return {} end,
-      drawTextWithPalette = function(_, text, x, y)
-        painted[text] = { x = x, y = y }
+local function commands(record)
+  local function validate() end
+  return {
+    yes = {
+      gestures = { activateOnDown = true },
+      validate = validate,
+      execute = function()
+        record.answer = "yes"
       end,
-      drawFocusIndicator = function() end,
     },
-  }, EggHatchRenderer)
-  renderer.lineId = function(_, key) return key == "hatched" and 1 or 2 end
-  renderer.lineText = function(_, answer) return answer end
-  renderer:_drawWindow({ question = true, messageId = 2, selection = "yes" }, "PICHU")
-  for _, answer in ipairs({ "yes", "no" }) do
-    local origin = assert(painted[answer])
-    local hit = renderer:_nicknameAnswerAt({ question = true }, origin.x, origin.y + 4)
-    Assert.equal(hit, answer, "a tap on the painted answer selects that answer")
+    no = {
+      gestures = { activateOnDown = true },
+      validate = validate,
+      execute = function()
+        record.answer = "no"
+      end,
+    },
+  }
+end
+
+local function view(phase)
+  return {
+    phase = phase or PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME,
+    question = true,
+    preparing = false,
+  }
+end
+
+function T.tests.touch_hitboxes_match_the_source_answer_rows()
+  local record = {}
+  local binding = commands(record)
+  local plan = assert(EggHatchSurface.buildSurface(view(), binding))
+  for _, point in ipairs({
+    { 3, 50, "yes" },
+    { 250, 91, "yes" },
+    { 3, 99, "no" },
+    { 250, 139, "no" },
+    { 128, 70, "yes" },
+    { 128, 120, "no" },
+  }) do
+    local target = assert(MenuSurface.hitTest(plan, point[1], point[2]), "a source hitbox resolves a target")
+    Assert.equal(target.action.kind, point[3], "the point resolves its source answer row")
   end
-  Assert.equal(painted.no.y - painted.yes.y, 16, "the source answer rows remain vertically separated")
+  Assert.isNil(MenuSurface.hitTest(plan, 2, 60), "the left screen margin is outside both hitboxes")
+  Assert.isNil(MenuSurface.hitTest(plan, 128, 95), "the gap between the answer rows selects nothing")
+  Assert.isNil(MenuSurface.hitTest(plan, 128, 150), "the old message-window rows no longer answer")
+end
+
+function T.tests.answer_activates_on_the_press_edge_and_cancellation_discards_it()
+  local record = {}
+  local binding = commands(record)
+  local interaction = MenuInteraction.new({ commands = binding })
+  interaction:publish(EggHatchSurface.buildSurface(view(), binding))
+
+  interaction:pointer({ type = "down", pointerId = "touch:1", x = 128, y = 70 })
+  Assert.equal(record.answer, "yes", "the touch-new press answers Yes at once, like the retail touch handler")
+  interaction:pointer({ type = "up", pointerId = "touch:1", x = 128, y = 70 })
+  record.answer = nil
+
+  interaction:pointer({ type = "down", pointerId = "touch:2", x = 128, y = 120 })
+  Assert.equal(record.answer, "no", "the second row answers No on its press edge")
+  interaction:pointer({ type = "up", pointerId = "touch:2", x = 128, y = 120 })
+  record.answer = nil
+
+  interaction:pointer({ type = "down", pointerId = "outside", x = 1, y = 70 })
+  interaction:pointer({ type = "up", pointerId = "outside", x = 128, y = 70 })
+  Assert.isNil(record.answer, "a press outside every hitbox answers nothing even if it releases inside")
+  interaction:pointer({ type = "down", pointerId = "gap", x = 128, y = 95 })
+  interaction:pointer({ type = "up", pointerId = "gap", x = 128, y = 95 })
+  Assert.isNil(record.answer, "a press in the gap answers nothing")
+  interaction:pointerCancel("none")
+  interaction:pointer({ type = "up", pointerId = "none", x = 128, y = 70 })
+  Assert.isNil(record.answer, "a cancelled or stale release answers nothing")
+end
+
+function T.tests.answer_rows_admit_no_controls_outside_the_question_stage()
+  for _, phase in ipairs({
+    PokemonCareInterface.HATCH_PHASES.FADE_IN,
+    PokemonCareInterface.HATCH_PHASES.WAIT_BEFORE_SHAKE,
+    PokemonCareInterface.HATCH_PHASES.HATCH,
+    PokemonCareInterface.HATCH_PHASES.ASK_NICKNAME,
+    PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS,
+    PokemonCareInterface.HATCH_PHASES.FADE_OUT,
+    PokemonCareInterface.HATCH_PHASES.DONE,
+  }) do
+    local record = {}
+    local binding = commands(record)
+    local plan = assert(EggHatchSurface.buildSurface(view(phase), binding))
+    Assert.isNil(MenuSurface.hitTest(plan, 128, 70), "the question rows admit no control in " .. phase)
+  end
+end
+
+function T.tests.the_pointer_inverse_maps_only_the_single_pane_while_the_menu_owns_it()
+  local openView = { phase = PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME, question = true }
+  local event = EggHatchSurface.mapInput({
+    type = "pointer_down",
+    pointerId = "touch:1",
+    paneId = EggHatchSurface.NATIVE.id,
+    x = 128,
+    y = 70,
+  }, openView)
+  Assert.equal(event.type, "touch", "the single pane maps into a logical touch event")
+  Assert.equal(event.phase, "down", "the press edge keeps its phase")
+  Assert.equal(event.x, 128, "the logical x crosses unchanged")
+  Assert.equal(event.y, 70, "the logical y crosses unchanged")
+  Assert.isNil(
+    EggHatchSurface.mapInput({
+      type = "pointer_down",
+      pointerId = "touch:1",
+      paneId = EggHatchSurface.NATIVE.id,
+      x = 128,
+      y = 70,
+    }, { phase = PokemonCareInterface.HATCH_PHASES.WAIT_BEFORE_SHAKE, question = false }),
+    "the main hatch scene admits no touch menu pointer"
+  )
+  Assert.isNil(
+    EggHatchSurface.mapInput({
+      type = "pointer_down",
+      pointerId = "touch:1",
+      paneId = "foreign",
+      x = 128,
+      y = 70,
+    }, openView),
+    "another pane identity never reaches the single pane"
+  )
+  Assert.isNil(
+    EggHatchSurface.mapInput({ type = "pointer_down", pointerId = "touch:1", outside = true }, openView),
+    "a press outside every pane is not a control event"
+  )
 end
 
 return T

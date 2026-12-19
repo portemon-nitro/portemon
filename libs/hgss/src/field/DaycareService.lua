@@ -815,13 +815,19 @@ end
 function DaycareService:_hatchSubject(slot0)
   local mon = assert(self._mons:partyMon(slot0), "the hatched record occupies its slot")
   local species = self._catalog:species(mon.species)
+  local personality = assert(mon.personality, "a hatched record carries its personality")
   return {
     slot = slot0,
     species = mon.species,
     speciesId = species.nativeId,
+    speciesKey = assert(species.name, "a hatched species carries its generated identity"),
     form = mon.form,
-    personality = mon.personality,
-    gender = Personality.gender(species.genderRatio, mon.personality),
+    personality = personality,
+    gender = Personality.gender(species.genderRatio, personality),
+    shiny = Personality.shiny(
+      assert(mon.origin.trainerId, "a hatched record carries its trainer identity"),
+      personality
+    ),
     nickname = self:_displayName(mon),
     -- The source picks the Manaphy scene by species alone; the shiny reroll
     -- during reconstruction is the part that also needs the Ranger receipt.
